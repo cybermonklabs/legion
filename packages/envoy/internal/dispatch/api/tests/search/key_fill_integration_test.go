@@ -195,6 +195,11 @@ func TestAFinishedKeyFillRunsStepsThatBeginAgain(t *testing.T) {
 	requireKeyFillsDone(t, database, "before the worker has looked again", false)
 	fake.Set(fake.Armed()[0])
 	requireKeyFillFinishes(t, "after the steps began again", database, fake, returned)
+
+	apitest.SeedExec(t, database, "open every row again, as the operator of a restore does", `update key_fills set next_block = 0, stale = 0, done_at = null`)
+	requireKeyFillsDone(t, database, "before the worker has looked at the restored rows", false)
+	fake.Set(fake.Armed()[0])
+	requireKeyFillFinishes(t, "behind a restore", database, fake, returned)
 }
 
 func TestANewDatabasesKeyFillNeedsNoOperator(t *testing.T) {

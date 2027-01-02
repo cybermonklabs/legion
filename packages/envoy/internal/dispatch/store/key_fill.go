@@ -413,14 +413,12 @@ func (s *Store) KeyFillsDone(ctx context.Context) (bool, error) {
 	return err == nil && len(left) == 0, err
 }
 
-func keyFillSteps() []string {
-	keyFills := rowSecurityKeyFills()
-	steps := make([]string, len(keyFills))
-	for index, fill := range keyFills {
-		steps[index] = fill.table
-		if fill.progress != "" {
-			steps[index] = fill.progress
-		}
+func keyFillSteps() []string { return stepsOf(rowSecurityKeyFills()) }
+
+func stepsOf(fills []keyFill) []string {
+	steps := make([]string, len(fills))
+	for index, fill := range fills {
+		steps[index] = cmp.Or(fill.progress, fill.table)
 	}
 	return steps
 }
@@ -442,7 +440,7 @@ func endKeyFillStep(step string) string {
 }
 
 func (s *Store) endStepsOfLeavingTables(ctx context.Context, classes RowSecurityList) error {
-	leaving := []string{"answer_agreements", "decision_keeps"}
+	leaving := []string{"answer_agreements", "comment_thread_follows", "decision_keeps"}
 	for name, table := range classes {
 		if table.Leaving != "" {
 			leaving = append(leaving, name)
@@ -451,15 +449,15 @@ func (s *Store) endStepsOfLeavingTables(ctx context.Context, classes RowSecurity
 	rows, err := s.Pool.Query(ctx, `select name from unnest($1::text[]) name where to_regclass('public.' || name) is null`,
 		retiredUpkeepTables(slices.Concat(retiredUpkeepSteps...)))
 	if err != nil {
-		return fmt.Errorf("read which tables of the older search upkeep a server dropped: %w", err)
+		return fmt.Errorf("read which tables that left the key fill are gone: %w", err)
 	}
-	dropped, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	gone, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return fmt.Errorf("read which tables of the older search upkeep a server dropped: %w", err)
+		return fmt.Errorf("read which tables that left the key fill are gone: %w", err)
 	}
-	leaving = append(leaving, dropped...)
+	leaving = append(leaving, gone...)
 	if _, err := s.Pool.Exec(ctx, `update key_fills set started_at = coalesce(started_at, now()), done_at = now(), next_block = 0, stale = 0, unsourced = 0
-		where table_name = any($1::text[]) and done_at is null`, leaving); err != nil {
+		where done_at is null and table_name = any($1::text[])`, leaving); err != nil {
 		return fmt.Errorf("end the key fill of the tables that left it: %w", ProgressRowGone(ErrKeyFillsGone, err))
 	}
 	const ofLeaving = `exists (select from unnest($1::text[]) gone where starts_with(line, '` + waitsForRowOf + `' || gone || ', ('))`

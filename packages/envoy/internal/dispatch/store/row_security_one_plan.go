@@ -169,18 +169,18 @@ var firstOnePlanFunctions = []string{
 	"write_suggestions_row_security_stamp()",
 }
 
+var stampsOfDroppedTables = []string{"answer_agreements_row_security_stamp()", "comment_thread_follows_row_security_stamp()", "decision_keeps_row_security_stamp()"}
+
 // onePlanFunctions are all functions with onePlanSettings: those of 20261231060000_one_plan, and each later one, which names them
 // in its own text.
 //
 // Only a function that writes nothing may stand here. A setting of a function also holds for the triggers that its writes
 // fire, and a trigger of others would keep a plan made under it.
 var onePlanFunctions = slices.Concat(slices.DeleteFunc(slices.Clone(firstOnePlanFunctions), func(function string) bool {
-	return slices.Contains(stampsOfGoneTables, function)
+	return slices.Contains(stampsOfDroppedTables, function)
 }), []string{"agreements_row_security_stamp()", "check_ins_row_security_stamp()", "check_result_supersessions_row_security_stamp()",
 	"comment_acceptances_row_security_stamp()", "comment_send_request_keys_row_security_stamp()", "comments_direct_row_security_stamp()",
 	"user_agent_comment_thread_dismissed_row_security_stamp()"})
-
-var stampsOfGoneTables = []string{"answer_agreements_row_security_stamp()", "decision_keeps_row_security_stamp()"}
 
 // tableOfStamp is the table whose rows a stamp gives their keys. A table of which only some rows have a writer has two stamps.
 func tableOfStamp(function string) (name string, found bool) {

@@ -113,6 +113,10 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20270101082501_drop_event_notifications": {
 			"events": {"AccessExclusiveLock"},
 		},
+		"20270102035541_drop_comment_thread_follows": {
+			"comments":               {"AccessExclusiveLock"},
+			"comment_thread_follows": {"AccessExclusiveLock"},
+		},
 		"20270101151037_events_issue_stopped": {
 			"events": {"ShareUpdateExclusiveLock"},
 		},
