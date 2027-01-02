@@ -601,6 +601,71 @@ func TestATaskOfAnotherRoleWaitsForATurnWhoseStartIsStillInTheInbox(t *testing.T
 	}
 }
 
+// TestATaskOfAnotherRoleIsReadAgainAfterATurnThatNoTaskStarted begins a turn of the implementer after the review's launch
+// was confirmed. Nobody reports the end of a turn that a direct message started, so each pass that meets the turn has to
+// ask for the next read.
+func TestATaskOfAnotherRoleIsReadAgainAfterATurnThatNoTaskStarted(t *testing.T) {
+	t.Parallel()
+	const attempt = "3c5d1f60-7a2e-4b0c-9a7d-51e0b6c2d804"
+	g := newRoleSessionRig(t, "same-worker", claim.RoleImplementer, roleSessionTask("previous", "implementer", "same-worker"))
+	review := roleSessionTask("check", "reviewer", "same-worker")
+	team := g.take(review.ID, attempt)
+	if _, err := g.st.Pool().Exec(g.ctx, "update issues set last_dispatch_seq = $2 where key = $1", custodyTestIssue, pacedLaunchRevision); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := &dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Status: "in_progress", Labeled: true, Revision: pacedLaunchRevision,
+		Attempts: []dispatch.WorkflowAttempt{{ID: attempt, TaskKey: review.ID, TeamRun: team, Definition: review, Current: true}, g.previous},
+		Tasks: []dispatch.WorkflowTaskSlot{{ID: review.ID, Key: review.ID, Role: review.Role, TeamRun: team, Attempt: attempt,
+			LaunchReady: true, ReadinessRevision: pacedLaunchRevision}}}
+	p := runPacedLaunchRig(t, g.st, snapshot, review.ID, func(ctx context.Context, p *pacedLaunchRig, read dispatch.WorkflowSnapshot) error {
+		return p.w.launchSelectedTask(ctx, read, read.Tasks[0])
+	})
+	p.w.outbox.supervisor = g.r.sup
+	reached, letGo := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(letGo) })
+	t.Cleanup(release)
+	g.r.sup.beforeDecision = func(token claim.Token, ev supervise.Event) {
+		if _, starts := ev.(supervise.StreamTurnStart); starts && token == g.worker {
+			close(reached)
+			<-letGo
+		}
+	}
+	p.dispatch.change(func() {
+		p.dispatch.refuse = func(report.Binding) error {
+			release()
+			return nil
+		}
+	})
+	if !g.r.sup.post(g.worker, supervise.StreamTurnStart{Claim: g.worker}) {
+		t.Fatal("setup: the supervisor took no event for the worker")
+	}
+	testwait.Receive(t, "the start of the turn to reach the worker's machine", reached)
+	mark, stops := movedTaskMark(g.r.rt), len(g.r.rt.CallsOf("Stop"))
+	untouched := func(when string) {
+		t.Helper()
+		if starts, stopped := movedTaskStarts(g.r.rt, mark), len(g.r.rt.CallsOf("Stop"))-stops; len(starts) != 0 || stopped != 0 || g.m.Claim().State != supervise.StateWorking {
+			t.Fatalf("%s the launch of the review started %s, stopped the implementer %d times and left it %s; want no start, no stop and %s",
+				when, roleSessionStarts(starts), stopped, g.m.Claim().State, supervise.StateWorking)
+		}
+	}
+	p.deliverSettled()
+	if asked := p.dispatch.asked(); asked != 1 {
+		t.Fatalf("premise: the first pass asked Dispatch for %d confirmations, want one before it met the turn", asked)
+	}
+	untouched("as the turn began,")
+	p.nextPacedRead(1)
+	untouched("at the read during the turn,")
+	if !g.r.sup.post(g.worker, supervise.StreamTurnEnd{Claim: g.worker}) {
+		t.Fatal("the supervisor took no end of the turn")
+	}
+	moveTurnDecided(t, g.r.sup, g.worker)
+	g.r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+	p.nextPacedRead(1)
+	if starts := movedTaskStarts(g.r.rt, mark); len(starts) != 1 || starts[0].Method != "Spawn" || starts[0].Spec.Role != claim.RoleReviewer {
+		t.Fatalf("at the read after the turn the launch of the review started %s, want one fresh Spawn as role %s", roleSessionStarts(starts), claim.RoleReviewer)
+	}
+}
+
 func TestATaskOfAnotherRoleOnAWorkerWithNoSessionStartsInItsOwnRole(t *testing.T) {
 	t.Parallel()
 	const agent = "same-worker"

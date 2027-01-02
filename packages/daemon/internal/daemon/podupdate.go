@@ -1665,7 +1665,7 @@ func (s *supervision) endWaitsOnLeftPod(issue string, group []supervise.Claim) {
 	for _, c := range group {
 		left := podOf(c.AwaitsPod)
 		round := supervise.PodRound(left)
-		if c.Locator != nil || left == "" || left == live || memberOf(c, round) || supervise.IsGone(c.State) {
+		if c.Locator != nil || left == "" || left == live || supervise.IsGone(c.State) {
 			continue
 		}
 		if _, held := s.supervisor.Machine(c.Token); held {
@@ -1675,7 +1675,7 @@ func (s *supervision) endWaitsOnLeftPod(issue string, group []supervise.Claim) {
 	}
 }
 
-const leftPodWaitEndsLine = "supervise: a start of this issue waits for a pod the issue's Sandbox no longer holds, in no update round; that wait ends as a round's end would end it"
+const leftPodWaitEndsLine = "supervise: a start of this issue waits for a pod the issue's Sandbox no longer holds; that wait ends as a round's end would end it"
 
 func (s *supervision) keepEndedRound(issue, round string) {
 	s.podUpdateEndedMu.Lock()

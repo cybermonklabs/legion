@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -483,6 +484,34 @@ func TestARecoveryNoticeForASessionOfAnotherRoleGoesBeforeTheTaskStarts(t *testi
 	if c.Role != claim.RolePlanner || c.Abandoned.Session != f.dead.Session || c.Pending != nil && c.Pending.Relaunch() {
 		t.Fatalf("the worker runs as role %s, abandoned session %q and holds %+v; want role %s, session %q abandoned and no recovery notice",
 			c.Role, c.Abandoned.Session, c.Pending, claim.RolePlanner, f.dead.Session)
+	}
+}
+
+// TestARecoveryWithNoSessionStartsInTheRoleOfItsTask: a retry in a fresh session leaves the worker of the dead recovery
+// process with the notice, no session and the role of the work before. The task starts in its own role.
+func TestARecoveryWithNoSessionStartsInTheRoleOfItsTask(t *testing.T) {
+	t.Parallel()
+	f := newSecondDeathRepair(t)
+	task := &f.snapshot.Attempts[0].Definition
+	task.Agent, task.Role = task.Role, string(claim.RolePlanner)
+	if _, err := f.st.OpenTreeLifecycle(f.ctx, f.rig.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatal(err)
+	}
+	spawns, resumes := f.spawns(), f.resumes()
+	if err := f.m.Handle(f.ctx, supervise.RequestAskedRetry{Claim: f.second.Claim, FreshSession: true, By: supervise.AskedByOperator}); err != nil {
+		t.Fatal(err)
+	}
+	if c := f.persisted(); c.Session != "" || c.Role != claim.RoleImplementer || c.Pending == nil || c.Pending.ID != f.notice || f.starts() != spawns+resumes {
+		t.Fatalf("premise: the retry left the worker %s as role %s with session %q, process %+v and message %+v, after %d starts; want role %s, no session, the recovery notice and no start",
+			c.State, c.Role, c.Session, c.Locator, c.Pending, f.starts()-spawns-resumes, claim.RoleImplementer)
+	}
+	for range 3 {
+		f.reconcile("start the third launch in the role of its task")
+	}
+	started := f.rig.rt.CallsOf("Spawn")[spawns:]
+	if c := f.persisted(); len(started) != 1 || f.resumes() != resumes || started[0].Spec.Role != claim.RolePlanner || c.Role != claim.RolePlanner {
+		t.Fatalf("three passes made %d spawns (%+v) and %d resumes and left the worker %s as role %s with message %+v, want one process as role %s",
+			len(started), started, f.resumes()-resumes, c.State, c.Role, c.Pending, claim.RolePlanner)
 	}
 }
 
