@@ -50,7 +50,8 @@ func init() {
 	shimStandIns[identityPlanEnv] = identityShimMain
 }
 
-// identityPlan is what the stand-ins of one generation do.
+// identityPlan is what the stand-ins of one generation do. The slot arms at Clock, the value of the
+// case's decision clock when the generation started.
 type identityPlan struct {
 	Dir   string
 	End   time.Time
@@ -72,6 +73,7 @@ type identityPlan struct {
 	NestedPID bool
 	// Secrets is the secrets helper the shim starts under "secrets-helper".
 	Secrets string
+	Clock   int64
 }
 
 func loadIdentityPlan() identityPlan {
@@ -335,8 +337,8 @@ func identityHelperMain() {
 	}
 }
 
-// identitySlot stands in for the protected reaper as the slot: it arms with its monotonic clock,
-// starts the agent and prepares it with that child's process descriptor.
+// identitySlot stands in for the protected reaper as the slot: it arms at the plan's value of the
+// case's decision clock, starts the agent and prepares it with that child's process descriptor.
 func identitySlot(plan identityPlan, role string) {
 	endpoint := os.NewFile(3, "report")
 	record := identitySlotRecord{PID: os.Getpid()}
@@ -360,11 +362,8 @@ func identitySlot(plan identityPlan, role string) {
 	if role == "slot" && !plan.step("arm") {
 		plan.hold()
 	}
-	now, err := launchreport.MonotonicNow()
-	record.Arm, record.ArmErr = now, errText(err)
-	if err == nil {
-		record.ArmErr = errText(launchreport.Send(endpoint, launchreport.Arm, now, nil))
-	}
+	record.Arm = plan.Clock
+	record.ArmErr = errText(launchreport.Send(endpoint, launchreport.Arm, plan.Clock, nil))
 	var agent, twin *exec.Cmd
 	for record.Tries = 1; ; record.Tries++ {
 		if plan.has(plan.Slot, "twin") && role == "slot" {
@@ -822,7 +821,10 @@ func (d *identityDialer) count() int {
 // identityRig is a reporting controller launcher, built as the launcher builds a role's manager,
 // whose generations run the identity stand-ins. With a writer it serves each generation's session
 // proxy with the launcher's admission, as a roles-directory pod does, beside the controller's
-// isolated shim: this pod cannot mount a role's own /proc, which role-init needs.
+// isolated shim: this pod cannot mount a role's own /proc, which role-init needs. The decision clock
+// is the case's own: it reads the monotonic clock of the rig's start until a case moves it forward,
+// and each slot arms at its value. So a report's window and a client's wait end only when a case
+// moves the clock past them, however long the stand-ins take to start and to commit.
 type identityRig struct {
 	t            *testing.T
 	m            *manager
@@ -833,6 +835,7 @@ type identityRig struct {
 	log          *lockedBuffer
 	upstream     *identityUpstream
 	dialer       *identityDialer
+	clockStart   int64
 	offset       atomic.Int64
 
 	mu       sync.Mutex
@@ -859,7 +862,11 @@ type identityStep struct {
 
 func newIdentityRig(t *testing.T, writer bool) *identityRig {
 	t.Helper()
-	r := &identityRig{t: t, root: shortTempDir(t), log: &lockedBuffer{}, gates: map[uint64]chan struct{}{},
+	start, clockErr := launchreport.MonotonicNow()
+	if clockErr != nil {
+		t.Fatal(clockErr)
+	}
+	r := &identityRig{t: t, root: shortTempDir(t), log: &lockedBuffer{}, gates: map[uint64]chan struct{}{}, clockStart: start,
 		stepHold: map[sessionproxy.Step]chan struct{}{}, stepAt: map[sessionproxy.Step]chan struct{}{},
 		takeHold: map[launchreport.Kind]chan struct{}{}, takeAt: map[launchreport.Kind]chan struct{}{}}
 	r.agent = testExecutable(t)
@@ -883,11 +890,8 @@ func newIdentityRig(t *testing.T, writer bool) *identityRig {
 			return outer, true, nil
 		},
 		launchReceiveGate: func(generation uint64) { <-r.gate(generation) },
-		launchClock: func() (int64, error) {
-			now, err := launchreport.MonotonicNow()
-			return now + r.offset.Load(), err
-		},
-		launchTaken: r.taken,
+		launchClock:       func() (int64, error) { return r.now(), nil },
+		launchTaken:       r.taken,
 		launchAdmitWait: func(generation uint64, pid int) {
 			r.mu.Lock()
 			defer r.mu.Unlock()
@@ -925,6 +929,9 @@ func newIdentityRig(t *testing.T, writer bool) *identityRig {
 	})
 	return r
 }
+
+// now is the decision clock: the rig's start, moved forward only by advancePast.
+func (r *identityRig) now() int64 { return r.clockStart + r.offset.Load() }
 
 // sameImage gives another path to the same executable file: a hard link, or a copy where the
 // directory is on another file system.
@@ -1082,7 +1089,7 @@ func (r *identityRig) start(generation uint64, plan identityPlan, shimFlags ...s
 		r.t.Fatal(err)
 	}
 	plan.End = time.Now().Add(min(waitBound(r.t), 2*time.Minute))
-	plan.Agent, plan.Other, plan.Secrets = r.agent, r.other, r.secrets
+	plan.Agent, plan.Other, plan.Secrets, plan.Clock = r.agent, r.other, r.secrets, r.now()
 	raw, err := json.Marshal(plan)
 	if err != nil {
 		r.t.Fatal(err)
@@ -1217,11 +1224,7 @@ func (g *identityGeneration) waiting(pid int) identityWait {
 
 // advancePast moves the decision's clock past at and wakes the generation's waiters.
 func (g *identityGeneration) advancePast(at int64) {
-	now, err := launchreport.MonotonicNow()
-	if err != nil {
-		g.r.t.Fatal(err)
-	}
-	if past := at + int64(time.Millisecond) - now; past > g.r.offset.Load() {
+	if past := at + int64(time.Millisecond) - g.r.clockStart; past > g.r.offset.Load() {
 		g.r.offset.Store(past)
 	}
 	g.state().tick()

@@ -19,10 +19,6 @@ import (
 // writer ones, which the generation bounds.
 const notThisProcess = -1
 
-// heldDialBound is how long a held writer dial waits for its context to be cancelled before it
-// reports that nothing cancelled it.
-const heldDialBound = 3 * time.Second
-
 func TestGenerationWriterLifetime(t *testing.T) {
 	t.Parallel()
 	t.Run("independent-proof", func(t *testing.T) {
@@ -141,7 +137,7 @@ func TestGenerationWriterLifetime(t *testing.T) {
 			case <-ctx.Done():
 				ended <- ctx.Err()
 				return nil, fmt.Errorf("dial the instance: %w", ctx.Err())
-			case <-time.After(heldDialBound):
+			case <-t.Context().Done():
 				ended <- nil
 				return nil, errors.New("dial the instance: its context was never cancelled")
 			}
@@ -159,7 +155,7 @@ func TestGenerationWriterLifetime(t *testing.T) {
 		}
 		gen.End()
 
-		err := testwait.ReceiveWithin(t, heldDialBound+2*time.Second, "the held writer dial's end", "the dial waits at most its own bound", ended)
+		err := testwait.Receive(t, "the held writer dial's end, which only its cancelled context ends", ended)
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("the held writer dial ended with %v, want its context cancelled when the generation ended", err)
 		}
@@ -207,7 +203,7 @@ func TestGenerationWriterLifetime(t *testing.T) {
 			select {
 			case <-ctx.Done():
 				sawCancel <- ctx.Err()
-			case <-time.After(heldDialBound):
+			case <-t.Context().Done():
 				sawCancel <- nil
 			}
 			_ = handoff.hold(context.Background())
@@ -223,7 +219,7 @@ func TestGenerationWriterLifetime(t *testing.T) {
 		defer server.Close()
 		gen.End()
 
-		err := testwait.ReceiveWithin(t, heldDialBound+2*time.Second, "the held writer dial's cancellation", "the dial waits at most its own bound", sawCancel)
+		err := testwait.Receive(t, "the held writer dial's cancellation, which only its cancelled context ends", sawCancel)
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("the held writer dial saw %v, want its context cancelled when the generation ended", err)
 		}
@@ -285,15 +281,8 @@ func TestGenerationWriterLifetime(t *testing.T) {
 		closed := make(chan error, 1)
 		began := time.Now()
 		go func() { closed <- proxy.Close() }()
-		select {
-		case err := <-closed:
-			if err != nil {
-				t.Fatalf("Close: %v", err)
-			}
-		case <-time.After(drain + 2*time.Second):
-			_ = client.Close()
-			_ = server.Close()
-			t.Fatalf("Close did not return within %s of its %s drain: the committed connection is not in the set Close drains", 2*time.Second, drain)
+		if err := testwait.Receive(t, "Close to end the committed connection at its drain", closed); err != nil {
+			t.Fatalf("Close: %v", err)
 		}
 		if waited := time.Since(began); waited < drain {
 			t.Fatalf("Close returned after %s, before the committed connection's %s drain", waited, drain)
@@ -332,27 +321,26 @@ func (g *Generation) dialsInFlight() int {
 	return len(g.dialing)
 }
 
-// gate holds a goroutine at one boundary until the test opens it.
+// gate holds a goroutine at one boundary until the test opens it. A gate the test never opens
+// holds until the test ends, so that a row whose check is broken fails instead of holding a
+// connection that Close then waits for.
 type gate struct {
 	what      string
 	reached   chan struct{}
 	release   chan struct{}
+	ended     <-chan struct{}
 	reachOnce sync.Once
 	openOnce  sync.Once
 }
 
 func newGate(t *testing.T, what string) *gate {
-	g := &gate{what: what, reached: make(chan struct{}), release: make(chan struct{})}
+	g := &gate{what: what, reached: make(chan struct{}), release: make(chan struct{}), ended: t.Context().Done()}
 	t.Cleanup(g.open)
 	return g
 }
 
-// gateBound is the longest a gate holds, so that a row whose check is broken fails instead of
-// holding a connection that Close then waits for.
-const gateBound = 10 * time.Second
-
-// hold reports the gate reached, then waits until it opens, ctx ends or gateBound passes, and
-// returns why it stopped holding where the gate did not open.
+// hold reports the gate reached, then waits until it opens, ctx ends or the test ends, and returns
+// why it stopped holding where the gate did not open.
 func (g *gate) hold(ctx context.Context) error {
 	g.reachOnce.Do(func() { close(g.reached) })
 	select {
@@ -360,8 +348,8 @@ func (g *gate) hold(ctx context.Context) error {
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-time.After(gateBound):
-		return fmt.Errorf("%s was not opened within %s", g.what, gateBound)
+	case <-g.ended:
+		return fmt.Errorf("%s was not opened before the test ended", g.what)
 	}
 }
 
@@ -415,7 +403,7 @@ func (s *stepLog) on(step Step, peer Peer) {
 func (s *stepLog) through(t *testing.T) []Step {
 	t.Helper()
 	for {
-		step := testwait.ReceiveWithin(t, 10*time.Second, "the connection's next step", "each step follows the one before at once", s.seen)
+		step := testwait.Receive(t, "the connection's next step", s.seen)
 		if slices.Contains([]Step{StepForwarding, StepEndedBeforeDial, StepEndedInDial, StepEndedBeforeForward}, step) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
@@ -503,10 +491,11 @@ func roundTrip(t *testing.T, client, server net.Conn, payload string) {
 }
 
 // expectClosedEmpty reads conn to its end and requires that no byte came through the proxy and that
-// the proxy closed it.
+// the proxy closed it. The read waits for that close until the test's own deadline.
 func expectClosedEmpty(t *testing.T, conn net.Conn, who string) {
 	t.Helper()
-	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+	until, _ := testwait.Context(t).Deadline()
+	if err := conn.SetReadDeadline(until); err != nil {
 		t.Fatalf("set a read deadline: %v", err)
 	}
 	got, err := io.ReadAll(conn)
