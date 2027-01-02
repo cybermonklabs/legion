@@ -1,0 +1,54 @@
+package activity
+
+import (
+	"context"
+	"time"
+)
+
+// Store is the client of the store's public session views that the readers share. Every read is a
+// constant statement with bound parameters, binds the Scope's exact issue keys and its Visible
+// projects, and answers nothing for an empty key list. The readers page the sessions of a window:
+// SessionPages answers consecutive SessionPage bounds that cover each tied session ID once, and
+// SessionTies answers the ties of one page. host binds one host, or "" for every host.
+// A read the store refuses for its memory limit answers an error that IsReadLimit reports; the
+// reader splits that page at SessionMidpoint and reads each half after a Recheck. The
+// implementation is the telemetry reader's read of events.experiment_session_ties_public, which
+// takes any issue keys.
+type Store interface {
+	SessionPages(ctx context.Context, scope Scope, window Window, host string) ([]SessionPage, error)
+	SessionMidpoint(ctx context.Context, scope Scope, window Window, page SessionPage, host string) (string, error)
+	SessionTies(ctx context.Context, scope Scope, window Window, page SessionPage, host string) ([]SessionTie, error)
+	IsReadLimit(err error) bool
+}
+
+// SessionPage is a half-open range [FirstID, EndID) of session IDs. An empty FirstID starts at the
+// first ID, and an empty EndID ends after the last.
+type SessionPage struct {
+	FirstID string
+	EndID   string
+}
+
+// SessionTie is one current tie of a session to an issue of the scope in the window: the issue,
+// the session's host and ID, the role it worked in, how the store found the tie, when the session
+// started and ended (nil while it is open), the tie's version, and the periods of the tie inside
+// the window. A tie with no period still counts its session. PeriodsUnknown is a reason code when
+// the store cannot give the periods, such as no_covering_build for an open session whose newest
+// build does not cover the window's start, and empty otherwise.
+type SessionTie struct {
+	IssueKey       string     `json:"issue_key"`
+	Host           string     `json:"host"`
+	SessionID      string     `json:"session_id"`
+	WorkerRole     string     `json:"worker_role"`
+	FoundBy        string     `json:"found_by"`
+	StartedAt      time.Time  `json:"started_at"`
+	EndedAt        *time.Time `json:"ended_at"`
+	Version        uint64     `json:"version"`
+	Periods        []Period   `json:"periods"`
+	PeriodsUnknown string     `json:"periods_unknown,omitempty"`
+}
+
+// Period is a half-open period [From, To) of a tie.
+type Period struct {
+	From time.Time `json:"from"`
+	To   time.Time `json:"to"`
+}

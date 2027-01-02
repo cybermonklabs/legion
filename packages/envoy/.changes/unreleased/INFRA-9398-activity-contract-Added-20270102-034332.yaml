@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The package `internal/dispatch/activity` holds what the readers of the Activity route share: the
+  checked request with its half-open window of at most seven days, the scope of issues of one
+  project that a viewer reads, by the whole project, by the tree under a root or by a label, the
+  claim that stands beside a figure that is not known, which is null and never a zero, the page the
+  route answers, and the client of the store's session views. It serves no route by itself.
+time: 2027-01-02T03:43:32Z
+custom:
+    Issue: INFRA-9398

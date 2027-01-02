@@ -1,0 +1,45 @@
+package activity
+
+// Page is the answer of GET /api/v2/activity: the rows of the requested page in the reader's
+// order, Total over every row of the scope before paging, or null beside TotalUnknown when the
+// rows may be incomplete, the request's Limit, Offset and Window, and Telemetry, the state of the
+// store reads the answer made. Items is empty, not null, when no row is selected.
+type Page[T any] struct {
+	Items        []T       `json:"items" nullable:"false"`
+	Total        *int      `json:"total"`
+	TotalUnknown *Unknown  `json:"total_unknown"`
+	Limit        int       `json:"limit"`
+	Offset       int       `json:"offset"`
+	Window       Window    `json:"window"`
+	Telemetry    Telemetry `json:"telemetry"`
+}
+
+// Telemetry is the state of the store reads an answer made: TelemetryConfigured when the store
+// answered or no store read was needed, TelemetryNotConfigured when the deployment sets no
+// telemetry reader, and TelemetryFailed when a read failed. Note says why beside the last two,
+// and is null or a notice beside the first.
+type Telemetry struct {
+	State string  `json:"state" enum:"configured,not_configured,failed"`
+	Note  *string `json:"note"`
+}
+
+const (
+	// TelemetryConfigured is the Telemetry state of an answer whose store reads succeeded.
+	TelemetryConfigured = "configured"
+	// TelemetryNotConfigured is the Telemetry state when the deployment sets no telemetry reader.
+	TelemetryNotConfigured = "not_configured"
+	// TelemetryFailed is the Telemetry state when a store read failed.
+	TelemetryFailed = "failed"
+)
+
+// IssueRow is one row of GET /api/v2/activity with by=issue: an issue of the scope, with its key,
+// title, Dispatch state and parent, and the part that the reader of the request adds: Stuck with
+// state=stuck, Timeline with view=timeline. The other part is left out of the row.
+type IssueRow struct {
+	Key      string       `json:"key"`
+	Title    string       `json:"title"`
+	State    string       `json:"state"`
+	Parent   *string      `json:"parent"`
+	Stuck    *StuckRow    `json:"stuck,omitempty"`
+	Timeline *TimelineRow `json:"timeline,omitempty"`
+}

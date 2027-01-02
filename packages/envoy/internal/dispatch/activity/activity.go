@@ -1,0 +1,89 @@
+// Package activity holds what the readers of GET /api/v2/activity share: the request they read,
+// the half-open window, the exact issue keys of a project that the viewer may read, the claim that
+// stands beside a figure whose source is behind or says nothing, the answer's page of rows, and the
+// client of the store's public session views.
+//
+// The route reads project, from, to and by, with limit and offset, and hands a reader the checked
+// Request, the viewer's Scope and a Recheck of it. A reader selects nothing the Scope does not name,
+// calls Recheck before each further read of the store and before it answers, and answers
+// ErrOutOfReach when the viewer lost the project, which the route turns into 404 PROJECT_NOT_FOUND
+// with no result. A figure that is not known is null beside an Unknown that says why, never 0.
+package activity
+
+import (
+	"context"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// By is the grouping of GET /api/v2/activity that the query key by names.
+type By string
+
+const (
+	// ByExperiment groups by experiment label: a row for each experiment of the project.
+	ByExperiment By = "experiment"
+	// ByIssue groups by issue: a row for each issue of the scope.
+	ByIssue By = "issue"
+)
+
+const (
+	// StateStuck is the value of state that selects the issues of the scope that are stuck.
+	StateStuck = "stuck"
+	// ViewTimeline is the value of view that answers the Timeline's rows.
+	ViewTimeline = "timeline"
+)
+
+// Request is the checked query of GET /api/v2/activity. Project, Window and By are always set.
+// With ByIssue, Root names the issue whose tree is the scope, or is empty for every issue of the
+// project, and State or View selects the reader: State StateStuck, or View ViewTimeline, never
+// both. With ByExperiment, Labels names at most two experiment labels and Include the parts of
+// each row that cost more to read. Limit and Offset page the rows.
+type Request struct {
+	Project string
+	Window  Window
+	By      By
+	Root    string
+	State   string
+	View    string
+	Labels  []string
+	Include []string
+	Limit   int
+	Offset  int
+}
+
+// Key names the reader of a Request: its grouping and its selector.
+type Key struct {
+	By    By
+	State string
+	View  string
+}
+
+// KeyOf is the Key of a Request.
+func KeyOf(request Request) Key {
+	return Key{By: request.By, State: request.State, View: request.View}
+}
+
+// Querier reads Dispatch's PostgreSQL: a pool, a connection or a transaction.
+type Querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// Read is what the route hands an IssueReader. Scope is the viewer's scope at the start of the
+// request, and Recheck reads it again with the viewer's current access. DB reads Dispatch's
+// PostgreSQL. Store is nil when the deployment sets no telemetry reader, and then every figure that
+// only the store gives is null beside an Unknown with ReasonNotConfigured. Now is the clock of the
+// request, the one cut every figure of the answer is read through.
+type Read struct {
+	Request Request
+	Scope   Scope
+	Recheck func(context.Context) (Scope, error)
+	DB      Querier
+	Store   Store
+	Now     time.Time
+}
+
+// IssueReader answers GET /api/v2/activity with by=issue for one Key. It answers the rows of the
+// requested page, Total over every row of the scope, and ErrOutOfReach when the viewer lost the
+// project during the read.
+type IssueReader func(ctx context.Context, read Read) (Page[IssueRow], error)
