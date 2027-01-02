@@ -51,7 +51,8 @@ func MovedTo(ctx context.Context, q store.Queryer, address string) (Moved, bool,
 
 // ItemMovedToSQL is the SQL of the canonical dispatch:// address of the item that the item of
 // kind and id became by a change of its kind, the last of a chain of such changes (item_moved_to),
-// where visible, given that item's kind and id as SQL, is true of it, and null otherwise.
+// where visible, given that item's kind and id as SQL, is true of it, and null otherwise. visible is
+// asked only of an item that changed kind, so a list of items that never changed reads nothing more.
 func ItemMovedToSQL(kind, id string, visible func(kindExpr, idExpr string) string) string {
 	return `(select case when moved.kind in ('` + KindRequirement + `', '` + KindCheck + `') then 'dispatch://' || moved.kind || '/' || moved.id
 		else 'dispatch://' || coalesce(
@@ -59,5 +60,5 @@ func ItemMovedToSQL(kind, id string, visible func(kindExpr, idExpr string) strin
 			(select c.issue_key from comments c where moved.kind = '` + KindComment + `' and c.id = ` + store.CastableUUID("moved.id") + `)
 		) || '/' || moved.kind || '/' || moved.id end
 		from public.item_moved_to(` + kind + `, ` + id + `) moved
-		where ` + visible("moved.kind", "moved.id") + `)`
+		where moved.kind is not null and ` + visible("moved.kind", "moved.id") + `)`
 }
