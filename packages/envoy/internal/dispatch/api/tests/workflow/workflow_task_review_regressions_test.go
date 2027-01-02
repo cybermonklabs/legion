@@ -1129,6 +1129,7 @@ func TestPublicPlanEventConcealsForeignPrivateArchitect(t *testing.T) {
 	selectionRecipients := map[string]string{
 		consumer.Issue.Key: core.LegionProjectOfForTest(consumer.Issue.Key),
 		source.Issue.Key:   core.LegionProjectOfForTest(source.Issue.Key),
+		holder.Issue.Key:   privateProject,
 	}
 	testserver.AssertTaskDependencyReceipts(t, tour, client.JS(), selection, selectionRecipients)
 	recordSubject := contracts.DispatchRecordSubject(core.LegionProjectOfForTest(source.Issue.Key), source.Issue.Key, model.PlanRecordedEventType)
