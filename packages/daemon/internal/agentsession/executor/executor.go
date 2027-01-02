@@ -170,6 +170,11 @@ type Executor struct {
 	namespaceNotice string
 	told            map[uuid.UUID]struct{}
 
+	// afterIdentityCheck, set only by a test, runs between the identity check that guards a
+	// kept attempt's write or removal and that file operation, the interval in which a
+	// replacement of the record directory is hardest to see.
+	afterIdentityCheck func()
+
 	directoryFallback sync.Once
 	// incarnationMu guards incarnation for credential, which work New starts in the background,
 	// the follower and the settle of a kept proof, may read before BindRegistration sets it.
@@ -1272,10 +1277,12 @@ func (e *Executor) Reconcile(ctx context.Context, r command.Reconcile) (command.
 // evidence appended here, so an incarnation whose processes could not be examined is reported as
 // still owing evidence rather than as ended.
 //
-// First it ends each call of the session whose record is gone but whose kept attempt carries the
-// proof that its gate stayed shut, also under a result the driver already wrote. That closes an
-// attempt's right only when the right was never consumed; a consumed right, which the stop waits
-// for, stays consumed. A call it cannot end is logged and stays owed.
+// First it checks that the request names an exact pending stop, and refuses one that does not
+// before it writes anything. Then it ends each call of the session whose record is gone but whose
+// kept attempt carries the proof that its gate stayed shut, also under a result the driver
+// already wrote. That closes an attempt's right only when the right was never consumed; a consumed
+// right, which the stop waits for, stays consumed. A call it cannot end is logged and stays owed.
+// When it ended one, it reads the stop again, since that can change what the stop waits for.
 func (e *Executor) EndProcesses(ctx context.Context, r command.EndProcesses) ([]command.IncarnationOutcome, error) {
 	if e.cfg.Activity != nil {
 		e.cfg.Activity(1)
@@ -1286,12 +1293,24 @@ func (e *Executor) EndProcesses(ctx context.Context, r command.EndProcesses) ([]
 		return nil, err
 	}
 	defer done()
+	status, err := e.pendingStop(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	settled := false
 	for _, call := range e.unrecordedProofs(r.Session) {
-		if _, err := e.settleKept(ctx, r.Session, call, e.newestEpoch(r.Session, 0)); err != nil {
+		ended, err := e.settleKept(ctx, r.Session, call, e.newestEpoch(r.Session, 0))
+		if err != nil {
 			e.cfg.Logf("executor: end %s/%s with its kept proof before the stop: %v", r.Session, call, err)
 		}
+		settled = settled || ended
 	}
-	return e.endProcesses(ctx, r)
+	if settled {
+		if status, err = e.pendingStop(ctx, r); err != nil {
+			return nil, err
+		}
+	}
+	return e.endProcesses(ctx, r, status)
 }
 
 // dropStarting removes a starting record whose toolwrap is gone. The proof that its kept attempt's

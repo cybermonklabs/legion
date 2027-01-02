@@ -16,28 +16,23 @@ import (
 )
 
 // endProcesses ends every process of a session's incarnation(s) for one stop request, and
-// appends the authenticated evidence that each owed incarnation's processes are gone.
+// appends the authenticated evidence that each owed incarnation's processes are gone. status is
+// the session's stop as pendingStop read it for r.
 //
 // Three rules shape it, and each is a refusal rather than a weaker answer:
 //
 //   - The request must name an exact pending stop. A request the log does not hold as pending is
-//     refused: evidence written against the wrong request settles a stop nobody asked for.
+//     refused, by pendingStop, before anything is written: evidence written against the wrong
+//     request settles a stop nobody asked for.
 //   - Emptiness is read only under the drain challenge the log issues, through the pinned
 //     descriptor, and the report echoes that challenge. A reading taken before the challenge, or
 //     for another instance, generation or request, can never be relabelled as this one.
 //   - An incarnation whose evidence this executor cannot collect is reported as owing it, never
 //     as settled. The outcomes are a progress report; only the durable evidence settles a stop.
-func (e *Executor) endProcesses(ctx context.Context, r command.EndProcesses) ([]command.IncarnationOutcome, error) {
+func (e *Executor) endProcesses(ctx context.Context, r command.EndProcesses, status sessionlog.StopStatus) ([]command.IncarnationOutcome, error) {
 	reporter, err := e.credential()
 	if err != nil {
 		return nil, err
-	}
-	status, err := e.cfg.Log.StopStatus(ctx, r.Session)
-	if err != nil {
-		return nil, fmt.Errorf("executor: read the session's stop: %w", err)
-	}
-	if !pendingAt(status, r.RequestSeq) {
-		return nil, fmt.Errorf("%w: request %d is not a pending stop of session %s", ErrStaleStop, r.RequestSeq, r.Session)
 	}
 	owed := owedHere(status, e.cfg.ID)
 	if len(owed) == 0 {
@@ -56,6 +51,19 @@ func (e *Executor) endProcesses(ctx context.Context, r command.EndProcesses) ([]
 		outcomes = append(outcomes, outcome)
 	}
 	return outcomes, nil
+}
+
+// pendingStop reads the session's stop and refuses a request that is not one of its pending
+// stops.
+func (e *Executor) pendingStop(ctx context.Context, r command.EndProcesses) (sessionlog.StopStatus, error) {
+	status, err := e.cfg.Log.StopStatus(ctx, r.Session)
+	if err != nil {
+		return sessionlog.StopStatus{}, fmt.Errorf("executor: read the session's stop: %w", err)
+	}
+	if !pendingAt(status, r.RequestSeq) {
+		return sessionlog.StopStatus{}, fmt.Errorf("%w: request %d is not a pending stop of session %s", ErrStaleStop, r.RequestSeq, r.Session)
+	}
+	return status, nil
 }
 
 // endOne ends and reports one incarnation's processes.

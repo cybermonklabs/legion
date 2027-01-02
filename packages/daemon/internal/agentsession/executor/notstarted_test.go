@@ -680,6 +680,70 @@ func TestALostRecordDirectoryKeepsTheSuccessorsAttempt(t *testing.T) {
 	}
 }
 
+// The identity check finds a record directory replaced before it, but the directory can also be
+// replaced after the check passes, before the file operation it guards. Here the replacement
+// happens at exactly that point, once for a keep and once for a drop: the path then names a
+// successor's directory, which holds a kept attempt of the same call. The successor's attempt
+// stays byte for byte, and the keep or the drop lands in this executor's own directory, now moved
+// aside, because both work beneath the directory descriptor this executor holds.
+func TestAKeptAttemptChangesOnlyTheHeldDirectoryWhenThePathIsReplacedAfterTheCheck(t *testing.T) {
+	t.Parallel()
+	for _, op := range []string{"keep", "drop"} {
+		t.Run(op, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			const call = "replaced-after-check"
+			if err := os.MkdirAll(sessionDir(r.dir, r.sid), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			mine := callAttempt{Dir: r.work, Attempt: uuid.New(), Launcher: uuid.New()}
+			if op == "drop" {
+				if err := r.e.keepAttempt(r.sid, call, mine); err != nil {
+					t.Fatal(err)
+				}
+			}
+			successor, err := json.Marshal(callAttempt{Dir: r.work, Attempt: uuid.New(), Launcher: uuid.New()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			replaced := 0
+			var replaceErr error
+			r.e.afterIdentityCheck = func() {
+				if replaced++; replaced == 1 {
+					replaceErr = replaceRecordDir(r.dir, r.sid, call, successor)
+				}
+			}
+			switch op {
+			case "keep":
+				if err := r.e.keepAttempt(r.sid, call, mine); err != nil {
+					t.Fatalf("the keep after the replacement answered %v; want it kept in the held directory", err)
+				}
+			case "drop":
+				r.e.dropAttempt(r.sid, call)
+			}
+			r.e.afterIdentityCheck = nil
+			if replaced != 1 || replaceErr != nil {
+				t.Fatalf("the directory was replaced %d times after the identity check (%v); want once", replaced, replaceErr)
+			}
+			if got, err := os.ReadFile(attemptPath(r.dir, r.sid, call)); err != nil || string(got) != string(successor) {
+				t.Fatalf("the successor's kept attempt reads %q (%v) after the %s; want %q, unchanged", got, err, op, successor)
+			}
+			own, err := os.ReadFile(attemptPath(r.dir+".lost", r.sid, call))
+			switch op {
+			case "keep":
+				want, marshalErr := json.Marshal(mine)
+				if marshalErr != nil || err != nil || string(own) != string(want) {
+					t.Fatalf("the held directory keeps %q (%v); want this executor's attempt %q", own, err, want)
+				}
+			case "drop":
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("the held directory still keeps %q (%v); want this executor's attempt forgotten", own, err)
+				}
+			}
+		})
+	}
+}
+
 // replaceRecordDir moves the record directory dir away and puts a successor's in its place. The
 // successor's holds attempt as call's kept attempt, and a directory where call's log is opened, so
 // a start of call through the old executor fails before anything is cloned.
