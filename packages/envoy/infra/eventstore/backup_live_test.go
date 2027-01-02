@@ -3,6 +3,7 @@
 package eventstore_test
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -26,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/infra/eventstore"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest/storeshape"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -238,8 +238,14 @@ func restoreFixture(t *testing.T, s *server, fixture string) {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(fixture, "startup.json"))
 	require.NoError(t, err)
-	var boot telemetrytest.FixtureStartup
-	require.NoError(t, json.Unmarshal(data, &boot))
+	var boot struct {
+		Roles, Grants, Refresh    []string
+		Versions, TimelineChanges string
+		Rows                      []json.RawMessage
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	require.NoError(t, decoder.Decode(&boot))
 	require.Empty(t, boot.Rows, "//bazel/clickhouse:state_migrated holds no rows of a fill")
 	started := time.Now()
 	for _, statement := range boot.Roles {

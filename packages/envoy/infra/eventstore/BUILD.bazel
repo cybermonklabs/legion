@@ -38,7 +38,6 @@ go_test(
         "//packages/envoy/eventstoreaccess",
         "//packages/envoy/infra/core",
         "//packages/envoy/internal/dispatch/telemetry",
-        "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest/storeshape",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
