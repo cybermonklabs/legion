@@ -75,14 +75,6 @@
         "role_prompt": null
       }
     ],
-    "changed": [
-      "issue",
-      "generation",
-      "source",
-      "artifact_id",
-      "version",
-      "plan_group",
-      "tasks"
-    ]
+    "changed": ["issue", "generation", "source", "artifact_id", "version", "plan_group", "tasks"]
   }
 }

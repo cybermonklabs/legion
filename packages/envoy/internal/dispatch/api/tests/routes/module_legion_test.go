@@ -41,6 +41,7 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/issues/{key}/tasks/{task}/take":            {postCall: noObject},
 	"POST /api/v2/issues/{key}/workflow/prepared-pull-check": {postCall: noObject},
 	"POST /api/v2/issues/{key}/handoffs":                     {postCall: noObject},
+	"POST /api/internal/issues/{key}/tasks/{task}/take":      {postCall: noObject},
 })
 
 var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{

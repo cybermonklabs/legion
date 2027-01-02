@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -105,13 +106,13 @@ const issueRoleHolderSetStatement = `
 
 // ReadIssueRoleHolderSet reads the stored set of issueKey's role holders, and says whether the
 // issue exists.
-func ReadIssueRoleHolderSet(ctx context.Context, q core.Queryer, issueKey string) (IssueRoleHolderSet, bool, error) {
+func ReadIssueRoleHolderSet(ctx context.Context, q store.Queryer, issueKey string) (IssueRoleHolderSet, bool, error) {
 	set, _, found, err := ReadIssueRoleHolderSetRevised(ctx, q, issueKey)
 	return set, found, err
 }
 
 // ReadIssueRoleHolderSetRevised is ReadIssueRoleHolderSet with the revision of the set's fold.
-func ReadIssueRoleHolderSetRevised(ctx context.Context, q core.Queryer, issueKey string) (IssueRoleHolderSet, int64, bool, error) {
+func ReadIssueRoleHolderSetRevised(ctx context.Context, q store.Queryer, issueKey string) (IssueRoleHolderSet, int64, bool, error) {
 	rows, err := q.Query(ctx, issueRoleHolderSetStatement, issueKey, legionclaim.Roles)
 	if err != nil {
 		return IssueRoleHolderSet{}, 0, false, err

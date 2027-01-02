@@ -8,6 +8,7 @@ import (
 
 var _ = apitest.AppendRows(&CallerDaemonMounts, "callerDaemonMounts", apitest.Itself, []string{
 	"POST /api/v2/issues/{key}/role-failures",
+	"PUT /api/internal/issues/{key}/role-holders",
 	"PUT /api/v2/issues/{key}/role-holder-session-set",
 	"PUT /api/v2/issues/{key}/role-holder-set",
 })

@@ -9,11 +9,13 @@ import (
 	"context"
 	"mime"
 	"net/http"
+	"net/url"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -28,16 +30,22 @@ func NewRequest(server *core.Server, r *http.Request, own ...OwnWriter) *routing
 		Callers: callersOf(server, r), ErrorWriter: writers.write,
 		DropAnswer: func() { core.DropKeyedAnswer(r.Context()) },
 		LeaveOut:   func(members ...string) { asof.LeaveOut(r.Context(), members...) },
+		OpenPage: func(own func(url.Values) bool, order keyset.Order, limit int) (*keyset.Page, error) {
+			return core.OpenPage(r, own, order, limit)
+		},
 	}
 	value.Refused = func(refusal *routing.Problem) { note(value.Writer(), r, refusal) }
 	value.Problem = func(ctx context.Context, operation string, err error) *routing.Problem {
 		return writers.problem(value.Writer(), r.WithContext(core.WithErrorSite(ctx, operation)), err)
 	}
+	if route, mounted := core.MountedRoute(r.Context()); mounted {
+		value.DryRun = route.ServesDryRuns()
+	}
 	decoded, ok := core.DecodedV2(r)
 	if !ok {
 		return value
 	}
-	value.Query, value.Values, value.File = decoded.Query, decoded.Values, decoded.File
+	value.Query, value.Values, value.Page, value.File = decoded.Query, decoded.Values, decoded.Page, decoded.File
 	if decoded.BodyRead {
 		value.Body, value.Members, value.Raw = decoded.Body, decoded.Members, decoded.Raw
 		value.MediaType, _, _ = mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -76,7 +84,6 @@ func callersOf(server *core.Server, r *http.Request) routing.Callers {
 		}
 		return server.ViewerAt(ctx, caller)
 	}
-	callers.Project = func() (any, error) { return server.CallerProject(r) }
 	return callers
 }
 

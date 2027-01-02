@@ -20,7 +20,7 @@ func TestAWriteCountsOnceAtTwoAddressesThatShareTheirKeys(t *testing.T) {
 	t.Parallel()
 	forPrograms := func(shared string) routing.Policy {
 		return routing.Policy{
-			Versions: routing.OnlyInternal, Internal: routing.InternalAddress{Programs: []routing.Program{routing.LegionDaemon}}, SharedKeysOf: shared,
+			Versions: routing.OnlyInternal, Programs: []routing.Program{routing.LegionDaemon}, SharedKeysOf: shared,
 		}
 	}
 	served := openRemarks(t)
