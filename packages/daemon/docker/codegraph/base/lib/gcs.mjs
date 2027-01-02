@@ -90,10 +90,12 @@ function gcloudToken() {
   });
 }
 
-// The default token source: the metadata server, then gcloud, cached until a minute before it expires.
+// The default token source: CODEGRAPH_BASES_ACCESS_TOKEN (a gate step hands its workflow identity's token to the
+// consumer image it runs), else the metadata server, then gcloud, cached until a minute before it expires.
 export function defaultTokenSource(env = process.env) {
   let cached = null;
   return async () => {
+    if (env.CODEGRAPH_BASES_ACCESS_TOKEN) return env.CODEGRAPH_BASES_ACCESS_TOKEN;
     if (cached && cached.until > Date.now()) return cached.token;
     const meta = await metadataTokenWithExpiry(env);
     if (meta) {

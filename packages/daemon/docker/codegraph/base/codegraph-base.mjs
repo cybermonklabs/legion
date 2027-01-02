@@ -115,6 +115,13 @@ const COMMANDS = {
   "gc-loop": async (args, env) => (await import("./lib/gc.mjs")).main(["gc-loop", ...args], env),
   "store-state": async (args, env) =>
     (await import("./lib/gc.mjs")).main(["store-state", ...args], env),
+  // INFRA-6812 f3: the engine gate (R12), withdrawal (R20) and the consumer count by engine (R32).
+  engine: async (args, env) => (await import("./lib/gate.mjs")).engineMain(args, env),
+  gate: lazy("./lib/gate.mjs"),
+  withdraw: lazy("./lib/withdraw.mjs"),
+  marks: async (args, env) => (await import("./lib/read.mjs")).marksMain(args, env),
+  read: lazy("./lib/read.mjs"),
+  "count-engines": lazy("./lib/count-engines.mjs"),
 };
 
 async function main() {
