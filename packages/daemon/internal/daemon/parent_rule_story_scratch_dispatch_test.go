@@ -17,7 +17,7 @@ import (
 type ruleTrees struct{ a, b, c, p, q, r, n, m, k, v, w, g, h, s, t, s2, t2 string }
 
 func (tr ruleTrees) keys() []string {
-	return []string{tr.a, tr.b, tr.c, tr.p, tr.q, tr.r, tr.n, tr.m, tr.k, tr.v, tr.w, tr.g, tr.h, tr.s, tr.t, tr.s2, tr.t2}
+	return []string{tr.c, tr.b, tr.a, tr.p, tr.q, tr.r, tr.n, tr.m, tr.k, tr.v, tr.w, tr.g, tr.h, tr.s, tr.t, tr.s2, tr.t2}
 }
 
 func (tr ruleTrees) planted(held bool) map[string]treeWant {
@@ -216,12 +216,11 @@ func TestTheParentStatusRuleHoldsForEachWriterOverEachTreeAndClosesAReopenedTree
 	t.Parallel()
 	s := newTreeStory(t, "LEGION", "OTHR", scratchDispatchOptions{github: blockersGitHubWithDelivery(t, true)})
 	dispatchCall(t, s.board.base, http.MethodPatch, "/api/v2/projects/"+s.unlisted, map[string]any{"proven_sessions": true}, nil)
-	dispatchCall(t, s.board.base, http.MethodPatch, "/api/v2/projects/"+s.listed, map[string]any{"default_repository": "acme/widgets"}, nil)
+	dispatchCall(t, s.board.base, http.MethodPatch, "/api/v2/projects/"+s.listed, map[string]any{"default_repository": "acme/widgets", "proven_sessions": true}, nil)
 	s.list(s.listed)
 	writers := []treeWriter{asThePerson, asTheController}
 	const writes = 12
 	copies := s.plantRuleCopies(len(writers)*writes+3, false)
-	held := s.plantRuleCopies(len(writers), true)
 	next := func() ruleTrees {
 		tr := copies[0]
 		copies = copies[1:]
@@ -298,8 +297,7 @@ func TestTheParentStatusRuleHoldsForEachWriterOverEachTreeAndClosesAReopenedTree
 		}
 		s.requireTrees("write 5 as the "+string(writer), tr, want)
 
-		tr = held[0]
-		held = held[1:]
+		tr = s.plantRuleCopies(1, true)[0]
 		s.requireTrees("the fixture of write 6", tr, tr.planted(true))
 		_, status, answer = send(writer, http.MethodPatch, "/api/v2/issues/"+tr.q, map[string]any{"status": "backlog"})
 		want = tr.planted(true)
