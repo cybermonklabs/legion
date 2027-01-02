@@ -1464,15 +1464,16 @@ func startScratchDispatchWithNATS(t *testing.T, natsURL string) (string, string)
 var createsStaged = []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1"}
 
 type scratchDispatchOptions struct {
-	natsURL      string
-	natsSetupURL string
-	root         string
-	binary       string
-	database     string
-	log          io.Writer
-	env          []string
-	github       string
-	addressed    func(base string) []string
+	natsURL              string
+	natsSetupURL         string
+	root                 string
+	binary               string
+	database             string
+	log                  io.Writer
+	env                  []string
+	github               string
+	addressed            func(base string) []string
+	acceptOwnProofOrigin bool
 }
 
 type scratchDispatch struct {
@@ -1539,9 +1540,10 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 	if err := os.MkdirAll(d.home, 0o700); err != nil {
 		t.Fatalf("create scratch Dispatch home: %v", err)
 	}
+	if options.addressed != nil || options.acceptOwnProofOrigin {
+		d.reservePort()
+	}
 	if options.addressed != nil {
-		d.socket, d.port = ownPort(t)
-		d.base = fmt.Sprintf("http://127.0.0.1:%d", d.port)
 		d.env = append(d.env, options.addressed(d.base)...)
 	}
 	if d.natsURL != "" {
@@ -1553,6 +1555,9 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 			t.Fatalf("provision scratch Dispatch's bus: %v", err)
 		}
 		readRateLaneAt(t, cmp.Or(options.natsSetupURL, d.natsURL))
+	}
+	if options.acceptOwnProofOrigin {
+		d.addProofOrigin(d.base)
 	}
 	t.Cleanup(func() { d.stop() })
 	d.start()
@@ -1573,12 +1578,16 @@ func readRateLaneAt(t *testing.T, natsURL string) {
 	readRateLane(t, js)
 }
 
+func (d *scratchDispatch) reservePort() {
+	d.socket, d.port = ownPort(d.t)
+	d.base = fmt.Sprintf("http://127.0.0.1:%d", d.port)
+}
+
 func (d *scratchDispatch) start() {
 	t := d.t
 	t.Helper()
 	if d.socket == nil {
-		d.socket, d.port = ownPort(t)
-		d.base = fmt.Sprintf("http://127.0.0.1:%d", d.port)
+		d.reservePort()
 	}
 	fd := int(d.socket.Fd())
 	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1); err != nil {
@@ -1745,10 +1754,14 @@ func (d *scratchDispatch) stop() bool {
 	return clean
 }
 
-func (d *scratchDispatch) acceptProofsAt(origin string) {
-	d.t.Helper()
+func (d *scratchDispatch) addProofOrigin(origin string) {
 	d.proofOrigins = append(d.proofOrigins, origin)
 	d.env = append(d.env, "DISPATCH_PROOF_ORIGINS="+strings.Join(d.proofOrigins, ","))
+}
+
+func (d *scratchDispatch) acceptProofsAt(origin string) {
+	d.t.Helper()
+	d.addProofOrigin(origin)
 	d.stop()
 	d.start()
 }

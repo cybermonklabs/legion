@@ -292,9 +292,10 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 
 	root := proofCheckoutRoot(t)
 	r.dispatch = startHandoffDispatchOn(t, scratchDispatchOptions{
-		root:     root,
-		binary:   os.Getenv(lateCompletionDispatchBinary),
-		database: os.Getenv(lateCompletionDispatchClone),
+		root:                 root,
+		binary:               os.Getenv(lateCompletionDispatchBinary),
+		database:             os.Getenv(lateCompletionDispatchClone),
+		acceptOwnProofOrigin: true,
 	})
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)

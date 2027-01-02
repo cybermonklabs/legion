@@ -527,12 +527,20 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, turn taskImportTu
 	if recoveredAttempt.Report == nil || recoveredAttempt.Report.ID != kept.ID || len(r.dispatch.handoffs(r.key)) != 1 {
 		t.Fatal("the next boot lost or replaced the original report")
 	}
+	var daemonDatabase, dispatchDatabase string
+	if err := r.st.Pool().QueryRow(t.Context(), "select current_database()").Scan(&daemonDatabase); err != nil {
+		t.Fatalf("read the retained daemon database name: %v", err)
+	}
+	if err := provider.QueryRow(t.Context(), "select current_database()").Scan(&dispatchDatabase); err != nil {
+		t.Fatalf("read the retained Dispatch database name: %v", err)
+	}
 	evidence := map[string]any{"writer": input.Server.Commit, "candidate": input.Client.Commit,
 		"attempt": run, "session": original.Session, "launch": kept.Launch, "receipt": kept.ID, "commit": kept.Commit,
 		"boots": h.bootCount, "pause": standing.ID, "workspace": originalWorkspace, "checkoutHead": checkoutHead,
 		"launchPlacement": wantPlacement, "killedDaemons": []int{firstDaemon, secondDaemon, reportDaemon},
 		"writerDispatch": oldDigest, "candidateDispatch": newDigest}
 	evidence["staleLocalHead"], evidence["synchronizeHead"] = earlierHead, r.head
+	evidence["daemonDatabase"], evidence["dispatchDatabase"] = daemonDatabase, dispatchDatabase
 	writeTaskImportEvidence(t, out, "task-import-retained.json", evidence)
 	evidence["complete"] = true
 	writeTaskImportEvidence(t, out, "task-import-complete.json", evidence)

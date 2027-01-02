@@ -136,10 +136,13 @@ cleanup() {
 }
 
 live_daemon_proof() {
-  local slug=$2 test_name=$3 timeout=${5:-20m} handed=${6:-} stamp=${7:-} nats_bin missing
+  local slug=$2 test_name=$3 timeout=${5:-20m} handed=${6:-} stamp=${7:-} reusable=${8:-} nats_bin missing
   if [ -n "${LEGION_E2E_DRIVER:-}" ]; then
     [ -n "$handed" ] || handed=$(runfile "$LEGION_E2E_DRIVER")
     export LEGION_E2E_CHECKOUT_ROOT="${LEGION_E2E_CHECKOUT_ROOT:-$root}"
+  fi
+  if [ -z "$handed" ] && [ -n "$reusable" ] && [ -x "$reusable" ]; then
+    handed=$reusable
   fi
   proof_label=$1
   evidence=${4:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug-evidence.XXXXXXXX")}
@@ -170,6 +173,10 @@ live_daemon_proof() {
   begin driver
   if [ -z "$handed" ]; then
     build_daemon_driver "$driver" "$stamp" || fail "the driver did not build"
+    if [ -n "$reusable" ]; then
+      mv -- "$driver" "$reusable" || fail "the driver could not be saved for the next case"
+      driver=$reusable
+    fi
     if [ -n "$stamp" ]; then
       note "built $(basename "$driver") from $root/packages/daemon with -tags e2e and the merge order $stamp"
     else

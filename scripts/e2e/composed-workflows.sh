@@ -275,6 +275,10 @@ if [[ -n "$upgrade_case" ]]; then
       fi
       # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
       . "$root/scripts/e2e/lib/live-daemon-proof.sh"
+      reusable_driver=''
+      if ((${#import_tests[@]} > 1)) && [[ -z "${LEGION_E2E_DRIVER:-}" ]]; then
+        reusable_driver=$scratch/$release-proof.test
+      fi
       release_status=0
       set +e
       for i in "${!import_tests[@]}"; do
@@ -283,7 +287,7 @@ if [[ -n "$upgrade_case" ]]; then
           set -e
           (
             composed_report "$test_name"
-            live_daemon_proof "$release task workflow upgrade" upgrade "$test_name" "$import_evidence" 30m '' "$stamp"
+            live_daemon_proof "$release task workflow upgrade" upgrade "$test_name" "$import_evidence" 30m '' "$stamp" "$reusable_driver"
           )
           grep -Fq "release-owned seed ref=$release commit=$TWO_TREE_EXPECT_SERVER_COMMIT" "$import_evidence/proof.log" ||
             refuse_input "$test_name did not take its fixture from the released $release writer"
