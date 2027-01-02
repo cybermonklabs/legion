@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -707,23 +708,34 @@ func searchAnswersMainsRowsOnTheOneKeywordList(t *testing.T, fixture searchResul
 		filter := filters[key.filter]
 		parameters := parametersOf(key.project, key.filter)
 		live := statement.selectText(searchkit.SearchKindsStatementsOfForTest((*searchkit.SearchParametersKindsForTest(&parameters)), oneList))
+		// Read here and not in a case: the parallel cases start once this loop has ended, and a meaning
+		// reference locks embeddings against every other reader (readMeaningReferences).
+		original := reference(t, key)
+		var reading sync.Mutex
 		var added []string
 		var addedRead bool
+		addedOf := func(t *testing.T) []string {
+			t.Helper()
+			reading.Lock()
+			defer reading.Unlock()
+			if !addedRead {
+				whole := parameters
+				(*searchkit.SearchParametersLimitForTest(&whole)) = 1 << 20
+				reachable := apitest.ReadStatementAnswer(t, ctx, fixture.database, live,
+					testserver.Bm25ReadAnswered(t, ctx, fixture.database, whole, bind(whole)), settings)
+				requireWholeAnswer(t, reachable)
+				added = re9AddedIssues(t, ctx, fixture.database, reachable.Items, original.Items, (*searchkit.SearchParametersTextForTest(&parameters)))
+				addedRead = true
+			}
+			return added
+		}
 		for _, offset := range offsetsOf(filter) {
 			t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
+				t.Parallel()
 				page := parameters
 				(*searchkit.SearchParametersOffsetForTest(&page)) = offset
 				arguments := testserver.Bm25ReadAnswered(t, ctx, fixture.database, page, bind(page))
-				original := reference(t, key)
-				if !addedRead {
-					whole := parameters
-					(*searchkit.SearchParametersLimitForTest(&whole)) = 1 << 20
-					reachable := apitest.ReadStatementAnswer(t, ctx, fixture.database, live,
-						testserver.Bm25ReadAnswered(t, ctx, fixture.database, whole, bind(whole)), settings)
-					requireWholeAnswer(t, reachable)
-					added = re9AddedIssues(t, ctx, fixture.database, reachable.Items, original.Items, (*searchkit.SearchParametersTextForTest(&parameters)))
-					addedRead = true
-				}
+				added := addedOf(t)
 				want := original.Page(offset, (*searchkit.SearchParametersLimitForTest(&page)))
 				if !statement.meaning && *searchkit.SearchParametersKindsForTest(&page) == 0 && testserver.SearchPathOf(t, fixture.database, page) == searchkit.SearchBM25WideForTest {
 					want.Reachable = min(want.Total, searchkit.SearchKeywordListRows)
