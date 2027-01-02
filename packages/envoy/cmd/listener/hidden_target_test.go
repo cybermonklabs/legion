@@ -231,13 +231,21 @@ func TestAHiddenTargetIsAnsweredAsAMissingOne(t *testing.T) {
 	noList := func(_ *testing.T, h *hiddenTargetRig) { h.offset.Store(int64(privateProjectsStale + time.Minute)) }
 	movesUnanswered := func(_ *testing.T, h *hiddenTargetRig) { h.moves.reads.fail.Store(true) }
 	damagedMove := func(t *testing.T, h *hiddenTargetRig) { h.moves.damage(t, hiddenOnNewPath) }
+	moved := func(t *testing.T, h *hiddenTargetRig) {
+		h.moves.put(t, hiddenOnNewPath, moveEnded(native.SideNative, false))
+	}
+	moveRead := func(t *testing.T, h *hiddenTargetRig) {
+		h.moves.delivery.askSide(testwait.Context(t), hiddenOnNewPath, nil)
+	}
+	absenceUnproven := func(_ *testing.T, h *hiddenTargetRig) { h.moves.reads.unlisted.Store(true) }
 	lookedAtMoves := func(t *testing.T, h *hiddenTargetRig) {
 		h.moves.put(t, hiddenStopped, moveEnded(native.SideLegacy, true))
 		h.putListEntry(t, hiddenStopped, "PRIV", func(list *listentry.List) { list.Ended, list.LeftBy = "move", new(uint64(9)) })
 		h.moves.look(t)
 	}
 	const unreadableMove, movesSeen, movesSeenThenLost = "a record of moves that does not decode", "every record of moves seen", "every record of moves seen, and then no answer"
-	readsApart := map[string][]string{unreadableMove: {hiddenOnNewPath}, movesSeen: {hiddenOnNewPath, hiddenStopped}, movesSeenThenLost: {hiddenOnNewPath, hiddenStopped}}
+	const onlyFound, onlyFoundAfterARead = "no answer that a session has no record of moves", "no answer that a session has no record of moves, after a read of the one that stands"
+	readsApart := map[string][]string{onlyFound: {hiddenOnNewPath}, onlyFoundAfterARead: {hiddenOnNewPath}, unreadableMove: {hiddenOnNewPath}, movesSeen: {hiddenOnNewPath, hiddenStopped}, movesSeenThenLost: {hiddenOnNewPath, hiddenStopped}}
 	type fault = func(*testing.T, *hiddenTargetRig)
 	for _, state := range []struct {
 		name   string
@@ -278,6 +286,8 @@ func TestAHiddenTargetIsAnsweredAsAMissingOne(t *testing.T) {
 		{"the log without an answer", []fault{func(t *testing.T, h *hiddenTargetRig) { h.losesTheLog(t) }}, false,
 			statuses{send: 503, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 503}},
 		{"the records of moves without an answer", []fault{movesUnanswered}, false, statuses{send: 503, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 503}},
+		{onlyFound, []fault{moved, absenceUnproven}, false, statuses{send: 503, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 503}},
+		{onlyFoundAfterARead, []fault{moved, moveRead, absenceUnproven}, false, statuses{send: 503, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 503}},
 		{unreadableMove, []fault{damagedMove}, false, statuses{send: 404, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
 		{movesSeen, []fault{damagedMove, lookedAtMoves}, false, statuses{send: 404, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
 		{movesSeenThenLost, []fault{damagedMove, lookedAtMoves, movesUnanswered}, false, statuses{send: 404, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},

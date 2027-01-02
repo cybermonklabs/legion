@@ -46,13 +46,14 @@ type moveReads struct {
 	bus.Requester
 	asked    atomic.Int64
 	fail     atomic.Bool
+	unlisted atomic.Bool
 	wait     atomic.Pointer[func(context.Context)]
 	answered atomic.Pointer[func()]
 }
 
 func (r *moveReads) RequestWithContext(ctx context.Context, subject string, data []byte) (*natsgo.Msg, error) {
 	r.asked.Add(1)
-	if r.fail.Load() {
+	if r.fail.Load() || r.unlisted.Load() && strings.Contains(subject, ".STREAM.INFO.") {
 		return nil, errors.New("no answer")
 	}
 	if wait := r.wait.Load(); wait != nil {

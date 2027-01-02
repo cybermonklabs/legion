@@ -140,6 +140,7 @@ func TestATaskSubagentOfAnAgentOnTheNewPathSendsAndIsReached(t *testing.T) {
 		back, leavesAgain   = "ses_back", "ses_back_and_moving_again"
 		unseen              = "ses_moving_back_unseen"
 		arrived, lingering  = "ses_arrived_again_unseen", "ses_back_with_a_list"
+		refused             = "ses_refused_back_unseen"
 	)
 	relay := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	records := followMoves(t, relay.sessionConsumerRig)
@@ -158,7 +159,9 @@ func TestATaskSubagentOfAnAgentOnTheNewPathSendsAndIsReached(t *testing.T) {
 		records.put(t, parent, moveOpen)
 	}
 	goesBack := func(r *native.Transfer) { r.To = native.SideLegacy }
-	records.put(t, returning, goesBack)
+	for _, parent := range []string{returning, refused} {
+		records.put(t, parent, goesBack)
+	}
 	movesAgain := func(r *native.Transfer) {
 		r.Change = &native.TransferChange{TransferID: strings.Repeat("e", 32), Place: 2, Link: strings.Repeat("d", 64), At: r.OpenedAt, Side: native.SideLegacy}
 		r.Change.Start = &native.TransferStart{Seq: 41, Source: native.StartSourceNewSide, Log: r.Log, Topics: []string{otherTopic}, Back: &native.TransferBack{EndOwed: &native.TransferEndOwed{Stay: 1}}}
@@ -172,7 +175,11 @@ func TestATaskSubagentOfAnAgentOnTheNewPathSendsAndIsReached(t *testing.T) {
 	records.look(t)
 	records.put(t, unseen, goesBack)
 	records.put(t, arrived, moveEnded(native.SideNative, false))
-	for _, parent := range []string{moved, began, registered, successor, continued, stopped, returning, leavesAgain, unseen, arrived, lingering} {
+	records.put(t, refused, func(r *native.Transfer) {
+		moveEnded(native.SideNative, false)(r)
+		r.To, r.Change.TransferID = native.SideLegacy, strings.Repeat("e", 32)
+	})
+	for _, parent := range []string{moved, began, registered, successor, continued, stopped, returning, leavesAgain, unseen, arrived, lingering, refused} {
 		rig.putListEntry(t, parent, "INFRA", nil)
 	}
 	for before, after := range map[string]string{replaced: successor, cleared: continued} {
@@ -192,7 +199,7 @@ func TestATaskSubagentOfAnAgentOnTheNewPathSendsAndIsReached(t *testing.T) {
 		}
 		startSessionStandIn(t, rig.url, parent, answerDone)
 	}
-	for _, sessionID := range []string{moved, began, registered, successor, movedAgain, arrived} {
+	for _, sessionID := range []string{moved, began, registered, successor, movedAgain, arrived, refused} {
 		if _, err := presence.Write(testwait.Context(t), rig.harness.client.Conn, sessionID, native.Presence{SessionID: sessionID, ClientInstanceID: "process-1"}); err != nil {
 			t.Fatalf("write the presence of %s: %v", sessionID, err)
 		}
@@ -291,8 +298,8 @@ func TestATaskSubagentOfAnAgentOnTheNewPathSendsAndIsReached(t *testing.T) {
 	}
 
 	const settled = "while the listener can read who runs"
-	requireSends(settled, moved, began, registered, arrived)
-	for _, parent := range []string{moved, began, registered, arrived} {
+	requireSends(settled, moved, began, registered, arrived, refused)
+	for _, parent := range []string{moved, began, registered, arrived, refused} {
 		requireStored(settled, parent, sessionStateConnected, session.Live, parent, 0)
 		requireRefused(settled, peer, taskSubagentOf(parent), moved, http.StatusForbidden)
 	}
