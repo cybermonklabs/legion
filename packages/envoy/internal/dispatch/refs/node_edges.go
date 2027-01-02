@@ -8,11 +8,10 @@ import (
 )
 
 func nodeEdges(end, kind, id string) string {
-	address := id
+	view := `graph_edges g where g.from_kind = '` + kind + `' and g.from_id = ` + id
 	if end == "to" {
-		address = `(select ` + id + `::text)`
+		view = `graph_edges g where ` + movedPostEnds("g", kind, `(select `+id+`::text)`)
 	}
-	view := `graph_edges g where g.` + end + `_kind = '` + kind + `' and g.` + end + `_id = ` + address
 	replaced, arms := keyedEdges(end, kind, id)
 	if len(arms) == 0 {
 		return view
@@ -32,9 +31,9 @@ func keyedEdges(end, kind, id string) (replaced string, arms []string) {
 	if end == "to" {
 		key, address = `(select `+key+`)`, `(select `+id+`::text)`
 	}
-	naming := func(from, table, relation, column string) string {
-		return `select '` + from + `', x.id::text, '` + relation + `', '` + kind + `', x.` + column + `::text, x.created_at, null, null
-			from ` + table + ` x where x.` + column + ` = ` + key
+	naming := func(relation, column string) string {
+		return `select 'comment', x.id::text, '` + relation + `', '` + kind + `', x.` + column + `::text, x.created_at, null, null
+			from comments x where x.` + column + ` = ` + key
 	}
 	blocksOf := func(item ItemKind) string {
 		tables, _ := item.tables()
@@ -64,15 +63,6 @@ func keyedEdges(end, kind, id string) (replaced string, arms []string) {
 			) named (kind, to_kind, to_id)
 			where x.id = ` + key + ` and named.to_id is not null`,
 		}
-	case "from message":
-		return `g.kind = 'replies_to'`, []string{
-			`select 'message', x.id::text, 'replies_to', named.to_kind, named.to_id, x.created_at, null, null
-			from messages x cross join lateral (values
-				('message', x.in_reply_to::text),
-				('message_block', x.replies_to_block)
-			) named (to_kind, to_id)
-			where x.id = ` + key + ` and named.to_id is not null`,
-		}
 	case "from artifact":
 		return `g.kind = 'attached_to' or g.kind = 'part_of' and g.to_kind = 'issue'`, []string{
 			`select 'artifact', x.id::text, 'attached_to', 'issue', x.issue_key, x.created_at, null, null
@@ -100,19 +90,14 @@ func keyedEdges(end, kind, id string) (replaced string, arms []string) {
 		}
 	case "to ask":
 		return `g.from_kind = 'comment' and g.kind = 'replies_to' or g.from_kind = 'ask_block' and g.kind = 'part_of'`, []string{
-			naming("comment", "comments", "replies_to", "ask_id"),
+			naming("replies_to", "ask_id"),
 			blocksOf(ItemAsk),
 		}
 	case "to comment":
-		return `g.from_kind = 'comment' and g.kind in ('replies_to', 'answers') or g.from_kind = 'comment_block' and g.kind = 'part_of'`, []string{
-			naming("comment", "comments", "replies_to", "reply_to"),
-			naming("comment", "comments", "answers", "answers"),
+		return `g.to_kind = 'comment' and (g.from_kind = 'comment' and g.kind in ('replies_to', 'answers') or g.from_kind = 'comment_block' and g.kind = 'part_of')`, []string{
+			naming("replies_to", "reply_to"),
+			naming("answers", "answers"),
 			blocksOf(ItemComment),
-		}
-	case "to message":
-		return `g.from_kind = 'message' and g.kind = 'replies_to' or g.from_kind = 'message_block' and g.kind = 'part_of'`, []string{
-			naming("message", "messages", "replies_to", "in_reply_to"),
-			blocksOf(ItemMessage),
 		}
 	case "to component":
 		return `g.from_kind = 'component' and g.kind in ('part_of', 'depends_on', 'needs') or g.from_kind = 'issue' and g.kind = 'affects'`, []string{

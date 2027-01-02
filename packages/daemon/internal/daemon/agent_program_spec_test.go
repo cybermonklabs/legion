@@ -44,7 +44,11 @@ func TestTheSettingPutsTheProgramOfTheNewWayInTheSpecOfAWorkerItNames(t *testing
 		{name: "control: a role the setting does not name", role: claim.RoleReviewer, backend: runtime.BackendClaude},
 		{name: "control: the setting is empty", role: claim.RoleImplementer, backend: runtime.BackendClaude},
 		{name: "control: the setting is empty, on Oh My Pi", role: claim.RoleImplementer, backend: runtime.BackendOmp},
-		{name: "control: a named role on Codex, which the launcher does not run", role: claim.RoleImplementer, backend: runtime.BackendCodex, named: true},
+		{name: "the implementer the setting names, on Codex", role: claim.RoleImplementer, backend: runtime.BackendCodex, named: true,
+			want: shimwire.AgentProgramCodex},
+		{name: "the reviewer the setting names, on Codex", role: claim.RoleReviewer, backend: runtime.BackendCodex, named: true,
+			want: shimwire.AgentProgramCodex},
+		{name: "control: the setting is empty, on Codex", role: claim.RoleImplementer, backend: runtime.BackendCodex},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -65,7 +69,8 @@ func TestTheSettingPutsTheProgramOfTheNewWayInTheSpecOfAWorkerItNames(t *testing
 			if spec.AgentProgram != tc.want {
 				t.Errorf("the %s's spec names the agent program %q, want %q", tc.role, spec.AgentProgram, tc.want)
 			}
-			if _, given := spec.Secrets[runtime.ClaudeModelKeyCommandSecret]; given != (tc.backend == runtime.BackendClaude) {
+			takesKey := tc.backend == runtime.BackendClaude || tc.want == shimwire.AgentProgramCodex
+			if _, given := spec.Secrets[runtime.ClaudeModelKeyCommandSecret]; given != takesKey {
 				t.Errorf("the %s on %s is given the model key command: %t", tc.role, tc.backend, given)
 			}
 			text, err := runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: spec.Prompt.RolePromptPaths})
@@ -75,7 +80,7 @@ func TestTheSettingPutsTheProgramOfTheNewWayInTheSpecOfAWorkerItNames(t *testing
 			if commanded := strings.Contains(text, "run `dispatch task start` before you act"); commanded != (tc.want != "") {
 				t.Errorf("the start's role text tells it to get its task by command %t, want %t", commanded, tc.want != "")
 			}
-			if tc.want != "" && (strings.Contains(text, "mcp__legion__legion") || strings.Contains(text, "call `read_record` before you act")) {
+			if tc.want != "" && (strings.Contains(text, "`legion` tool") || strings.Contains(text, "mcp__legion__legion") || strings.Contains(text, "call `read_record` before you act")) {
 				t.Error("the command agent's start still carries the old task-delivery instructions")
 			}
 		})
