@@ -25,6 +25,7 @@ Each fault has one patch under this directory. Both files use that patch.
   - TestComposedWorkflowReturnLifecycleLive checks it. It has the e2e build tag, and BUILD.bazel declares no target for it, so CI does not run it.
   - TestOwnerStepsClientLive checks it in its planned part. Its target is a proof test under scripts/e2e. That script runs bazel test when it runs outside Bazel, so I could not run it here. It may catch a daemon mutant in CI. I did not test this.
   - The patch for fault 2 is faults/v-attest/2.patch (taskAgentKey gives a returned attempt a fresh agent key). It applies, and the daemon package builds. The test label is //scripts:owner_steps_client_planned_test. On the build cluster the --sh mode, which can apply a patch, has no bazel or bazelisk, so the mutant could not run (logs/v-attest/2.mutant.log). The --bazel mode cannot apply a patch. No row uses 2.patch.
+- Fault 2 SHOWN on the build cluster: //scripts:owner_steps_client_planned_test (TestOwnerStepsClientLive, planned part) passes at 231843db and fails at owner_steps_client_live_test.go:303 ("a did not return to its own session with the finding") at a commit that is 231843db plus 2.patch. The target is a daemon_proof_test that runs scripts/e2e/owner-steps-client.sh; it takes no -test.run filter of its own.
 # v-attest and v-attest-combined, faults 9 to 18 (worker at2)
 The approved words of the negative control split, after the eight faults of the other worker, into
 ten clauses. Each of the ten has its own patch, its own failing assertion and a green clean run.
