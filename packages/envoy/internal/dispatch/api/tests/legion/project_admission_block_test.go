@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -50,7 +50,6 @@ func TestTheAdmissionBlockOfAProjectIsItsEntryInTheListOfToday(t *testing.T) {
 			return rig.Serve(request)
 		}
 	}
-	limited := []string{"a restricted member on the list of a project", "a restricted member on no list"}
 	answered := 0
 	for name, ask := range map[string]func(string) *httptest.ResponseRecorder{
 		"the owner": as(apitest.BrokerTestPerson), "a full member": as("mallory@example.com"), "nobody": as(""),
@@ -58,6 +57,9 @@ func TestTheAdmissionBlockOfAProjectIsItsEntryInTheListOfToday(t *testing.T) {
 		"a read-only token": by(readOnly), "the project's daemon": by(daemon), "a token of one project": by(apitest.ScopedToken),
 	} {
 		list := ask("/api/v2/legion/admission-blocks")
+		if strings.HasPrefix(name, "a restricted member") {
+			apitest.RequireRefused(t, list, http.StatusForbidden, apicode.RestrictedMember.Name())
+		}
 		blocks := map[string]json.RawMessage{}
 		if list.Code == http.StatusOK {
 			for _, entry := range apitest.DecodeBody[struct{ Projects []json.RawMessage }](t, list).Projects {
@@ -76,8 +78,6 @@ func TestTheAdmissionBlockOfAProjectIsItsEntryInTheListOfToday(t *testing.T) {
 				if now.Code != list.Code || apitest.GateRefusalOf(now).Code != apitest.GateRefusalOf(list).Code {
 					t.Errorf("%s reads the block of %s: %d %s, want the refusal of the list: %d %s", name, project, now.Code, now.Body.String(), list.Code, list.Body.String())
 				}
-			case slices.Contains(limited, name):
-				apitest.RequireRefused(t, now, http.StatusForbidden, apicode.RestrictedMember.Name())
 			case !held && project != "PLAIN":
 				apitest.RequireRefused(t, now, http.StatusNotFound, apicode.ProjectNotFound.Name())
 			case !held || project == "EMPTY":
