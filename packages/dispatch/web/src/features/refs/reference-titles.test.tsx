@@ -366,6 +366,64 @@ test("a reference whose target is missing reads as the words its author wrote", 
   }
 });
 
+const REQUIREMENT_NODE = "7c1e0000-0000-4000-8000-000000000006";
+
+test("a requirement outside its tree reads as its first line and opens its row on the issue's Conversation", async () => {
+  spies.push(
+    spyOn(api, "getReferenceTargets").mockImplementation((refs) =>
+      Promise.resolve({
+        targets: refs.map((ref) => ({
+          gone: false,
+          issue: "CORE-1",
+          kind: "requirement",
+          name: "Writes keep their order.",
+          ref,
+        })),
+      })
+    )
+  );
+  const written = `dispatch://requirement/${REQUIREMENT_NODE}`;
+  const view = render(
+    withQueries(freshClient(), <MarkdownBody taskComments={WHOLE_TEXT} markdown={`see ${written}`} />)
+  );
+
+  try {
+    const link = await within(view.container).findByRole("link", {
+      name: "Writes keep their order.",
+    });
+    await waitFor(() =>
+      expect(link.getAttribute("href")).toBe(
+        `/issues/CORE-1/conversation?conversation=tree&row=requirement%2F${REQUIREMENT_NODE}`
+      )
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a requirement the reader cannot see reads as the words its author wrote, with no link", async () => {
+  spies.push(
+    spyOn(api, "getReferenceTargets").mockImplementation((refs) =>
+      Promise.resolve({
+        targets: refs.map((ref) => ({ gone: true, kind: "requirement", name: "", ref })),
+      })
+    )
+  );
+  const written = `dispatch://requirement/${REQUIREMENT_NODE}`;
+  const view = render(
+    withQueries(freshClient(), <MarkdownBody taskComments={WHOLE_TEXT} markdown={`see ${written}`} />)
+  );
+
+  try {
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-dispatch-missing]")?.textContent).toBe(written)
+    );
+    expect(within(view.container).queryByRole("link")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a reference whose id is a prefix reads the item under the whole id, caching nothing under the prefix", async () => {
   const whole = `dispatch://CORE-1/ask/${ASK_ID}`;
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({

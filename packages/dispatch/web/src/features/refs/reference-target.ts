@@ -29,6 +29,7 @@ import {
 } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
 import { artifactVersionUrl } from "../artifacts/version-address";
+import { rowIdOf } from "../conversation-tree/row-id";
 import { useMarginDrawer } from "../issue-page/margin-slot";
 import { useAgentText } from "./AgentName";
 import { EMPTY_AGENTS, registeredAgent, registeredTitle, useAgentRegistry } from "./agent-registry";
@@ -40,7 +41,7 @@ import {
   type ReferenceNaming,
   useMarkdownHeadline,
 } from "./markdown-engine";
-import type { IssueRoute } from "./page-routes";
+import { type IssueRoute, treeRowPath } from "./page-routes";
 import { type AskPartType, type CitedPost, citedPostName, citesPost } from "./post-citation";
 import { deletedLineText, editedName, type PostDeletion, postDeletion } from "./post-marks";
 import { linkTitleMax } from "./reference-names";
@@ -73,6 +74,7 @@ import {
   type DispatchReferenceRoute,
   issueOfRoute,
   issueOrDocumentTitle,
+  isTreeNodeRoute,
   type ReferencedArtifact,
   referencedArtifact,
   referenceHref,
@@ -579,6 +581,7 @@ export function useReferenceTarget(
       ? undefined
       : buildDispatchReference(route)
   );
+  const treeNode = useTreeNodeNamed(route);
   let authored: string | undefined;
   let authoredTree: DisplayTree | undefined;
   switch (kind) {
@@ -661,7 +664,7 @@ export function useReferenceTarget(
     };
   } else if (kind === "requirement" || kind === "check") {
     shown = {
-      title: treeWords,
+      title: treeWords ?? (treeNode?.gone === false ? treeNode.name : undefined),
       description: undefined,
       descriptionTree: undefined,
       picture: undefined,
@@ -700,7 +703,7 @@ export function useReferenceTarget(
     deleted,
     edited,
     headline,
-    missing,
+    missing: missing || treeNode?.gone === true,
     source,
     refused,
     known: kind === "session" && sessionKnown && sessionTitle === undefined,
@@ -880,7 +883,28 @@ export function needsSpecSlug(
 export function useReferenceHref(route: DispatchReferenceRoute | undefined): string | undefined {
   const specKey = route !== undefined && needsSpecSlug(route) ? route.key : undefined;
   const issue = useReferenceQuery(specKey === undefined ? undefined : issueSummaryQuery(specKey));
+  const treeNode = useTreeNodeNamed(route);
+  if (isTreeNodeRoute(route)) {
+    return treeNode?.issue === undefined
+      ? undefined
+      : treeRowPath(treeNode.issue, rowIdOf(route.kind, route.id));
+  }
   return route === undefined ? undefined : referenceHref(route, summarySpec(issue?.data)?.slug);
+}
+
+function useTreeNodeNamed(route: DispatchReferenceRoute | undefined) {
+  const address = isTreeNodeRoute(route) ? buildDispatchReference(route) : undefined;
+  const asked = useTreeRowWords(address) === undefined ? address : undefined;
+  const names = useReferenceQuery(
+    asked === undefined
+      ? undefined
+      : {
+          ...referenceTargetsQuery([asked]),
+          ...singleRead("/api/v1/reference-targets", {}, { ref: asked }),
+          ...EVENT_FRESH,
+        }
+  );
+  return names?.data?.targets.find((target) => target.ref === asked);
 }
 
 export async function fetchReferenceHref(
