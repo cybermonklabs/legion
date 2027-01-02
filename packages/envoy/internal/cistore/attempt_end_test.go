@@ -1,6 +1,7 @@
 package cistore
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -624,6 +625,15 @@ func TestAPassOfANewerRunReplacesNothingWhereTheOlderRunLacksAnAttempt(t *testin
 			return []contracts.CIObservation{concludedRun(h, "test", 101, older, "cancelled", "01:00", "02:00"), zero(h),
 				concludedRun(h, "test", 102, older, "failure", "11:00", "13:00")}
 		}, RunCounts{Passed: 1, Failed: 1, Cancelled: 1}},
+		{"a listing gave the rerun's job the number of the attempt on record", true, func(h head) []contracts.CIObservation {
+			listed := concludedRun(h, "test", 102, older, "failure", "11:00", "13:00")
+			listed.RunAttempt = 1
+			return []contracts.CIObservation{zero(h), listed, completedSuite(h, older, 1, second)}
+		}, RunCounts{Passed: 1, Failed: 1}},
+		{"it holds a rerun's copy of a skipped job, and the rerun completed its suite again", true, func(h head) []contracts.CIObservation {
+			return []contracts.CIObservation{concludedRun(h, "test", 101, older, "failure", "01:00", "03:00"), completedSuite(h, older, 2, first),
+				concludedRun(h, "deploy", 102, older, "skipped", "11:00", "02:59"), completedSuite(h, older, 2, second)}
+		}, RunCounts{Passed: 1, Failed: 1, Skipped: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -658,6 +668,151 @@ func TestAPassOfANewerRunReplacesNothingWhereTheOlderRunLacksAnAttempt(t *testin
 			concludedRun(h, "test", 201, newer, "success", "06:00", "08:00"), concludedRun(h, "test", 202, newer, "success", "11:00", "13:00"), completedSuite(h, newer, 1, second))
 		r.wantSettled(h, 1, RunCounts{Passed: 2, Failed: 1}, "after a rerun of the newer run that nothing told of")
 	})
+}
+
+func TestASkippedJobThatGitHubStartsAfterItsRunsEndKeepsNoOldFailure(t *testing.T) {
+	t.Parallel()
+	const older, newer = "501", "502"
+	type job struct{ conclusion, started, done string }
+	for i, tc := range []struct {
+		name, result string
+		older, newer []job
+		uncounted    int
+		replaced     bool
+	}{
+		{"ten seconds after the older run's end", "failure", []job{{"skipped", "03:10", "02:59"}}, nil, 0, true},
+		{"after the end of an older run that was cancelled", "cancelled", []job{{"skipped", "03:03", "03:00"}}, nil, 0, true},
+		{"after the newer run's end", "failure", nil, []job{{"skipped", "08:03", "07:59"}}, 0, true},
+		{"after the end of both", "failure", []job{{"skipped", "03:03", "02:59"}}, []job{{"skipped", "08:03", "07:59"}}, 0, true},
+		{"beside another job of its name", "failure", []job{{"skipped", "02:59", "02:59"}, {"skipped", "03:03", "02:59"}}, nil, 0, true},
+		{"beside another late job of its name", "failure", []job{{"skipped", "03:03", "02:59"}, {"skipped", "03:07", "02:59"}}, nil, 0, true},
+		{"beside another job of its name, one more than GitHub counts", "failure", []job{{"skipped", "02:59", "02:59"}, {"skipped", "03:03", "02:59"}}, nil, 1, false},
+		{"beside another late job of its name, one more than GitHub counts", "failure", []job{{"skipped", "03:03", "02:59"}, {"skipped", "03:07", "02:59"}}, nil, 1, false},
+		{"after the end of an older run in which GitHub counts no job", "failure", []job{{"skipped", "03:03", "02:59"}}, nil, 2, false},
+		{"eleven seconds after the older run's end", "failure", []job{{"skipped", "03:11", "02:59"}}, nil, 0, false},
+		{"twenty minutes after it, as a rerun's copy", "failure", []job{{"skipped", "23:00", "02:59"}}, nil, 0, false},
+		{"done after the end too", "failure", []job{{"skipped", "03:03", "03:01"}}, nil, 0, false},
+		{"done at a time GitHub does not give", "failure", []job{{"skipped", "03:03", ""}}, nil, 0, false},
+		{"not skipped", "failure", []job{{"success", "03:03", "02:59"}}, nil, 0, false},
+		{"cancelled, not skipped", "failure", []job{{"cancelled", "03:03", "02:59"}}, nil, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, h := newMissedRig(t), missedHead(4820+i)
+			want := RunCounts{Passed: 1}
+			run := func(suite, name string, id uint64, started, done, result string, jobs []job, uncounted int) {
+				r.attempt(h, suite, 1, "2026-11-19T15:"+started+"Z")
+				runs := []contracts.CIObservation{concludedRun(h, "test", id, suite, result, started, done)}
+				for i, late := range jobs {
+					observation := concludedRun(h, name, id+1+uint64(i), suite, late.conclusion, late.started, cmp.Or(late.done, late.started))
+					if late.done == "" {
+						observation.CompletedAt = ""
+					}
+					runs = append(runs, observation)
+					switch late.conclusion {
+					case "skipped":
+						want.Skipped++
+					case "cancelled":
+						want.Cancelled++
+					default:
+						want.Passed++
+					}
+				}
+				completed := completedSuite(h, suite, len(runs)-uncounted, "2026-11-19T15:"+done+"Z")
+				completed.SuiteNoRuns = completed.SuiteLatestRuns == 0
+				r.record(append(runs, completed)...)
+				r.attemptEnds(h, suite, 1, "2026-11-19T15:"+done+"Z")
+			}
+			run(older, "deploy", 101, "01:00", "03:00", tc.result, tc.older, tc.uncounted)
+			run(newer, "publish", 201, "06:00", "08:00", "success", tc.newer, 0)
+			var replaced []uint64
+			switch {
+			case tc.replaced:
+				replaced = []uint64{101}
+			case tc.result == "failure":
+				want.Failed++
+			}
+			if sum := r.wantSettled(h, 1, want, tc.name); !slices.Equal(sum.SupersededRunIDs, replaced) {
+				t.Errorf("runs %v are replaced, want %v", sum.SupersededRunIDs, replaced)
+			}
+		})
+	}
+}
+
+func TestALateSkippedJobIsASignUntilGitHubCountsItsRunsJobs(t *testing.T) {
+	t.Parallel()
+	const suite, ended = "501", "2026-11-19T15:03:00Z"
+	r, h := newMissedRig(t), missedHead(4838)
+	r.attempt(h, suite, 1, "2026-11-19T15:01:00Z")
+	r.record(concludedRun(h, "test", 101, suite, "success", "01:00", "03:00"), concludedRun(h, "deploy", 102, suite, "skipped", "03:03", "02:59"),
+		concludedRun(h, "report", 103, suite, "skipped", "03:04", "02:59"), completedSuite(h, suite, 0, ended))
+	r.attemptEnds(h, suite, 1, ended)
+	for _, count := range []int{0, 3} {
+		if count > 0 {
+			r.record(completedSuite(h, suite, count, ended))
+		}
+		st := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+		if got, want := (HeadRecord{state: st}).LacksAnAttempt(""), count == 0; got != want {
+			t.Errorf("with a count of %d, the run lacks an attempt: %v, want %v", count, got, want)
+		}
+	}
+}
+
+func TestALateSkippedJobOfARerunIsASignOnlyWhereItsAttemptIsInDoubt(t *testing.T) {
+	t.Parallel()
+	const older, newer = "501", "502"
+	for i, tc := range []struct {
+		name     string
+		started  string
+		count    int
+		told     func(r *missedRig, h head, late contracts.CIObservation)
+		replaced bool
+	}{
+		{"a read gave its number", "08:03", 2, func(r *missedRig, _ head, late contracts.CIObservation) {
+			r.listing(2, late)
+		}, true},
+		{"a read gave its number twenty minutes after the end", "28:00", 2, func(r *missedRig, _ head, late contracts.CIObservation) {
+			r.listing(2, late)
+		}, false},
+		{"a read gave its number to two jobs of its name", "08:03", 3, func(r *missedRig, h head, late contracts.CIObservation) {
+			r.listing(2, concludedRun(h, "deploy", 203, newer, "skipped", "05:01", "01:00"), late)
+		}, true},
+		{"a read gave its number to one job more than GitHub counts", "08:03", 2, func(r *missedRig, h head, late contracts.CIObservation) {
+			r.listing(2, concludedRun(h, "deploy", 203, newer, "skipped", "05:01", "01:00"), late)
+		}, false},
+		{"it has no number", "08:03", 1, func(r *missedRig, _ head, late contracts.CIObservation) {
+			r.record(late)
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, h := newMissedRig(t), missedHead(4840+i)
+			r.attempt(h, newer, 1, "2026-11-19T15:00:00Z")
+			r.record(concludedRun(h, "test", 201, newer, "success", "01:00", "02:00"), concludedRun(h, "deploy", 202, newer, "skipped", "01:00", "01:00"),
+				completedSuite(h, newer, 2, "2026-11-19T15:02:00Z"))
+			r.attemptEnds(h, newer, 1, "2026-11-19T15:02:00Z")
+			r.attempt(h, older, 1, "2026-11-19T15:00:30Z")
+			r.record(concludedRun(h, "test", 101, older, "failure", "01:00", "03:00"), completedSuite(h, older, 1, "2026-11-19T15:03:00Z"))
+			r.attemptEnds(h, older, 1, "2026-11-19T15:03:00Z")
+			r.attempt(h, newer, 2, "2026-11-19T15:05:00Z")
+			r.job(h, 205, 2)
+			r.record(concludedRun(h, "test", 205, newer, "success", "06:00", "08:00"), completedSuite(h, newer, tc.count, "2026-11-19T15:08:00Z"))
+			r.attemptEnds(h, newer, 2, "2026-11-19T15:08:00Z")
+			if tc.count > 1 {
+				if got := r.settle(h); got != 0 {
+					t.Fatalf("with a job of the rerun missing the head published %d settlements, want none", got)
+				}
+			}
+			tc.told(r, h, concludedRun(h, "deploy", 204, newer, "skipped", tc.started, "01:00"))
+			if got := r.settle(h); got != 1 {
+				t.Fatalf("with every job of the rerun on record the head published %d settlements, want 1", got)
+			}
+			sum := r.settled()
+			if got := slices.Contains(sum.SupersededRunIDs, uint64(101)); got != tc.replaced || (sum.RunCounts.Failed == 0) != tc.replaced {
+				t.Errorf("the older failure is replaced: %v, want %v; the settlement counts %+v with %v replaced", got, tc.replaced, *sum.RunCounts, sum.SupersededRunIDs)
+			}
+		})
+	}
 }
 
 func TestARunWithNoRecordedStartIsReplacedByNothing(t *testing.T) {

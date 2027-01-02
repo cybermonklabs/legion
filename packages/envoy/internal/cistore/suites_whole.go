@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -22,6 +23,7 @@ const (
 const (
 	countedNoRuns    = -1
 	completionMargin = 2 * time.Second
+	lateSkipMargin   = 10 * time.Second
 )
 
 type suiteGap struct {
@@ -101,14 +103,20 @@ func lacksAttempt(st State, suite Suite, runs []*Check) bool {
 		if postedRun(run) {
 			continue
 		}
-		if started, _ := startOf(run); told && started.After(ended) {
+		counted := inAttempt(st, run, n)
+		if started, _ := startOf(run); told && started.After(ended) && !(counted && suite.LatestRuns > 0 && skippedLate(run, started, ended)) {
 			return true
 		}
-		if inAttempt(st, run, n) {
+		if counted {
 			jobs++
 		}
 	}
 	return suite.LatestRuns > 0 && jobs > suite.LatestRuns
+}
+
+func skippedLate(run *Check, started, ended time.Time) bool {
+	completed, read := readTime(run.CompletedAt)
+	return cievidence.Conclusion(run.Conclusion).RanNothing() && read && !completed.After(ended) && !started.After(ended.Add(lateSkipMargin))
 }
 
 func knownFailure(st State, runs []projectedRun) bool {

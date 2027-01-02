@@ -572,11 +572,17 @@ func TestDistinctRunLifecyclePublishesHiddenChangesAndRespectsBounds(t *testing.
 		for i, tc := range []struct {
 			name             string
 			attempt, counted int
-			started          string
+			started, skipped string
 			completed, ended bool
 			want             int
+			listed           []string
+			counts           RunCounts
+			headline         string
 		}{
-			{name: "the rerun ended", attempt: 2, counted: 1, started: "2026-11-19T16:01:00Z", completed: true, ended: true, want: 1},
+			{name: "the rerun ended", attempt: 2, counted: 1, started: "2026-11-19T16:01:00Z", completed: true, ended: true, want: 1,
+				listed: []string{"test 103 running, attempt 2 of run 700"}, counts: RunCounts{Running: 1}, headline: ": 0 passed, 0 failed, 0 cancelled, 0 skipped, 1 running"},
+			{name: "the rerun ended and a skipped job started after that end", attempt: 2, counted: 2, started: "2026-11-19T16:01:00Z", skipped: "2026-11-19T16:06:03Z", completed: true, ended: true, want: 1,
+				listed: []string{"deploy 104 skipped, attempt 2 of run 700", "test 103 running, attempt 2 of run 700"}, counts: RunCounts{Skipped: 1, Running: 1}, headline: ": 0 passed, 0 failed, 0 cancelled, 1 skipped, 1 running"},
 			{name: "a first attempt runs and has no end", attempt: 1, counted: 1, started: "2026-11-19T16:01:00Z", completed: true},
 			{name: "a first attempt ended", attempt: 1, counted: 1, started: "2026-11-19T16:01:00Z", completed: true, ended: true},
 			{name: "the rerun's end is not recorded", attempt: 2, counted: 1, started: "2026-11-19T16:01:00Z", completed: true},
@@ -594,6 +600,12 @@ func TestDistinctRunLifecyclePublishesHiddenChangesAndRespectsBounds(t *testing.
 				}
 				r.record(run)
 				r.job(h, 103, tc.attempt)
+				if tc.skipped != "" {
+					late := actionsRun(h, "deploy", 104, "501", tc.skipped, "2026-11-19T16:05:59Z")
+					late.Conclusion = "skipped"
+					r.record(late)
+					r.job(h, 104, tc.attempt)
+				}
 				if tc.completed {
 					suite := completedSuite(h, "501", tc.counted, "2026-11-19T16:06:00Z")
 					suite.SuiteNoRuns = tc.counted == 0
@@ -604,6 +616,23 @@ func TestDistinctRunLifecyclePublishesHiddenChangesAndRespectsBounds(t *testing.
 				}
 				if got := r.settle(h); got != tc.want {
 					t.Fatalf("the head published %d settlements, want %d", got, tc.want)
+				}
+				if tc.want == 0 {
+					return
+				}
+				sum := r.settled()
+				var listed []string
+				for _, run := range sum.CheckRunDetails {
+					listed = append(listed, fmt.Sprintf("%s %d %s, attempt %d of run %s", run.Name, run.ID, run.Group, run.RunAttempt, run.WorkflowRunID))
+				}
+				if !slices.Equal(listed, tc.listed) || len(sum.SupersededRunIDs) > 0 {
+					t.Fatalf("the settlement lists %q with %v replaced, want %q and none replaced", listed, sum.SupersededRunIDs, tc.listed)
+				}
+				if *sum.RunCounts != tc.counts {
+					t.Fatalf("the settlement counts %+v, want %+v", *sum.RunCounts, tc.counts)
+				}
+				if summary := r.pub.last().PayloadSummary; !strings.Contains(summary, tc.headline) {
+					t.Fatalf("the settlement reads %q, want it to say %q", summary, tc.headline)
 				}
 			})
 		}
