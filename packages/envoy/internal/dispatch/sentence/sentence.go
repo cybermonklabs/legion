@@ -6,6 +6,7 @@
 package sentence
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 
@@ -24,7 +25,7 @@ func After(before, after *pmdoc.Node, place pmdoc.Range) string {
 	from, to := offsets(before, place)
 	beside := span{from, to}
 	if strings.TrimSpace(was.text[from:to]) == "" {
-		beside = span{from - 1, to + 1}
+		beside = was.beside(beside)
 	}
 	changed := was.around(beside)
 	from, to = min(from, changed.from), max(to, changed.to)+len(now.text)-len(was.text)
@@ -148,6 +149,29 @@ func read(doc *pmdoc.Node) reading {
 	visit(doc, false)
 	r.text, r.codeMasked = written.String(), masked.String()
 	return r
+}
+
+func (r reading) beside(space span) span {
+	before, first := r.lineOf(space.from-1), r.lineOf(space.from)
+	last, next := r.lineOf(space.to-1), r.lineOf(space.to)
+	wide := space
+	if before >= 0 && (first == before || first < 0 || space.from == space.to) {
+		start := r.lines[before].from
+		if words := strings.TrimRightFunc(r.text[start:space.from], unicode.IsSpace); words != "" {
+			wide.from = start + len(words) - 1
+		}
+	}
+	if next >= 0 && (last == next || last < 0 || space.from == space.to) {
+		end := r.lines[next].to
+		if words := strings.TrimLeftFunc(r.text[space.to:end], unicode.IsSpace); words != "" {
+			wide.to = end - len(words) + 1
+		}
+	}
+	return wide
+}
+
+func (r reading) lineOf(at int) int {
+	return slices.IndexFunc(r.lines, func(each line) bool { return each.from <= at && at < each.to })
 }
 
 func (r reading) around(place span) span {

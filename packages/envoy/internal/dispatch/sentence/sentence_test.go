@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -167,11 +168,83 @@ func TestAfterReadsASoftBreakAsASpace(t *testing.T) {
 
 func TestAfterOfWhiteSpaceAloneGivesTheSentencesBesideIt(t *testing.T) {
 	t.Parallel()
-	before := parsed(t, "Bo reads. Ana rests. Cy writes.")
-	from := text.Units16("Bo reads.") + 1
-	space := pmdoc.Range{From: from, To: from + 1}
-	if got := After(before, spliced(t, before, space, ""), space); got != "Bo reads.Ana rests." {
-		t.Errorf("After = %q, want the two sentences that the deleted space parted", got)
+	for _, test := range []struct{ name, marked, with, want string }{
+		{"between two sentences", "Bo reads.[ ]Ana rests. Cy writes.", "", "Bo reads.Ana rests."},
+		{"between two sentences, among other spaces", "Bo reads. [ ] Ana rests.", "", "Bo reads.  Ana rests."},
+		{"beside a no-break space", "Bo reads.\u00a0[ ]Ana rests.", "", "Bo reads.\u00a0Ana rests."},
+		{"at the start of a document", "```\n[\t]go home\n```", "  ", "  go home"},
+		{"at the end of a document", "```\ngo home[  ]\n```", " ", "go home "},
+		{"a whole document", "```\n[  ]\n```", " ", ""},
+		{"at the start of a block", "Bo reads.\n\n```\n[  ]go home\n```", "", "go home"},
+		{"at the end of a block", "```\ngo home[  ]\n```\n\nCy writes.", "", "go home"},
+		{"a part of an indent", "```\nif late\n  [  ]go home\n```", "", "  go home"},
+		{"a line break of code", "```\nif late[\n]go home\nstay\n```", "", "if latego home"},
+		{"a line break of code and the indent behind it", "```\nif late[\n  ]go home\n```", " ", "if late go home"},
+		{"a space of code that becomes a line break", "```\nif late[ ]go home\n```", "\n", "if late\ngo home"},
+		{"an empty line of code", "```\nif late\n[\n]go home\n```", "", "go home"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			marks := parsed(t, test.marked)
+			space := pmdoc.Range{From: placeOf(t, marks, "[").From, To: placeOf(t, marks, "]").From - 1}
+			before := parsed(t, strings.NewReplacer("[", "", "]", "").Replace(test.marked))
+			valid, err := pmdoc.ValidateDocument(before, "Splice")
+			if err != nil {
+				t.Fatal(err)
+			}
+			paragraph := &pmdoc.Node{Type: "paragraph"}
+			if test.with != "" {
+				paragraph.Children = []*pmdoc.Node{{Type: "text", Text: test.with}}
+			}
+			after, err := valid.Splice(space, &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{paragraph}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := After(before, after, space); got != test.want {
+				t.Errorf("After = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestAfterOfEveryPlaceIsWholeText(t *testing.T) {
+	t.Parallel()
+	for _, markdown := range []string{
+		"```\n\tgo\n\n  on \n```",
+		"- Bo \U0001F600  reads.\n- \u00a0 Ana\n",
+		"| A | \u00e9 |\n| --- | --- |\n|  | On \u00a0 |\n",
+		"One\\\n\u2003 two <b> x</b>\n\n```\n  \n```",
+	} {
+		doc := parsed(t, markdown)
+		valid, err := pmdoc.ValidateDocument(doc, "Splice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		size, changed := 0, 0
+		for _, block := range doc.Children {
+			size += pmdoc.Size(block)
+		}
+		for from := range size + 1 {
+			for to := from; to <= size; to++ {
+				place := pmdoc.Range{From: from, To: to}
+				if got := After(doc, doc, place); !utf8.ValidString(got) {
+					t.Errorf("%q: After of the words at %v = %q, which is no whole text", markdown, place, got)
+				}
+				for _, with := range []string{"", "x"} {
+					after, err := valid.Splice(place, parsed(t, with))
+					if err != nil {
+						continue
+					}
+					changed++
+					if got := After(doc, after, place); !utf8.ValidString(got) {
+						t.Errorf("%q: After of %q at %v = %q, which is no whole text", markdown, with, place, got)
+					}
+				}
+			}
+		}
+		if changed < size {
+			t.Errorf("%q: compared %d changes, fewer than its %d places", markdown, changed, size)
+		}
 	}
 }
 
