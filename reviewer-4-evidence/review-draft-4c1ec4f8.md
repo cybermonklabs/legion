@@ -8,14 +8,20 @@ Applied from the base at 7d673cb7486be17e5f5c2b1422fa38d57c8835c2: AGENTS.md, ST
 
 - **Merge efb43b5e:** the change's 1,434 added and removed lines are those of `ed48b3d2`, but for the alignment of one map entry in rows.go (sorted lines compared with `comm`). The hand resolution keeps both sides.
 - **Repair 4c1ec4f8:** read whole (11 files, +275 -38). Both findings are answered:
-  - issuecomment-8299894792 (App id): readAppID, namedApp, and the upsert that keeps a known id. Meets spec v12. Answer: issuecomment-8301198485.
+  - issuecomment-8299894792 (App id): readAppID, namedApp, and the upsert that keeps a known id. Does NOT meet spec v12 in two cases, see `final-findings.md`. Answer: issuecomment-8301198485.
   - issuecomment-8299925689 (stall undoes a stored answer): writes of a verdict and of `unresolved` alone take no lock and no one-second limit. Answer: issuecomment-8301198967.
 - **Cluster run 20270102T061252Z-4c1ec4f8028b-beb9, read from its own pod.log and run-record.json:** commit 4c1ec4f8, 67 targets, 63 PASSED, 4 FAILED: store_down_files_3, _5, _10 and store_generated_sql_test. Each of the four ran out of its own time. No failed range contains 20270101063132 or 20270101063133. store_generated_sql_test compared nothing, so it has to pass in the rerun: this change edits sqlfunctions_generated.go.
 - **GitHub at 06:57Z:** MERGEABLE, no review thread, `ci` in progress. `git merge-tree` with main 18b283ff099c: no conflict.
 
+## State at 07:10Z
+
+- Both audits of `ed48b3d2..4c1ec4f8` are in. Open: the App id (PR comment 8301428924). Not blocking: the exception for an ended recovery. Smaller: PR comment 8301429280.
+- The control passed its purpose: run 20270102T065248Z-5419d0b336f9-001d fails both stall tests with the old triggers (implementer-4's message of 07:05Z, not read by me in the log).
+- Asked of the architect: dispatch://INFRA-10507/comment/d6af9faa-1134-4ebe-84d0-81404c8c1df1
+
 ## Open before a verdict
 
-- FinalDeepReview and FinalStructureAudit on `ed48b3d2..4c1ec4f8`.
-- implementer-4's rerun of the four targets, and the control on 5419d0b3 (the new stall tests with the old triggers, which must fail).
-- tester-4's c-values-kept at 4c1ec4f8 beside v102.3.0 and v102.0.0. Dispatch held no result for this head at 06:53Z.
-- PR body: "Not proven" says that no run with two builds had this head. It needs the tester's result once there is one.
+- The architect's answer, and a head with the fix (or a version 13 of the spec).
+- mergewindow tests, go_vet_linux and `ci` at that head; the rerun of store_generated_sql_test and store_down_files_3, _5, _10.
+- tester-4's c-values-kept at that head beside v102.3.0 and v102.0.0.
+- A corrected PR text.

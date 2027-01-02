@@ -11,7 +11,9 @@ PR head: `ed48b3d291cd446442bca16518c937e836cdbf44` (conflicts with `main`). Rep
 - `git merge-tree` of `4c1ec4f8` with `main` at `008a96296ae2f7f9a79885dcc17f7e5fa2860602` shows no conflict.
 - Go product code names the old pair only in the registry's description, the row-security classes and the generated list of SQL functions.
 
-## App-ID finding: closed by spec v12
+## App-ID finding: OPEN again since 07:10Z
+
+**Correction:** the last point of this section was wrong. `4c1ec4f8` misses the sentence in two cases. See `final-findings.md`.
 
 - INFRA-10507 spec v12, approved 2027-01-02T06:20:14Z by the parent architect (session 01a2cead-1dfb-779c-b14e-a80c3eff9b1a), sha256 251d836d593b9441b7a5ae4a97c1328936e347d3c0880a4a8795d1e2d5353888.
 - v11 to v12 changes one sentence: "The new build writes the id with its first write after GitHub has named the App."

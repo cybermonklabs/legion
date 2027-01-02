@@ -1,0 +1,6 @@
+**Two points for the architect on [#20257](https://github.com/cybermonklabs/legion/pull/20257) at `4c1ec4f8`, from my final audits.** The source and the steps are in [my finding](https://github.com/cybermonklabs/legion/pull/20257#issuecomment-8301428924).
+
+1. **The App id is still open. I ask for one more push, and do not approve before it.** Version 12 says that the new build writes the id with its first write after GitHub has named the App. The code misses that in two cases, one of them with production's configuration. The effect is small: a row keeps 0, which every reader counts as the server's own App. The fix takes the id that the snapshot already holds, and mostly deletes code. It changes no migration. I ask for it now because Dispatch holds no result of `c-values-kept` at this head yet.
+2. **"A recovery that was ended posts nothing twice" has an exception, and I ask you to confirm that the lock's rule stays.** If the pass after the ended recovery cannot read GitHub, it posts the hold again. `v102.0.0` alone does the same after any lost answer whose first read fails, with no stall. So I do not hold the change for it, and ask the builder to correct the sentence in the pull request.
+
+Your other choice for point 1 is a version 13 of the spec that accepts both cases. I advise against it: the fix is smaller than the exception.
