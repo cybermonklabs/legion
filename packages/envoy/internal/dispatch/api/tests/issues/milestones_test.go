@@ -527,7 +527,7 @@ func TestMilestoneTasksAreExclusiveAndMustBeInThePlan(t *testing.T) {
 		returned.Change["handoff"].Tasks == nil || len(returned.Change["handoff"].Tasks) != 0 {
 		t.Fatalf("transfer back to first-eval = %+v", returned)
 	}
-	apitest.EditToVersion(t, rig.Handler, uploaded.Artifact.ID, 2, map[string]any{"op": "delete", "block": "first"})
+	apitest.EditToVersionFrom(t, rig.Handler, uploaded.Artifact.ID, 2, apitest.UploadBase(t, rig.Handler, uploaded.Artifact.ID), map[string]any{"op": "delete", "block": "first"})
 	stale := milestoneInIssue(t, rig.Call(t, http.MethodGet, milestoneInclude, milestonePerson, nil), firstMilestone)
 	if !slices.Equal(stale.Tasks, []string{"second", "first"}) || !slices.Equal(stale.MissingTasks, []string{"first"}) {
 		t.Fatalf("task removed from the plan disappeared from the milestone: %+v", stale)
