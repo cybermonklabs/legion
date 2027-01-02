@@ -144,11 +144,9 @@ func sideBySideStepList(steps []testserver.TourStep) []sidebyside.Step {
 func sideBySideSettle(t *testing.T, served *api.ServerForTest, database *store.Store) []string {
 	t.Helper()
 	testserver.AwaitBackgroundWrites(t, served)
-	apitest.WakeTheRelay(t, database)
 	testserver.AwaitRelayAndOutboxIdle(t, database)
 	resumed := resumeSideBySideSettlements(t, served, database)
 	testserver.AwaitSettledDocuments(t, database)
-	apitest.WakeTheRelay(t, database)
 	testserver.AwaitRelayAndOutboxIdle(t, database)
 	apitest.DrainSearchItems(t, context.Background(), database)
 	return resumed
