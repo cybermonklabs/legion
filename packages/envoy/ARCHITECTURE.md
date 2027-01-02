@@ -2296,8 +2296,8 @@ The six share one module, which pins their dependency versions, and one image; t
 - A route moves to the request pool in its own declaration: it sets `OnRequestPool` beside its sight class (`internal/dispatch/platform/routing/policy.go`).
   Its handler asks `StoreOf` for the store of the request's context and so gets the request pool's (`internal/dispatch/api/core/request_store.go`).
   A shared function that the handler calls takes that store from it, or asks `StoreOf` itself.
-  A transaction that the handler begins with the server's `Begin` or `BeginWith` is one of that store, unless its context says that the server works for itself (`store.WithSystemWork`).
-  `BeginInTurn`, `BeginInTurnLoading`, `BeginInTurnAt`, `BeginProjectWrite`, `ReadyPool` and `Database` stay on the system pool for every route, so what a handler writes through them passes the row policies by.
+  A transaction that the handler begins with the server's `Begin`, `BeginWith`, `BeginInTurn`, `BeginInTurnLoading` or `BeginInTurnAt` is one of that store, unless its context says that the server works for itself (`store.WithSystemWork`).
+  `BeginProjectWrite`, `ReadyPool` and `Database` stay on the system pool for every route, so what a handler writes through them passes the row policies by.
   The router has put the caller into that context: the viewer that the server's own checks judge the request by, and the one project that the caller's token writes to, which triggers store as `writer_project`.
   After a wait, `CallerAfterWait` and `ViewerAfterWait` read the caller again for both, so the policies judge what follows by what the caller sees then.
   Only the handler moves.

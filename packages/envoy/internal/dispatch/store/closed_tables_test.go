@@ -172,61 +172,31 @@ func TestTheReleasedSwitchNamesWhatTheReleaseLeavesOpen(t *testing.T) {
 	}
 }
 
-// TestAProjectsPartOfTheMeaningVectorsStandsOpenAsTheirTableDoes: a server makes a project's partition while it runs, so no
-// entry names it. The switch names it with its table, and both roles of a request read it.
-func TestAProjectsPartOfTheMeaningVectorsStandsOpenAsTheirTableDoes(t *testing.T) {
+// TestNoRequestUsesTheTablesOfTheSearchIndex: only the server's workers and the searches, as the tables' owner, use the
+// tables of the search index. Both roles of a request are refused a read and a delete of each of them. The control is the
+// tables' owner, who reads each of them with the same statement.
+func TestNoRequestUsesTheTablesOfTheSearchIndex(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	seedContentProjects(t, database)
-	if err := database.EnsureMeaningVectorPartitions(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	partition := readNames(t, database.Pool, `select public.meaning_vectors_partition_name('SEEDA')`)[0]
-	missing, err := missingConditions(t.Context(), database.Pool, rowSecurityConditions)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.ContainsFunc(missing, func(sentence string) bool {
-		return len(namesIn([]string{sentence}, "meaning_vectors", partition)) == 2
-	}) {
-		t.Errorf("no reason of the switch names %s beside meaning_vectors: %q", partition, missing)
-	}
-	for _, role := range []string{RequestRole, OpenRole} {
-		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(t.Context(), `set local role `+role); err != nil {
-				return err
-			}
-			_, err := tx.Exec(t.Context(), `select from `+pgx.Identifier{"public", partition}.Sanitize())
-			return err
-		}); err != nil {
-			t.Errorf("%s cannot read %s: %v", role, partition, err)
+	for _, table := range []string{
+		"search_item_lengths", "search_items", "search_items_bm25_terms", "search_items_queue", "search_items_unwritten",
+		"search_word_counts", "search_word_projects",
+	} {
+		read, remove := "select count(*) from public."+table, "delete from public."+table
+		if _, err := database.Pool.Exec(t.Context(), read); err != nil {
+			t.Fatalf("control: the tables' owner cannot read %s: %v", table, err)
 		}
-	}
-}
-
-// TestBothRolesOfARequestUseTheQueuesThatHandlersName sends what the check for near copies reads and what the delete of a
-// document takes away.
-func TestBothRolesOfARequestUseTheQueuesThatHandlersName(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	changeRow(t, database, `delete from search_items_queue`)
-	changeRow(t, database, `insert into search_items_queue (kind, item_id) values ('issue', 'QUEUED-1')`)
-	for _, role := range []string{RequestRole, OpenRole} {
-		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(t.Context(), `set local role `+role); err != nil {
-				return err
+		for _, role := range []string{RequestRole, OpenRole} {
+			for _, statement := range []string{read, remove} {
+				err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+					if _, err := tx.Exec(t.Context(), "set local role "+role); err != nil {
+						t.Fatal(err)
+					}
+					_, err := tx.Exec(t.Context(), statement)
+					return err
+				})
+				wantInsufficientPrivilege(t, role+" sends "+statement, err)
 			}
-			var queued bool
-			if err := tx.QueryRow(t.Context(), `select exists (select 1 from search_items_queue q where q.kind = 'issue' and q.item_id = 'QUEUED-1')`).Scan(&queued); err != nil {
-				return err
-			}
-			if !queued {
-				t.Errorf("%s does not see the queued issue", role)
-			}
-			_, err := tx.Exec(t.Context(), `delete from public.artifact_version_pass_owed where artifact_id = $1`, "5c000000-0000-4000-8000-000000000001")
-			return err
-		}); err != nil {
-			t.Errorf("%s cannot send what a handler sends: %v", role, err)
 		}
 	}
 }

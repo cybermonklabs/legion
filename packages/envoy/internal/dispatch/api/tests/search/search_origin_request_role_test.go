@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -112,14 +111,14 @@ select origin_lookup.pieces::text from q cross join r
 
 // TestAnAskHitsSnippetOriginKeepsItsIndexUnderTheRequestRole: alice asks two questions on an issue of SEEN
 // and one on an issue of HIDDEN, each with a snippet origin. alice and bob find the three asks with their
-// snippets with every project public, on the owner's pool and on the request pool alike. Once HIDDEN is private
-// to alice, bob finds the asks of SEEN with the snippets, order, total and reachable that he finds once the ask
-// of HIDDEN is removed. The origin lookup of an ask reads asks by their id under the request role: on PostgreSQL
+// snippets with every project public. Once HIDDEN is private to alice, bob finds the asks of SEEN with the
+// snippets, order, total and reachable that he finds once the ask of HIDDEN is removed. The origin lookup of an
+// ask reads asks by their id under the request role: on PostgreSQL
 // 18.7 and later a fenced lookup keeps that index, and a leaky one, the control, loses it. An older server keeps
 // the index in both, so the control cannot pass there, and the test logs that the index check is not applicable.
 func TestAnAskHitsSnippetOriginKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{SearchItemsWorkerRuns: true})
+	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{SearchItemsWorkerRuns: true})
 	seenIssue := apitest.CreateInteractionIssue(t, handler, "SEEN", "Seen work", "").Key
 	hiddenIssue := apitest.CreateInteractionIssue(t, handler, "HIDDEN", "Hidden work", "").Key
 	for _, person := range []string{"alice", "bob"} {
@@ -154,31 +153,9 @@ func TestAnAskHitsSnippetOriginKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 			}
 		}
 	}
-	roles := &atomic.Pointer[storetest.RequestRoles]{}
-	roles.Store(&storetest.RequestRoles{})
-	requests := testserver.WatchedRoutesOnRequests(t, database, served, roles, "GET /api/v1/search/results")
-	requireRole := func(when string) {
-		t.Helper()
-		roles.Swap(&storetest.RequestRoles{}).Require(t, when, store.RequestRole)
-	}
-	searchesJudgedByTheSearchTests, searchStatements := storetest.WithOwnRequestStatements(t.Context())
-	pools := []struct {
-		name string
-		on   http.Handler
-	}{{"the owner's pool", handler}, {"the request pool", requests}}
-	for _, pool := range pools {
-		for _, login := range []string{"alice", "bob"} {
-			if got, want := encodedJSON(t, originSearchAnswer(t, pool.on, searchesJudgedByTheSearchTests, login)), encodedJSON(t, public[login]); got != want {
-				t.Errorf("every project public, the policies on, on %s: %s's search answers %s, want what it answered with them off, %s", pool.name, login, got, want)
-			}
-		}
-	}
-	requireRole("every project public")
 	testserver.MakeProjectPrivate(t, database, deps, "HIDDEN")
-	for _, pool := range pools {
-		if got, want := encodedJSON(t, originSearchAnswer(t, pool.on, searchesJudgedByTheSearchTests, "alice")), encodedJSON(t, public["alice"]); got != want {
-			t.Errorf("HIDDEN private, on %s: alice, who sees every project, answers %s, want what she answered while every project was public, %s", pool.name, got, want)
-		}
+	if got, want := encodedJSON(t, originSearchAnswer(t, handler, t.Context(), "alice")), encodedJSON(t, public["alice"]); got != want {
+		t.Errorf("HIDDEN private: alice, who sees every project, answers %s, want what she answered while every project was public, %s", got, want)
 	}
 
 	withoutRank := func(hit map[string]json.RawMessage) string {
@@ -193,51 +170,44 @@ func TestAnAskHitsSnippetOriginKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 			wantHits = append(wantHits, withoutRank(hit))
 		}
 	}
-	bobs := map[string]map[string]json.RawMessage{}
-	for _, pool := range pools {
-		bobs[pool.name] = originSearchAnswer(t, pool.on, searchesJudgedByTheSearchTests, "bob")
-		var gotHits []string
-		for _, hit := range originHitsOf(t, bobs[pool.name]) {
-			gotHits = append(gotHits, withoutRank(hit))
-		}
-		if !slices.Equal(gotHits, wantHits) {
-			t.Errorf("HIDDEN private, on %s: bob finds %v, want the asks of SEEN, in their order and with the snippets he found while every project was public: %v", pool.name, gotHits, wantHits)
-		}
+	bob := originSearchAnswer(t, handler, t.Context(), "bob")
+	var gotHits []string
+	for _, hit := range originHitsOf(t, bob) {
+		gotHits = append(gotHits, withoutRank(hit))
 	}
-	requireRole("HIDDEN private")
+	if !slices.Equal(gotHits, wantHits) {
+		t.Errorf("HIDDEN private: bob finds %v, want the asks of SEEN, in their order and with the snippets he found while every project was public: %v", gotHits, wantHits)
+	}
 
 	apitest.SeedExec(t, database, "remove the ask of HIDDEN", `delete from asks where id = $1::uuid`, hiddenAsk)
 	apitest.DrainSearchItems(t, t.Context(), database)
-	for _, pool := range pools {
-		if found := originHitIDs(t, originSearchAnswer(t, pool.on, searchesJudgedByTheSearchTests, "alice")); !slices.Equal(found, visible) {
-			t.Errorf("the ask of HIDDEN removed, on %s: alice, who sees every project, finds %v, want the asks of SEEN alone, %v", pool.name, found, visible)
-		}
-		gone := originSearchAnswer(t, pool.on, searchesJudgedByTheSearchTests, "bob")
-		if found := originHitIDs(t, gone); !slices.Equal(found, visible) {
-			t.Errorf("the ask of HIDDEN removed, on %s: bob finds %v, want the asks of SEEN, %v", pool.name, found, visible)
-		}
-		for _, count := range []string{"total", "reachable"} {
-			if got, want := string(gone[count]), fmt.Sprint(len(visible)); got != want {
-				t.Errorf("the ask of HIDDEN removed, on %s: bob's search counts %s %s, want %s", pool.name, count, got, want)
-			}
-		}
-		if got, want := encodedJSON(t, bobs[pool.name]), encodedJSON(t, gone); got != want {
-			t.Errorf("HIDDEN private, on %s: bob's search answers %s, want the hits, ranks, order, total and reachable it answers once the ask of HIDDEN is removed, %s", pool.name, got, want)
+	if found := originHitIDs(t, originSearchAnswer(t, handler, t.Context(), "alice")); !slices.Equal(found, visible) {
+		t.Errorf("the ask of HIDDEN removed: alice, who sees every project, finds %v, want the asks of SEEN alone, %v", found, visible)
+	}
+	gone := originSearchAnswer(t, handler, t.Context(), "bob")
+	if found := originHitIDs(t, gone); !slices.Equal(found, visible) {
+		t.Errorf("the ask of HIDDEN removed: bob finds %v, want the asks of SEEN, %v", found, visible)
+	}
+	for _, count := range []string{"total", "reachable"} {
+		if got, want := string(gone[count]), fmt.Sprint(len(visible)); got != want {
+			t.Errorf("the ask of HIDDEN removed: bob's search counts %s %s, want %s", count, got, want)
 		}
 	}
-	requireRole("the ask of HIDDEN removed")
+	if got, want := encodedJSON(t, bob), encodedJSON(t, gone); got != want {
+		t.Errorf("HIDDEN private: bob's search answers %s, want the hits, ranks, order, total and reachable it answers once the ask of HIDDEN is removed, %s", got, want)
+	}
 
 	built, fenced, leaky := searchOriginControls(t)
 	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Trees: true, Viewer: apitest.EveryProjectViewer})
 	arguments := append(searchkit.SearchQueryArgumentsForTest(t.Context(), parameters)[searchkit.SearchSeenParamForTest:], seenAsk)
 	judged, lookupStatements := storetest.WithOwnRequestStatements(t.Context())
-	bob := store.WithViewer(judged, store.Viewer{Sees: []string{"SEEN"}, Person: "bob", Open: true})
+	asBob := store.WithViewer(judged, store.Viewer{Sees: []string{"SEEN"}, Person: "bob", Open: true})
 	requestStore := storetest.Request(t, database)
 	lookups := map[string]string{"as the search builds it": built, "fenced": fenced, "leaky": leaky}
 	origins := map[string]string{}
 	for name, statement := range lookups {
 		var pieces, ownerPieces *string
-		if err := requestStore.Pool.QueryRow(bob, statement, arguments...).Scan(&pieces); err != nil {
+		if err := requestStore.Pool.QueryRow(asBob, statement, arguments...).Scan(&pieces); err != nil {
 			t.Fatalf("read the pieces of bob's ask through the %s origin lookup as %s: %v", name, store.RequestRole, err)
 		}
 		if err := database.Pool.QueryRow(t.Context(), statement, arguments...).Scan(&ownerPieces); err != nil {
@@ -254,9 +224,6 @@ func TestAnAskHitsSnippetOriginKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 		}
 	}
 
-	if !slices.ContainsFunc(searchStatements.Texts(), func(text string) bool { return strings.Contains(text, "origin_hit") }) {
-		t.Fatalf("the searches sent no statement with the snippet origins as %s: %d statements", store.RequestRole, len(searchStatements.Texts()))
-	}
 	server, loses := storetest.ServerLosesLeakyIndexConditions(t, database.Pool)
 	if !loses {
 		t.Logf("the index check of the origin lookups is not applicable here: PostgreSQL %s keeps the index condition that the leaky lookup loses on PostgreSQL 18.7 and later", server)

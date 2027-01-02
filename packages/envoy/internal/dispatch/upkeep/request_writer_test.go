@@ -43,7 +43,7 @@ func upkeepWithItsCallersRights(t *testing.T, pool *store.Pool) string {
 	must(t, pool.QueryRow(t.Context(), `select string_agg(format('alter function %1$s security invoker reset all; grant execute on function %1$s to public', p.oid::regprocedure), '; ')
 		from pg_catalog.pg_proc p
 		where p.pronamespace = 'public'::regnamespace and p.proname ~ '^(search_upkeep|embedding_windows)_'`).Scan(&change))
-	for _, table := range []string{"search_upkeep_marks", "search_upkeep_mark_texts", "search_upkeep_state", "search_upkeep_window_ages"} {
+	for _, table := range []string{"embedding_queue", "search_upkeep_marks", "search_upkeep_mark_texts", "search_upkeep_state", "search_upkeep_window_ages"} {
 		change += "; alter table " + table + " disable row level security; grant select, insert, update, delete on " + table + " to dispatch_app"
 	}
 	return change + ";"
