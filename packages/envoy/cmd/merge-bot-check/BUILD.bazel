@@ -137,6 +137,7 @@ go_test(
         "staging_window_test.go",
         "strict_test.go",
         "untouched_test.go",
+        "verdict_time_build_test.go",
         "verdict_time_collect_test.go",
         "verdict_time_fixtures_test.go",
         "verdict_time_join_test.go",

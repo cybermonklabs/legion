@@ -209,6 +209,28 @@ func TestMergeBotStagingRouteKeepsTheStagedReadersOfAMemberTheBuildLeftOut(t *te
 	}
 }
 
+// The route reports when the bot recorded each staging's build, null before it: a member that the
+// build left out was in the staging's group until then.
+func TestMergeBotStagingRouteReportsWhenTheBuildWasRecorded(t *testing.T) {
+	t.Parallel()
+	handler, db := testserver.NewTestHandlerWithStore(t)
+	apitest.SeedPeople(t, db, "alice")
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	built := stagingDayRow(t, db, "acme/widgets", day, []mergebot.Member{{Number: 8, Head: "head-eight", Rank: mergewindow.DeliveryRank{Known: true}}})
+	stagingDayRow(t, db, "acme/widgets", day.Add(time.Hour), []mergebot.Member{{Number: 9, Head: "head-nine", Rank: mergewindow.DeliveryRank{Known: true}}})
+	apitest.SeedExec(t, db, "the first staging's build", `update merge_bot_stagings set built_at=started_at + interval '1.5 seconds' where id=$1`, built)
+	stagings := botDayJSON(t, handler, "staging", "alice", "repo=Acme/Widgets&day=2026-12-07")["stagings"].([]any)
+	if len(stagings) != 2 {
+		t.Fatalf("stagings = %+v; want two", stagings)
+	}
+	for i, want := range []any{"2026-12-07T00:00:01.5Z", nil} {
+		got, present := stagings[i].(map[string]any)["built_at"]
+		if !present || got != want {
+			t.Fatalf("staging %d built_at = %v (present %t); want %v", i, got, present, want)
+		}
+	}
+}
+
 // A check ID comes from a project's issue, so a viewer who does not see every project reads no test
 // of a check_not_proven departure, also where the staging holds only pull requests the viewer sees.
 func TestMergeBotStagingRouteHidesAnUnprovenCheckFromAViewerWhoMissesAProject(t *testing.T) {
