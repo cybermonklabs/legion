@@ -90,9 +90,6 @@ func borrowedOperation(t *testing.T, rig *testserver.DelegationAPIRig, project a
 	if operation.Name == "result dry run" {
 		apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+project.Issue, "verification.md", apitest.TwoChecks)
 	}
-	if operation.Name == "project delivery rank" {
-		apitest.StoreRankOrder(t, rig.Database, project.Key, "board_rank_alone")
-	}
 	if operation.Name == "own conversation follow-up" {
 		first := apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/messages/"+scene.Conversation+"/reply", map[string]any{
 			"actor": model.Actor{Kind: "session", ID: rig.Subject}, "attempt": 1, "body": "The subject's first answer.",

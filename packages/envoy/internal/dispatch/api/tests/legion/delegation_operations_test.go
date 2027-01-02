@@ -112,7 +112,6 @@ func TestDelegationAllowedOperations(t *testing.T) {
 		for _, project := range []apitest.ProjectFixture{own, other} {
 			apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+project.Issue, "verification.md", apitest.TwoChecks)
 		}
-		apitest.StoreRankOrder(t, rig.Database, own.Key, "board_rank_alone")
 		testserver.SettlePendingDocuments(t, rig.Database, rig.Served)
 		testserver.AwaitBackgroundWrites(t, rig.Served)
 		ordinaryToken, ordinaryCaller := rig.SubjectsOwnToken(t)

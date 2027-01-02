@@ -215,7 +215,6 @@ going_run_events event | what a run of the command bar showed while it worked, i
 going_run_grants actor | the right of one run of the command bar to act for a person
 going_run_steps text | the steps of a run of the command bar, in order: what the model said and called, and what the person decided on a plan
 going_runs node | each run of the command bar: the words, their author, and how it ended
-graph_backfill_horizon duty | for each rule of filling the graph, the place in the event log where the newest filling began | until every database has filled its graph, then INFRA-10507 deletes it
 graph_nodes node | every thing that has a name and a state in the graph, such as a comment, a question, a decision or a session
 graph_tuples link | every link from a thing of the graph to another, and every value that a thing was given, with who set it, when, and its history
 handoffs text | each version of what one phase of an issue's work hands to the next
@@ -339,7 +338,6 @@ project_access_changes event | each change of who may see a project, by its even
 project_controllers link | the session that controls a project for the daemon
 project_privacy_acks duty | the answer of each store to a project's change to private: that it holds back access, or that it has no data of the project | until no running build writes it, then INFRA-10507 deletes it
 project_privacy_preparations duty | each asked change of a project to private, and how far it is
-project_rank_orders setting | by which rule the issues of a project are put into their delivery order
 project_repository_ids observation | which repository at GitHub a project meant by a name, also when the name is used again
 project_role_holder_marks duty | the projects that had role holders when the table was made, which no build writes or reads now | until a drop that also locks projects, then INFRA-10507 deletes it
 projects node | the projects: name, owner, who may see it, and the next issue number

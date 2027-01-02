@@ -93,3 +93,5 @@
 20270102030626_drop_unused_window_repair_columns.up.sql
 20270102030627_drop_unused_pull_request_head_columns.up.sql
 20270102040756_search_write_tables_closed.up.sql
+20270102042002_drop_unused_block_index_cursor_columns.up.sql
+20270102042003_drop_unused_server_process_column.up.sql

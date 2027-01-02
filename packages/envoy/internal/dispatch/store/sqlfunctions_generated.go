@@ -100,7 +100,6 @@ var writingSQLFunctions = map[string]struct{}{
 	"delivery_rank_issue_revision":                         {},
 	"delivery_rank_link_revision":                          {},
 	"delivery_rank_queue_inputs":                           {},
-	"delivery_rank_setting_revision":                       {},
 	"delivery_rank_visibility_revision":                    {},
 	"delivery_run_jobs_changed":                            {},
 	"delivery_runs_changed":                                {},

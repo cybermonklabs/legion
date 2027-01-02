@@ -57,12 +57,6 @@ func SeedSession(t testing.TB, database *store.Store, session, project string) {
 	`, session, project)
 }
 
-func StoreRankOrder(t *testing.T, database *store.Store, project, setting string) {
-	t.Helper()
-	SeedExec(t, database, project+"'s delivery-rank setting", `insert into project_rank_orders (project_key, rank_order) values ($1, $2)
-		on conflict (project_key) do update set rank_order = excluded.rank_order`, project, setting)
-}
-
 const IdPrefixAuthor = `{"kind":"user","id":"alice"}`
 
 func SeedAskOpenedEvent(t *testing.T, database *store.Store, issueKey, id string) {

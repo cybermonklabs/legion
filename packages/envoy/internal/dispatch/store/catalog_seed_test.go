@@ -142,7 +142,6 @@ var catalogSeedValues = map[string]catalogSeedEntry{
 		},
 	},
 	"project_privacy_preparations.revision": {literal: "1"},
-	"project_rank_orders.rank_order":        {literal: "'priority_first'"},
 	"projects": {
 		rows: []map[string]string{{"key": "'SEEDA'"}, {"key": "'SEEDB'"}},
 	},

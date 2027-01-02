@@ -110,6 +110,18 @@ var retiredIndexes = []retiredIndex{{
 	definition: "CREATE INDEX %I ON public.check_state_sets USING btree (issue_key) WHERE (event_seq = 0)",
 	build:      "(issue_key) where event_seq = 0",
 }, {
+	schema:     "public",
+	table:      "document_blocks",
+	name:       "document_blocks_naming_no_node",
+	definition: "CREATE INDEX %I ON public.document_blocks USING btree (node_id) WHERE ((node_kind IS NULL) AND (octet_length(node_id) <= 1024))",
+	build:      "(node_id) where node_kind is null and octet_length(node_id) <= 1024",
+}, {
+	schema:     "public",
+	table:      "block_refs",
+	name:       "block_refs_naming_no_node",
+	definition: "CREATE INDEX %I ON public.block_refs USING btree (from_node, kind, to_kind, to_id) WHERE ((node_kind IS NULL) AND (octet_length(from_node) <= 1024) AND (octet_length(to_id) <= 1024))",
+	build:      "(from_node, kind, to_kind, to_id) where node_kind is null and octet_length(from_node) <= 1024 and octet_length(to_id) <= 1024",
+}, {
 	schema:                "public",
 	table:                 "graph_tuples",
 	name:                  "graph_tuples_once",

@@ -111,7 +111,6 @@ const tables = [
   "issue_folds",
   "issues_never_appended",
   "projects",
-  "project_rank_orders",
   "project_repository_ids",
   "core_outage_items",
   "delivery_rank_issue_revisions",
@@ -246,7 +245,6 @@ const tables = [
   "delivery_intents",
   "outbox_role_undelivered_notes",
   "event_horizon",
-  "graph_backfill_horizon",
 ];
 
 const tablesIfPresent = [

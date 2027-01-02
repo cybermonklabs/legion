@@ -19,28 +19,29 @@ import (
 )
 
 // earlierRegistration is the registration statement of Dispatch d8e9c87e2c6ca5d54643a1ab2a618ea4155d249a
-// (block schema 22), word for word: processes.admit, packages/envoy/internal/dispatch/processes/processes.go:580-607
-// at that commit. Its fresh registration and the return of its lapsed row (renew) both run it, an
-// insert that does an update on conflict, under the registry's lock (earlierRegistryLock).
+// (block schema 22), processes.admit in packages/envoy/internal/dispatch/processes/processes.go:580-607
+// at that commit, word for word but for the column legion_state_intake, which the table no longer has.
+// Its fresh registration and the return of its lapsed row (renew) both run it, an insert that does an
+// update on conflict, under the registry's lock (earlierRegistryLock).
 const earlierRegistration = `
 		with registered as (
 			insert into server_processes (instance, commit, dashboard_build, signing_keys,
 				schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-				legion_state_intake, going_run_shape)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($15::integer, 0))
+				going_run_shape)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, nullif($14::integer, 0))
 			on conflict (instance) do update set heartbeat_at = now()
 			returning instance
 		), ranks as (
 			insert into server_process_rank_lock_order (instance, rank_lock_order)
-			select instance, $14::integer from registered
+			select instance, $13::integer from registered
 			on conflict (instance) do nothing
 		), keywords as (
 			insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
-			select instance, $11::integer from registered
+			select instance, $10::integer from registered
 			on conflict (instance) do nothing
 		), forms as (
 			insert into server_process_version_forms (instance, version_forms)
-			select instance, $12::integer from registered
+			select instance, $11::integer from registered
 			on conflict (instance) do update set version_forms = excluded.version_forms
 		), excerpts as (
 			insert into server_process_excerpts_owed_by_document (instance)
@@ -48,7 +49,7 @@ const earlierRegistration = `
 			on conflict (instance) do nothing
 		)
 		insert into server_process_mergeable_barriers (instance, read_since)
-		select instance, $13::timestamptz from registered where $13::timestamptz is not null
+		select instance, $12::timestamptz from registered where $12::timestamptz is not null
 		on conflict (instance) do update set read_since = excluded.read_since`
 
 // earlierRegistryLock is processes.registryLock, which d8e9c87e's registration takes first in its
@@ -71,9 +72,9 @@ type beginner interface {
 
 // registerAsEarlierBuild registers instance at schemaVersion as d8e9c87e's tryRegister does: one
 // transaction that takes the registry's lock, runs earlierRegistration with that build's constants
-// (owner-lock protocol 1, Legion state intake 1, keyword spec vectors 1, version forms 2, rank lock
-// order 1) and commits. A build at block schema 24 (e5b76074) registers in the same transaction;
-// the floor reads only the row's schema_version.
+// (owner-lock protocol 1, keyword spec vectors 1, version forms 2, rank lock order 1) and commits.
+// A build at block schema 24 (e5b76074) registers in the same transaction; the floor reads only the
+// row's schema_version.
 func registerAsEarlierBuild(ctx context.Context, db beginner, instance string, schemaVersion int) error {
 	tx, err := db.Begin(ctx)
 	if err != nil {
@@ -95,7 +96,7 @@ func registerIn(ctx context.Context, tx pgx.Tx, instance string, schemaVersion i
 	_, err := tx.Exec(ctx, earlierRegistration,
 		instance, earlierCommit, "", []string{"K0"},
 		schemaVersion, schemaVersion, "", false,
-		1, 1, 1, 2, nil, 1, 0)
+		1, 1, 2, nil, 1, 0)
 	return err
 }
 

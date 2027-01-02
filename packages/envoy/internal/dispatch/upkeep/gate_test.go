@@ -383,7 +383,7 @@ func registrationTriggerReadsItsOwnRow(t *testing.T, f *fixture, activated *time
 	admitEarlier := func(db executer) {
 		t.Helper()
 		exec(t, db, releaseBeforeAdmit, earlier, "release-before", "build-release-before", []string{"key"}, 1, 1, "", false,
-			store.OwnerLockProtocol, 1, processes.KeywordSpecVectors)
+			store.OwnerLockProtocol, processes.KeywordSpecVectors)
 	}
 	tx := begin(t, f, pgx.ReadCommitted)
 	admitEarlier(tx)

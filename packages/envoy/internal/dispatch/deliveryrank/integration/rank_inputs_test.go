@@ -18,7 +18,6 @@ import (
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
 const walkFixture = `insert into projects (key, name, default_assignee) values ('REV', 'Revision', 'alice'), ('OTH', 'Other', 'alice');
-	insert into project_rank_orders (project_key, rank_order) values ('REV', 'priority_first');
 	insert into issues (key, project_key, number, title, created_by, rank, priority, status) values
 	  ('REV-1', 'REV', 1, 'subject', '{"kind":"user","id":"alice"}', 'b', null, 'todo'),
 	  ('REV-2', 'REV', 2, 'other candidate', '{"kind":"user","id":"alice"}', 'c', 2, 'todo'),
@@ -39,8 +38,8 @@ func seedWalk(t *testing.T, db *store.Store) {
 func walkRankColumns(t *testing.T, db *store.Store) {
 	seedWalk(t, db)
 	ctx := t.Context()
-	where := map[string]string{"issues": "key = 'REV-1'", "projects": "key = 'REV'", "project_rank_orders": "project_key = 'REV'"}
-	owner := map[string]string{"issues": "issue REV-1", "projects": "project REV", "project_rank_orders": "project REV"}
+	where := map[string]string{"issues": "key = 'REV-1'", "projects": "key = 'REV'"}
+	owner := map[string]string{"issues": "issue REV-1", "projects": "project REV"}
 	type change struct{ set, where, owner string }
 	claim := change{set: `claimed_by = '{"kind":"user","id":"bob"}', claimed_at = now()`}
 	tasks := change{set: "tasks_done = 1, tasks_total = 2, tasks_version = 1"}
@@ -53,15 +52,13 @@ func walkRankColumns(t *testing.T, db *store.Store) {
 		"issues.claimed_by": claim, "issues.claimed_at": claim,
 		"issues.tasks_done": tasks, "issues.tasks_total": tasks, "issues.tasks_version": tasks,
 		"projects.visibility": {set: "visibility = 'private'"}, "projects.gated_steps": {set: "gated_steps = array['spec']"},
-		"projects.slack_channels":        {set: "slack_channels = array['C0ABCDEF1']"},
-		"project_rank_orders.rank_order": {set: "rank_order = 'board_rank_alone'"},
+		"projects.slack_channels": {set: "slack_channels = array['C0ABCDEF1']"},
 	}
 	unchangeable := map[string]string{
-		"issues.key":                      "the issue's identity; a new key is another issue",
-		"issues.project_key":              "moving an issue between projects is not a write Dispatch makes",
-		"issues.created_at":               "the issue's create sets it, and no Dispatch write changes it",
-		"projects.key":                    "the project's identity",
-		"project_rank_orders.project_key": "the setting's identity",
+		"issues.key":         "the issue's identity; a new key is another issue",
+		"issues.project_key": "moving an issue between projects is not a write Dispatch makes",
+		"issues.created_at":  "the issue's create sets it, and no Dispatch write changes it",
+		"projects.key":       "the project's identity",
 	}
 	read := func(tx pgx.Tx) (rankInputs, map[string]int64) {
 		t.Helper()
@@ -237,7 +234,7 @@ func advancedKeys(before, after map[string]int64) []string {
 }
 
 var keptRevisionInputs = map[string]struct{}{
-	"issues.priority": {}, "issues.parent_key": {}, "project_rank_orders.rank_order": {},
+	"issues.priority": {}, "issues.parent_key": {},
 }
 
 type rankTableColumn struct {
@@ -249,7 +246,7 @@ func rankTableColumns(t *testing.T, db *store.Store) []rankTableColumn {
 	t.Helper()
 	rows, err := db.Pool.Query(t.Context(), `select table_name, column_name, udt_name, is_generated = 'ALWAYS'
 		from information_schema.columns
-		where table_schema = current_schema() and table_name in ('issues', 'projects', 'project_rank_orders')
+		where table_schema = current_schema() and table_name in ('issues', 'projects')
 		order by table_name, ordinal_position`)
 	if err != nil {
 		t.Fatal(err)

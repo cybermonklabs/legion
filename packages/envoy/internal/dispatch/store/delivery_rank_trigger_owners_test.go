@@ -41,8 +41,6 @@ var deliveryRankWrites = []deliveryRankWrite{
 	{name: "a blocker that changes hands is counted twice", function: "delivery_rank_link_revision()",
 		before: `insert into issue_links (issue_key, kind, target_key) values ('PUB-1', 'blocked_by', 'PUB-2')`,
 		write:  `update issue_links set issue_key = 'PUB-2', target_key = 'PUB-1' where issue_key = 'PUB-1'`, stored: "PUB-1=1 PUB-2=1"},
-	{name: "a rank order is counted", function: "delivery_rank_setting_revision()",
-		write: `insert into project_rank_orders (project_key, rank_order) values ('PUB', 'board_rank_alone')`, stored: "PUB=1"},
 	{name: "a visibility is counted", function: "delivery_rank_visibility_revision()",
 		write: `update projects set visibility = 'private' where key = 'PUB'`, stored: "PUB=1 wake:PUB:staged"},
 	{name: "a task leaves the plan", function: "delivery_rank_queue_inputs()",
@@ -95,8 +93,7 @@ func seedDeliveryRankRows(t *testing.T, database *Store) {
 		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_complete)
 			values ('acme/widgets', 7, 'abc', 'legion/pub-1', 'main', 'open', 'PUB-1', true);
 		insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
-			values ('PUB-1', '@b1', 1, 'work', 'step', 0, 1, 's-1', gen_random_uuid());
-		delete from project_rank_orders`))
+			values ('PUB-1', '@b1', 1, 'work', 'step', 0, 1, 's-1', gen_random_uuid())`))
 }
 
 func inDeliveryRankTx(t *testing.T, database *Store, before string, run func(pgx.Tx)) {

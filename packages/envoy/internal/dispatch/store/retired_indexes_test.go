@@ -82,9 +82,9 @@ func requireOnlyPerKindGraphs(t *testing.T, store *Store, before map[string]embe
 	}
 }
 
-var unpublishedIndexes = []string{"public.check_states_unpublished", "public.check_state_sets_unpublished"}
+var unreadIndexes = []string{"public.check_states_unpublished", "public.check_state_sets_unpublished", "public.document_blocks_naming_no_node", "public.block_refs_naming_no_node"}
 
-var narrowIndexes = append([]string{"public.user_threads_unread", "public.user_threads_dismissed", "public.issues_rank_order", "public.comments_artifact_id", "public.user_threads_login_thread_project"}, unpublishedIndexes...)
+var narrowIndexes = append([]string{"public.user_threads_unread", "public.user_threads_dismissed", "public.issues_rank_order", "public.comments_artifact_id", "public.user_threads_login_thread_project"}, unreadIndexes...)
 
 var repeatKeyIndexes = []string{"public.graph_tuples_once", "public.graph_tuples_value_once"}
 

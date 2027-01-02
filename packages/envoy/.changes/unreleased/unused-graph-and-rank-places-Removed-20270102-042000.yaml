@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  Dispatch's database loses places that no server from `legion-envoy-v9990.0.0` on uses. The tables `graph_backfill_horizon` and `project_rank_orders` go, the second with its trigger and the function `delivery_rank_setting_revision`. So do the columns `object_nodes_owed_at`, `object_nodes_finished_at` and `another_build_seen` of `block_index_event_cursors`, and the column `legion_state_intake` of `server_processes`. A `worker` process drops the indexes `document_blocks_naming_no_node` and `block_refs_naming_no_node` after it starts to serve. A saved query that names one of these places fails after the upgrade.
+time: 2027-01-02T04:20:00Z
+custom:
+  Issue: unused-graph-and-rank-places
