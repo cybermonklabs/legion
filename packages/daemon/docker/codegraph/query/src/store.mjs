@@ -11,6 +11,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { freshIndexDir } from "./index-dir.mjs";
+import { createEmptier } from "./trash.mjs";
 
 const COMMIT = /^[0-9a-f]{40}$/;
 export const LOCAL_ONLY_GITIGNORE = "*\n"; // what `codegraph init --local-only` writes into .codegraph/.gitignore
@@ -77,6 +78,7 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
     builds: path.join(dataRoot, "builds"),
   };
   for (const dir of Object.values(dirs)) fs.mkdirSync(dir, { recursive: true, mode: 0o755 });
+  const emptyTrash = createEmptier(dirs.trash);
   const lastUsed = new Map();
   const ratio = freeRatio ?? (() => statfsRatio(dataRoot));
 
@@ -271,7 +273,7 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
       `${path.basename(dir)}.${crypto.randomBytes(4).toString("hex")}`
     );
     fs.renameSync(dir, target);
-    fs.promises.rm(target, { recursive: true, force: true }).catch(() => {});
+    void emptyTrash();
     return true;
   }
 
@@ -346,13 +348,7 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
       }
     const names = fs.readdirSync(dirs.trash);
     clearing += 1;
-    return Promise.all(
-      names.map((name) =>
-        fs.promises
-          .rm(path.join(dirs.trash, name), { recursive: true, force: true })
-          .catch(() => {})
-      )
-    ).then(() => {
+    return emptyTrash().then(() => {
       clearing -= 1;
       return { entries: names.length, ms: Date.now() - started };
     });
