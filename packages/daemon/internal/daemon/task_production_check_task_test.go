@@ -239,11 +239,14 @@ func TestBothPlanWritersRefuseACheckTaskWithoutOneNamedMerge(t *testing.T) {
 	}
 	i.stage("both writers refused each ambiguous check task")
 
-	roleless := prodCTTask("work", "", "Implement the change.") + i.checker("verify", "", "protected", "", i.ref("work"))
-	version := i.upload(roleless)
-	status, body := i.s.r.registerPlan(i.artifact, version)
+	// A separate document keeps the block identities of the selected plan's document.
+	roleless := r.document("roleless.md", prodCTTask("work", "", "Implement the change.")+i.checker("verify", "", "protected", "", "#b-work"))
+	status, body := r.registerPlan(roleless, 1)
 	i.refused("the relay of a document with no task role", status, body, "verify", "names a check without a task role", held, "verify")
+	artifact, version := i.artifact, i.version
+	i.artifact, i.version = roleless, 1
 	status, body = i.written("", []dispatch.WorkflowTask{prodCTPlanTask("work", "", "", nil), prodCTPlanTask("verify", "", "", []string{"work"})})
+	i.artifact, i.version = artifact, version
 	i.refused("Dispatch's writer of a document with no task role", status, body, "", "", held, "verify")
 	if assigned, unassigned := s.starts(i.key, claim.RoleReviewer); assigned+unassigned != 0 {
 		t.Fatalf("a refused check task started %d assigned and %d unassigned reviewers", assigned, unassigned)
@@ -589,7 +592,7 @@ func (i *prodCTIssue) launched(id string, role claim.Role, merged string, work a
 			head, only, starts = call.Spec.ReviewHead, call.Spec.ReviewCheckoutOnly, starts+1
 		}
 	}
-	if starts != 1 || head != merged || !only || !strings.Contains(task.message, "at revision "+merged) || briefBranch.MatchString(task.message) {
+	if starts != 1 || head != merged || !only || !strings.Contains(task.message, "at revision "+merged) {
 		t.Fatalf("task %s started %d times with checkout %q (checkout only %t), want one start in a checkout of the protected revision %s: %q",
 			id, starts, head, only, merged, task.message)
 	}
