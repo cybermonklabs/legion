@@ -212,23 +212,23 @@ func (w *workflowRuntime) checkRootArchitectStart(ctx context.Context, issue rec
 		return fmt.Errorf("the architect of %s is no longer its own root architect: %w", issue.Key, supervise.ErrLaunchWaits)
 	}
 	snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, issue.Key)
-	if err != nil {
+	olderWire := dispatch.NoRouteAtV2(err)
+	if err != nil && !olderWire {
 		return fmt.Errorf("read Dispatch eligibility before starting the architect of %s: %w: %w", issue.Key, supervise.ErrLaunchWaits, err)
 	}
 	row, err := w.readPlacementIssue(ctx, issue)
 	if err != nil {
 		return fmt.Errorf("read Dispatch placement before starting the architect of %s: %w: %w", issue.Key, supervise.ErrLaunchWaits, err)
 	}
-	if snapshot.Issue != row.Key || snapshot.Project != row.Project || snapshot.Revision != row.LastSeq ||
-		snapshot.Status != row.Status || snapshot.Labeled != row.HandedOver ||
-		intake.ParentKey(row.Parent) != intake.ParentKey(issue.Parent) {
+	if !olderWire && (snapshot.Issue != row.Key || snapshot.Project != row.Project || snapshot.Revision != row.LastSeq ||
+		snapshot.Status != row.Status || snapshot.Labeled != row.HandedOver) {
 		return fmt.Errorf("the architect of %s waits for matching Dispatch eligibility and placement: %w", issue.Key, supervise.ErrLaunchWaits)
 	}
-	if snapshot.Open && snapshot.Labeled && snapshot.Status != "" && !record.OutOfWorkflow(snapshot.Status) &&
-		(snapshot.Lifecycle == nil || snapshot.Lifecycle.Holding == nil) {
+	if row.HandedOver && row.Status != "" && !record.OutOfWorkflow(row.Status) &&
+		(olderWire || snapshot.Open && (snapshot.Lifecycle == nil || snapshot.Lifecycle.Holding == nil)) {
 		return nil
 	}
-	if record.AcceptedStatus(snapshot.Status) {
+	if record.AcceptedStatus(row.Status) {
 		holds, err := w.retroWakeHolds(ctx, issue.Key)
 		if err != nil {
 			return fmt.Errorf("check the retro wake of the architect of %s: %w: %w", issue.Key, supervise.ErrLaunchWaits, err)

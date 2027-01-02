@@ -184,14 +184,22 @@ func TestAWarmRootArchitectUsesCurrentDispatchStopAndPlacement(t *testing.T) {
 		name, status, parent string
 		labeled, held        bool
 		revision             int64
+		workflowErr          error
 		starts               bool
 	}{
 		{name: "Backlog", status: "backlog", parent: parent, labeled: true, revision: 8},
 		{name: "label removed", status: "in_progress", parent: parent, revision: 8},
 		{name: "coherent held Todo", status: "todo", parent: parent, labeled: true, held: true, revision: 8},
-		{name: "reparented", status: "in_progress", parent: "LEGION-939", labeled: true, revision: 8},
 		{name: "newer placement", status: "in_progress", parent: parent, labeled: true, revision: 7},
 		{name: "Dispatch no longer holds the root", status: "todo", parent: parent, labeled: true, revision: 8, starts: true},
+		{name: "older Dispatch returns no workflow route", status: "in_progress", parent: parent, labeled: true,
+			workflowErr: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE"}, starts: true},
+		{name: "older Dispatch shows Backlog", status: "backlog", parent: parent, labeled: true,
+			workflowErr: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE"}},
+		{name: "workflow issue missing", status: "in_progress", parent: parent, labeled: true,
+			workflowErr: &dispatch.Error{Status: http.StatusNotFound, Code: dispatch.IssueNotFound}},
+		{name: "workflow permission refused", status: "in_progress", parent: parent, labeled: true,
+			workflowErr: &dispatch.Error{Status: http.StatusForbidden}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			row := observedUnder(root, tc.status, tc.parent, 8, tc.labeled)
@@ -203,7 +211,7 @@ func TestAWarmRootArchitectUsesCurrentDispatchStopAndPlacement(t *testing.T) {
 			}
 			w := &workflowRuntime{pool: pool, records: readmittedRootRecords{Store: record.NewStore(), issue: recorded},
 				dispatch:   &linkedRootBoard{row: row},
-				taskIssues: &taskIssueQueue{client: linkedRootSnapshot{answer: snapshot}}}
+				taskIssues: &taskIssueQueue{client: linkedRootSnapshot{answer: snapshot, err: tc.workflowErr}}}
 			err := w.checkArchitectProcessStart(t.Context(), supervise.Claim{
 				Token: mustClaimToken(t, root, claim.RoleArchitect), Project: "legion", Tree: root, Issue: root, Role: claim.RoleArchitect,
 				Generation: 2, ServingGeneration: recorded.Generation, State: supervise.StateLaunching,
@@ -215,5 +223,34 @@ func TestAWarmRootArchitectUsesCurrentDispatchStopAndPlacement(t *testing.T) {
 				t.Fatalf("the warm architect's start = %v, want it to wait for current Dispatch authority", err)
 			}
 		})
+	}
+}
+
+func TestAWarmRootArchitectStartsAfterRecoveryWithARetainedFormerParent(t *testing.T) {
+	t.Parallel()
+	const root, former, current = "LEGION-931", "LEGION-930", "LEGION-939"
+	recorded := recordedOn(root, root, "in_progress")
+	recorded.Parent, recorded.DispatchStatus, recorded.LastDispatchSeq = record.ParentOf(former), "in_progress", 7
+	line := newAncestryLine(t, former, recorded)
+	line.client.issues[root] = observedUnder(root, "in_progress", current, 8, true)
+	w := line.w
+	w.dispatchProject = recorded.Project
+	w.taskIssues = &taskIssueQueue{client: linkedRootSnapshot{answer: dispatch.WorkflowSnapshot{
+		Issue: root, Project: recorded.Project, Open: true, Labeled: true, Status: "in_progress", Revision: 8,
+	}}}
+	ctx := t.Context()
+	if err := w.applyUnseenListedStatus(ctx, intake.DispatchIssue{
+		Key: root, Seq: 8, Status: "in_progress", Parent: current, ParentKnown: true, HandedOver: true,
+	}); err != nil {
+		t.Fatalf("recover the issue from the current Dispatch listing: %v", err)
+	}
+	if got := readIssue(t, line.pool, root); got == nil || got.Tree != root || intake.ParentKey(got.Parent) != former {
+		t.Fatalf("the fixture did not retain an independent tree and the previous parent after listing recovery: %+v", got)
+	}
+	if err := w.checkArchitectProcessStart(ctx, supervise.Claim{
+		Token: mustClaimToken(t, root, claim.RoleArchitect), Project: "legion", Tree: root, Issue: root, Role: claim.RoleArchitect,
+		Generation: 2, ServingGeneration: recorded.Generation, State: supervise.StateLaunching,
+	}); err != nil {
+		t.Fatalf("the warm independent architect waited despite a current coherent Dispatch read: %v", err)
 	}
 }
