@@ -344,6 +344,7 @@ with_tools_test(
 filegroup(
     name = "reads_pmdoc_gen",
     srcs = [
+        "scripts/markdown-texts.ts",
         "tests/block-schema-fixture.ts",
         "tests/dom-window.ts",
         "tests/live-paste.ts",
@@ -371,6 +372,11 @@ exports_files(
 exports_files(
     ["LICENSE"],
     visibility = ["//packages/dispatch:__pkg__"],
+)
+
+exports_files(
+    ["scripts/markdown-texts.ts"],
+    visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],
 )
 
 filegroup(

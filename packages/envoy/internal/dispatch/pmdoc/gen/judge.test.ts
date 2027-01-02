@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type DocumentNode, judge, type Side, summarize, verdicts } from "./judge.ts";
@@ -31,6 +31,12 @@ const table = (...rows: DocumentNode[][]): DocumentNode => ({
     type: index === 0 ? "table_header_row" : "table_row",
     content,
   })),
+});
+
+const callout = (blockId: string): DocumentNode => ({
+  type: "callout",
+  attrs: { blockId, tone: "info" },
+  content: [paragraph(text("a"))],
 });
 
 const read = doc(paragraph(text("a")));
@@ -220,6 +226,47 @@ const faults: { fault: string; of: Side; kinds: string[] }[] = [
     kinds: ["no answer from the server's writer", "no text from the server"],
   },
   {
+    fault: "a text that the server stores and Parse refuses",
+    of: side(read, { parsed: null, parseRefusal: "no" }),
+    kinds: ["refused by Parse"],
+  },
+  {
+    fault: "a text that the editor cannot read and Parse alone reads",
+    of: side(read, { ...refused, parsed: read, parseRefusal: "", editor: { err: "no" } }),
+    kinds: ["no reading from the editor"],
+  },
+  {
+    fault: "an id of the text's that the server loses",
+    of: side(doc(callout("c1")), {
+      md: ":::callout{#c1}\na\n:::\n",
+      stored: doc(callout("b-000001")),
+    }),
+    kinds: ["reading"],
+  },
+  {
+    fault: "an id of the text's that the server's text brings back as another",
+    of: side(doc(callout("c1")), {
+      md: ":::callout{#c1}\na\n:::\n",
+      textStored: doc(callout("c2")),
+    }),
+    kinds: ["server's text"],
+  },
+  {
+    fault: "a document for the page that cannot be printed, of a text that the server refuses",
+    of: side(read, { ...refused, unprinted: ["display: no"] }),
+    kinds: ["unprinted display"],
+  },
+  {
+    fault: "a reading of the editor that the server's schema refuses, with the server's own text",
+    of: side(read, {
+      editorRefused: true,
+      stored: other,
+      textStored: other,
+      textEditor: { pm: other },
+    }),
+    kinds: ["reading", "server's schema"],
+  },
+  {
     fault: "a panic",
     of: side(read, { ...refused, panics: ["write"] }),
     kinds: ["panic in write"],
@@ -236,10 +283,11 @@ const rowOf = (...cells: DocumentNode[]) =>
   doc(table([cell("table_header", text("a")), cell("table_header", text("b"))], cells));
 const shortRow = rowOf(cell("table_cell", text("c")));
 const fullRow = rowOf(cell("table_cell", text("c")), cell("table_cell"));
+const tableText = (row: string) => `a | b\n- | -\n${row}\n`;
 
 const allowed: { difference: string; of: Side }[] = [
   {
-    difference: "block ids and attributes that hold nothing",
+    difference: "the ids that each side makes, and attributes that hold nothing",
     of: side(
       doc({ type: "paragraph", attrs: { blockId: "b-1", align: null }, content: [text("a")] }),
       {
@@ -251,6 +299,13 @@ const allowed: { difference: string; of: Side }[] = [
     ),
   },
   {
+    difference: "a link definition, which no stored text holds and Parse refuses",
+    of: side(read, {
+      parsed: null,
+      parseRefusal: "outside Proof schema: unsupported markdown block LinkReferenceDefinition",
+    }),
+  },
+  {
     difference: "the order of marks",
     of: side(doc(paragraph(text("a", "strong", "emphasis"))), {
       stored: doc(paragraph(text("a", "emphasis", "strong"))),
@@ -259,6 +314,8 @@ const allowed: { difference: string; of: Side }[] = [
   {
     difference: "the empty cells that the server adds to a short row",
     of: side(fullRow, {
+      md: tableText("c"),
+      text: tableText("| c |"),
       editor: { pm: shortRow },
       shown: { pm: shortRow },
       textEditor: { pm: shortRow },
@@ -291,12 +348,58 @@ describe("the differences that are allowed", () => {
   });
 
   test("an empty cell that the server does not add is a fault in each of its answers", () => {
-    const short = { editor: { pm: shortRow }, shown: { pm: shortRow } };
+    const short = {
+      md: tableText("c"),
+      editor: { pm: shortRow },
+      shown: { pm: shortRow },
+    };
     expect(judge(side(fullRow, { ...short, stored: shortRow }))).toEqual(["reading"]);
     expect(judge(side(fullRow, { ...short, parsed: shortRow }))).toEqual(["Parse's reading"]);
     expect(judge(side(fullRow, { ...short, display: shortRow }))).toEqual(["display"]);
     expect(judge(side(fullRow, { ...short, version: shortRow }))).toEqual(["version"]);
     expect(judge(side(fullRow, { ...short, textStored: shortRow }))).toEqual(["server's text"]);
+  });
+});
+
+describe("an empty cell that the text writes", () => {
+  const lost = { editor: { pm: shortRow }, shown: { pm: shortRow }, parsed: shortRow };
+  const rows: { row: string; short: boolean }[] = [
+    { row: "c", short: true },
+    { row: "| c", short: true },
+    { row: "c |", short: true },
+    { row: "c \\|", short: true },
+    { row: "c | |", short: false },
+    { row: "| c | |", short: false },
+    { row: "| c ||", short: false },
+    { row: "c \\\\| |", short: false },
+  ];
+  const fault = (kinds: string[], short: boolean) => expect(kinds.includes("reading")).toBe(!short);
+
+  test.each(rows)("is filled in $row: $short", ({ row, short }) => {
+    fault(judge(side(fullRow, { ...lost, md: tableText(row) })), short);
+    const quoted = tableText(row)
+      .replaceAll(/^(?=.)/gm, "> - ")
+      .replaceAll(/^> - (?!a)/gm, ">   ");
+    fault(judge(side(fullRow, { ...lost, md: quoted })), short);
+  });
+
+  test("is not filled for a short row of another table or of plain text", () => {
+    const wide = "a | b | c\n- | - | -\nd\n";
+    for (const more of ["\nc\n", `\n${wide}`]) {
+      fault(judge(side(fullRow, { ...lost, md: tableText("| c | |") + more })), false);
+    }
+  });
+
+  test("is filled in as many rows as the text has too short", () => {
+    const rowsOf = (...rows: DocumentNode[][]) =>
+      doc(table([cell("table_header", text("a")), cell("table_header", text("b"))], ...rows));
+    const short = [cell("table_cell", text("c"))];
+    const full = [cell("table_cell", text("c")), cell("table_cell")];
+    const md = tableText("c\n| c | |");
+    const judged = (...rows: DocumentNode[][]) =>
+      judge(side(rowsOf(full, full), { md, editor: { pm: rowsOf(...rows) } }));
+    fault(judged(short, full), true);
+    fault(judged(short, short), false);
   });
 });
 
@@ -328,8 +431,35 @@ const against: { change: string; base: Side; head: Side; found: string[] }[] = [
   {
     change: "newly refused by Parse alone",
     base: side(),
-    head: side(read, { parsed: null, parseRefusal: "a link definition" }),
+    head: side(read, {
+      parsed: null,
+      parseRefusal: "outside Proof schema: unsupported markdown block LinkReferenceDefinition",
+    }),
     found: ["NEW refused by Parse"],
+  },
+  {
+    change: "refused by Parse in the base too",
+    base: side(read, { parsed: null, parseRefusal: "no" }),
+    head: side(read, { parsed: null, parseRefusal: "no" }),
+    found: ["HELD refused by Parse"],
+  },
+  {
+    change: "no answer of Parse, which is no refusal",
+    base: side(),
+    head: side(read, { parsed: null }),
+    found: ["FOUND no answer from Parse"],
+  },
+  {
+    change: "no answer of the server, which is no refusal",
+    base: side(),
+    head: side(read, { ...refused, refusal: "", parsed: read, parseRefusal: "" }),
+    found: ["FOUND no answer from the server"],
+  },
+  {
+    change: "a base with a document that cannot be printed",
+    base: side(read, { ...refused, unprinted: ["display: no"] }),
+    head: side(read, refused),
+    found: ["FOUND no answer from the base's server"],
   },
   {
     change: "a base that gives no answer",
@@ -368,6 +498,48 @@ const against: { change: string; base: Side; head: Side; found: string[] }[] = [
     found: ["HELD reading"],
   },
   {
+    change: "a text that the base could not write and the head writes wrong",
+    base: side(read, { text: null, textRefusal: "no", textStored: null, textEditor: null }),
+    head: side(read, { textStored: other }),
+    found: ["HELD server's text, which was: no text from the server"],
+  },
+  {
+    change: "a text that the base wrote right and the head cannot write",
+    base: side(),
+    head: side(read, { text: null, textRefusal: "no", textStored: null, textEditor: null }),
+    found: ["NEW no text from the server"],
+  },
+  {
+    change: "the base loses a list's spacing and the head its words",
+    base: side(doc(list(true)), { textStored: doc(list(false)) }),
+    head: side(doc(list(true)), { textStored: doc(list(true, "b")) }),
+    found: ["NEW server's text"],
+  },
+  {
+    change: "the base loses a list's words and the head its spacing alone",
+    base: side(doc(list(true)), { textStored: doc(list(true, "b")) }),
+    head: side(doc(list(true)), { textStored: doc(list(false)) }),
+    found: ["HELD spacing, which was: server's text"],
+  },
+  {
+    change: "the head reads a text that the base misread, and its writers lose a part of it",
+    base: side(other, { stored: read }),
+    head: side(read, { textStored: other }),
+    found: ["HELD server's text, which was: reading"],
+  },
+  {
+    change: "the head reads a text otherwise than the base, which read it right, and loses it",
+    base: side(other),
+    head: side(read, { textStored: other }),
+    found: ["NEW server's text"],
+  },
+  {
+    change: "another reader is wrong at the head than at the base",
+    base: side(read, { version: other }),
+    head: side(read, { stored: other }),
+    found: ["NEW reading"],
+  },
+  {
     change: "the editor alone changed: each side is judged with its own editor",
     base: side(),
     head: side(read, { editor: { pm: other } }),
@@ -383,7 +555,10 @@ const against: { change: string; base: Side; head: Side; found: string[] }[] = [
 
 describe("a change against its base", () => {
   test.each(against)("$change", ({ base, head, found }) => {
-    expect(verdicts(head, base).map(({ state, kind }) => `${state} ${kind}`)).toEqual(found);
+    const said = verdicts(head, base).map(
+      ({ state, kind, before }) => `${state} ${kind}${before ? `, which was: ${before}` : ""}`
+    );
+    expect(said).toEqual(found);
   });
 
   test("with no base each fault is found, and none is new or held", () => {
@@ -457,18 +632,19 @@ describe("the summary", () => {
   });
 });
 
-describe("the files of a run", () => {
-  type Row = Record<string, unknown>;
+type Row = Record<string, unknown>;
 
-  const answer = (id: string): Row => ({
-    id,
-    parsed: read,
-    stored: read,
-    render: "a\n",
-    render_stored: read,
-    display: read,
-    display_version: read,
-  });
+const answer = (id: string): Row => ({
+  id,
+  parsed: read,
+  stored: read,
+  render: "a\n",
+  render_stored: read,
+  display: read,
+  display_version: read,
+});
+
+describe("the files of a run", () => {
   const files = (): Record<string, Row[]> => ({
     "corpus.jsonl": ["a", "b"].map((id) => ({ id, md: `${id}\n` })),
     "head/editor.jsonl": ["a", "b"].map((id) => ({ id, md: { pm: read } })),
@@ -509,7 +685,12 @@ describe("the files of a run", () => {
   });
 
   const ends = (rows: Row[]) => [answer("a"), ...rows];
-  const missing: { answer: string; changed: Record<string, Row[]>; says: string }[] = [
+  const missing: {
+    answer: string;
+    changed: Record<string, Row[]>;
+    says: string;
+    withBase?: boolean;
+  }[] = [
     {
       answer: "a document of the server's under another name",
       changed: { "head/server.jsonl": ends([{ ...answer("b"), stored: undefined, kept: read }]) },
@@ -519,6 +700,7 @@ describe("the files of a run", () => {
       answer: "the base's document",
       changed: { "base/server.jsonl": ends([{ id: "b", render: null }]) },
       says: "FOUND no answer from the base's server: 1 text",
+      withBase: true,
     },
     {
       answer: "the display reading",
@@ -568,9 +750,95 @@ describe("the files of a run", () => {
     },
   ];
 
-  test.each(missing)("fail where $answer is missing", ({ changed, says }) => {
-    const { exitCode, out } = run(changed, ...(says.includes("base") ? [] : ["--no-base"]));
+  test.each(missing)("fail where $answer is missing", ({ changed, says, withBase }) => {
+    const { exitCode, out } = run(changed, ...(withBase ? [] : ["--no-base"]));
     expect(out).toContain(says);
     expect(exitCode).toBe(1);
+  });
+});
+
+describe("the command line", () => {
+  const right = { pm: read };
+  const wrong = { pm: other };
+
+  function run(
+    texts: Record<string, { id?: string; head: { pm: DocumentNode }; base?: { pm: DocumentNode } }>,
+    ...args: string[]
+  ) {
+    const at = mkdtempSync(join(tmpdir(), "judge-"));
+    const write = (path: string, keys: string[], line: (key: string) => object) =>
+      writeFileSync(
+        join(at, path),
+        keys
+          .map((key) => `${JSON.stringify({ id: texts[key].id ?? key, ...line(key) })}\n`)
+          .join("")
+      );
+    const sideFiles = (path: string, ids: string[], reading: (id: string) => object) => {
+      mkdirSync(join(at, path));
+      write(`${path}/corpus.jsonl`, ids, (key) => ({ md: `${key}\n` }));
+      write(`${path}/editor.jsonl`, ids, (id) => ({ md: reading(id) }));
+      write(`${path}/shown.jsonl`, ids, (id) => ({ md_readonly: reading(id) }));
+      write(`${path}/back.jsonl`, ids, () => ({ render: right }));
+      write(`${path}/server.jsonl`, ids, (key) => answer(texts[key].id ?? key));
+    };
+    try {
+      const ids = Object.keys(texts);
+      write("corpus.jsonl", ids, (key) => ({ md: `${key}\n` }));
+      sideFiles("head", ids, (id) => texts[id].head);
+      sideFiles("base", ids, () => right);
+      const again = ids.filter((id) => texts[id].base);
+      if (again.length > 0) sideFiles("base-read", again, (id) => texts[id].base ?? right);
+      const { exitCode, stdout } = Bun.spawnSync(
+        [process.execPath, join(import.meta.dir, "judge.ts"), ...args, at],
+        { stderr: "inherit" }
+      );
+      const path = join(at, "report.jsonl");
+      const report = existsSync(path) ? readFileSync(path, "utf8").split("\n") : [];
+      return { exitCode, out: stdout.toString(), report };
+    } finally {
+      rmSync(at, { recursive: true, force: true });
+    }
+  }
+
+  test("names the texts with a fault at the head, for the base's editor to read", () => {
+    const { exitCode, out } = run({ a: { head: right }, b: { head: wrong } }, "--faults");
+    expect(out).toBe('{"id":"b","md":"b\\n"}\n');
+    expect(exitCode).toBe(0);
+  });
+
+  test("holds a fault that the base's own editor shows too, and fails on a new one", () => {
+    const held = run({ a: { head: right }, b: { head: wrong, base: wrong } });
+    expect(held.out).toContain("HELD reading: 1 text");
+    expect(held.exitCode).toBe(0);
+    const both = run({ b: { head: wrong, base: wrong }, c: { head: wrong, base: right } });
+    expect(both.out).toContain("HELD reading: 1 text");
+    expect(both.out).toContain("NEW reading: 1 text");
+    expect(both.exitCode).toBe(1);
+    const found = both.report.slice(0, -1).map((line) => JSON.parse(line));
+    expect(found.filter(({ kind }) => kind === "reading")).toMatchObject([
+      { state: "HELD", head: { id: "b", stored: read }, base: { editor: wrong } },
+      { state: "NEW", head: { id: "c", editor: wrong }, base: { editor: right } },
+    ]);
+  });
+
+  test("reads the base's second reading for the text that it is of, where two texts share an id", () => {
+    const { exitCode, out } = run({
+      a: { id: "same", head: right },
+      b: { id: "same", head: wrong, base: wrong },
+    });
+    expect(out).toContain("judged 2 texts");
+    expect(out).toContain('HELD reading: 1 text, the shortest "b\\n"');
+    expect(exitCode).toBe(0);
+  });
+
+  test("with a base fails on a fault that the base's editor did not read", () => {
+    expect(run({ b: { head: wrong } }).exitCode).toBe(1);
+  });
+
+  test("with no base fails on a fault only with --fail-on-main", () => {
+    const { exitCode, out } = run({ b: { head: wrong } }, "--no-base");
+    expect(out).toContain("FOUND reading: 1 text");
+    expect(exitCode).toBe(0);
+    expect(run({ b: { head: wrong } }, "--no-base", "--fail-on-main").exitCode).toBe(1);
   });
 });
