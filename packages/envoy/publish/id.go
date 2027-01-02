@@ -12,8 +12,8 @@ import (
 const nonceBytes = 16
 
 // Nonce is the 128 random bits that end a PublicationID, as 32 lowercase hexadecimal digits: the
-// text the daemon stores in its outbox row when it creates the row, before the row's first publish,
-// and reads back for every retry of the row.
+// text the daemon stores in its outbox row when it first claims the row, before the row's first
+// publish, and reads back for every retry of the row.
 type Nonce string
 
 // NewNonce draws a Nonce from crypto/rand, whose Read never fails.

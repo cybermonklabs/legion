@@ -346,26 +346,6 @@ func (r *stepRecordsRig) exec(statement string, args ...any) {
 	}
 }
 
-func (r *stepRecordsRig) phaseOf(role claim.Role) record.PhaseRow {
-	r.t.Helper()
-	ctx := context.Background()
-	var rows []record.PhaseRow
-	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		rows, err = r.records.Phases(ctx, tx, r.key)
-		return err
-	}); err != nil {
-		r.t.Fatalf("read the phases of %s: %v", r.key, err)
-	}
-	for _, row := range rows {
-		if row.Role == role {
-			return row
-		}
-	}
-	r.t.Fatalf("%s has no phases row of %s", r.key, role)
-	return record.PhaseRow{}
-}
-
 func (r *stepRecordsRig) rollBackStepRecords() {
 	r.t.Helper()
 	block, err := migrations.WayBack(migrations.StepRecordsRollForward)

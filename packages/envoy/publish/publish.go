@@ -12,8 +12,13 @@
 // subject (nats-server's checkMsgId), so an id a session can predict, such as the dedupe key and
 // the subject alone, could be taken by a session's own publish first, and the daemon's message would
 // then be answered as a duplicate and never stored. No session can learn the nonce before the
-// first publish stores it, so a duplicate answer under the id can only be the row's own earlier
-// publish, and Stored counts it as stored with no read of the stream.
+// first publish, so Stored counts a duplicate answer under the id as the row's own earlier publish,
+// with no read of the stream.
+//
+// One login is the limit of that. A core subscriber of the subject receives a publish with its id
+// also where the stream stores nothing of it, and the hosts' shared login (natsgrant.Host)
+// subscribes to both lanes. A program with that login could store a message under the id before the
+// daemon's retry. It may publish to both lanes as it is.
 //
 // # Answers
 //
@@ -158,7 +163,7 @@ const (
 	// ResultStored is a publication the stream stored under this publish.
 	ResultStored Result = "stored"
 	// ResultDuplicate is a publication the stream already held under its id: the row's own earlier
-	// publish, since no session can learn the id before that publish stores it.
+	// publish, within the limit that the package's doc names.
 	ResultDuplicate Result = "duplicate"
 )
 

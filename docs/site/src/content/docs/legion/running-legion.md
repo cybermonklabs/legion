@@ -2550,7 +2550,9 @@ lane or worker lane (`notifications.legion.<token>.state` or `.worker`). Its key
   through the listener's publish route, so nothing is lost. Give the login the right to publish to
   the lane. The daemon tries again with its next login, and every 15 minutes.
 - `uncaptured`: the stream `ENVOY_NOTIFICATIONS` does not take the lane's subject. The message stays
-  queued until the stream's subjects include it.
+  queued until the stream's subjects include it. The login of a `daemon/-/-` entry may not read those
+  subjects, so its daemon raises no alert here: the message waits in the same way, and the log line
+  `outbox row failed` names the reason `unconfirmed`.
 - `too_large`: the message is larger than the NATS server or the stream takes. The daemon drops it
   with an ERROR line in its log, and goes on with the lane's next message. Dispatch repairs the loss of
   a state message, as it reads the whole state of the project at the next one. A worker message that

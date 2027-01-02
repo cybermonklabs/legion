@@ -31,7 +31,7 @@ import (
 const daemonGrantAccount = "system:serviceaccount:legion-example:legion-daemon"
 
 var daemonGrantCalls = []daemonGrantCall{
-	{"publish", "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "none: the intake asks for the info of no stream",
+	{"publish", "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "publish.Publisher.Stored, where no stream answers a lane's publish (the intake asks for the info of no stream)",
 		"TestTheIntakeLosesNoWorkWhileNATSRefusesTheStreamsInfo"},
 	{"publish", "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", "Lag (GetMsg by sequence)",
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
@@ -48,7 +48,7 @@ var daemonGrantCalls = []daemonGrantCall{
 	{"publish", "notifications.legion.*.state", "publish.Publisher.Stored of a state row",
 		"internal/daemon's TestABootedDaemonTakesTheScopedIntakeAcrossAReconnect"},
 	{"publish", "notifications.legion.*.worker", "publish.Publisher.Stored of a worker row",
-		"natsgrant's TestTheDaemonPublishesItsLanesUnderTheAuthServicesGrant"},
+		"natsgrant's TestTheDaemonPublishesItsLanesUnderTheAuthServicesGrant, by a plain JetStream publish"},
 	{"subscribe", "notifications.github.repository_cache", "watchRepositoryCache",
 		"internal/daemon's TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken"},
 	{"subscribe", "_INBOX.>", "every JetStream API reply",

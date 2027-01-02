@@ -209,30 +209,35 @@ func TestAStateAndAWorkerRowAreStoredInTheStreamWithoutTheRoute(t *testing.T) {
 	}
 }
 
+func (r *laneRig) sendAndLoseTheFinish(t *testing.T, id int64) {
+	t.Helper()
+	var row record.OutboxRow
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var claimed bool
+		var err error
+		row, claimed, err = r.records.ClaimRow(ctx, tx, id, r.clock, time.Minute)
+		if err == nil && !claimed {
+			t.Fatalf("row %d was not claimable", id)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(t.Context(), `update outbox set lease_token = 'lost', lease_until = $2 where id = $1`, id, r.clock.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.runner.run(pg.Worker(t.Context(), pg.ClassSupervise), row); err != nil {
+		t.Fatalf("send row %d under the lease it lost: %v", id, err)
+	}
+}
+
 // A daemon that stops between the stream's answer and the row's finish sends the row again, and the stream keeps the one
 // copy. It catches an id that changes with the attempt.
 func TestALaneRowSentAgainAfterItsFinishWasLostIsStoredOnce(t *testing.T) {
 	t.Parallel()
 	r := newLaneRig(t, "notifications.>")
 	for _, id := range []int64{r.queueState(t), r.queueWorker(t)} {
-		var row record.OutboxRow
-		if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-			var claimed bool
-			var err error
-			row, claimed, err = r.records.ClaimRow(ctx, tx, id, r.clock, time.Minute)
-			if err == nil && !claimed {
-				t.Fatalf("row %d was not claimable", id)
-			}
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := r.pool.Exec(t.Context(), `update outbox set lease_token = 'lost', lease_until = $2 where id = $1`, id, r.clock.Add(-time.Second)); err != nil {
-			t.Fatal(err)
-		}
-		if err := r.runner.run(pg.Worker(t.Context(), pg.ClassSupervise), row); err != nil {
-			t.Fatalf("send row %d under the lease it lost: %v", id, err)
-		}
+		r.sendAndLoseTheFinish(t, id)
 	}
 	if stored, queued := r.stored(t), r.queued(t); len(stored) != 2 || len(queued) != 2 {
 		t.Fatalf("after the first send the stream holds %d messages and the outbox %v, want both in each", len(stored), queued)
@@ -240,6 +245,32 @@ func TestALaneRowSentAgainAfterItsFinishWasLostIsStoredOnce(t *testing.T) {
 	r.pass(t)
 	if stored, queued := r.stored(t), r.queued(t); len(stored) != 2 || len(queued) != 0 {
 		t.Fatalf("after the second send the stream holds %d messages and the outbox %v, want the two messages once and no row", len(stored), queued)
+	}
+}
+
+// A state row sent again with more rows of its transaction is a message of its own, because a daemon of another release can
+// end a message at another row. It catches an id that does not name the last row: the stream would drop the second message
+// as a repeat, and the daemon would delete the rows that only it carries.
+func TestAStateRowSentAgainWithMoreRowsIsStoredAgain(t *testing.T) {
+	t.Parallel()
+	r := newLaneRig(t, "notifications.>")
+	head := r.queueState(t)
+	r.sendAndLoseTheFinish(t, head)
+	next := r.queueState(t)
+	if _, err := r.pool.Exec(t.Context(), `update outbox set state_tx = (select state_tx from outbox where id = $1) where id = $2`, head, next); err != nil {
+		t.Fatal(err)
+	}
+	r.pass(t)
+	var carried [][2]int64
+	for _, envelope := range r.stored(t) {
+		var message stateevent.Message
+		if err := json.Unmarshal([]byte(envelope.Payload), &message); err != nil {
+			t.Fatalf("read the state message %s: %v", envelope.Payload, err)
+		}
+		carried = append(carried, [2]int64{message.FirstSeq, message.Seq})
+	}
+	if want := [][2]int64{{1, 1}, {1, 2}}; !slices.Equal(carried, want) || len(r.queued(t)) != 0 {
+		t.Fatalf("the stream's messages carry the sequences %v and the outbox holds %v, want %v and no row; log:\n%s", carried, r.queued(t), want, r.logged.String())
 	}
 }
 
