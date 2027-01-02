@@ -165,6 +165,108 @@ func TestTheServerRefusesAnOperationItCannotServe(t *testing.T) {
 	}
 }
 
+// TestAnOperationTakesARowsPlaceWithItsRulesForRepeatedWrites: a server starts with an operation in the
+// place of a row where the operation states each rule that the row has for a repeat under one
+// Idempotency-Key. It does not start where the row has a rule that no operation can state, or has a
+// KeptAnswer, a Recovery, its Refuse or Resumes that the operation leaves out, and its refusal names the address and the rule.
+func TestAnOperationTakesARowsPlaceWithItsRulesForRepeatedWrites(t *testing.T) {
+	t.Parallel()
+	const (
+		cannotState = "api.Register: an operation takes the place of a row that states a rule for repeated writes which no operation can state, so the row must stay: "
+		leavesOut   = "api.Register: the route table holds a write that doesn't say what its kept answer names (KeptAnswer): "
+		leavesRule  = "api.Register: an operation takes the place of a row and leaves out a rule of it for repeated writes: "
+		namesIssue  = "api.Register: the route table holds a write whose kept answer names an issue or a project and that answers from a record too: "
+	)
+	ofCaller := routing.Policy{Sight: routing.SightOpenOnly, Scope: routing.ScopeSession, KeptAnswer: routing.KeptNoProject}
+	ofProject := routing.Policy{Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject}
+	ofIssue := routing.Policy{Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue}
+	stating := func(policy routing.Policy, names routing.KeptAnswer) routing.Policy {
+		policy.KeptAnswer = names
+		return policy
+	}
+	anID := &routing.IDRoute{Reason: "a made-up id"}
+	byKey, byID, byNothing := ruled[keyInPath], ruled[testserver.PaintByID], ruled[struct{}]
+	for _, free := range []struct {
+		why     string
+		bind    func(method, path string, policy routing.Policy) routing.Binding
+		policy  routing.Policy
+		refusal string
+	}{
+		{"a free address", byKey, ofProject, ""},
+		{"a free address, with a Recovery", recovering[keyInPath], ofProject, ""},
+		{"a free address, with a Recovery of an answer that names an issue", recovering[keyInPath], stating(ofProject, routing.KeptIssue),
+			namesIssue + "POST /api/v2/projects/{key}/paints"},
+	} {
+		t.Run(free.why, func(t *testing.T) {
+			binding := free.bind(http.MethodPost, "/projects/{key}/paints", free.policy)
+			if refusal := apptest.StartRefusal(t, append(app.Modules(), apptest.Serving("scratch", binding)), core.Deps{}); refusal != free.refusal {
+				t.Errorf("the server's start refused %q, want %q", refusal, free.refusal)
+			}
+		})
+	}
+	for _, started := range []struct {
+		why, method, path string
+		bind              func(method, path string, policy routing.Policy) routing.Binding
+		policy            routing.Policy
+		refusal           string
+	}{
+		{"a row without a rule", http.MethodPost, "/artifacts/{id}/restores", byID,
+			routing.Policy{Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathArtifact, IDs: anID}, ""},
+		{"a row with a KeptAnswer that the operation states", http.MethodPost, "/issues/{key}/results", byKey, stating(ofIssue, routing.KeptCheck), ""},
+		{"a row with a KeptAnswer, at the sight of its path", http.MethodPost, "/issues/{key}/results", byKey, ofIssue, leavesOut + "POST /api/v2/issues/{key}/results"},
+		{"a row with a KeptAnswer, at its caller's own sight", http.MethodPost, "/going-runs", byNothing,
+			routing.Policy{Sight: routing.SightOwn, Scope: routing.ScopeDeployment}, leavesOut + "POST /api/v2/going-runs"},
+		{"a row with a Recovery that the operation gives", http.MethodPost, "/definitions", recovering[struct{}], ofCaller, ""},
+		{"a row with a Recovery that the operation leaves out", http.MethodPost, "/definitions", byNothing, ofCaller, leavesRule + "POST /api/v2/definitions (Recovery)"},
+		{"a row that resumes, and an operation that does not", http.MethodPost, "/projects/{key}/architecture-syncs", byKey, ofProject,
+			leavesRule + "POST /api/v2/projects/{key}/architecture-syncs (Resumes)"},
+		{"a row that judges a repeat before its key is claimed", http.MethodPut, "/issues/{key}/runs/{run}/reports", recovering[runInPath], ofIssue,
+			cannotState + "PUT /api/v2/issues/{key}/runs/{run}/reports (Recovery.BeforeClaim)"},
+		{"a row with KeyedFor", http.MethodPost, "/issues/{key}/check-in/reminders", byKey, stating(ofIssue, routing.KeptReminder),
+			cannotState + "POST /api/v2/issues/{key}/check-in/reminders (KeyedFor)"},
+		{"a row with Reread", http.MethodPost, "/comments/{id}/replies", byID,
+			routing.Policy{Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathComment, IDs: anID}, cannotState + "POST /api/v2/comments/{id}/replies (Reread)"},
+		{"a row with WithholdsStoredSuccess", http.MethodPost, "/issues/{key}/risks", byKey, ofIssue, cannotState + "POST /api/v2/issues/{key}/risks (WithholdsStoredSuccess)"},
+		{"a row with AuthorizeBeforeRun", http.MethodPut, "/going-runs/{id}/reversal", byID,
+			routing.Policy{Sight: routing.SightOwn, Scope: routing.ScopeDeployment, IDs: anID, KeptAnswer: routing.KeptNoProject},
+			cannotState + "PUT /api/v2/going-runs/{id}/reversal (AuthorizeBeforeRun)"},
+	} {
+		t.Run(started.why, func(t *testing.T) {
+			binding := started.bind(started.method, started.path, started.policy)
+			if refusal := apptest.StartRefusal(t, apptest.Replacing([]routing.Binding{binding}, started.method+" /api/v2"+started.path), core.Deps{}); refusal != started.refusal {
+				t.Errorf("the server's start refused %q, want %q", refusal, started.refusal)
+			}
+		})
+	}
+}
+
+type keyInPath struct {
+	Key string `path:"key"`
+}
+
+type runInPath struct {
+	Key string `path:"key"`
+	Run string `path:"run"`
+}
+
+func ruled[I any](method, path string, policy routing.Policy) routing.Binding {
+	return ruledBy[I](method, path, policy, nil)
+}
+
+func recovering[I any](method, path string, policy routing.Policy) routing.Binding {
+	return ruledBy[I](method, path, policy, routing.Recover(func(context.Context, *routing.Request, core.DefinitionRecovery) (*testserver.PaintOutput, error) {
+		return nil, nil
+	}, routing.ReplaysLost))
+}
+
+func ruledBy[I any](method, path string, policy routing.Policy, recovery *routing.Recovery) routing.Binding {
+	policy.Caller, policy.Versions = routing.Caller{Kind: routing.CallerSignedIn}, routing.OnlyV2
+	owner := func(context.Context, routing.PathValues) (string, bool, error) { return "", false, nil }
+	return routing.Bind(testserver.PaintOperationOf(func(operation *routing.Operation[I, testserver.PaintOutput]) {
+		operation.Huma.Method, operation.Huma.Path, operation.Policy = method, path, policy
+	}), testserver.Paints, routing.Hooks{Project: owner, DocumentOwner: owner, Recovery: recovery})
+}
+
 const (
 	revokeAtV1 = "POST /api/v1/machine-logins/{id}/revoke"
 	revokeAtV2 = "DELETE /api/v2/machine-logins/{id}"
