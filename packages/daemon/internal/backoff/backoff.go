@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-const doublings = 5
+const doublings = 30
 
 func Wait(base time.Duration, failures int) time.Duration {
 	step := base << min(max(failures-1, 0), doublings)
