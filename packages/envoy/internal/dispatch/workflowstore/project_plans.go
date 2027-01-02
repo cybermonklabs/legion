@@ -53,7 +53,6 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 	if filter.Limit > 0 {
 		limit = &filter.Limit
 	}
-	native, positional := plansRunsVisible("f.project_key", "$7")
 	read, err := readPlans(ctx, q, plansStatement(`finished as (
 			select i.key, i.project_key, i.title, i.closed_at
 			from issues i
@@ -63,23 +62,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 		), kept as (
 			select f.key, f.project_key, f.title, f.closed_at
 			from finished f
-			where not $4::boolean or exists (
-				select 1
-				from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
-				where `+plansPartOf+` and t.to_id = f.key and t.from_kind = '`+KindPlan+`'
-				offset 0
-			) or exists (
-				select 1
-				from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
-				where `+plansPartOf+` and t.to_id = f.key and t.from_kind = '`+KindStep+`'
-					and `+positional+` and (n.attributes->>'`+AttributeRating+`')::int <> 0
-				offset 0
-			) or exists (
-				select 1
-				from workflow_task_attempts a join workflow_run_reports r on `+plansStandingReport+`
-				where a.issue_key = f.key and a.task_key like '`+generatedTaskPrefix+generatedRetro+`/%' and r.rating is not null
-					and `+native+`
-			)
+			where not $4::boolean or `+PlannedOrRated("f.key", "f.project_key", "$7")+`
 		), listed as (
 			select k.key, k.project_key, k.title, k.closed_at
 			from kept k
@@ -92,6 +75,32 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 		return PlansRead{}, fmt.Errorf("read the plans of %s: %w", project, err)
 	}
 	return read, nil
+}
+
+// PlannedOrRated is the SQL condition that holds of an issue with a plan or a rating: a plan node, a
+// step node whose rating is not 0, or a retro attempt whose standing report holds a rating. key and
+// project are the SQL of the issue's key and its project, and visible that of the projects its
+// reader sees, as PlansFilter.VisibleProjects: a rating whose run an agent of another project
+// recorded does not count. A plan counts whoever recorded it.
+func PlannedOrRated(key, project, visible string) string {
+	native, positional := plansRunsVisible(project, visible)
+	return `exists (
+				select 1
+				from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+				where ` + plansPartOf + ` and t.to_id = ` + key + ` and t.from_kind = '` + KindPlan + `'
+				offset 0
+			) or exists (
+				select 1
+				from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+				where ` + plansPartOf + ` and t.to_id = ` + key + ` and t.from_kind = '` + KindStep + `'
+					and ` + positional + ` and (n.attributes->>'` + AttributeRating + `')::int <> 0
+				offset 0
+			) or exists (
+				select 1
+				from workflow_task_attempts a join workflow_run_reports r on ` + plansStandingReport + `
+				where a.issue_key = ` + key + ` and a.task_key like '` + generatedTaskPrefix + generatedRetro + `/%' and r.rating is not null
+					and ` + native + `
+			)`
 }
 
 // PlansOfIssues answers of each issue keys names what ProjectPlans answers of a finished one, in no

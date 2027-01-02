@@ -147,7 +147,14 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"open_asks=true keeps open issues with an open ask; unread=true compares "+
 	"the issue's last sequence with the caller's read mark and needs the person scope; claim=takeable keeps "+
 	"issues whose claims are empty or can be taken from their current session, with the same listener refusals; "+
-	"claim=unclaimed keeps only issues with no claim and needs no listener. "+
+	"claim=unclaimed keeps only issues with no claim and needs no listener; "+
+	"planned_or_rated=true keeps the issues that have a plan or at least one rating, as GET /api/v2/projects/{key}/plans "+
+	"does for done issues, and here an open issue too, where status= and closed_from= do not leave it out. A rating "+
+	"counts where include=plan_facts shows it to the reader, so not one of a run that was recorded by an agent of a "+
+	"project the reader may not see. The server tries planned_or_rated=true on each issue that the other filters leave, "+
+	"so the answer takes longer the more issues they leave, and closed_from keeps that number small. "+
+	"planned_or_rated=false keeps every issue, and planned_or_rated=true beside "+
+	"changed_after is 400 INVALID_QUERY, as include=plan_facts is. "+
 	"moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was "+
 	"moved there and by whom. sort=status (the default) lists issues in lifecycle order of their status, then by rank, "+
 	"creation time and key; sort=rank lists them in the one board order across every project: rank in byte order, "+
@@ -264,6 +271,8 @@ type IssueFiltersV2 struct {
 	ChangedAfter *int64            `query:"changed_after" min:"0"`
 	CheckIn      *string           `query:"check_in"`
 	Include      []string          `query:"include,comma" enum:"billing_owner_email,steps,plan_facts,check_in" renders:"steps"`
+
+	PlannedOrRated bool `query:"planned_or_rated"`
 }
 
 func (s *Server) issueListLoginV2(w http.ResponseWriter, r *http.Request, filters IssueFiltersV2) (login string, ok bool) {
@@ -333,6 +342,10 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		core.WriteError(w, r, apicode.InvalidQuery, "changed_after tracks issue events; plan writes and step writes do not move it, so include=plan_facts cannot be polled with changed_after; name the issues with key= and no changed_after to read their plan facts again")
 		return
 	}
+	if filters.ChangedAfter != nil && filters.PlannedOrRated {
+		core.WriteError(w, r, apicode.InvalidQuery, "changed_after tracks issue events; plan writes and step writes do not move it, so planned_or_rated=true cannot be polled with changed_after; read the list with planned_or_rated=true and no changed_after again")
+		return
+	}
 	if err := checkInFilterRefusal(filters); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -389,7 +402,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	parent := strings.TrimSpace(filters.Parent)
 	viewerArg := access.VisibilityArgument(viewer)
 
-	var filterSet v2IssueFilterSet
+	filterSet := v2IssueFilterSet{Planned: filters.PlannedOrRated}
 	anchor := ""
 	if filters.Ancestor != nil {
 		filterSet.Ancestor = true
@@ -474,9 +487,10 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		s.answerChangedAfterIssueListV2(w, r, read, *filters.ChangedAfter)
 		return
 	case filters.Continuation:
-		read.continued = v2IssueListTextKey{filters: filterSet, order: order, pinned: filters.Pinned, routes: routeStatus != "", continued: true}
+		read.continued = read.textKey()
+		read.continued.routes, read.continued.continued = routeStatus != "", true
 		if filterSet.hasFilter() {
-			read.continued.terms = v2IssueFilterTerms{Priority: namesPriority, Advances: namesAdvances}
+			read.continued.terms = v2IssueFilterTerms{Priority: namesPriority || filterSet.Planned, Advances: namesAdvances || filterSet.Planned}
 		} else {
 			read.continued.filters.ProjectScan = len(projects) == 1
 			read.continued.index = index && !board
