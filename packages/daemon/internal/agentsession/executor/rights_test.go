@@ -6,6 +6,8 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -463,5 +465,74 @@ func fenceByNewBoot(t *testing.T, r *rig) {
 	fenced, sessions, err := fencer.FenceExecutor(ctx, fence)
 	if err != nil || fenced == 0 || !slices.Contains(sessions, r.sid) {
 		t.Fatalf("the fence of incarnation %s after a new boot answered %d, %v, %v; want session %s fenced", old, fenced, sessions, err, r.sid)
+	}
+}
+
+// In standalone mode (CgroupRoot ""), a launch whose toolwrap fails its exec has cloned a process
+// that the reaper can neither name nor prove empty: a standalone reaper makes no call leaf. The
+// Run answers at once that the call may have run, never that nothing was cloned. Nothing holds:
+// no follower waits on the right. The right stays consumed, no result is written, and the
+// incarnation keeps owing, so the log refuses to complete a stop.
+//
+// Control: the same standalone rig with a toolwrap that execs hands the right off when the tool
+// runs, so the right-state check can see a right that is no longer consumed.
+func TestAStandaloneLaunchWhoseExecFailsStaysOwed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		broken bool
+	}{
+		{name: "a_toolwrap_that_cannot_exec", broken: true},
+		{name: "control_a_toolwrap_that_execs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			if r.e.cfg.CgroupRoot != "" {
+				t.Fatalf("the rig runs under cgroup root %q; this case needs standalone mode", r.e.cfg.CgroupRoot)
+			}
+			if tc.broken {
+				// Executable, but in no executable format: the exec fails inside the clone, as
+				// in the reaper's TestAProgramThatFailsToExecIsNotProofNothingWasCloned.
+				bad := filepath.Join(t.TempDir(), "toolwrap")
+				if err := os.WriteFile(bad, []byte("\x7fthis is not an executable format\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				r.e.cfg.Toolwrap = bad
+			}
+			w := watchRight(t, r, "one")
+			ctx := testwait.Context(t)
+			err := r.e.Run(ctx, r.command("one", shellArgs{Command: `true`}))
+			attempt := w.granted()
+			if attempt == uuid.Nil {
+				t.Fatalf("the log never granted call one's right; Run answered %v", err)
+			}
+			incarnation := uuid.MustParse(r.e.incarnation)
+			if !tc.broken {
+				if err != nil {
+					t.Fatalf("Run with a working toolwrap answered %v", err)
+				}
+				if res := r.result("one"); res.Status != event.StatusOK {
+					t.Fatalf("the tool's result is %+v; want its normal result", res)
+				}
+				if state := openTicketState(t, r, incarnation, attempt); state != "" {
+					t.Fatalf("the right of a call whose tool ran is still %q; want it handed off, or this control shows nothing", state)
+				}
+				return
+			}
+			if err == nil || errors.Is(err, ErrNoFork) || errors.Is(err, command.ErrNotStarted) {
+				t.Fatalf("Run with a toolwrap that cannot exec answered %v; want a call that may have run, not one that never cloned", err)
+			}
+			if state := openTicketState(t, r, incarnation, attempt); state != "consumed" {
+				t.Fatalf("the right of a clone the reaper cannot name or prove empty is %q; want it still consumed", state)
+			}
+			if _, _, ok := r.log.result(t, r.sid, "one"); ok {
+				t.Fatal("a result was written for a call whose clone nothing can prove gone")
+			}
+			err = r.completeStop(t, r.requestStop(t))
+			if err == nil || !strings.Contains(err.Error(), "evidence") {
+				t.Fatalf("completing a stop with call one's right still open answered %v; want a refusal naming the evidence still owed", err)
+			}
+		})
 	}
 }
