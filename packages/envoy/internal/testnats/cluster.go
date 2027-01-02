@@ -56,10 +56,22 @@ func StartStatefulSetCluster(t testing.TB, name string, n int, config string) *C
 
 func StartClusterConfigWithSeed(t testing.TB, n int, config, seed string) *Cluster {
 	t.Helper()
+	return startClusterConfigWithSeed(t, memoryDirectoryOrDisk(t), n, config, seed)
+}
+
+// StartClusterOnDiskWithSeed is StartClusterConfigWithSeed for a test that writes more than a memory filesystem has
+// room for.
+func StartClusterOnDiskWithSeed(t testing.TB, n int, config, seed string) *Cluster {
+	t.Helper()
+	return startClusterConfigWithSeed(t, "", n, config, seed)
+}
+
+func startClusterConfigWithSeed(t testing.TB, parent string, n int, config, seed string) *Cluster {
+	t.Helper()
 	if seed == "" {
 		t.Fatal("a readiness user seed is required")
 	}
-	cluster := noFileStoreLimit.startCluster(t, memoryDirectoryOrDisk(t), n, config)
+	cluster := noFileStoreLimit.startCluster(t, parent, n, config)
 	cluster.readySeed = seed
 	cluster.awaitInitial(t)
 	return cluster
