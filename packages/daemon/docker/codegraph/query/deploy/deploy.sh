@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# Deploys the hosted CodeGraph query service (INFRA-6812) to cluster theorem-us-central1,
+# namespace engineering, with the code of packages/daemon/docker/codegraph/query at one exact
+# legion commit, mounted from ConfigMap codegraph-query-code on a Legion worker image.
+#
+#   deploy.sh [--dry-run] [--image <ref@sha256:...>] [--entry <path>] [--repo <legion checkout>] <commit>
+#
+# --dry-run    check every object with the API server (dry run) and change nothing.
+# --image      the worker image; default: legion-v59.3.0, through the project's ghcr.io proxy.
+# --entry      the server's entry file under /opt/codegraph-query; default: src/main.mjs.
+# --repo       a git checkout of cybermonklabs/legion that has <commit>; default: this file's.
+#
+# The server's store (/data) lives as long as its pod (see server-job.yaml). So a code change
+# updates the ConfigMap and restarts the server's container in the same pod, which keeps /data;
+# only a new image or entry, or a failed Job, replaces the Job and its pod.
+set -euo pipefail
+
+CONTEXT=${CODEGRAPH_QUERY_CONTEXT:-theorem-us-central1}
+NAMESPACE=engineering
+QUERY_PATH=packages/daemon/docker/codegraph/query
+IMAGE=us-central1-docker.pkg.dev/theorem-agent-infra/ghcr/cybermonklabs/legion-worker@sha256:bbba827051c81e566848fcc99f67b172f8429f5c8936492cbef9f552177be8c2
+ENTRY=/opt/codegraph-query/src/main.mjs
+FIELD_MANAGER=codegraph-query-deploy
+SELECTOR=batch.kubernetes.io/job-name=codegraph-query
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+repo=''
+dry_run=0
+
+die() { echo "deploy.sh: $*" >&2; exit 1; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) dry_run=1; shift ;;
+    --image) IMAGE=${2:?--image needs a value}; shift 2 ;;
+    --entry) ENTRY=${2:?--entry needs a value}; shift 2 ;;
+    --repo) repo=${2:?--repo needs a value}; shift 2 ;;
+    -h | --help) sed -n '2,15p' "$0"; exit 0 ;;
+    -*) die "unknown option $1" ;;
+    *) break ;;
+  esac
+done
+[ $# -eq 1 ] || die "give exactly one legion commit (40 hex digits); see --help"
+commit=$1
+
+[[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die "the commit must be 40 lowercase hex digits, not '$commit'"
+[[ "$IMAGE" =~ ^[a-z0-9./_-]+(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$ ]] || die "--image must name a digest (<ref>@sha256:<64 hex>)"
+[[ "$ENTRY" =~ ^/opt/codegraph-query/[A-Za-z0-9._/-]+$ && "$ENTRY" != *..* ]] || die "--entry must be a path under /opt/codegraph-query/ without '..'"
+
+repo=${repo:-$(git -C "$here" rev-parse --show-toplevel)}
+if ! git -C "$repo" cat-file -e "$commit^{commit}" 2>/dev/null; then
+  git -C "$repo" fetch --quiet --no-tags origin "$commit" || die "commit $commit is not in $repo and origin did not give it"
+fi
+git -C "$repo" cat-file -e "$commit:$QUERY_PATH" 2>/dev/null || die "commit $commit has no $QUERY_PATH"
+git -C "$repo" cat-file -e "$commit:$QUERY_PATH/${ENTRY#/opt/codegraph-query/}" 2>/dev/null \
+  || die "commit $commit has no $QUERY_PATH/${ENTRY#/opt/codegraph-query/} (the --entry file)"
+
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+
+# The code: the tree of $QUERY_PATH at $commit, as git archive writes it, gzip without a timestamp.
+git -C "$repo" archive --format=tar "$commit:$QUERY_PATH" | gzip -n -9 > "$work/code.tar.gz"
+bytes=$(wc -c < "$work/code.tar.gz")
+# A ConfigMap holds at most 1 MiB, and binaryData is stored base64-encoded.
+[ $(( 4 * ((bytes + 2) / 3) )) -lt 1000000 ] || die "the code archive is $bytes bytes, too large for a ConfigMap"
+sha=$(sha256sum "$work/code.tar.gz" | cut -d' ' -f1)
+
+kubectl create configmap codegraph-query-code --namespace "$NAMESPACE" \
+  --from-file=code.tar.gz="$work/code.tar.gz" --from-literal=code.sha256="$sha" --from-literal=code.commit="$commit" \
+  --dry-run=client -o yaml \
+  | kubectl label --local -f - -o yaml app.kubernetes.io/name=codegraph-query app.kubernetes.io/component=code \
+  > "$work/code-configmap.yaml"
+
+sed -e "s|@IMAGE@|$IMAGE|g" -e "s|@ENTRY@|$ENTRY|g" "$here/server-job.yaml" > "$work/server-job.yaml"
+! grep -n '@[A-Z_]*@' "$work/server-job.yaml" || die "server-job.yaml has a field deploy.sh does not fill"
+
+kc() { kubectl --context "$CONTEXT" --namespace "$NAMESPACE" "$@"; }
+apply() { kc apply --server-side --force-conflicts --field-manager="$FIELD_MANAGER" "$@"; }
+
+# The name of the live (Running) server pod, or nothing.
+live_pod() { kc get pods -l "$SELECTOR" --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}'; }
+
+# Waits up to 15 minutes until a live server pod is Ready (its /healthz probe passes) and runs the
+# code $sha; prints that pod's name.
+wait_ready() {
+  local deadline=$(( $(date +%s) + 900 )) pod ready running
+  while :; do
+    pod=$(live_pod)
+    if [ -n "$pod" ]; then
+      ready=$(kc get pod "$pod" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')
+      running=$(kc exec "$pod" -c server -- cat /opt/codegraph-query/.code.sha256 2>/dev/null || true)
+      if [ "$ready" = True ] && [ "$running" = "$sha" ]; then echo "$pod"; return 0; fi
+    fi
+    [ "$(date +%s)" -lt "$deadline" ] || { kc get pods -l "$SELECTOR" -o wide >&2; die "no Ready server pod with code $sha after 15 minutes"; }
+    sleep 10
+  done
+}
+
+echo "deploy.sh: commit $commit, code $bytes bytes sha256 $sha, image $IMAGE, entry $ENTRY" >&2
+
+job=$(kc get job codegraph-query --ignore-not-found -o jsonpath='{.metadata.name}')
+job_spec='' job_failed=''
+if [ -n "$job" ]; then
+  job_spec=$(kc get job codegraph-query -o jsonpath='{.metadata.annotations.codegraph-query/image} {.metadata.annotations.codegraph-query/entry}')
+  job_failed=$(kc get job codegraph-query -o jsonpath='{.status.conditions[?(@.type=="Failed")].status}')
+fi
+
+if [ "$dry_run" = 1 ]; then
+  apply --dry-run=server -f "$here/service.yaml" -f "$work/code-configmap.yaml"
+  if [ -n "$job" ]; then
+    # A Job's pod template cannot change, so check the new one under another name.
+    sed -e 's|^  name: codegraph-query$|  name: codegraph-query-dry-run|' "$work/server-job.yaml" > "$work/server-job-check.yaml"
+    kc create --dry-run=server -f "$work/server-job-check.yaml" -o name
+    echo "deploy.sh: dry run; a Job codegraph-query exists ($job_spec${job_failed:+, Failed=$job_failed})" >&2
+  else
+    kc create --dry-run=server -f "$work/server-job.yaml" -o name
+  fi
+  exit 0
+fi
+
+apply -f "$here/service.yaml"
+
+if [ -z "$job" ] || [ "$job_spec" != "$IMAGE $ENTRY" ] || [ "$job_failed" = True ]; then
+  if [ -n "$job" ]; then
+    echo "deploy.sh: replacing Job codegraph-query ($job_spec${job_failed:+, Failed=$job_failed}); its /data goes with its pod" >&2
+    kc delete job codegraph-query --cascade=foreground --wait=true --timeout=10m
+  fi
+  apply -f "$work/code-configmap.yaml"
+  kc create -f "$work/server-job.yaml"
+else
+  pod=$(live_pod)
+  running=''
+  [ -z "$pod" ] || running=$(kc exec "$pod" -c server -- cat /opt/codegraph-query/.code.sha256 2>/dev/null || true)
+  if [ -n "$pod" ] && [ "$running" != "$sha" ]; then
+    apply -f "$work/code-configmap.yaml"
+    # The kubelet swaps a mounted ConfigMap within about a minute; wait for it, then restart the
+    # server container (SIGTERM to its shell), which unpacks the new code in the same pod.
+    deadline=$(( $(date +%s) + 300 ))
+    until [ "$(kc exec "$pod" -c server -- cat /code-archive/code.sha256 2>/dev/null || true)" = "$sha" ]; do
+      [ "$(date +%s)" -lt "$deadline" ] || die "pod $pod did not see the new ConfigMap within 5 minutes"
+      sleep 5
+    done
+    echo "deploy.sh: restarting the server container of $pod for code $sha" >&2
+    kc exec "$pod" -c server -- kill -TERM 1
+  elif [ -z "$pod" ]; then
+    # No live pod (the Job is between pods): the next pod reads the ConfigMap as it starts.
+    apply -f "$work/code-configmap.yaml"
+  fi
+fi
+
+pod=$(wait_ready)
+echo "deploy.sh: $pod is Ready with code $commit (sha256 $sha)" >&2
+kc get pods -l "$SELECTOR" -o wide
