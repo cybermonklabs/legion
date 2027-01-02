@@ -3949,6 +3949,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A stopped session's followed-topic wake uses its last recorded projects without the refused ones, whatever the age of their check, so a member can be woken to register again.
   A stopped session whose last credential was no broker token, or of which nothing is recorded, is woken as a running one without a token is given its mail: by public projects alone.
   An unknown private list or unreadable stopped-session scope postpones an undecidable wake until redelivery; the original message remains in the session's consumer.
+  So does an entry in the Legion agent registry that the listener could not read, while a project can be private: the wake waits at the message's first two deliveries, in one of the 64 places for waiting messages, and then goes on the shared subject (`holdForEntry`).
   The listener beside Dispatch raises no followed-topic wake; shared listeners see the stopped rows and judge them with their private lists.
 
 - A listener that is neither an edge nor a host's (`ENVOY_LISTENER_ROLE=host`) writes a takeover record before it frees a role that it serves and that nobody then holds: in a release, in a registration that releases a role, and in a pass of the role claim reaper (`recordFreedRoles`, `cmd/listener/role_release_record.go`, and `store.Registry.BeforeRolesAreFreed`).

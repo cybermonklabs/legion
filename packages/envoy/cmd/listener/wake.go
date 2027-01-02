@@ -206,8 +206,8 @@ func (s wakeStore) privateToken(project wakeProject, role string) (string, error
 var errWakeProjectUnread = errors.New("the listener cannot read which project the wake's session is of")
 
 // waitsForEntry tells whether the wake's session can be a private project's while a later read may still
-// give its entry. The caller then stores nothing and tries again. At its last try it stores the wake all
-// the same, and the wake goes on the shared subject.
+// give its entry. The caller then stores nothing and tries again. Where it may wait no longer it stores the
+// wake all the same, and the wake goes on the shared subject.
 func (s wakeStore) waitsForEntry(project wakeProject) bool {
 	if !project.mayRead || s.private == nil {
 		return false
@@ -292,54 +292,22 @@ func readLegionEntry(ctx context.Context, clk clock.Timeouts, agents *legionAgen
 	return entryRead(entry, err)
 }
 
-// unreadEntryStands is how long one failed read answers for the entry of every wake's session, where a
-// wake waits for its entry. A registry that does not answer takes 2 s of each read, and the durable's
-// handler and the keeper's pass take one wake after another.
-const unreadEntryStands = 5 * time.Second
-
 var unreadWakeProject = wakeProject{cause: wakeCauseUnread, mayRead: true}
 
-func (h *legionHandoff) entriesUnread(clk clock.Clock) bool {
-	if h == nil || h.agents == nil {
-		return false
-	}
-	until := h.agents.unreadUntil.Load()
-	return until != nil && clk.Now().Before(*until)
-}
-
 func (s wakeStore) agentWakeProject(ctx context.Context, clk clock.Clock, h *legionHandoff, sessionID string, read legionEntryRead) wakeProject {
-	waits := s.waitsForEntry(unreadWakeProject)
-	stands := waits && h.entriesUnread(clk)
+	agents, waits := h.agentRegistry(), s.waitsForEntry(unreadWakeProject)
 	if !read.made {
-		if stands {
+		if waits && agents.entriesUnread(clk) {
 			return unreadWakeProject
-		}
-		var agents *legionAgentRegistry
-		if h != nil {
-			agents = h.agents
 		}
 		read = readLegionEntry(ctx, clk, agents, sessionID)
 	}
 	project := read.project()
-	if project.mayRead && waits && !stands && h != nil && h.agents != nil {
-		until := clk.Now().Add(unreadEntryStands)
-		h.agents.unreadUntil.Store(&until)
+	if waits && project.mayRead {
+		agents.readFailed(clk)
 	}
 	return project
 }
-
-// unnamedSubjectError keeps the wake subject of a project that may be private out of the error's text,
-// which goes to the log.
-type unnamedSubjectError struct {
-	err     error
-	subject string
-}
-
-func (e unnamedSubjectError) Error() string {
-	return strings.ReplaceAll(e.err.Error(), e.subject, "the project's own wake subject")
-}
-
-func (e unnamedSubjectError) Unwrap() error { return e.err }
 
 func (s wakeStore) storeWakeCopies(ctx context.Context, clk clock.Clock, client *bus.Client, item contracts.Envelope, project wakeProject, report wakeReport) (subjects []string, held bool, err error) {
 	subjects, undecided := s.subjects(project, report.Role)
@@ -355,12 +323,7 @@ func (s wakeStore) storeWakeCopies(ctx context.Context, clk clock.Clock, client 
 		projectCopy.Topic = subject
 		own, ownErr := publishWithinBudget(ctx, clk, client, subject, projectCopy, bus.ForwardMsgID(item.DedupeKey, subject))
 		if ownErr != nil {
-			err = fmt.Errorf("store the copy on %s: %w", subject, ownErr)
-			// A public project's wake goes on the shared subject too.
-			if len(subjects) == 1 {
-				err = unnamedSubjectError{err: err, subject: subject}
-			}
-			return nil, false, err
+			return nil, false, fmt.Errorf("store the copy on %s: %w", subject, ownErr)
 		}
 		held = own.Duplicate
 	}
@@ -548,14 +511,14 @@ func reportAgentWake(d *listenerDeps, logger *logging.Logger, sessionID string, 
 		return
 	}
 	sessionID = strings.Clone(sessionID)
-	project := func(ctx context.Context, clk clock.Clock) wakeProject {
-		return d.wakes.store.agentWakeProject(ctx, clk, d.handoff, sessionID, legionEntryRead{})
-	}
-	if made := read.project(); read.made && !made.mayRead {
-		made.token = strings.Clone(made.token)
-		project = func(context.Context, clock.Clock) wakeProject { return made }
-	}
-	d.wakes.report(logger, wakeReport{Kind: wakeKindAgent, Session: sessionID}, agentWakeID(sessionID, key), project, d.wakesWithoutProject)
+	readMade, made := read.made, read.project()
+	made.token = strings.Clone(made.token)
+	d.wakes.report(logger, wakeReport{Kind: wakeKindAgent, Session: sessionID}, agentWakeID(sessionID, key), func(ctx context.Context, clk clock.Clock) wakeProject {
+		if store := d.wakes.store; !readMade || store.waitsForEntry(made) {
+			return store.agentWakeProject(ctx, clk, d.handoff, sessionID, legionEntryRead{})
+		}
+		return made
+	}, d.wakesWithoutProject)
 }
 
 var errListenerStopping = errors.New("the listener is stopping")

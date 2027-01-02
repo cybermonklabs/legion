@@ -241,6 +241,10 @@ func TestAFailedRegistryReadStandsForEveryWakeForAWhile(t *testing.T) {
 	if !stopped(1) {
 		t.Error("while the failed read stands a message to another stopped agent was not given back, so the registry was read for it")
 	}
+	if stopped(3) {
+		t.Error("while the failed read stands a message to a stopped agent was given back at its third delivery")
+	}
+	requireSharedWakeAlone(t, "the third delivery, for which the registry is not read", storedWakeCopies(t, client, wakeKindAgent, messaged))
 
 	clk.Advance(unreadEntryStands)
 	if givenBack, copies := followed(second, 2, 2), storedWakeCopies(t, client, wakeKindFollowed, waiting); givenBack || len(copies) != 1 || len(copies[wakeRowVaultSubject]) != 1 {
@@ -251,32 +255,34 @@ func TestAFailedRegistryReadStandsForEveryWakeForAWhile(t *testing.T) {
 	}
 }
 
-func TestAFailedStoreOfAWakeNamesNoProjectThatMayBePrivate(t *testing.T) {
+func TestAFailedHandOffReadIsMadeAgainOnlyWhileAProjectMayBePrivate(t *testing.T) {
 	t.Parallel()
-	harness := newListenerDeliveryHarness(t)
-	ended, end := context.WithCancel(t.Context())
-	end()
+	rig := newNoProjectRig(t)
 	for _, row := range []struct {
-		name, token string
-		private     *privateProjects
+		name    string
+		private *privateProjects
+		again   bool
 	}{
-		{"a private project", "vault", privateList(harness, "VAULT")},
-		{"a project while no list is read", wakeRowProject, unreadPrivateList(harness)},
+		{"no project is private", privateList(rig.harness), false},
+		{"a listener that reads no list", nil, false},
+		{"a project is private", privateList(rig.harness, "VAULT"), true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			err := wakeStore{private: row.private}.storeKeyedWake(ended, clock.Real(), harness.client, logging.New("test"),
-				wakeReport{Kind: wakeKindAgent, Session: "ses_unstored", At: contracts.NowMillis()}, freshWakeID(), wakeProject{token: row.token})
-			if err == nil || errors.Is(err, errPrivateProjectsUnknown) {
-				t.Fatalf("UNKNOWN: the store in an ended context answered %v, want the publish's failure", err)
-			}
-			if strings.Contains(strings.ToLower(err.Error()), row.token) {
-				t.Errorf("the failure, which goes to the log, names the project %s: %v", row.token, err)
+			session := "ses_failed_hand_off_" + id.New()
+			rig.agentOf(t, session, wakeRowProject)
+			rig.storeWakesBeside(row.private)
+			reportAgentWake(rig.deps, rig.deps.delivery.logger, session, bus.MsgIDKey(listenerTestEnvelope(contracts.LegacyAgentSubject(session), session)),
+				legionEntryRead{made: true, err: context.DeadlineExceeded})
+			awaitNoWakeInFlight(t, rig.deps.wakes)
+			copies := storedWakeCopies(t, rig.harness.client, wakeKindAgent, session)
+			if again := len(copies[wakeRowProjectSubject]) == 1; again != row.again || len(copies[bus.LegionWakeTopic]) != 1 {
+				t.Errorf("the stream holds %v, want the shared copy, and the project's own, which only a second read of the entry gives: %t", copies, row.again)
 			}
 		})
 	}
 }
 
-func TestAStoredMessagesWakeWaitsForItsSessionsUnreadEntryUntilTheLastTry(t *testing.T) {
+func TestAStoredMessagesWakeWaitsForItsSessionsUnreadEntryUntilItsThirdDelivery(t *testing.T) {
 	t.Parallel()
 	rig := newUnreadEntryRig(t)
 	client, at := rig.harness.client, time.Now()
@@ -311,6 +317,12 @@ func TestAStoredMessagesWakeWaitsForItsSessionsUnreadEntryUntilTheLastTry(t *tes
 		},
 	} {
 		t.Run(row.kind, func(t *testing.T) {
+			takePlaces := func(taken int) {
+				t.Helper()
+				rig.deps.delivery.deferredUnplaceable = newUnplaceableDeferrals(capWait)
+				preloadDeferrals(t, rig.deps.delivery.deferredUnplaceable, taken)
+			}
+			takePlaces(0)
 			before := noProjectCounts(t, rig.met)
 			start := func(session string) (first, second contracts.Envelope) {
 				t.Helper()
@@ -344,14 +356,14 @@ func TestAStoredMessagesWakeWaitsForItsSessionsUnreadEntryUntilTheLastTry(t *tes
 
 			last := "ses_unread_entry_last_" + id.New()
 			first, _ = start(last)
-			if givenBack, copies := try(last, first, consumerMaxDeliver-1, rig.unreadable); !givenBack || len(copies) != 0 {
-				t.Fatalf("the try before the last was given back: %t, and stored %v; want it given back with nothing stored", givenBack, copies)
+			if givenBack, copies := try(last, first, 2, rig.unreadable); !givenBack || len(copies) != 0 {
+				t.Fatalf("the second delivery was given back: %t, and stored %v; want it given back with nothing stored", givenBack, copies)
 			}
-			givenBack, copies := try(last, first, consumerMaxDeliver, rig.unreadable)
+			givenBack, copies := try(last, first, 3, rig.unreadable)
 			if givenBack {
-				t.Error("the last try was given back, and no try comes after it")
+				t.Error("the third delivery was given back, and a wake waits for its entry at two")
 			}
-			if wake := requireSharedWakeAlone(t, "the last try", copies); wake.report.Topic != "" {
+			if wake := requireSharedWakeAlone(t, "the third delivery", copies); wake.report.Topic != "" {
 				t.Errorf("the wake on the shared subject names the private project's topic %s", wake.report.Topic)
 			}
 			rig.requireCountedOnce(t, "the wakes of both sessions", before, row.kind, wakeCauseUnread)
@@ -366,6 +378,21 @@ func TestAStoredMessagesWakeWaitsForItsSessionsUnreadEntryUntilTheLastTry(t *tes
 			if lines := logs.Lines(wakeRetriedLine); strings.Contains(lines, "VAULT-") {
 				t.Errorf("a message given back logged an issue of the private project: %s", lines)
 			}
+
+			before = noProjectCounts(t, rig.met)
+			takePlaces(unplaceableDeferralCap - 1)
+			placed, unplaced := "ses_unread_entry_last_place_"+id.New(), "ses_unread_entry_no_place_"+id.New()
+			first, _ = start(placed)
+			if givenBack, copies := try(placed, first, 1, rig.unreadable); !givenBack || len(copies) != 0 {
+				t.Fatalf("with one place left for a waiting message it was given back: %t, and stored %v; want it given back with nothing stored", givenBack, copies)
+			}
+			first, _ = start(unplaced)
+			givenBack, copies = try(unplaced, first, 1, rig.unreadable)
+			if givenBack {
+				t.Errorf("with %d messages waiting the next one was given back, so waiting messages can fill the durable", unplaceableDeferralCap)
+			}
+			requireSharedWakeAlone(t, "the message with no place to wait", copies)
+			rig.requireCountedOnce(t, "the message with no place to wait", before, row.kind, wakeCauseUnread)
 		})
 	}
 }
@@ -374,14 +401,19 @@ func TestAKeptWakeWaitsForItsSessionsUnreadEntryForAWhile(t *testing.T) {
 	t.Parallel()
 	rig := newUnreadEntryRig(t)
 	client := rig.harness.client
-	untilItGivesUp := func(t *testing.T, keptClock *clocktest.Fake, requireNothingStored, beforeTheLastTry func()) {
+	var registry *legionAgentRegistry
+	answer := func() { registry.state.Store(rig.readable.state.Load()) }
+	untilTheTryAfter := func(t *testing.T, keptClock *clocktest.Fake, after time.Duration, requireNothingStored, aSecondBefore func()) {
 		t.Helper()
-		until := keptClock.Now().Add(wakeEntryWait)
-		for wait := reportRetry; keptClock.Now().Before(until); wait = min(2*wait, reportRetryCap) {
+		until := keptClock.Now().Add(after)
+		for wait := reportRetry; ; wait = min(2*wait, reportRetryCap) {
 			keptClock.AwaitArmedAt(t, "the kept wake's next try", keptClock.Now().Add(wait))
 			requireNothingStored()
 			if !keptClock.Now().Add(wait).Before(until) {
-				beforeTheLastTry()
+				keptClock.Advance(wait - time.Second)
+				aSecondBefore()
+				keptClock.Advance(time.Second)
+				return
 			}
 			keptClock.Advance(wait)
 		}
@@ -391,16 +423,22 @@ func TestAKeptWakeWaitsForItsSessionsUnreadEntryForAWhile(t *testing.T) {
 		then func(t *testing.T, keeper *reportKeeper, keptClock *clocktest.Fake, requireNothingStored func())
 		want string
 	}{
-		{"the next try reads the entry", func(_ *testing.T, _ *reportKeeper, keptClock *clocktest.Fake, _ func()) {
-			rig.deps.handoff.agents = rig.readable
-			keptClock.Advance(reportRetry)
+		{"a try reads the entry once the failed read no longer stands", func(t *testing.T, _ *reportKeeper, keptClock *clocktest.Fake, requireNothingStored func()) {
+			answer()
+			untilTheTryAfter(t, keptClock, unreadEntryStands, requireNothingStored, func() {})
 		}, wakeRowVaultSubject},
 		{"no try reads the entry", func(t *testing.T, _ *reportKeeper, keptClock *clocktest.Fake, requireNothingStored func()) {
-			untilItGivesUp(t, keptClock, requireNothingStored, func() {})
+			untilTheTryAfter(t, keptClock, wakeEntryWait, requireNothingStored, func() {})
 		}, bus.LegionWakeTopic},
 		{"the try that gives up reads the entry", func(t *testing.T, _ *reportKeeper, keptClock *clocktest.Fake, requireNothingStored func()) {
-			untilItGivesUp(t, keptClock, requireNothingStored, func() { rig.deps.handoff.agents = rig.readable })
+			untilTheTryAfter(t, keptClock, wakeEntryWait, requireNothingStored, answer)
 		}, wakeRowVaultSubject},
+		{"the read that failed for another session stands at the try that gives up", func(t *testing.T, _ *reportKeeper, keptClock *clocktest.Fake, requireNothingStored func()) {
+			untilTheTryAfter(t, keptClock, wakeEntryWait, requireNothingStored, func() {
+				rig.cfg().wakeStore().agentWakeProject(t.Context(), keptClock, rig.deps.handoff, "ses_unread_entry_other", legionEntryRead{made: true, err: context.DeadlineExceeded})
+				answer()
+			})
+		}, bus.LegionWakeTopic},
 		{"the listener stops", func(t *testing.T, keeper *reportKeeper, _ *clocktest.Fake, _ func()) {
 			keeper.stop(testwait.Context(t))
 		}, bus.LegionWakeTopic},
@@ -408,7 +446,8 @@ func TestAKeptWakeWaitsForItsSessionsUnreadEntryForAWhile(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			session := "ses_unread_entry_kept_" + id.New()
 			rig.agentOf(t, session, "vault")
-			rig.withRegistry(t, rig.unreadable)
+			registry = newLegionAgentRegistry(rig.unreadable.store())
+			rig.withRegistry(t, registry)
 			before := noProjectCounts(t, rig.met)
 			keptClock := clocktest.New(time.Unix(0, 0))
 			keeper := newTestReportKeeper(t, keptClock)

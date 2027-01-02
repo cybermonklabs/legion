@@ -209,7 +209,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 		})
 		if wakes.waitsForEntry(read.project) {
 			cfg.followedWakes.readAgain(key.session, read)
-			if canRetry {
+			if cfg.holdForEntry(message) {
 				return errWakeProjectUnread
 			}
 		}
@@ -253,8 +253,8 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 					cfg.followedWakes.finish(key, pending, storeWake(key))
 				} else {
 					<-pending.done
-					// The message that read the entry has a later try, and this one may have none.
-					if !canRetry && errors.Is(pending.err, errWakeProjectUnread) {
+					// The message that read the entry waits for it, and this one may wait no longer.
+					if errors.Is(pending.err, errWakeProjectUnread) && !cfg.holdForEntry(message) {
 						continue
 					}
 				}
