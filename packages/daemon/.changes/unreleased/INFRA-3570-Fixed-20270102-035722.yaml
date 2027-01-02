@@ -2,7 +2,7 @@ kind: Fixed
 body: >-
   Legion includes the architect's authenticated session when it registers a supplied task plan before the issue has a planning attempt.
   Dispatch can verify the selector without attributing the choice to the daemon.
-  When Dispatch refuses such a registration because the architect's session does not own the plan (`403 RUN_REPORT_FORBIDDEN`), `register_plan` answers with that 403, Dispatch's code and its message, in place of `502 DISPATCH_UNAVAILABLE`.
+  When Dispatch refuses a task-plan registration, with or without a planning attempt, because the architect's session does not own the plan (`403 RUN_REPORT_FORBIDDEN`), for example after Dispatch replaced that architect, `register_plan` answers with that 403, Dispatch's code and its message, in place of `502 DISPATCH_UNAVAILABLE`.
 time: 2027-01-02T03:57:22Z
 custom:
   Issue: INFRA-3570

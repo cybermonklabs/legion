@@ -7,10 +7,12 @@ package api
 // submitted tasks are the document's task graph. The owner is the daemon-proven current architect of the nearest issue
 // that runs, counting the issue itself and then each issue above it in its project. With no such architect, or with
 // another graph, the plan is selected with no selector. Dispatch refuses the selection with 403 when an owner exists
-// and the session is not it, or when the owner is above an issue that is closed. Where the daemon relayed a session
-// on that write, it answers a 403 RUN_REPORT_FORBIDDEN of Dispatch with Dispatch's status, code and message, and
-// answers any other 403 of Dispatch, such as one for its own credential, with 502 DISPATCH_UNAVAILABLE as before; a
-// text edit still passes on every 403. Dispatch alone decides which architect owns
+// and the session is not it, or when the owner is above an issue that is closed; under a planning attempt it refuses
+// with 403 when the session is not the plan holder's current architect, for example after Dispatch replaced it. A
+// task-plan registration relays the architect's session with or without a planning attempt, and the daemon answers a
+// 403 RUN_REPORT_FORBIDDEN of Dispatch to any of them with Dispatch's status, code and message, where it answered 502
+// DISPATCH_UNAVAILABLE before. It answers any other 403 of Dispatch, such as one for its own credential, with 502
+// DISPATCH_UNAVAILABLE as before; a text edit still passes on every 403. Dispatch alone decides which architect owns
 // the plan of an issue that the daemon has not recorded. No route, request field or answer key moves;
 // TestRegisterTaskPlanRelaysTheRedeemedArchitectWithoutAnAttempt, TestRegisterTaskPlanRelaysTheRedeemedArchitectSession
 // and TestDispatchsRefusalOfTheRelayedArchitectAnswersAsA403 hold it. Why: a reader of the event log can then

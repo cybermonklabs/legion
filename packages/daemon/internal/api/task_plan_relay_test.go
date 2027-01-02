@@ -418,23 +418,43 @@ func TestAnArchitectChangesNoTaskOfAnIssueThatRunsItsOwnArchitect(t *testing.T) 
 func TestDispatchsRefusalOfTheRelayedArchitectAnswersAsA403(t *testing.T) {
 	t.Parallel()
 	const root, refused, scoped = "LEGION-208", "LEGION-209", "LEGION-210"
-	const scopedDoc = "0b6e4d2a-7c51-4f3e-8a9d-2e1f0c4b5a67"
-	refusals := map[string]Failure{
-		refused: {Code: "RUN_REPORT_FORBIDDEN", Error: "only the plan holder's current architect can write the plan"},
-		scoped:  {Code: "PROJECT_SCOPE", Error: "this request's credential names LEGION, and this write resolves to no project that it may write"},
+	const heldDoc, scopedDoc = "7d2c9b14-5e3a-4f80-b1c6-9a0e8d4f2b35", "0b6e4d2a-7c51-4f3e-8a9d-2e1f0c4b5a67"
+	const attempt = "86e7a510-52ae-4016-aef3-9779bbbf02b6"
+	forbidden := Failure{Code: "RUN_REPORT_FORBIDDEN", Error: "only the plan holder's current architect can write the plan"}
+	type refusalCase struct {
+		issue, doc, attempt string
+		refusal             Failure
+		status              int
+		code, message       string
 	}
-	writes := make(chan taskPlanWireWrite, len(refusals))
+	cases := []refusalCase{
+		{issue: root, doc: heldDoc, attempt: attempt, refusal: forbidden, status: http.StatusForbidden, code: forbidden.Code, message: forbidden.Error},
+		{issue: refused, doc: planDoc, refusal: forbidden, status: http.StatusForbidden, code: forbidden.Code, message: forbidden.Error},
+		{issue: scoped, doc: scopedDoc, status: http.StatusBadGateway, code: "DISPATCH_UNAVAILABLE", message: "Dispatch did not confirm the task plan selection",
+			refusal: Failure{Code: "PROJECT_SCOPE", Error: "this request's credential names LEGION, and this write resolves to no project that it may write"}},
+	}
+	writes := make(chan taskPlanWireWrite, len(cases))
 	board := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path, _ := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
 		issue, tail, _ := strings.Cut(path, "/")
-		refusal, found := refusals[issue]
+		at := slices.IndexFunc(cases, func(tc refusalCase) bool { return tc.issue == issue })
 		switch {
-		case found && r.Method == http.MethodGet && tail == "workflow":
-			_ = json.NewEncoder(w).Encode(dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true})
-		case found && r.Method == http.MethodPut && strings.HasPrefix(tail, "plans/"):
-			writes <- taskPlanWireWrite{path: r.URL.Path, relayArchitect: r.Header.Get("Legion-Plan-Relay-Architect")}
+		case at >= 0 && r.Method == http.MethodGet && tail == "workflow":
+			snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true}
+			if held := cases[at].attempt; held != "" {
+				snapshot.Plan = &dispatch.WorkflowPlan{ID: "authored", Generation: 1, Group: "owner"}
+				snapshot.PlanTask = &dispatch.WorkflowTaskSlot{ID: "@plan", Key: "@plan", Attempt: held}
+				snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: held, Task: "@plan", TaskKey: "@plan", Current: true, TeamIssue: issue}}
+			}
+			_ = json.NewEncoder(w).Encode(snapshot)
+		case at >= 0 && r.Method == http.MethodPut && strings.HasPrefix(tail, "plans/"):
+			got := taskPlanWireWrite{path: r.URL.Path, relayArchitect: r.Header.Get("Legion-Plan-Relay-Architect")}
+			if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+				t.Errorf("decode the plan relay: %v", err)
+			}
+			writes <- got
 			w.WriteHeader(http.StatusForbidden)
-			_ = json.NewEncoder(w).Encode(refusal)
+			_ = json.NewEncoder(w).Encode(cases[at].refusal)
 		default:
 			t.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
@@ -448,12 +468,16 @@ func TestDispatchsRefusalOfTheRelayedArchitectAnswersAsA403(t *testing.T) {
 	})
 	seedTree(t, h, root)
 	parent := root
-	documents.documents = map[string]string{planDoc: refused, scopedDoc: scoped}
-	documents.approvals = map[string]dispatch.Approval{planDoc: {LatestVersion: 1}, scopedDoc: {LatestVersion: 1}}
+	documents.documents = map[string]string{}
+	documents.approvals = map[string]dispatch.Approval{}
 	documents.plans = map[string]dispatch.DocumentVersion{}
-	for doc, issue := range documents.documents {
-		documents.issues[issue] = dispatch.Issue{Key: issue, Status: "backlog", Parent: &parent}
-		documents.givePlan(doc, 1, dispatch.DocumentBlock{
+	for _, tc := range cases {
+		documents.documents[tc.doc] = tc.issue
+		documents.approvals[tc.doc] = dispatch.Approval{LatestVersion: 1}
+		if tc.issue != root {
+			documents.issues[tc.issue] = dispatch.Issue{Key: tc.issue, Status: "backlog", Parent: &parent}
+		}
+		documents.givePlan(tc.doc, 1, dispatch.DocumentBlock{
 			ID: "work", BlockID: "54471dd0-900d-47c9-8d1b-ce4b9233a9cc", Type: plan.TaskBlockType, Text: "Do the work.",
 			Attributes: map[string]string{"role": "implementer"},
 		})
@@ -468,16 +492,16 @@ func TestDispatchsRefusalOfTheRelayedArchitectAnswersAsA403(t *testing.T) {
 		return plans
 	}
 	before := recordedPlans()
-	for _, tc := range []struct {
-		issue, doc, code, message string
-		status                    int
-	}{
-		{issue: refused, doc: planDoc, status: http.StatusForbidden, code: refusals[refused].Code, message: refusals[refused].Error},
-		{issue: scoped, doc: scopedDoc, status: http.StatusBadGateway, code: "DISPATCH_UNAVAILABLE", message: "Dispatch did not confirm the task plan selection"},
-	} {
+	for _, tc := range cases {
 		refusedSaying(t, registerPlan(h, architect.grant(t), tc.issue, tc.doc, 1), tc.status, tc.code, tc.message)
-		if got := requireTaskPlanWrite(t, writes); !strings.HasPrefix(got.path, "/api/v2/issues/"+tc.issue+"/plans/") || got.relayArchitect != architect.session {
-			t.Fatalf("Dispatch got %s relaying %q, want the plan of %s relaying %s", got.path, got.relayArchitect, tc.issue, architect.session)
+		got := requireTaskPlanWrite(t, writes)
+		relayed := got.relayArchitect
+		if tc.attempt != "" {
+			relayed = got.ArchitectSession
+		}
+		if !strings.HasPrefix(got.path, "/api/v2/issues/"+tc.issue+"/plans/") || got.PlanAttempt != tc.attempt || relayed != architect.session {
+			t.Fatalf("Dispatch got %s under attempt %q relaying %q, want the plan of %s under attempt %q relaying %s",
+				got.path, got.PlanAttempt, relayed, tc.issue, tc.attempt, architect.session)
 		}
 	}
 	if after := recordedPlans(); after != before {
