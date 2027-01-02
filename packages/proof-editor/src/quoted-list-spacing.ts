@@ -97,10 +97,13 @@ function runsIntoTheBlockAbove(block: Block, above: Block): boolean {
   return endsInWords(above) || (block.type === "table" && lastLeafOf(above)?.type === "table");
 }
 
-function holdNothing([only, ...rest]: readonly Block[] = []): boolean {
-  if (only === undefined || rest.length) return !rest.length;
-  if (only.type === "footnoteDefinition") return holdNothing(only.children);
-  return only.type === "paragraph" && !only.children?.length;
+function holdNothing(blocks: readonly Block[] = []): boolean {
+  return blocks.length < 2 && blocks.every(isWrittenAsNothing);
+}
+
+function isWrittenAsNothing(block: Block): boolean {
+  if (block.type === "footnoteDefinition") return holdNothing(block.children);
+  return block.type === "paragraph" && !block.children?.length;
 }
 
 interface Marking {
@@ -116,12 +119,12 @@ function markingBelow(block: Block, below: Below, stack: Stack): Marking | undef
   const ending = innermostListEnding(block, stack);
   const item = ending && lastItemOf(ending.list);
   if (ending === undefined || item === undefined) return undefined;
+  if (!place.quoted && !place.inFootnote) return undefined;
   const { stack: within } = ending;
   const last = item.children?.at(-1);
   const endsInAFootnote = last?.type === "footnoteDefinition";
   const endsInNothing = endsInAFootnote && holdNothing(last.children);
-  const belowAContainer = below === "container" && (place.quoted || place.inFootnote);
-  if (endsInNothing && belowAContainer) return { marked: item, blanks: 0, stack: within };
+  if (endsInNothing && below === "container") return { marked: item, blanks: 0, stack: within };
   if (below !== "end" && place.inFootnote && (below === "container" || place.inTypedBlock)) {
     return { marked: item, blanks: 1, stack: within };
   }
@@ -146,44 +149,36 @@ function markingBelowItem(item: Item, stack: Stack): Marking | undefined {
   return inFootnote ? { marked: item, blanks: 1, stack } : undefined;
 }
 
-function markingInItem(above: Block, below: Below, item: Item, stack: Stack): Marking | undefined {
+function markingBetween(above: Block, block: Block, parent: Parents, stack: Stack) {
+  if (above.type === "listItem") return markingBelowItem(above, stack);
+  const below = CONTAINERS.has(block.type) ? "container" : "block";
   const marking = markingBelow(above, below, stack);
-  if (marking || below !== "block" || above.type !== "footnoteDefinition") return marking;
-  if (!placeOf(stack).quoted || holdNothing(above.children)) return undefined;
-  return { marked: item, blanks: 2, stack };
+  if (marking || parent.type !== "listItem" || above.type !== "footnoteDefinition") return marking;
+  if (below === "container" || !placeOf(stack).quoted || holdNothing(above.children)) return undefined;
+  return { marked: parent, blanks: 2, stack };
 }
 
-const placeBelow = (block: Block): Below => (CONTAINERS.has(block.type) ? "container" : "block");
-
-function holdsABlankLine(blocks: readonly Block[], stack: Stack, item?: Item): boolean {
+function holdsABlankLine(parent: Parents, stack: Stack): boolean {
+  const blocks: readonly Block[] = parent.children ?? [];
   return blocks.some((block, at) => {
-    if (at > 0) {
-      const above = blocks[at - 1];
-      const marking = item
-        ? markingInItem(above, placeBelow(block), item, stack)
-        : markingBelow(above, placeBelow(block), stack);
-      if (marking === undefined) return true;
-    }
+    if (at > 0 && !markingBetween(blocks[at - 1], block, parent, stack)) return true;
     if (block.type !== "footnoteDefinition" && block.type !== "containerDirective") return false;
     if (holdNothing(block.children)) return block.type === "containerDirective";
-    return holdsABlankLine(block.children, [...stack, block.type]);
+    return holdsABlankLine(block, [...stack, block.type]);
   });
 }
 
 function showsItsSpread({ marked, stack }: Marking): boolean {
-  return marked.type === "list"
-    ? marked.children.slice(0, -1).some((item) => !markingBelowItem(item, stack))
-    : holdsABlankLine(marked.children ?? [], stack, marked);
+  if (marked.type === "listItem") return holdsABlankLine(marked, stack);
+  const { inTypedBlock } = placeOf(stack);
+  return marked.children.slice(0, -1).some((item) => {
+    if (inTypedBlock && item.children?.at(-1)?.type === "blockquote") return false;
+    return !markingBelowItem(item, stack);
+  });
 }
 
 const needsMarking = (marking: Marking): boolean =>
   marking.blanks > 0 && !!marking.marked.spread && !showsItsSpread(marking);
-
-function markingBetween(above: Block, block: Block, parent: Parents, stack: Stack) {
-  if (above.type === "listItem") return markingBelowItem(above, stack);
-  if (parent.type !== "listItem") return markingBelow(above, placeBelow(block), stack);
-  return markingInItem(above, placeBelow(block), parent, stack);
-}
 
 export const quotedListJoin: Join = (above, block, parent, { stack }) => {
   const marking = markingBetween(above, block, parent, stack);

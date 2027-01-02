@@ -23,6 +23,7 @@ function blocks(d: number, typed: boolean, max: number): string[] { const out: s
 
 const J = (d: any) => JSON.stringify(d.toJSON());
 const texts: string[] = fromFile ? JSON.parse(readFileSync(seedArg, "utf8")) : Array.from({ length: Number(countArg) }, () => { notes = 0; return blocks(4, false, 3).join("\n"); });
+const shape = (n: any): string => n.type === "text" ? JSON.stringify(n.text) : n.type.replace("bullet_list", "ul").replace("ordered_list", "ol").replace("list_item", "li").replace("paragraph", "p").replace("blockquote", "q").replace("footnote_definition", "fn") + (n.attrs?.spread !== undefined ? (String(n.attrs.spread) === "true" ? "+" : "-") : "") + (n.content ? "(" + n.content.map(shape).join(" ") + ")" : "");
 const c: Record<string, Record<string, number>> = {}; const best: Record<string, any> = {};
 for (const t of texts) {
   let d: any; try { d = E[0].parseMarkdown(t); } catch { continue; }
@@ -30,6 +31,7 @@ for (const t of texts) {
   const reads = (w: string) => { if (!seen.has(w)) { let ok = false; try { ok = J(E[0].parseMarkdown(w)) === want; } catch {} seen.set(w, ok); } return seen.get(w)!; };
   const r = E.map((e: any) => { const w = e.serializeMarkdown(d); return [w, reads(w)] as const; });
   for (let i = 1; i < r.length; i++) {
+    if (process.env.WRONG && !r[i][1]) { let back = "unread"; try { back = shape(E[0].parseMarkdown(r[i][0]).toJSON()); } catch {} console.log("WRONG " + JSON.stringify([t, r[i][0], shape(d.toJSON()), back])); }
     if (process.env.KEEP && r[0][1] && r[0][0] !== r[i][0]) console.log("KEEP " + JSON.stringify(t));
     const k = `${r[0][1] ? "right" : "wrong"} -> ${r[i][1] ? "right" : "wrong"}${r[0][0] === r[i][0] ? "" : ", bytes changed"}`; const n = srcs[i].split("/").pop()!.replace(/^lib-headless--/, "src-");
     (c[n] ??= {})[k] = (c[n][k] ?? 0) + 1;

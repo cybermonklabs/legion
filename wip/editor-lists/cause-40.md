@@ -10,3 +10,8 @@ From implementer-4, 2 Jan 2027, learned in a trial that worked for footnotes. Ca
 Causes 42 and 43 are mine too, on branch `legion/INFRA-10563.editor-lists-rest`, after this pull request is open (the architect, 09:17Z): dispatch://INFRA-10563/comment/3ad7475a-ed95-4ee8-bcbd-2dbc287c2d41
 - 42: two lists with an empty paragraph between them become one list.
 - 43: an item with an empty first paragraph loses its second one.
+
+The server's texts for causes 43 and 44, from implementer-5 at 09:21Z (branch `legion/INFRA-10563.go-copy-rest`, not pushed then). The bullet may differ, the structure must not.
+- 43, a plain item whose first paragraph is empty, with more blocks: the empty paragraph is not written and the next block opens on the bullet's line. Then `b`: `- b` (reads back unspaced, a loss the architect allows). Then `b` and `c`: `- b`, empty line, `  c`. Then a quote: `- > b`. Then code: the fence on the bullet's line. Two empty paragraphs and `b`: `- b` too. With a checkbox nothing changes: `- [ ] []()`, empty line, `  b`.
+- 44, in a quote, an unspaced list and then an empty paragraph: the empty paragraph gets no line of its own.
+  Agreed at 09:24Z: between an unspaced list and a list, quote or footnote in a quote, no empty quote line: `> - a`, `> * b`. Before a paragraph one: `> - a`, `>`, `> b`. Two neighbours the server will leave out too: an empty paragraph that ends an item of an unspaced list, before the next item; and the same after a list inside a footnote.
