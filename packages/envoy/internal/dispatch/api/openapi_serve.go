@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -43,6 +44,14 @@ func (document *ServedOpenAPI) load() error {
 			document.err = fmt.Errorf("emit the %s OpenAPI document: %w", document.root, err)
 			return
 		}
+		if document.root == core.VersionPrefix(core.ApiV2) {
+			plain, err = withoutDurableReportRouteForPlant(plain)
+			if err != nil {
+				document.err = err
+				return
+			}
+			slog.Info("row93 plant: omitted durable report PUT from the public OpenAPI document")
+		}
 		compressed, err := gzipOpenAPIDocument(plain)
 		if err != nil {
 			document.err = fmt.Errorf("gzip the %s OpenAPI document: %w", document.root, err)
@@ -55,6 +64,42 @@ func (document *ServedOpenAPI) load() error {
 			"etag", document.plain.tag, "gzip_etag", document.gzip.tag)
 	})
 	return document.err
+}
+
+func withoutDurableReportRouteForPlant(data []byte) ([]byte, error) {
+	const reportPath = "/api/v2/issues/{key}/runs/{run}/reports"
+	const bindingPath = "/api/v2/issues/{key}/runs/{run}/launches/{number}"
+	var document map[string]json.RawMessage
+	if err := json.Unmarshal(data, &document); err != nil {
+		return nil, err
+	}
+	var paths map[string]json.RawMessage
+	if err := json.Unmarshal(document["paths"], &paths); err != nil {
+		return nil, err
+	}
+	var route map[string]json.RawMessage
+	if err := json.Unmarshal(paths[reportPath], &route); err != nil {
+		return nil, err
+	}
+	if route["put"] == nil || paths[bindingPath] == nil {
+		return nil, fmt.Errorf("row93 plant: expected both the durable report PUT and its launch binding")
+	}
+	delete(route, "put")
+	if len(route) == 0 {
+		delete(paths, reportPath)
+	} else {
+		body, err := json.Marshal(route)
+		if err != nil {
+			return nil, err
+		}
+		paths[reportPath] = body
+	}
+	body, err := json.Marshal(paths)
+	if err != nil {
+		return nil, err
+	}
+	document["paths"] = body
+	return json.Marshal(document)
 }
 
 func gzipOpenAPIDocument(plain []byte) ([]byte, error) {
