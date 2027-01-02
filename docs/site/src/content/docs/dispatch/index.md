@@ -31,15 +31,15 @@ Dispatch sits beside Legion and the Secrets Broker.
 | Surface | What it is for |
 | --- | --- |
 | **Inbox** | The open questions (an *ask* each) on your issues, and the threads waiting for you to read, in one list; a bar over it filters, sorts and groups. Start here. |
-| **Projects** | A project's issues as a sortable, filterable, grouped List table or a Board, its documents, and, when the project has one, its architecture. |
+| **Projects** | One table of all projects, where you also create one. Each project has its issues as a sortable, filterable, grouped List table or a Board, its documents, and, when the project has one, its architecture. |
 | **Issue page** | One issue: its header, the Spec, the Conversation, its child issues, and its files. |
 | **Agents** | The agents connected right now. You can message one, or broadcast to many. |
 | **Search** | `Ctrl+K` (`⌘K` on a Mac) searches everything and lists the actions for the page you are on. |
 | **Settings** | Projects with their default assignees and default repositories, architecture sources, and the tokens your agents use. |
 
-The navigation column links to **Inbox**, **Agents**, **Priorities**, pinned issues, projects
-and **Settings**. In a narrow window, choose **Menu** to open the column in a drawer.
-Open **Dispatch** at the top to visit your profile or sign out.
+The navigation column links to **Inbox**, **Agents**, **Priorities**, pinned issues, **Projects**
+with each project under it, and **Settings**. In a narrow window, choose **Menu** to open the
+column in a drawer. Open **Dispatch** at the top to visit your profile or sign out.
 
 The **Inbox** count includes open asks and credential requests waiting on you, plus unread
 threads, which include replies from agents. Widening the Inbox filter leaves that count unchanged.

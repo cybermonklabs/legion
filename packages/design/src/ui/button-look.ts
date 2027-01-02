@@ -37,6 +37,10 @@ export function hasSharedLook(variant: string): variant is SharedLook {
 
 export const HEADING_LOOK = `${BASE} ${BARE} max-w-full text-left text-xs text-text-muted`;
 
+export const HEADING_ARROW_LOOK = `${BASE} ${CONTROL_FACE} bg-transparent pr-1 pl-2 text-text-muted hover:bg-surface-hover`;
+
+export const HEADING_LINK_LOOK = `${BASE} ${CONTROL_FACE} bg-transparent pr-2 pl-1 text-xs text-text-muted hover:bg-surface-hover aria-[current=page]:text-accent forced-colors:aria-[current=page]:underline`;
+
 export const LINK_ROW_LOOK = `${CONTROL_TARGET} flex! min-h-9! min-w-0 flex-auto flex-wrap items-center gap-x-2 rounded-md px-2 py-1 text-sm text-text md:min-h-7! hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus aria-[current=page]:bg-surface-hover aria-[current=page]:text-accent forced-colors:aria-[current=page]:underline`;
 
 const OPEN_GROUND = "aria-expanded:bg-surface-hover";

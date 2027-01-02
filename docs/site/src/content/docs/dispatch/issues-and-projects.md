@@ -10,11 +10,14 @@ as `CORE`, and its issues are numbered under it: `CORE-1`, `CORE-2`.
 
 ## Projects
 
-The sidebar lists every project with its count of open asks. You create a project in
-**Settings → Projects** with a key and a name, and an agent creates one with `dispatch project`.
-Every project also names a default assignee, the person its unowned work lands on: a project you
-create takes you, and an agent's `dispatch project --default-assignee <email>` names the person
-it is for.
+The sidebar lists every project with its count of open asks. The word **Projects** above that list
+opens a page with one table of all projects: the key, the name, the default assignee and the
+repository of each. The arrow beside the word only folds the list.
+
+**New project** on that page creates a project from a key, a name and a default assignee, and an
+agent creates one with `dispatch project`. The default assignee is the person the project's unowned
+work lands on, and that person also becomes the owner of the new project. The form proposes you, and
+an agent's `dispatch project --default-assignee <email>` names the person the project is for.
 A key that is already taken is refused, whoever asks.
 
 A limited member can work in a project they can see but cannot change its settings, even

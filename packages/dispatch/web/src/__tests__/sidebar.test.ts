@@ -665,6 +665,30 @@ test("a Pinned list whose fold could not be stored is open again after it was em
   }
 });
 
+test.each([
+  { at: OFF_INBOX, current: null },
+  { at: "/projects", current: "page" },
+  { at: "/projects/CORE/issues", current: null },
+])("at $at the heading Projects leads to the page of all projects", async ({ at, current }) => {
+  const sidebar = renderSidebar(at);
+  railSpies.push(
+    sidebar.getCredentialPending,
+    sidebar.getIssue,
+    sidebar.listIssues,
+    sidebar.listProjects
+  );
+  try {
+    await screen.findByRole("link", { name: "Core 3" });
+    const heading = screen.getByRole("heading", { name: "Projects" });
+    const word = within(heading).getByRole("link", { name: "Projects" });
+    expect(word).toHaveAttribute("href", "/projects");
+    expect(word.getAttribute("aria-current")).toBe(current);
+    expect(heading).not.toContainElement(screen.getByRole("button", { name: "Hide projects" }));
+  } finally {
+    sidebar.view.unmount();
+  }
+});
+
 test("a first read of Projects that fails stands in place of the list", async () => {
   const sidebar = renderSidebar();
   railSpies.push(
@@ -682,10 +706,10 @@ test("a first read of Projects that fails stands in place of the list", async ()
     );
     const region = screen.getByRole("region", { name: "Projects" });
     expect(await within(region).findByRole("alert")).toHaveTextContent("Could not load projects.");
-    expect(within(region).queryAllByRole("link")).toEqual([]);
-    expect(document.getElementById("rail-projects")).toContainElement(
-      within(region).getByRole("button", { name: "Retry projects" })
-    );
+    const place = document.getElementById("rail-projects");
+    if (place === null) throw new Error("the list of projects has no place");
+    expect(within(place).queryAllByRole("link")).toEqual([]);
+    expect(place).toContainElement(within(region).getByRole("button", { name: "Retry projects" }));
   } finally {
     sidebar.view.unmount();
   }
@@ -712,8 +736,9 @@ test("a project's row shows its name alone, with its key in the tooltip, and sho
       project({ key: "PAD", name: "Field  notes", open_asks: 0 }),
     ]);
     await act(() => sidebar.queryClient.refetchQueries({ type: "active" }).then(() => undefined));
-    const region = screen.getByRole("region", { name: "Projects" });
-    expect(within(region).getAllByRole("link")).toHaveLength(7);
+    const list = document.getElementById("rail-projects");
+    if (list === null) throw new Error("the list of projects is not drawn");
+    expect(within(list).getAllByRole("link")).toHaveLength(7);
     for (const { key, name, tooltip } of [
       { key: "ACME", name: "Acme tools", tooltip: "Acme tools · ACME" },
       { key: "OPS", name: "Operations OPS", tooltip: "Operations · OPS" },
@@ -723,7 +748,7 @@ test("a project's row shows its name alone, with its key in the tooltip, and sho
       { key: "NOTE", name: "Field notes NOTE", tooltip: "Field notes · NOTE" },
       { key: "PAD", name: "Field notes PAD", tooltip: "Field notes · PAD" },
     ]) {
-      const link = within(region).getByRole("link", { name });
+      const link = within(list).getByRole("link", { name });
       expect(link).toHaveAttribute("href", `/projects/${key}`);
       await act(async () => {
         link.focus();

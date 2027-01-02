@@ -46,3 +46,35 @@ test("a collapsible tells its caller only whether it opens", () => {
   fireEvent.click(button);
   expect(change.mock.calls).toEqual([[true], [false]]);
 });
+
+test("a heading beside the arrow leaves the fold to the arrow, which keeps a name of its own", () => {
+  render(
+    <Collapsible
+      defaultOpen
+      heading={<a href="/projects">Projects</a>}
+      label="Projects"
+      triggerLabel="Hide projects"
+      variant="navigation"
+    >
+      <p>The list</p>
+    </Collapsible>
+  );
+  const arrow = screen.getByRole("button", { name: "Hide projects" });
+  const word = screen.getByRole("link", { name: "Projects" });
+  expect(arrow.textContent).toBe("");
+  expect(arrow.contains(word)).toBe(false);
+  fireEvent.click(word);
+  expect(screen.getByText("The list")).toBeDefined();
+  fireEvent.click(arrow);
+  expect(screen.queryByText("The list")).toBeNull();
+  expect(screen.getByRole("link", { name: "Projects" })).toBe(word);
+});
+
+test("an arrow with no name of its own takes the label of its heading", () => {
+  render(
+    <Collapsible heading={<a href="/projects">Projects</a>} label="Projects" variant="navigation">
+      <p>The list</p>
+    </Collapsible>
+  );
+  expect(screen.getByRole("button", { name: "Projects" }).textContent).toBe("");
+});

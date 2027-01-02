@@ -23,6 +23,7 @@ export const ROUTE_LOADERS = {
     import("./features/priorities/PrioritiesPage").then((module) => module.PrioritiesPage),
   priority: () =>
     import("./features/priorities/PriorityPage").then((module) => module.PriorityPage),
+  projects: () => import("./features/projects/ProjectsPage").then((module) => module.ProjectsPage),
   project: () => import("./features/project/ProjectPage").then((module) => module.ProjectPage),
   "project-document": () =>
     import("./features/document/DocumentPage").then((module) => module.DocumentPage),

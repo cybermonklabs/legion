@@ -22,6 +22,8 @@ async function open(page: Page) {
   return nav;
 }
 
+const rowsOf = (section: Locator) => section.locator('[data-slot="nav-row"]');
+
 function covered(box: Locator): Promise<string[]> {
   return box.evaluate((root) => {
     const missed: string[] = [];
@@ -141,7 +143,7 @@ function navigationCases() {
     await expect(agents.getByRole("link")).toHaveCount(0);
     const projects = nav.getByRole("region", { name: "Projects" });
     await expect(projects.locator("ul")).toBeAttached();
-    await expect(projects.getByRole("link")).toHaveCount(0);
+    await expect(rowsOf(projects)).toHaveCount(0);
     await expect(nav.getByRole("region", { name: "Pinned", exact: true })).toHaveCount(0);
     await expect(nav.getByRole("alert")).toHaveCount(0);
     await expect(nav.getByText(/^Loading /)).toHaveCount(0);
@@ -155,14 +157,14 @@ function navigationCases() {
     const nav = await open(page);
     for (const { label, links } of sections) {
       const section = nav.getByRole("region", { name: label, exact: true });
-      await expect(section.getByRole("link")).toHaveCount(links);
+      await expect(rowsOf(section)).toHaveCount(links);
       if (label === "Projects")
         await expect(section.locator('a[href="/projects/CORE"]')).toBeVisible();
       await section.getByRole("button", { name: `Hide ${label.toLowerCase()}` }).click();
       await expect(
         section.getByRole("button", { name: `Show ${label.toLowerCase()}` })
       ).toHaveAttribute("aria-expanded", "false");
-      await expect(section.getByRole("link")).toHaveCount(0);
+      await expect(rowsOf(section)).toHaveCount(0);
     }
     const other = await page.context().newPage();
     try {
@@ -180,10 +182,10 @@ function navigationCases() {
         await expect(nav.getByRole("button", show)).toBeVisible();
         await second.getByRole("button", show).click();
         const section = nav.getByRole("region", { name: label, exact: true });
-        await expect(section.getByRole("link")).toHaveCount(links);
+        await expect(rowsOf(section)).toHaveCount(links);
         if (label === "Projects")
           await expect(section.locator('a[href="/projects/CORE"]')).toBeVisible();
-        const link = section.getByRole("link").first();
+        const link = rowsOf(section).first();
         await link.focus();
         await expect(link).toBeFocused();
         await second
@@ -243,7 +245,7 @@ function navigationCases() {
         release.resolve();
       }
       expect((await recovery).ok()).toBe(true);
-      await expect(section.getByRole("link")).toHaveCount(links);
+      await expect(rowsOf(section)).toHaveCount(links);
       if (label === "Projects")
         await expect(section.locator('a[href="/projects/CORE"]')).toBeVisible();
       await expect(button).toHaveCount(0);
@@ -499,8 +501,8 @@ test.describe("touch tablet", () => {
     await seedNavColumn(api);
     const nav = await open(page);
     const section = nav.getByRole("region", { name: "Projects" });
-    const first = section.getByRole("link").first();
-    await expect(section.getByRole("link")).toHaveCount(4);
+    const first = rowsOf(section).first();
+    await expect(rowsOf(section)).toHaveCount(4);
     const release = Promise.withResolvers<void>();
     let held = false;
     let retried = 0;

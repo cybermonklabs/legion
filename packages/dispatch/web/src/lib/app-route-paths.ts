@@ -6,3 +6,4 @@ export const AGENT_LIVE_PATH = "/agents/:sessionId/live";
 export const AGENT_WORKSPACE_PATH = "/agents/workspace";
 
 export const PERSON_PATH = "/people/:login";
+export const PROJECTS_PATH = "/projects";

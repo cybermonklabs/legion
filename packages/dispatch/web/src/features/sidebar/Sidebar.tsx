@@ -12,7 +12,7 @@ import {
   userAgentStateQuery,
 } from "../../api/queries";
 import { heldPress } from "../../components/held-press";
-import { AGENT_WORKSPACE_PATH } from "../../lib/app-route-paths";
+import { AGENT_WORKSPACE_PATH, PROJECTS_PATH } from "../../lib/app-route-paths";
 import { useLiveViews } from "../agent-view/live-views";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { unreadRepliesLabel } from "../agents/unread";
@@ -253,6 +253,7 @@ export function Sidebar({
         controls="rail-projects"
         label="Projects"
         name="projects"
+        page={{ current: pathname === PROJECTS_PATH, onNavigate, to: PROJECTS_PATH }}
         read={projects}
         region={projectRegion}
       >
