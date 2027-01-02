@@ -27,7 +27,7 @@ func PhaseWorkOf(ctx context.Context, pool *store.Pool, issues []string) (map[st
 		return nil, fmt.Errorf("resolve the session titles of the Legion phase work: %w", err)
 	}
 	for _, one := range written {
-		if RoleSessionWorks(titles[one.session], one.issue) {
+		if !RoleSessionWorks(titles[one.session], one.issue) {
 			keys[one.issue] = struct{}{}
 		}
 	}

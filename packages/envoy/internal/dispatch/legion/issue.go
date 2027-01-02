@@ -122,7 +122,7 @@ func (s *IssueState) Roles() []RoleClaim {
 	roles := make([]RoleClaim, 0, len(s.claims))
 	for _, role := range legionclaim.Roles {
 		if state, held := s.claims[role]; held {
-			roles = append(roles, RoleClaim{Role: role, State: state, InTurn: s.inTurnOf(role, state)})
+			roles = append(roles, RoleClaim{Role: role, State: state})
 		}
 	}
 	known := len(roles)

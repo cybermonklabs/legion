@@ -128,3 +128,15 @@ func TestTheAnswerOfAnAddressWithNoRouteNamesNoWritesKeyBack(t *testing.T) {
 		}
 	}
 }
+
+func TestProbeTheEndedBoard(t *testing.T) {
+	handler, _ := newTestRouter(t)
+	for _, call := range []struct{ method, path string }{
+		{http.MethodGet, "/api/v2/projects/INFRA/legion/board"},
+		{http.MethodPost, "/api/v2/projects/INFRA/legion/board"},
+		{http.MethodGet, "/api/v1/projects/INFRA/legion/board"},
+	} {
+		response := serveAt(handler, call.method, call.path)
+		t.Errorf("PROBE %s %s: %d %s %s", call.method, call.path, response.Code, response.Header().Get("Content-Type"), response.Body.String())
+	}
+}

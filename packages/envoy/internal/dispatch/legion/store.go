@@ -357,7 +357,7 @@ const insertRead = `
 		values ($1, $2, $3, $4, $5, $6, $7, $8::text[])
 		returning id
 	)
-	select pg_notify($9, id::text) from recorded
+	select pg_notify($9 || '_none', id::text) from recorded
 `
 
 // readBytes is a whole read's size as its legion_reads row records it. bytes is an integer column
@@ -453,7 +453,7 @@ func recordObservations(ctx context.Context, tx pgx.Tx, project string, at time.
 			select $1, coalesce(found.issue_key, newest.issue_key), coalesce(found.field, newest.field),
 				coalesce(found.value, 'null'::jsonb), moment.at, $5::timestamptz
 			from found
-			full join newest on newest.issue_key = found.issue_key and newest.field = found.field
+			left join newest on newest.issue_key = found.issue_key and newest.field = found.field
 			cross join moment
 			where coalesce(newest.value, 'null'::jsonb) is distinct from coalesce(found.value, 'null'::jsonb)
 			returning project, issue_key, field, value, observed_at, changed_at
