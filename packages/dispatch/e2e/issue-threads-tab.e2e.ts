@@ -922,6 +922,7 @@ interface ChooserSeed {
   readonly live: FakeSession;
   readonly newcomer: FakeSession;
   readonly others: readonly FakeSession[];
+  readonly reviewer: FakeSession;
   readonly vacant: string;
 }
 
@@ -944,7 +945,12 @@ async function listChooserAgents(seed: ChooserSeed, again: boolean): Promise<voi
       ...one,
       last_seen: now - (again ? count - index : index + 1) * 1_000,
     })),
-    ...(again ? [{ ...seed.newcomer, last_seen: now - 1_000 }] : []),
+    ...(again
+      ? [
+          { ...seed.newcomer, last_seen: now - 1_000 },
+          { ...seed.reviewer, last_seen: now - 1_000 },
+        ]
+      : []),
   ];
   await setLiveSessions(listed);
   const wanted = listed.map((one) => one.session_id).sort();
@@ -961,6 +967,7 @@ async function seedChooser(): Promise<ChooserSeed> {
     project: "CORE",
     title: "New thread chooses among the issue's agents",
   });
+  const vacant = issueRoleToken(issue.key, "reviewer");
   const seed: ChooserSeed = {
     key: issue.key,
     live: chooserSession(1, "Writer of the issue"),
@@ -970,10 +977,11 @@ async function seedChooser(): Promise<ChooserSeed> {
         issueRoleToken(`ALPHA-${index + 1}`, "implementer"),
       ])
     ),
-    vacant: issueRoleToken(issue.key, "reviewer"),
+    reviewer: chooserSession(2, "Reviewer of the issue", [vacant]),
+    vacant,
   };
   await listChooserAgents(seed, false);
-  const reviewer = chooserSession(2, "").session_id;
+  const reviewer = seed.reviewer.session_id;
   await putIssueRoleHolders(issue.key, [{ role: "reviewer", session: reviewer }]);
   await createComment(
     issue.key,
@@ -984,14 +992,15 @@ async function seedChooser(): Promise<ChooserSeed> {
   return seed;
 }
 
-// SLOW(>=2s): it lists 122 live agents twice for each width and opens New thread at three widths.
-test("New thread's chooser puts the issue's agents first and the 120 agents of another project after them, moves no row when the registry is read again, chooses by press and by ArrowDown and Enter with its mark, reaches the message box with one Tab from its filter, and sends to the chosen agent @phone", async ({
+// SLOW(>=2s): it lists 123 live agents twice for each width and opens New thread at three widths.
+test("New thread's chooser puts the issue's agents first and the 120 agents of another project after them, moves no row when the registry is read again, also when an agent of the issue comes online, chooses by press and by ArrowDown and Enter with its mark, reaches the message box with one Tab from its filter, and sends to the chosen agent @phone", async ({
   browser,
 }, testInfo) => {
   const seed = await seedChooser();
   const live = `session:${seed.live.session_id}`;
   const vacant = `role:${seed.vacant}`;
   const newcomer = `session:${seed.newcomer.session_id}`;
+  const reviewer = `session:${seed.reviewer.session_id}`;
   const others = seed.others.flatMap((one) => [
     `session:${one.session_id}`,
     ...(one.roles ?? []).map((role) => `role:${role}`),
@@ -1042,15 +1051,38 @@ test("New thread's chooser puts the issue's agents first and the 120 agents of a
         `${width} px: the shared recipient list draws the chooser`
       ).toHaveCount(1);
 
+      const tops = () =>
+        chooser
+          .getByRole("option")
+          .evaluateAll((all) =>
+            Object.fromEntries(
+              all.map((one) => [
+                one.getAttribute("data-thread-party") ?? "",
+                Math.round(one.getBoundingClientRect().top),
+              ])
+            )
+          );
+      const before = await tops();
       await listChooserAgents(seed, true);
       await expect(
         option(newcomer),
         `${width} px: the registry read again lists the new agent`
       ).toHaveCount(1);
+      await expect(
+        option(reviewer),
+        `${width} px: the registry read again lists the issue's reviewer, now online`
+      ).toHaveCount(1);
+      if (width === 1440) {
+        const after = await tops();
+        expect(
+          Object.fromEntries(first.map((target) => [target, after[target]])),
+          `${width} px: the y of each row when the issue's reviewer comes online`
+        ).toEqual(before);
+      }
       expect(
         await order(),
-        `${width} px: no row moves when the registry is read again, and the new agent stands last`
-      ).toEqual([...first, newcomer]);
+        `${width} px: no row moves when the registry is read again, and the new agents stand last, the issue's reviewer first of them`
+      ).toEqual([...first, reviewer, newcomer]);
 
       for (const target of [live, vacant]) {
         if (phone) await option(target).tap();

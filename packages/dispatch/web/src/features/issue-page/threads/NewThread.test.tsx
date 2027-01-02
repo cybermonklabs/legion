@@ -215,6 +215,30 @@ describe("New thread (R10, R11, R15)", () => {
     }
   });
 
+  test("the chosen agent that a later read names with Aside alone keeps its row, and Send asks for the Aside that read names", async () => {
+    const at = drawWithParties();
+    const user = userEvent.setup();
+    const answered = Promise.withResolvers<CommentWithTrees>();
+    const create = spyOn(api, "createComment").mockReturnValue(answered.promise);
+    try {
+      await openNewThread(user);
+      await user.click(option(PLANNER_SESSION) as HTMLElement);
+      at.agents.mockResolvedValue([plannerAgent({ capabilities: ["aside"] })]);
+      await act(() => at.client.refetchQueries({ queryKey: agentsQuery().queryKey }));
+      expect(at.agents).toHaveBeenCalledTimes(2);
+      expect(option(PLANNER_SESSION)).toHaveAttribute("aria-selected", "true");
+      await user.type(messageField(), WORDS);
+      await user.click(sendButton());
+      expect(create.mock.calls.map((call) => call.slice(0, 2)) as unknown[]).toEqual([
+        [KEY, { body: WORDS, delivery: "aside", mentions: [{ target: PLANNER_SESSION }] }],
+      ]);
+    } finally {
+      await act(async () => answered.resolve(CREATED));
+      create.mockRestore();
+      at.done();
+    }
+  });
+
   test("words and arrows mark a party, Enter chooses it, and the mark goes when the focus leaves", async () => {
     const at = drawWithParties();
     const user = userEvent.setup();

@@ -12,14 +12,14 @@ import { registeredAgent, useAgentRows } from "../refs/agent-registry";
 import { mentionOptions, stoppedRoleOptions } from "../refs/party-options";
 import { DetailAndSeen } from "../refs/RefPickerList";
 import { EVENT_FRESH } from "../refs/reference-queries";
-import { type AgentChoices, type AgentParty, issueAgentsFirst, keptInPlace } from "./agent-choices";
+import { type AgentChoices, issueAgentsFirst, keptInPlace } from "./agent-choices";
 
 interface AgentChoice {
+  readonly choices: AgentChoices | undefined;
   readonly chosen: string | undefined;
   readonly filterLabel: string;
-  readonly issueKey: string;
   readonly label: string;
-  readonly onChoose: (party: AgentParty) => void;
+  readonly onChoose: (target: string) => void;
 }
 
 interface RecipientsProps {
@@ -90,12 +90,10 @@ function Recipients({
   );
 }
 
-function AgentChoiceList({ choice }: { readonly choice: AgentChoice }): ReactNode {
-  const { chosen, onChoose } = choice;
+export function useAgentChoices(issueKey: string): AgentChoices | undefined {
   const text = useCachedAgentText();
   const live = useAgentRows();
-  const collaborators = useQuery({ ...issueCollaboratorsQuery(choice.issueKey), ...EVENT_FRESH });
-  const listId = useId();
+  const collaborators = useQuery({ ...issueCollaboratorsQuery(issueKey), ...EVENT_FRESH });
   const settled = !live.isPending && !collaborators.isPending;
   const fresh = useMemo(() => {
     if (!settled) return undefined;
@@ -119,11 +117,13 @@ function AgentChoiceList({ choice }: { readonly choice: AgentChoice }): ReactNod
   if (fresh !== undefined && placed?.from !== fresh) {
     setPlaced({ from: fresh, kept: keptInPlace(placed?.kept ?? null, fresh) });
   }
-  const parties = placed?.kept.parties;
-  const choose = (target: string) => {
-    const party = parties?.get(target);
-    if (party !== undefined) onChoose(party);
-  };
+  return placed?.kept;
+}
+
+function AgentChoiceList({ choice }: { readonly choice: AgentChoice }): ReactNode {
+  const { chosen, onChoose } = choice;
+  const parties = choice.choices?.parties;
+  const listId = useId();
   const rowId = (target: string) => `${listId}-option-${encodeURIComponent(target)}`;
   const list = useListbox({
     labelOf: (target) => {
@@ -133,8 +133,8 @@ function AgentChoiceList({ choice }: { readonly choice: AgentChoice }): ReactNod
     normalize: (words) => words.toLocaleLowerCase(),
     onMark: (target) =>
       document.getElementById(rowId(target))?.scrollIntoView({ block: "nearest" }),
-    onPick: choose,
-    options: placed === undefined ? [] : [...placed.kept.own, ...placed.kept.rest],
+    onPick: onChoose,
+    options: choice.choices?.order ?? [],
     startOn: null,
   });
 
@@ -178,7 +178,7 @@ function AgentChoiceList({ choice }: { readonly choice: AgentChoice }): ReactNod
                 id={rowId(target)}
                 key={target}
                 mark="check"
-                onClick={() => choose(target)}
+                onClick={() => onChoose(target)}
                 selected={target === chosen}
                 tabIndex={-1}
               >

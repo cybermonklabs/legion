@@ -8,9 +8,8 @@ export interface AgentParty {
 }
 
 export interface AgentChoices {
-  readonly own: readonly string[];
+  readonly order: readonly string[];
   readonly parties: ReadonlyMap<string, AgentParty>;
-  readonly rest: readonly string[];
 }
 
 export function issueAgentsFirst(
@@ -31,15 +30,13 @@ export function issueAgentsFirst(
     parties.set(target, party);
     (roles.has(target) || sessions.has(sessionId) ? own : rest).push(target);
   }
-  return { own, parties, rest };
+  return { order: [...own, ...rest], parties };
 }
 
 export function keptInPlace(kept: AgentChoices | null, fresh: AgentChoices): AgentChoices {
   if (kept === null) return fresh;
-  const added = (targets: readonly string[]) => targets.filter((one) => !kept.parties.has(one));
   return {
-    own: [...kept.own, ...added(fresh.own)],
+    order: [...kept.order, ...fresh.order.filter((one) => !kept.parties.has(one))],
     parties: new Map([...kept.parties, ...fresh.parties]),
-    rest: [...kept.rest, ...added(fresh.rest)],
   };
 }
