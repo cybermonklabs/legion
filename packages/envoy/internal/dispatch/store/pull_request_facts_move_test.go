@@ -137,7 +137,8 @@ func TestTheFactsOfAPullRequestMoveToItsRow(t *testing.T) {
 			}
 		}
 	}
-	requireTheOldPlacesAgree(t, db, "the move")
+	execFixture(t, ctx, db, "write the window's rows that do not know the repository", `update pull_request_window_facts set updated_at = clock_timestamp() where cross_repository is null`)
+	requireTheOldPlacesAgree(t, db, "the move and the next write")
 }
 
 const (
