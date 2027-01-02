@@ -1,6 +1,6 @@
 import type { InboxRow } from "@legion/contracts";
 import { Button, IconButton } from "@legion/design/ui";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
@@ -13,7 +13,13 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { useCredentialRequests } from "../../api/credential-pending";
-import { askThreadQuery, inboxKey, inboxThreadsKey, whoAmIQuery } from "../../api/queries";
+import {
+  askThreadQuery,
+  inboxKey,
+  inboxThreadsKey,
+  threadMutedQuery,
+  whoAmIQuery,
+} from "../../api/queries";
 import { useWithdrawnItems } from "../../api/withdrawn-items";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
 import { type ControlSize, controlPadding } from "../../components/control-names";
@@ -168,7 +174,7 @@ import { askReplyWritten, threadReplyWritten, threadSendRefused } from "./Thread
 import { usePeopleRead } from "./use-people-read";
 import { AskSnoozeContext } from "./useAskSnooze";
 import { useInboxAsks } from "./useInboxAsks";
-import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
+import { dismissRow, type InboxDismissRow, offersMute } from "./useInboxDismiss";
 import { useInboxSelection } from "./useInboxSelection";
 import { useInboxThreadRows } from "./useInboxThreadRows";
 import { useLeavingNames } from "./useLeavingNames";
@@ -937,7 +943,7 @@ function InboxBody({
     writtenHere.current.has(id) ||
     bulkSnoozing.has(id) ||
     dismissedHere(id) ||
-    dismissWrite.pending.has(id);
+    dismissWrite.pending.get(id)?.takesRow === true;
   /** Whether a write of the reader's own is taking the row with this id out of the list, or took
    *  it: a Dismiss or a Move to Inbox, a Snooze (`snoozeTakes`), an Assign to me, a hand-on, a
    *  question back or a Priority pick (`priorityTakes`) while it is out or once it landed.
@@ -950,7 +956,7 @@ function InboxBody({
    *  mark ends only after those hand-offs have read each commit (`recordTakes`, in `afterSettle`),
    *  so the commit that lets a landed write's row go still reads that landing. */
   const takenByReader = (id: string): boolean =>
-    dismissWrite.pending.has(id) ||
+    dismissWrite.pending.get(id)?.takesRow === true ||
     dismissedHere(id) ||
     snoozeTakes(id) ||
     assignsOut.has(id) ||
@@ -1108,9 +1114,26 @@ function InboxBody({
       }),
     [writes]
   );
+  const absentThreads =
+    done || !threads.ready || threads.refused
+      ? []
+      : presented.current.flatMap(({ row }) => {
+          if (row.kind !== "thread" || !offersMute(row.thread)) return [];
+          const id = rowId(row);
+          return inInbox(id) || dismissedHere(id) ? [] : [{ id, threadId: row.thread.thread_id }];
+        });
+  const muteStatuses = useQueries({
+    queries: absentThreads.map(({ threadId }) => threadMutedQuery(threadId)),
+  });
+  const mutedAway = new Set(
+    absentThreads.flatMap(({ id }, at) => {
+      const status = muteStatuses[at];
+      return status?.isSuccess === true && !status.isFetching && status.data ? [id] : [];
+    })
+  );
   const rowDismiss = useMemo<RowDismiss>(
     () => ({
-      dismiss: (row) => handle.current?.dismissThread(row),
+      dismiss: (row, mute = false) => handle.current?.dismissThread(row, undefined, mute),
       pending: dismissWrite.pending,
       show,
     }),
@@ -1146,8 +1169,15 @@ function InboxBody({
   /** The row `e` dismisses: the thread row in hand, as the route names it - its id and what the
    *  page drew in it. An Ask or an Approval row has no Dismiss at all (`dismissRow`). */
   const dismissableRow = (list: InboxListPane): InboxDismissRow | undefined => {
-    const row = list.handRow();
-    return row === undefined ? undefined : dismissRow(row);
+    const target = list.handRow();
+    const row = target === undefined ? undefined : dismissRow(target);
+    return row !== undefined && dismissWrite.canSubmitRows([row]) ? row : undefined;
+  };
+  const mutableRow = (list: InboxListPane): InboxDismissRow | undefined => {
+    const target = list.handRow();
+    return target?.kind === "thread" && offersMute(target.thread)
+      ? dismissableRow(list)
+      : undefined;
   };
   /** Records the reader's Assign to me or hand-on that landed (`takenHere`), each kind against
    *  its own writes, after the column's and the row's hand-offs above have read the commit: the
@@ -1299,6 +1329,19 @@ function InboxBody({
         // controls are not the list's, and a typed `e` belongs to whatever holds the focus.
         when: () =>
           dismissableRow(list) !== undefined && (!list.keysOnShownRow || outsideAskCard()),
+      },
+      {
+        effect: done ? "moves nothing" : "moves the reader",
+        id: "mute",
+        keys: "m",
+        label: `Mute the ${acted} thread`,
+        run: (event) => {
+          const named = mutableRow(list);
+          if (named === undefined) return;
+          if (!done) list.armPaneKey();
+          list.dismissThread(named, done ? undefined : event.target, true);
+        },
+        when: () => mutableRow(list) !== undefined && (!list.keysOnShownRow || outsideAskCard()),
       },
       {
         // Done's Agree on the row the keys act on (R3): one key marks the answer, and the same key
@@ -1504,7 +1547,7 @@ function InboxBody({
       bands,
       heldUnder,
       layoutKey: done ? "done" : groupBy,
-      leavingNow,
+      leavingNow: (id: string) => leavingNow(id) || mutedAway.has(id),
       listKey: buildInboxPath({
         agent: filter.agent,
         answeredBy: filter.answeredBy,
@@ -1857,12 +1900,14 @@ function InboxBody({
           id: "dismiss",
           draw: (close?: () => void) => (
             <button
+              aria-disabled={selectedThreads.some(({ id }) => dismissWrite.pending.has(id))}
               aria-label={`${dismissLabel} selected threads`}
               className={BAR_CONTROL_CLASS}
               data-inbox-bulk-dismiss=""
               // The reader is handed on to the item after the threads at once, and the bar's own
               // landing gives that item's row the focus once they have gone (`returnFocus`).
               onClick={() => {
+                if (!dismissWrite.canSubmitRows(selectedThreads)) return;
                 close?.();
                 barAction.current = "dismiss";
                 handle.current?.dismissFromBar(
