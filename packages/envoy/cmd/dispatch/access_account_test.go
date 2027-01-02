@@ -73,17 +73,20 @@ func TestTheBrokersAccountReadsThePersonAnswer(t *testing.T) {
 			client := projectaccess.New(process.url(""), account, nil)
 			person, err := client.Person(t.Context(), ada)
 			if err != nil || person.MemberKind != "full" || person.Held || person.AsOf.IsZero() {
-				t.Errorf("broker client reading Ada at /api/v1/access/person: %+v, %v; want full, held=false, and a nonzero as_of", person, err)
+				t.Errorf("broker client reading Ada at /api/v2/access/person: %+v, %v; want full, held=false, and a nonzero as_of", person, err)
 			}
-			v2 := get(brokerToken, "/api/v2/access/person?person="+ada)
-			var wire struct {
-				Person     string    `json:"person"`
-				MemberKind string    `json:"member_kind"`
-				Held       *bool     `json:"held"`
-				AsOf       time.Time `json:"as_of"`
-			}
-			if err := json.Unmarshal(v2.body, &wire); err != nil || v2.status != http.StatusOK || wire.Person != ada || wire.MemberKind != "full" || wire.Held == nil || *wire.Held || wire.AsOf.IsZero() {
-				t.Errorf("broker account reading Ada at /api/v2/access/person: %s, want 200 with Ada's full member kind, held=false and a nonzero as_of", v2)
+			for _, prefix := range []string{"/api/v1", "/api/v2"} {
+				path := prefix + "/access/person?person=" + ada
+				reply := get(brokerToken, path)
+				var wire struct {
+					Person     string    `json:"person"`
+					MemberKind string    `json:"member_kind"`
+					Held       *bool     `json:"held"`
+					AsOf       time.Time `json:"as_of"`
+				}
+				if err := json.Unmarshal(reply.body, &wire); err != nil || reply.status != http.StatusOK || wire.Person != ada || wire.MemberKind != "full" || wire.Held == nil || *wire.Held || wire.AsOf.IsZero() {
+					t.Errorf("broker account reading Ada at %s: %s, want 200 with Ada's full member kind, held=false and a nonzero as_of", path, reply)
+				}
 			}
 			for _, caller := range []struct {
 				name, token string
