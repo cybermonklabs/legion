@@ -423,15 +423,10 @@ const TABLE: readonly TableRow[] = [
     ],
   },
   {
-    routes: ["GET /api/v2/issues/{key}/artifacts"],
-    kind: "answers",
-    calledBy: ["read: a picture at an issue address"],
-    calledAtThePresentBy: ["read: a block of an issue document"],
-  },
-  {
-    routes: ["GET /api/v2/projects/{key}/artifacts"],
+    routes: ["GET /api/v2/artifacts"],
     kind: "answers",
     calledBy: [
+      "read: a picture at an issue address",
       "read: --project",
       "read: a project document's ask by its whole id",
       "read: a project document's ask by an id prefix",
@@ -441,17 +436,10 @@ const TABLE: readonly TableRow[] = [
       "read: a block of a project document",
       "read: a picture at a project address",
       "doc-read: a project document",
+      "read: a picture at an agent address",
+      "doc-read: an agent's upload",
     ],
-  },
-  {
-    routes: ["GET /api/v2/agents/{session_id}/artifacts"],
-    kind: "no history",
-    calledAtThePresentBy: ["read: a picture at an agent address", "doc-read: an agent's upload"],
-  },
-  {
-    routes: ["GET /api/v1/agents/{session_id}/artifacts/{slug}"],
-    kind: "answers",
-    calledAtACutBy: ["read: a picture at an agent address", "doc-read: an agent's upload"],
+    calledAtThePresentBy: ["read: a block of an issue document"],
   },
   {
     routes: ["GET /api/v2/artifacts/{id}"],
@@ -465,8 +453,8 @@ const TABLE: readonly TableRow[] = [
       "read: a picture at an issue address",
       "read: a picture at a project address",
       "read: a picture at an agent address",
+      "doc-read: an agent's upload",
     ],
-    calledAtThePresentBy: ["doc-read: an agent's upload"],
     calledAtACutBy: ["read: a block of an issue document", "read: a block of a project document"],
   },
   {
@@ -795,19 +783,11 @@ function answerFor(
       const found = ASKS.find((candidate) => candidate.id === id);
       return answer(found === undefined ? undefined : { ...askReadBody(), ask: found });
     }
-    case "GET /api/v2/issues/{key}/artifacts":
-    case "GET /api/v2/projects/{key}/artifacts":
-    case "GET /api/v2/agents/{session_id}/artifacts":
+    case "GET /api/v2/artifacts":
       return artifactListAnswer(url, ARTIFACTS, {
         [SPEC]: [SPEC_BLOCK],
         [RUNBOOK]: [RUNBOOK_BLOCK],
       });
-    case "GET /api/v1/agents/{session_id}/artifacts/{slug}":
-      return answer(
-        params["session_id"] === AGENT_SESSION && params["slug"] === AGENT_UPLOAD.slug
-          ? AGENT_UPLOAD
-          : undefined
-      );
     case "GET /api/v2/artifacts/{id}": {
       const include = query.get("include")?.split(",") ?? [];
       const picture = ARTIFACTS.find((held) => held.id === id && held.kind === "image");

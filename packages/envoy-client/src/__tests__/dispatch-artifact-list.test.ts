@@ -100,20 +100,11 @@ describe("a whole list of artifacts", () => {
       251
     );
     expect(requests).toEqual([
-      "GET /api/v2/issues/DSP-1/artifacts?limit=200&offset=0",
-      "GET /api/v2/issues/DSP-1/artifacts?limit=200&offset=199",
-      "GET /api/v2/issues/DSP-1/artifacts?include_deleted=true&limit=200&offset=0",
-      "GET /api/v2/issues/DSP-1/artifacts?include_deleted=true&limit=200&offset=199",
+      "GET /api/v2/artifacts?issue=DSP-1&limit=200",
+      "GET /api/v2/artifacts?issue=DSP-1&limit=200&page_token=200",
+      "GET /api/v2/artifacts?issue=DSP-1&include_deleted=true&limit=200",
+      "GET /api/v2/artifacts?issue=DSP-1&include_deleted=true&limit=200&page_token=200",
     ]);
-  });
-
-  test("says which issue's documents kept changing", async () => {
-    answer = (request) =>
-      Response.json({ items: artifacts(request % 2 === 1 ? 200 : 1), total: 201 });
-    await expect(client().listIssueArtifacts("DSP-1")).rejects.toThrow(
-      "The list of issue DSP-1's documents changed during each of 3 readings, so this command did not read all of it. Run the command again."
-    );
-    expect(requests).toHaveLength(6);
   });
 
   test("holds each page to the cut and tells what each leaves out", async () => {
@@ -122,9 +113,9 @@ describe("a whole list of artifacts", () => {
     const absent: (readonly string[])[] = [];
     answer = (_request, url) => {
       const page = artifactListAnswer(url, held);
-      const offset = url.searchParams.get("offset");
+      const later = url.searchParams.get("page_token");
       page.headers.set(DISPATCH_AS_OF_HEADER, CUT);
-      if (offset !== "0") page.headers.set(DISPATCH_AS_OF_ABSENT_HEADER, `/items/${offset}/kind`);
+      if (later !== null) page.headers.set(DISPATCH_AS_OF_ABSENT_HEADER, `/items/${later}/kind`);
       return page;
     };
     const listed = await client().listProjectDocuments(
@@ -138,10 +129,10 @@ describe("a whole list of artifacts", () => {
     );
     expect(listed).toHaveLength(401);
     expect(requests[0]).toBe(
-      `GET /api/v2/projects/DSP/artifacts?issue=none&limit=200&offset=0&as_of=${encodeURIComponent(CUT)}`
+      `GET /api/v2/artifacts?project=DSP&issue=none&limit=200&as_of=${encodeURIComponent(CUT)}`
     );
     expect(answeredAt).toEqual([CUT, CUT, CUT]);
-    expect(absent.flat().sort()).toEqual(["/items/199/kind", "/items/398/kind"]);
+    expect(absent.flat().sort()).toEqual(["/items/200/kind", "/items/400/kind"]);
   });
 
   test("refuses a later page that does not say that it stands at the cut", async () => {
@@ -154,17 +145,27 @@ describe("a whole list of artifacts", () => {
   });
 });
 
+test("a list sends nothing for an owner that names nothing", async () => {
+  await expect(client().listProjectDocuments("")).rejects.toThrow(
+    "/api/v2/artifacts?project={empty} holds a value that names nothing"
+  );
+  await expect(client().getAgentArtifact("..", "shot-png")).rejects.toThrow(
+    '/api/v2/artifacts?agent={".."} holds a value that names nothing'
+  );
+  expect(requests).toEqual([]);
+});
+
 const OWNERS = [
   {
     owner: "issue",
-    list: "/api/v2/issues/DSP-1/artifacts?",
+    list: "/api/v2/artifacts?issue=DSP-1&",
     of: { issue_key: "DSP-1" },
     read: (name: string, read = {}) => client().getIssueArtifact("DSP-1", name, read),
     readBlocks: (name: string) => client().issueArtifactBlocks("DSP-1", name),
   },
   {
     owner: "project",
-    list: "/api/v2/projects/DSP/artifacts?issue=none&",
+    list: "/api/v2/artifacts?project=DSP&issue=none&",
     of: {},
     read: (name: string, read = {}) => client().getProjectArtifact("DSP", name, read),
     readBlocks: (name: string) => client().projectArtifactBlocks("DSP", name),
@@ -240,7 +241,7 @@ for (const { owner, list, of, read, readBlocks } of OWNERS) {
 
     test.each(["", "..", " "])("sends nothing for %p, which names nothing", async (name) => {
       await expect(read(name)).rejects.toBeInstanceOf(DispatchEmptyPathError);
-      await expect(read(name)).rejects.toThrow(`${list.split("?")[0]}/{`);
+      await expect(read(name)).rejects.toThrow("/api/v2/artifacts?slug={");
       expect(requests).toEqual([]);
     });
 
@@ -265,7 +266,7 @@ describe("a file of an agent's conversation by its slug", () => {
   test("is the one row of the list", async () => {
     held = [artifact(1, { session_id: "ses-9", kind: "image", slug: "shot-png" })];
     expect(await client().getAgentArtifact("ses-9", "shot-png")).toEqual(held[0] as ArtifactV2);
-    expect(requests).toEqual(["GET /api/v2/agents/ses-9/artifacts?slug=shot-png"]);
+    expect(requests).toEqual(["GET /api/v2/artifacts?agent=ses-9&slug=shot-png"]);
   });
 
   test("is the one at that slug before the one of that file name", async () => {
@@ -274,15 +275,17 @@ describe("a file of an agent's conversation by its slug", () => {
       artifact(1, { ...of, name: "shot-png" }),
       artifact(2, { ...of, slug: "shot-png" }),
     ];
-    answer = () => Response.json({ items, total: 2, limit: 50, offset: 0 });
+    answer = () => Response.json({ items, total: 2, next: null });
     expect(await client().getAgentArtifact("ses-9", "shot-png")).toEqual(items[1] as ArtifactV2);
   });
 
-  test("is read at its own address at a cut", async () => {
-    answer = () => Response.json({ id: "id-1" }, { headers: { [DISPATCH_AS_OF_HEADER]: CUT } });
-    await client().getAgentArtifact("ses-9", "shot-png", { asOf: CUT });
+  test("is read at a cut", async () => {
+    held = [artifact(1, { session_id: "ses-9", kind: "image", slug: "shot-png" })];
+    expect(await client().getAgentArtifact("ses-9", "shot-png", { asOf: CUT })).toEqual(
+      held[0] as ArtifactV2
+    );
     expect(requests).toEqual([
-      `GET /api/v1/agents/ses-9/artifacts/shot-png?as_of=${encodeURIComponent(CUT)}`,
+      `GET /api/v2/artifacts?agent=ses-9&slug=shot-png&as_of=${encodeURIComponent(CUT)}`,
     ]);
   });
 
@@ -337,7 +340,7 @@ describe("the pictures a text names", () => {
       `- not shown: ${address}@v3 (shot.png has no version 3)`,
     ]);
     expect(requests).toEqual([
-      "GET /api/v2/projects/DSP/artifacts?issue=none&slug=shot-png&include_deleted=true",
+      "GET /api/v2/artifacts?project=DSP&issue=none&slug=shot-png&include_deleted=true",
       "GET /api/v2/artifacts/id-1?version=1&include=text",
       "GET /api/v2/artifacts/id-1/versions/1",
       "GET /api/v2/artifacts/id-1?version=2&include=text",

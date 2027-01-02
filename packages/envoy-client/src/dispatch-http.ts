@@ -160,7 +160,6 @@ import {
   type PageOfAgentStateRow,
   type PageOfArchitectureSource,
   type PageOfArtifactReviewRead,
-  type PageOfArtifactV2,
   type PageOfFinishedIssue,
   type PageOfHandoffV2,
   type PageOfReferenceRowV2,
@@ -695,52 +694,7 @@ export function listMoved(path: readonly string[]): string {
 
 const ARTIFACT_REVIEW_PAGE = 200;
 
-const ARTIFACT_PAGES_AT_ONCE = 4;
-
 const ARTIFACTS_NAMED_MAX = 8;
-
-export class DocumentsMovedError extends Error {
-  override readonly name = "DocumentsMovedError";
-
-  constructor(owner: string) {
-    super(
-      `The list of ${owner}'s documents changed during each of ${LIST_READINGS} readings, ` +
-        "so this command did not read all of it. Run the command again."
-    );
-  }
-}
-
-async function readArtifactPages(
-  readPage: (offset: number, signal: AbortSignal) => Promise<PageOfArtifactV2>
-): Promise<ArtifactV2[] | undefined> {
-  const others = new AbortController();
-  const first = await readPage(0, others.signal);
-  const step = LIST_PAGE - 1;
-  const planned = Math.ceil(first.total / step);
-  const pages = [first];
-  while (pages.length < planned || pages.at(-1)?.items?.length === LIST_PAGE) {
-    const left = Math.max(planned - pages.length, 1);
-    const offsets = Array.from(
-      { length: Math.min(left, ARTIFACT_PAGES_AT_ONCE) },
-      (_, ahead) => (pages.length + ahead) * step
-    );
-    try {
-      pages.push(...(await Promise.all(offsets.map((offset) => readPage(offset, others.signal)))));
-    } catch (error) {
-      others.abort();
-      throw error;
-    }
-  }
-  const documents: ArtifactV2[] = [];
-  for (const [index, page] of pages.entries()) {
-    const items = page.items ?? [];
-    const short = index < pages.length - 1 && items.length < LIST_PAGE;
-    const apart = index > 0 && items[0]?.id !== documents.at(-1)?.id;
-    if (short || apart || page.total !== first.total) return undefined;
-    documents.push(...(index === 0 ? items : items.slice(1)));
-  }
-  return documents;
-}
 
 export interface AsOfRead {
   readonly asOf?: string | undefined;
@@ -778,18 +732,31 @@ interface ArtifactListQuery {
   readonly include_deleted?: boolean;
   readonly include?: "blocks" | undefined;
   readonly limit?: number;
-  readonly offset?: number;
 }
 
-function artifactsOf(owner: DocumentOwner | { readonly agent: string }): {
-  readonly path: readonly string[];
-  readonly only?: { readonly issue: "none" };
-} {
-  const at = (owners: string, key: string) => ["api", "v2", owners, key, "artifacts"];
-  if ("agent" in owner) return { path: at("agents", owner.agent) };
+interface ArtifactPage {
+  readonly items: readonly ArtifactV2[];
+  readonly total: number;
+  readonly next: string | null;
+}
+
+const ARTIFACTS = ["api", "v2", "artifacts"];
+
+function ownerKeys(
+  owner: DocumentOwner | { readonly agent: string }
+): Readonly<Record<string, string>> {
+  if ("agent" in owner) return { agent: owner.agent };
   return owner.project === undefined
-    ? { path: at("issues", owner.issue) }
-    : { path: at("projects", owner.project), only: { issue: "none" } };
+    ? { issue: owner.issue }
+    : { project: owner.project, issue: "none" };
+}
+
+function refuseEmptyNames(names: Readonly<Record<string, string | undefined>>): void {
+  for (const [key, value] of Object.entries(names)) {
+    if (value !== undefined && pathNamesNothingPattern.test(value)) {
+      throw new DispatchEmptyPathError(ARTIFACTS, { [key]: value });
+    }
+  }
 }
 
 function notDocument(): DispatchServiceError {
@@ -1658,16 +1625,13 @@ export class DispatchAnswerMissingError extends Error {
 export class DispatchEmptyPathError extends Error {
   override readonly name = "DispatchEmptyPathError";
 
-  constructor(path: readonly string[]) {
-    const route = path
-      .map((segment) =>
-        segment === ""
-          ? "{empty}"
-          : pathNamesNothingPattern.test(segment)
-            ? `{${JSON.stringify(segment)}}`
-            : segment
-      )
-      .join("/");
+  constructor(path: readonly string[], query: Readonly<Record<string, string>> = {}) {
+    const shown = (value: string) => {
+      if (value === "") return "{empty}";
+      return pathNamesNothingPattern.test(value) ? `{${JSON.stringify(value)}}` : value;
+    };
+    const asked = Object.entries(query).map(([key, value]) => `${key}=${shown(value)}`);
+    const route = [path.map(shown).join("/"), ...asked].join("?");
     super(
       `/${route} holds a value that names nothing where the call names what it is about (empty, only white space, or only dots and slashes, which name no step of a path), so nothing was sent: a variable that gives it may be empty or unset`
     );
@@ -1975,16 +1939,13 @@ export class DispatchClient {
   }
 
   async #artifactPage(
-    owner: Parameters<typeof artifactsOf>[0],
+    owner: DocumentOwner | { readonly agent: string },
     query: ArtifactListQuery,
-    read: AsOfRead,
-    signal?: AbortSignal
-  ): Promise<PageOfArtifactV2> {
-    const { path, only } = artifactsOf(owner);
-    if (query.slug !== undefined && pathNamesNothingPattern.test(query.slug)) {
-      throw new DispatchEmptyPathError([...path, query.slug]);
-    }
-    return this.#read(path, { ...only, ...query }, read, signal);
+    read: AsOfRead
+  ): Promise<ArtifactPage> {
+    const names = ownerKeys(owner);
+    refuseEmptyNames({ ...names, slug: query.slug });
+    return this.#read(ARTIFACTS, { ...names, ...query }, read);
   }
 
   async #artifacts(
@@ -1997,15 +1958,14 @@ export class DispatchClient {
       ...(includeDeleted ? { include_deleted: true } : {}),
       limit: LIST_PAGE,
     };
-    for (let reading = 1; reading <= LIST_READINGS; reading++) {
-      const artifacts = await readArtifactPages((offset, signal) =>
-        this.#artifactPage(owner, { ...query, offset }, read, signal)
-      );
-      if (artifacts !== undefined) return artifacts;
+    let page = await this.#artifactPage(owner, query, read);
+    const artifacts = [...page.items];
+    while (page.next !== null) {
+      const next = new URL(page.next.slice(1), `${this.#baseUrl}/`).toString();
+      page = await this.#jsonAt<ArtifactPage>("GET", next, undefined, undefined, read);
+      artifacts.push(...page.items);
     }
-    throw new DocumentsMovedError(
-      owner.project === undefined ? `issue ${owner.issue}` : `project ${owner.project}`
-    );
+    return artifacts;
   }
 
   async #artifactNamed(
@@ -2016,7 +1976,7 @@ export class DispatchClient {
   ): Promise<ArtifactV2> {
     const query = { slug: name, include_deleted: true, include };
     const page = await this.#artifactPage(owner, query, read);
-    const artifacts = page.items ?? [];
+    const artifacts = page.items;
     const [first] = artifacts;
     if (first === undefined) {
       throw new DispatchServiceError(
@@ -2086,11 +2046,9 @@ export class DispatchClient {
     sessionId: string,
     slug: string,
     read: AsOfRead = {}
-  ): Promise<DocumentArtifact> {
-    if (read.asOf !== undefined)
-      return this.#read(["api", "v1", "agents", sessionId, "artifacts", slug], undefined, read);
+  ): Promise<ArtifactV2> {
     const { items } = await this.#artifactPage({ agent: sessionId }, { slug }, read);
-    const artifact = items?.find((row) => row.slug === slug);
+    const artifact = items.find((row) => row.slug === slug);
     if (artifact === undefined) {
       throw new DispatchServiceError("ARTIFACT_NOT_FOUND", 404, "artifact not found");
     }
@@ -4029,8 +3987,20 @@ export class DispatchClient {
     headers?: Readonly<Record<string, string>>,
     refusals?: readonly RefusalWording[]
   ): Promise<T> {
-    const { method, writes } = UNKEYED_REQUESTS[request];
     const url = this.#url(path, query, read.asOf);
+    return this.#jsonAt(request, url, body, signal, read, headers, refusals);
+  }
+
+  async #jsonAt<T>(
+    request: JsonRequest,
+    url: string,
+    body?: unknown,
+    signal?: AbortSignal,
+    read: RequestRead = {},
+    headers?: Readonly<Record<string, string>>,
+    refusals?: readonly RefusalWording[]
+  ): Promise<T> {
+    const { method, writes } = UNKEYED_REQUESTS[request];
     const encoded: EncodedBody | undefined =
       body === undefined ? undefined : { content: JSON.stringify(body), type: "application/json" };
     const repeat: ReadRepeat | undefined = writes ? undefined : { spent: false };

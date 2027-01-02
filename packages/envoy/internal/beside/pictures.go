@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -30,14 +31,14 @@ func (l *link) pictures(ctx context.Context, body string) []acp.ContentBlock {
 	left := picturesMostBytes
 	links := pictureLink.FindAllStringSubmatch(body, picturesMost+1)
 	for _, found := range links[:min(len(links), picturesMost)] {
-		holder := "projects/"
+		owner := url.Values{"project": {found[2]}, "issue": {"none"}}
 		switch {
 		case found[1] != "":
-			holder = "agents/"
+			owner = url.Values{"agent": {found[2]}}
 		case issueKey.MatchString(found[2]):
-			holder = "issues/"
+			owner = url.Values{"issue": {found[2]}}
 		}
-		raw, err := l.fetch(ctx, http.MethodGet, l.DispatchURL+"/api/v1/"+holder+found[2]+"/artifacts/"+found[3]+"/versions/"+found[4], nil)
+		raw, err := l.picture(ctx, owner, found[3], found[4])
 		kind := http.DetectContentType(raw)
 		if err != nil || !strings.HasPrefix(kind, "image/") || len(raw) > pictureMostBytes || len(raw) > left {
 			l.Log.Warn("a picture of a person's message was left out", "bytes", len(raw), "kind", kind, "error", err)
@@ -51,4 +52,23 @@ func (l *link) pictures(ctx context.Context, body string) []acp.ContentBlock {
 		blocks = append(blocks, acp.TextBlock(fmt.Sprintf("(Only the first %d pictures were loaded. The links of the others are in the text.)", picturesMost)))
 	}
 	return blocks
+}
+
+func (l *link) picture(ctx context.Context, query url.Values, slug, version string) ([]byte, error) {
+	query.Set("slug", slug)
+	var held struct {
+		Items []struct {
+			ID   string `json:"id"`
+			Slug string `json:"slug"`
+		} `json:"items"`
+	}
+	if err := l.call(ctx, http.MethodGet, l.DispatchURL+"/api/v2/artifacts?"+query.Encode(), nil, &held); err != nil {
+		return nil, err
+	}
+	for _, item := range held.Items {
+		if item.Slug == slug {
+			return l.fetch(ctx, http.MethodGet, l.DispatchURL+"/api/v2/artifacts/"+item.ID+"/versions/"+version, nil)
+		}
+	}
+	return nil, fmt.Errorf("no artifact has the slug %q", slug)
 }

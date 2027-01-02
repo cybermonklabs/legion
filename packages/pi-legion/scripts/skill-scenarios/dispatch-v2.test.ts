@@ -218,6 +218,7 @@ const bareTask = { document: null, needs: null, task: "announce" };
 const recording: CapturedRead[] = [
   capturedAnswer("/api/v1/issues/DEMO-1", issue),
   capturedAnswer("/api/v1/issues/DEMO-1/artifacts", [spec]),
+  capturedAnswer("/api/v1/issues/DEMO-1/artifacts?include_deleted=true", [spec]),
   capturedAnswer("/api/v1/issues/DEMO-1/artifacts/spec-md", spec),
   capturedAnswer("/api/v1/issues/DEMO-1/asks", [{ ...ask, last_reply: null }]),
   capturedAnswer("/api/v1/asks/ask-1", {
@@ -352,6 +353,16 @@ const READS: readonly (readonly [v2: string, v1: string, answer: unknown])[] = [
     "/api/v2/issues/DEMO-1/artifacts?slug=spec-md&include=text",
     "/api/v1/issues/DEMO-1/artifacts/spec-md",
     page([{ ...specV2, markdown: "# Spec\n", token }], 20),
+  ],
+  [
+    "/api/v2/artifacts?issue=DEMO-1&include_deleted=true&limit=200",
+    "/api/v1/issues/DEMO-1/artifacts?include_deleted=true",
+    { items: [specV2], total: 1, next: null },
+  ],
+  [
+    "/api/v2/artifacts?issue=DEMO-1&slug=spec-md&include_deleted=true",
+    "/api/v1/issues/DEMO-1/artifacts/spec-md",
+    { items: [specV2], total: 1, next: null },
   ],
   ["/api/v2/issues/DEMO-1/asks", "/api/v1/issues/DEMO-1/asks", page([askV2])],
   [
@@ -754,6 +765,7 @@ const resolvedAsk = {
   resolution: { actor: owner, at, kind: "withdrawn", reason: "Decided elsewhere." },
   state: "resolved",
 };
+const ofProject = { ...spec, id: "art-2", issue_key: null };
 const GAPS: readonly {
   readonly read: string;
   readonly partial: readonly CapturedRead[];
@@ -947,6 +959,44 @@ const GAPS: readonly {
     ],
     answer: { items: [{ id: "art-2" }], total: 1 },
   },
+  {
+    read: "/api/v2/artifacts?project=DEMO&issue=none&slug=spec-md&include_deleted=true&include=blocks",
+    partial: [capturedAnswer("/api/v1/projects/DEMO/artifacts/spec-md", ofProject)],
+    whole: [
+      capturedAnswer("/api/v1/projects/DEMO/artifacts/spec-md", ofProject),
+      capturedAnswer("/api/v1/projects/DEMO/artifacts/spec-md/blocks", blocks),
+    ],
+    answer: { items: [{ id: "art-2", blocks }], total: 1, next: null },
+  },
+  {
+    read: "/api/v2/artifacts?project=DEMO&issue=none&slug=spec-md&include_deleted=true",
+    partial: [
+      refusal("/api/v1/projects/DEMO/artifacts/spec-md", 410, "ARTIFACT_DELETED", "it is deleted"),
+    ],
+    whole: [
+      refusal("/api/v1/projects/DEMO/artifacts/spec-md", 410, "ARTIFACT_DELETED", "it is deleted"),
+      capturedAnswer("/api/v1/projects/DEMO/artifacts?include_deleted=true&unlinked=true", [
+        { ...ofProject, deleted_at: at, deleted_by: alice },
+      ]),
+    ],
+    answer: { items: [{ id: "art-2", deleted_at: at }], total: 1, next: null },
+  },
+  {
+    read: "/api/v2/artifacts?agent=ses-1&slug=shot-png",
+    partial: recording,
+    whole: [
+      capturedAnswer("/api/v1/agents/ses-1/artifacts/shot-png", {
+        ...ofProject,
+        kind: "image",
+        name: "shot.png",
+        project: "",
+        session_id: "ses-1",
+        slug: "shot-png",
+      }),
+    ],
+    answer: { items: [{ id: "art-2", session_id: "ses-1" }], total: 1, next: null },
+  },
+  { read: "/api/v2/artifacts?issue=DEMO-1&page_token=2", partial: recording },
   {
     read: "/api/v2/comments/cmt-1/corrections",
     partial: [
@@ -1262,6 +1312,7 @@ test("a read /api/v2 refuses is refused in its form, and one the recording lacks
     ["/api/v2/artifacts/art-8/comments", 410, "ARTIFACT_DELETED", true],
     ["/api/v2/issues/DEMO-9", 404, "ISSUE_NOT_FOUND", true],
     ["/api/v2/issues/DEMO-9/comments", 404, "ISSUE_NOT_FOUND", true],
+    ["/api/v2/artifacts?issue=DEMO-9&slug=spec-md", 404, "ISSUE_NOT_FOUND", true],
     ["/api/v2/issues/DEMO-2", 404, "REBUILD_NOT_CAPTURED", false],
     ["/api/v2/issues/DEMO-3/comments", 404, "REBUILD_NOT_CAPTURED", false],
     ["/api/v2/issues/DEMO-1/steps", 404, "REBUILD_NOT_CAPTURED", false],
@@ -1477,6 +1528,9 @@ test("the /api/v1 reads a case stages for a /api/v2 read are enough to answer it
     `${issueAt}/handoffs?phase=implement&sort=-version&limit=1&include=body`,
     `${issueAt}/messages`,
     `${issueAt}/runs`,
+    "/api/v2/artifacts?issue=DEMO-1",
+    "/api/v2/artifacts?issue=DEMO-1&slug=spec-md",
+    "/api/v2/artifacts?project=DEMO&issue=none&slug=spec-md",
     "/api/v2/artifacts/art-1",
     "/api/v2/artifacts/art-1?include=text,blocks",
     "/api/v2/artifacts/art-1/asks",
@@ -1521,6 +1575,7 @@ test("the /api/v1 reads a case stages for a /api/v2 read are enough to answer it
     ["/api/v2/issues?key=DEMO-2", "key"],
     ["/api/v2/projects/DEMO/artifacts?issue=DEMO-9", "issue"],
     ["/api/v2/projects/DEMO/artifacts?reference=out", "reference"],
+    ["/api/v2/artifacts?project=DEMO&reference=out", "reference"],
     [
       `${issueAt}/events?exclude_types=issue.updated&exclude_types=comment.created`,
       "exclude_types",

@@ -53,6 +53,7 @@ type RouteRow struct {
 	FullMembersOnly         bool
 	OnRequestPool           bool
 	SessionPath             string
+	Owner                   routing.OwnerKeys
 	IDs                     *routing.IDRoute
 	Read                    routing.Read
 	CallerIntrospection     bool
@@ -79,6 +80,7 @@ type RouteRow struct {
 	NoRequestKey           bool
 	RequiresRequestKey     bool
 	NoWriteRecipients      bool
+	KeptAnswer             routing.KeptAnswer
 	NoSession              bool
 	AuthorizeBeforeRun     func(http.ResponseWriter, *http.Request) bool
 	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool
@@ -117,6 +119,8 @@ func (row RouteRow) BodyLimitForAPI() routing.BodyLimit {
 	}
 }
 
+// ApiRoute is one route of the server at one version of the API. Hooks are the lookups that the binding
+// of a module's operation gives its layers; a row has none.
 type ApiRoute struct {
 	RouteRow  `dispatch:"private"`
 	Version   ApiVersion
@@ -124,13 +128,16 @@ type ApiRoute struct {
 	TestHook  TestHookMark
 	Entries   []CaseEntry `json:"-" dispatch:"private"`
 
-	StoresNothing bool       `json:"-" dispatch:"private"`
-	Columns       bool       `json:"-" dispatch:"private"`
-	OfRow         RowAddress `json:"-" dispatch:"private"`
-	Called        RowAddress `json:"-" dispatch:"private"`
-	SwitchReads   string     `json:"-" dispatch:"private"`
-	Ref           RouteRef   `json:"-" dispatch:"private"`
-	HandlerKey    HandlerKey `json:"-" dispatch:"private"`
+	// HumaReads says that Huma reads the route's request, behind every layer: the decoder then keeps what
+	// the layers look at, and refuses no query.
+	HumaReads     bool          `json:"-" dispatch:"private"`
+	StoresNothing bool          `json:"-" dispatch:"private"`
+	Columns       bool          `json:"-" dispatch:"private"`
+	OfRow         RowAddress    `json:"-" dispatch:"private"`
+	Called        RowAddress    `json:"-" dispatch:"private"`
+	SwitchReads   string        `json:"-" dispatch:"private"`
+	Ref           RouteRef      `json:"-" dispatch:"private"`
+	Hooks         routing.Hooks `json:"-" dispatch:"private"`
 }
 
 func (route ApiRoute) ShapeForAPI() RouteShape {

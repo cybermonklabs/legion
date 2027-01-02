@@ -596,7 +596,7 @@ describe("DispatchClient", () => {
   test("maps project document and reference routes to authenticated API requests", async () => {
     const read = () => jsonResponse({ ok: true });
     const runbook = () =>
-      jsonResponse({ items: [{ id: "artifact-1", slug: "runbook-md" }], total: 1 });
+      jsonResponse({ items: [{ id: "artifact-1", slug: "runbook-md" }], total: 1, next: null });
     const { fetchImpl, requests } = fakeFetch([
       runbook(),
       jsonResponse(
@@ -664,9 +664,9 @@ describe("DispatchClient", () => {
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual([
-      "/api/v2/projects/CORE/artifacts?issue=none&limit=200&offset=0",
+      "/api/v2/artifacts?project=CORE&issue=none&limit=200",
       "/api/v2/projects/CORE/artifacts",
-      "/api/v2/projects/CORE/artifacts?issue=none&slug=runbook-md&include_deleted=true",
+      "/api/v2/artifacts?project=CORE&issue=none&slug=runbook-md&include_deleted=true",
       "/api/v1/artifacts/artifact-1/asks",
       "/api/v2/artifacts/artifact-1/asks",
       "/api/v1/artifacts/artifact-1/comments",

@@ -92,7 +92,7 @@ async function dispatchAnswer(request: Request): Promise<Response> {
     return Response.json({ id: (await request.json()).comparison, outcome: "passed" });
   }
   switch (`${request.method} ${pathname}`) {
-    case "GET /api/v2/projects/DSP/artifacts":
+    case "GET /api/v2/artifacts":
       return artifactListAnswer(url, [{ ...RUNBOOK, versions: [VERSION] }]);
     case "GET /api/v1/artifacts/runbook-3/asks":
     case "GET /api/v1/artifacts/runbook-3/comments":

@@ -7,7 +7,6 @@ import {
   type DispatchClient,
   type DocumentArtifact,
   type DocumentRead,
-  DocumentsMovedError,
   type IssuePart,
 } from "../dispatch-http";
 import { dispatchDocumentRef, type Owner } from "../dispatch-owner";
@@ -60,7 +59,7 @@ async function liveOrDeletedByReference(
     try {
       listed = await withDeleted();
     } catch (failed) {
-      throw deleted || failed instanceof DocumentsMovedError ? failed : error;
+      throw deleted ? failed : error;
     }
     let found: DocumentArtifact;
     try {

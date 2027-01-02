@@ -75,7 +75,7 @@ func (s *Server) VersionAtTheCut(ctx context.Context, artifactID string, version
 			return rows.Err()
 		})
 	}
-	if err := s.Deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
+	if err := s.StoreOf(ctx).Pool.SendBatch(ctx, batch).Close(); err != nil {
 		return versions.Stored{}, nil, nil, err
 	}
 	if typeless {

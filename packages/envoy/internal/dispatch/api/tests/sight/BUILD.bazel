@@ -119,6 +119,7 @@ go_test(
         "//packages/envoy/poolguard",
         "//packages/envoy/roleresolution",
         "//packages/envoy/testcheckout",
+        "@com_github_danielgtaylor_huma_v2//:huma",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgerrcode//:pgerrcode",

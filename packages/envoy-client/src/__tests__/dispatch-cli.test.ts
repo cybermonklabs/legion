@@ -2241,7 +2241,7 @@ describe("the dispatch CLI", () => {
         argv.join(" ")
       ).toEqual([
         `POST ${asked}`,
-        "GET /api/v2/issues/DSP-1/artifacts",
+        "GET /api/v2/artifacts",
         "GET /api/v2/artifacts/artifact-notes/versions",
       ]);
       expect((await run([...argv, "--dry-run"], omp, stdin)).code, argv.join(" ")).toBe(0);
@@ -3653,7 +3653,7 @@ describe("the dispatch CLI", () => {
       expect(stdout).toBe(
         "shot.png is an uploaded image, not a document, so it has no blocks. Read it with dispatch doc-read without --blocks.\n"
       );
-      expect(requests.map((request) => request.path)).toEqual(["/api/v2/agents/ses-pic/artifacts"]);
+      expect(requests.map((request) => request.path)).toEqual(["/api/v2/artifacts"]);
     });
 
     test("refuses a version, since only the live document's blocks are what an edit addresses", async () => {
