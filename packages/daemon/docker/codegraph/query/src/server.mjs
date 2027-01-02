@@ -440,7 +440,7 @@ export function createService(settings, deps = {}) {
   const activeBuilds = () => [...builds.values()].length;
 
   // A repository's default build: one started for the default branch's head (build.default). At most one runs per
-  // repository: a newer head waits while one that started less than holdMs ago runs (defaultRunning). holdMs is the
+  // repository: a newer head waits while one that started less than holdMs ago runs (holding). holdMs is the
   // repository's full build time B (the longest recorded, else the initial estimate), but at most D − B, where D is the
   // time within which the service answers a default ask (defaultAnswerMs). An older build that has stalled, or is the
   // slowest yet, so leaves a newer head one full build time to be ready within D of any default ask made after the older
@@ -449,21 +449,25 @@ export function createService(settings, deps = {}) {
     const full = fullBuildTime(id).ms;
     return Math.max(0, Math.min(full, settings.defaultAnswerMs - full));
   };
-  const defaultRunning = (id, t) => {
-    const since = t - holdMs(id);
-    return [...builds.values()].some(
-      (b) => b.default && b.prep.info.repositoryId === id && b.startedAt > since
-    );
-  };
+  // Whether b is a default build inside its hold at time t. One past its hold holds neither its repository (a newer
+  // head can start) nor a share of the default builds' slots (plan): its slot counts as lost until it ends (usableSlots).
+  const holding = (b, t) => b.default && b.startedAt > t - holdMs(b.prep.info.repositoryId);
+  const defaultRunning = (id, t) =>
+    [...builds.values()].some((b) => b.prep.info.repositoryId === id && holding(b, t));
   const canStartDefault = (prep, t) =>
     currentDefault(prep.info.repositoryId) === prep.commit &&
     !defaultRunning(prep.info.repositoryId, t);
+  // The build slots at time t less those of the default builds past their hold. The rules of plan follow this number:
+  // with two slots and one default build stalled, the slot left serves both queues as with maxBuilds 1, so the newer
+  // head its default ask was told preparing for takes the next free slot, not an explicit build.
+  const usableSlots = (t) =>
+    settings.maxBuilds - [...builds.values()].filter((b) => b.default && !holding(b, t)).length;
   // Whether a default-ref request asked for prep's commit (preparingDefault: told preparing or answered from an ancestor
-  // inside the bound) while it is the default branch's head. With one build slot only a request told preparing counts
-  // (toldPreparing): an ancestor still answers the others.
-  const defaultAsked = (prep) =>
+  // inside the bound) while it is the default branch's head. With one usable build slot only a request told preparing
+  // counts (toldPreparing): an ancestor still answers the others.
+  const defaultAsked = (prep, slots) =>
     currentDefault(prep.info.repositoryId) === prep.commit &&
-    Boolean(settings.maxBuilds >= 2 ? prep.preparingDefault : prep.toldPreparing);
+    Boolean(slots >= 2 ? prep.preparingDefault : prep.toldPreparing);
 
   // The queued explicit builds (a pull request, a branch, a commit) in start order: the one asked for most recently
   // first (the earlier queued first among equal times).
@@ -477,21 +481,23 @@ export function createService(settings, deps = {}) {
   // The queued builds in the order free slots take them, decided at one clock reading t, so pump and /v1/status agree
   // and each queued build is in exactly one class:
   // - first: the default branch's head of a repository that a default-ref request asked for (defaultAsked), where a
-  //   default build of it can start (canStartDefault), while the default builds, running (however they started) and
-  //   first before it, hold fewer than maxBuilds − 1 slots; with one slot, any number. So from two slots up, at least
-  //   one slot always goes to the explicit queue while an explicit build waits.
+  //   default build of it can start (canStartDefault), while the default builds inside their hold (holding), running
+  //   (however they started) and first before it, hold fewer than usableSlots − 1 slots; with one usable slot, any
+  //   number. So from two usable slots up, at least one slot always goes to the explicit queue while an explicit build
+  //   waits.
   // - explicit: the other explicit builds, a head asked for by its commit too among them, the one asked for most
   //   recently first.
   // - default: the other catch-up builds. One starts only while no explicit build waits, where its repository runs no
   //   default build; it may take the last free slot.
   function plan(t) {
+    const slots = usableSlots(t);
     let room =
-      settings.maxBuilds >= 2
-        ? settings.maxBuilds - 1 - [...builds.values()].filter((b) => b.default).length
+      slots >= 2
+        ? slots - 1 - [...builds.values()].filter((b) => holding(b, t)).length
         : Number.POSITIVE_INFINITY;
     const first = [];
     for (const prep of queue)
-      if (room > 0 && defaultAsked(prep) && canStartDefault(prep, t)) {
+      if (room > 0 && defaultAsked(prep, slots) && canStartDefault(prep, t)) {
         first.push(prep);
         room--;
       }
