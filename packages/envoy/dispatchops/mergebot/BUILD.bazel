@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "mergebot.go",
         "stagings.go",
+        "window.go",
     ],
     importpath = "github.com/sjawhar/envoy/dispatchops/mergebot",
     visibility = ["//packages/envoy:__subpackages__"],
