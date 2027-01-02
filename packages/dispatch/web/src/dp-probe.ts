@@ -1,8 +1,10 @@
 type ProbeWindow = Window & { __dp?: string[]; __dpOut?: Map<number, string> };
 
-const probeWindow = window as ProbeWindow;
+const inBrowser = typeof window !== "undefined";
+const probeWindow = (inBrowser ? window : {}) as ProbeWindow;
 
 export function dpProbe(line: string): void {
+  if (!inBrowser) return;
   probeWindow.__dp ??= [];
   const lines = probeWindow.__dp;
   lines.push(`${Math.round(performance.now())} ${line}`);
@@ -25,7 +27,7 @@ const NAMED = [
 ];
 
 export function describeEl(element: EventTarget | null | undefined): string {
-  if (!(element instanceof Element)) return String(element);
+  if (!inBrowser || !(element instanceof Element)) return String(element);
   const bits = [element.tagName.toLowerCase()];
   for (const name of NAMED) {
     const value = element.getAttribute(name);
@@ -45,36 +47,42 @@ export function describeEl(element: EventTarget | null | undefined): string {
   return bits.join(" ");
 }
 
-probeWindow.__dpOut ??= new Map();
-const outstandingReads = probeWindow.__dpOut;
-let nextRead = 0;
-const realFetch = window.fetch.bind(window);
-window.fetch = Object.assign((input: RequestInfo | URL, init?: RequestInit) => {
-  const id = nextRead;
-  nextRead += 1;
-  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-  const method = init?.method ?? (input instanceof Request ? input.method : "GET");
-  outstandingReads.set(id, `${method} ${url.replace(location.origin, "")}`);
-  return realFetch(input, init).finally(() => outstandingReads.delete(id));
-}, window.fetch);
+function install(): void {
+  probeWindow.__dpOut ??= new Map();
+  const outstandingReads = probeWindow.__dpOut;
+  let nextRead = 0;
+  const realFetch = window.fetch.bind(window);
+  window.fetch = Object.assign((input: RequestInfo | URL, init?: RequestInit) => {
+    const id = nextRead;
+    nextRead += 1;
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+    outstandingReads.set(id, `${method} ${url.replace(location.origin, "")}`);
+    return realFetch(input, init).finally(() => outstandingReads.delete(id));
+  }, window.fetch);
 
-export function outstanding(): string {
-  return [...outstandingReads.values()].join(" | ");
+
+  document.addEventListener("focusin", (event) => dpProbe(`focusin ${describeEl(event.target)}`), true);
+  document.addEventListener(
+    "focusout",
+    (event) => dpProbe(`focusout ${describeEl(event.target)} to=${describeEl(event.relatedTarget)}`),
+    true
+  );
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      if (event.key !== "M" && event.key !== "m") return;
+      dpProbe(
+        `capture ${event.key} prevented=${event.defaultPrevented} width=${window.innerWidth} target=${describeEl(event.target)} active=${describeEl(document.activeElement)} out=${outstanding()}`
+      );
+    },
+    true
+  );
 }
 
-document.addEventListener("focusin", (event) => dpProbe(`focusin ${describeEl(event.target)}`), true);
-document.addEventListener(
-  "focusout",
-  (event) => dpProbe(`focusout ${describeEl(event.target)} to=${describeEl(event.relatedTarget)}`),
-  true
-);
-window.addEventListener(
-  "keydown",
-  (event) => {
-    if (event.key !== "M" && event.key !== "m") return;
-    dpProbe(
-      `capture ${event.key} prevented=${event.defaultPrevented} width=${window.innerWidth} target=${describeEl(event.target)} active=${describeEl(document.activeElement)} out=${outstanding()}`
-    );
-  },
-  true
-);
+const outstandingReads: Map<number, string> = probeWindow.__dpOut ?? new Map();
+if (inBrowser) install();
+
+export function outstanding(): string {
+  return [...(probeWindow.__dpOut ?? outstandingReads).values()].join(" | ");
+}
