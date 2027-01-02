@@ -224,15 +224,16 @@ type Head struct {
 }
 
 type ReaperState struct {
-	LastReserved     int64              `json:"last_reserved"`
-	SettledReserved  int64              `json:"settled_reserved"`
-	Generation       int64              `json:"generation"`
-	LastStarted      int64              `json:"last_started"`
-	Cutoff           int64              `json:"cutoff"`
-	Lost             []int64            `json:"lost"`
-	Fenced           bool               `json:"fenced"`
-	CgroupIDs        map[int64]uint64   `json:"cgroup_ids"`
-	RetiredCgroupIDs map[uint64][]int64 `json:"retired_cgroup_ids"`
+	LastReserved      int64              `json:"last_reserved"`
+	SettledReserved   int64              `json:"settled_reserved"`
+	Generation        int64              `json:"generation"`
+	LastStarted       int64              `json:"last_started"`
+	Cutoff            int64              `json:"cutoff"`
+	Lost              []int64            `json:"lost"`
+	Fenced            bool               `json:"fenced"`
+	CgroupIDs         map[int64]uint64   `json:"cgroup_ids"`
+	RetiredCgroupIDs  map[uint64][]int64 `json:"retired_cgroup_ids"`
+	DrainedGeneration int64              `json:"drained_generation"`
 }
 
 // Snapshot is what a driver resumes a session from. Checkpoint is the newest checkpoint event, nil
@@ -293,6 +294,9 @@ var (
 	ErrNoDrain = errors.New("sessionlog: no pending stop names this drain")
 	// ErrNotDrained refuses a challenge while an outside right of the instance can still fork.
 	ErrNotDrained = errors.New("sessionlog: an outside launch ticket can still fork")
+	// ErrGenerationDrained is an idle drain asked for a generation an authenticated report
+	// already drained, whose reaper may end.
+	ErrGenerationDrained = errors.New("sessionlog: the generation has drained")
 	// ErrAttemptConflict means an attempt already has a different durable outcome or batch.
 	ErrAttemptConflict = errors.New("sessionlog: model attempt has a different durable outcome")
 	// ErrNoAttempt means no durable outcome exists for the requested model attempt.

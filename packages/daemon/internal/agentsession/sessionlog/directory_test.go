@@ -141,6 +141,7 @@ func TestNoRoleForgesAClosureOrACutoff(t *testing.T) {
 		{"consume", `select public.agentsession_consume_launch_ticket($1,'x',gen_random_uuid(),'t',gen_random_uuid(),gen_random_uuid(),0,0,'',0,0)`, []any{sid}},
 		{"close", `select public.agentsession_close_launch_ticket($1,'x',gen_random_uuid(),'t',gen_random_uuid(),gen_random_uuid(),'abort','',0,0,'',0,0)`, []any{sid}},
 		{"drain", `select * from public.agentsession_confirm_drained($1,'x',gen_random_uuid(),'t',1,gen_random_uuid(),1,0)`, []any{sid}},
+		{"idle", `select * from public.agentsession_confirm_idle($1,'x',gen_random_uuid(),'t',1)`, []any{sid}},
 		{"revoke", `select public.agentsession_revoke_launch_tickets($1, 1)`, []any{sid}},
 		{"settle", `select public.agentsession_settle_reaper($1,$2,$3)`, []any{sid, key, incarnation}},
 		{"retire", `select public.agentsession_retire_directory('h','/w','person:x@example.com')`, nil},

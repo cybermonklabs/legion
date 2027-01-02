@@ -51,6 +51,21 @@ import (
 // kernel identity names nothing on another machine, and a reboot reuses identities. A prior that
 // registered elsewhere stays owed.
 //
+// The idle drain of a delegated generation needs the same delegated instance, so it runs here
+// too. Each idle generation is drained with authenticated evidence: the log holds one
+// processes_ended per generation, answering a challenge of request 0 in the delegated scope, and
+// no processes_lost; the reaper and its state directory are gone, and the executor holds nothing
+// for the session. The next open takes the next number, in a new instance. A process left in the
+// instance keeps its generation open, neither sealed nor challenged, so a later call still runs in
+// it, until the process ends. That case is the control that the probes see a generation that did
+// not drain.
+//
+// A stop's own drain of the generation this process holds ends that generation the same way. The
+// log records it drained and never lost, its reaper and state directory go, and the executor keeps
+// the session with no generation and no use, so the next call opens the next number. A fresh
+// session state reads the same number from the log. A replacement incarnation starts from
+// generation 1 under its own key, and what the earlier incarnation still owes stays as it was.
+//
 // Every cgroup here is one this test makes under its own subtree of the delegated root, and the
 // only processes in one are a sentinel and the executor's own reapers and tools. No live shared
 // cgroup is ever a target. It needs a delegated cgroup v2 subtree and a real log, which
@@ -181,7 +196,7 @@ func TestLostIncarnationRecovery(t *testing.T) {
 		if res.Status != event.StatusOK {
 			t.Fatalf("the session could not launch after the recovery: %+v", res)
 		}
-		gen := f.r.e.openGenerationOf(f.r.sid)
+		gen := f.r.e.currentGeneration(f.r.sid)
 		started, ok := f.r.log.started(t, f.r.sid, "two")
 		switch {
 		case gen == nil || gen.scope != scopeDelegated:
@@ -205,6 +220,22 @@ func TestLostIncarnationRecovery(t *testing.T) {
 		if gone(f.outside) {
 			t.Fatalf("the process %d outside every cgroup of the session was ended", f.outside)
 		}
+	})
+	t.Run("an_idle_delegated_generation_drains_and_the_next_one_opens", func(t *testing.T) {
+		t.Parallel()
+		idleDelegatedGenerationsDrain(t, root)
+	})
+	t.Run("a_stop_drains_the_held_generation_and_the_next_call_opens_the_next", func(t *testing.T) {
+		t.Parallel()
+		stopDrainsTheHeldGeneration(t, root)
+	})
+	t.Run("a_dropped_state_opens_the_generation_after_the_stop_drain", func(t *testing.T) {
+		t.Parallel()
+		droppedStateReadsTheDrain(t, root)
+	})
+	t.Run("a_restart_after_a_stop_opens_generation_1_and_keeps_the_earlier_debt", func(t *testing.T) {
+		t.Parallel()
+		restartAfterAStopKeepsTheEarlierDebt(t, root)
 	})
 }
 
@@ -247,7 +278,7 @@ func newLostFixtureOn(t *testing.T, root, evidence string, reaperGone bool, prio
 	if res := r.result("one"); res.Status != event.StatusOK {
 		t.Fatalf("the earlier incarnation's tool did not run: %+v", res)
 	}
-	gen := r.e.openGenerationOf(r.sid)
+	gen := r.e.currentGeneration(r.sid)
 	if gen == nil || gen.scope != scopeDelegated || gen.instance == nil || gen.reaper == nil {
 		t.Fatalf("the earlier incarnation's generation is %+v; this fixture needs its own leaf and reaper", gen)
 	}

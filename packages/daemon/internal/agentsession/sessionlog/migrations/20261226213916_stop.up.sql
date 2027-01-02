@@ -615,9 +615,10 @@ begin
             elsif g <> gen + 1 then
                 raise sqlstate 'P1008' using message = format('stale_generation: a reaper after generation %s is %s, not %s', gen, gen + 1, g);
             elsif not (entry -> 'lost') @> to_jsonb(gen) and (
-                (entry ->> 'last_started')::bigint > (entry ->> 'cutoff')::bigint
-                or exists (select 1 from public.launch_tickets t where t.session_id = sid
-                    and t.incarnation = inc and t.generation = gen and t.state <> 'closed')) then
+                exists (select 1 from public.launch_tickets t where t.session_id = sid
+                    and t.incarnation = inc and t.generation = gen and t.state <> 'closed')
+                or ((entry ->> 'last_started')::bigint > (entry ->> 'cutoff')::bigint
+                    and (entry ->> 'drained_generation')::bigint is distinct from gen)) then
                 raise sqlstate 'P1008' using message = format('stale_generation: generation %s is neither lost nor discharged', gen);
             end if;
         elsif entry is null or g <> gen then
@@ -625,6 +626,9 @@ begin
                 event_body ->> 'launch_kind', g, coalesce(gen, 0));
         elsif (entry ->> 'drained_generation')::bigint = g then
             raise sqlstate 'P1008' using message = format('stale_generation: generation %s has drained', g);
+        elsif exists (select 1 from public.stop_drains d where d.session_id = sid and d.request_seq = 0
+            and d.incarnation = inc and d.generation = g) then
+            raise sqlstate 'P1008' using message = format('stale_generation: generation %s is draining', g);
         else
             cgroup := coalesce(cgroup, entry -> 'cgroup_ids' ->> g::text);
         end if;
@@ -642,6 +646,17 @@ begin
                 || jsonb_build_object(g::text, cgroup::numeric));
         end if;
         entry := entry || jsonb_build_object('generation', g, 'last_reserved', event_seq, 'settled_reserved', coalesce((entry ->> 'settled_reserved')::bigint, 0));
+        if event_body ->> 'launch_kind' = 'reaper' then
+            if entry ? 'starts' then
+                entry := jsonb_set(entry, '{starts}', coalesce((select jsonb_object_agg(s.key, s.value)
+                    from jsonb_each(entry -> 'starts') s where s.key::bigint >= g), '{}'::jsonb));
+            end if;
+            if (entry ->> 'drained_generation')::bigint < g
+                and not (entry -> 'lost') @> (entry -> 'drained_generation') then
+                entry := jsonb_set(entry, '{cgroup_ids}',
+                    coalesce(entry -> 'cgroup_ids', '{}'::jsonb) - (entry ->> 'drained_generation'));
+            end if;
+        end if;
         update public.sessions set reapers = jsonb_set(reapers, array[key], entry, true), evidence_round = 0
         where id = sid;
         return 'ok';
@@ -1046,6 +1061,8 @@ declare
     head bigint;
     outcome text;
     holder text;
+    pending bigint[];
+    matched bigint;
 begin
     if p_kind not in ('processes_ended', 'processes_lost', 'cgroup_retired') then
         raise sqlstate 'P1001' using message = 'invalid evidence kind';
@@ -1064,7 +1081,7 @@ begin
             where source.incarnation = p_reporter and target.incarnation = reported)) then
         raise sqlstate 'P1007' using message = 'executor credential or reported incarnation is not current';
     end if;
-    select head_seq into head from public.sessions where id = p_sid for no key update;
+    select head_seq, stop_pending into head, pending from public.sessions where id = p_sid for no key update;
     if not found then
         raise sqlstate 'P1012' using message = 'no such session';
     end if;
@@ -1079,15 +1096,29 @@ begin
         -- and the cgroup, 0 for the whole instance - and the cutoff it issued. A report answers
         -- its own row and echoes that cutoff exactly, so a value of the other scope, or of
         -- another moment, answers nothing.
-        if not exists (select 1 from public.stop_drains d
-            where d.drain_id = nullif(p_body ->> 'drain_id', '')::uuid and d.session_id = p_sid
-                and d.incarnation = reported
-                and d.generation = coalesce((p_body ->> 'generation')::bigint, 0)
-                and d.request_seq = (p_body ->> 'request_seq')::bigint
-                and d.cgroup_id = case when p_body ->> 'scope' = 'session_cgroup'
-                    then (p_body ->> 'cgroup_id')::bigint else 0 end
-                and d.cutoff = coalesce((p_body ->> 'cutoff')::bigint, 0)) then
+        select d.request_seq into matched from public.stop_drains d
+        where d.drain_id = nullif(p_body ->> 'drain_id', '')::uuid and d.session_id = p_sid
+            and d.incarnation = reported
+            and d.generation = coalesce((p_body ->> 'generation')::bigint, 0)
+            and d.request_seq = coalesce((p_body ->> 'request_seq')::bigint, 0)
+            and d.cgroup_id = case when p_body ->> 'scope' = 'session_cgroup'
+                then (p_body ->> 'cgroup_id')::bigint else 0 end
+            and d.cutoff = coalesce((p_body ->> 'cutoff')::bigint, 0);
+        if not found then
             raise sqlstate 'P1008' using message = 'stale_report: the report answers no challenge of this instance';
+        end if;
+        if matched = 0 and p_body ->> 'scope' = 'session_cgroup' then
+            raise sqlstate 'P1008' using message = 'stale_report: an idle drain answers one generation, never the session cgroup';
+        end if;
+        if matched = 0 and not exists (select 1 from public.events e where e.session_id = p_sid
+            and e.kind = 'processes_ended' and e.body ->> 'drain_id' = p_body ->> 'drain_id') then
+            if cardinality(pending) > 0 then
+                raise sqlstate 'P1008' using message = 'stale_report: a stop superseded this idle drain';
+            end if;
+            if exists (select 1 from public.launch_tickets t where t.session_id = p_sid and t.incarnation = reported
+                and t.generation = coalesce((p_body ->> 'generation')::bigint, 0) and t.state <> 'closed') then
+                raise sqlstate 'P1008' using message = 'stale_report: a launch right of the generation is open';
+            end if;
         end if;
     end if;
 
@@ -1484,6 +1515,74 @@ $$;
 revoke execute on function public.agentsession_confirm_drained(uuid, text, uuid, text, bigint, uuid, bigint, bigint) from public;
 grant execute on function public.agentsession_confirm_drained(uuid, text, uuid, text, bigint, uuid, bigint, bigint) to agentsession_executor;
 
+-- An idle drain's challenge: a stop_drains row with request_seq 0 and cgroup 0 for the reporter's
+-- own current generation, issued only while no stop is pending and no right of that generation
+-- is open. Its cutoff is the generation's last committed start and it answers again on a retry.
+create function public.agentsession_confirm_idle(
+    p_sid uuid, p_id text, p_reporter uuid, p_token text, p_generation bigint
+) returns table(drain_id uuid, cutoff bigint, covers_seq bigint) language plpgsql security definer
+set search_path = public, pg_temp as $$
+declare
+    pending bigint[];
+    entry jsonb;
+    held public.stop_drains%rowtype;
+    cut bigint;
+    covers bigint;
+begin
+    if not public.agentsession_authorize_executor(p_id, p_reporter, p_token, p_reporter) then
+        raise sqlstate 'P1007' using message = 'executor credential is not current';
+    end if;
+    if not exists (select 1 from public.executor_incarnations i where i.incarnation = p_reporter
+        and i.evidence = 'reaper' and i.host_ref like 'host:%') then
+        raise sqlstate 'P1016' using message = 'an idle drain needs reaper evidence';
+    end if;
+    select s.stop_pending, s.reapers -> (p_id || '/' || p_reporter::text) into pending, entry
+    from public.sessions s where s.id = p_sid for no key update;
+    if not found then
+        raise sqlstate 'P1012' using message = 'no such session';
+    end if;
+    if cardinality(pending) > 0 then
+        raise sqlstate 'P1016' using message = 'a stop is pending';
+    end if;
+    if entry is null then
+        raise sqlstate 'P1016' using message = 'the session has no reaper entry for this incarnation';
+    end if;
+    if coalesce((entry ->> 'fenced')::boolean, false)
+        or exists (select 1 from public.executor_fences f where f.incarnation = p_reporter) then
+        raise sqlstate 'P1016' using message = 'the incarnation is fenced';
+    end if;
+    if coalesce((entry ->> 'generation')::bigint, 0) <> p_generation then
+        raise sqlstate 'P1016' using message = format('generation %s is not the recorded generation %s',
+            p_generation, coalesce((entry ->> 'generation')::bigint, 0));
+    end if;
+    if (entry -> 'lost') @> to_jsonb(p_generation) then
+        raise sqlstate 'P1016' using message = format('generation %s is lost', p_generation);
+    end if;
+    if (entry ->> 'drained_generation')::bigint = p_generation then
+        raise sqlstate 'P1027' using message = 'the generation has drained';
+    end if;
+    if exists (select 1 from public.launch_tickets t where t.session_id = p_sid
+        and t.incarnation = p_reporter and t.generation = p_generation and t.state <> 'closed') then
+        raise sqlstate 'P1017' using message = 'a launch right of the generation is open';
+    end if;
+    select * into held from public.stop_drains d where d.session_id = p_sid and d.request_seq = 0
+        and d.incarnation = p_reporter and d.generation = p_generation and d.cgroup_id = 0;
+    if found then
+        return query select held.drain_id, held.cutoff, held.covers_seq;
+        return;
+    end if;
+    cut := coalesce((entry -> 'starts' ->> p_generation::text)::bigint, 0);
+    select coalesce(max(t.seq), 0) into covers from public.launch_tickets t
+    where t.session_id = p_sid and t.incarnation = p_reporter and t.generation = p_generation;
+    return query insert into public.stop_drains (session_id, request_seq, executor_id, incarnation,
+        generation, cgroup_id, cutoff, covers_seq)
+    values (p_sid, 0, p_id, p_reporter, p_generation, 0, cut, covers)
+    returning stop_drains.drain_id, stop_drains.cutoff, stop_drains.covers_seq;
+end
+$$;
+revoke execute on function public.agentsession_confirm_idle(uuid, text, uuid, text, bigint) from public;
+grant execute on function public.agentsession_confirm_idle(uuid, text, uuid, text, bigint) to agentsession_executor;
+
 create function public.agentsession_revoke_launch_tickets(p_sid uuid, p_request bigint) returns integer
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
@@ -1508,6 +1607,9 @@ begin
         if not p_request = any(pending) then
             raise sqlstate 'P1020' using message = 'the stop at that sequence is not pending';
         end if;
+        delete from public.stop_drains d where d.session_id = p_sid and d.request_seq = 0
+            and not exists (select 1 from public.events e where e.session_id = p_sid
+                and e.kind = 'processes_ended' and e.body ->> 'drain_id' = d.drain_id::text);
         update public.launch_tickets set state = 'closed', closed_reason = 'revoked'
         where session_id = p_sid and state = 'reserved';
     elsif kind = 'cgroup_retired' then

@@ -119,12 +119,13 @@ func (g *generation) groupRetirable() bool { return g.scope == scopeDelegated }
 
 // sessionState is what this executor holds for one session.
 type sessionState struct {
-	mu      sync.Mutex
-	gen     *generation
-	uses    int
-	closing chan struct{}
-	owed    bool
-	dead    bool
+	mu       sync.Mutex
+	gen      *generation
+	uses     int
+	closing  chan struct{}
+	draining chan struct{}
+	owed     bool
+	dead     bool
 }
 
 func (e *Executor) sessionState(session uuid.UUID) *sessionState {
@@ -159,7 +160,7 @@ func (e *Executor) credential() (sessionlog.ExecutorCredential, error) {
 // tool is started and before the reaper is told anything: on that refusal no process of the
 // generation exists and none ever did.
 func (e *Executor) openGeneration(ctx context.Context, s *sessionState, session uuid.UUID, epoch int64) (*generation, error) {
-	s, err := e.lockState(ctx, s, session, true)
+	s, err := e.lockOpenable(ctx, s, session)
 	if err != nil {
 		return nil, err
 	}

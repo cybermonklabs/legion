@@ -46,7 +46,7 @@ func (e *Executor) endProcesses(ctx context.Context, r command.EndProcesses) ([]
 		return nil, nil
 	}
 
-	gen, err := e.holdGeneration(ctx, r.Session)
+	gen, err := e.takeOverGeneration(ctx, r.Session)
 	if err != nil {
 		return nil, err
 	}
@@ -153,6 +153,9 @@ func (e *Executor) endOne(ctx context.Context, reporter sessionlog.ExecutorCrede
 	}
 	if _, err := e.cfg.Log.AppendEvidence(ctx, r.Session, reporter, ended); err != nil {
 		return out, fmt.Errorf("executor: append the evidence that %s's processes ended: %w", wait.Incarnation.Incarnation, err)
+	}
+	if own {
+		e.retireDrained(r.Session, gen)
 	}
 	out.Status = command.OutcomeEnded
 	return out, nil
