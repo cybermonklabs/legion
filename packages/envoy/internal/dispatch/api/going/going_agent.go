@@ -92,7 +92,7 @@ func goingReasonDispatchWrote(reason string) bool {
 
 const (
 	goingClaimWait      = 25 * time.Second
-	goingClaimHold      = 15 * time.Second
+	goingSignInHold     = 15 * time.Second
 	goingRenewWait      = 10 * time.Second
 	goingAgentFrameTime = 10 * time.Second
 	GoingCallTime       = 60 * time.Second
@@ -455,8 +455,10 @@ func (a *AgentListener) finishRefusedClaim(ctx context.Context, run *goingrun.Cl
 	case apicode.AgentCallRefused:
 		reason, _ := GoingEndReason(refusal.Code, "")
 		err = goingrun.Finish(a.storeContext(ctx), pool, run.ID, run.LeaseToken, goingrun.End{State: agentwire.StateFailed, Reason: reason})
+	case apicode.AgentSignInUnavailable:
+		err = goingrun.HoldClaim(ctx, pool, run.ID, run.LeaseToken, goingSignInHold)
 	default:
-		err = goingrun.HoldClaim(ctx, pool, run.ID, run.LeaseToken, goingClaimHold)
+		err = goingrun.HoldClaim(ctx, pool, run.ID, run.LeaseToken, 0)
 	}
 	if err != nil {
 		return Of(a.S).GoingWorkerError(agentwire.CallClaim, run.ID, err)
