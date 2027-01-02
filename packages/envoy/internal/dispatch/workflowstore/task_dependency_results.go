@@ -605,20 +605,17 @@ func (r *dependencyResultsReader) protectedPullFinalization(ctx context.Context,
 }
 
 func (r *dependencyResultsReader) taskDeliveryPull(ctx context.Context, workflow *TaskWorkflow, attempt *TaskAttempt) (*TaskPull, error) {
-	pull := workflow.DeliveryPull(attempt)
-	if pull == nil || pull.State != "merged" || workflow.DeliveryMerge(pull) == "" {
+	if attempt.Delivered {
+		if pull := workflow.DeliveryPull(attempt); pull != nil && pull.State == "merged" && workflow.DeliveryMerge(pull) != "" {
+			return pull, nil
+		}
 		return nil, nil
 	}
-	if !attempt.Delivered {
-		basis := workflow.checkedPullDeliveryBasis(attempt)
-		if len(basis) == 0 {
-			return nil, nil
-		}
-		for _, check := range basis {
-			stands, err := r.attemptInputsStand(ctx, workflow, check)
-			if err != nil || !stands {
-				return nil, err
-			}
+	pull, basis := workflow.checkedPullDeliveryBasisAt(attempt, false)
+	for _, check := range basis {
+		stands, err := r.attemptInputsStand(ctx, workflow, check)
+		if err != nil || !stands {
+			return nil, err
 		}
 	}
 	return pull, nil

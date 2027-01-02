@@ -43,6 +43,9 @@ func (inclusion MergeInclusion) record(ctx context.Context, q refs.Execer, inclu
 // branch: its own merge where it is protected, otherwise the merge of the pull request it merged
 // through.
 func (w *TaskWorkflow) DeliveryMerge(pull *TaskPull) string {
+	if pull == nil {
+		return ""
+	}
 	if pull.Protected {
 		return pull.Merge
 	}
@@ -56,47 +59,41 @@ func (w *TaskWorkflow) AttemptDeliveryMerge(attempt *TaskAttempt) string {
 	if attempt == nil || !attempt.Delivered {
 		return ""
 	}
-	if pull := w.DeliveryPull(attempt); pull != nil {
-		return w.DeliveryMerge(pull)
-	}
-	if len(w.checkedPullDeliveryBasis(attempt)) != 0 {
-		return w.ReportedPull(attempt).Merge
-	}
-	return ""
+	return w.DeliveryMerge(w.DeliveryPull(attempt))
 }
 
 // TaskCloseMerge returns the selected task's delivering merge for verified close.
-// An attributed join uses the terminal issue's finalization as judged by DeliveryReady.
 func (w *TaskWorkflow) TaskCloseMerge(slot *TaskSlot) string {
+	return w.DeliveryMerge(w.TaskCloseDelivery(slot))
+}
+
+// TaskCloseDelivery returns the observation that proves the delivering merge for verified close.
+// An attributed join also needs the terminal issue's finalization as judged by DeliveryReady.
+func (w *TaskWorkflow) TaskCloseDelivery(slot *TaskSlot) *TaskPull {
 	attempt := w.TaskResultAttempt(slot)
 	pull := w.DeliveryPull(attempt)
 	if pull == nil {
-		return w.AttemptDeliveryMerge(attempt)
+		return nil
 	}
 	if pull.Protected || w.pullFacts(pull).unownedJoin {
 		if attempt.Delivered {
-			return w.DeliveryMerge(pull)
+			return pull
 		}
 	} else if slot.DeliveryReady != nil && *slot.DeliveryReady {
-		return w.DeliveryMerge(pull)
+		return pull
 	}
-	return ""
+	return nil
 }
 
-// ExpectedTaskCloseMerge returns the merge that TaskCloseMerge can return once the workflow records which merges
-// include the reports of its tasks. A verified close can record that itself, after it read the issue's checks.
-func (w *TaskWorkflow) ExpectedTaskCloseMerge(slot *TaskSlot) string {
+// ExpectedTaskCloseDelivery returns the observation whose merge Close may need to check once
+// it records which merges include the accepted reports.
+func (w *TaskWorkflow) ExpectedTaskCloseDelivery(slot *TaskSlot) *TaskPull {
 	attempt := w.TaskResultAttempt(slot)
-	if attempt == nil {
-		return ""
-	}
 	if pull := w.mergeDeliveryCandidate(attempt); pull != nil {
-		return w.DeliveryMerge(pull)
+		return pull
 	}
-	if pull, _ := w.assignedReviewDelivery(attempt); pull != nil {
-		return pull.Merge
-	}
-	return ""
+	pull, _ := w.checkedPullDeliveryBasisAt(attempt, true)
+	return pull
 }
 
 // PendingJoiner names the open pull request this one merged through, while that one has no
@@ -146,6 +143,9 @@ func (w *TaskWorkflow) readMergeInclusions(ctx context.Context, q store.Queryer)
 }
 
 func (w *TaskWorkflow) mergeInclusionOf(attempt *TaskAttempt, pull *TaskPull) MergeInclusion {
+	if w.reviewDeliveryTask(attempt) != nil {
+		return MergeInclusion{}
+	}
 	facts := w.pullFacts(pull)
 	if pull == nil || attempt.Report.Commit == "" || pull.Head == "" || pull.Head == attempt.Report.Commit ||
 		slices.Contains(facts.carriedReceipts, attempt.Report.ID) {
@@ -240,32 +240,106 @@ func reviewsExistingPull(task PlanTask) bool {
 	return task.Role == "reviewer" || task.Role == "acceptance"
 }
 
-func (w *TaskWorkflow) assignedReviewDelivery(a *TaskAttempt) (*TaskPull, *PlanTask) {
-	if a == nil || a.Report == nil || !reviewsExistingPull(PlanTask(a.Definition)) {
-		return nil, nil
+func assignsReviewPull(task PlanTask) bool {
+	return reviewsExistingPull(task) && task.ChildIssue == "" &&
+		task.Merges != nil && *task.Merges && task.PullRequest > 0
+}
+
+func (w *TaskWorkflow) reviewDeliveryTask(a *TaskAttempt) *PlanTask {
+	if a == nil || a.Report == nil || !reviewsExistingPull(PlanTask(a.Definition)) || w.Plan == nil {
+		return nil
 	}
 	task := w.Plan.TaskByKey(a.TaskKey)
-	if task == nil || task.ChildIssue != "" || !reviewsExistingPull(*task) ||
-		task.Merges == nil || !*task.Merges || task.PullRequest <= 0 {
-		return nil, nil
+	if task == nil || !assignsReviewPull(*task) {
+		return nil
 	}
-	pull := w.ReportedPull(a)
-	if pull == nil || !pull.Protected || pull.State != "merged" || pull.Merge == "" ||
-		pull.Number != task.PullRequest || !w.taskBindsRepository(*task, pull.Repository) {
-		return nil, nil
+	return task
+}
+
+type reviewPullBinding struct {
+	task     string
+	identity ReportPullIdentity
+}
+
+// assignedReviewIdentity joins only identity evidence belonging to the original task and receipt.
+// A partial pair may contradict that evidence, but it cannot supply an identity.
+func (w *TaskWorkflow) assignedReviewIdentity(a *TaskAttempt, task PlanTask) ReportPullIdentity {
+	repo := w.TaskSourceRepository(task)
+	if repo == "" || a.Definition.PullRequest != task.PullRequest ||
+		!strings.EqualFold(w.TaskSourceRepository(PlanTask(a.Definition)), repo) {
+		return ReportPullIdentity{}
 	}
-	return pull, task
+	placement := w.deliveryCheckPlacement(a)
+	if placement == nil || placement.PullRequest != task.PullRequest {
+		return ReportPullIdentity{}
+	}
+	binding := w.reviewPullBindings[taskPullID{strings.ToLower(repo), task.PullRequest}]
+	if binding.task != "" && binding.task != a.TaskKey {
+		return ReportPullIdentity{}
+	}
+	launch := ReportPullIdentity{RepositoryID: placement.RepositoryID, PullID: placement.PullID}
+	state := w.byAttempt[a.ID]
+	saved := ReportPullIdentity{RepositoryID: state.pullRepositoryID, PullID: state.pullRequestID}
+	if !strings.EqualFold(placement.Repository, repo) && (!binding.identity.Known() || !launch.Known()) {
+		return ReportPullIdentity{}
+	}
+	identity := binding.identity
+	if !identity.Known() {
+		identity = launch
+	}
+	if !identity.Known() && state.identityChecked {
+		identity = saved
+	}
+	if !identity.Known() {
+		return ReportPullIdentity{}
+	}
+	for _, other := range [...]ReportPullIdentity{binding.identity, launch, saved} {
+		if other.RepositoryID > 0 && other.RepositoryID != identity.RepositoryID ||
+			other.PullID > 0 && other.PullID != identity.PullID {
+			return ReportPullIdentity{}
+		}
+	}
+	if ref := a.Report.PullRequest; ref != nil && (ref.Number != task.PullRequest ||
+		!ref.MatchesIdentity(identity.RepositoryID, identity.PullID) ||
+		!(strings.EqualFold(ref.Repository, repo) || strings.EqualFold(ref.Repository, placement.Repository))) {
+		return ReportPullIdentity{}
+	}
+	return identity
+}
+
+// ReviewDeliveryAtWrongHead identifies an observed merge of the assigned pull that cannot
+// deliver the accepted review because the merged head is not the one the receipt reviewed.
+func (w *TaskWorkflow) ReviewDeliveryAtWrongHead(a *TaskAttempt) *TaskPull {
+	if w.reviewDeliveryTask(a) == nil {
+		return nil
+	}
+	pull := w.DeliveryPull(a)
+	if pull != nil && pull.Protected && pull.Head != "" && a.Report.Commit != "" && pull.Head != a.Report.Commit {
+		return pull
+	}
+	return nil
 }
 
 func (w *TaskWorkflow) checkedPullDeliveryBasis(a *TaskAttempt) []*TaskAttempt {
-	pull, task := w.assignedReviewDelivery(a)
-	if pull == nil || !a.PassStands || a.Report.Commit == "" || pull.Head != a.Report.Commit ||
-		w.JoinedDeliveryOwed(pull, a.Report) || !w.checkStandsAtPull(a, *task, pull, true) {
-		return nil
+	_, basis := w.checkedPullDeliveryBasisAt(a, false)
+	return basis
+}
+
+func (w *TaskWorkflow) checkedPullDeliveryBasisAt(a *TaskAttempt, beforeInclusion bool) (*TaskPull, []*TaskAttempt) {
+	task := w.reviewDeliveryTask(a)
+	if task == nil {
+		return nil, nil
+	}
+	pull := w.DeliveryPull(a)
+	repository := w.TaskSourceRepository(*task)
+	if pull == nil || !pull.Protected || pull.State != "merged" || pull.Merge == "" || !a.PassStands ||
+		a.Report.Commit == "" || pull.Head != a.Report.Commit ||
+		w.JoinedDeliveryOwed(pull, a.Report) || !w.checkStandsAtPull(a, *task, pull, repository, true, beforeInclusion) {
+		return nil, nil
 	}
 	contributions, plannedChecks := mergePlanTasks(w.Plan, *task)
 	if slices.ContainsFunc(contributions, PlanTask.ProducesWork) {
-		return nil
+		return nil, nil
 	}
 	basis := []*TaskAttempt{a}
 	for _, other := range w.Plan.Tasks {
@@ -277,13 +351,15 @@ func (w *TaskWorkflow) checkedPullDeliveryBasis(a *TaskAttempt) []*TaskAttempt {
 			continue
 		}
 		check := w.TaskResultAttempt(slot)
-		bound := other.PullRequest == pull.Number && w.taskBindsRepository(other, pull.Repository)
+		bound := other.PullRequest == pull.Number &&
+			(w.taskBindsRepository(other, repository) || w.taskBindsRepository(other, pull.Repository))
 		if check != nil {
 			ref := ResultPullRequest(check)
-			bound = bound || ref != nil && ref.Number == pull.Number && strings.EqualFold(ref.Repository, pull.Repository)
+			bound = bound || ref != nil && ref.Number == pull.Number &&
+				(strings.EqualFold(ref.Repository, repository) || strings.EqualFold(ref.Repository, pull.Repository))
 		}
 		if bound && w.SeparatelyMerges(other) {
-			return nil
+			return nil, nil
 		}
 		required := slices.ContainsFunc(plannedChecks, func(planned PlanTask) bool {
 			return planned.TaskKey() == other.TaskKey()
@@ -293,12 +369,12 @@ func (w *TaskWorkflow) checkedPullDeliveryBasis(a *TaskAttempt) []*TaskAttempt {
 		if !required && !acceptance {
 			continue
 		}
-		if !w.checkStandsAtPull(check, other, pull, false) {
-			return nil
+		if !w.checkStandsAtPull(check, other, pull, repository, false, beforeInclusion) {
+			return nil, nil
 		}
 		basis = append(basis, check)
 	}
-	return basis
+	return pull, basis
 }
 
 func (w *TaskWorkflow) acceptanceNeedsCheckedTask(task PlanTask, key string) bool {
@@ -319,22 +395,30 @@ func (w *TaskWorkflow) acceptanceNeedsCheckedTask(task PlanTask, key string) boo
 	return needs(task)
 }
 
-func (w *TaskWorkflow) checkStandsAtPull(a *TaskAttempt, task PlanTask, pull *TaskPull, bound bool) bool {
+func (w *TaskWorkflow) checkStandsAtPull(a *TaskAttempt, task PlanTask, pull *TaskPull, repository string, bound, beforeInclusion bool) bool {
 	if a == nil || !a.PassStands || a.Report.Verdict == "fail" && !task.Testing() || checkedCommit(a) != pull.Head ||
-		!w.localDeliveryBasisMatches(a, task) {
+		!w.localDeliveryBasisMatches(a, task, beforeInclusion) {
 		return false
 	}
-	launch := a.LatestLaunch()
-	if launch == nil || launch.EndResult == report.CheckoutMismatch || launch.Placement == nil ||
-		!a.Report.ForLaunch(w.Issue, a.ID, uint64(launch.Number), launch.Session) {
-		return false
-	}
-	placement := launch.Placement
-	return strings.EqualFold(placement.Repository, pull.Repository) && placement.Revision == pull.Head &&
+	placement := w.deliveryCheckPlacement(a)
+	facts := w.pullFacts(pull)
+	return placement != nil && placement.Revision == pull.Head &&
+		(strings.EqualFold(placement.Repository, repository) || strings.EqualFold(placement.Repository, pull.Repository)) &&
+		(placement.RepositoryID == 0 || placement.RepositoryID == facts.repositoryID) &&
+		(placement.PullID == 0 || placement.PullID == facts.pullRequestID) &&
 		(placement.PullRequest == pull.Number || !bound && placement.PullRequest == 0)
 }
 
-func (w *TaskWorkflow) localDeliveryBasisMatches(attempt *TaskAttempt, task PlanTask) bool {
+func (w *TaskWorkflow) deliveryCheckPlacement(a *TaskAttempt) *report.Placement {
+	launch := a.LatestLaunch()
+	if launch == nil || launch.EndResult == report.CheckoutMismatch ||
+		!a.Report.ForLaunch(w.Issue, a.ID, uint64(launch.Number), launch.Session) {
+		return nil
+	}
+	return launch.Placement
+}
+
+func (w *TaskWorkflow) localDeliveryBasisMatches(attempt *TaskAttempt, task PlanTask, beforeInclusion bool) bool {
 	checked := make(map[string]bool)
 	var matches func(*TaskAttempt, PlanTask) bool
 	matches = func(attempt *TaskAttempt, task PlanTask) bool {
@@ -357,7 +441,7 @@ func (w *TaskWorkflow) localDeliveryBasisMatches(attempt *TaskAttempt, task Plan
 				if !w.SeparatelyMerges(*selected) {
 					return false
 				}
-				if input.Delivered {
+				if input.Delivered || beforeInclusion {
 					continue
 				}
 			}

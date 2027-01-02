@@ -29,7 +29,7 @@ func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans 
 		return nil, nil, err
 	}
 	if observe != nil && w.Plan.TaskForm() {
-		if err := w.deriveSelectedTaskStanding(ctx, q); err != nil {
+		if err := w.deriveSelectedTaskStanding(ctx, q, nil); err != nil {
 			return nil, nil, err
 		}
 	}

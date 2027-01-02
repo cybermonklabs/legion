@@ -344,7 +344,7 @@ func (s *Server) readChecksOfClose(ctx context.Context, call *core.IssueWriteCal
 
 func (s *Server) readChecksOfVerifiedClose(ctx context.Context, call *core.IssueWriteCall) (*verifiedCloseCheckRead, error) {
 	call.Close.Cancelled, call.Close.Record = false, nil
-	read, err := s.ReadVerifiedCloseChecks(ctx, call.Key)
+	read, err := s.compareChecksAsClose(ctx, call.Key, true, "", call.Close.Inclusions)
 	if err == nil && read != nil {
 		checkkit.Of(s.Server).SettleCheckDefectsOfForAPI(ctx, call.Key, read.checks)
 	}

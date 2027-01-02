@@ -373,6 +373,28 @@ func TestQualifiedCodeUsesTheSameRenamedDeliveryAsVerifiedClose(t *testing.T) {
 	}
 }
 
+func TestExpectedTaskCloseMergeRequiresPullIdentity(t *testing.T) {
+	t.Parallel()
+	const repo = "example-org/source"
+	const head = "2222222222222222222222222222222222222222"
+	w, pull := joinedDeliveryWorkflow(repo, repo, head, head)
+	top := w.Attempt("top-run")
+	slot := w.Slot(top.TaskKey)
+	w.setSlotResultAttempt(slot, top.ID)
+	top.Delivered = false
+	if got := w.DeliveryMerge(w.ExpectedTaskCloseDelivery(slot)); got != pull.Merge || got == "" {
+		t.Fatalf("the selected report has an anchored delivery merge %q, got %q", pull.Merge, got)
+	}
+
+	w.byAttempt[top.ID] = taskAttemptState{index: 1}
+	if reported, delivery := w.ReportedPull(top), w.DeliveryPull(top); reported != pull || delivery != nil {
+		t.Fatalf("the unanchored report must name the pull without establishing delivery: reported %+v, delivery %+v", reported, delivery)
+	}
+	if got := w.DeliveryMerge(w.ExpectedTaskCloseDelivery(slot)); got != "" {
+		t.Fatalf("the unanchored report supplied an unexpected delivery merge %q", got)
+	}
+}
+
 func TestInclusionOnlyJoinedDeliveryAsksForItsInputsPostMergeProof(t *testing.T) {
 	const repo = "example-org/source"
 	const head = "2222222222222222222222222222222222222222"
@@ -506,12 +528,18 @@ func TestExpectedTaskCloseMergeNamesTheMergeOfAReviewBeforeItsInputCounts(t *tes
 		byTaskKey: map[string]taskSlotState{work.TaskKey(): {index: 0}, review.TaskKey(): {index: 1}},
 		bySlug:    map[string]int{work.ID: 0, review.ID: 1},
 		byAttempt: map[string]taskAttemptState{"work-run": {index: 0}, "review-run": {index: 1}},
+		pullState: map[taskPullID]taskPullState{
+			{repository, number}: {repositoryID: 501, pullRequestID: 9001},
+		},
+		reviewPullBindings: map[taskPullID]reviewPullBinding{
+			{repository, number}: {task: review.TaskKey(), identity: ReportPullIdentity{RepositoryID: 501, PullID: 9001}},
+		},
 	}
 	slot, attempt := w.Slot(review.TaskKey()), w.Attempt("review-run")
 	if basis, got := w.checkedPullDeliveryBasis(attempt), w.TaskCloseMerge(slot); len(basis) != 0 || got != "" {
 		t.Fatalf("before the work's delivery is recorded the review counts by %d attempts at merge %q, want none", len(basis), got)
 	}
-	if got := w.ExpectedTaskCloseMerge(slot); got != merge {
+	if got := w.DeliveryMerge(w.ExpectedTaskCloseDelivery(slot)); got != merge {
 		t.Errorf("the merge that a close can come to judge is %q, want %q", got, merge)
 	}
 
@@ -527,7 +555,7 @@ func TestExpectedTaskCloseMergeNamesTheMergeOfAReviewBeforeItsInputCounts(t *tes
 	attempt.Inputs[0].Attests = true
 	attempt.Launches[0].RoleType = "review"
 	attempt.Delivered = len(w.checkedPullDeliveryBasis(attempt)) != 0
-	if got := w.TaskCloseMerge(slot); got != merge || w.ExpectedTaskCloseMerge(slot) != merge {
+	if got := w.TaskCloseMerge(slot); got != merge || w.DeliveryMerge(w.ExpectedTaskCloseDelivery(slot)) != merge {
 		t.Errorf("the recorded review of a declared existing pull has delivery %q, want %q", got, merge)
 	}
 }

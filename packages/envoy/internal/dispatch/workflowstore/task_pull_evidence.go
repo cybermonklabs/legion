@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -20,6 +22,11 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 	}
 	if err := w.readTaskLaunchPulls(ctx, q); err != nil {
 		return err
+	}
+	if slices.ContainsFunc(w.Plan.Tasks, assignsReviewPull) {
+		if err := w.readReviewPullBindings(ctx, q); err != nil {
+			return err
+		}
 	}
 	var repositories []string
 	var numbers []int
@@ -50,6 +57,12 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 			subject := *attempt.BoundPull
 			subject.Repository = attempt.Definition.Repository
 			addSubject(subject, false)
+		}
+		if task := w.reviewDeliveryTask(attempt); task != nil && w.TaskResultAttempt(slot) == attempt {
+			identity := w.assignedReviewIdentity(attempt, *task)
+			addSubject(report.ResultPullRequest{Repository: w.TaskSourceRepository(*task), Number: task.PullRequest,
+				RepositoryID: identity.RepositoryID, PullID: identity.PullID}, true)
+			continue
 		}
 		if slot != nil && !slot.Cancelled && w.TaskForAttempt(attempt).ProducesWork() {
 			if pull := ResultPullRequest(attempt); pull != nil {
@@ -139,6 +152,24 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 	}
 	rows.Close()
 	return w.readOtherPullObservations(ctx, q)
+}
+
+func (w *TaskWorkflow) readReviewPullBindings(ctx context.Context, q store.Queryer) error {
+	return readTaskRows(ctx, q, w.Issue, `
+		select repo, number, task_key, coalesce(original_repository_id, 0), coalesce(original_pull_request_id, 0)
+		from workflow_task_pull_requests where issue_key = $1`, func(row pgx.Rows) error {
+		var key taskPullID
+		var binding reviewPullBinding
+		if err := row.Scan(&key.repository, &key.number, &binding.task, &binding.identity.RepositoryID,
+			&binding.identity.PullID); err != nil {
+			return err
+		}
+		if w.reviewPullBindings == nil {
+			w.reviewPullBindings = make(map[taskPullID]reviewPullBinding)
+		}
+		w.reviewPullBindings[key] = binding
+		return nil
+	})
 }
 
 // readOtherPullObservations reads the issue's attributed occurrences of its pulls that

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Verified Close compares only pull requests whose delivery the task can establish. It includes a review's protected merge when the same Close request confirms the delivery of its input.
+time: 2027-01-01T18:28:03Z
+custom:
+  Issue: INFRA-3570

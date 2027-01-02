@@ -273,18 +273,30 @@ func (w *TaskWorkflow) DeliveryPull(attempt *TaskAttempt) *TaskPull {
 	if attempt == nil || attempt.Report == nil {
 		return nil
 	}
-	state := w.byAttempt[attempt.ID]
-	repositoryID, pullID := state.pullRepositoryID, state.pullRequestID
-	if repositoryID <= 0 || pullID <= 0 {
-		pull, _ := w.legacyNamedPull(attempt)
-		if pull == nil {
+	task := w.reviewDeliveryTask(attempt)
+	var repositoryID, pullID int64
+	var assignedRepository string
+	if task != nil {
+		identity := w.assignedReviewIdentity(attempt, *task)
+		if !identity.Known() {
 			return nil
 		}
-		facts := w.pullFacts(pull)
-		repositoryID, pullID = facts.repositoryID, facts.pullRequestID
-	} else if !state.identityChecked {
-		if _, ambiguous := w.namedDeliveryPull(ResultPullRequest(attempt), true); ambiguous {
-			return nil
+		repositoryID, pullID = identity.RepositoryID, identity.PullID
+		assignedRepository = w.TaskSourceRepository(*task)
+	} else {
+		state := w.byAttempt[attempt.ID]
+		repositoryID, pullID = state.pullRepositoryID, state.pullRequestID
+		if repositoryID <= 0 || pullID <= 0 {
+			pull, _ := w.legacyNamedPull(attempt)
+			if pull == nil {
+				return nil
+			}
+			facts := w.pullFacts(pull)
+			repositoryID, pullID = facts.repositoryID, facts.pullRequestID
+		} else if !state.identityChecked {
+			if _, ambiguous := w.namedDeliveryPull(ResultPullRequest(attempt), true); ambiguous {
+				return nil
+			}
 		}
 	}
 	var match, delivered *TaskPull
@@ -293,7 +305,7 @@ func (w *TaskWorkflow) DeliveryPull(attempt *TaskAttempt) *TaskPull {
 	var mergedHead, mergeCommit string
 	for pull := range w.pullObservations() {
 		facts := w.pullFacts(pull)
-		if facts.repositoryID != repositoryID || facts.pullRequestID != pullID {
+		if facts.repositoryID != repositoryID || facts.pullRequestID != pullID || task != nil && pull.Number != task.PullRequest {
 			continue
 		}
 		switch pull.State {
@@ -325,7 +337,8 @@ func (w *TaskWorkflow) DeliveryPull(attempt *TaskAttempt) *TaskPull {
 			if delivered != nil && w.DeliveryMerge(delivered) != merge {
 				return nil
 			}
-			if delivered == nil {
+			if delivered == nil || task != nil && pull.Protected &&
+				(!delivered.Protected || strings.EqualFold(pull.Repository, assignedRepository)) {
 				delivered = pull
 			}
 		}
@@ -354,6 +367,9 @@ func (w *TaskWorkflow) AmbiguousLegacyPull(attempt *TaskAttempt) *report.ResultP
 // UnanchoredLegacyPull reports a legacy receipt whose launch recorded no GitHub ids of its pull
 // request: no observation can deliver it (R34).
 func (w *TaskWorkflow) UnanchoredLegacyPull(attempt *TaskAttempt) bool {
+	if w.reviewDeliveryTask(attempt) != nil {
+		return false
+	}
 	if !w.legacyReceipt(attempt) {
 		return false
 	}

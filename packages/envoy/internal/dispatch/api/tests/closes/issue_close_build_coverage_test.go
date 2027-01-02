@@ -311,7 +311,7 @@ func TestAVerifiedCloseReadsAgainForAMergeItsReadDidNotCover(t *testing.T) {
 			apitest.ResultBody("k1", "fail", later, nil)), http.StatusCreated))
 
 	closes := issuekit.Of(rig.Served.Server)
-	read, err := closes.ReadVerifiedCloseChecks(t.Context(), rig.Issue)
+	read, err := closes.ReadCloseChecksWithVerification(t.Context(), rig.Issue, "")
 	if err != nil {
 		t.Fatal(err)
 	}
