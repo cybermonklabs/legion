@@ -33,6 +33,7 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
+        "busy_live_test.go",
         "chain_live_test.go",
         "decode_test.go",
         "records_live_test.go",
@@ -69,5 +70,6 @@ go_test(
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@org_golang_x_sync//errgroup",
     ],
 )
