@@ -152,6 +152,33 @@ func TestDispatchSignInFrontendRendersTheAPIEntrysPodWithItsOwnSignIn(t *testing
 		"urn:pulumi:s::p::"+dispatchType+"$"+deploymentType+"::"+roleDispatchWorker, "the sign-in frontend rolls after the worker, as the api entry does")
 }
 
+func TestDispatchSignInFrontendRendersNoSettingOfTheChangePlanner(t *testing.T) {
+	t.Parallel()
+	kept := []string{"DISPATCH_REWRITE_DEFINE_MODEL_KIND", "DISPATCH_ASK_COMPARE_MODEL_KIND", core.EnvDispatchServerURL}
+	want := []string{"DISPATCH_SIGNIN_CLIENT_SECRET", "DISPATCH_SIGNIN_ISSUER", "DISPATCH_SIGNIN_CLIENT_ID", "DISPATCH_SIGNIN_GROUP",
+		"DISPATCH_REWRITE_DEFINE_MODEL_KIND", "DISPATCH_ASK_COMPARE_MODEL_KIND", core.EnvDispatchServerURL, "DISPATCH_SERVED_ORIGINS", "DISPATCH_ROLES"}
+	got, err := gcp.SignInFrontendEnvNames(kept)
+	require.NoError(t, err)
+	require.Equal(t, want, got, "the frontend renders the api entry's other settings, the model groups of a person's own requests among them")
+	for _, setting := range []string{
+		"DISPATCH_COMMAND_BAR_MODEL_KIND",
+		"DISPATCH_COMMAND_BAR_MODEL_ENDPOINT",
+		"DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT",
+		"DISPATCH_COMMAND_BAR_MODEL_KEY_FILE",
+		"DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE",
+		"DISPATCH_DECISION_MODEL",
+		"DISPATCH_DECISION_MODEL_ENDPOINT",
+		"DISPATCH_DECISION_MODEL_TOKEN_FILE",
+	} {
+		t.Run(setting, func(t *testing.T) {
+			t.Parallel()
+			got, err := gcp.SignInFrontendEnvNames(slices.Insert(slices.Clone(kept), 1, setting))
+			require.NoError(t, err)
+			require.Equal(t, want, got, "the change planner runs where the command bar's model group and the decision model are both set, and it confirms the sign-in of any person whose command-bar run it claims with the process's own issuer: the frontend renders neither")
+		})
+	}
+}
+
 func TestDispatchSignInFrontendIsReachedOnlyFromItsNamespacesOverHTTPS(t *testing.T) {
 	t.Parallel()
 	m := renderDispatchRoles(t, signInFrontendArgs())
