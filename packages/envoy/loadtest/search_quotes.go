@@ -638,9 +638,6 @@ func (p *searchPools) countControl(ctx context.Context, tx pgx.Tx, quotes search
 		if quotes.cellOf(control.Words, float64(all)/float64(p.Items), float64(phrase)/float64(p.Items)) == control.searchPhraseCell {
 			p.Reading.ControlSame++
 		}
-		if time.Since(started) > searchPhraseControlBound {
-			break
-		}
 	}
 	return nil
 }
