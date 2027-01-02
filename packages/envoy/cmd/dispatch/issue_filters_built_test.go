@@ -240,7 +240,6 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 	}
 
 	database, corpus, rows := openIssueListCorpus(t)
-	horizon := rows.ids[rows.padding[len(rows.padding)-1]]
 	var subtree, subtreeInPA int
 	if err := database.Pool.QueryRow(ctx, `
 		with recursive walk as (
@@ -265,6 +264,7 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 		}
 	})
 	process.waitHealthy(t)
+	horizon := issueListHorizon(t, database)
 	get := func(t *testing.T, path string) httpAnswer {
 		t.Helper()
 		return process.send(t, http.MethodGet, path, "", asUser(corpus.Owner))

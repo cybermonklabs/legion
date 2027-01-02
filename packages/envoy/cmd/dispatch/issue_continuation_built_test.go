@@ -311,7 +311,6 @@ func v2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T, part i
 	}
 
 	database, corpus, changedRows := openIssueListCorpus(t)
-	horizon := changedRows.ids[changedRows.padding[len(changedRows.padding)-1]]
 	if len(corpus.Priorities) == 0 {
 		t.Fatal("AccessTree names no priority for WALK's issues to advance")
 	}
@@ -348,6 +347,7 @@ func v2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T, part i
 		}
 	})
 	process.waitHealthy(t)
+	horizon := issueListHorizon(t, database)
 
 	sendAs := func(t *testing.T, login, method, path, body string) httpAnswer {
 		t.Helper()

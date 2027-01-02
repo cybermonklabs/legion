@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var issueListTemplate = storetest.Filled{Key: "the issue list's corpus and its changes past a page", Fill: fillIssueListTemplate}
@@ -39,6 +40,15 @@ func openIssueListCorpus(t *testing.T) (*store.Store, issuelistseed.Corpus, buil
 	t.Helper()
 	database := openTemplate(t, issueListTemplate)
 	return database, issueListRows.corpus, issueListRows.changed
+}
+
+func issueListHorizon(t *testing.T, database *store.Store) int64 {
+	t.Helper()
+	testwait.Until(t, "the server to publish the orders that the corpus's private projects owe", func() (int, bool) {
+		owed := migrateRead[int](t, database, `select count(*) from delivery_rank_order_wakes`)
+		return owed, owed == 0
+	})
+	return migrateRead[int64](t, database, `select max(id) from events`)
 }
 
 var templateTests = []struct {
