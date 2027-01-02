@@ -290,7 +290,6 @@ func withClockAhead(payload []byte) ([]byte, bool) {
 
 type cutStand struct {
 	*pathStand
-	hubs      []*testnats.HubProcess
 	door      *hubDoor
 	routes    *forwarder
 	google    *oidctest.Issuer
@@ -346,11 +345,12 @@ func newStoppedCutStand(t *testing.T, build cmdtest.Command, machines ...string)
 	google, github := oidctest.New(t), oidctest.New(t)
 	googleKey := google.PublishKey(t, "google-key")
 	github.PublishKey(t, "github-key")
-	s := &cutStand{hubs: hubs, door: startHubDoor(t, behind...), routes: routes, google: google, googleKey: googleKey, login: 10 * time.Minute}
+	s := &cutStand{door: startHubDoor(t, behind...), routes: routes, google: google, googleKey: googleKey, login: 10 * time.Minute}
 	if slices.Equal(build.Flags, frozenBuild().Flags) {
 		s.login = frozenLogin
 	}
 	s.pathStand = newPathStandAt(t, databaseURL, build, keys, s.door.url)
+	s.hubs = hubs
 	db, err := testpool.NewPool(t.Context(), databaseURL)
 	if err != nil {
 		t.Fatal(err)
@@ -707,7 +707,7 @@ func (s *cutStand) requireServiceOut(t *testing.T, token, whose string) {
 // it. The server closes the connection right after its refusal. A WebSocket client that is still writing its
 // sign-in then ends with the failed write and never reads the refusal. It ends the same way when the server
 // closes for another reason, so the server's log decides.
-func (s *cutStand) wasRefused(err error) bool {
+func (s *pathStand) wasRefused(err error) bool {
 	if errors.Is(err, nats.ErrAuthorization) {
 		return true
 	}
