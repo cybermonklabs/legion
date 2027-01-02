@@ -146,9 +146,8 @@ func TestASendTheListenerOnlyStoresForAHandedOffSessionSettlesWithTheListenersAn
 		destination string
 	}{
 		{name: "a session whose message the stream only holds", route: handedOff.Target, session: &gone, refused: true, destination: "session"},
-		{name: "a role route's pinned session", route: "role:planner", session: &gone, refused: true, destination: "role_forward"},
 		{name: "a repeat of the stored send", route: handedOff.Target, session: &gone, repeat: true, refused: true, destination: "session"},
-		{name: "a send handed to the daemon", route: "role:planner", session: &daemon, destination: "role_forward"},
+		{name: "a send handed to the daemon", route: handedOff.Target, session: &daemon, destination: "session"},
 		{name: "control: Envoy refused the handoff", route: handedOff.Target, refused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

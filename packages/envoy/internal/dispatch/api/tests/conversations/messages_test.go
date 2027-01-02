@@ -535,9 +535,8 @@ func TestTargetedMessageResolvesRolesAndEnforcesReplyBoundaries(t *testing.T) {
 	noHolder := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Who is planning?", "target": "role:legion-planner", "delivery": "btw",
 	}, "alice")
-	if got := noHolder.Deliveries; len(got) != 1 || got[0].State != "failed" ||
-		got[0].Error == nil || *got[0].Error != "no holder for role legion-planner" {
-		t.Fatalf("missing role holder delivery = %#v", got)
+	if got := noHolder.Deliveries; len(got) != 1 || got[0].State != "queued" || got[0].SessionID != "" || got[0].Error != nil {
+		t.Fatalf("the delivery to a role that nobody holds = %#v, want it kept for the role's next holder", got)
 	}
 
 	wrongSession := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/replies", map[string]any{
