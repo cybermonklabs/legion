@@ -235,7 +235,8 @@ func TestASearchAtACutAnswersTheSameByTheWordPairs(t *testing.T) {
 		w.Comment(t, body)
 	}
 	const lastPlace = 16383
-	long := w.Comment(t, strings.Repeat("zz ", lastPlace-2)+"anchor beacon buoy")
+	half := strings.Repeat("zz ", lastPlace/2-1)
+	long := w.Comment(t, half+"\n\n"+half+"zz anchor beacon buoy")
 	message := w.Message(t, "A copper lantern whistle on the quay steps.")
 	apitest.CreateSearchAsk(t, w.handler, w.issue, "Should the copper lantern whistle go?", "Yes", "No")
 
@@ -445,22 +446,23 @@ func TestAPhraseSearchAtACutAsksNoIndexForItsKindsOrItsTime(t *testing.T) {
 		t.Helper()
 		plan := searchPlanAtTheCut(t, w.database, sent, append([]string{searchkit.SearchWordsMemory, noScan}, settings...), "analyze, timing off")
 		nodes := explaintest.Nodes(t, plan)
-		byPairs := slices.DeleteFunc(slices.Clone(nodes), func(node explaintest.Node) bool {
-			return node.Relation != "search_text_versions" || !strings.Contains(node.Filter+node.RecheckCond, "word_pairs(")
-		})
-		if len(byPairs) != 1 {
-			t.Fatalf("%d steps of the plan ask the word pairs of a text, want 1: %v", len(byPairs), nodes)
-		}
-		if byPairs[0].Type == "Bitmap Heap Scan" {
+		var reads []string
+		for at, node := range nodes {
+			if node.Relation != "search_text_versions" || !strings.Contains(node.Filter+node.RecheckCond, "word_pairs(") {
+				continue
+			}
 			var indexes []string
-			for _, node := range nodes {
-				if node.Type == "Bitmap Index Scan" && strings.HasPrefix(node.Index, "search_text_versions_") {
-					indexes = append(indexes, node.Index)
+			for _, below := range explaintest.Subtree(nodes, at) {
+				if nodes[below].Type == "Bitmap Index Scan" {
+					indexes = append(indexes, nodes[below].Index)
 				}
 			}
-			return strings.Join(slices.Compact(slices.Sorted(slices.Values(indexes))), " ")
+			reads = append(reads, cmp.Or(node.Index, strings.Join(slices.Compact(slices.Sorted(slices.Values(indexes))), " "), node.Type))
 		}
-		return cmp.Or(byPairs[0].Index, byPairs[0].Type)
+		if len(reads) != 1 {
+			t.Fatalf("%d steps of the plan ask the word pairs of a text, want 1: %v", len(reads), nodes)
+		}
+		return reads[0]
 	}
 	const withoutWords = "drop index public.search_text_versions_search"
 	const withoutPairs = "drop index public.search_text_versions_word_pairs"
