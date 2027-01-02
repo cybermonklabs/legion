@@ -2,6 +2,7 @@ package listenerclient
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -10,13 +11,14 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 	internalcipher "github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/writeoutcome"
 )
 
 const tradeBound = 20 * time.Second
 
 func credentialTransport(ctx context.Context, o Options, record *credentialRecord) (http.RoundTripper, string, bool, error) {
 	recorded := &recordingTransport{base: listenerConnection{base: countingTransport(o.Transport)}, record: record}
-	if o.Bearer != "" {
+	if o.Bearer != "" && !o.Managed {
 		record.add(o.Bearer)
 		return recorded, "", false, nil
 	}
@@ -44,6 +46,9 @@ func tradedCredential(ctx context.Context, get func(string) string, owner, userA
 	subject, err := cipherclient.MachineIdentity(get)
 	if err != nil {
 		return nil, "", localError("NOT_SIGNED_IN", "the broker identity could not be prepared")
+	}
+	if subject == nil && get(cipherclient.BrokerURLVar) != "" {
+		return nil, "", localError("NOT_SIGNED_IN", "a broker route is set ("+cipherclient.BrokerURLVar+"), but this machine has no broker identity to trade a listener credential with, so nothing is sent")
 	}
 	if subject == nil {
 		return nil, "", nil
@@ -78,6 +83,35 @@ type recordingTransport struct {
 	record *credentialRecord
 }
 
+type writePermitKey struct{}
+
+// WithWritePermit gives ctx a write permit: each attempt of a call made with the returned context
+// runs check after the credential is ready and before any byte of the attempt goes out, the first
+// attempt and every retry alike. When check refuses, the attempt sends nothing and the call ends
+// with a *writeoutcome.Refusal: check's own Refusal, or its error wrapped in one.
+func WithWritePermit(ctx context.Context, check func(context.Context) error) context.Context {
+	return context.WithValue(ctx, writePermitKey{}, check)
+}
+
+func permitRefusal(ctx context.Context) error {
+	check, _ := ctx.Value(writePermitKey{}).(func(context.Context) error)
+	if check == nil {
+		return nil
+	}
+	err := check(ctx)
+	if err == nil {
+		return nil
+	}
+	var refusal *writeoutcome.Refusal
+	if errors.As(err, &refusal) {
+		return refusal
+	}
+	if ctx.Err() != nil {
+		return &writeoutcome.Refusal{Code: "CANCELLED", Err: err}
+	}
+	return &writeoutcome.Refusal{Err: err}
+}
+
 func (t *recordingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	for _, name := range []string{"Authorization", "DPoP"} {
 		for _, value := range r.Header.Values(name) {
@@ -86,6 +120,12 @@ func (t *recordingTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 				t.record.add(credential)
 			}
 		}
+	}
+	if err := permitRefusal(r.Context()); err != nil {
+		if r.Body != nil {
+			_ = r.Body.Close()
+		}
+		return nil, err
 	}
 	return t.base.RoundTrip(r)
 }

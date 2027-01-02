@@ -38,6 +38,28 @@ func (s Settings) Bearer(ctx context.Context) (string, error) {
 	}
 }
 
+// CompletionBearer is the bearer a completer may carry: ENVOY_TOKEN, or a literal envoy.token of
+// an enabled file when the listener URL keeps the file's origin. It reads no file and runs no
+// command. ok is false when the bearer would need a file read or a command, or when it is not
+// sendable; bearer is empty with ok true when no bearer is set.
+func (s Settings) CompletionBearer() (bearer string, ok bool) {
+	if s.secrets == nil || !s.Enabled || s.BearerSource == "" {
+		return "", true
+	}
+	c := s.secrets
+	switch s.BearerSource {
+	case "ENVOY_TOKEN":
+		return c.envToken, c.envToken != "" && !unsendable(c.envToken)
+	case "ENVOY_TOKEN_FILE":
+		return "", false
+	}
+	value := c.fileToken.value
+	if c.namedOrigin != "" && c.namedOrigin != c.fileOrigin || strings.HasPrefix(value, "!") || value == "" || unsendable(value) {
+		return "", false
+	}
+	return value, true
+}
+
 type bearerRun struct {
 	done   chan struct{}
 	bearer string

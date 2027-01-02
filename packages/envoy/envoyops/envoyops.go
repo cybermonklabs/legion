@@ -58,6 +58,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/agentsession"
 	"github.com/sjawhar/envoy/agentsocket"
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/clikit/problem"
 	"github.com/sjawhar/envoy/envoysettings"
 	"github.com/sjawhar/envoy/listenerclient"
@@ -910,21 +911,45 @@ func (o *Ops) ClaimRole(ctx context.Context, role string) (ClaimResult, error) {
 	return ClaimResult{Answer: answer, Session: got.resolved.socket}, o.failed(got, err)
 }
 
-// CompletionRequest is the GET /v1/sessions request that completes a session id. It carries the
-// configured bearer when there is one and never trades a credential.
+// CompletionRequest is the GET /v1/sessions request that completes a session id. It carries only
+// a credential that needs no file read, no command and no trade (envoysettings.CompletionBearer),
+// and it gives an error, so no request, when the call would need one, and on a managed session,
+// whose calls need the session's login. The settings read ends when ctx ends.
 func (o *Ops) CompletionRequest(ctx context.Context) (*http.Request, error) {
-	o.mu.Lock()
-	settings, err := o.loadSettings()
-	o.mu.Unlock()
-	if err != nil {
-		return nil, err
+	type loaded struct {
+		settings envoysettings.Settings
+		err      error
 	}
-	bearer, err := bearerOf(ctx, settings)
-	if err != nil {
-		return nil, err
+	done := make(chan loaded, 1)
+	go func() {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		settings, err := o.loadSettings()
+		done <- loaded{settings, err}
+	}()
+	var settings envoysettings.Settings
+	select {
+	case got := <-done:
+		if got.err != nil {
+			return nil, got.err
+		}
+		settings = got.settings
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	noCredential := &Error{Code: "NOT_SIGNED_IN", Detail: "completion carries no credential that needs a file read, a command or a broker trade, so it sends nothing", Applied: listenerclient.AppliedNo}
+	if o.detection.Socket != "" {
+		return nil, noCredential
+	}
+	bearer, ok := settings.CompletionBearer()
+	if !ok {
+		return nil, noCredential
 	}
 	if bearer == "" && o.unknownIdentity() {
 		return nil, o.identityRefusal()
+	}
+	if route, _ := o.config.Lookup(cipherclient.BrokerURLVar); bearer == "" && route != "" {
+		return nil, noCredential
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(settings.URL, "/")+"/v1/sessions?limit=20", nil)
 	if err != nil {
