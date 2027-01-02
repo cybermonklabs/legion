@@ -232,6 +232,7 @@ func TestAReadEntryLeavesTheResultRunsOfItsWorkflowToTheirEntry(t *testing.T) {
 		t.Fatalf("Decide(a run of %s on %s whose job is written in %s) = %+v, %v; want the result entry's %+v", resultsCaller, branch, resultsWorkflow, claims, err, want)
 	}
 	other := resultRunToken(branch)
+	other["repository_id"] = readRepositoryID
 	other["job_workflow_ref"] = repository + "/.github/workflows/other.yaml@" + ref
 	if _, err := decide(p, other, "", nil); !errors.Is(err, exchange.ErrNoEntry) {
 		t.Errorf("Decide(a run of %s whose job is written in a file no entry lists) = %v, want %v", resultsCaller, err, exchange.ErrNoEntry)
