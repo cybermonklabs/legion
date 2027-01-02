@@ -80,6 +80,8 @@ func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 		}
 		agreements := []int{20270101135900, 20270101183000, 20270101183001, 20270101183002}
 		others = slices.DeleteFunc(others, func(version int) bool { return slices.Contains(agreements, version) })
+		claims := []int{20261229080705, 20261229080706}
+		others = slices.DeleteFunc(others, func(version int) bool { return slices.Contains(claims, version) })
 		if _, err := database.MigrateVersions(t.Context(), nil, others); err != nil {
 			t.Fatal(err)
 		}

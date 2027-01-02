@@ -266,7 +266,10 @@ func payloadKind(payload string) string {
 	return named.Kind
 }
 
-// ApplyBatch applies batch in stream order in tx, a transaction of pool. The messages whose kind has
+// ApplyBatch applies batch in stream order in tx, a transaction of pool. Before its first CI row it
+// locks for key share the pull request heads at the commits of the rows it writes, in the order that
+// the rows' stamps lock them: a head's write takes the head before those rows, and a batch that took
+// them after a row would deadlock with it. The messages whose kind has
 // one handler with a Plan go out in groups of statements, each group in one round trip: in rounds,
 // where a message is in a later round than each earlier message of the same delivery or object. The
 // receipts that follow each other are one insert (applyReceipts). Every other message stands alone
@@ -397,7 +400,14 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 	if err != nil {
 		return result, err
 	}
-	applied, applyErr := applyHandlers(ctx, savepoint, handlers, msg)
+	var applied []Applied
+	var applyErr error
+	if parkAny {
+		applyErr = lockHeads(ctx, savepoint, registry, []decoded{d})
+	}
+	if applyErr == nil {
+		applied, applyErr = applyHandlers(ctx, savepoint, handlers, msg)
+	}
 	switch {
 	case applyErr == nil:
 		if err := finishReceipt(ctx, savepoint, msg, applied); err != nil {

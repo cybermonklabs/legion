@@ -67,6 +67,10 @@ A round that finds a tree it does not hold gives its tree locks back at its save
 `issue-rank` comes before `document-room` and `spec-terms`.
 A PATCH that moves an issue's rank takes `issue-rank` after its last owner lock (`openIssueWrite`), then the rooms of the issue's documents when it closes an issue with an open ask, and `spec-terms` when it also moves the issue under a spec root.
 
+`source-value` comes after the owner locks and `issue-rank`, and before `delivery-change-log`.
+Only SQL takes it: an insert of an issue or of a link in its triggers, and a write of a pull request in `lock_unfound_item_sources`, before its first write of a head or a delivery row.
+A write that takes values of several tables takes the keys of issues first and then the addresses, each in the ascending order of its keys.
+
 `document-room` comes before `spec-terms`.
 A version write takes its document's room, and takes its spec root's `spec-terms` only when it carries an approval under that root, as a settlement that carries an approval does.
 With `spec-terms` first, a version write under a spec root would take its root's terms before its room, and one that carries no approval would wait for terms it never reads.

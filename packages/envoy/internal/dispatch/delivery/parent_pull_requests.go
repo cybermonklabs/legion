@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -386,7 +387,7 @@ type parentRowMove struct {
 }
 
 func (r *Reconcile) moveParentRowInTx(ctx context.Context, tx pgx.Tx, row parentRowCandidate) (parentRowMove, error) {
-	if err := LockPullRequestHeadWrites(ctx, tx, []report.ResultPullRequest{
+	if err := lockWrittenPullHeads(ctx, tx, []report.ResultPullRequest{
 		{Repository: row.repo, Number: row.number},
 		{Repository: row.urlRepo, Number: row.number},
 	}); err != nil {
@@ -409,6 +410,9 @@ func (r *Reconcile) moveParentRowInTx(ctx context.Context, tx pgx.Tx, row parent
 		return parentRowMove{}, err
 	}
 	if survivor == "" {
+		if err := lockMovedItemSources(ctx, tx, row.repo, row.urlRepo, row.number); err != nil {
+			return parentRowMove{}, err
+		}
 		if _, err := tx.Exec(ctx, `
 			update pull_request_heads set repo = $3, read_via = $1, task_base_refresh_after = null
 			where repo = $1 and number = $2`,
@@ -446,13 +450,25 @@ const moveCommitReadMark = `
 	select lower($3), number from moved
 	on conflict do nothing`
 
+func lockMovedItemSources(ctx context.Context, tx pgx.Tx, from, to string, number int) error {
+	if _, err := tx.Exec(ctx, `
+		select public.lock_unfound_item_sources(array[$1::text, $2::text], array[$3::bigint, $3::bigint], moved.unfound_issue_keys, moved.cited_addresses)
+		from public.pull_request_item_claims(regexp_replace(lower($1::text), '\.git$', ''), $3::integer) moved`, from, to, number); err != nil {
+		return fmt.Errorf("lock the issues and links that it names: %w", err)
+	}
+	return nil
+}
+
 func rekeyAndDropHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropped, survivingRepo string, number int) ([]model.Event, error) {
-	var moved []model.Event
-	if broker != nil {
-		var err error
-		if moved, err = dropMoveEvents(ctx, tx, broker, dropped, survivingRepo, number); err != nil {
-			return nil, err
-		}
+	if err := lockHeadLinkReadOf(ctx, tx, survivingRepo, number); err != nil {
+		return nil, err
+	}
+	moved, err := dropMoveEvents(ctx, tx, broker, dropped, survivingRepo, number)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockMovedItemSources(ctx, tx, dropped, survivingRepo, number); err != nil {
+		return nil, err
 	}
 	if _, err := tx.Exec(ctx, `select check_states_rekey_former_heads($1, $2, $3)`, dropped, survivingRepo, number); err != nil {
 		return nil, err
@@ -475,16 +491,32 @@ func rekeyAndDropHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, dro
 }
 
 func dropMoveEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropped, survivingRepo string, number int) ([]model.Event, error) {
+	rows, err := tx.Query(ctx, `
+		select issue_key from pull_request_heads
+		where number = $1 and repo in ($2, $3)
+		order by repo collate "C"`, number, dropped, survivingRepo)
+	if err != nil {
+		return nil, err
+	}
+	credited, err := pgx.CollectRows(rows, pgx.RowTo[*string])
+	if err != nil {
+		return nil, err
+	}
+	if err := store.LockOwners(ctx, tx, issueOwners(credited...)...); err != nil {
+		return nil, err
+	}
 	type headRow struct {
 		issue       *string
 		source, url string
 	}
 	found := map[string]headRow{}
+	var again []*string
 	if err := store.ReadLockedRows(ctx, tx, func(row pgx.CollectableRow) error {
 		var repo string
 		var head headRow
 		err := row.Scan(&repo, &head.issue, &head.source, &head.url)
 		found[repo] = head
+		again = append(again, head.issue)
 		return err
 	}, `
 		select repo, issue_key, attribution_source, url from pull_request_heads
@@ -493,16 +525,16 @@ func dropMoveEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropp
 		for no key update`, number, dropped, survivingRepo); err != nil {
 		return nil, err
 	}
+	if !slices.EqualFunc(credited, again, sameText) {
+		return nil, headIssueChanged(survivingRepo, number)
+	}
 	left, leftFound := found[dropped]
 	kept, keptFound := found[survivingRepo]
-	if !leftFound || !keptFound || sameText(left.issue, kept.issue) {
+	if broker == nil || !leftFound || !keptFound || sameText(left.issue, kept.issue) {
 		return nil, nil
 	}
 	moved := attributionMoveEvents(survivingRepo, number, kept.url, left.issue, kept.issue, kept.source,
 		"the head row stored as "+dropped+" was dropped for the one stored as "+survivingRepo)
-	if err := broker.LockOwners(ctx, tx, moved...); err != nil {
-		return nil, err
-	}
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 		for i, event := range moved {
 			if err := broker.QueueAppend(batch, event, func(written model.Event) { moved[i] = written }); err != nil {

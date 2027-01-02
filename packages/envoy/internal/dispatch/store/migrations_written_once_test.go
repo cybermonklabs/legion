@@ -91,6 +91,7 @@ var writtenAgain = map[string]string{
 	"function issue_facts_row_security_stamp":                        "the release that made it stores a name that is no issue without a mark, and a later one marks it",
 	"function issue_blocker_deliveries":                              "the later one gives the same answers with the text of the shared merge walk, and the function only reads",
 	"function issue_filings_row_security_stamp":                      "the release that made it stores a name that is no issue without a mark, and a later one marks it",
+	"function check_states_owe_project":                              "both mark the same issues, and the later one only searches their links first",
 	"function check_results_row_security_propagate":                  "the first one knows check_result_supersessions without its key columns, and would refuse every change of a result's keys if it wrote them",
 	"function check_states_owe_merge_basis":                          "the first one owes no issue whose stored task inputs all attest, and each mark that it gives the later one gives too",
 	"function user_agent_comment_thread_dismissed_clear":             "the first one does the same while no message is mirrored, and the later one stands before the bridge mirrors any",
