@@ -121,6 +121,9 @@ func TestClosedSearchTablesTimes(t *testing.T) {
 			}
 			_ = json.Unmarshal(response.Body.Bytes(), &body)
 			statements := recorder.take()
+			for _, fault := range recorder.takeFaults() {
+				t.Logf("SERVERFAULT reader=%s form=%s error=%q", reader.name, form.name, fault)
+			}
 			kept := closedSearchStatements(statements)
 			t.Logf("REQUEST reader=%s form=%s status=%d route_ms=%.1f results=%d total=%d degraded=%q statements=%d search_table_statements=%d",
 				reader.name, form.name, response.Code, ms(took), len(body.Results), body.Total, body.Degraded, len(statements), len(kept))
@@ -1237,6 +1240,9 @@ type closedTablesRecorder struct {
 	mu       sync.Mutex
 	settings map[*pgx.Conn][]string
 	captured []closedStatement
+	// failed is each statement the server sent that PostgreSQL refused during a request: a route can answer 200
+	// without the part that failed.
+	failed []string
 }
 
 func (r *closedTablesRecorder) record(conn *pgx.Conn, sql string, args []any) {
@@ -1258,7 +1264,26 @@ func (r *closedTablesRecorder) TraceQueryStart(ctx context.Context, conn *pgx.Co
 	return ctx
 }
 
-func (r *closedTablesRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (r *closedTablesRecorder) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	r.fault(data.Err)
+}
+
+func (r *closedTablesRecorder) fault(err error) {
+	if err == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.failed = append(r.failed, sqlStateOf(err))
+}
+
+func (r *closedTablesRecorder) takeFaults() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	taken := r.failed
+	r.failed = nil
+	return taken
+}
 
 func (r *closedTablesRecorder) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
 	return ctx
@@ -1266,6 +1291,7 @@ func (r *closedTablesRecorder) TraceBatchStart(ctx context.Context, _ *pgx.Conn,
 
 func (r *closedTablesRecorder) TraceBatchQuery(_ context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
 	r.record(conn, data.SQL, data.Args)
+	r.fault(data.Err)
 }
 
 func (r *closedTablesRecorder) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
