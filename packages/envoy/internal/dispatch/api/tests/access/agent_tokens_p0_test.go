@@ -3,8 +3,8 @@
 package access_test
 
 import (
+	"errors"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"testing"
 
@@ -17,27 +17,24 @@ import (
 
 func TestSettingsScopeMustBeExplicitAndCannotBeReadOnly(t *testing.T) {
 	t.Parallel()
-	request := httptest.NewRequest(http.MethodPost, apitest.AgentTokensPath, nil)
 	browser := model.Actor{}
-	answer := httptest.NewRecorder()
 	explicit := []string{"settings"}
-	if scopes, ok := access.TokenScopesForTest(answer, request, browser, &explicit); !ok || !slices.Equal(scopes, explicit) {
-		t.Fatalf("explicit settings: %q, accepted=%t, response=%s", scopes, ok, answer.Body.String())
+	if scopes, err := access.TokenScopesForTest(browser, &explicit); err != nil || !slices.Equal(scopes, explicit) {
+		t.Fatalf("explicit settings: %q, error %v", scopes, err)
 	}
 	for _, actor := range []model.Actor{
 		browser,
 		{Act: &model.ActorAct{Scopes: []string{"person", "p0", "settings"}}},
 	} {
-		answer := httptest.NewRecorder()
-		scopes, ok := access.TokenScopesForTest(answer, request, actor, nil)
-		if !ok || slices.Contains(scopes, "settings") || slices.Contains(scopes, "p0") {
-			t.Fatalf("implicit scopes=%q accepted=%t, want neither settings nor p0", scopes, ok)
+		scopes, err := access.TokenScopesForTest(actor, nil)
+		if err != nil || slices.Contains(scopes, "settings") || slices.Contains(scopes, "p0") {
+			t.Fatalf("implicit scopes=%q error %v, want neither settings nor p0", scopes, err)
 		}
 	}
 	readOnly := []string{"read", "settings"}
-	answer = httptest.NewRecorder()
-	if scopes, ok := access.TokenScopesForTest(answer, request, browser, &readOnly); ok || answer.Code != http.StatusBadRequest {
-		t.Fatalf("read with settings: %q accepted=%t status=%d", scopes, ok, answer.Code)
+	var refused *apicode.Refused
+	if scopes, err := access.TokenScopesForTest(browser, &readOnly); !errors.As(err, &refused) || refused.Code != apicode.TokenScopesInput || refused.Code.Status() != http.StatusBadRequest {
+		t.Fatalf("read with settings: %q, error %v, want 400 %s", scopes, err, apicode.TokenScopesInput)
 	}
 }
 
