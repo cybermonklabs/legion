@@ -15,6 +15,7 @@ import { issueCollaborators, plannerAgent } from "../../../__tests__/search-fixt
 import { userOnFakeClock } from "../../../__tests__/user";
 import { api } from "../../../api/client";
 import { relativeTimeLabel } from "../../../components/list/relative-time";
+import { agentsQuery } from "../../refs/agent-registry";
 import { loadDraftParties } from "../../refs/draft-party-reader";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { leftOpenBy, stoppedWriteNote } from "../../writes/keyed-write";
@@ -98,6 +99,7 @@ function drawWithParties() {
   const agents = spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]);
   return {
     agents,
+    client: drawn.client,
     collaborators,
     reads,
     sent,
@@ -123,7 +125,7 @@ beforeAll(async () => {
 });
 
 describe("New thread (R10, R11, R15)", () => {
-  test("New thread opened puts the caret in its box and reads only what the @ picker reads, once it opens", async () => {
+  test("New thread opened puts the caret in its box, offers the issue's agents first, and reads only what the @ picker reads, once it opens", async () => {
     const at = drawWithParties();
     const user = userEvent.setup();
     try {
@@ -140,7 +142,7 @@ describe("New thread (R10, R11, R15)", () => {
         expect(messageField(), "New thread put no caret in its box").toHaveFocus()
       );
       await waitFor(() =>
-        expect(partiesOffered()).toEqual([PLANNER_ROLE, PLANNER_SESSION, STOPPED_ROLE])
+        expect(partiesOffered()).toEqual([STOPPED_ROLE, PLANNER_ROLE, PLANNER_SESSION])
       );
       expect(at.agents).toHaveBeenCalledTimes(1);
       expect(at.reads, "New thread read what the @ picker does not").toEqual([
@@ -179,18 +181,71 @@ describe("New thread (R10, R11, R15)", () => {
     }
   });
 
-  test("Tab from the filter reaches a matching party and Enter chooses it", async () => {
+  test("from the filter Enter chooses the marked party, and one Tab reaches the message box", async () => {
     const at = drawWithParties();
     const user = userEvent.setup();
     try {
       await openNewThread(user);
       const filter = inPanel().getByRole("combobox", { name: THREADS_WORDS.chooser_filter });
       await user.type(filter, "not running");
-      await user.tab();
-      expect(option(STOPPED_ROLE)).toHaveFocus();
       await user.keyboard("{Enter}");
       expect(option(STOPPED_ROLE)).toHaveAttribute("aria-selected", "true");
+      await user.tab();
+      expect(messageField()).toHaveFocus();
     } finally {
+      at.done();
+    }
+  });
+
+  test("the chosen agent that leaves the registry keeps its row and its place, and Send still names it", async () => {
+    const at = drawWithParties();
+    const user = userEvent.setup();
+    const answered = Promise.withResolvers<CommentWithTrees>();
+    const create = spyOn(api, "createComment").mockReturnValue(answered.promise);
+    try {
+      await openNewThread(user);
+      await user.click(option(PLANNER_SESSION) as HTMLElement);
+      at.agents.mockResolvedValue([]);
+      await act(() => at.client.refetchQueries({ queryKey: agentsQuery().queryKey }));
+      expect(at.agents).toHaveBeenCalledTimes(2);
+      expect(partiesOffered(), "a row left or moved").toEqual([
+        STOPPED_ROLE,
+        PLANNER_ROLE,
+        PLANNER_SESSION,
+      ]);
+      expect(option(PLANNER_SESSION)).toHaveAttribute("aria-selected", "true");
+      await user.type(messageField(), WORDS);
+      await user.click(sendButton());
+      expect(create.mock.calls.map((call) => call.slice(0, 2)) as unknown[]).toEqual([
+        [KEY, { body: WORDS, delivery: "steer", mentions: [{ target: PLANNER_SESSION }] }],
+      ]);
+    } finally {
+      await act(async () => answered.resolve(CREATED));
+      create.mockRestore();
+      at.done();
+    }
+  });
+
+  test("the chosen agent that a later read names with Aside alone keeps its row, and Send asks for the Aside that read names", async () => {
+    const at = drawWithParties();
+    const user = userEvent.setup();
+    const answered = Promise.withResolvers<CommentWithTrees>();
+    const create = spyOn(api, "createComment").mockReturnValue(answered.promise);
+    try {
+      await openNewThread(user);
+      await user.click(option(PLANNER_SESSION) as HTMLElement);
+      at.agents.mockResolvedValue([plannerAgent({ capabilities: ["aside"] })]);
+      await act(() => at.client.refetchQueries({ queryKey: agentsQuery().queryKey }));
+      expect(at.agents).toHaveBeenCalledTimes(2);
+      expect(option(PLANNER_SESSION)).toHaveAttribute("aria-selected", "true");
+      await user.type(messageField(), WORDS);
+      await user.click(sendButton());
+      expect(create.mock.calls.map((call) => call.slice(0, 2)) as unknown[]).toEqual([
+        [KEY, { body: WORDS, delivery: "aside", mentions: [{ target: PLANNER_SESSION }] }],
+      ]);
+    } finally {
+      await act(async () => answered.resolve(CREATED));
+      create.mockRestore();
       at.done();
     }
   });

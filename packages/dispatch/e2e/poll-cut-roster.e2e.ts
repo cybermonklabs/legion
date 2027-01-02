@@ -219,13 +219,13 @@ test("a page reads the states of the sessions it draws: a heartbeat, a join and 
     const options = newThreadPanel(page)
       .getByRole("listbox", { exact: true, name: CHOOSER })
       .getByRole("option");
-    const expected = [joining, reviewer, builder];
+    const expected = [reviewer, builder, joining];
     await expect(options).toHaveCount(expected.length);
     expect(
       await options.evaluateAll((all) =>
         all.map((option) => option.getAttribute("data-thread-party"))
       ),
-      "step 6: the sessions New thread offers, in their order"
+      "step 6: the sessions New thread offers, the issue's writers first, each group by its heartbeat"
     ).toEqual(expected.map((one) => `session:${one.session_id}`));
     for (const [index, one] of expected.entries()) {
       await expect(options.nth(index), `step 6: ${one.title} with its seen time`).toHaveText(

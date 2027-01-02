@@ -760,7 +760,6 @@ function PaletteContents({
           className="max-h-[60vh] min-h-20 flex-1 overflow-y-auto"
           grouped
           id="search-results"
-          onMouseDown={(event) => event.preventDefault()}
           ref={listRef}
         >
           {commandSections.map((section) => (

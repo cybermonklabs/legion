@@ -1,23 +1,11 @@
-import type { CommentWithTrees, MessageDeliveryMode } from "@legion/contracts";
-import { Listbox, ListboxOption, PaletteScope, useListbox } from "@legion/design/ui";
-import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useId, useMemo, useState } from "react";
-import { issueCollaboratorsQuery } from "../../api/queries";
-import { SearchBox } from "../../components/SearchBox";
-import { pageInkText, pageMutedText } from "../../theme/shell-classes";
-import { plainDelivery } from "../conversation/delivery";
+import type { CommentWithTrees } from "@legion/contracts";
+import { type ReactNode, useMemo, useState } from "react";
+import { AgentRecipientList, useAgentChoices } from "../agents/AgentRecipientList";
 import { useCachedAgentText } from "../refs/AgentName";
 import { useAgentRows } from "../refs/agent-registry";
-import { type MentionOption, mentionOptions, stoppedRoleOptions } from "../refs/party-options";
-import { DetailAndSeen } from "../refs/RefPickerList";
-import { EVENT_FRESH } from "../refs/reference-queries";
+import { mentionOptions } from "../refs/party-options";
 import { MessageBox } from "./MessageBox";
 import { MESSAGE_WORDS } from "./message-words";
-
-interface Party {
-  readonly option: MentionOption;
-  readonly delivery: MessageDeliveryMode;
-}
 
 export function NewMessageThread({
   issueKey,
@@ -28,95 +16,22 @@ export function NewMessageThread({
 }): ReactNode {
   const text = useCachedAgentText();
   const live = useAgentRows();
-  const collaborators = useQuery({ ...issueCollaboratorsQuery(issueKey), ...EVENT_FRESH });
+  const choices = useAgentChoices(issueKey);
   const [chosen, setChosen] = useState<string>();
-  const listId = useId();
-  const settled = !live.isPending && !collaborators.isPending;
   const options = useMemo(() => mentionOptions(live.agents, text), [live.agents, text]);
-  const parties = useMemo((): ReadonlyMap<string, Party> => {
-    if (!settled) return new Map();
-    const stopped = live.current
-      ? stoppedRoleOptions(live.agents, collaborators.data?.agents ?? [], text)
-      : [];
-    const listed: readonly Party[] = [
-      ...options.map((option) => ({ delivery: plainDelivery([option.capabilities]), option })),
-      ...stopped.map((option) => ({ delivery: "aside" as const, option })),
-    ];
-    return new Map(listed.map((one) => [one.option.target, one]));
-  }, [collaborators.data, live.agents, live.current, options, settled, text]);
-  const party = chosen === undefined ? undefined : parties.get(chosen);
-  const list = useListbox({
-    id: listId,
-    labelOf: (target) => {
-      const option = parties.get(target)?.option;
-      return option === undefined ? target : `${option.title}\n${option.detail}`;
-    },
-    normalize: (words) => words.toLocaleLowerCase(),
-    onMark: (target) =>
-      document.getElementById(list.rowId(target))?.scrollIntoView({ block: "nearest" }),
-    onPick: setChosen,
-    options: [...parties.keys()],
-    startOn: null,
-  });
+  const party = chosen === undefined ? undefined : choices?.parties.get(chosen);
 
   return (
     <div className="flex min-w-0 flex-col gap-3" data-new-thread="">
-      <div className="flex min-w-0 flex-col gap-2">
-        <span
-          className={`text-sm font-medium ${pageInkText}`}
-          id={`${listId}-name`}
-          data-page-chrome=""
-        >
-          {MESSAGE_WORDS.agent}
-        </span>
-        <SearchBox
-          combobox={{
-            activeId: list.activeId,
-            controls: list.optionsId,
-            expanded: true,
-          }}
-          label={MESSAGE_WORDS.agent_filter}
-          maxLength={null}
-          onBlur={() => list.setActive(null)}
-          onChange={list.search}
-          onKeyDown={list.keys}
-          placeholder={MESSAGE_WORDS.agent_filter}
-          size="compact"
-          value={list.query}
-        />
-        <PaletteScope name="page">
-          <Listbox
-            aria-labelledby={`${listId}-name`}
-            className="max-h-72 min-w-0 scroll-p-1 overflow-y-auto p-1"
-            id={list.optionsId}
-          >
-            {list.visible.map((target) => {
-              const option = parties.get(target)?.option;
-              if (option === undefined) return null;
-              return (
-                <ListboxOption
-                  active={option.target === list.active}
-                  data-thread-party={option.target}
-                  id={list.rowId(option.target)}
-                  key={option.target}
-                  mark="check"
-                  onClick={() => setChosen(option.target)}
-                  selected={option.target === chosen}
-                >
-                  <span className="flex min-w-0 flex-col [overflow-wrap:anywhere]">
-                    <span className="font-medium" data-author-text="">
-                      {option.title}
-                    </span>
-                    <span className={`text-xs ${pageMutedText}`} data-author-text="">
-                      <DetailAndSeen detail={option.detail} seen={option.lastSeen} />
-                    </span>
-                  </span>
-                </ListboxOption>
-              );
-            })}
-          </Listbox>
-        </PaletteScope>
-      </div>
+      <AgentRecipientList
+        choice={{
+          choices,
+          chosen,
+          filterLabel: MESSAGE_WORDS.agent_filter,
+          label: MESSAGE_WORDS.agent,
+          onChoose: setChosen,
+        }}
+      />
       <div data-thread-box="new">
         <MessageBox
           options={live.current ? options : []}
