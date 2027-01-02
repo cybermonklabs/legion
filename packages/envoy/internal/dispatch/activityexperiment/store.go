@@ -49,7 +49,7 @@ func (s telemetryStore) ExperimentHours(ctx context.Context, scope activity.Scop
 	}
 	for i, row := range read.Rows {
 		hour := activity.ExperimentHour{Host: row.Host, SessionID: row.SessionID, WorkerRole: row.WorkerRole,
-			AgentName: row.AgentName, ParentSession: row.ParentSession, Hour: milli(row.HourMs)}
+			AgentName: row.AgentName, ParentSession: row.ParentSession, RootSession: row.RootSession, Hour: milli(row.HourMs)}
 		for _, run := range row.Runs {
 			hour.Runs = append(hour.Runs, activity.ExperimentRun{State: run.State, Start: milli(run.StartMs), End: milli(run.EndMs)})
 		}

@@ -250,7 +250,7 @@ func checkRows(rows []activity.ExperimentHour) error {
 		host, id string
 		hour     time.Time
 	}
-	type who struct{ role, agent, parent string }
+	type who struct{ role, agent, parent, root string }
 	seen := map[key]bool{}
 	named := map[[2]string]who{}
 	for _, row := range rows {
@@ -259,7 +259,7 @@ func checkRows(rows []activity.ExperimentHour) error {
 			return fmt.Errorf("the store gives session %s the hour %s twice", row.SessionID, stamp(row.Hour))
 		}
 		seen[k] = true
-		w := who{row.WorkerRole, row.AgentName, row.ParentSession}
+		w := who{row.WorkerRole, row.AgentName, row.ParentSession, row.RootSession}
 		if before, ok := named[[2]string{row.Host, row.SessionID}]; ok && before != w {
 			return fmt.Errorf("the store gives session %s two roles or two parents", row.SessionID)
 		}

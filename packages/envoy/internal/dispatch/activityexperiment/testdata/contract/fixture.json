@@ -168,6 +168,7 @@
       "experiment": "beta-01",
       "role": "implementer",
       "agent": "",
+      "root": "s4",
       "runs": [
         ["model", 1798761600000, 1798763400000],
         ["tool_work", 1798763400000, 1798765200000],
@@ -184,6 +185,7 @@
       "role": "implementer",
       "agent": "task",
       "parent": "s4",
+      "root": "s4",
       "runs": [
         ["model", 1798765800000, 1798766400000],
         ["tool_work", 1798766400000, 1798767600000]

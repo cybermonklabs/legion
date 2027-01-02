@@ -122,13 +122,13 @@ func (s source) readThrough(w activity.Window, n *activity.ExperimentNumbers) {
 	}
 }
 
-func parented(sessions []*session) bool {
-	for _, s := range sessions {
-		if s.parent != "" {
-			return true
+func placed(inside []*inWindow) bool {
+	for _, in := range inside {
+		if in.session.place == "" {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 func (s source) dataTo() *time.Time {
@@ -143,9 +143,25 @@ func (s source) dataTo() *time.Time {
 }
 
 type session struct {
-	role   string
-	parent string
-	hours  []activity.ExperimentHour
+	role  string
+	place string
+	hours []activity.ExperimentHour
+}
+
+const (
+	placeRoot     = "root"
+	placeSubagent = "subagent"
+)
+
+func placeOf(row activity.ExperimentHour) string {
+	switch {
+	case row.ParentSession != "", row.RootSession != "" && row.RootSession != row.SessionID:
+		return placeSubagent
+	case row.RootSession == row.SessionID:
+		return placeRoot
+	default:
+		return ""
+	}
 }
 
 func sessionsOf(rows []activity.ExperimentHour) []*session {
@@ -160,7 +176,7 @@ func sessionsOf(rows []activity.ExperimentHour) []*session {
 			if role == "" {
 				role = row.AgentName
 			}
-			s = &session{role: role, parent: row.ParentSession}
+			s = &session{role: role, place: placeOf(row)}
 			seen[k] = s
 			out = append(out, s)
 		}
@@ -366,13 +382,12 @@ func (s source) numbers(w activity.Window) activity.ExperimentNumbers {
 		return n
 	}
 	var inside []*inWindow
-	all := sessionsOf(s.hours.Rows)
-	for _, sess := range all {
+	for _, sess := range sessionsOf(s.hours.Rows) {
 		if in := sess.in(w); in != nil {
 			inside = append(inside, in)
 		}
 	}
-	counted := parented(all)
+	counted := placed(inside)
 	n := activity.ExperimentNumbers{
 		Coverage:         coverageListed,
 		Sessions:         &activity.SessionCounts{SubagentsUnknown: noParent()},
@@ -409,7 +424,7 @@ func (s source) numbers(w activity.Window) activity.ExperimentNumbers {
 		role.row.Sessions++
 		switch {
 		case !counted:
-		case in.session.parent != "":
+		case in.session.place == placeSubagent:
 			*n.Sessions.Subagents++
 			*role.row.Subagents++
 		default:
@@ -504,7 +519,7 @@ func (s source) numbers(w activity.Window) activity.ExperimentNumbers {
 
 func noParent() *activity.Unknown {
 	return activity.NewUnknown(reasonNoParent,
-		"The store records no parent for any session of the experiment in the read hours, so the sessions are not split into root sessions and subagents.")
+		"The store does not know the parent of every session in the window, so the sessions are not split into root sessions and subagents.")
 }
 
 func (s source) unknownNumbers(w activity.Window, u *activity.Unknown) activity.ExperimentNumbers {

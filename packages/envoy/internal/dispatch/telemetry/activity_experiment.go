@@ -23,14 +23,16 @@ type ActivityExperimentHours struct {
 
 // ActivityExperimentHour is one hour of one span session of an experiment: the session's host and
 // ID, the role of its issue worker, its agent name (empty for a root session), the session that
-// started it (empty for a root session or when the store records none), the hour's start, and the
-// pieces of the hour, each time in milliseconds of the Unix epoch.
+// started it (empty for a root session or when the store does not know it), the root session of its
+// tree (the session itself for a root session, empty when the store does not know it), the hour's
+// start, and the pieces of the hour, each time in milliseconds of the Unix epoch.
 type ActivityExperimentHour struct {
 	Host          string
 	SessionID     string
 	WorkerRole    string
 	AgentName     string
 	ParentSession string
+	RootSession   string
 	HourMs        int64
 	Runs          []ActivityRun
 	Actions       []ActivityAction
@@ -122,6 +124,7 @@ func (r *Reader) ActivityExperimentHours(ctx context.Context, scope Scope, exper
 		WorkerRole string  `json:"worker_role"`
 		AgentName  string  `json:"agent_name"`
 		Parent     string  `json:"parent_session"`
+		Root       string  `json:"root_session"`
 		HourMs     int64   `json:"hour_ms"`
 		Runs       []tuple `json:"runs"`
 		Actions    []tuple `json:"actions"`
@@ -132,7 +135,7 @@ func (r *Reader) ActivityExperimentHours(ctx context.Context, scope Scope, exper
 	}
 	view := "events.activity_experiment_hours_public"
 	rows, err := query[row](ctx, r, view,
-		"SELECT host, session_id, worker_role, agent_name, parent_session, hour_ms, runs, actions, costs, data_from_ms, data_to_ms, experiment_visible\nFROM "+
+		"SELECT host, session_id, worker_role, agent_name, parent_session, root_session, hour_ms, runs, actions, costs, data_from_ms, data_to_ms, experiment_visible\nFROM "+
 			view+"(experiment = "+quote(experiment)+", issues = ["+strings.Join(keys, ", ")+"], projects = ["+strings.Join(projects, ", ")+
 			"], since = "+quote(storeTime(since))+
 			", until = "+quote(storeTime(until))+")\nORDER BY session_id, host, hour_ms")
@@ -151,7 +154,7 @@ func (r *Reader) ActivityExperimentHours(ctx context.Context, scope Scope, exper
 			continue
 		}
 		hour := ActivityExperimentHour{Host: row.Host, SessionID: row.SessionID, WorkerRole: row.WorkerRole,
-			AgentName: row.AgentName, ParentSession: row.Parent, HourMs: row.HourMs}
+			AgentName: row.AgentName, ParentSession: row.Parent, RootSession: row.Root, HourMs: row.HourMs}
 		for _, t := range row.Runs {
 			var run ActivityRun
 			if err := t.decode(&run.State, &run.StartMs, &run.EndMs); err != nil {

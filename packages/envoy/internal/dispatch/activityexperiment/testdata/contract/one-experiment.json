@@ -18,7 +18,7 @@
               "subagents": null,
               "subagents_unknown": {
                 "reason": "no_session_parent",
-                "detail": "The store records no parent for any session of the experiment in the read hours, so the sessions are not split into root sessions and subagents."
+                "detail": "The store does not know the parent of every session in the window, so the sessions are not split into root sessions and subagents."
               }
             },
             "sessions_unknown": null,
@@ -116,7 +116,7 @@
                 "subagents": null,
                 "subagents_unknown": {
                   "reason": "no_session_parent",
-                  "detail": "The store records no parent for any session of the experiment in the read hours, so the sessions are not split into root sessions and subagents."
+                  "detail": "The store does not know the parent of every session in the window, so the sessions are not split into root sessions and subagents."
                 },
                 "open_ms": 10800000,
                 "states": {
@@ -149,7 +149,7 @@
                 "subagents": null,
                 "subagents_unknown": {
                   "reason": "no_session_parent",
-                  "detail": "The store records no parent for any session of the experiment in the read hours, so the sessions are not split into root sessions and subagents."
+                  "detail": "The store does not know the parent of every session in the window, so the sessions are not split into root sessions and subagents."
                 },
                 "open_ms": 10800000,
                 "states": {

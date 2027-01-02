@@ -78,8 +78,9 @@ type ExperimentNumbers struct {
 }
 
 // SessionCounts counts the sessions with agent time or a model call in the window: Named the root
-// sessions and Subagents the sessions another session started. While the store records no parent
-// for any session of the experiment, both are null beside SubagentsUnknown.
+// sessions and Subagents the sessions another session started. While the store does not place
+// every session in the window as a root session or the subagent of another, both are null beside
+// SubagentsUnknown.
 type SessionCounts struct {
 	Total            int      `json:"total"`
 	Named            *int     `json:"named"`
@@ -331,15 +332,17 @@ type ExperimentHours struct {
 
 // ExperimentHour is one hour row of a session: its host and ID, the role of its issue worker, the
 // agent name of a subagent (empty for a root session), the session that started it (empty for a
-// root session, and for every session while the store records no parent), the hour's start, and
-// the pieces of the hour: each run of one state, each piece of a tool call, and each model call
-// that started in the hour.
+// root session, and when the store does not know it), the root session of its tree (the session
+// itself for a root session, empty when the store does not know it), the hour's start, and the
+// pieces of the hour: each run of one state, each piece of a tool call, and each model call that
+// started in the hour.
 type ExperimentHour struct {
 	Host          string
 	SessionID     string
 	WorkerRole    string
 	AgentName     string
 	ParentSession string
+	RootSession   string
 	Hour          time.Time
 	Runs          []ExperimentRun
 	Actions       []ExperimentAction

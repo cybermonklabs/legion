@@ -96,6 +96,7 @@ type fixtureSession struct {
 	Role       string               `json:"role"`
 	Agent      string               `json:"agent"`
 	Parent     string               `json:"parent"`
+	Root       string               `json:"root"`
 	Runs       [][3]json.RawMessage `json:"runs"`
 	Actions    [][3]json.RawMessage `json:"actions"`
 	Calls      [][2]json.RawMessage `json:"calls"`
@@ -136,7 +137,7 @@ func sliced(t *testing.T, s fixtureSession) []activity.ExperimentHour {
 	at := func(h time.Time) *activity.ExperimentHour {
 		if hours[h] == nil {
 			hours[h] = &activity.ExperimentHour{Host: "experiment-pods", SessionID: s.ID, WorkerRole: s.Role,
-				AgentName: s.Agent, ParentSession: s.Parent, Hour: h}
+				AgentName: s.Agent, ParentSession: s.Parent, RootSession: s.Root, Hour: h}
 		}
 		return hours[h]
 	}
@@ -678,11 +679,15 @@ func TestSubagentsAreCountedOnlyWhenTheStoreGivesParents(t *testing.T) {
 		}
 		return *page.Items[0].Experiment.Numbers
 	}
-	n := read(func(h *activity.ExperimentHour) {
-		if h.SessionID == "s2" {
-			h.ParentSession = "s1"
+	placed := func(h *activity.ExperimentHour) {
+		switch h.SessionID {
+		case "s2":
+			h.ParentSession, h.RootSession = "s1", "s1"
+		default:
+			h.RootSession = h.SessionID
 		}
-	})
+	}
+	n := read(placed)
 	if s := n.Sessions; s == nil || s.Total != 3 || s.Named == nil || *s.Named != 2 || s.Subagents == nil || *s.Subagents != 1 ||
 		s.SubagentsUnknown != nil {
 		t.Errorf("s2 started by s1: sessions %+v, want 3 with 2 root sessions and 1 subagent", s)
@@ -694,6 +699,25 @@ func TestSubagentsAreCountedOnlyWhenTheStoreGivesParents(t *testing.T) {
 			t.Errorf("role %s: %v root sessions and %v subagents beside %+v, want %d and %d", role.Role, role.Named,
 				role.Subagents, role.SubagentsUnknown, w[0], w[1])
 		}
+	}
+
+	n = read(func(h *activity.ExperimentHour) {
+		if placed(h); h.SessionID == "s3" {
+			h.RootSession = ""
+		}
+	})
+	if s := n.Sessions; s == nil || s.Total != 3 || s.Named != nil || s.Subagents != nil || s.SubagentsUnknown == nil ||
+		s.SubagentsUnknown.Reason != reasonNoParent {
+		t.Errorf("s3's parent not known: sessions %+v, want 3 with both counts null beside no_session_parent", s)
+	}
+
+	n = read(func(h *activity.ExperimentHour) {
+		if placed(h); h.SessionID == "s3" {
+			h.RootSession = "s1"
+		}
+	})
+	if s := n.Sessions; s == nil || s.Named == nil || *s.Named != 1 || s.Subagents == nil || *s.Subagents != 2 {
+		t.Errorf("s3 of the tree of s1, its parent not known: sessions %+v, want 1 root session and 2 subagents", s)
 	}
 
 	n = read(nil)
@@ -708,12 +732,21 @@ func TestSubagentsAreCountedOnlyWhenTheStoreGivesParents(t *testing.T) {
 	}
 
 	n = read(func(h *activity.ExperimentHour) {
-		if h.SessionID == "s1" && h.Hour.Equal(fix.Now.Add(-5*hour)) {
+		if placed(h); h.SessionID == "s1" && h.Hour.Equal(fix.Now.Add(-5*hour)) {
 			h.ParentSession = "s3"
 		}
 	})
 	if n.SessionsUnknown == nil || n.SessionsUnknown.Reason != activity.ReasonStoreRefused {
 		t.Errorf("s1 with a parent in one hour only: sessions %+v beside %+v, want store_refused", n.Sessions, n.SessionsUnknown)
+	}
+
+	n = read(func(h *activity.ExperimentHour) {
+		if placed(h); h.SessionID == "s1" && h.Hour.Equal(fix.Now.Add(-5*hour)) {
+			h.RootSession = ""
+		}
+	})
+	if n.SessionsUnknown == nil || n.SessionsUnknown.Reason != activity.ReasonStoreRefused {
+		t.Errorf("s1 its own root in one hour only: sessions %+v beside %+v, want store_refused", n.Sessions, n.SessionsUnknown)
 	}
 }
 
@@ -758,10 +791,10 @@ func TestTheTelemetryStoreKeepsEachColumnOfTheView(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		statement = string(body) + r.URL.Query().Get("query")
-		fmt.Fprintln(w, `{"host":"","session_id":"","worker_role":"","agent_name":"","parent_session":"","hour_ms":0,"runs":[],`+
+		fmt.Fprintln(w, `{"host":"","session_id":"","worker_role":"","agent_name":"","parent_session":"","root_session":"","hour_ms":0,"runs":[],`+
 			`"actions":[],"costs":[],"data_from_ms":1798761600000,"data_to_ms":1798855000000,"experiment_visible":true}`)
 		fmt.Fprintln(w, `{"host":"legion-exp","session_id":"t1","worker_role":"implementer","agent_name":"task","parent_session":"r1",`+
-			`"hour_ms":1798851600000,"runs":[["tool_work",1798851600000,1798852200000]],"actions":[["git",1798851600000,1798851700000,1]],`+
+			`"root_session":"r1","hour_ms":1798851600000,"runs":[["tool_work",1798851600000,1798852200000]],"actions":[["git",1798851600000,1798851700000,1]],`+
 			`"costs":[[1798851600000,1.5,0],[1798851650000,0,1]],"data_from_ms":1798761600000,"data_to_ms":1798855000000,"experiment_visible":true}`)
 	}))
 	t.Cleanup(server.Close)
@@ -774,14 +807,14 @@ func TestTheTelemetryStoreKeepsEachColumnOfTheView(t *testing.T) {
 	}
 	want := activity.ExperimentHours{DataFrom: new(at(1798761600000)), DataTo: new(at(1798855000000)), ExperimentVisible: true,
 		Rows: []activity.ExperimentHour{{Host: "legion-exp", SessionID: "t1", WorkerRole: "implementer", AgentName: "task",
-			ParentSession: "r1", Hour: at(1798851600000),
+			ParentSession: "r1", RootSession: "r1", Hour: at(1798851600000),
 			Runs:    []activity.ExperimentRun{{State: "tool_work", Start: at(1798851600000), End: at(1798852200000)}},
 			Actions: []activity.ExperimentAction{{Class: "git", Start: at(1798851600000), End: at(1798851700000), Begins: true}},
 			Calls:   []activity.ExperimentCall{{At: at(1798851600000), USD: 1.5}, {At: at(1798851650000), Unpriced: true}}}}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the store gives\n%+v\nwant\n%+v", got, want)
 	}
-	if !strings.Contains(statement, "parent_session") {
-		t.Errorf("the statement %q does not ask for parent_session", statement)
+	if !strings.Contains(statement, "parent_session") || !strings.Contains(statement, "root_session") {
+		t.Errorf("the statement %q does not ask for parent_session and root_session", statement)
 	}
 }
