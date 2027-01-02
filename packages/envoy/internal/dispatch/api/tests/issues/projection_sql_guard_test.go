@@ -983,8 +983,9 @@ func TestSQLProjectionGuardKnowsTheTextsOfTheRequestRoles(t *testing.T) {
 }
 
 // TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone: both files of the item vector alter each table that
-// the catalog names meaning_vectors_p_ and a project's key, and no tuple projects such a table. The guard can't read the
-// catalog, so it holds each file to the text that was read. One more text stands here, since a baseline takes each file away.
+// the catalog names meaning_vectors_p_ and a project's key, and the two search files run a select that they build over
+// search_items. The guard can't read such a statement, so it holds each file to the text that was read. One more text
+// stands here, since a baseline takes each file away.
 func TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone(t *testing.T) {
 	t.Parallel()
 	const standing, fromTheCatalog = "a text that stands here", `do $$
