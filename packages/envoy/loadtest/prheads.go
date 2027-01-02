@@ -10,6 +10,7 @@ import (
 	"maps"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -65,12 +66,53 @@ const seedHeadsColumnQuery = `
 		exists (select 1 from information_schema.columns
 			where table_schema = 'public' and table_name = 'pull_request_heads' and column_name = 'read_inputs_digest')`
 
-// placeSeedIssues gives each issue of a seed's copy that names no repository the one its head is in.
-// A seed names none, and Dispatch credits a pull request to an issue its title names only where
-// that issue's repository is the pull request's own.
+// placeSeedIssues gives each issue of a seed's copy the repository its head is in, where the issue
+// names none or names the seed's own. Dispatch credits a pull request to an issue its title names only
+// where that issue's repository is the pull request's own. The GitHub fake serves the heads'
+// repositories alone, and Dispatch asks again every few minutes about one it cannot read.
 func placeSeedIssues(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `update issues i set repo = h.repo from pull_request_heads h where h.issue_key = i.key and i.repo is null`); err != nil {
+	if _, err := tx.Exec(ctx, `update issues i set repo = h.repo from pull_request_heads h
+		where h.issue_key = i.key and (i.repo is null or i.repo = $1)`, seedDeployRepo); err != nil {
 		return fmt.Errorf("give each issue of the seed its head's repository: %w", err)
+	}
+	return nil
+}
+
+// storeSeedAnswers writes what Dispatch keeps of GitHub's answers about the commits that the results of
+// a seed's copy name: no pull request is headed at one, and the commit of a live check's result is on the
+// default branch, before the merge of its issue's pull request, as the GitHub fake answers. A copy of
+// production brings these rows (copyRules). A seed has none, since no server with a GitHub App read its
+// results, so a run's first read of each issue's results would ask what production asked on an earlier day.
+func storeSeedAnswers(ctx context.Context, tx pgx.Tx, now time.Time) error {
+	rows, err := tx.Query(ctx, `select i.repo, r.commit_sha, bool_or(r.check_subject = 'production'),
+			coalesce(array_agg(distinct h.number) filter (where r.check_subject = 'production' and h.number is not null), '{}')
+		from check_results r join issues i on i.key = r.check_issue_key
+		left join pull_request_heads h on h.issue_key = i.key and h.repo = i.repo and h.state = 'merged'
+		where i.repo is not null group by i.repo, r.commit_sha`)
+	if err != nil {
+		return fmt.Errorf("read the commits of the seed's results: %w", err)
+	}
+	var answers pgx.Batch
+	var repo, sha string
+	var live bool
+	var merged []int
+	if _, err := pgx.ForEachRow(rows, []any{&repo, &sha, &live, &merged}, func() error {
+		answers.Queue(`insert into commit_pull_reads (repo, sha, not_before, answered) values ($1, $2, $3, true)
+			on conflict (repo, sha) do update set not_before = excluded.not_before, answered = true`, repo, sha, delivery.CommitPullHeldUntil(sha, now))
+		if live {
+			answers.Queue(`insert into branch_commits (repo, branch, sha, on_branch, checked_at) values (lower($1), $2, $3, true, $4)
+				on conflict do nothing`, repo, webhookBase, sha, now)
+		}
+		for _, number := range merged {
+			answers.Queue(`insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at) values (lower($1), $2, $3, false, $4)
+				on conflict do nothing`, repo, sha, githubfake.MergeCommitSHA(repo, number), now)
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("read the commits of the seed's results: %w", err)
+	}
+	if err := tx.SendBatch(ctx, &answers).Close(); err != nil {
+		return fmt.Errorf("write GitHub's answers about the commits of the seed's results: %w", err)
 	}
 	return nil
 }
@@ -421,7 +463,8 @@ func runPRHeads(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "seeded already is listed and not written again. On the copy of a seed (copy.json's source), which")
 		_, _ = fmt.Fprintln(fs.Output(), "holds no head since no GitHub intake ran on it, it first writes one head for each clone issue in the")
 		_, _ = fmt.Fprintln(fs.Output(), "-seed-repos in turn, six of each ten open, three merged and one closed,")
-		_, _ = fmt.Fprintln(fs.Output(), "and gives each of its issues that names no repository the one its head is in.")
+		_, _ = fmt.Fprintln(fs.Output(), "gives each of its issues the repository its head is in, and stores GitHub's answers about each")
+		_, _ = fmt.Fprintln(fs.Output(), "commit that a result of the seed names, as a copy of production holds them.")
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -492,6 +535,9 @@ func runPRHeads(args []string) error {
 	}
 	if seedCopy {
 		if err := placeSeedIssues(ctx, tx); err != nil {
+			return err
+		}
+		if err := storeSeedAnswers(ctx, tx, time.Now()); err != nil {
 			return err
 		}
 	}
