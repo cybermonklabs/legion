@@ -7,14 +7,7 @@ try {
     DISPATCH_URL: origin,
     DISPATCH_TOKEN_BROKER: broker,
   } = process.env;
-  if (
-    !session ||
-    !origin ||
-    broker !== "1" ||
-    !project ||
-    !title ||
-    path !== "/api/v2/issues"
-  ) {
+  if (!session || !origin || broker !== "1" || !project || !title || path !== "/api/v2/issues") {
     throw new Error("invalid probe inputs");
   }
   const made = await brokerTokenClient(process.env, session);
