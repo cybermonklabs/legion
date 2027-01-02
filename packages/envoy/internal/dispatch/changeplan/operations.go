@@ -20,6 +20,8 @@ const (
 	nothingMargin = 1.5
 	nearEven      = 1.3
 	secondOffer   = 0.25
+	lineFloor     = 0.25
+	nothingSure   = 0.9
 	groupFloor    = 0.1
 	groupsWeighed = 3
 	routeFloor    = 0.4
@@ -70,7 +72,18 @@ const changeQuestion = "Count the changes in Dispatch that `request` asks the as
 
 const fewerChanges = "None: `request` asks for fewer than %d changes."
 
-func chooseWrites(ctx context.Context, source Source, request Request, catalogue goingapi.Catalogue) ([]string, []string, func(held func(string) bool) string, error) {
+const furtherWrite = "Does `request`, typed by a person in Dispatch's command bar on `page`, ask for a write besides the ones " +
+	"in `chosen`? A write changes or posts something: it changes an issue or a document, or sends a message, a comment, an ask " +
+	"or a review to somebody. Words that ask to be told or shown something, a reason, and a remark about a person are not writes."
+
+const leftPart = "Left out: a part of your request. Say so if you want it too."
+
+const furtherID = "further"
+
+var furtherOptions = json.RawMessage(`{"yes":"It asks for a write that none of ` + "`chosen`" + ` makes.","no":"` + "`chosen`" +
+	` makes every write it asks for."}`)
+
+func chooseWrites(ctx context.Context, source Source, request Request, catalogue goingapi.Catalogue) ([]string, []string, furtherChange, error) {
 	c, err := newChooser(ctx, source, request, catalogue)
 	if err != nil || len(c.writes) == 0 {
 		return nil, nil, nothingFurther, err
@@ -88,21 +101,25 @@ func newChooser(ctx context.Context, source decider, request Request, catalogue 
 	words, _, _ := request.whole()
 	page := request.Page
 	state, err := json.Marshal(map[string]string{"request": words, "page": page.Words()})
-	return chooser{ctx: ctx, source: source, state: state, catalogue: catalogue, writes: writes}, err
+	return chooser{ctx: ctx, source: source, state: state, words: words, page: page.Words(), catalogue: catalogue, writes: writes}, err
 }
 
 type chooser struct {
 	ctx       context.Context
 	source    decider
 	state     json.RawMessage
+	words     string
+	page      string
 	catalogue goingapi.Catalogue
 	writes    []goingapi.Operation
 	groups    map[string][]goingapi.Operation
 }
 
-func nothingFurther(func(string) bool) string { return "" }
+type furtherChange func(held func(string) bool) (question, line string)
 
-func (c chooser) choose() ([]string, []string, func(held func(string) bool) string, error) {
+func nothingFurther(func(string) bool) (string, string) { return "", "" }
+
+func (c chooser) choose() ([]string, []string, furtherChange, error) {
 	found, err := c.decide(map[string]agentloop.Question{
 		"route": c.choice(c.options(nil, none, writesNothing), "%s%sWhich write in Dispatch does `request` ask the assistant to make? When it asks for several writes, choose the first.", askedOn, writeRules),
 	})
@@ -118,7 +135,12 @@ func (c chooser) choose() ([]string, []string, func(held func(string) bool) stri
 	for number := 2; number <= maxWrites; number++ {
 		questions[changeID(number)] = c.choice(c.options(changes, none, fmt.Sprintf(fewerChanges, number)), "%s%s"+changeQuestion, askedOn, writeRules, c.listed(changes), number)
 	}
-	later, err := c.decide(questions)
+	questions[furtherID] = agentloop.Question{Type: "choice", Instructions: furtherWrite, Criteria: furtherOptions}
+	state, err := c.chosenState(changes)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	later, err := decided(c.ctx, c.source, state, questions, furtherID)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -130,13 +152,25 @@ func (c chooser) choose() ([]string, []string, func(held func(string) bool) stri
 			unpicked = append(unpicked, number)
 		}
 	}
-	further := func(held func(string) bool) string {
+	further := func(held func(string) bool) (string, string) {
 		for _, number := range unpicked {
 			if question := c.nearEven(later[changeID(number)], changes, held); question != "" {
-				return question
+				return question, ""
 			}
 		}
-		return ""
+		answer, answered := later[furtherID]
+		if len(changes) > 1 {
+			answer, answered = c.besides(changes)
+		}
+		share, shared := yesShare(answer)
+		nothing := 0.0
+		if len(unpicked) != 0 {
+			nothing = later[changeID(unpicked[0])].Probabilities[none]
+		}
+		if answered && shared && share < lineFloor || nothing >= nothingSure {
+			return "", ""
+		}
+		return "", leftPart
 	}
 	kept, folded, err := c.beyondAsked(c.named(changes))
 	return kept, folded, further, err
@@ -170,6 +204,51 @@ func (c chooser) nearEven(answer agentloop.Decision, changes []string, held func
 }
 
 func changeID(number int) string { return fmt.Sprintf("change:%d", number) }
+
+func (c chooser) chosenState(changes []string) (json.RawMessage, error) {
+	options := c.options(nil, none, "")
+	heads := make([]string, 0, len(changes))
+	for _, name := range changes {
+		head := options[name]
+		if end := strings.Index(head, ". "); end >= 0 {
+			head = head[:end]
+		}
+		heads = append(heads, strings.TrimSuffix(head, "."))
+	}
+	return json.Marshal(struct {
+		Page    string   `json:"page"`
+		Request string   `json:"request"`
+		Chosen  []string `json:"chosen"`
+	}{c.page, c.words, heads})
+}
+
+func (c chooser) besides(changes []string) (agentloop.Decision, bool) {
+	state, err := c.chosenState(changes)
+	if err != nil {
+		return agentloop.Decision{}, false
+	}
+	found, err := decided(c.ctx, c.source, state, map[string]agentloop.Question{
+		furtherID: {Type: "choice", Instructions: furtherWrite, Criteria: furtherOptions},
+	})
+	if err != nil {
+		return agentloop.Decision{}, false
+	}
+	answer, answered := found[furtherID]
+	return answer, answered
+}
+
+func yesShare(answer agentloop.Decision) (float64, bool) {
+	if share, given := answer.Probabilities["yes"]; given {
+		return share, true
+	}
+	switch answer.Choice {
+	case "yes":
+		return answer.Confidence, true
+	case "no":
+		return 1 - answer.Confidence, true
+	}
+	return 0, false
+}
 
 func (c chooser) beyondAsked(chosen []string) ([]string, []string, error) {
 	questions := map[string]agentloop.Question{}

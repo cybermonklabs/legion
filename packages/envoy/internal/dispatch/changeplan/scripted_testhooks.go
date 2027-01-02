@@ -36,6 +36,7 @@ type scripted struct {
 	shares  map[string]float64
 	reads   map[string]string
 	odds    map[string]map[string]float64
+	mute    map[string]bool
 }
 
 func (s scripted) Issue(_ context.Context, key string) (Issue, bool, error) {
@@ -87,6 +88,9 @@ func (s scripted) Decide(_ context.Context, _ json.RawMessage, questions map[str
 		*s.calls++
 	}
 	for id, question := range questions {
+		if s.mute[id] {
+			continue
+		}
 		decision := agentloop.Decision{Choice: s.choices[id], Confidence: 1}
 		var offered map[string]string
 		if question.Type == "choice" {

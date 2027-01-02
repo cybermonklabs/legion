@@ -11,7 +11,7 @@ import (
 
 var standing = []string{none, nobody, unchanged, unassigned, anyone, unlisted, group, eachOne, several}
 
-func decided(ctx context.Context, source decider, state json.RawMessage, questions map[string]agentloop.Question) (answers, error) {
+func decided(ctx context.Context, source decider, state json.RawMessage, questions map[string]agentloop.Question, beside ...string) (answers, error) {
 	asked := maps.Clone(questions)
 	for id, question := range asked {
 		if _, long := agentloop.LongChoice(question); long {
@@ -20,5 +20,5 @@ func decided(ctx context.Context, source decider, state json.RawMessage, questio
 			asked[id] = question
 		}
 	}
-	return decidedOnce(ctx, source, state, asked)
+	return decidedOnce(ctx, source, state, asked, beside...)
 }

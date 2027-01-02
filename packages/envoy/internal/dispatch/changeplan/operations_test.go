@@ -255,8 +255,8 @@ func TestEveryFurtherChangeUpToTheFourthIsAskedInOneSecondCall(t *testing.T) {
 	if len(calls) != 2 {
 		t.Fatalf("%d calls; want the first change, then one call for every further change", len(calls))
 	}
-	if ids := slices.Sorted(maps.Keys(calls[1].questions)); !slices.Equal(ids, []string{changeID(2), changeID(3), changeID(4)}) {
-		t.Errorf("the second call asks %v; want which write makes each change after the first, up to the fourth", ids)
+	if ids := slices.Sorted(maps.Keys(calls[1].questions)); !slices.Equal(ids, []string{changeID(2), changeID(3), changeID(4), furtherID}) {
+		t.Errorf("the second call asks %v; want which write makes each change after the first, up to the fourth, and whether a write that none of them makes is asked for", ids)
 	}
 	second := calls[1].questions[changeID(2)]
 	if got := offered(t, second); !same(got, createIssue, changeIssue, resolveAsk, retractAsk, messageAgent, documentText, none) {
@@ -439,8 +439,8 @@ func TestANearEvenQuestionNamesEachWriteOnce(t *testing.T) {
 	}
 	source := scripted{choices: map[string]string{"route": changeIssue}, odds: map[string]map[string]float64{"change:2": {none: 0.5, setState: 0.25, setPhase: 0.2}}}
 	_, _, further, err := chooseWrites(t.Context(), source, Request{Words: "move DEMO-1 on", Page: going.Page{Issue: "DEMO-1", Project: "DEMO"}}, catalogue)
-	if want := "Should I also set the state of an issue, or is that all?"; err != nil || further(func(string) bool { return false }) != want {
-		t.Fatalf("asked %q, %v; want %q: two writes whose rows read the same are named once", further(func(string) bool { return false }), err, want)
+	if asked, _ := further(func(string) bool { return false }); err != nil || asked != "Should I also set the state of an issue, or is that all?" {
+		t.Fatalf("asked %q, %v; want %q: two writes whose rows read the same are named once", asked, err, "Should I also set the state of an issue, or is that all?")
 	}
 }
 
@@ -466,8 +466,56 @@ func TestAFurtherChangeQuestionNamesASecondWriteOnlyWithAQuarterOfTheFirstsShare
 	} {
 		source := scripted{choices: map[string]string{"route": changeIssue}, odds: map[string]map[string]float64{"change:2": tc.odds}}
 		_, _, further, err := chooseWrites(t.Context(), source, Request{Words: "set DEMO-1 to todo", Page: going.Page{Issue: "DEMO-1", Project: "DEMO"}}, catalogue)
-		if asked := further(func(string) bool { return false }); err != nil || asked != tc.want {
+		if asked, _ := further(func(string) bool { return false }); err != nil || asked != tc.want {
 			t.Errorf("%s: asked %q, %v; want %q: a second write is named only with a quarter of the first's share", tc.name, asked, err, tc.want)
+		}
+	}
+}
+
+func TestAWriteTheRequestMayStillAskForIsALineWhereThePlanWouldEndWithoutAWord(t *testing.T) {
+	t.Parallel()
+	const (
+		postMessage = "POST /api/v2/issues/{key}/messages"
+		claimIssue  = "PUT /api/v2/issues/{key}/claim"
+	)
+	catalogue, err := goingapi.New([]goingapi.Operation{
+		{Name: changeIssue, Method: "PATCH", Pattern: "/api/v2/issues/{key}", Group: "issues", Description: "Change an issue.", Kept: goingapi.KeptFields, Row: "Change"},
+		{Name: postComment, Method: "POST", Pattern: "/api/v2/issues/{key}/comments", Group: "issues", Description: "Comment on an issue.", Row: "Comment on"},
+		{Name: reviewIssue, Method: "POST", Pattern: "/api/v2/issues/{key}/reviews", Group: "issues", Description: "Review an issue's change.", Row: "Review"},
+		{Name: postMessage, Method: "POST", Pattern: "/api/v2/issues/{key}/messages", Group: "issues", Description: "Message the agent of an issue.", Row: "Message the agent of"},
+		{Name: claimIssue, Method: "PUT", Pattern: "/api/v2/issues/{key}/claim", Group: "issues", Description: "Claim an issue.", Row: "Claim"},
+	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dropped := map[string]float64{none: 0.73, postMessage: 0.08, reviewIssue: 0.07}
+	every := map[string]map[string]float64{"change:2": {none: 0.1, changeIssue: 0.9}, "change:3": {none: 0.1, reviewIssue: 0.9}, "change:4": {none: 0.1, postMessage: 0.9}}
+	for _, tc := range []struct {
+		name     string
+		odds     map[string]map[string]float64
+		further  float64
+		mute     bool
+		question string
+		line     string
+	}{
+		{"the shares of a message left out in silence", map[string]map[string]float64{"change:2": dropped}, 0.4, false, "", leftPart},
+		{"a clear no", map[string]map[string]float64{"change:2": dropped}, 0.1, false, "", ""},
+		{"nothing more nearly certain", map[string]map[string]float64{"change:2": {none: 0.92, postMessage: 0.05}}, 0.4, false, "", ""},
+		{"near even, which asks", map[string]map[string]float64{"change:2": {none: 0.45, changeIssue: 0.30, reviewIssue: 0.10}}, 0.9, false,
+			"Should I also change an issue or review an issue, or is that all?", ""},
+		{"no answer, which is a doubt", map[string]map[string]float64{"change:2": dropped}, 0, true, "", leftPart},
+		{"every place taken", every, 0.4, false, "", leftPart},
+		{"every place taken and nothing else", every, 0.1, false, "", ""},
+	} {
+		odds := maps.Clone(tc.odds)
+		odds[furtherID] = map[string]float64{"yes": tc.further, "no": 1 - tc.further}
+		source := scripted{choices: map[string]string{"route": postComment}, odds: odds, mute: map[string]bool{furtherID: tc.mute}}
+		_, _, further, err := chooseWrites(t.Context(), source, Request{Words: "comment that it shipped and ask the reviewer to check it", Page: going.Page{Issue: "DEMO-1", Project: "DEMO"}}, catalogue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if question, line := further(func(string) bool { return false }); question != tc.question || line != tc.line {
+			t.Errorf("%s: asked %q and said %q; want %q and %q: a write the request may still ask for is a line where the plan would end without a word", tc.name, question, line, tc.question, tc.line)
 		}
 	}
 }

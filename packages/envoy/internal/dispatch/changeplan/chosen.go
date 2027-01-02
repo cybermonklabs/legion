@@ -24,11 +24,12 @@ func PlanChosen(ctx context.Context, source Source, request Request, catalogue g
 	if err != nil {
 		return Outcome{}, err
 	}
-	unsure := func(changes []agentwire.PlanChange) []leftOut {
-		if question := further(heldBy(catalogue, request, changes)); question != "" {
-			return []leftOut{{what: "a further change", question: question}}
+	unsure := func(changes []agentwire.PlanChange) ([]leftOut, string) {
+		question, line := further(heldBy(catalogue, request, changes))
+		if question != "" {
+			return []leftOut{{what: "a further change", question: question}}, ""
 		}
-		return nil
+		return nil, line
 	}
 	request.Routed = sameValues(catalogue, folded)
 	var operations []goingapi.Operation
@@ -46,7 +47,11 @@ func PlanChosen(ctx context.Context, source Source, request Request, catalogue g
 			if outcome.Proposal != nil {
 				rows = outcome.Proposal.Changes
 			}
-			err = noteLeft(ctx, source, unsure(rows))
+			left, line := unsure(rows)
+			err = noteLeft(ctx, source, left)
+			if err == nil && line != "" && len(rows) != 0 {
+				err = source.Note(ctx, line)
+			}
 		}
 		if err != nil || len(chosen) != 0 || !outcome.NoChange {
 			return outcome, err
@@ -100,7 +105,8 @@ func PlanChosen(ctx context.Context, source Source, request Request, catalogue g
 			request.suggested = append(request.suggested, suggestion{Head: said, Blocks: blocks})
 		}
 	}
-	left = append(left, unsure(changes)...)
+	asked, line := unsure(changes)
+	left = append(left, asked...)
 	if len(changes) == 0 && len(left) != 0 {
 		if err := noteLeft(ctx, source, left[1:]); err != nil {
 			return Outcome{}, err
@@ -109,6 +115,11 @@ func PlanChosen(ctx context.Context, source Source, request Request, catalogue g
 	}
 	if err := noteLeft(ctx, source, left); err != nil {
 		return Outcome{}, err
+	}
+	if line != "" {
+		if err := source.Note(ctx, line); err != nil {
+			return Outcome{}, err
+		}
 	}
 	if count := len(changes); count > goingplan.MaxRows {
 		return Outcome{Question: "That is " + strconv.Itoa(count) + " changes, and one plan holds " + strconv.Itoa(goingplan.MaxRows) + ". Which come first?"}, nil

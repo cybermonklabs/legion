@@ -470,14 +470,23 @@ func (p *planner) decide(state map[string]any, questions map[string]agentloop.Qu
 	return decided(p.ctx, p.source, raw, questions)
 }
 
-func decidedOnce(ctx context.Context, source decider, state json.RawMessage, questions map[string]agentloop.Question) (answers, error) {
+func decidedOnce(ctx context.Context, source decider, state json.RawMessage, questions map[string]agentloop.Question, beside ...string) (answers, error) {
+	required := maps.Clone(questions)
+	for _, id := range beside {
+		delete(required, id)
+	}
 	for try := 1; ; try++ {
 		found, err := source.Decide(ctx, state, questions)
 		if err != nil {
 			return nil, err
 		}
-		id := misanswered(questions, found)
+		id := misanswered(required, found)
 		if id == "" {
+			for _, id := range beside {
+				if misanswered(map[string]agentloop.Question{id: questions[id]}, found) != "" {
+					delete(found, id)
+				}
+			}
 			return found, nil
 		}
 		if try == decisionTries {
