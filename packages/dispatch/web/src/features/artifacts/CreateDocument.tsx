@@ -1,9 +1,8 @@
+import type { Artifact } from "@legion/contracts";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { useNavigate } from "react-router-dom";
-
 import { api, apiErrorMessage } from "../../api/client";
-import type { Artifact } from "../../api/types";
 import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
 import { PLUS_GLYPH } from "../../components/bar-look";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
