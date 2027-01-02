@@ -51,12 +51,11 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 			subject.Repository = attempt.Definition.Repository
 			addSubject(subject, false)
 		}
-		if slot != nil && !slot.Cancelled && w.TaskForAttempt(attempt).ProducesWork() {
+		if slot != nil && !slot.Cancelled && slot.Serves == nil && w.TaskForAttempt(attempt).canBindResultPull() {
 			if pull := ResultPullRequest(attempt); pull != nil {
 				subject := *pull
-				state := w.byAttempt[attempt.ID]
-				if state.pullRepositoryID != 0 && state.pullRequestID != 0 {
-					subject.RepositoryID, subject.PullID = state.pullRepositoryID, state.pullRequestID
+				if identity := w.savedResultPullIdentity(attempt); identity.Known() {
+					subject.RepositoryID, subject.PullID = identity.RepositoryID, identity.PullID
 				} else if w.legacyReceipt(attempt) && subject.RepositoryID == 0 && subject.PullID == 0 {
 					subject.RepositoryID, subject.PullID = launchAnchor(attempt)
 				}

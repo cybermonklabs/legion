@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch checks the same first design approval when a generated merger starts and when its pull
+  request enters a protected merge group. Renaming the pull request's repository keeps the saved
+  result with that pull request. Replacing the pull request at the same commit does not carry its result.
+time: 2027-01-02T05:15:02Z
+custom:
+  Issue: INFRA-3570

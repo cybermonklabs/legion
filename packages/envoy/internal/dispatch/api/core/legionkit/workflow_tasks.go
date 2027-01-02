@@ -33,6 +33,7 @@ type IssueWorkflowSnapshot struct {
 	OpeningPullRequest   *report.ResultPullRequest         `json:"opening_pull_request"`
 	LegacyMergedPulls    []workflowstore.LegacyMergedPull  `json:"legacy_merged_pulls,omitempty"`
 	MergeBindingRefusals []string                          `json:"merge_binding_refusals,omitempty" description:"Refusals for this issue's open pull requests with two confirmed task bindings."`
+	FirstMergeApproval   *bool                             `json:"first_merge_approval,omitempty" description:"Whether every currently required design document has received its first authorized approval. Set for launch-ready generated mergers."`
 }
 
 func (s *Server) ReadIssueWorkflowFor(ctx context.Context, key string, caller *model.Actor) (answer IssueWorkflowSnapshot, err error) {
@@ -75,6 +76,15 @@ func (s *Server) ReadIssueWorkflowFor(ctx context.Context, key string, caller *m
 			answer.Approval, err = documentkit.ReadWorkflowApproval(ctx, tx, key)
 			if err != nil {
 				return err
+			}
+			if slices.ContainsFunc(workflow.Tasks, func(slot workflowstore.TaskSlot) bool {
+				return slot.LaunchReady && workflowstore.GeneratedMerger(slot.Key)
+			}) {
+				approved, err := workflowstore.FirstDesignApprovalStands(ctx, tx, key)
+				if err != nil {
+					return err
+				}
+				answer.FirstMergeApproval = &approved
 			}
 			answer.People, err = readWorkflowPeopleFor(ctx, tx, key, *caller)
 			if err != nil {

@@ -157,15 +157,10 @@ type taskSourceApproval struct {
 
 func readTaskSourceApproval(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow) (*taskSourceApproval, error) {
 	issue := workflow.Issue
-	record, err := ReadDesignGateRecord(ctx, tx, issue)
+	gates, err := workflowstore.EffectiveTaskApprovalDocuments(ctx, tx, issue)
 	if err != nil {
 		return nil, err
 	}
-	gates, err := workflowstore.ConfiguredTaskApprovalDocuments(ctx, tx, issue)
-	if err != nil {
-		return nil, err
-	}
-	maps.Copy(gates, PublishedTaskApprovalDocuments(record.Gates))
 	source := &taskSourceApproval{
 		issue: issue, gates: gates,
 		artifacts:    make(map[string]string),
