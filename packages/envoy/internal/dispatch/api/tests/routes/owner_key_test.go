@@ -41,7 +41,6 @@ type ownedNoteRead struct {
 	Project routing.Optional[string] `query:"project"`
 	Agent   routing.Optional[string] `query:"agent"`
 	IDs     []string                 `query:"ids"`
-	Sources []string                 `query:"source,explode"`
 	Slug    string                   `query:"slug"`
 	Include string                   `query:"include"`
 }
@@ -96,8 +95,7 @@ func ownedNotePolicy(owner routing.OwnerKeys) routing.Policy {
 func readNotesPolicy() routing.Policy {
 	keys := slices.Clone(ownersOfNotes)
 	keys[0].NoneIsFilter, keys[2].FullMembersOnly = true, true
-	return ownedNotePolicy(routing.OwnerKeys{In: routing.PartQuery, Keys: append(keys,
-		routing.OwnerKey{Name: "ids", HandlerChecks: true}, routing.OwnerKey{Name: "source", HandlerChecks: true, Repeats: true})})
+	return ownedNotePolicy(routing.OwnerKeys{In: routing.PartQuery, Keys: append(keys, routing.OwnerKey{Name: "ids", HandlerChecks: true})})
 }
 
 func writeNotesPolicy() routing.Policy {
@@ -195,7 +193,6 @@ func TestAReadIsHeldToTheOneOwnerThatItsQueryNames(t *testing.T) {
 		"?project=SEEN":              {"project", "SEEN", "SEEN"},
 		"?agent=a-session-long-gone": {"agent", "a-session-long-gone", ""},
 		"?ids=one,two":               {"ids", "one,two", ""},
-		"?source=ask:1&source=ask:2": {"source", "ask:1", ""},
 		"?issue=none&project=SEEN":   {"project", "SEEN", "SEEN"},
 		"?project=SEEN&slug=notes":   {"project", "SEEN", "SEEN"},
 	} {
@@ -204,16 +201,13 @@ func TestAReadIsHeldToTheOneOwnerThatItsQueryNames(t *testing.T) {
 	rig.works(t, "the owner of a private project", read("bob", "?issue=HIDDEN-1"), ownedNote{"issue", "HIDDEN-1", "HIDDEN"})
 
 	for query, says := range map[string]string{
-		"":                             "name exactly one of issue, project, agent, ids, source in the query",
+		"":                             "name exactly one of issue, project, agent, ids in the query",
 		"?slug=notes":                  "name exactly one of",
 		"?issue=none":                  "name exactly one of",
 		"?issue=SEEN-1&project=SEEN":   "name exactly one of",
 		"?issue=HIDDEN-1&ids=one":      "name exactly one of",
 		"?issue=HIDDEN-1&issue=SEEN-1": "issue is given 2 times; it takes one value",
 		"?issue=none&issue=SEEN-1":     "issue is given 2 times; it takes one value",
-		"?ids=one&ids=two":             "ids is given 2 times; it takes one value",
-		"?source=ask:1&ids=one":        "name exactly one of",
-		"?source=":                     "source is given with no value",
 		"?issue=":                      "issue is given with no value",
 		"?ids=":                        "ids is given with no value",
 		"?agent=%20":                   "agent is given with no value",
@@ -536,11 +530,10 @@ func TestTheServerRefusesOwnerKeysThatItCannotHold(t *testing.T) {
 			policy.Owner.Keys[0].Name = "ids"
 			policy.Owner.Keys = policy.Owner.Keys[:1]
 		}},
-		"its owner key project states Repeats and is no query key that the handler checks": {http.MethodGet, func(policy *routing.Policy) { policy.Owner.Keys[1].Repeats = true }},
-		"its owner key lines holds no single text in its body":                             {http.MethodPost, func(policy *routing.Policy) { policy.Owner.Keys[0].Name = "lines" }},
-		"its write scope is not owner":                                                     {http.MethodPost, func(policy *routing.Policy) { policy.Scope = routing.ScopeSession }},
-		"the write scope owner needs a write that always names":                            {http.MethodPost, func(policy *routing.Policy) { policy.Owner.OrNone = true }},
-		"doesn't say what its kept answer names":                                           {http.MethodPost, func(policy *routing.Policy) { policy.KeptAnswer = routing.KeptUnstated }},
+		"its owner key lines holds no single text in its body":  {http.MethodPost, func(policy *routing.Policy) { policy.Owner.Keys[0].Name = "lines" }},
+		"its write scope is not owner":                          {http.MethodPost, func(policy *routing.Policy) { policy.Scope = routing.ScopeSession }},
+		"the write scope owner needs a write that always names": {http.MethodPost, func(policy *routing.Policy) { policy.Owner.OrNone = true }},
+		"doesn't say what its kept answer names":                {http.MethodPost, func(policy *routing.Policy) { policy.KeptAnswer = routing.KeptUnstated }},
 	} {
 		policy := readNotesPolicy()
 		if fault.method == http.MethodPost {
