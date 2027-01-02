@@ -52,15 +52,19 @@ type outsideReview struct {
 	producedHead     string
 	assignedRepo     string
 	assignedPull     int
+	producer         string
+	teamRun          string
+	teamIssue        string
 	reviews          []signedReview
 }
 
 type signedReview struct {
-	route    attestationRoute
-	binding  string
-	reviewer string
-	signed   report.Receipt
-	attempt  workflowstore.TaskAttempt
+	route     attestationRoute
+	binding   string
+	reviewer  string
+	workerKey string
+	signed    report.Receipt
+	attempt   workflowstore.TaskAttempt
 }
 
 type refusedTrial struct {
@@ -82,12 +86,13 @@ func newOutsideReview(t *testing.T) *outsideReview {
 		producedHead: apitest.TaskWorkflowHead, assignedRepo: apitest.SettlementRepo, assignedPull: apitest.SettlementPull}
 	review.issueProject = review.readIssue(t).Project
 
-	work := source.Take(t, reviewedTask, source.Team)
+	review.producer = source.Take(t, reviewedTask, source.Team)
 	producer := source.Worker(t, "session-producer")
-	source.ReportFor(t, work, source.ConfirmAt(t, work, producer, review.producedHead), producer,
+	source.ReportFor(t, review.producer, source.ConfirmAt(t, review.producer, producer, review.producedHead), producer,
 		report.Facts{Summary: "Produced the work under review", Commit: review.producedHead, Body: "{}"})
 
 	taker, team := testserver.ActiveTaskTeam(t, source.RouteTour)
+	review.teamRun, review.teamIssue = team, taker.Issue.Key
 	review.reviewProject = apitest.ReadIssue(t, review.router, taker.Issue.Key, "alice").Project
 	review.reviewDaemon = taker.Daemon
 	review.unrelatedProject = source.Project(t)
@@ -105,14 +110,15 @@ func newOutsideReview(t *testing.T) *outsideReview {
 		binding := uuid.NewString()
 		apitest.WantStatus(t, "the reviewing project's daemon binds "+route.reviewer+" to its assigned pull request",
 			source.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, taker.Daemon, report.Binding{
-				TeamRun: team, Session: reviewer.Token, BindingID: binding, AgentKey: reviewer.Token,
+				TeamRun: team, Session: reviewer.Token, BindingID: binding, AgentKey: reviewer.Token, WorkerKey: &reviewer.Broker.Jkt,
 				ReadinessRevision: source.LaunchRevision(t, attempt),
 				Repository:        review.assignedRepo, PullRequest: review.assignedPull, Revision: review.producedHead,
 			}), http.StatusOK)
 		signed := source.ReportFor(t, attempt, binding, reviewer, report.Facts{Summary: "Reviewed the work for " + route.name,
-			Verdict: workflowstore.VerdictPass, Commit: review.producedHead, Body: "{}"})
-		review.reviews = append(review.reviews, signedReview{route: route, reviewer: reviewer.Token, signed: signed,
-			attempt: workflowstore.TaskAttempt{ID: attempt}})
+			Verdict: workflowstore.VerdictPass, Commit: review.producedHead, Body: "{}",
+			PullRequest: &report.ResultPullRequest{Repository: review.assignedRepo, Number: review.assignedPull}})
+		review.reviews = append(review.reviews, signedReview{route: route, binding: binding, reviewer: reviewer.Token,
+			workerKey: reviewer.Broker.Jkt, signed: signed, attempt: workflowstore.TaskAttempt{ID: attempt}})
 	}
 	workflow := source.Workflow(t)
 	if !workflow.Open {
@@ -183,52 +189,112 @@ func (review *outsideReview) listed(t *testing.T) []model.AttestationRecord {
 	return read.Attestations
 }
 
-const issueAttestationNodes = `
-	select n.kind, n.id from workflow_nodes n
-	where n.kind = any($2) and exists (
-		select from workflow_tuples p
-		where p.from_kind = n.kind and p.from_id = n.id and p.kind = $3 and p.to_kind = $4 and p.to_id = $1)`
+var attestationKinds = []string{workflowstore.KindAttestation, workflowstore.KindPullRequestAttestation, workflowstore.KindAttestationRun}
 
 func (review *outsideReview) rows(t *testing.T) attestationRows {
 	t.Helper()
-	kinds := []string{workflowstore.KindAttestation, workflowstore.KindPullRequestAttestation, workflowstore.KindAttestationRun}
 	query, err := review.source.Database.Pool.Query(t.Context(), `
-		with held as (`+issueAttestationNodes+`)
 		select 'node ' || n.kind || ' ' || n.id || ' ' || n.attributes::text || ' ' || n.made_by::text || ' ' || n.made_at::text
-		from workflow_nodes n join held using (kind, id)
+		from workflow_nodes n where n.kind = any($1)
 		union all
 		select 'tuple ' || t.seq || ' ' || t.from_kind || ' ' || t.from_id || ' ' || t.kind || ' ' || t.to_kind || ' ' || t.to_id || ' ' || t.who::text
-		from workflow_tuples t join held h on h.kind = t.from_kind and h.id = t.from_id
-		order by 1`, review.issueKey(), kinds, workflowstore.RelationPartOf, workflowstore.KindIssue)
+		from workflow_tuples t where t.from_kind = any($1) or t.to_kind = any($1)
+		order by 1`, attestationKinds)
 	if err != nil {
-		t.Fatalf("read the issue's attestation rows: %v", err)
+		t.Fatalf("read the database's attestation rows: %v", err)
 	}
 	defer query.Close()
 	var rows attestationRows
 	for query.Next() {
 		var row string
 		if err := query.Scan(&row); err != nil {
-			t.Fatalf("read the issue's attestation rows: %v", err)
+			t.Fatalf("read the database's attestation rows: %v", err)
 		}
 		rows = append(rows, row)
 	}
 	if err := query.Err(); err != nil {
-		t.Fatalf("read the issue's attestation rows: %v", err)
+		t.Fatalf("read the database's attestation rows: %v", err)
 	}
 	return rows
 }
 
+type storedScope struct {
+	kind  string
+	issue string
+	repo  *string
+	pull  *int64
+}
+
+func (review *outsideReview) storedAt(t *testing.T, signed signedReview, attempt int64) []storedScope {
+	t.Helper()
+	query, err := review.source.Database.Pool.Query(t.Context(), `
+		select n.kind, coalesce(n.attributes->>$4, ''), n.attributes->>$5, (n.attributes->>$6)::bigint
+		from workflow_nodes n
+		where n.kind = any($1) and n.attributes->>$2 = $3 and (n.attributes->>$7)::bigint = $8
+		order by n.kind, n.id`,
+		attestationKinds, workflowstore.AttributeAttester, signed.route.reviewer, workflowstore.AttributeIssue,
+		workflowstore.AttributeRepo, workflowstore.AttributePullRequest, workflowstore.AttributeAttempt, attempt)
+	if err != nil {
+		t.Fatalf("read the stored attestations by %s at attempt %d: %v", signed.route.reviewer, attempt, err)
+	}
+	defer query.Close()
+	var stored []storedScope
+	for query.Next() {
+		var scope storedScope
+		if err := query.Scan(&scope.kind, &scope.issue, &scope.repo, &scope.pull); err != nil {
+			t.Fatalf("read the stored attestations by %s at attempt %d: %v", signed.route.reviewer, attempt, err)
+		}
+		stored = append(stored, scope)
+	}
+	if err := query.Err(); err != nil {
+		t.Fatalf("read the stored attestations by %s at attempt %d: %v", signed.route.reviewer, attempt, err)
+	}
+	return stored
+}
+
 func (review *outsideReview) runsOf(t *testing.T, signed signedReview, attempt int64) int {
 	t.Helper()
-	var runs int
-	if err := review.source.Database.Pool.QueryRow(t.Context(), `
-		select count(*) from workflow_nodes n join (`+issueAttestationNodes+`) held using (kind, id)
-		where n.attributes->>$5 = $6 and (n.attributes->>$7)::bigint = $8`,
-		review.issueKey(), []string{workflowstore.KindAttestationRun}, workflowstore.RelationPartOf, workflowstore.KindIssue,
-		workflowstore.AttributeAttester, signed.route.reviewer, workflowstore.AttributeAttempt, attempt).Scan(&runs); err != nil {
-		t.Fatalf("count the issue's attestation runs by %s at attempt %d: %v", signed.route.reviewer, attempt, err)
+	runs := 0
+	for _, scope := range review.storedAt(t, signed, attempt) {
+		if scope.kind == workflowstore.KindAttestationRun {
+			runs++
+		}
 	}
 	return runs
+}
+
+func (review *outsideReview) requireStoredScope(t *testing.T, what string, signed signedReview, attempt int64) {
+	t.Helper()
+	fact := workflowstore.KindAttestation
+	if signed.route.named {
+		fact = workflowstore.KindPullRequestAttestation
+	}
+	stored := review.storedAt(t, signed, attempt)
+	kinds := make([]string, len(stored))
+	for index, scope := range stored {
+		kinds[index] = scope.kind
+	}
+	if want := []string{workflowstore.KindAttestationRun, fact}; !sameKinds(kinds, want) {
+		t.Errorf("%s: the database holds %v by %s at attempt %d, want one %s and one %s", what, kinds, signed.route.reviewer, attempt, fact, workflowstore.KindAttestationRun)
+	}
+	for _, scope := range stored {
+		if scope.issue != review.issueKey() {
+			t.Errorf("%s: the stored %s by %s names issue %q, want %s", what, scope.kind, signed.route.reviewer, scope.issue, review.issueKey())
+		}
+		switch {
+		case !signed.route.named && (scope.repo != nil || scope.pull != nil):
+			t.Errorf("%s: the stored positional %s holds repository %s and pull request %s, want neither", what, scope.kind, describe(scope.repo), describe(scope.pull))
+		case signed.route.named && (scope.repo == nil || *scope.repo != review.assignedRepo || scope.pull == nil || *scope.pull != int64(review.assignedPull)):
+			t.Errorf("%s: the stored named %s holds repository %s and pull request %s, want %s and %d", what, scope.kind, describe(scope.repo), describe(scope.pull), review.assignedRepo, review.assignedPull)
+		}
+	}
+}
+
+func sameKinds(held, want []string) bool {
+	held, want = slices.Clone(held), slices.Clone(want)
+	slices.Sort(held)
+	slices.Sort(want)
+	return slices.Equal(held, want)
 }
 
 func (signed signedReview) step(t *testing.T) report.StepRecord {
@@ -262,7 +328,7 @@ func (review *outsideReview) body(t *testing.T, signed signedReview, actor map[s
 	return map[string]any{
 		"actor": actor, "step": signed.step(t).ID, "entry": signed.attempt.CheckSerial, "attempt": signed.attestationAttempt(t),
 		"source_head": review.producedHead, "read_head": signed.signed.Commit, "verdict": signed.signed.Verdict,
-		"report": signed.signed.ID,
+		"report": signed.signed.HandoffID,
 	}
 }
 
@@ -276,24 +342,48 @@ func (review *outsideReview) requireTheSignedReviewsStand(t *testing.T) {
 			t.Fatalf("the signed report %+v of %s is not a pass on %s by session %s for attempt %s of issue %s",
 				signed.signed, signed.route.reviewer, review.producedHead, signed.reviewer, attempt.ID, review.issueKey())
 		}
-		if other, taken := seen[signed.signed.ID]; taken {
-			t.Fatalf("the reviews %s and %s share the signed report %s, want a distinct report for each", other, signed.route.reviewer, signed.signed.ID)
+		if signed.signed.HandoffID == "" {
+			t.Fatalf("the signed report %s of %s names no handoff, want the handoff an attestation references", signed.signed.ID, signed.route.reviewer)
 		}
-		seen[signed.signed.ID] = signed.route.reviewer
-		if attempt.Task != signed.route.reviewer || attempt.Report == nil || attempt.Report.ID != signed.signed.ID || !attempt.Current ||
-			attempt.Decision != report.TaskPass {
-			t.Fatalf("the authoritative attempt of %s does not hold its signed report %s as its current pass: %+v", signed.route.reviewer, signed.signed.ID, attempt)
+		for _, id := range []string{signed.signed.ID, signed.signed.HandoffID} {
+			if other, taken := seen[id]; taken {
+				t.Fatalf("the reviews %s and %s share the report or handoff %s, want distinct ones for each", other, signed.route.reviewer, id)
+			}
+			seen[id] = signed.route.reviewer
 		}
-		if attempt.TeamProject != review.reviewProject {
-			t.Fatalf("%s is held by project %q, want the reviewing team's project %s", signed.route.reviewer, attempt.TeamProject, review.reviewProject)
+		if pull := signed.signed.PullRequest; pull == nil || pull.Repository != review.assignedRepo || pull.Number != review.assignedPull {
+			t.Fatalf("the signed report %s of %s names pull request %+v, want the assigned %s#%d", signed.signed.ID, signed.route.reviewer, pull, review.assignedRepo, review.assignedPull)
+		}
+		stored := attempt.Report
+		if attempt.Task != signed.route.reviewer || stored == nil || stored.ID != signed.signed.ID || stored.HandoffID != signed.signed.HandoffID ||
+			!attempt.Current || attempt.Decision != report.TaskPass {
+			t.Fatalf("the authoritative attempt of %s does not hold its signed report %s with handoff %s as its current pass: %+v",
+				signed.route.reviewer, signed.signed.ID, signed.signed.HandoffID, attempt)
+		}
+		if attempt.TeamProject != review.reviewProject || attempt.TeamRun != review.teamRun || attempt.TeamIssue != review.teamIssue {
+			t.Fatalf("%s is held by project %q, team run %q and team issue %q, want the taking team's %s, %s and %s",
+				signed.route.reviewer, attempt.TeamProject, attempt.TeamRun, attempt.TeamIssue, review.reviewProject, review.teamRun, review.teamIssue)
+		}
+		if !slices.Contains(attempt.Inputs, report.AttemptInput{Attempt: review.producer, Attests: true}) {
+			t.Fatalf("%s does not attest the producer's attempt %s: inputs %+v", signed.route.reviewer, review.producer, attempt.Inputs)
 		}
 		if len(attempt.Launches) != 1 || attempt.Launches[0].Number != 1 || attempt.Launches[0].Session != signed.reviewer {
 			t.Fatalf("the authoritative attempt of %s does not hold the one launch bound for session %s: %+v",
 				signed.route.reviewer, signed.reviewer, attempt.Launches)
 		}
+		launch, err := workflowstore.ReadRunLaunch(t.Context(), review.source.Database.Pool, review.issueKey(), attempt.ID, 1)
+		if err != nil {
+			t.Fatalf("read the stored launch of %s: %v", signed.route.reviewer, err)
+		}
+		if launch.BindingID != signed.binding || launch.Session != signed.reviewer || launch.WorkerKey == nil || *launch.WorkerKey != signed.workerKey {
+			t.Fatalf("the stored launch of %s holds binding %s, session %s and worker key %s, want %s, %s and the reporting worker's key %s",
+				signed.route.reviewer, launch.BindingID, launch.Session, describe(launch.WorkerKey), signed.binding, signed.reviewer, signed.workerKey)
+		}
 		step := signed.step(t)
-		if step.ID != attempt.ID || step.Issue != review.issueKey() || step.Task != signed.route.reviewer || step.Generation < 1 || step.Step < 1 {
-			t.Fatalf("the recorded step %+v of %s does not name attempt %s of issue %s at a generation and place", step, signed.route.reviewer, attempt.ID, review.issueKey())
+		if step.ID != attempt.ID || step.Issue != review.issueKey() || step.Task != signed.route.reviewer || step.Generation < 1 || step.Step < 1 ||
+			step.Report == nil || *step.Report != signed.signed.HandoffID {
+			t.Fatalf("the recorded step %+v of %s does not name attempt %s of issue %s at a generation and place with the handoff %s",
+				step, signed.route.reviewer, attempt.ID, review.issueKey(), signed.signed.HandoffID)
 		}
 	}
 }
@@ -307,13 +397,19 @@ func (review *outsideReview) requireTheIssueStaysInItsProject(t *testing.T, when
 
 func (review *outsideReview) referencedReport(t *testing.T, what, reference string) report.TaskAttempt {
 	t.Helper()
+	var held []report.TaskAttempt
 	for _, attempt := range review.source.Workflow(t).Attempts {
-		if attempt.Report != nil && attempt.Report.ID == reference {
-			return attempt
+		if attempt.Report != nil && attempt.Report.HandoffID == reference {
+			held = append(held, attempt)
 		}
 	}
-	t.Fatalf("%s: no report of the issue has the saved report reference %s", what, reference)
-	return report.TaskAttempt{}
+	if len(held) != 1 {
+		t.Fatalf("%s: %d stored reports of the issue have the saved handoff reference %s, want exactly one", what, len(held), reference)
+	}
+	if step := held[0].Step; step == nil || step.Report == nil || *step.Report != reference {
+		t.Fatalf("%s: the recorded step of attempt %s does not name the saved handoff reference %s: %+v", what, held[0].ID, reference, step)
+	}
+	return held[0]
 }
 
 func (review *outsideReview) requireRecord(t *testing.T, what string, record model.AttestationRecord, signed signedReview) {
@@ -341,15 +437,16 @@ func (review *outsideReview) requireRecord(t *testing.T, what string, record mod
 	}
 	switch {
 	case record.Report == nil:
-		t.Errorf("%s: the saved record has no report reference, want the signed review report %s", what, signed.signed.ID)
+		t.Errorf("%s: the saved record has no report reference, want the signed review report's handoff %s", what, signed.signed.HandoffID)
 		return
-	case *record.Report != signed.signed.ID:
-		t.Errorf("%s: the saved record names report %s, not the signed review report %s", what, *record.Report, signed.signed.ID)
+	case *record.Report != signed.signed.HandoffID:
+		t.Errorf("%s: the saved record names report %s, not the signed review report's handoff %s", what, *record.Report, signed.signed.HandoffID)
 		return
 	}
 	referenced := review.referencedReport(t, what, *record.Report)
-	if referenced.ID != signed.attempt.ID || referenced.Step == nil || referenced.Step.ID != record.Step {
-		t.Errorf("%s: the referenced report belongs to attempt %s, want the attempt %s of the saved step %s", what, referenced.ID, signed.attempt.ID, record.Step)
+	if referenced.ID != signed.attempt.ID || referenced.Report.ID != signed.signed.ID || referenced.Step.ID != record.Step {
+		t.Errorf("%s: the referenced report %s belongs to attempt %s, want the signed report %s of the attempt %s of the saved step %s",
+			what, referenced.Report.ID, referenced.ID, signed.signed.ID, signed.attempt.ID, record.Step)
 	}
 	if record.Verdict != referenced.Report.Verdict || record.ReadHead != referenced.Report.Commit {
 		t.Errorf("%s: the saved record gives %q on %s, want the referenced report's %q on %s",
@@ -372,15 +469,15 @@ func (review *outsideReview) requireRecord(t *testing.T, what string, record mod
 
 func (review *outsideReview) assignmentOf(t *testing.T, what string, referenced report.TaskAttempt) (string, int) {
 	t.Helper()
-	step := referenced.Step
-	if step == nil || step.Repo == nil || step.PullRequest == nil {
-		t.Fatalf("%s: the referenced report's attempt %s names no assigned pull request: %+v", what, referenced.ID, step)
+	pull := referenced.Report.PullRequest
+	if pull == nil || pull.Repository == "" || pull.Number < 1 {
+		t.Fatalf("%s: the referenced stored report %s names no pull request: %+v", what, referenced.Report.ID, pull)
 	}
-	if *step.Repo != review.assignedRepo || *step.PullRequest != review.assignedPull {
-		t.Fatalf("%s: the referenced report's attempt %s is assigned %s#%d, want the review's assignment %s#%d",
-			what, referenced.ID, *step.Repo, *step.PullRequest, review.assignedRepo, review.assignedPull)
+	if pull.Repository != review.assignedRepo || pull.Number != review.assignedPull {
+		t.Fatalf("%s: the referenced stored report %s names %s#%d, want the review's assignment %s#%d",
+			what, referenced.Report.ID, pull.Repository, pull.Number, review.assignedRepo, review.assignedPull)
 	}
-	return *step.Repo, *step.PullRequest
+	return pull.Repository, pull.Number
 }
 
 func describe[T any](value *T) string {
@@ -405,17 +502,25 @@ func (review *outsideReview) refuse(t *testing.T, signed signedReview, trial ref
 	route := signed.route
 	listed, rows := review.listed(t), review.rows(t)
 	response := review.send(t, http.MethodPut, review.path(t, signed, route.version, route.named), trial.caller, review.body(t, signed, trial.actor), uuid.NewString())
+	denied := true
 	if response.Code != http.StatusForbidden {
+		denied = false
 		t.Errorf("%s: %s was answered %d %s, want a refusal (403)", route.name, trial.name, response.Code, apitest.FirstLine(response.Body.String()))
 	}
 	if after := review.rows(t); !slices.Equal(after, rows) {
-		t.Errorf("%s: %s changed the issue's attestation rows:\nbefore %q\nafter  %q", route.name, trial.name, rows, after)
+		denied = false
+		t.Errorf("%s: %s changed the database's attestation rows:\nbefore %q\nafter  %q", route.name, trial.name, rows, after)
 	}
 	if runs := review.runsOf(t, signed, signed.attestationAttempt(t)); runs != 0 {
-		t.Errorf("%s: after %s the issue holds %d attestations by %s at attempt %d, want none", route.name, trial.name, runs, route.reviewer, signed.attestationAttempt(t))
+		denied = false
+		t.Errorf("%s: after %s the database holds %d attestations by %s at attempt %d, want none", route.name, trial.name, runs, route.reviewer, signed.attestationAttempt(t))
 	}
 	if after := review.listed(t); !reflect.DeepEqual(after, listed) {
+		denied = false
 		t.Errorf("%s: %s changed the issue's attestations: before %+v, after %+v", route.name, trial.name, listed, after)
+	}
+	if !denied {
+		t.FailNow()
 	}
 }
 
@@ -429,6 +534,7 @@ func (review *outsideReview) publish(t *testing.T, signed signedReview) model.At
 	}
 	written := apitest.DecodeBody[model.AttestationRecord](t, first)
 	review.requireRecord(t, route.name+", as written", written, signed)
+	review.requireStoredScope(t, route.name+", as stored", signed, signed.attestationAttempt(t))
 	if listed := review.recordsOf(review.listed(t), signed); len(listed) != 1 || !reflect.DeepEqual(listed[0], written) {
 		t.Errorf("%s: the issue lists %+v by %s, want the one written record %+v", route.name, listed, route.reviewer, written)
 	}
@@ -446,8 +552,9 @@ func (review *outsideReview) publish(t *testing.T, signed signedReview) model.At
 	if runs := review.runsOf(t, signed, written.Attempt); runs != 1 {
 		t.Errorf("%s: the retry left %d attestations of the issue by %s at attempt %d, want exactly one", route.name, runs, route.reviewer, written.Attempt)
 	}
+	review.requireStoredScope(t, route.name+", as stored after the retry", signed, signed.attestationAttempt(t))
 	if after := review.rows(t); !slices.Equal(after, rows) {
-		t.Errorf("%s: the retry changed the issue's attestation rows:\nbefore %q\nafter  %q", route.name, rows, after)
+		t.Errorf("%s: the retry changed the database's attestation rows:\nbefore %q\nafter  %q", route.name, rows, after)
 	}
 	relisted := review.recordsOf(review.listed(t), signed)
 	if len(relisted) != 1 || !reflect.DeepEqual(relisted[0], written) {
@@ -465,14 +572,25 @@ func (review *outsideReview) requireTheRetiredNamedRouteEnded(t *testing.T, name
 	response := review.send(t, http.MethodPut, review.path(t, named, "v1", true), review.source.Daemon,
 		review.body(t, named, review.issueDaemonActor()), uuid.NewString())
 	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
+	ended := true
 	if response.Code != http.StatusGone || refusal.Code != "API_V1_ENDED" {
+		ended = false
 		t.Errorf("the retired v1 named route was answered %d %s on the production router, want 410 API_V1_ENDED", response.Code, apitest.FirstLine(response.Body.String()))
 	}
 	if after := review.rows(t); !slices.Equal(after, rows) {
-		t.Errorf("the retired v1 named route changed the issue's attestation rows:\nbefore %q\nafter  %q", rows, after)
+		ended = false
+		t.Errorf("the retired v1 named route changed the database's attestation rows:\nbefore %q\nafter  %q", rows, after)
+	}
+	if runs := review.runsOf(t, named, named.attestationAttempt(t)); runs != 0 {
+		ended = false
+		t.Errorf("after the retired v1 named route the database holds %d attestations by %s at attempt %d, want none", runs, named.route.reviewer, named.attestationAttempt(t))
 	}
 	if after := review.listed(t); !reflect.DeepEqual(after, listed) {
+		ended = false
 		t.Errorf("the retired v1 named route changed the issue's attestations: before %+v, after %+v", listed, after)
+	}
+	if !ended {
+		t.FailNow()
 	}
 }
 
