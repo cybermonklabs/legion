@@ -105,13 +105,18 @@ func (p *program) asksUntilHeld(what string, held *testnats.Withheld) {
 
 func (h *mailHub) readerStandsAt() uint64 {
 	h.t.Helper()
-	return testwait.Until(h.t, "the consumer for old mail to have a leader", func() (uint64, bool) {
-		info, err := h.stored.ConsumerInfo(native.MailboxStream, topology.CatchupOldMailDurable)
-		if err != nil || info.Cluster == nil || info.Cluster.Leader == "" {
-			return 0, false
+	type stand struct {
+		through uint64
+		leader  string
+		err     error
+	}
+	return testwait.Until(h.t, "the consumer for old mail to have a leader that answers", func() (stand, bool) {
+		info, err := h.stored.ConsumerInfo(native.MailboxStream, topology.CatchupOldMailDurable, natsgo.MaxWait(time.Second))
+		if err != nil || info.Cluster == nil {
+			return stand{err: err}, false
 		}
-		return info.Delivered.Stream, true
-	})
+		return stand{through: info.Delivered.Stream, leader: info.Cluster.Leader}, info.Cluster.Leader != ""
+	}).through
 }
 
 func TestOldMailComesFromTheReplicaThatMayReadIt(t *testing.T) {
