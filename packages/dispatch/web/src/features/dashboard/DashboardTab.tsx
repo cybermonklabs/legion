@@ -97,8 +97,11 @@ export default function DashboardTab({
             ];
           case "decision":
             return [decisionHeading(item.decision), item.decision.text];
-          default:
+          case "stale":
+          case "thread":
             return [];
+          default:
+            return item satisfies never;
         }
       }),
       ...threads.texts,
