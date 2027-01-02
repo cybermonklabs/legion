@@ -185,7 +185,7 @@ pub fn build(stop: u32, blind: &[c_long], ends_stop: bool) -> Filter {
     block(&mut p, SYS_ioctl, &[i(LD, 0, 0, 24), i(JGE, 0, 2, 0x8900), i(JGT, 1, 0, 0x89ff), no, go]);
     // clone stops where it makes a process and no thread, and where a thread gets a network or other answers of its own.
     // clone3 has its flags in memory, so it always stops.
-    let (thread, world) = (CLONE_THREAD as u32, (CLONE_NEWNET | crate::world::OTHER_ANSWERS) as u32);
+    let (thread, world) = (CLONE_THREAD as u32, (CLONE_NEWNET | CLONE_NEWNS | crate::world::OTHER_ANSWERS) as u32);
     block(&mut p, SYS_clone, &[i(LD, 0, 0, 16), i(JSET, 2, 0, world), i(JSET, 0, 1, thread), go, no]);
     // rt_sigaction stops where it sets a handler. A signal ends a call that the recorder has not taken yet
     // ([`crate::guard`]), but none that a tracer watches. Without a new handler it only asks for the one that is there.

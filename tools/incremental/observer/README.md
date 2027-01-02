@@ -223,9 +223,16 @@ A call to a server of the unit's own is no gap, but the kernel has to pick a por
 has more than half as many sockets as there are ports to pick from, nobody can say that one was left, and that is a gap too.
 
 The recorder asks from its own world. Each socket stays in the network in which it was made, and a name of the machine is that of one
-namespace. So a call that takes a process into another network, or where the machine has another name or other limits, is a gap: `host`
-for `unshare` or `clone` with `CLONE_NEWNET`, `CLONE_NEWUTS`, `CLONE_NEWIPC` or `CLONE_NEWCGROUP`, also for a thread, and `namespace`
-for `setns`, whatever its kind. Each unit that is open then and each that begins later in the recording has the gap `namespace` too.
+namespace. So a call that takes a process into another network, or where the machine has another name, other limits or other mounts, is a
+gap: `host` for `unshare` or `clone` with `CLONE_NEWNET`, `CLONE_NEWNS`, `CLONE_NEWUTS`, `CLONE_NEWIPC` or `CLONE_NEWCGROUP`, also for a
+thread, and `namespace` for `setns`, whatever its kind. Each unit that is open then and each that begins later in the recording has the
+gap `namespace` too, and so has what is used outside the units.
+
+It is the same where the work sets how the machine itself is: by `sethostname` or `setdomainname`, by a netlink request or an `ioctl` that
+does more than ask, or by opening a file below `/proc/sys` or `/sys` for writing. Another unit can ask in between, and get an answer that
+is gone at the recorder's next look. A call that the kernel refuses counts as well. Not every request for the network can be seen: who
+sends one without an address stops nowhere. So the kernel tells the recorder too of each change of an interface or an address, whoever
+made it. Where one of them changed after a unit asked for the interfaces, that unit has the gap `host`.
 
 A fact of the machine that changed after the work asked for it and before the record was made is the gap `host`.
 
@@ -523,6 +530,10 @@ them too. A run takes each call alone, the pairs in which a fault was found, and
   would have made, whoever made it. Anything else that somebody made first is a gap (`moved`).
 - **What comes in by a copy of standard output or standard error.** Either can be a socket or a terminal, and then it can be read from as
   well. A read from descriptor 1 or 2 is a gap. One from a copy that `dup` made of it is not seen.
+- **A change of the network while another unit is open, on gVisor.** That kernel tells nobody of it. There a request that the recorder does
+  not see (one without an address, or the second in one message) is none for the others. Say one unit takes an interface up and down again
+  while another one lists the interfaces: the record of the second says what was so before. Only root may do that. Such a unit has to run
+  alone.
 - Where the work mounts something or takes another root (`mount`, `chroot`, `pivot_root`, `open_tree` and the like, `setns`), a path
   does not mean to it what it means to the recorder, which reads paths from outside. That is the gap `namespace`. Each unit that is
   open then or begins later in the recording has it too, whatever it asks: a process keeps what it opened and where it is for its next
