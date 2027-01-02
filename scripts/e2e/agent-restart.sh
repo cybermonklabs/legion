@@ -888,6 +888,35 @@ talk='
   # The pull request of the run stays open, so Dispatch does not close the issue after the report.
   def warns: .kind != null and (.kind | IN("task-waiting", "task-finished", "catch-up", "close-refused") | not);'
 
+# keeps_task: the work that was read last still has the task of before.json. The work of the default plan goes to another
+# agent when the architect registers a plan of its own, which can be minutes after an agent began it.
+# shellcheck disable=SC2016
+keeps_task() {
+  [ "$role" != implementer ] || jq -e --slurpfile before "$dir/before.json" 'any(.attempts[]; .id == $before[0].task)' "$dir/work.json" >/dev/null
+}
+
+# begins CONDITION SECONDS: an agent met the condition SECONDS ago and still has its task. before.json is about it.
+begins() {
+  while :; do
+    talks 1800 "$1" || return 1
+    take_before
+    sleep "$2"
+    take work
+    if keeps_task; then return; fi
+  done
+}
+
+self_test_begins() {
+  local role=implementer dir=$1 looks
+  looks=$(
+    talks() { echo >>"$dir/looks"; }
+    take_before() { printf '{"task":"T%s"}' "$(wc -l <"$dir/looks")" >"$dir/before.json"; }
+    take() { echo '{"attempts":[{"id":"T2"}]}' >"$dir/work.json"; }
+    begins true 0 && wc -l <"$dir/looks"
+  )
+  [ "$looks" -eq 2 ] || { printf 'FAIL self-test of an agent whose work another one got: looked %s times, want 2\n' "$looks" >&2; return 1; }
+}
+
 # hung_reading RUN ROLE ISSUE DIR makes run.json of the readings of a run of hung-call.
 hung_reading() {
   jq -n --arg run "$1" --arg role "$2" --arg issue "$3" --argjson down "${down_at:-null}" --argjson up "${up_at:-null}" --argjson met "${met:-null}" \
@@ -1334,6 +1363,7 @@ self_test() {
     printf 'FAIL self-test of the readings: %s\n' "$readings" >&2
     faults=1
   fi
+  self_test_begins "$work" || faults=1
   rm -rf "$work"
   [ "$faults" = 0 ] || return 1
   echo "ok self-test"
@@ -1531,8 +1561,7 @@ hung() {
   fi
   sleep 180
   take conversation published work agents
-  jq -e --slurpfile before "$dir/before.json" --arg role "$role" '$role != "implementer" or any(.attempts[]; .id == $before[0].task)' "$dir/work.json" >/dev/null ||
-    unknown "the architect's plan replaced the task while its agent made the call, so run this again"
+  keeps_task || unknown "the architect's plan replaced the task while its agent made the call, so run this again"
   hung_reading "$what" "$role" "$issue" "$dir" >"$dir/run.json" || unknown "the readings cannot be joined"
 }
 
@@ -1557,12 +1586,10 @@ watches() {
 # shellcheck disable=SC2016
 freezes() {
   local again=(conversation published work agents pod claims) end
-  talks 1800 'place($run) != null' || unknown "the agent did not begin its call"
-  take_before
+  begins 'place($run) != null' "$([ "$what" = tool-call ] && echo 0 || echo 60)" || unknown "the agent did not begin its call"
   : >"$dir/looks.jsonl"
   case $what in
     paused)
-      sleep 60
       down_at=$(date +%s)
       staging "do" pause-pod >"$dir/paused.json" || unknown "the pod is not paused"
       if ! watches 1800 'last.pods | length > 0 and all(.uid != $before[0].pod)' ||
@@ -1577,7 +1604,6 @@ freezes() {
       up_at=$(jq "$talk"' call("tool-call").answered' "$dir/conversation.json")
       ;;
     no-daemon)
-      sleep 60
       order_daemon stop
       down_at=$(date +%s)
       : >"$dir/daemon.jsonl"
@@ -1603,11 +1629,10 @@ freezes() {
 # runs at the end of the fault.
 # shellcheck disable=SC2016
 restarts_daemon() {
-  local end
-  talks 1800 'commands != []' || unknown "the agent did not begin its command"
-  take_before
+  local end held=150
+  if [ "$what" = pod-ends ]; then held=60; elif [ "$program" = omp ]; then held=50; fi
+  begins 'commands != []' "$held" || unknown "the agent did not begin its command"
   if [ "$what" = pod-ends ]; then
-    sleep 60
     down_at=$(date +%s)
     staging "do" end-pod || unknown "the pod was not deleted"
     talks 1200 'any(.[]; .at > $from and acts)' || true
@@ -1616,7 +1641,6 @@ restarts_daemon() {
     restart_reading "$dir" >"$dir/run.json" || unknown "the readings cannot be joined"
     return
   fi
-  if [ "$program" = omp ]; then sleep 50; else sleep 150; fi
   word="agent-restart-$RANDOM$RANDOM"
   down_at=$(date +%s)
   case $what in
