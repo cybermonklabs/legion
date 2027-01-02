@@ -45,7 +45,7 @@ const readbackWriterPeriod = time.Second
 
 const readbackExitBound = 20 * time.Second
 
-const readbackStopCommittedLine = "workflow: a stop reached an issue"
+const readbackStopCommittedLine = "workflow: issue left the workflow"
 
 const readbackTask = "Implement the change the issue asks for."
 
@@ -607,7 +607,7 @@ func (r *readbackRig) requireOneStop(seq int64) {
 		t.Errorf("%s stands at %s/%s stopped by %q at sequence %d after its Backlog move, want it out of the workflow, stopped by itself at %d",
 			r.key, held.Phase, held.Status, held.StoppedBy, held.StopSeq, seq)
 	}
-	committed := r.lines(readbackStopCommittedLine, map[string]any{"issue": r.key})
+	committed := r.lines(readbackStopCommittedLine, map[string]any{"issue": r.key, "status": "backlog"})
 	if len(committed) != 1 {
 		t.Errorf("the daemon committed %d stops of %s, want one: %v", len(committed), r.key, committed)
 	}
