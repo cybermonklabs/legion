@@ -4,6 +4,7 @@ package store
 
 var writingSQLFunctions = map[string]struct{}{
 	"agent_sessions_row_security_propagate":                {},
+	"agreements_state_old_decision":                        {},
 	"append_controller_feed":                               {},
 	"artifact_deletions_question_revisions":                {},
 	"artifact_reviews_event_seq":                           {},
@@ -83,6 +84,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"comments_watermark":                                   {},
 	"components_row_security_propagate":                    {},
 	"dashboard_builds_last_live":                           {},
+	"decision_keeps_make_agreement":                        {},
 	"definitions_row_security_propagate":                   {},
 	"delivery_change_log":                                  {},
 	"delivery_change_log_pending":                          {},
@@ -148,6 +150,8 @@ var writingSQLFunctions = map[string]struct{}{
 	"going_request_sources_row_security_propagate":         {},
 	"going_requests_row_security_propagate":                {},
 	"going_runs_row_security_propagate":                    {},
+	"graph_copy_store_node":                                {},
+	"graph_copy_store_tuples":                              {},
 	"graph_nodes_question_revisions":                       {},
 	"graph_nodes_scope_marks":                              {},
 	"graph_tuples_question_revisions":                      {},
@@ -311,7 +315,7 @@ var writingSQLFunctions = map[string]struct{}{
 
 var lockingSQLFunctions = map[string]struct{}{
 	"agent_sessions_first_use":                      {},
-	"answer_agreements_row_security_stamp":          {},
+	"agreements_row_security_stamp":                 {},
 	"artifact_deletions_row_security_stamp":         {},
 	"artifact_retirements_row_security_stamp":       {},
 	"artifact_reviews_row_security_stamp":           {},

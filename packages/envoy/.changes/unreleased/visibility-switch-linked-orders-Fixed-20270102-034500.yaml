@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A change of a project's visibility now reaches the Legion daemon of each project that is linked
+  to it by a blocker or by a parent and child, in either direction. Dispatch gives each such
+  project a new `rank_revision` and a quiet `project.updated` with `changed: ["rank_order"]` and
+  no `rank_order`, so that its daemon reads its issues and its order again. The event names
+  nothing of the other project. Before, the daemon could keep an issue key that it may no longer
+  read among the reasons an issue waits.
+time: 2027-01-02T03:45:00Z
+custom:
+  Issue: visibility-switch-linked-orders
