@@ -1,4 +1,4 @@
--- 20270101050000_refs_forms_owed_rule.up.sql — refs_forms_owed says which rule owes each row, takes a
+-- 20270101045900_refs_forms_owed_rule.up.sql — refs_forms_owed says which rule owes each row, takes a
 -- document's scope, and relays nothing.
 --
 -- rule: a build settles only the rows of a rule that it knows (refs.RefsFormsRule), so a row of a later

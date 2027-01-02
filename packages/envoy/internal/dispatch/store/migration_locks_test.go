@@ -77,7 +77,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261231213003_artifacts_person_nodes": {
 			"artifacts": {"ShareRowExclusiveLock"},
 		},
-		"20270101050000_refs_forms_owed_rule": {
+		"20270101045900_refs_forms_owed_rule": {
 			"refs_forms_owed": {"AccessExclusiveLock"},
 		},
 		"20270101050001_refs_scopes_owe_both_queues": {},
