@@ -22,6 +22,7 @@ go_library(
         "related_terms.go",
         "search.go",
         "search_as_of.go",
+        "search_as_of_documents.go",
         "search_as_of_words.go",
         "search_ask.go",
         "search_bm25.go",

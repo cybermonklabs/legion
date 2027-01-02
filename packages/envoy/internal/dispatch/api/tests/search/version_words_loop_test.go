@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
@@ -35,6 +36,17 @@ type versionWordsRun struct {
 
 func runVersionWords(t *testing.T) versionWordsRun {
 	t.Helper()
+	r := startVersionWords(t, nil, search.VersionWordsLoopForTest)
+	apitest.RestAfter(t, r.Run, 1, "the builder's rest after its first pass, which finds every version with its words")
+	r.Release(t)
+	r.clock.Advance(searchkit.SearchItemsWorkerGap)
+	return r
+}
+
+type buildVersionWordsLoop func(database *store.Store, wake <-chan struct{}, c clock.Clock, first bool) duty.WokenLoop
+
+func startVersionWords(t *testing.T, seed func(r versionWordsRun), build buildVersionWordsLoop) versionWordsRun {
+	t.Helper()
 	w := newSearchAtCutWorld(t, "VWL", "Stow the marlinspike", "The marlinspike notes.")
 	r := versionWordsRun{
 		database: w.database, wake: make(chan struct{}, 1), records: &logtest.Recorder{},
@@ -45,12 +57,12 @@ func runVersionWords(t *testing.T) versionWordsRun {
 		},
 	}
 	logtest.SetDefault(t, r.records)
+	if seed != nil {
+		seed(r)
+	}
 	r.Run = apitest.RunWokenLoop(t, func(context.Context) duty.WokenLoop {
-		return search.VersionWordsLoopForTest(r.database, r.wake, r.clock, true)
+		return build(r.database, r.wake, r.clock, true)
 	})
-	apitest.RestAfter(t, r.Run, 1, "the builder's rest after its first pass, which finds every version with its words")
-	r.Release(t)
-	r.clock.Advance(searchkit.SearchItemsWorkerGap)
 	return r
 }
 

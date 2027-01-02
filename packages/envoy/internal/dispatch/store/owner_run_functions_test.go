@@ -40,6 +40,7 @@ var ownerRunFunctions = []string{
 	"delivery_runs_changed",
 	"delivery_session_groups_changed",
 	"delivery_settings_changed",
+	"document_words_remove",
 	"embedding_windows_dequeue",
 	"embedding_windows_enqueue",
 	"event_delivery_changed",
