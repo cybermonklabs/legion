@@ -16,11 +16,15 @@ Keep `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` consistent across proce
 Cross a stop-first migration, which the store's rules call stop-the-world, only with every server of the earlier release stopped ([store upgrade rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 
 Before deploying this version, deploy `RELEASE_WITHOUT_THE_TABLE` or a later release to every serving Dispatch process, and check each process's commit through `/healthz`.
+Before that release, wait until step 6 of [the upgrade steps](/legion/dispatch/running-dispatch/#migrations) says to go on: what an older release wrote and has not sent yet would otherwise reach nobody.
+A process of a release before `legion-envoy-v102.0.0` can write no event beside this version, and the events of the other older ones reach nobody ([An event's static recipients](#two-builds-at-once)).
 An earlier release writes each follow and leave of a comment's thread to `comment_thread_follows`, or its key fill walks that table, and this version drops it.
 An open page shows a change made by the parent status repair in `migrate` within 15 seconds through the periodic reread.
 
 Do not roll Dispatch back past `RELEASE_WITHOUT_THE_TABLE` (`COMMIT_WITHOUT_THE_TABLE`), the deployment's rollback floor; fix forward instead.
+An older build looks for the mark that a write recorded its event's recipients, and for the link `delivered_to`, and this version writes neither ([Migrations](/legion/dispatch/running-dispatch/#migrations), step 7).
 A build without cybermonklabs/legion#21934 and cybermonklabs/legion#22160 writes or walks `comment_thread_follows`, and this version drops that table.
+A build before `legion-envoy-v102.0.0` also reads or writes columns of `events` that this version has removed ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
 A build whose keyed layer lets an unresolved caller reach the handler can run a write without recording its key, so retrying a lost answer can write twice.
 A priority change of an existing issue must take the deployment's dependency lock and its issue tree's lock as well as its owner lock: without the first a writer of an earlier build, and without the second one of its own build, can change the dependency graph while the priority write decides.
 
@@ -463,10 +467,9 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   The previous build must keep reading and writing the migrated schema: spread a change over releases by the [store rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases).
 
 - **An event's static recipients.**
-  A write records who its event reaches and marks the event, and the outbox sends a marked event to the recipients recorded for it; it chooses those of an event with no mark by its lookups as it publishes.
-  With `DISPATCH_RECIPIENTS_AT_COMMIT` set to `off`, a write marks no event.
-  Each build that the rollback floor lets serve knows the mark, which `legion-envoy-v81.0.0` was the first release to hold (cybermonklabs/legion#11527).
-  Nothing in a running server enforces that floor: a process of a build before `legion-envoy-v81.0.0` can start and serve beside this one, and it sends a marked event by its own lookups.
+  A write records who its event reaches, and the outbox sends the event to the recipients recorded for it and to no session or role beside them.
+  Nothing in a running server enforces the rollback floor: a process of a build before it can serve beside this one.
+  One of `legion-envoy-v102.7.0` with `DISPATCH_RECIPIENTS_AT_COMMIT=off`, or of an earlier release, records no recipients, so its events reach only their own topics.
   A role's row holds when the event's copy was first tried and why its last try failed.
   `outbox_role_copy_expiries` keeps those facts after the first kept copy expires.
   Dispatch stops retrying a role's copy 72 hours after its first try, except for the controller feed.

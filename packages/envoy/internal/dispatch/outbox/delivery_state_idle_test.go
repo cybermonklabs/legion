@@ -178,7 +178,7 @@ func stateOnlyDeliveryChanges(before, after deliveryWriteSnapshot) int64 {
 	var changed int64
 	for _, table := range after.Tables {
 		if strings.HasPrefix(table.Name, "event_delivery_") ||
-			table.Name == "events" || table.Name == "event_recipients" || table.Name == "event_recipients_written" {
+			table.Name == "events" || table.Name == "event_recipients" {
 			changed += deliveryWriteChanges(table) - deliveryWriteChanges(previous[table.Name])
 		}
 	}

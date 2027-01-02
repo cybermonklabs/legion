@@ -725,7 +725,7 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 
 // ReleasesWithCoveredFiles names, inside a sentence, the release that still holds the files that this build's baseline covers, and
 // that copies the delivery state of older events, which migration 20270101185000 requires.
-const ReleasesWithCoveredFiles = "legion-envoy-v91.0.0"
+const ReleasesWithCoveredFiles = "legion-envoy-v93.1.0"
 
 // MissingCoversRefusal says, for a refusal, that the database lacks the versions missing, which this
 // build's baseline covers and it holds no file of, and which releases to run on it first.
@@ -734,7 +734,7 @@ func MissingCoversRefusal(missing []int) string {
 }
 
 func coveredRefusal(what string) string {
-	return fmt.Sprintf("%s, and this build holds no file of it: if a release before legion-envoy-v79.6.0 created this database, first take the steps of \"To upgrade an existing database\" in the guide Running Dispatch; then run release %s on it until it owes no index build, search_upkeep_state.activated_at holds a time and event_delivery_rollout.seeded is true, then legion-envoy-v102.3.0 on every server, then RELEASE_WITHOUT_THE_TABLE on every server, then this build", what, ReleasesWithCoveredFiles)
+	return fmt.Sprintf("%s, and this build holds no file of it: take the steps of \"To upgrade an existing database\" in the guide Running Dispatch, without steps 3 and 4 if legion-envoy-v79.6.0 or a later release created this database. Step 5 runs release %s until the database owes no index build, search_upkeep_state.activated_at holds a time and event_delivery_rollout.seeded is true. Step 6 runs legion-envoy-v102.7.0 on every server until that step says to go on. Step 7 runs RELEASE_WITHOUT_THE_TABLE on every server. Then run this build", what, ReleasesWithCoveredFiles)
 }
 
 func (s *Store) refuseUncovered(ctx context.Context, tx pgx.Tx, migrations []pgmigrate.Migration, recorded map[int]bool) error {

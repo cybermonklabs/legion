@@ -103,12 +103,6 @@ func (f *answersFixture) writeEvent(e recipientsEvent) {
 		e.at, e.publishedAt, destinations, refused)
 }
 
-func (f *answersFixture) mark(eventType, id string) {
-	f.exec(`
-		insert into event_recipients_written (event_id) select e.id from events e where e.type = $1 and e.payload->>'id' = $2
-	`, eventType, id)
-}
-
 func (f *answersFixture) recipient(eventType, id, kind, addressee, reason string, place int, atCommit bool) {
 	f.exec(`
 		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
@@ -139,7 +133,6 @@ func (f *answersFixture) mentionedComment(issue, body, target string, at time.Ti
 		owner: comment.owner, eventType: "comment.created", actor: alice, payload: f.commentPayload(comment), at: at,
 		publishedAt: publishedAt, destinations: destinations,
 	})
-	f.mark("comment.created", comment.ID)
 	return comment
 }
 
@@ -171,7 +164,6 @@ func TestASessionItemIsReadableInItsAnswersBeforeItsHintIsPublished(t *testing.T
 
 	routed := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The pool needs a resize.", at: at})
 	f.writeEvent(recipientsEvent{owner: routed.owner, eventType: "comment.created", actor: alice, payload: f.commentPayload(routed), at: at})
-	f.mark("comment.created", routed.ID)
 	f.recipient("comment.created", routed.ID, "session", session, "route", 1, true)
 	want[answerItem{"comment", routed.ID}] = expected{name: "a routed comment"}
 
@@ -194,7 +186,6 @@ func TestASessionItemIsReadableInItsAnswersBeforeItsHintIsPublished(t *testing.T
 		f.writeEvent(recipientsEvent{
 			owner: message.owner, eventType: eventType, actor: alice, payload: model.MessageEventPayload{Message: message.Message}, at: at,
 		})
-		f.mark(eventType, message.ID)
 		f.messageDelivery(message, session, delivery, "pending", at)
 		f.intent(postKind, message.ID, target, session, "direct", delivery, "pending", at, nil)
 		want[answerItem{"comment", message.ID}] = expected{name: name, outcome: outcome, delivered: true}
@@ -474,7 +465,6 @@ func TestOneMentionsFailureLeavesTheOtherMentionUndecided(t *testing.T) {
 		f.exec(`insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer')`, comment.ID, "session:"+session)
 	}
 	f.writeEvent(recipientsEvent{owner: comment.owner, eventType: "comment.created", actor: alice, payload: f.commentPayload(comment), at: at})
-	f.mark("comment.created", comment.ID)
 	for session, state := range map[string]string{answersReader: model.DeliveryStatePending, answersAsker: model.DeliveryStateFailed} {
 		f.commentDelivery(comment, session, state, at)
 		f.intent(model.IntentPostComment, comment.ID, "session:"+session, session, "mention", "steer", model.IntentPending, at, nil)
@@ -518,7 +508,6 @@ func TestARoleDeliveryAddsNoItemToAnySessionsAnswers(t *testing.T) {
 		owner: routed.owner, eventType: "comment.created", actor: alice, payload: f.commentPayload(routed), at: at,
 		publishedAt: new(at.Add(time.Second)), destinations: []string{routed.owner.topic("comment.created"), roleTopic},
 	})
-	f.mark("comment.created", routed.ID)
 	f.recipient("comment.created", routed.ID, "role", role, "route", 1, true)
 
 	taken := f.mentionedComment("AN-2", "Reviewer, please look.", toRole, at.Add(time.Second), new(at.Add(2*time.Second)),
@@ -563,7 +552,6 @@ func TestAnIntentCountsAtACutWhereItsEventDoes(t *testing.T) {
 	}
 
 	atCommit := routedComment("Written before the cut, published after it.", cut.Add(-30*time.Minute), cut.Add(10*time.Minute))
-	f.mark("comment.created", atCommit.ID)
 	f.recipient("comment.created", atCommit.ID, "session", session, "route", 1, true)
 	publishedBefore := routedComment("Published by an older build before the cut.", cut.Add(-40*time.Minute), cut.Add(-39*time.Minute))
 	f.recipient("comment.created", publishedBefore.ID, "session", session, "published", 1, false)
@@ -584,7 +572,6 @@ func TestAnIntentCountsAtACutWhereItsEventDoes(t *testing.T) {
 
 	ask := f.ask(owner, model.Actor{Kind: "session", ID: "session-asker"}, "May I drop the cache?", cut.Add(-3*time.Hour))
 	f.decline(ask, alice, "Not this week.", cut.Add(20*time.Minute), agentTopic(session))
-	f.mark("ask.resolved", ask.ID)
 	f.recipient("ask.resolved", ask.ID, "session", session, "route", 1, true)
 	f.send()
 

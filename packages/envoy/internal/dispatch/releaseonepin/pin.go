@@ -10,7 +10,7 @@
 package releaseonepin
 
 // PayloadReaderCommit is the commit whose files the copies are.
-const PayloadReaderCommit = "42f3fd732fbc027913c1fac3ba204dd153ce5044"
+const PayloadReaderCommit = "7619cffb7ccfd258874ec5cdca616029a103a19e"
 
 // FrameSchema includes the fixture's comment so the frame check can compare its bytes with
 // the schema this reader uses.
