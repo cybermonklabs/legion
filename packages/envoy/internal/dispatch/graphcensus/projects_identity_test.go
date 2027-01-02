@@ -1,7 +1,6 @@
 package graphcensus
 
 import (
-	"bytes"
 	"context"
 	"slices"
 	"testing"
@@ -48,7 +47,7 @@ func TestADocumentAtAnOrphanedNodesAddressIsNamedGoneWhateverItsTime(t *testing.
 				t.Fatalf("remove the first document as a build before this one does: %v", err)
 			}
 			second := insertIdentityDocument(t, database, "carol", at)
-			secondEvent := insertCreateEvent(t, database, 2, second)
+			insertCreateEvent(t, database, 2, second)
 
 			var byTime bool
 			if err := database.Pool.QueryRow(ctx, `
@@ -61,33 +60,12 @@ func TestADocumentAtAnOrphanedNodesAddressIsNamedGoneWhateverItsTime(t *testing.
 			if !byTime {
 				t.Fatalf("the node's newest state statement is not dated at the second row's created_at, so this is not the collision a time cannot see")
 			}
-			incomplete, err := ProjectComplete(ctx, database.Pool)
+			incomplete, err := ProjectIncomplete(ctx, database.Pool, nil)
 			if err != nil {
 				t.Fatalf("read the incomplete rows: %v", err)
 			}
-			if want := []string{"artifact " + ref + ": gone" + backfillCure}; !slices.Equal(incomplete, want) {
-				t.Fatalf("ProjectComplete answers %q, want %q: the node's live statement is the first row's", incomplete, want)
-			}
-
-			if _, err := Backfill(ctx, database, &bytes.Buffer{}); err != nil {
-				t.Fatalf("run the backfill: %v", err)
-			}
-			requireComplete(t, ctx, database, "after the backfill")
-			history, err := graphstore.History(ctx, database.Pool, graphstore.KindArtifact, ref, graphstore.AttributeState)
-			if err != nil || len(history) != 3 {
-				t.Fatalf("read the state history of %s: %d tuple(s), %v; want live, gone, live", ref, len(history), err)
-			}
-			if gone, live := history[1], history[2]; gone.ToID != graphstore.StateGone || gone.SourceEvent != secondEvent ||
-				live.ToID != graphstore.StateLive || live.SourceEvent != secondEvent || live.Who.ID != "carol" || !live.At.After(at) {
-				t.Errorf("the backfill stated %+v then %+v, want gone then live under the second row's event %d, the live one by carol and after %s",
-					gone, live, secondEvent, at)
-			}
-			var source int64
-			if err := database.Pool.QueryRow(ctx, `
-				select source_event from graph_nodes where kind = $1 and id = $2
-			`, graphstore.KindArtifact, ref).Scan(&source); err != nil || source != secondEvent {
-				t.Errorf("the node of %s is at event %d (%v) after the backfill, want the second row's event %d, not the removed row's %d",
-					ref, source, err, secondEvent, firstEvent)
+			if want := []string{"artifact " + ref + ": gone" + writerCure}; !slices.Equal(incomplete, want) {
+				t.Fatalf("ProjectIncomplete answers %q, want %q: the node's live statement is the first row's", incomplete, want)
 			}
 		})
 	}

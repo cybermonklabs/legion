@@ -608,8 +608,7 @@ func RoleClause(roleExpr, viewerParam string) string {
 // judges each agent for them.
 //
 // A switch to private does not wait for such a conversation: a deployment runs `envoy-dispatch
-// census --store` before its first project turns private, and backfills the graph store where the
-// census finds one.
+// census --store` before its first project turns private, and the census names each one.
 func PartyClause(partiesExpr, viewerParam string) string {
 	return clause("PartyClause", fmt.Sprintf(`(%[2]s
 		or ((('person:' || (%[4]s::jsonb->>'person')) = any(%[1]s)

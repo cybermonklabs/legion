@@ -12,8 +12,8 @@ The role census must include historical routes: rerouting an issue does not eras
 For `copied_from`, `moved_to` and `removed_by`, the relation census reads source addresses from the tuple log rather than `graph_nodes`, because a writer can state the last two without creating their source node.
 Projected node kinds are compared by their current facts (a person, session, role or page by its presence alone), not raw tuple totals: sentinel writes can repeat one fact without changing a read, and a missing relation can hide a link even while its node still exists.
 
-For a project finding, run the cure printed on its line, then take the census again, since it prints only the first findings.
-The backfill leaves a `missing` block as it is where its row already names a node or its document is retired.
-An `orphaned` line prints no cure: the object pass clears a document's where its issue still stands, and nothing clears another kind's.
-A `differs` finding needs a person to compare the row and node: no command changes the project or the parties that a node names.
-A row with an empty or whitespace-containing party has no command cure because the store refuses that party.
+No command cures a project finding: each line says what to look for, and the census prints only the first findings.
+For a `missing`, `gone` or `unscoped` line, find the write that left the node that way.
+An `orphaned` line names a node that is live although its row is gone.
+A `differs` finding needs a person to compare the row and node.
+The store refuses an empty party and one that holds white space, so a row that names one keeps its finding.

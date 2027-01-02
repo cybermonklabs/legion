@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -41,9 +40,6 @@ var subcommands = []subcommand{
 	{name: "ci-purge", writesLines: true, run: ciPurge},
 	{name: "ci-backfill", writesLines: true, run: ciBackfill},
 	{name: "ci-lane", writesLines: true, run: ciLane},
-	{name: "backfill-graph-store", run: func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
-		return backfillGraphStore(ctx, env.get("DATABASE_URL"), stdout)
-	}},
 	{name: "rebuild-refs", run: func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
 		serverURL := loadServerURL(env)
 		origins, err := rebuildRefsOrigins(env, serverURL)
@@ -349,25 +345,6 @@ func commandBroker(env settingValues) (*events.Broker, error) {
 		return nil, err
 	}
 	return newBroker(byLookup), nil
-}
-
-func backfillGraphStore(ctx context.Context, databaseURL string, out io.Writer) int {
-	database, ok := openMigrated(ctx, "backfill-graph-store", databaseURL, out)
-	if !ok {
-		return 1
-	}
-	defer database.Pool.Close()
-	report, err := graphcensus.Backfill(poolguard.WithTransactionTracking(ctx), database, out)
-	if err != nil {
-		fmt.Fprintf(out, "backfill-graph-store: %v\n", err)
-		return 1
-	}
-	for _, kind := range report.Kinds {
-		if kind.Skipped > 0 || kind.Remaining > 0 {
-			return 1
-		}
-	}
-	return 0
 }
 
 func backfillFiles(ctx context.Context, args []string, databaseURL, bucket string, openStore func(ctx context.Context, setting string) (files.Store, error), out io.Writer) int {

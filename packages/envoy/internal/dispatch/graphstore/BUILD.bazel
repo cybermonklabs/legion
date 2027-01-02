@@ -30,7 +30,6 @@ go_library(
         "pointer_check.go",
         "read.go",
         "reasoning.go",
-        "scope.go",
         "sibling_place.go",
         "sibling_rank.go",
         "store_copy.go",
@@ -54,7 +53,6 @@ go_library(
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )
 

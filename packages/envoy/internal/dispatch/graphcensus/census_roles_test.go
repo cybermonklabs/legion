@@ -3,7 +3,6 @@ package graphcensus
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"testing"
 	"time"
 
@@ -474,13 +473,13 @@ func watchOutboxCommits(t *testing.T, database *store.Store) *pgx.Conn {
 //     table): comment_deliveries.target names the role, as the edit opens the added mention's
 //     attempt, and of the events only the edit's comment.edited does, whose payload lists the
 //     comment's mentions after the edit. So the outbox writes the role's node and its page from
-//     that event, before the backfill fills in anything, and the census dates the role by it: the
-//     first event its row side (addressedRoles) reads naming the role.
+//     that event, and the census's row side (addressedRoles) reads the role off it once no row
+//     names the role.
 //
 // The rows and events are written as the API's handlers write them (addressingWrites), since this
 // package cannot run the API; the events are published by the real outbox (outbox.New, Run). A
-// comment's own node is written by the backfill (Backfill), the one writer of a comment this
-// package reaches, so that the census's comment kind agrees as well.
+// comment's own node is written as the block index tick writes it (writeCommentNodes), so that the
+// census's comment kind agrees as well.
 func TestTheRoleCensusReadsEveryRoleTheLogEverAddressed(t *testing.T) {
 	t.Parallel()
 	const (
@@ -494,7 +493,6 @@ func TestTheRoleCensusReadsEveryRoleTheLogEverAddressed(t *testing.T) {
 		// reader is the session the comment's mentions of its roles were sent to.
 		reader = "ses_census_mention_reader"
 	)
-	ctx := context.Background()
 	rig := newRoleCensusRig(t)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	agent := model.Actor{Kind: "session", ID: "ses_census_routing_agent"}
@@ -521,14 +519,52 @@ func TestTheRoleCensusReadsEveryRoleTheLogEverAddressed(t *testing.T) {
 	rig.published(t)
 	rig.stop()
 	requireRoleCausedBy(t, rig.database, editAdded, edited.ID)
-	requireFirstAddressedBy(t, rig.database, editAdded, edited.ID)
+	requireTheLogAddresses(t, rig.database, editAdded)
 
-	if _, err := Backfill(ctx, rig.database, io.Discard); err != nil {
-		t.Fatalf("backfill the comment's node: %v", err)
-	}
-	requireRoleHistoryOnly(t, rig.database, routedFirst)
-	requireRoleHistoryOnly(t, rig.database, answered)
+	writeCommentNodes(t, rig.database)
+	requireRoleHistoryOnly(t, rig.database.Pool, routedFirst)
+	requireRoleHistoryOnly(t, rig.database.Pool, answered)
 	requireTheRoleCensusAgrees(t, rig.database, routedFirst, routedNow, messaged, mentioned, agentRouted, answered, editAdded)
+}
+
+func TestTheRoleCensusNamesEveryRoleAndPageWithNoNode(t *testing.T) {
+	t.Parallel()
+	const (
+		routedFirst = "census-unwritten-route-first"
+		routedNow   = "census-unwritten-route-now"
+		messaged    = "census-unwritten-message-target"
+		mentioned   = "census-unwritten-comment-mention"
+		rowOnly     = "census-unwritten-row-only"
+	)
+	writes := newAddressingWrites(t)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	writes.createIssue(t, "CENS-1", 1, "U", alice)
+	writes.route(t, "CENS-1", routedFirst, alice)
+	writes.route(t, "CENS-1", routedNow, alice)
+	writes.targetMessage(t, "CENS-1", messaged, alice)
+	writes.mentionRole(t, "CENS-1", mentioned, "ses_census_unwritten_reader", alice)
+	if _, err := writes.database.Pool.Exec(context.Background(), `
+		insert into issues (key, project_key, number, title, route, created_by, rank)
+		values ('CENS-2', 'CENS', 2, 'Routed by a row alone', $1, '{"kind":"user","id":"alice"}', 'V')
+	`, "role:"+rowOnly); err != nil {
+		t.Fatalf("write the issue routed by a row alone: %v", err)
+	}
+	requireRoleHistoryOnly(t, writes.database.Pool, routedFirst)
+
+	report := storeCensusOf(t, writes.database)
+	named := map[string]string{}
+	for _, kind := range []string{graphstore.KindRole, graphstore.KindPage} {
+		for _, difference := range censusKind(t, report, kind).ReportedRows {
+			named[difference.At] = difference.Cause
+		}
+	}
+	for _, role := range []string{routedFirst, routedNow, messaged, mentioned, rowOnly} {
+		for _, at := range []string{"role " + role, "page " + graphstore.RolePageID(role)} {
+			if cause := named[at]; cause != "the row names a node the store does not hold" {
+				t.Errorf("the census reads %s as %q, want a row with no node", at, cause)
+			}
+		}
+	}
 }
 
 // requireRoleCausedBy fails unless the store holds role's node and its page live, with the page
@@ -549,27 +585,36 @@ func requireRoleCausedBy(t *testing.T, database *store.Store, role string, cause
 	requireRoleAndPage(t, database, role)
 }
 
-// requireFirstAddressedBy fails unless the census's role row side (addressedRoles) names role and
-// dates it by event, the first event that addressed it.
-func requireFirstAddressedBy(t *testing.T, database *store.Store, role string, event int64) {
+// requireTheLogAddresses fails unless the census's role row side (addressedRoles) names role with
+// its deliveries taken away, so that only an event of the log names it. It rolls the deletion back.
+func requireTheLogAddresses(t *testing.T, database *store.Store, role string) {
 	t.Helper()
-	var first *int64
-	if err := database.Pool.QueryRow(context.Background(),
-		`select addressed.event from (`+addressedRoles+`) addressed where addressed.name = $1`, role).Scan(&first); err != nil {
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the read of role %s: %v", role, err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `delete from comment_deliveries where target = $1`, "role:"+role); err != nil {
+		t.Fatalf("take the deliveries to role %s away: %v", role, err)
+	}
+	requireRoleHistoryOnly(t, tx, role)
+	var named bool
+	if err := tx.QueryRow(ctx, `select $1 in (`+addressedRoles+`)`, role).Scan(&named); err != nil {
 		t.Fatalf("read the census's row of role %s: %v", role, err)
 	}
-	if first == nil || *first != event {
-		t.Fatalf("the census's role row side dates role %s by event %v, want %d: the comment.edited that added the role's mention "+
-			"addressed it first, and addressedRoles reads that payload's mentions", role, first, event)
+	if !named {
+		t.Fatalf("the census's role row side leaves out role %s, want it: the comment.edited that added the role's mention addressed it, "+
+			"and addressedRoles reads that payload's mentions", role)
 	}
 }
 
 // requireRoleHistoryOnly fails unless no row of the store names role now, so that only the event
 // log addresses it.
-func requireRoleHistoryOnly(t *testing.T, database *store.Store, role string) {
+func requireRoleHistoryOnly(t *testing.T, q store.Queryer, role string) {
 	t.Helper()
 	var namedNow int
-	if err := database.Pool.QueryRow(context.Background(), `
+	if err := q.QueryRow(context.Background(), `
 		select (select count(*) from issues where route = $1)
 		     + (select count(*) from messages where target = $1)
 		     + (select count(*) from comment_deliveries where target = $1)

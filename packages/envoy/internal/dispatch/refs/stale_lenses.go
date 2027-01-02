@@ -12,22 +12,18 @@ import (
 )
 
 var staleLensesOn = sync.OnceValue(func() string {
-	return StaleLensesOnSQL(graphstore.NodeColumnsOf(`stale`), `$1`) + `
-	order by stale.id`
-})
-
-func StaleLensesOnSQL(columns, document string) string {
 	return `
-	select ` + columns + `
+	select ` + graphstore.NodeColumnsOf(`stale`) + `
 	from (
 		` + graphstore.CurrentTupleRead(`t.from_id`, `t.from_id, t.asserted`,
-		`t.to_kind = '`+graphstore.KindArtifact+`' and t.to_id = `+document+` and t.kind = '`+graphstore.TuplePartOf+`'
+		`t.to_kind = '`+graphstore.KindArtifact+`' and t.to_id = $1 and t.kind = '`+graphstore.TuplePartOf+`'
 			and t.from_kind = '`+graphstore.KindLens+`' and t.to_kind <> '`+graphstore.KindValue+`'`) + `
 	) placed
 	join graph_nodes stale on stale.kind = '` + graphstore.KindLens + `' and stale.id = placed.from_id
 	where placed.asserted and stale.state <> '` + graphstore.StateGone + `'
-	  and ` + StaleSQL(`'`+graphstore.KindLens+`'`, `stale.id`)
-}
+	  and ` + StaleSQL(`'`+graphstore.KindLens+`'`, `stale.id`) + `
+	order by stale.id`
+})
 
 func StaleLensesOn(ctx context.Context, q store.Queryer, document string) ([]graphstore.Node, error) {
 	rows, err := q.Query(ctx, staleLensesOn(), document)

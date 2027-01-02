@@ -942,8 +942,6 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - document-compaction: the hourly document compaction sweep
 //     (docs.Service.RunCompactionSweep), first tick at start, with or without NATS.
 //   - block-index: the block-index reconciliation.
-//   - object-nodes: the object pass (docs.ObjectNodesLease), apart from the block index because it can
-//     hold its lease for more than a minute.
 //   - refs-forms-one-source: the reference forms drain (docs.RefsFormsLease), at the block index's
 //     pace, on a goroutine of its own, one lease for its five live queues and two bootstrap
 //     queues and one pass of each active queue per tick.
@@ -1047,7 +1045,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // reconcile one more, the merge window's evaluator one more, the BM25 counts fill and the search
 // word counts' walk one more, the anchor artifact spelling fill one more, the meaning vector fill
 // one more, the key fill one more, the check states settler one more, the HNSW freeze one more, the
-// delivery resume one more, the object pass one more, the two sequential boot repairs one more, the three CI intake holds
+// delivery resume one more, the two sequential boot repairs one more, the three CI intake holds
 // and renewals six more, the push sender's hold and renewal two more, and the search coverage
 // report one more. The search upkeep (upkeep.LeaseCallers) and the embedding queue
 // (embedqueue.LeaseCallers) hold one hold each and renew it: four more, all of the worker role.

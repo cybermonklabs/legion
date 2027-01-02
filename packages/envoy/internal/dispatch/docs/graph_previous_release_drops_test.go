@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -26,12 +25,13 @@ type blockLinkRow struct {
 	blockID, kind, toKind, toID string
 }
 
-func TestTheBlockAndTheLinkThePreviousReleaseDroppedAreGoneAfterTheBackfill(t *testing.T) {
+func TestTheBlockAndTheLinkThePreviousReleaseDroppedAreGoneAfterTheTick(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
 	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 
+	appendIssueEvent(t, database)
 	const slug = "dropped"
 	document := createOwedDocument(t, database, service, "CORE-1", "", slug, nestedSpec(slug), "")
 	settle(t, database, document)
@@ -43,7 +43,7 @@ func TestTheBlockAndTheLinkThePreviousReleaseDroppedAreGoneAfterTheBackfill(t *t
 	`); err != nil {
 		t.Fatalf("seed the comments and the route: %v", err)
 	}
-	drainBlockIndex(t, service, "version 1")
+	storeSeededRows(t, database, service)
 	var refKey string
 	if err := database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1`, document).Scan(&refKey); err != nil {
 		t.Fatalf("read the document's ref_key: %v", err)
@@ -120,25 +120,15 @@ func TestTheBlockAndTheLinkThePreviousReleaseDroppedAreGoneAfterTheBackfill(t *t
 		t.Fatalf("the census passes over what the previous release left, so this test proves nothing")
 	}
 
-	report, err := graphcensus.Backfill(ctx, database, io.Discard)
-	if err != nil {
-		t.Fatalf("backfill the store: %v", err)
-	}
-	if links := backfilledKind(t, report, "block_ref"); links.Rows != 1 || !links.Complete {
-		t.Fatalf("the backfill wrote %#v for the block references, want the one link the previous release added", links)
-	}
-	if blocks := backfilledKind(t, report, refs.BlockNodeKind); blocks.Rows != 0 || blocks.Owed != 1 {
-		t.Errorf("the backfill wrote %#v for the blocks, want no row, every one names its node, and the one document the previous release indexed marked",
-			blocks)
-	}
-	drainBlockIndex(t, service, "after the backfill")
+	awaitedBlockIndexTick(t, service)
+	drainBlockIndex(t, service, "after the previous release's version")
 
 	for _, block := range []struct{ name, address string }{
 		{"tail paragraph", tailAddress},
 		{"outer paragraph a later release marked " + laterBlockState, outerAddress},
 	} {
 		if state := nodeState(t, database, block.address); state != graphstore.StateGone {
-			t.Errorf("the node of the %s is %q after the backfill, want it gone: the previous release dropped it", block.name, state)
+			t.Errorf("the node of the %s is %q after the tick, want it gone: the previous release dropped it", block.name, state)
 		}
 		var newestState string
 		if err := database.Pool.QueryRow(ctx, `
@@ -166,7 +156,7 @@ func TestTheBlockAndTheLinkThePreviousReleaseDroppedAreGoneAfterTheBackfill(t *t
 		}
 	}
 	if census.Refused() {
-		t.Fatalf("the census refused with %d difference(s) after the backfill over what the previous release dropped, want zero",
+		t.Fatalf("the census refused with %d difference(s) after the tick over what the previous release dropped, want zero",
 			census.Differences())
 	}
 }
@@ -328,4 +318,41 @@ func nodeState(t *testing.T, database *store.Store, address string) string {
 		t.Fatalf("read the node of %s: %v", address, err)
 	}
 	return state
+}
+
+func blockRowsOf(t *testing.T, database *store.Store, document, block string) int {
+	t.Helper()
+	var rows int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*) from document_blocks where artifact_id = $1 and block_id = $2
+	`, document, block).Scan(&rows); err != nil {
+		t.Fatalf("count the rows of block %s in %s: %v", block, document, err)
+	}
+	return rows
+}
+
+func requireDroppedBlockGone(t *testing.T, database *store.Store, address string, link blockLinkRow) {
+	t.Helper()
+	ctx := context.Background()
+	if state := nodeState(t, database, address); state != graphstore.StateGone {
+		t.Errorf("the node of the dropped block %s is %q after this build's drain, want it gone: the previous release dropped it", address, state)
+	}
+	var newestState string
+	if err := database.Pool.QueryRow(ctx, `
+		select to_id from graph_tuples
+		where from_kind = $1 and from_id = $2 and kind = $3 and asserted
+		order by seq desc limit 1
+	`, refs.BlockNodeKind, address, graphstore.AttributeState).Scan(&newestState); err != nil || newestState != graphstore.StateGone {
+		t.Errorf("the newest state the log holds for %s is %q (%v), want %q, as a block a version drops is stated",
+			address, newestState, err, graphstore.StateGone)
+	}
+	var asserted bool
+	if err := database.Pool.QueryRow(ctx, `
+		select asserted from graph_tuples
+		where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = $4 and to_id = $5
+		order by seq desc limit 1
+	`, refs.BlockNodeKind, address, link.kind, link.toKind, link.toID).Scan(&asserted); err != nil || asserted {
+		t.Errorf("the newest tuple of %s %s %s:%s asserts=%t (%v), want the link retracted",
+			address, link.kind, link.toKind, link.toID, asserted, err)
+	}
 }
