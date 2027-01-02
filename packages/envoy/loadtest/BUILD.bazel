@@ -4777,6 +4777,7 @@ _CLUSTER_PARTS_OF_MINUTES = [
     "prepare-multiplied-resume-failed",
     "prepare-no-build",
     "prepare-ready-tier",
+    "prepare-refused",
     "prepare-scope-questions",
     "prepare-scrub-first",
     "prepare-scrub-first-stops",

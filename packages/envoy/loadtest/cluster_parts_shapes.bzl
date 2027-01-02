@@ -36,6 +36,7 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "prepare-derived-rows-stops",
     "prepare-call-fails",
     "prepare-call-again",
+    "prepare-refused",
     "prepare-mark-stops",
     "prepare-sql-stops",
     "prepare-scope-questions",
