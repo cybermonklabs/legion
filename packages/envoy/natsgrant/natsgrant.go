@@ -1109,10 +1109,11 @@ const SessionMoveInbox = ReplyRoot + "._session_move"
 // one. It writes the records of moves (native.TransfersBucket) and no other store. It reads those
 // records and their keys (TransferReads), the notification stream's info and stored messages, any
 // consumer's info there, a session's selection record with the info of its store
-// (consumernames.SessionBucket), its interests and its known-session record. Each read is the
-// leader's, since a move is decided on what the stream holds now. It asks the read service to end
-// the list of any session (native.CatchupMoveEndPrefix). It holds no consumer create, delete, pull
-// or ack, no mailbox, no direct get and no publish on a notification topic.
+// (consumernames.SessionBucket), its interests and its known-session record, and of the new path
+// fan-out's places and the read service's records. Each read is the leader's, since a move is
+// decided on what the stream holds now. It asks the read service to end the list of any session
+// (native.CatchupMoveEndPrefix). It holds no consumer create, delete, pull or ack, no mailbox, no
+// direct get and no publish on a notification topic.
 func SessionMove() Permissions {
 	publish := append([]string{kvSubjects + native.TransfersBucket + ".>"}, TransferReads()...)
 	publish = append(publish,
@@ -1124,7 +1125,8 @@ func SessionMove() Permissions {
 	for _, bucket := range []string{consumernames.SessionBucket, bus.InterestBucket, bus.KnownSessionBucket} {
 		publish = append(publish, jsAPI+"STREAM.MSG.GET."+kvStream+bucket)
 	}
-	publish = append(publish, catchupMoveEnds)
+	publish = slices.Concat(publish, KVRead(native.FanoutBucket), KVRead(topology.SessionRecordsBucket))
+	publish = append(publish, CatchupMoveEnds)
 	return built(Permissions{Publish: publish, Subscribe: []string{SessionMoveInbox + ".>"}})
 }
 

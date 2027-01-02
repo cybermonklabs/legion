@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  **Dispatch**: The new metric `envoy_dispatch_http_server_errors_total` counts the server's `5xx`
+  answers by `method` and `route`. Each route starts at 0, so a monitoring system also shows a route's
+  first server error. The request histogram's `5xx` series appear only at that first error, and a
+  monitoring system does not show the first value of such a series. For the same reason
+  `envoy_dispatch_events_committed_total`, `envoy_dispatch_live_delivery_seconds` and
+  `envoy_dispatch_db_pool_acquire_seconds` now start at 0 too. An error between the moment a server
+  opens its routes and the next reading of its metrics still does not show: look for it in the server's
+  log.
+time: 2027-01-01T23:00:00Z
+custom:
+  Issue: INFRA-7159
