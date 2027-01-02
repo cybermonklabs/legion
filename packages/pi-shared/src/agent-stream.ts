@@ -1693,6 +1693,21 @@ export class AgentStreamPublisher {
     );
   }
 
+  endWork(subject: string): void {
+    const at = this.#deps.now();
+    this.workEnded(
+      subject,
+      [...this.#waiting.values()].flatMap(({ work }) =>
+        waitedWork(this.#work, work).map((id) => ({
+          at,
+          endedAt: at,
+          id,
+          status: "incomplete" as const,
+        }))
+      )
+    );
+  }
+
   #noteFacts(entry: RingEntry): void {
     const { message } = entry;
     for (const end of message.host.readWorkEnds?.() ?? []) noteWorkEnd(this.#work, end);

@@ -1461,8 +1461,10 @@ from a TaskStop result (incomplete), and for an Agent call from its row on the A
 the call and the row say the same. A call older than the start of the Claude Code process, with
 no end, reads incomplete at that start, as its work ended with that process: a Bash call or a
 watch by that rule itself, an Agent call from its row, which a subagent older than that start
-with no end shows with the same end. A restart of the plugin alone ends nothing. A subagent's
-page shows its calls as Claude Code answered them.
+with no end shows with the same end. When the session ends, or a `/clear` or `/resume` leaves it,
+a call whose work still runs reads incomplete at that time. A plugin that restarts alone stops its
+view the same way, and the next one reads such a call as running again. A subagent's page shows
+its calls as Claude Code answered them.
 
 A Claude Code subagent's row on the Agents page opens that subagent's own transcript, which Claude
 Code writes beside the session's as `<session>/subagents/agent-<agent id>.jsonl`. Only an agent id
@@ -1514,7 +1516,7 @@ row only while it runs, the session's own row and a nested row alike, as a stop 
 does; so it does not move the end of a row older than the start of the process. A notice
 names its work only in the fields above its status. Claude Code escapes the summary and the
 result, so an ID or a tag in them is no field of the notice. It writes the path of a kept worktree
-as it is; a tag in that path changes nothing.
+as it is; an opening tag in that path changes nothing.
 
 The plugin keeps the 256 latest launches of nested rows, the 256 latest facts under each id and
 the 256 latest stops of all agents, latest by timestamp, so what it keeps does not depend on the

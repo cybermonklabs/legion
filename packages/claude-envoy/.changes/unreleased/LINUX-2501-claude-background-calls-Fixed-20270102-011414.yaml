@@ -4,9 +4,9 @@ body: |-
   running until that work ends: a Bash command in the background, a Monitor watch and a subagent
   started in the background. It then shows how the work ended, completed, failed or incomplete
   when it was stopped, and when. A subagent's call and its row in the list of subagents say the
-  same. After Claude Code restarts, a command, a watch or a subagent from before that left no end
-  reads incomplete, ended at the restart, in the list of subagents too; a restart of the plugin
-  alone ends nothing. Before, such a call read completed as soon as Claude Code answered that the
+  same. When the session ends while such work runs, the call reads incomplete from then on. After
+  Claude Code restarts, a command, a watch or a subagent from before that left no end reads
+  incomplete, ended at the restart, in the list of subagents too. Before, such a call read completed as soon as Claude Code answered that the
   work had started.
 time: 2027-01-02T01:14:14Z
 custom:

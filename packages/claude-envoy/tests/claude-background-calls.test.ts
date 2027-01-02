@@ -413,9 +413,16 @@ async function read(source: Source, dropped: boolean, watching: boolean) {
   const transcript = { configDir, sessionId: SESSION }
   await add([typed("ask", START, "Run it in the background.")], writeFile)
   const { kickoff } = source
-  const cells: { live?: unknown; replay?: unknown; restart?: unknown; row?: unknown } = {}
+  const cells: {
+    live?: unknown
+    replay?: unknown
+    restart?: unknown
+    row?: unknown
+    stopped?: unknown
+  } = {}
+  let clock = START + 3_000
   const first = running(undefined, SESSION, {
-    now: () => START + 3_000,
+    now: () => clock,
     startedAt: START - 60_000,
     transcript,
   })
@@ -441,6 +448,10 @@ async function read(source: Source, dropped: boolean, watching: boolean) {
     const replay = await walk(first, "replay")
     cells.live = newest([...late, ...first.frames(SESSION)])
     cells.replay = once(replay)
+    clock = ENDED + 6_000
+    await first.control(SESSION, watchRequest)
+    first.runner.stop()
+    cells.stopped = newest([...late, ...first.frames(SESSION)])
   } finally {
     first.runner.stop()
     first.mod.close()
@@ -465,7 +476,7 @@ async function read(source: Source, dropped: boolean, watching: boolean) {
 
 describe("a Claude Code call whose work runs on in the background", () => {
   for (const source of SOURCES) {
-    test(`reads one end from ${source.name}, in the ring or out of it, seen from the kickoff or only after the end, live, in a replay with its earlier pages and after a restart`, async () => {
+    test(`reads one end from ${source.name}, in the ring or out of it, seen from the kickoff or only after the end, live, in a replay with its earlier pages, when the session ends and after a restart`, async () => {
       const shown: unknown[] = []
       const expected: unknown[] = []
       for (const dropped of [false, true]) {
@@ -474,7 +485,11 @@ describe("a Claude Code call whose work runs on in the background", () => {
           shown.push([...where, await read(source, dropped, watching)])
           const { end, restartEnd = end, restartRow } = source
           const row = restartRow && { row: restartRow }
-          expected.push([...where, { live: end, replay: end, restart: restartEnd, ...row }])
+          const stopped = end === RUNNING ? ["incomplete", ENDED + 6_000] : end
+          expected.push([
+            ...where,
+            { live: end, replay: end, restart: restartEnd, stopped, ...row },
+          ])
         }
       }
       expect(shown).toEqual(expected)

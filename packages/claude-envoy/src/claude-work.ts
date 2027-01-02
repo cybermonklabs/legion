@@ -60,8 +60,8 @@ const NOTIFIED_ENDS = new Map<string, AgentStreamSubagentState>([
   ["stopped", "incomplete"],
 ])
 
-const NOTIFICATION_OPEN = "<task-notification>"
 const NOTIFICATION_CLOSE = "</task-notification>"
+const NOTIFICATION = /<task-notification>([\s\S]*?)(?:<\/task-notification>|$)/g
 const QUEUED_HEAD =
   /^<task-notification>(?:\n<task-id>[^<\n]+<\/task-id>)*(?:\n<tool-use-id>[^<\n]+<\/tool-use-id>)?(?:\n<task-type>[^<\n]+<\/task-type>)?(?:\n<output-file>[^<\n]+<\/output-file>)?\n<status>[^<\n]+<\/status>/
 const ELEMENT_OPEN = /\n<([\w-]+)>/y
@@ -111,22 +111,18 @@ interface Notice {
 }
 
 function notices(prompt: string): Notice[] {
-  return prompt
-    .split(NOTIFICATION_OPEN)
-    .slice(1)
-    .map((notification) => {
-      const element = notification.split(NOTIFICATION_CLOSE, 1)[0] ?? notification
-      const status = NOTIFIED_STATUS.exec(element)
-      const head = element.slice(0, status?.index ?? 0)
-      const toolUses = [...element.matchAll(NOTIFIED_TOOL_USES)].at(-1)?.[1]
-      return {
-        digest: createHash("sha256").update(element).digest("base64"),
-        status: status?.[1]?.trim() ?? "",
-        tasks: [...head.matchAll(NOTIFIED_TASK)].flatMap((match) => match[1]?.trim() ?? []),
-        toolCount: toolUses === undefined ? undefined : count(Number(toolUses)),
-        toolUse: NOTIFIED_TOOL_USE.exec(head)?.[1]?.trim(),
-      }
-    })
+  return [...prompt.matchAll(NOTIFICATION)].map(([, element = ""]) => {
+    const status = NOTIFIED_STATUS.exec(element)
+    const head = element.slice(0, status?.index ?? 0)
+    const toolUses = [...element.matchAll(NOTIFIED_TOOL_USES)].at(-1)?.[1]
+    return {
+      digest: createHash("sha256").update(element).digest("base64"),
+      status: status?.[1]?.trim() ?? "",
+      tasks: [...head.matchAll(NOTIFIED_TASK)].flatMap((match) => match[1]?.trim() ?? []),
+      toolCount: toolUses === undefined ? undefined : count(Number(toolUses)),
+      toolUse: NOTIFIED_TOOL_USE.exec(head)?.[1]?.trim(),
+    }
+  })
 }
 
 function promptText(content: unknown): string | undefined {

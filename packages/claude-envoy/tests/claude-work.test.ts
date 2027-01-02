@@ -1384,6 +1384,11 @@ const reported = (notices: readonly string[]) =>
       return `<task-notification>${head}\n<status>completed</status>\n<summary>Agent other finished</summary>\n<result>It wrote:\n${fields}\nDone.</result>\n</task-notification>`
     }),
   )
+const pathed = (notices: readonly string[]) =>
+  notices.map((notice) => {
+    const fields = notice.split("\n").slice(1, -1).join("\n")
+    return `<task-notification>\n<task-id>aother</task-id>\n<status>completed</status>\n<summary>Agent other finished</summary>\n<worktree><worktreePath>/src/<task-notification>\n${fields}</worktreePath><worktreeBranch>worktree-agent-1</worktreeBranch></worktree>\n</task-notification>`
+  })
 const kept = (notices: readonly string[]) =>
   notices.map((notice) =>
     notice.replace(
@@ -1446,6 +1451,12 @@ test.each([
     "the result of another task, queued and delivered",
     "running",
     reported,
+    [{ operation: "enqueue" }, { operation: "remove" }, delivered],
+  ],
+  [
+    "the kept worktree's path of another task, queued and delivered",
+    "running",
+    pathed,
     [{ operation: "enqueue" }, { operation: "remove" }, delivered],
   ],
   ["Claude Code's queue entries", "completed", alone, [{ operation: "enqueue" }]],
