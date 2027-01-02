@@ -304,7 +304,7 @@ expect C2 "$first's lens read of the spec lists the pre-mortem's finding, reserv
 as_first C2 "$first reads her own page" "/api/v2/nodes?person=$(q "$first")&limit=200"
 expect C2 "$first's own page lists her pre-mortem, its finding, her risk and her run on $key, each reserved for her" \
   "$(jq -cnS --arg p "$premortem_id" --arg f "lens/$premortem_id#$finding_id" --arg r "$risk_id" --arg i "$run_id" \
-    '[["interaction", $i, "author"], ["lens", $p, "author"], ["lens_block", $f, "author"], ["risk", $r, "author"]] | sort')" \
+    '[["interaction", $i, "author"], ["lens", $p, "author"], ["finding", $f, "author"], ["risk", $r, "author"]] | sort')" \
   --arg k "$key" --argjson runs "[\"$run_id\"]" "$page_rows | [.[] | select(.visibility == \"author\") | [.kind, .id, .visibility]] | sort"
 expect C2 "$first's own page lists her run $run_id, which she wrote, titled by its words and opening nothing" \
   "$(jq -cnS --arg w "$run_word" '[{href: "", relations: ["authored_by"], title: "Which run changed the comment, \($w)?"}]')" \
@@ -543,7 +543,7 @@ pass C8 "after $third writes $third_lens, $second's read of $third's page answer
 request "cookie:$third" GET "/api/v2/nodes?person=$(q "$third")"
 want_status 200 C8 "$third reads their own page"
 expect C8 "$third finds the lens and its finding on their own page, each reserved for them, and nothing else" \
-  "$(jq -cnS --arg i "$third_lens_id" --arg f "$third_finding" '{items: [["lens", $i, "author"], ["lens_block", $f, "author"]], total: 2}')" \
+  "$(jq -cnS --arg i "$third_lens_id" --arg f "$third_finding" '{items: [["finding", $f, "author"], ["lens", $i, "author"]], total: 2}')" \
   '{items: ([.items[] | [.kind, .id, .visibility]] | sort), total}'
 
 

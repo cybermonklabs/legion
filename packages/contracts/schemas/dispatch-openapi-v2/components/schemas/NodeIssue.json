@@ -1,0 +1,23 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "status": {
+      "enum": [
+        "triage",
+        "icebox",
+        "backlog",
+        "todo",
+        "in_progress",
+        "testing",
+        "needs_review",
+        "retro",
+        "done"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "status"
+  ],
+  "type": "object"
+}

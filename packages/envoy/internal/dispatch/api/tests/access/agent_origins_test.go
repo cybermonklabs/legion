@@ -191,6 +191,7 @@ type originRead struct {
 	names    []string
 	events   bool
 	wholeLog bool
+	fullOnly bool
 }
 
 func (rig *originRig) reads() []originRead {
@@ -223,6 +224,8 @@ func (rig *originRig) reads() []originRead {
 			originRead{path: version + "/issues?project=" + apitest.BrokerTestProject, names: claimant})
 	}
 	return append(reads,
+		originRead{path: "/api/v2/nodes?include=made_by&" + targets.Encode(), names: everyone, fullOnly: true},
+		originRead{path: "/api/v2/nodes?include=made_by&kind=decision&issue=" + rig.issue, names: everyone},
 		originRead{path: "/api/v1/priorities", names: []string{agentNamingPrivate, agentOnceInPrivate}},
 		originRead{path: "/api/v2/priorities", names: []string{agentOnceInPrivate}})
 }
@@ -385,7 +388,7 @@ func TestAnAnswerKeepsWhatAHiddenAgentWroteWithoutItsOrigin(t *testing.T) {
 				tag = public[what].Header().Get("ETag")
 			}
 			response := reader.send(t, read.path, tag)
-			if read.wholeLog && reader.restricted && response.Code == http.StatusForbidden {
+			if (read.wholeLog || read.fullOnly) && reader.restricted && response.Code == http.StatusForbidden {
 				if code, _ := testserver.RefusalOf(t, response); code != "RESTRICTED_MEMBER" {
 					t.Errorf("%s and is refused: %s, want RESTRICTED_MEMBER or the answer", what, response.Body)
 				}

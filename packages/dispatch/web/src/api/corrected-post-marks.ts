@@ -28,9 +28,9 @@ import type {
   Version,
 } from "@legion/contracts";
 import type {
-  PageOfPersonNode,
+  Node as ListedNode,
+  NodeList as NodePage,
   PageOfVersion,
-  PersonNode,
   ReferencedByRowsV2,
   SearchResult,
   SearchResultsV2,
@@ -393,21 +393,18 @@ function markedThreadRow(row: MyReplyRow, post: CorrectedPost): MyReplyRow | und
   return marked;
 }
 
-export function markedPersonPage(
-  page: PageOfPersonNode,
-  post: CorrectedPost
-): PageOfPersonNode | undefined {
+export function markedPersonPage(page: NodePage, post: CorrectedPost): NodePage | undefined {
   const items = markEach(page.items, (row) =>
     row.id === post.id ? markedPersonNode(row, post.mark) : undefined
   );
   return items === undefined ? undefined : { ...page, items };
 }
 
-function markedPersonNode(row: PersonNode, mark: PostMark): PersonNode {
+function markedPersonNode(row: ListedNode, mark: PostMark): ListedNode {
   if (mark.kind === "edited") {
     return { ...row, edited_at: editedAfter(row.edited_at, mark.at) };
   }
-  const { deleted_by: _by, title_piece: _piece, title_tree: _tree, ...kept } = row;
+  const { deleted_by: _by, title_tree: _tree, ...kept } = row;
   return { ...kept, ...deletionMarks(mark.deletion), title: "" };
 }
 

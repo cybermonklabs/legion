@@ -280,7 +280,7 @@ func apiBasicRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler
 	rows.Record(t, "v2/drain-too-large", "REQUEST_TOO_LARGE", 413, drain(create, testserver.TableRoute(t, http.MethodPost+" "+create).BodyLimit.Bytes+1))
 
 	reader := apitest.MintPersonalToken(t, handler, "alice", "scope-missing", []string{model.ScopeRead})
-	rows.Record(t, "v2/scope-missing", "OAUTH_SCOPE_REQUIRED", 403, apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/nodes", nil, reader.Token))
+	rows.Record(t, "v2/scope-missing", "OAUTH_SCOPE_REQUIRED", 403, apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/nodes?person=alice", nil, reader.Token))
 }
 
 func apiKeyReplayRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler, database *store.Store) {

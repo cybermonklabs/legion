@@ -6,8 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
 	"sort"
@@ -51,6 +53,86 @@ func decisionMemberLink(t *testing.T, read nodes.IssueDecisionsForTest, ref, tar
 	return displaymodel.DecisionLink{}
 }
 
+func requireTheNodeListHoldsEachDecision(t *testing.T, handler http.Handler, key, view string, entries []any) map[string]map[string]any {
+	t.Helper()
+	target := "/api/v2/nodes?issue=" + key + "&kind=decision&limit=200" + view
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
+	}
+	list := apitest.DecodeBody[struct {
+		Items []map[string]any
+		Total int
+	}](t, response)
+	if list.Total != len(entries) || len(list.Items) != len(entries) {
+		t.Errorf("GET %s lists %d of %d nodes, want each of the %d decisions", target, len(list.Items), list.Total, len(entries))
+	}
+	items := map[string]map[string]any{}
+	for _, item := range list.Items {
+		items[item["address"].(string)] = item
+	}
+	for _, listed := range entries {
+		entry := maps.Clone(listed.(map[string]any))
+		item, node := items[entry["ref"].(string)], entry["node"].(map[string]any)
+		place := map[string]any{}
+		if document, held := entry["document"].(map[string]any); held {
+			place = map[string]any{"artifact_id": document["artifact_id"], "address": document["ref"], "block_id": document["block_id"]}
+		}
+		for name, want := range map[string]any{"kind": node["kind"], "id": node["id"], "state": entry["state"]} {
+			if item[name] != want {
+				t.Errorf("GET %s lists %v with the %s %v, want %v", target, entry["ref"], name, item[name], want)
+			}
+		}
+		document, _ := item["document"].(map[string]any)
+		for name, want := range place {
+			if document[name] != want {
+				t.Errorf("GET %s lists %v in a document with the %s %v, want %v", target, entry["ref"], name, document[name], want)
+			}
+		}
+		for _, name := range []string{"node", "ref", "document", "state"} {
+			delete(entry, name)
+		}
+		if !reflect.DeepEqual(item["decision"], map[string]any(entry)) {
+			t.Errorf("GET %s lists %v with the decision %s, want %s", target, listed.(map[string]any)["ref"], apitest.AsJSON(t, item["decision"]), apitest.AsJSON(t, entry))
+		}
+	}
+	requireEachDecisionReadsTheSameByItsAddress(t, handler, target, slices.Sorted(maps.Keys(items)))
+	return items
+}
+
+func requireEachDecisionReadsTheSameByItsAddress(t *testing.T, handler http.Handler, target string, addresses []string) {
+	t.Helper()
+	read := func(target string) map[string]map[string]any {
+		t.Helper()
+		items := map[string]map[string]any{}
+		for _, item := range apitest.DecodeBody[struct{ Items []map[string]any }](t, apitest.TreesRequest(t, handler, target, true)).Items {
+			items[item["address"].(string)] = item
+		}
+		return items
+	}
+	listed := read(target)
+	for chunk := range slices.Chunk(addresses, 200) {
+		for address, want := range read("/api/v2/nodes?limit=200&" + url.Values{"ref": chunk}.Encode()) {
+			if block, held := want["block"].(map[string]any); held && block["index_owed"] == true {
+				continue
+			}
+			item := listed[address]
+			for _, name := range []string{"kind", "id", "title", "title_tree", "state", "visibility", "author", "created_at", "edited_at", "issue_key", "href"} {
+				if !reflect.DeepEqual(item[name], want[name]) {
+					t.Errorf("GET %s lists %s with the %s %s, and its address reads %s", target, address, name, apitest.AsJSON(t, item[name]), apitest.AsJSON(t, want[name]))
+				}
+			}
+			held, _ := item["document"].(map[string]any)
+			named, _ := want["document"].(map[string]any)
+			for _, name := range []string{"artifact_id", "address", "name"} {
+				if held[name] != named[name] {
+					t.Errorf("GET %s lists %s in a document with the %s %v, and its address reads %v", target, address, name, held[name], named[name])
+				}
+			}
+		}
+	}
+}
+
 func requireV2ReadsTheSameDecisions(t *testing.T, handler http.Handler, key string) {
 	t.Helper()
 	read := func(target string) map[string]any {
@@ -65,6 +147,8 @@ func requireV2ReadsTheSameDecisions(t *testing.T, handler http.Handler, key stri
 	old := read(v1)
 	entries, decisions := old["entries"].([]any), old["decisions"].([]any)
 	marks := read(v1 + "?view=spec-marks")["entries"].([]any)
+	requireTheNodeListHoldsEachDecision(t, handler, key, "", entries)
+	requireTheNodeListHoldsEachDecision(t, handler, key, "&view=spec-marks", marks)
 	marked := []any{}
 	for _, decision := range decisions {
 		if slices.ContainsFunc(marks, func(entry any) bool { return entry.(map[string]any)["ref"] == decision.(map[string]any)["ref"] }) {
@@ -738,6 +822,22 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 		answeredAfter.AnswerState == nil || *answeredAfter.AnswerState != "answered" || answeredAfter.WaitingReview {
 		t.Errorf("the answered ask reads %s once a reading hangs in it and settlement ran, and read %s before: its question, options and answer stand",
 			apitest.AsJSON(t, answeredAfter), apitest.AsJSON(t, answeredBefore))
+	}
+
+	var entriesNow struct{ Entries []any }
+	if err := json.Unmarshal(apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/decisions", nil, "alice").Body.Bytes(), &entriesNow); err != nil {
+		t.Fatal(err)
+	}
+	listedNodes := requireTheNodeListHoldsEachDecision(t, handler, issue.Key, "", entriesNow.Entries)
+	for id, want := range map[string]struct {
+		state    string
+		readings int
+	}{open: {"open", 0}, answered: {"answered", 1}} {
+		decision, _ := listedNodes["dispatch://"+issue.Key+"/ask/"+id]["decision"].(map[string]any)
+		readings, _ := decision["readings"].([]any)
+		if decision["answer_state"] != want.state || len(readings) != want.readings {
+			t.Errorf("the list of nodes holds the question %s as %s, want it %s with %d readings", id, apitest.AsJSON(t, decision), want.state, want.readings)
+		}
 	}
 
 	asksVersion := apitest.LatestVersion(t, database, asks.Id).Number

@@ -150,6 +150,29 @@ func TestThePassReadsTheGoField(t *testing.T) {
 	}
 }
 
+type statedScope struct{ Named bool }
+
+func (statedScope) JSONSchemaBytes() ([]byte, error) {
+	return []byte(`{"type":["string","null"]}`), nil
+}
+
+func (statedScope) InlineJSONSchema() {}
+
+func TestATypeStatedInPlaceIsNoComponent(t *testing.T) {
+	t.Parallel()
+	registry := NewRegistry(nil)
+	registry.Schema(reflect.TypeFor[struct {
+		Scope statedScope `json:"scope"`
+		Owner nullOwner   `json:"owner"`
+	}](), true, "")
+	FinishSchemas(registry, 2, SchemaSets{})
+	for name, want := range map[string]bool{"StatedScope": true, "NullOwner": false} {
+		if component(t, registry, name); NoComponent(registry, name) != want {
+			t.Errorf("the registry says of %s that it is no component: %v, want %v", name, !want, want)
+		}
+	}
+}
+
 type enumForms struct {
 	State  *string  `json:"state" enum:"open,closed"`
 	Always string   `json:"always" enum:"a,b"`

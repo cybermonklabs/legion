@@ -27,7 +27,8 @@ import (
 // of it; each is "" on every other node. An issue's carries its status too, as its issues.status
 // column stores it. Only loadIssueNodes reads a status, so every other node's is "". uncutBlock says
 // that a block's text is the whole of what the reader may read of it, not its stored excerpt
-// (visibleBlockTextSQL). A document's
+// (visibleBlockTextSQL). named says that text is the node's name, as an issue's title is, and not words
+// of its own, which alone have a first line to title it by (title). A document's
 // block carries textSum, the text_sha256 its row holds beside its stored excerpt (loadBlockNodes),
 // and every other node's is "".
 type resolvedNode struct {
@@ -42,6 +43,7 @@ type resolvedNode struct {
 	direct       bool
 	piece        bool
 	uncutBlock   bool
+	named        bool
 }
 
 // name is the words shown for the node in place of its text: its own text's first excerptRunes

@@ -200,6 +200,10 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 		return []string{"A remark on " + of + ".", "A remark on " + of + "'s document.", of + "'s rule", "An unplaced rule on " + of, "A verdict on " + of, "A finding on " + of,
 			"A chained verdict on " + of, "A risk heading on " + of, "What is " + of + " for?"}
 	}
+	const unplaced = "An unplaced rule on "
+	addressed := func(of string) []string {
+		return slices.DeleteFunc(written(of), func(text string) bool { return text == unplaced+of })
+	}
 	rows := []struct {
 		target       string
 		seen, hidden []string
@@ -209,7 +213,7 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 		{"/api/v1/settings/new-issue", []string{"filed-by-hand"}, []string{apitest.SightHiddenSession}},
 		{"/api/v2/settings/new-issue", []string{"filed-by-hand"}, []string{apitest.SightHiddenSession}},
 		{"/api/v1/people/" + apitest.BrokerTestPerson + "/nodes", written(apitest.SightSeen), append(written(apitest.SightHidden), "At work in HIDDEN")},
-		{"/api/v2/nodes?person=" + apitest.BrokerTestPerson, written(apitest.SightSeen), append(written(apitest.SightHidden), "At work in HIDDEN")},
+		{"/api/v2/nodes?person=" + apitest.BrokerTestPerson, addressed(apitest.SightSeen), append(written(apitest.SightHidden), unplaced+apitest.SightSeen, "At work in HIDDEN")},
 		{"/api/v1/people/" + apitest.SightControl + "/nodes", []string{"A remark on SEEN.", graphstore.TupleDeliveredTo}, []string{"A remark on HIDDEN.", reachesAPrivateAgent}},
 		{"/api/v2/nodes?person=" + apitest.SightControl, []string{"A remark on SEEN.", graphstore.TupleDeliveredTo}, []string{"A remark on HIDDEN.", reachesAPrivateAgent}},
 		{"/api/v2/nodes?project=" + apitest.SightSeen + "&person=" + apitest.BrokerTestPerson, []string{"A remark on SEEN."}, nil},
@@ -537,7 +541,7 @@ func TestTheseListsReadAsBeforeWhileNoProjectIsPrivate(t *testing.T) {
 		return judged, all
 	}
 	// A person's nodes are always held to the project of a check's result, so only the rule for a node tells their hiding
-	// form. Whether the page is shown is a statement of its own. While a project is private, two more statements find the
+	// form. Whether the page is shown is a statement of its own, and so are the names of the nodes of a list. While a project is private, two more statements find the
 	// person's sessions that the reader sees.
 	const ofAProject, ofANode = "->'sees'", access.Marker + "StoreNodeClause"
 	lists := []struct {
@@ -548,7 +552,7 @@ func TestTheseListsReadAsBeforeWhileNoProjectIsPrivate(t *testing.T) {
 		{"/api/v1/settings/architecture-sources", ofAProject, 1, 0},
 		{"/api/v2/words?reader=" + url.QueryEscape(apitest.SightOutsider), ofAProject, 1, 0},
 		{"/api/v1/people/" + apitest.BrokerTestPerson + "/nodes", ofANode, 2, 2},
-		{"/api/v2/nodes?person=" + apitest.BrokerTestPerson, ofANode, 2, 2},
+		{"/api/v2/nodes?person=" + apitest.BrokerTestPerson, ofANode, 3, 2},
 	}
 	private := map[string]int{}
 	for _, list := range lists {

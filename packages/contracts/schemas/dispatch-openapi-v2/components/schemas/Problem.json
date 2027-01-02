@@ -16,6 +16,9 @@
     "hint": {
       "type": "string"
     },
+    "input": {
+      "type": "string"
+    },
     "problems": {
       "items": {
         "type": "string"

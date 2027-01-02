@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `dispatch lenses`, `dispatch constraints` and `dispatch proposed`, which went, name
+  `GET /api/v2/nodes` as the call that replaces them.
+time: 2027-01-02T06:30:00Z
+custom:
+    Issue: INFRA-10583

@@ -14,18 +14,19 @@ const directory = temporaryDirectories("dispatch-retired-commands");
 
 const SESSION = "ses-retired-caller";
 
+const LIST = "GET /api/v2/nodes";
 const NODES = "/api/v2/issues/{key}/nodes";
 const REMOVED: Readonly<Record<string, string>> = {
   lens: "POST /api/v2/issues/{key}/lenses",
-  lenses: "GET /api/v2/lenses",
+  lenses: LIST,
   finding: `POST ${NODES}/{id}/findings`,
   risk: "POST /api/v2/issues/{key}/risks",
   constraint: "POST /api/v2/issues/{key}/constraints",
-  constraints: "GET /api/v2/issues/{key}/constraints",
+  constraints: LIST,
   pointer: `POST ${NODES}/{id}/pointers`,
   state: `PUT ${NODES}/{id}/state`,
   settle: `PUT ${NODES}/{id}/state`,
-  proposed: `GET ${NODES}`,
+  proposed: LIST,
   "premortem-convert": "POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
 };
 const names = Object.keys(REMOVED);

@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -34,6 +36,7 @@ type pagedList struct {
 	sendAll  func(target string) *httptest.ResponseRecorder
 	hidden   string
 	noHidden string
+	backward bool
 	seed     func()
 	join     func(first bool)
 	leave    func(id string)
@@ -52,6 +55,7 @@ var pagedLists = map[string]func(t *testing.T) pagedList{
 		list.noHidden = "a reader sees every issue of one project or none"
 		return list
 	},
+	"/api/v2/nodes": pagedNodes,
 }
 
 var listsWithoutAFixedOrder = map[string]string{
@@ -124,7 +128,6 @@ var listsPagedByOffsetAlone = []string{
 	"/api/v2/me/threads",
 	"/api/v2/members",
 	"/api/v2/messages/{id}/corrections",
-	"/api/v2/nodes",
 	"/api/v2/priorities",
 	"/api/v2/priorities/{id}/acts",
 	"/api/v2/projects",
@@ -282,7 +285,7 @@ func TestANameMayOutliveItsListOnlyWhereTheRouteEnded(t *testing.T) {
 
 func defaultOrderIsFixed(t *testing.T, route core.ApiRouteForTest) bool {
 	t.Helper()
-	query, err := core.CompileV2Query(route.Query)
+	query, err := route.QuerySchema()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +305,7 @@ func defaultOrderIsFixed(t *testing.T, route core.ApiRouteForTest) bool {
 // TestEachDeclaredListIsReadWholeByItsNextPages holds each list of /api/v2, which is each GET whose
 // decoded query declares limit, and each case of an address with cases, named by the address and the
 // case, since each case has orders of its own. A list that declares its orders is read in each of them, forwards and
-// backwards, one row to a page, by each page's next as it stands, while its rows join, leave and
+// backwards, or in its one order where its query takes no sort, one row to a page, by each page's next as it stands, while its rows join, leave and
 // change between two pages (pageFaults). It offers an order that no change moves, and is read in such
 // an order where the query names none.
 //
@@ -353,7 +356,7 @@ func TestEachDeclaredListIsReadWholeByItsNextPages(t *testing.T) {
 			t.Parallel()
 			list := open(t)
 			for _, order := range route.Orders {
-				for _, sort := range []string{order.Name, "-" + order.Name} {
+				for _, sort := range sortsOf(t, route, order) {
 					for _, fault := range pageFaults(list, sort, order.Fixed) {
 						t.Errorf("GET %s, sort=%s: %s", name, sort, fault)
 					}
@@ -361,6 +364,18 @@ func TestEachDeclaredListIsReadWholeByItsNextPages(t *testing.T) {
 			}
 		})
 	}
+}
+
+func sortsOf(t *testing.T, route core.ApiRouteForTest, order keyset.Order) []string {
+	t.Helper()
+	query, err := route.QuerySchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, sorts := query.Field("sort"); !sorts {
+		return []string{""}
+	}
+	return []string{order.Name, "-" + order.Name}
 }
 
 // TestThePageCheckFindsAListThatRepeatsOrLosesARow is the control of
@@ -385,7 +400,7 @@ const readBeforeTheChange = 3
 func pageFaults(list pagedList, sort string, fixed bool) []string {
 	var faults []string
 	fault := func(format string, args ...any) { faults = append(faults, fmt.Sprintf(format, args...)) }
-	descending := sort[0] == '-'
+	descending := strings.HasPrefix(sort, "-") || sort == "" && list.backward
 
 	list.seed()
 	whole, total, err := list.page(list.send, sort, 100)
@@ -476,8 +491,16 @@ func (list pagedList) read(send func(string) *httptest.ResponseRecorder, target 
 	return ids, answer, nil
 }
 
+func (list pagedList) first(sort string, limit int) string {
+	query := url.Values{"limit": {strconv.Itoa(limit)}}
+	if sort != "" {
+		query.Set("sort", sort)
+	}
+	return apitest.WithQuery(list.target, query.Encode())
+}
+
 func (list pagedList) page(send func(string) *httptest.ResponseRecorder, sort string, limit int) ([]string, *int, error) {
-	ids, answer, err := list.read(send, apitest.WithQuery(list.target, url.Values{"sort": {sort}, "limit": {strconv.Itoa(limit)}}.Encode()))
+	ids, answer, err := list.read(send, list.first(sort, limit))
 	if err == nil && answer.Next != nil {
 		err = fmt.Errorf("the fixture's list is longer than %d rows", limit)
 	}
@@ -486,7 +509,7 @@ func (list pagedList) page(send func(string) *httptest.ResponseRecorder, sort st
 
 func (list pagedList) follow(sort string, disturb func()) ([]string, error) {
 	var read []string
-	target := apitest.WithQuery(list.target, url.Values{"sort": {sort}, "limit": {"1"}}.Encode())
+	target := list.first(sort, 1)
 	for pages := 1; pages <= 50; pages++ {
 		ids, answer, err := list.read(list.send, target)
 		if err != nil {
@@ -580,6 +603,68 @@ func pagedIssues(t *testing.T) pagedList {
 					closed = start.Add(10 * time.Minute)
 				}
 				apitest.SeedExec(t, database, "the close of "+key, `update issues set closed_at = $2 where key = $1`, key, closed)
+			},
+		},
+	}
+}
+
+func pagedNodes(t *testing.T) pagedList {
+	t.Helper()
+	rig := testserver.NewReasoningRig(t)
+	for _, login := range []string{"alice", "bob"} {
+		testserver.SeedMember(t, rig.Database, rig.Deps, login, "full", "")
+	}
+	start := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	write := func(standard, visibility string) string {
+		t.Helper()
+		written := rig.Post("/constraints", map[string]any{"standard": standard, "reference": "its page", "visibility": visibility}, "alice")
+		apitest.WantStatus(t, "write the constraint "+standard, written, http.StatusCreated)
+		return apitest.DecodeBody[struct {
+			ID string `json:"id"`
+		}](t, written).ID
+	}
+	set := func(id, state string, minute int) {
+		t.Helper()
+		apitest.SeedExec(t, rig.Database, "the constraint "+id, `update graph_nodes set state = $2, made_at = $3 where kind = 'constraint' and id = $1`,
+			id, state, start.Add(time.Duration(minute)*time.Minute))
+	}
+	var rows [7]string
+	for index := range rows {
+		visibility := graphstore.VisibilityProject
+		if index == 3 {
+			visibility = graphstore.VisibilityAuthor
+		}
+		rows[index] = write(fmt.Sprintf("Rule %d", index), visibility)
+	}
+	oldest, newest := write("The oldest rule", graphstore.VisibilityProject), write("The newest rule", graphstore.VisibilityProject)
+	as := func(login string) func(string) *httptest.ResponseRecorder {
+		return func(target string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, login)
+		}
+	}
+	return pagedList{
+		target: "/api/v2/nodes?kind=constraint&issue=" + rig.Issue, id: "id", send: as("bob"), sendAll: as("alice"),
+		hidden: rows[3], backward: true,
+		seed: func() {
+			for index, id := range rows {
+				set(id, graphstore.StateLive, index/2+1)
+			}
+			set(oldest, graphstore.StateGone, 0)
+			set(newest, graphstore.StateGone, len(rows))
+		},
+		join: func(atStart bool) {
+			if atStart {
+				set(oldest, graphstore.StateLive, 0)
+			} else {
+				set(newest, graphstore.StateLive, len(rows))
+			}
+		},
+		leave: func(id string) {
+			apitest.SeedExec(t, rig.Database, "the end of "+id, `update graph_nodes set state = 'gone' where kind = 'constraint' and id = $1`, id)
+		},
+		change: map[string]func(string, bool){
+			"state": func(id string, _ bool) {
+				apitest.SeedExec(t, rig.Database, "the proposal of "+id, `update graph_nodes set state = 'proposed' where kind = 'constraint' and id = $1`, id)
 			},
 		},
 	}

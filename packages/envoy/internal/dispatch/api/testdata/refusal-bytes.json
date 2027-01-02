@@ -2083,7 +2083,7 @@
     "status": 403,
     "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#oauth_scope_required\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"this request's credential does not hold the person scope, which this route requires\",\"code\":\"OAUTH_SCOPE_REQUIRED\",\"error\":\"this request's credential does not hold the person scope, which this route requires\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#oauth_scope_required\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"this request's credential does not hold the person scope, which the query key person requires\",\"code\":\"OAUTH_SCOPE_REQUIRED\",\"error\":\"this request's credential does not hold the person scope, which the query key person requires\"}\n"
   },
   "v2/spec-form": {
     "status": 409,

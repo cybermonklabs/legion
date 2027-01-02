@@ -36,6 +36,8 @@ var sightUnshown = []sightLeftOut{
 	{"GET /api/v2/agents/{session_id}/messages", "items[]", "of an agent that somebody else works with, a limited member reads the threads that they wrote in", true},
 }
 
+var sightOpenWith = map[string]string{"GET /api/v2/nodes": "issue"}
+
 type sightGets struct {
 	words, hidden []string
 	routes        map[string]core.ApiRouteForTest
@@ -364,7 +366,10 @@ func (g *sightGets) mayRefuse(route core.ApiRouteForTest, reader sightCaller, ta
 	switch {
 	case response.Code == http.StatusForbidden && code == apicode.RestrictedMember.V1Name():
 		policy := core.ApiRoutePolicyForTest(route)
-		return reader.limited && (policy.Sight == routing.SightOpenOnly || policy.FullMembersOnly)
+		_, query, _ := strings.Cut(target, "?")
+		with, partly := sightOpenWith[sightRouteName(route)]
+		return reader.limited && (policy.Sight == routing.SightOpenOnly || policy.FullMembersOnly ||
+			partly && !slices.ContainsFunc(strings.Split(query, "&"), func(pair string) bool { return strings.HasPrefix(pair, with+"=") }))
 	case response.Code == http.StatusForbidden && code == apicode.ActorSessionMismatch.V1Name():
 		_, query, _ := strings.Cut(target, "?")
 		return reader.agent != nil && (core.CallerKindFactsOwnSessionOfForTest(core.CallerKindFactsOfForTest(route.Caller.Kind)) || strings.Contains(query, "session"))

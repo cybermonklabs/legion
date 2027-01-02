@@ -101,7 +101,23 @@ func (writers *errorWriters) problem(outer http.ResponseWriter, r *http.Request,
 	if !answer.Code.IsZero() {
 		apirefusal.RecordCode(outer, answer.Code, answer.CallStatus)
 	}
+	if refusal, ok := errors.AsType[*apicode.Refused](err); ok && refusal.Code == answer.Code {
+		nameInput(answer, refusal.Input)
+	}
 	return problemIn(answer)
+}
+
+func nameInput(answer *core.ErrorAnswer, input string) {
+	if input == "" || !refusalform.IsProblem(answer.HeaderForAPI) {
+		return
+	}
+	members, err := apirefusal.ObjectMembers(answer.Body.Bytes())
+	if err != nil {
+		return
+	}
+	name, _ := json.Marshal(input)
+	answer.Body.Reset()
+	answer.Body.Write(append(apirefusal.JoinMembers(append(members, apirefusal.Member{Name: "input", Value: name})), '\n'))
 }
 
 func (writers *errorWriters) answer(w http.ResponseWriter, r *http.Request, err error) {
