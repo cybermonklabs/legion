@@ -41,6 +41,30 @@
       "type": "step.recorded"
     },
     {
+      "subject": "notifications.dispatch.record.PRIV.PRIV-7.milestone.recorded",
+      "project": "PRIV",
+      "issue": "PRIV-7",
+      "type": "milestone.recorded"
+    },
+    {
+      "subject": "private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.milestone.recorded",
+      "project": "PRIV",
+      "issue": "PRIV-7",
+      "type": "milestone.recorded"
+    },
+    {
+      "subject": "private.INFRA.notifications.dispatch.record.PRIV.PRIV-7.milestone.recorded",
+      "project": "",
+      "issue": "",
+      "type": ""
+    },
+    {
+      "subject": "private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.milestone.changed",
+      "project": "",
+      "issue": "",
+      "type": ""
+    },
+    {
       "subject": "private.INFRA.notifications.dispatch.record.PRIV.PRIV-7.step.recorded",
       "project": "",
       "issue": "",

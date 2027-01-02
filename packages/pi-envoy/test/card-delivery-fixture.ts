@@ -365,7 +365,7 @@ export interface CardSession {
   settled(): Promise<void>;
   cardEntries(): Promise<string[]>;
   journal(): Promise<JournalEntry[]>;
-  restart(): Promise<void>;
+  restart(signal?: NodeJS.Signals): Promise<void>;
   until<T>(what: string, probe: () => T | undefined | Promise<T | undefined>): Promise<T>;
   releaseStartup(): void;
   startupEnded(): string | undefined;
@@ -989,9 +989,10 @@ export default function (pi) {
         .filter((line) => line.trim() !== "")
         .map((line) => JSON.parse(line) as JournalEntry);
     },
-    async restart() {
+    async restart(signal) {
       const ending = live;
       live = undefined;
+      if (ending !== undefined && signal !== undefined) process.kill(ending.pid, signal);
       await ending?.end();
       const seen = registrations().length;
       await start(["--resume", await resumeId(sessions)]);

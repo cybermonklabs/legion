@@ -29,6 +29,7 @@ require (
 	github.com/coder/acp-go-sdk v0.20.0
 	github.com/containerd/errdefs v1.0.0
 	github.com/coreos/go-oidc/v3 v3.21.0
+	github.com/danielgtaylor/huma/v2 v2.41.0
 	github.com/go-jose/go-jose/v4 v4.1.6
 	github.com/go-logr/logr v1.4.4
 	github.com/go-logr/stdr v1.2.2
@@ -181,7 +182,7 @@ require (
 	github.com/magiconair/properties v1.8.10 // indirect
 	github.com/mattn/go-colorable v0.1.16 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
-	github.com/mattn/go-runewidth v0.0.30 // indirect
+	github.com/mattn/go-runewidth v0.0.31 // indirect
 	github.com/mholt/archives v0.1.2 // indirect
 	github.com/minio/highwayhash v1.0.4 // indirect
 	github.com/minio/minlz v1.0.0 // indirect
@@ -217,7 +218,7 @@ require (
 	github.com/sourcegraph/conc v0.3.0 // indirect
 	github.com/spf13/afero v1.15.0 // indirect
 	github.com/spf13/cast v1.10.0 // indirect
-	github.com/spf13/pflag v1.0.10 // indirect
+	github.com/spf13/pflag v1.1.0 // indirect
 	github.com/spiffe/go-spiffe/v2 v2.8.1 // indirect
 	github.com/standard-webhooks/standard-webhooks/libraries v0.0.1 // indirect
 	github.com/subosito/gotenv v1.6.0 // indirect
@@ -306,8 +307,9 @@ require (
 //   OnUpdate runs for it, so the room's drain queues no store for it and fails the room
 //   (internal/dispatch/docs/websocket.go, classifyDrained).
 // - What a cut leaves of a text or an array holds about twice its own size at most, and a map holds
-//   room only for its own entries. So the limit on open documents counts a document's items and
-//   stored rows, and no deleted text (internal/dispatch/docs/roomlimit.go).
+//   room only for its own entries. So Doc.HeldBytes and Doc.CutBytes at one moment, with
+//   UpdateHeldBytes and the length of each later update, are at least the heap that a document
+//   takes, and the limit on open documents charges them (internal/dispatch/docs/roomlimit.go).
 // - The rest of a struct that a document holds in part takes the parent of the part it holds, so an
 //   open document and a reader of its stored state hold each block in the same place
 //   (internal/dispatch/docs/block_rest_page_test.go).
@@ -315,7 +317,7 @@ require (
 // packages/daemon/go.mod, packages/envoy/infra/go.mod and tools/go.mod hold this replace for their
 // builds with no workspace; moving the fork's version changes all four lines: Go refuses a
 // workspace whose modules disagree on a replace.
-replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.41
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.43
 
 // The ygo fork's websocket version holds whatever another module of the root go.work requires (the
 // daemon's k8s.io/client-go requires a later one). The root go.work holds it for every build in the

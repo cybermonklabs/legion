@@ -107,24 +107,11 @@ func TestIssueFoldsHoldEveryIssuesReadTimeFoldThroughEachWrite(t *testing.T) {
 		exact(write.name, write.rows)
 	}
 
-	tx, err := store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, statement := range []string{
-		`set local session_replication_role = replica`,
+	withoutTriggers(t, ctx, store,
 		`update issues set key = 'MOVE-1', project_key = 'MOVE', number = 1 where key = 'FOLD-5'`,
 		`insert into issues (key, project_key, number, title, status, created_by, rank)
 			values ('MOVE-2', 'MOVE', 2, 'Replica write', 'todo', '{"kind":"user","id":"alice"}', '0000009')`,
-		`update issues set title = 'Replica rename' where key = 'FOLD-1'`,
-	} {
-		if _, err := tx.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
+		`update issues set title = 'Replica rename' where key = 'FOLD-1'`)
 	exact("a move between projects whose key changes, an insert and a rename, under session_replication_role = replica, which no foreign key checks", 8)
 
 	exec(`truncate table issues cascade`)
