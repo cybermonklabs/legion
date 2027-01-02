@@ -206,7 +206,8 @@ func storedDelivery(t *testing.T, item contracts.Envelope, sequence, delivered u
 
 // TestAFailedRegistryReadStandsForEveryWakeForAWhile: the registry fails the read for one session's wake
 // and answers from then on. Until the failed read no longer stands, the messages of two other sessions
-// are given back with no read of the registry.
+// are given back with no read of the registry. Where the list then names no private project, no wake waits,
+// so a message to a stopped agent is offered to its daemon.
 func TestAFailedRegistryReadStandsForEveryWakeForAWhile(t *testing.T) {
 	t.Parallel()
 	rig := newUnreadEntryRig(t)
@@ -245,6 +246,18 @@ func TestAFailedRegistryReadStandsForEveryWakeForAWhile(t *testing.T) {
 		t.Error("while the failed read stands a message to a stopped agent was given back at its third delivery")
 	}
 	requireSharedWakeAlone(t, "the third delivery, for which the registry is not read", storedWakeCopies(t, client, wakeKindAgent, messaged))
+
+	offered := "ses_registry_offered_" + id.New()
+	rig.agentOf(t, offered, wakeRowProject)
+	stateAnswering(t, rig.agents, wakeRowProject, true)
+	public, private := listenerTestEnvelope(contracts.LegacyAgentSubject(offered), "direct-"+offered), rig.deps.delivery.private
+	private.recordRead(nil, "", private.now())
+	decideStoppedAgentMessage(rig.cfg(), storedDelivery(t, public, 4, 1, at), public, offered, dedupe.Attempt{})
+	handed, _ := projectHandoffs(t, client, wakeRowProject, offered)
+	if wakes := storedWakeCopies(t, client, wakeKindAgent, offered); handed != 1 || len(wakes) != 0 {
+		t.Errorf("while the failed read stands and no project is private the message to a stopped agent made %d hand-offs to its daemon and the wakes %v, want one hand-off and no wake", handed, wakes)
+	}
+	private.recordRead([]string{"VAULT"}, "", private.now())
 
 	clk.Advance(unreadEntryStands)
 	if givenBack, copies := followed(second, 2, 2), storedWakeCopies(t, client, wakeKindFollowed, waiting); givenBack || len(copies) != 1 || len(copies[wakeRowVaultSubject]) != 1 {

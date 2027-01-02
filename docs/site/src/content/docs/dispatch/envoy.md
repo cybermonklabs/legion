@@ -1691,10 +1691,11 @@ not decode.
 Each listener counts each no-project wake it decides, whether or not the publish succeeds.
 While a project is private, or the listener has no list of the private projects, a wake whose entry
 could not be read waits, since its session can be a private project's. The listener stores nothing of
-it and reads the entry again at its next try. It waits 30 seconds for the wake that a request raised,
-and for the wake of a stored message until that message's third delivery. At most 64 messages wait at
-one time, with the others that the listener holds back; the next one does not wait. Then it stores the
-wake on
+it and reads the entry again at its next try, unless a failed read of the last 5 seconds still stands:
+one failed read answers for the entry of every wake's session in that time. It waits 30 seconds for the
+wake that a request raised, and for the wake of a stored message until that message's third delivery. At
+most 64 messages wait at one time, with the others that the listener holds back; the next one does not
+wait. Then it stores the wake on
 `notifications.legion.wake` alone, and counts it. A registry that is not open, and an entry that does
 not decode, make no wake wait.
 `listener_ready` names no project and goes on `notifications.legion.wake` alone at the listener's

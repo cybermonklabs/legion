@@ -5715,8 +5715,8 @@ judges whether a Legion daemon may get the message (`visible.JudgeHandOff`): one
 private project gets its wake report with no offer. While the listener cannot read which projects
 are private, a message that names a project is sent back for the wait, where one of the 64 places
 for waiting messages is free and this is not the last try, and otherwise gets its wake report with
-no offer too. So does any message while a failed read of the registry stands ("Wake subjects"
-below). Any other message the listener first offers to the session's Legion daemon
+no offer too. So does any message while a project can be private and a failed read of the registry
+stands ("Wake subjects" below). Any other message the listener first offers to the session's Legion daemon
 (`offerAgentDeliveryToLegion`, under the rules of `handOffToLegion`: the Legion agent registry
 names the session, its project last said it answers, and the session bucket's leader holds no
 record of the session within the gone horizon). The offer publishes a hand-off
