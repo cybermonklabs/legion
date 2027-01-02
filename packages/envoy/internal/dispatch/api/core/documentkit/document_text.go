@@ -42,8 +42,8 @@ func ShapeTextAsks(reader *texttrees.Reader, asks []displaymodel.TextAskWithTree
 	}
 }
 
-func ReadsAsks(r *http.Request) bool {
-	return r.Header.Get(contracts.DispatchAsksHeader) == "1"
+func ReadsAsks(header http.Header) bool {
+	return header.Get(contracts.DispatchAsksHeader) == "1"
 }
 
 func (s *Server) DocumentText(ctx context.Context, artifactID, place string, withBlocks, kept bool) (ArtifactText, error) {

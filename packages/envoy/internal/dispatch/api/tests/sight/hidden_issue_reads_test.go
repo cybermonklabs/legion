@@ -396,6 +396,66 @@ func TestAProjectsDaemonReadsItsHiddenProjectForAPersonWhoDoesNotSeeIt(t *testin
 	}
 }
 
+func TestAProjectsDaemonListsTheArtifactsOfItsHiddenProjectForAPersonWhoDoesNotSeeIt(t *testing.T) {
+	t.Parallel()
+	reads := newHiddenIssueReads(t)
+	const other, sealedTitle = "SEALED", "An issue of a second hidden project"
+	apitest.RequireTaken(t, "file a second project", reads.Rig.AsPerson(t, http.MethodPost, "/api/v1/projects",
+		map[string]any{"key": other, "name": "A second hidden project"}), http.StatusCreated)
+	sealed := apitest.CreatedIssue(t, sealedTitle, reads.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": other, "title": sealedTitle, "force": true})).Key
+	upload := func(owner string) string {
+		t.Helper()
+		stored := apitest.DispatchRequest(t, reads.Rig.Handler, http.MethodPost, "/api/v2/"+owner+"/artifacts", map[string]string{"name": "held.md", "content": "Held."}, apitest.SightControl)
+		apitest.RequireTaken(t, "a document of "+owner, stored, http.StatusCreated)
+		return apitest.DecodeBody[struct{ Artifact struct{ ID string } }](t, stored).Artifact.ID
+	}
+	ofHidden, ofSealed := "project="+apitest.SightHidden, "project="+other
+	hiddenIDs := "ids=" + upload("projects/"+apitest.SightHidden) + "," + upload("issues/"+reads.Hidden.Issue)
+	sealedIDs := "ids=" + upload("projects/"+other) + "," + upload("issues/"+sealed)
+	apitest.AccessWrite(t, reads.Rig.Database, "make "+other+" private", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(t.Context(), tx, reads.Rig.Deps.Events, other, model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+
+	caller := testserver.NewBrokerCaller(t)
+	daemon, agent := testserver.LiveDaemonTokenOf(caller.Jkt, apitest.SightHidden), apitest.LiveNamedToken(caller.Jkt)
+	daemon.Person, agent.Person, agent.Projects = apitest.SightOutsider, apitest.SightOutsider, []string{apitest.SightHidden}
+	const daemonToken, agentToken = "the-daemon-of-the-hidden-project", "an-outsiders-agent-that-names-it"
+	reads.Rig.Broker.Says(daemonToken, daemon)
+	reads.Rig.Broker.Says(agentToken, agent)
+	type listed struct {
+		Items []struct{ ID string }
+		Total int
+	}
+	past := "&as_of=" + url.QueryEscape(time.Now().UTC().Format(time.RFC3339Nano))
+	for _, list := range []struct{ hidden, sealed, missing string }{
+		{ofHidden, ofSealed, "PROJECT_NOT_FOUND"},
+		{"issue=" + reads.Hidden.Issue, "issue=" + sealed, "ISSUE_NOT_FOUND"},
+		{hiddenIDs, sealedIDs, ""},
+	} {
+		for _, at := range []string{"", past} {
+			target := "/api/v2/artifacts?" + list.hidden + at
+			whole := apitest.DecodeAnswer[listed](t, []byte(reads.read(t, target, apitest.SightControl)))
+			if whole.Total < 1 || len(whole.Items) != whole.Total {
+				t.Fatalf("GET %s answers a member of HIDDEN %+v, want each of its documents", target, whole)
+			}
+			answer := reads.Rig.Serve(caller.Presenting(t, http.MethodGet, target, daemonToken, nil))
+			if got := apitest.DecodeBody[listed](t, answer); answer.Code != http.StatusOK || got.Total != whole.Total || !slices.Equal(got.Items, whole.Items) {
+				t.Errorf("GET %s answers the project's daemon %d %.600s, want what a member of HIDDEN reads: %+v", target, answer.Code, answer.Body, whole)
+			}
+			for _, hidden := range []struct{ token, query string }{{agentToken, list.hidden}, {agentToken, list.sealed}, {daemonToken, list.sealed}} {
+				answer := reads.Rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/artifacts?"+hidden.query+at, hidden.token, nil))
+				if list.missing != "" {
+					apitest.RequireRefused(t, answer, http.StatusNotFound, list.missing)
+				} else if got := apitest.DecodeBody[listed](t, answer); answer.Code != http.StatusOK || got.Total != 0 || len(got.Items) != 0 {
+					t.Errorf("GET ?%s answers %s %d %.600s, want no row and no count", hidden.query+at, hidden.token, answer.Code, answer.Body)
+				}
+			}
+		}
+	}
+}
+
 func TestTheLimitOfBlockersCountsTheOnesItsWriterSees(t *testing.T) {
 	t.Parallel()
 	reads := newHiddenIssueReads(t)
