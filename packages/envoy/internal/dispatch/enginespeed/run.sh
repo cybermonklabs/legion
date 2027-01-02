@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+work=${WORK:-/work/tmp/speed}
+OUT=${OUT:-/work/out/speed}
+mkdir -p "$work/llvm" "$work/tmp" "$OUT"
+
+layer=sha256:e2b9f0ff250b0d9a4bb8bbe80c303fcac9ea81702e44671deba8705736adb82f
+if ! [[ -x $work/llvm/bin/clang ]]; then
+  token=$(curl -fsS "https://ghcr.io/token?scope=repository:cybermonklabs/legion/ci:pull" | sed 's/.*"token":"\([^"]*\)".*/\1/')
+  curl -fsSL -H "Authorization: Bearer $token" -o "$work/llvm.tgz" "https://ghcr.io/v2/cybermonklabs/legion/ci/blobs/$layer"
+  echo "${layer#sha256:}  $work/llvm.tgz" | sha256sum -c -
+  tar -xzf "$work/llvm.tgz" --strip-components=2 -C "$work/llvm" opt/llvm
+fi
+export CGO_ENABLED=1 CC=$work/llvm/bin/clang CXX=$work/llvm/bin/clang++ TMPDIR=$work/tmp GOFLAGS=
+export CGO_CXXFLAGS='-O2 -g -nostdinc++' CGO_LDFLAGS='-O2 -g -fuse-ld=lld -nostdlib++'
+
+{
+  grep -m1 'model name' /proc/cpuinfo
+  echo "processors: $(nproc); cgroup: $(cat /sys/fs/cgroup/cpu.max 2>/dev/null || true); kernel: $(uname -r)"
+  git -C "$here" rev-parse HEAD || true
+} | tee "$OUT/machine.txt"
+cd "$here/../../.."
+go build -o "$work/enginespeed" ./internal/dispatch/enginespeed
+number=0
+for flags in "$@"; do
+  number=$((number + 1))
+  echo "=== run $number: $flags"
+  "$work/enginespeed" $flags -raw "$OUT/raw-$number.tsv" 2>&1 | tee "$OUT/run-$number.txt"
+done
