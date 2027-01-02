@@ -644,6 +644,7 @@ func (w *Writer) posted(ctx context.Context, q store.Queryer, repo string, post 
 func (w *Writer) settleMarks(ctx context.Context, q *pgxpool.Conn, works []*issueWork) error {
 	now := w.now()
 	var doneIDs, doneGens, waitIDs, waitGens, againIDs, againGens []int64
+	var doneKeys []string
 	var waitDue []time.Time
 	for _, work := range works {
 		switch {
@@ -656,7 +657,7 @@ func (w *Writer) settleMarks(ctx context.Context, q *pgxpool.Conn, works []*issu
 			}
 			waitIDs, waitGens, waitDue = append(waitIDs, work.id), append(waitGens, work.gen), append(waitDue, due)
 		default:
-			doneIDs, doneGens = append(doneIDs, work.id), append(doneGens, work.gen)
+			doneIDs, doneGens, doneKeys = append(doneIDs, work.id), append(doneGens, work.gen), append(doneKeys, work.issue)
 		}
 	}
 	if len(againIDs) > 0 {
@@ -678,8 +679,8 @@ func (w *Writer) settleMarks(ctx context.Context, q *pgxpool.Conn, works []*issu
 	if len(doneIDs) > 0 {
 		if _, err := q.Exec(ctx, `
 			delete from verification_owed o
-			using unnest($1::bigint[], $2::bigint[]) v (id, gen)
-			where (o.id, o.gen) = (v.id, v.gen)`, doneIDs, doneGens); err != nil {
+			using unnest($1::text[], $2::bigint[]) v (issue, gen)
+			where (o.issue_key, o.gen) = (v.issue, v.gen)`, doneKeys, doneGens); err != nil {
 			return fmt.Errorf("delete the served marks: %w", err)
 		}
 	}
