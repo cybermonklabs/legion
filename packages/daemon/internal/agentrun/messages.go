@@ -488,7 +488,7 @@ func (r *runner) settle(t *turn, id string, looks int, read bool) bool {
 
 func (r *runner) goesAgain(id string, m *message) bool {
 	t := r.turn
-	return m.steered && m.lost && r.takesNow(t) && t.kind == journal.KindWork && t.asked && t.overdue == nil &&
+	return m.steered && r.takesNow(t) && t.kind == journal.KindWork && t.asked && t.overdue == nil &&
 		r.messages[t.message] == nil && r.journal.Message(id).Turn != t.id && !r.alone(id, m.blocks) && !r.behind(id)
 }
 

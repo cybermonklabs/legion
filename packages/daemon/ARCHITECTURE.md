@@ -180,6 +180,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   After a turn that was stopped, failed or died it can also go into a turn that runs.
   The journal counts the turns that had the message and that the program or the launcher did not survive.
   After the second one the message goes in only as a prompt, so that the third one can come only in a turn of its own, and after the third one it is refused, and stays so.
+  A turn that the launcher cancelled for a call that did not end counts only when it was the message's own.
+  After two other turns that were cancelled so or that failed, the message goes in only as a prompt too, so that the work can come to its end without it.
   A turn into which the program did not take the message counts for nothing, once the program has refused the last try; when the turn ends before that, it counts, because the launcher cannot know whether the message was in.
 
 - Only a request to the model is work: the journal saves with the first request of a turn that the model was asked, and a turn that asked nothing, such as a command that Claude Code answers itself, lifts no stop, settles no debt and counts as no try.
@@ -203,6 +205,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   For a program that keeps messages, the journal therefore also has the words of each message that went into a turn, until the conversation shows it: when the program ends first, the next run gives the model each such message with its words, the oldest one first, also when its sender does not repeat it.
   The launcher sends it into the turn that goes on with the interrupted work, once that turn has asked the model (`goesAgain` in `internal/agentrun/messages.go`), and it gets a turn of its own when no turn runs or the program does not take it.
   Five seconds after that turn has ended, the launcher waits no longer for the program's answer, and the message counts as one that may have been in the turn.
+  A program that forgets an unread message gets it again in the same way after a turn that failed or that the launcher cancelled for a call that did not end.
   Only one of these messages goes in at a time, and the next one follows when the conversation shows it: a message that ends the program each time would otherwise count against the others.
   Where the program is Claude Code or Codex, only the sender still has a message after a death, so the message goes in when the sender repeats it, and waits for no other one.
   After a person's stop the message waits until the turn of the next prompt has ended, and then gets a turn of its own, or goes into another one that runs by then, such as a new try after that turn failed; a stop of its own turn drops the message when the conversation does not show it.

@@ -1859,6 +1859,69 @@ func TestATurnCancelledForAnOverdueCallLeavesAMessageAndNoDebt(t *testing.T) {
 	}
 }
 
+func TestAMessageThatTwoTurnsDidNotReadGoesInOnlyAsAPrompt(t *testing.T) {
+	t.Parallel()
+	for name, ends := range map[string]func(r *rig, turn string){
+		"the launcher cancelled them": func(r *rig, turn string) {
+			r.must(r.Cancel(turn, overdue))
+			r.end(turn, launcherwire.EndReasonInterrupted)
+		},
+		"they failed": func(r *rig, turn string) { r.end(turn, launcherwire.EndReasonFailed) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			first := r.begin("")
+			r.steer("message-1", "")
+			ends(r, first)
+			r.reopen()
+			r.wantMessage("after the first one", "message-1", Message{State: MessageOwed, Turn: first})
+			own := r.begin("message-1")
+			r.end(own, launcherwire.EndReasonInterrupted)
+			second := r.begin("")
+			r.steer("message-1", "")
+			ends(r, second)
+			r.reopen()
+			r.wantMessage("after the second one", "message-1", Message{State: MessageOwed, Turn: second, Lost: 1, Alone: true})
+		})
+	}
+}
+
+func TestAFailedTurnOfItsOwnCountsForNothing(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	for range 3 {
+		turn := r.beginForClient("message-1")
+		r.end(turn, launcherwire.EndReasonFailed)
+		r.reopen()
+		r.wantMessage("after its own turn failed", "message-1", Message{State: MessageOwed, Turn: turn})
+	}
+	turn := r.begin("")
+	r.steer("message-1", "")
+	r.end(turn, launcherwire.EndReasonFailed)
+	r.wantMessage("after one more turn failed", "message-1", Message{State: MessageOwed, Turn: turn})
+}
+
+func TestACancelForAnOverdueCallCountsAsADeathOnlyInTheTurnOfTheMessage(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	for _, want := range []Message{{}, {Alone: true}, {Alone: true, Lost: 1}} {
+		own := ""
+		if want.Lost > 0 {
+			own = "message-1"
+		}
+		turn := r.begin(own)
+		if own == "" {
+			r.steer("message-1", "")
+		}
+		r.must(r.Cancel(turn, overdue))
+		r.end(turn, launcherwire.EndReasonInterrupted)
+		r.reopen()
+		want.State, want.Turn = MessageOwed, turn
+		r.wantMessage("after the cancel", "message-1", want)
+	}
+}
+
 func TestAMessageAboutACancelledCallWaitsUntilTheConversationShowsIt(t *testing.T) {
 	t.Parallel()
 	ends := map[string]Ending{
