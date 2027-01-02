@@ -87,14 +87,30 @@ func (c *conn) ResumeSession(ctx context.Context, params acp.ResumeSessionReques
 	if parent := h.Spec.Parent; parent != nil {
 		return acp.ResumeSessionResponse{}, childRefusal(acp.AgentMethodSessionResume, sid, *parent)
 	}
-	if h.State != sessionlog.StateEnded {
-		var answerID string
-		if err := metaValue(params.Meta, keyAnswerID, &answerID); err != nil {
-			return acp.ResumeSessionResponse{}, err
-		}
-		c.afterAnswer(answerID, func() { c.stream(sid, h.HeadSeq+1) })
+	var answerID string
+	if err := metaValue(params.Meta, keyAnswerID, &answerID); err != nil {
+		return acp.ResumeSessionResponse{}, err
 	}
+	ended := h.State == sessionlog.StateEnded
+	c.afterAnswer(answerID, func() {
+		if err := c.resumed(sid, h.HeadSeq+1, ended); err != nil {
+			c.g.opts.Logger.Warn("gateway: announce a resumed session", "session", sid, "error", err)
+		}
+	})
 	return acp.ResumeSessionResponse{}, nil
+}
+
+func (c *conn) resumed(sid uuid.UUID, next int64, ended bool) error {
+	if err := c.advertiseCommands(c.ctx, sid); err != nil {
+		return err
+	}
+	if err := c.announceChildren(c.ctx, sid, false); err != nil {
+		return err
+	}
+	if !ended {
+		c.stream(sid, next)
+	}
+	return nil
 }
 
 func encodeCursor(cursor sessionlog.SessionCursor) string {

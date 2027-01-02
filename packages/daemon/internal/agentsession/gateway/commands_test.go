@@ -20,7 +20,39 @@ import (
 
 func (r *rig) serveRelay() net.Addr {
 	r.t.Helper()
-	return r.listen([]access.Caller{{Actor: event.Service("relay"), Token: []byte("relay-token")}})
+	return r.listen([]access.Caller{
+		{Actor: event.Service("relay"), Token: []byte("relay-token"), Grant: dispatchGrant},
+		{Actor: event.Service("forger"), Token: []byte("forger-token")},
+		{Actor: event.Service("narrow"), Token: []byte("narrow-token"), Grant: access.Grant{Endpoint: access.EndpointListener, Actors: []string{"session:*"}}},
+	})
+}
+
+func forgedSlashCommands(t *testing.T, r *rig, addr net.Addr, sid uuid.UUID) {
+	t.Helper()
+	before := r.count(sid, event.KindCompactRequested)
+	for _, tc := range []struct {
+		token, caller, target, why string
+	}{
+		{"forger-token", "service:forger", "person:carol@example.com", "it holds no acts_for grant on the listener endpoint"},
+		{"forger-token", "service:forger", "person:alice@example.com", "it holds no acts_for grant on the listener endpoint"},
+		{"narrow-token", "service:narrow", "person:carol@example.com", "its acts_for grant on the listener endpoint covers only session:*"},
+	} {
+		c := r.connectPlain(addr, tc.token)
+		meta := requestMeta(t, map[string]any{legionacp.KeyActingFor: tc.target})
+		want := tc.caller + " may not set " + legionacp.KeyActingFor + " to " + tc.target + ": " + tc.why
+		for _, command := range []string{"/compact", "/state", "/history 1 10"} {
+			_, err := c.command(sid, command, meta)
+			if code, data := errorData(t, err); code != -32600 || data.Code != legionacp.ErrForbidden || data.Detail != want {
+				t.Fatalf("%s's %s as %s answered %d %+v, want forbidden with %q", tc.caller, command, tc.target, code, data, want)
+			}
+		}
+		if got := c.notifications(); len(got) != 0 {
+			t.Fatalf("%s acting for %s got %d session updates", tc.caller, tc.target, len(got))
+		}
+	}
+	if n := r.count(sid, event.KindCompactRequested); n != before {
+		t.Fatalf("forged /compact requests committed %d compaction requests", n-before)
+	}
 }
 
 func (r *rig) connectPlain(addr net.Addr, token string) *client {
@@ -97,7 +129,9 @@ func TestSlashCommandsReadBeforeTheyStream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	relay := r.connectPlain(r.serveRelay(), "relay-token")
+	relays := r.serveRelay()
+	relay := r.connectPlain(relays, "relay-token")
+	forgedSlashCommands(t, r, relays, root)
 	asRoot := requestMeta(t, map[string]any{legionacp.KeyActingFor: "session:" + root.String()})
 	for _, target := range []struct {
 		relation string

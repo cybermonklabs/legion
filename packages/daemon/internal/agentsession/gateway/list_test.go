@@ -127,6 +127,29 @@ func TestResumeStreamsAfterItsAnswer(t *testing.T) {
 	}
 }
 
+func TestAStockResumeListsTheCommands(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	owner := r.dialTCP()
+	owner.initializePlain()
+	sid := owner.newSession()
+	stock := r.dialTCP()
+	stock.initializePlain()
+	if _, err := stock.conn.ResumeSession(stock.ctx, acp.ResumeSessionRequest{
+		SessionId: acp.SessionId(sid.String()), Cwd: "/work", McpServers: []acp.McpServer{},
+	}); err != nil {
+		t.Fatalf("session/resume: %v", err)
+	}
+	stock.waitUntil("available_commands_update after session/resume", func() bool {
+		for _, n := range stock.notifications() {
+			if u := n.Update.AvailableCommandsUpdate; u != nil && string(n.SessionId) == sid.String() && len(u.AvailableCommands) == 3 {
+				return true
+			}
+		}
+		return false
+	})
+}
+
 func slicesContains(texts []string, want string) bool {
 	for _, text := range texts {
 		if strings.Contains(text, want) {
