@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Where more ends wait than one look for their NATS connections can find, the secrets broker's log says how
+  many are left.
+time: 2027-01-02T09:00:00Z
+custom:
+  Issue: INFRA-9351

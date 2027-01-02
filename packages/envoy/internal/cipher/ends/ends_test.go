@@ -68,7 +68,7 @@ func write(t *testing.T, s ends.Store, kind, record string) int64 {
 
 func open(t *testing.T, s ends.Store) []ends.Row {
 	t.Helper()
-	rows, err := s.Open(testwait.Context(t))
+	rows, _, err := s.Open(testwait.Context(t))
 	require.NoError(t, err)
 	return rows
 }
@@ -217,7 +217,7 @@ func TestTwoProcessesFindARowOnce(t *testing.T) {
 	}
 	looked := make(chan answer, 1)
 	go func() {
-		rows, err := s.Open(testwait.Context(t))
+		rows, _, err := s.Open(testwait.Context(t))
 		looked <- answer{rows, err}
 	}()
 	storetest.AwaitLockWaiters(t, s.Pool, faster, 1)

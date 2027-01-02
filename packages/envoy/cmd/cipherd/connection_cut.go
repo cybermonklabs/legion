@@ -122,9 +122,12 @@ func (l *cutLooks) look(ctx context.Context) error {
 	}
 	endsErr := l.writeEnded(ctx)
 	l.logEnded(endsErr)
-	open, err := l.ends.Open(ctx)
+	open, unfound, err := l.ends.Open(ctx)
 	if err != nil {
 		return err
+	}
+	if unfound > 0 {
+		slog.Warn("broker: more ends wait than one look can find, so the newest have their NATS connections cut first and the others wait for the next looks", "ends", unfound)
 	}
 	open = l.withoutUnknown(open)
 	looks, listsErr := l.lists.OpenLooks(ctx)
