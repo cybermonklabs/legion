@@ -185,8 +185,11 @@ export function findRepeat<Candidate>(
   next: HandledIdentity,
   now: number
 ): Candidate | undefined {
+  const { once: _, ...own } = next;
+  const isOwn = (candidate: Candidate): boolean => repeats(heldBy(candidate), own, Infinity);
+  if (now === Infinity) return candidates.find(isOwn);
   const found = candidates.filter((candidate) => repeats(heldBy(candidate), next, now));
-  return found.find((candidate) => repeats(heldBy(candidate), next, Infinity)) ?? found[0];
+  return found.find(isOwn) ?? found[0];
 }
 
 export function attemptKey(identity: HandledIdentity): string | undefined {

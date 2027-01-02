@@ -4,6 +4,7 @@ import { frameIdentity } from "./frame-identity";
 import {
   decideDelivery,
   digestOfWords,
+  findRepeat,
   type HandledIdentity,
   HandledIdentitySchema,
   heldAs,
@@ -377,6 +378,20 @@ describe("two stored copies of one CI-failure notice", () => {
     expect(decideDelivery(after(old, seen), resent, undefined, T0 + 100 * HOUR).kind).toBe(
       "handled"
     );
+  });
+
+  test("the daemon's copy given first hides the takeover copy that comes later, for good", () => {
+    expect(decideDelivery(after(resent, seen), old, undefined, T0 + 100 * HOUR).kind).toBe(
+      "handled"
+    );
+  });
+
+  test("a copy's own row is found by its own names alone, and a repeat's by the once name, its own row first", () => {
+    const byOnce = heldAs(old, T0);
+    const own = heldAs(resent, T0);
+    expect(findRepeat([byOnce], (row) => row, resent, Infinity)).toBeUndefined();
+    expect(findRepeat([byOnce], (row) => row, resent, T0 + 100 * HOUR)).toBe(byOnce);
+    expect(findRepeat([byOnce, own], (row) => row, resent, T0 + HOUR)).toBe(own);
   });
 
   test.each([

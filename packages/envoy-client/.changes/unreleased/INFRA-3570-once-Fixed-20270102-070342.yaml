@@ -6,6 +6,9 @@ body: |-
   The name counts only against a copy the agent saw, never against a copy in work or not shown.
   `decideDelivery` makes a later copy wait for an earlier copy in work with the same `once` name,
   without `joins` sharing that copy's outcome.
+  `findRepeat` at `now` Infinity, as each host's `findRow` asks it, finds a message's own row
+  by its own names alone and never by `once`; at any other time it puts the message's own row
+  before another copy's.
 time: 2027-01-02T07:03:42Z
 custom:
   Issue: INFRA-3570

@@ -471,6 +471,7 @@ Each host supplies the session identity, working directory and shell environment
   The Legion daemon gives one to a task's CI-failure notice, since after a role changes holder Envoy can keep two copies of it: the one that the listener hands over from the old holder, and a second send under a new key.
   That name hides a later copy only where the agent saw the earlier one, and for good: a copy that was refused, failed, withdrawn or passed over hides none.
   A later copy that comes while the earlier one is in work waits for the end of that copy and then decides by its own records, so it never shares that copy's outcome (`joins` leaves the name out).
+  A copy's own line is found by its own names alone: `findRepeat` at the time Infinity, which is how each host answers `findRow`, never takes another copy's line by the `once` name, and at any other time it takes the copy's own line before another copy's.
   A card carries one mark for each name, a short hash under the store's secret, so a line alone answers as its record would, and a pasted or forged card answers nothing.
   The names are therefore a stored form: once a build has shipped, a changed name shows each message again that only its card remembers.
   A host that waits for a message's own line asks `findRow`, and only the delivery of a new copy asks `findRepeat`: the line of a Retry hides a third copy, but it does not show that the first attempt was seen.

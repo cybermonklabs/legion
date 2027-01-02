@@ -1,11 +1,14 @@
 import { describe, expect, setSystemTime, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { renderInbound } from "@legion/envoy-client/delivery";
+import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
 import {
   MOVED_BTW_REFUSAL,
   SHOWN_BEFORE_UPDATE_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn";
+import type { SessionContext } from "@legion/pi-shared/pi-types";
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
@@ -15,6 +18,7 @@ import {
   earlierRow,
   type JournalRow,
   personMail,
+  RECORDED_AGENT,
   RECORDED_MESSAGE,
   RECORDED_SESSION,
   RECORDED_STREAM,
@@ -37,6 +41,7 @@ import {
   useRecordedRows,
 } from "../test/recorded-rows";
 import { completionsIn } from "../test/stored-records";
+import { createEntryRecords } from "./host-records";
 
 useRecordedRows();
 
@@ -1035,5 +1040,52 @@ describe("two stored copies of one CI-failure notice reach the agent once", () =
         await settlement(host, host.relay(2, resent(label, once)));
         expect(host.shown(`words ${label}`)).toHaveLength(2);
       })()
+  );
+
+  test.each([
+    ["in the same process", false],
+    ["after a restart", true],
+  ] as const)(
+    "the daemon's copy that comes first is shown, and the takeover copy that comes later %s is not",
+    async (when, isRestarted) =>
+      await inRow(async () => {
+        const label = `once-first-${when.replaceAll(" ", "-")}`;
+        const journal = new ConfirmedJournal();
+        const host = await bootRecordedHost(label, journal);
+        await settlement(host, host.relay(1, resent(label)));
+        expect(host.shown(`words ${label}`)).toHaveLength(1);
+        const kept = isRestarted ? journal.reopened() : journal;
+        if (isRestarted) await host.kill();
+        const reader = isRestarted ? await bootRecordedHost(`${label}-again`, kept) : host;
+        const later = reader.relay(2, takeover(label));
+        await settlement(reader, later);
+        expect(reader.settled(later)).toEqual(["done"]);
+        expect(kept.cards(`words ${label}`)).toHaveLength(1);
+      })()
+  );
+
+  test(
+    "a row lookup for one copy never finds the other copy's line, and a repeat lookup does",
+    inRow(async () => {
+      const journal = new ConfirmedJournal();
+      const host = await bootRecordedHost("once-row", journal);
+      await settlement(host, host.relay(1, takeover("once-row")));
+      expect(journal.cards("words once-row")).toHaveLength(1);
+      const manager = {
+        ensureOnDisk: async () => undefined,
+        flushSyncThenConfirm: () => journal.save(),
+        getEntries: () => [...journal.rows],
+        getLeafId: () => journal.branch().at(-1)?.id ?? null,
+        getSessionId: () => journal.sessionId,
+      } as unknown as SessionContext["sessionManager"];
+      const { store, binding } = createEntryRecords({ appendEntry: () => undefined }, manager);
+      const identityOf = (raw: string) =>
+        frameIdentity(RECORDED_SESSION, renderInbound(raw, RECORDED_SESSION, RECORDED_AGENT));
+      const own = await store.findRow(binding, identityOf(takeover("once-row")));
+      expect(own.kind).toBe("found");
+      const other = identityOf(resent("once-row"));
+      expect(await store.findRow(binding, other)).toEqual({ kind: "absent" });
+      expect(await store.findRepeat(binding, other, Date.now())).toEqual(own);
+    })
   );
 });
