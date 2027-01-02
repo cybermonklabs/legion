@@ -97,8 +97,7 @@ func drainBlockIndexes(t *testing.T, database *store.Store, service *docs.Servic
 		if err := database.Pool.QueryRow(context.Background(), `
 			select (select count(*) from refs_grammar_owed where kind = 'scope'),
 			       (select count(*) from document_block_versions where version is null),
-			       (select count(*) from ask_block_state where owed_at is not null)
-			       + (select count(*) from comment_block_state where owed_at is not null)
+			       (select count(*) from refs_forms_owed where kind in ('ask', 'comment'))
 			       + (select count(*) from message_block_state where owed_at is not null)
 		`).Scan(&scopes, &documents, &items); err != nil {
 			t.Fatalf("read what the block index owes: %v", err)
@@ -193,7 +192,7 @@ func TestAMentionInsideAnAskBlockMakesOneEdgeAndOneBacklink(t *testing.T) {
 	requireOneBacklink(t, handler, database, base, "the answer", answer.Key, "/ask/")
 
 	// The drain of the ask's owed index (planAskIfOwed).
-	if _, err := database.Pool.Exec(ctx, `update ask_block_state set owed_at = now() where ask_id = $1::uuid`, ask); err != nil {
+	if _, err := database.Pool.Exec(ctx, `insert into refs_forms_owed (kind, id) values ('ask', $1::uuid) on conflict do nothing`, ask); err != nil {
 		t.Fatalf("mark the ask's part index owed: %v", err)
 	}
 	if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool.Begin,

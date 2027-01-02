@@ -18,7 +18,7 @@ import (
 func oweCommentIndex(t *testing.T, database *store.Store, commentID string) {
 	t.Helper()
 	tag, err := database.Pool.Exec(context.Background(), `
-		update comment_block_state set owed_at = now() where comment_id = $1
+		insert into refs_forms_owed (kind, id) values ('comment', $1)
 	`, commentID)
 	if err != nil {
 		t.Fatalf("owe comment %s its index: %v", commentID, err)
