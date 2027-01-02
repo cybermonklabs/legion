@@ -130,6 +130,8 @@ func addresseeOf(subject string) (session string, ok bool) {
 	}
 	if parent, ok := contracts.TaskSubagentTopicOwner(subject); ok {
 		session = parent
+	} else if twin, ok := contracts.LegacyTwin(subject); ok {
+		session = strings.TrimPrefix(twin, contracts.AgentTopicPrefix)
 	}
 	return session, true
 }

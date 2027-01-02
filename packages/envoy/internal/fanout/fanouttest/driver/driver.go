@@ -417,7 +417,7 @@ func (d *Driver) closes() error {
 	d.stop()
 	d.work.Wait()
 	machine, err := d.machine()
-	err = errors.Join(left, err, d.record.whole(MachineFile, machine), d.record.close(), d.logFile.Close())
+	err = errors.Join(left, err, d.record.close(), d.record.whole(MachineFile, machine), d.logFile.Close())
 	if first := d.failed.Load(); first != nil {
 		err = errors.Join(*first, err)
 	}

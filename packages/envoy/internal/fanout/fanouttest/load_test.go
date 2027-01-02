@@ -292,7 +292,6 @@ func TestALoadBesideOtherWritersIsRefusedWhereTheyCouldSpoilIt(t *testing.T) {
 		want string
 	}{
 		{"conditions that name the log's last number", Arrangement{Name: "test", Sets: 1}, LoadConfig{Shared: true}, "test names the last number of a subject"},
-		{"no lists in a log of its own", Arrangement{Name: "test", Sets: 1, NoConditions: true}, LoadConfig{NoLists: true}, "without its lists"},
 	} {
 		if _, err := Load(t.Context(), nil, &Window{Arrangement: c.a}, c.cfg); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v, want a refusal with %q", c.name, err, c.want)

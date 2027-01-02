@@ -201,7 +201,7 @@ func TestALoadEndsSoonAfterAMessageWithoutAnAnswer(t *testing.T) {
 	}
 	w := readWindow(t, replayOf(t, []string{"a"}, messageAt(1, 0, "notifications.agent.a", 0), messageAt(2, time.Second, "notifications.agent.a", 0), messageAt(3, time.Minute, "notifications.agent.a", 0)),
 		Arrangement{Name: "test", Span: time.Hour, Sets: 1, Paced: true, NoConditions: true})
-	loaded, err := Load(ctx, conn, w, LoadConfig{Shared: true, NoLists: true, AnswerWithin: 200 * time.Millisecond})
+	loaded, err := Load(ctx, conn, w, LoadConfig{Shared: true, AnswerWithin: 200 * time.Millisecond})
 	if !errors.Is(err, ErrAnswer) || loaded == nil || len(loaded.Seqs) != 0 || loaded.Refused != 0 || loaded.Seconds > 30 {
 		t.Errorf("the log took the messages and answered none: %v with %+v; want the log's failure long before the third message is due", err, loaded)
 	}

@@ -12,18 +12,19 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
+// covers follows the router, where a > stands for one token or more.
 func covers(form, subject string) bool {
-	return contracts.FilterCovers(form, subject) && (!contracts.IsGithubNamedOnlySubject(subject) || contracts.NamesGithubNamedOnlyKind(form))
+	return contracts.FilterCovers(form, subject) && strings.Count(form, ".") <= strings.Count(subject, ".") && (!contracts.IsGithubNamedOnlySubject(subject) || contracts.NamesGithubNamedOnlyKind(form))
 }
 
 // owes tells whether a message on subject is for the list's session while no later list of it stands in the log.
-// Mail that names the session itself is, whatever the list says and after its own end too.
+// Mail that names one session is for that one alone, whatever any list says and after its own end too.
 func (l *ReplayList) owes(subject string) bool {
 	if l == nil {
 		return false
 	}
-	if to, isDirect := addresseeOf(subject); isDirect && to == l.Session {
-		return true
+	if to, isDirect := addresseeOf(subject); isDirect {
+		return to == l.Session
 	}
 	return l.Kind == ListKind && slices.ContainsFunc(l.Topics, func(topic string) bool {
 		return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return covers(form, subject) })
@@ -75,15 +76,17 @@ func (f *followers) of(subject string) []int32 {
 	if to, isKnown := f.known[subject]; isKnown {
 		return to
 	}
-	to := slices.Clone(f.by[subject])
-	for _, w := range f.wide {
-		if strings.HasPrefix(subject, w.literal) && covers(w.form, subject) {
-			to = append(to, f.by[w.form]...)
-		}
-	}
+	var to []int32
 	if session, isDirect := addresseeOf(subject); isDirect {
 		if i, isListed := f.listed[session]; isListed {
-			to = append(to, i)
+			to = []int32{i}
+		}
+	} else {
+		to = slices.Clone(f.by[subject])
+		for _, w := range f.wide {
+			if strings.HasPrefix(subject, w.literal) && covers(w.form, subject) {
+				to = append(to, f.by[w.form]...)
+			}
 		}
 	}
 	slices.Sort(to)
@@ -168,7 +171,7 @@ func sameTopics(a, b []string) bool {
 // stood finds for each list of the window, in each set, the number of the entry by which it came into the log, and
 // how many changes have none. entries are those of each session, in the log's order. An entry is that of a change
 // where it has what the change took on and lacks what it took off, since the service can have left out other
-// topics. Of two changes that were written at once the first has the entry of the second.
+// topics. Two changes that were written at once can so have one entry.
 func (w *Window) stood(entries map[string][]route.ListEntry) (seqs []uint64, absent int, err error) {
 	sets, lists := w.Arrangement.Sets, 0
 	for _, r := range w.Records {
@@ -193,18 +196,11 @@ func (w *Window) stood(entries map[string][]route.ListEntry) (seqs []uint64, abs
 					if at >= 0 {
 						rest = rest[at:]
 						seqs[c.place*sets+set] = rest[0].Seq
+					} else {
+						absent++
 					}
 				}
 				was = of.Topics
-			}
-			next := uint64(0)
-			for _, c := range slices.Backward(changes[1:]) {
-				if of := &seqs[c.place*sets+set]; *of == 0 {
-					*of = next
-				}
-				if next = seqs[c.place*sets+set]; next == 0 {
-					absent++
-				}
 			}
 		}
 	}

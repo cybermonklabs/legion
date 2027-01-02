@@ -137,7 +137,7 @@ func TestAPlayBesideServicesThatRunNamesTheOneCopyThatIsGone(t *testing.T) {
 		})
 	}
 	rec, out := &Record{}, t.TempDir()
-	Play(ctx, PlayConfig{Arrangement: a, Log: conn, Mailboxes: conn, NoLists: true, Lists: fanouttest.FixtureLists{}, Replay: stagedDay(t, []string{"a"}, records...), Out: out, Ends: time.Now().Add(time.Hour)}, rec)
+	Play(ctx, PlayConfig{Arrangement: a, Log: conn, Mailboxes: conn, Lists: fanouttest.FixtureLists{}, Replay: stagedDay(t, []string{"a"}, records...), Out: out, Ends: time.Now().Add(time.Hour)}, rec)
 	if r := rec.Result; r.Ended != "" || r.NotPlayed || !rec.Read || !rec.LogRead {
 		t.Fatalf("the play ended with %q, played nothing: %v, was read: %v, its log too: %v", r.Ended, r.NotPlayed, rec.Read, rec.LogRead)
 	}
@@ -167,7 +167,7 @@ func TestAPlayBesideServicesThatRunNamesTheOneCopyThatIsGone(t *testing.T) {
 			}
 		}
 	}
-	if err := rec.ReadHosts([]string{driversRecord(t, sets, ours)}); err != nil {
+	if err := rec.ReadHosts([]string{driversRecord(t, sets, ours, time.Millisecond, time.Time{})}); err != nil {
 		t.Fatal(err)
 	}
 	summary, err := rec.Judge(runProcesses, t.TempDir())
@@ -231,7 +231,7 @@ func TestAPlayWhoseListsCannotBeReadStillReadsTheRest(t *testing.T) {
 	}
 	day := stagedDay(t, []string{"a"}, list(0, "notifications.agent.a"), message(8, time.Minute, 900), list(time.Minute+100*time.Millisecond, "notifications.agent.b"), message(9, time.Minute+200*time.Millisecond, 2000))
 	rec := &Record{}
-	Play(ctx, PlayConfig{Arrangement: fanouttest.Arrangement{Name: "beside", From: time.Minute, Span: time.Second, Sets: 1, Paced: true, NoConditions: true}, Log: conn, Mailboxes: conn, NoLists: true,
+	Play(ctx, PlayConfig{Arrangement: fanouttest.Arrangement{Name: "beside", From: time.Minute, Span: time.Second, Sets: 1, Paced: true, NoConditions: true}, Log: conn, Mailboxes: conn,
 		Lists: fanouttest.FixtureLists{}, Replay: day, Out: t.TempDir(), Ends: time.Now().Add(time.Hour)}, rec)
 	if r := rec.Result; !strings.Contains(r.Ended, "read the lists: ") || rec.Read || !rec.LogRead || len(r.Run.LogTimes) == 0 {
 		t.Errorf("a play whose lists cannot be read ends with %q, was read: %v, its log: %v, with the times of %d entries; want the lists' fault and the log's times", r.Ended, rec.Read, rec.LogRead, len(r.Run.LogTimes))
