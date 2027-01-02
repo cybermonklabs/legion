@@ -102,7 +102,7 @@ func TestOutsideTaskLaunchExecutionUsesExactObservedEvidenceAndRetries(t *testin
 		ended := r.rt.Now().UTC().Truncate(time.Microsecond)
 		if n == 0 {
 			r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
-			if err := machine.StopTaskProcess(ctx, c.Generation); err != nil {
+			if err := machine.StopTaskProcess(ctx, c.Generation, true); err != nil {
 				t.Fatal(err)
 			}
 			if machine.Claim().ProcessEndedAt().IsZero() {

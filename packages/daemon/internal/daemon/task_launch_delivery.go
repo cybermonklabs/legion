@@ -36,7 +36,6 @@ func (w *workflowRuntime) settleTaskDeliveries(ctx context.Context, snapshot dis
 			return err
 		}
 	}
-	replaced := func(a dispatch.WorkflowAttempt) bool { return !a.Current && a.Report == nil }
 	var tasks []string
 	for _, slot := range snapshot.Tasks {
 		if slot.Cancelled {
@@ -44,7 +43,7 @@ func (w *workflowRuntime) settleTaskDeliveries(ctx context.Context, snapshot dis
 		}
 	}
 	for _, a := range snapshot.Attempts {
-		if replaced(a) {
+		if !a.Current {
 			tasks = append(tasks, a.TaskKey)
 		}
 	}
@@ -53,12 +52,25 @@ func (w *workflowRuntime) settleTaskDeliveries(ctx context.Context, snapshot dis
 	}
 	return w.dropTurnsOf(ctx, snapshot, tasks, func(launch store.SavedTaskLaunch) bool {
 		a, found := taskAttemptOf(snapshot, launch.Attempt)
-		return taskLeftPlan(snapshot, launch) || found && replaced(a)
+		return taskLeftPlan(snapshot, launch) || found && !a.Current && (a.Report == nil || slices.ContainsFunc(snapshot.Attempts, func(next dispatch.WorkflowAttempt) bool {
+			return next.Current && next.TaskKey == a.TaskKey && taskAgentKey(snapshot, next) != launchedTaskAgent(snapshot, launch)
+		}))
 	})
 }
 
+func (w *workflowRuntime) holdsAnotherTask(ctx context.Context, snapshot dispatch.WorkflowSnapshot, launch store.SavedTaskLaunch, left func(store.SavedTaskLaunch) bool) (bool, error) {
+	newest, err := w.bootStore.NewestTaskLaunches(ctx, launch)
+	return slices.ContainsFunc(newest, func(other store.SavedTaskLaunch) bool {
+		if other.Issue != snapshot.Issue {
+			return other.EndedAt == nil && !other.Settled
+		}
+		a, found := taskAttemptOf(snapshot, other.Attempt)
+		return !left(other) && found && a.Current && !taskReportReceipted(a, other)
+	}), err
+}
+
 func (w *workflowRuntime) dropTurnsOf(ctx context.Context, snapshot dispatch.WorkflowSnapshot, tasks []string, left func(store.SavedTaskLaunch) bool) error {
-	launches, err := w.bootStore.OwedTurnLaunches(ctx, snapshot.Issue, tasks)
+	launches, err := w.bootStore.UnstoppedTaskLaunches(ctx, snapshot.Issue, tasks)
 	if err != nil {
 		return err
 	}
@@ -66,17 +78,9 @@ func (w *workflowRuntime) dropTurnsOf(ctx context.Context, snapshot dispatch.Wor
 		if !left(launch) {
 			continue
 		}
-		held, err := w.bootStore.TaskClaimLaunches(ctx, launch.Claim)
-		if err != nil {
+		if another, err := w.holdsAnotherTask(ctx, snapshot, launch, left); err != nil {
 			return err
-		}
-		if slices.ContainsFunc(held, func(other store.SavedTaskLaunch) bool {
-			if other.Issue != snapshot.Issue {
-				return other.EndedAt == nil && !other.Settled
-			}
-			a, found := taskAttemptOf(snapshot, other.Attempt)
-			return other.EndedAt == nil && !left(other) && found && a.Current && !taskReportReceipted(a, other)
-		}) {
+		} else if another {
 			continue
 		}
 		m, unpin, exists, err := w.outbox.supervisor.MachineOf(ctx, launch.Claim)
@@ -132,7 +136,11 @@ func (w *workflowRuntime) settleTaskDelivery(ctx context.Context, snapshot dispa
 		return nil
 	}
 	if taskLeftPlan(snapshot, launch) {
-		return w.endReleasedTaskLaunch(ctx, launch)
+		another, err := w.holdsAnotherTask(ctx, snapshot, launch, func(other store.SavedTaskLaunch) bool { return taskLeftPlan(snapshot, other) })
+		if err != nil {
+			return err
+		}
+		return w.endReleasedTaskLaunch(ctx, launch, !another)
 	}
 	over := !a.Current || taskReportReceipted(a, launch)
 	w.custodyRefusals.settle(launch.TaskLaunch, over, slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
@@ -149,7 +157,7 @@ func (w *workflowRuntime) settleTaskDelivery(ctx context.Context, snapshot dispa
 			return err
 		}
 		if !busy && !shared {
-			return w.endReleasedTaskLaunch(ctx, launch)
+			return w.endReleasedTaskLaunch(ctx, launch, true)
 		}
 	}
 	m, unpin, exists, err := w.outbox.supervisor.MachineOf(ctx, launch.Claim)
@@ -218,7 +226,7 @@ func (w *workflowRuntime) endMergerWithoutProcess(ctx context.Context, snapshot 
 		s := &taskStart{w: w, snapshot: snapshot, launch: launch, byCommand: byCommand}
 		return s.wait(ctx, taskgraph.StartStep{Do: taskgraph.StartWaits, Missing: taskgraph.MissingReports})
 	}
-	if err := w.endReleasedTaskLaunch(ctx, launch); err != nil {
+	if err := w.endReleasedTaskLaunch(ctx, launch, true); err != nil {
 		return err
 	}
 	if _, err := w.endTaskLaunch(ctx, launch); err != nil {

@@ -154,9 +154,10 @@ func TestAPlanThatCancelsARunningTaskEndsItsTurnAndLeavesTheOtherTaskWorking(t *
 		t.Fatalf("the cancelled task's worker has state %s, holds a delivery %t and ended its process at %v, want its turn and process ended",
 			got.State, got.Pending != nil, got.ProcessEndedAt())
 	}
-	if stored, found, err := st.ReadClaim(ctx, cancelledRun.launch.Claim); err != nil || !found || stored.SessionRun.OwesTurn() {
-		t.Fatalf("the stored claim of the cancelled task's worker is found %t, %v, and owes its turn: %t; want it to owe none",
-			found, err, stored.SessionRun.OwesTurn())
+	if stored, found, err := st.ReadClaim(ctx, cancelledRun.launch.Claim); err != nil || !found || stored.SessionRun.OwesTurn() ||
+		stored.SessionRun.StoppedGeneration != stored.Generation {
+		t.Fatalf("the stored claim of the cancelled task's worker is found %t, %v, and owes its turn: %t, with the work stopped up to process %d; want it to owe none, up to process %d",
+			found, err, stored.SessionRun.OwesTurn(), stored.SessionRun.StoppedGeneration, stored.Generation)
 	}
 	stops := r.rt.CallsOf("Stop")
 	if len(stops) != 1 || stops[0].Locator.Claim != cancelledRun.launch.Claim {
@@ -212,6 +213,18 @@ func TestAPlanThatCancelsARunningTaskEndsItsTurnAndLeavesTheOtherTaskWorking(t *
 	if spawns := r.rt.CallsOf("Spawn"); len(spawns) != 2 {
 		t.Fatalf("runtime spawns = %d, want only the two first launches", len(spawns))
 	}
+
+	stopped := cancelledRun.machine.Claim().Generation
+	if err := cancelledRun.machine.StartTaskProcess(ctx, "", false, supervise.EndsWithIssue, nil); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Returns(t, "the next start of that worker", cancelledRun.machine.Wait)
+	starts := append(r.rt.CallsOf("Spawn"), r.rt.CallsOf("Resume")...)
+	if next := starts[len(starts)-1].Spec; len(starts) != 3 || next.Claim != cancelledRun.launch.Claim || next.Generation <= stopped ||
+		next.CutTurn || next.StoppedGeneration != stopped {
+		t.Errorf("start %d, of %s as process %d, says that a turn was cut off: %t, and that the work up to process %d was stopped; want the third, of %s, with no such turn and %d",
+			len(starts), next.Claim, next.Generation, next.CutTurn, next.StoppedGeneration, cancelledRun.launch.Claim, stopped)
+	}
 }
 
 func TestTheTurnThatEndedWithItsPodIsOwedUntilItsTaskLeavesTheAgent(t *testing.T) {
@@ -222,21 +235,33 @@ func TestTheTurnThatEndedWithItsPodIsOwedUntilItsTaskLeavesTheAgent(t *testing.T
 	const agent, otherAgent = claim.Agent("task-reviewer"), claim.Agent("second-reviewer")
 	for name, tc := range map[string]struct {
 		neverRan    bool
+		noTurn      bool
+		running     bool
+		secondExits bool
 		noNext      bool
 		second      bool
 		secondEnded bool
+		earlier     bool
 		replaced    bool
+		next        claim.Agent
 		reported    bool
 		movesTo     claim.Agent
 		owes        bool
 	}{
 		"the plan cancels the task while its next launch waits for a pod":                 {},
 		"the plan cancels the task before its next launch is saved":                       {noNext: true},
+		"the plan cancels the task after a turn that ended before its pod":                {noNext: true, noTurn: true},
+		"the plan cancels the task in the turn of an agent that has another one":          {running: true, noNext: true, second: true, owes: true},
+		"the plan cancels the task of an agent whose pod ended in the turn of another":    {noNext: true, second: true, secondExits: true, owes: true},
+		"the task goes to another agent after the pod ended in the turn of another task":  {noNext: true, second: true, secondExits: true, movesTo: otherAgent, owes: true},
 		"the plan cancels the task of an agent that has another one":                      {second: true, owes: true},
 		"the plan cancels the task of an agent that finished another one in that process": {second: true, secondEnded: true},
 		"the plan cancels a task that waits for an agent whose own turn was cut":          {neverRan: true, owes: true},
+		"the plan cancels a task that asked nothing after the cut turn of another one":    {earlier: true, running: true, noTurn: true, noNext: true, owes: true},
 		"the task gets a new attempt, and this one has no report":                         {noNext: true, replaced: true},
 		"the task gets a new attempt after the report of this one":                        {noNext: true, replaced: true, reported: true, owes: true},
+		"another agent gets the new attempt after the report of this one":                 {noNext: true, replaced: true, reported: true, next: otherAgent},
+		"another agent gets the new attempt, and the agent before has another task":       {second: true, noNext: true, replaced: true, reported: true, next: otherAgent, owes: true},
 		"the task goes to another agent":                                                  {movesTo: otherAgent},
 		"the task goes to another agent, and the agent before has another one":            {second: true, movesTo: otherAgent, owes: true},
 		"the same agent goes on with the task":                                            {movesTo: agent, owes: true},
@@ -300,30 +325,65 @@ func TestTheTurnThatEndedWithItsPodIsOwedUntilItsTaskLeavesTheAgent(t *testing.T
 					t.Fatal(err)
 				}
 			}
+			asks := func() {
+				t.Helper()
+				if err := m.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
+					t.Fatal(err)
+				}
+				testwait.Returns(t, "the turn to be recorded", m.Wait)
+			}
+			loses := func(owes bool) {
+				t.Helper()
+				if err := m.Handle(ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *c.Locator, Kind: runtime.Gone, At: time.Now()}}); err != nil {
+					t.Fatal(err)
+				}
+				testwait.Returns(t, "the end of the process to be recorded", m.Wait)
+				if got := m.Claim(); got.State != supervise.StateQueued || got.SessionRun.OwesTurn() != owes || got.Generation != c.Generation {
+					t.Fatalf("after the end of the pod the agent is %s at generation %d and owes a turn: %t, want it queued at %d and owing one: %t",
+						got.State, got.Generation, got.SessionRun.OwesTurn(), c.Generation, owes)
+				}
+			}
+			if tc.earlier {
+				take(other, otherAttempt)
+				before := reserve(other, otherAttempt, 1)
+				bind(before)
+				asks()
+				r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+				loses(true)
+				if err := st.RecordTaskProcessExit(ctx, before); err != nil {
+					t.Fatal(err)
+				}
+				if err := m.StartTaskProcess(ctx, "", false, supervise.EndsWithIssue, nil); err != nil {
+					t.Fatal(err)
+				}
+				r.sayReady(token, m)
+				c = m.Claim()
+			}
 			take(cut, cutAttempt)
 			first := reserve(cut, cutAttempt, 1)
 			if !tc.neverRan {
 				bind(first)
 			}
+			var second store.SavedTaskLaunch
 			if tc.second {
 				take(other, otherAttempt)
-				bind(reserve(other, otherAttempt, 1))
+				second = reserve(other, otherAttempt, 1)
+				bind(second)
 			}
 
-			if err := m.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
-				t.Fatal(err)
+			if !tc.noTurn {
+				asks()
 			}
-			testwait.Returns(t, "the turn to be recorded", m.Wait)
 			r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
-			if err := m.Handle(ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *c.Locator, Kind: runtime.Gone, At: time.Now()}}); err != nil {
-				t.Fatal(err)
+			if !tc.running {
+				loses(!tc.noTurn)
 			}
-			testwait.Returns(t, "the end of the process to be recorded", m.Wait)
-			if got := m.Claim(); got.State != supervise.StateQueued || !got.SessionRun.OwesTurn() || got.Generation != c.Generation {
-				t.Fatalf("after the end of the pod the agent is %s at generation %d and owes a turn: %t, want it queued at %d and owing it",
-					got.State, got.Generation, got.SessionRun.OwesTurn(), c.Generation)
+			if tc.secondExits {
+				if err := st.RecordTaskProcessExit(ctx, second); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if !tc.neverRan {
+			if !tc.neverRan && !tc.running {
 				if err := st.RecordTaskProcessExit(ctx, first); err != nil {
 					t.Fatal(err)
 				}
@@ -341,11 +401,11 @@ func TestTheTurnThatEndedWithItsPodIsOwedUntilItsTaskLeavesTheAgent(t *testing.T
 			}
 			if tc.replaced {
 				next := snapshot.Attempts[0]
-				next.ID, next.Report, next.Previous = newAttempt, nil, cutAttempt
+				next.ID, next.Report, next.Previous, next.Definition.Agent = newAttempt, nil, cutAttempt, string(tc.next)
 				snapshot.Tasks[0].Attempt, snapshot.Attempts[0].Current = newAttempt, false
 				snapshot.Attempts = append(snapshot.Attempts, next)
 			}
-			if tc.second {
+			if tc.second || tc.earlier {
 				attempt := dispatch.WorkflowAttempt{ID: otherAttempt, Task: other, TaskKey: other, Current: true, TeamRun: team,
 					Definition: dispatch.WorkflowTask{ID: other, Role: "reviewer"}}
 				if tc.secondEnded {
@@ -374,6 +434,9 @@ func TestTheTurnThatEndedWithItsPodIsOwedUntilItsTaskLeavesTheAgent(t *testing.T
 			}
 			if got := m.Claim(); got.SessionRun.OwesTurn() != tc.owes || stored.SessionRun.OwesTurn() != tc.owes {
 				t.Errorf("the agent owes the turn: %t, in the store: %t; want %t", got.SessionRun.OwesTurn(), stored.SessionRun.OwesTurn(), tc.owes)
+			}
+			if stopped := stored.SessionRun.StoppedGeneration; (stopped == c.Generation) == tc.owes || stopped != 0 && stopped != c.Generation {
+				t.Errorf("the work of the agent counts as stopped up to process %d; its last process is %d, and the work of it was stopped: %t", stopped, c.Generation, !tc.owes)
 			}
 		})
 	}

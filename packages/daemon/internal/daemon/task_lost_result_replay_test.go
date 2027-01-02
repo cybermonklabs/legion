@@ -575,7 +575,7 @@ var lostResultEnds = []lostResultEnd{
 		t := rig.t
 		before := len(rig.conn.Prompts())
 		rig.r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
-		if err := rig.machine.StopTaskProcess(rig.ctx, rig.launch.ProcessGeneration); err != nil {
+		if err := rig.machine.StopTaskProcess(rig.ctx, rig.launch.ProcessGeneration, true); err != nil {
 			t.Fatal(err)
 		}
 		testwait.Returns(t, "the worker's machine to settle the process end", rig.machine.Wait)

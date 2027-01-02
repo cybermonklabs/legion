@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  An agent does not go on with a task that was cancelled after its process had ended. Before, its next
+  start on the same disk told it to go on with the interrupted turn of that task, or asked it for a report,
+  because only the daemon knew of the cancel. The daemon now also learns from the launcher whether the agent
+  owes a turn, so a turn that was interrupted or gets a new try after an error goes on after a restart on a
+  new disk, and a turn that ended while no daemon ran does not. The end of a turn that a stopping daemon
+  cannot take is sent again to the next one.
+time: 2027-01-02T10:45:00Z
+custom:
+  Issue: INFRA-8609
