@@ -51,28 +51,56 @@ func (cut EventCut) text(field string) (value string) {
 
 // EventNames is what the reader of a page of events may see of the agents that the events name beside their authors, of the check
 // results, of the messages of direct conversations that they answer, and of the cited items whose project the events do not tell. Attempts
-// holds the attempt of each run of a step, counted among the runs that the reader sees. The zero value shows none, and gives each run the
-// attempt 1.
+// holds the attempt of each run of a step, counted among the runs that the reader sees. Sight gives the spelling of the target of a
+// delivery that the events name that access.ReadsDelivery is to judge (RoleSights). The zero value shows none, gives each run the
+// attempt 1, and judges each target as it is spelt.
 type EventNames struct {
 	SeesSession func(session string) bool
 	Results     map[string]string
 	Answered    map[string]bool
 	Cited       map[string]bool
 	Attempts    map[string]int
+	Sight       func(target string) string
 }
 
 func (names EventNames) seesSession(session string) bool {
 	return names.SeesSession != nil && names.SeesSession(session)
 }
 
-// ReadablePosts reads what viewer may see of the results, messages, cited items and runs that the events of cuts name. q is the
-// server's pool, or the request pool under viewer.
+func (names EventNames) sight(target string) string {
+	if names.Sight == nil {
+		return target
+	}
+	return names.Sight(target)
+}
+
+// ReadablePosts reads what viewer may see of the results, messages, cited items and runs that the events of cuts name, and the
+// spelling of the targets of the deliveries they name that access.ReadsDelivery is to judge. q is the server's pool, or the request
+// pool under viewer.
 func (s *Server) ReadablePosts(ctx context.Context, q Queryer, viewer model.Viewer, cuts []EventCut) (EventNames, error) {
 	results, unread := s.readableResultRoles(ctx, q, viewer, cuts)
 	answered, unasked := s.readableAnsweredMessages(ctx, q, viewer, cuts)
 	cited, unplaced := s.readableCitedItems(ctx, q, viewer, cuts)
 	attempts, uncounted := attemptsSeen(ctx, q, viewer, cuts)
-	return EventNames{Results: results, Answered: answered, Cited: cited, Attempts: attempts}, errors.Join(unread, unasked, unplaced, uncounted)
+	targets, untargeted := deliveryTargetsIn(cuts)
+	sight, unsighted := RoleSights(ctx, q, targets)
+	return EventNames{Results: results, Answered: answered, Cited: cited, Attempts: attempts, Sight: sight},
+		errors.Join(unread, unasked, unplaced, uncounted, untargeted, unsighted)
+}
+
+// deliveryTargetsIn lists the targets of the deliveries whose sight the events of cuts ask (frameprojects.HideSessions).
+func deliveryTargetsIn(cuts []EventCut) ([]string, error) {
+	named := map[string]bool{}
+	for _, cut := range cuts {
+		if _, err := frameprojects.HideSessions(cut.event.Type, maps.Clone(cut.payload), func(string) bool { return true },
+			func(string) bool { return true }, func(target, _ string) bool {
+				named[target] = true
+				return true
+			}); err != nil {
+			return nil, fmt.Errorf("read the targets that event %d names: %w", cut.event.ID, err)
+		}
+	}
+	return slices.Collect(maps.Keys(named)), nil
 }
 
 func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts []EventCut) error {
@@ -134,7 +162,7 @@ func (cut EventCut) apply(viewer model.Viewer, seesEveryProject func() bool, nam
 		return err
 	}
 	sessionsHidden, err := frameprojects.HideSessions(kind, cut.payload, sees, names.seesSession, func(target, session string) bool {
-		return access.ReadsDelivery(viewer, target, session)
+		return access.ReadsDelivery(viewer, names.sight(target), session)
 	})
 	if err != nil {
 		return err

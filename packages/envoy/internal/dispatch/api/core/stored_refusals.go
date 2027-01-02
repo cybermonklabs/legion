@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -110,39 +109,32 @@ func StoredRefusals(
 	return func(attempt RoleAttempt) bool { return shown[attempt] }, nil
 }
 
-// RoleSights answers the spelling of each of targets that access.ReadsDelivery is to judge. A Legion role that Dispatch holds
-// (legion.HeldRoleProject) whose project part is not the key of the Dispatch project it is a role of, as where its project's
-// daemon reports another token, is spelt with that key in lower case: legion-<key>-<issue>-<role> for a role of an issue, and
-// legion-<key>-controller for a project's controller. Who may read what became of a delivery to it is then who reads that
-// project, as for a send that Dispatch took for a role of that project. Every other target, a role that Dispatch does not hold
-// among them, keeps its spelling, so the projects that its name gives decide. Where a read fails, every target keeps its
-// spelling, and the error says which read failed.
+// RoleSights answers the spelling of each of targets that access.ReadsDelivery is to judge (RoleSightSQL). Where a read fails,
+// every target keeps its spelling, and the error says which read failed.
 func RoleSights(ctx context.Context, q store.Queryer, targets []string) (func(string) string, error) {
-	spelt, asked := map[string]string{}, map[string]bool{}
+	keep := func(target string) string { return target }
+	var asked []string
 	for _, target := range targets {
-		token, routed := strings.CutPrefix(target, "role:")
-		if !routed || asked[target] {
-			continue
+		if legionRole(target) && !slices.Contains(asked, target) {
+			asked = append(asked, target)
 		}
-		asked[target] = true
-		var keyed func(project string) string
-		if _, controller := legionclaim.CutControllerToken(token); controller {
-			keyed = func(project string) string { return "legion-" + strings.ToLower(project) + "-controller" }
-		} else if part, issue, role, claim := legionclaim.CutClaimToken(token); claim {
-			if project, ok := contracts.IssueProject(issue); !ok || part == strings.ToLower(project) {
-				continue
-			}
-			keyed = func(project string) string { return legionclaim.RoleToken(strings.ToLower(project), issue, role) }
-		} else {
-			continue
+	}
+	if len(asked) == 0 {
+		return keep, nil
+	}
+	rows, err := q.Query(ctx, `select asked.target, `+RoleSightSQL("asked.target")+` from unnest($1::text[]) as asked(target)`, asked)
+	if err != nil {
+		return keep, fmt.Errorf("read the Dispatch projects of the Legion roles %v: %w", asked, err)
+	}
+	spelt := map[string]string{}
+	var target, sight string
+	if _, err := pgx.ForEachRow(rows, []any{&target, &sight}, func() error {
+		if sight != target {
+			spelt[target] = sight
 		}
-		project, held, err := legion.HeldRoleProject(ctx, q, token)
-		if err != nil {
-			return func(target string) string { return target }, fmt.Errorf("read the Dispatch project of Legion role %s: %w", token, err)
-		}
-		if held && keyed(project) != token {
-			spelt[target] = "role:" + keyed(project)
-		}
+		return nil
+	}); err != nil {
+		return keep, fmt.Errorf("read the Dispatch projects of the Legion roles %v: %w", asked, err)
 	}
 	return func(target string) string {
 		if sight, ok := spelt[target]; ok {
@@ -150,6 +142,17 @@ func RoleSights(ctx context.Context, q store.Queryer, targets []string) (func(st
 		}
 		return target
 	}, nil
+}
+
+// RoleSightSQL is the spelling of the target in the SQL text expression target that access.DeliveryClause is to judge. A Legion
+// role that Dispatch holds whose project part is not the key of the Dispatch project it is a role of, as where its project's
+// daemon reports another token, is spelt with that key in lower case (legion.HeldRoleTokenSQL): legion-<key>-<issue>-<role> for a
+// role of an issue, and legion-<key>-controller for a project's controller. Who may read what became of a delivery to it is then
+// who reads that project, as for a send that Dispatch took for a role of that project. Every other target, a role that Dispatch
+// does not hold among them, keeps its spelling, so the projects that its name gives decide.
+func RoleSightSQL(target string) string {
+	return `(case when starts_with(` + target + `, 'role:') then coalesce('role:' || ` + legion.HeldRoleTokenSQL(`substr(`+target+`, 6)`) +
+		`, ` + target + `) else ` + target + ` end)`
 }
 
 func legionRole(target string) bool {
