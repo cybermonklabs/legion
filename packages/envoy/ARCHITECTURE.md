@@ -2140,6 +2140,14 @@ The six share one module, which pins their dependency versions, and one image; t
   The import turns the older workflow's positional return (`return_to`) of a converted merger into the task it names before it asks the rule: with a required check that failed at the pull request's unchanged head, or a merge conflict at its current base, the producer's work goes back, a failed check also starts its fix, and otherwise only the merger fails; a live report with `return_to` still gets `400`.
   An attempt that follows a converted merger's attempt of the same task, after a return, a retake or a release, is a converted merger too.
 
+- One merger at a time has a pull request.
+  A launch of a merger takes its pull request when Dispatch confirms it, also while it has no worker yet, and keeps it until the launch is retired or its end is recorded.
+  This holds for a merger that the import converted, that Dispatch generated or that a plan names, and also after a later plan, or a later generation of it, renames or removes the merger's task.
+  Until then Dispatch offers no generated merger of that pull request, says that another merger's held task cannot launch, and refuses a new launch of it with `409`; the exact confirmation of the launch that has the pull request still passes.
+  A taken task with no launch takes nothing, so of two mergers that hold their tasks the first confirmation gets the launch.
+  When both sides have GitHub's ids of the repository and the pull request, the ids decide whether it is the same pull request.
+  Otherwise the number alone decides, because another name of the repository does not prove another pull request.
+
 - A generated merger holds the work it merges, and a merger that the import converted holds the work of the producer whose result binds its pull request, from the merger's launch until its worker has stopped.
   While the hold lasts, a required check that fails on that work starts no separate fix of it, unless the merger returns the work.
   The hold does not end when a release closes the merger's task, because the release closes the task before it stops the merger's worker, and that worker can still write to the branch.

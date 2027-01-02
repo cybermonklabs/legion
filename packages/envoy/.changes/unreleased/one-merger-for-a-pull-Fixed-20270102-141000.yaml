@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Dispatch starts no second merger of a pull request while another merger's launch can still run.
+  Before, an issue whose plan changed, or whose merger came from the older workflow, could get a
+  generated merger beside the running one, and two workers then worked on one branch. A merger now
+  has its pull request from the confirmation of its launch until that launch is retired or its end
+  is recorded, whatever the present plan says. Until then Dispatch offers no generated merger of
+  that pull request, and answers a new launch of another merger with `409`. A pull request with
+  the same number counts as the same one unless GitHub's ids on both sides prove otherwise.
+time: 2027-01-02T14:10:00Z
+custom:
+    Issue: INFRA-3570
