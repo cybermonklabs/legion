@@ -61,6 +61,9 @@ func engineSubjects(t *testing.T) []string {
 	push, err := native.SessionLiveSubject("ses_a", strings.Repeat("c", 64))
 	require.NoError(t, err)
 	copyID := rolelease.CopyID(rolelease.Sender{Kind: rolelease.CallerDispatch}, "m1", plainRole)
+	for _, name := range natsgrant.RoleStorageMarkReaders() {
+		subjects = append(subjects, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+name+"."+bus.HolderFenceSubject(plainRole.Key()))
+	}
 	return slices.Concat(subjects, engineNotices(t), []string{
 		"$JS.API.STREAM.INFO." + bus.Stream,
 		"$JS.API.STREAM.INFO." + native.RoleMailboxStream,
@@ -71,6 +74,7 @@ func engineSubjects(t *testing.T) []string {
 		"$JS.API.STREAM.PURGE.KV_" + bus.RoleGroupsBucket,
 		"$JS.API.STREAM.PURGE.KV_" + bus.RoleGroupsCopyBucket,
 		"$JS.API.CONSUMER.CREATE." + leases + ".watch.$KV." + bus.RoleLeasesBucket + ".>",
+		bus.HolderFenceSubject(plainRole.Key()),
 		"$JS.API.CONSUMER.DELETE." + leases + ".watch",
 		"$JS.FC." + leases + ".watch.x1",
 		"$KV." + bus.RoleLeasesBucket + "." + plainRole.Key(),
@@ -104,7 +108,7 @@ func TestTheRoleStorageGrantIsWhatTheEngineSends(t *testing.T) {
 			require.NotEmpty(t, natsgrant.HeldEntryStream(entry), "%s names no stream", entry)
 		}
 	}
-	require.Equal(t, []string{natsgrant.RoleStorageInbox + ".>"}, grant.Subscribe)
+	require.Equal(t, []string{natsgrant.RoleStorageInbox + ".>", natsgrant.RoleStorageMarkInbox + ".>"}, grant.Subscribe)
 }
 
 func TestTheRoleStorageGrantRefusesByName(t *testing.T) {
