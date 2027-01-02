@@ -1,4 +1,6 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { AuthenticatedUser, Project } from "@legion/contracts";
+import type { ProjectV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the submit site below is a form submitted with no control pressed, which user-event has no form for
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -15,13 +17,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { projectDefaultAssigneesQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  AuthenticatedUser,
-  DispatchUser,
-  Project,
-  ProjectDefaultAssignee,
-  ProjectV2,
-} from "../../api/types";
+import type { DispatchUser, ProjectDefaultAssignee } from "../../api/read-shapes";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
@@ -539,9 +535,9 @@ test("a default repository the server refuses shows the server's reason under th
   const user = userEvent.setup();
   const server = projectServer(withDefault);
   const refusal =
-    "this request's credential names project CORE, and a project's default_repository belongs to the deployment rather than to a project";
+    "this request's credential does not hold the settings scope, which the member default_repository requires";
   const patch = spyOn(api, "patchProject")
-    .mockRejectedValueOnce(new ApiError(403, { code: "PROJECT_SCOPE_DEPLOYMENT", error: refusal }))
+    .mockRejectedValueOnce(new ApiError(403, { code: "OAUTH_SCOPE_REQUIRED", error: refusal }))
     .mockImplementation(server.patch);
   const { done } = renderOverServer(server);
   try {

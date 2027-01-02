@@ -1,4 +1,4 @@
-import type { IssuePriority, IssueSummary, UpdateIssueInput } from "../../api/types";
+import type { IssuePriority, IssueSummary, UpdateIssueInput } from "@legion/contracts";
 import { type IssueStatus, isIssueStatus, issueStatuses } from "../../lib/issue-status";
 import { issuePriority } from "../issue/issue-priority";
 

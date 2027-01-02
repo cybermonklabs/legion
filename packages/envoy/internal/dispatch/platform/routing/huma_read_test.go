@@ -61,6 +61,9 @@ var readOperation = Operation[readInput, struct{}]{
 	Policy: Policy{Versions: OnlyV2, List: ListBounds{Default: 50, Max: 200, Counts: true}},
 }
 
+// keyFreed is the header of an answer that a server of serveRead keeps under no key.
+const keyFreed = "X-Key-Freed"
+
 // serveRead serves bindings as a server does: a chain that refuses a request first, reads its body, and
 // answers each error with its code. Huma reads each operation, or the decoder where decoded is set.
 func serveRead(t *testing.T, decoded bool, bindings ...Binding) http.Handler {
@@ -94,6 +97,7 @@ func serveRead(t *testing.T, decoded bool, bindings ...Binding) http.Handler {
 			t.Error(err)
 		}
 		request := &Request{PathValue: r.PathValue, Headers: r.Header, Version: 2, Raw: raw, Problem: problemOf}
+		request.DropAnswer = func() { request.writer.Header().Set(keyFreed, "true") }
 		if decoded {
 			request.Query = decodedQuery(t, bindings[0].Facts(), r)
 			body := reflect.New(reflect.TypeOf(bindings[0].Facts().Body.Type))
@@ -127,6 +131,9 @@ func problemOf(_ context.Context, _ string, err error) *Problem {
 		Code  string `json:"code"`
 		Error string `json:"error"`
 		Input string `json:"input"`
+	}
+	if made, ok := errors.AsType[*Problem](err); ok {
+		return made
 	}
 	if unknown, ok := errors.AsType[*QueryKeyUnknownError](err); ok {
 		return NewProblem(http.StatusBadRequest, "QUERY_KEY_UNKNOWN", err.Error(), answer{Code: "QUERY_KEY_UNKNOWN", Error: err.Error(), Input: unknown.Key}, nil)
@@ -303,6 +310,57 @@ func TestAHandlersOwnRefusalIsNoFaultOfTheRead(t *testing.T) {
 	}, Hooks{}))
 	if answer := sendRead(handler, "/api/v2/read/1", "", nil); !strings.Contains(answer.Body.String(), `"INVALID_KIND"`) {
 		t.Errorf("answered %d %s, want the handler's own code", answer.Code, answer.Body)
+	}
+}
+
+type RefusedKeys struct {
+	Near string `query:"near"`
+}
+
+func (keys *RefusedKeys) Resolve(huma.Context) []error {
+	if keys.Near != "" {
+		return []error{huma.Error400BadRequest("Huma made this")}
+	}
+	return nil
+}
+
+type refusedBody struct {
+	Title string `json:"title"`
+}
+
+func (refusedBody) ValidateJSONBody(body []byte) error {
+	if bytes.Contains(body, []byte("ready")) {
+		return NewProblem(http.StatusConflict, "HELD", "held", map[string]string{"code": "HELD"}, nil)
+	}
+	return huma.Error400BadRequest("Huma made this")
+}
+
+// TestARefusalBeforeTheHandlerFreesItsKey: no answer stays under the key of a request that is refused
+// before its handler, whoever made the refusal. One that Huma's constructor made has no code of the API,
+// so it is the server's fault.
+func TestARefusalBeforeTheHandlerFreesItsKey(t *testing.T) {
+	type input struct {
+		Chain
+		RefusedKeys
+		Body refusedBody
+	}
+	handler := serveRead(t, false, Bind(Operation[input, struct{}]{Huma: huma.Operation{Method: http.MethodPost, Path: "/refused"}, Policy: Policy{Versions: OnlyV2}},
+		func(context.Context, *input) (*struct{}, error) {
+			t.Error("the handler of a refused request ran")
+			return nil, nil
+		}, Hooks{}))
+	for _, refused := range []struct {
+		why, target, body, want string
+		status                  int
+	}{
+		{"its body's check refuses it with a ready refusal", "/api/v2/refused", `{"title":"ready"}`, `"HELD"`, http.StatusConflict},
+		{"its body's check refuses it with an error that Huma made", "/api/v2/refused", `{"title":"a"}`, `"INTERNAL"`, http.StatusInternalServerError},
+		{"a Resolve refuses it with an error that Huma made", "/api/v2/refused?near=1", `{"title":"a"}`, `"INTERNAL"`, http.StatusInternalServerError},
+	} {
+		answer := sendRead(handler, refused.target, refused.body, nil)
+		if answer.Code != refused.status || !strings.Contains(answer.Body.String(), refused.want) || answer.Header().Get(keyFreed) == "" {
+			t.Errorf("%s: answered %d %s, its key freed %t, want %d %s with the key freed", refused.why, answer.Code, answer.Body, answer.Header().Get(keyFreed) != "", refused.status, refused.want)
+		}
 	}
 }
 

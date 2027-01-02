@@ -9,6 +9,7 @@ import { StrictMode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import * as loader from "../../components/panel-parts-loader";
 import { resetPanelParts } from "../../components/panel-parts-store";
 import * as rum from "../../lib/rum";
@@ -16,7 +17,6 @@ import { TIMING_MARK } from "../../lib/timing-contract";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { issue } from "../margin/margin-fixture";
 import { AppDialog } from "../shell/AppDialog";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import type { DefinitionPlace } from "./ask-rewrite";
 import { DefinePopover } from "./DefinePopover";
 

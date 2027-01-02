@@ -21,7 +21,7 @@ const controllerSessionEnds = 2
 const (
 	sessionReplacedLine    = "supervise: the controller's session ended two launches in a row before it finished a turn; this launch starts a fresh session in its place"
 	sessionAgedOutLine     = "supervise: the controller's session is older than controller_session_max_age_hours; this relaunch starts a fresh session in its place"
-	sessionUnagedLine      = "supervise: the controller's session id is no UUIDv7, so controller_session_max_age_hours cannot read its age and its relaunches resume it"
+	sessionUnagedLine      = "supervise: the controller's session id is no UUIDv7 and no start of it is recorded, so controller_session_max_age_hours cannot read its age and its relaunches resume it"
 	sessionNotReplacedLine = "supervise: the controller's session ended two launches in a row and has never finished a turn, so it is not replaced, and the keeper retries it with its waits"
 	freshSessionReadyLine  = "supervise: the controller's fresh session is ready in place of the session it replaced"
 )
@@ -40,6 +40,7 @@ type SessionRun struct {
 	Endings        []string   `json:"endings,omitempty"`
 	TurnFinished   bool       `json:"turnFinished,omitempty"`
 	TurnFinishedAt time.Time  `json:"turnFinishedAt,omitzero"`
+	Began          time.Time  `json:"began,omitzero"`
 
 	CodexFreshGeneration uint64 `json:"codexFreshGeneration,omitempty"`
 	CodexHomeGeneration  uint64 `json:"codexHomeGeneration,omitempty"`
@@ -48,6 +49,17 @@ type SessionRun struct {
 func (s *SessionRun) resetCodexHome(generation uint64) {
 	s.CodexFreshGeneration = generation
 	s.CodexHomeGeneration = 0
+}
+
+func (m *Machine) sessionBegins(session string) {
+	if m.claim.Role != claim.RoleController {
+		return
+	}
+	if _, told := sessionStarted(session); told {
+		m.claim.SessionRun.Began = time.Time{}
+	} else if session != m.claim.Session {
+		m.claim.SessionRun.Began = m.deps.Clock.Now()
+	}
 }
 
 func (c *Claim) authorizeFreshCodexLaunch() bool {
@@ -166,6 +178,9 @@ func (m *Machine) agedSession(ctx context.Context, exempt bool) *leavingSession 
 		return nil
 	}
 	started, ok := sessionStarted(old)
+	if began := m.claim.SessionRun.Began; !ok && !began.IsZero() {
+		started, ok = began, true
+	}
 	if !ok {
 		if m.unagedSession != old {
 			m.unagedSession = old

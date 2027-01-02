@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -45,7 +46,7 @@ func (l sightLeak) String() string { return l.route + "\t" + l.field + "\t" + l.
 
 type sightJudge struct {
 	t         *testing.T
-	f         *testserver.SightFixture
+	f         *routedrives.SightFixture
 	world     sightWorld
 	place     string
 	markers   []string
@@ -70,7 +71,7 @@ type sightJudge struct {
 	gets      *sightGets
 }
 
-func newSightJudge(t *testing.T, f *testserver.SightFixture, world sightWorld) *sightJudge {
+func newSightJudge(t *testing.T, f *routedrives.SightFixture, world sightWorld) *sightJudge {
 	t.Helper()
 	j := &sightJudge{t: t, f: f, world: world, markers: f.HiddenMarkers(), known: map[sightLeak]bool{}, found: map[sightLeak]string{},
 		asked: map[string]map[string]bool{}, seen: map[string]map[string]bool{}, kinds: map[string]map[string]bool{}, proving: map[string]bool{}, shown: map[string]map[string]bool{}, searched: map[string]map[string]bool{}, steps: map[string]string{},

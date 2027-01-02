@@ -112,6 +112,7 @@ func TestSchemaKeepsEveryNameItServes(t *testing.T) {
 		"envoy-infra:aws:Dispatch",
 		"envoy-infra:aws:EventStore",
 		"envoy-infra:aws:NatsService",
+		"envoy-infra:aws:RoleService",
 		"envoy-infra:aws:SecretsBroker",
 		"envoy-infra:aws:WebhookIntake",
 		"envoy-infra:aws:WebhookListener",
@@ -607,6 +608,31 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.Equal(t, "integer", process.Properties["connections"].Type)
 	require.ElementsMatch(t, []string{"kind", "count", "connections"}, process.Required)
 
+	signInFrontend := dispatch.InputProperties["signInFrontend"]
+	require.Equal(t, "#/types/envoy-infra:gcp:DispatchSignInFrontend", signInFrontend.Ref)
+	require.False(t, signInFrontend.Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "signInFrontend")
+	frontend := s.Types["envoy-infra:gcp:DispatchSignInFrontend"]
+	require.ElementsMatch(t, []string{
+		"name", "stagingOnly", "issuer", "clientId", "clientSecret", "clientSecretName", "clientSecretKey", "group", "origin",
+		"tlsSecretName", "tlsImage", "allowNamespaces", "replicas",
+	}, slices.Collect(maps.Keys(frontend.Properties)))
+	require.ElementsMatch(t, []string{"name", "stagingOnly", "issuer", "clientId", "group", "origin", "tlsSecretName", "tlsImage", "allowNamespaces"}, frontend.Required)
+	require.Equal(t, "boolean", frontend.Properties["stagingOnly"].Type)
+	require.Equal(t, "string", frontend.Properties["clientSecret"].Type)
+	require.True(t, frontend.Properties["clientSecret"].Secret)
+	for _, field := range []string{"name", "issuer", "clientId", "clientSecretName", "clientSecretKey", "group", "origin", "tlsSecretName", "tlsImage"} {
+		require.Equal(t, "string", frontend.Properties[field].Type, field)
+		require.False(t, frontend.Properties[field].Secret, field)
+	}
+	require.Equal(t, "array", frontend.Properties["allowNamespaces"].Type)
+	require.Equal(t, "string", frontend.Properties["allowNamespaces"].Items.Type)
+	require.Equal(t, "integer", frontend.Properties["replicas"].Type)
+	for output, typ := range map[string]string{"signInFrontendService": "string", "signInFrontendPort": "integer", "signInFrontendClusterIp": "string"} {
+		require.Equal(t, typ, dispatch.Properties[output].Type, output)
+		require.False(t, dispatch.Properties[output].Secret, output)
+	}
+
 	existingDatabaseInstance := dispatch.InputProperties["existingDatabaseInstance"]
 	require.Equal(t, "string", existingDatabaseInstance.Type)
 	require.False(t, existingDatabaseInstance.Plain)
@@ -616,13 +642,13 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.True(t, dispatch.InputProperties["regionalNetwork"].Plain)
 	require.False(t, dispatch.InputProperties["regionalNetwork"].Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "regionalNetwork")
-	for _, input := range []string{"callerOwnsNetworkAdmissionAndSeedIam", "natsSeedGrantsByUid", "ownReplyInbox", "sharedAgentToken"} {
+	for _, input := range []string{"callerOwnsNetworkAdmissionAndSeedIam", "natsSeedGrantsByUid", "ownReplyInbox", "dispatchEndpoints", "sharedAgentToken"} {
 		require.Equal(t, "boolean", dispatch.InputProperties[input].Type, input)
 		require.True(t, dispatch.InputProperties[input].Plain, input)
 		require.False(t, dispatch.InputProperties[input].Secret, input)
 		require.NotContains(t, dispatch.RequiredInputs, input)
 	}
-	for _, input := range []string{"existingNetwork", "databaseName", "databaseUser", "roleDelivery"} {
+	for _, input := range []string{"existingNetwork", "databaseName", "databaseUser", "roleDelivery", "sessionDelivery"} {
 		require.Equal(t, "string", dispatch.InputProperties[input].Type, input)
 		require.True(t, dispatch.InputProperties[input].Plain, input)
 		require.False(t, dispatch.InputProperties[input].Secret, input)

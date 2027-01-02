@@ -6,7 +6,7 @@ import type { NodeType } from "./page-words";
 export interface FocusedNode {
   readonly author?: Actor;
   readonly id: string;
-  readonly item?: { readonly id: string; readonly kind: "ask" | "comment" | "message" };
+  readonly item?: { readonly id: string; readonly kind: "ask" | "comment" };
   readonly reference?: string;
   readonly source?: TextSource;
   readonly state?: string;

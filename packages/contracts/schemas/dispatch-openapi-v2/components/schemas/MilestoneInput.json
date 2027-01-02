@@ -16,6 +16,24 @@
         }
       ]
     },
+    "expected_at": {
+      "anyOf": [
+        {
+          "description": "an RFC3339 timestamp",
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "issues": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "name": {
       "description": "A plain-text name, required to make a milestone.",
       "maxLength": 200,
@@ -29,6 +47,9 @@
         "type": "string"
       },
       "type": "array"
+    },
+    "waits_for": {
+      "$ref": "#/components/schemas/MilestoneWaitsInput"
     }
   },
   "type": "object"

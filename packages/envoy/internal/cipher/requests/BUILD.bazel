@@ -273,6 +273,7 @@ go_test(
         "//packages/envoy/internal/cipher/secretstore/memory",
         "//packages/envoy/internal/cipher/secretstore/secretstoretest",
         "//packages/envoy/internal/cipher/store",
+        "//packages/envoy/internal/cipher/store/serviceends",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/cipher/wake",
         "//packages/envoy/internal/cipher/wire",

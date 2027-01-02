@@ -430,7 +430,7 @@ func (c *check) settle(ctx, turns context.Context, s *side, notes []note, isKnow
 	}
 	wrong, unnamed := wrongServers(notes, isKnown, s.servers, c.now())
 	if unsettled == nil && len(unnamed) != 0 {
-		unsettled = fmt.Errorf("a wrong message showed at %s, and no server is known to be better, or it alone can have another noted message", strings.Join(unnamed, ", "))
+		unsettled = fmt.Errorf("a wrong message showed at %s, and no server is known to be better, or it alone can have another noted message, or the command could not read or place every note", strings.Join(unnamed, ", "))
 	}
 	last, err := s.record.end(ctx, func(topology.LackingEntry) bool { return unsettled == nil }, wrong)
 	if err != nil {

@@ -41,7 +41,7 @@ It does this in order:
 | `DRIVER_TEST_START_SECONDS` | 0 | Over how long the sessions come the first time. 0 is all at once |
 | `DRIVER_TEST_RETURN_SECONDS` | 1 | Over how long they come back in step 2 |
 | `DRIVER_TEST_LOOK_SECONDS` | 0 | After how long step 4 ends where sessions still lack mail. It ends sooner once every session has its mail. 0 waits for that as long as the test may run |
-| `DRIVER_TEST_OUT` | None | The full path of a directory that keeps each driver's [record](#read-its-record), as `record-0`, `record-1` and so on. Name a new one for each run. Without it the records are gone when the test ends |
+| `DRIVER_TEST_OUT` | None | The full path of a directory that keeps each driver's [record](#read-its-record), as `record-0`, `record-1` and so on, and beside them the whole log of fan-out, `fanout.jsonl`, and of each read service, `read-service-0.jsonl` and so on. The logs are written while the services run, so a run that is cut off leaves them too. Name a new directory for each run. Without it all of this is gone when the test ends |
 
 The test brings its own NATS servers. With 21,700 sessions, give it 30 processors and 100 GiB of memory, and allow two open files for each session (`ulimit -n`).
 The test's servers keep their streams in `/dev/shm`, or on the disk where that has less than 16 MiB. Mail for thousands of sessions needs the disk, so start such a run with a small `/dev/shm`, such as `docker run --shm-size=8m`. The disk that it then takes is that of `TMPDIR`.
@@ -54,6 +54,7 @@ The driver can use any servers on which fan-out and the read service run already
 - Begin each run on empty stores. The sessions have the same names in each run, and would get the mail of the one before.
 - [Fan-out](../../../../cmd/fanout/README.md) and [the read service](../../../../cmd/catchup/README.md) name the stores and settings that they need, and what makes each store.
 - `ENVOY_MAILBOXES` must have the `RePublish` of `topology.Declared`, by which the server sends each new copy on to its session at once. Without it a session hears of new mail only once every 90 seconds.
+- Where no Dispatch writes `envoy_private_projects`, write its key `synced` yourself before the first session comes: a time such as `2027-01-01T00:00:00Z`. Without it the read service puts off each topic that names a project. Its session gets no mail of that topic and asks again every 5 to 30 seconds.
 - The sessions sign in to NATS without a login, while the two services have theirs. So the servers need a user for such clients, `no_auth_user`, that may publish and subscribe to everything. With `-auth` each session has [a login of its own](#sign-in-at-the-auth-service) instead, and the servers need no such user.
 
 [`rig_live_test.go`](../cmd/driver/rig_live_test.go) of the driver's test sets up all of this, and [`login_live_test.go`](../cmd/driver/login_live_test.go) the auth service.
@@ -164,11 +165,14 @@ Where the answer also has `failed`, the driver could not write its record or rea
 Let no more than 256 messages wait for one session, and no more than 100,000 in all. For more, the read service needs its [setting for old mail](../../../../cmd/catchup/README.md#old-mail).
 
 `play` needs a program that writes the day's mail to these servers meanwhile.
+[`pace play`](../README.md#beside-services-that-run-already) is one. `pace judge` then judges fan-out's copies by its record and the drivers'.
 `pace run` is no such program, since it starts servers and a replica of fan-out of its own, and stops them at its end. The test shows `play` with a day of one second.
 
 A session that ends on the day has ended only once the read service has said that its list is gone.
 The session can ask for that only once it has signed in. So one that the day ends while it is gone ends after the next `come`, and one that is still signing in ends when it is through.
 Where a session leaves before that, or the service does not answer, `words.tsv` has `not ended` for it. It keeps its topics until the next `come`, and then tries again. A session that the day ends while it is gone, and for which no `come` follows, has no such word. Its list stays at the read service too.
+For an end that the read service did confirm, `words.tsv` has `ended` with the time of the answer.
+Its last column holds `asked_ns`, the time at which the session first asked for it.
 
 ### How fast sessions may come
 
@@ -205,7 +209,7 @@ A length of time is in nanoseconds too.
 | `words.tsv` | each event of a session beside its mail, such as a lost connection, a refused topic, [a sign-in that fails](#sign-in-at-the-auth-service) or `not ended` | the session, when, what, and about what |
 | `late.tsv` | each second | the end of the second, and the longest time by which the driver woke up too late in it |
 | `clocks.jsonl` | each comparison of clocks, every ten seconds | for each address of `-clocks`, in `ahead` the seconds by which its clock was ahead of the driver's (negative where it was behind), and in `unknown` how wrong that can be |
-| `machine.json` | the whole run | how busy the driver's container and its machine were |
+| `machine.json` | the whole run | how busy the driver's container and its machine were. It is written last, and only where every other table was closed without an error |
 | `library.jsonl` | each warning of the library | |
 | `build.txt` | the whole run | which commit the driver carries, or that it carries none |
 
@@ -217,6 +221,7 @@ For other mail, such as that of a topic, the record cannot say who should have g
 `returns.tsv` is a quicker look at the last return: where the third column of a session's last line is empty, the session did not have all its waiting mail when it left again or when the driver ended.
 It goes by what the read service said was waiting. So it does not show mail that fan-out lost, nor mail that came later.
 `words.tsv` can hold the cause: a topic that the read service refused brings no mail.
+A topic that `topics_wait` names there and no later `topics_answered` does still waits, and brings no mail either.
 
 **How long did a return take?**
 Three files tell it for each session:

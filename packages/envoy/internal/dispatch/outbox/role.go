@@ -38,7 +38,7 @@ const roleForwardAckTimeout = 5 * time.Second
 var errNoRoleReaders = errors.New("the outbox has no role-claim or session reader")
 
 // roleForward is how a role route of one event reaches the role's holder: Dispatch resolves the
-// holder itself (roles.ResolveHolder, the one resolution the listener's role routes and its role
+// holder itself (roleresolution.ResolveHolder, the one resolution the listener's role routes and its role
 // lane use) and forwards to the holder's own subject, as a copy addressed to that session goes, so
 // nothing of Dispatch's crosses notifications.role.*. Exactly one of five holds:
 //
@@ -78,7 +78,7 @@ type roleForward struct {
 	settledKeys map[string]string
 	// resolvedAt is when the resolution that chose holder was made (forwardOf), which every
 	// forward carries: a forward to a live holder's send judges it against
-	// roles.ForwardFenceAge (forward), and the batch's record dates the role's claim by it
+	// roleresolution.ForwardFenceAge (forward), and the batch's record dates the role's claim by it
 	// (deliveredGraph).
 	resolvedAt time.Time
 	// keepAttempt is the attempt a keep stores its copy for (bus.KeptAttemptMsgID): 0 or 1 for a
@@ -89,7 +89,7 @@ type roleForward struct {
 	service     *serviceSend
 }
 
-// errStaleRoleResolution is a forward whose resolution was roles.ForwardFenceAge old or older when
+// errStaleRoleResolution is a forward whose resolution was roleresolution.ForwardFenceAge old or older when
 // its send started (roleForward.forward): it sends nothing and leaves the destination pending, and
 // the outbox's next read of the event resolves the role's holder again.
 var errStaleRoleResolution = errors.New("the resolution of the role's holder is too old to forward on")
@@ -461,7 +461,7 @@ func forwardOf(project, role string, item contracts.Envelope, resolution roleres
 // A role that no session can take is not kept for and skips as it did before the kept lane, under
 // skipped: one whose token no claim can ever name, or one that nobody holds and whose name is longer
 // than a new claim takes. A copy kept for it would wait for a claim that cannot be made and expire
-// unread. That is the rule of the claim route and of the listener's own keep (roles.Keepable), which
+// unread. That is the rule of the claim route and of the listener's own keep (roleresolution.Keepable), which
 // the two writers of a role's kept lane must agree on.
 func (f *roleForward) keepOrSkip(role string, claim roleresolution.State, skipped string) {
 	f.holder = ""
@@ -505,7 +505,7 @@ func (f *roleForward) send(ctx context.Context, deps Deps, sender bus.Sender, it
 // holder alike: a holder is delivered its stored copy from its own consumer by the listener's relay
 // and answers the request with nothing.
 //
-// A forward whose resolution is roles.ForwardFenceAge old or older when its send starts sends
+// A forward whose resolution is roleresolution.ForwardFenceAge old or older when its send starts sends
 // nothing (errStaleRoleResolution) and the destination stays pending, so the next read of the
 // event resolves the holder again: a takeover's copy of the previous holder's role messages reads
 // that holder's subject for the record's life (cmd/listener role_takeover.go), and a forward
@@ -515,10 +515,10 @@ func (f *roleForward) send(ctx context.Context, deps Deps, sender bus.Sender, it
 // the fence and then stalled - a goroutine the machine did not run, a connection that held the
 // publish - can be stored on the previous holder's subject after that takeover record has ended,
 // and no copy would carry it to the role's next holder. So the stream's acknowledgement is judged
-// again on this process's clock (Deps.now): a forward stored later than roles.ForwardFenceAge and
+// again on this process's clock (Deps.now): a forward stored later than roleresolution.ForwardFenceAge and
 // its acknowledgement window (roleForwardAckTimeout, the wait its Request runs under) after its
-// resolution is no delivery (roles.ForwardStoredTooLate). Its answer wraps
-// roles.ErrForwardStoredTooLate, so the destination stays pending and the next read of the event
+// resolution is no delivery (roleresolution.ForwardStoredTooLate). Its answer wraps
+// roleresolution.ErrForwardStoredTooLate, so the destination stays pending and the next read of the event
 // resolves the holder again, as a stale resolution's does. The copy stored on the previous holder's
 // subject stays there, and the next holder is forwarded the event under the same key the stream
 // and its host drop a repeat of, so it takes it once.
