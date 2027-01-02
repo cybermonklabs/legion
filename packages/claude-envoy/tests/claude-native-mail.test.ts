@@ -170,9 +170,10 @@ const asksOf = ({ envoy }: NativeRun): readonly string[] =>
 const isListedBy = async (run: NativeRun, topic: string): Promise<boolean> =>
   JSON.stringify(await tool(run, "envoy_list", {})).includes(`"${topic}"`)
 
-const firstList = (...topics: readonly string[]) => ({
-  list: { topics, leavesOut: [], at: { logId: "log-a", listSeq: 1n, write: "a" } },
+const listWritten = (write: string, ...topics: readonly string[]) => ({
+  list: { topics, leavesOut: [], at: { logId: "log-a", listSeq: 1n, write } },
 })
+const firstList = (...topics: readonly string[]) => listWritten("a", ...topics)
 
 function signingIn(): { readonly envoy: StandInEnvoy; readonly signIn: () => Promise<void> } {
   const envoy = new StandInEnvoy()
@@ -1071,7 +1072,7 @@ test("a topic that a process on the new path leaves, and that one on the relay i
   const { library } = first.envoy
   const answers = async (write: string, ...topics: readonly string[]) =>
     await library.save({
-      list: { topics, leavesOut: [], at: { logId: "log-a", listSeq: 1n, write } },
+      ...listWritten(write, ...topics),
       answered: library.changes.map(({ id }) => id),
     })
   await answers("a", TEAM_TOPIC)
@@ -1114,30 +1115,44 @@ test("a topic that a process on the new path leaves, and that one on the relay i
 
 test.each([
   { how: "stays in both, and Envoy is asked for it", reason: "changed_elsewhere", stays: true },
+  {
+    how: "stays in both, and Envoy is asked for it, where the process on the new path starts again before",
+    reason: "changed_elsewhere",
+    stays: true,
+    startsAgain: true,
+  },
   { how: "ends in both", reason: "person", stays: false },
 ])("a topic that a process on the relay leaves and is asked for again, and that Envoy then takes off as $reason, $how", async ({
   reason,
   stays,
+  startsAgain = false,
 }) => {
   const first = await startNative()
   await tool(first, "envoy_subscribe", { topics: [TEAM_TOPIC] })
   const { library } = first.envoy
-  const listOf = (write: string, ...topics: readonly string[]) => ({
-    list: { topics, leavesOut: [], at: { logId: "log-a", listSeq: 1n, write } },
+  await library.save({
+    ...firstList(TEAM_TOPIC),
     answered: library.changes.map(({ id }) => id),
   })
-  await library.save(listOf("a", TEAM_TOPIC))
   const envoy = new StandInEnvoy("legacy")
   const second = await startSession({ envoy, machine: first.machine })
   await relayOpens(envoy)
   await tool(second, "envoy_unsubscribe", { topics: [TEAM_TOPIC] })
   await tool(second, "envoy_subscribe", { topics: [TEAM_TOPIC] })
-  await library.save({ ...listOf("b"), takenOff: [{ topic: TEAM_TOPIC, reason }] })
-  for (const run of [first, second])
+  if (startsAgain) await first.process.kill()
+  const native = startsAgain ? await startNative({ machine: first.machine }) : first
+  if (startsAgain)
+    await until("the new start to ask Envoy", () => asksOf(native).includes(`follow ${TEAM_TOPIC}`))
+  await native.envoy.library.save({
+    ...listWritten("b"),
+    takenOff: [{ topic: TEAM_TOPIC, reason }],
+  })
+  for (const run of [native, second])
     await tool(run, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
+  const asked = [...new Set([first, native])].flatMap(asksOf)
   expect({
-    asked: asksOf(first).filter((ask) => ask.includes(TEAM_TOPIC)),
-    listed: [await isListedBy(first, TEAM_TOPIC), await isListedBy(second, TEAM_TOPIC)],
+    asked: asked.filter((ask) => ask.includes(TEAM_TOPIC)),
+    listed: [await isListedBy(native, TEAM_TOPIC), await isListedBy(second, TEAM_TOPIC)],
     told: [
       await first.machine.shown("This session no longer follows "),
       await first.machine.shown("This session does not follow "),
@@ -1146,39 +1161,6 @@ test.each([
     asked: [`follow ${TEAM_TOPIC}`, ...(stays ? [`follow ${TEAM_TOPIC}`] : [])],
     listed: [stays, stays],
     told: [0, stays ? 0 : 1],
-  })
-})
-
-test("a topic that a person ends, and that is followed on the relay and listed by Envoy again, ends in both where Envoy then takes it off, and is not asked for again", async () => {
-  const first = await startNative()
-  await tool(first, "envoy_subscribe", { topics: [TEAM_TOPIC] })
-  const { library } = first.envoy
-  const listOf = (write: string, ...topics: readonly string[]) => ({
-    list: { topics, leavesOut: [], at: { logId: "log-a", listSeq: 1n, write } },
-    answered: library.changes.map(({ id }) => id),
-  })
-  await library.save(listOf("a", TEAM_TOPIC))
-  await library.save({ ...listOf("b"), takenOff: [{ topic: TEAM_TOPIC, reason: "person" }] })
-  const envoy = new StandInEnvoy("legacy")
-  const second = await startSession({ envoy, machine: first.machine })
-  await relayOpens(envoy)
-  await tool(second, "envoy_subscribe", { topics: [TEAM_TOPIC] })
-  await library.save(listOf("c", TEAM_TOPIC))
-  const between = [await isListedBy(first, TEAM_TOPIC), await isListedBy(second, TEAM_TOPIC)]
-  await library.save({
-    ...listOf("d"),
-    takenOff: [{ topic: TEAM_TOPIC, reason: "changed_elsewhere" }],
-  })
-  for (const run of [first, second])
-    await tool(run, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
-  expect({
-    between,
-    asked: asksOf(first).filter((ask) => ask.includes(TEAM_TOPIC)),
-    listed: [await isListedBy(first, TEAM_TOPIC), await isListedBy(second, TEAM_TOPIC)],
-  }).toEqual({
-    between: [true, true],
-    asked: [`follow ${TEAM_TOPIC}`],
-    listed: [false, false],
   })
 })
 

@@ -13,6 +13,7 @@ import type { LedgerState } from "../delivery-ledger";
 import { rememberedTopics } from "../stream-topics";
 import { expandSubscriptionTopics } from "../transport";
 import type { FollowLists, FollowPayload, HostRecordPayloads, RecordView } from "./records";
+import { newsOf } from "./records-native";
 
 const UNBOUND_STREAM = "legacy-unbound";
 
@@ -110,11 +111,6 @@ function leaveTime(change: FollowPayload, topic: string, savedAt: number): numbe
   return Math.min(askedFileTime(change.takenFrom) ?? savedAt, savedAt);
 }
 
-function nativeChangesIn(record: RecordView["records"][number]["record"]) {
-  if (record?.kind === "native-session") return record.payload.changes ?? [];
-  return (record?.kind === "follow-change" && record.payload.native?.changes) || [];
-}
-
 export function savedFollows({ records }: Pick<RecordView, "records">): SavedFollows {
   let sets: FollowSets | undefined;
   let isListed = false;
@@ -124,6 +120,7 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
   const lastAskAt = new Map<string, number>();
   const leftAt = new Map<string, number | undefined>();
   const leftSinceListed = new Set<string>();
+  const newestAsk = new Map<string, string>();
   const takenFrom = new Set<string>();
   for (const { record } of records) {
     if (record?.kind === "follow-change") {
@@ -151,8 +148,12 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
         if (!topics.has(topic)) leftAt.set(topic, leaveTime(change, topic, record.recordedAt));
         const forms = formsOf(topic);
         if (!forms.some((form) => topics.has(form))) {
-          for (const form of forms) lastAskAt.delete(form);
-          if (change.native === undefined) for (const form of forms) leftSinceListed.add(form);
+          for (const form of forms) {
+            lastAskAt.delete(form);
+            newestAsk.delete(form);
+            if (change.native === undefined) leftSinceListed.add(form);
+            else leftSinceListed.delete(form);
+          }
         }
         const since = timesAtEnd.get(topic) ?? position?.follows[topic];
         if (since !== undefined && !topics.has(topic)) timesAtEnd.set(topic, since);
@@ -166,9 +167,13 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
         };
       }
     }
-    for (const { topic, kind } of nativeChangesIn(record)) {
+    const news = record && newsOf(record);
+    if (news?.list !== undefined)
+      for (const [form, id] of newestAsk)
+        if (news.answered?.includes(id) === true) leftSinceListed.delete(form);
+    for (const { id, topic, kind } of news?.changes ?? []) {
       const forms = formsOf(topic);
-      if (kind === "follow") for (const form of forms) leftSinceListed.delete(form);
+      if (kind === "follow") for (const form of forms) newestAsk.set(form, id);
       else if (!forms.some((form) => sets?.topics.has(form) === true))
         for (const form of forms) leftSinceListed.add(form);
     }

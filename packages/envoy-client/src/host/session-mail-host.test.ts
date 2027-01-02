@@ -4821,6 +4821,105 @@ describe("what a start gives back", () => {
     }
   );
 
+  const withBuilds = () =>
+    new World(
+      follows("alerts", "builds"),
+      native({ list: { topics: ["alerts", "builds"], leavesOut: [], at: SAVED_AT } })
+    );
+  const toldIn = async (world: World) =>
+    [...(await world.view()).native.notices.values()].map(({ text }) => text);
+  const idsOf = (changes: readonly TopicChange[]) => changes.map(({ id }) => id);
+  const followsAgain = async (world: World) => {
+    await world.relayRecords().saveFollows({ topics: ["alerts"] });
+    await world.relayRecords().saveFollows({ topics: ["alerts", "builds"] });
+  };
+
+  test.each(
+    [
+      { between: "while the ask is open", isClosed: false },
+      { between: "after the listener has answered for the ask", isClosed: true },
+    ].flatMap((row) => [
+      { ...row, word: "with a list", listed: { list: newer("alerts") } },
+      { ...row, word: "without a list", listed: {} },
+    ])
+  )(
+    "a topic that is left and followed again on the relay, and that Envoy is asked for, stays without a word where Envoy says $word, $between, that it was changed elsewhere, and ends by the next such word after Envoy's answer",
+    async ({ isClosed, listed }) => {
+      const world = withBuilds();
+      const { mail } = await world.start();
+      await followsAgain(world);
+      const asked = await handedOn(mail, [{ topic: "builds", kind: "follow" }]);
+      if (isClosed) await world.relayRecords().followsAnswered(["alerts", "builds"]);
+      await mail.host.save(news({ ...listed, takenOff: [goneElsewhere("builds")] }));
+      const before = { saved: await topicsOf(world), told: await toldIn(world) };
+      await mail.host.save(news({ list: later(1n, "alerts", "builds"), answered: idsOf(asked) }));
+      const removal = goneElsewhere("builds");
+      await mail.host.save(news({ list: later(2n, "alerts"), takenOff: [removal] }));
+      expect({
+        before,
+        after: { saved: await topicsOf(world), told: await toldIn(world) },
+      }).toEqual({
+        before: { saved: ["alerts", "builds"], told: [] },
+        after: { saved: ["alerts"], told: [refusedWords(removal)] },
+      });
+    }
+  );
+
+  test("a topic that is asked for, left here and followed again on the relay stays where Envoy answers the ask first and the unsubscribe then, after the listener's answer", async () => {
+    const world = withBuilds();
+    const { mail } = await world.start();
+    await followsAgain(world);
+    const asked = await handedOn(mail, [{ topic: "builds", kind: "follow" }]);
+    const left = await handedOn(mail, [{ topic: "builds", kind: "unfollow" }]);
+    await world.relayRecords().saveFollows({ topics: ["alerts", "builds"] });
+    await world.relayRecords().followsAnswered(["alerts", "builds"]);
+    await mail.host.save(news({ list: later(1n, "alerts", "builds"), answered: idsOf(asked) }));
+    await mail.host.save(news({ list: later(2n, "alerts"), answered: idsOf(left) }));
+    expect({ saved: await topicsOf(world), told: await toldIn(world) }).toEqual({
+      saved: ["alerts", "builds"],
+      told: [],
+    });
+  });
+
+  test("a topic that Envoy refuses without a list once it is asked for again ends by a later end elsewhere, where the relay follows it and Envoy lists it since", async () => {
+    const world = withBuilds();
+    const { mail } = await world.start();
+    await followsAgain(world);
+    const asked = await handedOn(mail, [{ topic: "builds", kind: "follow" }]);
+    const refused = [{ topic: "builds", reason: "list_too_large" }];
+    await mail.host.save(news({ refused, answered: idsOf(asked) }));
+    const between = await topicsOf(world);
+    await world.relayRecords().saveFollows({ topics: ["alerts", "builds"] });
+    await mail.host.save(news({ list: later(1n, "alerts", "builds") }));
+    await mail.host.save(news({ list: later(2n, "alerts"), takenOff: [goneElsewhere("builds")] }));
+    expect({ between, saved: await topicsOf(world) }).toEqual({
+      between: ["alerts"],
+      saved: ["alerts"],
+    });
+  });
+
+  test.each(
+    ["person", "changed_elsewhere"].flatMap((reason) => [
+      { reason, word: "with a list", listed: { list: newer("alerts") } },
+      { reason, word: "without a list", listed: {} },
+    ])
+  )(
+    "a topic that is left here, followed, left again and then followed on the relay hears Envoy's word $reason that comes $word before its answers",
+    async ({ reason, listed }) => {
+      const world = withBuilds();
+      const { mail } = await world.start();
+      const ids: string[] = [];
+      for (const kind of ["unfollow", "follow", "unfollow"] as const)
+        ids.push(...idsOf(await handedOn(mail, [{ topic: "builds", kind }])));
+      await world.relayRecords().saveFollows({ topics: ["alerts", "builds"] });
+      await mail.host.save(news({ ...listed, takenOff: [{ topic: "builds", reason }] }));
+      await mail.host.save(news({ list: later(1n, "alerts"), answered: ids }));
+      expect(await topicsOf(world)).toEqual(
+        reason === "person" ? ["alerts"] : ["alerts", "builds"]
+      );
+    }
+  );
+
   const followedAndListedAgain = [
     { relay: ["alerts", NEWEST] },
     { envoy: { list: later(1n, "alerts", NEWEST) } },

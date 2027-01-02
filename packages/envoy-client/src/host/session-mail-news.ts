@@ -331,8 +331,10 @@ export function stepOfNews(
   for (const { id, topic, wasFollowed } of native.changes.values())
     if (wasFollowed === true && closed.has(topic)) answered.add(id);
   const made = news.changes ?? [];
+  const newest = newestChanges(view);
   const standing = [...native.changes.values()].filter(
-    ({ topic, kind }) => kind === "follow" || !isFollowed.has(normalizeSubscriptionTopic(topic))
+    ({ topic }) =>
+      newest.get(topic)?.kind === "follow" || !isFollowed.has(normalizeSubscriptionTopic(topic))
   );
   const unanswered = [...made, ...standing].filter(({ id }) => !answered.has(id));
   const takenOff = new Set(news.takenOff.map(({ topic }) => topic));
