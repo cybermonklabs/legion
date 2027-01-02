@@ -64,5 +64,7 @@ Only their drivers apply these patches when they run:
 | `issue-create-receiver.sh` | `no-person`, `other-project`, `owner`, `v1-only` |
 | `issue-create-scope.sh` | The receiver's `other-project` and `v1-only`, and `no-refusal`, `skip-v1` |
 | [`agent-restart.sh`](lib/agent-restart-kind.md#controls) | Each patch in `scripts/e2e/controls/frozen-pod` |
+
+| [`disk-sizes.sh`](disk-sizes.md) | `no-path-limit` |
 | `live-conversation.ts` | `send-order-case1`, `send-order-case3` |
 | `hook-prompt-two-builds.sh` | `hook-prompt-two-builds-legacy.patch`, which applies only to the archived base tree |
