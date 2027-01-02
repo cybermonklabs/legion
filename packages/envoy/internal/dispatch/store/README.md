@@ -1061,6 +1061,36 @@ An older server can name a hidden project in an event and keeps copies in the co
 Turning it on or off and a write that limits a person wait for each other at the switch's row, so none of them passes another that has not committed.
 The write shares the row until it commits (`store.RequireRowSecurity`), and turning it on or off changes the row before it asks whether it may; where it may not, it rolls that back.
 
+## Every stored message is a comment with the same id
+
+Release 1 copies each stored message into a comment with the same id, before any process of it serves.
+
+### The windows and block texts of a moved post
+
+The moved posts' tick (`docs.Service.ReconcileMovedPosts`), which the block-index loop runs, marks the copied posts owed their windows once the copy is done, 32 posts at a time in id order under their owners' locks (`oweMovedWindows`).
+Its owner locks have the bound of a batch of the copy (`store.MovedPostsLockBound`): past 500 ms of waiting for all its locks together it gives back every lock it holds and tries again, for a minute at most.
+The tick writes the windows of each 32 posts before it marks the next ones, one post in a transaction, as the block-index tick does (`windowItem`), so the old posts do not wait for a block-index tick, which comes every 30 seconds while little is owed.
+A tick marks at most 160 posts, and the next one comes 2 seconds after it, until every post is reached.
+`moved_posts_copy.windows_cursor` holds the last post it reached, and null once it has reached every one.
+A later release may drop the table only then.
+
+The embedding queue takes its texts in the order in which they fell due, so a text written now waits for every old post's text that is in the queue before it.
+Two rules keep that wait short:
+
+- The tick marks no post while 480 texts of comments wait for their vectors, counting a comment that waits for its windows as one.
+  The last 32 posts can take the number past that by their own windows, about two for each post.
+- The tick marks no post while a newly written text has waited for its vector for over a minute, and then looks again after 30 seconds.
+  The text of a copied post is not a newly written one where it is over an hour older than its entry in the queue, so an old post whose text the model service refuses does not hold the others back.
+  Both rules read the index `embedding_queue_waiting`, the age by one read for each kind.
+
+A text that a failed call put off still counts from when it was queued, so during an outage of the model service the marks stop, and they go on once the newly written texts have their vectors.
+A newly written text that the service refuses each time holds the marks back for about eight minutes, until it is dead.
+On a deployment with no embedder no text leaves the queue, so the marks stop, and the cursor stays where it is until the deployment has one.
+A copied post whose windows cannot be written is logged at ERROR and stays owed, and each block-index tick tries it again; 480 of those hold the others back until they are repaired.
+
+The tick runs in `worker`, in the job `block index reconciliation`, on that job's one lease connection.
+Its lease is its own, `moved-posts`, which the release before never takes: under the shared `block-index` lease, a process of that release that served each period first would hold the marks back for as long as it serves.
+
 ## Retired indexes
 
 Once no statement of a release reads an index, a later release can retire it, unless it backs a constraint or is on a partitioned table: the store drops it in the background, not a migration.
