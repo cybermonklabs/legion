@@ -54,18 +54,40 @@ type moveStand struct {
 	signIn string
 	token  string
 
-	mu     sync.Mutex
-	movers map[string]*realMover
-	asked  int
+	through *http.Transport
+
+	mu         sync.Mutex
+	movers     map[string]*realMover
+	asked      int
+	unanswered string
 }
 
 func newMoveStand(t *testing.T) *moveStand {
 	t.Helper()
+	return newMoveStandAt(t, listenertest.Options{}, func(keys testnats.CalloutKeys, admin testnats.StaticUser) string {
+		_, hub := testnats.StartWithCalloutServer(t, keys, admin)
+		return hub
+	})
+}
+
+func newMoveStandOnThreeServers(t *testing.T) *moveStand {
+	t.Helper()
+	return newMoveStandAt(t, listenertest.Options{Env: []string{bus.ReplicasEnvVar + "=3"}}, func(keys testnats.CalloutKeys, admin testnats.StaticUser) string {
+		return testnats.StartClusterWithCallout(t, 3, keys, admin).URL()
+	})
+}
+
+func newMoveStandAt(t *testing.T, listener listenertest.Options, start func(keys testnats.CalloutKeys, admin testnats.StaticUser) (hub string)) *moveStand {
+	t.Helper()
 	seed, key := testnats.User(t)
-	s := &moveStand{movers: map[string]*realMover{}}
-	s.pathStand = newPathStandOn(t, storetest.URL(t), pathBuild("7s"), testnats.StaticUser{NKey: key, Publish: []string{">"}, Subscribe: []string{">"}})
+	s := &moveStand{movers: map[string]*realMover{}, through: http.DefaultTransport.(*http.Transport).Clone()}
+	s.through.MaxIdleConnsPerHost = 64
+	t.Cleanup(s.through.CloseIdleConnections)
+	keys := testnats.NewCalloutKeys(t)
+	hub := start(keys, testnats.StaticUser{NKey: key, Publish: []string{">"}, Subscribe: []string{">"}})
+	s.pathStand = newPathStandAt(t, storetest.URL(t), pathBuild("7s"), keys, hub)
 	s.start(t, []string{offersNative}, []string{offersNative})
-	s.oldSide = s.startOldSide(t, seed, listenertest.Options{})
+	s.oldSide = s.startOldSide(t, seed, listener)
 
 	service := httptest.NewServer(http.HandlerFunc(s.carry))
 	t.Cleanup(service.Close)
@@ -119,6 +141,7 @@ func (s *moveStand) carry(w http.ResponseWriter, r *http.Request) {
 	m := s.movers[session]
 	s.asked++
 	broker := s.brokers[s.asked%len(s.brokers)]
+	isUnanswered := s.unanswered != "" && session == s.unanswered && r.Method == http.MethodPut
 	var kill, after bool
 	if m != nil {
 		m.requests = append(m.requests, movesRequest{r.Method, string(body)})
@@ -127,6 +150,9 @@ func (s *moveStand) carry(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.mu.Unlock()
+	if isUnanswered {
+		panic(http.ErrAbortHandler)
+	}
 	if kill && !after {
 		m.kill()
 		panic(http.ErrAbortHandler)
@@ -136,7 +162,7 @@ func (s *moveStand) carry(w http.ResponseWriter, r *http.Request) {
 		panic(http.ErrAbortHandler)
 	}
 	request.Header = r.Header.Clone()
-	answer, err := http.DefaultTransport.RoundTrip(request)
+	answer, err := s.through.RoundTrip(request)
 	if err != nil {
 		panic(http.ErrAbortHandler)
 	}
@@ -165,7 +191,7 @@ type realMover struct {
 	oldToken    string
 	oldLogin    *nats.Conn
 	client      *listenertest.StandIn
-	servers     string
+	servers, to string
 	confirmed   uint64
 	unread      uint64
 
@@ -183,7 +209,7 @@ func (s *moveStand) mover(t *testing.T, name string) *realMover {
 		}
 		return '_'
 	}, name)
-	m := &realMover{moveStand: s, id: id, follows: "notifications.team." + id, servers: s.hub, running: make(chan *exec.Cmd, 1)}
+	m := &realMover{moveStand: s, id: id, follows: "notifications.team." + id, servers: s.hub, to: "native", running: make(chan *exec.Cmd, 1)}
 	m.login = s.session(t, id)
 	token, told, problem := m.login.token(t, s.brokers[0])
 	if told != "legacy" || problem != "" {
@@ -335,7 +361,7 @@ type realRun struct {
 func (m *realMover) run(t *testing.T) *realRun {
 	t.Helper()
 	r := &realRun{mover: m, command: exec.CommandContext(t.Context(), cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-admin", Dir: "../envoy-admin"}),
-		"session", "move", m.id, "--to", "native", "--servers", m.servers, "--sign-in-url", m.signIn, "--token-file", m.token)}
+		"session", "move", m.id, "--to", m.to, "--servers", m.servers, "--sign-in-url", m.signIn, "--token-file", m.token)}
 	r.command.Stdout, r.command.Stderr = &r.out, &r.errout
 	if err := r.command.Start(); err != nil {
 		t.Fatal(err)
