@@ -18,16 +18,19 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 const (
-	mixSizedStream = 0x73697a6564
-	mixSizedDraws  = 64
-	mixSizedPaths  = 6
-	mixSizedValues = 16
-	mixSizedNear   = 1.1
-	mixSizedTrials = 2000
-	mixSizedAskers = 8
+	mixSizedStream  = 0x73697a6564
+	mixSizedDraws   = 64
+	mixSizedPaths   = 6
+	mixSizedValues  = 16
+	mixSizedPeople  = 3
+	mixSizedReaders = 60
+	mixSizedNear    = 1.1
+	mixSizedTrials  = 2000
+	mixSizedAskers  = 8
 )
 
 const (
@@ -47,22 +50,27 @@ type mixSizedRead struct {
 	limits   []int
 	pages    int
 	personal bool
+	people   string
 }
 
 var (
 	mixSizedIssueLimits = []int{1, 3, 10, 30, 100, contracts.MaxIssuePageLimit}
-	mixSizedOwnHistory  = mixSizedRead{forms: []string{sizedPage}, limits: []int{50, 100, 200}, pages: 8, personal: true}
 	mixSizedChanged     = mixSizedRead{forms: []string{"updated_from=" + sizedUpdatedFrom + "&" + sizedPage, sizedPage}, limits: mixSizedIssueLimits, pages: 1}
 )
+
+func mixSizedHistory(people string) mixSizedRead {
+	return mixSizedRead{forms: []string{sizedPage}, limits: []int{50, 100, 200}, pages: 8, personal: true, people: people}
+}
 
 var mixSizedReads = map[string]mixSizedRead{
 	"GET /api/v1/asks/open": {forms: []string{"author_session=" + sizedSession, "project=" + sizedProject}},
 	"GET /api/v1/issues": {forms: []string{"parent=" + sizedParent, "project=" + sizedProject, "project=" + sizedProject + "&" + sizedPage},
 		limits: mixSizedIssueLimits, pages: 1},
-	"GET /api/v1/me/answers":            mixSizedOwnHistory,
-	"GET /api/v1/me/replies":            {forms: []string{sizedInboxThreads + "&limit=1", sizedInboxThreads + "&state=inbox"}, personal: true},
-	"GET /api/v1/me/reviews":            mixSizedOwnHistory,
-	"GET /api/v1/people/{login}/nodes":  mixSizedOwnHistory,
+	"GET /api/v1/me/answers": mixSizedHistory(`select login, count(*) as held from public.person_answers group by login`),
+	"GET /api/v1/me/replies": {forms: []string{sizedInboxThreads + "&limit=1", sizedInboxThreads + "&state=inbox"}, personal: true},
+	"GET /api/v1/me/reviews": mixSizedHistory(`select public.user_threads_login(actor->>'id') as login, count(*) as held from public.artifact_reviews
+		where kind = 'person' and ask_id is null and actor->>'kind' = 'user' group by 1`),
+	"GET /api/v1/people/{login}/nodes":  mixSizedHistory(""),
 	"GET /api/v1/reference-reads":       {forms: []string{sizedReads}},
 	"GET /api/v2/issues":                mixSizedChanged,
 	"GET /api/v2/projects/{key}/issues": mixSizedChanged,
@@ -116,8 +124,9 @@ func (s *mixSetup) sizedForm(placeholder string) bool {
 }
 
 func loadMixSized(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup) error {
-	p.sized = map[string][]string{}
-	for _, list := range []struct{ placeholder, name, sql string }{
+	type sizedList struct{ key, name, sql string }
+	var lists []sizedList
+	for _, list := range []sizedList{
 		{sizedParent, "issues with children", `select i.key from public.issues i
 			join (select parent_key, count(*) as children from public.issues where parent_key is not null group by parent_key) child on child.parent_key = i.key
 			where ` + mixSharedTokenIssue + ` order by child.children desc, md5(i.key) limit $1`},
@@ -125,18 +134,28 @@ func loadMixSized(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup)
 			from public.asks k where k.author->>'kind' = 'session' and k.author->>'id' <> '' group by k.author->>'id') asked
 			order by asked.open desc, md5(asked.session) limit $1`},
 	} {
-		if !s.sizedForm(list.placeholder) {
-			continue
+		if s.sizedForm(list.key) {
+			lists = append(lists, list)
 		}
+	}
+	for _, mount := range sortedKeys(mixSizedReads) {
+		people := mixSizedReads[mount].people
+		if people != "" && slices.ContainsFunc(s.entries, func(e *mixEntry) bool { return e.Method+" "+e.Route == mount && s.drawsBySize(e) }) {
+			lists = append(lists, sizedList{mount, "people with the longest history of " + mount, `select p.email from public.people p
+				join (` + people + `) history on history.login = public.user_threads_login(p.email) order by history.held desc, p.email limit $1`})
+		}
+	}
+	p.sized = map[string][]string{}
+	for _, list := range lists {
 		done := s.listing("the " + list.name)
 		rows, err := conn.Query(ctx, s.listText.of(list.sql), mixPoolLimit)
 		if err != nil {
 			return fmt.Errorf("the %s: %w", list.name, err)
 		}
-		if p.sized[list.placeholder], err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		if p.sized[list.key], err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
 			return fmt.Errorf("the %s: %w", list.name, err)
 		}
-		done(len(p.sized[list.placeholder]))
+		done(len(p.sized[list.key]))
 	}
 	return nil
 }
@@ -214,7 +233,7 @@ func sizedOffsets(total, limit, pages int) []int {
 }
 
 type mixSizedAnswer struct {
-	query          string
+	query, person  string
 	bytes, decoded int64
 }
 
@@ -254,20 +273,21 @@ func nearestAnswers(answers []mixSizedAnswer, size float64, plain bool) []mixSiz
 	return out
 }
 
-func (s *mixSetup) sizedQuery(r *rand.Rand, e *mixEntry, req mixRequest, path string) string {
+func (s *mixSetup) sizedQuery(r *rand.Rand, e *mixEntry, req mixRequest, path string) (query, person string) {
 	d := s.sized[e.Name]
 	if d == nil {
-		return ""
+		return "", ""
 	}
 	answers := d.answers[d.read.asked(req, path)]
 	if answers == nil && !d.read.personal {
 		answers = d.answers[d.first]
 	}
 	if len(answers) == 0 {
-		return ""
+		return "", ""
 	}
 	near := nearestAnswers(answers, d.production.at(r.Float64()), req.plain)
-	return near[r.IntN(len(near))].query
+	drawn := near[r.IntN(len(near))]
+	return drawn.query, drawn.person
 }
 
 type sizedReadDraw struct {
@@ -331,14 +351,17 @@ func (s *mixSetup) measureSizedReads(ctx context.Context, a *api, ids []string, 
 			queries = append(queries, s.sizedQueries(form, mount)...)
 		}
 		for _, base := range s.sizedRequests(e, d.read, ids) {
-			answers, refused := s.askSized(ctx, a, base, d.read, queries)
-			row.Refused += refused
-			if len(answers) == 0 {
-				continue
-			}
 			asked := d.read.asked(base, base.path)
-			d.answers[asked] = answers
-			d.first = cmp.Or(d.first, asked)
+			for _, author := range s.sizedAuthors(base) {
+				req := base
+				req.author = author
+				answers, refused := s.askSized(ctx, a, req, d.read, queries)
+				d.answers[asked] = append(d.answers[asked], answers...)
+				row.Refused += refused
+			}
+			if d.first == "" && len(d.answers[asked]) > 0 {
+				d.first = asked
+			}
 		}
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("mix: the answers of %s before the load: %w", mount, err)
@@ -351,6 +374,23 @@ func (s *mixSetup) measureSizedReads(ctx context.Context, a *api, ids []string, 
 		lg.Printf("mix sizes: %s", row.text())
 	}
 	return nil
+}
+
+func (s *mixSetup) sizedReader(r *rand.Rand, e *mixEntry, person string) mixAuthor {
+	at := slices.Index(s.pools.sized[e.Method+" "+e.Route], person)
+	return mixAuthor{session: fmt.Sprintf("%s_history_%d_%d", mixBrokerSession, at+1, r.IntN(mixSizedReaders)+1), person: person}
+}
+
+func (s *mixSetup) sizedAuthors(base mixRequest) []mixAuthor {
+	authors := []mixAuthor{{}}
+	if base.who.person != "" || base.credentialKey() != accesslog.KindBrokerToken {
+		return authors
+	}
+	people := s.pools.sized[base.entry.Method+" "+base.entry.Route]
+	for _, person := range people[:min(len(people), mixSizedPeople)] {
+		authors = append(authors, mixAuthor{session: mixBrokerSession, person: person})
+	}
+	return authors
 }
 
 func (s *mixSetup) askSized(ctx context.Context, a *api, base mixRequest, read mixSizedRead, queries []string) (answers []mixSizedAnswer, refused int) {
@@ -373,7 +413,7 @@ func (s *mixSetup) askSized(ctx context.Context, a *api, base mixRequest, read m
 				if !res.ok() {
 					return
 				}
-				got[i] = &mixSizedAnswer{query: query, bytes: res.bytes, decoded: res.decoded}
+				got[i] = &mixSizedAnswer{query: query, person: base.author.person, bytes: res.bytes, decoded: res.decoded}
 				var list struct {
 					Total int `json:"total"`
 				}

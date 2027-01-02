@@ -255,7 +255,10 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 	if share := s.plainShare(e); share > 0 && !req.browser {
 		req.plain = r.Float64() < share
 	}
-	modeled := s.sizedQuery(r, e, req, b.String())
+	modeled, person := s.sizedQuery(r, e, req, b.String())
+	if person != "" {
+		req.author = s.sizedReader(r, e, person)
+	}
 	if modeled == "" {
 		modeled = d.modeledQuery(r, e, issueKey, cvals, req.reader, req.browser)
 	}

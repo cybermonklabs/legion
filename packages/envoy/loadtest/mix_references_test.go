@@ -23,7 +23,7 @@ func referencesMix() mixDocument {
 	return doc
 }
 
-func drawnReferences(t *testing.T, d *mixDrawer, n int) (paths []string, requests map[string]mixRequest) {
+func requestsOf(t *testing.T, d *mixDrawer, mount string, n int) (paths []string, requests map[string]mixRequest) {
 	t.Helper()
 	requests = map[string]mixRequest{}
 	r := rand.New(rand.NewPCG(3, 17))
@@ -32,7 +32,7 @@ func drawnReferences(t *testing.T, d *mixDrawer, n int) (paths []string, request
 		if !drawn {
 			t.Fatal("the replay drew no request")
 		}
-		if req.entry.Route == mountPath(referencesTestMount) {
+		if req.entry.Method+" "+req.entry.Route == mount {
 			paths = append(paths, req.path)
 			requests[req.path] = req
 		}
@@ -79,7 +79,7 @@ func TestAReadOfReferencesNamesTheItemsThatTheAgentsAreShown(t *testing.T) {
 			}
 		}
 	}
-	paths, requests := drawnReferences(t, d, 30000)
+	paths, requests := requestsOf(t, d, referencesTestMount, 30000)
 	wantPathShares(t, paths, want)
 	c.wantReferencesAnswered(t, mr, requests)
 
@@ -94,7 +94,7 @@ func TestWithNoItemsFileAReadOfReferencesNamesAnItemOfTheCopy(t *testing.T) {
 	t.Parallel()
 	c := writeTargetCopy(t)
 	mr, d := c.drawerWith(t, itemsOptions(nil), referencesMix(), copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "ED", Issues: 3}}})
-	paths, requests := drawnReferences(t, d, 3000)
+	paths, requests := requestsOf(t, d, referencesTestMount, 3000)
 	c.wantReferencesAnswered(t, mr, requests)
 	sent := map[string]float64{}
 	for _, path := range paths {
