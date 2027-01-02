@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/listener/legionregistrytest"
-	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -92,10 +91,11 @@ func TestAListenerWithoutTheRegistryGrantServesAndAnswersItsRoutes503(t *testing
 
 func finishPrivateProjects(t *testing.T, uri string) {
 	t.Helper()
-	listenertest.Provision(t, uri, nil)
-	conn := testnats.Connect(t, uri)
-	js, err := conn.JetStream()
+	js, err := testnats.Connect(t, uri).JetStream()
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
 		t.Fatal(err)
 	}
 	if err := bustest.MarkPrivateProjectsSynced(js); err != nil {
