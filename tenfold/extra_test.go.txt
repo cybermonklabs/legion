@@ -1,0 +1,46 @@
+//go:build testhooks
+
+package docs
+
+import (
+	"fmt"
+	"log/slog"
+	"os"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// Scratch of the tester of INFRA-7364: somebody only types, a letter every 100 ms with no pause, in the two largest
+// documents that an upload can make. Each run ends after 10 minutes where the index is not complete by then.
+func init() {
+	lockRows = append(lockRows,
+		lockRow{name: "T", probe: true, run: func(h *lockHolds, t *testing.T, run int) {
+			h.newBlocksBesideAPersonAlone(t, run, "T", "the most blocks", editableBreaks())
+		}},
+		lockRow{name: "U", probe: true, cites: mostCitingBlocks, run: func(h *lockHolds, t *testing.T, run int) {
+			links := most(100, func(links int) string { return paragraphsOfLinks("Typed", links) + "The letters go here.\n\n" })
+			say("LETTERS of run %d: 1,900 paragraphs of %d links", run, links)
+			h.newBlocksBesideAPersonAlone(t, run, "U", "1,900 paragraphs full of links", paragraphsOfLinks("Typed", links)+"The letters go here.\n\n")
+		}},
+	)
+}
+
+func (h *lockHolds) newBlocksBesideAPersonAlone(t *testing.T, run int, row, what, markdown string) {
+	document := h.written(t, h.service, fmt.Sprintf("alone-%s-%d", row, run), markdown)
+	var batches, largest atomic.Int64
+	h.service.afterBlockIndexWrite = func(_ string, writes int, _ bool) error {
+		batches.Add(1)
+		largest.Store(max(largest.Load(), int64(writes)))
+		return nil
+	}
+	logger := h.service.logger
+	h.service.logger = slog.New(slog.NewTextHandler(os.Stdout, nil))
+	defer func() { h.service.afterBlockIndexWrite, h.service.logger = nil, logger }()
+	made := lockMeasurement{row: row, run: run, what: "every block new of " + what + ", beside a letter every 100 ms alone", limit: lockHoldLimit}
+	h.passBeside(t, made, document, 10*time.Minute, func(stop <-chan struct{}) []madeEdit {
+		letters := h.types(t, document, stop)
+		say("LETTERS of run %d, row %s: %d, and %d batches of the index, the largest of %d rows and links", run, row, letters, batches.Load(), largest.Load())
+		return nil
+	})
+}
