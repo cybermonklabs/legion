@@ -109,7 +109,7 @@ func TestALocatorOfANameThatIsNoRoleIsAnIssuePodsAndIsObserved(t *testing.T) {
 		return record
 	}
 	running := corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{{
-		Name: workerContainer, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+		Name: workerContainer, Ready: true, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
 	}}}
 	for _, tc := range []struct {
 		row    string

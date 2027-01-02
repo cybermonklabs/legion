@@ -73,14 +73,15 @@ func TestNoTaskProcessIsFoundInAPodBuiltWithoutItsSlot(t *testing.T) {
 		t.Errorf("after both searches the Sandbox is %s, want the pod to stay", mode)
 	}
 
-	g.neverAnswered(loc.Sandbox.Name, frozenTestBoot)
-	if found, ok, err := g.r.FindTaskProcess(g.ctx, coderSpec(t).Claim, 1); ok || err == nil || !strings.Contains(err.Error(), "the daemon is ending the pod") {
-		t.Errorf("the search for coder's process in a pod without coder that never answered = %+v, %t, %v; want an error that says the daemon ends the pod", found, ok, err)
+	g.asksBriefly()
+	for _, session := range g.r.launchers.ReadyInPod(loc.Sandbox.PodUID) {
+		session.Close()
 	}
-	g.eventually("the pod without coder that never answered to be ended", func() bool {
-		_, _, _ = g.r.FindTaskProcess(g.ctx, coderSpec(t).Claim, 1)
-		return g.endedAsFrozen(loc.Sandbox.Name)
-	})
+	g.neverAnswered(loc.Sandbox.Name, frozenTestBoot)
+	if found, ok, err := g.r.FindTaskProcess(g.ctx, coderSpec(t).Claim, 1); ok || err != nil {
+		t.Errorf("the search for coder's process in a silent pod without coder = %+v, %t, %v; want none and no error", found, ok, err)
+	}
+	g.eventually("the silent pod without coder to be ended", func() bool { return g.endedAsFrozen(loc.Sandbox.Name) })
 }
 
 func TestALaunchOfARoleItsPodWasBuiltWithoutWritesNothingAndWaits(t *testing.T) {

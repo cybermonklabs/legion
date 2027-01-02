@@ -100,7 +100,15 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("launch %s: take its pod's launch turn: %w", spec.Claim, err)
 	}
-	defer func() { release() }()
+	defer func() {
+		release()
+		if failed == nil {
+			return
+		}
+		if cause := r.askAfterFailedStart(ctx, l.name, failed); !issued {
+			failed = cause
+		}
+	}()
 	// A launch that waited for its issue's own Sandbox's turn while another launch of the issue
 	// adopted a warm pod launches into that warm pod, under the warm pod's turn, which the adopting
 	// launch held until its end.
@@ -621,7 +629,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	ended, deadline, err := r.awaitRoleLauncher(bounded, loc, s, spec.Role, nativeTaskStart)
 	if err != nil {
-		if !podServes(r.storedPod(s.Name)) {
+		if pod := r.storedPod(s.Name); !podServes(pod) && !r.neverReady(pod) {
 			err = r.podFailed(ctx, s, spec.Claim, loc.Sandbox.PodUID, err)
 		}
 		return fail("wait for its role launcher", errors.Join(err, r.endAfterFailedStart(ctx, loc, err)))

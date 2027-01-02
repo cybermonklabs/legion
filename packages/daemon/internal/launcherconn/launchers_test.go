@@ -37,6 +37,51 @@ func TestLauncherWithoutInitialStateIsUncertain(t *testing.T) {
 	}
 }
 
+func TestAPodIsClosedToLaunchersOnlyWhileNoneOfItsLaunchersHasSpoken(t *testing.T) {
+	t.Parallel()
+	launchers := testLaunchers()
+	connects := func(pod string) *Session {
+		return launchers.Accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: pod, LauncherID: "launcher"})
+	}
+	silent := func(s *Session) bool { return !s.ToldState() }
+	present := connects("pod")
+	close(present.ready)
+	if _, refused := launchers.Refuse("pod", nil, silent); refused || connects("pod") == nil {
+		t.Fatal("the pod of a launcher that told its state was closed")
+	}
+
+	writing := launchers.Sessions()[0]
+	writing.mu.Lock()
+	closed := make(chan func(), 1)
+	go func() {
+		allow, _ := launchers.Refuse("pod", nil, silent)
+		closed <- allow
+	}()
+	allow := testwait.Receive(t, "the pod to be closed while a write to its launcher hangs", closed)
+	writing.mu.Unlock()
+	if allow == nil {
+		t.Fatal("a launcher that told nothing kept the pod open")
+	}
+	if connects("pod") != nil {
+		t.Error("a closed pod took a launcher")
+	}
+	if connects("other-pod") == nil {
+		t.Error("another pod was closed too")
+	}
+	again, refused := launchers.Refuse("pod", nil, silent)
+	if !refused {
+		t.Fatal("a second end of the closed pod was refused")
+	}
+	again()
+	if connects("pod") != nil {
+		t.Error("the second end, called off, opened the pod that the first one closed")
+	}
+	allow()
+	if connects("pod") == nil {
+		t.Error("the pod stayed closed after its end was called off")
+	}
+}
+
 func TestPreparedStartReadsTheExactLaunchersLaterConnection(t *testing.T) {
 	t.Parallel()
 	const generation = 3
@@ -521,6 +566,91 @@ func TestALauncherStartRefusalCarriesItsSessionVerdict(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAPodStaysOpenOnceOneOfItsLaunchersReachedTheDaemon(t *testing.T) {
+	t.Parallel()
+	launchers := testLaunchers()
+	silent := func(*Session) bool { return true }
+	closes := func(heard <-chan struct{}) bool {
+		allow, refused := launchers.Refuse("pod", heard, silent)
+		if refused {
+			allow()
+		}
+		return refused
+	}
+	before := launchers.Arrives("pod")
+	heard, stop := launchers.Listen("pod")
+	if closes(heard) {
+		t.Error("the pod was closed while the daemon judged a hello from it")
+	}
+	launchers.Arrives("pod")(false)
+	before(false)
+	launchers.Arrives("other-pod")(true)
+	if !closes(heard) {
+		t.Error("hellos that are no sign of life, and one of another pod, kept the pod open")
+	}
+	launchers.Arrives("pod")(true)
+	launchers.Arrives("pod")(true)
+	testwait.Receive(t, "the sign of life", heard)
+	if closes(heard) {
+		t.Error("the pod was closed after a sign of life")
+	}
+	stop()
+	_, stop = launchers.Listen("pod")
+	stop()
+	if len(launchers.listening) != 0 || len(launchers.arriving) != 0 {
+		t.Errorf("the daemon still keeps %d listeners and %d hellos", len(launchers.listening), len(launchers.arriving))
+	}
+}
+
+func TestAnAnswerThatNobodyWaitsForAnyMoreIsASignOfLifeAndAStateIsNone(t *testing.T) {
+	t.Parallel()
+	launchers := testLaunchers()
+	session := launchers.Accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
+	server, peer := net.Pipe()
+	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
+	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+	writer, sent := shimwire.NewWriter(peer), make(chan []byte, 1)
+	send := func(frame shimwire.Frame) {
+		t.Helper()
+		if err := writer.WriteFrame(frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	go func() {
+		line, _ := shimwire.NewReader(peer).ReadLine()
+		sent <- line
+	}()
+	send(shimwire.LauncherState{})
+	heard, stop := launchers.Listen("pod")
+	defer stop()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	asked := make(chan error, 1)
+	go func() {
+		_, _, err := launchers.RequestSession(ctx, session, shimwire.LauncherRefreshGitHub{ID: "question"}, "question")
+		asked <- err
+	}()
+	if line := testwait.Receive(t, "the question", sent); len(line) == 0 {
+		t.Fatal("the launcher got no question")
+	}
+	cancel()
+	if err := testwait.Receive(t, "the end of the question", asked); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the question without an answer ended with %v, want the cancel", err)
+	}
+	send(shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: 1, PID: 42}})
+	testwait.Eventually(t, "the daemon to read the state", func() bool {
+		state, _ := launchers.State(workerToken, "pod")
+		return state.Child != nil
+	})
+	select {
+	case <-heard:
+		t.Error("a state that the launcher sent by itself counted as an answer")
+	default:
+	}
+	send(shimwire.LauncherRefreshGitHubResult{ID: "question", OK: true})
+	testwait.Receive(t, "the sign of life", heard)
 }
 
 func TestARequestCancelledWhileItsFrameIsUntakenEndsWithTheCancel(t *testing.T) {

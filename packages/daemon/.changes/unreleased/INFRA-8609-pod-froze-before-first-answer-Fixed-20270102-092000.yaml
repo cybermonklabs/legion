@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  A pod whose launchers freeze in the first seconds after an agent's start, before Kubernetes has marked the pod
+  ready once, is now replaced too. Before, the daemon waited for it without end: the agents of the issue stood
+  still, and nobody was told. The daemon now ends such a pod once its container has run for
+  `worker_boot_timeout_seconds` and no launcher of the pod has answered the daemon itself for 3 minutes more, and
+  counts it as one failed pod of the issue. One answer keeps the pod, whichever agent the launcher belongs to. So
+  does a launcher that says hello, whatever the daemon answers it, unless its token is wrong. While the daemon
+  cannot watch the pods in Kubernetes, it cannot tell which pod a launcher comes from, so it then ends no pod for
+  its silence. The same rule now holds for the daemon's search for an agent's process after a restart and for a
+  failed start, which both ended such a pod without asking. So an agent that cannot start beside one that works no
+  longer takes the other one's disk with it. In a pod whose container has run for that time, its failed start
+  counts for it alone.
+time: 2027-01-02T09:20:00Z
+custom:
+  Issue: INFRA-8609

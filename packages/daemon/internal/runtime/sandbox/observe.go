@@ -78,9 +78,14 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 	switch {
 	case !connected && endAskedFor(s, loc):
 		return runtime.Locator{}, false, nil
-	case r.lost(pod):
-		r.endIf(ctx, r.lost, loc)
+	case r.frozen(pod):
+		r.endIfFrozen(ctx, loc)
 		return runtime.Locator{}, false, fmt.Errorf("the launcher of %s does not answer in pod %s, and the daemon is ending the pod", token, pod.UID)
+	}
+	if r.neverReady(pod) {
+		r.endSilentPod(ctx, loc)
+	}
+	switch {
 	case podLack(pod, slot, claim.Role(slot)).Any():
 		return runtime.Locator{}, false, nil
 	case !connected:
@@ -310,8 +315,10 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 	if from, stopped := frozenFrom(pod); stopped && r.now().Before(from) {
 		r.lookAgainAfter(from.Sub(r.now()), loc.Claim)
 	} else if stopped {
-		r.endIf(ctx, r.frozen, loc)
+		r.endIfFrozen(ctx, loc)
 		return observe(runtime.Uncertain, "the launcher of pod %s (uid %s) no longer answers, and the daemon is ending the pod", name, pod.UID)
+	} else if r.neverReady(pod) {
+		r.endSilentPod(ctx, loc)
 	}
 	if blocked := r.keptPodBlocked(pod); blocked != "" {
 		return observe(runtime.Uncertain, "%s", blocked)

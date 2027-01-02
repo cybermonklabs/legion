@@ -56,7 +56,7 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 		return []k8sruntime.Object{sandboxObject(t, name, sandboxUID, mode, labels, conditions...), pod}
 	}
 	running := corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{{
-		Name: workerContainer, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+		Name: workerContainer, Ready: true, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
 	}}}
 	withStatus := func(name string, state corev1.ContainerState) corev1.PodStatus {
 		status := running

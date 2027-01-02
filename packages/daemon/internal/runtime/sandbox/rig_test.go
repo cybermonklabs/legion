@@ -1873,6 +1873,7 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 		CredentialWait:    !g.legacyCredentialHello,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
+	deaf := g.deafLauncher
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
@@ -1881,7 +1882,7 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 	go func() {
 		writer := shimwire.NewWriter(client)
 		_ = writer.WriteFrame(launcherFirstState(running))
-		if g.deafLauncher {
+		if deaf {
 			<-g.ctx.Done()
 			return
 		}

@@ -291,6 +291,7 @@ func TestScopedCodexMovedStreamWaitsForTheDestinationCacheBeforeDisplacement(t *
 			if repo, named := fetchRepository(wantRetainedPod(old.Sandbox.PodUID)); !named || repo != from {
 				t.Fatalf("the original pod names repository %s (named=%t), want %s", repo, named, from)
 			}
+			g.answers(name)
 			prepareScopedReplacementCache(t, g, to, tc.ready)
 
 			var planned, displaced tookLaunches
