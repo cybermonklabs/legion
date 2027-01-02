@@ -381,14 +381,44 @@ before a push to the default branch counts until a newer one replaces it. To
 land a member, and for a stacked layer, the observation must also name the
 target branch's current commit.
 
-The bot waits for a complete readiness sweep before it accepts a snapshot.
+The bot waits for a complete readiness read of a repository before it accepts
+that repository's snapshot.
 There is no per-process startup cutoff. After an `UNKNOWN` the readiness repair
-asks GitHub again 5 seconds later. An observation on another head or target
-branch cannot authorize work. A complete
-sweep can be of any age. Events keep each pull request’s facts current.
-A sweep of one repository may run for 6m30s and 0.5 s more for each open pull
-request Dispatch holds of it; where Dispatch cannot count them, the sweep takes
-6m30s and logs `dispatch: merge window readiness read could not count its open
+asks GitHub again 5 seconds later: a sweep's read that stores the `UNKNOWN` wakes
+the repair in the same transaction, so a read that its sweep cuts short does not
+lose that wake, and the repair's own read sets the time of its next run. An
+observation on another head or target branch cannot authorize work. A complete
+read can be of any age. Events keep each pull request’s facts current.
+The readiness sweep reads each repository of the merge window on its own, at
+the same time as the others: at a process's start, and then once five minutes
+have passed since the repository's last read began. While the first read of
+another repository of the same sweep has not ended, a repository whose read
+has ended reads again on the same rule. The sweep ends when its last first read
+ends: it cancels each second read that still runs then, its completion write
+and a wait to ask GitHub again included, and waits for those reads to stop. A
+second read that ends with an error once the sweep has begun to end counts as
+cut short: its repository stays due as from the read before it, and its error
+is not an error of the sweep, though the read's census log line records it. So
+a slow first read delays neither the read nor the next read of another
+repository, and a slow second read does not hold the sweep. At start, while a
+repository fails its read and
+holds no completed read, the read at start tries again after waits that double
+up to five minutes, and it tries again sooner when a repository whose last read
+was complete is due again.
+One Dispatch process at a time holds the sweep's lease, and a process that the
+lease refuses tries again at the start of the next five-minute period. Each
+process keeps its own due times, so a process's sweep reads at once each
+repository that the process has not read itself. Repositories of one owner
+share one GitHub App installation, which has one bulk GraphQL request in flight
+at a time for the sweeps of all Dispatch processes, so their reads take turns
+request by request. After each answer, a read waits so that its GitHub time
+comes to about 18 seconds in each minute; two repositories of one owner that
+read at the same time aim at about 36 seconds of each minute of that
+installation's bulk GraphQL time, and a long request can take more in one minute.
+A read of one repository may run for 6m30s and 0.5 s more for each open pull
+request Dispatch holds of it. The count of those pull requests has its own
+limit of 10 seconds; where Dispatch cannot count them in that time, the read
+takes 6m30s and logs `dispatch: merge window readiness read could not count its open
 pull requests and takes the fixed bound`. Where pull requests open or close while the sweep
 lists them again to confirm its full read, it lists them again, up to three
 times, and keeps the full read; a list that fails is tried again in the same
@@ -1050,7 +1080,8 @@ each unit not merged yet it:
    stack; a squash that carries Train trailers is not. Other Git trailers, such as `Signed-off-by` or
    `Release-Lane`, may share the footer. The bot journals a direct attempt before it sends the
    request. A refused proxy
-   tunnel or an HTTP 407 marked `Cipher-Proxy-Forwarded: false` clears that attempt. If the
+   tunnel or an answer the airlock proxy wrote before it forwarded the call, marked
+   `Cipher-Proxy-Forwarded: false`, at any status, clears that attempt. If the
    outcome stays unknown on retry, the pending attempt still requires the exact trailers.
    [A merge found done](#a-merge-found-done) can have no Train trailers when the journal holds
    no unresolved direct attempt or recorded direct reply for that tested head in the staging.
@@ -1118,15 +1149,21 @@ test. A merge at another head or on another parent does not count as the bot's.
 ### Stops and the `merge-bot` failure
 
 A changed head, state or base, a member read not ready, a moved default branch, GitHub's refusal
-of a merge (a 4xx answer that is not a rate limit, a 429 or the airlock proxy's 407) and a stack
-merge GitHub failed can each stop the landing.
+of a merge (a 4xx answer of GitHub that is not a rate limit or a 429) and a stack
+merge GitHub failed can each stop the landing. An answer the airlock proxy wrote itself is no
+refusal of GitHub, at any status: marked `Cipher-Proxy-Forwarded: false`, the merge call did not
+reach GitHub; marked `unknown`, its outcome is unknown.
 The bot records the reason, waits while GitHub still runs a stack merge of the landing, sets
 `merge-bot` back to failure on each head where it posted success and that did not merge,
 and discards the staging. Members that merged stay merged, and the next staging builds on the
 default branch as it is. Where a member's own change stopped it (a moved, closed or merged head,
 another base, or a member no longer ready), that member leaves with a `not_ready` departure.
 Each failure names why the pull request did not merge, and says that it waits to be tested again
-in a later group, before which no success stands on its head.
+in a later group, before which no success stands on its head. The check run is public, so the
+reason names the member and the fact, such as `member #N issue facts are unreadable`, and not the
+text of an error. GitHub's own message about the pull request can appear, in a refusal of its
+merge or a stack merge GitHub failed. Where an error caused the failure, the server's warning
+`dispatch: merge bot: landing failed; it merges nothing more` holds it in its `error` field.
 
 A GitHub-tested staging lands only when, at the staging commit, each required check of the rules
 the bot judged with passed, from each App the rules take it from, and one of them ended with
@@ -1409,7 +1446,11 @@ recorded before its snapshot with its verdict (`held`, `free` or `unread`, or em
 and the time it decided, and every Dispatch process whose roles include `worker` deletes the rows
 older than 30 days.
 `GET /api/v2/merge-window/decisions?repo=owner/name&day=YYYY-MM-DD` reads that UTC day's rows,
-oldest first. A change of an issue's design gates appends no Dispatch event, so
+oldest first. Its `repository_reads` member holds three times of the window's reads of that repository, whatever day
+is asked: `read_at`, up to when its facts are current, by a read from GitHub or by the events that
+GitHub sent; `complete_read_at`, when the newest whole read began; and
+`github_readiness_complete_at`, when the newest sweep of the open pull requests' readiness that
+ended its full read began. Either read can have left single pull requests or checks unread. A change of an issue's design gates appends no Dispatch event, so
 `design_gate_changes` records it, and `GET /api/v2/design-gate-changes?day=YYYY-MM-DD` reads that
 UTC day's changes of the issues the caller may see, oldest first. A write of a plan or of an
 acceptance run appends none either: `GET /api/v2/workflow-changes?day=YYYY-MM-DD` reads each such

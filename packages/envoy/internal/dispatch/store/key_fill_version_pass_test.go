@@ -30,6 +30,7 @@ func TestTheVersionPassRunsBesideTheKeyFill(t *testing.T) {
 	for document := range documents {
 		seedPrimaryDocument(t, store, fmt.Sprintf("DEM-%d", document+1), texts...)
 	}
+	makeVersionWords(t, store)
 	withoutTriggers(t, ctx, store,
 		`update artifact_versions set project_key = null, owner = null`,
 		`update artifact_version_forms set project_key = null, owner = null`)

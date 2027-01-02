@@ -36,12 +36,11 @@ var (
 
 	brokerCodeMismatchRefusal = apicode.Refusal{Condition: apicode.BrokerCodeMismatch, Code: apicode.CodeMismatch}
 
-	brokerCredentialIDInputRefusal   = apicode.Refusal{Condition: apicode.BrokerCredentialIDInput, Code: apicode.CredentialIDInput}
-	brokerDatabaseUnavailableRefusal = apicode.Refusal{Condition: apicode.BrokerDatabaseUnavailable, Code: apicode.DatabaseUnavailable}
-	brokerDecideOnBrokerPageRefusal  = apicode.Refusal{Condition: apicode.BrokerDecideOnBrokerPage, Code: apicode.DecideOnBrokerPage}
-	brokerDispatchSigninOffRefusal   = apicode.Refusal{Condition: apicode.BrokerDispatchSigninOff, Code: apicode.DispatchSigninOff}
-	brokerGrantIDInputRefusal        = apicode.Refusal{Condition: apicode.BrokerGrantIDInput, Code: apicode.GrantIDInput}
-	brokerGrantMovingRefusal         = apicode.Refusal{Condition: apicode.BrokerGrantMoving, Code: apicode.GrantMoving}
+	brokerCredentialIDInputRefusal  = apicode.Refusal{Condition: apicode.BrokerCredentialIDInput, Code: apicode.CredentialIDInput}
+	brokerDecideOnBrokerPageRefusal = apicode.Refusal{Condition: apicode.BrokerDecideOnBrokerPage, Code: apicode.DecideOnBrokerPage}
+	brokerDispatchSigninOffRefusal  = apicode.Refusal{Condition: apicode.BrokerDispatchSigninOff, Code: apicode.DispatchSigninOff}
+	brokerGrantIDInputRefusal       = apicode.Refusal{Condition: apicode.BrokerGrantIDInput, Code: apicode.GrantIDInput}
+	brokerGrantMovingRefusal        = apicode.Refusal{Condition: apicode.BrokerGrantMoving, Code: apicode.GrantMoving}
 
 	brokerInvalidDecisionRefusal  = apicode.Refusal{Condition: apicode.BrokerInvalidDecision, Code: apicode.InvalidDecision}
 	brokerInvalidDismissalRefusal = apicode.Refusal{Condition: apicode.BrokerInvalidDismissal, Code: apicode.InvalidDismissal}
@@ -95,7 +94,6 @@ var (
 			brokerApproverAccountInputRefusal, brokerApproverIsGroupRefusal, brokerApproverReplacedRefusal, brokerApproverRequiredRefusal,
 			BrokerBrowserSignInRequiredRefusal,
 			brokerCodeMismatchRefusal, BrokerCodeRequiredRefusal,
-			brokerDatabaseUnavailableRefusal,
 			brokerDecideOnBrokerPageRefusal, brokerDispatchSigninOffRefusal, BrokerInternalRefusal, brokerInvalidDecisionRefusal,
 			brokerJudgeDecidesRefusal, brokerKeyBindsReadTokenRefusal, brokerKeyHoldsLiveCredentialRefusal,
 			brokerMemberKindUncheckableRefusal, brokerNotApproverRefusal, brokerProjectAccessUnavailableRefusal,
@@ -344,12 +342,20 @@ func (e *brokerLookupError) Error() string { return e.err.Error() }
 func (e *brokerLookupError) Unwrap() error { return e.err }
 
 func (s *Server) WriteBrokerLookupError(w http.ResponseWriter, r *http.Request, err error) {
-	var call *brokerLookupError
-	if errors.As(err, &call) {
-		s.RelayBrokerRefusalV2(w, r, call.err, BrokerLookupCall)
-		return
+	if !s.AnswersBrokerLookup(w, r, err) {
+		s.WriteHandlerError(w, r, err)
 	}
-	s.WriteHandlerError(w, r, err)
+}
+
+// AnswersBrokerLookup answers err with the broker's refusal and reports true where a machine lookup
+// failed at the broker.
+func (s *Server) AnswersBrokerLookup(w http.ResponseWriter, r *http.Request, err error) bool {
+	call, ok := errors.AsType[*brokerLookupError](err)
+	if !ok {
+		return false
+	}
+	s.RelayBrokerRefusalV2(w, r, call.err, BrokerLookupCall)
+	return true
 }
 
 func lookupMachineRecord(ctx context.Context, client *cipher.Client, code string, browser bool) (cipherwire.RecordResponse, json.RawMessage, error) {
@@ -493,6 +499,8 @@ var brokerAccountRefusals = []brokerAccountRefusal{
 	{http.StatusUnauthorized, apicode.Refusal{Condition: apicode.BrokerAccountTokenInvalid, Code: apicode.AccountTokenInvalid}},
 	{http.StatusUnauthorized, apicode.Refusal{Condition: apicode.BrokerAccountTokenTooLongLived, Code: apicode.AccountTokenTooLongLived}},
 	{http.StatusUnauthorized, apicode.Refusal{Condition: apicode.BrokerAccountTokensOff, Code: apicode.AccountTokensOff}},
+	{http.StatusForbidden, apicode.Refusal{Condition: apicode.BrokerServiceEnded, Code: apicode.ServiceEnded}},
+	{http.StatusServiceUnavailable, apicode.Refusal{Condition: apicode.BrokerDatabaseUnavailable, Code: apicode.DatabaseUnavailable}},
 	{http.StatusServiceUnavailable, apicode.Refusal{Condition: apicode.BrokerIssuerUnavailable, Code: apicode.IssuerUnavailable}},
 	{http.StatusTooManyRequests, apicode.Refusal{Condition: apicode.BrokerRateLimited, Code: apicode.RateLimited}},
 }
@@ -503,7 +511,18 @@ type BrokerCall struct {
 	Missing  apicode.Refusal
 }
 
+// BrokerCodeName is the name that Dispatch gives the broker's code name on both API versions: the
+// name itself, but for service_ended, which has no shape of a code of Dispatch
+// (apicode.IsValidCodeShape).
+func BrokerCodeName(name string) string {
+	if name == "service_ended" {
+		return apicode.ServiceEnded.Name()
+	}
+	return name
+}
+
 func (call BrokerCall) Code(status int, name string) (code apicode.Code, declared bool) {
+	name = BrokerCodeName(name)
 	if status == http.StatusNotFound && name == apicode.NotFound.Name() && !call.Missing.Code.IsZero() {
 		return call.Missing.Code, true
 	}
@@ -580,6 +599,7 @@ var BrokerFixedMessages = map[apicode.Code]string{
 	apicode.ScopeNotConsentable:       "the decision names a scope that cannot be consented to",
 	apicode.ScopesOnDenial:            "a denial grants no scope, so it names none",
 	apicode.ScopesRequired:            "a Dispatch sign-in approval requires scopes",
+	apicode.ServiceEnded:              "the secrets broker refused Dispatch's own ServiceAccount token: an operator has ended this pod of Dispatch or its account",
 	apicode.ServiceLogsInWithToken:    "a service logs in with its own ServiceAccount token, never through a code a person approves",
 	apicode.SigninIDInput:             "the sign-in id is not one the secrets broker accepts",
 	apicode.StateInput:                `the state is "pending" or "expired", repeated to list both`,
