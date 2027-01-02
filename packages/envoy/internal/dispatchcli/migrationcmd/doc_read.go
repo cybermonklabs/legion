@@ -3,8 +3,6 @@ package migrationcmd
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/clikit"
-
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 )
 
@@ -38,5 +36,5 @@ func docReadTarget(x dispatchcli.Exec, args []string) string {
 }
 
 func runDocRead(_ context.Context, x dispatchcli.Exec, args []string) error {
-	return clikit.Usage()
+	return oldRefusal("doc-read", docReadTarget(x, args))
 }

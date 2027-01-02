@@ -3,8 +3,6 @@ package migrationcmd
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/clikit"
-
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 )
 
@@ -21,5 +19,5 @@ func handoffReadTarget(x dispatchcli.Exec, args []string) string {
 }
 
 func runHandoffRead(_ context.Context, x dispatchcli.Exec, args []string) error {
-	return clikit.Usage()
+	return oldRefusal("handoff-read", handoffReadTarget(x, args))
 }
