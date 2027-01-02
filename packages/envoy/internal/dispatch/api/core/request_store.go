@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// requestPoolKey marks the context of a route on the request pool. Its value is the one project that the caller's token
-// writes to, empty for a token that names none.
 type requestPoolKey struct{}
 
 // StoreOf is the store for the statements that a request's handler makes for its caller: the request pool's on a route that
@@ -40,15 +38,23 @@ func (s *Server) OnRequestPool(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// OffRequestPool gives next a context whose store is the tables' owner's, also where a route on the request pool serves next
+// inside its own request.
+func (s *Server) OffRequestPool(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, onRequestPool := r.Context().Value(requestPoolKey{}).(string); onRequestPool {
+			r = r.WithContext(context.WithValue(r.Context(), requestPoolKey{}, nil))
+		}
+		next(w, r)
+	}
+}
+
 func withRequestPoolViewer(ctx context.Context, held model.Viewer, heldTo string) context.Context {
 	viewer := StoreViewerOf(held)
 	viewer.HeldTo = heldTo
 	return context.WithValue(store.WithViewer(ctx, viewer), requestPoolKey{}, heldTo)
 }
 
-// readCallerAgain reads ctx's caller again, and answers the context whose server checks and row policies both judge by what it
-// read. The one project that the token writes to stays, since nobody checks the token again. A viewer that the server gave
-// itself is not read again, and the row policies keep theirs.
 func (s *Server) readCallerAgain(ctx context.Context) (context.Context, model.Viewer, error) {
 	again, viewer, err := SnapshotViewerOf(ctx, s.Database())
 	if heldTo, onRequestPool := ctx.Value(requestPoolKey{}).(string); err == nil && onRequestPool && again != ctx {
