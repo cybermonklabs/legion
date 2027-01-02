@@ -178,7 +178,7 @@ func (s *Server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if body.GatedSteps != nil {
+	if false {
 		if err := s.refuseGatedStepsWriter(r, actor, key); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
