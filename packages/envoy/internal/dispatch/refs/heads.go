@@ -34,6 +34,20 @@ func FirstLineWithin(body string, origins text.Origins, runes int) (line string,
 	return mentions.HeadRefs(body[:mark+len(line)], runes, "…", origins), false
 }
 
+// Title is the words that a list shows for a node of text: its first line, within as many characters as an
+// excerpt holds and with "…" where the line goes on. piece is as FirstLineWithin answers it.
+func Title(body string, origins text.Origins) (title string, piece bool) {
+	return FirstLineWithin(body, origins, excerptRunes)
+}
+
+func (n resolvedNode) title(origins text.Origins) (title string, piece bool) {
+	if n.named {
+		return mentions.HeadRefs(n.text, excerptRunes, "…", origins), false
+	}
+	title, piece = Title(n.text, origins)
+	return title, piece || n.piece
+}
+
 func firstLineOfPiece(piece string, origins text.Origins) string {
 	return mentions.HeadRefsOfPiece(contracts.FirstNonEmptyLine(piece), firstLineRunes, "…", origins)
 }

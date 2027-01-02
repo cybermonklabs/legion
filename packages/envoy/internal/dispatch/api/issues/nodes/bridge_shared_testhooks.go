@@ -18,7 +18,9 @@ import (
 
 var ClosureBoundHitForTest = closureBoundHit
 
-var DecisionEntriesReadForTest = decisionEntriesRead
+func DecisionEntriesReadForTest() string {
+	return decisionEntriesSQL(decisionMembersSQL(entryMembers(false)), "", false)
+}
 
 type DecisionEntryForTest = decisionEntry
 

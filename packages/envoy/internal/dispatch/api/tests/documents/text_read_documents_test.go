@@ -317,8 +317,8 @@ func requireAuthorOnlyPlaces(t *testing.T, rig *testserver.LiveSocketRig, scopes
 	t.Helper()
 	measured := map[string]bool{}
 	for _, read := range reads {
-		places, listed := routes[read.route]
-		if !listed {
+		places := routes[read.route]
+		if !slices.ContainsFunc(read.texts, func(at scopedTextAt) bool { _, judges := places[at.Place()]; return judges }) {
 			continue
 		}
 		measured[read.route] = true
@@ -456,6 +456,7 @@ func requireReservedSpecDecisions(t *testing.T, rig *testserver.LiveSocketRig, f
 			"entries[]":        scopedNames("kq1", "kq2", "kn1"),
 			"items[]":          scopedNames("kq2", "kn1"),
 		},
+		"/api/v2/nodes": {"items[].decision": scopedNames("kq1", "kq2", "kn1")},
 	})
 }
 
@@ -476,6 +477,7 @@ func requireReservedLinkedBlock(t *testing.T, rig *testserver.LiveSocketRig, f *
 	places := map[string][]string{
 		"/api/v1/issues/{key}/decisions": {"entries[].shaped[].to", "decisions[].links[].to"},
 		"/api/v2/issues/{key}/decisions": {"entries[].shaped[].to", "items[].links[].to"},
+		"/api/v2/nodes":                  {"items[].decision.shaped[].to"},
 	}
 	judged := 0
 	for _, read := range reads {
@@ -516,8 +518,8 @@ func requireReservedLinkedBlock(t *testing.T, rig *testserver.LiveSocketRig, f *
 			}
 		}
 	}
-	if judged != 4 {
-		t.Fatalf("the inventory lists %d of the 4 places that link a decision's blocks", judged)
+	if judged != 5 {
+		t.Fatalf("the inventory lists %d of the 5 places that link a decision's blocks", judged)
 	}
 }
 

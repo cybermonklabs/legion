@@ -72,15 +72,19 @@ func TestAPersonsPageTitlesCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 		}
 		listed := map[string]bool{}
 		for _, row := range slices.Concat(page.Rows, page.Items) {
-			kind, written := want[row.ID]
+			stored, written := want[row.ID]
 			if !written {
 				continue
 			}
 			listed[row.ID] = true
+			kind := stored
+			if stored == graphstore.KindLensBlock && len(page.Items) != 0 {
+				kind = "finding"
+			}
 			if row.Kind != kind {
 				t.Errorf("GET %s lists %s as a %s, want a %s", target, row.ID, row.Kind, kind)
 			}
-			apitest.RequireTreeOf(t, "GET "+target+": the title of "+row.ID, json.RawMessage(row.TitleTree), row.Title, texttrees.ModeOfKind(row.Kind))
+			apitest.RequireTreeOf(t, "GET "+target+": the title of "+row.ID, json.RawMessage(row.TitleTree), row.Title, texttrees.ModeOfKind(stored))
 		}
 		for id, kind := range want {
 			if !listed[id] {

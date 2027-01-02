@@ -25,6 +25,7 @@ depends_on:
   envoy-ci-evidence: build
   pgmigrate: build
 paths:
+  - packages/envoy/dispatchops/nodes
   - packages/envoy/internal/dispatch/graphstore
   - packages/envoy/checks/graph-kinds
   - packages/envoy/internal/dispatch/graphcensus

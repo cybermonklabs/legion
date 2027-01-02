@@ -840,6 +840,7 @@ The six share one module, which pins their dependency versions, and one image; t
   `issues/lists` holds the routes that list issues, above `issues`.
   `issues/plans` holds the routes of an issue's role holders and parent approvals, beside `issues`: neither imports the other.
   `issues/nodes` holds most of the routes of an issue's nodes, references and decisions, beside `issues`: neither imports the other.
+  `issues/nodelist` holds the list of nodes, above `issues` and `issues/nodes`.
   `issues/results` holds the routes that record and read the results of an issue's checks, above `issues`.
   Some routes that join several subjects stand in `usecases` or in `api` itself.
   From the lowest to the highest the packages are `platform`, `access`, `github`, `search`, `graph`, `inbox`, `issues`, `asks`, `conversations`, `documents`, `legion`, `checks`, `delivery`, `going` and `usecases`.
@@ -1361,6 +1362,11 @@ The six share one module, which pins their dependency versions, and one image; t
   Dispatch waits for that read and for each store only up to a limit: after the read's, the fetch calls the listener, and after the store's, the readers that wait for it go on.
   A read that meets a stored answer close to its expiry answers from it at once and starts the next fetch: it does so once the rest of the answer's 5 seconds is no longer than twice the time the last refresh took, and never in their first half.
   A fetch ahead of expiry calls unless a newer stored answer has superseded the one it refreshes, and keeps the database clock of the read that started it.
+
+- `GET /api/v2/nodes` is the one read that lists nodes: by their addresses, of an issue, on a node or of a person.
+  It answers a node in the same form each way, and what one kind alone has stands in the object with that kind's name, so a new kind adds an object and changes no reader.
+  Each way leaves out what its reader may not see before it cuts a page, and counts in `total` only what is left.
+  By their addresses, `total` counts each address that was sent, and one that names nothing the reader may see is listed as gone.
 
 - `graph_nodes` and `graph_tuples` also hold each priority, step, plan, milestone and attestation, equal to its row in `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples`.
   Triggers of these four tables copy each write in its own transaction, because two builds write at once and only a trigger sees the writes of both.

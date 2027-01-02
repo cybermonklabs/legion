@@ -113,9 +113,12 @@ func (f *SightFixture) Calls(route core.ApiRouteForTest, of apitest.ProjectFixtu
 		if parsed, err := url.ParseQuery(query); err == nil {
 			for _, named := range parsed {
 				values = append(values, named...)
-				if route.Pattern == "/api/v1/references" || route.Pattern == "/api/v2/references" {
+				if slices.Contains([]string{"/api/v1/references", "/api/v2/references", "/api/v2/nodes"}, route.Pattern) {
 					for _, value := range named {
 						values = append(values, strings.TrimPrefix(value, "dispatch://"))
+						if route.Pattern == "/api/v2/nodes" {
+							values = append(values, value[strings.LastIndex(value, "/")+1:])
+						}
 					}
 				}
 			}
@@ -178,7 +181,15 @@ func (f *SightFixture) MissingCall(route core.ApiRouteForTest, call apitest.Sigh
 }
 
 func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.ProjectFixture) []string {
-	if set, held := f.valuesAt(of)[route.Method+" "+route.Pattern+" ?"]; held {
+	set, held := f.valuesAt(of)[route.Method+" "+route.Pattern+" ?"]
+	if route.Pattern == "/api/v2/nodes" {
+		ways := nodeListQueries(of)
+		if held {
+			ways = append(ways, set)
+		}
+		return ways
+	}
+	if held {
 		return []string{set}
 	}
 	now := time.Now().UTC().Truncate(time.Second)
@@ -233,6 +244,20 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 		return []string{"day=" + apitest.SightDesignGateDay}
 	}
 	return nil
+}
+
+func nodeListQueries(of apitest.ProjectFixture) []string {
+	address := "dispatch://" + of.Issue
+	queries := []string{
+		url.Values{"ref": {address, address + "/comment/" + of.Comment}}.Encode(),
+		url.Values{"on": {address}}.Encode(),
+		url.Values{"issue": {of.Issue}, "state": {graphstore.StateProposed}}.Encode(),
+		url.Values{"issue": {of.Issue}, "kind": {"decision"}, "view": {"spec-marks"}}.Encode(),
+	}
+	for _, kind := range []string{"constraint", "decision", "finding", "lens", "risk"} {
+		queries = append(queries, url.Values{"issue": {of.Issue}, "kind": {kind}}.Encode())
+	}
+	return queries
 }
 
 func (f *SightFixture) Serve(route core.ApiRouteForTest, call apitest.SightCall, login string) *httptest.ResponseRecorder {

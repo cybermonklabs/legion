@@ -179,7 +179,7 @@ A good first test sends one request for a hidden thing and one for a missing one
   `bazel test //packages/envoy/internal/dispatch/api/tests/routes:no_database_test` is then the quick look; an example that is missing shows only in the tests of step 3.
 
 - **A read that takes long ends with `503`.**
-  `Deadline` in its row gives it a bound of its own, as in `api/graph/route_api_v2_nodes+get.go`.
+  `Deadline` in its row gives it a bound of its own, as in `api/documents/route_api_v2_artifacts_{id}_versions_{number}+get.go`.
 
 - **A new filter or field does not reach every server at once.**
   The `dispatch` command and the plugins can talk to a server that is older than they are, and it refuses a filter that it does not know.

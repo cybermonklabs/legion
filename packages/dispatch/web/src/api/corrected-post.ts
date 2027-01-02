@@ -14,7 +14,7 @@ import type {
   MyRepliesResponse,
 } from "@legion/contracts";
 import type {
-  PageOfPersonNode,
+  NodeList as NodePage,
   PageOfVersion,
   ReferencedByRowsV2,
   SearchResultsV2,
@@ -124,7 +124,7 @@ const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
         ? markedThreadPage(answer, post)
         : undefined,
   people: (answer, post) =>
-    isPages<PageOfPersonNode>(answer)
+    isPages<NodePage>(answer)
       ? markedPages(answer, (page) => markedPersonPage(page, post))
       : undefined,
   "reference-targets": (answer, post) =>

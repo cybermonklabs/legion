@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	nodeops "github.com/sjawhar/envoy/dispatchops/nodes"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -394,6 +395,9 @@ func readStoredTexts(t *testing.T, answer any, path apitest.StoredTextPath) []ap
 			text, _ := value.(string)
 			if text == "" {
 				return
+			}
+			if reflect.TypeOf(path.Entry.Row) == reflect.TypeOf(nodeops.Block{}) {
+				text = core.BlockTextContent(text, true, "")
 			}
 			places = append(places, apitest.StoredTextPlace{
 				Text: text, Tree: tree(holder, path.TreeMember()), Mode: mode, Piece: isPiece(path, holder), Where: path.At(),
