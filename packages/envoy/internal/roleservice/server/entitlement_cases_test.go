@@ -68,7 +68,7 @@ func TestAPrivateProjectsMessageReachesOnlyASessionThatMaySeeTheProject(t *testi
 		comments := p.commentInEachProject(t)
 		for _, r := range readers {
 			r.getsItsOwn(t, comments)
-			require.NotZero(t, r.session.MailStatus().Mailboxes[r.id].CameLive, "the live copies of %s", r.id)
+			r.awaitMailbox(t, "to count a live copy", func(b nativeclient.MailboxStatus) bool { return b.CameLive > 0 })
 		}
 	})
 	t.Run("role-mail", func(t *testing.T) {
@@ -92,7 +92,10 @@ func TestAPrivateProjectsMessageReachesOnlyASessionThatMaySeeTheProject(t *testi
 			p.awaitStored(t, native.MailboxStream, native.SessionMailboxPrefix+r.id+".>", comments[len(comments)-1])
 			p.startReader(t, r)
 			r.getsItsOwn(t, comments)
-			require.Zero(t, r.session.MailStatus().Mailboxes[r.id].CameLive, "the live copies of %s", r.id)
+			box := r.awaitMailbox(t, "to count each missed copy", func(b nativeclient.MailboxStatus) bool {
+				return b.CameLive+b.CameByPage >= uint64(len(r.sees))
+			})
+			require.Zero(t, box.CameLive, "the live copies of %s", r.id)
 		}
 	})
 }
@@ -354,6 +357,14 @@ func (r *reader) getsItsOwn(t *testing.T, comments []said) {
 	if !slices.Equal(want, got) {
 		t.Errorf("%s got the comments of %q, want those of %q", r.id, got, want)
 	}
+}
+
+func (r *reader) awaitMailbox(t *testing.T, what string, holds func(nativeclient.MailboxStatus) bool) nativeclient.MailboxStatus {
+	t.Helper()
+	return testwait.Until(t, r.id+" "+what, func() (nativeclient.MailboxStatus, bool) {
+		box := r.session.MailStatus().Mailboxes[r.id]
+		return box, holds(box)
+	})
 }
 
 type readerHost struct {
