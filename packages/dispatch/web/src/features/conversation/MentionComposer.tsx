@@ -931,6 +931,7 @@ export function MentionComposer({
     onClose,
     outline: outline && { aimed: outline.target !== undefined, end: outline.end },
     replacement,
+    savedBody: edit?.body,
     sendingNow: outgoing.sendingNow,
     setConfirmingDiscard,
   });
@@ -1515,6 +1516,7 @@ export function MentionComposer({
           compact={compact}
           controls={controls}
           docked={docked}
+          editing={editing}
           inline={inline}
           kindSwitch={kindSwitch}
           optionLabelFields={optionLabelFields}
@@ -2036,6 +2038,7 @@ function ComposerControls({
   compact,
   controls,
   docked,
+  editing,
   inline,
   kindSwitch,
   optionLabelFields,
@@ -2059,6 +2062,7 @@ function ComposerControls({
   readonly compact: boolean;
   readonly controls: SharedControls;
   readonly docked: boolean;
+  readonly editing: boolean;
   readonly inline: boolean;
   readonly kindSwitch: ReactNode;
   readonly optionLabelFields: RefObject<Array<MentionFieldHandle | null>>;
@@ -2095,6 +2099,7 @@ function ComposerControls({
   const inHeldFoot = useInHeldFoot();
   const foot = (
     <ComposerFoot
+      cancel={editing ? closeOrAsk : undefined}
       compact={compact}
       docked={docked}
       footId={controls.footId}

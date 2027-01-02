@@ -830,6 +830,53 @@ describe("the boxes and the send (R9, R11)", () => {
     }
   });
 
+  test("Cancel beside Save leaves the comment's editor as Escape does: unchanged words close it, changed words ask to discard first, and the box at the foot has no Cancel", async () => {
+    const window = stubWindow(1440);
+    answerThreads();
+    const user = userEvent.setup();
+    const typed = "Words the reader takes back";
+    const record = () => entry(REMARK.comment.id) as HTMLElement;
+    const editor = () =>
+      within(record()).queryByRole<HTMLTextAreaElement>("textbox", { name: "Edit comment" });
+    const press = (name: string) => user.click(within(record()).getByRole("button", { name }));
+    const drawn = drawThreads(threadsAt(REMARK.comment.id));
+    try {
+      await waitFor(() => expect(box("foot")).toBeDefined());
+      expect(
+        within(box("foot") as HTMLElement).queryByRole("button", { name: "Cancel" }),
+        "the box at the foot"
+      ).toBeNull();
+
+      await press(CONTROL_LABELS.edit);
+      await waitFor(() => expect(editor()?.value).toBe(REMARK.comment.body));
+      await press("Cancel");
+      await waitFor(() => expect(editor()).toBeNull());
+      expect(within(record()).queryByText("Discard draft?")).toBeNull();
+
+      await press(CONTROL_LABELS.edit);
+      const unchanged = await waitFor(() => editor() as HTMLTextAreaElement);
+      act(() => unchanged.focus());
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(editor()).toBeNull());
+      expect(within(record()).queryByText("Discard draft?")).toBeNull();
+
+      await press(CONTROL_LABELS.edit);
+      const field = await waitFor(() => editor() as HTMLTextAreaElement);
+      await user.click(field);
+      await user.keyboard("{Control>}a{/Control}");
+      await user.paste(typed);
+      await press("Cancel");
+      expect(within(record()).getByText("Discard draft?")).toBeTruthy();
+      expect(editor()?.value).toBe(typed);
+      await press("Discard");
+      await waitFor(() => expect(editor()).toBeNull());
+      expect(record().textContent).not.toContain(typed);
+    } finally {
+      drawn.done();
+      window.restore();
+    }
+  });
+
   test("a thread edit's held comments read survives the viewer's edit event and keeps the saved body and edit mark", async () => {
     const window = stubWindow(1440);
     answerThreads();

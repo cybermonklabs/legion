@@ -157,6 +157,46 @@ for (const place of ["Inbox", "Threads tab"] as const) {
   });
 }
 
+for (const place of ["Inbox", "Threads tab"] as const) {
+  test(`in the ${place} at 390 px, by tap, Cancel leaves the pane's editor as Escape does: unchanged words close it, changed words ask to discard first, and the focus goes back to Edit @phone-only`, async ({
+    page,
+  }) => {
+    const seeded = await seed();
+    await page.setViewportSize({ height: 844, width: 390 });
+    if (place === "Inbox") await page.goto(INBOX);
+    const pane = await openPane(page, place, seeded);
+    const cancel = turn(pane, seeded.root).getByRole("button", { exact: true, name: "Cancel" });
+
+    await edit(pane, seeded.root).tap();
+    await expect(editor(page)).toHaveValue(ROOT);
+    const reach = await cancel.evaluate((button) =>
+      Math.max(
+        button.getBoundingClientRect().height,
+        Number.parseFloat(getComputedStyle(button, "::before").height) || 0
+      )
+    );
+    expect(reach, "the height Cancel takes under a finger").toBeGreaterThanOrEqual(44);
+    await cancel.tap();
+    await expect(editor(page)).toHaveCount(0);
+    await expect(turn(pane, seeded.root)).toContainText(ROOT);
+    await expect(edit(pane, seeded.root)).toBeFocused();
+
+    await edit(pane, seeded.root).tap();
+    await editor(page).fill(EDITED);
+    await cancel.tap();
+    const question = turn(pane, seeded.root)
+      .getByRole("alert")
+      .filter({ hasText: "Discard draft?" });
+    await expect(question).toBeVisible();
+    await expect(editor(page)).toHaveValue(EDITED);
+    await question.getByRole("button", { exact: true, name: "Discard" }).tap();
+    await expect(editor(page)).toHaveCount(0);
+    await expect(turn(pane, seeded.root)).toContainText(ROOT);
+    await expect(turn(pane, seeded.root)).not.toContainText(EDITED);
+    await expect(edit(pane, seeded.root)).toBeFocused();
+  });
+}
+
 test("the words typed in an open edit in the Inbox's pane are kept when the window narrows from 1024 to 1023 px and widens again", async ({
   page,
 }) => {
