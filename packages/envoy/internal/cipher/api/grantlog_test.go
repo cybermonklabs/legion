@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -753,8 +755,9 @@ func TestGrantLogHidesACredentialInAnAuditRowsFreeText(t *testing.T) {
 // invisible rune inside the token is \u200b, which the write does not delete. The grant log
 // answers a judged row whose raw answers hold a Stripe live key joined to DENY, whose errors
 // quote it after an escaped line break and split by an escaped U+200B, and whose reason holds an
-// OpenAI project key joined to a word, with no 8 bytes of either key and redacted true. The
-// control is a judged row of readable words joined and escaped the same way, answered as stored
+// OpenAI project key joined to a word, and a judged row whose reason holds an Authorization header
+// joined to DENY and whose raw answer a Cookie header joined to a host's name, with no 8 bytes of
+// any of those secrets and redacted true. The control is a judged row of readable words joined and escaped the same way, answered as stored
 // and false. The audit rows keep what was written. (The keys are fixtures.)
 func TestGrantLogHidesATokenADeletedLineBreakJoinedToAWord(t *testing.T) {
 	t.Parallel()
@@ -774,12 +777,14 @@ func TestGrantLogHidesATokenADeletedLineBreakJoinedToAWord(t *testing.T) {
 	joinedID := insert(`{"verdict":"deny","reason":"it quotes` + openAI + `","raw_answer":"DENY` + stripe + `","error":"` + quoted + `\"DENY\\n` + stripe + `\"",` +
 		`"calls":[{"key":"AUTO_TOKEN","verdict":"deny","raw_answer":"DENY` + stripe + `","error":"` + quoted + `\"DENY ` + stripe[:16] + `\\u200b` + stripe[16:] + `\""}]}`)
 	cleanID := insert(`{"verdict":"deny","reason":"the reason names no task","raw_answer":"DENYthe reason names no task","error":"` + quoted + `\"DENY\\nthe reason\\u200bnames no task\""}`)
+	bearer, cookie := credentialstest.SecretOf("a Bearer Authorization header"), credentialstest.SecretOf("a Cookie header")
+	headerID := insert(`{"verdict":"deny","reason":"DENYAuthorization: Bearer ` + bearer + `","raw_answer":"Host: app.exampleCookie: ` + cookie + `"}`)
 
 	status, body := ts.grantLog(t, reviewToken, grantLogPeriod{since: at.Add(-time.Hour), until: at.Add(time.Hour)}.params())
 	if status != http.StatusOK {
 		t.Fatalf("GET /v1/grant-log = %d %s, want 200", status, body)
 	}
-	for name, key := range map[string]string{"the Stripe key": stripe, "the OpenAI key": openAI} {
+	for name, key := range map[string]string{"the Stripe key": stripe, "the OpenAI key": openAI, "the Bearer token": bearer, "the cookie": cookie} {
 		for i := 0; i+8 <= len(key); i++ {
 			if strings.Contains(string(body), key[i:i+8]) {
 				t.Errorf("the grant log answers %q of %s: %s", key[i:i+8], name, body)
@@ -801,7 +806,7 @@ func TestGrantLogHidesATokenADeletedLineBreakJoinedToAWord(t *testing.T) {
 		}
 		events[id] = event
 	}
-	for id, want := range map[int64]bool{joinedID: true, cleanID: false} {
+	for id, want := range map[int64]bool{joinedID: true, headerID: true, cleanID: false} {
 		var redacted *bool
 		if err := json.Unmarshal(events[id]["redacted"], &redacted); err != nil || redacted == nil || *redacted != want {
 			t.Errorf("event %d's redacted = %s, want %t", id, events[id]["redacted"], want)
@@ -842,5 +847,90 @@ func TestGrantLogHidesATokenADeletedLineBreakJoinedToAWord(t *testing.T) {
 	}
 	if kept != "DENY"+stripe {
 		t.Errorf("the joined row's raw_answer = %q, want it as written", kept)
+	}
+}
+
+// TestGrantLogAnswersARowTheJudgeWroteAsStored: the judge writes each text through
+// requests.SanitizeRedacted, whose last read of the cleaned text is the grant log's own, so a row
+// of such texts holds no piece of a key in the database and the grant log answers it as stored,
+// with redacted false. The texts hold a Stripe live key on the line after DENY with an invisible
+// rune (U+200B) inside its prefix sk_, in the model's answer, in its reason and in the errors of a
+// check and of a state read; an error that quotes an answer of escaped JSON with that key in it,
+// escapes and all, once more; and a Tailscale key with U+200B after its first characters, where
+// the piece before the rune is a whole token of its known form (tskey-). The control is the
+// database read of the same row, which must find the rows as the write left them. (The keys are
+// fixtures.)
+func TestGrantLogAnswersARowTheJudgeWroteAsStored(t *testing.T) {
+	t.Parallel()
+	ts, reviewToken, _ := newGrantLogServer(t)
+	stripe, tailscale := credentialstest.SecretOf("a Stripe live key"), credentialstest.SecretOf("a Tailscale auth key")
+	split := stripe[:3] + "\u200b" + stripe[3:]
+	answer := func(text string) string { return requests.SanitizeRedacted(text, requests.JudgeAnswerRunes) }
+	detail, err := json.Marshal(map[string]any{
+		"verdict":    "deny",
+		"reason":     requests.SanitizeRedacted("it quotes\n"+split, record.MaxReasonRunes),
+		"raw_answer": answer("DENY\n" + split),
+		"error": answer("the model run ended in malformed: invalid character: " +
+			strconv.Quote(`{"reason":"DENY\n`+stripe[:3]+`\u200b`+stripe[3:])),
+		"not_pending": answer("the request's state could not be read: the store answered\n" + split),
+		"checks":      []map[string]any{{"check": "policy", "passed": false, "detail": answer("the policy could not be re-read: the store answered\n" + split)}},
+		"calls":       []map[string]any{{"key": "AUTO_TOKEN", "verdict": "deny", "raw_answer": answer("DENY " + tailscale[:14] + "\u200b" + tailscale[14:])}},
+	})
+	if err != nil {
+		t.Fatalf("encode the row: %v", err)
+	}
+	at := time.Now().Add(-10 * 24 * time.Hour).UTC().Truncate(time.Second)
+	var id int64
+	if err := ts.Store.Pool.QueryRow(t.Context(),
+		`insert into audit (at, kind, actor, detail) values ($1, 'request.judged', 'broker', $2::jsonb) returning id`, at, string(detail)).Scan(&id); err != nil {
+		t.Fatalf("insert a judged row: %v", err)
+	}
+	var stored string
+	if err := ts.Store.Pool.QueryRow(t.Context(), `select detail::text from audit where id = $1`, id).Scan(&stored); err != nil {
+		t.Fatalf("read the row: %v", err)
+	}
+	status, body := ts.grantLog(t, reviewToken, grantLogPeriod{since: at.Add(-time.Hour), until: at.Add(time.Hour)}.params())
+	if status != http.StatusOK {
+		t.Fatalf("GET /v1/grant-log = %d %s, want 200", status, body)
+	}
+	for what, text := range map[string]string{"the stored row": stored, "the grant log": string(body)} {
+		for name, key := range map[string]string{"the Stripe key": stripe, "the Tailscale key": tailscale} {
+			for i := 0; i+8 <= len(key); i++ {
+				if strings.Contains(text, key[i:i+8]) {
+					t.Errorf("%s holds %q of %s: %s", what, key[i:i+8], name, text)
+					break
+				}
+			}
+		}
+	}
+	if marks := strings.Count(stored, "[redacted]"); marks < 6 {
+		t.Errorf("the stored row holds %d [redacted], want one in each of the 6 places a key was: %s", marks, stored)
+	}
+	var page struct {
+		Events []struct {
+			ID       int64           `json:"id"`
+			Raw      json.RawMessage `json:"raw"`
+			Redacted *bool           `json:"redacted"`
+		} `json:"events"`
+	}
+	if err := json.Unmarshal(body, &page); err != nil {
+		t.Fatalf("decode the grant log: %v", err)
+	}
+	var want bytes.Buffer
+	if err := json.Compact(&want, []byte(stored)); err != nil {
+		t.Fatalf("compact the row: %v", err)
+	}
+	found := false
+	for _, event := range page.Events {
+		if event.ID != id {
+			continue
+		}
+		found = true
+		if event.Redacted == nil || *event.Redacted || string(event.Raw) != want.String() {
+			t.Errorf("the grant log answers the row as %s with redacted %v; want it as stored, %s, and false", event.Raw, event.Redacted, want.String())
+		}
+	}
+	if !found {
+		t.Fatalf("the grant log answers no event %d: %s", id, body)
 	}
 }

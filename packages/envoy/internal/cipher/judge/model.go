@@ -165,17 +165,25 @@ func (m Model) Ask(ctx context.Context, data Data) (Verdict, agentloop.Usage, st
 		return Verdict{Word: Deny}, result.Usage, requests.SanitizeRedacted(result.Text, maxRawAnswer),
 			fmt.Errorf("the model run ended in %s: %s", result.Fault, result.Detail)
 	}
+	verdict, raw, err := verdictOf(result.Value)
+	return verdict, result.Usage, raw, err
+}
+
+// verdictOf is the verdict and the reason in value, the model's final answer, each text redacted
+// (requests.SanitizeRedacted); or, for an answer that is not an object of a verdict the judge
+// knows, a deny, the answer as the judge's row holds it, and an error that says why.
+func verdictOf(value json.RawMessage) (Verdict, string, error) {
 	var answer struct {
 		Verdict string `json:"verdict"`
 		Reason  string `json:"reason"`
 	}
-	if err := json.Unmarshal(result.Value, &answer); err != nil {
-		return Verdict{Word: Deny}, result.Usage, requests.SanitizeRedacted(string(result.Value), maxRawAnswer),
+	if err := json.Unmarshal(value, &answer); err != nil {
+		return Verdict{Word: Deny}, requests.SanitizeRedacted(string(value), maxRawAnswer),
 			fmt.Errorf("the model's answer could not be read: %w", err)
 	}
 	if answer.Verdict != Grant && answer.Verdict != Deny {
-		return Verdict{Word: Deny}, result.Usage, requests.SanitizeRedacted(string(result.Value), maxRawAnswer),
+		return Verdict{Word: Deny}, requests.SanitizeRedacted(string(value), maxRawAnswer),
 			fmt.Errorf("the model answered the verdict %q, which is neither grant nor deny", record.ClampRunes(answer.Verdict, 20))
 	}
-	return Verdict{Word: answer.Verdict, Reason: requests.SanitizeRedacted(answer.Reason, maxReasonRunes)}, result.Usage, "", nil
+	return Verdict{Word: answer.Verdict, Reason: requests.SanitizeRedacted(answer.Reason, maxReasonRunes)}, "", nil
 }

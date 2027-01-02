@@ -433,6 +433,47 @@ func TestJoinedSpansFindsATokenAWordRunsInto(t *testing.T) {
 	}
 }
 
+// TestJoinedSpansFindsANamedSecretAWordRunsInto: the same deletion joins a whole line that names
+// its secret, such as a header (Authorization: Bearer …, Cookie: …) or an assignment, to the word
+// before it, where a rule that starts the name at a word boundary of its own no longer finds it.
+// For each shape of credentialstest whose text starts with a letter or a digit and whose secrets
+// Spans finds in that text, Spans and JoinedSpans together find each secret whole after DENY, so a
+// rule that starts its match another way fails here with the shape named. The control: Spans
+// alone misses the token of a Bearer Authorization header after DENY, as the header's rule starts
+// its name at a word boundary, so the test can fail.
+func TestJoinedSpansFindsANamedSecretAWordRunsInto(t *testing.T) {
+	t.Parallel()
+	const word = "DENY"
+	coversEach := func(spans [][]int, text string, secrets []string) bool {
+		for _, secret := range secrets {
+			at := strings.Index(text, secret)
+			if at < 0 || !spansCover(spans, at, at+len(secret)) {
+				return false
+			}
+		}
+		return true
+	}
+	read := 0
+	for _, shape := range credentialstest.Shapes() {
+		if !isLetterOrDigit(shape.Text[0]) || !coversEach(Spans(shape.Text), shape.Text, shape.Secrets) {
+			continue
+		}
+		read++
+		joined := word + shape.Text
+		if found := append(Spans(joined), JoinedSpans(joined)...); !coversEach(found, joined, shape.Secrets) {
+			t.Errorf("Spans and JoinedSpans = %v in %s after %s (%q), want each secret whole", found, shape.Name, word, joined)
+		}
+	}
+	if read < 20 {
+		t.Fatalf("%d shapes of credentialstest have a text that starts with a letter or a digit and whose secrets Spans finds; the test reads too few", read)
+	}
+	bearer := credentialstest.SecretOf("a Bearer Authorization header")
+	joined := word + "Authorization: Bearer " + bearer
+	if spansCover(Spans(joined), len(joined)-len(bearer), len(joined)) {
+		t.Errorf("the control: Spans finds the token of a Bearer Authorization header after %s, so the test cannot fail for it", word)
+	}
+}
+
 func isLetterOrDigit(b byte) bool {
 	return b >= '0' && b <= '9' || b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z'
 }
