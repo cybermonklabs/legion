@@ -751,8 +751,9 @@ func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog
 
 func (s *Service) readBlocks(live *crdt.Doc, tree *pmdoc.Node) (blocks []roomBlock) {
 	reader := roomRendering{paths: &renderPathCounts{}}
+	fragment := live.GetXmlFragment(fragmentName)
 	live.View(func(view *crdt.ApplyView) {
-		blocks = appendChildBlocks(nil, view, live.GetXmlFragment(fragmentName))
+		blocks = appendChildBlocks(nil, view, fragment)
 		reader.scratch.hold(tree, len(blocks))
 		for index := range blocks {
 			reader.readShown(view, blocks, index)
