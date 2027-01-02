@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/yuin/goldmark/ast"
@@ -277,7 +276,7 @@ func taskCheckboxText(value string, offset int) bool {
 }
 
 func checkboxTab(before string) bool {
-	return columnOf(utf16.Encode([]rune(before)))%4 == 3
+	return columnOf(text.Encode16(before))%4 == 3
 }
 
 func closesTypedBlock(line, prefix string) bool {
