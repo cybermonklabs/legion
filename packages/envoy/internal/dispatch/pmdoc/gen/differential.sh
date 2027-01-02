@@ -5,7 +5,7 @@ gen=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 pmdoc=$(dirname "$gen")
 base="" base_given=0 head="" out="" no_base=0
 base_build="" base_build_given=0 head_test="" head_test_given=0 built=0
-base_editor="" head_editor="" generated=0 only_new_texts=0 at_main=""
+base_editor="" head_editor="" head_writer="" generated=0 only_new_texts=0 at_main=""
 corpora=() seed_of=() judge=()
 while [ $# -gt 0 ]; do
   case $1 in
@@ -15,6 +15,7 @@ while [ $# -gt 0 ]; do
     --head-test) head_test=$2; head_test_given=1; shift 2 ;;
     --base-editor) base_editor=$2; shift 2 ;;
     --head-editor) head_editor=$2; shift 2 ;;
+    --head-writer) head_writer=$2; shift 2 ;;
     --corpus) corpora+=("$2"); shift 2 ;;
     --generated) generated=$2; shift 2 ;;
     --seed-of) seed_of+=(--seed-of "$2"); shift 2 ;;
@@ -80,9 +81,7 @@ fi
 if [ "$built" = 0 ]; then
   repo=$(git -C "$gen" rev-parse --show-toplevel)
 fi
-sides=(base head)
 if [ "$no_base" = 1 ]; then
-  sides=(head)
   echo "differential.sh: no base: the head alone is read and judged" >&2
 fi
 out=${out:-$(mktemp -d)}
@@ -119,7 +118,11 @@ bundleBase() {
   bash "$gen/editor-build.sh" "$root" "$1"
 }
 
-if [ -n "$head_editor" ]; then head_reads=$head_editor/gen/editor.js; else head_reads=$gen/differential.ts; fi
+if [ -z "$head_editor" ]; then
+  head_editor=$out/head-editor
+  bash "$gen/editor-build.sh" "$(cd "$pmdoc/../../../../.." && pwd)" "$head_editor"
+fi
+head_writer=${head_writer:-$head_editor/gen/writer.js}
 if [ "$no_base" = 0 ] && [ -z "$base_editor" ]; then
   base_editor=$out/base-editor
   bundleBase "$base_editor"
@@ -174,31 +177,64 @@ serverRead() {
     { tail -n 20 "$4/server.log" >&2; return 1; }
 }
 
-for side in "${sides[@]}"; do mkdir -p "$out/$side"; done
-pids=()
-editorRead "$head_reads" "$corpus" "$out/head/shown.jsonl" md --read-only &
-pids+=($!)
-editorRead "$head_reads" "$corpus" "$out/head/editor.jsonl" md
-waitAll "${pids[@]}"
-pids=()
-for side in "${sides[@]}"; do
-  serverRead "$out/$side.test" "$corpus" "$out/head/editor.jsonl" "$out/$side" &
-  pids+=($!)
-done
-waitAll "${pids[@]}"
-editorRead "$head_reads" "$out/head/server.jsonl" "$out/head/back.jsonl" render
+editorReads() {
+  local editor=$1 texts=$2 into=$3
+  mkdir -p "$into"
+  editorRead "$editor/gen/editor.js" "$texts" "$into/shown.jsonl" md --read-only &
+  local pids=($!)
+  editorRead "$editor/gen/editor.js" "$texts" "$into/editor.jsonl" md
+  waitAll "${pids[@]}"
+}
 
-if [ "$no_base" = 1 ]; then
-  judge+=(--no-base)
-else
-  again=$out/base-read
-  mkdir -p "$again"
-  bun "$gen/judge.ts" --faults "$out" > "$again/corpus.jsonl"
-  if [ -s "$again/corpus.jsonl" ]; then
-    editorRead "$base_editor/gen/editor.js" "$again/corpus.jsonl" "$again/shown.jsonl" md --read-only
-    editorRead "$base_editor/gen/editor.js" "$again/corpus.jsonl" "$again/editor.jsonl" md
-    serverRead "$out/base.test" "$again/corpus.jsonl" "$again/editor.jsonl" "$again"
-    editorRead "$base_editor/gen/editor.js" "$again/server.jsonl" "$again/back.jsonl" render
+bothWrite() {
+  local editor=$1 writer=$2 server=$3 texts=$4 into=$5
+  bun "$gen/editor-writes.ts" "$editor/schema/blocks.json" "$writer" "$into/editor.jsonl" "$into/written.jsonl" &
+  local pids=($!)
+  serverRead "$server" "$texts" "$into/editor.jsonl" "$into"
+  waitAll "${pids[@]}"
+  editorRead "$editor/gen/editor.js" "$into/server.jsonl" "$into/back.jsonl" render &
+  pids=($!)
+  mkdir -p "$into/written"
+  bun "$gen/judge.ts" --written "$into" > "$into/written/corpus.jsonl"
+  editorRead "$editor/gen/editor.js" "$into/written/corpus.jsonl" "$into/written/editor.jsonl" md
+  serverRead "$server" "$into/written/corpus.jsonl" "$into/written/editor.jsonl" "$into/written"
+  waitAll "${pids[@]}"
+}
+
+compareTexts() {
+  local texts=$1 at=$2 again=$2/base-read pids=()
+  editorReads "$head_editor" "$texts" "$at/head"
+  if [ "$no_base" = 0 ]; then
+    mkdir -p "$at/base"
+    serverRead "$out/base.test" "$texts" "$at/head/editor.jsonl" "$at/base" &
+    pids+=($!)
   fi
-fi
-bun "$gen/judge.ts" "${judge[@]}" "$out"
+  bothWrite "$head_editor" "$head_writer" "$out/head.test" "$texts" "$at/head"
+  waitAll "${pids[@]}"
+  if [ "$no_base" = 0 ]; then
+    mkdir -p "$again"
+    bun "$gen/judge.ts" --faults "$at" > "$again/corpus.jsonl"
+    if [ -s "$again/corpus.jsonl" ]; then
+      editorReads "$base_editor" "$again/corpus.jsonl" "$again"
+      bothWrite "$base_editor" "$base_editor/gen/writer.js" "$out/base.test" "$again/corpus.jsonl" "$again"
+    fi
+  fi
+  status=0
+  bun "$gen/judge.ts" "${judge[@]}" "$at" > "$at/said" || status=$?
+  [ "$status" -le 1 ] && [ -s "$at/said" ] || exit 2
+}
+
+if [ "$no_base" = 1 ]; then judge+=(--no-base); fi
+compareTexts "$corpus" "$out"
+cat "$out/said"
+[ "$status" = 1 ] || exit 0
+rm -rf "$out/shorter"
+for round in 0 1 2 3; do
+  shorter=$out/shorter/$round
+  mkdir -p "$shorter"
+  bun "$gen/shorten.ts" "$out" > "$shorter/corpus.jsonl"
+  [ -s "$shorter/corpus.jsonl" ] || exit 1
+  compareTexts "$shorter/corpus.jsonl" "$shorter"
+done
+bun "$gen/shorten.ts" "$out"
+exit 1

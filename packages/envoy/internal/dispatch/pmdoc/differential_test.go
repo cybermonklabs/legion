@@ -197,7 +197,10 @@ func TestDifferentialDump(t *testing.T) {
 	writer := bufio.NewWriterSize(out, 1<<20)
 	defer writer.Flush()
 	for {
-		var source struct{ ID, MD string }
+		var source struct {
+			ID, MD string
+			Doc    json.RawMessage
+		}
 		if !sources.next(t, &source) {
 			break
 		}
@@ -209,11 +212,7 @@ func TestDifferentialDump(t *testing.T) {
 			t.Fatalf("the engine's readings do not follow the corpus at %q", source.ID)
 		}
 		dump := diffDump{ID: source.ID}
-		SetBlockIDGenerator(counterBlockIDs())
-		if err := diffStep(&dump, "parse", func() error { _, err := Parse(source.MD); return err }); err != nil {
-			dump.Parse = err.Error()
-		}
-		stored, err := diffStore(&dump, "write", source.MD)
+		stored, err := diffSource(&dump, source.MD, source.Doc)
 		if err != nil {
 			dump.Write = err.Error()
 			dump.RefusesOwnText = errors.Is(err, ErrMisreadRendering) || errors.Is(err, ErrRenderingRefused)
@@ -227,7 +226,7 @@ func TestDifferentialDump(t *testing.T) {
 			}
 			diffRender(&dump, written)
 		}
-		if diffDisplayRead != nil {
+		if diffDisplayRead != nil && source.Doc == nil {
 			var latest, version *Node
 			SetBlockIDGenerator(counterBlockIDs())
 			if err := diffStep(&dump, "display", func() error { latest, version = diffDisplayRead(source.MD); return nil }); err == nil {
@@ -241,6 +240,17 @@ func TestDifferentialDump(t *testing.T) {
 		}
 		writer.Write(append(line, '\n'))
 	}
+}
+
+func diffSource(dump *diffDump, markdown string, doc json.RawMessage) (*Node, error) {
+	if doc != nil {
+		return FromJSON(doc)
+	}
+	SetBlockIDGenerator(counterBlockIDs())
+	if err := diffStep(dump, "parse", func() error { _, err := Parse(markdown); return err }); err != nil {
+		dump.Parse = err.Error()
+	}
+	return diffStore(dump, "write", markdown)
 }
 
 func diffStore(dump *diffDump, name, markdown string) (stored *Node, err error) {

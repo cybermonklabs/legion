@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type DocumentNode, judge, type Side, summarize, verdicts } from "./judge.ts";
+import { type DocumentNode, judge, type Side, summarize, verdicts, type Written } from "./judge.ts";
 
 const text = (words: string, ...marks: string[]): DocumentNode => ({
   type: "text",
@@ -36,6 +36,13 @@ const table = (...rows: DocumentNode[][]): DocumentNode => ({
 const read = doc(paragraph(text("a")));
 const other = doc(paragraph(text("b")));
 
+const wrote = (tree: DocumentNode, changed: Partial<Written> = {}): Written => ({
+  text: "a\n",
+  stored: tree,
+  editor: { pm: tree },
+  ...changed,
+});
+
 function side(tree: DocumentNode = read, changed: Partial<Side> = {}): Side {
   return {
     id: "one",
@@ -49,6 +56,7 @@ function side(tree: DocumentNode = read, changed: Partial<Side> = {}): Side {
     text: "a\n",
     textStored: tree,
     textEditor: { pm: tree },
+    written: wrote(tree),
     display: tree,
     version: tree,
     panics: [],
@@ -100,7 +108,32 @@ const faults: { fault: string; of: Side; kinds: string[] }[] = [
   {
     fault: "a text of the server's with another spacing of a list",
     of: side(doc(list(true)), { textStored: doc(list(false)) }),
-    kinds: ["spacing"],
+    kinds: ["server's spacing"],
+  },
+  {
+    fault: "a text of the editor's that the server reads as another document",
+    of: side(read, { written: wrote(read, { stored: other }) }),
+    kinds: ["editor's text"],
+  },
+  {
+    fault: "a text of the editor's that the editor reads as another document",
+    of: side(read, { written: wrote(read, { editor: { pm: other } }) }),
+    kinds: ["editor's text"],
+  },
+  {
+    fault: "a text of the editor's that the server refuses",
+    of: side(read, { written: wrote(read, { stored: null }) }),
+    kinds: ["refused for the editor's text"],
+  },
+  {
+    fault: "a document that the editor cannot write",
+    of: side(read, { written: wrote(read, { text: null, stored: null, editor: null }) }),
+    kinds: ["no text from the editor"],
+  },
+  {
+    fault: "a text of the editor's with another spacing of a list",
+    of: side(doc(list(true)), { written: wrote(doc(list(false))) }),
+    kinds: ["editor's spacing"],
   },
   {
     fault: "a text that the server refuses for its own text of it",
@@ -376,6 +409,11 @@ describe("the command line", () => {
       write(`${path}/editor.jsonl`, ids, (id) => ({ md: reading(id) }));
       write(`${path}/shown.jsonl`, ids, (id) => ({ md_readonly: reading(id) }));
       write(`${path}/back.jsonl`, ids, () => ({ render: right }));
+      write(`${path}/written.jsonl`, ids, (key) => ({ text: wrote?.[key] ?? "a\n" }));
+      mkdirSync(join(at, path, "written"));
+      const again = ids.filter((key) => wrote?.[key]);
+      write(`${path}/written/editor.jsonl`, again, () => ({ md: wrong }));
+      write(`${path}/written/server.jsonl`, again, () => ({ stored: other, render: null }));
       write(`${path}/server.jsonl`, ids, () => ({
         stored: read,
         render: "a\n",

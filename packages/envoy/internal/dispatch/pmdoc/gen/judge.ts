@@ -21,9 +21,16 @@ export interface Reading {
   err?: string;
 }
 
+export interface Written {
+  text: string | null;
+  stored: DocumentNode | null;
+  editor: Reading | null;
+}
+
 export interface Side {
   id: string;
   md: string;
+  doc?: DocumentNode;
   editor: Reading | null;
   shown: Reading | null;
   stored: DocumentNode | null;
@@ -33,6 +40,7 @@ export interface Side {
   text: string | null;
   textStored: DocumentNode | null;
   textEditor: Reading | null;
+  written: Written | null;
   display: DocumentNode | null;
   version: DocumentNode | null;
   panics: string[];
@@ -133,6 +141,22 @@ function pictureLinks(node: DocumentNode): string[] {
   return [...own, ...(node.content ?? []).flatMap(pictureLinks)];
 }
 
+function readBack(
+  read: DocumentNode,
+  writer: "server" | "editor",
+  back: (DocumentNode | null | undefined)[]
+): string[] {
+  if (!back.every((document) => same(read, document, words))) return [`${writer}'s text`];
+  if (!back.every((document) => same(read, document, stored))) return [`${writer}'s spacing`];
+  return [];
+}
+
+function readBackFromEditor(read: DocumentNode, { text, stored, editor }: Written): string[] {
+  if (text === null) return ["no text from the editor"];
+  if (!stored) return ["refused for the editor's text"];
+  return readBack(read, "editor", [stored, editor?.pm]);
+}
+
 export function judge(side: Side): string[] {
   const kinds: string[] = [];
   const read = side.editor?.pm;
@@ -143,9 +167,9 @@ export function judge(side: Side): string[] {
       if (pictureLinks(read).some((link, index) => kept[index] !== link)) {
         kinds.push("picture's link");
       }
-      const back = [side.textStored, side.textEditor?.pm];
-      if (!back.every((document) => same(read, document, words))) kinds.push("server's text");
-      else if (!back.every((document) => same(read, document, stored))) kinds.push("spacing");
+      const held = (side.doc && side.textStored) ?? read;
+      kinds.push(...readBack(held, "server", [side.textStored, side.textEditor?.pm]));
+      if (side.written) kinds.push(...readBackFromEditor(held, side.written));
       if (side.version && !same(read, side.version, exact)) kinds.push("version");
     }
     if (side.display && side.shown?.pm && !same(side.shown.pm, side.display, exact)) {
@@ -172,8 +196,13 @@ function counted(count: number): string {
   return count === 1 ? "1 text" : `${count} texts`;
 }
 
+function printed({ md, doc }: Side): string {
+  return JSON.stringify(doc ?? md);
+}
+
 function shorter(a: Side, b: Side): boolean {
-  return a.md.length === b.md.length ? a.md < b.md : a.md.length < b.md.length;
+  const [one, other] = [printed(a), printed(b)];
+  return one.length === other.length ? one < other : one.length < other.length;
 }
 
 export function summarize(
@@ -212,7 +241,7 @@ export function summarize(
   const report = [`judged ${counted(texts)}, of which the server stores ${storedTexts}`];
   for (const [name, { count, shortest }] of [...groups].sort(([a], [b]) => (a < b ? -1 : 1))) {
     report.push(
-      `${name}: ${counted(count)}, the shortest ${JSON.stringify(shortest.md)} (${shortest.id})`
+      `${name}: ${counted(count)}, the shortest ${printed(shortest)} (${shortest.id})`
     );
   }
   report.push(
@@ -226,6 +255,7 @@ export function summarize(
 interface Text {
   id: string;
   md: string;
+  doc?: DocumentNode;
 }
 
 interface ServerLine {
@@ -256,11 +286,12 @@ function following<T extends { id: string }>(path: string): (id: string) => T {
 
 function serverOf(directory: string): (text: Text) => Side {
   const server = following<ServerLine>(join(directory, "server.jsonl"));
-  return ({ id, md }) => {
+  return ({ id, md, doc }) => {
     const said = server(id);
     return {
       id,
       md,
+      doc,
       editor: null,
       shown: null,
       stored: said.stored ?? null,
@@ -270,10 +301,41 @@ function serverOf(directory: string): (text: Text) => Side {
       text: said.render,
       textStored: said.render_stored ?? null,
       textEditor: null,
+      written: null,
       display: said.display ?? null,
       version: said.display_version ?? null,
       panics: said.panics ?? [],
     };
+  };
+}
+
+interface WrittenLine {
+  id: string;
+  text: string | null;
+}
+
+function isReadAgain({ text }: WrittenLine, { stored, text: serverText }: Side): boolean {
+  return stored !== null && text !== null && text !== serverText;
+}
+
+function* writtenTexts(directory: string): Generator<Text> {
+  const server = serverOf(directory);
+  for (const line of records<WrittenLine>(join(directory, "written.jsonl"))) {
+    if (isReadAgain(line, server({ id: line.id, md: "" }))) yield { id: line.id, md: line.text ?? "" };
+  }
+}
+
+function writtenOf(directory: string): (side: Side) => Written {
+  const wrote = following<WrittenLine>(join(directory, "written.jsonl"));
+  const again = join(directory, "written");
+  const server = following<ServerLine>(join(again, "server.jsonl"));
+  const editor = following<{ id: string; md: Reading }>(join(again, "editor.jsonl"));
+  return (side) => {
+    const line = wrote(side.id);
+    if (!isReadAgain(line, side)) {
+      return { text: line.text, stored: side.textStored, editor: side.textEditor };
+    }
+    return { text: line.text, stored: server(side.id).stored ?? null, editor: editor(side.id).md };
   };
 }
 
@@ -282,12 +344,16 @@ function bothOf(directory: string): (text: Text) => Side {
   const editor = following<{ id: string; md: Reading }>(join(directory, "editor.jsonl"));
   const shown = following<{ id: string; md_readonly: Reading }>(join(directory, "shown.jsonl"));
   const back = following<{ id: string; render: Reading | null }>(join(directory, "back.jsonl"));
-  return (text) => ({
-    ...server(text),
-    editor: editor(text.id).md,
-    shown: shown(text.id).md_readonly,
-    textEditor: back(text.id).render,
-  });
+  const written = writtenOf(directory);
+  return (text) => {
+    const side = {
+      ...server(text),
+      editor: editor(text.id).md,
+      shown: shown(text.id).md_readonly,
+      textEditor: back(text.id).render,
+    };
+    return { ...side, written: written(side) };
+  };
 }
 
 function* pairsIn(directory: string, withBase: boolean): Generator<Pair> {
@@ -310,12 +376,13 @@ function* pairsIn(directory: string, withBase: boolean): Generator<Pair> {
 
 if (import.meta.main) {
   const usage =
-    "usage: bun judge.ts [--no-base [--fail-on-main] | --faults] <directory of differential.sh>";
+    "usage: bun judge.ts [--no-base [--fail-on-main] | --faults | --written] <directory of differential.sh>";
   const { positionals, values } = parseScriptArgs(usage, {
     options: {
       "no-base": { type: "boolean", default: false },
       "fail-on-main": { type: "boolean", default: false },
       faults: { type: "boolean", default: false },
+      written: { type: "boolean", default: false },
     },
     allowPositionals: true,
   });
@@ -324,14 +391,16 @@ if (import.meta.main) {
     console.error(usage);
     process.exit(2);
   }
-  const pairs = pairsIn(directory, !values["no-base"] && !values.faults);
-  if (values.faults) {
-    for (const { head } of pairs) {
-      if (judge(head).length > 0) console.log(JSON.stringify({ id: head.id, md: head.md }));
+  if (values.written) {
+    for (const text of writtenTexts(directory)) console.log(JSON.stringify(text));
+  } else if (values.faults) {
+    for (const { head } of pairsIn(directory, false)) {
+      const { id, md, doc } = head;
+      if (judge(head).length > 0) console.log(JSON.stringify({ id, md, doc }));
     }
   } else {
     const report = openSync(join(directory, "report.jsonl"), "w");
-    const { lines: summary, failed } = summarize(pairs, {
+    const { lines: summary, failed } = summarize(pairsIn(directory, !values["no-base"]), {
       failOnFound: values["fail-on-main"],
       found: (verdict, pair) => writeSync(report, `${JSON.stringify({ ...verdict, ...pair })}\n`),
     });

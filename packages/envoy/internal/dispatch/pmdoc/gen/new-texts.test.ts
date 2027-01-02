@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { markdownForms } from "../../../../../proof-editor/scripts/markdown-forms.ts";
 import { newTexts, seedOf } from "./new-texts.ts";
 
 const corpus = [
@@ -21,7 +22,7 @@ describe("the new texts", () => {
 
   test("have an id each, and hold changed texts of the corpus", () => {
     expect(new Set(drawn.map(({ id }) => id)).size).toBe(400);
-    expect(drawn.filter(({ id }) => id.startsWith("corpus:"))).toHaveLength(160);
+    expect(drawn.filter(({ id }) => id.startsWith("corpus:"))).toHaveLength(116);
   });
 
   test("have mixed texts of many lengths in one run", () => {
@@ -29,6 +30,13 @@ describe("the new texts", () => {
       .filter(({ id }) => id.startsWith("mixed:"))
       .map(({ md }) => md.split("\n").length);
     expect(new Set(lengths).size).toBeGreaterThan(10);
+  });
+
+  test("hold each form of a known cause, and documents that no text gives", () => {
+    for (const form of Object.keys(markdownForms)) {
+      expect(drawn.some(({ id }) => id.startsWith(`form, ${form}:`))).toBe(true);
+    }
+    expect(drawn.filter(({ doc }) => doc)).toHaveLength(56);
   });
 
   test("put an emoji of two code units beside a mark", () => {
