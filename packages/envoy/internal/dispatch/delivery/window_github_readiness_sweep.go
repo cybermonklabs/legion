@@ -869,7 +869,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := lockHeadLinkReadOf(ctx, tx, repo.full, p.Number); err != nil {
+	if err := shareHeadLinkReadOf(ctx, tx, repo.full, p.Number); err != nil {
 		return false, err
 	}
 	recent, err := recentReadinessChecks(ctx, tx, repo.full, o)

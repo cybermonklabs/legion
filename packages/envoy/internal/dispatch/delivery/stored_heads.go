@@ -415,6 +415,10 @@ func lockHeadLinkReadOf(ctx context.Context, tx pgx.Tx, repo string, number int)
 	return store.LockAdvisory(ctx, tx, store.PullRequestHeadLockOf(repo, number))
 }
 
+func shareHeadLinkReadOf(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	return store.LockAdvisoryShared(ctx, tx, store.PullRequestHeadLockOf(repo, number))
+}
+
 func lockObservedPullHead(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
 	return LockPullRequestHeadWrites(ctx, tx, []report.ResultPullRequest{{
 		Repository: head.Repo, Number: head.Number, RepositoryID: head.PullRepositoryID, PullID: head.PullRequestID,
