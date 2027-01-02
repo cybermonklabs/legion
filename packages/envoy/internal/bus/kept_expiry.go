@@ -368,6 +368,8 @@ func (n KeptCopyExpiry) CopyKind() KeptCopyKind {
 	return kind
 }
 
+// PublishKeptCopyExpiry tells Dispatch that a kept copy of a role ended. The write carries the condition that
+// WithLastOn put on ctx.
 func (c *Client) PublishKeptCopyExpiry(ctx context.Context, notice KeptCopyExpiry) error {
 	data, err := json.Marshal(notice)
 	if err != nil {
@@ -375,6 +377,6 @@ func (c *Client) PublishKeptCopyExpiry(ctx context.Context, notice KeptCopyExpir
 	}
 	msgID := KeptExpiryMsgID(notice.Role, notice.Sequence)
 	subject := KeptExpiredSubject(notice.Role)
-	_, err = c.publishStoredRaw(ctx, subject, data, msgIDHeader(c.storageID("kept-expiry", msgID)))
+	_, err = c.publishStoredRaw(ctx, subject, data, withLastOn(ctx, msgIDHeader(c.storageID("kept-expiry", msgID))))
 	return err
 }

@@ -325,6 +325,7 @@ go_library(
         "repository_warning_cache.go",
         "request_record.go",
         "role_acts.go",
+        "role_ends.go",
         "role_forward_retry.go",
         "role_handover.go",
         "role_holder.go",
