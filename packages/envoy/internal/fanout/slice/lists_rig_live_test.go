@@ -35,9 +35,12 @@ const topic = "notifications.team.build"
 type rigStores struct{ r *rig }
 
 func (s rigStores) Row(ctx context.Context, session string) (native.FanoutRow, error) {
-	row, _, err := s.r.states.ReadRow(ctx, topology.FanoutSliceOf(session), session)
-	if errors.Is(err, nats.ErrKeyNotFound) {
+	row, revision, err := s.r.states.ReadRow(ctx, topology.FanoutSliceOf(session), session)
+	switch {
+	case errors.Is(err, nats.ErrKeyNotFound):
 		return native.FanoutRow{}, nil
+	case err != nil && revision != 0:
+		err = errors.Join(oldlog.ErrListUnreadable, err)
 	}
 	return row, err
 }
@@ -46,7 +49,7 @@ func (s rigStores) listed(list StoredList) oldlog.Listed {
 	return oldlog.Listed{Entry: list.Entry, LogID: s.r.logID, Before: list.Origin.Before, From: list.Origin.From}
 }
 
-func (s rigStores) Recorded(_ context.Context, session string) ([]oldlog.Listed, error) {
+func (s rigStores) Recorded(_ context.Context, session string, _ look.Ancestry) ([]oldlog.Listed, error) {
 	var recorded []oldlog.Listed
 	for _, list := range slices.Backward(s.r.entriesNow()) {
 		if list.Entry.Session == session && len(recorded) < 2 {

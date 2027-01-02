@@ -54,7 +54,7 @@ func TestMentionsMatchesTheSharedTextTable(t *testing.T) {
 			}
 			want := []text.Ref{}
 			for _, ref := range row.Refs {
-				parsed := text.Extract(ref, text.NewOrigins(server))
+				parsed := text.Refs(text.ExtractAt(ref, text.NewOrigins(server)))
 				if len(parsed) != 1 || parsed[0].Kind == "url" {
 					t.Fatalf("%s is not a reference: %#v", ref, parsed)
 				}
@@ -84,7 +84,7 @@ func tableRefs(t *testing.T, written []string, server string) []text.Ref {
 	t.Helper()
 	refs := []text.Ref{}
 	for _, ref := range written {
-		parsed := text.Extract(ref, text.NewOrigins(server))
+		parsed := text.Refs(text.ExtractAt(ref, text.NewOrigins(server)))
 		if len(parsed) != 1 || parsed[0].Kind == "url" {
 			t.Fatalf("%s is not a reference: %#v", ref, parsed)
 		}

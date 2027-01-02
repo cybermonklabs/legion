@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -54,7 +55,7 @@ func TestEveryMutatingRouteIsClassed(t *testing.T) {
 // placed rows are not.
 func TestTheControllerRuleStandsInOnlyForSettingsOnAProjectsWrite(t *testing.T) {
 	t.Parallel()
-	if faults := requestkit.ControllerRuleFaultsForTest(api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})))); len(faults) > 0 {
+	if faults := requestkit.ControllerRuleFaultsForTest(apptest.Table(true)); len(faults) > 0 {
 		t.Fatalf("the table names the controller rule where it may not:\n%s", strings.Join(faults, "\n"))
 	}
 	project := func(method, pattern string) core.RouteRowForTest {

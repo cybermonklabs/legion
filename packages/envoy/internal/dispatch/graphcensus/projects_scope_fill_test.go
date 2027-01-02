@@ -136,7 +136,7 @@ func TestTheScopeFillGivesAnExistingBlockNodeItsDocumentsProject(t *testing.T) {
 	blockIDs := []string{"first", "second"}
 	blockNode := func(address, state string, at time.Time) graphstore.Node {
 		return graphstore.Node{
-			Kind: refs.BlockNodeKind, ID: address, Supertag: refs.BlockSupertag,
+			Type: graphstore.TypeBlock, ID: address,
 			Visibility: graphstore.VisibilityProject, State: state,
 			MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent,
 		}
@@ -149,7 +149,7 @@ func TestTheScopeFillGivesAnExistingBlockNodeItsDocumentsProject(t *testing.T) {
 		nodes[index] = scopeFillNode{refs.BlockNodeKind, address, graphstore.AttributeProject, "BLKS"}
 		written[index] = blockNode(address, graphstore.StateLive, made)
 		memberships = append(memberships, graphstore.Tuple{
-			FromKind: refs.BlockNodeKind, FromID: address, Kind: refs.TupleInDocument,
+			FromKind: refs.BlockNodeKind, FromID: address, Kind: graphstore.LinkInDocument,
 			ToKind: "artifact", ToID: document.refKey,
 			At: made, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true,
 		})

@@ -26,6 +26,13 @@ func UV(t *testing.T) string {
 	return binary(t, "LEGION_TEST_UV", "uv")
 }
 
+// Python is the interpreter the target's python tool declares (bazel/tools/defs.bzl), for a
+// program such as uv that must be told which Python to use instead of finding one on the machine.
+func Python(t *testing.T) string {
+	t.Helper()
+	return binary(t, "LEGION_TEST_PYTHON", "Python")
+}
+
 func RequireJJFilters(t *testing.T) {
 	t.Helper()
 	ctx := testwait.Context(t)

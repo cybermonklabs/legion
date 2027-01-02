@@ -1,9 +1,8 @@
 import { type Mock, spyOn } from "bun:test";
+import type { Agent, AgentStateRow } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { http } from "msw";
-
 import { api, statesOfList } from "../api/client";
-import type { Agent, AgentStateRow } from "../api/types";
 import { agentStatesQuery, chunkNames } from "../features/refs/agent-registry";
 import { answerRequests } from "./network";
 
@@ -49,12 +48,19 @@ export function seedChunk(
   );
 }
 
-export function answerStatesRequests(agents: readonly Agent[]): void {
+export function answerStatesRequests(
+  agents: readonly Agent[],
+  held?: Promise<void>
+): { readonly named: Set<string> } {
+  const named = new Set<string>();
   answerRequests(
-    http.get("/api/v1/agents/states", ({ request }) => {
+    http.get("/api/v1/agents/states", async ({ request }) => {
       const query = new URL(request.url).searchParams;
+      for (const id of query.getAll("id")) named.add(id);
+      await held;
       const items = statesOfList(agents, query.getAll("id"), query.getAll("role"));
       return Response.json({ items, limit: 100, offset: 0, total: items.length });
     })
   );
+  return { named };
 }

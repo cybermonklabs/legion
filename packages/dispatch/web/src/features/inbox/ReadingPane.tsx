@@ -1,3 +1,4 @@
+import type { Artifact, ArtifactReview, AskApproval, AskRead, InboxRow } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -20,7 +21,6 @@ import {
 } from "../../api/artifact-version";
 import { errorWorthRetry, isReadRefusal } from "../../api/client";
 import { artifactQueryOptions, artifactReviewsQuery, whoAmIQuery } from "../../api/queries";
-import type { Artifact, ArtifactReview, AskApproval, AskRead, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { StripMeasure } from "../../components/strip-measure";
@@ -620,9 +620,7 @@ function ApprovalBody({
               ) : null}
               {!drawsDocument || shown === undefined ? (
                 pickFailed ? null : (
-                  <div className="min-h-[calc(24rem+3.5rem)]">
-                    <LoadingSkeleton label={`Opening ${pickedName}`} />
-                  </div>
+                  <LoadingSkeleton label={`Opening ${pickedName}`} />
                 )
               ) : (
                 <>

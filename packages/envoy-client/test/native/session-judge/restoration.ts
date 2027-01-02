@@ -14,6 +14,8 @@ export interface ListObservation {
   readonly told: readonly string[];
   /** @internal The host did not know its list: the one of the service stands, and nothing is added back. */
   readonly isUnknown: boolean;
+  /** @internal The first answer to a program without a saved list and without a mark: it tells the host that the service knew one. */
+  readonly saysKnown: boolean;
 }
 
 export const startOwed = (facts: Facts): boolean =>
@@ -81,6 +83,13 @@ export function restoredTopics({
     )
     .map(({ topic }) => topic);
 }
+
+export const isWordUnsaved = ({ saysKnown, wasSaved }: ListObservation): boolean =>
+  saysKnown && !wasSaved;
+
+/** @internal Whether the next list waits until the host has saved this answer. */
+export const holdsSignIn = (observation: ListObservation): boolean =>
+  isWordUnsaved(observation) || restoredTopics(observation).length > 0;
 
 export function matches(news: SessionNews, observation: ListObservation): boolean {
   return isAt(news.list?.at, atOf(observation.list));

@@ -122,6 +122,7 @@ go_test(
         }]),
     },  # keep
     services = ["postgres_dispatch"],
+    shards = 1,  # keep
     shared_inner = True,  # keep
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [

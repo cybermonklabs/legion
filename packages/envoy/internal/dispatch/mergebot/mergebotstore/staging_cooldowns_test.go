@@ -40,7 +40,7 @@ func TestInfrastructureCooldownIsKeyedAndResetsAfterOtherEndings(t *testing.T) {
 		t.Fatal(changed, err)
 	}
 	explain := func(q stagingQuerier) string {
-		rows, err := q.Query(t.Context(), "explain "+stagingCooldownCountQuery, "acme/widgets", []int{1}, []string{"one"})
+		rows, err := q.Query(t.Context(), "explain "+stagingCooldownRunQuery, "acme/widgets", []int{1}, []string{"one"})
 		if err != nil {
 			t.Fatal(err)
 		}

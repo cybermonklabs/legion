@@ -95,6 +95,7 @@ _LONG = [
 ]
 
 _NATS_LIVE = [
+    "src/__tests__/gap-purge-nats.test.ts",
     "src/__tests__/nats-auth.test.ts",
     "src/__tests__/session-reply-grant.test.ts",
 ]
@@ -159,6 +160,7 @@ _DELIVERY_TESTS = [
     "src/__tests__/consumer-delivery-admission.test.ts",
     "src/__tests__/consumer-delivery-follows.test.ts",
     "src/__tests__/consumer-delivery-gap.test.ts",
+    "src/__tests__/consumer-delivery-retell.test.ts",
     "src/__tests__/consumer-delivery.test.ts",
     "src/__tests__/delivery.test.ts",
 ]
@@ -370,7 +372,7 @@ envoy_bun_test_shares(
     reads = _RUNTIME_READS,
     script = None,
     share_env = "LEGION_TEST_SESSION_SHARE",
-    shares = 400,
+    shares = 600,
     tests = [
         ":bun_test_native_session",
         ":bun_test_native_session_long",
@@ -778,6 +780,7 @@ filegroup(
 filegroup(
     name = "docs_reference_inputs",
     srcs = [
+        "src/dispatch-architect-command-list.ts",
         "src/dispatch-command.ts",
         "src/dispatch-command-help.ts",
         "src/dispatch-envoy-credential-command.ts",

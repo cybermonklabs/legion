@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
@@ -30,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -62,7 +62,7 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 				t.Logf("%s %s: %s", route.Method, route.Pattern, ruleText(route.Caller))
 			}
 			mux := &routing.RecordingMux{}
-			apptest.RegisterModules(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: hooks}, Docs: callerDocumentService{}})
+			apptest.RegisterModules(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: hooks}, Docs: callerfixture.CallerDocumentService{}})
 			mounted := map[string]bool{}
 			for _, mount := range mux.Mounts {
 				mounted[mount.Pattern] = true
@@ -90,7 +90,7 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 	}
 }
 
-func ruleText(rule core.CallerRuleForTest) string {
+func ruleText(rule routing.Caller) string {
 	text := requestkit.CallerKindNameForTest(rule.Kind)
 	if scopes := requestkit.CallerRuleScopesForTest(rule); len(scopes) > 0 {
 		text += " (scopes " + strings.Join(scopes, ", ") + ")"
@@ -124,7 +124,7 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 		why, route string
 		change     func(*core.RouteDeclForTest)
 	}{
-		{"a route file's declaration with no rule", "GET /api/v1/limits", func(route *core.RouteDeclForTest) { route.Caller = core.CallerRuleForTest{} }},
+		{"a route file's declaration with no rule", "GET /api/v1/limits", func(route *core.RouteDeclForTest) { route.Caller = routing.Caller{} }},
 		{"a bearer rule with no refusal", "POST /api/v1/comments/{id}/reply", func(route *core.RouteDeclForTest) { route.Caller.Refusal = apicode.Code{} }},
 		{"a bearer rule naming a code no bearer route gives", "POST /api/v1/comments/{id}/reply", func(route *core.RouteDeclForTest) { route.Caller.Refusal = apicode.StepWriter }},
 		{"a Legion daemon's rule naming a code", "PUT /api/v1/issues/{key}/steps/{id}", func(route *core.RouteDeclForTest) { route.Caller.Refusal = apicode.StepWriter }},
@@ -135,40 +135,40 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 		{"a bearer rule reading the session id as Envoy routes it", "POST /api/v1/comments/{id}/reply", func(route *core.RouteDeclForTest) { route.Caller.NativeSessionID = true }},
 		{"a signed-in rule naming a code", "GET /api/v1/whoami", func(route *core.RouteDeclForTest) { route.Caller.Refusal = apicode.BrowserSignInRequired }},
 		{"a write into the path's session that holds no session", "POST /api/v1/agents/{session_id}/artifacts", func(route *core.RouteDeclForTest) {
-			route.Caller = core.CallerRuleForTest{Kind: core.CallerSignedInForTest}
+			route.Caller = routing.Caller{Kind: routing.CallerSignedIn}
 		}},
 		{"a Legion daemon's rule on a path that names no issue", "GET /api/v1/limits", func(route *core.RouteDeclForTest) {
-			route.Caller = core.CallerRuleForTest{Kind: core.CallerLegionDaemonForTest, Record: "a step record"}
+			route.Caller = routing.Caller{Kind: routing.CallerLegionDaemon, Record: "a step record"}
 		}},
 		{"a project controller's rule on a path that names no project", "GET /api/v1/limits", func(route *core.RouteDeclForTest) {
-			route.Caller = core.CallerRuleForTest{Kind: core.CallerProjectControllerForTest}
+			route.Caller = routing.Caller{Kind: routing.CallerProjectController}
 		}},
 		{"a follower's rule on a path that names no session", "GET /api/v1/limits", func(route *core.RouteDeclForTest) {
-			route.Caller = core.CallerRuleForTest{Kind: core.CallerFollowerForTest}
+			route.Caller = routing.Caller{Kind: routing.CallerFollower}
 		}},
 		{"a subscription remover's rule on a path that names no session", "GET /api/v1/limits", func(route *core.RouteDeclForTest) {
-			route.Caller = core.CallerRuleForTest{Kind: core.CallerSubscriptionRemoverForTest}
+			route.Caller = routing.Caller{Kind: routing.CallerSubscriptionRemover}
 		}},
 		{"a named session's rule on a path that names no session", "GET /api/v1/limits", func(route *core.RouteDeclForTest) {
-			route.Caller = core.CallerRuleForTest{Kind: core.CallerNamedSessionForTest}
+			route.Caller = routing.Caller{Kind: routing.CallerNamedSession}
 		}},
 		{"an own-session rule on a route that writes into no session", "GET /api/v1/limits", func(route *core.RouteDeclForTest) {
-			route.Caller = core.CallerRuleForTest{Kind: core.CallerOwnSessionForTest}
+			route.Caller = routing.Caller{Kind: routing.CallerOwnSession}
 		}},
 		{"an unkeyed write that admits no credential", "DELETE /api/v1/issues/{key}/claim", func(route *core.RouteDeclForTest) {
-			route.Caller = core.CallerRuleForTest{Kind: core.CallerNoneForTest}
+			route.Caller = routing.Caller{Kind: routing.CallerNone}
 		}},
 		{"a read that admits no credential and resolves an id written short", "GET /api/v1/asks/{id}", func(route *core.RouteDeclForTest) {
-			route.Caller = core.CallerRuleForTest{Kind: core.CallerNoneForTest}
+			route.Caller = routing.Caller{Kind: routing.CallerNone}
 		}},
 		{"an issue creator's rule naming a code", "POST /api/v1/issues", func(route *core.RouteDeclForTest) {
 			route.Caller.Refusal = apicode.IssueCreateScopeRequired
 		}},
 		{"a socket's rule on a route", "GET /api/v1/limits", func(route *core.RouteDeclForTest) {
-			route.Caller = core.CallerRuleForTest{Kind: core.CallerPageOrBrokerTokenForTest}
+			route.Caller = routing.Caller{Kind: routing.CallerPageOrBrokerToken}
 		}},
 		{"the fence raiser's rule on a read", "GET /api/v1/issues/{key}", func(route *core.RouteDeclForTest) {
-			route.Caller = core.CallerRuleForTest{Kind: core.CallerFenceRaiserForTest}
+			route.Caller = routing.Caller{Kind: routing.CallerFenceRaiser}
 		}},
 	}
 	for _, plant := range plants {
@@ -181,11 +181,11 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 		versions []string
 		change   func(*core.RouteRowForTest)
 	}{
-		{"a row file's row with no rule", "POST /delivery-rank", []string{"/api/v1", "/api/v2"}, func(row *core.RouteRowForTest) { row.Caller = core.CallerRuleForTest{} }},
+		{"a row file's row with no rule", "POST /delivery-rank", []string{"/api/v1", "/api/v2"}, func(row *core.RouteRowForTest) { row.Caller = routing.Caller{} }},
 		{"a keyed write that admits no credential", "POST /going-requests", []string{"/api/v2"}, func(row *core.RouteRowForTest) {
-			row.Caller = core.CallerRuleForTest{Kind: core.CallerNoneForTest}
+			row.Caller = routing.Caller{Kind: routing.CallerNone}
 		}},
-		{"a row that admits no credential and states an authority rule", "PATCH /projects/{key}", []string{"/api/v2"}, func(row *core.RouteRowForTest) { row.Caller = core.CallerRuleForTest{Kind: core.CallerNoneForTest} }},
+		{"a row that admits no credential and states an authority rule", "PATCH /projects/{key}", []string{"/api/v2"}, func(row *core.RouteRowForTest) { row.Caller = routing.Caller{Kind: routing.CallerNone} }},
 		{"a project repositories' reader's rule naming a code", "GET " + access.ProjectRepositoriesPatternForTest, []string{"/api/v2"}, func(row *core.RouteRowForTest) {
 			row.Caller.Refusal = apicode.ProjectRepositoryReaderRequired
 		}},
@@ -198,23 +198,7 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 	}
 	for _, plant := range rowPlants {
 		t.Run(plant.why, func(t *testing.T) {
-			registries := testserver.WithRouteRegistry(core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()))
-			planted := slices.Clone((*core.RouteRegistryRowsForTest(core.RouteRegistriesApiForTest(&registries))))
-			index := slices.IndexFunc(planted, func(build func(*core.Server) core.RouteRowForTest) bool {
-				built := build(&core.Server{})
-				return built.Method+" "+built.Pattern == plant.row
-			})
-			if index < 0 {
-				t.Fatalf("no row file declares %s", plant.row)
-			}
-			build := planted[index]
-			planted[index] = func(s *core.Server) core.RouteRowForTest {
-				built := build(s)
-				plant.change(&built)
-				return built
-			}
-			(*core.RouteRegistryRowsForTest(core.RouteRegistriesApiForTest(&registries))) = planted
-			refusal := testserver.RegisterRefusalOf(t, registries)
+			refusal := changedRowRefusal(t, plant.row, plant.change)
 			method, pattern, _ := strings.Cut(plant.row, " ")
 			for _, version := range plant.versions {
 				refused(t, refusal, method+" "+version+pattern)
@@ -233,13 +217,13 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 // too: an own session beside a service list, and a late refusal beside a late gate.
 func TestEveryKindStatesTheFactsTheRouterReadsOfIt(t *testing.T) {
 	t.Parallel()
-	names := map[string]core.CallerKind{}
+	names := map[string]routing.CallerKind{}
 	for value := range 256 {
-		kind := core.CallerKind(value)
+		kind := routing.CallerKind(value)
 		facts := core.CallerKindFactsOfForTest(kind)
 		name := core.CallerKindFactsNameForTest(&facts)
 		switch {
-		case kind == core.CallerUndeclaredForTest:
+		case kind == routing.CallerUndeclared:
 			continue
 		case name == "":
 			if core.CallerKindFactsAuthForTest(&facts) != "" {
@@ -615,9 +599,10 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}", reportCases(true)},
 		{"PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}", reportCases(true)},
 		{"PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}", reportCases(true)},
-		{reportWriteRow, reportCases(false)},
+		{callerfixture.ReportWriteRow, reportCases(false)},
 		{apitest.LatestReportReadRow, reportCases(false)},
 		{apitest.ReceiptReportReadRow, reportCases(false)},
+		{apitest.InternalReportReadRow, reportCases(false)},
 		{"POST /api/v2/session-moves", []callerCase{
 			{why: "a person at a browser", caller: person, refusal: apicode.NotAuthor},
 			{why: "a personal token that holds person", caller: personToken, refusal: apicode.NotAuthor},
@@ -817,7 +802,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 					if c.viewer != nil {
 						request = request.WithContext(core.WithHeldViewerForTest(request.Context(), *c.viewer))
 					}
-					if route.Caller.Kind == core.CallerSubscriptionRemoverForTest && core.PatternNames(route.Pattern, "id") {
+					if route.Caller.Kind == routing.CallerSubscriptionRemover && routing.PatternNames(route.Pattern, "id") {
 						request.SetPathValue("id", followedDocument)
 					}
 					return request
@@ -920,7 +905,7 @@ func callerRuleAdmits(s *api.ServerForTest, route core.ApiRouteForTest, r *http.
 	return admits, early && !admits
 }
 
-func refusalIsLate(rule core.CallerRuleForTest, holdsPerson bool) bool {
+func refusalIsLate(rule routing.Caller, holdsPerson bool) bool {
 	facts := core.CallerKindFactsOfForTest(rule.Kind)
 	early, late := core.CallerKindFactsRefusesForTest(&facts) != nil || core.CallerKindFactsRefusesUnlistedForTest(&facts), core.CallerKindFactsLateRefusesForTest(&facts) != nil || core.CallerKindFactsLateRefusesUnlistedForTest(&facts) || core.CallerKindFactsLateGateForTest(&facts) != nil || facts.FenceRefuses != nil
 	return late && (!early || !holdsPerson)

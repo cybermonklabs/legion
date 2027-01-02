@@ -6,7 +6,7 @@ import type {
   IssueAskRow,
   MessageWithTrees,
   ReferenceTarget,
-} from "../../../api/types";
+} from "@legion/contracts";
 import { LINE_FEED } from "../../decision-card/stored-reading";
 import { isBlockItemKind } from "../../refs/block-reference";
 import { edgeCase } from "../../refs/edge-names";

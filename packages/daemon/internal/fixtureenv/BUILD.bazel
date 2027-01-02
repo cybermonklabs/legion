@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "fixtureenv",
@@ -8,5 +8,24 @@ go_library(
     deps = [
         "//packages/daemon/internal/lookpath",
         "//packages/daemon/internal/runtime/workerbin",
+    ],
+)
+
+go_test(
+    name = "fixtureenv_test",
+    size = "small",  # keep
+    srcs = ["fixtureenv_test.go"],
+    args = ["-test.timeout=1h"],  # keep
+    data = ["//bazel/sh:deadline.sh"],  # keep
+    deadline = 30,  # keep
+    tools = [
+        "git",
+        "jj",
+    ],  # keep
+    deps = [
+        ":fixtureenv",
+        "//packages/daemon/internal/testwait",
+        "//packages/envoy/testcheckout",
+        "//packages/envoy/testwait",
     ],
 )

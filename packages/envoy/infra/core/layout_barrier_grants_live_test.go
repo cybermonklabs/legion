@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
-	"github.com/sjawhar/envoy/topology"
 )
 
 // Every other grant the tree builds or renders is refused both barriers on a server, and stores
@@ -82,24 +81,19 @@ func TestNoBuiltOrRenderedGrantStoresABarrier(t *testing.T) {
 	require.EqualValues(t, len(barriers), streamMsgs(t, stream), "a barrier publish other than the held operator's was stored")
 }
 
-// Catch-up's records land in the streams named for them, at the first hold: on its render with
+// Catch-up's records land in the notification stream, at the first hold: on its render with
 // catch-up's storage calls as a fixture input, ENVOY_NOTIFICATIONS, which captures the visibility
-// record and the witness beside the notification stream's own subjects, and ENVOY_CONTROL, which
-// captures notifications.envoy.control.>, sit in their holders. catchup-store, under its reviewed
-// grant in its account, publishes the visibility record and the witness and gets each PubAck from
-// ENVOY_NOTIFICATIONS, whose count rises; from every other account with no JetStream a client
-// allowed every subject draws the server's no-responders status on each, and the held operator's
-// user of the stream's account its permissions violation, ENVOY_NOTIFICATIONS's count unchanged
-// (records). No identity's publish of the control store's two catch-up records stores in
-// ENVOY_CONTROL: the client of every account with no JetStream, catchup-store's own among them,
-// draws no-responders on each, and the held operator's user its permissions violation, the count
-// unchanged; the twin, the control store's own side, stores each there (control).
+// record and the witness beside its own subjects, sits in its holder. catchup-store, under its
+// reviewed grant in its account, publishes the two and gets each PubAck from ENVOY_NOTIFICATIONS,
+// whose count rises; from every other account with no JetStream a client allowed every subject
+// draws the server's no-responders status on each, and the held operator's user of the stream's
+// account its permissions violation, the count unchanged (records).
 func TestCatchupsRecordsLandInTheStreamsNamedForThem(t *testing.T) {
 	t.Parallel()
 	step := natslayout.StepFirstHold
 	in := catchupInputs(t, nil)
 	l := declaredStep(t, step, in)
-	sides, added := storeSides(t, l, bus.Stream, topology.ControlStream)
+	sides, added := storeSides(t, l, bus.Stream)
 	writer := fixture(reviewed.IdentityCatchupStore, reviewedWriterAccount(t, string(step), reviewed.IdentityCatchupStore))
 	added = append(added, writer)
 	everything := map[string]*rigStatic{}
@@ -111,10 +105,7 @@ func TestCatchupsRecordsLandInTheStreamsNamedForThem(t *testing.T) {
 	}
 	r := startStepRig(t, step, &in, "held", added...)
 	records := []string{"notifications.envoy.catchup.visibility", "notifications.envoy.catchup.witness"}
-	controlRecords := []string{"notifications.envoy.control.catchup.visibility", "notifications.envoy.control.catchup.witness"}
 	notifications := createIn(t, static(t, r.s.url, sides[bus.Stream].name, sides[bus.Stream].seed).Conn, "ENVOY_NOTIFICATIONS", append(bus.StreamCarriedSubjects(), records...)...)
-	controlSide := static(t, r.s.url, sides[topology.ControlStream].name, sides[topology.ControlStream].seed)
-	control := createIn(t, controlSide.Conn, "ENVOY_CONTROL", "notifications.envoy.control.>")
 	writerAccounts := map[string]bool{}
 	for _, f := range reviewed.Families() {
 		if slices.Contains(records, f.Pattern) {
@@ -150,30 +141,6 @@ func TestCatchupsRecordsLandInTheStreamsNamedForThem(t *testing.T) {
 				before := streamMsgs(t, notifications)
 				requireRefusedPublish(t, c, record, "", []byte("not a record"))
 				require.Equal(t, before, streamMsgs(t, notifications), "a refused publish of %s was stored", record)
-			}
-		})
-	})
-	t.Run("control", func(t *testing.T) {
-		for _, account := range slices.Sorted(maps.Keys(everything)) {
-			t.Run(strings.ToLower(account), func(t *testing.T) {
-				c := static(t, r.s.url, everything[account].name, everything[account].seed)
-				for _, record := range controlRecords {
-					requireNotStored(t, c.Conn, control, record)
-				}
-			})
-		}
-		t.Run("held-operator", func(t *testing.T) {
-			c, err := operatorUserIn(t, r.s.url, sides[topology.ControlStream].account)
-			require.NoError(t, err)
-			for _, record := range controlRecords {
-				before := streamMsgs(t, control)
-				requireRefusedPublish(t, c, record, "", []byte("not a record"))
-				require.Equal(t, before, streamMsgs(t, control), "a refused publish of %s was stored", record)
-			}
-		})
-		t.Run("twin", func(t *testing.T) {
-			for _, record := range controlRecords {
-				requireStored(t, controlSide.Conn, control, record)
 			}
 		})
 	})

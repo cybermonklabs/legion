@@ -132,7 +132,11 @@ func (w *searchAtCutWorld) searchAt(t *testing.T, query url.Values, cut asof.Cut
 func (w *searchAtCutWorld) searchAtAs(t *testing.T, query url.Values, cut asof.Cut, login string) searchAnswer {
 	t.Helper()
 	target := testserver.WithAsOf(t, "/api/v1/search/results?"+query.Encode(), cut)
-	response := apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, login)
+	return answerAtCut(t, target, cut, apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, login))
+}
+
+func answerAtCut(t *testing.T, target string, cut asof.Cut, response *httptest.ResponseRecorder) searchAnswer {
+	t.Helper()
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
@@ -777,6 +781,11 @@ func TestAPastTimeSearchFindsAChangedDocumentByItsWordsAndItsIssuesStatusThen(t 
 	}
 }
 
+// TestAnEditOfCaseOrPunctuationAloneIsAChangeForMeaningSearch also holds what the message arm of a search
+// at a cut rests on: editMessageAs in api/conversations writes a message's text and its edited_at in one
+// statement, and the version of a new text starts at that same time. An edit to the text that stands already
+// has no version, and can have begun before the edit that wrote the text, so the arm asks for the time of the
+// newest version too. cutReadsChangeEvery marks its changes as this edit does.
 func TestAnEditOfCaseOrPunctuationAloneIsAChangeForMeaningSearch(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASCP", "Rig the schooner", "The rigging plan.")
@@ -792,13 +801,18 @@ func TestAnEditOfCaseOrPunctuationAloneIsAChangeForMeaningSearch(t *testing.T) {
 		t.Fatalf("the meaning search at a cut after the edit misses the message by its window: %+v", after.Results)
 	}
 
-	var sameVector, embeddedBefore bool
+	var sameVector, embeddedBefore, startsAtTheEdit bool
 	if err := w.database.Pool.QueryRow(t.Context(), `
 		select (select m.search from messages m where m.id = $1::text::uuid)
 		         = (select v.search from search_text_versions v where v.kind = 'message' and v.id = $1::text order by v.event_seq limit 1),
-		       (select bool_and(e.embedded_at <= $2) from embeddings e where e.kind = 'message_block' and split_part(e.id, '#', 1) = 'message/' || $1::text)`,
-		message, cut.Time()).Scan(&sameVector, &embeddedBefore); err != nil {
-		t.Fatalf("read the message's vector and windows: %v", err)
+		       (select bool_and(e.embedded_at <= $2) from embeddings e where e.kind = 'message_block' and split_part(e.id, '#', 1) = 'message/' || $1::text),
+		       coalesce((select m.edited_at from messages m where m.id = $1::text::uuid)
+		         = (select v.started_at from search_text_versions v where v.kind = 'message' and v.id = $1::text order by v.event_seq desc limit 1), false)`,
+		message, cut.Time()).Scan(&sameVector, &embeddedBefore, &startsAtTheEdit); err != nil {
+		t.Fatalf("read the message's vector, windows and edit: %v", err)
+	}
+	if !startsAtTheEdit {
+		t.Error("the message's edited_at is not the start of its newest version, so a search at a time between them takes one text for the other")
 	}
 	if !sameVector || !embeddedBefore {
 		t.Fatalf("the edit changed the message's vector (%t the same) or its windows' embedding time (%t before the cut): the test needs neither", sameVector, embeddedBefore)
@@ -864,9 +878,10 @@ func TestAPastTimeSearchANDsItsWords(t *testing.T) {
 // so a search of B at the cut, which reads the windows of B alone, does not find it, as main's
 // statement of one project does not (searchAsOfAskWindowProject). A search of every project reads
 // them and finds it. A search of A reads them and drops it, since it is not of A at the cut. The
-// server has its vector arms on, and its copy in meaning_vectors lies in A's partition, but no search
-// at a past time reads that copy, on one connection or on two: none of its statements names the table, as
-// one of a search of the present does, and its record says so.
+// server has its vector arms on, but no search at a past time runs them, on one connection or on two:
+// none of its statements reads meaning_vectors by itself, as one of a search of the present does, and its
+// record says so. Such a search compares the copies in search_texts_copied alone, each text under its own
+// project.
 func TestASeededCrossProjectAskAtACutIsFoundBySearchesOfEveryProjectAlone(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -911,12 +926,15 @@ func TestASeededCrossProjectAskAtACutIsFoundBySearchesOfEveryProjectAlone(t *tes
 		}
 		target := testserver.WithAsOf(t, "/api/v1/search/results?"+query.Encode(), cut)
 		requireSameAnswerOnTwoConnections(t, w.served, w.handler, sent, target, apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, "alice"))
-		if named := sent.Containing(mark, "meaning_vectors"); named != 0 {
-			t.Errorf("%s at the cut sent %d statements that name meaning_vectors, want none", search.name, named)
+		arms := func() int {
+			return sent.Containing(mark, "from meaning_vectors ") + sent.Containing(mark, "from public.meaning_vectors ")
+		}
+		if read := arms(); read != 0 {
+			t.Errorf("%s at the cut sent %d statements that read meaning_vectors by themselves, want none", search.name, read)
 		}
 		mark = sent.Mark()
-		if w.searchNow(t, query); sent.Containing(mark, "meaning_vectors") == 0 {
-			t.Errorf("%s of the present sent no statement that names meaning_vectors, so the count above shows nothing", search.name)
+		if w.searchNow(t, query); arms() == 0 {
+			t.Errorf("%s of the present sent no statement that reads meaning_vectors, so the count above shows nothing", search.name)
 		}
 		if shape := searchShapeOf(t, w.served, w.database, at.SearchID); strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) {
 			t.Errorf("%s at the cut ran as %q, want no arm over meaning_vectors", search.name, shape)

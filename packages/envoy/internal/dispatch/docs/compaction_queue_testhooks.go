@@ -33,7 +33,7 @@ func (p *pauseState) stepEnded() {
 }
 
 // SchedulesCompaction reports whether this service's compaction queue runs: it does unless
-// Deps.NoCompactionQueue shut it or the service has shut down.
+// ShutCompactionQueueForTest shut it or the service has shut down.
 func (s *Service) SchedulesCompaction() bool {
 	q := s.compactions
 	q.mu.Lock()
