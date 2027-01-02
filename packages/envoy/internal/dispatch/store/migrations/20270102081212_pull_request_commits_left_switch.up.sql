@@ -2,8 +2,12 @@
 --
 -- The release before writes pull_request_former_heads, and the triggers copy each write in both directions until that table goes.
 -- A writer locks the head row before it writes a replaced commit, and only exclusive keeps that lock out. Under it this file
--- copies what the parts left out, and compares the two tables. The old triggers stay, and their functions do nothing: to drop
--- one here would stop the reads of its table.
+-- copies what the parts left out, and compares the two tables.
+--
+-- To drop a trigger here would stop the reads of its table, so the old ones stay. pull_request_former_heads_close and the three
+-- pull_request_former_heads_item_heads_… do nothing from now on. Three still work: check_scope_owe_former_head,
+-- check_scope_owe_former_head_update and check_states_owe_former_head. They mark what a replaced commit owes, for the writes of
+-- both releases. They have to move to pull_request_item_heads before the table goes.
 
 set local lock_timeout = '1s';
 lock table public.pull_request_heads, public.pull_request_former_heads, public.pull_request_item_heads in exclusive mode nowait;

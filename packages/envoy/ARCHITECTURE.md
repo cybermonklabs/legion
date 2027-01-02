@@ -2910,6 +2910,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A close or a new opening empties both, and a merge keeps them.
   A commit can have several rows there, one for each branch and repository name that it was seen with, and each says the same times.
   Only an older build reads and writes `pull_request_former_heads`, and triggers keep the two equal until that table goes.
+  Three triggers on that table still mark what a replaced commit owes (`check_scope_owe_former_head`, `check_scope_owe_former_head_update`, `check_states_owe_former_head`), so they move to `pull_request_item_heads` before it goes.
 
 - A pull request whose words were all read once keeps its last decision after a push or an edit until the new words are read, and its item names the commit that is owed (`own_words_owed_head`).
   The keys of its delivery row claim it too, but don't prove that every word was read.
