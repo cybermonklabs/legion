@@ -1527,23 +1527,31 @@ func TestUnplannedIssueRunsTheDefaultTasksInOrder(t *testing.T) {
 
 func (r *tasksRig) architectLeavesTheDefaultPlan(before func()) {
 	r.t.Helper()
-	testwait.Eventually(r.t, "the notice that the default tasks of "+r.key+" wait for its architect", func() bool {
-		var told bool
-		if err := r.st.Pool().QueryRow(r.t.Context(), `select exists (select 1 from processed_events where source = $1 and starts_with(event_id, $2))
-			and not exists (select 1 from outbox where issue = $3 and payload->>'kind' = 'plan-not-taken')`,
-			defaultPlanOfferedSource, r.key+" ", r.key).Scan(&told); err != nil {
-			r.t.Fatalf("read the notice to the architect of %s: %v", r.key, err)
-		}
-		return told
-	})
-	before()
+	var architect *stepClaimant
 	for _, worker := range r.claims {
 		if worker.issue == r.key && worker.role == claim.RoleArchitect {
-			worker.ownTurn()
-			return
+			architect = worker
 		}
 	}
-	r.t.Fatalf("%s has no architect to decide on its default plan", r.key)
+	if architect == nil {
+		r.t.Fatalf("%s has no architect to decide on its default plan", r.key)
+	}
+	asked := func() int {
+		count := 0
+		for _, message := range r.notices.acceptedOn(notify.RoleTopicPrefix + string(architect.token)) {
+			var notice record.Notice
+			if err := json.Unmarshal([]byte(message.Payload), &notice); err == nil && isDefaultPlanOffer(notice) {
+				count++
+			}
+		}
+		return count
+	}
+	testwait.Eventually(r.t, "the question about the default plan of "+r.key+" to reach its architect", func() bool { return asked() > 0 })
+	before()
+	architect.ownTurn()
+	if got := asked(); got != 1 {
+		r.t.Fatalf("the architect of %s was asked about its default plan %d times, want once", r.key, got)
+	}
 }
 
 func mergeAttestationInput(r *tasksRig, target, input string) string {

@@ -4943,11 +4943,15 @@ func (w *workflowRuntime) tellPlanChoice(ctx context.Context, issue string, writ
 }
 
 func (w *workflowRuntime) queuePlanChoiceOnce(ctx context.Context, tx pgx.Tx, issue, source, key, reason string) (bool, error) {
+	return w.queueNoticeOnce(ctx, tx, issue, source, key, record.Notice{Kind: "plan-not-taken", Role: claim.RoleArchitect, Reason: reason})
+}
+
+func (w *workflowRuntime) queueNoticeOnce(ctx context.Context, tx pgx.Tx, issue, source, key string, notice record.Notice) (bool, error) {
 	tag, err := tx.Exec(ctx, `insert into processed_events (source, event_id) values ($1, $2) on conflict do nothing`, source, key)
 	if err != nil || tag.RowsAffected() == 0 {
 		return false, err
 	}
-	row, err := record.NewOutboxRow(issue, record.Notice{Kind: "plan-not-taken", Role: claim.RoleArchitect, Reason: reason}, w.clockNow())
+	row, err := record.NewOutboxRow(issue, notice, w.clockNow())
 	if err != nil {
 		return false, err
 	}

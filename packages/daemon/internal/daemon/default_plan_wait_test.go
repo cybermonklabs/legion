@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -15,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -58,6 +61,8 @@ type defaultPlanRig struct {
 	st        *store.Store
 	w         *workflowRuntime
 	board     *defaultPlanBoard
+	outbox    *outbox
+	listener  *holderPublisher
 	team      string
 	architect supervise.Claim
 	mu        sync.Mutex
@@ -89,11 +94,17 @@ func newDefaultPlanRig(t *testing.T) *defaultPlanRig {
 	}))
 	t.Cleanup(server.Close)
 	board := &defaultPlanBoard{HTTPClient: dispatch.New(server.URL, 1, server.Client().Transport)}
-	r := &defaultPlanRig{t: t, st: st, board: board, team: take.TeamRun, clock: time.Now().UTC().Truncate(time.Microsecond),
+	r := &defaultPlanRig{t: t, st: st, board: board, team: take.TeamRun, clock: time.Now().UTC().Add(-3 * time.Hour).Truncate(time.Microsecond),
 		architect: supervise.Claim{Token: token, Project: "legion", Tree: custodyTestIssue, Issue: custodyTestIssue,
 			Role: claim.RoleArchitect, Generation: 1, Session: "ses-architect"}}
 	r.w = &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: board, dispatchProject: "LEGION",
 		projectID: "legion", log: quietLogger(), now: r.now}
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	onTheClaimsStore(sup, st, false)
+	r.listener = &holderPublisher{}
+	r.outbox = &outbox{log: quietLogger(), pool: st.Pool(), records: record.NewStore(), dispatchProject: "LEGION", notices: r.listener, supervisor: sup,
+		project: "legion", owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.now, now: r.now,
+		wakeFoldTasks: func(string) { r.apply() }}
 	return r
 }
 
@@ -130,10 +141,43 @@ func (r *defaultPlanRig) turnEnds() {
 	r.putArchitect(supervise.StateIdle)
 }
 
-func (r *defaultPlanRig) noticesDelivered() {
+func (r *defaultPlanRig) sendsNotices() {
 	r.t.Helper()
-	if _, err := r.st.Pool().Exec(r.t.Context(), `delete from outbox where kind = $1`, string(record.OutboxKindNotice)); err != nil {
+	runDue(r.t, r.outbox, r.passes(time.Second))
+}
+
+func (r *defaultPlanRig) wantTold(times int) {
+	r.t.Helper()
+	_, delivered := r.listener.snapshot()
+	for _, sent := range delivered {
+		notice, ok := sent.payload.(record.Notice)
+		if !ok || sent.topic != architectTopic(r.t, custodyTestIssue) || notice.Kind != "plan-not-taken" || notice.Version != 1 ||
+			sent.key != delivered[0].key {
+			r.t.Fatalf("the architect was sent %+v, want only the question about the default plan", sent)
+		}
+	}
+	if len(delivered) != times {
+		r.t.Fatalf("the question about the default plan went out %d times, want %d: %+v", len(delivered), times, delivered)
+	}
+}
+
+func (r *defaultPlanRig) queueReads() {
+	r.t.Helper()
+	queue, err := newTaskIssueQueue(r.w, r.board, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+		return r.w.applyTaskSnapshot(ctx, snapshot, r.board, nil)
+	})
+	if err != nil {
 		r.t.Fatal(err)
+	}
+	r.w.life, queue.life, r.w.taskIssues = r.t.Context(), r.t.Context(), queue
+}
+
+func (r *defaultPlanRig) reportsBackgroundWork(running bool) {
+	r.t.Helper()
+	known, err := architectActivity{Store: r.st, workflow: r.w}.PutClaimActivity(r.t.Context(), r.architect.Token, r.architect.Generation,
+		claim.SessionActivity{At: r.passes(time.Second), BackgroundWork: claim.BackgroundWork{Running: running, Kinds: []string{"claude-background-task"}}})
+	if err != nil || !known {
+		r.t.Fatalf("report the architect's background work: known %t, %v", known, err)
 	}
 }
 
@@ -227,7 +271,8 @@ func TestOneImplementerWorksWhenTheDefaultPlannerAndTheArchitectsPlanRace(t *tes
 		r.turnStarts()
 		r.showPlannerReported()
 		r.apply()
-		r.noticesDelivered()
+		r.sendsNotices()
+		r.wantTold(1)
 		r.apply()
 		r.wantTaken("while the architect still wrote its plan")
 		r.showArchitectsPlan(true)
@@ -242,7 +287,8 @@ func TestOneImplementerWorksWhenTheDefaultPlannerAndTheArchitectsPlanRace(t *tes
 		r.turnStarts()
 		r.showPlannerReported()
 		r.apply()
-		r.noticesDelivered()
+		r.sendsNotices()
+		r.wantTold(1)
 		r.apply()
 		r.wantTaken("while the architect was in its turn")
 		r.turnEnds()
@@ -257,22 +303,149 @@ func TestOneImplementerWorksWhenTheDefaultPlannerAndTheArchitectsPlanRace(t *tes
 
 func TestTheArchitectDecidesOnTheDefaultPlanInATurnThatHadTheNotice(t *testing.T) {
 	t.Parallel()
+	ownTurn := func(r *defaultPlanRig) {
+		r.turnStarts()
+		r.turnEnds()
+	}
+	offered := func(t *testing.T) *defaultPlanRig {
+		r := newDefaultPlanRig(t)
+		r.turnStarts()
+		r.showPlannerReported()
+		r.apply()
+		r.turnEnds()
+		r.apply()
+		r.wantTaken("after a turn that ended before the notice was sent")
+		return r
+	}
+	t.Run("the old turn ends before the notice is sent", func(t *testing.T) {
+		t.Parallel()
+		r := offered(t)
+		r.sendsNotices()
+		r.wantTold(1)
+		r.wantTaken("before the turn that the notice starts")
+		r.turnStarts()
+		r.apply()
+		r.wantTaken("in the turn that the notice started")
+		r.turnEnds()
+		r.apply()
+		r.wantTaken("after the turn that the notice started", "default/implementer")
+	})
+	t.Run("the turn that the notice starts ends before the daemon finishes the notice", func(t *testing.T) {
+		t.Parallel()
+		r := offered(t)
+		r.outbox.failFinish = func(record.OutboxRow) error {
+			ownTurn(r)
+			r.apply()
+			r.wantTaken("while the notice was still in the outbox")
+			return nil
+		}
+		r.sendsNotices()
+		r.wantTold(1)
+		r.wantTaken("once the daemon had finished the notice", "default/implementer")
+	})
+	t.Run("the daemon stops between the send and the finish", func(t *testing.T) {
+		t.Parallel()
+		r := offered(t)
+		r.outbox.failFinish = func(record.OutboxRow) error { return errors.New("the daemon stopped before the finish") }
+		r.sendsNotices()
+		r.outbox.failFinish = nil
+		ownTurn(r)
+		r.apply()
+		r.wantTaken("while the notice was still in the outbox")
+		r.passes(outboxLease)
+		r.sendsNotices()
+		r.wantTold(2)
+		r.wantTaken("once the next daemon had finished the notice", "default/implementer")
+	})
+	t.Run("the first send finds no session", func(t *testing.T) {
+		t.Parallel()
+		r := offered(t)
+		r.listener.setAbsent(architectTopic(t, custodyTestIssue))
+		r.sendsNotices()
+		ownTurn(r)
+		r.apply()
+		r.wantTold(0)
+		r.wantTaken("after a turn that had no notice")
+		r.listener.setAbsent()
+		r.passes(time.Hour)
+		r.sendsNotices()
+		r.wantTold(1)
+		r.wantTaken("before the turn that the notice starts")
+		ownTurn(r)
+		r.apply()
+		r.wantTaken("after the turn that the notice started", "default/implementer")
+	})
+	t.Run("the architect's session takes no notice", func(t *testing.T) {
+		t.Parallel()
+		r := offered(t)
+		r.outbox.notices = &outboxPublisher{err: notify.ErrRefusedByHolder{Holder: r.architect.Session}}
+		r.sendsNotices()
+		r.wantTaken("once the notice was refused for good", "default/implementer")
+	})
+}
+
+func TestAnArchitectWithBackgroundWorkStillDecidesOnTheDefaultPlan(t *testing.T) {
+	t.Parallel()
 	r := newDefaultPlanRig(t)
+	r.queueReads()
 	r.turnStarts()
 	r.showPlannerReported()
 	r.apply()
+	r.sendsNotices()
+	r.reportsBackgroundWork(true)
 	r.turnEnds()
 	r.apply()
-	r.wantTaken("after a turn that ended before the notice was delivered")
-	r.noticesDelivered()
-	r.apply()
-	r.wantTaken("before the turn that the notice starts")
-	r.turnStarts()
-	r.apply()
-	r.wantTaken("in the turn that the notice started")
-	r.turnEnds()
-	r.apply()
-	r.wantTaken("after the turn that the notice started", "default/implementer")
+	r.wantTaken("while a helper of the architect was at work")
+	r.reportsBackgroundWork(false)
+	testwait.Eventually(t, "the daemon to take the default implementer once the helper was done", func() bool {
+		return slices.Equal(r.board.takes(), []string{"default/implementer"})
+	})
+}
+
+func TestATaskAfterTheArchitectsOwnTaskWaitsForItsDecisionToo(t *testing.T) {
+	t.Parallel()
+	for _, reversed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("definitions reversed %t", reversed), func(t *testing.T) {
+			t.Parallel()
+			r := newDefaultPlanRig(t)
+			r.turnStarts()
+			r.showPlannerReported()
+			plan := r.defaultPlan()
+			plan.Tasks = []dispatch.WorkflowTask{
+				{ID: "implementer", Role: "implementer", Type: "implementation", Needs: []string{}},
+				{ID: "reviewer", Role: "reviewer", Type: "review", Needs: []string{"implementer"}, Attests: []string{"implementer"}},
+				{ID: "planner", Role: "planner", Type: "planning", Needs: []string{"reviewer"}},
+				{ID: "acceptance", Role: "acceptance", Agent: "owner", Needs: []string{"planner"}},
+				{ID: "tester", Role: "tester", Type: "test", Needs: []string{"acceptance"}, Attests: []string{"implementer"}},
+			}
+			slots := []dispatch.WorkflowTaskSlot{r.plannerSlot()}
+			attempts := []dispatch.WorkflowAttempt{r.plannerAttempt(true)}
+			for i, task := range plan.Tasks {
+				switch task.ID {
+				case "planner":
+				case "tester":
+					slots = append(slots, dispatch.WorkflowTaskSlot{ID: task.ID, Key: "default/tester", Role: task.Role, Ready: true, ReadinessRevision: 7})
+				default:
+					done := r.plannerAttempt(true)
+					done.ID, done.Task, done.TaskKey = fmt.Sprintf("0f4a1f0d-8d5f-4a5e-9f43-6b1f0c5d7a3%d", i), task.ID, "default/"+task.ID
+					done.Definition = task
+					attempts = append(attempts, done)
+					slots = append(slots, dispatch.WorkflowTaskSlot{ID: task.ID, Key: done.TaskKey, Role: task.Role, TeamRun: r.team, Attempt: done.ID, ReadinessRevision: 7})
+				}
+			}
+			if reversed {
+				slices.Reverse(plan.Tasks)
+			}
+			r.snapshot(plan, slots, attempts...)
+			r.apply()
+			r.sendsNotices()
+			r.wantTold(1)
+			r.wantTaken("while the architect still decided")
+			r.turnEnds()
+			r.apply()
+			r.wantTaken("after the architect's turn", "default/tester")
+		})
+	}
 }
 
 func TestTheEndOfTheArchitectsTurnStartsTheWaitingDefaultTasks(t *testing.T) {
@@ -287,17 +460,11 @@ func TestTheEndOfTheArchitectsTurnStartsTheWaitingDefaultTasks(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newDefaultPlanRig(t)
-			queue, err := newTaskIssueQueue(r.w, r.board, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
-				return r.w.applyTaskSnapshot(ctx, snapshot, r.board, nil)
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			r.w.life, queue.life, r.w.taskIssues = t.Context(), t.Context(), queue
+			r.queueReads()
 			r.turnStarts()
 			r.showPlannerReported()
 			r.apply()
-			r.noticesDelivered()
+			r.sendsNotices()
 			r.wantTaken("while the architect was in its turn")
 			r.architect.LastTurnEnd = r.passes(time.Second)
 			r.putArchitect(tc.after)
