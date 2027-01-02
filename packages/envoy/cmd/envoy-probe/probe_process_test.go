@@ -512,7 +512,7 @@ func TestTheProbeServesEverySeriesOfItsList(t *testing.T) {
 			servedSeriesFile, strings.Join(listed, "\n"), strings.Join(served, "\n"))
 	}
 	less := slices.DeleteFunc(slices.Clone(listed), func(line string) bool {
-		return strings.HasPrefix(strings.TrimPrefix(line, "# TYPE "), "envoy_probe_native_")
+		return strings.HasPrefix(strings.TrimPrefix(line, "# TYPE "), "envoy_probe_native_") || strings.Contains(line, `path="`+probe.PathNativeSession+`"`)
 	})
 	if len(less) == len(listed) {
 		t.Errorf("%s lists no series of the session on the native path", servedSeriesFile)

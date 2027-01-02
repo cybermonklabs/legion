@@ -60,17 +60,18 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	const registryClockStatements = 1
 	const closedAnchorRefreshStatement = 1
 	const coldLoadStatements = 2
+	const recordedRecipientsStatement = 1
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":             20 + timeoutBookkeepingStatements,
 		"bearer-get-ask":             18 + timeoutBookkeepingStatements,
 		expertPressColdComments:      6,
 		expertPressKeptComments:      9,
-		"cookie-post-answer":         35 + 4*timeoutBookkeepingStatements,
-		"cookie-post-comment":        34 + 3*timeoutBookkeepingStatements,
+		"cookie-post-answer":         35 + 4*timeoutBookkeepingStatements + recordedRecipientsStatement,
+		"cookie-post-comment":        34 + 3*timeoutBookkeepingStatements + recordedRecipientsStatement,
 		expertPressSendName:          24 + 2*timeoutBookkeepingStatements,
-		expertPressBlockAnswer:       47 + 6*timeoutBookkeepingStatements + closedAnchorRefreshStatement + registryClockStatements,
-		expertPressBlockAnswerChange: 53 + 6*timeoutBookkeepingStatements + closedAnchorRefreshStatement + coldLoadStatements + registryClockStatements,
-		expertPressAskReply:          36 + 3*timeoutBookkeepingStatements,
+		expertPressBlockAnswer:       47 + 6*timeoutBookkeepingStatements + closedAnchorRefreshStatement + registryClockStatements + recordedRecipientsStatement,
+		expertPressBlockAnswerChange: 53 + 6*timeoutBookkeepingStatements + closedAnchorRefreshStatement + coldLoadStatements + registryClockStatements + recordedRecipientsStatement,
+		expertPressAskReply:          36 + 3*timeoutBookkeepingStatements + recordedRecipientsStatement,
 		meInboxCookieList:            9,
 		meInboxCookieListNoTrees:     9,
 		meInboxCookieCounts:          4,

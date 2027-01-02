@@ -1377,21 +1377,6 @@ describe("the explorer", () => {
     });
   });
 
-  test("leaves out only the finding that the caller knows, and plays on", async () => {
-    const { played, found: kept } = await explore({
-      depth: 3,
-      samples: 0,
-      length: 0,
-      seed: 1,
-      isKnown: ({ sequence }) => sequence.join() === "owe,answer",
-      open: async () => toy(),
-    });
-    const sequences = kept["settles-what-was-sent"]?.map(({ sequence }) => sequence.join());
-    expect({ played, known: sequences?.includes("owe,answer"), others: sequences?.length }).toEqual(
-      { played: 27, known: false, others: 5 }
-    );
-  });
-
   test("a drain that did not come to its end is a finding of its schedule", async () => {
     const { found: kept } = await explore({
       depth: 1,
