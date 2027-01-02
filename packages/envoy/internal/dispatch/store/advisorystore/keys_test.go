@@ -542,9 +542,11 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 			must(t, err)
 			answered, err := pgx.CollectRows(rows, pgx.RowTo[string])
 			must(t, err)
-			var granted string
-			for _, value := range want.input {
-				granted = value
+			granted := take.key
+			if granted == "" {
+				for _, value := range want.input {
+					granted = value
+				}
 			}
 			if !slices.Equal(answered, []string{granted}) {
 				t.Fatalf("an uncontended try of %s's key answered %q, want %q", row.Name, answered, granted)
