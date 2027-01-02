@@ -70,7 +70,7 @@ references() {
 }
 
 lenses_on() {
-  send GET "/api/v1/lenses?on=$(q "$3")"
+  read_lenses agent "$3"
   want_status 200 "$1" "$2"
 }
 
@@ -84,12 +84,12 @@ documents() {
 snapshot() {
   documents "$1" "$2" "$work/$3-documents.json"
   lenses_on "$1" "read the lenses on $2" "dispatch://$2"
-  jq -cS '.' "$work/body" >"$work/$3-lenses.json"
+  jq -cS 'del(.answers)' "$work/body" >"$work/$3-lenses.json"
 }
 
 unchanged() {
   lenses_on "$1" "read the lenses on $3" "dispatch://$3"
-  jq -cS '.' "$work/body" >"$work/lenses-now.json"
+  jq -cS 'del(.answers)' "$work/body" >"$work/lenses-now.json"
   cmp -s "$work/$4-lenses.json" "$work/lenses-now.json" ||
     fail "$1" "$2: the lenses on $3 are unchanged" "before: $(<"$work/$4-lenses.json"); after: $(<"$work/lenses-now.json")"
   pass "$1" "$2: the lenses on $3 are unchanged: $(jq -c '[.lenses[].address]' "$work/lenses-now.json")"

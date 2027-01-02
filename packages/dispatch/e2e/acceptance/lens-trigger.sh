@@ -28,8 +28,7 @@ readonly login="$DEV_SIGNIN_LOGIN"
 stamp="$(date +%s)-$$"
 readonly stamp
 readonly session="lens-trigger-$stamp"
-readonly bound=50
-readonly past_bound=60
+readonly chain_length=60 chain_page=25
 
 work_dir
 
@@ -48,7 +47,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 lenses_on() {
-  max_time=30 person_send GET "/api/v1/lenses?on=$(q "$3")"
+  max_time=30 read_lenses "cookie:$login" "$3"
   want_status 200 "$1" "$2"
 }
 
@@ -115,23 +114,14 @@ got="$(lens_field "$tradeoff" '.triggered')"
   fail T1 "the trade-off analysis answers the pre-mortem among the lenses it triggered" \
     "the trade-off analysis $tradeoff answers triggered $got, want the pre-mortem $premortem"
 pass T1 "the trade-off analysis $tradeoff answers the pre-mortem $premortem among the lenses it triggered"
-expect T1 "the same read answers the chain whole, both lenses in their invoked order, with no stop" \
-  "$(jq -cn --arg a "$tradeoff" --arg b "$premortem" '[{lenses: [$a, $b], stopped_at: null}]')" \
-  '[.chains[] | {lenses: [.lenses[].address], stopped_at}]'
-expect T1 "in the chain the pre-mortem is marked as triggered by the trade-off analysis" \
-  "$(jq -cn --arg a "$tradeoff" --arg b "$premortem" '[{address: $a, triggered_by: []}, {address: $b, triggered_by: [$a]}]')" \
-  '[.chains[0].lenses[] | {address, triggered_by}]'
 
 invoke_kind T1 "invoke a third lens, an inversion the pre-mortem triggered" inversion "$premortem"
 readonly third="$lens"
 lenses_on T1 "read the lenses on the spec" "$spec"
-expect T1 "the spec answers the chain of three, in invoked order, with no stop" \
-  "$(jq -cn --arg a "$tradeoff" --arg b "$premortem" --arg c "$third" '[{lenses: [$a, $b, $c], stopped_at: null}]')" \
-  '[.chains[] | {lenses: [.lenses[].address], stopped_at}]'
-expect T1 "in the chain of three each lens is marked as triggered by the one before it" \
+expect T1 "the spec answers the three lenses in invoked order, each marked as triggered by the one before it" \
   "$(jq -cn --arg a "$tradeoff" --arg b "$premortem" --arg c "$third" \
     '[{address: $a, triggered: [$b], triggered_by: []}, {address: $b, triggered: [$c], triggered_by: [$a]}, {address: $c, triggered: [], triggered_by: [$b]}]')" \
-  '[.chains[0].lenses[] | {address, triggered, triggered_by}]'
+  '[.lenses[] | {address, triggered, triggered_by}]'
 
 
 pointer "lens/$premortem_id" "$(jq -cn --arg t "$tradeoff" '{kind: "triggered_by", action: "retract", to: $t}')"
@@ -155,8 +145,6 @@ expect T2 "the same read still answers the pre-mortem's trigger of the inversion
   "$(jq -cn --arg b "$premortem" --arg c "$third" '{inversion: [$b], premortem: [$c]}')" \
   --arg b "$premortem" --arg c "$third" \
   '{premortem: (.lenses[] | select(.address == $b) | .triggered), inversion: (.lenses[] | select(.address == $c) | .triggered_by)}'
-expect T2 "the chain now runs from the pre-mortem to the inversion, and the trade-off analysis is in none" \
-  "$(jq -cn --arg b "$premortem" --arg c "$third" '[[$b, $c]]')" '[.chains[] | [.lenses[].address]]'
 
 lenses_on T2 "read the pre-mortem at its own address" "$premortem"
 expect T2 "the pre-mortem, read at its own address, answers no lens that triggered it" '[]' '.lens.triggered_by'
@@ -233,65 +221,24 @@ lenses_on T5 "read the lenses on the spec of A and B within 30 s" "$spec"
 pass T5 "the read of the spec of A and B returned within 30 s"
 expect T5 "the spec answers A and B once each" \
   "$(jq -cn --arg a "$cycle_a" --arg b "$cycle_b" '[$a, $b]')" '[.lenses[].address]'
-expect T5 "the spec answers one chain that starts at A and lists A and B once each" \
-  "$(jq -cn --arg a "$cycle_a" --arg b "$cycle_b" '[{lenses: [$a, $b], stopped_at: null}]')" \
-  '[.chains[] | {lenses: [.lenses[].address], stopped_at}]'
-expect T5 "in the chain B is triggered by A and A by no lens" \
+expect T5 "B is triggered by A and A by no lens" \
   "$(jq -cn --arg a "$cycle_a" --arg b "$cycle_b" \
     '[{address: $a, triggered: [$b], triggered_by: []}, {address: $b, triggered: [], triggered_by: [$a]}]')" \
-  '[.chains[0].lenses[] | {address, triggered, triggered_by}]'
+  '[.lenses[] | {address, triggered, triggered_by}]'
 expect T5 "both lenses, A and B, are $login's" "$(jq -cnS --arg l "$login" '[{id: $l, kind: "person"}]')" \
   '[.lenses[].author] | unique'
 
 
 new_issue T6 "Lens trigger bound check"
-chain_of T6 "$past_bound"
-lenses_on T6 "read the lenses on the spec of the chain of $past_bound within 30 s" "$spec"
-pass T6 "the read of the chain of $past_bound returned within 30 s"
-served="$(jq -r '.chains[0].lenses | length' "$work/body")" ||
-  fail T6 "read the first chain of the spec" "unreadable: $(body)"
-[[ "$served" == "$bound" ]] ||
-  fail T6 "the read lists $bound lenses of the chain of $past_bound" "the read served a chain of $served lenses"
-pass T6 "the read lists $bound lenses of the chain of $past_bound, and no more"
-across="$(jq -r --slurpfile chain "$work/chain.json" --argjson n "$bound" --argjson length "$past_bound" '
-  $chain[0] as $all
-  | [.chains[] | {first: .lenses[0].address, stopped_at,
-      places: [.lenses[].address as $a | (($all | index($a)) // -1) + 1]}] as $chains
-  | ([$chains[].places | length] | add // 0) as $count
-  | ([$chains[] | select(any(.places[]; . > $n))] | first) as $past
-  | if $count == $n and $past == null then "ok"
-    else "the read lists \($count) lenses across \($chains | length) chains, want \($n) in all; " +
-      (if $past == null then "no chain holds a lens past the cut"
-       else "the first chain holding a lens past the cut starts at \($past.first), lens \($past.places[0]) of the chain of \($length), and lists lenses \($past.places | map(tostring) | join(",")) of it, stopped at \($past.stopped_at // "none")"
-       end)
-    end' "$work/body")" ||
-  fail T6 "read every chain of the spec" "unreadable: $(body)"
-[[ "$across" == ok ]] ||
-  fail T6 "the read lists $bound lenses in all, across every chain, and no chain holds lens $((bound + 1)) or one past it" "$across"
-pass T6 "the read lists $bound lenses in all, across every chain, and no chain holds lens $((bound + 1)) or one past it"
-expect T6 "the chain it lists is the first $bound lenses, in invoked order" \
-  "$(jq -c --argjson n "$bound" '.[:$n]' "$work/chain.json")" '[.chains[0].lenses[].address]'
-expect T6 "the read names the lens where it stopped, lens $((bound + 1))" \
-  "$(jq -c --argjson n "$bound" '.[$n]' "$work/chain.json")" '.chains[0].stopped_at'
-expect T6 "the spec answers all $past_bound lenses of the chain, each $login's" \
-  "$(jq -cnS --arg l "$login" --argjson n "$past_bound" '{authors: [{id: $l, kind: "person"}], lenses: $n}')" \
+chain_of T6 "$chain_length"
+lens_page="$chain_page" lenses_on T6 "read the lenses on the spec of the chain of $chain_length within 30 s" "$spec"
+pass T6 "the read of the chain of $chain_length returned within 30 s"
+expect T6 "the read lists the chain whole, in invoked order, each lens triggered by the one before it" \
+  "$(jq -c '[range(length) as $at | {address: .[$at], triggered_by: (if $at == 0 then [] else [.[$at - 1]] end)}]' "$work/chain.json")" \
+  '[.lenses[] | {address, triggered_by}]'
+expect T6 "the spec answers all $chain_length lenses of the chain, each $login's" \
+  "$(jq -cnS --arg l "$login" --argjson n "$chain_length" '{authors: [{id: $l, kind: "person"}], lenses: $n}')" \
   '{authors: ([.lenses[].author] | unique), lenses: (.lenses | length)}'
 
-
-new_issue T7 "Lens trigger whole chain check"
-chain_of T7 "$bound"
-lenses_on T7 "read the lenses on the spec of the chain of $bound within 30 s" "$spec"
-pass T7 "the read of the chain of $bound returned within 30 s"
-served="$(jq -c '[.chains[].lenses | length]' "$work/body")" ||
-  fail T7 "read the chains of the spec" "unreadable: $(body)"
-[[ "$served" == "[$bound]" ]] ||
-  fail T7 "the read lists the chain of $bound whole, as one chain" "the read served chains of $served lenses"
-pass T7 "the read lists the chain of $bound whole, as one chain"
-expect T7 "the chain is all $bound lenses, in invoked order" "$(jq -c '.' "$work/chain.json")" \
-  '[.chains[0].lenses[].address]'
-expect T7 "the read reports no bound" 'null' '.chains[0].stopped_at'
-expect T7 "the spec answers all $bound lenses of the chain, each $login's" \
-  "$(jq -cnS --arg l "$login" --argjson n "$bound" '{authors: [{id: $l, kind: "person"}], lenses: $n}')" \
-  '{authors: ([.lenses[].author] | unique), lenses: (.lenses | length)}'
 
 pass "$driver" complete
