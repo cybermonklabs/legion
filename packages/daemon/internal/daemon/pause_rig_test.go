@@ -741,12 +741,24 @@ func (r *pauseDaemonRig) openLegacyPauseStop(id int64, token claim.Token) superv
 	return supervise.RequestEnd{Claim: token, Pause: id, Reason: "the earlier daemon requested the stop"}
 }
 
-func (r *pauseDaemonRig) runLegacyPauseStop(id int64, token claim.Token) {
+func (r *pauseDaemonRig) runLegacyPauseStop(id int64, token claim.Token, elapsed ...*[4]time.Duration) {
 	r.t.Helper()
-	r.handle(token, r.openLegacyPauseStop(id, token))
+	started := time.Now()
+	stop := r.openLegacyPauseStop(id, token)
+	opened := time.Now()
+	r.handle(token, stop)
+	handled := time.Now()
 	r.awaitState(token, supervise.StateQueued, "the earlier daemon's stop has ended")
+	observed := time.Now()
 	if _, err := r.st.EndPauseStop(r.ctx, id, token, store.PauseStopStopped, r.clock.Now().UTC()); err != nil {
 		r.t.Fatal(err)
+	}
+	if len(elapsed) != 0 {
+		totals := elapsed[0]
+		totals[0] += opened.Sub(started)
+		totals[1] += handled.Sub(opened)
+		totals[2] += observed.Sub(handled)
+		totals[3] += time.Since(observed)
 	}
 }
 
