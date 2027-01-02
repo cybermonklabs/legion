@@ -50,6 +50,7 @@ func rangeColumns(ranges []guardedRange) (clients, clocks, lengths []int64) {
 type guardedCuts struct {
 	rows     map[int64]map[crdt.ClientID][]crdt.ClockRange
 	messages map[int64]*waitingMessage
+	holding  []*waitingMessage
 	at       map[int64]map[int64]struct{}
 	through  map[int64]int64
 	parts    map[int64]guardedPart
@@ -97,6 +98,9 @@ func (c *guardedCuts) add(retained int64, marker storedMarker) error {
 	if message == nil {
 		message = &waitingMessage{version: original, size: facts.size, deletes: facts.deletes, held: facts.held, owedDeletes: facts.owed}
 		c.messages[original] = message
+		if len(message.held) > 0 {
+			c.holding = append(c.holding, message)
+		}
 	} else if !sameSize(message.size, facts.size) || !slices.Equal(message.deletes, facts.deletes) || !slices.Equal(message.held, facts.held) || !slices.Equal(message.owedDeletes, facts.owed) {
 		return fmt.Errorf("%w: the stored rows of the message of document update %d hold different size facts", ErrDocumentUnloadable, original)
 	}
@@ -538,8 +542,8 @@ func (c *guardedCuts) split(version int64, update []byte) (kept []byte, guarded 
 
 func (c *guardedCuts) withoutHeld(version int64, update []byte) ([]byte, error) {
 	var held []guardedRange
-	for original, message := range c.messages {
-		if version <= c.through[original] {
+	for _, message := range c.holding {
+		if version <= c.through[message.version] {
 			held = append(held, message.held...)
 		}
 	}
@@ -800,7 +804,35 @@ func cutRefusedGuards(ctx context.Context, q store.Queryer, room string, updates
 	if err != nil || len(from) == 0 {
 		return updates, err
 	}
-	suffixes := refusedRanges(from)
+	return cutRefusedFrom(from, updates)
+}
+
+func refusedAmong(from map[crdt.ClientID]uint64, updates []BrowserUpdate) []guardedRange {
+	among := make(map[crdt.ClientID]uint64)
+	add := func(ranges []guardedRange) {
+		for _, span := range ranges {
+			if clock, refused := from[span.client]; refused {
+				among[span.client] = clock
+			}
+		}
+	}
+	for _, update := range updates {
+		add(update.waits())
+		if update.message != nil {
+			add(update.message.atAppend().ranges)
+		}
+		for _, message := range update.partial {
+			add(message.ranges)
+			if message.before != nil {
+				add(message.before.ranges)
+			}
+		}
+	}
+	return refusedRanges(among)
+}
+
+func cutRefusedFrom(from map[crdt.ClientID]uint64, updates []BrowserUpdate) ([]BrowserUpdate, error) {
+	suffixes := refusedAmong(from, updates)
 	kept := make([]BrowserUpdate, 0, len(updates))
 	for _, update := range updates {
 		waits := update.waits()
@@ -810,19 +842,19 @@ func cutRefusedGuards(ctx context.Context, q store.Queryer, room string, updates
 		if len(waits) > 0 {
 			cut := refusedSuffixesIn(from, waits)
 			if update.message.refusedWhole(from, waits) {
-				update.refused = slices.Concat(suffixes, waits)
+				update.refused = guardedRangesOf(idsForRanges(slices.Concat(suffixes, waits)))
 			}
 			if update.refusedCut != nil {
 				*update.refusedCut = cut
 			}
 		}
 		if len(update.guarded) > 0 {
-			refused := crdt.IntersectIDSets(idsForRanges(update.guarded), idsForRanges(update.refused))
-			update.Update, _, err = cutRanges(update.Update, rangesForIDs(refused))
+			refused := partsWithin(update.refused, update.guarded)
+			cut, _, err := cutRanges(update.Update, rangesForIDs(idsForRanges(refused)))
 			if err != nil {
 				return nil, fmt.Errorf("cut a refused part before storing a guarded update: %w", err)
 			}
-			update.guarded = withoutRanges(update.guarded, update.refused)
+			update.Update, update.guarded = cut, withoutRanges(update.guarded, refused)
 			if update.instance == nil {
 				content, err := crdt.ContentIDsFromUpdateV1(update.Update)
 				if err != nil {
