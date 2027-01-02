@@ -101,29 +101,43 @@ function AgentLinks({
   ));
 }
 
+const OTHER_PULLS_SHOWN = 2;
+
 function ChecksWords({
   checks,
   now,
+  partial,
 }: {
   readonly checks: readonly FailedCheck[];
   readonly now: number;
+  readonly partial: boolean;
 }): ReactNode {
   const [first, ...rest] = checks;
-  if (first === undefined) return null;
-  const others = [
-    ...new Set(rest.map((one) => one.number).filter((number) => number !== first.number)),
-  ];
+  const repos = new Set(checks.map((one) => one.repo)).size;
+  const pullName = (one: FailedCheck) =>
+    repos > 1 ? `${one.repo}#${one.number}` : `#${one.number}`;
+  const others = [...new Set(rest.map(pullName))].filter(
+    (name) => first === undefined || name !== pullName(first)
+  );
+  const shown = others.slice(0, OTHER_PULLS_SHOWN);
+  const more = others.length - shown.length;
   return (
-    <span className={TONE_TEXT.bad}>
-      {" · "}check {first.label} failed on #{first.number}
-      {first.since === null ? "" : ` ${agoWords(now - first.since)} ago`}
-      {others.length === 0
-        ? ""
-        : ` (and on ${others
-            .slice(0, 2)
-            .map((number) => `#${number}`)
-            .join(", ")})`}
-    </span>
+    <>
+      {first === undefined ? null : (
+        <span
+          className={TONE_TEXT.bad}
+          data-testid="activity-issue-checks"
+          title={more > 0 ? [pullName(first), ...others].join(", ") : undefined}
+        >
+          {" · "}check {first.label} failed on {pullName(first)}
+          {first.since === null ? "" : ` ${agoWords(now - first.since)} ago`}
+          {shown.length === 0
+            ? ""
+            : ` (and on ${shown.join(", ")}${more > 0 ? ` and ${figureWords(more)} more` : ""})`}
+        </span>
+      )}
+      {partial ? <span className="text-ink-muted"> · not all checks could be read</span> : null}
+    </>
   );
 }
 
@@ -424,11 +438,13 @@ export function useIssueView(issueKey: string, scope: DetailScope) {
   const checks = pullsWhole
     ? pullChecks(pullPages.flatMap((page) => page.items ?? []))
     : failedChecks(ownPulls.values());
+  const checksPartial = !scope.pinned && !pullsWhole && !pulls.isPending && !pulls.isFetching;
   const refused = [issue, record].find((read) => accessRefusal(read.error));
   return {
     agentsKnown,
     bounded,
     checks,
+    checksPartial,
     empty,
     facts,
     inherited,
@@ -462,6 +478,7 @@ export function IssueHead({
   const {
     agentsKnown,
     checks,
+    checksPartial,
     facts,
     issue,
     now,
@@ -548,7 +565,7 @@ export function IssueHead({
           data-wait-rule={rule.kind}
         >
           <RuleWords issueKey={issueKey} now={now} rule={rule} scope={scope} />
-          <ChecksWords checks={checks} now={now} />
+          <ChecksWords checks={checks} now={now} partial={checksPartial} />
         </p>
       ) : record.isError ? (
         <p className="m-0 my-2 text-sm text-ink-muted">Could not load the events.</p>

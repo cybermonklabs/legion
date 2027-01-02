@@ -5,6 +5,7 @@ import { Link, useParams } from "react-router-dom";
 import type { DispatchEvent } from "../../api/types";
 import { LoadingLine } from "../../components/LoadingLine";
 import { QueryError } from "../../components/QueryError";
+import { newestTimeFirst } from "../../lib/timestamps";
 import { ActivityChart } from "../activity-strip/ActivityChart";
 import type { ChartMark, ChartRow, ChartState } from "../activity-strip/chart-model";
 import { type DesignTone, TONE_TEXT } from "../activity-strip/design-tone";
@@ -31,12 +32,14 @@ import {
   useDetailScope,
 } from "./detail-address";
 import {
+  accessRefusal,
   emptyWindow,
   issueAtQuery,
   issueMoment,
   issueRecordQuery,
   issueSessionsQuery,
   markEventsQuery,
+  pageMoment,
   readableData,
   sessionActivityQuery,
 } from "./detail-read";
@@ -360,22 +363,11 @@ function sessionRows(
       state: subagentState(counts, now),
     });
   }
-  const marks: ChartMark[] = [
-    ...entries
-      .filter((entry) => entry.kind !== "result.recorded")
-      .map((entry) => ({
-        at: Date.parse(entry.at),
-        kind: "event" as const,
-        title: `${utcDayClock(entry.at)} ${entry.words.text.slice(0, 120)}`,
-      })),
-    ...facts.results
-      .filter((one) => !one.passed)
-      .map((one) => ({
-        at: one.at,
-        kind: "failres" as const,
-        title: `${utcDayClock(one.at)} result: ${one.check} fail`,
-      })),
-  ];
+  const marks: ChartMark[] = entries.map((entry) => ({
+    at: Date.parse(entry.at),
+    kind: entry.kind === "result.recorded" && entry.words.tone === "bad" ? "failres" : "event",
+    title: `${utcDayClock(entry.at)} ${entry.words.text.slice(0, 120)}`,
+  }));
   rows.push({
     id: "its-events",
     kind: "marks",
@@ -452,12 +444,15 @@ function sessionEntries(input: {
   readonly events: readonly DispatchEvent[];
   readonly issueKey: string;
   readonly name: string;
+  readonly pinned: boolean;
   readonly recording: ReadonlySet<string>;
+  readonly refused: ReadonlySet<string>;
   readonly until: number;
   readonly wordsOf: (mark: TimelineMark) => LogWords | null;
 }): LogEntry[] {
-  const { detail, events, name, recording, until } = input;
+  const { detail, events, name, recording, refused, until } = input;
   const from = Date.parse(detail.window.from);
+  const to = input.pinned ? Date.parse(detail.window.to) : Number.POSITIVE_INFINITY;
   const fetched = new Set(events.map((event) => event.id));
   const withdrawn = new Set(
     events.flatMap((event) => (event.type === "result.retracted" ? [event.payload.result_id] : []))
@@ -474,7 +469,7 @@ function sessionEntries(input: {
   const entries: LogEntry[] = [];
   for (const event of events) {
     const at = Date.parse(event.created_at);
-    if (!bySession(event, detail.session_id) || at < from || at > until) continue;
+    if (!bySession(event, detail.session_id) || at < from || at >= to || at > until) continue;
     const listed =
       event.type === "result.recorded"
         ? recording.has(event.payload.issue ?? event.issue_key ?? "") &&
@@ -487,20 +482,23 @@ function sessionEntries(input: {
   for (const mark of detail.events) {
     const id = markEventId(mark);
     if (id !== null && fetched.has(id)) continue;
+    if (refused.has(markIssue(mark) ?? "")) continue;
     const words = input.wordsOf(mark);
     if (words !== null) entries.push(entry(mark.at, mark.id, mark.kind, words));
   }
-  return entries.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  return entries.sort((a, b) => newestTimeFirst(a.at, b.at));
 }
 
 function SessionLog({
   entries,
   failed,
   pending,
+  refused,
 }: {
   readonly entries: readonly LogEntry[];
   readonly failed: EventReads["failed"];
   readonly pending: boolean;
+  readonly refused: ReadonlySet<string>;
 }): ReactNode {
   return (
     <DetailCard sub="its events, newest first" title="What it did">
@@ -510,6 +508,14 @@ function SessionLog({
         </div>
       ) : (
         <>
+          {refused.size === 0 ? null : (
+            <p
+              className="m-0 px-3 pb-2 text-xs text-ink-muted"
+              data-testid="activity-session-refused"
+            >
+              You may not read the events of {[...refused].join(", ")}, so they are left out.
+            </p>
+          )}
           {failed === null ? null : (
             <div className="px-3 pb-2">
               <QueryError
@@ -540,8 +546,9 @@ function SessionBody({
   const listed = useMemo(() => detail.issues.map((one) => one.key), [detail.issues]);
   const issue = detail.issues.find((one) => one.key === issueKey) ?? detail.issues[0];
   const resultKey = issue?.key ?? "";
+  const recordsOf = useMemo(() => eventReads(listed), [listed]);
   const records = useQueries({
-    combine: eventReads,
+    combine: recordsOf,
     queries: listed.map((key) => issueRecordQuery(key, moment)),
   });
   const inherited = useAncestorRecords(listed, moment);
@@ -563,9 +570,14 @@ function SessionBody({
   );
   const unread = unreadMarks(detail.events, recordedById);
   const markReads = useQueries({
-    combine: eventReads,
+    combine: eventReads(unread.map(([key]) => key)),
     queries: unread.map(([key, ids]) => markEventsQuery(key, ids, moment)),
   });
+  const refused = useMemo(() => {
+    const keys = new Set([...records.refused, ...markReads.refused]);
+    if (issue !== undefined && accessRefusal(heading.error)) keys.add(issue.key);
+    return keys;
+  }, [heading.error, issue, markReads.refused, records.refused]);
   const byId = useMemo(() => {
     const found = new Map(recordedById);
     for (const event of markReads.events) found.set(event.id, event);
@@ -594,15 +606,21 @@ function SessionBody({
         events,
         issueKey: resultKey,
         name: facts.name,
+        pinned: scope.pinned,
         recording,
+        refused,
         until,
         wordsOf,
       }),
-    [detail, events, facts.name, recording, resultKey, until, wordsOf]
+    [detail, events, facts.name, recording, refused, resultKey, scope.pinned, until, wordsOf]
   );
   const rows = useMemo(() => sessionRows(detail, facts, entries), [detail, entries, facts]);
   const counts = countParts(detail, facts);
-  const title = readableData(heading)?.title ?? (scope.pinned ? null : (issue?.title ?? null));
+  const title =
+    issue === undefined
+      ? null
+      : (readableData(heading)?.title ??
+        (scope.pinned || refused.has(issue.key) ? null : issue.title));
   return (
     <>
       <h1 className="m-0 mt-3 flex min-w-0 flex-wrap items-baseline gap-x-2 text-xl font-semibold">
@@ -620,11 +638,7 @@ function SessionBody({
           </span>
         )}
       </h1>
-      <EndLine
-        detail={detail}
-        facts={facts}
-        resultsUnread={(records.failed ?? inherited.failed) !== null}
-      />
+      <EndLine detail={detail} facts={facts} resultsUnread={records.unread || inherited.unread} />
       <p
         className="m-0 mb-4 text-sm text-ink-secondary [&_b]:font-semibold [&_b]:text-ink-primary"
         data-testid="activity-session-counts"
@@ -659,6 +673,7 @@ function SessionBody({
         entries={entries}
         failed={records.failed ?? markReads.failed}
         pending={records.pending || markReads.pending}
+        refused={refused}
       />
     </>
   );
@@ -685,7 +700,7 @@ function SessionRead({
   if (emptyWindow(scope)) {
     return (
       <p className="text-sm text-ink-muted">
-        No data: these days start after the page's time, {utcDayClock(scope.cut)} UTC.
+        No data: these days start after the page's time, {utcDayClock(pageMoment(scope))} UTC.
       </p>
     );
   }
@@ -723,7 +738,8 @@ export function ActivitySessionPage(): ReactNode {
   const read = useQuery(sessionActivityQuery(id, scope));
   useDocumentTitle("Session · Activity · Dispatch");
   const detail = readableData(read);
-  const backKey = issueKey || detail?.issues[0]?.key || "";
+  const issues = detail?.issues ?? [];
+  const backKey = (issues.find((one) => one.key === issueKey) ?? issues[0])?.key ?? "";
   return (
     <article aria-label="Session activity" className="min-w-0 pb-8" data-testid="activity-session">
       <div className="flex min-w-0 items-center gap-3">

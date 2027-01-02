@@ -23,6 +23,7 @@ export interface Blocker {
 export interface FailedCheck {
   readonly label: string;
   readonly number: number;
+  readonly repo: string;
   readonly since: number | null;
 }
 
@@ -254,6 +255,7 @@ export function pullChecks(pulls: readonly IssuePullRequestV2[]): FailedCheck[] 
       pull.failed_checks.map((check) => ({
         label: check.name,
         number: pull.number,
+        repo: pull.repo,
         since: check.at === null ? null : Date.parse(check.at),
       }))
     )
@@ -266,6 +268,7 @@ export function failedChecks(pulls: Iterable<StuckPull>): FailedCheck[] {
     .map((pull) => ({
       label: pull.line.waits_on.label,
       number: pull.number,
+      repo: pull.repo,
       since: pull.line.waits_on.since === null ? null : Date.parse(pull.line.waits_on.since),
     }))
     .sort((a, b) => (b.since ?? 0) - (a.since ?? 0));

@@ -8,6 +8,7 @@ import {
   useAddressFields,
   withAddressFields,
 } from "../../lib/page-address";
+import { isTimestamp } from "../../lib/timestamps";
 
 export const ACTIVITY_ISSUE_PATH = "/activity/issues/:key";
 
@@ -40,14 +41,19 @@ function timeIn(value: string): number | null {
   return Number.isNaN(at) ? null : at;
 }
 
+function exactTime(value: string): string {
+  const at = timeIn(value);
+  if (at === null) return "";
+  return isTimestamp(value) ? value : new Date(at).toISOString();
+}
+
 export function detailWindow(from: string, to: string, cut: string, readAt: number) {
-  const end = timeIn(to) ?? timeIn(cut) ?? readAt;
-  const start = timeIn(from);
+  const end = exactTime(to) || exactTime(cut) || new Date(readAt).toISOString();
+  const earliest = Date.parse(end) - MAX_WINDOW_MS;
+  const start = exactTime(from);
   return {
-    from: new Date(
-      start === null || start >= end ? end - MAX_WINDOW_MS : Math.max(start, end - MAX_WINDOW_MS)
-    ).toISOString(),
-    to: new Date(end).toISOString(),
+    from: start !== "" && Date.parse(start) >= earliest ? start : new Date(earliest).toISOString(),
+    to: end,
   };
 }
 
@@ -61,7 +67,7 @@ export function useDetailScope(fallbackProject: string): DetailScope {
   const [readAt] = useState(() => Date.now());
   const { cut, from, project, to } = fields;
   return useMemo(() => {
-    const at = timeIn(cut) === null ? "" : cut;
+    const at = exactTime(cut);
     return {
       cut: at,
       pinned: at !== "" || timeIn(to) !== null,

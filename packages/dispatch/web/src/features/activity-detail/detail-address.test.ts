@@ -25,7 +25,7 @@ test("a lone end or a lone cut ends the window there, never at the time the page
   expect(detailWindow("", "later", end, READ_AT)).toEqual({ from: week, to: end });
 });
 
-test("a start more than seven days before the end, or after it, gives a seven-day window", () => {
+test("a start more than seven days before the end gives a seven-day window, and a start at or after the end stays", () => {
   const end = "2026-12-20T10:00:00.000Z";
   const week = new Date(Date.parse(end) - 7 * DAY).toISOString();
   expect(detailWindow("2026-12-01T00:00:00.000Z", end, "", READ_AT)).toEqual({
@@ -33,10 +33,25 @@ test("a start more than seven days before the end, or after it, gives a seven-da
     to: end,
   });
   expect(detailWindow("2026-12-21T00:00:00.000Z", end, "", READ_AT)).toEqual({
-    from: week,
+    from: "2026-12-21T00:00:00.000Z",
+    to: end,
+  });
+  expect(detailWindow("2026-12-21T00:00:00.000Z", "", end, READ_AT)).toEqual({
+    from: "2026-12-21T00:00:00.000Z",
     to: end,
   });
   expect(detailWindow("2026-12-19T00:00:00.000Z", end, "", READ_AT)).toEqual({
+    from: "2026-12-19T00:00:00.000Z",
+    to: end,
+  });
+});
+
+test("the window keeps each time of the address as it was written, to the microsecond", () => {
+  const end = "2026-12-20T10:00:00.123456Z";
+  const start = "2026-12-19T00:00:00.000001Z";
+  expect(detailWindow(start, end, "", READ_AT)).toEqual({ from: start, to: end });
+  expect(detailWindow("", "", end, READ_AT).to).toBe(end);
+  expect(detailWindow("2026-12-19", end, "", READ_AT)).toEqual({
     from: "2026-12-19T00:00:00.000Z",
     to: end,
   });

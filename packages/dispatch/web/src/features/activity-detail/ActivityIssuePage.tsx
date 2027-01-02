@@ -35,6 +35,7 @@ import {
   projectOfKey,
   useDetailScope,
 } from "./detail-address";
+import { pageMoment } from "./detail-read";
 import { EventLog } from "./EventLog";
 import type { LogEntry } from "./event-log-model";
 import { eventWho } from "./event-who";
@@ -60,7 +61,7 @@ function IssueChart({
   readonly issueKey: string;
   readonly scope: DetailScope;
 }): ReactNode {
-  const { bounded, facts, names, now, rule, sessions, sessionsData } = useIssueView(
+  const { bounded, facts, inherited, names, now, rule, sessions, sessionsData } = useIssueView(
     issueKey,
     scope
   );
@@ -106,6 +107,18 @@ function IssueChart({
           retrying={sessions.fetchStatus !== "idle"}
         />
       ) : null}
+      {inherited.pending || !inherited.unread ? null : inherited.failed === null ? (
+        <p className="m-0 mb-2 text-xs text-ink-muted" data-testid="activity-issue-results-unread">
+          Results recorded on a parent issue could not be read, so a failed check may not show.
+        </p>
+      ) : (
+        <QueryError
+          error={inherited.failed.error}
+          message="Could not read the results recorded on a parent issue."
+          onRetry={() => inherited.failed?.refetch()}
+          retrying={inherited.failed.isFetching}
+        />
+      )}
       <ActivityChart
         label={CHART_LABEL}
         rows={rows.rows}
@@ -562,7 +575,8 @@ function IssueBody({
       <>
         <IssueHead issueKey={issueKey} scope={scope} />
         <p className="text-sm text-ink-muted" data-testid="activity-issue-empty">
-          No agent data: these days start after the page's time, {utcDayClock(scope.cut)} UTC.
+          No agent data: these days start after the page's time, {utcDayClock(pageMoment(scope))}{" "}
+          UTC.
         </p>
         <IssueEventsCard issueKey={issueKey} scope={scope} />
       </>

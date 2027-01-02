@@ -1,6 +1,6 @@
 import { afterEach, expect, type Mock, spyOn, test } from "bun:test";
 import type { IssueReadV2 } from "@legion/contracts/dispatch-api-v2";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
@@ -1020,7 +1020,7 @@ function readsOf(get: Mock<typeof api.get>, path: string) {
   return get.mock.calls.filter(([called]) => called === path);
 }
 
-test("a live page reads its issue, agents and holds again when a person comments, and its headline and log move", async () => {
+test("a live page reads its issue, agents, holds and pull requests again when a person comments, and its headline and log move", async () => {
   const get = stubReads();
   const before = issueEvents().filter((one) => one.id !== 3);
   const events = spyOn(api, "getIssueEvents").mockResolvedValue(before);
@@ -1033,7 +1033,10 @@ test("a live page reads its issue, agents and holds again when a person comments
     const holdReads = readsOf(get, "/api/v2/activity").length;
     const later = personComment(4, -2, "Stop the rollout now.");
     events.mockResolvedValue([later, ...before]);
-    refreshQueries(view.client, eventRefreshTargets(later, "devon"));
+    const pullReads = readsOf(get, "/api/v2/issues/{key}/pull-requests").length;
+    await act(async () => {
+      refreshQueries(view.client, eventRefreshTargets(later, "devon"));
+    });
     await waitFor(() =>
       expect(wait).toHaveTextContent("Waits for an agent to act on devon’s comment of 07:02")
     );
@@ -1043,6 +1046,7 @@ test("a live page reads its issue, agents and holds again when a person comments
       agentReads
     );
     expect(readsOf(get, "/api/v2/activity").length).toBeGreaterThan(holdReads);
+    expect(readsOf(get, "/api/v2/issues/{key}/pull-requests").length).toBeGreaterThan(pullReads);
     const windows = readsOf(get, "/api/v2/issues/{key}/activity/sessions").map(
       ([, , query]) => query as { from: string; to: string }
     );
@@ -1345,6 +1349,11 @@ test("an agent page reads no issue its session does not list, even when the addr
       ([key]) => key
     );
     expect(keys).not.toContain("INFRA-1");
+    const back = within(page).getByRole("link", { name: `← ${FIXTURE_ISSUE}` });
+    expect(new URL(back.getAttribute("href") ?? "", "https://dispatch.test").pathname).toBe(
+      `/activity/issues/${FIXTURE_ISSUE}`
+    );
+    expect(within(page).queryByRole("link", { name: "← INFRA-1" })).toBeNull();
   } finally {
     view.unmount();
   }
@@ -1373,7 +1382,7 @@ test("the stuck list is read page by page until the issue's own row, so a root r
     await waitFor(() => expect(pulls).toHaveTextContent("waits for review Reviewer"));
     expect(
       readsOf(get, "/api/v2/activity").map(([, , query]) => (query as { offset: number }).offset)
-    ).toEqual([0, 200]);
+    ).toEqual([0, 180]);
   } finally {
     view.unmount();
   }
@@ -1414,6 +1423,332 @@ test("an open pull's failing check holds its row in red and joins the headline, 
     expect(screen.getByTestId("activity-issue-wait")).toHaveTextContent(
       `check ci failed on #${FIXTURE_PULL.number} 8 h ago`
     );
+  } finally {
+    view.unmount();
+  }
+});
+
+const REFUSED = new ApiError(403, { code: "FORBIDDEN", error: "forbidden" });
+
+const FAILED = new ApiError(500, { code: "INTERNAL", error: "The store did not answer." });
+
+function markedDetail(id: string) {
+  const detail = fixtureSessionDetail(id, WINDOW, NOW);
+  if (detail === undefined) throw new Error("the fixture has the agent");
+  return {
+    ...detail,
+    events: [
+      {
+        at: new Date(NOW - 600 * 60_000).toISOString(),
+        author: "implementer",
+        author_kind: "agent",
+        bucket: 14,
+        href: `dispatch://${FIXTURE_ISSUE}`,
+        id: "dispatch-2",
+        kind: "issue.updated",
+        label: "moved to in progress",
+        truncated: false,
+      },
+    ],
+  };
+}
+
+test("an agent page refused its issue's record and heading shows neither the marks' text nor the issue's title", async () => {
+  const get = stubReads();
+  get.mockImplementation(
+    readWith((path, params, query) => {
+      if (path === "/api/v2/sessions/{id}/activity") return markedDetail(params.id ?? "");
+      if (path === ISSUE_ROUTE && params.key === FIXTURE_ISSUE) throw REFUSED;
+      return reads()(path, params, query);
+    })
+  );
+  stubs.push(spyOn(api, "getIssueEvents").mockRejectedValue(REFUSED));
+  const view = renderAt(
+    `/activity/sessions/${TESTER?.id}?project=INFRA&issue=${FIXTURE_ISSUE}&${LIVE}`
+  );
+  try {
+    const page = await screen.findByTestId("activity-session");
+    expect(await within(page).findByTestId("activity-session-refused")).toHaveTextContent(
+      `You may not read the events of ${FIXTURE_ISSUE}, so they are left out.`
+    );
+    expect(within(page).getByRole("heading", { level: 1 })).toHaveTextContent(
+      `testeron ${FIXTURE_ISSUE}`
+    );
+    expect(page).not.toHaveTextContent(FIXTURE_TITLE);
+    expect(page).not.toHaveTextContent("moved to in progress");
+    await waitFor(() =>
+      expect(within(page).getByTestId("activity-session-end")).toHaveTextContent(
+        "its results could not be read"
+      )
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a parent issue that could not be read leaves the results unread on the agent page and says so on the issue page", async () => {
+  const get = stubReads({ parent: "INFRA-9300" });
+  get.mockImplementation(
+    readWith((path, params, query) => {
+      if (path === ISSUE_ROUTE && params.key === "INFRA-9300") throw FAILED;
+      return reads({ parent: "INFRA-9300" })(path, params, query);
+    })
+  );
+  const agent = renderAt(
+    `/activity/sessions/${TESTER?.id}?project=INFRA&issue=${FIXTURE_ISSUE}&${SCOPE}`
+  );
+  try {
+    const end = await screen.findByTestId("activity-session-end");
+    await waitFor(() => expect(end).toHaveTextContent("its results could not be read"));
+  } finally {
+    agent.unmount();
+  }
+  const issue = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
+  try {
+    expect(await screen.findByTestId("activity-issue-results-unread")).toHaveTextContent(
+      "Results recorded on a parent issue could not be read, so a failed check may not show."
+    );
+  } finally {
+    issue.unmount();
+  }
+});
+
+test("a parent's record that failed to load offers a retry on the issue page", async () => {
+  stubReads({ parent: "INFRA-9300" });
+  stubs.push(
+    spyOn(api, "getIssueEvents").mockImplementation(async (key) => {
+      if (key === "INFRA-9300") throw FAILED;
+      return issueEvents();
+    })
+  );
+  const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
+  try {
+    expect(
+      await screen.findByText("Could not read the results recorded on a parent issue.")
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Retry/u })).toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("failed checks on pulls in two repositories name each repository, and the rest are counted", async () => {
+  const get = stubReads();
+  const failed = (hours: number) => [
+    { at: new Date(NOW - hours * 60 * 60_000).toISOString(), name: "ci" },
+  ];
+  const open = (repo: string, number: number, hours: number) => ({
+    draft: false,
+    failed_checks: failed(hours),
+    number,
+    repo,
+    state: "open" as const,
+  });
+  get.mockImplementation(
+    readWith((path, params, query) => {
+      if (path !== "/api/v2/issues/{key}/pull-requests") return reads()(path, params, query);
+      const items = [
+        open(FIXTURE_PULL.repo, FIXTURE_PULL.number, 1),
+        open("cybermonklabs/other", FIXTURE_PULL.number, 2),
+        open(FIXTURE_PULL.repo, 22701, 3),
+        open(FIXTURE_PULL.repo, 22702, 4),
+        open(FIXTURE_PULL.repo, 22703, 5),
+      ];
+      return { ...fixturePulls(), items, total: items.length };
+    })
+  );
+  const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${LIVE}`);
+  try {
+    const checks = await screen.findByTestId("activity-issue-checks");
+    expect(checks).toHaveTextContent(
+      `check ci failed on ${FIXTURE_PULL.repo}#${FIXTURE_PULL.number} 1 h ago (and on cybermonklabs/other#${FIXTURE_PULL.number}, ${FIXTURE_PULL.repo}#22701 and 2 more)`
+    );
+    expect(checks.getAttribute("title")).toContain(`${FIXTURE_PULL.repo}#22703`);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a live pull list that failed to load says not all checks could be read", async () => {
+  const get = stubReads();
+  get.mockImplementation(
+    readWith((path, params, query) => {
+      if (path === "/api/v2/issues/{key}/pull-requests") throw FAILED;
+      return reads()(path, params, query);
+    })
+  );
+  const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${LIVE}`);
+  try {
+    const wait = await screen.findByTestId("activity-issue-wait");
+    await waitFor(() => expect(wait).toHaveTextContent("not all checks could be read"));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a pinned agent page with a cut after the window's end lists nothing after the end, and its events lane counts every entry", async () => {
+  const get = stubReads();
+  const architect = { id: ARCHITECT?.id ?? "", kind: "session" as const };
+  const result = (seq: number, minutesAgo: number) =>
+    event(seq, minutesAgo, {
+      actor: architect,
+      payload: {
+        check_artifact_id: "verification",
+        check_block_id: `suite-${seq}`,
+        check_issue: FIXTURE_ISSUE,
+        check_version: 1,
+        issue: FIXTURE_ISSUE,
+        result_id: `result-${seq}`,
+        role: "architect",
+        verdict: "pass",
+        when: "before_merge",
+      },
+      type: "result.recorded",
+    });
+  const later = event(40, -30, {
+    actor: architect,
+    payload: { artifact: { name: "Design written after the window" } },
+    type: "artifact.created",
+  } as unknown as Pick<DispatchEvent, "actor" | "payload" | "type">);
+  stubs.push(
+    spyOn(api, "getIssueEvents").mockResolvedValue([
+      later,
+      result(41, 90),
+      result(42, 100),
+      ...issueEvents(),
+    ])
+  );
+  const cut = new Date(NOW + 60 * 60_000).toISOString();
+  const view = renderAt(
+    `/activity/sessions/${ARCHITECT?.id}?project=INFRA&issue=${FIXTURE_ISSUE}&${SCOPE}&cut=${encodeURIComponent(cut)}`
+  );
+  try {
+    const log = await screen.findByRole("region", { name: /^What it did/u });
+    await waitFor(() => expect(log).toHaveTextContent("suite-41"));
+    expect(log).not.toHaveTextContent("Design written after the window");
+    const chart = screen.getByRole("figure", { name: /^This session over time/u });
+    expect(chart.querySelector('[data-chart-row="its-events"]')).toHaveTextContent("4 events");
+    expect(get).toHaveBeenCalledWith(
+      "/api/v2/sessions/{id}/activity",
+      { id: ARCHITECT?.id },
+      expect.objectContaining({ cut, to: TO }),
+      expect.anything()
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a start at or after a lone cut keeps both times, says these days hold no agent data and reads no agents", async () => {
+  const get = stubReads();
+  const cut = "2027-01-01T06:00:00.123456Z";
+  const view = renderAt(
+    `/activity/issues/${FIXTURE_ISSUE}?project=INFRA&from=${encodeURIComponent(FROM)}&cut=${encodeURIComponent(cut)}`
+  );
+  try {
+    expect(await screen.findByTestId("activity-issue-empty")).toHaveTextContent(
+      "No agent data: these days start after the page's time, 1 Jan 06:00 UTC."
+    );
+    expect(get).toHaveBeenCalledWith(
+      ISSUE_ROUTE,
+      { key: FIXTURE_ISSUE },
+      expect.objectContaining({ as_of: cut }),
+      expect.anything()
+    );
+    expect(readsOf(get, "/api/v2/activity")).toEqual([]);
+    expect(readsOf(get, "/api/v2/issues/{key}/activity/sessions")).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a pinned page sends the times of its address unchanged, to the microsecond", async () => {
+  const get = stubReads();
+  const to = "2027-01-02T06:59:59.999999Z";
+  const from = "2027-01-01T07:00:00.000001Z";
+  const view = renderAt(
+    `/activity/issues/${FIXTURE_ISSUE}?project=INFRA&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`
+  );
+  try {
+    await screen.findByTestId("activity-issue-wait");
+    await waitFor(() =>
+      expect(get).toHaveBeenCalledWith(
+        "/api/v2/issues/{key}/activity/sessions",
+        { key: FIXTURE_ISSUE },
+        { cut: to, from, project: "INFRA", to },
+        expect.anything()
+      )
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the stuck list pages overlap, so a row that moves up between pages is still found", async () => {
+  const get = stubReads();
+  const stuck = fixtureStuckPage(WINDOW, NOW);
+  const root = stuck.items?.[0];
+  if (root === undefined) throw new Error("the fixture has the issue's row");
+  const rows = [
+    ...Array.from({ length: 200 }, (_, index) => ({
+      ...root,
+      key: `INFRA-${20_000 + index}`,
+      stuck: { line: root.stuck?.line ?? null, pulls: [] },
+    })),
+    root,
+  ];
+  get.mockImplementation(
+    readWith((path, params, query) => {
+      if (path !== "/api/v2/activity") return reads()(path, params, query);
+      const offset = (query as { offset?: number }).offset ?? 0;
+      const items = rows.slice(offset, offset + 200);
+      if (offset === 0) rows.shift();
+      return { ...stuck, items, offset, total: null };
+    })
+  );
+  const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${LIVE}`);
+  try {
+    const pulls = await screen.findByRole("region", { name: /^Pull requests/u });
+    await waitFor(() => expect(pulls).toHaveTextContent("waits for review Reviewer"));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a stuck list whose total changes between pages is read again from the start", async () => {
+  const get = stubReads();
+  const stuck = fixtureStuckPage(WINDOW, NOW);
+  const root = stuck.items?.[0];
+  if (root === undefined) throw new Error("the fixture has the issue's row");
+  const rows = [
+    ...Array.from({ length: 230 }, (_, index) => ({
+      ...root,
+      key: `INFRA-${20_000 + index}`,
+      stuck: { line: root.stuck?.line ?? null, pulls: [] },
+    })),
+    root,
+  ];
+  let reads0 = 0;
+  get.mockImplementation(
+    readWith((path, params, query) => {
+      if (path !== "/api/v2/activity") return reads()(path, params, query);
+      const offset = (query as { offset?: number }).offset ?? 0;
+      if (offset === 0) reads0 += 1;
+      if (offset === 0 && reads0 === 1) {
+        const items = rows.slice(0, 200);
+        rows.splice(0, 40);
+        return { ...stuck, items, offset, total: 231 };
+      }
+      return { ...stuck, items: rows.slice(offset, offset + 200), offset, total: rows.length };
+    })
+  );
+  const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${LIVE}`);
+  try {
+    const pulls = await screen.findByRole("region", { name: /^Pull requests/u });
+    await waitFor(() => expect(pulls).toHaveTextContent("waits for review Reviewer"));
+    expect(
+      readsOf(get, "/api/v2/activity").map(([, , query]) => (query as { offset: number }).offset)
+    ).toEqual([0, 180, 0]);
   } finally {
     view.unmount();
   }

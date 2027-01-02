@@ -7,6 +7,7 @@ import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 import { ApiError, api, isNoRoute, isNotOfferedYet, isReadRefusal } from "../../api/client";
 import { queryRetry } from "../../api/query-client";
 import type { DispatchEvent } from "../../api/types";
+import { compareTimestamps } from "../../lib/timestamps";
 import { type DetailScope, detailWindow } from "./detail-address";
 
 const LIVE_REREAD_MS = 60_000;
@@ -16,7 +17,7 @@ export function pageMoment(scope: DetailScope): string {
 }
 
 export function emptyWindow(scope: DetailScope): boolean {
-  return scope.cut !== "" && Date.parse(scope.cut) <= Date.parse(scope.from);
+  return scope.pinned && compareTimestamps(pageMoment(scope), scope.from) <= 0;
 }
 
 function readWindow(scope: DetailScope) {
@@ -116,6 +117,10 @@ export function issueAtQuery(key: string | null, at: string | null) {
 
 const STUCK_PAGE = 200;
 
+const STUCK_OVERLAP = 20;
+
+const STUCK_TRIES = 3;
+
 export function issueStuckQuery(key: string, scope: DetailScope) {
   return queryOptions({
     enabled: readsWindow(scope),
@@ -128,20 +133,24 @@ export function issueStuckQuery(key: string, scope: DetailScope) {
         root: key,
         state: "stuck",
       } as const;
-      const first = await api.get("/api/v2/activity", {}, { ...query, offset: 0 }, { signal });
-      const items = [...(first.items ?? [])];
-      let last = items.length;
-      while (last === STUCK_PAGE && !items.some((row) => row.key === key)) {
-        const page = await api.get(
-          "/api/v2/activity",
-          {},
-          { ...query, offset: items.length },
-          { signal }
-        );
-        last = page.items?.length ?? 0;
-        items.push(...(page.items ?? []));
+      const read = (offset: number) =>
+        api.get("/api/v2/activity", {}, { ...query, offset }, { signal });
+      let first = await read(0);
+      for (let tries = 1; ; tries += 1) {
+        const rows = new Map((first.items ?? []).map((row) => [row.key, row]));
+        let page = first;
+        let offset = 0;
+        let moved = false;
+        while ((page.items?.length ?? 0) === STUCK_PAGE && !rows.has(key)) {
+          offset += STUCK_PAGE - STUCK_OVERLAP;
+          page = await read(offset);
+          moved = page.total !== first.total;
+          if (moved) break;
+          for (const row of page.items ?? []) if (!rows.has(row.key)) rows.set(row.key, row);
+        }
+        if (!moved || tries === STUCK_TRIES) return { ...first, items: [...rows.values()] };
+        first = await read(0);
       }
-      return { ...first, items };
     },
     queryKey: ["activity", "issue-stuck", key, ...scopeKey(scope)] as const,
     refetchInterval: liveReread(scope),
@@ -224,5 +233,6 @@ export function issuePullsQuery(key: string) {
         { signal }
       ),
     queryKey: ["activity", "issue-pulls", key] as const,
+    refetchInterval: LIVE_REREAD_MS,
   });
 }

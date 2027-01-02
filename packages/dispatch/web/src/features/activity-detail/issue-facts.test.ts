@@ -10,6 +10,7 @@ import {
   chartSpan,
   checkResults,
   lastSubagentStep,
+  newestFirst,
   subagentCounts,
   subagentState,
   subagentSums,
@@ -204,6 +205,16 @@ test("a withdrawn result and a result after the page's time count for nothing", 
     new Set([ISSUE])
   );
   expect(later).toEqual({ failed: [], results: [] });
+});
+
+test("two results in the same millisecond are ordered by their full time, not by the order they came in", () => {
+  const at = (micro: string) => ({ created_at: `2027-01-02T06:00:00.000${micro}Z` });
+  const newer = { ...result(5, 60, "fail"), ...at("900") } as DispatchEvent;
+  const older = { ...result(6, 60, "pass"), ...at("100") } as DispatchEvent;
+  const checks = checkResults([older, newer], TESTER_ID, NOW, new Set([ISSUE]));
+  expect(checks.failed).toHaveLength(1);
+  expect(checks.results.map((one) => one.passed)).toEqual([false, true]);
+  expect(newestFirst([older, newer]).map((one) => one.id)).toEqual([5, 6]);
 });
 
 test("the state reads blue while the last step is under 30 minutes old, amber when open and quiet, red when it failed", () => {

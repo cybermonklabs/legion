@@ -10,6 +10,7 @@ import type {
   ToolTime,
 } from "@legion/contracts/dispatch-api-v2";
 import type { DispatchEvent } from "../../api/types";
+import { compareTimestamps } from "../../lib/timestamps";
 import type {
   ChartMark,
   ChartState,
@@ -41,9 +42,7 @@ export function timeOf(at: string | null | undefined): number | null {
 }
 
 export function newestFirst(events: readonly DispatchEvent[]): DispatchEvent[] {
-  return [...events].sort(
-    (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id
-  );
+  return [...events].sort((a, b) => compareTimestamps(b.created_at, a.created_at) || b.id - a.id);
 }
 
 export function newestEventAt(events: readonly DispatchEvent[]): number {
@@ -93,6 +92,8 @@ export function checkResults(
   const seen = new Set<string>();
   const found: (CheckResult & {
     readonly commit: string | null;
+    readonly created: string;
+    readonly id: number;
     readonly key: string;
     readonly request: string | null;
   })[] = [];
@@ -110,12 +111,14 @@ export function checkResults(
       at,
       check: checkLabel(check_block_id),
       commit: commit_sha ?? null,
+      created: event.created_at,
+      id: event.id,
       key: `${check_issue}/${check_block_id}`,
       passed: verdict === "pass",
       request: request_id ?? null,
     });
   }
-  found.sort((a, b) => b.at - a.at);
+  found.sort((a, b) => compareTimestamps(b.created, a.created) || b.id - a.id);
   const newest = found[0];
   const inRound = (one: (typeof found)[number]): boolean => {
     if (newest === undefined) return false;
