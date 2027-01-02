@@ -659,7 +659,7 @@ def _hear(
             if (
                 event == "os.rename"
                 and source != made
-                and _is_folder(source)
+                and _is_folder(source, follow=False)
                 and _fails_for_names(told, made)
             ):
                 told.ask(source, is_link=True)
@@ -786,8 +786,8 @@ def _fails_for_names(told: Listener, folder: str) -> bool:
     return True
 
 
-def _is_folder(path: str) -> bool:
-    at = there(path)
+def _is_folder(path: str, *, follow: bool = True) -> bool:
+    at = there(path, follow=follow)
     return at is not None and stat.S_ISDIR(at.st_mode)
 
 

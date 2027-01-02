@@ -121,6 +121,21 @@ def test_a_link_that_is_put_in_the_place_of_another_does_not_use_what_that_led_t
     assert "one.txt" not in {*one["files"], *one["links"], *one["left"]} and "two.txt" not in one["files"], one
 
 
+@pytest.mark.parametrize(
+    "turn", ["os.rename('new', 'newest')", "os.replace('new', 'newest')", "run('mv', '-T', 'new', 'newest')"]
+)
+def test_a_link_to_a_folder_that_is_turned_to_another_does_not_use_the_first(
+    turn: str, root: pathlib.Path, stages: Stages  # noqa: F811
+) -> None:
+    """A folder can't be put in the place of one with something in it, and a link to it can."""
+    for name in ("one", "two"):
+        (root / name).mkdir()
+        (root / name / "own.txt").write_text(name)
+    (root / "newest").symlink_to("one")
+    (one,) = stages(f"{BEFORE}os.symlink('two', 'new'); {turn}")
+    assert not {"one", "one/own.txt"} & {*one["files"], *one["dirs"], *one["links"], *one["left"]}, one
+
+
 def test_a_look_behind_a_link_counts_where_the_stage_turns_it_later(stages: Stages) -> None:  # noqa: F811
     (one,) = stages(f"{BEFORE}assert os.path.exists('led'); {TURNS}")
     assert "one.txt" in one["links"], one

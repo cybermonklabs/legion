@@ -3668,8 +3668,9 @@ FILE *setmntent(const char *file, const char *how) {
 }
 
 // Where a thread's own stack for its handlers is (`own_stack`). Not known is one that the thread gets by the kernel's call
-// itself after its first function here, and that a handler set for itself alone: the kernel gives back the one before. To ask
-// changes nothing: in a handler with SS_AUTODISARM the thread has none for that time.
+// itself after its first function here, or whose first function here is called in a handler on it with SS_AUTODISARM, as the
+// thread has none for that time, and that a handler set for itself alone: the kernel gives back the one before. To ask
+// changes nothing.
 ENTRY(sigaltstack, LITTLE)
 BEFORE_ALL int sigaltstack(const stack_t *restrict now, stack_t *restrict before) {
     __typeof__(&sigaltstack) real_ = (__typeof__(&sigaltstack))real_of_sigaltstack.found;  // NULL until `start`
