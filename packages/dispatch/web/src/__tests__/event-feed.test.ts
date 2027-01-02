@@ -1118,6 +1118,36 @@ const rules: Record<string, Rule> = {
     refreshes: ["agentConversation", "comment"],
     spares: ["otherAgentConversation", "comments"],
   },
+  "a direct post's write receipt refreshes the post and its conversation": {
+    event: event(
+      "comment.written",
+      {
+        attempt: 1,
+        comment_id: "comment-1",
+        direct_session_id: "planner",
+        session_id: "planner",
+        target: "session:planner",
+        write_receipt: "written",
+        write_receipt_at: "2026-12-29T06:00:00Z",
+      },
+      { artifact_id: null, issue_key: null, project: undefined }
+    ),
+    refreshes: ["agentConversation", "comment"],
+    spares: ["otherAgentConversation", "comments", "detail"],
+  },
+  "a write receipt of an issue comment refreshes the session's conversation even for a role mention":
+    {
+      event: event("comment.written", {
+        attempt: 2,
+        comment_id: "comment-1",
+        session_id: "planner",
+        target: "role:planner",
+        write_receipt: "not_written",
+        write_receipt_at: "2026-12-29T06:00:00Z",
+      }),
+      refreshes: ["agentConversation", "comment", "comments", "log"],
+      spares: ["otherAgentConversation", "inbox"],
+    },
   "a reply on an ask refreshes the ask, its Inbox row and Done's answers read": {
     event: event("comment.created", { anchor: null, ask_id: "ask-1", id: "comment-2" }),
     refreshes: ["ask", "inbox", "asks", "answers"],
@@ -2523,6 +2553,7 @@ test.each([
   "comment.delivery",
   "comment.accepted",
   "comment.withdrawn",
+  "comment.written",
 ] as const)("a live %s of a direct post requests no reload", (type) => {
   const direct = { artifact_id: null, issue_key: null, project: undefined };
   const payload =
@@ -2926,6 +2957,11 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   "comment.reopened": event("comment.reopened", { anchor: null, id: "comment-1" }),
   "comment.resolved": event("comment.resolved", { anchor: null, id: "comment-1" }),
   "comment.withdrawn": event("comment.withdrawn", {
+    comment_id: "comment-1",
+    target: "session:planner",
+    session_id: "planner",
+  }),
+  "comment.written": event("comment.written", {
     comment_id: "comment-1",
     target: "session:planner",
     session_id: "planner",

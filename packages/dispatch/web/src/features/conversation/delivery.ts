@@ -286,6 +286,8 @@ export const unknownReadText = `${unknownReadFact} ${runsTwice}`;
 
 export const closedBeforeSeenText = `The session reported that it closed before the agent saw this message. ${runsTwice}`;
 
+export const notWrittenText = "The session reported that this message is not in its conversation.";
+
 export function answeredErrorText(error: string | null | undefined): string {
   return `The session answered: ${error ?? "the attempt failed"}`;
 }

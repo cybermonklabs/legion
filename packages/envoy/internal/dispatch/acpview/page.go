@@ -42,6 +42,7 @@ type shownMessage struct {
 	TakeBackCursor  string         `json:"takeBackCursor,omitempty"`
 	Pictures        []shownPicture `json:"images,omitempty"`
 	PicturesOmitted int            `json:"imagesOmitted,omitempty"`
+	Jobs            []shownJob     `json:"backgroundJobs,omitempty"`
 }
 
 type shownAuthor struct {
@@ -124,7 +125,9 @@ type subagentRow struct {
 	Activity         string `json:"activity,omitempty"`
 	StartedAt        int64  `json:"startedAt,omitempty"`
 	EndedAt          int64  `json:"endedAt,omitempty"`
+	ToolCount        *int64 `json:"toolCount,omitempty"`
 	TranscriptCursor string `json:"transcriptCursor,omitempty"`
+	ToolCallID       string `json:"toolCallId,omitempty"`
 }
 
 type contextFrame struct {
@@ -241,7 +244,7 @@ func (f *fold) rowFrame(r *row) json.RawMessage {
 func (f *fold) shownRow(r *row, limit int) messageFrame {
 	message := shownMessage{
 		ID: r.id, Role: "assistant", At: r.at, HistoryTie: fmt.Sprintf("%042dA", r.first), Parts: make([]any, 0, len(r.parts)),
-		Streaming: r.streaming, EventKind: r.event, DeliveryID: r.deliveryID, Author: r.author, State: r.state, Model: r.model, TakeBackCursor: r.takeBack,
+		Streaming: r.streaming, EventKind: r.event, DeliveryID: r.deliveryID, Author: r.author, State: r.state, Model: r.model, TakeBackCursor: r.takeBack, Jobs: r.jobs,
 	}
 	if r.user {
 		message.Role = "user"
