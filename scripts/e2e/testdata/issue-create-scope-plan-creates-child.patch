@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go
+@@ -116,7 +116,11 @@
+ 		return err
+ 	}
+ 	if !ok {
+-		return core.Errorf(apicode.PlanInput, "task %s names missing or inaccessible child issue %s", task.ID, task.ChildIssue)
++		_, err := tx.Exec(ctx, `insert into issues (key, number, project_key, rank, title, parent_key, created_by)
++			select $2, split_part($2, '-', 2)::integer, project_key, rank,
++				'Scope proof missing child', key, '{"kind":"system","id":"scope-control"}'::jsonb
++			from issues where key = $1`, issue, task.ChildIssue)
++		return err
+ 	}
+ 	var child bool
+ 	if err := tx.QueryRow(ctx, `select coalesce(parent_key = $2, false) from issues where key = $1`, task.ChildIssue, issue).Scan(&child); err != nil {

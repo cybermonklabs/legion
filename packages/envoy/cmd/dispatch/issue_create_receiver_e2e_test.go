@@ -98,6 +98,9 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 	podSubject := mint(roleAccount, exchangeAudience, &issuePod)
 	controllerEnrollment := mint(roleAccount, audience, &controllerPod)
 	controllerSubject := mint(roleAccount, exchangeAudience, &controllerPod)
+	unnamed := receiverPod{name: "legion-rcvr-unnamed-fixture", uid: uuid.NewString()}
+	unnamedEnrollment := mint(roleAccount, audience, &unnamed)
+	unnamedSubject := mint(roleAccount, exchangeAudience, &unnamed)
 	file := func(name, content string) string {
 		path := filepath.Join(private, name)
 		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
@@ -108,6 +111,7 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 	apiFile := file("dispatch-account", apiToken)
 	roleFile := file("role-subject", podSubject)
 	controllerFile := file("controller-subject", controllerSubject)
+	unnamedFile := file("unnamed-subject", unnamedSubject)
 	memory := file("memory.json", `{"secrets":[]}`)
 	brokerFront := &receiverFront{credentials: map[string]struct{}{}}
 	brokerProxy := httptest.NewServer(brokerFront)
@@ -154,9 +158,10 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		APIToken: apiToken, RegistrarToken: registrarToken, PodEnrollment: podEnrollment,
 		RoleSubjectFile: roleFile, ControllerEnrollment: controllerEnrollment,
 		ControllerSubjectFile: controllerFile, Proxy: proxy.URL,
+		Unnamed:   receiverUnnamedPod{Session: uuid.NewString(), Enrollment: unnamedEnrollment, SubjectFile: unnamedFile},
 		ScopeCase: os.Getenv("ISSUE_CREATE_SCOPE_CASE"),
 	}
-	secrets := []string{apiToken, registrarToken, podEnrollment, podSubject, controllerEnrollment, controllerSubject, cookieClientSecret}
+	secrets := []string{apiToken, registrarToken, podEnrollment, podSubject, controllerEnrollment, controllerSubject, unnamedEnrollment, unnamedSubject, cookieClientSecret}
 	secrets = issueCreateDSNSecrets(secrets, databaseURL, brokerDatabase)
 	t.Cleanup(func() {
 		for _, process := range logs {
@@ -411,22 +416,29 @@ func receiverEvidence(t *testing.T, directory, name string, value any) {
 }
 
 type receiverClientConfig struct {
-	Script                string `json:"-"`
-	CLI                   string `json:"cli"`
-	Private               string `json:"private"`
-	Dispatch              string `json:"dispatch"`
-	Proxy                 string `json:"proxy"`
-	Broker                string `json:"broker"`
-	Person                string `json:"person"`
-	Cookie                string `json:"cookie"`
-	APIToken              string `json:"apiToken"`
-	RegistrarToken        string `json:"registrarToken"`
-	PodEnrollment         string `json:"podEnrollment"`
-	RoleSubjectFile       string `json:"roleSubjectFile"`
-	ControllerEnrollment  string `json:"controllerEnrollment"`
-	ControllerSubjectFile string `json:"controllerSubjectFile"`
-	Setting               string `json:"setting,omitempty"`
-	ScopeCase             string `json:"scopeCase,omitempty"`
+	Script                string             `json:"-"`
+	CLI                   string             `json:"cli"`
+	Private               string             `json:"private"`
+	Dispatch              string             `json:"dispatch"`
+	Proxy                 string             `json:"proxy"`
+	Broker                string             `json:"broker"`
+	Person                string             `json:"person"`
+	Cookie                string             `json:"cookie"`
+	APIToken              string             `json:"apiToken"`
+	RegistrarToken        string             `json:"registrarToken"`
+	PodEnrollment         string             `json:"podEnrollment"`
+	RoleSubjectFile       string             `json:"roleSubjectFile"`
+	ControllerEnrollment  string             `json:"controllerEnrollment"`
+	ControllerSubjectFile string             `json:"controllerSubjectFile"`
+	Unnamed               receiverUnnamedPod `json:"unnamed"`
+	Setting               string             `json:"setting,omitempty"`
+	ScopeCase             string             `json:"scopeCase,omitempty"`
+}
+
+type receiverUnnamedPod struct {
+	Session     string `json:"session"`
+	Enrollment  string `json:"enrollment"`
+	SubjectFile string `json:"subjectFile"`
 }
 
 type receiverPod struct{ name, uid string }
