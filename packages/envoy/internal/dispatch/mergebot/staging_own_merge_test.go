@@ -289,3 +289,145 @@ func TestAStagedMemberOfTheWindowLeavesForAConflictOnlyWhereTheBotsOwnMergeConfl
 		})
 	}
 }
+
+func useProductionAdmission(s *mergewindow.Snapshot) {
+	app := s.Producer.DispatchApp
+	s.Producer, s.Admission, s.BotRoute = mergebot.CheckProducer(), mergewindow.RequireHeadCIOK, true
+	s.Producer.DispatchApp = app
+}
+
+func windowJudges(s mergewindow.Snapshot, e *mergewindow.Evaluation, pr mergewindow.PullRequest, base string) mergewindow.Readiness {
+	held := mergewindow.AdmissionReadiness(s, pr, base)
+	e.Admissions = slices.DeleteFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == pr.Number })
+	e.Heads = slices.DeleteFunc(e.Heads, func(h mergewindow.HeadVerdict) bool { return h.Head == pr.Head })
+	v := mergewindow.PullRequestVerdict{Number: pr.Number, Kind: mergewindow.Free}
+	switch {
+	case held.Ready:
+		e.Admissions = append(e.Admissions, mergewindow.Admission{Number: pr.Number, Head: pr.Head, Kind: mergewindow.Free})
+	case held.Unread != "":
+		v.Kind, v.Unread = mergewindow.NotJudged, []string{held.Unread}
+	}
+	e.Heads = append(e.Heads, mergewindow.HeadVerdict{Head: pr.Head, PullRequests: []mergewindow.PullRequestVerdict{v}})
+	return held
+}
+
+func answeredReadiness(s mergewindow.Snapshot, pr mergewindow.PullRequest, base string) mergewindow.Readiness {
+	o := *pr.GitHubReadiness
+	o.Conflict, o.MergeabilityPending, o.MergeChecks = mergewindow.MergeableYes, false, &mergewindow.GitHubReadinessChecks{Commit: "unanswered"}
+	pr.GitHubReadiness = &o
+	return mergewindow.AdmissionReadiness(s, pr, base)
+}
+
+// A clean own merge stands for MERGEABLE, so a member that GitHub answers CONFLICTING and whose
+// head merges clean on its base is judged as a MERGEABLE member is: where a fact of it is not read
+// for a moment, here its head checks after a new check event, the landing waits for that fact, and
+// merges the member once it is read. The window gives such a member no admission and judges it
+// Free, since its conflict result, not the unread checks, keeps it out. GitHub's MERGEABLE is the
+// control: the landing waits the same way, with no own merge.
+//
+// Fails where the landing ends on the CONFLICTING member ("no current window admission") while
+// the MERGEABLE member waits.
+func TestALandingWaitsForAFactNotReadOfAMemberWhoseOwnMergeIsClean(t *testing.T) {
+	t.Parallel()
+	for name, conflicting := range map[string]bool{"mergeable": false, "conflicting": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, g := newLandingRig(t)
+			s, e := &r.readiness.Snapshot, &r.readiness.Evaluation
+			pr := &s.PullRequests[slices.IndexFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 2 })]
+			useProductionAdmission(s)
+			if conflicting {
+				ownMergeCase{}.answer(r, pr)
+			}
+			checks := pr.GitHubReadiness.HeadChecks
+			pr.GitHubReadiness.HeadChecks = nil
+			held := windowJudges(*s, e, *pr, "base")
+			if answered := answeredReadiness(*s, *pr, "base"); answered.Fact != mergewindow.UnreadChecks ||
+				conflicting && (held.Ready || held.Unread != "") || !conflicting && held.Fact != mergewindow.UnreadChecks {
+				t.Fatalf("setup: the window reads #2 as %+v and, answered MERGEABLE, as %+v; want its head checks unread, behind its conflict result where GitHub answers CONFLICTING",
+					held, answered)
+			}
+			r.landSteps(t, g, 4)
+			st := r.first(t)
+			own := ownMerges(r, 2, pr.Head, "base")
+			if got := departures(t, r, st.ID); len(g.merges()) != 0 || len(got) != 0 || !st.EndedAt.IsZero() || own != map[bool]int{false: 0, true: 1}[conflicting] {
+				t.Fatalf("a landing member whose head checks are not read = merges %v, departures %+v, staging %+v, own merges %d; want the landing to wait with no merge; %s",
+					g.merges(), got, st, own, r.logs.String())
+			}
+			pr.GitHubReadiness.HeadChecks = checks
+			windowJudges(*s, e, *pr, "base")
+			r.landSteps(t, g, 4)
+			if len(g.merges()) != len(r.group.Members) || !landed(t, r) || ownMerges(r, 2, pr.Head, "base") != own {
+				t.Fatalf("once its head checks are read = merges %v, staging %+v, own merges %d; want it landed, with no second own merge; %s",
+					g.merges(), r.first(t), ownMerges(r, 2, pr.Head, "base"), r.logs.String())
+			}
+		})
+	}
+}
+
+// A clean own merge stands for the conflict result GitHub has not given, and no more: a member
+// whose head merges clean on its base and whose required check failed leaves for that check, at a
+// staging's end and in a landing, as a MERGEABLE member does. The window judges such a member Not
+// judged, with its conflict result unread, and gives it no admission.
+//
+// Fails where the result GitHub has not given hides the failed check: the member leaves as
+// fact_not_read: mergeable at a staging's end, or the landing waits for GitHub.
+func TestAMemberWhoseOwnMergeIsCleanLeavesForItsFailedCheckNotForAResultGitHubHasNotGiven(t *testing.T) {
+	t.Parallel()
+	const check = "legion-verdict"
+	want := string(mergebot.LeftOutCheckNotPassed) + ": " + check
+	fail := func(t *testing.T, r *stagingRig, pr *mergewindow.PullRequest, pending bool) {
+		t.Helper()
+		s := &r.readiness.Snapshot
+		useProductionAdmission(s)
+		if pending {
+			ownMergeCase{pending: true}.answer(r, pr)
+		}
+		observedCheck(pr, check).Conclusion = "FAILURE"
+		held := windowJudges(*s, &r.readiness.Evaluation, *pr, "base")
+		if answered := answeredReadiness(*s, *pr, "base"); answered.Ready || answered.Failed != check ||
+			pending && held.Fact != mergewindow.UnreadMergeability || !pending && (held.Ready || held.Failed != check) {
+			t.Fatalf("setup: the window reads #%d as %+v and, answered MERGEABLE, as %+v; want its failed check, behind its unread conflict result where GitHub has not answered",
+				pr.Number, held, answered)
+		}
+	}
+	for name, pending := range map[string]bool{"mergeable": false, "pending": true} {
+		t.Run("staging_end_"+name, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			r.b.Modes[stagingRepo] = mergebot.ModeLand
+			r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+			r.step(t)
+			if st := r.first(t); st.Verdict != "" || len(st.Pushes) != 1 {
+				t.Fatalf("setup: the staging did not start its run: %+v", st)
+			}
+			pr := &r.readiness.Snapshot.PullRequests[0]
+			fail(t, r, pr, pending)
+			r.g.jobs[100] = greenStagingJobs()
+			r.step(t)
+			st := r.first(t)
+			if got := departures(t, r, st.ID); st.Verdict != mergebot.StagingNotReady || len(got) != 1 || got[1].test != want {
+				t.Fatalf("a staged member whose %s failed = %s with departures %+v; want #1 alone to leave as %s; %s", check, st.Verdict, got, want, r.logs.String())
+			}
+			if ownMerged(r, 1, pr.Head, "base") != pending {
+				t.Fatalf("the bot's own merge of #1 = %t; want it only where GitHub has not answered: %+v", !pending, r.builder.merged)
+			}
+		})
+		t.Run("landing_"+name, func(t *testing.T) {
+			t.Parallel()
+			r, g := newLandingRig(t)
+			s := &r.readiness.Snapshot
+			pr := &s.PullRequests[slices.IndexFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 2 })]
+			fail(t, r, pr, pending)
+			r.landSteps(t, g, 4)
+			st := r.first(t)
+			if got := departures(t, r, st.ID); st.Verdict != mergebot.StagingNotReady || len(g.merges()) != 0 || len(got) != 1 || !strings.Contains(got[2].test, want) {
+				t.Fatalf("a landing member whose %s failed = %s with merges %v and departures %+v; want the landing ended before any merge, #2 gone as %s; %s",
+					check, st.Verdict, g.merges(), got, want, r.logs.String())
+			}
+			if ownMerged(r, 2, pr.Head, "base") != pending {
+				t.Fatalf("the bot's own merge of #2 = %t; want it only where GitHub has not answered: %+v", !pending, r.builder.merged)
+			}
+		})
+	}
+}
