@@ -167,12 +167,10 @@ describe("DispatchClient", () => {
     expect(answer).toEqual(receipt);
   });
 
-  test("only an authenticated exact report read can show a later disposition", async () => {
+  test("a report of an ended launch gets its receipt as history, and its run is sent in lower case", async () => {
     const run = "00000000-0000-4000-8000-000000000abc";
-    const id = "00000000-0000-4000-8000-000000000def";
-    const binding_id = "00000000-0000-4000-8000-000000000002";
     const history = {
-      id,
+      id: "00000000-0000-4000-8000-000000000def",
       issue: "DSP-1",
       run,
       launch: 2,
@@ -181,17 +179,7 @@ describe("DispatchClient", () => {
       body: "",
       status: "historical" as const,
     };
-    const returned = {
-      ...history,
-      status: "returned" as const,
-      reason: "Check the new head.",
-    };
-    const { fetchImpl, requests } = fakeFetch([
-      jsonResponse(history),
-      jsonResponse(returned),
-      jsonResponse(history),
-      jsonResponse({ ...history, id: "00000000-0000-4000-8000-000000000003" }),
-    ]);
+    const { fetchImpl, requests } = fakeFetch([jsonResponse(history)]);
     const client = new DispatchClient(
       "http://dispatch.test",
       bearerCredential("secret"),
@@ -201,37 +189,18 @@ describe("DispatchClient", () => {
       client.reportWorkflowRun(
         "DSP-1",
         run.toUpperCase(),
-        { launch: 2, binding_id, summary: history.summary },
+        {
+          launch: 2,
+          binding_id: "00000000-0000-4000-8000-000000000002",
+          summary: history.summary,
+        },
         undefined,
         "bound-report-attempt"
       )
     ).resolves.toEqual(history);
-    const read = () =>
-      client.readWorkflowRunReportReceipt("DSP-1", run.toUpperCase(), {
-        launch: 2,
-        binding_id,
-        receiptId: id.toUpperCase(),
-      });
-    await expect(read()).resolves.toEqual(returned);
-    await expect(read()).resolves.toEqual(history);
-    await expect(read()).rejects.toThrow("Dispatch did not return a receipt for this task report.");
-    expect(
-      requests.slice(1).map(({ url, init }) => ({
-        url,
-        method: init.method,
-        authorization: new Headers(init.headers).get("Authorization"),
-        key: new Headers(init.headers).get("Idempotency-Key"),
-        body: init.body,
-      }))
-    ).toEqual(
-      Array.from({ length: 3 }, () => ({
-        url: `http://dispatch.test/api/internal/issues/DSP-1/runs/${run}/reports/${id}`,
-        method: "GET",
-        authorization: "Bearer secret",
-        key: null,
-        body: undefined,
-      }))
-    );
+    expect(requests.map(({ url }) => url)).toEqual([
+      `http://dispatch.test/api/internal/issues/DSP-1/runs/${run}/reports`,
+    ]);
   });
 
   test.each(["NO_ROUTE", "NOT_FOUND"])(

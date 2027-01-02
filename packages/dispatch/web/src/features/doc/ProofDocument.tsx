@@ -133,6 +133,7 @@ import { classifyIssueQueryParagraph, DocumentParagraphs } from "./document-para
 import { documentQuoteKey, useDocumentQuoteReply } from "./document-quote";
 import { DocumentReferences } from "./document-references";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
+import { useFollowedHash } from "./followed-hash";
 import { HeldKeysLine, type TextIs } from "./HeldKeysLine";
 import type { Highlight } from "./highlight";
 import { useKeptServedAsks } from "./kept-served-asks";
@@ -444,7 +445,8 @@ export function ProofDocument({
     [artifact.id, artifact.issue_key]
   );
   const openLink = useLinkOpener();
-  const { hash: routedHash } = useLocation();
+  const { search } = useLocation();
+  const followed = useFollowedHash();
   const documentRef = buildDispatchReference(documentRoute(artifact));
   const quoteReply = useDocumentQuoteReply(
     artifact,
@@ -779,24 +781,11 @@ export function ProofDocument({
     [focusInEditor]
   );
   useEffect(() => {
-    if (!page || version !== undefined) {
-      followedHashRef.current = undefined;
-      return;
-    }
-    const follow = () => {
-      const handle = editorRef.current;
-      if (handle !== undefined) {
-        followBlockHash(handle);
-      }
-    };
-    if (routedHash !== "") {
-      follow();
-    } else {
-      followedHashRef.current = undefined;
-    }
-    window.addEventListener("hashchange", follow);
-    return () => window.removeEventListener("hashchange", follow);
-  }, [followBlockHash, page, routedHash, version]);
+    followedHashRef.current = undefined;
+    const handle = editorRef.current;
+    if (!page || version !== undefined || followed.hash === "" || handle === undefined) return;
+    followBlockHash(handle);
+  }, [followBlockHash, followed, page, version]);
   const editingSelection = () => {
     const view = editorRef.current?.view;
     return view?.editable === true && view.hasFocus() && !view.state.selection.empty;
@@ -1590,26 +1579,17 @@ export function ProofDocument({
             tree={openDecision.question_tree}
           >
             {(question, label) => (
-              <a
+              <Link
                 className={`block min-w-0 max-w-[90ch] ${tooltips ? "truncate" : "[overflow-wrap:anywhere]"} text-sm font-medium underline ${tooltips ? `${linkText} ${linkHoverText}` : pageInkText}`}
-                href={blockFragment(openDecision.block_id ?? "")}
-                onClick={(event) => {
-                  event.preventDefault();
-                  const blockID = openDecision.block_id;
-                  if (blockID === undefined || blockID === null) {
-                    return;
-                  }
-                  window.location.hash = blockFragment(blockID);
-                  focusInEditor((reveal) => editorRef.current?.focusBlock(blockID, { reveal }));
-                }}
                 title={tooltips ? (label ?? openDecision.question) : undefined}
+                to={{ hash: blockFragment(openDecision.block_id ?? ""), search }}
               >
                 {tooltips ? (
                   <TruncatedText>{question ?? openDecision.question}</TruncatedText>
                 ) : (
                   (question ?? openDecision.question)
                 )}
-              </a>
+              </Link>
             )}
           </PlainText>
           {openBlockAsks.length > 1 ? (

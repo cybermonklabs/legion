@@ -1,7 +1,6 @@
 kind: Fixed
 body: |-
-  A task report that Dispatch answers with `409 KEY_IN_FLIGHT`, because its first send still runs, stays saved and is sent again. The `legion` tool took that answer for a refusal.
-  After `409 KEY_COMMITTED` the tool first reads the run's newest report, and takes its receipt where that report is this one.
+  After `409 KEY_COMMITTED` (Dispatch took the report, and its answer is gone) the `legion` tool sends a task report once more under a new key and gets its receipt. Before, the agent got an error, and a report that the tool sent again by itself never ended.
 time: 2027-01-01T21:11:00Z
 custom:
   Issue: INFRA-10463
