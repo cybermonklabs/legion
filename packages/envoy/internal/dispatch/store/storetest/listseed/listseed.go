@@ -603,22 +603,25 @@ const (
 	       $5::timestamptz + i * interval '2 minutes' + interval '90 seconds'
 	from generate_series(0, $4::int - 1) i where i % 3 = 0`
 	readMarksStatement = `
-	insert into user_agent_read (login, session_id, read_through)
+	insert into user_agents (login, session_id, read_through)
 	select $1::text, ($2::text[])[k + 1],
 	       $4::timestamptz + (k + ((($3::int - k + n - 1) / n) / 2) * n) * interval '2 minutes' + interval '30 seconds'
 	from (select cardinality($2::text[]) as n) sessions, generate_series(0, least(n, $3::int) - 1) k
-	where k % 3 = 0`
+	where k % 3 = 0
+	on conflict (login, session_id) do update set read_through = excluded.read_through`
 	clearsStatement = `
-	insert into user_agent_state (login, session_id, cleared_before)
+	insert into user_agents (login, session_id, cleared_before)
 	select $1::text, ($2::text[])[k + 1],
 	       $4::timestamptz + (k + ((($3::int - k + n - 1) / n) / 3) * n) * interval '2 minutes' + interval '30 seconds'
 	from (select cardinality($2::text[]) as n) sessions, generate_series(0, least(n, $3::int) - 1) k
-	where k % 5 = 0`
+	where k % 5 = 0
+	on conflict (login, session_id) do update set cleared_before = excluded.cleared_before`
 	pinsStatement = `
-	insert into user_agent_pin (login, session_id, pinned_at)
+	insert into user_agents (login, session_id, pinned_at)
 	select $1::text, ($2::text[])[k + 1], $3::timestamptz + k * interval '1 minute'
 	from generate_series(0, cardinality($2::text[]) - 1) k
-	where k % 4 = 0`
+	where k % 4 = 0
+	on conflict (login, session_id) do update set pinned_at = excluded.pinned_at`
 	repliesReadStatement = `
 	insert into user_agent_reply_read (login, session_id, reply_id)
 	select $2::text, ($3::text[])[i % cardinality($3::text[]) + 1], md5($1::text || 'answer/' || i)::uuid

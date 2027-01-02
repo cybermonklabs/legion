@@ -57,15 +57,13 @@ const agentMarksEvent = "user_agent_state.updated"
 var (
 	oldAgentMarks = regexp.MustCompile(`\buser_agent_(?:read|state|pin)\b`)
 	stillNamed    = map[string]string{
-		"cmd/dispatch-seed/inbox_reader.go":                      "writes the seed of the Inbox",
-		"internal/dispatch/api/core/unread_replies.go":           "reads the marks",
-		"internal/dispatch/api/inbox/inbox_read.go":              "reads the marks",
-		"internal/dispatch/api/inbox/state.go":                   "reads and writes the marks",
-		"internal/dispatch/inbox/inboxsql/agents.go":             "reads the marks",
-		"internal/dispatch/store/row_security_classes.go":        "says whose rows the tables hold while they stand",
-		"internal/dispatch/store/row_security_content.go":        "says whose rows the tables hold while they stand",
-		"internal/dispatch/store/storetest/agent_marks.go":       "compares them with user_agents",
-		"internal/dispatch/store/storetest/listseed/listseed.go": "writes the seed of the lists",
+		"internal/dispatch/api/core/unread_replies.go":     "reads the marks",
+		"internal/dispatch/api/inbox/inbox_read.go":        "reads the marks",
+		"internal/dispatch/api/inbox/state.go":             "reads and writes the marks",
+		"internal/dispatch/inbox/inboxsql/agents.go":       "reads the marks",
+		"internal/dispatch/store/row_security_classes.go":  "says whose rows the tables hold while they stand",
+		"internal/dispatch/store/row_security_content.go":  "says whose rows the tables hold while they stand",
+		"internal/dispatch/store/storetest/agent_marks.go": "compares them with user_agents",
 	}
 )
 
