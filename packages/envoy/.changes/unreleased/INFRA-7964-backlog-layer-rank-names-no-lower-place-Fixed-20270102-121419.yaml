@@ -1,0 +1,5 @@
+kind: Fixed
+body: "Where a stack layer's issue is in the backlog, or GitHub refuses it outside the merge queue, a Not judged check no longer names the lower layers' reads beside that layer's unread rank or the merge bot's answer for it: only the queue can land that layer, so those reads cannot change the verdict. The merge window guide now lists, case by case, which lower reads the check names and where it names none."
+time: 2027-01-02T12:14:19Z
+custom:
+    Issue: INFRA-7964
