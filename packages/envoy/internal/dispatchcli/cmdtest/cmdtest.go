@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/dispatchclient"
+	"github.com/sjawhar/envoy/dispatchwire/tools"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/spf13/cobra"
 )
@@ -58,21 +59,30 @@ type Printed struct {
 // Exec records what a leaf does. Replies maps a step name to the replies of its calls, in order.
 // Files maps a path, or - for stdin, to its bytes.
 type Exec struct {
-	Cmd        *cobra.Command
-	Identity   dispatchcli.Identity
-	SessionErr error
-	Replies    map[string][]Reply
-	RawReplies []Reply
-	Files      map[string][]byte
-	Env        map[string]string
-	Now        time.Time
-	Held       []clikit.Right
-	HeldKnown  bool
+	Cmd         *cobra.Command
+	Identity    dispatchcli.Identity
+	SessionErr  error
+	Replies     map[string][]Reply
+	RawReplies  []Reply
+	Files       map[string][]byte
+	Env         map[string]string
+	Now         time.Time
+	Held        []clikit.Right
+	HeldKnown   bool
+	Documents   map[tools.Document][]byte
+	Place       dispatchcli.Origin
+	Repo        string
+	Topics      []string
+	TopicsKnown bool
+	Dry         bool
+	LinkBase    string
 
-	Calls        []Call
-	RawCalls     []RawCall
-	Printed      []Printed
-	SessionReads int
+	Calls         []Call
+	RawCalls      []RawCall
+	Printed       []Printed
+	SessionReads  int
+	Warnings      []string
+	DocumentReads []tools.Document
 }
 
 var _ dispatchcli.Exec = (*Exec)(nil)
@@ -121,6 +131,26 @@ func (x *Exec) Raw(_ context.Context, method, path string, header http.Header, b
 	return dispatchclient.Answer{Status: r.Status, Header: r.Header, Body: r.Body}, nil
 }
 
+// OpenAPI records the read and returns Documents[doc]; a document that Documents lacks is not
+// served.
+func (x *Exec) OpenAPI(_ context.Context, doc tools.Document) ([]byte, bool, error) {
+	x.DocumentReads = append(x.DocumentReads, doc)
+	body, ok := x.Documents[doc]
+	return body, ok, nil
+}
+
+// Origin returns Place.
+func (x *Exec) Origin(context.Context) (dispatchcli.Origin, error) { return x.Place, nil }
+
+// CwdRepo returns Repo, found when it is not empty.
+func (x *Exec) CwdRepo(context.Context) (string, bool) { return x.Repo, x.Repo != "" }
+
+// Subscriptions returns Topics and TopicsKnown.
+func (x *Exec) Subscriptions(context.Context) ([]string, bool) { return x.Topics, x.TopicsKnown }
+
+// DryRun returns Dry.
+func (x *Exec) DryRun() bool { return x.Dry }
+
 // ReadFile returns the bytes of Files[path] and refuses with exit 2 a file past limit or a path
 // that Files lacks.
 func (x *Exec) ReadFile(flag, path string, limit int64) ([]byte, error) {
@@ -151,6 +181,12 @@ func (x *Exec) Print(kind clikit.Kind, body []byte, text string) error {
 	x.Printed = append(x.Printed, Printed{Kind: kind, Body: body, Text: text})
 	return nil
 }
+
+// Warn records line.
+func (x *Exec) Warn(line string) { x.Warnings = append(x.Warnings, line) }
+
+// Link returns LinkBase followed by path.
+func (x *Exec) Link(path string) string { return x.LinkBase + path }
 
 // State returns a state that holds Held.
 func (x *Exec) State() dispatchcli.State { return state{x} }
