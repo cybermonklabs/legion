@@ -19,7 +19,9 @@ import (
 
 // The sight walk's rows are dealt to its parts by the route list and two tables. The rows that take
 // longest have their part in sightHeavyRows, which measured times decide; every other row gets one
-// by its turn (sightTurns), so a new row needs no entry. Every row is in exactly one part, and the
+// by its turn (sightTurns), so a new row needs no entry. Part 2 has the fewest turns, so the table gives
+// it a message's history, which the walk also reads as HIDDEN's own daemon: without such a row, a part
+// fails. Every row is in exactly one part, and the
 // same list of rows always gives the same parts, whatever a runner's load is. sightWalkDeal deals
 // the rows, dealProblems holds a deal to its list of rows (each row in exactly one part, no part
 // empty, no part a row of no list), and sightDealShape holds the deal's shape to what the route
@@ -55,7 +57,7 @@ var sightHeavyRows = map[string]int{
 	"GET /api/v1/issues/{key}/references":     12,
 	"GET /api/v1/issues/{key}/tree":           12,
 	"GET /api/v1/messages/{id}":               8,
-	"GET /api/v1/messages/{id}/history":       1,
+	"GET /api/v1/messages/{id}/history":       2,
 	"GET /api/v1/openapi":                     10,
 	"GET /api/v1/reference-reads":             7,
 	"GET /api/v1/reference-rows":              1,
