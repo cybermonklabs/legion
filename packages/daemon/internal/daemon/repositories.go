@@ -963,7 +963,7 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 			w.log.Info("workflow: the recovery's listing waits on the Dispatch consumer; its release waits are told once it is released", "repositories", answered)
 			return
 		}
-		if err := w.tellReleaseWaits(attempt, answered, told); err != nil {
+		if err := errors.Join(w.tellReleaseWaits(attempt, answered, told), w.tellReleaseWaits(attempt, answered, told)); err != nil {
 			w.log.Warn("workflow: the release waits of a recovery held past its bound were not told; telling them again", "repositories", answered, "error", err)
 			return
 		}
