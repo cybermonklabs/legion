@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -112,6 +111,7 @@ type source struct {
 	reports         func() map[claim.Token]capabilities.Report
 	wakes           func() []supervise.WaitingWake
 	capacityHold    func() *wakepace.CapacityHold
+	capacityHeld    func(time.Time) int
 	catchUps        *catchUpPacing
 	registrations   func() []supervise.RegistrationWatch
 	repositories    *repositories
@@ -128,30 +128,11 @@ type source struct {
 	standalone      bool
 }
 
-func providerCapacityState(hold wakepace.CapacityHold, state api.State) *api.CapacityHoldView {
-	view := &api.CapacityHoldView{Until: hold.Until, HeldWakes: hold.HeldWakes,
+func providerCapacityState(hold wakepace.CapacityHold, heldAdmissions int) *api.CapacityHoldView {
+	view := &api.CapacityHoldView{Until: hold.Until, HeldWakes: hold.HeldWakes, HeldAdmissions: heldAdmissions,
 		Cause: make([]api.CapacityRefusalView, 0, len(hold.Cause))}
 	for _, refusal := range hold.Cause {
 		view.Cause = append(view.Cause, api.CapacityRefusalView(refusal))
-	}
-	if state.Paused != nil {
-		return view
-	}
-	admission := state.Admission
-	inUse := len(admission.Active)
-	if admission.P0Holders != nil {
-		inUse -= *admission.P0Holders
-	}
-	free := max(admission.Cap-inUse, 0)
-	for _, key := range admission.Waiting {
-		if view.HeldAdmissions == free {
-			break
-		}
-		issue := state.Issues[key]
-		if issue.WaitingLine != nil && issue.Slot == nil && issue.WaitingLine.WaitingOn == "" &&
-			!slices.ContainsFunc(admission.Blocked, func(block api.BlockedIssue) bool { return block.Issue == key }) {
-			view.HeldAdmissions++
-		}
 	}
 	return view
 }
@@ -271,7 +252,11 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	state.Paused, state.LastPause = paused, lastPause
 	if s.capacityHold != nil {
 		if hold := s.capacityHold(); hold != nil {
-			state.CapacityHold = providerCapacityState(*hold, state)
+			var heldAdmissions int
+			if paused == nil && s.capacityHeld != nil {
+				heldAdmissions = s.capacityHeld(hold.Since)
+			}
+			state.CapacityHold = providerCapacityState(*hold, heldAdmissions)
 		}
 	}
 	state.Daemon = s.daemonInfo(version, boots, firstBootAt, published)

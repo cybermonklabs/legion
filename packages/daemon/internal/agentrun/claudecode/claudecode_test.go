@@ -550,6 +550,10 @@ func TestEndingOfATurn(t *testing.T) {
 			messages: []string{succeeded}, response: acp.PromptResponse{StopReason: acp.StopReasonEndTurn},
 			want: journal.Ending{Reason: launcherwire.EndReasonCompleted, CostUSD: 0.5},
 		},
+		"a provider refusal retried within a completed turn": {
+			messages: []string{retry529, succeeded}, response: acp.PromptResponse{StopReason: acp.StopReasonEndTurn},
+			want: journal.Ending{Reason: launcherwire.EndReasonCompleted, CostUSD: 0.5},
+		},
 		"a cancelled turn": {
 			messages: []string{succeeded}, response: acp.PromptResponse{StopReason: acp.StopReasonCancelled},
 			want: journal.Ending{Reason: launcherwire.EndReasonStopped, CostUSD: 0.5},

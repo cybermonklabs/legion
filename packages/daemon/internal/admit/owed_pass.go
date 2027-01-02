@@ -22,6 +22,7 @@ type PassReport struct {
 	Ended           time.Time
 	Paid            uint64
 	DeferredMembers bool
+	CapacityHeld    int
 }
 
 type OwedPassTimer interface {
@@ -35,8 +36,8 @@ func (a *Admission) UseOwedPassTimer(timer OwedPassTimer) {
 	a.owedTimer = timer
 }
 
-// RetryCapacityAdmissions requests the ordinary admission pass after the hold.
-func (a *Admission) RetryCapacityAdmissions() {
+// RefreshCapacityAdmissions requests the ordinary pass when a capacity hold changes.
+func (a *Admission) RefreshCapacityAdmissions() {
 	a.oweDebt(true, true)
 }
 

@@ -1399,8 +1399,9 @@ What each part is for:
   interval. A long wave sustains about two thirds of the configured rate.
   With pacing on, three reported HTTP 429 or 529 turn ends from at least two claims in one
   minute hold new admissions and paced wakes. A role already in a turn keeps running.
-  The hold ends two minutes after the latest qualifying set of reports; waiting wakes then
-  resume through the pacer without a burst.
+  The hold ends two minutes after the latest qualifying set of reports or when the daemon
+  restarts. Waiting wakes resume through the pacer without a burst. Only newly accepted
+  reports count after a restart.
   Each paced wake waits in one of two queues. The first holds the wake of a role
   that has an Envoy message waiting, which Envoy keeps for one hour, the relaunch of a role whose
   own process died, and the merger's start after an architect signs off an issue; the second holds

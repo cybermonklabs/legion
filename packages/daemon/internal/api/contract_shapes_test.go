@@ -405,13 +405,6 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 func stateFixtures(t *testing.T) []State {
 	t.Helper()
 	states := []State{populatedState(t), pausedState(t), operatorClaimState(t), stateCarryingTheRestOfTheShape(t), stateCarryingEveryDeclaredValue(t)}
-	at := states[0].Daemon.StartedAt
-	states[0].CapacityHold = &CapacityHoldView{Until: at.Add(2 * time.Minute), HeldWakes: 4, HeldAdmissions: 3,
-		Cause: []CapacityRefusalView{
-			{Claim: "legion-examples-example-4-architect", Status: 429, At: at.Add(-30 * time.Second)},
-			{Claim: "legion-examples-example-9-architect", Status: 529, At: at.Add(-15 * time.Second)},
-			{Claim: "legion-examples-example-4-architect", Status: 429, At: at},
-		}}
 	for _, rows := range entriesTestRows() {
 		if rows.states != nil {
 			states = append(states, rows.states(t)...)

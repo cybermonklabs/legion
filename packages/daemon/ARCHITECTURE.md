@@ -107,7 +107,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   When the journal cannot be saved until the runner ends, the runner returns an error with the number of turns whose end is missing there.
 
 - Provider refusals are recorded with the authenticated turn end before they affect scheduling.
-  The wake pacer recovers the recent receipts when the daemon restarts.
+  A daemon restart ends the in-memory hold; the turn records still prevent replays from counting twice.
   The same hold orders both paced wakes and admission writes, without stopping work that already runs.
 
 - A report counts only until Dispatch has the end of its launch, so the daemon tells that end only when the launcher of the agent names no report without an answer (`unansweredReports` in its state).

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -30,7 +31,6 @@ func taskwayStore(t *testing.T) *Store {
 func TestCapacityReceiptsKeepTheirOriginalScopeAndTime(t *testing.T) {
 	t.Parallel()
 	ctx, kept := t.Context(), taskwayStore(t)
-	project := tmuxClaim(taskwayToken).Project
 	first := shimwire.LauncherTurnEnded{ID: "send-1", Generation: 3, Session: "ses-1", End: shimwire.LauncherTurnEnd{
 		Turn: "turn-1", Number: 1, Reason: "failed", At: at(2), Error: &shimwire.LauncherTurnError{Code: "529"},
 	}}
@@ -46,15 +46,35 @@ func TestCapacityReceiptsKeepTheirOriginalScopeAndTime(t *testing.T) {
 	if saved, err := kept.SaveTurnEnd(ctx, taskwayToken, other, at(5)); err != nil || !saved {
 		t.Fatalf("ordinary end = %t, %v, want receipt saved without capacity authority", saved, err)
 	}
-	got, err := kept.CapacityTurnEnds(ctx, project, at(3))
-	if err != nil || len(got) != 1 || got[0].Claim != string(taskwayToken) || got[0].Code != "529" || !got[0].At.Equal(at(3)) {
-		t.Fatalf("recovered capacity receipts = %+v, %v, want the original receipt only", got, err)
+	other.End.Turn, other.End.Number = "turn-3", 3
+	previousRecord, err := json.Marshal(other.End)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got, err := kept.CapacityTurnEnds(ctx, project, at(4)); err != nil || len(got) != 0 {
-		t.Fatalf("recovery after the first receipt = %+v, %v, want none", got, err)
+	tag, err := kept.Pool().Exec(ctx, `insert into taskway_turn_ends (session, turn, claim_token, generation, number, record, recorded_at)
+		values ($1, $2, $3, $4, $5, $6, $7) on conflict (session, turn) do nothing`,
+		other.Session, other.End.Turn, string(taskwayToken), int64(other.Generation), int64(other.End.Number), string(previousRecord), at(6))
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("the previous daemon's write on the upgraded schema inserted %d rows, error %v; want one receipt", tag.RowsAffected(), err)
 	}
-	if got, err := kept.CapacityTurnEnds(ctx, "unrelated-project", at(2)); err != nil || len(got) != 0 {
-		t.Fatalf("unrelated project's recovery = %+v, %v, want none", got, err)
+	for _, want := range []struct {
+		turn     string
+		at       time.Time
+		capacity bool
+	}{
+		{turn: "turn-1", at: at(3), capacity: true},
+		{turn: "turn-2", at: at(5)},
+		{turn: "turn-3", at: at(6)},
+	} {
+		var token, code string
+		var recorded time.Time
+		var capacity bool
+		err := kept.Pool().QueryRow(ctx, `select claim_token, record->'error'->>'code', recorded_at, coalesce(capacity_refusal, false)
+			from taskway_turn_ends where session = $1 and turn = $2`, first.Session, want.turn).Scan(&token, &code, &recorded, &capacity)
+		if err != nil || token != string(taskwayToken) || code != "529" || !recorded.Equal(want.at) || capacity != want.capacity {
+			t.Fatalf("%s recorded as claim %s code %s at %s capacity %t, error %v; want claim %s code 529 at %s capacity %t",
+				want.turn, token, code, recorded, capacity, err, taskwayToken, want.at, want.capacity)
+		}
 	}
 }
 

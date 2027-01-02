@@ -2638,6 +2638,12 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		if run != nil {
 			run.admitted += admitted
 			run.released += len(released)
+			run.report.CapacityHeld = 0
+			for _, passed := range moves.passed {
+				if passed.Reason == record.PassedProviderCapacity {
+					run.report.CapacityHeld++
+				}
+			}
 		}
 	}()
 	paused, err := a.paused(ctx, tx)
@@ -2847,7 +2853,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				}
 			}
 			if (candidate.Kind != record.LineAnswered || !candidate.Holds) && !a.beginLocalAdmission(ctx) {
-				moves.pass(candidate, place, record.PassedHeldKey)
+				moves.pass(candidate, place, record.PassedProviderCapacity)
 				waits.stop(line[at : at+1])
 				continue
 			}

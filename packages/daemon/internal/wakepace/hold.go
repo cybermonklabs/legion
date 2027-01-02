@@ -8,11 +8,9 @@ import (
 )
 
 const (
-	capacityWindow   = time.Minute
-	capacityHoldTime = 2 * time.Minute
-
-	// CapacityReceiptHistory is the oldest receipt that can still affect a hold.
-	CapacityReceiptHistory = capacityWindow + capacityHoldTime
+	capacityWindow         = time.Minute
+	capacityHoldTime       = 2 * time.Minute
+	capacityReceiptHistory = capacityWindow + capacityHoldTime
 )
 
 // CapacityRefusal is a distinct accepted report from a claim.
@@ -24,6 +22,7 @@ type CapacityRefusal struct {
 
 // CapacityHold describes the decision that holds both paced wakes and new admissions.
 type CapacityHold struct {
+	Since     time.Time
 	Until     time.Time
 	Cause     []CapacityRefusal
 	HeldWakes int
@@ -102,7 +101,7 @@ func (p *Pacer) ReportReceivedCapacityRefusal(report CapacityRefusal) {
 func (p *Pacer) takeCapacityRefusal(report CapacityRefusal) bool {
 	c := &p.capacity
 	now := p.now()
-	oldest := now.Add(-CapacityReceiptHistory)
+	oldest := now.Add(-capacityReceiptHistory)
 	keep := sort.Search(len(c.refusals), func(i int) bool { return !c.refusals[i].At.Before(oldest) })
 	c.refusals = slices.Delete(c.refusals, 0, keep)
 	incoming := sort.Search(len(c.refusals), func(i int) bool { return c.refusals[i].At.After(report.At) })
@@ -116,7 +115,11 @@ func (p *Pacer) takeCapacityRefusal(report CapacityRefusal) bool {
 		return false
 	}
 	starting := c.hold == nil
-	c.hold = &CapacityHold{Until: until, Cause: cause}
+	since := now
+	if !starting {
+		since = c.hold.Since
+	}
+	c.hold = &CapacityHold{Since: since, Until: until, Cause: cause}
 	if !starting {
 		return false
 	}

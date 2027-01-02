@@ -301,6 +301,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		wakePacer    *wakepace.Pacer
 		wakeInterval time.Duration
 	)
+	wakeClock := o.wakePaceClock
+	if wakeClock == nil {
+		wakeClock = plan.clock
+	}
 	if cfg.WorkerWakesPerMinute > 0 {
 		jitter := rand.N[time.Duration]
 		if o.noWakeJitter {
@@ -308,21 +312,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		limiter := wakepace.New(cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst, jitter)
 		wakeInterval = limiter.Interval()
-		wakeClock := o.wakePaceClock
-		if wakeClock == nil {
-			wakeClock = plan.clock
-		}
 		wakePacer = supervise.NewPacer(limiter, wakeClock)
-		since := wakeClock.Now().Add(-wakepace.CapacityReceiptHistory)
-		receipts, err := st.CapacityTurnEnds(boot, plan.project, since)
-		if err != nil {
-			return stopOrFail("legion daemon stopped while it read recent capacity refusals", err)
-		}
-		for _, receipt := range receipts {
-			wakePacer.ReportReceivedCapacityRefusal(wakepace.CapacityRefusal{
-				Claim: receipt.Claim, Status: capacityStatus(receipt.Code), At: receipt.At,
-			})
-		}
 	}
 	refreshGate := supervise.NewRefreshGate(cfg.WorkerWakesPerMinute)
 	planRole := planRoleOf(st)
@@ -336,13 +326,17 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		return err
 	}
 	if wakePacer != nil {
+		refresh := func() {
+			if workflow != nil && workflow.life.Err() == nil {
+				workflow.admission.RefreshCapacityAdmissions()
+			}
+		}
 		wakePacer.UseCapacityHoldEvents(func(hold wakepace.CapacityHold) {
 			log.Info("provider capacity hold began", "project", cfg.Project, "until", hold.Until, "refusals", hold.Cause)
+			refresh()
 		}, func() {
 			log.Info("provider capacity hold ended", "project", cfg.Project)
-			if workflow != nil && workflow.life.Err() == nil {
-				workflow.admission.RetryCapacityAdmissions()
-			}
+			refresh()
 		})
 	}
 	if workflow != nil {

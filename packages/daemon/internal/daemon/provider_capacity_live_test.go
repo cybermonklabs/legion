@@ -43,6 +43,174 @@ func TestACapacityHoldStopsLaunchesAndAdmissionsAndEndsWithNoBurst(t *testing.T)
 	}
 }
 
+func TestProviderCapacityHoldEndsOnRestartAndFreshRefusalsHoldAgain(t *testing.T) {
+	const interval = 7500 * time.Millisecond
+	r := newPacingLive(t, time.Now().Add(-5*time.Minute))
+	r.cfg.AdmissionCap, r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = 5, 8, 1
+	r.cfg.ACPRoles = []claim.Role{claim.RoleImplementer}
+	r.o.githubAPI = admissionIssuesGitHub(t)
+	keys := []string{r.key(1), r.key(2), r.key(3), r.key(4), r.key(5)}
+	blocker := r.key(99)
+	r.board.place(blocker, "in_progress", "", false)
+	for i, key := range keys {
+		r.board.show(key, "todo")
+		if i >= 3 {
+			r.board.block(key, []string{blocker})
+		}
+	}
+	boot := providerCapacityLaunchers(t, r, keys[:3])
+	connect := boot()
+	awaitCapacityLiveAdmissions(t, r, 3, 2)
+	awaitStarts := func(n int) []waveLaunch {
+		t.Helper()
+		return testwait.Until(t, fmt.Sprintf("%d runtime starts", n), func() ([]waveLaunch, bool) {
+			got := r.rt.launches()
+			return got, len(got) == n
+		})
+	}
+	for i := range 3 {
+		r.clock.advanceTo(r.origin.Add(time.Duration(i) * interval))
+		awaitStarts(i + 1)
+	}
+	initial := r.rt.launches()
+	var workers [3]*capacityLiveLauncher
+	var previous [3]shimwire.LauncherTurnEnded
+	codes := [...]int{429, 529, 429}
+	for i, launch := range initial {
+		workers[i] = connect(launch.claim, i)
+		workers[i].start(1)
+		previous[i] = workers[i].end(1, codes[i])
+	}
+	if hold := readCapacityLiveHold(t, r); hold == nil {
+		t.Fatal("three accepted refusals did not hold the first daemon")
+	}
+
+	r.d.stop()
+	rebindHeldPorts(t, &r.cfg)
+	r.mu.Lock()
+	r.sup = nil
+	r.mu.Unlock()
+	r.clock.advanceTo(r.clock.Now().Add(time.Second))
+	connect = boot()
+	noHold := func(after string) {
+		t.Helper()
+		if hold := readCapacityLiveHold(t, r); hold != nil {
+			t.Fatalf("after %s, provider capacity still holds: %+v", after, hold)
+		}
+	}
+	noHold("daemon restart during the old hold")
+	for i, launch := range initial {
+		worker := connect(launch.claim, i)
+		worker.sendEnd(previous[i])
+		worker.checkSaved(previous[i])
+		workers[i] = worker
+	}
+	noHold("acknowledging all three old receipts")
+
+	reporters := []*capacityLiveLauncher{workers[0], workers[1], workers[0]}
+	for i, worker := range reporters {
+		n := [...]int{2, 2, 3}[i]
+		worker.start(n)
+		worker.end(n, codes[i])
+		if i < 2 {
+			noHold(fmt.Sprintf("%d fresh refusals", i+1))
+		}
+	}
+	workers[0].start(4)
+	workers[1].start(3)
+	workers[2].start(2)
+	until := r.clock.Now().Add(2 * time.Minute)
+	hold := readCapacityLiveHold(t, r)
+	if hold == nil || !hold.Until.Equal(until) {
+		t.Fatalf("fresh refusals did not open a hold until %s: %+v", until, hold)
+	}
+	checkCapacityLiveWitness(t, hold.Cause, reporters, codes[:], r.clock.Now())
+	unblockCapacityLiveIssues(t, r, blocker, keys[3:])
+	testwait.Eventually(t, "two new admissions held after restart", func() bool {
+		hold := readCapacityLiveHold(t, r)
+		return hold != nil && hold.HeldAdmissions == 2
+	})
+	r.clock.advanceTo(until.Add(-time.Microsecond))
+	if starts, slots := len(r.rt.launches()), len(capacityLiveSlots(t, r, keys)); starts != 3 || slots != 3 {
+		t.Fatalf("before fresh hold release: %d starts and %d admissions; want three of each", starts, slots)
+	}
+	r.clock.advanceTo(until)
+	first := awaitStarts(4)[3]
+	awaitCapacityLiveAdmissions(t, r, 5, 1)
+	noHold("the fresh hold's deadline")
+	r.clock.advanceTo(until.Add(interval - time.Microsecond))
+	if got := len(r.rt.launches()); got != 4 {
+		t.Fatalf("before next paced wake: %d starts; want four", got)
+	}
+	r.clock.advanceTo(until.Add(interval))
+	second := awaitStarts(5)[4]
+	if !first.at.Equal(until) || !second.at.Equal(until.Add(interval)) || first.claim == second.claim || first.resumed || second.resumed {
+		t.Fatalf("after fresh hold: launches %+v and %+v; want distinct new launches at %s and %s", first, second, until, until.Add(interval))
+	}
+	for i, worker := range workers {
+		worker.requireWorking(4 - i)
+	}
+}
+
+func TestProviderCapacityRefusalsDoNotHoldWithoutTwoClaimsAndPacing(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		rate int
+		from [3]int
+	}{
+		{name: "one_claim", rate: 8, from: [3]int{0, 0, 0}},
+		{name: "pacing_off", from: [3]int{0, 1, 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newPacingLive(t, time.Now().Add(-time.Minute))
+			r.cfg.AdmissionCap, r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = 3, tc.rate, 1
+			r.cfg.ACPRoles = []claim.Role{claim.RoleImplementer}
+			r.o.githubAPI = admissionIssuesGitHub(t)
+			keys := []string{r.key(1), r.key(2), r.key(3)}
+			blocker := r.key(99)
+			r.board.place(blocker, "in_progress", "", false)
+			for _, key := range keys {
+				r.board.show(key, "todo")
+			}
+			r.board.block(keys[2], []string{blocker})
+			connect := providerCapacityLaunchers(t, r, keys[:2])()
+			awaitStarts := func(n int) {
+				t.Helper()
+				testwait.Eventually(t, fmt.Sprintf("%d runtime starts without a hold", n), func() bool {
+					return len(r.rt.launches()) == n
+				})
+			}
+			if tc.rate > 0 {
+				awaitCapacityLiveAdmissions(t, r, 2, 1)
+				awaitStarts(1)
+				r.clock.advanceTo(r.origin.Add(7500 * time.Millisecond))
+			}
+			awaitStarts(2)
+			workers := []*capacityLiveLauncher{
+				connect(r.token(keys[0], claim.RoleArchitect), 0),
+				connect(r.token(keys[1], claim.RoleArchitect), 1),
+			}
+			var numbers [2]int
+			for i, reporter := range tc.from {
+				numbers[reporter]++
+				worker := workers[reporter]
+				worker.start(numbers[reporter])
+				worker.end(numbers[reporter], [...]int{429, 529, 429}[i])
+			}
+			if hold := readCapacityLiveHold(t, r); hold != nil {
+				t.Fatalf("invalid set of three refusals opened a hold: %+v", hold)
+			}
+			unblockCapacityLiveIssues(t, r, blocker, keys[2:])
+			if tc.rate > 0 {
+				awaitCapacityLiveAdmissions(t, r, 3, 1)
+				r.clock.advanceTo(r.origin.Add(15 * time.Second))
+			}
+			awaitStarts(3)
+			awaitCapacityLiveAdmissions(t, r, 3, 0)
+		})
+	}
+}
+
 func runProviderCapacityLive(t *testing.T, refuse bool) (launches, admissions [6]int) {
 	t.Helper()
 	const (
@@ -61,8 +229,6 @@ func runProviderCapacityLive(t *testing.T, refuse bool) (launches, admissions [6
 	r.cfg.AdmissionCap, r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = issues, 8, 1
 	r.cfg.ACPRoles = []claim.Role{claim.RoleImplementer}
 	r.o.githubAPI = admissionIssuesGitHub(t)
-	booted := make(chan *taskwayRuns, 1)
-	r.o.bootAgentRuns = func(runs *taskwayRuns) { booted <- runs }
 	blocker := r.key(99)
 	r.board.place(blocker, "in_progress", "", false)
 	keys := make([]string, issues)
@@ -73,7 +239,7 @@ func runProviderCapacityLive(t *testing.T, refuse bool) (launches, admissions [6
 			r.board.block(keys[i], []string{blocker})
 		}
 	}
-	connect := providerCapacityLaunchers(t, r, keys[:firstGroup], booted)
+	connect := providerCapacityLaunchers(t, r, keys[:firstGroup])()
 	testwait.Eventually(t, "all ten roots recorded, with four slots and three paced wakes", r.d.stateMeets(func(s api.State) bool {
 		for _, key := range keys {
 			if _, found := s.Issues[key]; !found {
@@ -99,7 +265,9 @@ func runProviderCapacityLive(t *testing.T, refuse bool) (launches, admissions [6
 	var workers [reporters]*capacityLiveLauncher
 	for i, launch := range r.rt.launches() {
 		workers[i] = connect(launch.claim, i)
-		workers[i].start(1)
+		if i < reporters-1 {
+			workers[i].start(1)
+		}
 	}
 
 	var codes [reporters]int
@@ -132,18 +300,7 @@ func runProviderCapacityLive(t *testing.T, refuse bool) (launches, admissions [6
 		checkCapacityLiveWitness(t, hold.Cause, workers[:], codes[:], r.clock.Now())
 		workers[0].requireWorking(2)
 	}
-	r.board.place(blocker, "done", "", false)
-	for _, key := range keys[firstGroup:] {
-		r.board.block(key, []string{})
-		r.board.sequence(key, "U", 2)
-		result, err := r.apply(t.Context(), "dispatch", "unblocked:"+key, intake.DispatchIssue{
-			Key: key, Seq: 2, Type: "issue.updated", Status: "todo", Title: key, Rank: "U",
-			HandedOver: true, ResolvedRepo: liveRepo, Blockers: []string{},
-		})
-		if err != nil || result.Refusal != nil {
-			t.Fatalf("unblock %s: result %+v, error %v", key, result, err)
-		}
-	}
+	unblockCapacityLiveIssues(t, r, blocker, keys[firstGroup:])
 	if held {
 		testwait.Eventually(t, "six eligible roots held back by provider capacity", func() bool {
 			hold := readCapacityLiveHold(t, r)
@@ -256,6 +413,22 @@ func runProviderCapacityLive(t *testing.T, refuse bool) (launches, admissions [6
 	return launches, admissions
 }
 
+func unblockCapacityLiveIssues(t *testing.T, r *pacingLive, blocker string, keys []string) {
+	t.Helper()
+	r.board.place(blocker, "done", "", false)
+	for _, key := range keys {
+		r.board.block(key, []string{})
+		r.board.sequence(key, "U", 2)
+		result, err := r.apply(t.Context(), "dispatch", "unblocked:"+key, intake.DispatchIssue{
+			Key: key, Seq: 2, Type: "issue.updated", Status: "todo", Title: key, Rank: "U",
+			HandedOver: true, ResolvedRepo: liveRepo, Blockers: []string{},
+		})
+		if err != nil || result.Refusal != nil {
+			t.Fatalf("unblock %s: result %+v, error %v", key, result, err)
+		}
+	}
+}
+
 func awaitCapacityLiveAdmissions(t *testing.T, r *pacingLive, slots, waiting int) {
 	t.Helper()
 	testwait.Eventually(t, fmt.Sprintf("%d admissions and %d waiting wakes", slots, waiting), r.d.stateMeets(func(s api.State) bool {
@@ -300,15 +473,23 @@ type capacityLiveRefusal struct {
 
 func checkCapacityLiveWitness(t *testing.T, cause []capacityLiveRefusal, workers []*capacityLiveLauncher, codes []int, at time.Time) {
 	t.Helper()
-	want := make(map[string]int, len(workers))
+	type witness struct {
+		claim string
+		code  int
+	}
+	want := make(map[witness]int, len(workers))
 	for i, worker := range workers {
-		want[string(worker.token)] = codes[i]
+		want[witness{string(worker.token), codes[i]}]++
 	}
 	for _, refusal := range cause {
-		if code, known := want[refusal.Claim]; !known || code != refusal.Status || !refusal.At.Equal(at) {
+		got := witness{refusal.Claim, refusal.Status}
+		if want[got] == 0 || !refusal.At.Equal(at) {
 			t.Fatalf("hold witness %+v: wrong claim, status or receipt time; want %v at %s", cause, want, at)
 		}
-		delete(want, refusal.Claim)
+		want[got]--
+		if want[got] == 0 {
+			delete(want, got)
+		}
 	}
 	if len(want) != 0 {
 		t.Fatalf("hold witness %+v omits %v at %s", cause, want, at)
@@ -356,7 +537,7 @@ func (r *capacityLiveRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec)
 	return r.wave.Spawn(ctx, spec)
 }
 
-func providerCapacityLaunchers(t *testing.T, r *pacingLive, keys []string, booted <-chan *taskwayRuns) func(claim.Token, int) *capacityLiveLauncher {
+func providerCapacityLaunchers(t *testing.T, r *pacingLive, keys []string) func() func(claim.Token, int) *capacityLiveLauncher {
 	t.Helper()
 	pods := make(map[claim.Token]shimwire.LauncherHello, len(keys))
 	kube := newIssueSandboxAPI()
@@ -386,23 +567,29 @@ func providerCapacityLaunchers(t *testing.T, r *pacingLive, keys []string, boote
 	}
 	built := &built{}
 	r.o.runtime = fakeRuntime(&capacityLiveRuntime{agentProgramRuntime: agentProgramRuntime{Runtime: r.rt}, wave: r.rt, pods: pods}, built).runtime
-	r.boot()
-	runs := testwait.Receive(t, "turn-end handler of the booted daemon", booted)
-	if runs == nil {
-		t.Fatal("booted daemon did not enable the agent-run handler")
-	}
-	opts := issueSandboxOptions(t, r.st, quietLogger())
-	opts.Project, opts.DispatchProject, opts.AgentRuns = r.project, r.cfg.Project, runs
-	podsRuntime, err := sandbox.New(t.Context(), sandboxRESTConfig(kube.serve(t)), opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	built.mu.Lock()
-	listener := built.conns.(*stream.Listener)
-	built.mu.Unlock()
-	listener.SetLauncherResolver(podsRuntime.LauncherResolver())
-	return func(token claim.Token, i int) *capacityLiveLauncher {
-		return dialCapacityLiveLauncher(t, r, listener.Addr(), runs, token, pods[token], i)
+	booted := make(chan *taskwayRuns, 1)
+	r.o.bootAgentRuns = func(runs *taskwayRuns) { booted <- runs }
+	kubeURL := kube.serve(t)
+	return func() func(claim.Token, int) *capacityLiveLauncher {
+		reconnecting := r.d != nil
+		r.boot()
+		runs := testwait.Receive(t, "turn-end handler of the booted daemon", booted)
+		if runs == nil {
+			t.Fatal("booted daemon did not enable the agent-run handler")
+		}
+		opts := issueSandboxOptions(t, r.st, quietLogger())
+		opts.Project, opts.DispatchProject, opts.AgentRuns = r.project, r.cfg.Project, runs
+		podsRuntime, err := sandbox.New(t.Context(), sandboxRESTConfig(kubeURL), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		built.mu.Lock()
+		listener := built.conns.(*stream.Listener)
+		built.mu.Unlock()
+		listener.SetLauncherResolver(podsRuntime.LauncherResolver())
+		return func(token claim.Token, i int) *capacityLiveLauncher {
+			return dialCapacityLiveLauncher(t, r, listener.Addr(), runs, token, pods[token], i, reconnecting)
+		}
 	}
 }
 
@@ -418,7 +605,7 @@ type capacityLiveLauncher struct {
 	read       *shimwire.Reader
 }
 
-func dialCapacityLiveLauncher(t *testing.T, r *pacingLive, address string, runs *taskwayRuns, token claim.Token, hello shimwire.LauncherHello, i int) *capacityLiveLauncher {
+func dialCapacityLiveLauncher(t *testing.T, r *pacingLive, address string, runs *taskwayRuns, token claim.Token, hello shimwire.LauncherHello, i int, reconnecting bool) *capacityLiveLauncher {
 	t.Helper()
 	c := testwait.Until(t, "spawn recorded for "+string(token), func() (supervise.Claim, bool) {
 		m, ok := r.supervisor().Machine(token)
@@ -432,7 +619,12 @@ func dialCapacityLiveLauncher(t *testing.T, r *pacingLive, address string, runs 
 	if c.Locator.LauncherID() != hello.PodUID || c.Locator.Sandbox == nil || c.Locator.Sandbox.Generation != launch.Generation || c.Generation != launch.Generation {
 		t.Fatalf("claim %s does not hold the reporting pod and generation %d: %+v", token, launch.Generation, c.Locator)
 	}
-	if err := runs.Ordered(t.Context(), token, hello.PodUID, launch.Generation, ""); err != nil {
+	if reconnecting {
+		_, registry, _ := runs.held()
+		if restored, ok := registry.AgentRun(token); !ok || restored.PodUID != hello.PodUID || restored.Generation != launch.Generation {
+			t.Fatalf("daemon did not restore run %d of %s in the original pod: %+v", launch.Generation, token, restored)
+		}
+	} else if err := runs.Ordered(t.Context(), token, hello.PodUID, launch.Generation, ""); err != nil {
 		t.Fatal(err)
 	}
 	session := fmt.Sprintf("ses_capacity_%d", i+1)
@@ -518,7 +710,13 @@ func (w *capacityLiveLauncher) end(n, status int) shimwire.LauncherTurnEnded {
 		end.End.Reason = "failed"
 		end.End.Error = &shimwire.LauncherTurnError{Code: strconv.Itoa(status), Message: "provider refused capacity"}
 	}
-	w.state("")
+	if n > 1 || w.working(n) {
+		w.state("")
+		testwait.Eventually(w.t, fmt.Sprintf("%s idle after %s", w.token, w.turn(n)), func() bool {
+			m, ok := w.r.supervisor().Machine(w.token)
+			return ok && m.Claim().State == supervise.StateIdle
+		})
+	}
 	w.sendEnd(end)
 	w.checkSaved(end)
 	return end
@@ -539,14 +737,16 @@ func (w *capacityLiveLauncher) checkSaved(end shimwire.LauncherTurnEnded) {
 	var generation, number uint64
 	var code string
 	var at time.Time
-	err := w.r.st.Pool().QueryRow(w.t.Context(), `select claim_token, generation, number, coalesce(record->'error'->>'code', ''), recorded_at
-		from taskway_turn_ends where session = $1 and turn = $2`, end.Session, end.End.Turn).Scan(&token, &generation, &number, &code, &at)
+	var capacity bool
+	err := w.r.st.Pool().QueryRow(w.t.Context(), `select claim_token, generation, number, coalesce(record->'error'->>'code', ''), recorded_at, coalesce(capacity_refusal, false)
+		from taskway_turn_ends where session = $1 and turn = $2`, end.Session, end.End.Turn).Scan(&token, &generation, &number, &code, &at, &capacity)
 	wantCode := ""
 	if end.End.Error != nil {
 		wantCode = end.End.Error.Code
 	}
-	if err != nil || token != w.token || generation != w.generation || number != end.End.Number || code != wantCode || !at.Equal(end.End.At) {
-		w.t.Fatalf("stored end of (%s, %s) = %s generation %d number %d code %q at %s, error %v; want %s generation %d number %d code %q at %s",
-			end.Session, end.End.Turn, token, generation, number, code, at, err, w.token, w.generation, end.End.Number, wantCode, end.End.At)
+	wantCapacity := w.r.cfg.WorkerWakesPerMinute > 0 && end.End.Reason == "failed" && (wantCode == "429" || wantCode == "529")
+	if err != nil || token != w.token || generation != w.generation || number != end.End.Number || code != wantCode || !at.Equal(end.End.At) || capacity != wantCapacity {
+		w.t.Fatalf("stored end of (%s, %s) = %s generation %d number %d code %q at %s capacity %t, error %v; want %s generation %d number %d code %q at %s capacity %t",
+			end.Session, end.End.Turn, token, generation, number, code, at, capacity, err, w.token, w.generation, end.End.Number, wantCode, end.End.At, wantCapacity)
 	}
 }

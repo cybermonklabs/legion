@@ -106,30 +106,6 @@ func (s *Store) saveTurnEnd(ctx context.Context, token claim.Token, ended shimwi
 	return saved, nil
 }
 
-// CapacityTurnEnd is the capacity evidence kept with a turn's first receipt.
-type CapacityTurnEnd struct {
-	Claim string
-	Code  string
-	At    time.Time
-}
-
-// CapacityTurnEnds reads the reports still usable when a project's pacer starts.
-func (s *Store) CapacityTurnEnds(ctx context.Context, project string, since time.Time) ([]CapacityTurnEnd, error) {
-	return ReadOnly(ctx, s.pool, "recover the provider capacity reports", func(ctx context.Context, tx pgx.Tx) ([]CapacityTurnEnd, error) {
-		if err := treelock.ProjectRead(ctx); err != nil {
-			return nil, err
-		}
-		rows, err := tx.Query(ctx, `select e.claim_token, e.record->'error'->>'code', e.recorded_at
-			from taskway_turn_ends e join claims c on c.token = e.claim_token
-			where c.project = $1 and e.capacity_refusal and e.recorded_at >= $2
-			order by e.recorded_at, e.session, e.number`, project, since)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, pgx.RowToStructByPos[CapacityTurnEnd])
-	})
-}
-
 // recordTurnModel writes the model of a turn to a launch that the turn worked on, when that launch has
 // none yet, and queues it for Dispatch.
 func recordTurnModel(ctx context.Context, tx pgx.Tx, worker claim.Token, launch shimwire.LauncherTaskLaunch, model string) error {
