@@ -81,9 +81,6 @@ var catalogSeedValues = map[string]catalogSeedEntry{
 		rows: []map[string]string{{"removed_at": "null"}, {"removed_at": "'2026-01-03 00:00:00+00'"}},
 	},
 	"comment_deliveries.state": {literal: "'sent'"},
-	"comment_fallback_copies": {
-		rows: []map[string]string{{"target": "null"}, {"session_id": "'seed-session'"}},
-	},
 	"comments": {
 		rows: []map[string]string{
 			{"artifact_id": "null", "turn": "'human'"},

@@ -16,7 +16,7 @@ const directStamp = "direct"
 
 // tablesOfOneComment hold rows that are about one comment and name nothing else.
 var tablesOfOneComment = []string{
-	"comment_block_state", "comment_block_texts", "comment_blocks", "comment_fallback_copies", "comment_mentions", "comment_thread_follows",
+	"comment_block_state", "comment_block_texts", "comment_blocks", "comment_mentions", "comment_thread_follows",
 }
 
 var directPostEventTypes = []string{"comment.answered", "comment.created", "comment.deleted", "comment.delivery", "comment.edited"}
@@ -49,10 +49,7 @@ func placeDirectPosts(classes RowSecurityList) {
 			rowOf("comments", "p.direct_session_id is not null and p.project_key is null and (p.answers = t.id or p.answers is null and p.reply_to = t.id)"))
 	})
 	for _, name := range tablesOfOneComment {
-		change(name, func(table *RowSecurityTable) {
-			table.Class, table.EachTarget, table.KeysOfParent = RowSecurityLink, true, true
-			table.giveTargets(name, secondProjectsOf(table.Parents))
-		})
+		change(name, func(table *RowSecurityTable) { table.takeKeysOfComment(name) })
 	}
 	change("comment_block_refs", func(table *RowSecurityTable) {
 		table.Targets = append(table.Targets, secondProjectOf(commentOf("comment_id")))
@@ -81,6 +78,11 @@ func placeDirectPosts(classes RowSecurityList) {
 	change("user_threads", func(table *RowSecurityTable) {
 		table.Targets = append(table.Targets, secondProjectOf(rowOf("comments", "t.kind = 'comment' and p.id = t.thread_id")))
 	})
+}
+
+func (t *RowSecurityTable) takeKeysOfComment(name string) {
+	t.Class, t.EachTarget, t.KeysOfParent = RowSecurityLink, true, true
+	t.giveTargets(name, secondProjectsOf(t.Parents))
 }
 
 func (l RowSecurityList) holdDirectPosts() bool { return l["comments"].WriterWhen != "" }

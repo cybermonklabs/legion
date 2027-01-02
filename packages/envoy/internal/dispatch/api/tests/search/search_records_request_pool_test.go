@@ -78,7 +78,6 @@ func searchRecordsInEachStateOfRowSecurity(t *testing.T, hiddenPrivate bool) {
 	}
 	apitest.SeedExec(t, database, "the key fill of search records has begun", `insert into key_fills (table_name, started_at) values ('search_records', now())
 		on conflict (table_name) do update set started_at = excluded.started_at`)
-	apitest.SeedExec(t, database, "the sessions' projects are filled", `insert into session_projects_filled default values on conflict do nothing`)
 
 	const inSeen, inHidden = `{"projects":["SEEN"],"project_count":1}`, `{"projects":["HIDDEN"],"project_count":1}`
 	const inNope, lateAgents = "alice's search in NOPE, which no project has", "the search in SEEN of an agent recorded after it"

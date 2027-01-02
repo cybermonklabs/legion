@@ -79,3 +79,7 @@
 20270101222820_search_tables_closed.up.sql
 20270101230812_events_delivery_columns_gone.up.sql
 20270101230813_drop_event_delivery_rollout.up.sql
+20270102060003_drop_comment_fallback_copies.up.sql
+20270102060004_drop_event_write_ids.up.sql
+20270102060005_drop_last_server_process_facts.up.sql
+20270102060006_drop_ended_jobs_and_notes.up.sql

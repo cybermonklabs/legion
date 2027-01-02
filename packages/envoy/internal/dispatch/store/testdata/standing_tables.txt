@@ -6,7 +6,6 @@ access_losses
 agent_read_tokens
 agent_sessions
 agent_tokens
-anchor_artifact_spelling_fill
 answer_agreements
 applied_deliveries
 architecture_snapshots
@@ -73,7 +72,6 @@ comment_block_state
 comment_block_texts
 comment_blocks
 comment_deliveries
-comment_fallback_copies
 comment_list_marks
 comment_mentions
 comment_thread_follows
@@ -146,7 +144,6 @@ event_horizon
 event_recipients
 event_recipients_catch_up
 event_recipients_written
-event_write_ids
 events
 file_text
 file_text_backlog_turn
@@ -218,7 +215,6 @@ meaning_vectors_owner_repairs
 meaning_vectors_repeat_queue
 meaning_vectors_residency
 meaning_vectors_residency_epochs
-meaning_vectors_stale_sweep
 merge_bot_groups
 merge_bot_judgements
 merge_bot_marks
@@ -279,7 +275,6 @@ near_copy_checks
 new_issue_settings
 outbox_kept_expiry_cursor
 outbox_role_copy_expiries
-outbox_role_undelivered_notes
 people
 person_answers
 podview_metric_cache
@@ -379,15 +374,12 @@ server_process_fence_protocols
 server_process_keyword_spec_vectors
 server_process_mergeable_barriers
 server_process_rank_lock_order
-server_process_search_upkeep
-server_process_session_recording
 server_process_version_forms
 server_processes
 session_history_complete
 session_moves
 session_owners
 session_projects
-session_projects_filled
 session_reached_projects
 session_titles
 session_tuple_marks
@@ -421,7 +413,6 @@ workflow_run_launches
 workflow_run_report_acceptances
 workflow_run_report_refusals
 workflow_run_reports
-workflow_step_fill
 workflow_step_order
 workflow_task_attempt_inputs
 workflow_task_attempt_keys

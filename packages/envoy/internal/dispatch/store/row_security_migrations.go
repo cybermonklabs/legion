@@ -73,9 +73,11 @@ end if;
 
 func contentSQLTables() []string {
 	names := append(slices.Clone(contentRelations), "answer_agreements")
-	for name, table := range droppedTables {
-		if table.Surface == "content" {
-			names = append(names, name)
+	for _, dropped := range []RowSecurityList{droppedTables, droppedAfterTheirRules} {
+		for name, table := range dropped {
+			if table.Surface == "content" {
+				names = append(names, name)
+			}
 		}
 	}
 	return slices.DeleteFunc(names, func(name string) bool {
@@ -340,8 +342,35 @@ func (l RowSecurityList) betweenWalks(parent string, steps []propagationStep) st
 var declaredRowSecurityClasses = cloneRowSecurityClasses(RowSecurityClasses)
 
 var droppedTables = RowSecurityList{
-	"search_builtin_ranking": {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
-	"word_records_cursor":    {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},
+	"anchor_artifact_spelling_fill":    {Class: RowSecurityServer, Holds: "how many comments and asks of all projects a fill rewrote"},
+	"meaning_vectors_stale_sweep":      {Class: RowSecurityServer, Holds: "the item that a sweep reached"},
+	"outbox_role_undelivered_notes":    {Class: RowSecurityServer, Holds: "an event, its issue and its role, until a notice names it"},
+	"server_process_session_recording": {Class: RowSecurityServer, Holds: "a server process, and whether it records who uses a session", Surface: "content", Activated: true},
+	"search_builtin_ranking":           {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
+	"word_records_cursor":              {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},
+}
+
+// droppedAfterTheirRules are the tables whose rules later files changed before a migration dropped them, with the last rule of
+// each. withTablesDroppedLater puts them back for the renderers of those files.
+var droppedAfterTheirRules = func() RowSecurityList {
+	stamped := GeneratorMarks{onePlan: true, primaryKeyRead: true}
+	copies := RowSecurityTable{
+		Class: RowSecurityProject, Parents: from{commentOf("comment_id")}, Surface: "content", Activated: true, GeneratorMarks: stamped,
+	}
+	keepEntryBeforeDirectPosts("comment_fallback_copies", copies)
+	copies.takeKeysOfComment("comment_fallback_copies")
+	return RowSecurityList{
+		"comment_fallback_copies": copies,
+		"event_write_ids": {
+			Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Surface: "content", Activated: true, GeneratorMarks: stamped,
+		},
+	}
+}()
+
+func withTablesDroppedLater(source RowSecurityList) RowSecurityList {
+	classes := cloneRowSecurityClasses(source)
+	maps.Copy(classes, cloneRowSecurityClasses(droppedAfterTheirRules))
+	return classes
 }
 
 // contentInstalledRegistry is the registry that the installed content stages were rendered from.

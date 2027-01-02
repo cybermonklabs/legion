@@ -36,7 +36,6 @@ agent_read_tokens actor | the personal tokens that can only read | until agent_t
 agent_sessions actor | the agent sessions: the project of each, the projects that its tokens listed, and its person while nobody else has used it
 agent_tokens actor | the personal tokens with which a person's programs act
 agreements judgement | that a person, or an agent for them, agrees with one answer or with one decision as its text was then | replaces decision_keeps
-anchor_artifact_spelling_fill duty | how far the older places of comments and questions are brought to one spelling | until no running build names it, then INFRA-10507 deletes it
 applied_deliveries event | the deliveries from GitHub and Envoy whose effect was applied, so that none is applied twice
 architecture_snapshots observation | the architecture notes of a repository as one commit holds them
 architecture_sources setting | the repositories from which the architecture notes are read, and the last reading of each
@@ -107,7 +106,6 @@ comment_block_state duty | which text of a comment its blocks were last made fro
 comment_block_texts text | the full text of each block of a comment at each revision that changed it | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
 comment_blocks text | the blocks into which a comment's text divides, also those since removed, each with a short piece of its words and a name that a link can use | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
 comment_deliveries delivery | each sending of a comment to a session or role, and how it ended
-comment_fallback_copies delivery | the second copies of a comment that an older build sent to a session or a role | until no running build names it, then INFRA-10507 deletes it
 comment_list_marks duty | for each comment of an issue or a document, the number that the comment list had when the comment last changed
 comment_mentions link | the sessions and roles that a comment names
 comment_thread_follows link | the choice of a session to follow a comment thread or to leave it; a session that only wrote in the thread has no row | until graph_tuples holds its rows, then INFRA-10505 deletes it | into graph_tuples
@@ -185,7 +183,6 @@ event_horizon duty | the newest event up to which no earlier one can still appea
 event_recipients link | the addressees of each event, and why each gets it
 event_recipients_catch_up duty | how far the addressees of older events are filled in | until that filling is done in every database, then INFRA-10507 deletes it
 event_recipients_written duty | the events whose addressees are written | until one table holds every delivery of a post, then INFRA-10505 deletes it
-event_write_ids event | which event a daemon's write with a given name made, so that its repeat is refused | until the index events_write_id is valid in every database and no running build writes it, then INFRA-10507 deletes it | into events
 events event | the changes that Dispatch recorded, in order: what happened, to what, who did it, and where Envoy was sent it
 file_text text | the text of an uploaded text file, such as a log, up to a limit, and the state of its reading
 file_text_backlog_turn duty | when the next older files may be read for the search
@@ -258,7 +255,6 @@ meaning_vectors_owner_repairs duty | the items whose meaning numbers may be miss
 meaning_vectors_repeat_queue duty | the documents and comments for which it has to be worked out which pieces of text repeat another
 meaning_vectors_residency observation | which parts of the meaning search the database has in memory
 meaning_vectors_residency_epochs observation | the start of the database server to which the readings in meaning_vectors_residency belong
-meaning_vectors_stale_sweep duty | how far the deletion of meaning numbers that an older build left is | until no running build names it, then INFRA-10507 deletes it
 merge_bot_build_journal event | each step of a merge bot test on the build service: its jobs, their end, refusals and the result | nearest merge_bot_staging_pushes: it has one row for each push, and one push starts several jobs with many steps
 merge_bot_first_readiness judgement | when the merge bot first judged each pull request ready or could not read its readiness, its first delivery rank, and the group or test commit that showed each, kept after those rows expire | nearest merge_bot_groups: a group row expires after 30 days, and this first judgement must outlive it
 merge_bot_groups judgement | each group of pull requests that the merge bot put together to test, and why it left others out
@@ -322,7 +318,6 @@ near_copy_checks event | each answer to the question whether a new issue is near
 new_issue_settings setting | the label and the session that the search bar offers for a new issue
 outbox_kept_expiry_cursor duty | how far in Envoy's stream the kept messages that ran out are read
 outbox_role_copy_expiries delivery | each copy of an event that Envoy kept for a role until its time ran out, and what the outbox did then
-outbox_role_undelivered_notes delivery | each event of an issue that an older build could not bring to a role, and the message on the issue that told of it | until no running build names it, then INFRA-10507 deletes it
 people actor | the people who have signed in: address, name, last sign-in and membership
 person_answers view | each answer and each reply that a person gave to a question, with the time, for the list of a person's answers | from events, asks, comments, artifacts, issues
 person_node_hours view | how many comments a person wrote or received in each hour, by project, for the total and the place of a page of that person's list | from person_nodes | nearest person_nodes: each page would have to count the person's whole list again
@@ -427,15 +422,12 @@ server_process_fence_protocols actor | which form of the daemon's fence a proces
 server_process_keyword_spec_vectors actor | which form of the specification's words a process reads | until server_processes says it, then INFRA-10507 deletes it | into server_processes
 server_process_mergeable_barriers actor | before which time a reading of whether a pull request can merge is too old for a process | until server_processes says it, then INFRA-10507 deletes it | into server_processes
 server_process_rank_lock_order actor | in which order a process locks the ranks of issues | until server_processes says it, then INFRA-10507 deletes it | into server_processes
-server_process_search_upkeep actor | the processes that know the new upkeep of the search | until no running build names it, then INFRA-10507 deletes it
-server_process_session_recording actor | whether a process records each use of an agent session | until no running build names it, then INFRA-10507 deletes it
 server_process_version_forms actor | which short forms of older versions a process can read | until server_processes says it, then INFRA-10507 deletes it | into server_processes
 server_processes actor | the server processes that run: build, start, last sign of life and what each can do
 session_history_complete duty | from which time on every person who used a session was recorded | until no running build reads it, then INFRA-10019 deletes it
 session_moves duty | each move of a session from one machine to another that is reserved or done
 session_owners link | each person whose broker token proved a session, and since when; the newest one is its owner
 session_projects view | the projects in which an act of a session was recorded | from events, artifacts, issue_sessions
-session_projects_filled duty | that the first filling of session_projects is done | until no running build names it, then INFRA-10507 deletes it
 session_reached_projects link | the projects whose content a session can still hold, because its person lost the project or the listener named it while it was private
 session_titles view | the newest title of a session | from events
 session_tuple_marks duty | the sessions named by more than 200 links whose links still wait for the session's projects, and how far each is
@@ -472,7 +464,6 @@ workflow_run_report_acceptances event | the answer that a repeat of an accepted 
 workflow_run_report_notices delivery | the notices Dispatch owes after a final worker report refusal and the pending report identities that owe no notice | nearest workflow_run_report_refusals: it holds the reply to the worker, with no delivery state or pending report
 workflow_run_report_refusals event | the refusal that a repeat of a refused report gets again | until workflow_run_report_answers holds the answers to a report, then INFRA-10506 deletes it
 workflow_run_reports event | what an agent reported at the end of a step: the verdict, the summary and the commit
-workflow_step_fill duty | how far the first filling of the order of steps is | until no running build names it, then INFRA-10507 deletes it
 workflow_step_order view | the order in which the steps of a task started | from workflow_nodes, workflow_tuples
 workflow_task_attempt_inputs link | the earlier attempts whose work an attempt takes in or vouches for
 workflow_task_attempt_keys view | the keys by which an attempt is found | from workflow_task_attempts | until one run node and its report hold it, then INFRA-10506 deletes it

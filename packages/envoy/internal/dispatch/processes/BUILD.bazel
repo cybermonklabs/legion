@@ -32,7 +32,6 @@ go_test(
     name = "processes_test",
     srcs = [
         "deregistration_testhooks_test.go",
-        "earlier_release_facts_test.go",
         "excerpt_registration_test.go",
         "heartbeat_rollback_cancellation_test.go",
         "keyword_registration_test.go",

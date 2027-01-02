@@ -428,7 +428,7 @@ func TestRowSecurityLockBodyRejectsRanksSharedAcrossInputs(t *testing.T) {
 	asks.LockOrder = classes["comments"].LockOrder
 	classes["asks"] = asks
 	_, err := RowSecurityLockBodySQL(classes, []RowSecurityLockInput{
-		{Table: "comment_fallback_copies", Rows: "select input.id as comment_id from unnest(comment_ids) input(id)"},
+		{Table: "comment_mentions", Rows: "select input.id as comment_id from unnest(comment_ids) input(id)"},
 		{Table: "ask_block_state", Rows: "select input.id as ask_id from unnest(ask_ids) input(id)"},
 	})
 	if err == nil || !strings.Contains(err.Error(), "LockOrder") {

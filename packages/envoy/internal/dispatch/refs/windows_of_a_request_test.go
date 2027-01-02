@@ -16,8 +16,8 @@ import (
 )
 
 const takeTheServersTables = `revoke all on embedding_queue, search_upkeep_counts, search_upkeep_enqueues, search_upkeep_issues,
-	search_upkeep_mark_texts, search_upkeep_marks, search_upkeep_state, search_upkeep_window_ages, search_upkeep_window_slots,
-	server_process_search_upkeep from dispatch_app`
+	search_upkeep_mark_texts, search_upkeep_marks, search_upkeep_state, search_upkeep_window_ages, search_upkeep_window_slots
+	from dispatch_app`
 
 func TestARequestWritesAnItemsWindowsWithNoRightOnTheSearchUpkeepsTables(t *testing.T) {
 	t.Parallel()

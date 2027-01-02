@@ -92,7 +92,6 @@ const tables = [
   "messages",
   "message_send_request_keys",
   "broadcasts",
-  "comment_fallback_copies",
   "comments",
   "kept_delivery_expiries",
   "delivery_intents",
@@ -245,7 +244,6 @@ const tables = [
   "event_delivery_queue",
   "event_delivery_publications",
   "delivery_intents",
-  "outbox_role_undelivered_notes",
   "event_horizon",
   "graph_backfill_horizon",
 ];
@@ -437,11 +435,6 @@ const kept: Readonly<Record<string, Kept>> = {
     reason:
       "each live server process's registration that it takes the owner locks of a board move between equal neighbours before it tries the rank keys (migration 20261217112819), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each move between equal neighbours would answer 409 RANK_CONTENDED (internal/dispatch/processes)",
   },
-  server_process_search_upkeep: {
-    class: "server",
-    reason:
-      "that each live server process does search upkeep after the writer's commit (migration 20261224030139), which the trigger server_process_last_facts_kept keeps with its server_processes row for an earlier release: emptied, such a release would take every live process for one before that upkeep",
-  },
   search_upkeep_window_slots: {
     class: "restored",
     reason:
@@ -520,20 +513,10 @@ const kept: Readonly<Record<string, Kept>> = {
   workflow_step_order: { class: "fires", reason: keptWorkflowStepOrder },
   workflow_step_groups: { class: "server", reason: keptWorkflowStepOrder },
   workflow_step_counts: { class: "server", reason: keptWorkflowStepOrder },
-  workflow_step_fill: {
-    class: "server",
-    reason:
-      "the one row of the step order fill, which has ended. The release before reads it in readiness, which requires it to say the fill is done",
-  },
   workflow_task_attempt_keys_fill: {
     class: "server",
     reason:
       "the singleton that migration inserts to track the attempt key fill. Readiness requires this row to say the fill is done",
-  },
-  anchor_artifact_spelling_fill: {
-    class: "server",
-    reason:
-      "the anchor spelling fill's one row (migration 20261228205500). The fill has ended, and only an earlier release reads the row",
   },
   file_text_backlog_turn: {
     class: "server",
@@ -550,17 +533,11 @@ const kept: Readonly<Record<string, Kept>> = {
     reason:
       "which meaning graphs a prewarm pass read into shared buffers, one row for each graph, and the epoch of the server start it read them in (migrations 20261221080933 and 20261223070100): a reset leaves shared buffers as they are, and an emptied record would make every search leave out each large document or comment slice, marked meaning_partial, and walk each large issue, ask or message slice cold, until the next pass reads every graph again (internal/dispatch/api/search/searchkit/meaning_vectors_residency.go)",
   },
-  meaning_vectors_stale_sweep: {
-    class: "server",
-    reason:
-      "the one row of the sweep of vector copies that an earlier release left unreadable (migration 20261222230009). The sweep has ended, and only an earlier release reads the row",
-  },
   meaning_vectors_residency_epochs: {
     class: "server",
     reason:
       "the epoch of the server start meaning_vectors_residency's rows were read in (migration 20261221080933), kept with them for the same reason",
   },
-  session_projects_filled: { class: "server", reason: "marks a fill done" },
   table_copies: {
     class: "server",
     reason:
@@ -678,11 +655,6 @@ const keptIfPresent: Readonly<Record<string, Kept>> = {
     class: "server",
     reason:
       "from when the record of session uses is complete (migration 20261229080204): an operator sets it by hand, and no scenario writes it",
-  },
-  server_process_session_recording: {
-    class: "server",
-    reason:
-      "that each live server process records session uses (migration 20261229080304), which the trigger server_process_last_facts_kept keeps with its server_processes row for an earlier release: emptied, such a release would take every live process for one that records none, and stop its key fill",
   },
   session_use_state: {
     class: "server",

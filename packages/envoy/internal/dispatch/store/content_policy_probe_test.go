@@ -287,8 +287,6 @@ func seedContentPolicyTable(t *testing.T, ctx context.Context, conn *pgx.Conn, t
 		row["position"] = "1"
 	case "ask_rewrites":
 		row["finished_at"] = "'2026-01-02'"
-	case "comment_fallback_copies":
-		row["session_id"] = QuoteLiteral(session)
 	case "message_deliveries":
 		row["accepted_at"] = "'2026-01-02'"
 		row["command_outcome_at"] = "'2026-01-02'"

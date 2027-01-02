@@ -34,9 +34,7 @@
 // highest version form the process reads (VersionForms, migration 20261222010750), which the version
 // pass reads before it writes a delta row (LackingVersionForms). admit writes each in the statement
 // that writes the process's server_processes row, and deregister and prune delete each in the
-// statement that deletes it. The trigger server_process_last_facts_kept keeps the rows of
-// server_process_search_upkeep and server_process_session_recording, which the releases before this
-// one read of each process beside them.
+// statement that deletes it.
 package processes
 
 import (

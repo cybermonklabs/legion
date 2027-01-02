@@ -70,12 +70,6 @@ func TestARowOfAMissingSourceIsClosedUntilItIsStampedBesideTheSource(t *testing.
 			sources: []source{issueSource, checkDocumentSource},
 		},
 		{
-			table: "comment_fallback_copies", project: "SEEDA",
-			insert: `insert into comment_fallback_copies (comment_id, destination, event_id, session_id)
-				values ($1, 'required-parent-copy', ` + fmt.Sprint(event) + `, 'required-parent-session')`,
-			sources: []source{{"comment_id", comment, otherComment, missingUUID, "comments"}},
-		},
-		{
 			table: "document_search", project: "SEEDA",
 			insert: `insert into document_search (artifact_id, number, created_at, search)
 				values ($1, 1, now(), to_tsvector('simple', 'required parent'))`,
@@ -85,12 +79,6 @@ func TestARowOfAMissingSourceIsClosedUntilItIsStampedBesideTheSource(t *testing.
 			table: "embedding_issue_sources", project: "SEEDA",
 			insert:  `insert into embedding_issue_sources (key, source) values ($1, 'required parent source')`,
 			sources: []source{{"key", "KEYCASE-1", "KEYCASE-2", "SEEDB-900", "issues"}},
-		},
-		{
-			table: "event_write_ids", project: "SEEDA",
-			insert: `insert into event_write_ids (write_id, event_id, issue_key)
-				values ('b4000000-0000-4000-8000-000000000001', ` + fmt.Sprint(event) + `, $1)`,
-			sources: []source{issueSource},
 		},
 		{
 			table: "issue_facts", project: "ALPHA",

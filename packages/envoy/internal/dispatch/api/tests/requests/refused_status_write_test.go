@@ -20,7 +20,7 @@ import (
 // The question that the close settles gets an event, so the sequence that the body names is no longer the last one.
 func TestARefusedStatusWriteStoresAnUnsettledQuestionOnce(t *testing.T) {
 	t.Parallel()
-	tables := []string{"asks", "ask_followers", "artifact_versions", "doc_updates", "event_write_ids"}
+	tables := []string{"asks", "ask_followers", "artifact_versions", "doc_updates"}
 	for _, write := range []struct {
 		session bool
 		settled map[string]int

@@ -440,7 +440,7 @@ func TestAnOrdinaryCommentNeverReachesTheStampOfADirectPost(t *testing.T) {
 func TestTheKeyColumnsOfCommentsRewriteNoRow(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	for _, table := range []string{"comments", "comment_block_state", "comment_block_texts", "comment_blocks", "comment_fallback_copies", "comment_mentions", "comment_thread_follows"} {
+	for _, table := range []string{"comments", "comment_block_state", "comment_block_texts", "comment_blocks", "comment_mentions", "comment_thread_follows"} {
 		rows, err := database.Pool.Query(t.Context(), `select a.attname || ' ' || coalesce(pg_get_expr(d.adbin, d.adrelid), 'none')
 			from pg_attribute a left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
 			where a.attrelid = ('public.' || $1)::regclass and a.attname in ('project_key', 'owner', 'parties', 'target_project_keys', 'target_owner_required', 'target_parties',

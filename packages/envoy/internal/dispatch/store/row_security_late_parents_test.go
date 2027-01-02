@@ -32,11 +32,6 @@ var judgedEdges = []judgedEdge{
 		why:      "a direct post names the post that it answers in one of two columns, and each has a foreign key",
 	},
 	{
-		children: []string{"event_write_ids"},
-		parents:  []string{"issues"},
-		why:      "the event that the row names holds the same issue by a foreign key",
-	},
-	{
 		children: []string{"doc_room_state"},
 		parents:  []string{"artifacts"},
 		why: "the server draws a document's id in the transaction that stores the document, so no row names one before it is there. " +
@@ -80,10 +75,10 @@ var judgedEdges = []judgedEdge{
 		why:      "a block's vector and its state are made from the blocks of an item that the server has stored",
 	},
 	{
-		children: []string{"comment_fallback_copies", "going_request_posts", "kept_delivery_expiries", "message_send_request_keys",
+		children: []string{"going_request_posts", "kept_delivery_expiries", "message_send_request_keys",
 			"search_text_versions", "user_agent_thread_dismissed"},
 		parents: []string{"comments", "messages"},
-		why:     "a copy, a post of a Going request, an expiry, a request key, a version and a dismissal name a comment or a message that the server has stored",
+		why:     "a post of a Going request, an expiry, a request key, a version and a dismissal name a comment or a message that the server has stored",
 	},
 	{
 		children: []string{"search_text_versions"},
