@@ -12,6 +12,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -274,8 +275,54 @@ func TestAStoppedKeyFillStartsOnlyOnceItsStopIsCleared(t *testing.T) {
 	requireCleanKeyFill(t, database, classes, fills...)
 }
 
+type keyFillTraceCallKey struct{}
+
+type keyFillTraceCall struct {
+	statement string
+	started   time.Time
+}
+
+type keyFillRetryTrace struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (*keyFillRetryTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return context.WithValue(ctx, keyFillTraceCallKey{}, keyFillTraceCall{data.SQL, time.Now()})
+}
+
+func (trace *keyFillRetryTrace) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	trace.end(ctx, conn, data.Err)
+}
+
+func (*keyFillRetryTrace) TracePrepareStart(ctx context.Context, _ *pgx.Conn, data pgx.TracePrepareStartData) context.Context {
+	return context.WithValue(ctx, keyFillTraceCallKey{}, keyFillTraceCall{data.SQL, time.Now()})
+}
+
+func (trace *keyFillRetryTrace) TracePrepareEnd(ctx context.Context, conn *pgx.Conn, data pgx.TracePrepareEndData) {
+	trace.end(ctx, conn, data.Err)
+}
+
+func (trace *keyFillRetryTrace) end(ctx context.Context, conn *pgx.Conn, err error) {
+	call := ctx.Value(keyFillTraceCallKey{}).(keyFillTraceCall)
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	trace.lines = append(trace.lines, fmt.Sprintf("backend %d in %v: %s: %v", conn.PgConn().PID(),
+		time.Since(call.started), strings.Join(strings.Fields(call.statement), " "), err))
+}
+
+func (trace *keyFillRetryTrace) report(t *testing.T) {
+	t.Helper()
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	for _, line := range trace.lines {
+		t.Log(line)
+	}
+}
+
 func TestAKeyFillStopsAtAStepThatFailsAtEveryTry(t *testing.T) {
 	t.Parallel()
+	const cancelOnce = "control: a row error after a query cancellation"
 	for _, step := range []struct {
 		name, statement, stopped string
 		tries                    int
@@ -283,6 +330,7 @@ func TestAKeyFillStopsAtAStepThatFailsAtEveryTry(t *testing.T) {
 		{"a column that is not there", `select no_such_column, 0, 0 from guarded_parent where ctid >= $1::tid and ctid < $2::tid`,
 			`the key fill cannot run its step guarded_parent: SQLSTATE 42703: column "no_such_column" does not exist`, 3},
 		{"a value that quotes a row", `select fail_step('invalid_text_representation'), 0, 0 where $1::tid < $2::tid`, "the key fill cannot run its step guarded_parent: SQLSTATE 22P02", 3},
+		{cancelOnce, `select fail_step(case when nextval('key_fill_attempt') = 1 then 'query_canceled' else 'invalid_text_representation' end), 0, 0 where $1::tid < $2::tid`, "the key fill cannot run its step guarded_parent: SQLSTATE 22P02", 3},
 		{"control: a full disk", `select fail_step('disk_full'), 0, 0 where $1::tid < $2::tid`, "", 1},
 		{"control: a deadlock", `select fail_step('deadlock_detected'), 0, 0 where $1::tid < $2::tid`, "", 1},
 	} {
@@ -294,15 +342,40 @@ func TestAKeyFillStopsAtAStepThatFailsAtEveryTry(t *testing.T) {
 			database.locking.Clock = clock
 			changeRow(t, database, `create function fail_step(state text) returns bigint language plpgsql as $$
 				begin raise exception 'the words of a row' using errcode = state; end $$`)
+			if step.name == cancelOnce {
+				changeRow(t, database, `create sequence key_fill_attempt`)
+			}
+			var trace keyFillRetryTrace
+			config := database.Pool.Config()
+			config.ConnConfig.Tracer = &trace
+			pool, err := pgxpool.NewWithConfig(t.Context(), config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			database.Pool.pool.Close()
+			database.Pool.pool = pool
+			var deadlockTimeout string
+			if err := database.Pool.QueryRow(t.Context(), `show deadlock_timeout`).Scan(&deadlockTimeout); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("PostgreSQL deadlock_timeout: %s", deadlockTimeout)
 			tries := 0
+			var failures []error
 			around := func(_ context.Context, batch func() (bool, error)) (bool, error) {
 				done, err := batch()
 				if err != nil {
 					tries++
+					failures = append(failures, err)
 				}
 				return done, err
 			}
-			err := database.fillKeys(t.Context(), discardLog, classes, []keyFill{{table: guardedParent, statement: step.statement, around: around}, {table: guardedChild}})
+			err = database.fillKeys(t.Context(), discardLog, classes, []keyFill{{table: guardedParent, statement: step.statement, around: around}, {table: guardedChild}})
+			for i, failed := range failures {
+				t.Logf("failed attempt %d: %v", i+1, failed)
+			}
+			if tries != step.tries || step.name == cancelOnce {
+				trace.report(t)
+			}
 			if err == nil || tries != step.tries {
 				t.Errorf("the fill ends with %v after %d tries of the step, want an error after %d", err, tries, step.tries)
 			}
