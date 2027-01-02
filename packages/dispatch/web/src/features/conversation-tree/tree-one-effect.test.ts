@@ -517,22 +517,20 @@ for (const kind of KINDS) {
     ["a page of today", false],
     ["an earlier page", true],
   ] as const) {
-    for (const [what, outcome, others, effects, notes] of [
-      ["that arrived is taken from the read and not sent again", "lose", undefined, 1, []],
-      ["that never arrived goes out once more", "cut", undefined, 1, []],
+    for (const [what, outcome, others, effects] of [
+      ["that arrived is taken from the read and not sent again", "lose", undefined, 1],
+      ["that never arrived goes out once more", "cut", undefined, 1],
       [
         "that arrived is not written over the words that someone stored after it",
         "lose",
         "Someone's.",
         1,
-        [["Written once.", TREE_WORDS.notes.textChanged]],
       ],
       [
         "that never arrived is not written over the words that someone stored meanwhile",
         "cut",
         "Someone's.",
         0,
-        [["Written once.", TREE_WORDS.notes.textChanged]],
       ],
     ] as const) {
       test(`a saved ${kind} whose change ${whose} kept for a day ${what}`, async () => {
@@ -552,7 +550,9 @@ for (const kind of KINDS) {
             Array.from({ length: effects }, () => "Written once.")
           );
           if (outcome === "lose" && others === undefined) expect(dispatch.sent).toHaveLength(1);
-          expect(again.notes()).toEqual(notes);
+          expect(again.notes()).toEqual(
+            others === undefined ? [] : [["Written once.", TREE_WORDS.notes.textChanged]]
+          );
         } finally {
           dispatch.end();
           jest.useRealTimers();
@@ -581,14 +581,10 @@ for (const kind of KINDS) {
     }
   });
 
-  for (const [when, typed] of Object.entries({
-    "": () => undefined,
-    " and left again an hour ago": () => ({
-      at: Date.now() - 3_600_000,
-      by: "tab:earlier",
-      left: true as const,
-    }),
-  })) {
+  for (const [when, leftAgain] of [
+    ["", false],
+    [" and left again an hour ago", true],
+  ] as const) {
     test(`a new ${kind} that an earlier page kept for a day after its answer was lost${when} is not sent again: its key tells no age, and the row with its words does`, async () => {
       jest.useFakeTimers();
       const dispatch = dispatchOf(kind);
@@ -598,7 +594,10 @@ for (const kind of KINDS) {
         await dispatch.settle("lose");
         tab.close();
         jest.setSystemTime(Date.now() + IDEMPOTENCY_KEY_TTL_MS);
-        keptBy(true, (line) => ({ ...line, typed: typed() }));
+        const typed = leftAgain
+          ? { at: Date.now() - 3_600_000, by: "tab:earlier", left: true as const }
+          : undefined;
+        keptBy(true, (line) => ({ ...line, typed }));
         const again = dispatch.openTab();
         await dispatch.settleAll([again]);
         expect(dispatch.sent).toHaveLength(1);
