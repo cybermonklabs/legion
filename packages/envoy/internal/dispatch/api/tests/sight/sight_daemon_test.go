@@ -279,7 +279,7 @@ func (j *sightJudge) rowsOfHidden(route core.ApiRouteForTest, call apitest.Sight
 		return nil
 	}
 	name := sightRouteName(route)
-	body := j.pastDirect(j.pastReceived(name, pastSentProject(j.t, name, call, response)))
+	body := j.pastDirect(j.pastReceived(name, response.Body.String()))
 	rows := apitest.CountMarkers(j.witnesses, call, body)
 	maps.DeleteFunc(rows, func(marker string, _ int) bool { return slices.Contains(call.Sent, marker) })
 	return rows
