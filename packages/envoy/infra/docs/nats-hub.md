@@ -908,11 +908,19 @@ Until then it cuts there over the connections that it has.
 The hub's `authorization` timeout has to stay at 2 seconds or less, the server's default and what the render leaves.
 A sign-in can take twice that time, and the cut waits 5 seconds after it finds an end for a sign-in that was judged just before it.
 
+#### What a slow reader can still get
+
+After an agent's connection has ended, a server of NATS's own release can still send an agent that reads very slowly what was already waiting for it there.
+That holds in each of four cases: somebody ends the agent, it loses a project, its token ends, or there has been no contact with [the sign-in service](#the-ends-at-a-sign-in-service) for ten minutes.
+It can also be mail of a project that the agent may no longer see.
+In our tests that took up to almost four minutes, and the server sets no upper limit.
+So the times in this guide hold for new messages alone.
+To end the rest at once, stop the agent's own program.
+
 ### The ends at a sign-in service
 
 Three settings have the broker also read the signed list of what has ended at a sign-in service.
-It then cuts the connections of each token, credential, sign-in, person and service on that list within 10 seconds, as above, and refuses the next sign-in by one of them.
-Each request names the five kinds that the login supports: `token`, `credential`, `signin`, `person` and `service`.
+It then cuts the connections of each token, credential, sign-in, person and service on that list within 10 seconds, [as those of its own ends](#the-cut-of-a-connection), and refuses the next sign-in by one of them.
 The end of a registration or of a binding comes as the ends of its sign-ins and credentials until the login supports those two kinds.
 Without these settings it reads no list, and no sign-in rests on one.
 They are set together or not at all, and only with `BROKER_NATS_SERVER_NAMES`:
@@ -926,64 +934,80 @@ They are set together or not at all, and only with `BROKER_NATS_SERVER_NAMES`:
 - `BROKER_NATS_SIGNIN_LIST_KEYS`, each key that may sign the list, as `<key id>=<public key>`, parted by commas or spaces.
   The public key is the unpadded base64url of an Ed25519 key's 32 bytes.
 
-With them, `broker_nats_callout_decisions_total` has two more reasons for a refusal:
+#### Before you set the three settings
 
-- `signin_ended`: the list has ended the token of the session, its credential, its sign-in, or the person or the service that the session acts for, or it has ended the account of a service that signs in.
+- **One trial comes first.**
+  It shows what a slow reader still gets of queued messages after the contact with the service is lost, over TCP and over WebSocket, once where its token ends first and once where the ten minutes do.
+  Leave the settings unset until it has been run.
 
-- `signin_list_not_current`: no session gets in, since the list does not count.
-  Services sign in all the same.
+- **Every copy of the broker needs them.**
+  The 10 seconds hold only once each copy has them and the logins from before have ended, 15 minutes later at most.
+  Until then a copy without them lets an ended agent in again, and a stop of the list does not cut a session that got in without it.
 
-A session that gets in is out again ten minutes after the last confirmation at the latest.
+- **The service must never change a past entry and never use an entry ID again.**
+  The broker compares only the entries whose place it has stored: the last one that it applied, and each later one that was the newest in a signed reply.
+  Nobody notices another entry at any other number.
+  Where such a later entry is of a kind that this release does not know, a change can stay unnoticed until a release that knows the kind runs.
 
-The list does not count for one of these reasons, and the log says which:
+- **An end is for good, and nothing takes it back.**
+  An end of a `service` can name any account, also that of the operator or of the cut itself, and that account is then refused for ever.
+  Only without the three settings does it get in again.
 
-| Why | How it ends |
-| --- | --- |
-| No broker has read the list yet, so `signin_list_positions` has no row of the source | once a broker has read the whole list and the service has confirmed it |
-| No confirmation for ten minutes, also because the list has an end of a kind that this release does not know | with the next confirmation, which for such a kind needs a release that knows it |
-| Entries are missing after the place that was applied last, or the service cannot go on from it | by itself: a broker reads the whole list, and the confirmation after that lets sessions in. Where the list also has an end of a kind that this release does not know, that needs a release that knows it |
-| The list is at a lower number than the service had signed before, has another entry at a number that it had signed, or has begun another history | only by somebody who looks at the service |
-| A signed reply contradicts itself, has one entry ID two times, or has what no database can store: an ID that is empty or has a zero byte, a record's ID of more than 2,048 bytes, or the ID of an entry or of the history of more than 1,024 bytes. No end of that reply is applied, but where its only fault is an entry with such a long ID, each other end is | only by somebody who looks at the service |
+#### When the list does not count
 
-The service writes an end of an unknown kind only by a fault of its own, and such an end is no stop by itself.
-The broker applies the other ends of that reply, logs and counts the unknown ones at once, and keeps the time of the last confirmation.
-A release that knows the kind goes on from the place that was applied last.
+`broker_nats_callout_decisions_total` then counts each refused session as `signin_list_not_current`.
+It counts a session or a service of which the list has ended a record as `signin_ended`.
 
-For the last two reasons, no good reply, no new history, no restart and no other broker ends the stop.
-Until then the broker applies no new end of a list that has gone back, has another entry at a number that the service had signed, or has begun another history.
-There is one limit: a kind that this release does not know, of the changed entry or of an entry before it in a read of the whole list, can hide the contradiction until a release that knows the kind runs, and the broker then applies the known ends of that reply.
-An end is for good, and the command takes none back, so an end of such a list would stay also where the list was wrong.
-No session gets in meanwhile, but a service signs in without a confirmation, so one whose account the sign-in service ends during the stop still gets in.
-Until you have run the command, end such an account yourself with `POST /v1/nats/ends`, which ends a pod, a Google service account or an AWS role.
-Find out whether the service was restored from a backup.
-If it was, complete the restore first: the former primary no longer answers, the service has begun a new history under a new signing key, and `BROKER_NATS_SIGNIN_LIST_KEYS` names that key alone.
-Where you set the new key, and also where the list is right as it is, run this in a one-off pod of the auth process's image that has its settings:
+| Why | The sessions that are connected | How it ends |
+| --- | --- | --- |
+| No broker has read the whole list yet | The list has let none in | By itself, once a broker has read it and the service has confirmed it |
+| The list `cannot be read or applied`, since the service or the database gives no answer, or none of the named keys has signed the answer | Stay until ten minutes after the last confirmation | By itself, with the next confirmation |
+| The list `waits for the cut of connections`, which reaches no server of the hub. The log says so after five seconds | The same | By itself, once the cut reaches a server |
+| The service has ended `records of a kind that this release does not know`. The broker applies the other ends of that reply | The same, also those whose end is of that kind | With a release that knows the kind |
+| The list `does not go on from where it was applied`: the service says that it cannot send each change since then | Cut within 10 seconds | By itself: a broker reads the whole list, and the confirmation after that lets sessions in |
+| The list `has gone back, contradicts itself or has begun another history` | Cut within 10 seconds | [Only by a command](#when-the-list-is-in-doubt) |
 
-```sh
-envoy-broker clear-signin-doubt <source>
-```
+The words in code style stand in the ERROR line of that case.
+[What to alert on](../../../../docs/site/src/content/docs/broker/operate.md#what-to-alert-on) names the three series of the list.
 
-The source is the value of `BROKER_NATS_SIGNIN_LIST_SOURCE`.
-The command prints the source, the reason, the time of the stop, the last number that was applied and each number that the service had signed beyond it.
-It exits 1 and changes nothing where the source has no such stop.
-It deletes the source's rows in `signin_list_positions` and `signin_list_seen`, so a broker reads the whole list again, and the confirmation after that lets sessions in.
-Each end that the list has named stays ended, also one that the list has lost.
-If the reply at fault comes again, the list stays closed, and the log says so again.
-Before a broker has applied a first reply, only `signin_list_seen` can hold such a stop, and the command then deletes whatever the service had signed.
-One limit remains until then: a reply that contradicts itself in another way, such as with one entry ID two times, leaves no row.
-The log and the counter tell of it and nobody gets in, but a broker that starts again does not know of it, and lets sessions in once the list is right.
+A session's login ends at the latest five seconds before its token does, and five seconds before ten minutes have passed since the last confirmation.
+A token with no more than five seconds left is refused as `token_not_live`, and the agent signs in with its next one.
 
-Three series tell how the list is read:
+#### When the list is in doubt
 
-- `broker_nats_signin_list_confirmed_timestamp_seconds` is the time of the request that the service last confirmed.
-  Alert where it is a minute old.
+In the last case of the table nobody can say what has ended.
+Within 10 seconds every agent that got in by the list is off, also one that acts for a service, and none gets in.
+A service that signs in with its platform's token stays connected and gets in.
+The list is also in doubt where a signed reply breaks its rules: a number is missing, an entry ID stands twice, or an ID is empty, has a control character or is too long (2,048 bytes for a record, 1,024 for an entry or a history).
 
-- `broker_nats_signin_list_breaks_total` counts the times that the list did not go on, had gone back, contradicted itself or begun another history.
-  A broker that finds such a stop in the database, as at its start, counts it too.
-  Alert on each: the log says why, and whether somebody has to look at the service.
+No good reply, no new history and no restart ends that stop.
+Until the command has run, every broker applies no end and asks the service for nothing.
 
-- `broker_nats_signin_list_unknown_ends_total` counts ends of a kind that this release does not know.
-  Alert on each: their connections stay, and ten minutes after the last confirmation no session gets in until a release that knows the kind runs.
+1. Find out whether the service was restored from a backup.
+   If it was, complete the restore first: the former primary no longer answers, the service has begun a new history under a new signing key, and `BROKER_NATS_SIGNIN_LIST_KEYS` names that key alone.
+
+2. Once the list is right, also where it was right all along, run `envoy-broker clear-signin-doubt <source>`.
+   [Running a subcommand](../../../../docs/site/src/content/docs/broker/operate.md#running-a-subcommand) says where, and what it prints.
+
+3. Wait until a broker has read the whole list and the service has confirmed it.
+   Sessions get in from then on.
+   If the list is still at fault, the stop comes back and the log says why.
+
+#### To end a service while the list does not count
+
+An end of a service's account on the list can wait until the list counts again, so end the account yourself:
+
+1. Stop every way by which the account can get a new token.
+   To revoke one key is enough only where there is no other way.
+
+2. Send `POST /v1/nats/ends` for the account.
+   Each token that it got up to then is refused, and its connections are cut within 10 seconds.
+   A token that it gets later is let in, which is why the first step comes first.
+
+The account can leave `BROKER_NATS_SERVICES` with the next release.
+For one pod, the second step alone is enough, and it holds for ever.
+The call refuses a Kubernetes account, so end its pods.
+"To end one pod, or the tokens of a Google service account or an AWS role" under [What to run](../../../../docs/site/src/content/docs/broker/operate.md#what-to-run) has the call.
 
 ### The login's own database
 
