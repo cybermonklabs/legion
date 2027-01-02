@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  The document editor saves more kinds of list item as it shows them. Before, each one changed when
+  the saved text was read again:
+  an item with blank lines between its blocks that opens with a quote, a table, a code block, a typed
+  block, a footnote or a list lost those blocks to the document around it;
+  an item without blank lines that holds a typed block, a footnote or an HTML comment was read as
+  spaced, since the editor wrote a blank line into an empty typed block and between the blocks;
+  so was an item whose words stand right above a list that opens with a quote, a table, a code block,
+  a rule, a typed block or a footnote;
+  a rule or an empty item at the start of a second list in a row could turn into something else;
+  and a task in the second of two numbered lists in a row lost its checkbox.
+time: 2027-01-02T05:30:00Z
+custom:
+  Issue: INFRA-8402-editor-lists

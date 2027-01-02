@@ -1035,7 +1035,7 @@
 ["TestRefreshAnchorsRefreshesEveryRowSharingAMark"]	300
 ["TestRefuseBrokenAsksJudgesEachAskByItsID"]	300
 ["TestRejectSuggestionDeletesTheInsertsText"]	300
-["TestRejectSuggestionEmptyingATaskAboveABlockStoresThePlainItem"]	300
+["TestRejectSuggestionEmptyingATaskAboveABlockKeepsItsCheckbox"]	300
 ["TestRejectSuggestionInCodeGivesBackTheCode"]	300
 ["TestRejectSuggestionIsKindAware"]	300
 ["TestRejectSuggestionRefusesARemovalTheDocumentCannotHold"]	300

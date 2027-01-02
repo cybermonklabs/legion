@@ -59,7 +59,7 @@ func TestTheChangedBlocksAnswerForTheOperationsOfAnEdit(t *testing.T) {
 			continue
 		}
 		kept := readsBlocksOfAnyLengthOf(before, start)
-		for step := range 5 {
+		for step := range 6 {
 			after, kinds := editor.edit(before, 1+editor.random.IntN(2))
 			if step%2 == 0 {
 				after = sharingUnchangedBlocks(before, after)

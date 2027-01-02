@@ -365,25 +365,27 @@ func TestAHeadingsIDIsLeftOutOfTheReadBack(t *testing.T) {
 func TestAHeadingsIDLeavesTheBlocksPairedAsTheyWere(t *testing.T) {
 	t.Parallel()
 	document := func(blocks ...*Node) *Node { return &Node{Type: "doc", Children: blocks} }
-	parsed, err := Parse("Intro.\n\n- [ ] Done\n\n## Plan\n")
+	parsed, err := Parse("Intro.\n\n> One.\n>\n> Two.\n\n## Plan\n")
 	if err != nil {
 		t.Fatal(err)
 	}
 	EnsureBlockIDs(parsed)
-	intro, list, heading := parsed.Children[0], parsed.Children[1], parsed.Children[2]
+	intro, quote, heading := parsed.Children[0], parsed.Children[1], parsed.Children[2]
 	core := attrsOf[HeadingAttrs](heading.Attrs.Core)
 	core.ID = Some("plan")
 	heading.Attrs.Core = core
 	front := &Node{Type: "frontmatter", Attrs: Attrs{BlockID: Some("front")}, Children: []*Node{{Type: "text", Text: "---\n## Plan\n---"}}}
-	emptied := cloneNode(list)
-	emptied.Children[0].Children[0].Children = nil
+	emptied := cloneNode(quote)
+	for _, paragraph := range emptied.Children {
+		paragraph.Children = nil
+	}
 	for _, test := range []struct {
 		name          string
 		before, after *Node
 		refused       string
 	}{
-		{"a task item that loses its words and with them its checkbox", document(intro, front, list, heading), document(intro, front, emptied, heading), list.ID()},
-		{"a list that moves before the heading", document(intro, front, heading, list), document(intro, front, list, heading), ""},
+		{"a quote that loses its words and with them its paragraphs", document(intro, front, quote, heading), document(intro, front, emptied, heading), quote.ID()},
+		{"a quote that moves before the heading", document(intro, front, heading, quote), document(intro, front, quote, heading), ""},
 	} {
 		previous, err := Render(test.before)
 		if err != nil {
@@ -493,6 +495,58 @@ func TestADocumentOfEmptyParagraphsAloneReadsBack(t *testing.T) {
 	after.Children[1].Children = nil
 	if _, verdict := judgeEditedText(t, before, after); verdict.Refusal != nil || len(verdict.Excused) > 0 || !verdict.Reading.Known() {
 		t.Errorf("refused %v, excused %v, want its text read back as the document", verdict.Refusal, verdict.Excused)
+	}
+}
+
+func TestOnlyATaskKeepsAnEmptyFirstParagraphOverAnother(t *testing.T) {
+	t.Parallel()
+	spread := func(item *Node) *Node {
+		setListSpread(item, Some(true))
+		return synthDoc(bulletList(false, item))
+	}
+	item := synthDoc(bulletList(false, listItem(false, paragraph(""), paragraph("b"))))
+	open := spread(taskItem(false, paragraph(""), paragraph("b")))
+	done := spread(taskItem(true, paragraph(""), paragraph("b")))
+	for _, row := range []struct {
+		name     string
+		doc      *Node
+		markdown string
+		refused  bool
+	}{
+		{"an item", item, mustRender(t, item), false},
+		{"an open task", open, mustRender(t, open), false},
+		{"a done task", done, mustRender(t, done), false},
+		{"a task that loses the paragraph", open, "- [ ] b\n", true},
+	} {
+		if verdict, err := RefuseMisreadStored(nil, "", row.doc, row.markdown, nil); err != nil || (verdict.Refusal != nil) != row.refused {
+			t.Errorf("%s written as %q is judged %+v (%v), want refused %v", row.name, row.markdown, verdict, err, row.refused)
+		}
+	}
+}
+
+func TestAnEmptyTaskIsPartedFromABlockThatWouldJoinIt(t *testing.T) {
+	t.Parallel()
+	empty := func() *Node { return taskItem(false, paragraph("")) }
+	for _, row := range []struct {
+		name string
+		doc  *Node
+		want string
+	}{
+		{"an empty task from an empty bullet", synthDoc(bulletList(false, taskItem(false, paragraph(""), bulletList(false, listItem(false, paragraph("")))))), "- [ ] []()\n\n  - \n"},
+		{"an empty task from a list that starts at 3", synthDoc(bulletList(false, taskItem(false, paragraph(""), &Node{Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(3.0), Spread: Some(false)}}, Children: []*Node{listItem(false, paragraph("b"))}}))), "- [ ] []()\n\n  3. b\n"},
+		{"a list that ends in an empty task from a paragraph of its item", synthDoc(bulletList(false, listItem(false, paragraph("a"), bulletList(false, empty()), paragraph("b")))), "- a\n  - [ ] []()\n\n  b\n"},
+	} {
+		markdown := mustRender(t, row.doc)
+		if markdown != row.want {
+			t.Errorf("%s: Render() = %q, want %q", row.name, markdown, row.want)
+		}
+		back, err := ParseRendering(markdown)
+		if err != nil {
+			t.Fatalf("%s: ParseRendering(%q) = %v", row.name, markdown, err)
+		}
+		if difference := readDifference(asWritten(row.doc), back, spreadAside); difference != "" {
+			t.Errorf("%s: %q reads back otherwise: %s", row.name, markdown, difference)
+		}
 	}
 }
 

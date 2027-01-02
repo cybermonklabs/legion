@@ -10,10 +10,14 @@ export const serverBlockSchema: BlockSchema = JSON.parse(
   )
 );
 
-export function readingDigest(doc: ProseMirrorNode): string {
-  const json = JSON.stringify(doc.toJSON(), (key, value) =>
-    key === BLOCK_ID_ATTR ? undefined : value
+export function withoutBlockIds(doc: ProseMirrorNode): unknown {
+  return JSON.parse(
+    JSON.stringify(doc.toJSON(), (key, value) => (key === BLOCK_ID_ATTR ? undefined : value))
   );
+}
+
+export function readingDigest(doc: ProseMirrorNode): string {
+  const json = JSON.stringify(withoutBlockIds(doc));
   return new Bun.CryptoHasher("sha256").update(json).digest("hex");
 }
 

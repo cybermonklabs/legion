@@ -442,6 +442,7 @@
     "micromark-extension-gfm-footnote@2.1.0": "patches/micromark-extension-gfm-footnote@2.1.0.patch",
     "@milkdown/prose@7.22.1": "patches/@milkdown%2Fprose@7.22.1.patch",
     "yjs@13.6.32": "patches/yjs@13.6.32.patch",
+    "mdast-util-gfm-task-list-item@2.0.0": "patches/mdast-util-gfm-task-list-item@2.0.0.patch",
     "prosemirror-tables@1.8.5": "patches/prosemirror-tables@1.8.5.patch",
     "@tailwindcss/typography@0.5.20": "patches/@tailwindcss%2Ftypography@0.5.20.patch",
     "@milkdown/preset-gfm@7.22.1": "patches/@milkdown%2Fpreset-gfm@7.22.1.patch",

@@ -1994,8 +1994,8 @@
         "an email address written into a spec is a mailto link in the editor and in a past version": 3.17
       },
       "emptied-task-item.e2e.ts": {
-        "Backspace over a checked task's words above its sublist stores the plain item and the document loads": 4.04,
-        "Backspace over a task's words, then Tab, stores the plain item and the document loads": 3.33,
+        "Backspace over a checked task's words above its sublist keeps its box in the stored text and the document loads": 4.04,
+        "Backspace over a task's words, then Tab, keeps its box in the stored text and the document loads": 3.33,
         "a document whose stored tree already holds an emptied task over a list loads with no edit": 3.87
       },
       "file-views-base.e2e.ts": {

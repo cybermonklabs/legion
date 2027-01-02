@@ -4,8 +4,8 @@ import { TextSelection } from "@milkdown/kit/prose/state";
 import { Transform } from "@milkdown/kit/prose/transform";
 
 import type { DocumentJSON } from "../src/document-json";
-import { BLOCK_ID_ATTR, createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless";
-import { serverBlockSchema } from "./block-schema-fixture";
+import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless";
+import { serverBlockSchema, withoutBlockIds } from "./block-schema-fixture";
 import { withMarksEditor } from "./marks-editor";
 
 type Json = { readonly attrs?: Readonly<Record<string, unknown>>; readonly content?: Json[] };
@@ -46,14 +46,12 @@ function itemTree(node: ProseMirrorNode): Item[] {
   return items;
 }
 
-function emptyTask(doc: ProseMirrorNode, words: string): readonly [ProseMirrorNode, Item[]] {
+function emptyTask(doc: ProseMirrorNode, words: string): ProseMirrorNode {
   let at = -1;
   doc.descendants((node, pos) => {
     if (node.isText && node.text === words) at = pos;
   });
-  const item = doc.resolve(at).before(-1);
-  const emptied = new Transform(doc).delete(at, at + words.length).doc;
-  return [emptied, itemTree(new Transform(emptied).setNodeAttribute(item, "checked", null).doc)];
+  return new Transform(doc).delete(at, at + words.length).doc;
 }
 
 interface Shape {
@@ -106,7 +104,7 @@ async function expectWritersKeep(
 for (const [markdown, emptyMarker] of [
   ["- Before\n- Target\n", /Target\n[-*+][ \t]*\n?$/],
   ["9. Before\n10. Target\n", /Target\n\d+\.[ \t]*\n?$/],
-  ["- [ ] Before\n- [ ] Target\n", /Target\n[-*+][ \t]*\n?$/],
+  ["- [ ] Before\n- [ ] Target\n", /Target\n[-*+] \[ \] \[\]\(\)\n?$/],
 ] as const) {
   test(`an empty item survives serialization: ${JSON.stringify(markdown)}`, async () => {
     await withMarksEditor(
@@ -210,16 +208,16 @@ const emptySubItemRows: readonly (readonly [
   ["- P\n\n  -\n    1.\n"],
   ["- P\n\n  -\n    -\n      - B\n"],
   ["- P\n\n  -\n    2. B\n"],
-  ["- [ ] P\n\n  - [ ] X\n\n    - B\n", "* [ ] P\n  * * B\n", "X"],
-  ["- [ ] P\n- [ ] X\n\n  - B\n", "* [ ] P\n* * B\n", "X"],
+  ["- [ ] P\n\n  - [ ] X\n\n    - B\n", "* [ ] P\n  * [ ] []()\n    * B\n", "X"],
+  ["- [ ] P\n- [ ] X\n\n  - B\n", "* [ ] P\n* [ ] []()\n  * B\n", "X"],
 ];
 for (const [markdown, written, emptied] of emptySubItemRows) {
   const deleted = emptied === undefined ? "" : ` with ${JSON.stringify(emptied)} deleted`;
   test(`what an empty sub-item holds reopens under it: ${JSON.stringify(markdown)}${deleted}`, async () => {
     const engine = await createHeadlessProof();
     const read = tightRead(engine, markdown);
-    const [doc, items] =
-      emptied === undefined ? ([read, itemTree(read)] as const) : emptyTask(read, emptied);
+    const doc = emptied === undefined ? read : emptyTask(read, emptied);
+    const items = itemTree(doc);
     const saved = engine.serializeMarkdown(doc);
     if (written !== undefined) expect(saved).toBe(written);
     expect(itemTree(engine.parseMarkdown(saved))).toEqual(items);
@@ -241,41 +239,24 @@ const emptiedTaskBlockRows: readonly (readonly [
   written: string,
   spread?: boolean,
 ])[] = [
-  ["- [ ] A\n- [ ] X\n  ```\n  x\n  ```\n", "* [ ] A\n*\n[ ]   ```\n  x\n  ```\n"],
-  ["- [ ] B\n- [ ] X\n  > q\n", "* [ ] B\n*\n[ ]   > q\n"],
-  ["- [ ] C[^n]\n- [ ] X\n  [^n]: note\n", "* [ ] C[^n]\n*\n[ ]   [^n]: note\n"],
-  ["- P\n  - [ ] X\n    ```\n    x\n    ```\n", "* P\n  *\n  [ ]   ```\n    x\n    ```\n"],
-  ["- P\n  - [ ] X\n    > q\n", "* P\n  *\n  [ ]   > q\n"],
-  ["- P[^m]\n  - [ ] X\n    [^m]: note\n", "* P[^m]\n  *\n  [ ]   [^m]: note\n"],
-  [
-    "- P\n  - [ ] X\n\n    ```\n    x\n    ```\n",
-    "* P\n  *\n  [ ] \n    ```\n    x\n    ```\n",
-    true,
-  ],
-  ["- P\n  - [ ] X\n\n    > q\n", "* P\n  *\n  [ ] \n    > q\n", true],
-  ["- P[^m]\n  - [ ] X\n\n    [^m]: note\n", "* P[^m]\n  *\n  [ ] \n    [^m]: note\n", true],
+  ["- [ ] A\n- [ ] X\n  ```\n  x\n  ```\n", "* [ ] A\n* [ ] []()\n  ```\n  x\n  ```\n"],
+  ["- [ ] B\n- [ ] X\n  > q\n", "* [ ] B\n* [ ] []()\n  > q\n"],
+  ["- [ ] C[^n]\n- [ ] X\n  [^n]: note\n", "* [ ] C[^n]\n* [ ] []()\n  [^n]: note\n"],
+  ["- [ ] D\n- [x] X\n  # h\n", "* [ ] D\n* [x] []()\n  # h\n"],
+  ["- P\n  - [ ] X\n    > q\n", "* P\n  * [ ] []()\n    > q\n"],
+  ["- P\n  - [ ] X\n\n    > q\n", "* P\n  * [ ] []()\n\n    > q\n", true],
+  ["1. P\n2. [x] X\n\n   b\n", "1. P\n2. [x] []()\n\n   b\n", true],
+  ["- [ ] X\n  - # h\n\n    b\n", "* [ ] []()\n  * # h\n\n    b\n", true],
+  ["- [ ] X\n\n  -\n    > q\n\n    b\n", "* [ ] []()\n\n  * > q\n\n    b\n", true],
+  ["- [ ] X\n\n  -\n  - b\n", "* [ ] []()\n\n  *\n  * b\n", true],
 ];
 for (const [markdown, written, spread = false] of emptiedTaskBlockRows) {
-  test(`an emptied ${spread ? "spread " : "tight "}task before a block keeps its writing: ${JSON.stringify(markdown)}`, async () => {
+  test(`an emptied ${spread ? "spread " : "tight "}task before a block keeps its checkbox: ${JSON.stringify(markdown)}`, async () => {
     const engine = await createHeadlessProof();
     const parsed = engine.parseMarkdown(markdown).toJSON() as Json;
-    const read = engine.schema.nodeFromJSON(spread ? parsed : tight(parsed));
-    const [doc] = emptyTask(read, "X");
-    const item = doc.firstChild?.lastChild;
-    const sublist = item?.lastChild;
-    const task = sublist?.type.name === "bullet_list" ? sublist.firstChild : item;
-    expect(task?.attrs.checked).toBe(false);
-    expect(task?.attrs.spread).toBe(spread);
-    expect(task?.firstChild?.content.size).toBe(0);
+    const doc = emptyTask(engine.schema.nodeFromJSON(spread ? parsed : tight(parsed)), "X");
     expect(engine.serializeMarkdown(doc)).toBe(written);
-    await withMarksEditor(
-      "",
-      ({ handle }) => {
-        handle.setDocumentJSON(doc.toJSON());
-        expect(handle.getMarkdown()).toBe(written);
-      },
-      { proofMarks: false }
-    );
+    await expectWritersKeep(engine, doc, itemTree(doc));
   });
 }
 
@@ -300,37 +281,18 @@ const sublistBlocks: readonly (readonly [
   ["callout", "callout", [':::callout{#c1 kind="note" title="T"}', "Body.", ":::"]],
 ];
 
-const exactTree = ({ attrs, content, ...rest }: Json, withSpread: boolean): Json => ({
-  ...rest,
-  ...(attrs === undefined
-    ? {}
-    : {
-        attrs: Object.fromEntries(
-          Object.entries(attrs).filter(
-            ([key]) => key !== BLOCK_ID_ATTR && (withSpread || key !== "spread")
-          )
-        ),
-      }),
-  ...(content === undefined
-    ? {}
-    : { content: content.map((child) => exactTree(child, withSpread)) }),
-});
-
 for (const spread of [false, true]) {
   for (const ordered of [false, true]) {
     for (const [name, node, lines, writtenLines = lines, next = "Q"] of sublistBlocks) {
       const [parent, second] = ordered ? ["1. ", "2. "] : ["- ", "- "];
       const [proofParent, proofSecond] = ordered ? ["1. ", "2. "] : ["* ", "* "];
-      const proofSub = !ordered && spread && node === "hr" ? "- " : proofParent;
+      const proofSub = !ordered && node === "hr" ? "- " : proofParent;
       const indent = " ".repeat(parent.length);
       const under = (blockLines: readonly string[]) =>
         blockLines.map((line) => `${indent}${indent}${line}\n`).join("");
       const y = spread ? `\n${indent}${indent}y\n` : "";
       const markdown = `${parent}P\n${indent}${parent}${lines[0]}\n${under(lines.slice(1))}${y}${second}${next}\n`;
-      const onMarkerLine = spread || node === "heading";
-      const written = onMarkerLine
-        ? `${proofParent}P\n${indent}${proofSub}${writtenLines[0]}\n${under(writtenLines.slice(1))}${y}${proofSecond}${next}\n`
-        : `${proofParent}P\n\n${indent}${proofParent.trimEnd()}\n${under(writtenLines)}${proofSecond}${next}\n`;
+      const written = `${proofParent}P\n${indent}${proofSub}${writtenLines[0]}\n${under(writtenLines.slice(1))}${y}${proofSecond}${next}\n`;
       test(`an item with words keeps a ${spread ? "spread " : ""}sublist item that opens with a ${name}: ${JSON.stringify(markdown)}`, async () => {
         const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
         const read = engine.parseMarkdown(markdown).toJSON() as Json;
@@ -347,17 +309,17 @@ for (const spread of [false, true]) {
         );
         expect(sub?.firstChild?.content.size).toBe(0);
         expect(sub?.attrs.spread).toBe(spread);
-        const want = exactTree(doc.toJSON() as Json, spread);
+        const want = withoutBlockIds(doc);
         const saved = engine.serializeMarkdown(doc);
         expect(saved).toBe(written);
-        expect(exactTree(engine.parseMarkdown(saved).toJSON() as Json, spread)).toEqual(want);
+        expect(withoutBlockIds(engine.parseMarkdown(saved))).toEqual(want);
         await withMarksEditor(
           "",
           ({ handle }) => {
             handle.setDocumentJSON(doc.toJSON());
             const live = handle.getMarkdown();
             expect(live).toBe(written);
-            expect(exactTree(engine.parseMarkdown(live).toJSON() as Json, spread)).toEqual(want);
+            expect(withoutBlockIds(engine.parseMarkdown(live))).toEqual(want);
           },
           { blockSchema: serverBlockSchema, proofMarks: false }
         );
@@ -450,9 +412,8 @@ for (const [description, markdown, emptied] of emptyFirstParagraphRows) {
   test(`a heading after an empty first paragraph stays in its item: ${description}`, async () => {
     const engine = await createHeadlessProof();
     const read = tightRead(engine, markdown);
-    const [doc, items] =
-      emptied === undefined ? ([read, undefined] as const) : emptyTask(read, emptied);
-    await expectWritersKeep(engine, doc, items);
+    const doc = emptied === undefined ? read : emptyTask(read, emptied);
+    await expectWritersKeep(engine, doc, itemTree(doc));
   });
 }
 

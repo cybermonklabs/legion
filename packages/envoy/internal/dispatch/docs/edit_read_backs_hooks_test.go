@@ -331,35 +331,27 @@ func TestAnEditBesideAQuoteThatAPersonEmptiedIsStored(t *testing.T) {
 
 func TestAReplacementThatLeavesNothingButEmptyParagraphsIsRefused(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct{ name, markdown, first, last string }{
-		{"a quote", "> One.\n>\n> Two.\n\nText.\n", "One.", "Two."},
-		{"a ticked item", "- [x] Done.\n\n  Details.\n\nText.\n", "Details.", "Done."},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			service, artifactID := newTestService(t)
-			service.settle = time.Hour
-			holdRoomsResident(t, service)
-			seedServiceText(t, service, artifactID, test.markdown)
-			empty := func(text string) error {
-				_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: text, With: ""}}, editingSession, nil)
-				return err
-			}
-			if err := empty(test.first); err != nil {
-				t.Fatalf("empty the paragraph %q: %v", test.first, err)
-			}
-			before := roomMarkdown(t, service, artifactID)
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	holdRoomsResident(t, service)
+	seedServiceText(t, service, artifactID, "> One.\n>\n> Two.\n\nText.\n")
+	empty := func(text string) error {
+		_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: text, With: ""}}, editingSession, nil)
+		return err
+	}
+	if err := empty("One."); err != nil {
+		t.Fatalf("empty the quote's first paragraph: %v", err)
+	}
+	before := roomMarkdown(t, service, artifactID)
 
-			err := empty(test.last)
+	err := empty("Two.")
 
-			var refused *ErrInvalidOp
-			if !errors.As(err, &refused) || refused.Field != "with" {
-				t.Errorf("the replacement of %q answered %v, want its new text refused", test.last, err)
-			}
-			if after := roomMarkdown(t, service, artifactID); after != before {
-				t.Errorf("the refused replacement left\n%q\nin place of\n%q", after, before)
-			}
-		})
+	var refused *ErrInvalidOp
+	if !errors.As(err, &refused) || refused.Field != "with" {
+		t.Errorf("the replacement of the quote's last words answered %v, want its new text refused", err)
+	}
+	if after := roomMarkdown(t, service, artifactID); after != before {
+		t.Errorf("the refused replacement left\n%q\nin place of\n%q", after, before)
 	}
 }
 
