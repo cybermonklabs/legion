@@ -1,0 +1,14 @@
+kind: Fixed
+body: >-
+  The issue worker now takes a numbered Dispatch notice's effect from the event that Dispatch stores
+  under the notice's issue and event ID: the stored type, actor, sequence and payload decide, not the
+  notice. It reads that event once, before it waits for the issue's workflow. A notice whose event is
+  absent while the workflow shows its revision is warned about and acknowledged with no work and no
+  receipt. A settled notice gets a receipt, so a duplicate makes no lookup and no effect. A notice
+  ahead of a lagging workflow for longer than ten seconds, whose event Dispatch does not store yet, is
+  kept in the daemon's store and read back once the workflow reaches its revision, within thirty
+  seconds and for up to an hour. A notice that retries no longer delays a later notice of the same
+  issue.
+time: 2027-01-02T09:20:38Z
+custom:
+    Issue: readback-stored-event

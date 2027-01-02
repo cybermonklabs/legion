@@ -1,7 +1,9 @@
 """The parts of //packages/daemon/internal/daemon:daemon_test that run their tests apart."""
 
 load("//bazel/bun:defs.bzl", "bun_output")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "anchored", "go_case_cap", "go_test_part")
+load("//bazel/go:required_cases.bzl", "required_cases_check")
 load("//bazel/go:test_pipeline.bzl", "part_of")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 load("//scripts/e2e/lib:plugin_pack.bzl", "PLUGIN_SOURCES", "plugin_pack")
@@ -158,10 +160,40 @@ _STOPPED_WAITS = {
     "daemon_wait_time_stopped_test": "TestAWaitWhoseTimeComesReachesAStoppedWorkerOnceItIsRetried",
 }
 
+_READBACK_CASES_CHECK = "//packages/daemon/internal/daemon:readback_required_cases_run"
+
+_READBACK_COMPOSED = ["outside-verified-close"]
+
 _READBACK_INTAKE = {
+    "daemon_readback_held_issue_read_test": "TestReadbackHoldsOneIssuesSecondReadBehindItsFirstAndLeavesAnotherIssueFree",
+    "daemon_readback_forged_warning_test": "TestReadbackWarnsAndAcknowledgesEachForgedEventAtAVisibleRevision",
+    "daemon_readback_forged_no_work_test": "TestReadbackAForgedEventChangesNoWorkAndMakesNoReceipt",
+    "daemon_readback_genuine_after_forged_test": "TestReadbackTakesTheGenuineEventOnceAfterAForgedEvent",
+    "daemon_readback_copied_payload_test": "TestReadbackAppliesACopiedPayloadOnlyOnceItsIDIsStored",
+    "daemon_readback_other_issue_event_test": "TestReadbackTakesAnEventOnlyFromTheIssueDispatchStoresItFor",
+    "daemon_readback_stored_sequence_test": "TestReadbackTakesTheStoredSequenceAndStatusOverTheNotice",
+    "daemon_readback_stored_type_test": "TestReadbackAppliesTheStoredTypeOfTheNamedEventAndEachEventOnItsOwnNotice",
+    "daemon_readback_stored_approver_test": "TestReadbackOpensTheGateOnlyForTheStoredPersonsApproval",
+    "daemon_readback_stored_responder_test": "TestReadbackRecordsTheStoredResponderOfAnAnswer",
+    "daemon_readback_stored_changes_reason_test": "TestReadbackTellsTheStoredActorAndReasonOfARequestForChanges",
+    "daemon_readback_false_future_sequence_test": "TestReadbackAFalseFutureSequenceBlocksNeitherTheNextTaskStartNorTheHeldListing",
+    "daemon_readback_duplicate_after_catch_up_test": "TestReadbackDuplicateAfterCatchUpMakesNoLookupOrEffect",
+    "daemon_readback_failed_lookup_test": "TestReadbackRetriesAFailedEventLookup",
+    "daemon_readback_failed_history_test": "TestReadbackRetriesAFailedHistoryRead",
+    "daemon_readback_lagging_snapshot_test": "TestReadbackRetriesWhileTheSnapshotLags",
+    "daemon_readback_both_reads_lag_test": "TestReadbackRetriesWhileBothReadsLag",
+    "daemon_readback_stored_parent_change_test": "TestReadbackQueuesTheRootsOfAParentChangeOnlyDispatchStores",
+    "daemon_readback_claimed_parent_change_test": "TestReadbackQueuesNoRootForAParentChangeOnlyTheNoticeClaims",
+    "daemon_readback_stored_lifecycle_test": "TestReadbackTakesTheStoredLifecycleLabelsAndPriority",
+    "daemon_readback_retrying_notice_test": "TestReadbackARetryingNoticeDoesNotDelayALaterGenuineNoticeOfTheSameIssue",
+    "daemon_readback_owed_notice_taken_test": "TestReadbackANoticeKeptWhileItsWorkflowLagsTakesEffectOnceTheWorkflowReachesIt",
+    "daemon_readback_owed_notice_absent_test": "TestReadbackAKeptNoticeWhoseEventStaysAbsentIsWarnedOnceTheWorkflowReachesIt",
 }
 
 _READBACK_CLOSE_RANK = {
+    "daemon_readback_rank_foreign_genuine_test": "TestReadbackRankGenuineForeignEventUnderTheAbsentIDInvalidatesOnce",
+    "daemon_readback_rank_future_update_test": "TestReadbackRankFutureUpdateGivesUpWithoutReceiptThenItsGenuineEventInvalidatesOnce",
+    "daemon_readback_rank_gap_foreign_test": "TestReadbackRankGapAndAbsentForeignEventWarnAndLeaveTheDecisionValid",
 }
 
 _READBACK_DEPENDENCY = {
@@ -239,6 +271,7 @@ def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_d
         size = "small",
         timeout = "short",
         of = "step_records_writer_live_test",
+        check = _READBACK_CASES_CHECK if case in _READBACK_COMPOSED else None,
         args = [
             "-test.run",
             run,
@@ -260,6 +293,17 @@ def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_d
 
 def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
+    required_cases_check(
+        name = "readback_required_cases",
+        cases = "readback_required_cases.json",
+    )
+    sh_binary(
+        name = "readback_required_cases_run",
+        testonly = True,
+        srcs = ["readback-required-cases.sh"],
+        data = [":readback_required_cases"],
+    )
+
     go_test_part(
         name = "daemon_kept_property_test",
         case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_kept_property_test.tsv",
@@ -696,6 +740,7 @@ def daemon_test_parts(daemon_test_env):
             size = "small",
             timeout = "short",
             of = "daemon_test",
+            check = _READBACK_CASES_CHECK,
             args = [
                 "-test.run",
                 anchored([test]),
@@ -724,6 +769,7 @@ def daemon_test_parts(daemon_test_env):
             size = "small",
             timeout = "short",
             of = "daemon_test",
+            check = _READBACK_CASES_CHECK,
             args = [
                 "-test.run",
                 anchored([test]),
@@ -752,6 +798,7 @@ def daemon_test_parts(daemon_test_env):
             size = "small",
             timeout = "short",
             of = "daemon_test",
+            check = _READBACK_CASES_CHECK,
             args = [
                 "-test.run",
                 anchored([test]),
@@ -780,6 +827,7 @@ def daemon_test_parts(daemon_test_env):
             size = "small",
             timeout = "short",
             of = "daemon_test",
+            check = _READBACK_CASES_CHECK,
             args = [
                 "-test.run",
                 anchored([test]),
@@ -808,6 +856,7 @@ def daemon_test_parts(daemon_test_env):
             size = "small",
             timeout = "short",
             of = "daemon_test",
+            check = _READBACK_CASES_CHECK,
             args = [
                 "-test.run",
                 anchored([test]),

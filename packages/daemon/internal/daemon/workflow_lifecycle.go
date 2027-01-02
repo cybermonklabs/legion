@@ -72,6 +72,9 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		spec.ReplayIssue = w.offerIssueWithVerification
 	}
 	spec.OwnerFaultsFile = intake.OwnerFaultsFileFromEnv()
+	if w.editIntakeSpec != nil {
+		w.editIntakeSpec(&spec)
+	}
 	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, spec)
 	if err != nil {
 		conn.Close()
@@ -212,6 +215,10 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		})
 		group.Go(func() error {
 			w.taskIssues.runRoster(pg.Worker(running, pg.ClassSupervise))
+			return nil
+		})
+		group.Go(func() error {
+			w.taskIssues.runOwedNotices(pg.Worker(running, pg.ClassSupervise))
 			return nil
 		})
 	}
