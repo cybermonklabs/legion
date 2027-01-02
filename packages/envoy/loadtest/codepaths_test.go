@@ -66,7 +66,9 @@ func TestCodepathsFindsHandlersInAPIPackages(t *testing.T) {
 	}{
 		{"api/documents.(*Server).GetArtifactText", "GetArtifactText"},
 		{"api/github.(*Server).getGitHubAccount-fm", "getGitHubAccount"},
+		{"api/issues/lists.(*Server).listIssuesV2-fm", "listIssuesV2"},
 		{"api/issues/nodes.(*Server).getIssueReferences-fm", "getIssueReferences"},
+		{"api/issues/plans.(*Server).putIssueStep-fm", "putIssueStep"},
 		{"api/usecases.(*Server).closeParent-fm", "closeParent"},
 		{"api.(*server).getArtifactText-fm", "getArtifactText"},
 		{"apitest.DispatchRequest", ""},
