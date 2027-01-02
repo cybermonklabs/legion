@@ -61,8 +61,8 @@ func TestTaskApprovalChangesInvalidateReadiness(t *testing.T) {
 // daemon reads an issue again only on an event of that issue (its intake hands each event to the issue worker), so
 // the write appends, and publishes, one task change of the issue for each slot it moved, and a PATCH answers the
 // last_seq of the last of them. A write that moves no readiness appends none (design_gate_changes_test.go). Both
-// writers of the gates are covered: the daemon's PUT /api/v1/issues/{key}/design-gates and a PATCH /issues/{key}
-// of the gates alone.
+// writes of the gates are covered: the PUT /api/v1/issues/{key}/design-gates of an older daemon and the
+// PATCH /issues/{key} of the gates alone that the daemon sends now.
 func TestADesignGateWriteThatMovesTaskReadinessAppendsATaskChange(t *testing.T) {
 	t.Parallel()
 	gate := func(document string) []map[string]any {
@@ -73,7 +73,7 @@ func TestADesignGateWriteThatMovesTaskReadinessAppendsATaskChange(t *testing.T) 
 		write     func(t *testing.T, rig testserver.TaskWorkflowRig, document string) *httptest.ResponseRecorder
 		answersAt bool // the answer is the issue, whose last_seq names the write's last event
 	}{
-		{"the daemon's v1 PUT", func(t *testing.T, rig testserver.TaskWorkflowRig, document string) *httptest.ResponseRecorder {
+		{"an older daemon's v1 PUT", func(t *testing.T, rig testserver.TaskWorkflowRig, document string) *httptest.ResponseRecorder {
 			route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{
 				Method: http.MethodPut, Pattern: "/api/v1/issues/" + rig.Issue.Key + "/design-gates"}})
 			return rig.Serve(rig.Request(t, route, testserver.TourRequest{As: rig.Daemon, Body: map[string]any{"gates": gate(document)}}, ""))

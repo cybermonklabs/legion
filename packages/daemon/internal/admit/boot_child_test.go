@@ -216,7 +216,7 @@ func TestTheBootReadHoldsATodoChildThatWaitsOnUnfinishedWork(t *testing.T) {
 	}
 }
 
-func TestTaskAdmissionFallsBackOnlyWhenDispatchDoesNotServeWorkflow(t *testing.T) {
+func TestTaskAdmissionStartsNothingWithoutDispatchsAnswer(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name       string
@@ -225,8 +225,7 @@ func TestTaskAdmissionFallsBackOnlyWhenDispatchDoesNotServeWorkflow(t *testing.T
 		mirrorWait bool
 		takesSlot  bool
 	}{
-		{name: "legacy route absent", status: http.StatusNotFound, body: `{"code":"NO_ROUTE"}`, takesSlot: true},
-		{name: "legacy blocker unresolved", status: http.StatusNotFound, body: `{"code":"NO_ROUTE"}`, mirrorWait: true},
+		{name: "route absent", status: http.StatusNotFound, body: `{"code":"NO_ROUTE","error":"no route for GET /api/internal/issues/LEGION-1/workflow"}`},
 		{name: "issue absent", status: http.StatusNotFound, body: `{"code":"ISSUE_NOT_FOUND"}`},
 		{name: "unknown response", status: http.StatusNotFound, body: `404 page not found`},
 		{name: "canonical blocker unresolved", status: http.StatusOK,
@@ -248,7 +247,7 @@ func TestTaskAdmissionFallsBackOnlyWhenDispatchDoesNotServeWorkflow(t *testing.T
 			seedFixtureRank(t, pool, admission)
 			var calls atomic.Int32
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/"+bootRoot+"/workflow" {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/internal/issues/"+bootRoot+"/workflow" {
 					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 				}
 				calls.Add(1)
@@ -262,7 +261,7 @@ func TestTaskAdmissionFallsBackOnlyWhenDispatchDoesNotServeWorkflow(t *testing.T
 			if calls.Load() != 1 {
 				t.Fatalf("expected one HTTP read before the admission fact, got %d", calls.Load())
 			}
-			if _, err := applyRankedFact(t, ctx, pool, "controller", "legacy workflow route", intake.ControllerTick{}, admission); err != nil {
+			if _, err := applyRankedFact(t, ctx, pool, "controller", "workflow answer", intake.ControllerTick{}, admission); err != nil {
 				t.Fatal(err)
 			}
 			var want []record.Slot

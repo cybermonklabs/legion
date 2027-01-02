@@ -129,7 +129,7 @@ func TestTaskLaunchRecoversCommittedTakeWhenTheReplyIsLost(t *testing.T) {
 	var mu sync.Mutex
 	var takes []dispatch.TaskTake
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v2/issues/LEGION-209/tasks/build/take" {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/internal/issues/LEGION-209/tasks/build/take" {
 			http.NotFound(w, r)
 			return
 		}

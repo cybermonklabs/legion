@@ -102,7 +102,7 @@ func TestCarrierOwnerAloneReceivesImplementation(t *testing.T) {
 	var selected dispatch.WorkflowSnapshot
 	var delivered api.ClaimTaskResponse
 	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "Dispatch to select the recorded owner-alone plan", func() bool {
-		dispatchCall(t, rig.baseURL, http.MethodGet, "/api/v2/issues/"+issue.Key+"/workflow", nil, &selected)
+		dispatchCall(t, rig.baseURL, http.MethodGet, "/api/internal/issues/"+issue.Key+"/workflow", nil, &selected)
 		return selected.Plan != nil && selected.Plan.Group == "owner-alone" && len(selected.Plan.Tasks) == 2
 	})
 	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the original architect to receive the exact owner-alone implementation", func() bool {
@@ -124,7 +124,7 @@ func TestCarrierOwnerAloneReceivesImplementation(t *testing.T) {
 		default:
 			return false
 		}
-		dispatchCall(t, rig.baseURL, http.MethodGet, "/api/v2/issues/"+issue.Key+"/workflow", nil, &selected)
+		dispatchCall(t, rig.baseURL, http.MethodGet, "/api/internal/issues/"+issue.Key+"/workflow", nil, &selected)
 		if frame.TaskLaunch.Issue != issue.Key {
 			t.Fatalf("the original architect received a launch for a different issue: %+v", frame.TaskLaunch)
 		}
@@ -197,7 +197,7 @@ func TestCarrierOwnerAloneReceivesImplementation(t *testing.T) {
 		t.Fatalf("restart redrew the planning assignment: before %v, after %v", drawnAt, after)
 	}
 	var reopened dispatch.WorkflowSnapshot
-	dispatchCall(t, rig.baseURL, http.MethodGet, "/api/v2/issues/"+issue.Key+"/workflow", nil, &reopened)
+	dispatchCall(t, rig.baseURL, http.MethodGet, "/api/internal/issues/"+issue.Key+"/workflow", nil, &reopened)
 	if reopened.Plan == nil || reopened.Plan.ID != selected.Plan.ID || reopened.Plan.Group != selected.Plan.Group ||
 		len(reopened.Plan.Tasks) != len(selected.Plan.Tasks) {
 		t.Fatalf("restart selected a different plan after the draw changed: %+v", reopened.Plan)

@@ -1915,6 +1915,10 @@ func TestAMessageWhoseDocumentIsNotOnTheIssueIsLeftToRunAgain(t *testing.T) {
 			uploadErr: &dispatch.Error{Status: http.StatusUnprocessableEntity, Code: dispatch.IdempotencyKeyReused, Message: "the key was used for another request", Echoed: true}}},
 		{name: "a key whose upload landed", want: "already committed", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
 			uploadErr: &dispatch.Error{Status: http.StatusConflict, Code: dispatch.IdempotencyKeyCommitted, Message: "the key's request already committed", Echoed: true}}},
+		{name: "a Dispatch that serves no upload", want: "waits for a Dispatch that serves the route", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
+			uploadErr: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE", Message: "no route for POST /api/v2/issues/LEGION-208/artifacts"}}},
+		{name: "a Dispatch that serves no list of documents", want: "waits for a Dispatch that serves the route", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
+			slugsErr: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE", Message: "no route for GET /api/v2/issues/LEGION-208/artifacts"}}},
 		{name: "filed under another slug", want: "filed it under rescue-pod-9d3f0c7a-2", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
 			filedAs: "rescue-pod-9d3f0c7a-2"}},
 	} {

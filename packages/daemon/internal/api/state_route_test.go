@@ -439,7 +439,7 @@ func TestTheGoalStateServesTheTreesGoalViewAndRefusesWhenDispatchFails(t *testin
 		// in key order, so the root is the one named. The reason gives Dispatch's status, and the log
 		// alone keeps the body Dispatch answered.
 		if want := `{"error":"goal task state unavailable","reason":"read the selected goal plan of ` + goalViewIssue +
-			`: GET /api/v2/issues/` + goalViewIssue + `/workflow: HTTP 500 Internal Server Error"}` + "\n"; got.Body.String() != want {
+			`: GET /api/internal/issues/` + goalViewIssue + `/workflow: HTTP 500 Internal Server Error"}` + "\n"; got.Body.String() != want {
 			t.Errorf("the refusal = %q, want exactly %q", got.Body, want)
 		}
 		if lines := log.lines("api: goal task source failed", "read the selected goal plan of", "boom"); len(lines) != 1 {

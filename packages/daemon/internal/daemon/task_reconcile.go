@@ -4410,7 +4410,7 @@ func (w *workflowRuntime) replayTaskReturns(ctx context.Context, client dispatch
 
 func earlierDispatchRefusal(err error) bool {
 	var refusal *dispatch.Error
-	return errors.As(err, &refusal) && refusal.Code == "QUERY_KEY_UNKNOWN" || dispatch.NoRouteAtV2(err)
+	return errors.As(err, &refusal) && refusal.Code == "QUERY_KEY_UNKNOWN" || dispatch.NoRoute(err)
 }
 
 func (w *workflowRuntime) submitTaskReturn(ctx context.Context, client dispatch.TaskWorkflowClient, saved store.SavedTaskTake) error {
@@ -4429,7 +4429,11 @@ func (w *workflowRuntime) submitTaskReturn(ctx context.Context, client dispatch.
 	if grouped && input.Retry == nil {
 		return fmt.Errorf("the pending return of task %s in %s has no return evidence", saved.Task, saved.Issue)
 	}
-	if !grouped {
+	if grouped {
+		if allowed, err := w.taskLaunchAllowed(ctx, cmp.Or(input.TeamIssue, saved.Issue)); !allowed || err != nil {
+			return err
+		}
+	} else {
 		architect, err := w.taskReturnArchitect(ctx, input.TeamIssue)
 		if err != nil {
 			return err

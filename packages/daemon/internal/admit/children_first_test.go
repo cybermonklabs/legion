@@ -123,11 +123,10 @@ func TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
 }
 
 // A root whose Dispatch plan names no role in its tasks (dispatch.WorkflowSnapshot.PositionalPlan) runs on the
-// older wire, as on a Dispatch without the workflow route. At its design gate's opening it waits for the open
-// children it filed before the gate opened, as a root with no task workflow does
-// (TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened), and its architect is told so. A root whose plan names a
-// role is told of no wait. The daemon reads Dispatch before each pass that the approval owes, so the test applies
-// them all under one reading.
+// older wire. At its design gate's opening it waits for the open children it filed before the gate opened, as a root
+// with no task workflow does (TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened), and its architect is told so.
+// A root whose plan names a role is told of no wait, and neither is one whose workflow Dispatch does not serve. The
+// daemon reads Dispatch before each pass that the approval owes, so the test applies them all under one reading.
 func TestARootWithTaskAdmissionWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -137,7 +136,7 @@ func TestARootWithTaskAdmissionWaitsForTheChildrenItFiledBeforeItsGateOpened(t *
 	}{
 		"a plan whose tasks name no role":       {task: dispatch.WorkflowTask{ID: "work"}, waits: true},
 		"a plan whose tasks name a role":        {task: dispatch.WorkflowTask{ID: "work", Role: "implementer"}},
-		"a Dispatch without the workflow route": {err: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE"}, waits: true},
+		"a Dispatch without the workflow route": {err: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -214,7 +213,7 @@ func TestOpenChildOnlyReleasesAParentSlotUnderPositionalAdmission(t *testing.T) 
 		{name: "positional plan on the supported route", plan: &dispatch.WorkflowPlan{
 			ID: "positional", Source: "owner", Tasks: []dispatch.WorkflowTask{{ID: "work"}},
 		}},
-		{name: "Dispatch without the workflow route", err: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE"}},
+		{name: "Dispatch without the workflow route", keeps: true, err: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)

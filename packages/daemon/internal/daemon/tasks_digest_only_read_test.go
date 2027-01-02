@@ -116,7 +116,7 @@ func TestAnUpgradedDaemonJudgesAReadThatHoldsItsDigestAlone(t *testing.T) {
 					}
 					imported.Store(&input)
 					writeOutsideTaskTestJSON(t, w, dispatch.TaskWorkflowImportReceipt{ID: input.ID, Plan: input.Plan.ID})
-				case "GET /api/v2/issues/" + ancestryImportIssue + "/workflow":
+				case "GET /api/internal/issues/" + ancestryImportIssue + "/workflow":
 					input := imported.Load()
 					if input == nil {
 						t.Error("Dispatch readback preceded the import")

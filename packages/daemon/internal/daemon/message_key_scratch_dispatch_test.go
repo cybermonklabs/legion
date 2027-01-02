@@ -65,7 +65,7 @@ func (p *messageKeyTransport) RoundTrip(req *http.Request) (*http.Response, erro
 			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(dispatchtest.RawPage([]byte("[]")))), Request: req}, nil
 		}
 	}
-	if req.Method != http.MethodPost || !strings.HasSuffix(req.URL.Path, "/comments") && !strings.HasSuffix(req.URL.Path, "/notice-comments") {
+	if req.Method != http.MethodPost || !strings.HasSuffix(req.URL.Path, "/comments") && !strings.HasSuffix(req.URL.Path, "/notices") {
 		return p.base.RoundTrip(req)
 	}
 	body, err := io.ReadAll(req.Body)
@@ -215,7 +215,7 @@ func TestAKeyInFlightAnswerIsTriedAgainWithTheSameKey(t *testing.T) {
 		t.Fatalf("the first write used keys %q, want one write under %q", keys, key)
 	}
 	now = requireRetry(1, time.Second, "context deadline exceeded")
-	path := "/api/v2/issues/" + issue + "/notice-comments"
+	path := "/api/internal/issues/" + issue + "/notices"
 	var login string
 	var createdAt time.Time
 	if err := db.QueryRow(t.Context(), `
@@ -390,7 +390,7 @@ type requestLog struct {
 func (l *requestLog) RoundTrip(req *http.Request) (*http.Response, error) {
 	l.mu.Lock()
 	l.requests = append(l.requests, req.Method+" "+req.URL.Path)
-	if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/notice-comments") {
+	if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/notices") {
 		l.keys = append(l.keys, req.Header.Get("Idempotency-Key"))
 	}
 	if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/comments") {
@@ -456,7 +456,7 @@ func TestANoticePostStoppedBeforeItsRowSettlesPostsOnceAfterARestart(t *testing.
 	var logs syncBuffer
 	r.restart(t, id, jsonLogger(&logs))
 	requireWhole()
-	noticeRoute := "POST /api/v2/issues/" + issue + "/notice-comments"
+	noticeRoute := "POST /api/internal/issues/" + issue + "/notices"
 	if posts := sentPosts(t, requests); !slices.Equal(posts, []string{noticeRoute, noticeRoute}) {
 		t.Errorf("the daemon posted %q, want the lost answer's identical retry and no post after restart", posts)
 	}
@@ -539,7 +539,7 @@ func sentPosts(t *testing.T, requests *requestLog) []string {
 		if strings.Contains(request, "/messages") && !strings.HasPrefix(request, http.MethodGet+" ") {
 			t.Errorf("the daemon sent Dispatch %s, a write to a message route", request)
 		}
-		if strings.HasPrefix(request, http.MethodPost+" ") && (strings.HasSuffix(request, "/comments") || strings.HasSuffix(request, "/notice-comments")) {
+		if strings.HasPrefix(request, http.MethodPost+" ") && (strings.HasSuffix(request, "/comments") || strings.HasSuffix(request, "/notices")) {
 			posts = append(posts, request)
 		}
 	}
@@ -699,8 +699,8 @@ func daemonPostRequest(t *testing.T, d *scratchDispatch, issue, route, body, key
 		t.Fatal(err)
 	}
 	version := "/api/v1"
-	if route == "notice-comments" {
-		version = "/api/v2"
+	if route == "notices" {
+		version = "/api/internal"
 	}
 	request, err := http.NewRequest(http.MethodPost, d.base+version+"/issues/"+issue+"/"+route, bytes.NewReader(encoded))
 	if err != nil {

@@ -227,7 +227,7 @@ func TestOutsideTaskCredentialAuthoritySurvivesAnAdoptedLegacyProcess(t *testing
 	var reads, eligibility atomic.Int64
 	var revoked, folded, stopped atomic.Bool
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/v2/issues/"+source+"/workflow", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /api/internal/issues/"+source+"/workflow", func(w http.ResponseWriter, _ *http.Request) {
 		reads.Add(1)
 		view := dispatch.WorkflowSnapshot{Issue: source, Project: "SOURCE", Open: !folded.Load(),
 			Tasks: []dispatch.WorkflowTaskSlot{{Key: task, Attempt: custodyTestAttempt, TeamRun: team.TeamRun}},

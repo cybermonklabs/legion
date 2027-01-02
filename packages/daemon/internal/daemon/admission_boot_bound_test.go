@@ -29,7 +29,7 @@ func admissionReconcileSleeping(t *testing.T, seconds int) (config.Config, *pgxp
 				return
 			}
 			key := project + "-1"
-			if r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key+"/workflow" {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/internal/issues/"+key+"/workflow" {
 				w.Header().Set("Content-Type", "application/json")
 				if err := json.NewEncoder(w).Encode(map[string]any{
 					"issue": key, "project": project, "revision": 2, "open": true, "labeled": true,

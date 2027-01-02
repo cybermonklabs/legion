@@ -45,7 +45,7 @@ func TestTaskTakeReplaysTheSavedDependencyEvidenceAfterLosingItsReply(t *testing
 		defer mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/LEGION-209/workflow":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/internal/issues/LEGION-209/workflow":
 			if len(takes) == 0 {
 				fmt.Fprintf(w, `{"issue":"LEGION-209","project":"LEGION","revision":7,"open":true,
 					"tasks":[{"key":"build","ready":true,"readiness_revision":7,"dependency_inputs":%s}]}`, dependencies)
@@ -54,7 +54,7 @@ func TestTaskTakeReplaysTheSavedDependencyEvidenceAfterLosingItsReply(t *testing
 			fmt.Fprintf(w, `{"issue":"LEGION-209","project":"LEGION","revision":8,"open":true,
 				"tasks":[{"key":"build","team_run":%q,"attempt":%q,"launch_ready":true,"readiness_revision":8,"dependency_inputs":%s}]}`,
 				takes[0].TeamRun, custodyTestAttempt, updated)
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/issues/LEGION-209/tasks/build/take":
+		case r.Method == http.MethodPost && r.URL.Path == "/api/internal/issues/LEGION-209/tasks/build/take":
 			var take takeWire
 			if err := json.NewDecoder(r.Body).Decode(&take); err != nil {
 				t.Error(err)

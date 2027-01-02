@@ -660,7 +660,7 @@ func TestTheMergersStartIsHeldUntilTheChangeSetOfItsNewsIsRecorded(t *testing.T)
 		{name: "recorded read", attempts: 1, state: record.DesignChangesRead, says: []string{`"Design" changed`, `"r2" changed`}},
 		{name: "recorded unavailable by a Dispatch without the route", attempts: designChangesAttempts, state: record.DesignChangesUnavailable,
 			answer: func(pair record.VersionPair) (documents.ArtifactChanges, error) {
-				return documents.ArtifactChanges{}, fmt.Errorf("%w: GET /api/v2/artifacts/%s/changes: 404 NOT_FOUND", dispatch.ErrNoChangesRoute, pair.ArtifactID)
+				return documents.ArtifactChanges{}, fmt.Errorf("%w: GET /api/v2/artifacts/%s/changes: 404 NO_ROUTE", dispatch.ErrNoChangesRoute, pair.ArtifactID)
 			},
 			says: []string{`The change list could not be read: "Dispatch failed`, "dispatch has no changes route"}},
 	} {
