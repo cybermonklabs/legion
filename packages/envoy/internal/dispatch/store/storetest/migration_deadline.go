@@ -65,10 +65,9 @@ func OpenThrough(t testing.TB, version int) *store.Store {
 	return OpenFrom(t, through.Key, through.Migrate)
 }
 
-// OpenWithout gives t a database of its own that has every migration of this tree but the one of version.
-func OpenWithout(t testing.TB, version int) *store.Store {
-	t.Helper()
-	without := migratedWith(fmt.Sprintf("this tree's runner without %d", version), func(ctx context.Context, database *store.Store) error {
+// Without names the template of OpenWithout for version.
+func Without(version int) From {
+	return migratedWith(fmt.Sprintf("this tree's runner without %d", version), func(ctx context.Context, database *store.Store) error {
 		if err := MigrateWithout(ctx, database, version); err != nil {
 			return err
 		}
@@ -77,6 +76,12 @@ func OpenWithout(t testing.TB, version int) *store.Store {
 		}
 		return nil
 	})
+}
+
+// OpenWithout gives t a database of its own that has every migration of this tree but the one of version.
+func OpenWithout(t testing.TB, version int) *store.Store {
+	t.Helper()
+	without := Without(version)
 	return OpenFrom(t, without.Key, without.Migrate)
 }
 

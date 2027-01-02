@@ -93,39 +93,6 @@
       "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE"
     ],
-    "GET /v1/linux/ordinary/installs": [
-      "400 invalid_install_request",
-      "401 PROOF_INVALID",
-      "403 MEMBERSHIP_HELD",
-      "403 install_unverified",
-      "405 method_not_allowed",
-      "503 DATABASE_UNAVAILABLE",
-      "503 HOLD_UNCHECKABLE",
-      "503 ROSTER_UNAVAILABLE",
-      "503 install_unverified",
-      "503 population_unknown"
-    ],
-    "GET /v1/linux/ordinary/installs/{admission}/observations/{observation}/github/{path...}": [
-      "401 PROOF_INVALID",
-      "403 MEMBERSHIP_HELD",
-      "403 install_unverified",
-      "405 method_not_allowed",
-      "503 DATABASE_UNAVAILABLE",
-      "503 HOLD_UNCHECKABLE",
-      "503 ROSTER_UNAVAILABLE",
-      "503 install_unverified"
-    ],
-    "GET /v1/linux/ordinary/installs/{admission}/observations/{observation}/runs": [
-      "400 invalid_install_request",
-      "401 PROOF_INVALID",
-      "403 MEMBERSHIP_HELD",
-      "403 install_unverified",
-      "405 method_not_allowed",
-      "503 DATABASE_UNAVAILABLE",
-      "503 HOLD_UNCHECKABLE",
-      "503 ROSTER_UNAVAILABLE",
-      "503 install_unverified"
-    ],
     "GET /v1/nats-hold": [
       "400 bad_request",
       "403 not_operator",
@@ -580,50 +547,6 @@
       "500 INTERNAL",
       "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE"
-    ],
-    "POST /v1/linux/ordinary/installs": [
-      "400 invalid_install_request",
-      "401 PROOF_INVALID",
-      "403 MEMBERSHIP_HELD",
-      "403 install_unverified",
-      "503 DATABASE_UNAVAILABLE",
-      "503 HOLD_UNCHECKABLE",
-      "503 ROSTER_UNAVAILABLE",
-      "503 install_unverified"
-    ],
-    "POST /v1/linux/ordinary/installs/retire-request": [
-      "400 invalid_install_request",
-      "401 PROOF_INVALID",
-      "403 MEMBERSHIP_HELD",
-      "403 install_unverified",
-      "404 install_unknown",
-      "409 install_ambiguous",
-      "409 install_superseded",
-      "503 DATABASE_UNAVAILABLE",
-      "503 HOLD_UNCHECKABLE",
-      "503 ROSTER_UNAVAILABLE",
-      "503 install_unverified"
-    ],
-    "POST /v1/linux/ordinary/installs/{admission}/observations/{observation}/import": [
-      "400 invalid_import_receipt",
-      "401 PROOF_INVALID",
-      "403 MEMBERSHIP_HELD",
-      "403 install_unverified",
-      "409 import_conflict",
-      "503 DATABASE_UNAVAILABLE",
-      "503 HOLD_UNCHECKABLE",
-      "503 ROSTER_UNAVAILABLE",
-      "503 install_unverified"
-    ],
-    "POST /v1/linux/ordinary/installs/{admission}/retire": [
-      "400 invalid_install_request",
-      "401 PROOF_INVALID",
-      "403 MEMBERSHIP_HELD",
-      "403 install_unverified",
-      "503 DATABASE_UNAVAILABLE",
-      "503 HOLD_UNCHECKABLE",
-      "503 ROSTER_UNAVAILABLE",
-      "503 install_unverified"
     ],
     "POST /v1/machine-logins/lookup": [
       "400 CODE_REQUIRED",
