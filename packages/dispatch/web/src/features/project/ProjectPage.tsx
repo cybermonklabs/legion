@@ -90,9 +90,9 @@ function ProjectIssues({
   const navigate = useNavigate();
   const [listed, setListed] = useState<{ count: number | undefined; view: IssuesView }>();
   const onCount = useCallback(
-    (count: number | undefined) =>
+    (count: number | undefined, loaded: boolean) =>
       setListed((before) =>
-        count === undefined && before?.view !== view ? undefined : { count, view }
+        count === undefined && !loaded && before?.view !== view ? undefined : { count, view }
       ),
     [view]
   );

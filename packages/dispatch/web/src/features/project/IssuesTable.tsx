@@ -271,7 +271,7 @@ export function IssuesTable({
   /** What this table lists: one project's issues, or the issues advancing one priority, which
    *  belong to no project (`issues-table-data.ts`). */
   listing: IssueListing;
-  onCount?: (count: number | undefined) => void;
+  onCount?: (count: number | undefined, loaded: boolean) => void;
   onNotReadable?: () => void;
   openRead?: ListingRead;
   /** Each priority's title by its id, in the one order the priorities read answers them in.
@@ -676,7 +676,7 @@ export function IssuesTable({
   }, [pagesIn, pagination.pageIndex, pageCount, table]);
   const count =
     done.serverPage?.rowCount ?? (counted ? table.getFilteredRowModel().rows.length : undefined);
-  useEffect(() => onCount?.(count), [count, onCount]);
+  useEffect(() => onCount?.(count, loaded), [count, loaded, onCount]);
   const openFacets = useMemo(
     () => (openFilter ? facetCounts(items, openFilter, filters, search) : EMPTY_FACETS),
     [items, openFilter, filters, search]

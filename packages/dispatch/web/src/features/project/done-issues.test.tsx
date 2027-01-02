@@ -824,6 +824,49 @@ test.each([
   }
 );
 
+test("the tab Open keeps its number from before the press until its table has one", async () => {
+  const server = answerDoneReads({
+    issues: [doneIssue(1), doneIssue(2, { closed_at: null, status: "todo" })],
+  });
+  openProject();
+  const user = userEvent.setup();
+  await rowShown("CORE-1");
+  const open = Promise.withResolvers<void>();
+  server.hold = { wholes: open.promise };
+  await user.click(await screen.findByRole("tab", { name: "Open 1" }));
+  await waitFor(() => expect(keysShown()).toEqual([]));
+  expect(screen.getByRole("tab", { name: "Open 1" })).toHaveAttribute("aria-selected", "true");
+
+  server.issues = [2, 3].map((number) => doneIssue(number, { closed_at: null, status: "todo" }));
+  open.resolve();
+  expect(await screen.findByRole("tab", { name: "Open 2" })).toBeVisible();
+});
+
+test("the tab Open shows no number from before over rows whose number is not known", async () => {
+  answerBoardReads([]);
+  const server = answerDoneReads();
+  const client = openProject("/projects/CORE/issues?view=done", (before) =>
+    before.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" })
+  );
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("tab", { name: "Open 0" }));
+  server.issues = [doneIssue(1, { closed_at: null, status: "todo" })];
+  act(() => void client.invalidateQueries({ queryKey: ["issues"] }));
+  await rowShown("CORE-1");
+  server.failing = true;
+  await user.click(screen.getByRole("button", { name: /^Filter Status/ }));
+  await user.click(screen.getByRole("option", { name: /^Done/ }));
+  await screen.findByText(/Could not load closed issues/);
+  await user.keyboard("{Escape}");
+
+  await user.click(screen.getByRole("button", { name: "Board" }));
+  await waitFor(() => expect(screen.queryByRole("table")).toBeNull());
+  await user.click(screen.getByRole("button", { name: "List" }));
+  await screen.findByText(/Could not load closed issues/);
+  expect(keysShown()).toEqual(["CORE-1"]);
+  expect(screen.getByRole("tab", { name: "Open" })).toBeVisible();
+});
+
 test("a later read of the projects that fails leaves the page and its list", async () => {
   const server = answerDoneReads({
     issues: [doneIssue(1), doneIssue(2, { closed_at: null, status: "todo" })],

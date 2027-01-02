@@ -1,0 +1,5 @@
+kind: Fixed
+body: On a project's page, the tab Open no longer shows an older number, such as 0, above its rows after the Board was open and a filter could not be read.
+time: 2027-01-02T01:15:00Z
+custom:
+  Issue: INFRA-10522
