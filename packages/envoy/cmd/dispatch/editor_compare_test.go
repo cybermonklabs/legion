@@ -1,0 +1,60 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext/doctexttest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+func TestABuildWithoutTheEditorsCodeComparesNothing(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	if code := runSubcommand(t.Context(), []string{"compare-editor-code"}, envGetter(nil), &stdout, &stderr); code != 1 ||
+		stdout.Len() > 0 || !strings.Contains(stderr.String(), "does not hold the document editor's code") {
+		t.Errorf("exit %d, %q and %q; want 1, no report and the reason", code, stdout.String(), stderr.String())
+	}
+}
+
+func TestTheCommandComparesADatabaseThroughALoginThatOnlyReads(t *testing.T) {
+	t.Parallel()
+	database := storetest.OpenWithReadRole(t)
+	seedDocumentToRead(t, database)
+	login := repackReaderURL(t, database, map[string]string{"default_transaction_read_only": "on"})
+	for _, statement := range []string{
+		"grant dispatch_reader to " + login.User.Username(),
+		"alter role " + login.User.Username() + " connection limit 1",
+	} {
+		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	editor := doctexttest.Renumbered(doctext.EditorWriter)
+	code := compareCopies(t.Context(), editor, []string{"--database-url", login.String(), "--limit", "1", "--seed", "7"}, "", &stdout, &stderr)
+	parts := map[string]map[string]any{}
+	for lines := json.NewDecoder(&stdout); lines.More(); {
+		var line struct {
+			Part  string         `json:"part"`
+			Found map[string]any `json:"found"`
+		}
+		if err := lines.Decode(&line); err != nil {
+			t.Fatal(err)
+		}
+		parts[line.Part] = line.Found
+	}
+	if code != 1 || stderr.Len() > 0 || parts["result"]["passed"] != false {
+		t.Errorf("a database with no comment: exit %d, %q and the result %v; want 1 and a report that did not pass", code, stderr.String(), parts["result"])
+	}
+	if parts["asked"]["seed"] != 7.0 || parts["documents"]["texts"] != 1.0 || parts["documents"]["written"] != 1.0 || parts["seen"]["versions"] != 1.0 {
+		t.Errorf("the report: %v, want the seed 7 and one document that both copies wrote", parts)
+	}
+	stdout.Reset()
+	if code := compareCopies(t.Context(), editor, []string{"--timeout", "1ns"}, login.String(), &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "did not read everything") {
+		t.Errorf("a run past its time: exit %d and %q, want 1 and that it did not read everything", code, stderr.String())
+	}
+}

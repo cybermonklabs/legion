@@ -23,7 +23,7 @@ A transaction that waits for work outside Postgres ends that work by a limit of 
 
 - What is left of a search's 15 seconds, for the embedding of its query and for the other connections that serve a search by meaning.
 
-The commands `census --store`, `stored-order`, `issue-records` and `delivery-audit` have no limit on their work.
+The commands `census --store`, `stored-order`, `issue-records`, `delivery-audit` and `compare-editor-code` have no limit on their work.
 Each computes over what it reads in read-only transactions, or writes it out, and its session may sit idle for 5 minutes and 15 seconds between two statements of one.
 Neither they nor a compaction's read hold a lock that a write waits for.
 
