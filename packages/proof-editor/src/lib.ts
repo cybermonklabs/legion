@@ -71,7 +71,6 @@ import * as Y from "yjs";
 import { relaxAskContentCheck } from "./ask-content";
 import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
 import { authoredTrackerPlugin } from "./authored-tracker";
-import { autolinkHandlers } from "./autolink-address";
 import { findBlock } from "./block-pointers";
 import {
   assertCreatable,
@@ -109,7 +108,6 @@ import {
 } from "./dispatch-link-open";
 import { dispatchMarkEventsPlugin } from "./dispatch-mark-events";
 import type { MarkAction, RecordMarkPlacement, SelectionBarActionKind } from "./dispatch-marks";
-import { dispatchMarkHandler } from "./dispatch-marks";
 import type { BlockMark, ChangeDecorations } from "./display-decorations";
 import { type DocumentJSON, documentFromJSON } from "./document-json";
 import { type DocumentLoadOptions, loadDocument } from "./document-load";
@@ -129,7 +127,6 @@ import {
   setActiveHighlights,
 } from "./editor-highlights";
 import { menuKeyDown } from "./editor-menu";
-import { nonInterruptingSublistJoin } from "./empty-list-paragraph";
 import {
   type EditorInsertHost,
   fileIntakePlugin,
@@ -143,14 +140,13 @@ import {
 import { firstTextTimingPlugin } from "./first-text-timing";
 import { saveInputBeforeTeardown } from "./flush-input";
 import { foldAnchor, openSourceAround, scrollAnchorIntoView } from "./fold-anchor";
-import { footnoteHandlers } from "./footnote-writer";
-import { hardBreakHandlers } from "./hard-break-before-html";
 import { insertMenuPlugin } from "./insert-menu";
 import { lineFeedText } from "./line-feeds";
 import { type EditorLineHosts, lineHostsPlugin, setLineHosts } from "./line-hosts";
 import { closeLinkBox, linkBoxPlugin } from "./link-box";
 import { type LinkPreviewDrawer, linkPreviewsPlugin } from "./link-previews";
 import { configureListTab, listTabPlugin } from "./list-tab";
+import { markdownWriterSettings } from "./markdown-writer";
 import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 import type { MermaidDrawer } from "./mermaid-svg";
 import {
@@ -177,7 +173,6 @@ import {
   type ProsemirrorMapping,
   readThePage,
 } from "./progressive-build";
-import { proofMarkHandler } from "./proof-mark-writer";
 import { quotePosition } from "./quote-anchor";
 import { copiedText, recordMarkCopiesPlugin } from "./record-mark-copies";
 import { recordMarkHistoryPlugin } from "./record-mark-history";
@@ -201,7 +196,6 @@ import {
 } from "./reference-picker";
 import type { EditorReferences } from "./reference-titles";
 import { applyParseRemarkPlugins } from "./remark-plugins";
-import { rootHandlers } from "./root-writer";
 import { type ScrollerLabels, scrollerNamesPlugin } from "./scroller-names";
 import {
   connectWithLocalUndo,
@@ -221,7 +215,6 @@ import {
 import { proofTableEditingPlugin } from "./table-editing";
 import { tableMenuPlugin } from "./table-menu";
 import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
-import { tableHandlers } from "./table-writer";
 import { taskFormCommentPlugin } from "./task-form-comment-plugin";
 import { trailingNewlineInputPlugin } from "./trailing-newline-input";
 import { transfersPlugin } from "./transfers";
@@ -691,20 +684,7 @@ async function theConstruction(
     .use(fileIntakePlugin)
     .use(sharedUndo ? sharedUndoBatchPlugin : [])
     .config((ctx) => {
-      ctx.update(remarkStringifyOptionsCtx, (prev) => ({
-        ...prev,
-        handlers: {
-          ...(prev.handlers ?? {}),
-          proofMark: proofMarkHandler,
-          dispatchMark: dispatchMarkHandler,
-          ...hardBreakHandlers,
-          ...autolinkHandlers,
-          ...footnoteHandlers,
-          ...rootHandlers,
-          ...tableHandlers,
-        },
-        join: [...(prev.join ?? []), nonInterruptingSublistJoin],
-      }));
+      ctx.set(remarkStringifyOptionsCtx, markdownWriterSettings);
       ctx.set(heatmapCtx.key, { mode: heatMapMode });
       // The view's own, read before Milkdown's clipboard plugin's: a copy's plain text writes the
       // id each typed block of the copy holds and no record mark (./record-mark-copies.ts).

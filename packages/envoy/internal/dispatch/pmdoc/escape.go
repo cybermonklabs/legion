@@ -44,7 +44,11 @@ func (c *escapeContext) spell(spelling runSpelling, hasLink, bareURL bool) {
 }
 
 func mayNeedEscape(char rune) bool {
-	return char < utf8.RuneSelf && !isASCIIAlphaNumeric(byte(char))
+	return char < utf8.RuneSelf && !isASCIIAlphaNumeric(byte(char)) || codedBesideMark(char)
+}
+
+func codedBesideMark(char rune) bool {
+	return char != '\n' && char != '\v' && jsWhitespace(char)
 }
 
 func needsInlineEscape(value string, offset int, char rune, context escapeContext) bool {
@@ -104,7 +108,7 @@ func needsInlineEscape(value string, offset int, char rune, context escapeContex
 	case '.', ')':
 		return orderedListMarkerPunctuation(value, offset, textLineStart) || char == '.' && context.wwwDots && wwwDot(value, offset)
 	default:
-		return false
+		return codedBesideMark(char) && (offset == 0 && context.opener != 0 || offset+utf8.RuneLen(char) == len(value) && context.closer != 0)
 	}
 }
 
@@ -115,6 +119,9 @@ func escaped(char rune) string {
 	case ' ', '\t', '\r':
 		return numericEntity(char)
 	default:
+		if codedBesideMark(char) {
+			return fmt.Sprintf("&#x%X;", char)
+		}
 		return "\\" + string(char)
 	}
 }
@@ -737,7 +744,7 @@ func altReadsBack(written, alt string, context inlineContext) int {
 	if !isAlt(block.Children, alt) {
 		return 0
 	}
-	if nodes, err := readInline(image, storedMarkdown.run, parser.NewContext(), nil); err == nil && isAlt(nodes, alt) {
+	if nodes, err := readInline(image, storedMarkdown.run, parser.NewContext(), nil, convert); err == nil && isAlt(nodes, alt) {
 		return 2
 	}
 	return 1
