@@ -184,7 +184,7 @@ func TestBlockPathsPlacesEveryBlockAsBlockPathOfDoes(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(listed, walked) {
 				t.Fatalf("BlockIndexAndTableRows lists other rows than BlockPathsAndTableRows (err=%v)", err)
 			}
-			crowded := &BlockIndex{places: index.places, names: slices.Clone(index.names), headers: index.headers}
+			crowded := &BlockIndex{places: index.places, hashed: slices.Clone(index.hashed), headers: index.headers}
 			ids := map[string]bool{}
 			Walk(doc, func(node *Node) bool {
 				if id, ok := node.Attrs.BlockID.Get(); ok && node.Type != "doc" && !isInlineNodeType(node.Type) {
@@ -209,8 +209,8 @@ func TestBlockPathsPlacesEveryBlockAsBlockPathOfDoes(t *testing.T) {
 							t.Fatalf("paths[%q] = %#v (present %t), want BlockPathOf's %#v", id, got, ok, want)
 						}
 						tree, hash := onlyThePath(doc, want), hashOfBlockName(id)
-						first := slices.IndexFunc(index.names, func(name blockName) bool { return name.hash == hash })
-						if first+1 < len(index.names) && index.names[first+1].hash == hash {
+						first := slices.IndexFunc(index.hashed, func(name hashedBlock) bool { return name.hash == hash })
+						if first+1 < len(index.hashed) && index.hashed[first+1].hash == hash {
 							tree = doc
 						}
 						if got, err := index.PathOf(tree, id); err != nil || !reflect.DeepEqual(got, want) {
@@ -231,9 +231,9 @@ func TestBlockPathsPlacesEveryBlockAsBlockPathOfDoes(t *testing.T) {
 				t.Fatalf("PathOf of an id no block carries: %v, want ErrTargetNotFound", err)
 			}
 			last := slices.Max(slices.Collect(maps.Keys(ids)))
-			slices.SortFunc(crowded.names, func(a, b blockName) int { return int(a.place) - int(b.place) })
-			for at := range crowded.names {
-				crowded.names[at].hash = hashOfBlockName(last)
+			slices.SortFunc(crowded.hashed, func(a, b hashedBlock) int { return int(a.place) - int(b.place) })
+			for at := range crowded.hashed {
+				crowded.hashed[at].hash = hashOfBlockName(last)
 			}
 			want, err := BlockPathOf(doc, last)
 			if err != nil {

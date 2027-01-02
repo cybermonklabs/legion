@@ -16,13 +16,13 @@ func hashOfBlockName(id string) uint32 { return uint32(maphash.String(blockNameS
 // block, and no node and no id of the tree.
 type BlockIndex struct {
 	places  []blockPlace
-	names   []blockName
+	hashed  []hashedBlock
 	headers map[int32][][]int
 }
 
 type blockPlace struct{ parent, child int32 }
 
-type blockName struct {
+type hashedBlock struct {
 	hash  uint32
 	place int32
 }
@@ -35,10 +35,10 @@ func (d ValidDocument) BlockIndexAndTableRows() (*BlockIndex, map[string][]Table
 	}
 	walker := blockIndexWalker{rows: map[string][]TableRow{}, spans: &renderer{spanBudget: maxSpanCells}}
 	walker.children(d.doc, -1)
-	slices.SortFunc(walker.index.names, func(a, b blockName) int {
+	slices.SortFunc(walker.index.hashed, func(a, b hashedBlock) int {
 		return cmp.Or(cmp.Compare(a.hash, b.hash), cmp.Compare(a.place, b.place))
 	})
-	index := &BlockIndex{places: slices.Clone(walker.index.places), names: slices.Clone(walker.index.names), headers: walker.index.headers}
+	index := &BlockIndex{places: slices.Clone(walker.index.places), hashed: slices.Clone(walker.index.hashed), headers: walker.index.headers}
 	return index, walker.rows, nil
 }
 
@@ -56,7 +56,7 @@ func (w *blockIndexWalker) children(parent *Node, at int32) {
 		place := int32(len(w.index.places))
 		w.index.places = append(w.index.places, blockPlace{parent: at, child: int32(child)})
 		if id, named := node.Attrs.BlockID.Get(); named {
-			w.index.names = append(w.index.names, blockName{hash: hashOfBlockName(id), place: place})
+			w.index.hashed = append(w.index.hashed, hashedBlock{hash: hashOfBlockName(id), place: place})
 		}
 		if node.Type == "table" {
 			w.table(node, place)
@@ -98,10 +98,10 @@ func straightHeader(table *Node, column int) int {
 // blocks on the path, and of a table on it the block's row and the header above the block.
 func (x *BlockIndex) PathOf(doc *Node, blockID string) (BlockPath, error) {
 	hash := hashOfBlockName(blockID)
-	at, _ := slices.BinarySearchFunc(x.names, hash, func(name blockName, hash uint32) int { return cmp.Compare(name.hash, hash) })
-	for ; at < len(x.names) && x.names[at].hash == hash; at++ {
+	at, _ := slices.BinarySearchFunc(x.hashed, hash, func(name hashedBlock, hash uint32) int { return cmp.Compare(name.hash, hash) })
+	for ; at < len(x.hashed) && x.hashed[at].hash == hash; at++ {
 		var places []int32
-		for place := x.names[at].place; place >= 0; place = x.places[place].parent {
+		for place := x.hashed[at].place; place >= 0; place = x.places[place].parent {
 			places = append(places, place)
 		}
 		slices.Reverse(places)
@@ -129,7 +129,7 @@ func (x *BlockIndex) HeapBytes() int64 {
 	if x == nil {
 		return 0
 	}
-	weight := int64(unsafe.Sizeof(*x)) + int64(cap(x.places))*int64(unsafe.Sizeof(blockPlace{})) + int64(cap(x.names))*int64(unsafe.Sizeof(blockName{}))
+	weight := int64(unsafe.Sizeof(*x)) + int64(cap(x.places))*int64(unsafe.Sizeof(blockPlace{})) + int64(cap(x.hashed))*int64(unsafe.Sizeof(hashedBlock{}))
 	for _, rows := range x.headers {
 		weight += int64(cap(rows)) * int64(unsafe.Sizeof([]int(nil)))
 		for _, row := range rows {
