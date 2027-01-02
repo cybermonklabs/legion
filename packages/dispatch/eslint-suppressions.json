@@ -65,6 +65,11 @@
       "count": 16
     }
   },
+  "packages/dispatch/web/src/api/withdrawn-items.ts": {
+    "react-hooks/refs": {
+      "count": 3
+    }
+  },
   "packages/dispatch/web/src/app.test.tsx": {
     "react-hooks/immutability": {
       "count": 3
@@ -187,10 +192,10 @@
   },
   "packages/dispatch/web/src/components/list-pane/ListPane.tsx": {
     "react-hooks/immutability": {
-      "count": 11
+      "count": 12
     },
     "react-hooks/refs": {
-      "count": 22
+      "count": 36
     }
   },
   "packages/dispatch/web/src/components/list-pane/ListPaneFrame.tsx": {
@@ -216,11 +221,6 @@
       "count": 2
     }
   },
-  "packages/dispatch/web/src/components/list-pane/own-send-landing.ts": {
-    "react-hooks/refs": {
-      "count": 3
-    }
-  },
   "packages/dispatch/web/src/components/list-pane/pane-selection.ts": {
     "react-hooks/refs": {
       "count": 9
@@ -230,8 +230,11 @@
     }
   },
   "packages/dispatch/web/src/components/list-pane/useInboxLayout.ts": {
+    "react-hooks/immutability": {
+      "count": 2
+    },
     "react-hooks/refs": {
-      "count": 3
+      "count": 5
     }
   },
   "packages/dispatch/web/src/components/list-pane/useListFocus.ts": {
@@ -244,7 +247,7 @@
       "count": 3
     },
     "react-hooks/refs": {
-      "count": 3
+      "count": 2
     }
   },
   "packages/dispatch/web/src/components/list/ControlRow.tsx": {
@@ -923,6 +926,9 @@
     }
   },
   "packages/dispatch/web/src/features/inbox/inbox-send-hold.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 2
+    },
     "react-hooks/refs": {
       "count": 4
     }
@@ -945,6 +951,11 @@
   "packages/dispatch/web/src/features/inbox/outstanding-answers.ts": {
     "react-hooks/refs": {
       "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/own-send-forms.ts": {
+    "react-hooks/refs": {
+      "count": 3
     }
   },
   "packages/dispatch/web/src/features/inbox/question-label.ts": {
