@@ -11,10 +11,12 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
@@ -160,8 +162,9 @@ var (
 
 type IssueReadV2Query struct {
 	core.AsOfQuery `dispatch:"private"`
-	Include        []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes,check_in,check_in_reminders,timeline,milestones"`
+	Include        []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes,check_in,check_in_reminders,timeline,milestones,checks,check_heads"`
 	Exclude        []string `query:"exclude,comma" enum:"artifacts"`
+	At             string   `query:"at"`
 }
 
 type IssueReadV2 struct {
@@ -189,6 +192,26 @@ type IssueReadV2 struct {
 	CheckInReminders     *[]CheckInReminderView           `json:"check_in_reminders,omitempty"`
 	Timeline             *issueTimeline                   `json:"timeline,omitempty"`
 	Milestones           *[]MilestoneRead                 `json:"milestones,omitempty" nullable:"false"`
+	Checks               *[]displaymodel.CheckLine        `json:"checks,omitempty" nullable:"false"`
+	CheckHeads           *[]displaymodel.CheckWithHeads   `json:"check_heads,omitempty" nullable:"false"`
+}
+
+// ReadsChecks reports whether the query asks where the checks of the issue stand.
+func (query IssueReadV2Query) ReadsChecks() bool {
+	return slices.Contains(query.Include, "checks") || slices.Contains(query.Include, "check_heads")
+}
+
+// RefuseCommit refuses an at= that judges no check.
+func (query IssueReadV2Query) RefuseCommit() error {
+	switch {
+	case query.At == checkkit.NoCommitNamed:
+		return nil
+	case !query.ReadsChecks():
+		return core.Errorf(apicode.InvalidQuery, "at goes with include=checks or include=check_heads, which say where each check stands")
+	case !commitid.Valid(query.At):
+		return core.Errorf(apicode.InvalidQuery, "at must be a commit of %s", commitid.Words)
+	}
+	return nil
 }
 
 type IssueReachV2 struct {

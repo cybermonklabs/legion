@@ -9,8 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -416,18 +414,13 @@ func cannotSeeRepository(err error) bool {
 }
 
 func readBranchCommit(ctx context.Context, q store.Queryer, repoFull, branch, sha string) (BranchCommit, bool, error) {
-	var answer BranchCommit
-	err := q.QueryRow(ctx, `
-		select on_branch, checked_at from branch_commits
-		where repo = lower($1) and branch = $2 and sha = $3
-	`, repoFull, branch, sha).Scan(&answer.OnBranch, &answer.CheckedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return BranchCommit{}, false, nil
-	}
+	key := [3]string{repoFull, branch, sha}
+	held, err := readBranchCommits(ctx, q, [][3]string{key})
 	if err != nil {
 		return BranchCommit{}, false, fmt.Errorf("read whether %s@%s is on %s: %w", repoFull, sha, branch, err)
 	}
-	return answer, true, nil
+	answer, found := held[key]
+	return answer, found, nil
 }
 
 func recordBranchComparison(ctx context.Context, pool *store.Pool, repoFull, branch, sha string, onBranch bool, now time.Time) error {

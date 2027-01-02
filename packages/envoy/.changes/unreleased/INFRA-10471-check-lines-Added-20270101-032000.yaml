@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  GET /api/v2/issues/{key} takes include=checks and include=check_heads, which say where each check of
+  the issue's Verification document stands. checks gives one short line for each check, with the few
+  results that its state comes from. check_heads gives what each check was compared with and the results
+  of its CI runs. at=<commit> compares the checks with one commit, and as_of= answers a past time.
+time: 2027-01-01T03:20:00Z
+custom:
+  Issue: INFRA-10471

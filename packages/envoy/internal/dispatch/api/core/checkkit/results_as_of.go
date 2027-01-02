@@ -6,6 +6,7 @@ import (
 
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
@@ -17,12 +18,12 @@ import (
 )
 
 // The index can be written after the cut and records no write time, so it cannot prove a version or digest at the cut.
-func (s *Server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifact, trees *texttrees.Reader) ([]displaymodel.CheckBlock, error) {
-	version, err := approvedVerificationVersion(ctx, s.Deps.Store.Pool, artifact.ID)
+func (s *Server) checkBlocksAtTheCut(ctx context.Context, q core.Queryer, artifact model.Artifact, trees *texttrees.Reader) ([]displaymodel.CheckBlock, error) {
+	version, err := approvedVerificationVersion(ctx, q, artifact.ID)
 	if err != nil {
 		return nil, err
 	}
-	stored, _, texts, err := documentkit.Of(s.Server).VersionAtTheCut(ctx, artifact.ID, version, documentkit.CheckTextsAtTheCutStatement)
+	stored, _, texts, err := documentkit.Of(s.Server).VersionAtTheCut(ctx, q, artifact.ID, version, documentkit.CheckTextsAtTheCutStatement)
 	if err != nil {
 		return nil, fmt.Errorf("read the checks of %s at the cut: %w", artifact.ID, err)
 	}
@@ -38,8 +39,8 @@ func (s *Server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifac
 	return checks, nil
 }
 
-func checkAtTheCut(ctx context.Context, check *displaymodel.CheckBlock, index int, ci bool) {
-	place := asof.ElementsOf("/checks")(index)
+// checkAtTheCut leaves out, at place in the answer, what no record gives of check at the cut.
+func checkAtTheCut(ctx context.Context, check *displaymodel.CheckBlock, place string, ci bool) {
 	asof.LeaveOut(ctx, place+"/version", place+"/sha256")
 	asof.LeaveOut(ctx, place+"/compared_with", place+"/compared_nothing", place+"/pass_stands")
 	asof.LeaveOut(ctx, place+"/repo")

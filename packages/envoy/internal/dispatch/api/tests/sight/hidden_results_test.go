@@ -3,6 +3,7 @@
 package sight_test
 
 import (
+	"encoding/json"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -51,15 +52,20 @@ func newHiddenResults(t *testing.T, options testserver.TestServerOptions) *hidde
 		}
 		results.parent = file(apitest.SightSeen, "Holds the checks", "")
 		results.child = file(apitest.SightHidden, "Runs the checks", results.parent)
-		apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+results.parent, "verification.md",
-			apitest.CheckStatesBlock("both", "", "Both issues run this one.")+apitest.CheckStatesBlock("hidden", "", "The child alone runs this one.")+
-				apitest.CheckStatesBlock("role", "", "The child's tester runs this one.")+
-				apitest.CheckStatesBlock("conflict", "", "The parent passes this one and the child fails it.")+
-				apitest.CheckStatesBlock("trunk", `when="default_branch"`, "Both issues run this one on the trunk.")+
-				apitest.CheckStatesBlock("hidden-trunk", `when="default_branch"`, "The child alone runs this one on the trunk."))
+		results.upload(t, rig.Handler)
 	})
 	apitest.WriteHeadOf(t, rig.Database, hiddenResultsRepo, 7, results.parent, apitest.PrEventOf("opened", apitest.FormerA, 0))
 	return results
+}
+
+func (results *hiddenResults) upload(t *testing.T, handler http.Handler, more ...string) {
+	t.Helper()
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+results.parent, "verification.md",
+		apitest.CheckStatesBlock("both", "", "Both issues run this one.")+apitest.CheckStatesBlock("hidden", "", "The child alone runs this one.")+
+			apitest.CheckStatesBlock("role", "", "The child's tester runs this one.")+
+			apitest.CheckStatesBlock("conflict", "", "The parent passes this one and the child fails it.")+
+			apitest.CheckStatesBlock("trunk", `when="default_branch"`, "Both issues run this one on the trunk.")+
+			apitest.CheckStatesBlock("hidden-trunk", `when="default_branch"`, "The child alone runs this one on the trunk.")+strings.Join(more, ""))
 }
 
 func (results *hiddenResults) record(t *testing.T, issue, check, run string) displaymodel.CheckResult {
@@ -246,6 +252,64 @@ func TestAHiddenPassGivesItsAnswerAndNoEvidence(t *testing.T) {
 					t.Errorf("%s reads that %s stands at %s by %+v, want yes and no evidence", reader, check, subject.Basis.Commit, subject)
 				}
 			}
+		}
+	}
+}
+
+func TestTheFormsOfACheckHoldTheResultsOfTheirReadersListAlone(t *testing.T) {
+	t.Parallel()
+	options, github := testserver.AfterMergeGitHubOptions(t, nil)
+	results := newHiddenResults(t, options)
+	github.Carry("main", apitest.FormerA, apitest.FormerB)
+	testserver.SetDefaultRepository(t, results.Rig.Handler, apitest.SightSeen, hiddenResultsRepo)
+	earlier := results.recordAt(t, results.child, "both", hiddenResultRun, apitest.FormerB, "fail")
+	later := results.recordAt(t, results.parent, "both", shownResultRun, apitest.FormerA, "pass")
+	apitest.SeedExec(t, results.Rig.Database, "let the shown result replace the hidden one", hiddenSupersession, later.ID, earlier.ID)
+	shown := results.recordAt(t, results.parent, "trunk", shownResultRun, apitest.FormerA, "pass")
+	stray := results.recordAt(t, results.parent, "trunk", shownResultRun, strings.Repeat("9", 40), "fail")
+	apitest.WriteHeadOf(t, results.Rig.Database, hiddenResultsRepo, 7, results.parent, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+	results.recordAt(t, results.parent, "conflict", shownResultRun, apitest.FormerB, "pass")
+	hidden := []string{earlier.ID}
+	for check, verdict := range map[string]string{"hidden": "pass", "role": "pass", "conflict": "fail", "trunk": "pass", "hidden-trunk": "pass"} {
+		hidden = append(hidden, results.recordAt(t, results.child, check, hiddenResultRun, apitest.FormerB, verdict).ID)
+	}
+	results.upload(t, results.Rig.Handler, apitest.CheckStatesBlock("by-hand", apitest.CiCheckOrdinary+` ci_check="go-test"`, "The child alone runs what a CI job proves."),
+		apitest.CheckStatesBlock("live", `when="after_merge" subject="production" program="gateway"`, "The parent passes this one on the server and the child fails it."))
+	testserver.AwaitSettledDocuments(t, results.Rig.Database)
+	byHand := results.recordAt(t, results.child, "hidden", hiddenResultRun, strings.Repeat("9", 40), "pass").ID
+	apitest.SeedExec(t, results.Rig.Database, "make it a result of the check that a CI job proves", `
+		update check_results set (check_block_id, check_version, check_sha256) = (select block_id, version, text_sha256 from document_block_history
+			where artifact_id = check_artifact_id and block_id = 'by-hand' order by version desc limit 1) where id = $1::uuid`, byHand)
+	hidden = append(hidden, byHand)
+	now := time.Now().UTC()
+	for _, reader := range []string{apitest.SightControl, apitest.SightOutsider} {
+		for _, read := range []testserver.CheckLinesRead{{}, {At: apitest.FormerB}, {At: apitest.FormerA}, {AsOf: &now}} {
+			read.Handler, read.Served, read.Issue, read.Login = results.Rig.Handler, results.Rig.Served, results.parent, reader
+			lines, heads := testserver.CheckFormsBesideToday(t, read)
+			body, err := json.Marshal([]any{lines, heads})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range hidden {
+				if named := strings.Contains(string(body), id); named && reader == apitest.SightOutsider {
+					t.Errorf("a form names %s, which is not in the list of %s (%+v)", id, reader, read)
+				}
+			}
+			if read.At == "" && read.AsOf == nil && reader == apitest.SightOutsider &&
+				(lines["trunk"].PassStands.Answer != model.PassStandsYes || !slices.Equal(testserver.DecidingIDs(lines["trunk"]), []string{stray.ID, shown.ID}) || lines["hidden"].ResultCount != 0) {
+				t.Errorf("%s reads the lines %s, want trunk by %s below the newer %s, and no result counted for hidden", reader, body, shown.ID, stray.ID)
+			}
+		}
+	}
+	apitest.WriteKnownMergeOnBase(t, results.Rig.Database, hiddenResultsRepo, 8, strings.Repeat("8", 40), results.parent, "main", apitest.FormerA)
+	github.Hold(apitest.FormerA, apitest.FormerB)
+	apitest.PostDeploy(t, results.Rig.Handler, apitest.DeployBody("gateway", apitest.FormerB), http.StatusCreated)
+	results.recordAt(t, results.parent, "live", shownResultRun, apitest.FormerB, "pass")
+	results.recordAt(t, results.child, "live", hiddenResultRun, apitest.FormerB, "fail")
+	for _, reader := range []string{apitest.SightControl, apitest.SightOutsider} {
+		lines, _ := testserver.CheckFormsBesideToday(t, testserver.CheckLinesRead{Handler: results.Rig.Handler, Served: results.Rig.Served, Issue: results.parent, Login: reader})
+		if stands := lines["live"].PassStands; stands.Answer != model.PassStandsNo || stands.Reason != "fail" {
+			t.Errorf("%s reads that live stands %+v, want no by the child's fail", reader, stands)
 		}
 	}
 }

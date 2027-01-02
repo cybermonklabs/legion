@@ -74,7 +74,6 @@ go_library(
         "read_bounds.go",
         "reasoning_routes.go",
         "reasoning_write.go",
-        "results_settled_check.go",
         "route_api_v1_issues_{key}+get.go",
         "route_api_v2_issues_{key}_status-writes+post.go",
         "server_embedding.go",

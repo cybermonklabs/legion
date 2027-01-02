@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -27,17 +28,26 @@ import (
 )
 
 func (s *Server) getIssueV2(w http.ResponseWriter, r *http.Request) {
-	if !core.DeclareReadBoundAtCut(w, r, apiissues.IssueReadAtCutReadBound) {
-		httpanswer.DeclareReadBound(w, apiissues.IssueReadReadBound)
-	}
 	key := r.PathValue("key")
 	query := core.V2Query[apiissues.IssueReadV2Query](r)
-	if apiissues.RefuseIssueReadAtCut(w, r, query.Include) {
+	bound := apiissues.IssueReadReadBound
+	if query.ReadsChecks() {
+		bound = apiissues.CheckResultsReadBound
+	}
+	if !core.DeclareReadBoundAtCut(w, r, apiissues.IssueReadAtCutReadBound) {
+		httpanswer.DeclareReadBound(w, bound)
+	}
+	if apiissues.RefuseIssueReadAtCut(w, r, query) {
+		return
+	}
+	if err := query.RefuseCommit(); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	var shape core.ReadShape
 	shape.List("exclude", query.Exclude)
 	shape.List("include", query.Include)
+	shape.Given("at", query.At != checkkit.NoCommitNamed)
 	core.NoteReadShape(r.Context(), shape)
 	wants := func(member string) bool { return slices.Contains(query.Include, member) }
 	readsArtifacts := !slices.Contains(query.Exclude, "artifacts")
@@ -153,6 +163,22 @@ func (s *Server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	reader.Resolve()
+	if query.ReadsChecks() {
+		credential := s.RequestReader(r).Credential
+		checks, err := checkkit.Of(s.Server).ReadChecks(r.Context(), checkkit.ChecksAsk{
+			Issue: key, At: query.At, ReadOnly: credential != nil && credential.ReadOnly, Trees: texttrees.Wanted(r),
+		})
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		if wants("checks") {
+			answer.Checks = new(checks.Lines(r.Context(), "/checks"))
+		}
+		if wants("check_heads") {
+			answer.CheckHeads = new(checks.Heads(r.Context(), "/check_heads"))
+		}
+	}
 	if wants("timeline") {
 		httpanswer.DeclareReadBound(w, apiissues.IssueTimelineReadBound)
 		if err := (&apiissues.Server{Server: s.Server}).ReadIssueTimeline(r, &answer); err != nil {

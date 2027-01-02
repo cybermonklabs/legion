@@ -341,16 +341,12 @@ func (a HoldAnswer) String() string {
 func (c *Branches) CommitHolds(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, reads *StoreReads, repoFull, commit, merge string, now time.Time, readOnly bool,
 ) (HoldAnswer, error) {
-	var holds bool
-	storeErr := pool.QueryRow(ctx, `
-		select holds from commit_holds where repo = lower($1) and commit_sha = $2 and merge_sha = $3
-	`, repoFull, commit, merge).Scan(&holds)
-	switch {
-	case storeErr == nil:
-		return holdAnswerOf(holds), nil
-	case errors.Is(storeErr, pgx.ErrNoRows):
-		storeErr = nil
-	default:
+	key := [3]string{repoFull, commit, merge}
+	stored, storeErr := StoredHolds(ctx, pool, [][3]string{key})
+	if answer, found := stored[key]; found {
+		return answer, nil
+	}
+	if storeErr != nil {
 		slog.Warn("dispatch: read whether a commit holds a merge", append([]any{"repo", repoFull, "commit", commit, "merge", merge}, apirefusal.LogFields(storeErr)...)...)
 	}
 	if stored, known := reads.Holds(ctx, repoFull, merge, commit); known {
@@ -360,6 +356,7 @@ func (c *Branches) CommitHolds(
 		return holdAnswerOf(stored), nil
 	}
 	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
+	var holds bool
 	if err == nil {
 		holds, err = client.CommitOnBranch(ctx, token, owner, repo, commit, merge)
 	}
