@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The server drops four older indexes of the links into a node once it serves: `refs_to`, `refs_to_block_range`, `comment_block_refs_to` and `comment_block_refs_to_block_range`. Every read uses `refs_to_source` and `comment_block_refs_to_source` in their place, so a write of a link keeps four indexes fewer.
+
+  Deploy this release only after one whose reads already use the two newer indexes, and do not go back behind that release: an older one reads whole tables without the four.
+time: 2027-01-02T12:00:00Z
+custom:
+  Issue: INFRA-7284

@@ -493,10 +493,10 @@ func TestTheInStatementReadsEachRangeOfBlockNodeIDsThroughItsIndex(t *testing.T)
 
 var (
 	blockRangeIndexes = map[string][]string{
-		"refs":               {"refs_to_block_range", "refs_to_source"},
+		"refs":               {"refs_to_source"},
 		"block_refs":         {"block_refs_to_block_range"},
 		"ask_block_refs":     {"ask_block_refs_to_block_range"},
-		"comment_block_refs": {"comment_block_refs_to_block_range", "comment_block_refs_to_source"},
+		"comment_block_refs": {"comment_block_refs_to_source"},
 		"message_block_refs": {"message_block_refs_to_block_range"},
 	}
 	rangeLow  = regexp.MustCompile(`\bto_id\)?(?:::text)? >= g(?:_\d+)?\.low\b`)

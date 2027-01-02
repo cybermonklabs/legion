@@ -38,10 +38,6 @@ func TestTheLinksIntoANodeAreReadByTheIndexesThatHoldTheirSources(t *testing.T) 
 			t.Fatal(err)
 		}
 	}
-	if _, err := database.Pool.Exec(ctx, `
-		drop index refs_to, refs_to_block_range, comment_block_refs_to, comment_block_refs_to_block_range`); err != nil {
-		t.Fatal(err)
-	}
 	var document, comment string
 	if err := database.Pool.QueryRow(ctx, `
 		select (select id::text from artifacts where ref_key = 'SHAPE-1/d1'),

@@ -135,6 +135,8 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 			allBut("public.comments_artifact_id"), []string{"public.comments_artifact_id"}},
 		{"marks of a thread", "user_threads", "public.user_threads_login_thread_project", "user_threads_login_thread_part", "public.comments_artifact_id", "public.comments_artifact_created", "thread_id",
 			allBut("public.user_threads_login_thread_project"), []string{"public.user_threads_login_thread_project"}},
+		{"links into a node", "refs", "public.refs_to", "refs_to_source", "public.comment_block_refs_to", "public.comment_block_refs_to_source", "to_id",
+			slices.DeleteFunc(allBut("public.refs_to"), func(name string) bool { return name == "public.refs_to_block_range" }), []string{"public.refs_to", "public.refs_to_block_range"}},
 		{"once", "graph_tuples", "public.graph_tuples_once", "graph_tuples_repeat_key", "public.graph_tuples_value_once", "public.user_threads_unread_covering", "source_event, seq",
 			slices.Concat([]string{retiredGraph}, narrowIndexes), repeatKeyIndexes},
 		{"value once", "graph_tuples", "public.graph_tuples_value_once", "graph_tuples_repeat_key", "public.graph_tuples_once", "public.user_threads_unread_covering", "source_event, seq",
