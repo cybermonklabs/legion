@@ -14,18 +14,23 @@ import (
 
 func TestTheHostServiceRunsOnlyTheInstalledBinaries(t *testing.T) {
 	t.Parallel()
-	helper, reaper, err := hostExecutorBinaries("", "")
+	helper, reaper, err := hostExecutorBinaries("", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if helper != "/usr/local/libexec/legion/legion-toolwrap-p1" || reaper != "/usr/local/libexec/legion/legion-toolreap-p1" {
 		t.Fatalf("host binaries = %q, %q; want the versioned ones setup-host installs", helper, reaper)
 	}
-	if _, _, err := hostExecutorBinaries("/home/alice/legion-toolwrap", ""); err == nil || !strings.Contains(err.Error(), "--toolwrap is refused on a host") {
+	if _, _, err := hostExecutorBinaries("/home/alice/legion-toolwrap", "", false); err == nil || !strings.Contains(err.Error(), "--toolwrap is refused on a host") {
 		t.Fatalf("a --toolwrap of the caller's choice = %v; want the refusal", err)
 	}
-	if _, _, err := hostExecutorBinaries("", "/home/alice/legion-toolreap"); err == nil || !strings.Contains(err.Error(), "--toolreap is refused on a host") {
+	if _, _, err := hostExecutorBinaries("", "/home/alice/legion-toolreap", false); err == nil || !strings.Contains(err.Error(), "--toolreap is refused on a host") {
 		t.Fatalf("a --toolreap of the caller's choice = %v; want the refusal", err)
+	}
+	// The opt-in that lets a sandboxed test's reapers launch beneath directories an unmapped id
+	// owns is never the host service's: there every directory on the way to a tool is root's.
+	if _, _, err := hostExecutorBinaries("", "", true); err == nil || !strings.Contains(err.Error(), "--trust-read-only-unmapped is refused on a host") {
+		t.Fatalf("--trust-read-only-unmapped on a host = %v; want the refusal", err)
 	}
 }
 
