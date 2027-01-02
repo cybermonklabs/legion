@@ -29,6 +29,12 @@ const (
 	deliveryEffectSubjectHeader = "Envoy-Delivery-Effect-Subject"
 	// deliveryEffectSequenceHeader names, on a committed permit, the stream sequence of its effect.
 	deliveryEffectSequenceHeader = "Envoy-Delivery-Effect-Sequence"
+	// deliveryPermitSealHeader names, on an effect that keeps its own sequence condition, the seal
+	// that admits it: the permit's subject and the seal's sequence in 20 digits (ownFenceUnderSeal).
+	deliveryPermitSealHeader = "Envoy-Delivery-Permit-Seal"
+	// ownFenceWrites bounds the writes of an effect that keeps its own sequence condition: each
+	// write after the first holds to the stream's last sequence as read after the refusal before it.
+	ownFenceWrites = 8
 	// deliveryPermitRecordWrites bounds the records that a resolve writes on a permit's subject after
 	// its cancel fails: a close and a verdict, and the same again where a concurrent writer moves first.
 	deliveryPermitRecordWrites = 6
@@ -108,13 +114,21 @@ type deliveryPermitFence struct {
 	sequence string
 }
 
-// takeDeliveryPermitFence removes effect's own sequence condition and returns it.
-func takeDeliveryPermitFence(effect *nats.Msg) (deliveryPermitFence, bool) {
+// deliveryPermitFenceOf reads effect's own sequence condition.
+func deliveryPermitFenceOf(effect *nats.Msg) (deliveryPermitFence, bool) {
 	sequence := effect.Header.Get(nats.ExpectedLastSubjSeqHdr)
 	if sequence == "" {
 		return deliveryPermitFence{}, false
 	}
-	fence := deliveryPermitFence{subject: cmp.Or(effect.Header.Get(expectedLastSubjectSequenceSubject), effect.Subject), sequence: sequence}
+	return deliveryPermitFence{subject: cmp.Or(effect.Header.Get(expectedLastSubjectSequenceSubject), effect.Subject), sequence: sequence}, true
+}
+
+// takeDeliveryPermitFence removes effect's own sequence condition and returns it.
+func takeDeliveryPermitFence(effect *nats.Msg) (deliveryPermitFence, bool) {
+	fence, fenced := deliveryPermitFenceOf(effect)
+	if !fenced {
+		return deliveryPermitFence{}, false
+	}
 	effect.Header.Del(nats.ExpectedLastSubjSeqHdr)
 	effect.Header.Del(expectedLastSubjectSequenceSubject)
 	return fence, true
@@ -145,10 +159,32 @@ func underSeal(header nats.Header, permitSubject string, seal uint64) {
 	header.Set(expectedLastSubjectSequenceSubject, permitSubject)
 }
 
+// ownFenceUnderSeal holds a write that keeps its own sequence condition to the seal at sequence seal
+// on permitSubject: the stream stores it only while the stream's last sequence is last, where the
+// writer read the seal as permitSubject's last record at last or after it (ownFenceFrontier). The
+// write names its seal for storedUnderSeal. Both sequences take 20 digits, as in underSeal.
+func ownFenceUnderSeal(header nats.Header, permitSubject string, seal, last uint64) {
+	header.Set(nats.ExpectedLastSeqHdr, fmt.Sprintf("%020d", last))
+	header.Set(deliveryPermitSealHeader, ownFenceSeal(permitSubject, seal))
+}
+
+func ownFenceSeal(permitSubject string, seal uint64) string {
+	return fmt.Sprintf("%s %020d", permitSubject, seal)
+}
+
 // storedUnderSeal reports whether stored was written under the seal at sequence seal on permitSubject.
+// A write that names its seal (ownFenceUnderSeal) counts only where the stream stored it right after
+// the last sequence that it held to, at or after the seal.
 func storedUnderSeal(stored StoredMessage, permitSubject string, seal uint64) bool {
 	header, err := nats.DecodeHeadersMsg(stored.HeaderBlock)
-	if err != nil || header.Get(expectedLastSubjectSequenceSubject) != permitSubject {
+	if err != nil {
+		return false
+	}
+	if named := header.Get(deliveryPermitSealHeader); named != "" {
+		last, err := strconv.ParseUint(header.Get(nats.ExpectedLastSeqHdr), 10, 64)
+		return err == nil && named == ownFenceSeal(permitSubject, seal) && last >= seal && stored.Sequence == last+1
+	}
+	if header.Get(expectedLastSubjectSequenceSubject) != permitSubject {
 		return false
 	}
 	sequence, err := strconv.ParseUint(header.Get(nats.ExpectedLastSubjSeqHdr), 10, 64)
@@ -169,11 +205,12 @@ func (c *Client) commitDeliveryPermit(ctx context.Context, permit DeliveryPermit
 // committed permit without its effect:
 //
 //  1. the duplicate marker, where duplicateSubject names one;
-//  2. the seal, which replaces the pending record, so that a cancel no longer holds. An effect's
-//     own sequence condition moves to its seal, which then holds to the stream's last sequence
-//     frontier in place of the pending record;
+//  2. the seal, which replaces the pending record, so that a cancel no longer holds. Given a
+//     frontier, an effect's own sequence condition moves to its seal, which then holds to the
+//     stream's last sequence frontier in place of the pending record;
 //  3. the effect, which the stream stores only while the seal is the permit subject's last record:
-//     the effect is the write that makes the permit valid;
+//     the effect is the write that makes the permit valid. With no frontier, an effect keeps its own
+//     sequence condition and holds to the seal through the stream's last sequence (writeDeliveryEffect);
 //  4. the committed record, which names the effect's sequence.
 //
 // A resolve that finds the seal closes it, so no effect can follow, looks for the effect between
@@ -190,13 +227,19 @@ func (c *Client) commitDeliveryPermitAt(ctx context.Context, permit DeliveryPerm
 	if effect.Header == nil {
 		effect.Header = nats.Header{}
 	}
-	fence, fenced := takeDeliveryPermitFence(&effect)
-	if fenced && frontier == 0 {
-		return StoredAck{}, errors.New("an effect with its own sequence condition needs the stream's last sequence")
+	fence, ownFence := deliveryPermitFenceOf(&effect)
+	ownFence = ownFence && frontier == 0
+	fenced := false
+	if !ownFence {
+		fence, fenced = takeDeliveryPermitFence(&effect)
 	}
 	effect.Header.Set(nats.ExpectedStreamHdr, Stream)
-	// The effect is measured with the widest seal sequence that its condition can name.
-	underSeal(effect.Header, subject, math.MaxUint64)
+	// The effect is measured with the widest sequences that its conditions can name.
+	if ownFence {
+		ownFenceUnderSeal(effect.Header, subject, math.MaxUint64, math.MaxUint64)
+	} else {
+		underSeal(effect.Header, subject, math.MaxUint64)
+	}
 	if fit != nil {
 		if err := fit(&effect); err != nil {
 			return StoredAck{}, err
@@ -243,13 +286,7 @@ func (c *Client) commitDeliveryPermitAt(ctx context.Context, permit DeliveryPerm
 		ctx, cancelForward = context.WithTimeout(ctx, forwardRemaining)
 		defer cancelForward()
 	}
-	underSeal(effect.Header, subject, sealed.Sequence)
-	reply, err := c.requestConfirmedOn(ctx, watch, &effect, false, 0)
-	if err != nil {
-		return StoredAck{}, unacknowledged(err, !RequestUnsent(err) && !errors.Is(err, ErrUnsent))
-	}
-	// The stream's answer is final: an error in it means that the stream did not store the effect.
-	stored, err := parseDeliveryPartAck(reply.Data)
+	stored, err := c.writeDeliveryEffect(ctx, watch, &effect, subject, sealed.Sequence, ownFence, fence)
 	if err != nil {
 		return StoredAck{}, err
 	}
@@ -301,6 +338,67 @@ func parseDeliveryPartAck(data []byte) (nats.PubAck, error) {
 		return nats.PubAck{}, fmt.Errorf("%w: the broker did not confirm a write of a delivery permit", ErrUnacknowledged)
 	}
 	return reply.PubAck, nil
+}
+
+// writeDeliveryEffect stores effect under the seal at sequence seal on permitSubject. An effect that
+// keeps its own sequence condition fence (ownFence) holds to the seal through the stream's last
+// sequence: the seal's own sequence first, then after each refusal the stream's last sequence that
+// ownFenceFrontier reads while the seal and the fence still hold.
+func (c *Client) writeDeliveryEffect(ctx context.Context, watch connWatch, effect *nats.Msg, permitSubject string, seal uint64, ownFence bool, fence deliveryPermitFence) (nats.PubAck, error) {
+	if !ownFence {
+		underSeal(effect.Header, permitSubject, seal)
+		return c.writeDeliveryEffectOnce(ctx, watch, effect)
+	}
+	last := seal
+	for write := 1; ; write++ {
+		ownFenceUnderSeal(effect.Header, permitSubject, seal, last)
+		stored, err := c.writeDeliveryEffectOnce(ctx, watch, effect)
+		if !errors.Is(err, ErrDeliveryPermitLost) || write == ownFenceWrites {
+			return stored, err
+		}
+		if last, err = c.ownFenceFrontier(ctx, permitSubject, seal, fence); err != nil {
+			return nats.PubAck{}, err
+		}
+	}
+}
+
+func (c *Client) writeDeliveryEffectOnce(ctx context.Context, watch connWatch, effect *nats.Msg) (nats.PubAck, error) {
+	reply, err := c.requestConfirmedOn(ctx, watch, effect, false, 0)
+	if err != nil {
+		return nats.PubAck{}, unacknowledged(err, !RequestUnsent(err) && !errors.Is(err, ErrUnsent))
+	}
+	// The stream's answer is final: an error in it means that the stream did not store the effect.
+	return parseDeliveryPartAck(reply.Data)
+}
+
+// ownFenceFrontier reads the stream's last sequence for the next write of an effect that keeps its
+// own sequence condition fence, under the seal at sequence seal on permitSubject. It reads that
+// sequence first, so a seal that is still permitSubject's last record afterwards was its last record
+// at that sequence too. A seal that is no longer last, or a fence that no longer holds, answers
+// ErrDeliveryPermitLost: no later write of the effect can be stored.
+func (c *Client) ownFenceFrontier(ctx context.Context, permitSubject string, seal uint64, fence deliveryPermitFence) (uint64, error) {
+	state, err := c.NotificationStreamInfo(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("read the stream's last sequence for the effect: %w", err)
+	}
+	at, err := c.LastStoredSequence(ctx, permitSubject)
+	if err != nil {
+		return 0, fmt.Errorf("read the delivery permit's last record: %w", err)
+	}
+	if at != seal {
+		return 0, fmt.Errorf("%w: the seal at %d is no longer the last record of %s", ErrDeliveryPermitLost, seal, permitSubject)
+	}
+	expected, err := strconv.ParseUint(fence.sequence, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("the effect's sequence condition %q is no sequence: %w", fence.sequence, err)
+	}
+	if at, err = c.LastStoredSequence(ctx, fence.subject); err != nil {
+		return 0, fmt.Errorf("read the last sequence of %s: %w", fence.subject, err)
+	}
+	if at != expected {
+		return 0, fmt.Errorf("%w: %s is at %d, not at the effect's condition %d", ErrDeliveryPermitLost, fence.subject, at, expected)
+	}
+	return max(state.LastSeq, seal), nil
 }
 
 // markDelivery stores the duplicate marker on subject for permit. A marker whose permit ended
