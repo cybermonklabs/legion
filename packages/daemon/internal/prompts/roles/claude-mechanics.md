@@ -8,5 +8,5 @@
 - Read applicable `AGENTS.md` guides yourself if Claude Code does not import them.
 - Use `Agent` for `task`. For a fresh reader that needs to load skills, select `general-purpose`. For other fresh readers, select `legion:fresh-reader`. For other tasks, select `legion:<agent>` if the task names an agent, or `general-purpose` if it does not. <!-- task_by_command: no -->
 - Use `Agent` for `task`. For a fresh reader that needs to load skills, select `general-purpose`. For other fresh readers, select `fresh-reader`. For other tasks, select the agent that the task names, by that name alone, or `general-purpose` if it names none. <!-- task_by_command: yes -->
-- Use the workspace named in your brief for delivery. Prepare it with the brief's command rather than `EnterWorktree`. For recovery, follow “Recovery push” under “In an issue's pod”.
+- Use the workspace named in your brief for delivery. Prepare it with the brief's command rather than `EnterWorktree`. For recovery, follow “Recovery push” under “In an issue”.
 - Treat messages starting with `envoy:` as Envoy messages.

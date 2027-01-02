@@ -17,7 +17,7 @@ Leave requirements marked `Delivered by` to the issue named in the spec.
 6. **Review.** For the issue's implementation plan, use `skill://legion-plan-review` on the finished plan. Count review rounds across edits. After a pass, review again only if the tasks or scope change. Record the final version with `dispatch plan-approve` only when both approvals stand.
 7. **Completion.** Follow the completion instructions in your task. For the issue's implementation plan, complete the handoff when the review ends, even without approval after round three. After round three, record in the plan what the tester or reviewer must check in code for each open blocker. Wait for the architect's decision if a blocker makes the work impossible or requires crossing a Design boundary or changing scope.
 
-After three failed rounds, help the assigned implementer, tester and reviewer plan the next fix under "Three rounds, then a step back" in "In an issue's pod". Review the joint repair plan from round one, and tell those roles when it is ready. Record any change to the selected plan for the architect to register.
+After three failed rounds, help the assigned implementer, tester and reviewer plan the next fix under "Three rounds, then a step back" in "In an issue". Review the joint repair plan from round one, and tell those roles when it is ready. Record any change to the selected plan for the architect to register.
 
 ## Working with Legion
 

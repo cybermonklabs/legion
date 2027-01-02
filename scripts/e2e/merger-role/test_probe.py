@@ -130,7 +130,7 @@ class PromptLinesTest(unittest.TestCase):
     # Two lines of packages/daemon/internal/prompts/roles/merger.md, lines that keepLines leaves as they are, and two
     # kept lines: one with two markers, of which only the last counts, and one with no newline at its end.
     TEXT = ('Declare a wait on that base. <!-- task_by_command: no -->\n'
-            "Wait for an event on that base as “Wait for an event” in “In an issue's pod” says. <!-- task_by_command: yes -->\n"
+            "Wait for an event on that base as “Wait for an event” in “In an issue” says. <!-- task_by_command: yes -->\n"
             'Approve it. <!-- review_on_github: approve -->\n'
             'Comment on it. <!-- review_on_github: comment -->\n'
             'An unknown marker <!-- task_by_tool: no -->\n'

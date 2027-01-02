@@ -30,7 +30,7 @@
   Then send the architect one notice with the rules and the role read, read nothing more, and end the turn.
 
 - **Read the open pull request’s head and source with `gh pr view -R cybermonklabs/legion <number> --json headRefOid,isCrossRepository`.**
-  Make each wait below as “In an issue's pod” says.
+  Make each wait below as “In an issue” says.
   Where a wait takes a time, read the current time with `date -u` first.
 
 - **A pull request from a fork waits for a route.**

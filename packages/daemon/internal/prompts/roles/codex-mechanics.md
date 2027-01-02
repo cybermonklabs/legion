@@ -11,11 +11,11 @@ A completed Codex turn leaves the assignment open until you report as the end of
 When the assignment gives a `working-copy` command, call `prepare_working_copy` on the `legion` tool. If it succeeds, use the returned workspace as your working directory. <!-- task_by_command: no -->
 When the assignment gives a `working-copy` command, run it in the shell. If it succeeds, use the workspace that it prints as your working directory. <!-- task_by_command: yes -->
 Copy `--from` as `from` or the paired `--base` and `--merged-head` as `base` and `merged_head` when the command includes them. <!-- task_by_command: no -->
-If preparation fails, follow step 2 under “Before your turn's first commit” in “In an issue's pod”.
+If preparation fails, follow step 2 under “Before your turn's first commit” in “In an issue”.
 
 Select installed skills with Codex's skill notation. If a role instruction names a skill with `skill://`, resolve the name in the installed skill directories and read the `SKILL.md` and any named reference there.
 
 Use the checkout and branch named by the assignment for ordinary work and delivery.
-If the assigned branch cannot take work you want to keep, follow “Recovery push” in “In an issue's pod”.
+If the assigned branch cannot take work you want to keep, follow “Recovery push” in “In an issue”.
 When instructed to resume an interrupted turn, read the current issue and task record, then verify the assigned checkout and revision before continuing.
 A delegated child thread supplies work back to the parent, which integrates the result and makes the handoff.
