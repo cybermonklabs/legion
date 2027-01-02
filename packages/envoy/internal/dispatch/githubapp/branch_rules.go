@@ -44,6 +44,12 @@ func BranchRulesOf(rules []BranchRuleEvidence) (BranchRuleResult, error) {
 				return BranchRuleResult{}, fmt.Errorf("the parameters of a %s rule: %w", rule.Type, ShownErr(err))
 			}
 		}
+		if key, reads := ruleRequirements[rule.Type]; reads {
+			var given map[string]json.RawMessage
+			if err := json.Unmarshal(rule.Parameters, &given); err != nil || given[key] == nil || string(given[key]) == "null" {
+				return BranchRuleResult{}, fmt.Errorf("a %s rule without %s", rule.Type, key)
+			}
+		}
 		switch rule.Type {
 		case "pull_request":
 			p, reviews := parameters, &result.Reviews
@@ -67,20 +73,25 @@ func BranchRulesOf(rules []BranchRuleEvidence) (BranchRuleResult, error) {
 			}
 		case "required_status_checks":
 			for _, check := range parameters.Checks {
+				if check.Context == "" {
+					return BranchRuleResult{}, fmt.Errorf("a %s rule lists a check with no context", rule.Type)
+				}
 				names[check.Context] = struct{}{}
-				if check.Context != "" && check.IntegrationID > 0 && !slices.Contains(apps[check.Context], check.IntegrationID) {
+				if check.IntegrationID > 0 && !slices.Contains(apps[check.Context], check.IntegrationID) {
 					apps[check.Context] = append(apps[check.Context], check.IntegrationID)
 				}
 			}
 		case "code_scanning":
 			for _, tool := range parameters.Tools {
+				if tool.Tool == "" {
+					return BranchRuleResult{}, fmt.Errorf("a %s rule lists a tool with no name", rule.Type)
+				}
 				names[tool.Tool] = struct{}{}
 			}
 		case "merge_queue":
 			result.MergeQueue = true
 		}
 	}
-	delete(names, "")
 	result.Required = make([]string, 0, len(names))
 	for name := range names {
 		result.Required = append(result.Required, name)
@@ -140,6 +151,12 @@ func branchRulesVersion(rules []BranchRuleEvidence) (string, error) {
 // GitHub lists the required status checks of a required_status_checks rule, or the merge methods a
 // pull_request rule allows, means nothing.
 var unorderedRuleLists = []string{"required_status_checks", "allowed_merge_methods"}
+
+var ruleRequirements = map[string]string{
+	"pull_request":           "required_approving_review_count",
+	"required_status_checks": "required_status_checks",
+	"code_scanning":          "code_scanning_tools",
+}
 
 // sortRuleSets sorts each list of parameters that unorderedRuleLists names by the JSON encoding of
 // its elements, in place.

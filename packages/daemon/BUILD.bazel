@@ -232,6 +232,7 @@ harness_test(
     data = [
         "docker/claude-code-acp/package.json",
         "docker/codegraph/package.json",
+        "docker/codex-acp/package.json",
         "docker/language-servers/package.json",
         "docker/worker.Dockerfile",
         "//:.omp-pin",
