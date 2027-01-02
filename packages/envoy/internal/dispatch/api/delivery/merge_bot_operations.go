@@ -17,8 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-// MergeBotOperations binds the reads of the merge bot's records to handlers that run on the server
-// that server answers.
+// MergeBotOperations binds the reads of the merge bot's and the merge window's records to handlers that run
+// on the server that server answers.
 func MergeBotOperations(server func() *core.Server) []routing.Binding {
 	handle := mergeBotHandlers{server}
 	return []routing.Binding{
@@ -27,6 +27,8 @@ func MergeBotOperations(server func() *core.Server) []routing.Binding {
 		routing.Bind(mergebotops.Stagings, handle.stagings, routing.Hooks{}),
 		routing.Bind(mergebotops.Journal, handle.journal, routing.Hooks{}),
 		routing.Bind(mergebotops.TargetReports, handle.targetReports, routing.Hooks{}),
+		routing.Bind(mergebotops.Decisions, handle.decisions, routing.Hooks{}),
+		routing.Bind(mergebotops.Labels, handle.labels, routing.Hooks{}),
 	}
 }
 
@@ -35,7 +37,7 @@ type mergeBotHandlers struct{ server func() *core.Server }
 func (h mergeBotHandlers) shadow(ctx context.Context, in *mergebotops.DayInput) (*mergebotops.ShadowAnswer, error) {
 	request, _ := routing.RequestOf(ctx)
 	httpanswer.DeclareReadBound(request.Writer(), mergeBotShadowReadBound)
-	caller, err := admittedActor(in.Callers())
+	caller, err := core.AdmittedActor(in.Callers())
 	if err != nil {
 		return nil, err
 	}
@@ -48,7 +50,7 @@ func (h mergeBotHandlers) shadow(ctx context.Context, in *mergebotops.DayInput) 
 
 func (h mergeBotHandlers) stagings(ctx context.Context, in *mergebotops.StagingsInput) (*mergebotops.StagingsAnswer, error) {
 	s := &Server{Server: h.server()}
-	caller, err := admittedActor(in.Callers())
+	caller, err := core.AdmittedActor(in.Callers())
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +66,7 @@ func (h mergeBotHandlers) stagings(ctx context.Context, in *mergebotops.Stagings
 		return nil, err
 	}
 	answer := &mergebotops.StagingsAnswer{}
-	return answer, s.readRecords(ctx, caller, func(ctx context.Context, tx pgx.Tx, viewer model.Viewer) error {
+	return answer, s.InCallerSnapshot(ctx, caller, func(ctx context.Context, tx pgx.Tx, viewer model.Viewer) error {
 		records := mergebotstore.On(tx)
 		stagings, next, total, err := records.StagingPage(ctx, repo, day, in.By == "ended", page)
 		if err != nil {
@@ -90,7 +92,7 @@ func (h mergeBotHandlers) stagings(ctx context.Context, in *mergebotops.Stagings
 
 func (h mergeBotHandlers) groups(ctx context.Context, in *mergebotops.GroupsInput) (*mergebotops.GroupsAnswer, error) {
 	s := &Server{Server: h.server()}
-	caller, err := admittedActor(in.Callers())
+	caller, err := core.AdmittedActor(in.Callers())
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +108,7 @@ func (h mergeBotHandlers) groups(ctx context.Context, in *mergebotops.GroupsInpu
 		return nil, err
 	}
 	answer := &mergebotops.GroupsAnswer{}
-	return answer, s.readRecords(ctx, caller, func(ctx context.Context, tx pgx.Tx, viewer model.Viewer) error {
+	return answer, s.InCallerSnapshot(ctx, caller, func(ctx context.Context, tx pgx.Tx, viewer model.Viewer) error {
 		records := mergebotstore.On(tx)
 		groups, next, total, err := records.GroupPage(ctx, repo, day, page)
 		if err != nil {
@@ -123,7 +125,7 @@ func (h mergeBotHandlers) groups(ctx context.Context, in *mergebotops.GroupsInpu
 
 func (h mergeBotHandlers) journal(ctx context.Context, in *mergebotops.JournalInput) (*mergebotops.JournalAnswer, error) {
 	s := &Server{Server: h.server()}
-	caller, err := admittedActor(in.Callers())
+	caller, err := core.AdmittedActor(in.Callers())
 	if err != nil {
 		return nil, err
 	}
@@ -136,7 +138,7 @@ func (h mergeBotHandlers) journal(ctx context.Context, in *mergebotops.JournalIn
 		return nil, err
 	}
 	answer := &mergebotops.JournalAnswer{}
-	return answer, s.readRecords(ctx, caller, func(ctx context.Context, tx pgx.Tx, viewer model.Viewer) error {
+	return answer, s.InCallerSnapshot(ctx, caller, func(ctx context.Context, tx pgx.Tx, viewer model.Viewer) error {
 		records := mergebotstore.On(tx)
 		merges, next, total, err := records.JournalPage(ctx, repo, day, page)
 		if err != nil {
@@ -157,7 +159,7 @@ func (h mergeBotHandlers) journal(ctx context.Context, in *mergebotops.JournalIn
 
 func (h mergeBotHandlers) targetReports(ctx context.Context, in *mergebotops.TargetReportsInput) (*mergebotops.TargetReportsAnswer, error) {
 	s := &Server{Server: h.server()}
-	caller, err := admittedActor(in.Callers())
+	caller, err := core.AdmittedActor(in.Callers())
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +172,7 @@ func (h mergeBotHandlers) targetReports(ctx context.Context, in *mergebotops.Tar
 		return nil, err
 	}
 	answer := &mergebotops.TargetReportsAnswer{}
-	return answer, s.readRecords(ctx, caller, func(ctx context.Context, tx pgx.Tx, viewer model.Viewer) error {
+	return answer, s.InCallerSnapshot(ctx, caller, func(ctx context.Context, tx pgx.Tx, viewer model.Viewer) error {
 		records := mergebotstore.On(tx)
 		batches, err := records.TargetReportBatches(ctx, repo, in.Commit)
 		if err != nil {
@@ -194,26 +196,4 @@ func (s *Server) mergeBotRecordDay(in *mergebotops.DayInput) (repo string, day t
 		return "", time.Time{}, refused
 	}
 	return repo, day, nil
-}
-
-func (s *Server) readRecords(ctx context.Context, caller model.Actor, read func(context.Context, pgx.Tx, model.Viewer) error) error {
-	if _, err := s.ReadyPool(); err != nil {
-		return err
-	}
-	ctx = core.WithRequestViewer(ctx, caller)
-	return s.StoreOf(ctx).Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
-		ctx, viewer, err := core.SnapshotViewerOf(ctx, tx)
-		if err != nil {
-			return err
-		}
-		return read(ctx, tx, viewer)
-	})
-}
-
-func admittedActor(callers routing.Callers) (model.Actor, error) {
-	admitted, _, err := callers.Admitted()
-	if err != nil {
-		return model.Actor{}, err
-	}
-	return admitted.(model.Actor), nil
 }

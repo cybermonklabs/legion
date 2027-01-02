@@ -24,6 +24,7 @@ go_library(
         "//packages/envoy/internal/dispatch/api/allroutes",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/api/delivery",
+        "//packages/envoy/internal/dispatch/api/legion",
         "//packages/envoy/internal/dispatch/app/docbuild",
         "//packages/envoy/internal/dispatch/app/humaconfig",
         "//packages/envoy/internal/dispatch/app/humadoc",

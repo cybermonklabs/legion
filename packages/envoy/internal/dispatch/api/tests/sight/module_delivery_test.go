@@ -17,6 +17,7 @@ var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
 	"GET /api/v2/merge-bot/journal":                         "the merge bot's journal of the units it landed, which the walk's server does not record; TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
 	"GET /api/v2/merge-bot/shadow":                          "the merge bot's shadow queue of pull requests, which the walk's server does not record; TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
 	"GET /api/v2/merge-bot/staging":                         "the merge bot's stagings of pull requests, which the walk's server does not record; TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
+	"GET /api/internal/merge-window/labels":                 "the merge window's writes of its held label: numbers and heads of pull requests, no issue and no title",
 	"GET /api/v2/merge-window/labels":                       "the merge window's writes of its held label: numbers and heads of pull requests, no issue and no title",
 	"GET /api/v2/repositories/{owner}/{repo}/forward-merge": "a repository's forward-merge state, read from GitHub, no project's row",
 	"GET /api/v1/settings/delivery": "the delivery settings, whose last error can name an issue and whose last writer can be an agent, both of which the walk's server leaves empty; " +
@@ -48,6 +49,8 @@ var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []stri
 	"GET /api/v2/merge-bot/shadow: unserved repository",
 	"GET /api/v2/merge-bot/staging",
 	"GET /api/v2/merge-bot/target-reports",
+	"GET /api/internal/merge-window/decisions",
+	"GET /api/internal/merge-window/labels",
 	"GET /api/v2/merge-window/decisions",
 	"GET /api/v2/merge-window/labels",
 	"GET /api/v2/merge-window/tail",

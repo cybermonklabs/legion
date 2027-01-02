@@ -13,17 +13,18 @@ import (
 func init() { addTourSteps("workflow-changes", workflowChangesTourSteps) }
 
 func workflowChangesTourSteps() []TourStep {
-	return []TourStep{{
-		Method: http.MethodGet, Pattern: "/workflow-changes", Status: http.StatusOK,
-		Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-			issue := tour.Issue(t)
-			apitest.SeedExec(t, tour.Database, "a plan of the toured issue",
-				`insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-				values ('plan', 'tour-plan', 'plan', 'project', 'live', jsonb_build_object('issue', $1::text), '2026-12-07T10:00:00Z', '{}', 0)`, issue.Key)
-			apitest.SeedExec(t, tour.Database, "a write of that plan",
-				`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-				values ('plan', 'tour-plan', 'issue', 'value', $1, '2026-12-07T10:00:00Z', '{}', 0)`, issue.Key)
-			return TourRequest{Query: url.Values{"day": {"2026-12-07"}}, As: TourPerson("alice")}
-		},
-	}}
+	day := func(t *testing.T, tour *RouteTour) TourRequest {
+		issue := tour.Issue(t)
+		apitest.SeedExec(t, tour.Database, "a plan of the toured issue",
+			`insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			values ('plan', 'tour-plan', 'plan', 'project', 'live', jsonb_build_object('issue', $1::text), '2026-12-07T10:00:00Z', '{}', 0) on conflict do nothing`, issue.Key)
+		apitest.SeedExec(t, tour.Database, "a write of that plan",
+			`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			values ('plan', 'tour-plan', 'issue', 'value', $1, '2026-12-07T10:00:00Z', '{}', 0)`, issue.Key)
+		return TourRequest{Query: url.Values{"day": {"2026-12-07"}}, As: TourPerson("alice")}
+	}
+	return []TourStep{
+		{Method: http.MethodGet, Pattern: "/workflow-changes", Internal: true, Status: http.StatusOK, Setup: day},
+		{Method: http.MethodGet, Pattern: "/workflow-changes", Status: http.StatusOK, Setup: day},
+	}
 }
