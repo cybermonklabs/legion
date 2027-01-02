@@ -43,7 +43,7 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 			select artifact_id, block_id, node_id, 'paragraph', 'sha', 'excerpt', 1, now() from cost_blocks`},
 		{"store the blocks' nodes", `
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			select 'block', node_id, 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0 from cost_blocks`},
+			select 'block', node_id, 'block', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0 from cost_blocks`},
 		{"state each block's mention twice", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			select 'block', node_id, 'mentions', 'issue', 'COST-1', now(), '{"kind":"user","id":"alice"}', 0, true
@@ -210,7 +210,7 @@ func TestAskBacklinkCountStaysKeyedUnderStaleStatistics(t *testing.T) {
 			where a.issue_key = 'STAT-1'`},
 		{"store the blocks' nodes", `
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			select 'block', node_id, 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0 from stat_blocks`},
+			select 'block', node_id, 'block', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0 from stat_blocks`},
 		{"index the blocks, each row naming its node", `
 			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, node_kind, node_address)
 			select artifact_id, block_id, node_id, 'paragraph', 'sha', 'excerpt', 1, now(), 'block', node_id from stat_blocks`},

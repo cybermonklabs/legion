@@ -41,6 +41,9 @@ export interface CommandOutsideTheSpecs {
   readonly name: string;
   readonly sentence: string;
   readonly help: () => string;
+  readonly nearest?: { readonly name: string; readonly why: string };
+  readonly replaces?: string;
+  readonly until?: { readonly ends: string; readonly deletedBy: string };
 }
 
 export const COMMANDS_OUTSIDE_THE_SPECS: readonly CommandOutsideTheSpecs[] = [

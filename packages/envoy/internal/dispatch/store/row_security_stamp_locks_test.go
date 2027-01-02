@@ -464,7 +464,7 @@ func TestOnlyAnAbsentSessionNodeTakesTheFirstUseLock(t *testing.T) {
 	seedRacedChildren(t, database)
 	changeRow(t, database, `insert into agent_sessions (id) values ('known')`)
 	plant(t, database, "graph_nodes", map[string]any{"kind": "issue", "id": "ALPHA-8", "made_by": map[string]any{"kind": "user", "id": "carol"}})
-	plant(t, database, "graph_tuples", map[string]any{"seq": 900000001, "from_kind": "issue", "from_id": "ALPHA-8", "kind": "touches", "to_kind": "issue", "to_id": "ALPHA-2", "who": map[string]any{"kind": "user", "id": "carol"}})
+	plant(t, database, "graph_tuples", map[string]any{"seq": 900000001, "from_kind": "issue", "from_id": "ALPHA-8", "kind": "invented_touches", "to_kind": "issue", "to_id": "ALPHA-2", "who": map[string]any{"kind": "user", "id": "carol"}})
 	for _, name := range []string{"graph_nodes", "graph_tuples"} {
 		changeRow(t, database, statements.Columns[name])
 	}

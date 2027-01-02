@@ -356,7 +356,7 @@ func TestThousandsOfLinksAreWrittenFromFewRowsEach(t *testing.T) {
 			defer tx.Rollback(ctx)
 			for _, statement := range []string{`
 				insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-				select 'block', $2 || '#block-' || i, 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
+				select 'block', $2 || '#block-' || i, 'block', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
 				from generate_series(1, $3::int) as i where $1::uuid is not null
 			`, `
 				insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)

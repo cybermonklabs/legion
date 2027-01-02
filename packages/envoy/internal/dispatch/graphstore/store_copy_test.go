@@ -505,7 +505,7 @@ func TestARowThatTheGraphLacksIsNamedAndGivesNoProof(t *testing.T) {
 func TestARunThatMeetsADifferenceLogsItAndLooksAgain(t *testing.T) {
 	t.Parallel()
 	database := storeWithOldRecords(t)
-	beforeTheCopy(t, database, `update workflow_nodes set kind = 'of-no-type' where id = 's3'`)
+	beforeTheCopy(t, database, `update workflow_nodes set kind = 'invented_kind', supertag = 'invented_kind' where id = 's3'`)
 	ctx, cancel := context.WithCancel(t.Context())
 	var lines bytes.Buffer
 	ended := make(chan struct{})
@@ -522,7 +522,7 @@ func TestARunThatMeetsADifferenceLogsItAndLooksAgain(t *testing.T) {
 	if copyProved(t, database) || !strings.Contains(lines.String(), "the graph differs from the old stores") {
 		t.Errorf("the copy is proved, or its log does not name the difference: %s", lines.String())
 	}
-	if held := copyOne[string](t, database, `select string_agg(concat_ws(' ', kind, id, detail), ', ') from table_copy_open`); held != "of-no-type s3 kind" {
+	if held := copyOne[string](t, database, `select string_agg(concat_ws(' ', kind, id, detail), ', ') from table_copy_open`); held != "invented_kind s3 kind" {
 		t.Errorf("the open rows are %q", held)
 	}
 }

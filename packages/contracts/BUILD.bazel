@@ -79,6 +79,7 @@ bun_test(
         "fixtures/subject-project.json",
         "schemas/launcher.schema.json",
         "scripts/gen-go-daemon-state.ts",
+        "scripts/gen-go-tools.ts",
         "scripts/gen-go-value-lists.ts",
         "scripts/openapi-files.ts",
         ":srcs",
