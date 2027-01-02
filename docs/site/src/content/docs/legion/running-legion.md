@@ -674,45 +674,28 @@ Dispatch read them, delete the files, then install every App from
   - and a cluster-scoped get on the CRD `sandboxes.agents.x-k8s.io` and a get on the Deployment
     `agent-sandbox-controller` in `agent-sandbox-system`.
 
-  The daemon never creates or deletes a pod and has no volume permissions: Agent Sandbox does
-  both. An eviction goes through the pod's disruption budgets and admission; an admission policy
-  in the namespace must refuse an eviction of a pod of another project.
+  Agent Sandbox creates and deletes pods. The daemon has no volume permissions.
+  The `pods/eviction` grant applies to the entire namespace.
+  If you run Legion yourself, install admission equivalent to the webhook below before granting that permission.
+  Each daemon must be able to evict only its own project's Sandbox worker pods.
+  If the admission check identifies projects by worker service account, configure a distinct account for each project in a shared namespace.
 
-  RBAC cannot name a label, so `pods/eviction` create lets the daemon evict every pod in its namespace.
-  The request names the pod's UID, so the API server refuses it for a successor of the same name, and a disruption budget can delay it.
-  This admission policy lets the daemon's user evict only a pod in its own namespace that carries its own project's label, and only with that pod's UID as the precondition.
-  It reads the target pod as its parameter.
-  Put the project name, the namespace and the user name that the API server gives the daemon's identity in place of `<PROJECT>`, `<NAMESPACE>` and `<DAEMON USER>`, and apply one copy for each project.
-  It was tested on Kubernetes 1.37.
+  Theorem's `legion-daemon-worker-eviction` validating webhook handles `CREATE` requests to
+  `pods/eviction` from Legion daemon identities in the `legion` namespace. It maps each
+  authenticated daemon username to its project's worker service account and rejects unknown
+  daemon usernames.
 
-  ```yaml
-  apiVersion: admissionregistration.k8s.io/v1
-  kind: ValidatingAdmissionPolicy
-  metadata: {name: legion-daemon-<PROJECT>-eviction}
-  spec:
-    failurePolicy: Fail
-    paramKind: {apiVersion: v1, kind: Pod}
-    matchConstraints: {resourceRules: [{apiGroups: [""], apiVersions: ["v1"], resources: ["pods/eviction"], operations: ["CREATE"]}]}
-    matchConditions: [{name: daemon-identity, expression: "request.userInfo.username == '<DAEMON USER>'"}]
-    variables:
-    - {name: target, expression: "params.metadata.name == request.name"}
-    - {name: hasUID, expression: "has(object.deleteOptions) && has(object.deleteOptions.preconditions) && has(object.deleteOptions.preconditions.uid)"}
-    validations:
-    - {reason: Forbidden, expression: "request.namespace == '<NAMESPACE>'", message: "the <PROJECT> daemon may evict pods only in namespace <NAMESPACE>"}
-    - {reason: Forbidden, expression: "variables.hasUID", message: "eviction must set deleteOptions.preconditions.uid to the pod's UID"}
-    - {reason: Forbidden, expression: "!variables.target || (has(params.metadata.labels) && 'legion.dev/project' in params.metadata.labels && params.metadata.labels['legion.dev/project'] == '<PROJECT>')", message: "the <PROJECT> daemon may evict only pods labelled legion.dev/project=<PROJECT>"}
-    - {reason: Forbidden, expression: "!variables.target || !variables.hasUID || object.deleteOptions.preconditions.uid == params.metadata.uid", message: "deleteOptions.preconditions.uid does not match the pod's UID"}
-  ---
-  apiVersion: admissionregistration.k8s.io/v1
-  kind: ValidatingAdmissionPolicyBinding
-  metadata: {name: legion-daemon-<PROJECT>-eviction}
-  spec: {policyName: legion-daemon-<PROJECT>-eviction, validationActions: [Deny], paramRef: {selector: {}, parameterNotFoundAction: Deny}}
-  ```
+  The webhook requires `deleteOptions.preconditions.uid` and makes a live Pod `GET` by name in
+  the request's namespace. It approves the request only if the pod's name and UID match the
+  request, its `spec.serviceAccountName` matches the mapped worker service account, and its
+  controller owner reference has kind `Sandbox` in the `agents.x-k8s.io` API group. If the
+  deprecated `spec.serviceAccount` field is set, it must also match the mapped account.
+  The webhook denies the request if the lookup fails or times out. Its `failurePolicy: Fail`
+  makes Kubernetes reject matching requests when the webhook is unavailable.
 
-  The policy has two limits:
-
-  - The parameter cache: a pod made in the last 10 to 25 ms can be missing from the API server's cache of parameters, so the policy lets its eviction through, and only the API server's own UID precondition then stops an eviction that names another pod's UID.
-  - The empty namespace: in a namespace where the API server caches no pod, the policy finds no parameter and refuses every eviction with a 422 that says "no params found".
+  Kubernetes enforces the UID precondition so the request cannot evict a replacement pod with
+  the same name. Kubernetes also enforces any applicable `PodDisruptionBudget` independently
+  of webhook approval.
 - **A grant for the caller record**, only where `legion.yaml` sets the top-level `caller_records`
   block: `configmaps` get and update, with `resourceNames: [<project>-callers]`, in the namespace
   `model-gateway-callers`, in the cluster where the model gateway reads it.
