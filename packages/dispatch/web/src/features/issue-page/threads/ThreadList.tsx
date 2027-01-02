@@ -294,7 +294,9 @@ function useWaitingChoice({
           .flatMap((row) => held.get(row.thread_id) ?? fetched.get(row.thread_id) ?? []),
       }
     : undefined;
-  const readable = ({ thread }: ThreadRecord) => fetched.get(thread)?.length !== 0;
+  const listed = new Set(rows?.map((row) => row.thread_id));
+  const readable = ({ thread }: ThreadRecord) =>
+    listed.has(thread) && fetched.get(thread)?.length !== 0;
   const lastWhole = useRef<DrawnPages | undefined>(undefined);
   const whole = on && rows !== undefined && ready === asked.length;
   useLayoutEffect(() => {

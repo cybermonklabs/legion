@@ -1373,7 +1373,10 @@ export function MentionComposer({
       inline={inline}
       keptEdit={keptEdit}
       keptWithLine={keptWithLine}
-      onCheckAgain={outgoing.retry}
+      onCheckAgain={() => {
+        retryPress.current = pressOfWrite();
+        outgoing.retry();
+      }}
       outline={outline}
       outlineReason={outlineReason}
       palette={drawnIn}

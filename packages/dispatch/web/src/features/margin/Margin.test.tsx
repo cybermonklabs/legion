@@ -51,8 +51,8 @@ import { DispatchQueryClient } from "../../api/query-client";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { COMPACT_VIEWPORT_QUERY } from "../../hooks/useDialog";
 import { FileView } from "../artifacts/FileView";
-import { heldSends } from "../conversation/held-sends";
-import { SendMovedError } from "../conversation/send-request";
+import { composerSend, heldSends } from "../conversation/held-sends";
+import { checkKeptEdit, SendMovedError, saveCommentEdit } from "../conversation/send-request";
 import { decision } from "../decision-card/decision-fixture";
 import type { RetypeOutcome } from "../doc/editor";
 import { ProofDocument } from "../doc/ProofDocument";
@@ -67,6 +67,7 @@ import { type MarginFill, useFillMarginSlot } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { stoppedWriteNote } from "../writes/keyed-write";
+import { writesOf } from "../writes/useWrites";
 import { Margin } from "./Margin";
 import {
   type DocumentBridge,
@@ -3730,6 +3731,61 @@ test.each([
     answer.resolve(changed);
     margin.restore();
     edit.mockRestore();
+    stopFocusFixup();
+    restoreWidth();
+  }
+});
+
+test("Check again of an edit that an older build kept hands the focus on once the comment holds it, through a second press", async () => {
+  const user = userEvent.setup();
+  const restoreWidth = stubViewport(1280);
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const root = documentComment("edit-focus", "Before");
+  const changed = { ...root, body: "After" };
+  const answer = Promise.withResolvers<Awaited<ReturnType<typeof api.getCommentBody>>>();
+  const held = { answer: { blocks: [], body: "After", id: root.id, indexed: false }, etag: '"1"' };
+  const margin = renderDocumentMargin([root]);
+  margin.getCommentBody.mockRejectedValue(noAnswer());
+  try {
+    const request = sentRequest(changed.body, null, {
+      edit: { base: root.body, id: root.id, olderBuild: true, save: saveCommentEdit },
+    });
+    act(() => {
+      void writesOf(margin.queryClient)
+        .run({
+          detail: {
+            draft: { ask: request.ask, draft: request.draft },
+            mutationKey: ["comment-edit", root.id],
+            request,
+            rowKey: request.sendKey,
+          },
+          kind: composerSend,
+          label: "Comment edit",
+          method: "PATCH",
+          write: checkKeptEdit(root.id, changed.body),
+        })
+        .catch(() => undefined);
+    });
+    const card = await screen.findByTestId(`margin-comment-${root.id}`);
+    await expandThreadCard(user, card);
+    await user.click(within(card).getByRole("button", { name: "Edit" }));
+    const check = await within(card).findByRole("button", { name: "Check again" });
+    margin.listArtifactComments.mockResolvedValue([changed]);
+    margin.getCommentBody.mockClear().mockReturnValue(answer.promise);
+    act(() => check.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(margin.getCommentBody).toHaveBeenCalled());
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await act(async () => answer.resolve(held));
+    await waitFor(() => expect(check).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(within(card).queryByRole("textbox", { name: "Edit comment" })).toBeNull();
+    expect<(Element | null)[]>(within(card).getAllByRole("button")).toContain(
+      document.activeElement
+    );
+  } finally {
+    answer.resolve(held);
+    margin.restore();
     stopFocusFixup();
     restoreWidth();
   }

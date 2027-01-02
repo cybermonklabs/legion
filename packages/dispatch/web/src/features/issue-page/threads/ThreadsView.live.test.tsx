@@ -817,53 +817,61 @@ describe("live updates (R14)", () => {
     }
   });
 
-  test("a thread in Waiting on me that Dispatch refuses goes at once, also while the read of a new row's thread is out, and stays away once the replies leave it out", async () => {
-    const drawn = drawAt(threadsAt());
-    const user = userEvent.setup();
-    const oldest = Promise.withResolvers<void>();
-    const { queryKey } = commentQuery(POST.comment.id);
-    try {
-      await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
-      await user.click(choice(THREADS_WORDS.choices.waiting));
-      await waitFor(() => expect(rowIds()).toContain(POST.comment.id));
-      const before = rowIds();
-      const reply = commentReply(OLDEST, PLANNER, AGENT_REPLY, "A reply past All's first pages.");
-      drawn.server.threads.set(OLDEST.comment.id, { body: OLDEST, held: oldest.promise });
-      drawn.server.replies = {
-        ...REPLIES,
-        rows: [unreadRow(OLDEST, reply), ...(REPLIES.rows ?? [])],
-        total: REPLIES.total + 1,
-      };
-      await act(() =>
-        drawn.client.refetchQueries({ queryKey: dashboardRepliesQuery(KEY).queryKey })
-      );
-      await waitFor(() => expect(drawn.server.threadReads.get(OLDEST.comment.id)).toBe(1));
-      expect(rowIds(), "other rows are drawn while the new row's thread is read").toEqual(before);
+  test.each(["its own read, then the unread replies", "the unread replies, then its own read"])(
+    "a thread in Waiting on me that Dispatch refuses goes at once and stays away while the read of a new row's thread is out: %s",
+    async (order) => {
+      const drawn = drawAt(threadsAt());
+      const user = userEvent.setup();
+      const oldest = Promise.withResolvers<void>();
+      const { queryKey } = commentQuery(POST.comment.id);
+      try {
+        await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
+        await user.click(choice(THREADS_WORDS.choices.waiting));
+        await waitFor(() => expect(rowIds()).toContain(POST.comment.id));
+        const before = rowIds();
+        const reply = commentReply(OLDEST, PLANNER, AGENT_REPLY, "A reply past All's first pages.");
+        drawn.server.threads.set(OLDEST.comment.id, { body: OLDEST, held: oldest.promise });
+        drawn.server.replies = {
+          ...REPLIES,
+          rows: [unreadRow(OLDEST, reply), ...(REPLIES.rows ?? [])],
+          total: REPLIES.total + 1,
+        };
+        await act(() =>
+          drawn.client.refetchQueries({ queryKey: dashboardRepliesQuery(KEY).queryKey })
+        );
+        await waitFor(() => expect(drawn.server.threadReads.get(OLDEST.comment.id)).toBe(1));
+        expect(rowIds(), "other rows are drawn while the new row's thread is read").toEqual(before);
 
-      drawn.server.threads.set(POST.comment.id, { body: { error: "no" }, status: 403 });
-      await act(() => drawn.client.refetchQueries({ exact: true, queryKey }));
-      await waitFor(() => expect(drawn.client.getQueryState(queryKey)?.status).toBe("error"));
-      await act(afterFrameAndTasks);
-      const theirs = [POST.comment, ...(POST.replies ?? [])].map(({ id }) => id);
-      const kept = before.filter((id) => !theirs.includes(id));
-      expect(rowIds()).toEqual(kept);
-
-      const unread = drawn.server.replies.rows ?? [];
-      drawn.server.replies = {
-        ...drawn.server.replies,
-        rows: unread.filter((row) => row.thread_id !== POST.comment.id),
-        total: drawn.server.replies.total - 1,
-      };
-      await act(() =>
-        drawn.client.refetchQueries({ queryKey: dashboardRepliesQuery(KEY).queryKey })
-      );
-      await act(afterFrameAndTasks);
-      expect(rowIds(), "once the unread replies leave it out").toEqual(kept);
-    } finally {
-      oldest.resolve();
-      drawn.done();
+        const theirs = [POST.comment, ...(POST.replies ?? [])].map(({ id }) => id);
+        const kept = before.filter((id) => !theirs.includes(id));
+        const unread = drawn.server.replies;
+        const refuse = async () => {
+          drawn.server.threads.set(POST.comment.id, { body: { error: "no" }, status: 403 });
+          await act(() => drawn.client.refetchQueries({ exact: true, queryKey }));
+          await waitFor(() => expect(drawn.client.getQueryState(queryKey)?.status).toBe("error"));
+        };
+        const leaveOut = () => {
+          drawn.server.replies = {
+            ...unread,
+            rows: (unread.rows ?? []).filter((row) => row.thread_id !== POST.comment.id),
+            total: unread.total - 1,
+          };
+          return act(() =>
+            drawn.client.refetchQueries({ queryKey: dashboardRepliesQuery(KEY).queryKey })
+          );
+        };
+        const steps = order.startsWith("its own") ? [refuse, leaveOut] : [leaveOut, refuse];
+        for (const [at, step] of steps.entries()) {
+          await step();
+          await act(afterFrameAndTasks);
+          expect(rowIds(), `after step ${at + 1}`).toEqual(kept);
+        }
+      } finally {
+        oldest.resolve();
+        drawn.done();
+      }
     }
-  });
+  );
 
   test("Show the next 20 works again once the read that it waited for has failed, and says when it reads", async () => {
     const drawn = drawAt(threadsAt(), signedInAsReader(new QueryClient(NO_RETRIES)));
