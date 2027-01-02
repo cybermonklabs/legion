@@ -380,6 +380,37 @@ class RunnerTest(unittest.TestCase):
         self.output("fault", "FAILED", "", 3, xml=fault)
         self.verify()
 
+    def test_bun_keeps_comma_space_inside_a_subtest_title(self):
+        suite = "dispatch task start: launcher requests"
+        title = "the command asks the launcher only who the agent is, and asks it for no permission"
+        sibling = "reports a refused request"
+        subtests = f"{title},{sibling}"
+        self.map(self.row(test=suite, subtests=subtests),
+                 self.row("control_case", test=suite, subtests=subtests), complete=True)
+        file = "launcher.test.ts"
+        xml = (f'<testsuites><testsuite name="{file}" file="{file}">'
+               f'<testsuite name="{suite}" file="{file}">'
+               f'<testcase name="{title}" file="{file}"/>'
+               f'<testcase name="{sibling}" file="{file}"/>'
+               '</testsuite></testsuite></testsuites>')
+        self.output("base", "PASSED", "", xml=xml)
+        receipt = self.verify()
+        self.assertEqual([case["case"] for case in receipt["cases"]],
+                         [f"{suite} > {title}", f"{suite} > {sibling}"] * 2)
+
+    def test_red_bun_target_names_its_first_failed_case(self):
+        self.proof(test="review > completes")
+        xml = ('<testsuite name="review"><testcase name="completes"/>'
+               '<testcase name="fails first"><failure message="unregistered log text"/></testcase>'
+               '<testcase name="fails next"><failure/></testcase></testsuite>')
+        fault = ('<testsuite name="review"><testcase name="completes">'
+                 '<failure message="AssertionError: expected both"/></testcase></testsuite>')
+        self.output("base", "FAILED", 'exec ${PAGER:-/usr/bin/less} "$0" || exit 1\n', 3, xml=xml)
+        self.output("fault", "FAILED", "", 3, xml=fault)
+        receipt = self.verify("TARGET_RED")
+        self.assertEqual(receipt["commands"][0]["diagnostic"], "Bun case failed: review > fails first")
+        self.assertIn("review > fails first", receipt["detail"])
+
     def test_control_crash_reported_only_by_bun_junit_does_not_qualify(self):
         self.proof(test="review > completes")
         xml = '<testsuite name="review"><testcase classname="src/review.test.ts" name="completes">{}</testcase></testsuite>'
