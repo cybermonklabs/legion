@@ -324,7 +324,7 @@ func (s *Service) closeKeptForRebuild(ctx context.Context, tx pgx.Tx, artifactID
 const closeForRebuildWait = 250 * time.Millisecond
 
 func (s *Service) closeForRebuild(ctx context.Context, q store.Queryer, room string, own *liveWrite) bool {
-	ctx, cancel := context.WithTimeout(withRoomClose(ctx), closeForRebuildWait)
+	ctx, cancel := s.clock.WithTimeout(withRoomClose(ctx), closeForRebuildWait)
 	defer cancel()
 	for wait := time.Duration(0); ; {
 		if !s.roomHeld(room) {
