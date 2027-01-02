@@ -1,0 +1,39 @@
+load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
+load("//bazel/go:defs.bzl", "go_tagged_inner", "go_test")
+
+# gazelle:build_tags onemachine
+
+go_test(
+    name = "singlenodetest_test",
+    size = "small",
+    srcs = [
+        "hub_test.go",
+        "setup_test.go",
+    ],
+    data = ["//packages/envoy:deploy_compose"],  # keep
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/listenerwire",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
+        "@com_github_stretchr_testify//require",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+# keep
+go_tagged_inner(
+    name = "onemachine_program",
+    of = "singlenodetest_test",
+    standalone = True,
+    tag = "onemachine",
+)
+
+# keep
+build_test(
+    name = "onemachine_build_test",
+    size = "small",
+    targets = [":onemachine_program"],
+)

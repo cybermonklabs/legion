@@ -2,9 +2,11 @@ package store
 
 import "slices"
 
-// commentActTypes are the events of a session that took a post, or gave it back. Each names one comment and one delivery of
-// it, as comment.delivery does.
-var commentActTypes = []string{"comment.accepted", "comment.withdrawn"}
+// commentActTypes are the events of a session that took a post, gave it back, or said whether it saved it. Each names one
+// comment and one delivery of it, as comment.delivery does.
+var commentActTypes = []string{"comment.accepted", "comment.withdrawn", commentWrittenType}
+
+const commentWrittenType = "comment.written"
 
 // commentActTables hold what became of one comment: that somebody took it, the key that it was sent under, and who put its
 // thread away. They name nothing else.

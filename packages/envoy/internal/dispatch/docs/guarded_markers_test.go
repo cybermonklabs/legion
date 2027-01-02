@@ -73,7 +73,7 @@ func TestAHistoryWhoseHeldBackPartDoesNotJoinIsUnloadable(t *testing.T) {
 	history, persist := makeGuardedHistory(t, false), NewPgVersioned(database)
 	appendUpdates(t, persist, artifactID, history.base)
 	for _, update := range [][]byte{history.update, history.later} {
-		if _, _, err := persist.AppendGuardedUpdate(context.Background(), artifactID, update); err != nil {
+		if _, _, err := persist.AppendGuardedUpdate(context.Background(), artifactID, BrowserUpdate{Update: update}); err != nil {
 			t.Fatalf("append an edit that the server holds back: %v", err)
 		}
 	}
@@ -131,7 +131,7 @@ func storeGuardedHistoryIn(t *testing.T, db *store.Store, invalid, complete bool
 	p := NewPgVersioned(db)
 	f := makeGuardedHistory(t, invalid)
 	appendUpdates(t, p, room, f.base)
-	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, f.update); err != nil {
+	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, BrowserUpdate{Update: f.update}); err != nil {
 		t.Fatal(err)
 	}
 	if complete {
@@ -300,7 +300,7 @@ func TestACatchUpDivertsAGuardedPartThatAnotherProcessStored(t *testing.T) {
 	if err := s.warmLiveDocument(context.Background(), room); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, f.update); err != nil {
+	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, BrowserUpdate{Update: f.update}); err != nil {
 		t.Fatal(err)
 	}
 	appendUpdates(t, p, room, f.predecessor)
@@ -587,7 +587,7 @@ func TestALandingTakesWhatItsEditRepeatsOutOfTheRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	appendUpdates(t, p, room, f.base)
-	if _, _, err := p.AppendGuardedUpdate(ctx, room, resent); err != nil {
+	if _, _, err := p.AppendGuardedUpdate(ctx, room, BrowserUpdate{Update: resent}); err != nil {
 		t.Fatal(err)
 	}
 	appendUpdates(t, p, room, f.predecessor, f.update)
@@ -721,7 +721,7 @@ func TestARefusalLeavesWhatTheDocumentHolds(t *testing.T) {
 				t.Fatal(err)
 			}
 			end := later[0].clock
-			if _, _, err := p.AppendGuardedUpdate(ctx, room, test.waiting(t, f)); err != nil {
+			if _, _, err := p.AppendGuardedUpdate(ctx, room, BrowserUpdate{Update: test.waiting(t, f)}); err != nil {
 				t.Fatalf("store the part that waits: %v", err)
 			}
 			if test.pruned {
@@ -794,7 +794,7 @@ func requireAFoldKeepsTheRepeat(t *testing.T, folded, behind int) {
 	}
 	storeWaiting := func(rows int) {
 		for range rows {
-			if _, _, err := p.AppendGuardedUpdate(ctx, room, both); err != nil {
+			if _, _, err := p.AppendGuardedUpdate(ctx, room, BrowserUpdate{Update: both}); err != nil {
 				t.Fatalf("store the part that waits: %v", err)
 			}
 		}
@@ -1013,7 +1013,7 @@ func TestEveryReaderOfStoredBlobsAppliesTheMarkers(t *testing.T) {
 			return mustGuardedState(t, kept, guarded)
 		}},
 		{"CheckStoredOrder", func(t *testing.T, p *PgVersioned, r string) []byte {
-			if _, err := p.AppendParkedUpdate(context.Background(), r, emptyUpdateV1); err != nil {
+			if _, err := p.AppendParkedUpdate(context.Background(), r, BrowserUpdate{Update: emptyUpdateV1}); err != nil {
 				t.Fatal(err)
 			}
 			report, e := CheckStoredOrder(context.Background(), p.pool(), r, time.Time{})
@@ -1140,7 +1140,7 @@ func TestAGuardedAppendOrderedAfterARefusalStoresNoRefusedSuffix(t *testing.T) {
 	if _, _, err := NewPgVersioned(storetest.SecondProcess(t, db)).RefuseGuarded(context.Background(), room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, mixed); err != nil {
+	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, BrowserUpdate{Update: mixed}); err != nil {
 		t.Fatal(err)
 	}
 	rows := storedRows(t, db, room)
