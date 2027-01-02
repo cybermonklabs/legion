@@ -1055,7 +1055,7 @@ func TestAnEventOfABatchWhoseHoldIsLostCountsOnceMarked(t *testing.T) {
 	former := holding(t, deps).instance
 	current := holding(t, deps).instance
 	const topic, session = "notifications.dispatch.issue.TT.T-1.message.created", "notifications.agent.s1"
-	sent := []outcome{{id: event.ID, state: published, reached: []string{topic, session}, batched: []string{topic}}}
+	sent := []outcome{{id: event.ID, state: published, reached: []string{topic, session}, whileHeld: []string{topic}}}
 
 	if held, _, err := recordBatch(ctx, deps, sent, former, graphWrite{}); err != nil || held {
 		t.Fatalf("the former holder's record: held %t, %v; want it to find the hold another's", held, err)

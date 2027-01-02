@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -381,6 +382,38 @@ func TestUndecodedIssueUpdateWakesDependentsWithoutReadingChanged(t *testing.T) 
 		if wakes != tc.wakes || own || (wakes && source != "TEST-1") {
 			t.Errorf("%s: source=%q wakes=%v own=%v, want wakes=%v", tc.name, source, wakes, own, tc.wakes)
 		}
+	}
+}
+
+func TestTheHolderOfATaskIsWokenAtEachEventThatCanEndOrReadyIt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, kind, payload string
+		holder, dependents  bool
+	}{
+		{"a change of a task", report.TaskChangedEvent, `{}`, true, true},
+		{"a change of the status", "issue.updated", `{"changed":["status"],"status":"todo"}`, true, true},
+		{"the legion label goes", "issue.updated", `{"changed":["labels"],"status":"todo","legion_label_change":"removed"}`, true, false},
+		{"the legion label comes", "issue.updated", `{"changed":["labels"],"status":"todo","legion_label_change":"added"}`, false, false},
+		{"a repeated move to the backlog", "issue.updated", `{"changed":[],"status":"backlog","status_rights":true}`, true, false},
+		{"a repeated backlog of one who may not move it", "issue.updated", `{"changed":[],"status":"backlog","status_rights":false}`, false, false},
+		{"another title", "issue.updated", `{"changed":["title"],"status":"backlog"}`, false, false},
+		{"a stop from above", contracts.DispatchIssueStopped, `{}`, true, false},
+		{"a settled check", model.CheckStateChangedEventType, `{}`, true, false},
+		{"an approved document", "artifact.approved", `{}`, true, false},
+		{"a withdrawn approval", "artifact.changes_requested", `{}`, true, false},
+		{"a comment", "comment.created", `{}`, false, false},
+	} {
+		event := model.Event{IssueKey: new("TEST-1"), Type: row.kind, Payload: readBack(t, row.kind, row.payload)}
+		source, holder := taskHolderSource(event, nil)
+		_, dependents, _ := taskDependencySource(event, nil)
+		if holder != row.holder || holder && source != "TEST-1" || dependents != row.dependents {
+			t.Errorf("%s wakes the holders of a task of %q: %v, and the issue's dependents: %v; want %v and %v", row.name, source, holder, dependents, row.holder, row.dependents)
+		}
+	}
+	ofProject := model.Event{ArtifactID: new("artifact-1"), Type: "artifact.approved", Payload: readBack(t, "artifact.approved", `{}`)}
+	if source, wakes := taskHolderSource(ofProject, nil); wakes {
+		t.Errorf("the approval of a document of no issue wakes the holders of a task of %q, want none", source)
 	}
 }
 

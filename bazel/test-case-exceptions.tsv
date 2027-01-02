@@ -2556,6 +2556,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/corerun:corerun_test	go	["TestSameIssueReentrySeesTheOuterApplyBeforeSettle"]	300	-
 //packages/daemon/internal/corerun:corerun_test	go	["TestTheRunnerKeepsOneSubjectRowForEachSubjectOfItsCore"]	300	-
 //packages/daemon/internal/daemon:daemon_kept_property_test	go	["TestKeptDecisionsReachTheCurrentArchitectOnce"]	120	-
+//packages/daemon/internal/daemon:daemon_mark_launch_test	go	["TestAMarkTheLaunchCouldNotWriteStaysDue"]	120	["//packages/daemon/internal/daemon:daemon_test","go",["TestAMarkTheLaunchCouldNotWriteStaysDue"]]
 //packages/daemon/internal/daemon:daemon_plugin_pack_test	go	["TestTheAgentModelCheckOnTheRealOhMyPi"]	120	-
 //packages/daemon/internal/daemon:daemon_plugin_pack_test	go	["TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName"]	120	-
 //packages/daemon/internal/daemon:daemon_plugin_pack_test	go	["TestThePromptReferenceProbeOnTheRealOhMyPi"]	120	-
@@ -2761,7 +2762,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestALostMessageReplyPostsOnce"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_91","go",["TestALostMessageReplyPostsOnce"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestALostRoundTripOfAClosedChildReachesTheListingsProof"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_84","go",["TestALostRoundTripOfAClosedChildReachesTheListingsProof"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_83","go",["TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestAMarkTheLaunchCouldNotWriteStaysDue"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_73","go",["TestAMarkTheLaunchCouldNotWriteStaysDue"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAMarkWrittenMidTurnEndsNoTurn"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_83","go",["TestAMarkWrittenMidTurnEndsNoTurn"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAMemberInAcceptingIsHeldByItsParentsArchitectWhateverItsCallerHandedOver"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_40","go",["TestAMemberInAcceptingIsHeldByItsParentsArchitectWhateverItsCallerHandedOver"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAMemberThatLeftAcceptingBeforeItsArchitectsSendIsToldByItsMerger"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_34","go",["TestAMemberThatLeftAcceptingBeforeItsArchitectsSendIsToldByItsMerger"]]
@@ -12657,8 +12657,9 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestABeforeMergeResultAtALinkedCommitIsReadThroughThatRepository"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestABeforeMergeResultAtALinkedCommitIsReadThroughThatRepository"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestABranchChecksResultAtALinkedPullRequestsMergeCommitIsComparedInThatRepository"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestABranchChecksResultAtALinkedPullRequestsMergeCommitIsComparedInThatRepository"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestABrowserEditCanStoreAVersionThatDispatchCannotRead"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestABrowserEditCanStoreAVersionThatDispatchCannotRead"]]
+//packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestACICheckABrowserGivesACheckHoldingAResultMakesItCIs"]	300	["//packages/envoy/internal/dispatch/api/tests/checks:checks_test","go",["TestResultAgainstACICheckHoldingAResultIsRecorded"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestACICheckNamePaddedWithSpacesIsRefusedOrReadAsTheRunItNames"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestACICheckNamePaddedWithSpacesIsRefusedOrReadAsTheRunItNames"]]
-//packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestACICheckOnACheckHoldingAResultIsRefused"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestACICheckOnACheckHoldingAResultIsRefused"]]
+//packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestACICheckOnACheckHoldingAResultIsWritten"]	300	["//packages/envoy/internal/dispatch/api/tests/checks:checks_test","go",["TestACICheckOnACheckHoldingAResultIsRefused"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestACIOKRunFromTheEvidenceEndOnDerivesNoResult"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestACIOKRunFromTheEvidenceEndOnDerivesNoResult"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestAChangeOfStatePublishesOneCheckStateChangedEvent"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAChangeOfStatePublishesOneCheckStateChangedEvent"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestACheckBlockServesItsSubjectAndProgram"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestACheckBlockServesItsSubjectAndProgram"]]
@@ -12942,7 +12943,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestReadOnlyBranchApplicationStoresNoAnswer"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestReadOnlyBranchApplicationStoresNoAnswer"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestRecordedResultAnswersTheTimeItWasStored"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestRecordedResultAnswersTheTimeItWasStored"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestRecordingAResultReadsThroughToAPullRequestDispatchHasNoEventFor"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestRecordingAResultReadsThroughToAPullRequestDispatchHasNoEventFor"]]
-//packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestResultAgainstACICheckHoldingAResultIsRecorded"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestResultAgainstACICheckHoldingAResultIsRecorded"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestResultAtACommitOfARepositoryTheIssueLinksAPullRequestIn"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestResultAtACommitOfARepositoryTheIssueLinksAPullRequestIn"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestResultAtACommitTheRepositoryDoesNotHoldIsRefused"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestResultAtACommitTheRepositoryDoesNotHoldIsRefused"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestResultAtACommitTheRepositoryHoldsIsStored"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestResultAtACommitTheRepositoryHoldsIsStored"]]

@@ -94,12 +94,12 @@ func TestLegacyRecipientEvidenceFollowsItsOwnDestination(t *testing.T) {
 			event := &batchEvent{
 				pendingEvent:   pendingEvent{marked: row.marked, destinations: row.recorded},
 				destinationsOf: []destination{dest},
-				outcome:        outcome{reached: append(slices.Clone(row.single), row.batch...), batched: row.batch},
+				outcome:        outcome{reached: append(slices.Clone(row.single), row.batch...), whileHeld: row.batch},
 			}
 			var want []eventRecipient
 			if row.want {
 				want = []eventRecipient{{
-					Kind: model.RecipientKindSession, Addressee: session, Reason: model.RecipientReasonFollower, Place: 1, Batched: row.batched,
+					Kind: model.RecipientKindSession, Addressee: session, Reason: model.RecipientReasonFollower, Place: 1, WhileHeld: row.batched,
 				}}
 			}
 			if got := (Deps{}).lookupPathRecipients(event); !slices.Equal(got, want) {
@@ -121,13 +121,13 @@ func TestTheRowsOfAnEventWithManyRecipientsDoNotHoldUpItsBatch(t *testing.T) {
 		event.destinationsOf = append(event.destinationsOf, destination{subject: subject, reason: model.RecipientReasonCredit})
 		event.outcome.reached = append(event.outcome.reached, subject)
 	}
-	event.outcome.batched = slices.Clone(event.outcome.reached)
+	event.outcome.whileHeld = slices.Clone(event.outcome.reached)
 	started := time.Now()
 	rows := (Deps{}).lookupPathRecipients(event)
 	if took := time.Since(started); took > limit {
 		t.Errorf("the rows of %d sessions took %s, want at most %s", sessions, took, limit)
 	}
-	if len(rows) != sessions || slices.ContainsFunc(rows, func(row eventRecipient) bool { return !row.Batched }) {
+	if len(rows) != sessions || slices.ContainsFunc(rows, func(row eventRecipient) bool { return !row.WhileHeld }) {
 		t.Errorf("%d rows, want %d, each reached by the batch alone", len(rows), sessions)
 	}
 }
