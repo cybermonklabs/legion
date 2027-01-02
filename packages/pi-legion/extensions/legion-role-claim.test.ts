@@ -80,7 +80,7 @@ beforeAll(async () => {
   envoyExtension = envoyEntry.default;
   resetNatsConnectForTests = envoyEntry.resetNatsConnectForTests;
   envoyEntry.setNatsConnectForTests(natsStandInConnect);
-  const legionEntry = await import("./legion.ts?legion-entry");
+  const legionEntry = await import("./legion");
   legionExtension = legionEntry.default;
   legionEntry.setLegionCapabilityHostForTests(() => ({
     discoverAgents: async () => ({ agents: [] }),
