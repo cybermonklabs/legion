@@ -2,6 +2,7 @@ import type { IssueDetails } from "@legion/contracts";
 import { PaletteScope, TextButton } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { apiErrorMessage } from "../../api/client";
+import { ACTION_BOUND_MS } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { ClaimChip } from "../../components/list/holder";
 import { useFocusHandOff, useRetryHandOff } from "../../hooks/useFocusHandOff";
@@ -9,7 +10,6 @@ import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { pageQuietText } from "../../theme/shell-classes";
 import { endedWithoutVerdict, writeFailure } from "../writes/keyed-write";
 import { useRefusalOfSubject } from "../writes/useKeyedWrite";
-import { openEndingBound } from "../writes/write-store";
 import { DetailsErrorLine, useSaidFailure } from "./details-error";
 import { pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
@@ -114,6 +114,10 @@ export function IssueClaimControl({
       )}
     </div>
   );
+}
+
+function openEndingBound(endedAt: number = Date.now()): number {
+  return endedAt + ACTION_BOUND_MS;
 }
 
 function releaseFailedLine(reason: string): string {
