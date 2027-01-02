@@ -287,7 +287,7 @@ func TestATaskOfAPlansRoleFollowsWhatTheLauncherOfItsPodCanRun(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := m.StartTaskProcess(t.Context(), "", supervise.EndsWithIssue, nil); err != nil {
+				if err := m.StartTaskProcess(t.Context(), "", false, supervise.EndsWithIssue, nil); err != nil {
 					t.Fatal(err)
 				}
 				p.sayReady(worker, m)
