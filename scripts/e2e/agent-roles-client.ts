@@ -380,8 +380,37 @@ function lineOf(notice: Notice): Json {
   }
 }
 
+async function say(role: string, text: string): Promise<Json> {
+  const until = Date.now() + 1_800_000;
+  for (;;) {
+    const agent = await Agent.join(role);
+    const { log, last } = await agent.attach(true);
+    const message = crypto.randomUUID();
+    const answered = agent.ask("session/prompt", {
+      sessionId: agent.session,
+      prompt: [{ type: "text", text }],
+      _meta: { [`${space}/deliveryId`]: message },
+    });
+    const end: { over: boolean; refused?: Json } = { over: false };
+    void answered.then(({ error }) => {
+      end.refused = error;
+      end.over = true;
+    });
+    const there = () =>
+      agent.live.map(lineOf).some((line) => line.kind === "user" && line.message === message);
+    while (!end.over && !there()) await Bun.sleep(200);
+    if (!end.refused) return { message, log, from: last };
+    const busy = (end.refused.data as Json | undefined)?.reason === "session_busy";
+    if (!busy || Date.now() > until)
+      throw new Error(`the agent refused the message: ${JSON.stringify(end.refused)}`);
+    agent.end();
+    await Bun.sleep(5_000);
+  }
+}
+
 async function call(verb: string, role: string, rest: string[]): Promise<unknown> {
   if (verb === "lines") return linesOf((await Bun.stdin.json()) as Notice[]);
+  if (verb === "say") return await say(role, rest[0]);
   if (verb === "roles") {
     const roles: Json = {};
     for (const each of readdirSync(homes)) {
@@ -405,26 +434,6 @@ async function call(verb: string, role: string, rest: string[]): Promise<unknown
       const { log, first, last } = await agent.attach(false);
       const lines = linesOf(await agent.history(first, last));
       return { program, session: agent.session, log, lines };
-    }
-    case "say": {
-      const { log, last } = await agent.attach(true);
-      const message = crypto.randomUUID();
-      const answered = agent.ask("session/prompt", {
-        sessionId: agent.session,
-        prompt: [{ type: "text", text: rest[0] }],
-        _meta: { [`${space}/deliveryId`]: message },
-      });
-      let refused: Json | undefined;
-      let over = false;
-      void answered.then(({ error }) => {
-        refused = error;
-        over = true;
-      });
-      const there = () =>
-        agent.live.map(lineOf).some((line) => line.kind === "user" && line.message === message);
-      while (!over && !there()) await Bun.sleep(200);
-      if (refused) throw new Error(`the agent refused the message: ${JSON.stringify(refused)}`);
-      return { message, log, from: last };
     }
     case "ask": {
       await agent.attach(true);
