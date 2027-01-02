@@ -2063,6 +2063,10 @@ test.each([
   async (_, artifacts) => {
     const { getIssue, restore } = stubIssueApi();
     getIssue.mockResolvedValue({ ...issue, artifacts });
+    const getReferences = spyOn(api, "getReferences").mockResolvedValue({
+      edges: [],
+      node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue" }),
+    });
     const { unmount } = renderDetails(undefined, OPEN_DRAWER);
 
     try {
@@ -2070,6 +2074,7 @@ test.each([
       expect(files.map((file) => file.textContent?.match(/v\d+$/)?.[0])).toEqual(["v2", undefined]);
     } finally {
       unmount();
+      getReferences.mockRestore();
       restore();
     }
   }

@@ -312,7 +312,7 @@ describe("the item table", () => {
       })),
     };
     const newest = VERIFICATION?.versions?.at(-1)?.created_at;
-    expect(newest).toBeDefined();
+    if (newest === undefined) throw new Error("the captured Verification document has no version");
     expect(
       [ISSUE, told].map((issue) => waitingItems({ ...NOTHING, issue }).map(({ at }) => at))
     ).toEqual([[newest], [newest]]);
