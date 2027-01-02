@@ -773,7 +773,6 @@ go_library(
         "//packages/envoy/poolguard",
         "//packages/envoy/presence",
         "//packages/envoy/relaywire",
-        "//packages/envoy/roleresolution",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testwait",

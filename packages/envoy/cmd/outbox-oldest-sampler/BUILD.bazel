@@ -11,12 +11,11 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/envoybus",
-        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/workflowstore",
-        "//packages/envoy/roleresolution",
+        "//packages/envoy/natsgrant",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
@@ -41,6 +40,7 @@ go_test(
     deps = [
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/envoybus/roleservicetest",
+        "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
@@ -48,9 +48,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/roleresolution",
         "//packages/envoy/testnatsstream",
         "@com_github_jackc_pgx_v5//pgxpool",
-        "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

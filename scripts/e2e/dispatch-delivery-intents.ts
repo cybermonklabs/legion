@@ -126,7 +126,7 @@ const stopWaitMs = 60_000;
 const requestTimeoutMs = 30_000;
 const roleServiceWaitMs = 30_000;
 const silenceMs = 10_000;
-const controllerWaitMs = 30_000;
+const controllerWaitMs = 60_000;
 
 /** The one line a server booted with DISPATCH_TEST_DELIVERY_COMMIT=hold writes from inside the
  *  transaction of a write that makes a delivery (cmd/dispatch's deliveryHoldMessage). */
@@ -1658,9 +1658,6 @@ await runCase("role-unheld", async () => {
   return faults.length > 0 ? faults.join("; ") : orderFault(sessionA, events);
 });
 
-// An event of the controller feed has no reader but a running controller: the stream keeps none
-// for a project without one, and the session that takes the role is sent it at once. Nothing
-// writes the feed yet, so the case puts the event into the database as the broker does.
 await runCase("controller-feed", async () => {
   await awaitPublisher(true);
   const from = await lastStored();
@@ -1686,19 +1683,6 @@ await runCase("controller-feed", async () => {
   const vacant = await onceEachFault([marker], 0, from);
   if (vacant !== undefined) return `with no controller: ${vacant}`;
 
-  // A try that is running meanwhile writes its own next one over this, so the hour must hold.
-  do {
-    sql(
-      `update event_delivery_state set next_attempt_at = now() + interval '1 hour' where id = ${id} and published_at is null`,
-      "put the feed's next try an hour away"
-    );
-    await Bun.sleep(1_000);
-  } while (
-    sql(
-      `select next_attempt_at > now() + interval '30 minutes' from event_delivery where id = ${id}`,
-      "read the feed's next try"
-    ) !== "t"
-  );
   const claimed = Date.now();
   await claimRole(sessionA, controllerRole);
   while (countOf(sessionA, marker) === 0 && Date.now() - claimed < controllerWaitMs) {

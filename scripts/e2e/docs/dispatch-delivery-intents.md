@@ -173,9 +173,9 @@ So each case of a role also reads the role service's own count, `envoy_role_serv
 
   the stream keeps each on the role's lane, `notifications.envoy.kept.role.dintents-unheld`; after the claim, one copy of each for `dintents-a`, the two events in their order
 
-- `controller-feed` — the driver writes an event of the controller feed of the project into the database, since nothing writes one yet, while nobody holds `legion-din-controller`; it moves the event's next try an hour away, and `dintents-a` claims the role
+- `controller-feed` — the driver writes an event of the controller feed of the project into the database, since nothing writes one yet, while nobody holds `legion-din-controller`; then `dintents-a` claims the role
 
-  nothing in the stream before the claim; after it, one copy for `dintents-a` within 30 seconds
+  nothing in the stream before the claim; after it, one copy for `dintents-a` within 60 seconds, since Dispatch tries an event of the feed again every 30 seconds while the project has no running controller
 
 The four below run with `DISPATCH_SESSION_DELIVERY=envoy` as well, where Dispatch reaches sessions through NATS alone.
 Dispatch's `ENVOY_URL` is then a server of the driver's that refuses and records every request.

@@ -9,7 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/envoybus"
+		"github.com/sjawhar/envoy/clock"
+"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/listenerwire"
 )
