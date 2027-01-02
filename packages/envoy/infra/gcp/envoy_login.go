@@ -231,7 +231,7 @@ func NewEnvoyLogin(ctx *pulumi.Context, name string, args *EnvoyLoginArgs, opts 
 	if err := ctx.RegisterComponentResource(envoyLoginType, name, comp, opts...); err != nil {
 		return nil, err
 	}
-	if warning := s.CutWarning(slices.Collect(maps.Keys(args.Settings))); warning != "" {
+	if warning := s.CutWarning(slices.Collect(maps.Keys(args.Settings)), args.NativeNatsUrls != nil); warning != "" {
 		if err := ctx.Log.Warn(warning, &pulumi.LogArgs{Resource: comp}); err != nil {
 			return nil, err
 		}
