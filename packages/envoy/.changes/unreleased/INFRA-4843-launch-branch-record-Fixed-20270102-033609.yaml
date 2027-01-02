@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A task launch's confirmation can name the branch that the daemon's brief gives the task
+  (`branch` in the binding), once the daemon has recorded it. Dispatch keeps the first branch that a
+  confirmation names for a launch (the new column `workflow_run_launches.branch`), and refuses a
+  branch that is no branch of the issue with `RUN_REPORT_INPUT`. A report that names no pull request
+  takes the pull request of that branch: a branch that the daemon named for a launch of the task
+  comes before the order of the launches (`report.TaskBranches`). Before, where the answer to a
+  launch's confirmation was lost and the daemon started another launch first, a rename could make
+  Dispatch read another branch than the one the task works on.
+time: 2027-01-02T03:36:09Z
+custom:
+    Issue: INFRA-4843

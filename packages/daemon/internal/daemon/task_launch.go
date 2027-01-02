@@ -1580,6 +1580,13 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	var confirmed report.Confirmation
 	if err == nil {
+		// Each confirmation names the branch that the daemon recorded for the launch in an earlier pass,
+		// so Dispatch holds it before the agent can report (report.Binding.Branch).
+		held, readErr := w.bootStore.TaskLaunchBranch(ctx, launch)
+		if readErr != nil {
+			return readErr
+		}
+		binding.Branch = issueLaunchBranch(launch.Issue, held)
 		confirmed, err = confirmTaskLaunch(ctx, client, launch.TaskLaunch, binding)
 	}
 	if err != nil {
@@ -1647,23 +1654,34 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		byCommand = supervise.TaskByCommand(serving, way.program != "", processByCommand)
 	}
 	noDelivery = byCommand
-	branch, err := w.taskLaunchBranch(ctx, snapshot, attempt, launch, *confirmed.Placement)
+	branch, held, err := w.taskLaunchBranch(ctx, snapshot, attempt, launch, *confirmed.Placement)
 	if err != nil {
 		return err
 	}
+	// The launch's later confirmations name the branch that it holds now: the one that binds the
+	// text, and the one before its process is bound. An agent that attaches to its process gets its
+	// brief with no later confirmation, so a branch recorded in this pass is named in one more.
+	named := binding.Branch == held
+	binding.Branch = held
 	text, err := renderTaskLaunchBrief(snapshot, attempt, launch, confirmed,
 		taskTextOptions{CommentReviews: sup.deps.CommentReviews, TaskByCommand: byCommand, Branch: branch,
 			RoleType: cmp.Or(reuseRoleType, c.SessionRun.RoleType)})
 	if err != nil {
 		return err
 	}
-	if byCommand {
-		bound, err := w.bindTaskText(ctx, client, launch, binding, snapshot, confirmed, text)
+	if byCommand || attachToProcess && !named {
+		what, bound := "bind task text for", report.Confirmation{}
+		if byCommand {
+			bound, err = w.bindTaskText(ctx, client, launch, binding, snapshot, confirmed, text)
+		} else {
+			what = "name the branch of"
+			bound, err = client.ConfirmTaskLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch, binding)
+		}
 		if taskCustodyRefusal(err) {
 			w.custodyRefusals.note(w.log, launch.TaskLaunch, err)
 			var refused *dispatch.Error
 			if errors.As(err, &refused) && refused.Status == http.StatusConflict {
-				return errors.Join(fmt.Errorf("bind task text for %s attempt %s launch %d: %w", launch.Issue, launch.Attempt, launch.Launch, err),
+				return errors.Join(fmt.Errorf("%s %s attempt %s launch %d: %w", what, launch.Issue, launch.Attempt, launch.Launch, err),
 					w.custodyRefusals.refused(ctx, worker, launch, err))
 			}
 			return w.settleRefusedLaunch(ctx, client, issue, snapshot.Revision, slot, launch, err)
@@ -1674,8 +1692,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if bound.Placement == nil || *bound.Placement != *confirmed.Placement {
 			return store.ErrTaskCustodyChanged
 		}
-		confirmed = bound
-		text = bound.TaskText.Text
+		if byCommand {
+			confirmed = bound
+			text = bound.TaskText.Text
+		}
 	}
 	delivery := supervise.RequestDeliver{Claim: worker, ID: launch.BindingID, Task: text, PlanTask: slot.Key,
 		TaskLaunch: &launch.TaskLaunch, TaskLaunchProof: launch.TaskLaunchProof}

@@ -243,6 +243,18 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 	return confirmation, err
 }
 
+// RecordTaskLaunchBranch keeps branch as the branch that the daemon named for launch number of attempt
+// (AttemptLaunch.Branch). The first branch that a confirmation names stands, as in the daemon's own
+// record, so a confirmation sent again does not move it. An empty branch writes nothing.
+func (w *TaskWorkflow) RecordTaskLaunchBranch(ctx context.Context, tx pgx.Tx, attempt string, number int64, branch string) error {
+	if branch == "" {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `update workflow_run_launches set branch = $4
+		where issue_key = $1 and run_id = $2::uuid and launch = $3 and branch is null`, w.Issue, attempt, number, branch)
+	return err
+}
+
 func (w *TaskWorkflow) RecordTaskRoleType(ctx context.Context, tx pgx.Tx, attempt *TaskAttempt, launch int64, roleType string) error {
 	recorded := w.byAttempt[attempt.ID].launchRoleTypes[launch]
 	if roleType == "" || recorded == roleType {

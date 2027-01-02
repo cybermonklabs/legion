@@ -185,7 +185,8 @@ var branchPullsQuery = `
 // binds, and BranchPullChoices names them. ResultPullRequest then answers it, so the tester that
 // attests the work and the work's merger read that pull request as they read a named one. Dispatch
 // binds it each time it reads the workflow, so a pull request that it records after the report
-// binds at the next read. The task's branch is the one the daemon gives the task (branchPullPlaces). A pull request of another task's branch at the same commit never binds: a
+// binds at the next read. The task's branch is the one the daemon gives the task
+// (branchPullPlaces). A pull request of another task's branch at the same commit never binds: a
 // revision-only tester still takes pull authority only from the work it attests.
 func (w *TaskWorkflow) bindBranchPulls(ctx context.Context, q store.Queryer, attempts []*TaskAttempt) error {
 	subjects := slices.DeleteFunc(slices.Clone(attempts), func(a *TaskAttempt) bool { return !w.branchPullSubject(a) })
@@ -357,14 +358,15 @@ func (w *TaskWorkflow) branchPullRepository(a *TaskAttempt) (string, int64) {
 // branchPullPlaces names where the pull request of a's report can stand, as the daemon chooses a
 // task's branch (packages/daemon/internal/taskbranch.Choose) from what Dispatch holds. A branch of
 // the issue (report.IsIssueBranch) that the reporting launch was placed on is the task's branch
-// alone. Else it is the branch that the launches of the issue's tasks, in the order they started,
-// give a's task in its plan (report.TaskBranches): the one that the task's first launch got, which
-// a rename, a later launch and a task added later do not move. A launch started when Dispatch
-// confirmed it (ConfirmedAt), as an attempt can be taken long before its first launch; a launch
-// with no time, confirmed before Dispatch kept one or brought by an import, came before each launch
-// with one, in the order of the attempts. And a pull request that an earlier attempt of the task in
-// its plan reported can hold the work, as the daemon places a later attempt on the newest one still
-// open.
+// alone. Else it is the branch that the launches of the issue's tasks give a's task in its plan
+// (report.TaskBranches): the first branch that the daemon named for a launch of the task
+// (AttemptLaunch.Branch), or else, in the order the launches started, the one that the task's first
+// launch got, which a rename, a later launch and a task added later do not move. A launch started
+// when Dispatch confirmed it (ConfirmedAt), as an attempt can be taken long before its first launch;
+// a launch with no time, confirmed before Dispatch kept one or brought by an import, came before each
+// launch with one, in the order of the attempts. And a pull request that an earlier attempt of the
+// task in its plan reported can hold the work, as the daemon places a later attempt on the newest one
+// still open.
 func (w *TaskWorkflow) branchPullPlaces(a *TaskAttempt, repository string, generations map[string]int64) (branches []string, pulls []int) {
 	if placement := reportPlacement(a); placement != nil && report.IsIssueBranch(w.Issue, placement.PlaceKey) {
 		return []string{placement.PlaceKey}, nil
@@ -385,7 +387,7 @@ func (w *TaskWorkflow) branchPullPlaces(a *TaskAttempt, repository string, gener
 		}
 		for _, launch := range other.Launches {
 			start := report.TaskBranchStart{TaskKey: other.TaskKey, Plan: other.PlanID, ID: cmp.Or(other.Definition.ID, other.Task),
-				Generation: generations[other.PlanID], Produces: PlanTask(other.Definition).ProducesWork()}
+				Generation: generations[other.PlanID], Produces: PlanTask(other.Definition).ProducesWork(), Branch: launch.Branch}
 			if placement := launch.Placement; placement != nil {
 				start.Place, start.PullRequest = placement.PlaceKey, placement.PullRequest > 0
 			}

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The daemon names to Dispatch the branch that a task's brief gives it, in the launch's
+  confirmations after it records that branch: the one that saves the task text, the one before its
+  process is bound, and one more for an agent that attaches to its process. A confirmation sent
+  again names the branch that the daemon recorded in an earlier pass. So Dispatch reads the branch
+  that the task works on also where the answer to another launch's confirmation was lost and the
+  daemon started that launch later.
+time: 2027-01-02T03:36:09Z
+custom:
+    Issue: INFRA-4843

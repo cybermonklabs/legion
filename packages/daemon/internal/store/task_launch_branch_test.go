@@ -78,11 +78,11 @@ func TestALaunchFromBeforeTheUpgradeIsMarkedAndTheFirstRecordedBranchStands(t *t
 			t.Errorf("task %s reads %+v, want no branch and ran before the upgrade = %t", tc.saved.Task, got, tc.before)
 		}
 	}
-	if err := st.RecordTaskLaunchBranch(ctx, after, "legion/LEGION-209.after"); err != nil {
-		t.Fatal(err)
+	if held, err := st.RecordTaskLaunchBranch(ctx, after, "legion/LEGION-209.after"); err != nil || held != "legion/LEGION-209.after" {
+		t.Fatalf("the first record answers %q, %v, want legion/LEGION-209.after", held, err)
 	}
-	if err := st.RecordTaskLaunchBranch(ctx, after, "legion/LEGION-209.renamed"); err != nil {
-		t.Fatal(err)
+	if held, err := st.RecordTaskLaunchBranch(ctx, after, "legion/LEGION-209.renamed"); err != nil || held != "legion/LEGION-209.after" {
+		t.Fatalf("the second record answers %q, %v, want the first branch legion/LEGION-209.after", held, err)
 	}
 	if err := st.RecordTaskSession(ctx, after, worker.Session); err != nil {
 		t.Fatal(err)
@@ -90,8 +90,11 @@ func TestALaunchFromBeforeTheUpgradeIsMarkedAndTheFirstRecordedBranchStands(t *t
 	if got := read(after); got.Branch == nil || *got.Branch != "legion/LEGION-209.after" || got.RanBefore {
 		t.Errorf("after two records and its session the launch reads %+v, want the first branch legion/LEGION-209.after", got)
 	}
-	if err := st.RecordTaskLaunchBranch(ctx, ran, "legion/LEGION-209.ran"); err != nil {
-		t.Fatal(err)
+	if held, err := st.TaskLaunchBranch(ctx, after); err != nil || held != "legion/LEGION-209.after" {
+		t.Errorf("the launch's own read answers %q, %v, want legion/LEGION-209.after", held, err)
+	}
+	if held, err := st.RecordTaskLaunchBranch(ctx, ran, "legion/LEGION-209.ran"); err != nil || held != "" {
+		t.Fatalf("the record of the launch that ran before the upgrade answers %q, %v, want no branch", held, err)
 	}
 	if got := read(ran); got.Branch != nil || !got.RanBefore {
 		t.Errorf("the launch that ran before the upgrade reads %+v after a record, want no branch and the mark kept", got)

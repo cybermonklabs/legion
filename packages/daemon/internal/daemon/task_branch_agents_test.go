@@ -105,16 +105,16 @@ func TestTaskBranchUsesTheAttemptAttestationAssignment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	choice, err := run.w.taskLaunchBranch(ctx, run.snapshot, attempt, launch, run.placement)
-	if err != nil || choice != nil {
-		t.Fatalf("recorded attester overruled by latest producer definition: branch %+v, error %v", choice, err)
+	choice, held, err := run.w.taskLaunchBranch(ctx, run.snapshot, attempt, launch, run.placement)
+	if err != nil || choice != nil || held != "" {
+		t.Fatalf("recorded attester overruled by latest producer definition: branch %+v, held %q, error %v", choice, held, err)
 	}
 
 	run.snapshot.Plan.Tasks[0].Attests = []string{"work"}
 	attempt.Definition.Attests = nil
-	choice, err = run.w.taskLaunchBranch(ctx, run.snapshot, attempt, launch, run.placement)
-	if err != nil || choice == nil || choice.Branch != "legion/LEGION-209.check" {
-		t.Fatalf("recorded producer overruled by latest attester definition: branch %+v, error %v", choice, err)
+	choice, held, err = run.w.taskLaunchBranch(ctx, run.snapshot, attempt, launch, run.placement)
+	if err != nil || choice == nil || choice.Branch != "legion/LEGION-209.check" || held != "legion/LEGION-209.check" {
+		t.Fatalf("recorded producer overruled by latest attester definition: branch %+v, held %q, error %v", choice, held, err)
 	}
 }
 

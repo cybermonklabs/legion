@@ -63,6 +63,10 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 		input.AgentKey != "" && !contracts.StepAgentTextHolds(input.AgentKey) {
 		return nil, core.Errorf(apicode.RunReportInput, "the task launch has an invalid session, agent, or legacy start ordinal")
 	}
+	if input.Branch != "" && !report.IsIssueBranch(write.Issue, input.Branch) {
+		return nil, core.Errorf(apicode.RunReportInput, "the task launch names the branch %q, which is no branch of %s (legion/%s or legion/%s.<task>)",
+			input.Branch, write.Issue, write.Issue, write.Issue)
+	}
 	turn, err := workflow.LaunchTurn(ctx, write.tx, a, number)
 	if err != nil {
 		return nil, err
@@ -149,6 +153,9 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 	}
 	if err := workflow.RecordTaskRoleType(ctx, write.tx, a, number, input.RoleType); err != nil {
 		return nil, legionkit.TaskWriteError(err)
+	}
+	if err := workflow.RecordTaskLaunchBranch(ctx, write.tx, a.ID, number, input.Branch); err != nil {
+		return nil, err
 	}
 	if comparison := confirmation.ReviewComparison; comparison != nil && comparison.PreviousReceipt != "" {
 		receipt, err := workflowstore.ReadRunReport(ctx, write.tx, workflow.Issue, a.Previous, comparison.PreviousReceipt)

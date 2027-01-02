@@ -6,6 +6,10 @@
     "binding_id": {
       "type": "string"
     },
+    "branch": {
+      "description": "For a task that pushes work: the branch that the daemon's brief names for the launch, a branch of the issue. Dispatch keeps the first branch that a confirmation names for a launch, and reads the task's branch from it before the order of the launches.",
+      "type": "string"
+    },
     "pull_request": {
       "type": "integer"
     },

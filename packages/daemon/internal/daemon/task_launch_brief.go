@@ -60,17 +60,31 @@ type taskTextOptions struct {
 	Branch         *taskbranch.Choice
 }
 
+// taskLaunchBranch chooses the branch of the launch's brief (taskbranch.Choose) and records it. It
+// answers the choice, nil for a task that pushes no work, and the branch that the launch holds after
+// the record, which Dispatch is to get in the launch's next confirmation (report.Binding.Branch):
+// empty where the launch holds none that is a branch of the issue.
 func (w *workflowRuntime) taskLaunchBranch(ctx context.Context, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt,
-	launch store.SavedTaskLaunch, placement report.Placement) (*taskbranch.Choice, error) {
+	launch store.SavedTaskLaunch, placement report.Placement) (*taskbranch.Choice, string, error) {
 	if !taskbranch.ProducesWork(taskLaunchDefinition(snapshot, attempt)) {
-		return nil, nil
+		return nil, "", nil
 	}
 	launches, err := w.bootStore.TaskLaunchBranches(ctx, launch.Issue)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	chosen := taskbranch.Choose(snapshot, attempt, placement, launches)
-	return &chosen, w.bootStore.RecordTaskLaunchBranch(ctx, launch, chosen.Branch)
+	held, err := w.bootStore.RecordTaskLaunchBranch(ctx, launch, chosen.Branch)
+	return &chosen, issueLaunchBranch(launch.Issue, held), err
+}
+
+// issueLaunchBranch is branch where it is a branch of issue (report.IsIssueBranch), which Dispatch
+// takes in a launch's confirmation, and else empty.
+func issueLaunchBranch(issue, branch string) string {
+	if !report.IsIssueBranch(issue, branch) {
+		return ""
+	}
+	return branch
 }
 
 func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch, confirmed report.Confirmation, options taskTextOptions) (string, error) {

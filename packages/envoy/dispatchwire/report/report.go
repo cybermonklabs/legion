@@ -518,11 +518,16 @@ type TaskBranchOwner struct {
 
 // TaskBranches names the branch of each task of issue from its launches, in the order they
 // started, as the daemon names it. A task that a launch was placed on a branch of the issue
-// (IsIssueBranch) keeps that branch. Else the first launch of the task in its plan that pushes work
-// on no assigned pull request gives it the branch of its id at that launch (TaskBranch), or the
-// branch of its key where another task already holds that branch, as after a rename gave a new task
-// the old task's id. So a rename, a later launch and a task added later move no task to another
-// branch. A task that pushes no work, such as a tester, holds no branch but one it was placed on.
+// (IsIssueBranch) keeps that branch. Else a task keeps the first branch that the daemon named for a
+// launch of it (TaskBranchStart.Branch), as the daemon names the branch that it recorded first for a
+// task. Else the first launch of the task in its plan that pushes work on no assigned pull request
+// gives it the branch of its id at that launch (TaskBranch), or the branch of its key where another
+// task already holds that branch, as after a rename gave a new task the old task's id. So a rename, a
+// later launch and a task added later move no task to another branch. The branches that the daemon
+// named come before that order, as the order can be other than the daemon's: the answer to a launch's
+// confirmation can be lost, and the daemon then starts another launch before it names a branch for
+// the first one. A task that pushes no work, such as a tester, holds no branch but one it was placed
+// on.
 func TaskBranches(issue string, starts []TaskBranchStart) map[TaskBranchOwner]string {
 	branches := make(map[TaskBranchOwner]string)
 	held := make(map[string]string)
@@ -536,6 +541,12 @@ func TaskBranches(issue string, starts []TaskBranchStart) map[TaskBranchOwner]st
 		owner := TaskBranchOwner{start.TaskKey, start.Plan}
 		if _, named := branches[owner]; !named && IsIssueBranch(issue, start.Place) {
 			hold(owner, start.Place)
+		}
+	}
+	for _, start := range starts {
+		owner := TaskBranchOwner{start.TaskKey, start.Plan}
+		if _, named := branches[owner]; !named && start.Branch != "" {
+			hold(owner, start.Branch)
 		}
 	}
 	for _, start := range starts {
