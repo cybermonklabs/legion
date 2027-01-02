@@ -1232,7 +1232,7 @@ describe("executeDispatchTool", () => {
     };
 
     for (const [field, testCase] of Object.entries(cases) as Array<[Field, ArgumentCase]>) {
-      let request: { body: Record<string, unknown>; path: string } | undefined;
+      let request: { body: Record<string, unknown> } | undefined;
       const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const target = new URL(String(url));
         if (target.pathname === "/api/v2/issues/DSP-41") {
