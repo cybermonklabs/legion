@@ -71,11 +71,11 @@ fake-expect socket expect.json
 {"code":"invalid","error":"notifications.role.example-lead is not a topic this session may follow: its mail goes to the role's holder"}
 -- expect.json --
 [
-  {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{}},
-  {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{"topics":["notifications.team.a"]}},
-  {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{"topics":["notifications.team.own"]}},
-  {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.team.a"]}},
-  {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.team.a"]}},
-  {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.team.a"]}},
-  {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.role.example-lead"]}}
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{"topics":["notifications.team.a"]}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{"topics":["notifications.team.own"]}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.team.a"]}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.team.a"]}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.team.a"]}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.role.example-lead"]}}
 ]

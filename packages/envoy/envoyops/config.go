@@ -106,10 +106,14 @@ func ViewConfigChecked(ctx context.Context, config Config, checks ConfigChecks) 
 	if s.BearerSource != "" {
 		bearer = "bearer"
 	}
+	shown := ""
+	if listener := s.Listener(); listener != nil {
+		shown = listener.Redacted()
+	}
 	view := ConfigView{
 		Path:    s.Path,
 		Enabled: s.Enabled,
-		URL:     optional(s.URL),
+		URL:     optional(shown),
 		Bearer:  bearer,
 		Seed:    s.SeedKind,
 		Session: sessionView(agentsession.Detect(config.Lookup, config.Ancestry)),
@@ -235,6 +239,13 @@ func CheckConfig(config Config) (ConfigCheck, error) {
 		return ConfigCheck{}, settingsError(err)
 	case !s.FileFound:
 		return ConfigCheck{Path: s.Path, Passed: true, Reasons: []string{"no file at " + s.Path + ", so Envoy reads no settings from it"}}, nil
+	}
+	if len(s.Ignored) > 0 {
+		check := ConfigCheck{Path: s.Path, Reasons: []string{}}
+		for _, problem := range s.Ignored {
+			check.Reasons = append(check.Reasons, problem.String())
+		}
+		return check, nil
 	}
 	return ConfigCheck{Path: s.Path, Passed: true, Reasons: []string{}}, nil
 }

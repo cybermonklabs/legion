@@ -108,7 +108,7 @@ func TestACallCancelledAfterItsBytesWentOutIsCancelledAndNotSentAgain(t *testing
 				wantCancelled(t, err, context.Canceled, listenerclient.AppliedNo)
 				return
 			}
-			e := wantCancelled(t, err, context.Canceled, listenerclient.AppliedAnswerLost)
+			e := wantCancelled(t, err, context.Canceled, listenerclient.AppliedUnknown)
 			if !tc.keyed {
 				return
 			}
@@ -170,9 +170,9 @@ func TestACallCancelledWhileItReadsTheAnswerIsCancelledAndNotSentAgain(t *testin
 	}
 }
 
-// A cancel while the body of a refusal or a failure (a status outside 2xx) is read gives the same
-// error as a cancel while a 2xx body is read: CANCELLED, with the status of the answer whose body
-// was cut and the same Applied, never the code or the retry of the cut problem body.
+// A cancel while the body of a refusal or a failure (a status outside 2xx) is read gives CANCELLED
+// with the status of the answer whose body was cut, never the code or the retry of the cut problem
+// body. The status decides Applied: a refusal applied nothing, and a write's 503 may have landed.
 func TestACallCancelledWhileItReadsAProblemAnswerIsCancelledAndNotSentAgain(t *testing.T) {
 	t.Parallel()
 	problem := `{"error":"the listener refuses this call for the test","code":"REFUSED_FOR_TEST","expected":["session_id"]}`
@@ -189,9 +189,9 @@ func TestACallCancelledWhileItReadsAProblemAnswerIsCancelledAndNotSentAgain(t *t
 				c := newCaller(t, listenerclient.Options{BaseURL: f.URL(), Bearer: "token", Transport: cancelAfterHeaders{base: base, cancel: cancel}})
 				err := tc.call(ctx, c)
 				requests := f.Requests()
-				applied := listenerclient.AppliedAnswerLost
-				if tc.method == http.MethodGet {
-					applied = listenerclient.AppliedNo
+				applied := listenerclient.AppliedNo
+				if status == http.StatusServiceUnavailable && tc.method != http.MethodGet {
+					applied = listenerclient.AppliedUnknown
 				}
 				e := wantCancelled(t, err, context.Canceled, applied)
 				if len(requests) != 1 || e.Status != status {
@@ -200,7 +200,7 @@ func TestACallCancelledWhileItReadsAProblemAnswerIsCancelledAndNotSentAgain(t *t
 				if len(e.Expected) != 0 {
 					t.Errorf("expected fields %q; a cut problem body names none", e.Expected)
 				}
-				if !tc.keyed {
+				if !tc.keyed || applied == listenerclient.AppliedNo {
 					return
 				}
 				var sent struct {

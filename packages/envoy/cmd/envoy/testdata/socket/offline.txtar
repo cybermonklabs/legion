@@ -48,8 +48,8 @@ broker-trades none
 {"code":"not_connected","error":"Envoy does not answer"}
 -- expect.json --
 [
-  {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.team.example"]}},
-  {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{"topics":["notifications.team.example"]}},
-  {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{}},
-  {"method":"GET","path":"/session"}, {"method":"POST","path":"/role","body":{"role":"example-lead"}}
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.team.example"]}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{"topics":["notifications.team.example"]}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/role","body":{"role":"example-lead"}}
 ]

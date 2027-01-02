@@ -10,11 +10,14 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// RoleLookup carries either the role's live holder or the listener's no-holder answer.
+// RoleLookup carries either the role's live holder or the listener's no-holder answer, with the
+// answer's HTTP status and its X-Request-Id.
 type RoleLookup struct {
-	Holder   *listenerwire.RoleHolder
-	NoHolder *listenerwire.RoleRefusal
-	Raw      []byte
+	Holder    *listenerwire.RoleHolder
+	NoHolder  *listenerwire.RoleRefusal
+	Raw       []byte
+	Status    int
+	RequestID string
 }
 
 // Role reads a role, treating a 404 with a role refusal as a successful lookup.
@@ -23,7 +26,7 @@ func (c *Caller) Role(ctx context.Context, role string) (RoleLookup, error) {
 	if fault != nil {
 		var refusal listenerwire.RoleRefusal
 		if result.Status == http.StatusNotFound && json.Unmarshal(result.Raw, &refusal) == nil && refusal.Reason != "" {
-			return RoleLookup{NoHolder: &refusal, Raw: result.Raw}, nil
+			return RoleLookup{NoHolder: &refusal, Raw: result.Raw, Status: result.Status, RequestID: c.redact(requestID(result.Headers))}, nil
 		}
 		return RoleLookup{}, fault
 	}
@@ -31,7 +34,7 @@ func (c *Caller) Role(ctx context.Context, role string) (RoleLookup, error) {
 	if json.Unmarshal(result.Raw, &holder) != nil || holder.Holder == "" {
 		return RoleLookup{}, localError("INVALID_ANSWER", "the listener returned an unreadable role answer")
 	}
-	return RoleLookup{Holder: &holder, Raw: result.Raw}, nil
+	return RoleLookup{Holder: &holder, Raw: result.Raw, Status: result.Status, RequestID: c.redact(requestID(result.Headers))}, nil
 }
 
 // Sessions reads GET /v1/sessions with the selectors. With a Limit, the answer is the first Limit

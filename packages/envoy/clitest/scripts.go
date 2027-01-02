@@ -36,8 +36,9 @@ import (
 // fake-contacts NAME MIN [MAX] bounds the connections the fake accepted, refused ones included,
 // and first waits up to 2 s for MIN, since a program can exit before the fake accepts its last
 // connection;
-// fake-contact-gaps NAME MINMS MAXMS [mean] bounds each gap between two accepted connections, or
-// their mean; fake-request-gaps NAME METHOD PATH MINMS MAXMS bounds each gap between two requests
+// fake-contact-gaps NAME MINMS MAXMS [mean|FIRST] bounds each gap between two accepted
+// connections, their mean, or each gap among the first FIRST of them (at least 2);
+// fake-request-gaps NAME METHOD PATH MINMS MAXMS bounds each gap between two requests
 // to a route; fake-field NAME METHOD PATH POINTER INDEX REGEX matches the JSON Pointer of the
 // INDEXth request body to a route (from 1) with REGEX, and fake-field NAME METHOD PATH POINTER
 // same|distinct says that every request to the route holds the same value there, or each its own;
@@ -525,14 +526,33 @@ func fakeContacts(ts *testscript.TestScript, neg bool, args []string) {
 }
 
 func fakeContactGaps(ts *testscript.TestScript, neg bool, args []string) {
-	if neg || len(args) < 3 || len(args) > 4 || len(args) == 4 && args[3] != "mean" {
-		ts.Fatalf("use fake-contact-gaps NAME MINMS MAXMS [mean]")
+	const usage = "use fake-contact-gaps NAME MINMS MAXMS [mean|FIRST]"
+	if neg || len(args) < 3 || len(args) > 4 {
+		ts.Fatalf(usage)
+	}
+	mean, first := false, 0
+	if len(args) == 4 {
+		n, err := strconv.Atoi(args[3])
+		switch {
+		case args[3] == "mean":
+			mean = true
+		case err == nil && n >= 2:
+			first = n
+		default:
+			ts.Fatalf(usage)
+		}
 	}
 	fake := fixture(ts, args[0])
 	fake.mu.Lock()
 	times := slices.Clone(fake.accepted)
 	fake.mu.Unlock()
-	checkGaps(ts, "fake-contact-gaps "+args[0], times, args[1], args[2], len(args) == 4)
+	if first > 0 {
+		if len(times) < first {
+			ts.Fatalf("fake-contact-gaps %s: %d connections, fewer than the first %d to measure: UNKNOWN", args[0], len(times), first)
+		}
+		times = times[:first]
+	}
+	checkGaps(ts, "fake-contact-gaps "+args[0], times, args[1], args[2], mean)
 }
 
 func fakeRequestGaps(ts *testscript.TestScript, neg bool, args []string) {

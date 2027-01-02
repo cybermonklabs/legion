@@ -104,43 +104,41 @@ func wantNoTrade(t *testing.T, r *envoyopstest.Rig) {
 	}
 }
 
-// Spec v58 R17 row P1: a local write's result comes from the socket's answer and one GET
-// /session. The socket answers A and then B: the operation reads the session once, on its own
-// connection, and so never sees B.
-func TestALocalOperationReadsTheSessionOnce(t *testing.T) {
+func TestALocalOperationReadsTheSessionItIsCheckedAgainst(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, request string
+		reads         int
 		run           func(context.Context, *envoyops.Ops) (*agentsocket.Session, error)
 	}{
-		{"Follow", "socket POST /subscribe", func(ctx context.Context, ops *envoyops.Ops) (*agentsocket.Session, error) {
+		{"Follow", "socket POST /subscribe", 2, func(ctx context.Context, ops *envoyops.Ops) (*agentsocket.Session, error) {
 			result, err := ops.Follow(ctx, []string{followed})
 			return result.Session, err
 		}},
-		{"Unfollow", "socket POST /unsubscribe", func(ctx context.Context, ops *envoyops.Ops) (*agentsocket.Session, error) {
+		{"Unfollow", "socket POST /unsubscribe", 2, func(ctx context.Context, ops *envoyops.Ops) (*agentsocket.Session, error) {
 			_, err := ops.Unfollow(ctx, envoyops.UnfollowInput{Topics: []string{followed}})
 			return nil, err
 		}},
-		{"Unfollow all", "socket POST /unsubscribe", func(ctx context.Context, ops *envoyops.Ops) (*agentsocket.Session, error) {
+		{"Unfollow all", "socket POST /unsubscribe", 2, func(ctx context.Context, ops *envoyops.Ops) (*agentsocket.Session, error) {
 			_, err := ops.Unfollow(ctx, envoyops.UnfollowInput{All: true})
 			return nil, err
 		}},
-		{"ClaimRole", "socket POST /role", func(ctx context.Context, ops *envoyops.Ops) (*agentsocket.Session, error) {
+		{"ClaimRole", "socket POST /role", 2, func(ctx context.Context, ops *envoyops.Ops) (*agentsocket.Session, error) {
 			result, err := ops.ClaimRole(ctx, claimed)
 			return result.Session, err
 		}},
-		{"Inbox", "socket GET /inbox", func(ctx context.Context, ops *envoyops.Ops) (*agentsocket.Session, error) {
+		{"Inbox", "socket GET /inbox", 1, func(ctx context.Context, ops *envoyops.Ops) (*agentsocket.Session, error) {
 			_, err := ops.Inbox(ctx, 10)
 			return nil, err
 		}},
-		{"Topics", "", func(ctx context.Context, ops *envoyops.Ops) (*agentsocket.Session, error) {
+		{"Topics", "", 1, func(ctx context.Context, ops *envoyops.Ops) (*agentsocket.Session, error) {
 			_, err := ops.Topics(ctx)
 			return nil, err
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := envoyopstest.New(t).WithSocket(t, "", envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionB, ""))
+			r := envoyopstest.New(t).WithSocket(t, "", envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionB, ""))
 			scriptSocketRoutes(r)
 			session, err := tc.run(t.Context(), open(t, r))
 			if err != nil {
@@ -149,7 +147,7 @@ func TestALocalOperationReadsTheSessionOnce(t *testing.T) {
 			if session != nil && session.Session != sessionA {
 				t.Errorf("%s returned session %s; want A, the session its write was checked against", tc.name, session.Session)
 			}
-			want := map[string]int{"socket GET /session": 1}
+			want := map[string]int{"socket GET /session": tc.reads}
 			if tc.request != "" {
 				want[tc.request] = 1
 			}
@@ -215,8 +213,8 @@ func TestClaimRoleTakesAHeldRole(t *testing.T) {
 		holder string
 		want   map[string]int
 	}{
-		{"socket/a role B holds", true, sessionB, map[string]int{session: 1, post: 1}},
-		{"socket/a free role", true, "", map[string]int{session: 1, post: 1}},
+		{"socket/a role B holds", true, sessionB, map[string]int{session: 2, post: 1}},
+		{"socket/a free role", true, "", map[string]int{session: 2, post: 1}},
 		{"no socket", false, sessionB, map[string]int{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

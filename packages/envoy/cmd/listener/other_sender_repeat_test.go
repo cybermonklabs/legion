@@ -102,7 +102,7 @@ func TestARepeatByAnotherSenderLearnsTheKeyIsTakenAndNotTheText(t *testing.T) {
 				if !strings.Contains(kept.PayloadSummary+kept.Payload, words) {
 					t.Fatalf("the stream holds %+v for A's %s, want A's words in it", kept, r.name)
 				}
-				repeat := request(t, r, key, caller{session: alice}, "alice again", "")
+				repeat := request(t, r, key, caller{session: alice}, words, "")
 				if r.status == http.StatusOK {
 					repeat.requireHeld(t, "A's repeated "+r.name, kept, true)
 					return

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/envoyops"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerclient"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/spf13/cobra"
 )
@@ -121,14 +123,19 @@ func sessionLines(items []listenerwire.SessionInfo) string {
 
 func sessionCompletion() cobra.CompletionFunc {
 	return func(cmd *cobra.Command, args []string, prefix string) ([]string, cobra.ShellCompDirective) {
+		var proxy *url.URL
 		request := func(ctx context.Context, _ string) (*http.Request, error) {
 			ops, err := envoyops.New(envoyops.Config{Lookup: settings.Lookup, Ancestry: processAncestry(), Detect: detect(), UserAgent: clikit.UserAgent(cmd, cmd.Root().Version)})
 			if err != nil {
 				return nil, err
 			}
-			return ops.CompletionRequest(ctx)
+			var read *http.Request
+			read, proxy, err = ops.CompletionRequest(ctx)
+			return read, err
 		}
-		return clikit.CompleteRead(&settings, &http.Client{}, request, completionIDs)(cmd, args, prefix)
+		transport := listenerclient.Transport(nil)
+		transport.Proxy = func(*http.Request) (*url.URL, error) { return proxy, nil }
+		return clikit.CompleteRead(&settings, &http.Client{Transport: transport}, request, completionIDs)(cmd, args, prefix)
 	}
 }
 

@@ -1,0 +1,25 @@
+# cases13-C C112 and C113 for the session completer: its read goes through the proxy that the
+# environment it is given names, chosen as for every listener call (curl's rules), and never
+# through a proxy Go would read for itself: HTTP_PROXY does not carry an http listener, and
+# lower-case http_proxy does. The fake named proxy answers the absolute-form request a proxy gets.
+env ENVOY_TEST_ANCESTRY=timer
+fake-start proxy PROXY_URL
+fake-route proxy GET /v1/sessions sessions.route
+env ENVOY_URL=http://listener.invalid:1
+
+env HTTP_PROXY=$PROXY_URL
+envoy-exit 0 __complete session send ''
+! stdout '5d0c3f8e'
+stdout '(?m)^:4$'
+fake-count proxy GET /v1/sessions 0
+
+env HTTP_PROXY=
+env http_proxy=$PROXY_URL
+envoy-exit 0 __complete session send ''
+stdout '(?m)^5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f$'
+fake-count proxy GET /v1/sessions 1
+
+-- sessions.route --
+[{"body_file":"sessions.json"}]
+-- sessions.json --
+[{"session_id":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f"}]

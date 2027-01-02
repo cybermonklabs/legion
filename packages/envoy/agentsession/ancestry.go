@@ -17,9 +17,6 @@ type Process struct {
 // those read before it.
 type Ancestry func() ([]Process, error)
 
-// MaxHops is the most ancestors an ancestry reader walks.
-const MaxHops = 64
-
 // ErrNestedPIDNamespace is the error of an ancestry read in a PID namespace nested below the one
 // /proc shows: /proc/self/status names more than one process id in NSpid. Such an ancestry is not
 // complete.
@@ -27,10 +24,12 @@ var ErrNestedPIDNamespace = errors.New("this process runs in a PID namespace nes
 
 func walk(pid int, read func(pid int) (Process, int, error)) ([]Process, error) {
 	var chain []Process
+	seen := map[int]bool{}
 	for pid > 0 {
-		if len(chain) == MaxHops {
-			return chain, fmt.Errorf("the ancestry of this process runs past the %d processes the walk reads", MaxHops)
+		if seen[pid] {
+			return chain, fmt.Errorf("the ancestry of this process loops: process %d is its own ancestor", pid)
 		}
+		seen[pid] = true
 		p, parent, err := read(pid)
 		if err != nil {
 			return chain, err

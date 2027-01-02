@@ -312,7 +312,7 @@ func TestViewConfigRefusesSettingsItCannotRead(t *testing.T) {
 		detail string
 	}{
 		{"a relative chain variable", map[string]string{"XDG_CONFIG_HOME": "rel"}, nil, "XDG_CONFIG_HOME: is not an absolute path"},
-		{"a file that is not envoy.json", nil, map[string]any{"envoy": map[string]any{"extra": 1}}, "envoy.extra: Unrecognized key"},
+		{"a file that is not envoy.json", nil, map[string]any{"envoy": nil}, "envoy: Expected object"},
 		{"a file that is not JSON", nil, "{", "envoy.json: invalid JSON at line 1, column "},
 		{"an ENVOY_URL that is not http", map[string]string{"ENVOY_URL": "not-a-url"}, nil, "ENVOY_URL: must be an http or https URL"},
 	} {

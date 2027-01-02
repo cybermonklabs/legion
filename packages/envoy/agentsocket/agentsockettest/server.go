@@ -2,6 +2,7 @@
 package agentsockettest
 
 import (
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -16,14 +17,22 @@ import (
 // Answer is one scripted response. Drop closes the connection after reading the request. Hold
 // reads the request and never answers: the handler returns when the client closes the connection.
 // Cut sends Status, the headers and Body under a Content-Length one byte longer than Body, and
-// then closes the connection, so the answer's body is cut short.
+// then closes the connection, so the answer's body is cut short. Stall sends Status, the headers and
+// the first half of Body under the Content-Length of the whole Body, and then sends nothing more
+// until the client closes the connection. Shut answers and shuts the connection before the answer
+// goes out, so the client's next request on that connection fails before any byte of it goes out.
+// Reached, when not nil, gets a value, without waiting for a reader, once the request was read and
+// the handler drops, holds or stalls.
 type Answer struct {
-	Status int
-	Header http.Header
-	Body   string
-	Drop   bool
-	Hold   bool
-	Cut    bool
+	Status  int
+	Header  http.Header
+	Body    string
+	Drop    bool
+	Hold    bool
+	Cut     bool
+	Stall   bool
+	Shut    bool
+	Reached chan<- struct{}
 }
 
 // Request is a recorded socket request.
@@ -199,6 +208,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	answer := sequence[0]
 	if answer.Hold {
+		reached(answer)
 		<-r.Context().Done()
 		return
 	}
@@ -207,17 +217,57 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			_ = conn.Close()
 		}
+		reached(answer)
+		return
+	}
+	if answer.Shut {
+		shut(w, answer)
 		return
 	}
 	for k, v := range answer.Header {
 		w.Header()[k] = slices.Clone(v)
 	}
 	w.Header().Set("Content-Type", "application/json")
-	if answer.Cut {
+	switch {
+	case answer.Cut:
 		w.Header().Set("Content-Length", strconv.Itoa(len(answer.Body)+1))
+	case answer.Stall:
+		w.Header().Set("Content-Length", strconv.Itoa(len(answer.Body)))
+		answer.Body = answer.Body[:len(answer.Body)/2]
 	}
 	if answer.Status != 0 {
 		w.WriteHeader(answer.Status)
 	}
 	_, _ = io.WriteString(w, answer.Body)
+	if answer.Stall {
+		_ = http.NewResponseController(w).Flush()
+		reached(answer)
+		<-r.Context().Done()
+	}
+}
+
+func reached(answer Answer) {
+	if answer.Reached != nil {
+		select {
+		case answer.Reached <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func shut(w http.ResponseWriter, answer Answer) {
+	conn, buffered, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	if reader, ok := conn.(interface{ CloseRead() error }); ok {
+		_ = reader.CloseRead()
+	}
+	status := answer.Status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	_, _ = fmt.Fprintf(buffered, "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", status, http.StatusText(status), len(answer.Body), answer.Body)
+	_ = buffered.Flush()
 }

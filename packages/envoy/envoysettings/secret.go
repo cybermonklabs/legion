@@ -16,57 +16,64 @@ import (
 const commandBound = 10 * time.Second
 
 // Bearer resolves the bearer the listener takes: it reads ENVOY_TOKEN_FILE's file or runs
-// envoy.token's command. A resolution runs under its own bound, not under the caller's ctx, and
-// calls that overlap share it; each caller stops waiting when its own ctx ends. A success is kept,
-// and every later call of this Load answers it; a failure is not kept, so the next call resolves
-// again. It is empty with no error when Envoy is off or no bearer is set.
+// envoy.token's command under the caller's ctx. Each call that finds no kept bearer resolves on its
+// own, so a read that blocks holds only its own caller, and the caller stops waiting when its ctx
+// ends. A success is kept, and every later call of this Load answers it; a failure is not kept, so
+// the next call resolves again. It is empty with no error when Envoy is off or no bearer is set.
 func (s Settings) Bearer(ctx context.Context) (string, error) {
 	if s.secrets == nil || !s.Enabled || s.BearerSource == "" {
 		return "", nil
 	}
-	run := s.secrets.bearerRun(ctx, s.BearerSource)
-	select {
-	case <-run.done:
-		return run.bearer, run.err
-	default:
+	c := s.secrets
+	c.mu.Lock()
+	kept := c.kept
+	c.mu.Unlock()
+	if kept != nil {
+		return *kept, nil
 	}
+	type resolved struct {
+		bearer string
+		err    error
+	}
+	done := make(chan resolved, 1)
+	go func() {
+		bearer, err := c.resolveBearer(ctx, s.BearerSource)
+		done <- resolved{bearer, err}
+	}()
 	select {
-	case <-run.done:
-		return run.bearer, run.err
+	case r := <-done:
+		if r.err != nil {
+			return "", r.err
+		}
+		c.mu.Lock()
+		c.kept = &r.bearer
+		c.mu.Unlock()
+		return r.bearer, nil
 	case <-ctx.Done():
 		return "", ctx.Err()
 	}
 }
 
-type bearerRun struct {
-	done   chan struct{}
-	bearer string
-	err    error
-}
-
-func (c *secrets) bearerRun(ctx context.Context, source string) *bearerRun {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.kept != nil {
-		return c.kept
+// CompletionBearer is the bearer a completer may carry: ENVOY_TOKEN, or a literal envoy.token of
+// an enabled file when the listener URL keeps the file's origin. It reads no file and runs no
+// command. ok is false when the bearer would need a file read or a command, or when it is not
+// sendable; bearer is empty with ok true when no bearer is set.
+func (s Settings) CompletionBearer() (bearer string, ok bool) {
+	if s.secrets == nil || !s.Enabled || s.BearerSource == "" {
+		return "", true
 	}
-	if c.running != nil {
-		return c.running
+	c := s.secrets
+	switch s.BearerSource {
+	case "ENVOY_TOKEN":
+		return c.envToken, c.envToken != "" && !unsendable(c.envToken)
+	case "ENVOY_TOKEN_FILE":
+		return "", false
 	}
-	run := &bearerRun{done: make(chan struct{})}
-	c.running = run
-	detached := context.WithoutCancel(ctx)
-	go func() {
-		run.bearer, run.err = c.resolveBearer(detached, source)
-		c.mu.Lock()
-		c.running = nil
-		if run.err == nil {
-			c.kept = run
-		}
-		c.mu.Unlock()
-		close(run.done)
-	}()
-	return run
+	value := c.fileToken.value
+	if c.namedOrigin != "" && c.namedOrigin != c.fileOrigin || strings.HasPrefix(value, "!") || value == "" || unsendable(value) {
+		return "", false
+	}
+	return value, true
 }
 
 // CheckSeed checks envoy.natsSeed as the NATS reader would take it, running its command if it has

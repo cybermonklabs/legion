@@ -32,6 +32,7 @@ go_test(
         "detect_test.go",
         "export_test.go",
         "kinfo_test.go",
+        "live_table_test.go",
         "proc_test.go",
         "process_linux_test.go",
         "walk_test.go",
