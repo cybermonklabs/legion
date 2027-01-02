@@ -122,8 +122,9 @@ func TestHeldReportRefusalReachesTheNewExecutingArchitectOnceAfterLostAcknowledg
 		t.Fatal(err)
 	}
 	var messageID, body, target, issue string
-	if err := source.Database.Pool.QueryRow(t.Context(), `select id::text, body, target, issue_key from messages
-		where strpos(body, $1) > 0 and strpos(body, $2) > 0`, grant.Attempt, reason).Scan(&messageID, &body, &target, &issue); err != nil {
+	if err := source.Database.Pool.QueryRow(t.Context(), `
+		select c.id::text, c.body, d.target, c.issue_key from comments c join comment_deliveries d on d.comment_id = c.id and d.attempt = 1
+		where strpos(c.body, $1) > 0 and strpos(c.body, $2) > 0`, grant.Attempt, reason).Scan(&messageID, &body, &target, &issue); err != nil {
 		t.Fatalf("read the executing team's final-refusal notice: %v", err)
 	}
 	if target != "session:"+architect.Token || issue != executing.Issue.Key || !strings.Contains(body, source.Issue.Key) {
@@ -188,7 +189,7 @@ func TestHeldReportRefusalReachesTheNewExecutingArchitectOnceAfterLostAcknowledg
 		received.Event.Payload.ID != messageID || received.Event.Payload.Body != body {
 		t.Fatalf("the executing architect did not receive the exact message with the refusal reason: %+v (%v)", received, err)
 	}
-	if got := apitest.CountRows(t, source.Database, `select count(*) from messages where strpos(body, $1) > 0 and strpos(body, $2) > 0`, grant.Attempt, reason); got != 1 {
+	if got := apitest.CountRows(t, source.Database, `select count(*) from comments where strpos(body, $1) > 0 and strpos(body, $2) > 0`, grant.Attempt, reason); got != 1 {
 		t.Errorf("Dispatch wrote %d copies of the final-refusal notice", got)
 	}
 	if got := apitest.CountRows(t, source.Database, `select count(*) from workflow_run_report_refusals

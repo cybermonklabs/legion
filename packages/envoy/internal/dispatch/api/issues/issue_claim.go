@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -213,7 +214,7 @@ func (s *Server) moveCheckInsOnTakeover(ctx context.Context, tx pgx.Tx, key stri
 	if previous == "" || next == "" || previous == next {
 		return nil, nil
 	}
-	changes, err := checkins.Reassign(ctx, tx, key, previous, next, s.CheckInClock().Now())
+	changes, err := checkins.Reassign(ctx, tx, access.PersonReachesSessionSQL, key, previous, next, s.CheckInClock().Now())
 	if err != nil {
 		return nil, err
 	}

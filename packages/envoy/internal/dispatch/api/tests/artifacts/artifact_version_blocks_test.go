@@ -30,7 +30,7 @@ func TestAVersionReadCarriesThatVersionsBlocks(t *testing.T) {
 	issue := apitest.CreateArtifactIssue(t, handler)
 
 	plan := testserver.CreateIssueDocument(t, handler, issue.Key, "plan.md", ":::plan_task{#a steps=\"implementer reviewer\"}\nDo the change.\n:::\n")
-	apitest.EditToVersion(t, handler, plan.ID, 2, map[string]any{
+	apitest.EditToVersionFrom(t, handler, plan.ID, 2, apitest.UploadBase(t, handler, plan.ID), map[string]any{
 		"op": "replace", "find": "Do the change.", "with": ":::plan_task{#a steps=\"planner implementer\"}\nDo it again.\n:::",
 	})
 	v1 := apitest.ReadVersionBlocks(t, handler, "/api/v2/artifacts/"+plan.ID+"/versions/1?include=blocks")
@@ -54,7 +54,7 @@ func TestAVersionReadCarriesThatVersionsBlocks(t *testing.T) {
 	if again := apitest.OnlyBlock(t, apitest.ReadVersionBlocks(t, handler, "/api/v2/artifacts/"+unnamed.ID+"/versions/1?include=blocks"), "plan_task").ID; again != minted {
 		t.Fatalf("version 1 read twice names its plan task %q, then %q", minted, again)
 	}
-	apitest.EditToVersion(t, handler, unnamed.ID, 2, map[string]any{
+	apitest.EditToVersionFrom(t, handler, unnamed.ID, 2, apitest.UploadBase(t, handler, unnamed.ID), map[string]any{
 		"op": "retype", "block": minted, "type": "plan_task", "attributes": map[string]any{"steps": "implementer reviewer"},
 	})
 	second := apitest.ReadVersionBlocks(t, handler, "/api/v2/artifacts/"+unnamed.ID+"/versions/2?include=blocks")
@@ -149,7 +149,7 @@ func TestAV2VersionReadCarriesThatVersionsBlocksWithIncludeBlocks(t *testing.T) 
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateArtifactIssue(t, handler)
 	plan := testserver.CreateIssueDocument(t, handler, issue.Key, "plan.md", ":::plan_task{#a steps=\"implementer reviewer\"}\nDo the change.\n:::\n")
-	apitest.EditToVersion(t, handler, plan.ID, 2, map[string]any{
+	apitest.EditToVersionFrom(t, handler, plan.ID, 2, apitest.UploadBase(t, handler, plan.ID), map[string]any{
 		"op": "replace", "find": "Do the change.", "with": ":::plan_task{#a steps=\"planner implementer\"}\nDo it again.\n:::",
 	})
 	v1 := apitest.ReadVersionBlocks(t, handler, "/api/v2/artifacts/"+plan.ID+"/versions/1?include=blocks")
@@ -194,7 +194,7 @@ func TestAPlanVersionWriteRecordsTaskRunStarts(t *testing.T) {
 		"op": "replace", "find": "Review the change.", "with": "Review both changes.",
 	})
 	check(2, `{"review": 1}`)
-	apitest.EditToVersion(t, handler, plan.ID, 3, map[string]any{"op": "delete", "block": "review"})
+	apitest.EditToVersionFrom(t, handler, plan.ID, 3, apitest.UploadBase(t, handler, plan.ID), map[string]any{"op": "delete", "block": "review"})
 	check(3, `{}`)
 	apitest.EditToVersion(t, handler, plan.ID, 4, map[string]any{
 		"op": "insert", "after": "end", "markdown": ":::plan_task{#review steps=\"tester\"}\nReview the new change.\n:::\n",

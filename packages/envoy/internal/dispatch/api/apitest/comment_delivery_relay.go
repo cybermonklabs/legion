@@ -130,9 +130,9 @@ func (l *MentionListener) HoldSends(sessions ...string) (release func()) {
 	return l.close(l.held, sessions...)
 }
 
-// HoldLookups holds each question what session is until release.
-func (l *MentionListener) HoldLookups(session string) (release func()) {
-	return l.close(l.lookups, session)
+// HoldAnswer holds the receipt of the next message for session, which has landed once landed closes.
+func (l *MentionListener) HoldAnswer(session string) (landed <-chan struct{}, release func()) {
+	return l.stall(l.answers, session)
 }
 
 func (l *MentionListener) stall(stalls map[string]*mentionStall, session string) (reached <-chan struct{}, release func()) {
@@ -143,14 +143,9 @@ func (l *MentionListener) stall(stalls map[string]*mentionStall, session string)
 	return stall.reached, sync.OnceFunc(func() { close(stall.release) })
 }
 
-// HoldAnswer holds the receipt of the next message for session, which has landed once landed closes.
-func (l *MentionListener) HoldAnswer(session string) (landed <-chan struct{}, release func()) {
-	return l.stall(l.answers, session)
-}
-
-// Stall holds the next message for session before it lands.
-func (l *MentionListener) Stall(session string) (reached <-chan struct{}, release func()) {
-	return l.stall(l.stalls, session)
+// HoldLookups holds each question what session is until release.
+func (l *MentionListener) HoldLookups(session string) (release func()) {
+	return l.close(l.lookups, session)
 }
 
 const PastAnyRun = 24 * time.Hour

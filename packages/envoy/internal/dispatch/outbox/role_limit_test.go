@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/sessiontiming"
@@ -261,7 +262,7 @@ func TestARoleMessageEndsAfterItsLimit(t *testing.T) {
 				}
 				return first
 			}
-			for _, write := range []func(*testing.T) sentPost{rig.comment, rig.message} {
+			for _, write := range []func(*testing.T) sentPost{rig.comment, rig.message, rig.carriedMessage} {
 				rig.told.tell(row.rest, row.first)
 				post := write(t)
 				ends("the "+post.kind, func() int { return len(rig.askedFor(post)) })
@@ -392,11 +393,11 @@ func (rig *triedRig) stopsBeforeItsRecord(t *testing.T, pass func()) {
 func TestABatchOpensATryForEachRoleThatItSendsTo(t *testing.T) {
 	t.Parallel()
 	rig := newTriedRig(t, true)
-	tracer := &statementTracer{}
+	tracer := &storetest.StatementArgsRecorder{}
 	deps := rig.outbox.deps
 	deps.Store = tracedStore(t, rig.database, tracer)
 	rig.outbox = holding(t, deps)
-	openings := func() int { return len(tracer.matching("open_try_at = excluded.open_try_at")) }
+	openings := func() int { return len(tracer.Matching("open_try_at = excluded.open_try_at")) }
 
 	plain := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new(relayIssue), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"},

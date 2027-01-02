@@ -3,7 +3,12 @@
 package apitest
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 
@@ -15,6 +20,54 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+type AnswersRequest struct {
+	Method, Path string
+	Input        map[string]any
+	Answered     <-chan *httptest.ResponseRecorder
+	Body         string
+	Post         string
+	Target       string
+	Attempt      int
+	Headers      http.Header
+}
+
+func AnswersGoldenAttempt(t *testing.T, entry []byte, attempt int, session string) []byte {
+	t.Helper()
+	var held struct {
+		V1 []json.RawMessage `json:"v1_deliveries"`
+	}
+	if err := json.Unmarshal(entry, &held); err != nil || len(held.V1) != 1 {
+		t.Fatalf("the golden entry %s holds no one attempt (%v)", entry, err)
+	}
+	element := bytes.Replace(held.V1[0], []byte(`"envelope-`+session+`-1"`), fmt.Appendf(nil, `"%032x"`, attempt), 1)
+	if attempt != 1 {
+		element = bytes.Replace(element, []byte(`"attempt": 1,`), fmt.Appendf(nil, `"attempt": %d,`, attempt), 1)
+	}
+	return EncodeReadAsBefore(t, json.RawMessage(element))
+}
+
+var AnswersFirstEnvelope = fmt.Appendf(nil, `"%032x"`, 1)
+
+func AnswersGoldenAnswer(t *testing.T, entry []byte, session string, attempt int, repeats bool) []byte {
+	t.Helper()
+	var held ReadAsBeforeShape
+	if err := json.Unmarshal(entry, &held); err != nil || len(held.Body) == 0 {
+		t.Fatalf("the golden entry %s holds no answer (%v)", entry, err)
+	}
+	answer := bytes.Replace(held.Body, fmt.Appendf(nil, `"envelope-%s-%d"`, session, attempt), AnswersFirstEnvelope, 1)
+	if repeats {
+		answer = AnswersRepeat(answer, AnswersFirstEnvelope)
+	}
+	return EncodeReadAsBefore(t, json.RawMessage(answer))
+}
+
+func AnswersRepeat(answer, envelope []byte) []byte {
+	if !bytes.Contains(answer, envelope) && !bytes.Contains(answer, []byte(`"state": "queued"`)) {
+		return answer
+	}
+	return bytes.Replace(bytes.Replace(answer, envelope, []byte("null"), 1), []byte(`"duplicate": false`), []byte(`"duplicate": true`), 1)
+}
 
 const relaySettleNoticeChannel = "dispatch_delivery_settled"
 

@@ -152,7 +152,7 @@ func TestARepeatedV2AcceptIsAnsweredWithTheMessageUnlocked(t *testing.T) {
 	watched := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		handler.ServeHTTP(watchedWriter{ResponseWriter: w, onWrite: func() {
 			writes++
-			if _, err := database.Pool.Exec(t.Context(), `select 1 from messages where id = $1 for no key update nowait`, message.ID); err != nil {
+			if _, err := database.Pool.Exec(t.Context(), `select 1 from comments where id = $1 for no key update nowait`, message.ID); err != nil {
 				t.Errorf("lock the message while its repeated accept is answered: %v", err)
 			}
 		}}, r)
@@ -176,7 +176,7 @@ func TestOneOfTwoV2AcceptsAtTheSameMomentIsTheFirst(t *testing.T) {
 		t.Fatalf("begin the holder: %v", err)
 	}
 	defer holder.Rollback(t.Context())
-	if _, err := holder.Exec(t.Context(), `select 1 from messages where id = $1 for no key update`, message.ID); err != nil {
+	if _, err := holder.Exec(t.Context(), `select 1 from comments where id = $1 for no key update`, message.ID); err != nil {
 		t.Fatalf("lock the message: %v", err)
 	}
 	answers := make(chan *httptest.ResponseRecorder, 2)

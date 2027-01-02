@@ -310,13 +310,25 @@ func SearchIndexLevelFull(levels []int32) bool {
 }
 
 // CompactFullSearchIndex is CompactSearchIndex for an index that leaves its joins to the steps. It joins
-// nothing where no level is full (SearchIndexLevelFull). It looks under the lease, because another process's
-// step since the caller's look would leave a step of more than 4 GB as the next one. So a step joins 4 GB at
-// most, but for the segments of an index that was built with the option on: those all have level 0, whatever
-// their size. A limit above 0 takes the place of the step's statement_timeout where a cut step loses no page
-// (searchIndexStepLimitQuery).
-func (s *Store) CompactFullSearchIndex(ctx context.Context, index string, limit time.Duration) (step SearchIndexStep, err error) {
-	return s.compactSearchIndex(ctx, index, SearchIndexLevelFull, limit)
+// nothing where no level is full (SearchIndexLevelFull), or where segments were joined since the caller counted
+// them: another process's step would leave a step of more than 4 GB as the next one, or old pages that the
+// caller knows nothing of, for which its limit can be too long. It looks under the lease, and the caller counts
+// again. So a step joins 4 GB at most, but for the segments of an index that was built with the option on: those
+// all have level 0, whatever their size. A limit above 0 takes the place of the step's statement_timeout where a
+// cut step loses no page (searchIndexStepLimitQuery).
+func (s *Store) CompactFullSearchIndex(ctx context.Context, counted SearchIndexLevels, limit time.Duration) (step SearchIndexStep, err error) {
+	return s.compactSearchIndex(ctx, counted.Index, func(levels []int32) bool {
+		return SearchIndexLevelFull(levels) && !searchIndexJoinedSince(counted.Levels, levels)
+	}, limit)
+}
+
+// searchIndexJoinedSince is whether segments of an index with these at its levels now were joined since counted. A
+// join changes the number at a level above the lowest, and without one only the lowest gains segments.
+func searchIndexJoinedSince(counted, levels []int32) bool {
+	if len(counted) == 0 || len(levels) == 0 {
+		return len(counted) != len(levels)
+	}
+	return levels[0] < counted[0] || !slices.Equal(levels[1:], counted[1:])
 }
 
 func (s *Store) compactSearchIndex(ctx context.Context, index string, due func(levels []int32) bool, shortLimit time.Duration) (step SearchIndexStep, err error) {

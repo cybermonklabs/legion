@@ -308,9 +308,6 @@ func (s *chainSend) sent() bool {
 	if s.dest.forward != nil && s.dest.forward.skip != "" || s.heldByHolder() != nil || s.dest.unjudged != nil || errors.Is(s.err, errPastRoleLimit) {
 		return false
 	}
-	if errors.Is(s.err, errIntentLeftToLaterRelease) {
-		return true
-	}
 	switch s.state {
 	case unsent, held, skipped, waiting:
 		return false
@@ -679,8 +676,6 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			// delivered the comment to that session, or waiting for a mention still being sent
 			// (issue, decidePostIntentCopy). There is no answer to read, the state is settled
 			// already, and the chain is taken on from there.
-		case errors.Is(err, errIntentLeftToLaterRelease):
-			send.state = waiting
 		case err == nil:
 			if send.standIn != nil {
 				// Logged here, where the stand-in is answered, rather than where it was made:

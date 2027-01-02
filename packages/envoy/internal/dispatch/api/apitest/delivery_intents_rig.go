@@ -4,11 +4,79 @@ package apitest
 
 import (
 	"context"
+	"fmt"
+	"slices"
+	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+type ListenerLog struct {
+	*envoytest.Envoy
+
+	mu   sync.Mutex
+	gate chan struct{}
+}
+
+func NewListenerLog(listener *envoytest.Envoy) *ListenerLog {
+	l := &ListenerLog{Envoy: listener}
+	listener.Before(func(ctx context.Context, _ envoytest.Call) error {
+		l.mu.Lock()
+		gate := l.gate
+		l.mu.Unlock()
+		if gate == nil {
+			return nil
+		}
+		select {
+		case <-gate:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	return l
+}
+
+func (l *ListenerLog) Mark() int { return len(l.Each("")) }
+
+func (l *ListenerLog) Since(mark int) []envoytest.Call { return l.Each("")[mark:] }
+
+func (l *ListenerLog) SendsOf(message string) []envoytest.Call {
+	return slices.DeleteFunc(l.Each(""), func(call envoytest.Call) bool { return !call.Sends() || call.Send.Text != message })
+}
+
+func (l *ListenerLog) AwaitSendOf(t *testing.T, message string) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("a send of %q to reach Envoy", message), func() (int, bool) {
+		sends := len(l.SendsOf(message))
+		return sends, sends > 0
+	})
+}
+
+func (l *ListenerLog) Hold(t *testing.T) func() {
+	t.Helper()
+	gate := make(chan struct{})
+	l.mu.Lock()
+	if l.gate != nil {
+		l.mu.Unlock()
+		t.Fatal("Envoy is held already")
+	}
+	l.gate = gate
+	l.mu.Unlock()
+	release := sync.OnceFunc(func() {
+		l.mu.Lock()
+		l.gate = nil
+		l.mu.Unlock()
+		close(gate)
+	})
+	testcleanup.Add(t, release)
+	return release
+}
 
 func StrandIntentsOf(t *testing.T, database *store.Store, posts ...string) {
 	t.Helper()
@@ -39,6 +107,19 @@ func strandPendingIntents(t *testing.T, database *store.Store, nextAttemptAt str
 	`, posts); err != nil {
 		t.Fatalf("strand the delivery intents of %v: %v", posts, err)
 	}
+}
+
+func RunOutboxUntil(deps outbox.Deps, atEnd func(func())) {
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		outbox.New(deps).Run(ctx)
+	}()
+	atEnd(func() {
+		cancel()
+		<-stopped
+	})
 }
 
 const DeliveryIntentColumns = `id::text, post_kind, post_id::text, target, attempt, event_id,

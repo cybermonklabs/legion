@@ -49,7 +49,7 @@ func ReadBlockAsk(t *testing.T, handler http.Handler, askID string) model.Ask {
 
 func DocumentMarkdown(t *testing.T, handler http.Handler, artifactID string) string {
 	t.Helper()
-	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", nil, "alice")
+	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifactID+"?include=text", nil, "alice")
 	if text.Code != http.StatusOK {
 		t.Fatalf("read document text: status=%d body=%s", text.Code, text.Body.String())
 	}

@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,9 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -26,15 +23,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 var readAsBeforeGolden = filepath.Join("../../testdata", "deliveries-read-as-before.json")
@@ -91,28 +85,28 @@ const readAsBeforeRewrite = "go -C packages/envoy test -count=1 -run '^TestTheDe
 func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 	t.Parallel()
 	steer := []string{"steer"}
-	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
-		"s-connected":              {title: "connected", capabilities: steer},
-		"s-role-holder":            {title: "role holder", capabilities: steer},
-		"s-no-receiver":            {title: "no receiver", capabilities: steer, answer: readAsBeforeNoReceiver},
-		"s-stopped":                {title: "stopped", capabilities: steer, registry: readAsBeforeStopped, answer: readAsBeforeAnswersStopped},
-		"s-duplicate":              {title: "duplicate", capabilities: steer, answer: readAsBeforeDuplicate},
-		"s-duplicate-stopped":      {title: "duplicate stopped", capabilities: steer, registry: readAsBeforeStopped, answer: readAsBeforeDuplicateStopped},
-		"s-kept":                   {title: "kept", capabilities: steer, answer: readAsBeforeKept},
-		"s-gone":                   {title: "gone", capabilities: steer, registry: readAsBeforeGone},
-		"s-vanished":               {title: "vanished", capabilities: steer, answer: readAsBeforeNoLiveSession},
-		"s-unkept":                 {title: "unkept", capabilities: steer, answer: readAsBeforeRoleNotKept},
-		"s-outage":                 {title: "outage", capabilities: steer, answer: readAsBeforeOutage},
-		"s-maybe-stored":           {title: "maybe stored", capabilities: steer, answer: readAsBeforeMaybeStored},
-		"s-mode-refused":           {title: "mode refused", capabilities: steer, answer: readAsBeforeModeRefused},
-		"s-btw-only":               {title: "btw only", capabilities: []string{"btw"}},
-		"s-other":                  {title: "other", capabilities: steer, answer: readAsBeforeOtherAnswer},
-		"s-comment-deleted":        {title: "comment deleted", capabilities: steer},
-		"s-superseded":             {title: "superseded", capabilities: steer},
-		"s-message-deleted":        {title: "message deleted", capabilities: steer},
-		"s-message-retried":        {title: "message retried", capabilities: steer, answer: readAsBeforeOncePerKey},
-		"s-connected-only-gone":    {title: "connected only gone", capabilities: steer, registry: readAsBeforeGone},
-		"s-connected-only-stopped": {title: "connected only stopped", capabilities: steer, registry: readAsBeforeStopped, answer: readAsBeforeAnswersStopped},
+	listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
+		"s-connected":              {Title: "connected", Capabilities: steer},
+		"s-role-holder":            {Title: "role holder", Capabilities: steer},
+		"s-no-receiver":            {Title: "no receiver", Capabilities: steer, Answer: apitest.ReadAsBeforeNoReceiver},
+		"s-stopped":                {Title: "stopped", Capabilities: steer, Registry: apitest.ReadAsBeforeStopped, Answer: apitest.ReadAsBeforeAnswersStopped},
+		"s-duplicate":              {Title: "duplicate", Capabilities: steer, Answer: apitest.ReadAsBeforeDuplicate},
+		"s-duplicate-stopped":      {Title: "duplicate stopped", Capabilities: steer, Registry: apitest.ReadAsBeforeStopped, Answer: apitest.ReadAsBeforeDuplicateStopped},
+		"s-kept":                   {Title: "kept", Capabilities: steer, Answer: apitest.ReadAsBeforeKept},
+		"s-gone":                   {Title: "gone", Capabilities: steer, Registry: apitest.ReadAsBeforeGone},
+		"s-vanished":               {Title: "vanished", Capabilities: steer, Answer: apitest.ReadAsBeforeNoLiveSession},
+		"s-unkept":                 {Title: "unkept", Capabilities: steer, Answer: apitest.ReadAsBeforeRoleNotKept},
+		"s-outage":                 {Title: "outage", Capabilities: steer, Answer: apitest.ReadAsBeforeOutage},
+		"s-maybe-stored":           {Title: "maybe stored", Capabilities: steer, Answer: apitest.ReadAsBeforeMaybeStored},
+		"s-mode-refused":           {Title: "mode refused", Capabilities: steer, Answer: apitest.ReadAsBeforeModeRefused},
+		"s-btw-only":               {Title: "btw only", Capabilities: []string{"btw"}},
+		"s-other":                  {Title: "other", Capabilities: steer, Answer: apitest.ReadAsBeforeOtherAnswer},
+		"s-comment-deleted":        {Title: "comment deleted", Capabilities: steer},
+		"s-superseded":             {Title: "superseded", Capabilities: steer},
+		"s-message-deleted":        {Title: "message deleted", Capabilities: steer},
+		"s-message-retried":        {Title: "message retried", Capabilities: steer, Answer: apitest.ReadAsBeforeOncePerKey},
+		"s-connected-only-gone":    {Title: "connected only gone", Capabilities: steer, Registry: apitest.ReadAsBeforeGone},
+		"s-connected-only-stopped": {Title: "connected only stopped", Capabilities: steer, Registry: apitest.ReadAsBeforeStopped, Answer: apitest.ReadAsBeforeAnswersStopped},
 	}, map[string]string{
 		"mention-holder": "s-role-holder", "message-holder": "s-role-holder",
 		"mention-kept": "s-kept", "message-kept": "s-kept",
@@ -125,7 +119,7 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 		var id string
 		var created *httptest.ResponseRecorder
 		if strings.HasPrefix(target, "role:") {
-			id, created = rig.unansweredMention(t, name, target)
+			id, created = rig.UnansweredMention(t, name, target)
 		} else {
 			id, created = rig.Mention(t, name, target)
 		}
@@ -138,7 +132,7 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 	}
 	roleMessage := func(name, target string) {
 		t.Helper()
-		rows = append(rows, readAsBeforeRow{name: name, rig: rig, message: rig.issueMessage(t, name, target)})
+		rows = append(rows, readAsBeforeRow{name: name, rig: rig, message: rig.IssueMessage(t, name, target)})
 	}
 
 	sessionMention, sessionAnswer := comment("a mention answered 200 connected", "session:s-connected")
@@ -160,7 +154,7 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 		const name = "a role mention answered 404 role_not_kept past the role holder wait"
 		release := listener.HoldLookups(t, "role:mention-unkept")
 		id, _ := rig.Mention(t, name, "role:mention-unkept")
-		testserver.AgeAttemptPastTheRoleHolderWait(t, rig.database, "comment_deliveries", "comment_id", id)
+		testserver.AgeAttemptPastTheRoleHolderWait(t, rig.Database, "comment_deliveries", "comment_id", id)
 		release()
 		rows = append(rows, readAsBeforeRow{name: name, rig: rig, comment: id})
 	}
@@ -168,7 +162,7 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 		const name = "a mention whose comment was deleted before its send"
 		release := listener.HoldLookups(t, "session:s-comment-deleted")
 		id, _ := rig.Mention(t, name, "session:s-comment-deleted")
-		rig.deleteAs(t, "/api/v1/comments/"+id)
+		rig.DeleteAs(t, "/api/v1/comments/"+id)
 		release()
 		rows = append(rows, readAsBeforeRow{name: name, rig: rig, comment: id})
 	}
@@ -178,7 +172,7 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 		releaseLane := listener.Stall(t, holder, 0)
 		rig.Mention(t, holder, "session:s-superseded")
 		id, _ := rig.Mention(t, name, "session:s-superseded")
-		retried := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/comments/"+id+"/deliveries",
+		retried := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/comments/"+id+"/deliveries",
 			map[string]any{"delivery": "steer"}, "bob")
 		if retried.Code != http.StatusCreated {
 			t.Fatalf("retry the mention: status=%d body=%s", retried.Code, retried.Body.String())
@@ -209,51 +203,51 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 	{
 		const name = "a role message answered 404 role_not_kept past the role holder wait"
 		release := listener.HoldLookups(t, "role:message-unkept")
-		answered := rig.issueMessageInBackground(t, name, "role:message-unkept")
-		id := rig.messageWithFirstAttempt(t, name, false)
-		testserver.AgeAttemptPastTheRoleHolderWait(t, rig.database, "message_deliveries", "message_id", id)
+		answered := rig.IssueMessageInBackground(t, name, "role:message-unkept")
+		id := rig.MessageWithFirstAttempt(t, name, false)
+		testserver.AgeAttemptPastTheRoleHolderWait(t, rig.Database, "comment_deliveries", "comment_id", id)
 		release()
-		rig.requireMessageCreated(t, name, id, testwait.Receive(t, "the message "+name+" to answer", answered))
+		rig.RequireMessageCreated(t, name, id, testwait.Receive(t, "the message "+name+" to answer", answered))
 		rows = append(rows, readAsBeforeRow{name: name, rig: rig, message: id})
 	}
 	{
 		const name = "an issue message deleted before its send"
 		release := listener.HoldLookups(t, "session:s-message-deleted")
-		answered := rig.issueMessageInBackground(t, name, "session:s-message-deleted")
-		id := rig.messageWithFirstAttempt(t, name, false)
-		rig.deleteAs(t, "/api/v1/messages/"+id)
+		answered := rig.IssueMessageInBackground(t, name, "session:s-message-deleted")
+		id := rig.MessageWithFirstAttempt(t, name, false)
+		rig.DeleteAs(t, "/api/v1/messages/"+id)
 		release()
-		rig.requireMessageCreated(t, name, id, testwait.Receive(t, "the message "+name+" to answer", answered))
+		rig.RequireMessageCreated(t, name, id, testwait.Receive(t, "the message "+name+" to answer", answered))
 		rows = append(rows, readAsBeforeRow{name: name, rig: rig, message: id})
 	}
 	{
-		const name = "a message's older attempt sent after a Retry's attempt of the same mode landed"
+		const name = "a message's older attempt whose message a Retry's attempt delivered"
 		releaseFirst := listener.Stall(t, name, 1)
-		answered := rig.issueMessageInBackground(t, name, "session:s-message-retried")
-		id := rig.messageWithFirstAttempt(t, name, true)
-		retried := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+id+"/deliveries",
+		answered := rig.IssueMessageInBackground(t, name, "session:s-message-retried")
+		id := rig.MessageWithFirstAttempt(t, name, true)
+		retried := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/messages/"+id+"/deliveries",
 			map[string]any{"delivery": "steer"}, "bob")
 		if retried.Code != http.StatusCreated {
 			t.Fatalf("retry the message: status=%d body=%s", retried.Code, retried.Body.String())
 		}
 		releaseFirst()
-		rig.requireMessageCreated(t, name, id, testwait.Receive(t, "the message "+name+" to answer", answered))
+		rig.RequireMessageCreated(t, name, id, testwait.Receive(t, "the message "+name+" to answer", answered))
 		rows = append(rows, readAsBeforeRow{name: name, rig: rig, message: id})
 	}
 
-	silentMessage := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
-		"s-silent": {title: "silent", capabilities: steer, answer: readAsBeforeSilent},
+	silentMessage := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
+		"s-silent": {Title: "silent", Capabilities: steer, Answer: apitest.ReadAsBeforeSilent},
 	}, nil)
 	messageTimeouts := newReadAsBeforeRig(t, "SIL", silentMessage, clocktest.New(time.Now()))
 	{
 		const name = "a direct message whose send the listener never answered, past the take-over window"
-		answered := messageTimeouts.inBackground(t, http.MethodPost, "/api/v1/agents/s-silent/messages",
+		answered := messageTimeouts.InBackground(t, http.MethodPost, "/api/v1/agents/s-silent/messages",
 			map[string]any{"body": name, "delivery": "steer"})
-		created := apitest.AnswerWhileCallsAreHeld(t, messageTimeouts.clock, &silentMessage.calls, answered)
-		rows = append(rows, readAsBeforeRow{name: name, rig: messageTimeouts, message: messageTimeouts.createdMessage(t, name, created)})
+		created := apitest.AnswerWhileCallsAreHeld(t, messageTimeouts.Clock, &silentMessage.Calls, answered)
+		rows = append(rows, readAsBeforeRow{name: name, rig: messageTimeouts, message: messageTimeouts.CreatedMessage(t, name, created)})
 	}
-	silentMention := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
-		"s-silent": {title: "silent", capabilities: steer, answer: readAsBeforeSilent},
+	silentMention := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
+		"s-silent": {Title: "silent", Capabilities: steer, Answer: apitest.ReadAsBeforeSilent},
 	}, nil)
 	mentionTimeouts := newReadAsBeforeRig(t, "SILM", silentMention, clocktest.New(time.Now()))
 	{
@@ -270,38 +264,42 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 	}
 	{
 		const name = "an issue message to a session on a server with no listener configured"
-		rows = append(rows, readAsBeforeRow{name: name, rig: unconfigured, message: unconfigured.issueMessage(t, name, "session:s-nowhere")})
+		rows = append(rows, readAsBeforeRow{name: name, rig: unconfigured, message: unconfigured.IssueMessage(t, name, "session:s-nowhere")})
 	}
 
-	for _, settled := range []*readAsBeforeRig{rig, messageTimeouts, mentionTimeouts, unconfigured} {
+	for _, settled := range []*testserver.ReadAsBeforeRig{rig, messageTimeouts, mentionTimeouts, unconfigured} {
 		awaitNoPendingAttempt(t, settled)
 	}
 	assertReadAsBeforeIntentStates(t, rows)
 
 	var entries []readAsBeforeEntry
-	reads := map[*readAsBeforeRig]readAsBeforeCommentReads{}
+	reads := map[*testserver.ReadAsBeforeRig]apitest.ReadAsBeforeCommentReads{}
 	for _, row := range rows {
 		if _, read := reads[row.rig]; !read {
-			reads[row.rig] = row.rig.commentReads(t)
+			reads[row.rig] = row.rig.CommentReads(t)
 		}
-		entries = append(entries, readAsBeforeEntry{name: row.name, bytes: encodeReadAsBefore(t, row.Read(t, reads[row.rig]))})
+		entry := readAsBeforeEntry{name: row.name, bytes: apitest.EncodeReadAsBefore(t, row.Read(t, reads[row.rig]))}
+		if row.message != "" {
+			entry.compare = requireTheMessageRowAsRecorded
+		}
+		entries = append(entries, entry)
 	}
 	entries = append(entries,
 		readAsBeforeEntry{
 			name:  "the comment create's 201 answer for a role mention whose lookup the listener did not answer",
-			bytes: encodeReadAsBefore(t, readAsBeforeShape{Row: "the comment create's 201 answer for a role mention whose lookup the listener did not answer", Body: roleAnswer.Body.Bytes()}),
+			bytes: apitest.EncodeReadAsBefore(t, apitest.ReadAsBeforeShape{Row: "the comment create's 201 answer for a role mention whose lookup the listener did not answer", Body: roleAnswer.Body.Bytes()}),
 		},
 		readAsBeforeEntry{
 			name:  "the comment.created payload of a role mention whose lookup the listener did not answer",
-			bytes: encodeReadAsBefore(t, readAsBeforeShape{Row: "the comment.created payload of a role mention whose lookup the listener did not answer", Body: commentCreatedPayload(t, rig.database, roleMention)}),
+			bytes: apitest.EncodeReadAsBefore(t, apitest.ReadAsBeforeShape{Row: "the comment.created payload of a role mention whose lookup the listener did not answer", Body: commentCreatedPayload(t, rig.Database, roleMention)}),
 		},
 		readAsBeforeEntry{
 			name:  "the comment.created payload of a session mention whose lookup pinned its session",
-			bytes: encodeReadAsBefore(t, readAsBeforeShape{Row: "the comment.created payload of a session mention whose lookup pinned its session", Body: commentCreatedPayload(t, rig.database, sessionMention)}),
+			bytes: apitest.EncodeReadAsBefore(t, apitest.ReadAsBeforeShape{Row: "the comment.created payload of a session mention whose lookup pinned its session", Body: commentCreatedPayload(t, rig.Database, sessionMention)}),
 		},
 		readAsBeforeEntry{
 			name:    "the comment create's 201 answer for a session mention whose lookup pinned its session",
-			bytes:   encodeReadAsBefore(t, readAsBeforeShape{Row: "the comment create's 201 answer for a session mention whose lookup pinned its session", Body: sessionAnswer.Body.Bytes()}),
+			bytes:   apitest.EncodeReadAsBefore(t, apitest.ReadAsBeforeShape{Row: "the comment create's 201 answer for a session mention whose lookup pinned its session", Body: sessionAnswer.Body.Bytes()}),
 			compare: requireTheSessionMentionAnswerAsRecorded,
 		},
 	)
@@ -385,18 +383,18 @@ func readAsBeforeRetries() []readAsBeforeRetry {
 	}
 }
 
-func awaitNoPendingAttempt(t *testing.T, rig *readAsBeforeRig) {
+func awaitNoPendingAttempt(t *testing.T, rig *testserver.ReadAsBeforeRig) {
 	t.Helper()
-	if rig.served == nil {
+	if rig.Served == nil {
 		t.Fatal("readAsBeforeRig has no server to relay delivery intents")
 	}
-	testserver.RequireRelay(t, rig.served)
+	testserver.RequireRelay(t, rig.Served)
 	outboxClock := clocktest.New(time.Now())
 	deps := outbox.Deps{
-		Store:   rig.database,
+		Store:   rig.Database,
 		Broker:  events.NewBroker(),
-		Listen:  rig.database.Pool.Listener,
-		Intents: api.ServerBackgroundForTest(rig.served).RelayIntent,
+		Listen:  rig.Database.Pool.Listener,
+		Intents: api.ServerBackgroundForTest(rig.Served).RelayIntent,
 		Clock:   outboxClock,
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -409,12 +407,12 @@ func awaitNoPendingAttempt(t *testing.T, rig *readAsBeforeRig) {
 		cancel()
 		<-stopped
 	})
-	allPosts := slices.Concat(rig.comments, rig.messages)
+	allPosts := slices.Concat(rig.Comments, rig.Messages)
 	testwait.Until(t, "no delivery attempt or intent of the rig's posts to be pending", func() (string, bool) {
-		if rig.clock != nil {
-			apitest.StepListenerWaits(rig.clock, &rig.listener.calls)
+		if rig.Clock != nil {
+			apitest.StepListenerWaits(rig.Clock, &rig.Listener.Calls)
 		}
-		if _, err := rig.database.Pool.Exec(context.Background(), `
+		if _, err := rig.Database.Pool.Exec(context.Background(), `
 			update delivery_intents
 			set created_at = created_at - interval '73 hours',
 			    first_tried_at = first_tried_at - interval '73 hours',
@@ -434,16 +432,13 @@ func awaitNoPendingAttempt(t *testing.T, rig *readAsBeforeRig) {
 			return slices.MaxFunc(armed, func(a, b time.Time) int { return a.Compare(b) }), true
 		})
 		var pending, unattempted, pendingIntents int
-		if err := rig.database.Pool.QueryRow(context.Background(), `
+		if err := rig.Database.Pool.QueryRow(context.Background(), `
 			select
-				(select count(*) from comment_deliveries where comment_id = any($1::uuid[]) and state = 'pending') +
-				(select count(*) from message_deliveries where message_id = any($2::uuid[]) and state = 'pending'),
+				(select count(*) from comment_deliveries where comment_id = any($1::uuid[]) and state = 'pending'),
 				(select count(*) from unnest($1::uuid[]) as c(id)
-				 where not exists (select from comment_deliveries d where d.comment_id = c.id)) +
-				(select count(*) from unnest($2::uuid[]) as m(id)
-				 where not exists (select from message_deliveries d where d.message_id = m.id)),
-				(select count(*) from delivery_intents where post_id = any($3::uuid[]) and state = 'pending')
-		`, rig.comments, rig.messages, allPosts).Scan(&pending, &unattempted, &pendingIntents); err != nil {
+				 where not exists (select from comment_deliveries d where d.comment_id = c.id)),
+				(select count(*) from delivery_intents where post_id = any($1::uuid[]) and state = 'pending')
+		`, allPosts).Scan(&pending, &unattempted, &pendingIntents); err != nil {
 			t.Fatalf("read the rig's pending attempts: %v", err)
 		}
 		return fmt.Sprintf("%d attempts pending, %d posts with no attempt, %d intents pending", pending, unattempted, pendingIntents),
@@ -489,7 +484,7 @@ func assertReadAsBeforeIntentStates(t *testing.T, rows []readAsBeforeRow) {
 		"a direct message answered 400 by the listener":                                                          {model.IntentFailed},
 		"a role message answered 404 role_not_kept past the role holder wait":                                    {model.IntentFailed},
 		"an issue message deleted before its send":                                                               {model.IntentFailed},
-		"a message's older attempt sent after a Retry's attempt of the same mode landed":                         {model.IntentSent, model.IntentSent},
+		"a message's older attempt whose message a Retry's attempt delivered":                                    {model.IntentRefused, model.IntentSent},
 		"a direct message whose send the listener never answered, past the take-over window":                     {model.IntentFailed},
 		"a mention whose send the listener never answered, past the take-over window":                            {model.IntentFailed},
 		"a mention on a server with no listener configured":                                                      {model.IntentFailed},
@@ -505,7 +500,7 @@ func assertReadAsBeforeIntentStates(t *testing.T, rows []readAsBeforeRow) {
 		if postID == "" {
 			postID = row.message
 		}
-		intents := testserver.IntentsOf(t, row.rig.database, postID)
+		intents := testserver.IntentsOf(t, row.rig.Database, postID)
 		got := make([]string, len(intents))
 		for i, intent := range intents {
 			got[i] = intent.State
@@ -532,7 +527,7 @@ func requireTheSessionMentionAnswerAsRecorded(t *testing.T, recorded, read []byt
 
 type readAsBeforeRow struct {
 	name             string
-	rig              *readAsBeforeRig
+	rig              *testserver.ReadAsBeforeRig
 	comment, message string
 }
 
@@ -543,60 +538,68 @@ type readAsBeforeDeliveries struct {
 	Receipts []json.RawMessage `json:"receipts"`
 }
 
-type readAsBeforeShape struct {
-	Row  string          `json:"row"`
-	Body json.RawMessage `json:"body"`
-}
-
 type readAsBeforeEntry struct {
 	name    string
 	bytes   []byte
 	compare func(t *testing.T, recorded, read []byte)
 }
 
-func (row readAsBeforeRow) Read(t *testing.T, reads readAsBeforeCommentReads) readAsBeforeDeliveries {
+func (row readAsBeforeRow) Read(t *testing.T, reads apitest.ReadAsBeforeCommentReads) readAsBeforeDeliveries {
 	t.Helper()
 	entry := readAsBeforeDeliveries{Row: row.name}
 	if row.comment != "" {
-		entry.V1, entry.V2 = reads.v1[row.comment], reads.v2[row.comment]
+		entry.V1, entry.V2 = reads.V1[row.comment], reads.V2[row.comment]
 		if entry.V1 == nil || entry.V2 == nil {
 			t.Fatalf("%s: comment %s is missing from the issue's comment lists", row.name, row.comment)
 		}
-		entry.Receipts = readAsBeforeReceipts(t, row.rig.database, "comment.delivery", "comment_id", row.comment)
+		entry.Receipts = readAsBeforeReceipts(t, row.rig.Database, "comment.delivery", "comment_id", row.comment)
 		return entry
 	}
 	entry.V1 = apitest.ReadDecoded[struct {
 		Message struct {
 			Deliveries json.RawMessage `json:"deliveries"`
 		} `json:"message"`
-	}](t, row.rig.handler, "/api/v1/messages/"+row.message).Message.Deliveries
+	}](t, row.rig.Handler, "/api/v1/messages/"+row.message).Message.Deliveries
 	entry.V2 = apitest.ReadDecoded[struct {
 		Deliveries json.RawMessage `json:"deliveries"`
-	}](t, row.rig.handler, "/api/v2/messages/"+row.message).Deliveries
-	entry.Receipts = readAsBeforeReceipts(t, row.rig.database, "message.delivery", "message_id", row.message)
+	}](t, row.rig.Handler, "/api/v2/messages/"+row.message).Deliveries
+	entry.Receipts = readAsBeforeMessageReceipts(t, row.rig.Database, row.message)
 	return entry
 }
 
-type readAsBeforeCommentReads struct {
-	v1, v2 map[string]json.RawMessage
+func readAsBeforeMessageReceipts(t *testing.T, database *store.Store, id string) []json.RawMessage {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select jsonb_build_object('actor', actor, 'payload',
+			(payload - 'comment_id' - 'ask_id' - 'reply_id' - 'direct_session_id')
+			|| jsonb_build_object('message_id', payload -> 'comment_id', 'session_id',
+				case when jsonb_typeof(payload -> 'session_id') = 'string' then payload -> 'session_id' else to_jsonb(''::text) end))::text
+		from events
+		where type = 'comment.delivery' and payload ->> 'comment_id' = $1
+		order by (payload ->> 'attempt')::int, id
+	`, id)
+	if err != nil {
+		t.Fatalf("read the comment.delivery receipts of %s: %v", id, err)
+	}
+	payloads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (json.RawMessage, error) {
+		var payload string
+		err := row.Scan(&payload)
+		return json.RawMessage(payload), err
+	})
+	if err != nil {
+		t.Fatalf("read the comment.delivery receipts of %s: %v", id, err)
+	}
+	return append([]json.RawMessage{}, payloads...)
 }
 
-func (rig *readAsBeforeRig) commentReads(t *testing.T) readAsBeforeCommentReads {
+var readAsBeforeReceiptTitle = regexp.MustCompile(`(?m)^[ \t]*"title": "[^"\n]*",\n`)
+
+func requireTheMessageRowAsRecorded(t *testing.T, recorded, read []byte) {
 	t.Helper()
-	type listed struct {
-		ID         string          `json:"id"`
-		Deliveries json.RawMessage `json:"deliveries"`
+	if want := readAsBeforeReceiptTitle.ReplaceAll(recorded, nil); !bytes.Equal(want, read) {
+		t.Errorf("the message row reads otherwise than %s recorded it at the base (receipts read without their title):\nwant: %s\nread: %s",
+			readAsBeforeGolden, want, read)
 	}
-	reads := readAsBeforeCommentReads{v1: map[string]json.RawMessage{}, v2: map[string]json.RawMessage{}}
-	for _, comment := range apitest.ReadDecoded[[]listed](t, rig.handler, "/api/v1/issues/"+rig.issue+"/comments") {
-		reads.v1[comment.ID] = comment.Deliveries
-	}
-	for _, comment := range apitest.ReadDecoded[struct {
-		Items []listed `json:"items"`
-	}](t, rig.handler, "/api/v2/issues/"+rig.issue+"/comments?limit=200").Items {
-		reads.v2[comment.ID] = comment.Deliveries
-	}
-	return reads
 }
 
 func readAsBeforeReceipts(t *testing.T, database *store.Store, eventType, field, id string) []json.RawMessage {
@@ -631,90 +634,7 @@ func commentCreatedPayload(t *testing.T, database *store.Store, commentID string
 	return json.RawMessage(payload)
 }
 
-func encodeReadAsBefore(t *testing.T, entry any) []byte {
-	t.Helper()
-	var encoded bytes.Buffer
-	encoder := json.NewEncoder(&encoded)
-	encoder.SetEscapeHTML(false)
-	encoder.SetIndent("  ", "  ")
-	if err := encoder.Encode(entry); err != nil {
-		t.Fatalf("encode a golden entry: %v", err)
-	}
-	return normalizeEventIDs(normalizeReadAsBefore(bytes.TrimSuffix(encoded.Bytes(), []byte("\n"))))
-}
-
-var (
-	readAsBeforeEventIDs = regexp.MustCompile(`"event_ids": \[([^\]]*)\]`)
-	readAsBeforeNumber   = regexp.MustCompile(`\d+`)
-)
-
-func normalizeEventIDs(encoded []byte) []byte {
-	places := map[string]int{}
-	return readAsBeforeEventIDs.ReplaceAllFunc(encoded, func(list []byte) []byte {
-		return readAsBeforeNumber.ReplaceAllFunc(list, func(id []byte) []byte {
-			place, seen := places[string(id)]
-			if !seen {
-				place = len(places) + 1
-				places[string(id)] = place
-			}
-			return fmt.Appendf(nil, "%d", place)
-		})
-	})
-}
-
-var readAsBeforeVarying = regexp.MustCompile(`([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})` +
-	`|\b([0-9a-f]{32})\b` +
-	`|(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))`)
-
-var readAsBeforeVaryingKinds = []string{1: "uuid", 2: "envelope", 3: "time"}
-
-func normalizeReadAsBefore(encoded []byte) []byte {
-	epoch := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	placeholders := map[string]string{}
-	counts := map[string]int{}
-	var normalized []byte
-	last := 0
-	for _, match := range readAsBeforeVarying.FindAllSubmatchIndex(encoded, -1) {
-		for group := 1; group < len(readAsBeforeVaryingKinds); group++ {
-			start, end := match[2*group], match[2*group+1]
-			if start < 0 {
-				continue
-			}
-			kind, value := readAsBeforeVaryingKinds[group], string(encoded[start:end])
-			stand, known := placeholders[kind+" "+value]
-			if !known {
-				counts[kind]++
-				switch kind {
-				case "uuid":
-					stand = fmt.Sprintf("00000000-0000-4000-8000-%012d", counts[kind])
-				case "envelope":
-					stand = fmt.Sprintf("%032d", counts[kind])
-				default:
-					stand = epoch.Add(time.Duration(counts[kind]) * time.Second).Format(time.RFC3339)
-				}
-				placeholders[kind+" "+value] = stand
-			}
-			normalized = append(normalized, encoded[last:start]...)
-			normalized = append(normalized, stand...)
-			last = end
-			break
-		}
-	}
-	return append(normalized, encoded[last:]...)
-}
-
-type readAsBeforeRig struct {
-	handler  http.Handler
-	database *store.Store
-	served   *api.ServerForTest
-	listener *readAsBeforeListener
-	clock    *clocktest.Fake
-	issue    string
-	comments []string
-	messages []string
-}
-
-func newReadAsBeforeRig(t *testing.T, project string, listener *readAsBeforeListener, fake *clocktest.Fake) *readAsBeforeRig {
+func newReadAsBeforeRig(t *testing.T, project string, listener *apitest.ReadAsBeforeListener, fake *clocktest.Fake) *testserver.ReadAsBeforeRig {
 	t.Helper()
 	options := testserver.TestServerOptions{}
 	if listener != nil {
@@ -722,7 +642,7 @@ func newReadAsBeforeRig(t *testing.T, project string, listener *readAsBeforeList
 		if fake == nil {
 			options.EnvoyTimeout = apitest.PastAnyRun
 		} else {
-			listener.calls.On(fake)
+			listener.Calls.On(fake)
 		}
 	}
 	if fake != nil {
@@ -730,334 +650,5 @@ func newReadAsBeforeRig(t *testing.T, project string, listener *readAsBeforeList
 	}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 	issue := apitest.CreateInteractionIssue(t, handler, project, "Deliveries read as before", "before")
-	return &readAsBeforeRig{handler: handler, database: database, served: served, listener: listener, clock: fake, issue: issue.Key}
-}
-
-func (rig *readAsBeforeRig) Mention(t *testing.T, body, target string) (string, *httptest.ResponseRecorder) {
-	t.Helper()
-	answered := apitest.PostMentionedCommentInBackground(t, rig.handler, rig.issue, map[string]any{
-		"body": body, "mentions": []map[string]any{{"target": target}},
-	})
-	created := testwait.Receive(t, "the comment mentioning "+target+" to answer", answered)
-	id := apitest.DecodeMentionedComment(t, created).ID
-	rig.comments = append(rig.comments, id)
-	return id, created
-}
-
-func (rig *readAsBeforeRig) unansweredMention(t *testing.T, body, target string) (string, *httptest.ResponseRecorder) {
-	t.Helper()
-	release := rig.listener.HoldLookups(t, target)
-	defer release()
-	return rig.Mention(t, body, target)
-}
-
-func (rig *readAsBeforeRig) DirectMessage(t *testing.T, body, session string, input map[string]any) string {
-	t.Helper()
-	sent := map[string]any{"body": body, "delivery": "steer"}
-	for member, value := range input {
-		sent[member] = value
-	}
-	return rig.createdMessage(t, body, apitest.PostAgentMessage(t, rig.handler, session, sent, "alice"))
-}
-
-func (rig *readAsBeforeRig) issueMessage(t *testing.T, body, target string) string {
-	t.Helper()
-	id := apitest.CreateIssueMessage(t, rig.handler, rig.issue, map[string]any{
-		"body": body, "target": target, "delivery": "steer",
-	}, "alice").ID
-	rig.messages = append(rig.messages, id)
-	return id
-}
-
-func (rig *readAsBeforeRig) issueMessageInBackground(t *testing.T, body, target string) <-chan *httptest.ResponseRecorder {
-	t.Helper()
-	return rig.inBackground(t, http.MethodPost, "/api/v1/issues/"+rig.issue+"/messages", map[string]any{
-		"body": body, "target": target, "delivery": "steer",
-	})
-}
-
-func (rig *readAsBeforeRig) inBackground(t *testing.T, method, target string, body any) <-chan *httptest.ResponseRecorder {
-	t.Helper()
-	request := apitest.NewDispatchRequest(t, method, target, body, "alice")
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		response := httptest.NewRecorder()
-		rig.handler.ServeHTTP(response, request)
-		answered <- response
-	}()
-	return answered
-}
-
-func (rig *readAsBeforeRig) createdMessage(t *testing.T, body string, created *httptest.ResponseRecorder) string {
-	t.Helper()
-	if created.Code != http.StatusCreated {
-		t.Fatalf("send %q: status=%d body=%s", body, created.Code, created.Body.String())
-	}
-	id := apitest.DecodeBody[model.Message](t, created).ID
-	rig.messages = append(rig.messages, id)
-	return id
-}
-
-func (rig *readAsBeforeRig) requireMessageCreated(t *testing.T, body, id string, created *httptest.ResponseRecorder) {
-	t.Helper()
-	if answered := rig.createdMessage(t, body, created); answered != id {
-		t.Fatalf("send %q answered message %s, want %s", body, answered, id)
-	}
-}
-
-func (rig *readAsBeforeRig) messageWithFirstAttempt(t *testing.T, body string, claimed bool) string {
-	t.Helper()
-	return testwait.Until(t, "the message "+body+" to hold its first attempt", func() (string, bool) {
-		var id string
-		err := rig.database.Pool.QueryRow(context.Background(), `
-			select m.id::text from messages m join message_deliveries d on d.message_id = m.id and d.attempt = 1
-			where m.body = $1 and (not $2::boolean or d.claimed_at is not null)
-		`, body, claimed).Scan(&id)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return "", false
-		}
-		if err != nil {
-			t.Fatalf("read the first attempt of the message %s: %v", body, err)
-		}
-		return id, true
-	})
-}
-
-func (rig *readAsBeforeRig) deleteAs(t *testing.T, target string) {
-	t.Helper()
-	testwait.Until(t, "the delete of "+target+" to commit", func() (string, bool) {
-		deleted := apitest.DispatchRequest(t, rig.handler, http.MethodDelete, target, nil, "alice")
-		switch deleted.Code {
-		case http.StatusOK:
-			return "", true
-		case http.StatusConflict:
-			return deleted.Body.String(), false
-		}
-		t.Fatalf("delete %s: status=%d body=%s", target, deleted.Code, deleted.Body.String())
-		return "", false
-	})
-}
-
-const (
-	readAsBeforeStopped    = "stopped"
-	readAsBeforeGone       = "gone"
-	readAsBeforeUnreadable = "unreadable"
-)
-
-const (
-	readAsBeforeNoReceiver       = "no_receiver"
-	readAsBeforeAnswersStopped   = "stopped"
-	readAsBeforeDuplicate        = "duplicate"
-	readAsBeforeDuplicateStopped = "duplicate of a stopped session"
-	readAsBeforeKept             = "kept"
-	readAsBeforeNoLiveSession    = "no live session"
-	readAsBeforeRoleNotKept      = "role not kept"
-	readAsBeforeOutage           = "outage"
-	readAsBeforeMaybeStored      = "maybe stored"
-	readAsBeforeModeRefused      = "mode refused"
-	readAsBeforeOtherAnswer      = "other"
-	readAsBeforeOncePerKey       = "once per key"
-	readAsBeforeSilent           = "silent"
-)
-
-type readAsBeforeSession struct {
-	title        string
-	capabilities []string
-	registry     string
-	answer       string
-}
-
-type readAsBeforeListener struct {
-	*envoytest.Envoy
-	sessions map[string]readAsBeforeSession
-	calls    apitest.ListenerCalls
-
-	mu     sync.Mutex
-	gates  map[string]chan struct{}
-	stalls []readAsBeforeStall
-}
-
-type readAsBeforeStall struct {
-	body    string
-	attempt int
-	release chan struct{}
-}
-
-func newReadAsBeforeListener(t *testing.T, sessions map[string]readAsBeforeSession, roles map[string]string) *readAsBeforeListener {
-	t.Helper()
-	listener := &readAsBeforeListener{Envoy: envoytest.New(t), sessions: sessions, gates: map[string]chan struct{}{}}
-	for id, session := range sessions {
-		row := envoytest.Live(id, session.title, session.capabilities...)
-		if session.registry == readAsBeforeStopped {
-			row = envoytest.Stopped(id, session.title, time.UnixMilli(apitest.ReadAsBeforeLastSeen), session.capabilities...)
-		}
-		row.MachineID, row.Host = "m1", "m1"
-		if session.registry != readAsBeforeGone {
-			listener.Set(row)
-		}
-		if session.answer == readAsBeforeDuplicate || session.answer == readAsBeforeDuplicateStopped {
-			listener.AlreadyHolds(id)
-		}
-	}
-	for role, holder := range roles {
-		listener.Hold(role, holder)
-	}
-	listener.Around(listener.calls.Took)
-	listener.Before(func(ctx context.Context, call envoytest.Call) error {
-		if err := listener.wait(ctx, listener.gateOf(call)); err != nil {
-			return err
-		}
-		if call.LooksUp("") && slices.ContainsFunc(call.Sessions, func(id string) bool { return sessions[id].registry == readAsBeforeUnreadable }) {
-			return envoytest.Unavailable("no responders")
-		}
-		if !call.Sends() {
-			return nil
-		}
-		if err := listener.wait(ctx, listener.stalled(call.Send.Text, attemptOfSend(t, *call.Send))); err != nil {
-			return err
-		}
-		if call.Ask == envoytest.AskResolve {
-			switch sessions[call.Send.Session].answer {
-			case readAsBeforeNoReceiver:
-				return envoytest.Outcome(listenerwire.DispatchOutcomeNoReceiver, "")
-			case readAsBeforeAnswersStopped, readAsBeforeDuplicateStopped:
-				if sessions[call.Send.Session].registry != readAsBeforeStopped {
-					return envoytest.Outcome(listenerwire.DispatchOutcomeStopped, "")
-				}
-			}
-		}
-		return listener.refusal(call.Send.Session)
-	})
-	listener.Landed(func(ctx context.Context, send envoytest.Send) error {
-		switch sessions[send.Session].answer {
-		case readAsBeforeMaybeStored:
-			return envoytest.Unacknowledged()
-		case readAsBeforeSilent:
-			defer listener.calls.Holding()()
-			<-ctx.Done()
-			return ctx.Err()
-		}
-		return nil
-	})
-	listener.AnswerRoleSend(func(w http.ResponseWriter, r *http.Request) { listener.answerRoleSend(t, w) })
-	return listener
-}
-
-func attemptOfSend(t *testing.T, send envoytest.Send) int {
-	t.Helper()
-	var frame struct {
-		Delivery struct {
-			Attempt int `json:"attempt"`
-		} `json:"delivery"`
-	}
-	if send.Payload != "" {
-		if err := json.Unmarshal([]byte(send.Payload), &frame); err != nil {
-			t.Errorf("decode the frame of a send: %v", err)
-		}
-	}
-	return frame.Delivery.Attempt
-}
-
-func (l *readAsBeforeListener) refusal(session string) error {
-	switch l.sessions[session].answer {
-	case readAsBeforeNoLiveSession:
-		return envoytest.NoSession(session)
-	case readAsBeforeOutage:
-		return envoytest.Unavailable("no responders")
-	case readAsBeforeModeRefused:
-		return envoytest.Refused("session " + session + " (" + l.sessions[session].title + ") does not advertise steer")
-	case readAsBeforeOtherAnswer:
-		return envoytest.BadRequest("message is required")
-	}
-	return nil
-}
-
-func (l *readAsBeforeListener) answerRoleSend(t *testing.T, w http.ResponseWriter) {
-	sends := l.Sends()
-	send := sends[len(sends)-1]
-	envelope := "envelope-" + send.Session + "-" + strconv.Itoa(attemptOfSend(t, send))
-	switch l.sessions[send.Session].answer {
-	case readAsBeforeKept:
-		envoytest.WriteJSON(w, http.StatusAccepted, map[string]any{
-			"event_id": "kept-" + envelope, "recipient": send.Session, "holder": "s-took-the-role",
-			"kept": true, "kept_until": apitest.ReadAsBeforeLastSeen,
-		})
-	case readAsBeforeRoleNotKept:
-		envoytest.WriteJSON(w, http.StatusNotFound, map[string]any{
-			"error": "no holder for role " + send.Role + "; nothing was kept, because the send names no source_session: " +
-				"a kept copy that no session took within its hour would expire with no notice to its sender",
-			"reason": "unclaimed", "code": listenerwire.CodeRoleNotKept,
-		})
-	case readAsBeforeMaybeStored:
-		envoytest.WriteJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error": "the stream did not acknowledge the publish", "code": listenerwire.CodeMaybeStored,
-		})
-	default:
-		envoytest.WriteJSON(w, http.StatusOK, map[string]any{
-			"event_id": envelope, "recipient": send.Session, "recipient_state": envoy.StateLive, "state": envoy.SendStateConnected,
-			"duplicate": send.Duplicate,
-		})
-	}
-}
-
-func (l *readAsBeforeListener) wait(ctx context.Context, held <-chan struct{}) error {
-	if held == nil {
-		return nil
-	}
-	select {
-	case <-held:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-func (l *readAsBeforeListener) gateOf(call envoytest.Call) <-chan struct{} {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	for target, gate := range l.gates {
-		if session, isSession := strings.CutPrefix(target, "session:"); isSession && call.LooksUp(session) || call.Ask == envoytest.AskRole && target == "role:"+call.Role {
-			return gate
-		}
-	}
-	return nil
-}
-
-// HoldLookups holds each question what target is, until release.
-func (l *readAsBeforeListener) HoldLookups(t *testing.T, target string) (release func()) {
-	t.Helper()
-	gate := make(chan struct{})
-	l.mu.Lock()
-	l.gates[target] = gate
-	l.mu.Unlock()
-	release = sync.OnceFunc(func() {
-		l.mu.Lock()
-		delete(l.gates, target)
-		l.mu.Unlock()
-		close(gate)
-	})
-	testcleanup.Add(t, release)
-	return release
-}
-
-func (l *readAsBeforeListener) Stall(t *testing.T, body string, attempt int) func() {
-	t.Helper()
-	stall := readAsBeforeStall{body: body, attempt: attempt, release: make(chan struct{})}
-	l.mu.Lock()
-	l.stalls = append(l.stalls, stall)
-	l.mu.Unlock()
-	release := sync.OnceFunc(func() { close(stall.release) })
-	testcleanup.Add(t, release)
-	return release
-}
-
-func (l *readAsBeforeListener) stalled(body string, attempt int) <-chan struct{} {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	for _, stall := range l.stalls {
-		if stall.body == body && (stall.attempt == 0 || stall.attempt == attempt) {
-			return stall.release
-		}
-	}
-	return nil
+	return &testserver.ReadAsBeforeRig{Handler: handler, Database: database, Served: served, Listener: listener, Clock: fake, Issue: issue.Key}
 }

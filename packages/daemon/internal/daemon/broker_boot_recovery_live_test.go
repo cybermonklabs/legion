@@ -276,7 +276,7 @@ func (r *bootRun) startDispatch() {
 		}
 	})
 	r.dispatch, _, _, _ = startBrokerDispatch(t, brokerDispatchSetup{
-		root: root, binary: r.infra.binaries["dispatch"], brokerURL: front.URL, accountTokenFile: r.infra.dispatchToken,
+		root: root, binary: r.infra.binaries["dispatch"], brokerURL: front.URL, accountTokenFile: r.infra.dispatchToken, listener: &rigListener{},
 		ownOrigin: true, log: bootEvidenceFile(t, r.dir, "dispatch.log"), extra: []string{"DISPATCH_TRUSTED_PROXY_RANGES=127.0.0.2/32"},
 	})
 	command = r.dispatch.command

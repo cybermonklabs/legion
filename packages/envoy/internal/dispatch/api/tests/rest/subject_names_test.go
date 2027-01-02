@@ -122,7 +122,8 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the queued copy: %v", err)
 	}
-	want := envoybustest.ForwardMsgID(contracts.AgentSendDedupeKey("ghost", message.ID+":steer"), subject)
+	want := envoybustest.ForwardMsgID(contracts.AgentSendDedupeKey("ghost",
+		model.CommentMentionIdempotencyKey(message.ID, "session:ghost", "steer", 1)), subject)
 	if got := stored.Header.Get(natsgo.MsgIdHdr); got != want {
 		t.Errorf("the queued copy is stored under %q, want %q, the id the listener's send route gives the same send", got, want)
 	}

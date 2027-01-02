@@ -12,7 +12,7 @@ index 03f35b9961c82..b196cd337339e 100644
 --- a/packages/dispatch/web/src/components/list/InboxRowFrame.tsx
 +++ b/packages/dispatch/web/src/components/list/InboxRowFrame.tsx
 @@ -58,7 +58,12 @@ export function InboxRowShell({
-     <li
+       {...look}
        aria-current={selected ? "true" : undefined}
        aria-posinset={slot === undefined ? undefined : slot.index + 1}
 -      aria-setsize={slot?.count}
@@ -22,7 +22,7 @@ index 03f35b9961c82..b196cd337339e 100644
 +          : slot.count +
 +            ((window as unknown as { __plantedPointerSave?: boolean }).__plantedPointerSave ? 1 : 0)
 +      }
-       className={`group rounded-lg ${listFocusRing} ${selected ? surfaceMutedBg : ""}${hold === undefined ? "" : " overflow-hidden [overflow-anchor:none]"}`}
+       className={`rounded-lg ${look.className}${hold === undefined ? "" : " overflow-hidden [overflow-anchor:none]"}`}
        data-dd-action-name={onSelect === undefined ? undefined : "Inbox open"}
        data-inbox-group={groupKey}
 diff --git a/packages/dispatch/web/src/features/inbox/Inbox.tsx b/packages/dispatch/web/src/features/inbox/Inbox.tsx

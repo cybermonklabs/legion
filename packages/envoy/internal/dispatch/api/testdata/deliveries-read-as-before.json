@@ -2190,7 +2190,7 @@
     ]
   },
   {
-    "row": "a message's older attempt sent after a Retry's attempt of the same mode landed",
+    "row": "a message's older attempt whose message a Retry's attempt delivered",
     "v1_deliveries": [
       {
         "message_id": "00000000-0000-4000-8000-000000000001",
@@ -2198,9 +2198,9 @@
         "delivery": "steer",
         "session_id": "s-message-retried",
         "envelope_id": null,
-        "duplicate": true,
-        "state": "sent",
-        "error": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "not sent: a later attempt of this mention superseded it",
         "reply_id": null,
         "created_at": "2026-01-01T00:00:01Z",
         "requested_by": {
@@ -2209,7 +2209,8 @@
           "proven": true
         },
         "accepted_at": null,
-        "accepted_as": null
+        "accepted_as": null,
+        "stopped_at": "2026-01-01T00:00:02Z"
       },
       {
         "message_id": "00000000-0000-4000-8000-000000000001",
@@ -2221,7 +2222,7 @@
         "state": "sent",
         "error": null,
         "reply_id": null,
-        "created_at": "2026-01-01T00:00:02Z",
+        "created_at": "2026-01-01T00:00:03Z",
         "requested_by": {
           "kind": "user",
           "id": "bob",
@@ -2238,9 +2239,9 @@
         "delivery": "steer",
         "session_id": "s-message-retried",
         "envelope_id": null,
-        "duplicate": true,
-        "state": "sent",
-        "error": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "not sent: a later attempt of this mention superseded it",
         "reply_id": null,
         "created_at": "2026-01-01T00:00:01Z",
         "requested_by": {
@@ -2249,7 +2250,8 @@
           "proven": true
         },
         "accepted_at": null,
-        "accepted_as": null
+        "accepted_as": null,
+        "stopped_at": "2026-01-01T00:00:02Z"
       },
       {
         "message_id": "00000000-0000-4000-8000-000000000001",
@@ -2261,7 +2263,7 @@
         "state": "sent",
         "error": null,
         "reply_id": null,
-        "created_at": "2026-01-01T00:00:02Z",
+        "created_at": "2026-01-01T00:00:03Z",
         "requested_by": {
           "kind": "user",
           "id": "bob",
@@ -2279,12 +2281,12 @@
           "proven": true
         },
         "payload": {
-          "state": "sent",
+          "error": "not sent: a later attempt of this mention superseded it",
+          "state": "failed",
           "title": "message retried",
           "target": "session:s-message-retried",
           "attempt": 1,
           "delivery": "steer",
-          "duplicate": true,
           "message_id": "00000000-0000-4000-8000-000000000001",
           "session_id": "s-message-retried"
         }
@@ -2567,6 +2569,8 @@
       "id": "00000000-0000-4000-8000-000000000001",
       "issue_key": "GLD-1",
       "artifact_id": null,
+      "direct_session_id": null,
+      "broadcast_id": null,
       "author": {
         "kind": "user",
         "id": "alice",
@@ -2585,13 +2589,6 @@
       "deleted_at": null,
       "deleted_by": null,
       "created_at": "2026-01-01T00:00:01Z",
-      "mentions": [
-        {
-          "target": "role:mention-holder",
-          "delivery": "steer",
-          "session_id": null
-        }
-      ],
       "deliveries": [
         {
           "comment_id": "00000000-0000-4000-8000-000000000001",
@@ -2606,6 +2603,13 @@
           "resolve_error": null,
           "reply_id": null,
           "created_at": "2026-01-01T00:00:02Z"
+        }
+      ],
+      "mentions": [
+        {
+          "target": "role:mention-holder",
+          "delivery": "steer",
+          "session_id": null
         }
       ],
       "suggestion": null,
@@ -2658,11 +2662,13 @@
       "reply_block": null,
       "resolved_at": null,
       "resolved_by": null,
+      "broadcast_id": null,
       "artifact_name": "",
       "thread_logins": [
         "alice"
       ],
-      "suppress_route": false
+      "suppress_route": false,
+      "direct_session_id": null
     }
   },
   {
@@ -2699,11 +2705,13 @@
       "reply_block": null,
       "resolved_at": null,
       "resolved_by": null,
+      "broadcast_id": null,
       "artifact_name": "",
       "thread_logins": [
         "alice"
       ],
-      "suppress_route": false
+      "suppress_route": false,
+      "direct_session_id": null
     }
   },
   {
@@ -2712,6 +2720,8 @@
       "id": "00000000-0000-4000-8000-000000000001",
       "issue_key": "GLD-1",
       "artifact_id": null,
+      "direct_session_id": null,
+      "broadcast_id": null,
       "author": {
         "kind": "user",
         "id": "alice",
@@ -2730,13 +2740,6 @@
       "deleted_at": null,
       "deleted_by": null,
       "created_at": "2026-01-01T00:00:01Z",
-      "mentions": [
-        {
-          "target": "session:s-connected",
-          "delivery": "steer",
-          "session_id": "s-connected"
-        }
-      ],
       "deliveries": [
         {
           "comment_id": "00000000-0000-4000-8000-000000000001",
@@ -2751,6 +2754,13 @@
           "resolve_error": null,
           "reply_id": null,
           "created_at": "2026-01-01T00:00:02Z"
+        }
+      ],
+      "mentions": [
+        {
+          "target": "session:s-connected",
+          "delivery": "steer",
+          "session_id": "s-connected"
         }
       ],
       "suggestion": null,

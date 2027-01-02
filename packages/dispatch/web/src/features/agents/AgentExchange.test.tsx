@@ -3,6 +3,8 @@ import type { Message, MessageRead } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+
+import { agentRow } from "../../__tests__/comment-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { plannerAgent } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
@@ -63,11 +65,12 @@ function drawExchange(read: MessageRead, onQuoteReply: AgentQuoteReply | undefin
       <QueryClientProvider client={new QueryClient()}>
         <AgentTargetedMessage
           agent={agent}
+          document={undefined}
           holdThroughRead={() => Promise.resolve()}
           liveAgents={[agent]}
           onQuoteReply={onQuoteReply}
           onReply={() => {}}
-          read={read}
+          read={agentRow(read)}
           replyDisabled={false}
         />
       </QueryClientProvider>
