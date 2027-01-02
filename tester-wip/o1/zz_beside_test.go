@@ -384,6 +384,11 @@ func TestZZACloseBesideASlowReopen(t *testing.T) {
 	}
 	beside("PATCH close", patchRoute, "done")
 	beside("PATCH reopen", patchRoute, "in_progress")
+	if os.Getenv("ZZ_ONLY_PATCH") != "" {
+		alone("PATCH close", patchRoute, "done")
+		alone("PATCH reopen", patchRoute, "in_progress")
+		return
+	}
 	beside("state close", stateRoute, "done")
 	beside("state reopen", stateRoute, "in_progress")
 	alone("PATCH close", patchRoute, "done")
