@@ -1145,6 +1145,40 @@ func TestOneStoreAtATimeSendsBuildParts(t *testing.T) {
 	}
 }
 
+// TestABuildSendWhoseContextEndsLeavesItsClaim: a send whose context ends before the send returns,
+// at the send's limit or at a stop, can leave a create under way. Its claim stays until the
+// claim's own time runs out, so no other store counts the running part Jobs before that create
+// lands. A send that returns in time ends its claim at once (TestOneStoreAtATimeSendsBuildParts).
+func TestABuildSendWhoseContextEndsLeavesItsClaim(t *testing.T) {
+	t.Parallel()
+	first, pool := openStore(t)
+	second := mergebotstore.New(pool)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	took, err := first.TryBuildSend(ctx, func(ctx context.Context) error {
+		cancel()
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	if !took || !errors.Is(err, context.Canceled) {
+		t.Fatalf("a send whose context ended: took %t, %v; want the claim and the context's error", took, err)
+	}
+	ran := 0
+	send := func(context.Context) error {
+		ran++
+		return nil
+	}
+	if took, err := second.TryBuildSend(t.Context(), send); took || err != nil || ran != 0 {
+		t.Fatalf("a try after a send whose context ended: took %t, %v, %d sends ran; want false while the claim lasts", took, err, ran)
+	}
+	if _, err := pool.Exec(t.Context(), `update duty_holds set expires_at = now() where name = $1`, mergebotstore.BuildSendClaim); err != nil {
+		t.Fatal(err)
+	}
+	if took, err := second.TryBuildSend(t.Context(), send); !took || err != nil || ran != 1 {
+		t.Fatalf("a try after that claim ran out: took %t, %v, %d sends ran; want the claim and one send", took, err, ran)
+	}
+}
+
 // TestBuildSendHoldsNoConnectionWhileItReadsAndWrites: a send reads and writes the journal through
 // the store under a context that tracks its pooled connections (poolguard.WithTransactionTracking),
 // so the claim holds no connection of the pool while the send runs, and an intent that the send

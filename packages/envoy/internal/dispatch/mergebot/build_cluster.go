@@ -13,6 +13,10 @@ import (
 // that says whether the manager made it.
 var ErrBuildNoAnswer = errors.New("build service: the create got no answer")
 
+// BuildManagerCallLimit bounds one call to the API server of the build manager or of a worker,
+// such as the create of a Job.
+const BuildManagerCallLimit = 60 * time.Second
+
 var errBuildTesterMissing = errors.New("dispatch: merge bot: the build-service tester is chosen and the bot has no build-service tester; no staging starts on GitHub in its place")
 
 // BuildJob is a Job on the manager or on a worker and its terminal conditions.

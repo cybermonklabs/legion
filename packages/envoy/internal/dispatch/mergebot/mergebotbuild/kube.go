@@ -38,7 +38,7 @@ type Kube struct {
 	WorkloadAPIVersion string
 }
 
-const kubeCallLimit = 60 * time.Second
+const kubeCallLimit = mergebot.BuildManagerCallLimit
 
 // NewKube is a client of the endpoint's API server in namespace, with tokens from tokens.
 func NewKube(endpoint Endpoint, namespace string, tokens oauth2.TokenSource) (*Kube, error) {

@@ -294,6 +294,7 @@ type memJournal struct {
 	readFail     bool
 	afterIntents func()
 	refuseAppend func(BuildEvent) error
+	sendLimit    time.Duration
 }
 
 func (j *memJournal) TryBuildSend(ctx context.Context, send func(context.Context) error) (bool, error) {
@@ -301,6 +302,14 @@ func (j *memJournal) TryBuildSend(ctx context.Context, send func(context.Context
 		return false, nil
 	}
 	defer j.sendMu.Unlock()
+	j.mu.Lock()
+	limit := j.sendLimit
+	j.mu.Unlock()
+	if limit > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, limit)
+		defer cancel()
+	}
 	return true, send(ctx)
 }
 
@@ -1772,4 +1781,80 @@ func TestBuildSendsNoPartForARunDecidedDuringItsPlanRead(t *testing.T) {
 	if next, err := slow.Read(t.Context(), r.s, r.push, at.Add(StagingInterval)); err != nil || next.State != BuildNoResult || !next.Replayed {
 		t.Fatalf("the slow process's next read: state %v (%s), replayed %v, err %v; want the recorded result", next.State, next.Reason, next.Replayed, err)
 	}
+}
+
+// TestBuildSendStartsNoCreateInItsLastMinute: one create of a Job can take BuildManagerCallLimit,
+// so a send with less time than that left starts no create, and no create runs past the send's
+// limit. The run then holds no part for the cap and reads again, and the next send, with its whole
+// limit ahead of it, creates the parts.
+func TestBuildSendStartsNoCreateInItsLastMinute(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	withBuildCap(r, 2, 2)
+	r.read()
+	r.runPlan(r.planObjects())
+	setLimit := func(limit time.Duration) {
+		r.jr.mu.Lock()
+		r.jr.sendLimit = limit
+		r.jr.mu.Unlock()
+	}
+	setLimit(BuildManagerCallLimit - time.Second)
+	read := r.read()
+	if parts, held := r.jobsOf(BuildRolePart), r.jr.kinds(BuildPartsHeld); len(parts) != 0 || !read.Moved || len(held) != 0 {
+		t.Fatalf("a send with %s left: part Jobs %v, moved %t, parts_held %+v; want no create, a read again and no hold", BuildManagerCallLimit-time.Second, parts, read.Moved, held)
+	}
+	setLimit(0)
+	r.read()
+	if parts := r.jobsOf(BuildRolePart); len(parts) != 2 {
+		t.Fatalf("the next send with its whole limit: %d part Jobs, want 2", len(parts))
+	}
+}
+
+// TestBuildHeldRunKeepsNoRefusalThatAnotherProcessReadPast: refused reads of a held run's plan
+// lose the run end_grace after the first refused read since the last good read of any process.
+// One process's read is refused; another process then reads the plan well while the cap is full;
+// the first process's next refused read, end_grace after its first, starts a new count and loses
+// nothing. A refused read end_grace after that one loses the run.
+func TestBuildHeldRunKeepsNoRefusalThatAnotherProcessReadPast(t *testing.T) {
+	t.Parallel()
+	refused := errors.New("the bucket refuses the read")
+	r := newBuildRig(t)
+	withBuildCap(r, 2, 2)
+	first, firstPush := r.s, r.push
+	second := r.s
+	second.ID = uuid.MustParse("01940000-0000-7000-8000-000000000002")
+	secondPush := StagingPush{N: 1, Ref: "automation/merge-bot-build/y/1"}
+	on := func(s Staging, push StagingPush) { r.s, r.push = s, push }
+	r.read()
+	on(second, secondPush)
+	r.read()
+	on(first, firstPush)
+	r.runPlan(r.planObjects())
+	r.read()
+	on(second, secondPush)
+	r.runPlan(r.planObjects())
+	if got := r.read(); got.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 0 {
+		t.Fatalf("setup: the second run is not held: state %v (%s), %d parts", got.State, got.Reason, len(r.jobsOf(BuildRolePart)))
+	}
+	refusing, answering := anotherBuildProcess(r.tester), anotherBuildProcess(r.tester)
+	refusedAt := r.now.Add(r.tester.Settings.EndGrace + 5*time.Minute)
+	r.bkt.refuse(refused, "")
+	if read, err := refusing.Read(t.Context(), second, secondPush, refusedAt); !errors.Is(err, refused) {
+		t.Fatalf("the first refused read: state %v (%s), err %v; want the bucket's refusal", read.State, read.Reason, err)
+	}
+	r.bkt.refuse(nil, "")
+	if read, err := answering.Read(t.Context(), second, secondPush, refusedAt.Add(time.Minute)); err != nil || read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 0 {
+		t.Fatalf("the other process's good read while the cap is full: state %v (%s), err %v, %d parts; want pending and no part", read.State, read.Reason, err, len(r.jobsOf(BuildRolePart)))
+	}
+	r.bkt.refuse(refused, "")
+	again := refusedAt.Add(r.tester.Settings.EndGrace + time.Minute)
+	if read, err := refusing.Read(t.Context(), second, secondPush, again); !errors.Is(err, refused) || len(r.jr.kinds(BuildJobLost)) != 0 {
+		t.Fatalf("a refused read end_grace after the first, with another process's good read between them: state %v (%s), err %v, losses %+v; want the refusal and no loss",
+			read.State, read.Reason, err, r.jr.kinds(BuildJobLost))
+	}
+	read, err := refusing.Read(t.Context(), second, secondPush, again.Add(r.tester.Settings.EndGrace))
+	if err != nil {
+		t.Fatalf("a refused read end_grace after the new first one: %v", err)
+	}
+	wantNoResult(t, read, refused.Error())
 }
