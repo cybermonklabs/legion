@@ -36,10 +36,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"The answer's stuck says the cut, the rule of movement in words, the number of stuck lines of the whole " +
 			"list and the facts the records lack. Every figure of state=stuck comes from Dispatch's own records. " +
 			"view=hours answers the chart: the answer's hours names the whole UTC hours the window touches, from the " +
-			"hour that holds from to the hour that holds the cut, and each row's hours gives the agents at once in " +
-			"each of those hours (the work time of the issue's agent sessions in the hour over the hour, the hour " +
-			"that holds the request's clock over its part before the clock), their peak, the agent hours, the end of " +
-			"the last hour with work, the agents at work in the hours that touch the last " +
+			"hour that holds from to the hour that holds the cut, and each row's hours gives the agents at work at once " +
+			"in each of those hours (the work time, model and tool_work, of the issue's agent sessions in the hour " +
+			"over the hour, the hour that holds the request's clock over its part before the clock), their peak, the " +
+			"agent hours, the same per hour and in hours for the waiting part (message_wait, parked, poll_loop) and " +
+			"the unknown part (unknown_tool_kind, unknown_async, unknown_input and any state the reader does not " +
+			"name), which a page draws as its own band and never counts as work; stalled, interrupted, " +
+			"outside_classifier and no_spans count in no part; the end of the last hour with work, the agents running " +
+			"(with work or unknown time) in the hours that touch the last " +
 			fmt.Sprintf("%g hours", activity.HoursNowSpan.Hours()) + " before the cut by role, and the merges, closes " +
 			"and asks of the issue in the window as marks. hours.scope gives the same agent figures for the whole " +
 			"scope, each session counted once, with the agent hours of each role. The agent figures come from the " +
@@ -51,7 +55,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"when such an hour touches its span, last_work_at when one comes after it, an issue with no hour row in " +
 			"the hours read has the reason hours_missing instead of no_agent_data, and the other figures count the " +
 			"hours the store gave. A page draws a gap at each hour of hours.missing_hours, never a 0, and beside each figure " +
-			"that leaves those hours out says how many hours are missing. " +
+			"that leaves those hours out says how many hours are missing. hours.coverage is always listed_sessions, " +
+			"whatever the scope, the reader or the data, and a page shows it as \"not all agents are counted\". " +
 			"view=hours lists each open issue of the scope and each issue with agent data in the window, the most " +
 			"agent hours first. " +
 			"limit 1 to 200 (default 50) and offset page the rows; total counts every row of the scope, and is null " +

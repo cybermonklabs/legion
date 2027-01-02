@@ -25,14 +25,9 @@ const ReasonHoursMissing = "hours_missing"
 // (HoursPage.MissingHours).
 var ErrHoursTooLarge = errors.New("activity: the store refused the read of hour rows for its size")
 
-// HoursNowSpan is how far back from the chart's cut the agents at work now are counted: every hour
+// HoursNowSpan is how far back from the chart's cut the agents running now are counted: every hour
 // that touches the last HoursNowSpan before the cut.
 const HoursNowSpan = 3 * time.Hour
-
-// WorkStates are the states of a session's hour that count as its agent at work: time inside a
-// model call or a tool call that is not a known wait. The chart divides that time in each hour by
-// the hour to give the agents at once.
-var WorkStates = []string{"model", "tool_work", "unknown_tool_kind", "unknown_async"}
 
 // HoursPage is the part of a Page that the chart adds with view=hours. The chart covers whole UTC
 // hours: index i of every Agents list is the hour that starts at FirstHour plus i hours, from the
@@ -44,8 +39,9 @@ var WorkStates = []string{"model", "tool_work", "unknown_tool_kind", "unknown_as
 // and is empty when every figure is null beside store_refused. A missing hour is null in every
 // Agents list; Now is null when a missing hour touches its span, and LastWorkAt when a missing hour
 // comes after it; the other figures count only the hours the store gave. A page draws a gap at a
-// missing hour, never a 0, and says beside each other figure how many hours it leaves out. Scope
-// holds the figures of the whole scope.
+// missing hour, never a 0, and says beside each other figure how many hours it leaves out.
+// Coverage is always CoverageListedSessions, whatever the scope, the reader or the data; a page
+// shows it as "not all agents are counted". Scope holds the figures of the whole scope.
 type HoursPage struct {
 	HourMs       int64       `json:"hour_ms"`
 	FirstHour    time.Time   `json:"first_hour"`
@@ -53,43 +49,57 @@ type HoursPage struct {
 	NowFrom      time.Time   `json:"now_from"`
 	Through      *time.Time  `json:"through"`
 	MissingHours []time.Time `json:"missing_hours" nullable:"false"`
+	Coverage     string      `json:"coverage" enum:"listed_sessions"`
 	Scope        HoursTotals `json:"scope"`
 }
 
 // HoursTotals are the agent figures of the whole scope, each session counted once also when it
-// works on two issues of the scope, with the agent hours of each role for the time card. Every
-// figure is null beside Unknown when the store gives none. An hour of HoursPage.MissingHours is
-// null in Agents.
+// works on two issues of the scope, with the agent hours of each role for the time card. Agents,
+// Peak and AgentHours count work (GroupWork) alone. WaitingAgents and UnknownAgents are the agents
+// at once waiting (GroupWaiting) and of unknown state (GroupUnknown) in each hour, and
+// WaitingHours and UnknownHours their agent hours; a page draws the unknown part as its own band,
+// never as work. Every figure is null beside Unknown when the store gives none. An hour of
+// HoursPage.MissingHours is null in each list.
 type HoursTotals struct {
 	Agents           []*float64  `json:"agents"`
+	WaitingAgents    []*float64  `json:"waiting_agents"`
+	UnknownAgents    []*float64  `json:"unknown_agents"`
 	Peak             *float64    `json:"peak"`
 	AgentHours       *float64    `json:"agent_hours"`
+	WaitingHours     *float64    `json:"waiting_hours"`
+	UnknownHours     *float64    `json:"unknown_hours"`
 	LastWorkAt       *time.Time  `json:"last_work_at"`
 	Now              *HoursNow   `json:"now"`
 	AgentHoursByRole []RoleHours `json:"agent_hours_by_role"`
 	Unknown          *Unknown    `json:"unknown"`
 }
 
-// HoursRow is the part of an IssueRow that the chart adds with view=hours: the agents at once in
-// each hour of the chart, rounded to two decimals, the largest of them, the agent hours of the
-// chart's hours, the end of the last hour with work (at most the cut), the agents at work now, and
-// the events the row's strip draws. An issue with no hour row in the store has each agent figure
-// null beside Unknown; an issue with hour rows has a known 0 in an hour without work, and null in
-// an hour of HoursPage.MissingHours. Marks come from Dispatch's own records and are there also when
-// Unknown is set.
+// HoursRow is the part of an IssueRow that the chart adds with view=hours: the agents at work at
+// once in each hour of the chart, rounded to two decimals, the largest of them, the agent hours of
+// the chart's hours, the end of the last hour with work (at most the cut), the agents running now,
+// and the events the row's strip draws. WaitingAgents, UnknownAgents, WaitingHours and UnknownHours
+// are the same figures for the waiting part and the unknown part, as in HoursTotals. An issue with
+// no hour row in the store has each agent figure null beside Unknown; an issue with hour rows has a
+// known 0 in an hour without that part, and null in an hour of HoursPage.MissingHours. Marks come
+// from Dispatch's own records and are there also when Unknown is set.
 type HoursRow struct {
-	Agents     []*float64  `json:"agents"`
-	Peak       *float64    `json:"peak"`
-	AgentHours *float64    `json:"agent_hours"`
-	LastWorkAt *time.Time  `json:"last_work_at"`
-	Now        *HoursNow   `json:"now"`
-	Unknown    *Unknown    `json:"unknown"`
-	Marks      []HoursMark `json:"marks" nullable:"false"`
+	Agents        []*float64  `json:"agents"`
+	WaitingAgents []*float64  `json:"waiting_agents"`
+	UnknownAgents []*float64  `json:"unknown_agents"`
+	Peak          *float64    `json:"peak"`
+	AgentHours    *float64    `json:"agent_hours"`
+	WaitingHours  *float64    `json:"waiting_hours"`
+	UnknownHours  *float64    `json:"unknown_hours"`
+	LastWorkAt    *time.Time  `json:"last_work_at"`
+	Now           *HoursNow   `json:"now"`
+	Unknown       *Unknown    `json:"unknown"`
+	Marks         []HoursMark `json:"marks" nullable:"false"`
 }
 
-// HoursNow counts the sessions with work in an hour that touches the last HoursNowSpan before the
-// cut: Agents is their number, and Roles splits them by the role of their issue worker, a root
-// session in Agents and a subagent in Subagents, the largest first.
+// HoursNow counts the sessions running now: those with work or time of unknown state in an hour
+// that touches the last HoursNowSpan before the cut. Agents is their number, and Roles splits them
+// by the role of their issue worker, a root session in Agents and a subagent in Subagents, the
+// largest first.
 type HoursNow struct {
 	Agents int       `json:"agents"`
 	Roles  []RoleNow `json:"roles" nullable:"false"`
@@ -145,11 +155,7 @@ type IssueHour struct {
 	PublishedAt time.Time
 }
 
-// WorkMs is the time of the hour that counts as work (WorkStates), in milliseconds.
-func (h IssueHour) WorkMs() int64 {
-	var total int64
-	for _, state := range WorkStates {
-		total += h.States[state]
-	}
-	return total
+// Parts is the time of the hour in each group of states (PartsOf), in milliseconds.
+func (h IssueHour) Parts() StateParts {
+	return PartsOf(h.States)
 }
