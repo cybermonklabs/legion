@@ -1189,7 +1189,7 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 
 func listedAncestorReopen(stored record.Issue, summary intake.DispatchIssue) bool {
 	return summary.HasAncestorReopen() && summary.HandedOver && stored.Readmittable() &&
-		stored.StoppedBy == "" && !dispatch.Parked(stored.Status) && stored.Behind(summary.AncestorReopenSeq) &&
+		stored.StoppedBy == "" && !dispatch.Parked(stored.Status) &&
 		sameParent(stored.Parent, record.ParentOf(summary.Parent)) &&
 		(summary.Parent == "" || summary.TaskBoundKnown && !summary.TaskBound)
 }
