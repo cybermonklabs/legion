@@ -53,6 +53,7 @@ go_tagged_test(
     size = "medium",
     timeout = "moderate",
     of = "eventstore_test",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/eventstore/eventstore_clickhouselive_test.tsv",
     data = [
         "//bazel/clickhouse",
         "//bazel/clickhouse:state_migrated",

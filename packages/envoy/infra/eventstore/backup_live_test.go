@@ -246,6 +246,7 @@ func restoreFixture(t *testing.T, s *server, fixture string) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	require.NoError(t, decoder.Decode(&boot))
+	require.ErrorIs(t, decoder.Decode(new(json.RawMessage)), io.EOF)
 	require.Empty(t, boot.Rows, "//bazel/clickhouse:state_migrated holds no rows of a fill")
 	started := time.Now()
 	for _, statement := range boot.Roles {
