@@ -61,6 +61,7 @@ var RecordRoleFailure = routing.Declare(Operations, routing.Operation[RoleFailur
 		Kind:            routing.KindCollection,
 		Scope:           routing.ScopeProject,
 		ProjectOf:       routing.ProjectPathIssue,
+		SharedKeysOf:    "POST /api/v2/issues/{key}/role-failures",
 		NoCommand:       "program-only:role-failures",
 		Refusals: []apicode.Refusal{
 			{Condition: apicode.OwnerBusy, Code: apicode.EditQueueFull},

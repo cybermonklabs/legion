@@ -75,6 +75,7 @@ func attestPolicy(resource, key string) routing.Policy {
 		Key:             key,
 		Scope:           routing.ScopeProject,
 		ProjectOf:       routing.ProjectPathIssue,
+		SharedKeysOf:    "PUT /api/v2/issues/{key}/" + resource + "/" + key,
 		Refusals: []apicode.Refusal{
 			{Condition: apicode.OwnerBusy, Code: apicode.EditQueueFull},
 			{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound},

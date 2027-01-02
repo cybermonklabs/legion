@@ -45,7 +45,8 @@ func (route ApiRoute) AtInternal() bool {
 	return route.Pattern == InternalPrefix || strings.HasPrefix(route.Pattern, InternalPrefix+"/")
 }
 
-// AtSecondAddress says that the route is the internal address of a row that has a public one too.
+// AtSecondAddress says that the route is the internal address of a row that has a public one too, or
+// of an operation that names its public address in SharedKeysOf.
 func (route ApiRoute) AtSecondAddress() bool {
-	return route.AtInternal() && route.Versions != routing.OnlyInternal
+	return route.AtInternal() && (route.Versions != routing.OnlyInternal || route.SharedKeysOf != "")
 }
