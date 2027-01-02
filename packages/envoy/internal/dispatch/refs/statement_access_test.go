@@ -378,7 +378,7 @@ func TestTheLinksInStatementLooksACitingDocumentUpOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bind bob's access: %v", err)
 	}
-	statement := explaintest.Statement{SQL: ClosureTag + heldLinksInQuery(), Args: append(closureArgs(issue, accessOutsider), argument)}
+	statement := explaintest.Statement{SQL: ClosureTag + heldLinksInQuery(), Args: append(closureArgsFrom(t, database.Pool, issue, accessOutsider), argument)}
 	for _, mode := range explaintest.PlanCacheModes {
 		plan := explaintest.ExplainAfter(t, ctx, database.Pool, nil, statement, mode, "json")
 		for _, node := range explaintest.Nodes(t, plan) {

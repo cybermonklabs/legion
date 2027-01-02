@@ -36,10 +36,11 @@ func TestTheInStatementReadsAnOwnBlockOnlyWhereALinkEndsAtIt(t *testing.T) {
 	if len(references.LinkedFrom) != issue.links {
 		t.Fatalf("the references of %s list %d nodes that link into it, want its %d linking nodes", issue.key, len(references.LinkedFrom), issue.links)
 	}
-	if len(recorder.statements) < 2 || recorder.statements[1].sql != ClosureTag+linksInQuery() {
-		t.Fatalf("Closure sent %d statements, and not the in statement second", len(recorder.statements))
+	sent := afterDeclaredTargets(t, recorder.statements)
+	if len(sent) < 2 || sent[1].sql != ClosureTag+linksInQuery() {
+		t.Fatalf("Closure sent %d statements, and not the in statement third", len(recorder.statements))
 	}
-	in := explaintest.Statement{SQL: recorder.statements[1].sql, Args: recorder.statements[1].args}
+	in := explaintest.Statement{SQL: sent[1].sql, Args: sent[1].args}
 	blockTables := []string{"document_blocks"}
 	for _, item := range itemKinds {
 		tables, err := item.tables()

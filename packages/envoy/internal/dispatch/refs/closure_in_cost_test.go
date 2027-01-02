@@ -79,8 +79,9 @@ func TestTheLinkStatementsJoinsKeepTheRowsTheyRead(t *testing.T) {
 		t.Fatalf("analyze the fixture: %v", err)
 	}
 
+	args := closureArgsFrom(t, database.Pool, "JOIN-1", model.Actor{})
 	removed := func(sql, mode string) (float64, string) {
-		statement := explaintest.Statement{SQL: sql, Args: closureArgs("JOIN-1", model.Actor{})}
+		statement := explaintest.Statement{SQL: sql, Args: args}
 		rows := 0.0
 		var joins []string
 		for _, node := range explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json")) {
@@ -92,7 +93,7 @@ func TestTheLinkStatementsJoinsKeepTheRowsTheyRead(t *testing.T) {
 		return rows, strings.Join(joins, "\n")
 	}
 	blockLinksRead := func(sql, mode string) float64 {
-		statement := explaintest.Statement{SQL: sql, Args: closureArgs("JOIN-1", model.Actor{})}
+		statement := explaintest.Statement{SQL: sql, Args: args}
 		nodes := explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json"))
 		total := 0.0
 		for _, node := range nodes {

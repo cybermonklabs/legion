@@ -630,7 +630,8 @@ func (s *Server) QuestionSourceID(w http.ResponseWriter, r *http.Request, caller
 		return "", false
 	}
 	person, _ := refs.DirectPostReader(caller)
-	whole, err := s.AskReads().SourceID(r.Context(), kind, id, caller.Recorded(), refs.Viewer{Human: person, Origins: s.Deps.Origins, Projects: projects})
+	ctx := r.Context()
+	whole, err := s.AskReads().In(s.StoreOf(ctx).Pool).SourceID(ctx, kind, id, caller.Recorded(), refs.Viewer{Human: person, Origins: s.Deps.Origins, Projects: projects})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return "", false

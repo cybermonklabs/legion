@@ -19,9 +19,12 @@ import (
 // TestReferenceRoutesAnswerTheSameInEachStateOfRowSecurity reads the references of a public issue, which the public and the
 // private project both mention, beside a request pool: with row security off, with it off and a member limited, and with it on.
 // A full member gets the same answers in all three. A limited member of the public project gets, to the byte, what a full member
-// outside the private project gets, and a limited member of the private project finds nothing of the public one. At the end the
-// rows that the routes read are hidden from the role of requests, and each answer changes: none of them was read as the owner.
-// The rows of other people are hidden from it all the while, so no answer may rest on a request's own read of them.
+// outside the private project gets, and a limited member of the private project finds nothing of the public one. The rows of
+// other people are hidden from the role of requests all the while, so no answer may rest on a request's own read of them.
+// At the end one row of one table at a time is hidden from that role, and a request answers otherwise for exactly the tables in
+// its without, which names the status it then has. So a statement that decides an answer by one of those rows runs in the role
+// of requests; of a second statement that reads the same row for the same answer, this shows nothing. A direct post is cited
+// last, and hidden from the one statement that keeps its link for a reader who does not see every row.
 func TestReferenceRoutesAnswerTheSameInEachStateOfRowSecurity(t *testing.T) {
 	t.Parallel()
 	const (
@@ -45,24 +48,30 @@ func TestReferenceRoutesAnswerTheSameInEachStateOfRowSecurity(t *testing.T) {
 	}
 	from := comment(rig.Issue(t, apitest.BrokerTestProject, "An issue that mentions it", nil), publicMention+".\n\nSee dispatch://"+open+".")
 	unseen := comment(hidden, privateMention+".\n\nSee dispatch://"+open+".")
-	comment(open, "A document of the public project.\n\nSee "+rig.Public.Address()+".")
+	citing := comment(open, "A document of the public project.\n\nSee "+rig.Public.Address()+".")
 	comment(open, "A document of the private project.\n\nSee "+rig.Private.Address()+".")
 	testserver.AwaitSettledDocuments(t, rig.Database)
 
 	rows := apitest.ReferenceRowsQuery("dispatch://"+open, "details").Encode()
+	const ok, missing = http.StatusOK, http.StatusNotFound
 	routes := []struct {
 		path            string
 		public, private string
+		without         map[string]int
 	}{
-		{"/api/v1/references/questions?kind=artifact&id=" + rig.Public.Document, apitest.HandbookQuestion, ""},
-		{"/api/v2/reference-targets?ref=dispatch://" + open + "&ref=dispatch://" + hidden, "The documents of " + apitest.BrokerTestProject, "The documents of " + apitest.PrivateTestProject},
-		{"/api/v2/nodes?person=" + member, publicMention, privateMention},
-		{"/api/v1/issues/" + open + "/references", rig.Public.Document, rig.Private.Document},
-		{"/api/v2/issues/" + open + "/references", rig.Public.Document, rig.Private.Document},
-		{"/api/v2/issues/" + open + "/reference-summary?mentions=true", "", ""},
-		{"/api/v2/reference-rows?" + rows, from, unseen},
-		{"/api/v2/reference-row-count?" + rows, "", ""},
-		{apitest.ReferenceReadsOf("v2", "/api/v2/reference-targets?ref=dispatch://"+open+"&ref=dispatch://"+hidden), "The documents of " + apitest.BrokerTestProject, "The documents of " + apitest.PrivateTestProject},
+		{"/api/v1/references/questions?kind=artifact&id=" + rig.Public.Document, apitest.HandbookQuestion, "", map[string]int{"artifacts": ok}},
+		{"/api/v1/references/questions?kind=artifact&id=" + rig.Public.Document[:8], apitest.HandbookQuestion, "", map[string]int{"artifacts": missing}},
+		{"/api/v2/reference-targets?ref=dispatch://" + open + "&ref=dispatch://" + hidden, "The documents of " + apitest.BrokerTestProject, "The documents of " + apitest.PrivateTestProject, map[string]int{"issues": ok}},
+		{"/api/v2/nodes?person=" + member, publicMention, privateMention, map[string]int{"issues": ok, "comments": ok}},
+		{"/api/v1/issues/" + open + "/references", rig.Public.Document, rig.Private.Document, map[string]int{"issues": missing, "artifacts": ok, "comments": ok}},
+		{"/api/v1/issues/" + open + "/references?counts=only", "", "", map[string]int{"issues": missing, "artifacts": ok, "comments": ok}},
+		{"/api/v1/issues/" + open + "/references?direction=in", from, unseen, map[string]int{"issues": missing, "comments": ok}},
+		{"/api/v2/issues/" + open + "/references", rig.Public.Document, rig.Private.Document, map[string]int{"issues": missing, "artifacts": ok}},
+		{"/api/v2/issues/" + open + "/references?relation=linked_from", from, unseen, map[string]int{"issues": missing, "comments": ok}},
+		{"/api/v2/issues/" + open + "/reference-summary?mentions=true", "", "", map[string]int{"issues": missing, "artifacts": ok, "comments": ok}},
+		{"/api/v2/reference-rows?" + rows, from, unseen, map[string]int{"issues": missing, "comments": ok}},
+		{"/api/v2/reference-row-count?" + rows, "", "", map[string]int{"issues": missing, "comments": ok}},
+		{apitest.ReferenceReadsOf("v2", "/api/v2/reference-targets?ref=dispatch://"+open+"&ref=dispatch://"+hidden), "The documents of " + apitest.BrokerTestProject, "The documents of " + apitest.PrivateTestProject, map[string]int{"issues": ok}},
 	}
 	read := func(path, login string) *httptest.ResponseRecorder {
 		return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, login)
@@ -103,12 +112,32 @@ func TestReferenceRoutesAnswerTheSameInEachStateOfRowSecurity(t *testing.T) {
 		}
 	})
 
-	storetest.HideFromRequests(t, rig.Database, "issues", `key = '`+open+`'`)
-	storetest.HideFromRequests(t, rig.Database, "artifacts", `id = '`+rig.Public.Document+`'`)
-	storetest.HideFromRequests(t, rig.Database, "comments", `id = '`+from+`'`)
-	for _, route := range routes {
-		if answer := read(route.path, member); answer.Body.String() == first[member][route.path] {
-			t.Errorf("with its rows hidden from the role of requests, %s still answers %s", route.path, answer.Body)
+	for _, hide := range []struct{ table, row string }{
+		{"issues", `key = '` + open + `'`}, {"artifacts", `id = '` + rig.Public.Document + `'`}, {"comments", `id = '` + from + `'`},
+	} {
+		show := storetest.HideFromRequests(t, rig.Database, hide.table, hide.row)
+		for _, route := range routes {
+			answer, before := read(route.path, member), first[member][route.path]
+			same := answer.Code == ok && answer.Body.String() == before
+			if status, reads := route.without[hide.table]; reads && (same || answer.Code != status) {
+				t.Errorf("with its row of %s hidden from the role of requests, %s answers %d %s, want %d and another answer than %s", hide.table, route.path, answer.Code, answer.Body, status, before)
+			} else if !reads && !same {
+				t.Errorf("%s reads no row of %s, but with one hidden from the role of requests it answers %d %s, want %s", route.path, hide.table, answer.Code, answer.Body, before)
+			}
 		}
+		show()
+	}
+
+	apitest.SeedSession(t, rig.Database, apitest.DirectSession, apitest.BrokerTestProject)
+	post := apitest.SeedDirectPost(t, rig.Database)
+	apitest.SeedExec(t, rig.Database, "a mention of the direct post", `insert into refs (from_kind, from_id, kind, to_kind, to_id) values ('comment', $1, 'mentions', 'comment', $2)`, citing, post)
+	references := "/api/v1/issues/" + open + "/references"
+	if answer := read(references, member); answer.Code != ok || !strings.Contains(answer.Body.String(), post) {
+		t.Fatalf("the writer of the direct post %s reads %s: %d %s, want a link to it", post, references, answer.Code, answer.Body)
+	}
+	storetest.HideFromRequests(t, rig.Database, "comments",
+		`id = '`+post+`' and current_query() like '%select c.id::text from comments c%and c.issue_key is null and c.artifact_id is null'`)
+	if answer := read(references, member); answer.Code != ok || strings.Contains(answer.Body.String(), post) {
+		t.Errorf("with the direct post %s hidden from the statement that keeps links to direct posts, %s answers %d %s, want no link to it", post, references, answer.Code, answer.Body)
 	}
 }

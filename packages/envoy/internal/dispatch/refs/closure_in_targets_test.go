@@ -137,7 +137,7 @@ func TestTheInStatementListsAPointerByTheTargetsItsBlockTypeDeclares(t *testing.
 		if err != nil {
 			t.Fatalf("%s: %v", reader.name, err)
 		}
-		statement, args := linksInQuery(), closureArgs("CORE-1", reader.who)
+		statement, args := linksInQuery(), closureArgsFrom(t, tx, "CORE-1", reader.who)
 		if argument != nil {
 			statement, args = heldLinksInQuery(), append(args, argument)
 		}
@@ -217,7 +217,7 @@ func TestTheInStatementReadsTheDeclaredTargetsOnceForAllPointers(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := seedPointersIntoOneBlock(t)
-	args := closureArgs("POINT-1", model.ServerReader)
+	args := closureArgsFrom(t, database.Pool, "POINT-1", model.ServerReader)
 	rows, err := readLinkRows(ctx, database.Pool, linksInQuery(), args)
 	if err != nil {
 		t.Fatalf("read the links into POINT-1: %v", err)
@@ -254,7 +254,7 @@ func TestTheInStatementGivesItsLookupsTheOwnNodesInTheirIndexesOrder(t *testing.
 		t.Fatalf("the in statement holds no declared targets after its keys:\n%s", linksInQuery())
 	}
 	rows, err := database.Pool.Query(ctx, keys+`
-		select k.kind, cardinality(k.ids), k.ids = array(select id from unnest(k.ids) id order by id) from keys k`, closureArgs("POINT-1", model.ServerReader)[:2]...)
+		select k.kind, cardinality(k.ids), k.ids = array(select id from unnest(k.ids) id order by id) from keys k`, closureArgs("POINT-1", model.ServerReader, "")[:2]...)
 	if err != nil {
 		t.Fatalf("read the keys of POINT-1: %v", err)
 	}

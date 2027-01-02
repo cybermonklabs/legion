@@ -333,7 +333,7 @@ func TestTheClosureProbesDocumentBlocksThroughItsNodeIndex(t *testing.T) {
 		t.Fatalf("set local enable_seqscan = off: %v", err)
 	}
 	var raw []byte
-	if err := tx.QueryRow(ctx, "explain (format json) "+linksOutQuery(), closureArgs("CORE-1", model.Actor{})...).Scan(&raw); err != nil {
+	if err := tx.QueryRow(ctx, "explain (format json) "+linksOutQuery(), closureArgsFrom(t, tx, "CORE-1", model.Actor{})...).Scan(&raw); err != nil {
 		t.Fatalf("explain the out statement: %v", err)
 	}
 	plan := explaintest.OnePlan(t, raw)
@@ -361,10 +361,11 @@ func TestTheOutStatementResolvesOnlyALinkToABlockAsABlock(t *testing.T) {
 	if _, err := Closure(ctx, recorder, model.ServerReader, fixture.issue, text.Origins{}); err != nil {
 		t.Fatalf("read the references of %s: %v", fixture.issue, err)
 	}
-	if len(recorder.statements) < 1 || recorder.statements[0].sql != ClosureTag+linksOutQuery() {
-		t.Fatalf("Closure sent %d statements, and not the out statement first", len(recorder.statements))
+	sent := afterDeclaredTargets(t, recorder.statements)
+	if len(sent) < 1 || sent[0].sql != ClosureTag+linksOutQuery() {
+		t.Fatalf("Closure sent %d statements, and not the out statement second", len(recorder.statements))
 	}
-	out := explaintest.Statement{SQL: recorder.statements[0].sql, Args: recorder.statements[0].args}
+	out := explaintest.Statement{SQL: sent[0].sql, Args: sent[0].args}
 	var links, blockLinks float64
 	if err := fixture.database.Pool.QueryRow(ctx, `
 		with sources (kind, id) as (
@@ -435,10 +436,11 @@ func TestTheInStatementReadsEachRangeOfBlockNodeIDsThroughItsIndex(t *testing.T)
 	if _, err := Closure(ctx, recorder, model.ServerReader, fixture.issue, text.Origins{}); err != nil {
 		t.Fatalf("read the references of %s: %v", fixture.issue, err)
 	}
-	if len(recorder.statements) < 2 || recorder.statements[1].sql != ClosureTag+linksInQuery() {
-		t.Fatalf("Closure sent %d statements, and not the in statement second", len(recorder.statements))
+	sent := afterDeclaredTargets(t, recorder.statements)
+	if len(sent) < 2 || sent[1].sql != ClosureTag+linksInQuery() {
+		t.Fatalf("Closure sent %d statements, and not the in statement third", len(recorder.statements))
 	}
-	in := explaintest.Statement{SQL: recorder.statements[1].sql, Args: recorder.statements[1].args}
+	in := explaintest.Statement{SQL: sent[1].sql, Args: sent[1].args}
 	keys := explaintest.NewIndexKeys(fixture.database.Pool)
 	for _, table := range linkTables {
 		for _, index := range blockRangeIndexes[table] {
@@ -590,11 +592,11 @@ func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
 	for index, statement := range statements {
 		t.Logf("statement %d: %s", index+1, statement.head())
 	}
-	if len(statements) < 2 || len(statements)-2 > fixture.namedKinds {
-		t.Errorf("Closure sent %d statements; want the out statement, the in statement and at most one statement for each of the %d kinds of node it names",
+	if len(statements) < 3 || len(statements)-3 > fixture.namedKinds {
+		t.Errorf("Closure sent %d statements; want the read of the declared targets, the out statement, the in statement and at most one statement for each of the %d kinds of node it names",
 			len(statements), fixture.namedKinds)
 	}
-	for index := range min(2, len(statements)) {
+	for index := range min(3, len(statements)) {
 		sent := 0
 		for _, statement := range statements {
 			if statement.sql == statements[index].sql {
@@ -630,7 +632,7 @@ func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
 			for _, unkeyed := range counts.unkeyed {
 				t.Errorf("count three, under %s, statement %d: %s", setting.name, index+1, unkeyed)
 			}
-			if index == 0 && setting.set == nil {
+			if statement.sql == ClosureTag+linksOutQuery() && setting.set == nil {
 				outNodeRows = counts.nodeRows
 			}
 			total.add(counts)

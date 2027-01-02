@@ -108,6 +108,16 @@ func (b closureBudget) QueryRow(ctx context.Context, sql string, args ...any) pg
 	return b.tx.QueryRow(ctx, sql, args...)
 }
 
+// WithOwnerReads holds a read as the tables' owner to what is left of the closure's bound.
+func (b closureBudget) WithOwnerReads(ctx context.Context, rule store.OwnerRule, read func(store.Queryer) error) error {
+	return store.AsOwnerIn(ctx, b.tx, rule, func(owner store.Queryer) error {
+		if err := b.spend(ctx); err != nil {
+			return err
+		}
+		return read(owner)
+	})
+}
+
 func (b closureBudget) spend(ctx context.Context) error {
 	return setStatementBudget(ctx, b.tx, b.bound-b.clock.Now().Sub(b.started))
 }

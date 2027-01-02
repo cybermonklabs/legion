@@ -91,25 +91,45 @@ const closureSeen = "$2"
 
 const closureLinkKinds = "$3"
 
-const closureViewer = "$4"
+const closureDeclared = "$4"
+
+const closureViewer = "$5"
 
 func blockRefLinked(alias, declared string) string {
 	return textLink(alias, closureLinkKinds) + ` and ` + blockRefListedAmong(alias, alias+`.to_id`, declared)
 }
 
 const declaredTargets = `declared_targets (type, name, seq, targets) as materialized (
-			select held.to_id, attribute.attributes->>'name', held.seq,
-			       case when attribute.attributes ? 'targets'
-			            then array(select jsonb_array_elements_text(attribute.attributes->'targets')) end
-			from graph_tuples held
-			join graph_nodes attribute on attribute.kind = held.from_kind and attribute.id = held.from_id and attribute.state <> 'gone'
-			where held.kind = 'attribute_of' and held.to_kind = 'supertag' and held.from_kind = 'attribute' and held.asserted
-			  and not exists (
-				select 1 from graph_tuples later
-				where later.from_kind = held.from_kind and later.from_id = held.from_id and later.kind = held.kind
-				  and later.to_kind = held.to_kind and later.to_id = held.to_id and later.seq > held.seq
-			  )
+			select declared.type, declared.name, declared.seq, declared.targets
+			from jsonb_to_recordset(` + closureDeclared + `::jsonb) declared (type text, name text, seq bigint, targets text[])
 		)`
+
+const declaredTargetsQuery = `
+	select coalesce(jsonb_agg(jsonb_build_object(
+		'type', held.to_id, 'name', attribute.attributes->>'name', 'seq', held.seq, 'targets', attribute.attributes->'targets')), '[]')::text
+	from graph_tuples held
+	cross join lateral (
+		select node.attributes from graph_nodes node
+		where node.kind = 'attribute' and node.id = held.from_id and node.state <> 'gone'
+		offset 0
+	) attribute
+	where held.kind = 'attribute_of' and held.to_kind = 'supertag' and held.from_kind = 'attribute' and held.asserted
+	  and not exists (
+		select 1 from graph_tuples later
+		where later.from_kind = 'attribute' and later.from_id = held.from_id and later.kind = 'attribute_of'
+		  and later.to_kind = 'supertag' and later.to_id = held.to_id and later.seq > held.seq
+		offset 0
+	  )`
+
+func readDeclaredTargets(ctx context.Context, q store.Queryer) (declared string, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerReadsDeclaredTargets, func(q store.Queryer) error {
+		return q.QueryRow(ctx, declaredTargetsQuery).Scan(&declared)
+	})
+	if err != nil {
+		return "", fmt.Errorf("read the types of block that each attribute's pointers may reach: %w", err)
+	}
+	return declared, nil
+}
 
 func declaredPointerTargets(alias string) string {
 	return `(
@@ -164,7 +184,7 @@ func linksOut(created, kinds string) string {
 			from own_documents o
 			cross join lateral (
 				select r.kind, r.to_kind, r.to_id,
-				       ` + blockRefLinked("r", blockPointerTargets("r")) + ` and ` + unhiddenKind(BlockNodeKind, `r.from_node`, closureSeen) + ` as counts, ` + created + ` as created_at
+				       ` + blockRefLinked("r", declaredPointerTargets("r")) + ` and ` + unhiddenKind(BlockNodeKind, `r.from_node`, closureSeen) + ` as counts, ` + created + ` as created_at
 				from block_refs r
 				where r.artifact_id = o.id` + kinds + `
 				offset 0
@@ -207,6 +227,7 @@ func linksOut(created, kinds string) string {
 			union all select 'artifact', o.ref_key from own_documents o
 			union all select s.kind, s.id from sources s where s.kind <> 'artifact'
 		),
+		` + declaredTargets + `,
 		block_links (from_kind, from_id, kind, to_kind, to_id, counts, created_at) as (
 			` + strings.Join(blockLinks, `
 			union all
@@ -420,6 +441,10 @@ func (q taggedQueryer) QueryRow(ctx context.Context, sql string, args ...any) pg
 	return q.Queryer.QueryRow(ctx, ClosureTag+sql, args...)
 }
 
+func (q taggedQueryer) WithOwnerReads(ctx context.Context, rule store.OwnerRule, read func(store.Queryer) error) error {
+	return store.AsOwnerIn(ctx, q.Queryer, rule, func(owner store.Queryer) error { return read(taggedQueryer{owner}) })
+}
+
 type linkRow struct {
 	kind, id string
 	kinds    []string
@@ -480,7 +505,11 @@ func readClosureLinks(ctx context.Context, q store.Queryer, who model.Actor, iss
 	if err != nil {
 		return nil, nil, err
 	}
-	args := closureArgs(issueKey, who)
+	declared, err := readDeclaredTargets(ctx, q)
+	if err != nil {
+		return nil, nil, err
+	}
+	args := closureArgs(issueKey, who, declared)
 	if out, err = readLinkRows(ctx, q, links.out(), args); err != nil {
 		return nil, nil, fmt.Errorf("read the links out of %s's own content: %w", issueKey, err)
 	}
@@ -494,8 +523,8 @@ func readClosureLinks(ctx context.Context, q store.Queryer, who model.Actor, iss
 	return out, in, nil
 }
 
-func closureArgs(issueKey string, who model.Actor) []any {
-	return []any{issueKey, VisibilityArg(who), pmdoc.LinkKinds()}
+func closureArgs(issueKey string, who model.Actor, declared string) []any {
+	return []any{issueKey, VisibilityArg(who), pmdoc.LinkKinds(), declared}
 }
 
 func readLinkRows(ctx context.Context, q store.Queryer, statement string, args []any) ([]linkRow, error) {

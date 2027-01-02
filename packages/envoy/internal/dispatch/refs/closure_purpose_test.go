@@ -39,7 +39,7 @@ func TestTheLinksSetOnPurposeAreReadWithoutPassingOverAMention(t *testing.T) {
 	if _, _, err := ClosureDeliberate(ctx, recorder, model.ServerReader, "SHAPE-1", func(string) bool { return true }, text.Origins{}); err != nil {
 		t.Fatal(err)
 	}
-	for way, sent := range recorder.statements[:2] {
+	for way, sent := range afterDeclaredTargets(t, recorder.statements)[:2] {
 		statement := explaintest.Statement{SQL: sent.sql, Args: sent.args}
 		for _, mode := range explaintest.PlanCacheModes {
 			var reads []string

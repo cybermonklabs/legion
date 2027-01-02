@@ -255,8 +255,8 @@ func readClosure(t *testing.T, runner *benchtime.Runner, name, issue string) clo
 		t.Fatalf("%s: read %s's references: %v", name, issue, err)
 	}
 	sent := recorder.statements
-	if len(sent) < 2 || sent[0].sql != ClosureTag+linksOutQuery() || sent[1].sql != ClosureTag+linksInQuery() {
-		t.Fatalf("%s: Closure sent %d statements for %s, and not its out statement and then its in statement first", name, len(sent), issue)
+	if links := afterDeclaredTargets(t, sent); len(links) < 2 || links[0].sql != ClosureTag+linksOutQuery() || links[1].sql != ClosureTag+linksInQuery() {
+		t.Fatalf("%s: Closure sent %d statements for %s, and not its out statement and then its in statement after the declared targets", name, len(sent), issue)
 	}
 	var mainRows, depthOne int64
 	if err := runner.Conn().QueryRow(ctx,
@@ -275,7 +275,7 @@ func (read closureRead) measure(t *testing.T, runner *benchtime.Runner) {
 	for _, statement := range read.sent {
 		whole = append(whole, closureBudgetStatement, benchtime.Statement{SQL: statement.sql, Args: statement.args})
 	}
-	out, in := read.sent[0], read.sent[1]
+	out, in := read.sent[1], read.sent[2]
 	runner.PairSeries(t, "refs.Closure over "+read.name, main, whole)
 	runner.PairSeries(t, "refs.Closure's out statement over "+read.name, main, []benchtime.Statement{{SQL: out.sql, Args: out.args}})
 	runner.AfterSeries(t, "refs.Closure's in statement over "+read.name, []benchtime.Statement{{SQL: in.sql, Args: in.args}})

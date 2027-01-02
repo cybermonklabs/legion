@@ -60,7 +60,7 @@ If the route that takes its place does not exist yet, your feature is its first 
 
    - a small kind that belongs to no project: `api/issues/route_api_v2_priorities+get.go`, with its `POST`, `PATCH` and `DELETE` beside it
 
-   - a list of a person's own things, without pages: `api/graph/route_api_v2_definitions+get.go`
+   - a list of a person's own things, read whole under an owner rule: `api/access/route_api_v2_me_agent-tokens+get.go`
 
    - a list of things in projects: `api/issues/lists/route_api_v2_issues+get.go` for the row, and the block of code below for the read
 

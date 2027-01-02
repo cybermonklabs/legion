@@ -310,7 +310,9 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 	}
 	var shown bool
 	stop := core.AuthTimeOf(ctx).Span()
-	err = tx.QueryRow(ctx, isShown, asked...).Scan(&shown)
+	err = store.AsOwnerIn(ctx, tx, store.OwnerJudgesPersonPage, func(q store.Queryer) error {
+		return q.QueryRow(ctx, isShown, asked...).Scan(&shown)
+	})
 	stop()
 	if err != nil {
 		return PersonNodes{}, false, err
@@ -319,9 +321,22 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 		return response, login == caller.ID, nil
 	}
 	s.Hooks.BeforePersonPageRows()
-	rows, err := tx.Query(ctx, query, listed...)
+	list := func(q store.Queryer) error { return s.listPersonNodesIn(ctx, q, query, listed, &response) }
+	if access.SeesEveryRow(*reader.Viewer) {
+		err = store.AsOwnerIn(ctx, tx, store.OwnerJudgesPersonPage, list)
+	} else {
+		err = list(tx)
+	}
 	if err != nil {
 		return PersonNodes{}, false, err
+	}
+	return response, true, nil
+}
+
+func (s *Server) listPersonNodesIn(ctx context.Context, q store.Queryer, query string, args []any, response *PersonNodes) error {
+	rows, err := q.Query(ctx, query, args...)
+	if err != nil {
+		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -333,7 +348,7 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 		var scope *string
 		if err := rows.Scan(&response.Total, &row.Kind, &row.ID, &row.Relations, &body, &row.CreatedAt, &row.Href,
 			&stored.State, &stored.Visibility, &editedAt, &deletedAt, &deletedBy, &scope); err != nil {
-			return PersonNodes{}, false, err
+			return err
 		}
 		row.State, row.Visibility = refs.StoredStateAndVisibility(stored)
 		row.Title, row.TitlePiece = refs.FirstLineWithin(body, s.Deps.Origins, personNodeTitleRunes)
@@ -343,7 +358,7 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 			row.EditedAt = &edited
 		}
 		if row.DeletedAt, row.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
-			return PersonNodes{}, false, err
+			return err
 		}
 		if row.DeletedBy != nil {
 			row.DeletedBy = new(core.VisibleActor(ctx, "", *row.DeletedBy))
@@ -353,17 +368,20 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 		}
 		response.Rows = append(response.Rows, row)
 	}
-	return response, true, rows.Err()
+	return rows.Err()
 }
 
 func (s *Server) seenSessionsOfPerson(ctx context.Context, tx pgx.Tx, login string, viewer model.Viewer) ([]string, error) {
 	defer core.AuthTimeOf(ctx).Span()()
-	rows, err := tx.Query(ctx, personSessionsQuery, login)
-	if err != nil {
-		return nil, fmt.Errorf("query the sessions of a person: %w", err)
-	}
-	sessions, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
+	var sessions []string
+	if err := store.AsOwnerIn(ctx, tx, store.OwnerJudgesPersonPage, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, personSessionsQuery, login)
+		if err != nil {
+			return err
+		}
+		sessions, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	}); err != nil {
 		return nil, fmt.Errorf("read the sessions of a person: %w", err)
 	}
 	seen, err := s.ProjectVisibleSessions(ctx, tx, sessions, viewer)

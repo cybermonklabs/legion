@@ -51,6 +51,23 @@ func (r *statementRecorder) SendBatch(ctx context.Context, batch *pgx.Batch) pgx
 	return r.Queryer.(BatchQueryer).SendBatch(ctx, batch)
 }
 
+func afterDeclaredTargets(t testing.TB, sent []recordedStatement) []recordedStatement {
+	t.Helper()
+	if len(sent) == 0 || sent[0].sql != ClosureTag+declaredTargetsQuery {
+		t.Fatalf("Closure sent %d statements, and not the read of the declared targets first", len(sent))
+	}
+	return sent[1:]
+}
+
+func closureArgsFrom(t testing.TB, q store.Queryer, issueKey string, who model.Actor) []any {
+	t.Helper()
+	declared, err := readDeclaredTargets(context.Background(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return closureArgs(issueKey, who, declared)
+}
+
 func boundsAStatement(sql string) bool {
 	return sql == store.SaveStatementTimeout || strings.HasPrefix(sql, "select pg_catalog.set_config('statement_timeout', ")
 }

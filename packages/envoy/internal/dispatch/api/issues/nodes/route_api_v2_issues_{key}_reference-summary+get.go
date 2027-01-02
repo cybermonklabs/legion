@@ -7,13 +7,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/reference-summary", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath, OnRequestPool: true,
-		Read: core.ReadNoHistory,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsDeclaredTargets},
+		Read:       core.ReadNoHistory,
 		Description: "The links GET /api/v2/issues/{key}/references lists, both ways, with the mentions cut: {links, linked_from}, " +
 			"each {deliberate, mentions}. deliberate is every node that a link of a kind other than mentions joins to the issue " +
 			"or to its own content, in either direction, in the order of the node's kind, then its id. mentions is a page of the " +

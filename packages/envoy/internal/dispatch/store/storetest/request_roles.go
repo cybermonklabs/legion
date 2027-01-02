@@ -120,8 +120,9 @@ func RequireRoleOf(t testing.TB, requests *store.Store, when, role string) {
 
 // HideFromRequests hides the rows of table that fit the condition rows from the role of requests. A statement that runs as the tables' owner
 // still finds them, the server's own access checks among them, so what is missing afterwards was read in the role of requests. rows names
-// columns of the table alone, and a test calls this once for each table. A table without row security gets it, open but for those rows.
-func HideFromRequests(t testing.TB, database *store.Store, table, rows string) {
+// columns of the table alone. A table without row security gets it, open but for those rows. show ends the hiding, and a test calls it
+// before it hides other rows of the same table.
+func HideFromRequests(t testing.TB, database *store.Store, table, rows string) (show func()) {
 	t.Helper()
 	changeState(t, database, `do $$ begin
 			if not (select relrowsecurity from pg_catalog.pg_class where oid = 'public.`+table+`'::regclass) then
@@ -130,4 +131,8 @@ func HideFromRequests(t testing.TB, database *store.Store, table, rows string) {
 			end if;
 		end $$`,
 		`create policy hidden_in_a_test on public.`+table+` as restrictive for select to `+store.RequestRole+` using ((`+rows+`) is not true)`)
+	return func() {
+		t.Helper()
+		changeState(t, database, `drop policy hidden_in_a_test on public.`+table)
+	}
 }

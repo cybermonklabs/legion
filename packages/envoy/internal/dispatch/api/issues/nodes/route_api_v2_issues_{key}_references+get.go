@@ -7,13 +7,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/references", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath, OnRequestPool: true,
-		Read: s.DeclaredRead("GET /api/v1/issues/{key}/references"),
+		OwnerRules: []store.OwnerRule{store.OwnerReadsDeclaredTargets},
+		Read:       s.DeclaredRead("GET /api/v1/issues/{key}/references"),
 		Description: "An issue's references, one hop in each direction, in one list or more. The issue's own content " +
 			"is its documents and their blocks, its asks and their parts, and its comments and messages and their " +
 			"blocks; a link is a mention, or a typed pointer while GET /api/v2/references lists it. relation names " +

@@ -99,7 +99,7 @@ func (s *Server) RefuseOwnerBeforeLocking(ctx context.Context, owner Owner, writ
 }
 
 func (s *Server) RefuseMissingIssueOnPool(ctx context.Context, key string) error {
-	pool, err := s.ReadyPool()
+	pool, err := s.openingPool(ctx)
 	if err != nil {
 		return err
 	}
