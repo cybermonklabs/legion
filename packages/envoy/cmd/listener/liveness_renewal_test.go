@@ -642,6 +642,7 @@ func TestLivenessRenewalRefusesStaleEpochAndAdoptsNoClaim(t *testing.T) {
 	})
 	requireStatus(t, answer, http.StatusConflict, "refuse the stale holder epoch")
 	var result struct {
+		Error        string                           `json:"error"`
 		RoleRefusals []listenerwire.RoleEffectRefusal `json:"role_refusals"`
 	}
 	want := []listenerwire.RoleEffectRefusal{{Role: clearRole, Reason: "superseded"}}
