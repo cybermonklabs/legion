@@ -20,7 +20,7 @@ func TestAMessageToAStoppedAgentWhoseInterestNamesThisListenerIsHandedToItsDaemo
 	defer cancel()
 	const sessionID = "ses-stopped-architect"
 
-	agents, err := legionagents.Open(t.Context(), harness.client.Conn, legionagents.WithReplicas(1))
+	agents, err := legionagents.Open(t.Context(), harness.client.Conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}

@@ -10,6 +10,7 @@ import {
   deliveryMode,
   KEPT_FOR_ROLE_WINDOW_MS,
   keptForRole,
+  turnConfirmed,
   unknownReadFact,
   unknownReadText,
 } from "../conversation/delivery";
@@ -177,6 +178,10 @@ export function sendStatusMarks(
     const moved = reply?.author.id === sessionId && reply.body === MOVED_ACCEPTED_SEND_REPLY;
     if (answered || !moved || listed !== false) return {};
     return { sendAgainBody: source.body, sendStatus: closedBeforeSeenText };
+  }
+  const confirmed = turnConfirmed(latest.write_receipt);
+  if (confirmed !== undefined) {
+    return confirmed ? {} : { sendAgainBody: source.body, sendStatus: words };
   }
   if (reportsSaved) return {};
   if (listed === false) {

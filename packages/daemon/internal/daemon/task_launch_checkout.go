@@ -98,7 +98,7 @@ func (w *workflowRuntime) awaitsReport(launch store.SavedTaskLaunch, byCommand b
 	}
 	w.formerWaits.Delete(reportWait{launch.TaskLaunch})
 	if count > 0 {
-		return fmt.Sprintf("its launcher sends %d reports that have no answer yet", count)
+		return fmt.Sprintf("its launcher sends %d reports or waits that have no answer yet", count)
 	}
 	return ""
 }

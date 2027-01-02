@@ -268,7 +268,7 @@ func TestAGapEndsWhileCopiesKeepComing(t *testing.T) {
 			t.Fatal(err)
 		}
 		lane := -1
-		stop = r.startDedicatedWith(func() *ciIntakeTuning {
+		stop = r.startDedicatedWith(CIWindow{}, func() *ciIntakeTuning {
 			tuning := shortCIIntakeWaits()
 			if lane++; dedicatedCILanes[lane].stream == cievidence.CopiesStream {
 				tuning.fetchWait = time.Minute
