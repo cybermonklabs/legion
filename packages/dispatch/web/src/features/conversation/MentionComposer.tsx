@@ -1,6 +1,5 @@
 import type { DeliveryCapability } from "@legion/contracts";
 import type { DispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { PaletteScope } from "@legion/design/ui";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -15,15 +14,12 @@ import {
 } from "react";
 
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { useHeldThroughAnswer } from "../../components/held-press";
-import { QueryError } from "../../components/QueryError";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useFootInset } from "../../hooks/useFootInset";
 import type { HeldPress } from "../../hooks/useHeldThroughPress";
 import { usePressCapture } from "../../lib/usePressCapture";
 import { useReplySent } from "../ask-body/held-foot";
-import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
-import { useInboxComposerHold, useSendFormRef } from "../inbox/send-form-landing";
+import { useSendFormRef } from "../inbox/send-form-landing";
 import { useComposerRegistry } from "../margin/margin-context";
 import type { AgentRow } from "../refs/agent-registry";
 import { useInHeldFoot } from "../threads/held-foot-context";
@@ -38,9 +34,8 @@ import {
 import { ComposerDeliveryNotices } from "./ComposerDeliveryNotices";
 import { ComposerForm } from "./ComposerForm";
 import { ComposerKindSwitch, type KindRefusal } from "./ComposerKindSwitch";
-import { ComposerSendStateSection } from "./ComposerSendState";
-import { prefillMentions, replyPrefill } from "./composer-draft";
-import { createHeldSend, heldThroughAnswer } from "./composer-held-send";
+import { ComposerSendStateSection, InboxReadBack } from "./ComposerSendState";
+import { createHeldSend, useComposerHold } from "./composer-held-send";
 import {
   composerFieldsetClass,
   composerFootInsetActive,
@@ -227,6 +222,7 @@ export function MentionComposer({
     onBodyChange,
     optionLabelFields,
     pickerOpen,
+    prefillReply,
     previousBody,
     readBody,
     reader,
@@ -326,18 +322,7 @@ export function MentionComposer({
   );
 
   const { refusal } = outgoing;
-  const inboxReadHeld = inInbox && outgoing.readHeld;
-  const sending = outgoing.sending || inboxReadHeld;
-  const inboxListHold = useInboxComposerHold(outgoing.inboxThreadId);
-  useHeldThroughAnswer(
-    (inInbox && (sending || inboxListHold !== undefined)) ||
-      heldThroughAnswer(heldSend, outgoing.sending, outgoing.held),
-    inInbox
-      ? (outgoing.preparingFocus ??
-          (outgoing.held === undefined ? inboxListHold : outgoing.held.focus) ??
-          null)
-      : undefined
-  );
+  const sending = useComposerHold(outgoing, heldSend);
   const refusedKind = isRefusedKind(closed, kind);
   const { cancels, cancelReply, closeOrAsk } = useComposerMoves({
     askOptions,
@@ -492,11 +477,7 @@ export function MentionComposer({
     client: queryClient,
     clearDraft: () => {
       clearDraft();
-      if (box !== "margin-thread-reply" || replyTo?.mentions === undefined) return;
-      const prefill = replyPrefill(replyTo);
-      replySeeds.current = prefillMentions(replyTo);
-      prefilled.current = prefill.body;
-      replaceDraft(prefill);
+      if (keepsReplySeeds && replyTo !== null) prefilled.current = prefillReply(replyTo);
     },
     finishingRetry,
     formRef,
@@ -569,43 +550,32 @@ export function MentionComposer({
     />
   );
   const keptOffers = (
-    <PaletteScope name={palette === "page" ? "page" : null}>
-      <KeptDraftOffers
-        changed={changed}
-        gone={goneAway}
-        goneTakes={awayTakes}
-        keptEdit={keptEdit}
-        kind={kind}
-        left={offerLeft}
-        offered={offered}
-        onDiscardChanged={discard}
-        onDropGone={dropAway}
-        onDropOffered={() => {
-          if (box === "margin-composer") {
-            setConfirmingDiscard(false);
-            field.current?.textarea()?.focus({ preventScroll: true });
-          }
-          dropOffered();
-        }}
-        onTakeChanged={newerRead && keptEdit !== "unchecked" ? takeChanged : undefined}
-        onTakeGone={takeAway}
-        onTakeOffered={refusedKind ? undefined : takeOffered}
-      />
-    </PaletteScope>
+    <KeptDraftOffers
+      changed={changed}
+      gone={goneAway}
+      goneTakes={awayTakes}
+      keptEdit={keptEdit}
+      kind={kind}
+      left={offerLeft}
+      newerRead={newerRead}
+      offered={offered}
+      onDiscardChanged={discard}
+      onDropGone={dropAway}
+      onDropOffered={() => {
+        if (box === "margin-composer") {
+          setConfirmingDiscard(false);
+          field.current?.textarea()?.focus({ preventScroll: true });
+        }
+        dropOffered();
+      }}
+      onTakeChanged={takeChanged}
+      onTakeGone={takeAway}
+      onTakeOffered={takeOffered}
+      palette={palette}
+      refusedKind={refusedKind}
+    />
   );
   const deliveryNotices = <ComposerDeliveryNotices {...notices} />;
-  const inboxReadBack = inInbox ? (
-    <>
-      {inboxReadHeld && !outgoing.sending && !inHeldFoot ? (
-        <p className={`text-sm ${quietTone}`} role="status">
-          Your message is sent.
-        </p>
-      ) : null}
-      {outgoing.unsettled === undefined ? null : (
-        <QueryError message={`${INBOX_NOT_REFRESHED} ${outgoing.unsettled}.`} />
-      )}
-    </>
-  ) : null;
   const sendState = (
     <ComposerSendStateSection
       anchor={anchor}
@@ -637,7 +607,7 @@ export function MentionComposer({
       sending={sending}
     >
       {notice}
-      {inboxReadBack}
+      <InboxReadBack outgoing={outgoing} quietTone={quietTone} />
     </ComposerSendStateSection>
   );
   const kindSwitch = (

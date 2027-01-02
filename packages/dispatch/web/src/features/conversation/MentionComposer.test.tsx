@@ -79,6 +79,7 @@ import { stoppedRoleOptions } from "../refs/party-options";
 import { REF_PICKER_COMMENT_STOPPED_ROLE } from "../refs/ref-picker";
 import { refPickerFakeClockTest, settleRefPickerSearch } from "../refs/ref-picker-fixture";
 import { WHOLE_TEXT } from "../refs/task-comments";
+import { InHeldFoot } from "../threads/held-foot-context";
 import {
   KEYED_SEND_ATTEMPT_MS,
   leftOpenBy,
@@ -187,6 +188,8 @@ interface ComposerOptions {
   queryClient?: QueryClient;
   replyTo?: (Omit<ReplyTarget, "parentKind"> & { parentKind?: ReplyTarget["parentKind"] }) | null;
   replyParent?: ReplyParent;
+  standing?: boolean;
+  inHeldFoot?: boolean;
   inMain?: boolean;
   beside?: ReactNode;
 }
@@ -233,13 +236,16 @@ function renderComposer(options: ComposerOptions = {}) {
               ? undefined
               : { ...props.replyTo, parentKind: props.replyTo.parentKind ?? "comment" }
         }
+        standing={props.standing}
       />
     );
     return (
       <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
         <QueryClientProvider client={queryClient}>
           {props.beside}
-          {props.inMain ? <main>{field}</main> : field}
+          <InHeldFoot.Provider value={props.inHeldFoot === true}>
+            {props.inMain ? <main>{field}</main> : field}
+          </InHeldFoot.Provider>
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -1194,6 +1200,31 @@ test("a reply's quote gives no word of its parent until the host holds the paren
       deleted: { author: true, deleted: true, excerpt: false },
       standing: { author: true, deleted: false, excerpt: true },
       unread: { author: true, deleted: false, excerpt: false },
+    });
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a standing reply box leaves out its reply's quote in a held foot, and only there", () => {
+  const replyTo = {
+    actor: plannerAuthor,
+    excerpt: "Once the build is green.",
+    id: "comment-9",
+    parentKind: "comment",
+  } as const;
+  const { rerender, view } = renderComposer({ replyTo, standing: true });
+  const quoted = () => (view.container.textContent ?? "").includes("Replying to Planner");
+
+  try {
+    const elsewhere = quoted();
+    rerender({ inHeldFoot: true, replyTo, standing: true });
+    const inFoot = quoted();
+    rerender({ inHeldFoot: true, replyTo });
+    expect({ elsewhere, inFoot, notStanding: quoted() }).toEqual({
+      elsewhere: true,
+      inFoot: false,
+      notStanding: true,
     });
   } finally {
     view.unmount();
@@ -3470,6 +3501,35 @@ test("a mount seeds the owner's mention and sends it", async () => {
         keyedAttempt
       )
     );
+  } finally {
+    view.unmount();
+    createComment.mockRestore();
+  }
+});
+
+test("a thread's reply box names the reply's parties again after a send", async () => {
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const user = userEvent.setup();
+  const { view } = renderComposer({
+    box: "margin-thread-reply",
+    replyTo: {
+      actor: plannerAuthor,
+      excerpt: "Question",
+      id: "comment-1",
+      mentions: [plannerMention],
+      parentKind: "comment",
+    },
+  });
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await waitFor(() => expect(field.value).toBe(`${plannerLink} `));
+    await user.click(field);
+    await user.paste("hello");
+    expect(field.value).toBe(`${plannerLink} hello`);
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(field.value).toBe(`${plannerLink} `));
   } finally {
     view.unmount();
     createComment.mockRestore();

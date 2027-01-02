@@ -26,6 +26,8 @@ import {
   freshHostedDraft,
   freshSeededDraft,
   openingSeeds,
+  prefillMentions,
+  replyPrefill,
   type SeededMention,
   seededDraft,
   seedHostedDraft,
@@ -215,6 +217,13 @@ export function useComposerDraft(input: ComposerDraftInput) {
     setAskOptions([emptyAskOption()]);
   };
 
+  const prefillReply = (reply: ReplyTarget): string => {
+    const prefill = replyPrefill(reply);
+    replySeeds.current = prefillMentions(reply);
+    replaceDraft(prefill);
+    return prefill.body;
+  };
+
   const seedPending = () => seededFor.current !== seedKey;
   const reseed = (
     draft: string,
@@ -265,6 +274,7 @@ export function useComposerDraft(input: ComposerDraftInput) {
     onBodyChange,
     optionLabelFields,
     pickerOpen,
+    prefillReply,
     previousBody,
     readBody: () => field.current?.textarea()?.value ?? body,
     reader,
