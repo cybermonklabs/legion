@@ -1,7 +1,7 @@
 --- a/packages/daemon/internal/agentsession/sessionlog/provenance.go
 +++ b/packages/daemon/internal/agentsession/sessionlog/provenance.go
-@@ -32,7 +32,7 @@
- 		err := tx.QueryRow(ctx, pg.Read(`select s.root_id, started.seq is not null,
+@@ -37,7 +37,7 @@
+ 				started.seq is not null and $2 = any(s.open_calls),
  				coalesce(started.epoch = s.lease_epoch and s.lease_expires_at > clock_timestamp()
  					and s.state = 'open' and not s.quarantined, false),
 -				coalesce(case when started.seq is not null then planned.body ->> 'name' end, '')

@@ -50,7 +50,7 @@ func provenanceOf(c *client, sid uuid.UUID, call string) legionacp.ProvenanceRes
 
 // The owner of a session asks about a call whose start committed under the session's live lease:
 // the answer names the session, its root, the call and the tool its plan names, says the start is
-// in the log and live, and names no MCP server or MCP tool for a call that is not an MCP call.
+// in the log, open and live, and names no MCP server or MCP tool for a call that is not an MCP call.
 // Two calls of one session name different tools, and the same call id names a third tool in the
 // root, so each answer's tool is its own call's.
 func TestProvenanceOfACommittedCall(t *testing.T) {
@@ -71,7 +71,8 @@ func TestProvenanceOfACommittedCall(t *testing.T) {
 				got.ToolName, got.Server, got.MCPTool, c.tool)
 		}
 		want := legionacp.ProvenanceResult{
-			SessionID: c.sid.String(), RootSessionID: root.String(), ToolCallID: c.call, ToolName: c.tool, Started: true, LiveEpoch: true,
+			SessionID: c.sid.String(), RootSessionID: root.String(), ToolCallID: c.call, ToolName: c.tool,
+			Started: true, Open: true, LiveEpoch: true,
 		}
 		if got != want {
 			t.Fatalf("provenance of a committed call named %+v, want %+v", got, want)
@@ -116,6 +117,27 @@ func TestProvenanceStaleEpoch(t *testing.T) {
 	}
 }
 
+// A call whose tool_result committed is no current call, though its start and its lease are still
+// the session's: the answer says it started under the live lease and is no longer open. Another call
+// of the session that has no result yet stays open.
+func TestProvenanceFinishedCall(t *testing.T) {
+	t.Parallel()
+	r := newRigWith(t, Options{Agent: "default"}, sessionlog.Config{}, nil)
+	dispatch, _, child := provenanceSessions(t, r, r.serveActors())
+	const running = "t1s1_toolu_running"
+	r.startCall(child, provenanceCall)
+	r.startCall(child, running)
+	r.write(child, mustEvent(t, event.KindToolResult, event.AuthorDriver, event.ToolResult{
+		CallID: provenanceCall, Status: event.StatusOK, Result: event.TextResult("notes\n", false),
+	}))
+	if got := provenanceOf(dispatch, child, provenanceCall); !got.Started || !got.LiveEpoch || got.Open {
+		t.Fatalf("a call whose tool_result committed answered %+v, want started, a live epoch and not open", got)
+	}
+	if got := provenanceOf(dispatch, child, running); !got.Started || !got.LiveEpoch || !got.Open {
+		t.Fatalf("a started call with no tool_result answered %+v, want started, a live epoch and open", got)
+	}
+}
+
 // A call of a session that ended is no current call, though the lease it started under has not
 // run out: a driver commits the session's end before it lets its lease go.
 func TestProvenanceEndedSession(t *testing.T) {
@@ -132,9 +154,9 @@ func TestProvenanceEndedSession(t *testing.T) {
 	}
 }
 
-// A call the session holds no start for answers Started false, not an error: one never planned,
-// one planned but not started, and one started only in another session of the same root. An
-// unknown session, an empty call id and a call id that holds a NUL are refused.
+// A call the session holds no start for answers Started and Open false, not an error: one never
+// planned, one planned but not started, and one started only in another session of the same root.
+// An unknown session, an empty call id and a call id that holds a NUL are refused.
 func TestProvenanceUnknownCall(t *testing.T) {
 	t.Parallel()
 	r := newRigWith(t, Options{Agent: "default"}, sessionlog.Config{}, nil)

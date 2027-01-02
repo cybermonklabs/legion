@@ -32,6 +32,7 @@ func (c *conn) provenance(ctx context.Context, actor event.Actor, p legionacp.Pr
 		ToolCallID:    p.ToolCallID,
 		ToolName:      start.Tool,
 		Started:       start.Started,
+		Open:          start.Open,
 		LiveEpoch:     start.Live,
 	}, nil
 }

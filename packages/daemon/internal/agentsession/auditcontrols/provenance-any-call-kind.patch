@@ -1,10 +1,10 @@
 --- a/packages/daemon/internal/agentsession/sessionlog/provenance.go
 +++ b/packages/daemon/internal/agentsession/sessionlog/provenance.go
-@@ -35,7 +35,6 @@
+@@ -40,7 +40,6 @@
  				coalesce(case when started.seq is not null then planned.body ->> 'name' end, '')
  			from sessions s
  			left join events started on started.session_id = s.id and started.call_id = $2
 -				and started.kind = 'tool_started'
  			left join events planned on planned.session_id = s.id and planned.call_id = $2
  				and planned.kind = 'tool_planned'
- 			where s.id = $1`, sid, callID)).Scan(&start.Root, &start.Started, &start.Live, &start.Tool)
+ 			where s.id = $1`, sid, callID)).Scan(&start.Root, &start.Started, &start.Open, &start.Live, &start.Tool)

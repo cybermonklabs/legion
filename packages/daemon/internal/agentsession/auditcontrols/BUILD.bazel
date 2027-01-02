@@ -492,6 +492,18 @@ audit_control(
             "a call with no committed tool_started in the session answered",
         ),
         (
+            "provenance-open-without-start",
+            _HARNESS + "sessionlog",
+            "TestProvenanceUnknownCall",
+            "a call with no committed tool_started in the session answered",
+        ),
+        (
+            "provenance-ignores-result",
+            _HARNESS + "sessionlog",
+            "TestProvenanceFinishedCall",
+            "a call whose tool_result committed answered",
+        ),
+        (
             "provenance-needs-message",
             _HARNESS + "gateway",
             "TestProvenanceNeedsRead",
