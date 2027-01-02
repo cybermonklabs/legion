@@ -4194,7 +4194,13 @@ function installRecordRestore(
     earlier?: Promise<void>,
   ): ReplayStateWriter => {
     const { sessionId } = active.binding
-    const writer = claudeRecordStateWriter(active, replay, later.removalFollows.lastAskAt, earlier)
+    const writer = claudeRecordStateWriter(
+      active,
+      replay,
+      later.removalFollows.lastAskAt,
+      earlier,
+      () => userTopics.leaves(),
+    )
     vars.replayWriters.set(sessionId, writer)
     vars.stateWriter = writer
     vars.removals?.end()

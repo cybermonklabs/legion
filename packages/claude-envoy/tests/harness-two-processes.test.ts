@@ -1150,6 +1150,62 @@ describe("a topic that one process leaves and the other one is asked for", () =>
     },
   )
 
+  test("stays where it came after an unsubscribe that waited for an older save of its own list", async () => {
+    const { scheduler, first, one, second, two, begin, holdWrites, end, saved } = await bothFollow()
+    const landed = Promise.withResolvers<void>()
+    holdWrites((process) => (process === "p1" ? landed.promise : undefined))
+    const followed = await begin(first, "follow-other", () => one.follow([OTHER_TEAM]))
+    await scheduler.advance(5_000)
+    const left = await begin(first, "unfollow", () => one.unfollow([TEAM]))
+    await scheduler.advance(5_000)
+    const answer = await acted(scheduler, second, "follow", () => two.follow([TEAM]))
+    await scheduler.advance(5_000)
+    const before = saved(SESSION).state?.topics
+    landed.resolve()
+    await followed()
+    await left()
+    await scheduler.settle()
+    expect({ before, answer, landed: saved(SESSION).state?.topics, end: await end() }).toEqual({
+      before: [TEAM],
+      answer: { added: [], already: [TEAM], refused: [], warnings: [] },
+      landed: [OTHER_TEAM],
+      end: { row: true, followed: [true, true] },
+    })
+    expect(saved(SESSION).state?.topics).toEqual([OTHER_TEAM, TEAM])
+  })
+
+  test("stays where a removal by Dispatch was asked for before it, and the other one's unsubscribe from before both is saved late", async () => {
+    const { scheduler, first, one, second, two, begin, holdWrites, pass, follow, isOnRow } =
+      await twoProcesses()
+    await follow(ISSUE)
+    await pass(HEARTBEAT_MS, first, second)
+    await acted(scheduler, second, "follow", () => two.follow([ISSUE]))
+    const landed = Promise.withResolvers<void>()
+    holdWrites((process) => (process === "p1" ? landed.promise : undefined))
+    const followed = await begin(first, "follow-other", () => one.follow([OTHER_TEAM]))
+    await scheduler.advance(10_000)
+    const left = await begin(first, "unfollow", () => one.unfollow([ISSUE]))
+    await scheduler.advance(5_000)
+    const removedAt = second.process.now()
+    await scheduler.advance(5_000)
+    await acted(scheduler, second, "follow-again", () => two.follow([ISSUE]))
+    await scheduler.advance(10_000)
+    landed.resolve()
+    await followed()
+    await left()
+    await pass(HEARTBEAT_MS, second)
+    await scheduler.inject(`${second.process.name}:removal`, async () =>
+      dispatchRemoval(second, SESSION, "removed-late", removedAt, [ISSUE]),
+    )
+    await takeFrame(scheduler, second)
+    await scheduler.settle()
+    for (let beat = 0; beat < 2; beat += 1) await pass(HEARTBEAT_MS, first, second)
+    expect({
+      row: isOnRow(ISSUE),
+      followed: [one, two].map((session) => session.topics().includes(ISSUE)),
+    }).toEqual({ row: true, followed: [true, true] })
+  })
+
   test("ends in both where the line of the unsubscribe has the time of its writing, as an earlier plugin gives it", async () => {
     const { scheduler, first, one, second, two, begin, holdWrites, end } = await bothFollow()
     const landed = Promise.withResolvers<void>()

@@ -668,7 +668,11 @@ const followsIn = (state: LedgerState | undefined): LedgerState => ({
   asked: state?.asked,
 });
 
-export function createFollowWriter(records: FollowRecords, lastAskAt: AskedAt): FollowWriter {
+export function createFollowWriter(
+  records: FollowRecords,
+  lastAskAt: AskedAt,
+  leaves: () => ReadonlyMap<string, number> = () => new Map()
+): FollowWriter {
   let follows: LedgerState | undefined;
   let asked: AskedList | undefined;
   const unfollows: FollowPayload[] = [];
@@ -685,6 +689,18 @@ export function createFollowWriter(records: FollowRecords, lastAskAt: AskedAt): 
         hostRecord(records.binding, "follow-change", change, askedAt)
       )
     );
+  const leaveLines = (
+    next: LedgerState,
+    leftAt: ReadonlyMap<string, number>
+  ): readonly FollowLine[] => {
+    const gone = (follows?.topics ?? []).filter(
+      (topic) => leftAt.has(topic) && !next.topics.includes(topic)
+    );
+    return [...new Set(gone.map((topic) => leftAt.get(topic)))].map((askedAt) => ({
+      change: unfollowChange(gone.filter((topic) => leftAt.get(topic) === askedAt)),
+      askedAt,
+    }));
+  };
   const append = async (
     topics: readonly string[],
     names: readonly string[],
@@ -703,15 +719,23 @@ export function createFollowWriter(records: FollowRecords, lastAskAt: AskedAt): 
       const own = { list, known: unfollows.length };
       const at = records.now();
       const askOf = lastAsksFor([...list.topics, ...(list.asked ?? [])]);
+      const leftAt = leaves();
       asked = own;
       return records.inOrder(async () => {
         const next = withClaims(own);
         follows = await records.saved(follows);
-        const change = followChange(follows, next);
-        if (change !== undefined)
-          await saveLines(
-            linesByAsk(change, askOf).map(({ change, askedAt = at }) => ({ change, askedAt }))
-          );
+        const left = leaveLines(next, leftAt);
+        const change = followChange(
+          left.reduce<LedgerState | undefined>(
+            (state, { change }) => followsAfter(state, change),
+            follows
+          ),
+          next
+        );
+        const others = change === undefined ? [] : linesByAsk(change, askOf);
+        const lines = [...left, ...others];
+        if (lines.length > 0)
+          await saveLines(lines.map(({ change, askedAt = at }) => ({ change, askedAt })));
         follows = next;
         if (asked === own) asked = undefined;
         return next === list ? undefined : next;
