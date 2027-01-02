@@ -407,7 +407,7 @@ function summaryOf(key: string): IssueWithDocuments {
               latest_version: 1,
               name: "spec.md",
               primary: true,
-              slug: "spec-md",
+              slug: "spec",
             },
           ]
         : [],
