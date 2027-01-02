@@ -187,12 +187,12 @@ func (held HeldRequestKey) State(digest string, route KeyedRoute) KeyState {
 		return KeyReused
 	case held.Problem != nil && held.atSuccessStatus():
 		return KeyAnswered
+	case route.NeedsPoint && held.Succeeded() && held.Recovery == nil && !held.NoPoint:
+		return KeyCommitted
 	case route.Resumes:
 		return held.resumedState()
 	case held.Recovery != nil && route.Replay != nil && (held.Status != nil || held.Lapsed):
 		return KeyRecovered
-	case route.NeedsPoint && held.Succeeded() && !held.NoPoint:
-		return KeyCommitted
 	case held.Status != nil:
 		return KeyAnswered
 	case !held.Lapsed:

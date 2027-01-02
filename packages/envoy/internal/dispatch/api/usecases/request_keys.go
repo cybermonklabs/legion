@@ -221,6 +221,7 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			AnsweredBeforeReadCheck: route.ReadsRow != nil && !readChecked.Load() || hidesPathTarget(r),
 			OutsideMayStand:         outsideMayStand.Load(),
 			NoPoint:                 noPoint.Load(),
+			NeedsPoint:              route.NeedsPoint,
 		})
 		if named && !keepsSteps {
 			answer.ReplaceBody(refusal)
