@@ -236,6 +236,17 @@ func (s *mergeScenario) idle(when string, ids ...string) {
 	}
 }
 
+func (s *mergeScenario) ready(when, id string) {
+	t := s.t
+	t.Helper()
+	if !testwait.Holds(20*time.Second, testwait.Poll, func() bool {
+		slot := typedPlanSlot(t, s.view(), id)
+		return slot.Ready || slot.LaunchReady || slot.Attempt != ""
+	}) {
+		t.Fatalf("%s: %s did not become ready: %+v", when, id, typedPlanSlot(t, s.view(), id))
+	}
+}
+
 func (s *mergeScenario) startsOn(input string) []string {
 	var started []string
 	for _, attempt := range s.view().Attempts {
@@ -632,6 +643,7 @@ func runMergeTaskHold(t *testing.T, onReport, onMerge string) {
 	bHead := s.produce("b", b, "b.txt")
 	reportedB := s.finish(b, bHead, 0)
 	s.idle("after b's report", onMerge)
+	s.ready("after b's report", onReport)
 	early := s.take(onReport, claim.RoleImplementer, "")
 	requireAttestationInputs(t, s.view(), early.start.Run, []dispatch.WorkflowInput{{Attempt: reportedB.Run}})
 	if early.start.Launch != 1 || !strings.Contains(early.message, " at "+bHead+": ") {
@@ -664,6 +676,7 @@ func runMergeTaskHold(t *testing.T, onReport, onMerge string) {
 
 	merger := s.mergerOf(m, bHead, pull)
 	merge, event := s.protectedMerge(merger, bHead, pull)
+	s.ready("after the protected merge", onMerge)
 	late := s.take(onMerge, claim.RoleImplementer, merge)
 	view := s.view()
 	if !attestationAttempt(t, view, reportedM.Run).Delivered {
@@ -718,11 +731,13 @@ func runCheckerAndJoinBeforeDelivery(t *testing.T) {
 	bHead := s.produce("b", b, "b.txt")
 	reportedB := s.finish(b, bHead, 0)
 
+	s.ready("before b's delivery", "review-b")
 	checker := s.take("review-b", claim.RoleReviewer, bHead, 0)
 	if checker.placement.Revision != bHead || attestationAttempt(t, s.view(), reportedB.Run).Delivered {
 		t.Fatalf("b's checker first received %s, want b's reported %s before any delivery", checker.placement.Revision, bHead)
 	}
 	requireAttestationInputs(t, s.view(), checker.start.Run, []dispatch.WorkflowInput{{Attempt: reportedB.Run, Attests: true}})
+	s.ready("before b's delivery", "j")
 	join := s.take("j", claim.Role("joiner"), "")
 	requireAttestationInputs(t, s.view(), join.start.Run, []dispatch.WorkflowInput{{Attempt: reportedA.Run}, {Attempt: reportedB.Run}})
 	if !strings.Contains(join.message, bHead) || !strings.Contains(join.message, reportedA.Commit) {
@@ -752,6 +767,7 @@ func runCheckerAndJoinBeforeDelivery(t *testing.T) {
 	if merge == elsewhere {
 		t.Fatalf("the protected merge %s is the unprotected merge", merge)
 	}
+	s.ready("after the protected merge", "c")
 	c := s.take("c", claim.RoleImplementer, merge)
 	view := s.view()
 	if !attestationAttempt(t, view, reportedM.Run).Delivered || !slices.ContainsFunc(view.PullRequests, func(p dispatch.WorkflowPull) bool {
