@@ -79,6 +79,12 @@ func branchReviewTask(ctx context.Context, launches *store.Store, snapshot dispa
 			!verificationBranchProducer(attempt.Definition) || attempt.Definition.Role != slot.Role {
 			continue
 		}
+		if len(attempt.Launches) == 0 {
+			continue
+		}
+		if launch := attempt.Launches[len(attempt.Launches)-1]; launch.BindingID == "" || launch.Session == "" || launch.Retired || launch.EndedAt != nil || launch.ScopeEndedAt != nil {
+			continue
+		}
 		matches, err := reviewTaskBranch(ctx, launches, snapshot, attempt, review)
 		if err != nil {
 			return nil, err
@@ -124,8 +130,7 @@ func reviewTaskBranch(ctx context.Context, launches *store.Store, snapshot dispa
 			return *saved.Branch == review.Branch, nil
 		}
 		if saved.Session != "" || saved.ProcessGeneration > 0 || saved.ProcessLocator != nil {
-			branch, err := legacyReviewBranch(ctx, launches.Pool(), snapshot, attempt, launch, saved, *placement)
-			return err == nil && branch != "" && branch == review.Branch, err
+			return false, nil
 		}
 	}
 	recorded, err := launches.TaskLaunchBranches(ctx, snapshot.Issue)
@@ -211,9 +216,6 @@ func (r *outbox) deliverGitHubReview(ctx context.Context, row record.OutboxRow, 
 	}
 	payload.Reason = gitHubReviewText(*review, head)
 	sent, err := r.sendGitHubReviewToBranch(ctx, client, snapshot, &row, payload, attempt)
-	if errors.Is(err, notify.ErrHolderMoved) {
-		sent, err = r.sendGitHubReviewToBranch(ctx, client, snapshot, &row, payload, attempt)
-	}
 	if sent && err == nil || err != nil && !errors.Is(err, notify.ErrRefused) && !errors.Is(err, notify.ErrHolderMoved) {
 		return err
 	}
@@ -287,7 +289,7 @@ func (r *outbox) deliverReviewArchitect(ctx context.Context, row record.OutboxRo
 	tree treeSnapshot, architect claim.Token,
 ) error {
 	role := string(architect)
-	for resent := false; ; resent = true {
+	for {
 		holder, err := r.notices.RoleHolder(ctx, role)
 		if err != nil {
 			return err
@@ -327,9 +329,6 @@ func (r *outbox) deliverReviewArchitect(ctx context.Context, row record.OutboxRo
 		}
 		err = r.reviewSender(ctx, notify.Message{Target: first.ReviewSession, SourceSession: dispatch.DaemonSession(r.dispatchProject),
 			ReviewRole: role, Text: first.Message, Payload: first.Payload, IdempotencyKey: first.DedupeKey, LiveOnly: true, ConnectedOnly: true})
-		if errors.Is(err, notify.ErrHolderMoved) && !resent {
-			continue
-		}
 		if errors.Is(err, notify.ErrHolderMoved) {
 			return r.noticeAnswered(ctx, row, payload, tree, architect, notify.Published{}, fmt.Errorf("%w: %w", notify.ErrNoHolder, err))
 		}
@@ -375,7 +374,7 @@ func (r *outbox) sendGitHubReviewToBranch(ctx context.Context, client dispatch.T
 		return false, nil
 	}
 	worker := machine.View().Claim
-	if worker.Issue != row.Issue || worker.Role != taskRuntimeRole(attempt.Definition.Role) || !taskSessionOwnsLaunch(worker, saved, attempt.TeamRun) {
+	if worker.Issue != row.Issue || worker.Role != taskRuntimeRole(attempt.Definition.Role) {
 		return false, nil
 	}
 	holder, err := r.notices.RoleHolder(ctx, string(saved.Claim))
@@ -389,7 +388,7 @@ func (r *outbox) sendGitHubReviewToBranch(ctx context.Context, client dispatch.T
 		return false, nil
 	}
 	var sent bool
-	err = machine.SendToLiveSession(ctx, row.Issue, saved.ProcessGeneration, saved.Session, func() error {
+	err = func() error {
 		first, _, err := r.firstPublish(ctx, *row, record.FirstPublish{Topic: topic, Message: payload.Reason,
 			DedupeKey: r.reviewSendKey(record.OutboxRow{ID: row.ID}),
 			Launch:    saved.ProcessGeneration, ReviewBinding: saved.BindingID}, payload, nil, nil)
@@ -403,7 +402,7 @@ func (r *outbox) sendGitHubReviewToBranch(ctx context.Context, client dispatch.T
 		sent = true
 		return r.reviewSender(ctx, notify.Message{Target: saved.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
 			ReviewRole: string(saved.Claim), Text: payload.Reason, IdempotencyKey: first.DedupeKey, LiveOnly: true, ConnectedOnly: true})
-	})
+	}()
 	if errors.Is(err, supervise.ErrMachineBusy) {
 		return false, wait.Errorf("the GitHub review notice waits for claim %s: %w", saved.Claim, err)
 	}
