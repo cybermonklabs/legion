@@ -1738,7 +1738,7 @@ function startCodexThreadRuntime(
         transcriptSources(sessionId).kind === "none"
       const records = {
         ...store,
-        isEmpty: async () => ({ kind: "found", value: isFirst }) as const,
+        isFirstStart: async () => ({ kind: "found", value: isFirst }) as const,
       }
       return { kind: "found", value: { records, view: opened.value } }
     }
