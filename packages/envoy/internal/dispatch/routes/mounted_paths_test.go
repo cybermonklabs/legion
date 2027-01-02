@@ -34,7 +34,6 @@ var anonymousCensus = map[string]int{
 	"GET /api/v1":                    http.StatusOK,
 	"GET /api/v2":                    http.StatusOK,
 	"GET /api/v2/block-schema":       http.StatusOK,
-	"GET /api/v2/lens-kinds":         http.StatusOK,
 	"GET /api/v2/openapi":            http.StatusOK,
 }
 

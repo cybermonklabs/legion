@@ -107,7 +107,7 @@
         }
       }
     },
-    "x-auth": "public",
+    "x-auth": "any",
     "x-list": {
       "default_limit": null,
       "max_limit": null,
@@ -116,17 +116,32 @@
     "x-refusal-codes": {
       "APPROVE_ONLY_TOKEN": 403,
       "AS_OF_TOKEN_NOT_SERVED": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
       "DEPLOYS_ONLY_TOKEN": 403,
+      "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
       "INVALID_LIMIT": 400,
       "INVALID_OFFSET": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
+      "NO_IDENTITY": 401,
       "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
       "REQUEST_TIMEOUT": 503,
       "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "TOKEN_EXPIRED": 401,
+      "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
       "UNAUTHORIZED": 401
     }
   }

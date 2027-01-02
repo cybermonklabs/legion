@@ -64,7 +64,7 @@ func lensesTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/lens-kinds", Status: http.StatusOK,
-			Setup: func(*testing.T, *RouteTour) TourRequest { return TourRequest{} },
+			Setup: func(*testing.T, *RouteTour) TourRequest { return TourRequest{As: alice} },
 		},
 	}
 }

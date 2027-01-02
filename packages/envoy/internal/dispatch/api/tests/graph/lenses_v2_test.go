@@ -527,7 +527,7 @@ func TestTheV2LensKindsReadAnswersTheStoresCatalogue(t *testing.T) {
 
 	read := func(query string, trees bool) graph.LensKindsReadForTest {
 		t.Helper()
-		request := httptest.NewRequest(http.MethodGet, "/api/v2/lens-kinds"+query, nil)
+		request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/lens-kinds"+query, nil, "alice")
 		if trees {
 			request.Header.Set("Dispatch-Trees", "1")
 		}
