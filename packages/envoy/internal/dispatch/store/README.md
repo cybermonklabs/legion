@@ -1788,7 +1788,7 @@ End the savepoint of a failed statement with `store.RollbackAndRelease`, because
 ## Document words
 
 `document_words` holds a row for each word of a document's newest version, with the places of the word there.
-A search that looks for a few words in thousands of documents can then read the rows of those words alone, where `document_search.search` gives it the whole word list of each document.
+A search that needs the places of a few words in thousands of documents can then read the rows of those words alone, where `document_search.search` gives it the whole word list of each document.
 No search reads the table yet.
 
 - The rows of a document share a number, `no`, which `document_search.words_no` names.
@@ -1800,10 +1800,7 @@ No search reads the table yet.
   The index is sorted by word and then by number, so a new row takes the room of an old one.
   With a new number for each version, every new row would go to the end of its word, and the room of the old rows would stay empty.
 
-- `dispatch_document_words(words)` is the one way for a request to read the table.
-  It answers the given words of each document whose rows count, as a `tsvector` with their places, where the policies of `document_search` show the document to the caller.
-  It gives no row for a document that none of the words is in, and none for a document whose rows do not count: a reader takes that document's words from `document_search`.
-  It runs as the owner of the tables, so it holds the rule of those policies itself: `RowSecurityDocumentWordsSQL` renders it from the same classes, and a change of the classes needs a migration that creates the function again.
+- The table is closed to requests, because a row does not say whose document it belongs to.
 
 - The step and the triggers find the rows of a version by its stored words (`versions.SearchOf`).
   A row that they miss stays under the document's number, and a search finds the document by a word that it no longer has.
@@ -1822,7 +1819,6 @@ No search reads the table yet.
 - `words_no` and `words_version` have no index.
   `words_version` changes with each version, and `words_no` with the first rows of a document.
   An index would take each of these writes out of its page, and each would then write the document's whole word list into `document_search_vector` again.
-  An index on `words_no` would not help a search either: `dispatch_document_words` reads `document_search` once for each call, 7,000 blocks at 159,000 documents, and PostgreSQL takes the same plan with such an index.
 
 ## Event delivery state
 

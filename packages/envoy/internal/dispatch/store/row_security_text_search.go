@@ -75,25 +75,6 @@ func everySearchItemReadableSQL() string {
      and not exists (select from public.people p where p.member_kind is distinct from 'full')`)
 }
 
-// RowSecurityDocumentWordsSQL renders the owner-run function that reads document_words for a request. It shows the words of
-// the documents that the policies of document_search show to the caller.
-func RowSecurityDocumentWordsSQL(classes RowSecurityList) (string, error) {
-	predicate, err := RowSecurityPredicate(classes, "document_search", "t", requestRowViewer)
-	if err != nil {
-		return "", err
-	}
-	return requestReadSQL("dispatch_document_words", "words text[]", "text[]",
-		"table (artifact_id uuid, created_at timestamptz, search tsvector)", "\nrows 1000", `  select t.artifact_id, t.created_at, found.search
-    from public.document_search t
-    join (select w.no, string_agg('''' || replace(replace(w.word, '\', '\\'), '''', '''''') || ''''
-                                  || case when w.places = '' then '' else ':' || w.places end, ' ')::tsvector as search
-            from public.document_words w
-           where w.word = any(words)
-           group by w.no) found on found.no = t.words_no
-   where t.words_version = t.number
-     and (not (select public.dispatch_request_role()) or (`+predicate+`))`), nil
-}
-
 // RowSecurityTextSearchSQL renders the owner-run functions that search a text index for a request, and the one that says
 // whether every item of the search is readable. The match operator is not leakproof, so a policy on the table takes its
 // index from any search that the request runs itself.

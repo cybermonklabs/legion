@@ -29,20 +29,17 @@ func requireWordRows(t *testing.T, database *Store, document string, version int
 	t.Helper()
 	var rows, others, longest int
 	var wordsVersion *int
-	var same, found, newest bool
+	var same bool
 	if err := database.Pool.QueryRow(t.Context(), `
-		with words as (select array_agg(u.lexeme) as of_version, v.search from artifact_versions v left join lateral unnest(v.search) u on true
-		                where v.artifact_id = $1::uuid and v.number = $2 group by v.search),
+		with words as (select v.search from artifact_versions v where v.artifact_id = $1::uuid and v.number = $2),
 		in_rows as (select string_agg('''' || replace(replace(w.word, '\', '\\'), '''', '''''') || '''' || case when w.places = '' then '' else ':' || w.places end, ' ')::tsvector as search
 		              from document_words w join document_search d on d.words_no = w.no where d.artifact_id = $1::uuid)
 		select (select count(*) from document_words w join document_search d on d.words_no = w.no where d.artifact_id = $1::uuid),
 		       (select count(*) from document_words w where not exists (select from document_search d where d.words_no = w.no)),
 		       (select coalesce(max(array_length(string_to_array(places, ','), 1)), 0) from document_words),
 		       (select words_version from document_search where artifact_id = $1::uuid),
-		       coalesce((select in_rows.search = words.search from words, in_rows), false),
-		       coalesce((select f.search = words.search from words, dispatch_document_words(words.of_version) f where f.artifact_id = $1::uuid), false),
-		       coalesce((select number = $2 from document_search where artifact_id = $1::uuid), false)`,
-		document, version).Scan(&rows, &others, &longest, &wordsVersion, &same, &found, &newest); err != nil {
+		       coalesce((select in_rows.search = words.search from words, in_rows), false)`,
+		document, version).Scan(&rows, &others, &longest, &wordsVersion, &same); err != nil {
 		t.Fatalf("read the rows of document_words: %v", err)
 	}
 	if others != 0 {
@@ -59,9 +56,6 @@ func requireWordRows(t *testing.T, database *Store, document string, version int
 	}
 	if !same {
 		t.Errorf("%s, the rows hold other words or places than version %d", when, version)
-	}
-	if found != newest {
-		t.Errorf("%s, a search finds the words and the places of version %d in the rows: %t, and it is the newest version: %t", when, version, found, newest)
 	}
 }
 
@@ -430,60 +424,6 @@ func TestAStepThatCannotReadTheOldWordsWritesEveryRowUnderANewNumber(t *testing.
 				t.Errorf("the document has the rows %q, want %q", words, want)
 			}
 		})
-	}
-}
-
-// TestASearchReadsTheRowsAsItsStatementFindsTheDocument: a statement finds a document whose rows are those of an older
-// version, and a step stores the newest ones before the statement reads the rows. The function of the rows takes the
-// snapshot of its statement, so one of the two ways answers the document. The control makes the function volatile: it
-// then reads what the step committed, and both ways answer.
-func TestASearchReadsTheRowsAsItsStatementFindsTheDocument(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	database := openTestStore(t)
-	waysToTheDocument := func(issue string) []string {
-		t.Helper()
-		document := seedPrimaryDocument(t, database, issue, "The marlinspike lies aft.")
-		if !storeDocumentWords(t, database, document, 1) {
-			t.Fatal("the words of version 1 are not stored in rows")
-		}
-		insertDocumentVersion(t, database, document, 2, "The marlinspike lies forward.")
-		release := holdWordsGate(t, database)
-		type answer struct {
-			ways []string
-			err  error
-		}
-		answered := make(chan answer, 1)
-		go func() {
-			var a answer
-			a.err = database.Pool.QueryRow(ctx, `
-				select coalesce(array_agg(found.way order by found.way), '{}')
-				  from (select pg_advisory_xact_lock($1)::text as held offset 0) gate
-				 cross join lateral (
-				       select 'rows' as way from dispatch_document_words(case when gate.held is not null then '{marlinspik}'::text[] end) w where w.artifact_id = $2::uuid
-				        union all
-				       select 'stored words' from document_search d
-				        where gate.held is not null and d.artifact_id = $2::uuid and d.words_version is distinct from d.number) found`,
-				heldWordsLock, document).Scan(&a.ways)
-			answered <- a
-		}()
-		untilWaitingForLock(t, database, "the search to have begun", heldWordsLock, 0)
-		if !storeDocumentWords(t, database, document, 2) {
-			t.Fatal("the words of version 2 are not stored in rows")
-		}
-		release()
-		a := testwait.Receive(t, "the search", answered)
-		if a.err != nil {
-			t.Fatal(a.err)
-		}
-		return a.ways
-	}
-	if ways := waysToTheDocument("DEM-1"); !slices.Equal(ways, []string{"stored words"}) {
-		t.Errorf("a search beside a step finds the document by %q, want its stored words alone", ways)
-	}
-	execFixture(t, ctx, database, "the control", `alter function public.dispatch_document_words(text[]) volatile`)
-	if ways := waysToTheDocument("DEM-2"); !slices.Equal(ways, []string{"rows", "stored words"}) {
-		t.Errorf("with a volatile function a search beside a step finds the document by %q, want it found twice, or this test shows nothing", ways)
 	}
 }
 
