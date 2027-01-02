@@ -16,7 +16,8 @@ This page says how that pin moves, how a new import of a fork module reaches the
 5. Run `bun run test`: `tests/upstream-pin.test.ts` checks the pin's editor fixes and that the archive contains the runtime modules and declarations named by its exports map.
 
 A reviewer rebuilds the tarball with `bun run build-upstream-tarball <commit> "$TMPDIR/rebuild.tgz"` and compares it with the committed one using `cmp`.
-Every other path that names the tarball is the glob `packages/proof-editor/proof-sdk-*.tgz`, so a new name needs no edit there.
+`pmdoc_editor_manifests` in `MODULE.bazel` and `COMPARED_COPIES` in `.github/scripts/ci-required.py` name the tarball in full: add the new name to both, and keep the old one in both for one more change, since the comparison installs the packages of the change's base too.
+Every other path that names it is the glob `packages/proof-editor/proof-sdk-*.tgz`, so a new name needs no edit there.
 Moving the pin leaves the copies' audit source where it is (`docs/copied-files.md`).
 
 ## Importing another module of the fork
