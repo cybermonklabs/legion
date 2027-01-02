@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -114,8 +116,8 @@ func killsAMover(t *testing.T, goal rolelease.Side) {
 	} {
 		t.Run(part, func(t *testing.T) {
 			t.Parallel()
-			for name, late := range map[string]bool{"its last writes are done": false, "its last writes arrive late": true} {
-				t.Run(name, func(t *testing.T) {
+			for _, returns := range []deadMover{itsWritesAreDone, itsWritesArriveLate, itGoesOn} {
+				t.Run(string(returns), func(t *testing.T) {
 					t.Parallel()
 					b := startMoveBench(t, startSingleHub(t), allOtherRoles)
 					b.goesOn(t)
@@ -123,7 +125,7 @@ func killsAMover(t *testing.T, goal rolelease.Side) {
 						b.finishes(t, b.newMover(t, rolelease.SideService))
 						b.goesOn(t)
 					}
-					killed := b.diesAtEachWrite(t, goal, dies, late)
+					killed := b.diesAtEachWrite(t, goal, dies, returns)
 					require.NotEmpty(t, killed)
 					t.Logf("on the way to the %s, movers died at %d kinds of write", goal, len(killed))
 					b.goesOn(t)
@@ -480,13 +482,25 @@ func (b *moveBench) passes(t *testing.T, m *rolemove.Mover, wait time.Duration) 
 	}
 }
 
-func (b *moveBench) diesAtEachWrite(t *testing.T, goal rolelease.Side, dies func(rolemove.Step) bool, late bool) map[string]bool {
+type deadMover string
+
+const (
+	itsWritesAreDone    deadMover = "its last writes are done"
+	itsWritesArriveLate deadMover = "its last writes arrive late"
+	itGoesOn            deadMover = "it goes on beside the next one"
+)
+
+func (b *moveBench) diesAtEachWrite(t *testing.T, goal rolelease.Side, dies func(rolemove.Step) bool, returns deadMover) map[string]bool {
 	t.Helper()
 	killed := map[string]bool{}
 	var dead *rolemove.Mover
+	var beside []func()
 	arrive := func() {
 		if dead != nil {
 			dead.Act(testwait.Context(t))
+			if returns == itGoesOn {
+				beside = append(beside, goesOnBeside(t, dead))
+			}
 			dead = nil
 		}
 	}
@@ -506,12 +520,82 @@ func (b *moveBench) diesAtEachWrite(t *testing.T, goal rolelease.Side, dies func
 		if last.End != "" {
 			require.Equal(t, rolemove.EndDone, last.End, "%s", last.Cause)
 			require.False(t, last.Alarm, "%s", last.Cause)
+			for _, requireEnded := range beside {
+				requireEnded()
+			}
 			return killed
 		}
 		killed[where] = true
 		t.Logf("the mover to the %s dies at %s", goal, where)
-		if dead = m; !late {
+		if dead = m; returns == itsWritesAreDone {
 			arrive()
 		}
 	}
+}
+
+func goesOnBeside(t *testing.T, m *rolemove.Mover) (requireEnded func()) {
+	t.Helper()
+	wrote, step := new(atomic.Int64), m.State.Step
+	m.Notes, m.Listener, m.Service = countedNotes{m.Notes, wrote}, countedSide{m.Listener, wrote}, countedSide{m.Service, wrote}
+	ctx, ends := withoutDeadline(t), make(chan rolemove.Decision, 1)
+	go func() {
+		last, _ := m.Run(ctx)
+		ends <- last
+	}()
+	return func() {
+		t.Helper()
+		last := testwait.Receive(t, fmt.Sprintf("the mover that went on at step %d beside the next one to end", step), ends)
+		t.Logf("the mover that went on at step %d ends: %q %s", step, last.End, last.Cause)
+		require.Equal(t, rolemove.EndSuperseded, last.End, "%s", last.Cause)
+		require.Zero(t, wrote.Load(), "the writes of the mover that went on at step %d beside the next one", step)
+	}
+}
+
+type countedNotes struct {
+	rolemove.Notes
+	wrote *atomic.Int64
+}
+
+func (n countedNotes) Write(ctx context.Context, write rolemove.NoteWrite) rolemove.WriteResult {
+	return counted(n.wrote, n.Notes.Write(ctx, write))
+}
+
+type countedSide struct {
+	rolemove.Side
+	wrote *atomic.Int64
+}
+
+func (s countedSide) WriteCutoff(ctx context.Context, write rolemove.CutoffWrite) rolemove.WriteResult {
+	return counted(s.wrote, s.Side.WriteCutoff(ctx, write))
+}
+
+func (s countedSide) WriteCopy(ctx context.Context, write rolemove.CopyWrite) rolemove.WriteResult {
+	return counted(s.wrote, s.Side.WriteCopy(ctx, write))
+}
+
+func (s countedSide) WriteNotice(ctx context.Context, write rolemove.NoticeWrite) rolemove.WriteResult {
+	return counted(s.wrote, s.Side.WriteNotice(ctx, write))
+}
+
+func (s countedSide) WriteHolder(ctx context.Context, write rolemove.HolderWrite) rolemove.WriteResult {
+	return counted(s.wrote, s.Side.WriteHolder(ctx, write))
+}
+
+func (s countedSide) Delete(ctx context.Context, write rolemove.MailDelete) rolemove.WriteResult {
+	return counted(s.wrote, s.Side.Delete(ctx, write))
+}
+
+func (s countedSide) MarkLane(ctx context.Context, write rolemove.LaneWrite) rolemove.WriteResult {
+	return counted(s.wrote, s.Side.MarkLane(ctx, write))
+}
+
+func (s countedSide) EndUnread(ctx context.Context, unread rolemove.Unreadable) rolemove.WriteResult {
+	return counted(s.wrote, s.Side.EndUnread(ctx, unread))
+}
+
+func counted(wrote *atomic.Int64, result rolemove.WriteResult) rolemove.WriteResult {
+	if result.State == rolemove.WriteDone {
+		wrote.Add(1)
+	}
+	return result
 }
