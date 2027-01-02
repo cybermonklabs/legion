@@ -329,7 +329,8 @@ func sessionRoles(ctx context.Context, d *listenerDeps, request listenerwire.Ses
 		return "", nil, fmt.Errorf("%s: %w", bus.KnownSessionBucket, bus.ErrBucketMissing)
 	}
 	query := listenerwire.SessionsQuery{IncludeUnresponsive: true}
-	entries, err := listedSessions(d.registry, d.sessions, d.sessions.List, append(slices.Clip(sessionsListing), session.IncludeUnresponsive(), session.WithGone())...)
+	var gone []session.ListEntry
+	entries, err := listedSessions(d.registry, d.sessions, d.sessions.List, append(slices.Clip(sessionsListing), session.IncludeUnresponsive(), session.WithGone(&gone))...)
 	if err != nil {
 		return "", nil, err
 	}
@@ -337,23 +338,18 @@ func sessionRoles(ctx context.Context, d *listenerDeps, request listenerwire.Ses
 	if err != nil {
 		return "", nil, err
 	}
-	answer := listenerwire.SessionsRolesAnswer{
-		RequestID: request.RequestID, Outcome: listenerwire.DispatchOutcomeRoles,
-		Registered: make([]listenerwire.SessionRoles, 0, len(entries)), Unregistered: []listenerwire.UnregisteredSession{},
-	}
-	var gone []session.ListEntry
-	for _, entry := range entries {
-		if entry.State == session.Gone {
-			gone = append(gone, entry)
-			continue
-		}
-		answer.Registered = append(answer.Registered, listenerwire.SessionRoles{SessionID: entry.SessionID, Roles: append([]string{}, held[entry.SessionID]...)})
-	}
 	readCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
 	defer cancel()
-	running, err := listedWithoutEntry(readCtx, d, d.clk().Now(), d.known.Look(), nil, held, query, gone, nil)
+	running, err := listedWithoutEntry(readCtx, d, d.known.Look(), nil, held, query, gone, nil)
 	if err != nil {
 		return "", nil, err
+	}
+	answer := listenerwire.SessionsRolesAnswer{
+		RequestID: request.RequestID, Outcome: listenerwire.DispatchOutcomeRoles,
+		Registered: make([]listenerwire.SessionRoles, 0, len(entries)), Unregistered: make([]listenerwire.UnregisteredSession, 0, len(running)),
+	}
+	for _, entry := range entries {
+		answer.Registered = append(answer.Registered, listenerwire.SessionRoles{SessionID: entry.SessionID, Roles: append([]string{}, held[entry.SessionID]...)})
 	}
 	for _, row := range running {
 		answer.Unregistered = append(answer.Unregistered, listenerwire.UnregisteredSession{

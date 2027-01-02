@@ -54,15 +54,6 @@ type legionHandoffTarget struct {
 
 var errLegionEntryUnread = errors.New("the listener could not read the target's Legion agent registry entry, which says whose agent it is")
 
-func agentUnread(err error) error {
-	for _, cause := range []error{legionagents.ErrMalformedRecord, errLegionRegistryNotOpen} {
-		if errors.Is(err, cause) {
-			return fmt.Errorf("%w: %w", errLegionEntryUnread, cause)
-		}
-	}
-	return errLegionEntryUnread
-}
-
 type legionHandoff struct {
 	client   *bus.Client
 	registry *store.Registry
@@ -414,20 +405,6 @@ func (h *legionHandoff) judgedEntry(ctx context.Context, agents *legionagents.St
 		*target.read = read
 	}
 	return read
-}
-
-func (h *legionHandoff) registryUnread() error {
-	if h == nil {
-		return nil
-	}
-	return h.agents.unread()
-}
-
-func (h *legionHandoff) unanswered(unseen error) bool {
-	if errors.Is(unseen, errLegionRegistryNotOpen) {
-		return h.registryUnread() != nil
-	}
-	return errors.Is(unseen, errLegionEntryUnread) && !errors.Is(unseen, legionagents.ErrMalformedRecord)
 }
 
 func (h *legionHandoff) agentEntry(ctx context.Context, sessionID string, hold *privateHold) legionEntryRead {

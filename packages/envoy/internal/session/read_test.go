@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"reflect"
 	"slices"
 	"sync"
@@ -711,47 +710,6 @@ func TestAKeptRowReadsLiveWhileTheCopyIsDisconnected(t *testing.T) {
 	if _, state := r.Lookup("ses_held"); state != Unresponsive {
 		t.Fatalf("Lookup(ses_held) after the read = %s, want %s", state, Unresponsive)
 	}
-}
-
-func TestAListWithGoneHasOneRowForASessionThatAgesDuringAStaleEpisode(t *testing.T) {
-	t.Parallel()
-	client := setupNATS(t)
-	start := time.Now()
-	registryNow, watcherNow := clocktest.New(start), clocktest.New(start)
-	r, _ := holdingRegistry(t, client, watcherNow.Now, WithSessionClock(registryNow.Now), WithSessionLiveWindow(time.Minute), WithSessionGoneHorizon(10*time.Minute), WithSessionTTL(time.Hour))
-	if err := r.Put("ses_held", SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-	requireRow := func(when string, want State) {
-		t.Helper()
-		options := []ListOption{AtStaleEpisodeStart(), IncludeUnresponsive(), WithGone()}
-		all, err := r.List(options...)
-		byID, byIDErr := r.ListByIDs([]string{"ses_held"}, options...)
-		if err := errors.Join(err, byIDErr); err != nil {
-			t.Fatalf("list %s: %v", when, err)
-		}
-		for list, rows := range map[string][]ListEntry{"List": all, "ListByIDs": byID} {
-			if len(rows) != 1 || rows[0].SessionID != "ses_held" || rows[0].State != want {
-				t.Errorf("%s %s = %+v, want ses_held once, %s", list, when, rows, want)
-			}
-		}
-	}
-	r.Disconnected()
-	for _, step := range []struct {
-		wait time.Duration
-		now  State
-	}{{2 * time.Minute, Unresponsive}, {9 * time.Minute, Gone}} {
-		registryNow.Advance(step.wait)
-		if _, state := r.Lookup("ses_held"); state != step.now {
-			t.Fatalf("Lookup(ses_held) while disconnected = %s, want %s", state, step.now)
-		}
-		requireRow(fmt.Sprintf("while disconnected, of a session that reads %s now", step.now), Live)
-	}
-	if err := r.Rewatch(context.Background(), client.Conn); err != nil {
-		t.Fatalf("Rewatch: %v", err)
-	}
-	waitFollowing(t, r)
-	requireRow("once the copy follows again", Gone)
 }
 
 func TestAKeptRowReadsLiveAfterADisconnectDuringTheReadsCompletion(t *testing.T) {

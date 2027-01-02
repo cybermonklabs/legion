@@ -620,41 +620,6 @@ func TestTheListNamesASessionItHadNoTimeToProbeUnresponsive(t *testing.T) {
 	}
 }
 
-func TestTheListNamesASessionWhoseProbeAReconnectHeldBackUnresponsive(t *testing.T) {
-	t.Parallel()
-	const target = "ses_silent_to_a_late_probe"
-	rig := keyedRig(t)
-	registerScoped(t, rig.known, "named:INFRA:fleet@example.com", []string{"INFRA"}, target)
-	standIn := startSessionStandIn(t, rig.url, target, answerDone)
-	standIn.silent.Store(true)
-	proxy := testnats.StartProxy(t, rig.url)
-	client, err := bus.Connect([]string{proxy.URL()}, bus.WithReconnectWait(10*time.Millisecond))
-	if err != nil {
-		t.Fatalf("connect through the proxy: %v", err)
-	}
-	t.Cleanup(client.Close)
-	fake := clocktest.New(time.Unix(0, 0))
-	rig.deps.clock, rig.deps.client = fake, client
-	proxy.Cut()
-	testwait.Eventually(t, "the listener to lose its connection", func() bool { return !client.Connected() })
-
-	path := "/v1/sessions?include=unresponsive&ids=" + target
-	answered := serveInBackground(rig.mux, httptest.NewRequest(http.MethodGet, path, nil))
-	fake.AwaitArmedCountAt(t, "the list's second and the probe's own", fake.Now().Add(connectionProbeTimeout), 2)
-	proxy.Restore()
-	testwait.Eventually(t, "the probe to reach "+target+" once the listener is connected again", func() bool { return standIn.probed.Load() == 1 })
-	if err := client.Connection().FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the listener's connection after the probe: %v", err)
-	}
-	fake.Advance(connectionProbeTimeout)
-	recorder := testwait.Receive(t, "the list", answered)
-	requireStatus(t, recorder, http.StatusOK, "GET "+path)
-	if row, found := listed(t, recorder)[target]; !found || row.State != session.Unresponsive || !row.FromRecord {
-		t.Errorf("GET %s answers %s, want %s unresponsive from its record: its probe went out late in the list's second, so its silence does not say that it stopped",
-			path, recorder.Body.String(), target)
-	}
-}
-
 // A copy held for a session with no entry whose plugin answers takes a slot of the deferral cap
 // for its wait, as every message this listener holds back does (unplaceableDeferralCap): past the
 // cap it is held no longer, and is acknowledged as a skip with the cap's WARN, written once, its

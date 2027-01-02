@@ -158,21 +158,16 @@ func writeRecordedSession(ctx context.Context, w http.ResponseWriter, d *listene
 
 const listProbeConcurrency = 128
 
-const (
-	listRolesTime = sendRequestBudget * 12 / 14
-	listAsksTime  = sendRequestBudget * 13 / 14
-)
-
-func probeEach[T any](ctx context.Context, sessions []T, probe func(ctx context.Context, each T) (relayProbe, error)) ([]relayProbe, []error) {
-	heard, errs := make([]relayProbe, len(sessions)), make([]error, len(sessions))
+func probeEach(ctx context.Context, ids []string, probe func(ctx context.Context, sessionID string) (relayProbe, error)) ([]relayProbe, []error) {
+	heard, errs := make([]relayProbe, len(ids)), make([]error, len(ids))
 	var probes errgroup.Group
 	probes.SetLimit(listProbeConcurrency)
-	for i, each := range sessions {
+	for i, id := range ids {
 		probes.Go(func() error {
 			if ctx.Err() != nil {
 				return nil
 			}
-			heard[i], errs[i] = probe(ctx, each)
+			heard[i], errs[i] = probe(ctx, id)
 			if heard[i] == relayFailed && ctx.Err() != nil && errors.Is(errs[i], ctx.Err()) && !errors.Is(errs[i], bus.ErrReconnecting) {
 				cut := relayUnprobed
 				if sentAtStart := i < listProbeConcurrency; sentAtStart && errors.Is(errs[i], bus.ErrNoReply) {
@@ -187,71 +182,14 @@ func probeEach[T any](ctx context.Context, sessions []T, probe func(ctx context.
 	return heard, errs
 }
 
-func (d *listenerDeps) watchForCut() (cut func() bool) {
-	changed, connected := d.client.ConnectionChanged(), d.client.Connected()
-	return func() bool {
-		select {
-		case <-changed:
-			return true
-		default:
-			return !connected
-		}
-	}
-}
-
-func (d *listenerDeps) probeForList(ctx context.Context, sessionID string) (relayProbe, error) {
-	cut := d.watchForCut()
-	heard, err := probeRelaySubject(ctx, d.clk(), d.client, d.probeRequest, sessionID)
-	if (heard == relaySilent || errors.Is(err, bus.ErrNoReply)) && cut() {
-		return relayUnprobed, nil
-	}
-	return heard, err
-}
-
-type listCandidate struct {
-	session.ListEntry
-	record   session.KnownSession
-	unseen   error
-	heard    relayProbe
-	probeErr error
-}
-
-func (c listCandidate) selected(query listenerwire.SessionsQuery) bool {
-	return sessionSelected(query, session.ListEntry{SessionID: c.SessionID, SessionEntry: session.SessionEntry{Title: c.record.Title}})
-}
-
-func (c listCandidate) row(hold *privateHold, held map[string][]string) (listenerwire.SessionInfo, error) {
-	info, err := recordedSession(hold, c.SessionID, c.SessionEntry, c.record, "")
-	if err != nil {
-		return listenerwire.SessionInfo{}, err
-	}
-	roles, err := hold.roles(held[c.SessionID])
-	return listenerwire.SessionInfo{
-		SessionID:    c.SessionID,
-		State:        session.Unresponsive,
-		Title:        info.Title,
-		Capabilities: info.Capabilities,
-		Topics:       info.Topics,
-		Roles:        append([]string{}, roles...),
-		LastSeen:     info.LastSeen,
-		FromRecord:   true,
-	}, err
-}
-
-func listedWithoutEntry(ctx context.Context, d *listenerDeps, arrived time.Time, records session.KnownLook, hold *privateHold, held map[string][]string, query listenerwire.SessionsQuery, gone []session.ListEntry, listed []listenerwire.SessionInfo) ([]listenerwire.SessionInfo, error) {
-	withoutRow := len(gone) > 0 || len(listed) < len(query.IDs)
-	agentsDecide, cut := withoutRow && query.Dir == "" && hold.mayHide(), func() bool { return false }
-	if agentsDecide {
-		if err := d.handoff.registryUnread(); err != nil {
-			return nil, agentUnread(err)
-		}
-		cut = d.watchForCut()
-	}
-	recorded := make([]listCandidate, 0, len(gone))
-	for _, entry := range gone {
-		record, shown, err := knownRecordOf(records, entry.SessionID)
+func listedWithoutEntry(ctx context.Context, d *listenerDeps, records session.KnownLook, hold *privateHold, held map[string][]string, query listenerwire.SessionsQuery, gone []session.ListEntry, listed []listenerwire.SessionInfo) ([]listenerwire.SessionInfo, error) {
+	shownRecords := map[string]session.KnownSession{}
+	entries := map[string]session.SessionEntry{}
+	probed := make([]string, 0, len(gone))
+	for _, row := range gone {
+		record, shown, err := knownRecordOf(records, row.SessionID)
 		if shown {
-			record, shown, _, err = hold.shownRecord(records, entry.SessionID, entry.SessionEntry, record, true)
+			record, shown, _, err = hold.shownRecord(records, row.SessionID, row.SessionEntry, record, true)
 		}
 		if query.IDs == nil && errors.Is(err, errRecordUnread) {
 			continue
@@ -265,87 +203,72 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, arrived time.Time,
 			}
 			continue
 		}
-		recorded = append(recorded, listCandidate{ListEntry: entry, record: record})
+		shownRecords[row.SessionID], entries[row.SessionID] = record, row.SessionEntry
+		probed = append(probed, row.SessionID)
 	}
-
-	asks, cancelAsks := d.clk().WithDeadline(ctx, arrived.Add(sendRequestBound(listAsksTime)))
-	defer cancelAsks()
-	judgeAgents(asks, d, hold, recorded)
-	if query.IDs != nil && cut() {
-		return nil, errLegionEntryUnread
+	probed, err := shownByAgentEntry(ctx, d, hold, probed)
+	if err != nil {
+		return nil, err
 	}
-	probed := make([]listCandidate, 0, len(recorded))
-	for _, candidate := range recorded {
-		if errors.Is(candidate.unseen, errPrivateProjectsUnknown) {
-			return nil, errPrivateProjectsUnknown
-		}
-		if agentsDecide && query.IDs == nil && d.handoff.unanswered(candidate.unseen) {
-			return nil, candidate.unseen
-		}
-		if candidate.unseen != nil || query.Dir != "" || !strings.Contains(candidate.record.Title, query.Title) {
-			continue
-		}
-		if !candidate.selected(query) {
-			if _, err := candidate.row(hold, held); err == nil {
-				continue
-			}
-		}
-		probed = append(probed, candidate)
+	selected := func(id string) bool {
+		return sessionSelected(query, session.ListEntry{SessionID: id, SessionEntry: session.SessionEntry{Title: shownRecords[id].Title}})
 	}
-
-	probeCtx, cancel := d.clk().WithTimeout(asks, connectionProbeTimeout)
-	defer cancel()
-	heard, errs := probeEach(probeCtx, probed, func(ctx context.Context, candidate listCandidate) (relayProbe, error) {
-		return d.probeForList(ctx, candidate.SessionID)
-	})
-	cutShort := asks.Err() != nil
-	running := make([]listCandidate, 0, len(probed))
-	for i, candidate := range probed {
-		candidate.heard, candidate.probeErr = heard[i], errs[i]
-		if cutShort && candidate.heard == relaySilent {
-			candidate.heard = relayUnprobed
-		}
-		if judgeSession(sessionReading{heard: candidate.heard}) != sessionStopped || candidate.heard == relayUnprobed {
-			running = append(running, candidate)
-		}
-	}
-
-	judgeAgents(ctx, d, hold, running)
-	rows := listed
-	for _, candidate := range running {
-		hidden, err := hold.hidesSession(d.sessions, d.known, candidate.SessionID)
-		if query.IDs == nil && errors.Is(err, errRecordUnread) {
-			continue
-		}
+	judged := func(id string) (listenerwire.StoppedSessionInfo, []string, error) {
+		info, err := recordedSession(hold, id, entries[id], shownRecords[id], "")
 		if err != nil {
-			return nil, err
+			return info, nil, err
 		}
-		if hidden || errors.Is(candidate.unseen, errHidden) {
+		roles, err := hold.roles(held[id])
+		return info, roles, err
+	}
+	probed = slices.DeleteFunc(probed, func(id string) bool {
+		if query.Dir != "" || !strings.Contains(shownRecords[id].Title, query.Title) {
+			return true
+		}
+		if selected(id) {
+			return false
+		}
+		_, _, err := judged(id)
+		return err == nil
+	})
+	probeCtx, cancel := d.clk().WithTimeout(ctx, connectionProbeTimeout)
+	defer cancel()
+	heard, errs := probeEach(probeCtx, probed, func(ctx context.Context, id string) (relayProbe, error) {
+		return probeRelaySubject(ctx, d.clk(), d.client, d.probeRequest, id)
+	})
+	rows := listed
+	for i, id := range probed {
+		verdict := judgeSession(sessionReading{heard: heard[i]})
+		if verdict != sessionUnread && heard[i] != relayUnprobed && !verdict.runs() {
 			continue
 		}
-		if query.IDs == nil && errors.Is(candidate.unseen, errLegionEntryUnread) && !d.handoff.unanswered(candidate.unseen) {
-			continue
-		}
-		if candidate.unseen != nil {
-			return nil, candidate.unseen
-		}
-		if judgeSession(sessionReading{heard: candidate.heard}) == sessionUnread {
-			return nil, &sessionUnreadError{sessionID: candidate.SessionID, err: candidate.probeErr}
-		}
-		hidden, err = hold.hidesSessionScope(candidate.SessionID, recordScope(candidate.record))
+		hidden, err := hold.hidesSession(d.sessions, d.known, id)
 		if err != nil {
 			return nil, err
 		}
 		if hidden {
 			continue
 		}
-		row, err := candidate.row(hold, held)
+		if verdict == sessionUnread {
+			return nil, &sessionUnreadError{sessionID: id, err: errs[i]}
+		}
+		info, roles, err := judged(id)
 		if err != nil {
 			return nil, err
 		}
-		if candidate.selected(query) {
-			rows = append(rows, row)
+		if !selected(id) {
+			continue
 		}
+		rows = append(rows, listenerwire.SessionInfo{
+			SessionID:    id,
+			State:        session.Unresponsive,
+			Title:        info.Title,
+			Capabilities: info.Capabilities,
+			Topics:       info.Topics,
+			Roles:        append([]string{}, roles...),
+			LastSeen:     info.LastSeen,
+			FromRecord:   true,
+		})
 	}
 	if len(rows) > len(listed) {
 		slices.SortFunc(rows, func(a, b listenerwire.SessionInfo) int { return cmp.Compare(a.SessionID, b.SessionID) })
@@ -353,34 +276,41 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, arrived time.Time,
 	return rows, nil
 }
 
-func judgeAgents(ctx context.Context, d *listenerDeps, hold *privateHold, candidates []listCandidate) {
+func shownByAgentEntry(ctx context.Context, d *listenerDeps, hold *privateHold, ids []string) ([]string, error) {
 	if !hold.mayHide() {
-		return
+		return ids, nil
 	}
 	ctx, cancel := d.clk().WithTimeout(ctx, sendRequestBound(connectionProbeTimeout))
 	defer cancel()
-	var reads errgroup.Group
-	reads.SetLimit(listProbeConcurrency)
-	for i := range candidates {
-		reads.Go(func() error {
-			candidates[i].unseen = agentUnseen(d.handoff.agentEntry(ctx, candidates[i].SessionID, hold), hold)
+	reads := make([]legionEntryRead, len(ids))
+	var group errgroup.Group
+	group.SetLimit(listProbeConcurrency)
+	for i, id := range ids {
+		group.Go(func() error {
+			reads[i] = d.handoff.agentEntry(ctx, id, hold)
 			return nil
 		})
 	}
-	_ = reads.Wait()
-}
-
-func agentUnseen(read legionEntryRead, hold *privateHold) error {
-	sought, _ := soughtSession{state: session.Gone, recorded: true}.withAgent(read, hold)
-	return sought.unseen
+	_ = group.Wait()
+	shown := ids[:0]
+	for i, id := range ids {
+		shows, err := agentShows(reads[i], hold)
+		if err != nil {
+			return nil, err
+		}
+		if shows {
+			shown = append(shown, id)
+		}
+	}
+	return shown, nil
 }
 
 func agentShows(read legionEntryRead, hold *privateHold) (bool, error) {
-	unseen := agentUnseen(read, hold)
-	if errors.Is(unseen, errPrivateProjectsUnknown) {
+	sought, needsList := soughtSession{state: session.Gone, recorded: true}.withAgent(read, hold)
+	if needsList {
 		return false, errPrivateProjectsUnknown
 	}
-	return unseen == nil, nil
+	return sought.unseen == nil, nil
 }
 
 type sessionUnreadError struct {
@@ -434,7 +364,7 @@ func (s soughtSession) withAgent(read legionEntryRead, hold *privateHold) (sough
 	case read.unseen != nil:
 		s = s.hidden(read.unseen)
 	case read.err != nil && !errors.Is(read.err, legionagents.ErrNotFound) && !errors.Is(read.err, legionagents.ErrInvalid) && hold.mayHide():
-		s = s.hidden(agentUnread(read.err))
+		s = s.hidden(errLegionEntryUnread)
 	}
 	return s, errors.Is(s.unseen, errPrivateProjectsUnknown) || !s.held() && read.entry == nil && hold.blind()
 }

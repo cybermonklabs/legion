@@ -245,15 +245,13 @@ func TestGoneIDsListsARowPastTheGoneHorizonBeforeItsDeadline(t *testing.T) {
 
 func goneIDs(t *testing.T, r *SessionRegistry) []string {
 	t.Helper()
-	rows, err := r.List(WithGone())
-	if err != nil {
+	var gone []ListEntry
+	if _, err := r.List(WithGone(&gone)); err != nil {
 		t.Fatalf("list the sessions: %v", err)
 	}
-	var ids []string
-	for _, row := range rows {
-		if row.State == Gone {
-			ids = append(ids, row.SessionID)
-		}
+	ids := make([]string, len(gone))
+	for i, row := range gone {
+		ids[i] = row.SessionID
 	}
 	return ids
 }
