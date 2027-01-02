@@ -52,7 +52,7 @@ var sideBySideCallers = sync.OnceValue(func() []callerfixture.CapturedCaller {
 				return w.SessionToken(session, "dispatch.write", []string{callerfixture.CallerOtherProject})
 			})},
 		{Id: callerSessionOfPerson, What: "the broker token of the request's own session, acting for alice under the project scope person",
-			Only: []string{"PATCH /api/v1/priorities/{id}", "PATCH /api/v2/priorities/{id}"},
+			Only: []string{"PATCH /api/v2/priorities/{id}"},
 			Present: callerfixture.CallerBrokered(func(_ *testing.T, w *callerfixture.CallerWorld, target callerfixture.CallerTarget) string {
 				return w.PersonSessionToken(cmp.Or(target.Session, w.Session), "alice", target.Projects, false)
 			})},

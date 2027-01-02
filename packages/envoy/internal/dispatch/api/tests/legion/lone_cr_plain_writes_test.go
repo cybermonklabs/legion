@@ -227,15 +227,11 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 		requireLineFeeds(t, "the written title", priorityAttribute(t, id, prioritystore.AttributeTitle), title)
 		requireLineFeeds(t, "the written owner", priorityAttribute(t, id, prioritystore.AttributeOwner), sent)
 	}
-	priorityEdited := func(prefix string) func(t *testing.T) {
-		return func(t *testing.T) {
-			id := idOf(t, post(t, "/api/v2/priorities", map[string]any{
-				"title": "Edited plain fields, " + strings.TrimPrefix(prefix, "/api/"),
-			}, "create the priority"))
-			patch(t, prefix+"/priorities/"+id, map[string]any{"title": again, "owner": more}, "edit the title and the owner")
-			requireLineFeeds(t, "the edited title", priorityAttribute(t, id, prioritystore.AttributeTitle), again)
-			requireLineFeeds(t, "the edited owner", priorityAttribute(t, id, prioritystore.AttributeOwner), more)
-		}
+	priorityEdited := func(t *testing.T) {
+		id := idOf(t, post(t, "/api/v2/priorities", map[string]any{"title": "Edited plain fields"}, "create the priority"))
+		patch(t, "/api/v2/priorities/"+id, map[string]any{"title": again, "owner": more}, "edit the title and the owner")
+		requireLineFeeds(t, "the edited title", priorityAttribute(t, id, prioritystore.AttributeTitle), again)
+		requireLineFeeds(t, "the edited owner", priorityAttribute(t, id, prioritystore.AttributeOwner), more)
 	}
 	priorityExpectedTitle := func(t *testing.T) {
 		const held = "Held\rtitle."
@@ -243,7 +239,7 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 		apitest.SeedExec(t, database, "the priority's title with a raw CR",
 			`update priority_nodes set attributes = attributes || jsonb_build_object('title', $2::text) where kind = $3 and id = $1`,
 			id, held, prioritystore.KindPriority)
-		patch(t, "/api/v1/priorities/"+id, map[string]any{"title": again, "expected": map[string]any{"title": held}},
+		patch(t, "/api/v2/priorities/"+id, map[string]any{"title": again, "expected": map[string]any{"title": held}},
 			"edit the title over the one stored with a raw CR, named as it was read")
 		requireLineFeeds(t, "the title edited over the stored one", priorityAttribute(t, id, prioritystore.AttributeTitle), again)
 	}
@@ -297,9 +293,8 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 		{"POST /api/v1/issues/{key}/risks: early_warning and prevention", riskTexts("/api/v1")},
 		{"POST /api/v2/issues/{key}/risks: early_warning and prevention", riskTexts("/api/v2")},
 		{"POST /api/v2/priorities: title and owner", priorityWritten},
-		{"PATCH /api/v1/priorities/{id}: title and owner", priorityEdited("/api/v1")},
-		{"PATCH /api/v2/priorities/{id}: title and owner", priorityEdited("/api/v2")},
-		{"PATCH /api/v1/priorities/{id}: expected.title over a title stored with a raw CR", priorityExpectedTitle},
+		{"PATCH /api/v2/priorities/{id}: title and owner", priorityEdited},
+		{"PATCH /api/v2/priorities/{id}: expected.title over a title stored with a raw CR", priorityExpectedTitle},
 		{"PUT /api/v1/issues/{key}/steps/{id}/rating: rating_reason", ratingReason("/api/v1")},
 		{"PUT /api/v2/issues/{key}/steps/{id}/rating: rating_reason", ratingReason("/api/v2")},
 		{"PUT /api/v2/issues/{key}/steps/{id}/rating again over a reason stored with a raw CR: no change", ratingRetried},

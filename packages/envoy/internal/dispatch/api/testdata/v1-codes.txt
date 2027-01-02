@@ -215,7 +215,6 @@ PAUSE_POINT_INPUT 400
 PLAN_APPROVED_BY_REVIEW 409
 POSSIBLE_DUPLICATE 409
 PRECONDITION_FAILED 409
-PRIORITY_INPUT 400
 PRIORITY_NOT_FOUND 404
 PROJECT_EXISTS 409
 PROJECT_NOT_FOUND 404
@@ -344,7 +343,6 @@ POD_VIEW_UNAVAILABLE 503 # #12268, the Agents page's pod view refuses while it c
 POINTER_ALREADY_ASSERTED 409 # #4193, a second has_kind or retargeting a pre-mortem lens away from pre-mortem
 POINTER_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/nodes/{id}/pointers
 POST_DELETED 409 # #3512, the author of a comment or an issue message can correct or delete it
-PRIORITY_CHANGED 409 # #4316, a priority write refuses one whose expected title or description is no longer stored
 PROJECTS_REQUIRED 400 # INFRA-7414, a restricted member's agent token lists its projects
 PROOF_STORE_UNAVAILABLE 503 # #6834, a broker token's proof that Dispatch's proof store could not record is refused 503 naming that store
 QUEUED_ON_BUS 404 # #4088, a message to a session the listener knows nothing about is queued

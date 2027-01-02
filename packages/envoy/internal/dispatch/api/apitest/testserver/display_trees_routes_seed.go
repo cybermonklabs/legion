@@ -462,7 +462,7 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 	w.Values["riskRef"] = url.QueryEscape(risk.Address)
 	w.Values["constraintRef"] = url.QueryEscape(standard.Address)
 
-	write("the priority's description, edited once to cite the lens and a pinned block of the spec", http.MethodPatch, "/api/v1/priorities/"+w.Values["priority"],
+	write("the priority's description, edited once to cite the lens and a pinned block of the spec", http.MethodPatch, "/api/v2/priorities/"+w.Values["priority"],
 		map[string]any{"description": "Every read row is driven, and each **tree** read, as " + lens.Address +
 			" decides, from dispatch://" + issue + "/spec#b-r1@v1."}, http.StatusOK)
 

@@ -45,7 +45,6 @@ var mixWriters = map[string]mixWriter{
 	"PUT /api/v1/projects/{key}/controller": {as: "daemon", body: func(session string) map[string]any {
 		return map[string]any{"session": session, "status_session": session, "revision": 1}
 	}},
-	"PATCH /api/v1/priorities/{id}": {as: callerSessionOfPerson},
 }
 
 func callerWorldWritesAsSession(w *callerfixture.CallerWorld, t *testing.T, mount callerfixture.CallerMount, writer mixWriter, kind callerfixture.CapturedCaller, built callerfixture.CallerBuilt) (callerfixture.CapturedCaller, callerfixture.CallerBuilt) {

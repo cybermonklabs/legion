@@ -136,25 +136,25 @@ func TestPriorityNode(t *testing.T) {
 	blank := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/priorities", map[string]any{
 		"id": "nameless", "title": "   ",
 	}, "alice")
-	if code, text := testserver.RefusalOf(t, blank); blank.Code != http.StatusBadRequest || code != apicode.PriorityInput.V1Name() {
+	if code, text := testserver.RefusalOf(t, blank); blank.Code != http.StatusBadRequest || code != apicode.PriorityInput.Name() {
 		t.Fatalf("a create with an empty title: status=%d code=%s error=%q, want 400 %s",
-			blank.Code, code, text, apicode.PriorityInput.V1Name())
+			blank.Code, code, text, apicode.PriorityInput.Name())
 	}
-	renamedBlank := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/priorities/ship-the-daemon", map[string]any{
+	renamedBlank := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/priorities/ship-the-daemon", map[string]any{
 		"title": "  ",
 	}, "alice")
-	if code, text := testserver.RefusalOf(t, renamedBlank); renamedBlank.Code != http.StatusBadRequest || code != apicode.PriorityInput.V1Name() {
+	if code, text := testserver.RefusalOf(t, renamedBlank); renamedBlank.Code != http.StatusBadRequest || code != apicode.PriorityInput.Name() {
 		t.Fatalf("a rename to an empty title: status=%d code=%s error=%q, want 400 %s",
-			renamedBlank.Code, code, text, apicode.PriorityInput.V1Name())
+			renamedBlank.Code, code, text, apicode.PriorityInput.Name())
 	}
 	for name, body := range map[string]map[string]any{
 		"naming neither neighbour":  {"rank": map[string]any{}},
 		"naming no priority it has": {"rank": map[string]any{"before": "no-such-priority"}},
 	} {
-		refused := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/priorities/ship-the-daemon", body, "alice")
-		if code, text := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != apicode.RankInput.V1Name() {
+		refused := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/priorities/ship-the-daemon", body, "alice")
+		if code, text := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != apicode.RankInput.Name() {
 			t.Fatalf("an order write %s: status=%d code=%s error=%q, want 400 %s",
-				name, refused.Code, code, text, apicode.RankInput.V1Name())
+				name, refused.Code, code, text, apicode.RankInput.Name())
 		}
 	}
 	if got := apitest.ReadTestPriority(t, handler, "ship-the-daemon"); got.Rank != renamed.Rank {
@@ -192,7 +192,7 @@ func TestPriorityGoneTakesNoWrite(t *testing.T) {
 		t.Fatalf("delete a priority: status=%d body=%s", deleted.Code, deleted.Body.String())
 	}
 
-	renamed := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/priorities/retired-goal", map[string]any{"title": "Revived"}, "alice")
+	renamed := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/priorities/retired-goal", map[string]any{"title": "Revived"}, "alice")
 	if renamed.Code < 400 || renamed.Code >= 500 {
 		t.Fatalf("rename a deleted priority: status=%d body=%s, want a refusal", renamed.Code, renamed.Body.String())
 	}
@@ -295,11 +295,11 @@ func TestPriorityWriteAppendsOneQuietOwnerlessEvent(t *testing.T) {
 		map[string]any{"id": issues.NoAdvancesFilterForTest, "title": "Whatever is left"}, "alice"))
 	none("a create of an id already written", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/priorities",
 		map[string]any{"id": "ship-the-daemon", "title": "Ship it twice"}, "alice"))
-	none("a rename of a gone priority", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/priorities/fix-the-rail",
+	none("a rename of a gone priority", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/priorities/fix-the-rail",
 		map[string]any{"title": "Revived"}, "alice"))
-	none("a rank move of a gone priority", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/priorities/fix-the-rail",
+	none("a rank move of a gone priority", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/priorities/fix-the-rail",
 		map[string]any{"rank": map[string]any{"before": "ship-the-daemon"}}, "alice"))
-	none("a rank move beside a gone priority", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/priorities/ship-the-daemon",
+	none("a rank move beside a gone priority", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/priorities/ship-the-daemon",
 		map[string]any{"rank": map[string]any{"after": "fix-the-rail"}}, "alice"))
 	none("a second delete", apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/priorities/fix-the-rail", nil, "alice"))
 }
@@ -326,9 +326,9 @@ func assertPriorityKeywordID(t *testing.T, keyword, namedTitle string, hashed ma
 	refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/priorities",
 		map[string]any{"id": keyword, "title": namedTitle}, "alice")
 	code, text := testserver.RefusalOf(t, refused)
-	if refused.Code != http.StatusBadRequest || code != apicode.PriorityInput.V1Name() {
+	if refused.Code != http.StatusBadRequest || code != apicode.PriorityInput.Name() {
 		t.Fatalf("a create naming the id %q: status=%d code=%s error=%q, want 400 %s",
-			keyword, refused.Code, code, text, apicode.PriorityInput.V1Name())
+			keyword, refused.Code, code, text, apicode.PriorityInput.Name())
 	}
 	var written int
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from priority_nodes where kind = $1 and id = $2`,
@@ -359,8 +359,8 @@ func TestPriorityTitleAndIDAreBounded(t *testing.T) {
 	refuse := func(what string, response *httptest.ResponseRecorder) {
 		t.Helper()
 		code, text := testserver.RefusalOf(t, response)
-		if response.Code != http.StatusBadRequest || code != apicode.PriorityInput.V1Name() {
-			t.Fatalf("%s: status=%d code=%s error=%.300q, want 400 %s", what, response.Code, code, text, apicode.PriorityInput.V1Name())
+		if response.Code != http.StatusBadRequest || code != apicode.PriorityInput.Name() {
+			t.Fatalf("%s: status=%d code=%s error=%.300q, want 400 %s", what, response.Code, code, text, apicode.PriorityInput.Name())
 		}
 	}
 
@@ -372,7 +372,7 @@ func TestPriorityTitleAndIDAreBounded(t *testing.T) {
 	overTitle := atLimit + "a"
 	refuse("a create whose title is past the bound", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/priorities",
 		map[string]any{"id": "longer-title", "title": overTitle}, "alice"))
-	refuse("a rename past the bound", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/priorities/long-title",
+	refuse("a rename past the bound", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/priorities/long-title",
 		map[string]any{"title": overTitle}, "alice"))
 	if got := apitest.ReadTestPriority(t, handler, "long-title"); got.Title != atLimit {
 		t.Fatalf("the refused rename left a title of %d characters, want the %d it had", len(got.Title), contracts.IssueTitleMax)
@@ -449,7 +449,7 @@ func refuseScopedCredentials(t *testing.T) {
 
 func patchTestPriority(t *testing.T, handler http.Handler, id string, body map[string]any, login string) displaymodel.Priority {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/priorities/"+id, body, login)
+	response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/priorities/"+id, body, login)
 	if response.Code != http.StatusOK {
 		t.Fatalf("write priority %s: status=%d body=%s", id, response.Code, response.Body.String())
 	}

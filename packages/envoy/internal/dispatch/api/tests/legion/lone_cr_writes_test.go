@@ -470,7 +470,6 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 		name, at string
 		write    func(t *testing.T, at string)
 	}{
-		{"PATCH /api/v1/priorities/{id}: description and expected.description", "/api/v1", writePriority},
 		{"POST /api/v2/priorities and PATCH /api/v2/priorities/{id}: description and expected.description", "/api/v2", writePriority},
 		{"POST /api/v1/issues/{key}/results: observed", "/api/v1", recordReading},
 		{"POST /api/v2/issues/{key}/results: observed", "/api/v2", recordReading},

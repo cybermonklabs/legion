@@ -393,10 +393,7 @@ const SCOPED_BODY = [
     ),
   },
   {
-    match: routes([
-      ["PATCH", "/api/v1/priorities/{id}"],
-      ["PATCH", "/api/v2/priorities/{id}"],
-    ]),
+    match: routes([["PATCH", "/api/v2/priorities/{id}"]]),
     fields: exclusions([
       "expected.description expected.description.[] expected.title expected.title.[]",
       "write precondition, not the replacement",

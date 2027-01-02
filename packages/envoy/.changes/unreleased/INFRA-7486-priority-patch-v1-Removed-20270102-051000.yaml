@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  Dispatch no longer serves `PATCH /api/v1/priorities/{id}`, which answers `410 API_V1_ENDED`. Use
+  `PATCH /api/v2/priorities/{id}`, which takes the same body and gives the same answer. There a
+  refusal is an RFC 9457 problem under `application/problem+json` that still holds `code` and `error`,
+  and a query key that the route does not declare is refused.
+time: 2027-01-02T05:10:00Z
+custom:
+  Issue: INFRA-7486
