@@ -95,7 +95,7 @@ func New(registry *metrics.Registry, c clock.Clock) *Values {
 		forged: registry.NewFixedCounter("envoy_fanout_forged_messages_total",
 			"Log messages that no session gets because they count as forged, each at one slice, by reason.", partition, metrics.Label{Name: "reason", Values: forgedReasons}),
 		setAside: registry.NewFixedCounter("envoy_fanout_partition_sessions_set_aside_total",
-			"Sessions that the slice set aside to go on for all others, each time again, by what the session's oldest open copy waited for.",
+			"Sessions that the slice set aside to go on for all others, each time again, by what made it do so.",
 			partition, metrics.Label{Name: "cause", Values: slice.SetAsideCauses}),
 	}
 	registry.NewGaugeSetFunc("envoy_fanout_partition_late_seconds",

@@ -608,7 +608,7 @@ Where it does not stand still, it is slow:
 - The slices of one process alone point at that process: whether it gets its CPU.
 
 A slow slice sets single sessions aside, so that it can go on for all others, and their mail comes later.
-`envoy_fanout_partition_sessions_set_aside_total` counts them by what each waited for ([the causes](../internal/fanout/metrics/README.md)).
+`envoy_fanout_partition_sessions_set_aside_total` counts them by what made the slice do so ([the causes](../internal/fanout/metrics/README.md)).
 
 ### envoy_fanout_unreported
 
