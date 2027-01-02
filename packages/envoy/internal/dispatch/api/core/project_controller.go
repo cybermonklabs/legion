@@ -50,6 +50,9 @@ func LockProjectP0ControllerMatch(ctx context.Context, q Queryer, project, sessi
 }
 
 func ProjectControllerMatches(ctx context.Context, q Queryer, writer IssueWriter, project, statement string) (bool, error) {
+	if writer.CallerProject.Tied() {
+		project = writer.CallerProject.Key()
+	}
 	if !writer.Actor.Proven || !CredentialProvesSession(writer.Actor) ||
 		!writer.CallerProject.Allows(project) {
 		return false, nil
