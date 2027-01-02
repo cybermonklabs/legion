@@ -147,8 +147,17 @@ func testTheV1IssueListInEachStateOfRowSecurity(t *testing.T, private bool) {
 	issue("Inherits its components", filedWork{first, top, noPriority, nil, false}, nil)
 	blocked := issue("Blocked by both projects", filedWork{first, "", noPriority, nil, false}, map[string]any{
 		"blocked_by": []string{root, top}, "spec": "# Spec\n\n- [x] The first task\n- [ ] The second task\n"})
-	closed := issue("Finished", filedWork{first, "", noPriority, nil, true}, nil)
-	patch(closed, map[string]any{"status": "done"})
+	cancel := func(title string) string {
+		key := issue(title, filedWork{first, "", noPriority, nil, true}, nil)
+		patch(key, map[string]any{"status": "done"})
+		apitest.SeedExec(t, rig.Database, "make the closing a cancelled one", `
+			update events set payload = jsonb_set(payload, '{close}', '{"disposition": "cancelled"}') where issue_key = $1 and type = 'issue.closed'`, key)
+		return key
+	}
+	cancelled := cancel("Cancelled")
+	finished := cancel("Cancelled at first, and finished later")
+	patch(finished, map[string]any{"status": "todo"})
+	patch(finished, map[string]any{"status": "done"})
 	filedByAgent := apitest.CreatedIssue(t, "file an agent's issue", rig.Serve(rig.Caller.Presenting(t, http.MethodPost, "/api/v2/issues", apitest.ScopedToken,
 		map[string]any{"project": first, "title": "Filed by an agent", "force": true}))).Key
 	present[filedByAgent] = filedWork{first, "", noPriority, nil, false}
@@ -381,6 +390,9 @@ func testTheV1IssueListInEachStateOfRowSecurity(t *testing.T, private bool) {
 		for _, row := range rowsOf(t, who, answerOf(t, who, reader, list+"?moved=true")) {
 			if moved := row.MovedBy != nil; moved != (row.Key == parked) {
 				t.Errorf("%s: %s tells who moved it: %t", who, row.Key, moved)
+			}
+			if closing := row.CancelledCloseSeq != 0; closing != (row.Key == cancelled) {
+				t.Errorf("%s: %s names a cancelled closing: %t", who, row.Key, closing)
 			}
 		}
 		query := url.Values{"advances": {reef}, "limit": {"2"}}
