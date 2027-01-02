@@ -5595,8 +5595,8 @@ function nativeChannelHost(
       log,
     }),
     recordOf: native.recordOf ?? scope.recordOf,
-    left: async (sessionID) =>
-      vars.resumed === sessionID ? [] : await readLeftSessions(options.stateDirectory, sessionID),
+    isResumed: (sessionID) => vars.resumed === sessionID,
+    left: async (sessionID) => await readLeftSessions(options.stateDirectory, sessionID),
     async openRelay(runtime, link) {
       await vars.replayWriters.get(link.sessionId)?.idle()
       const view = await runtime.read()
