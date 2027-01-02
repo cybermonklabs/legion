@@ -3762,6 +3762,7 @@ test("Check again of an edit that an older build kept hands the focus on once th
           kind: composerSend,
           label: "Comment edit",
           method: "PATCH",
+          presentation: "composer",
           write: checkKeptEdit(root.id, changed.body),
         })
         .catch(() => undefined);

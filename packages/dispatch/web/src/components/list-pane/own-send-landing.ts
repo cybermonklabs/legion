@@ -293,12 +293,16 @@ export function useInboxOwnSend<Row extends ListRow>({
     return mark !== undefined && mark.ask === undefined;
   };
   return {
+    isRowOfAsk: (row: string | undefined, id: string): boolean =>
+      row === id || row === askReplyRow(id),
     markOtherAnswer: (id: string) => {
-      sentHere.current.set(id, {
-        ask: markAsk(id),
-        settledAt: renders.current,
-        takesRow: true,
-      });
+      for (const row of [id, askReplyRow(id)]) {
+        sentHere.current.set(row, {
+          ask: markAsk(id),
+          settledAt: renders.current,
+          takesRow: true,
+        });
+      }
       release();
     },
     held,

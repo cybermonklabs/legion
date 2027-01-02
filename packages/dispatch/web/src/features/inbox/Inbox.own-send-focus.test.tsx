@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, jest, setSystemTime, spyOn, test } from "bun:test";
-import type { Comment, InboxRow, Issue, MyReplyRow } from "@legion/contracts";
+import type { Ask, Comment, InboxRow, Issue, MyReplyRow } from "@legion/contracts";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
@@ -7,6 +7,7 @@ import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import {
+  answerChangeOrders,
   heldOwnSend,
   holdListReads,
   OWN_SEND_SIZES,
@@ -25,6 +26,7 @@ import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
   type AskSnoozeMark,
   answerAskAnswers,
+  answerAskDeclines,
   answerAskHandOns,
   answerAskSnoozes,
   answerAskUnsnoozes,
@@ -407,6 +409,13 @@ test.each(viewOwnSendOrders)(
   }
 );
 
+test.each(answerChangeOrders)(
+  "an own %s with %s listed, its reads adopted %s, places the focus and lists its row by the rules of an Answer through %s",
+  async (send, size, timing, _title, order, expected, layout) => {
+    await ownSendThrough(layout, size, send, timing, order, expected);
+  }
+);
+
 test.each(
   (["Answer", "Reply"] as const).flatMap((send) =>
     OWN_SEND_SIZES.map((size) => [send, size] as const)
@@ -458,7 +467,7 @@ test.each(
 );
 
 test.each(
-  (["Answer", "Reply"] as const).flatMap((send) =>
+  (["Answer", "Change of an answer", "Reply"] as const).flatMap((send) =>
     OWN_SEND_SIZES.map((size) => [send, size] as const)
   )
 )(
@@ -886,7 +895,6 @@ test.each([...OWN_SEND_TIMINGS])(
 );
 
 type LivePressKind =
-  | "an answer change out on an answered ask"
   | "an Unfollow out in the ask card"
   | "an Unsubscribe out in the ask card"
   | "an Un-snooze out in the head"
@@ -1022,35 +1030,6 @@ async function removeRecipient(
 }
 
 const LIVE_PRESSES: Record<LivePressKind, (ys: readonly InboxRow[]) => LivePress> = {
-  "an answer change out on an answered ask": (ys) => {
-    const { ask, thread } = answeredAskThread("alice");
-    const change = Promise.withResolvers<InboxRow>();
-    const answerAsk = answerAskAnswers().mockReturnValue(change.promise);
-    const getAsk = mockAskReads([ask, ...ys]);
-    return {
-      answer: async () => {
-        change.resolve({
-          ...ask,
-          answer: { at: "2026-09-11T04:00:00Z", selected: ["Hold"], text: "", user: "alice" },
-        });
-        await change.promise;
-      },
-      asks: ys,
-      press: async (user, pane) => {
-        await user.click(await within(pane).findByRole("button", { name: "Change answer" }));
-        await user.click(await within(pane).findByRole("radio", { name: "Hold" }));
-        await user.click(within(pane).getByRole("button", { name: "Save answer" }));
-        await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
-      },
-      restore: () => {
-        getAsk.mockRestore();
-        answerAsk.mockRestore();
-      },
-      route: "/",
-      threads: [thread],
-      x: "reply:ask-done",
-    };
-  },
   "an Unfollow out in the ask card": (ys) => {
     const x = askX({
       thread: {
@@ -1492,6 +1471,225 @@ test.each(Object.keys(LIVE_PRESSES) as LivePressKind[])(
   "%s in the reading column beside a row the reader stepped to and came back from by a pick, its row taken by another tab's live read, leaves the focus on the body and scrolls nothing",
   async (kind) => {
     await livePressThenTakenElsewhere(kind, "column", "two rows", true);
+  }
+);
+
+interface ThreadTake {
+  readonly after: readonly InboxRow[];
+  readonly ask: InboxRow;
+  readonly land: () => Promise<void>;
+  readonly press: (user: UserEvent, pane: HTMLElement) => Promise<void>;
+  readonly restore: () => void;
+}
+
+type ThreadTakeKind = "Decline" | "Assign to me" | "Hand-on to the reader";
+
+const THREAD_TAKES: Record<ThreadTakeKind, () => ThreadTake> = {
+  "Assign to me": () => {
+    const ask = askX({ issue: { assignee: null, key: "CORE-1", title: "An issue" } }, null);
+    const save = Promise.withResolvers<Issue>();
+    const patchIssue = answerIssuePatches().mockReturnValue(save.promise);
+    return {
+      after: [
+        {
+          ...ask,
+          issue: { assignee: "alice", key: "CORE-1", title: "An issue" },
+          waiting_on_person: "alice",
+        },
+      ],
+      ask,
+      land: async () => {
+        save.resolve(narrowIssueOf(ask, "alice"));
+        await save.promise;
+      },
+      press: async (user, pane) => {
+        await user.click(await within(pane).findByRole("button", { name: "Assign CORE-1 to me" }));
+        await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+      },
+      restore: () => patchIssue.mockRestore(),
+    };
+  },
+  Decline: () => {
+    const ask = askX();
+    const sent = Promise.withResolvers<Ask>();
+    const declineAsk = answerAskDeclines().mockReturnValue(sent.promise);
+    return {
+      after: [],
+      ask,
+      land: async () => {
+        sent.resolve({
+          ...ask,
+          resolution: {
+            actor: { id: "alice", kind: "user" },
+            at: "2026-09-11T03:00:00Z",
+            dispatch_words: "The person chose not to answer this question.",
+            kind: "declined",
+            reason: "",
+          },
+          state: "resolved",
+        });
+        await sent.promise;
+      },
+      press: async (user, pane) => {
+        await user.click(await within(pane).findByRole("button", { name: "More actions" }));
+        await user.click(await screen.findByRole("menuitem", { name: "Decline to answer" }));
+        const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
+        await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
+        await waitFor(() => expect(declineAsk).toHaveBeenCalledTimes(1));
+      },
+      restore: () => declineAsk.mockRestore(),
+    };
+  },
+  "Hand-on to the reader": () => {
+    const ask = askX({ issue: { assignee: "bob", key: "CORE-1", title: "An issue" } });
+    const handed: InboxRow = { ...ask, asked_of: "alice", waiting_on_person: "alice" };
+    const sent = Promise.withResolvers<InboxRow>();
+    const handAskTo = answerAskHandOns().mockReturnValue(sent.promise);
+    const people = mockPeople();
+    return {
+      after: [handed],
+      ask,
+      land: async () => {
+        sent.resolve(handed);
+        await sent.promise;
+      },
+      press: async (user, pane) => {
+        await handOnFromMenu(user, pane, "alice");
+        await waitFor(() => expect(handAskTo).toHaveBeenCalledTimes(1));
+      },
+      restore: () => {
+        people.mockRestore();
+        handAskTo.mockRestore();
+      },
+    };
+  },
+};
+
+test.each(
+  (Object.keys(THREAD_TAKES) as ThreadTakeKind[]).flatMap((kind) =>
+    (["reading column", "reading view"] as const).flatMap((place) =>
+      OWN_SEND_SIZES.flatMap((size) =>
+        (["the landing, then the read", "the read, then the landing"] as const).map(
+          (order) => [kind, place, size, order] as const
+        )
+      )
+    )
+  )
+)(
+  "the reader's own %s on a question's thread row in the %s with %s listed hands the focus on as the row goes, through %s",
+  async (kind, place, size, order) => {
+    const user = userEvent.setup();
+    const narrow =
+      place === "reading view"
+        ? setInboxViewport({ width: PHONE_LAYOUT_WIDTH })
+        : widenToReadingPane();
+    const take = THREAD_TAKES[kind]();
+    const ys = size === "two rows" ? [inboxIssue("ask-b", "CORE-2", "Which format?")] : [];
+    let asks: readonly InboxRow[] = ys;
+    let threads = [
+      replyRow("ask-a", {
+        issue: { key: "CORE-1", title: "An issue" },
+        kind: "ask",
+        ref: "/issues/CORE-1/asks/ask-a",
+        subject: "Which approach?",
+      }),
+    ];
+    const getInbox = spyOn(api, "getInbox").mockImplementation(async () => [...asks]);
+    const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () =>
+      threadsAnswer(threads)
+    );
+    const getAsk = mockAskReads([take.ask, ...ys]);
+    const getIssue = mockIssueReads();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const { queryClient, unmount } = renderInbox("/?item=reply:ask-a", { main: true });
+    const readLists = async () => {
+      void queryClient.invalidateQueries({ queryKey: inboxThreadsQuery().queryKey });
+      void queryClient.invalidateQueries({ queryKey: ["inbox"] });
+      await afterFrameAndTasks();
+    };
+    try {
+      const pane = await screen.findByTestId(
+        place === "reading view" ? "inbox-reading-view" : "inbox-pane"
+      );
+      await take.press(user, pane);
+      await afterFrameAndTasks();
+      asks = [...take.after, ...ys];
+      threads = [];
+      const readFirst = order === "the read, then the landing";
+      if (readFirst) await act(readLists);
+      await act(take.land);
+      if (!readFirst) await act(readLists);
+      await waitFor(() =>
+        expect(
+          queryClient.isFetching({ queryKey: ["inbox"] }) +
+            queryClient.isFetching({ queryKey: inboxThreadsQuery().queryKey })
+        ).toBe(0)
+      );
+      await afterFrameAndTasks();
+      expect({ focusLost: focusLost(), rows: rowIds() }).toEqual({
+        focusLost: false,
+        rows: asks.map(({ id }) => id),
+      });
+    } finally {
+      unmount();
+      stopFocusFixup();
+      narrow();
+      take.restore();
+      getIssue.mockRestore();
+      getAsk.mockRestore();
+      listMyReplies.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
+
+test.each(
+  (["column", "view"] as const).flatMap((layout) =>
+    OWN_SEND_SIZES.map((size) => [layout, size] as const)
+  )
+)(
+  "Cancel of an answer change in the reading %s with %s listed, and then another tab's answer that takes the thread's row, moves nobody",
+  async (layout, size) => {
+    const user = userEvent.setup();
+    const narrow =
+      layout === "column" ? widenToReadingPane() : setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
+    const ys = size === "two rows" ? [inboxIssue("ask-b", "CORE-2", "Which format?")] : [];
+    const { ask, thread } = answeredAskThread("alice");
+    let threads = [thread];
+    const getInbox = spyOn(api, "getInbox").mockImplementation(async () => [...ys]);
+    const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () =>
+      threadsAnswer(threads)
+    );
+    const getAsk = mockAskReads([ask, ...ys]);
+    const getIssue = mockIssueReads();
+    const { queryClient, unmount } = renderInbox("/?item=reply:ask-done", { main: true });
+    try {
+      const pane = await screen.findByTestId(
+        layout === "column" ? "inbox-pane" : "inbox-reading-view"
+      );
+      await user.click(await within(pane).findByRole("button", { name: "Change answer" }));
+      await user.click(await within(pane).findByRole("radio", { name: "Hold" }));
+      await user.click(within(pane).getByRole("button", { name: "Cancel" }));
+      await waitFor(() =>
+        expect(within(pane).getByRole("button", { name: "Change answer" })).toHaveFocus()
+      );
+      await afterFrameAndTasks();
+
+      threads = [];
+      await act(async () => {
+        await queryClient.invalidateQueries({ queryKey: inboxThreadsQuery().queryKey });
+      });
+      await waitFor(() => expect(rowIds()).toEqual(ys.map(({ id }) => id)));
+      await afterFrameAndTasks();
+      expect(document.activeElement).toBe(document.body);
+    } finally {
+      unmount();
+      narrow();
+      getIssue.mockRestore();
+      getAsk.mockRestore();
+      listMyReplies.mockRestore();
+      getInbox.mockRestore();
+    }
   }
 );
 

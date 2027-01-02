@@ -34,8 +34,10 @@ import { answerAskAnswers, answerIssueComments } from "./send-answers";
 
 export type OwnSendSize = "one row" | "two rows";
 
+type OwnSendKind = "Answer" | "Change of an answer" | "Reply";
+
 export function heldOwnSend(
-  send: "Answer" | "Reply",
+  send: OwnSendKind,
   layout: "column" | "view" = "column",
   size: OwnSendSize = "two rows"
 ) {
@@ -47,7 +49,12 @@ export function heldOwnSend(
   });
   const next = inboxIssue("ask-b", "CORE-2", "Which format?");
   const settled = issueAsk({
-    answer: { at: "2026-09-11T03:00:00Z", selected: [], text: "Ship it.", user: "bob" },
+    answer: {
+      at: "2026-09-11T03:00:00Z",
+      selected: [],
+      text: "Ship it.",
+      user: send === "Change of an answer" ? "alice" : "bob",
+    },
     id: "ask-done",
     issue: { assignee: "bob", key: "CORE-3", title: "Bob's issue" },
     issue_key: "CORE-3",
@@ -79,6 +86,12 @@ export function heldOwnSend(
           state: "answered",
         });
         await answer.promise;
+      } else if (send === "Change of an answer") {
+        answer.resolve({
+          ...settled,
+          answer: { at: "2026-09-11T04:00:00Z", selected: [], text: "Hold it.", user: "alice" },
+        });
+        await answer.promise;
       } else {
         reply.resolve(postedComment("CORE-3", "ask-done", "Thanks, shipping it."));
         await reply.promise;
@@ -99,6 +112,13 @@ export function heldOwnSend(
         await user.click(await pane.findByRole("radio", { name: "Ship" }));
         await user.click(pane.getByRole("button", { name: "Answer" }));
         await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+      } else if (send === "Change of an answer") {
+        await user.click(await pane.findByRole("button", { name: "Change answer" }));
+        const words = await pane.findByLabelText("Your answer");
+        await user.clear(words);
+        await user.type(words, "Hold it.");
+        await user.click(pane.getByRole("button", { name: "Save answer" }));
+        await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
       } else {
         await user.click(await pane.findByRole("textbox", { name: "Reply" }));
         await user.paste("Thanks, shipping it.");
@@ -109,7 +129,7 @@ export function heldOwnSend(
     },
     refuse: async () => {
       const refusal = new ApiError(400, { error: "Dispatch refused this send." });
-      if (send === "Answer") {
+      if (send !== "Reply") {
         answer.reject(refusal);
         await answer.promise.catch(() => undefined);
       } else {
@@ -131,7 +151,7 @@ export function heldOwnSend(
       getAsk.mockRestore();
     },
     sent,
-    threads: send === "Reply" ? [thread] : [],
+    threads: send === "Answer" ? [] : [thread],
     user,
     withoutX,
   };
@@ -248,8 +268,8 @@ export async function holdListReads(
   return timing === "later" ? travelOverList() : pressOverList(queryClient);
 }
 
-function ownSendCase(
-  send: "Answer",
+function ownSendCase<Send extends OwnSendKind>(
+  send: Send,
   layout: "column" | "view",
   size: OwnSendSize,
   timing: OwnSendTiming,
@@ -298,6 +318,16 @@ export const viewOwnSendOrders = OWN_SEND_SIZES.flatMap((size) =>
   )
 );
 
+export const answerChangeOrders = (["column", "view"] as const).flatMap((layout) =>
+  OWN_SEND_SIZES.flatMap((size) =>
+    OWN_SEND_ENDS.flatMap((order) =>
+      ownSendCase("Change of an answer", layout, size, "at once", order).map(
+        (row) => [...row, layout] as const
+      )
+    )
+  )
+);
+
 const MOTION_HOLD_SETTLE_MS = 400;
 
 async function travelOverList(): Promise<() => Promise<void>> {
@@ -343,7 +373,7 @@ export async function pressOverList(queryClient: QueryClient): Promise<() => Pro
 }
 
 function readerLoss(
-  send: "Answer" | "Reply",
+  send: OwnSendKind,
   order: readonly (OwnSendStep | OwnSendRowStep)[],
   at: number
 ): boolean {
@@ -356,7 +386,7 @@ function readerLoss(
 export async function ownSendThrough(
   layout: "column" | "view",
   size: OwnSendSize,
-  send: "Answer" | "Reply",
+  send: OwnSendKind,
   timing: OwnSendTiming,
   order: readonly (OwnSendStep | OwnSendRowStep)[],
   expected: readonly OwnSendAfter[]

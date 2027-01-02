@@ -84,7 +84,12 @@ import { INBOX_ANSWERED_BY, type InboxAnsweredBy, type InboxShow } from "../refs
 import { useThreadOrder } from "../threads/thread-order";
 import { useWriteSelection, useWrites } from "../writes/useWrites";
 import { pressStillReaders } from "../writes/write-store";
-import { answerChangeUnderWay, changedAskOf, useAnswerChanges } from "./answer-changes";
+import {
+  answerChangeUnderWay,
+  changedAskOf,
+  changeEndPress,
+  useAnswerChanges,
+} from "./answer-changes";
 import { changeFormIn, focusChangeForm } from "./answer-place";
 import { outsideAskCard } from "./ask-card";
 import { askCardActions } from "./ask-card-keys";
@@ -1084,6 +1089,15 @@ function InboxBody({
     takeLanded(id) ||
     askBackLanded(id) ||
     priorityTakes(id);
+  const askPressesOfThread = (id: string) => {
+    if (done || !id.startsWith("reply:")) return [];
+    const askId = id.slice("reply:".length);
+    return [
+      changeEndPress(askId),
+      declines.pressOf(askId),
+      askWrites.handOns.pressTo(askId, viewer),
+    ];
+  };
   /** Whether a write of the reader's own that takes the row with this id - an Assign to me, a
    *  hand-on, an Answer or a decline, a question back, a Snooze of the row's own or the bar's, or
    *  a Priority pick of its issue - is out, landed, or ended leaving open whether it was made,
@@ -1093,6 +1107,7 @@ function InboxBody({
   const writeStillTakes = (id: string): boolean => {
     const issueKey = issueOfRow(id);
     const presses = [
+      ...askPressesOfThread(id),
       assignPress(id),
       handOnPress(id),
       answers.pressOf(id),

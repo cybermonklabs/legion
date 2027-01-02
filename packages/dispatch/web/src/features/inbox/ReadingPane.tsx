@@ -67,6 +67,7 @@ import { ApprovalLines, waitingRequestLead } from "./ReadingPaneHead";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { APPROVAL_REQUEST_WORDS } from "./request-approval-write";
 import { isUnassigned } from "./sections";
+import { ThreadAskAnsweredContext } from "./send-form-landing";
 import { ThreadPane } from "./ThreadPane";
 import { editedAfter } from "./version-hold";
 
@@ -814,7 +815,9 @@ export const ReadingPane = memo(function ReadingPane({
   if (row.kind === "thread") {
     return (
       <InboxOpenContext value={openTiming}>
-        <ThreadPane thread={row.thread} />
+        <ThreadAskAnsweredContext value={onAnswered}>
+          <ThreadPane thread={row.thread} />
+        </ThreadAskAnsweredContext>
       </InboxOpenContext>
     );
   }

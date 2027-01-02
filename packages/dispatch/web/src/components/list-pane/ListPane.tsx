@@ -590,7 +590,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   // is made for it, so the hand-off lands here rather than wait for that read.
   const recordAnswered: AskAnswered = (id) => {
     if (!ownSend.reviewLanded(id)) ownSend.markOtherAnswer(id);
-    if (keysOnShownRow && paneSelection.selectedNow.current === id) {
+    if (keysOnShownRow && ownSend.isRowOfAsk(paneSelection.selectedNow.current, id)) {
       paneSelection.select(paneSelection.nextAfterSelected());
     }
   };

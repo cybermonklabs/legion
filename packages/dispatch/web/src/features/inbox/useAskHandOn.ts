@@ -146,6 +146,7 @@ export interface AskHandOnWrites {
   readonly live: ReadonlySet<string>;
   readonly out: ReadonlySet<string>;
   readonly pressOf: (askId: string) => WritePress;
+  readonly pressTo: (askId: string, login: string | undefined) => WritePress;
   readonly of: (ask: Ask) => AskHandOnShown;
   readonly owns: (key: string) => boolean;
   readonly retries: AskRetryRefusals;
@@ -174,6 +175,10 @@ export function useAskHandOnWrites(): AskHandOnWrites {
       out: writes.out,
       owns: writes.owns,
       pressOf: (askId: string) => writes.newest.get(askId)?.madeUnder ?? null,
+      pressTo: (askId: string, login: string | undefined) => {
+        const entry = writes.newest.get(askId);
+        return entry?.press.askedOf === login ? (entry?.madeUnder ?? null) : null;
+      },
       retries: writes.retries,
     }),
     [writes]

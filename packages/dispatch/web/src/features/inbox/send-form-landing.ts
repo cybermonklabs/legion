@@ -27,6 +27,10 @@ export interface InboxOwnSend {
 
 export const InboxOwnSendContext = createContext<InboxOwnSend | null>(null);
 
+export const ThreadAskAnsweredContext = createContext<((askId: string) => void) | undefined>(
+  undefined
+);
+
 export function useInboxComposerHold(thread: string | undefined): WritePress | undefined {
   const host = useContext(InboxOwnSendContext);
   return thread === undefined ? undefined : host?.composerHold(thread);

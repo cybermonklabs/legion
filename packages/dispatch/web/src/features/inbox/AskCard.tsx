@@ -43,6 +43,7 @@ import type { OwnedAsk } from "./ask-name";
 import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
 import { PANE_FILL, usePaneScroll } from "./pane-scroll";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
+import { ThreadAskAnsweredContext } from "./send-form-landing";
 import { useAskAnswerForm } from "./useAskAnswerForm";
 import type { RequestHold, VersionsRead } from "./version-hold";
 
@@ -175,6 +176,7 @@ export const AskCard = memo(function AskCard({
   threadSaysItsRead = false,
   children,
 }: AskCardProps): ReactNode {
+  const threadAskAnswered = useContext(ThreadAskAnsweredContext);
   const [nearScreen, nearRef] = useQueriesOnScreen([askThreadQuery(ask.id).queryKey]);
   const form = useAskAnswerForm({
     ask,
@@ -338,7 +340,7 @@ export const AskCard = memo(function AskCard({
       framed={head !== undefined}
       kindWords={false}
       markRecord={answerIsNewest ? markNewest : undefined}
-      onAnswered={onAnswered}
+      onAnswered={onAnswered ?? threadAskAnswered}
       owner={askOwner}
       quote={{ answer: answerQuoteKey, record: settledRef }}
       renderText={markdownText}
