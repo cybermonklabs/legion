@@ -239,16 +239,12 @@ func TestARefusalOfAParentOrAPriorityNamesNoHiddenIssue(t *testing.T) {
 		written := maps.Clone(fields)
 		written["actor"] = map[string]string{"kind": "session", "id": "ses-clears"}
 		patched := apitest.AgentRequest(t, reads.Rig.Handler, http.MethodPatch, "/api/v1/issues/"+issue, written, token)
-		checked := apitest.AgentRequest(t, reads.Rig.Handler, http.MethodPost, "/api/v2/me/capability-checks",
-			map[string]any{"command": "dispatch_issue_update", "targets": map[string]string{"issue": issue}, "policy": written}, token)
-		if patched.Code != http.StatusForbidden || checked.Code != http.StatusOK {
-			t.Errorf("a clear of %s by %v answers %d and its check %d, want 403 and 200", issue, fields, patched.Code, checked.Code)
+		if patched.Code != http.StatusForbidden {
+			t.Errorf("a clear of %s by %v answers %d, want 403", issue, fields, patched.Code)
 		}
-		for _, body := range []string{patched.Body.String(), checked.Body.String()} {
-			if !strings.Contains(body, "would take priority 0 from "+from+",") {
-				t.Errorf("a clear of %s by %v is refused by %s, want it to name %s", issue, fields, body, from)
-			}
-			said += body
+		said = patched.Body.String()
+		if !strings.Contains(said, "would take priority 0 from "+from+",") {
+			t.Errorf("a clear of %s by %v is refused by %s, want it to name %s", issue, fields, said, from)
 		}
 		return said
 	}

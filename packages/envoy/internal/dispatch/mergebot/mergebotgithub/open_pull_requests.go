@@ -135,6 +135,13 @@ type mergeBotCheckAnswer struct {
 	} `json:"nodes"`
 }
 
+// mergeBotCheckOf is the conclusion of the newest merge-bot run of App app at head as answer gives
+// it, "" where none counts, and whether answer is a read of it. A filter is a request, not proof: a run counts
+// only where the answer itself names app as its suite's App, head as its suite's commit and
+// merge-bot as its own name, and of those the newest is the one with the greatest id, as
+// MergeBotCheck takes it. The conclusion is GitHub's word in lower case, as REST spells it. An
+// answer whose last commit is not head, one with a null where a counting suite or run should be or
+// a counting run with no id, and one with more suites or runs than a page holds is no read.
 func mergeBotCheckOf(answer *mergeBotCheckAnswer, head string, app int64) (string, bool) {
 	if answer == nil || len(answer.Nodes) == 0 {
 		return "", false

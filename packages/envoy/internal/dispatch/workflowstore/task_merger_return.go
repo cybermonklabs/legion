@@ -17,13 +17,27 @@ func GeneratedMerger(key string) bool {
 }
 
 // ConvertedMerger reports whether a is an attempt of a merger of a pull request that the import of
-// a legacy workflow converted (TaskAttempt.Imported): the stored import, or a continuation of it,
-// holds the attempt, or a follows, as its previous attempt (TaskAttempt.Previous), such an attempt
-// of the same task, as when the task takes a new attempt after it is opened again, also under a
-// later plan version. A merger that a plan names keeps the rules of an ordinary task, whatever its
-// id, also where an imported attempt of another role had that id.
-func ConvertedMerger(a *TaskAttempt) bool {
-	return a.Imported && a.Definition.Role == "merger" && a.Definition.PullRequest > 0
+// a legacy workflow converted: the stored import, or a continuation of it, holds the attempt, or a
+// follows such an attempt through its previous attempts of the same task (TaskAttempt.Previous),
+// as when the task takes a new attempt after it is opened again, also under a later plan version.
+// Each attempt on that walk is a merger of a pull request, so a merger that a plan names keeps the
+// rules of an ordinary task, whatever its id, also where it follows an imported attempt of another
+// role.
+func (w *TaskWorkflow) ConvertedMerger(a *TaskAttempt) bool {
+	for walked := 0; a != nil && walked <= len(w.Attempts); walked++ {
+		if a.Definition.Role != "merger" || a.Definition.PullRequest <= 0 {
+			return false
+		}
+		if w.byAttempt[a.ID].imported {
+			return true
+		}
+		prior := w.Attempt(a.Previous)
+		if prior == nil || prior.TaskKey != a.TaskKey {
+			return false
+		}
+		a = prior
+	}
+	return false
 }
 
 // MergerSource returns the work a generated merger attempt merges: its input of the task the
@@ -48,7 +62,7 @@ func (w *TaskWorkflow) MergerSource(a *TaskAttempt) *TaskAttempt {
 // serves (MergerSource), or the producer whose result binds a converted merger's pull request
 // (MergeProducer). It is nil for any other attempt.
 func (w *TaskWorkflow) MergedWork(merger *TaskAttempt) *TaskAttempt {
-	if source := w.MergerSource(merger); source != nil || merger == nil || !ConvertedMerger(merger) {
+	if source := w.MergerSource(merger); source != nil || merger == nil || !w.ConvertedMerger(merger) {
 		return source
 	}
 	return w.MergeProducer(merger.Definition.Repository, merger.Definition.PullRequest)
@@ -64,7 +78,7 @@ func (w *TaskWorkflow) MergerMergeDelivers(merger, source *TaskAttempt, pull *Ta
 	if source == nil || pull == nil || w.ReportedPull(source) != pull {
 		return false
 	}
-	return source.Delivered || ConvertedMerger(merger) && w.UnanchoredLegacyPull(source) && w.pullHoldsReport(pull, source.Report)
+	return source.Delivered || w.ConvertedMerger(merger) && w.UnanchoredLegacyPull(source) && w.pullHoldsReport(pull, source.Report)
 }
 
 // mergerHolds reports whether source's unmerged work is held from a separate CI fix. A launched
@@ -247,12 +261,11 @@ func (w *TaskWorkflow) startMergerReturn(ctx context.Context, tx pgx.Tx, merger 
 	return nil
 }
 
-// SettleHeldCI settles the CI, as SettleProducerCI does, of each task's result (TaskResultAttempt):
-// the attempt its team holds, or the result a released task keeps. A required check that failed
-// while a merger held that work (mergerHolds), or at the head of a released task's kept result,
-// then starts its one fix (R7a). A write that can release held work calls it: the retirement of a
-// merger's launch, the open of a closed task, a plan write, and a merger's report. It returns the
-// slug of each task whose fix started.
+// SettleHeldCI rechecks the CI of each task's result (TaskResultAttempt), including results
+// kept by released tasks. The report or launch retirement of a merger or retrospective,
+// reopening a closed task, and writing a plan can release a hold. A required check that
+// still fails on eligible work starts its one fix (R7a). The result names each task whose
+// fix started.
 func (w *TaskWorkflow) SettleHeldCI(ctx context.Context, tx pgx.Tx) ([]string, error) {
 	var ids []string
 	for i := range w.Tasks {

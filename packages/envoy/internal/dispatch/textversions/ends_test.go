@@ -807,3 +807,22 @@ func TestTheWriteOfAnEndStaysInItsPage(t *testing.T) {
 		}
 	}
 }
+
+func TestABatchThatFailsForAnotherReasonThanItsTimeIsNotHalved(t *testing.T) {
+	t.Parallel()
+	database := storeWithoutEnds(t)
+	if _, err := database.Pool.Exec(t.Context(), `
+		create function public.refuse_the_ends() returns trigger language plpgsql as $$
+		begin
+		  raise exception 'refused by the test' using errcode = 'check_violation';
+		end $$;
+		create trigger refuse_the_ends after update on public.search_text_versions
+		  for each statement execute function public.refuse_the_ends()`); err != nil {
+		t.Fatal(err)
+	}
+	fill := startFill(t, database, nil, true)
+	fill.AwaitLine(t, "dispatch: a batch of the keyword versions' ends failed")
+	if halved := fill.Lines(t, halvedEndsMessage); len(halved) != 0 {
+		t.Errorf("the fill halved its batch %d times for a failure that is no timeout", len(halved))
+	}
+}

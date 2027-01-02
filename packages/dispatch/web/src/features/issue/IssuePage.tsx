@@ -23,6 +23,7 @@ import { issueCoverageQuery, issueQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
+import { asksForDocument } from "../../components/list-pane/row-pane-keys";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
 import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
@@ -332,17 +333,18 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const landing = useItemLanding(route, issue.data);
   const { hash, search } = useLocation();
   const conversationPage = useConversationPage(route.key, issue.data, drawn, search);
+  const navigation = useNavigationState();
   const threadsLanding = useThreadsLanding(
     route,
     landing,
     conversationPage.threads === true,
-    search
+    search,
+    asksForDocument(navigation)
   );
   const waitsOnThreads =
     conversationPage.threads === undefined &&
     (route.kind === "threads" || route.kind === "handoff" || isItemRoute(route));
   const { pathname } = usePageAddress();
-  const navigation = useNavigationState();
   const conversationTree =
     route.kind === "conversation" && opensIssueDocumentQuote(navigation)
       ? false

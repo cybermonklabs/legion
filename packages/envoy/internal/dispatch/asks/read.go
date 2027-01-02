@@ -236,6 +236,9 @@ func OpenRequest(ctx context.Context, u *Unsent, lock store.OwnerLock, artifactI
 		return nil, fmt.Errorf("read open approval ask: %w", err)
 	}
 	if len(read) == 0 {
+		if newest == nil {
+			u.keepRequestless(artifactIDs)
+		}
 		return newest, nil
 	}
 	if ask := read[0].bare(); newest == nil || isNewerRequest(ask, *newest) {

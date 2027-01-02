@@ -353,14 +353,9 @@ func callerWrites() map[string]callerRequest {
 		func(record string) any {
 			return map[string]any{"record_id": record, "dismissed_by": "alice", "dismissed_at": "2026-11-19T00:00:00Z"}
 		}))
-	revoke := func(path string) callerWrite {
-		return func(*testing.T, *testserver.RouteTour) callerSend {
-			return callerSend{target: path + uuid.NewString() + "/revoke"}
-		}
-	}
-	add("POST /api/v1/credential-grants/{id}/revoke", revoke("/api/v1/credential-grants/"))
-	add("POST /api/v1/machine-logins/{id}/revoke", revoke("/api/v1/machine-logins/"))
-	add("POST /api/v1/signins/{id}/revoke", revoke("/api/v1/signins/"))
+	add("POST /api/v1/credential-grants/{id}/revoke", func(*testing.T, *testserver.RouteTour) callerSend {
+		return callerSend{target: "/api/v1/credential-grants/" + uuid.NewString() + "/revoke"}
+	})
 
 	daemon := map[string]any{"state_url": "http://legion-tour.example:13370"}
 	settings := map[string]any{

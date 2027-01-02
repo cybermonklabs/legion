@@ -42,7 +42,8 @@ least the number of new targets that take one; the new target has its size and t
 limit by a deadline: tag. The row of a newly moved target covers its _shard_<n> parts, one for each
 further slow target that the change removes or cuts.
 An added part of a family with a whole-target row at the change base needs its own moved allowance.
-Case limits always name the whole family.
+Case limits always name the whole family. The first part of a split test is //pkg:name or
+//pkg:name_shard_1: this comparison, each row and each refusal name it //pkg:name.
 
 targetless_rows(), which bazel/test-inventory.sh also runs, needs no change base: it refuses each row
 whose label is no test target of the tree. A row for //pkg:name also stays while a target
@@ -78,6 +79,7 @@ GO_OUTPUT = re.compile(r"test[.]outputs/(?:[^/]+[.][^/]+/)?casecap/go-(?:cases|[
 ATTEMPT_OUTPUTS = re.compile(r"(?:test|attempt_[0-9]+)[.]outputs")
 MISSING_LOG = "test.log is missing, so it is read as paused: the longest case of its suite"
 SHARD_PART = r"_shard_\d+$"
+FIRST_PART = "_shard_1"
 CACHED = " (a cached result: this job did not run it; the time is its earlier run's)"
 COMMAND = "command"  # the suite and case name of a command-result writer's report
 COMMAND_DEADLINE = "legion.command-deadline"  # its case's property: deadline.sh's deadline, in whole seconds
@@ -125,6 +127,14 @@ def unshard(path):
     """A row of //pkg:name covers the parts //pkg:name_shard_<n> that split it, whichever part a case
     lands in at a commit. Target-level rows may name individual added parts."""
     return re.sub(SHARD_PART, "", path)
+
+
+def split_names(now, before):
+    """{label: its name in the comparison} of the tests of both trees. The first part of a split test
+    has the name of that test, so that one name holds its limits whether or not the other tree splits
+    it. A first part that stands beside a test of that name in one tree keeps its own label in both."""
+    beside = {label + FIRST_PART for tree in (now, before) for label in tree if label + FIRST_PART in tree}
+    return {label: label if label in beside else label.removesuffix(FIRST_PART) for label in now.keys() | before.keys()}
 
 
 def label_of(target):
@@ -890,17 +900,21 @@ def check(graph, base_graph, head=None, base=None):
                         "or a file it names changed: this check does not compare the --test_timeout of those files; "
                         "set test limits in .bazelrc itself")
     now, before = budgets(graph, base_caps, problems), budgets(base_graph, base_caps, problems)
+    deadlines, old_deadlines = deadline_limits(graph, now, problems), deadline_limits(base_graph, before, problems)
+    shards, old_shards = shard_counts(graph, now, problems), shard_counts(base_graph, before, problems)
+    names = split_names(now, before)
+    now, before, deadlines, old_deadlines, shards, old_shards = (
+        {names[label]: value for label, value in found.items()}
+        for found in (now, before, deadlines, old_deadlines, shards, old_shards))
     for label in sorted(now.keys() & before.keys()):
         (size, timeout, limit), (old_size, old_timeout, old_limit) = now[label], before[label]
         if SIZES.index(size) > SIZES.index(old_size):
             problems.append(f"{label}: size rose from {old_size} to {size}")
         if TIMEOUTS.index(timeout) > TIMEOUTS.index(old_timeout):
             problems.append(f"{label}: timeout rose from {old_timeout} to {timeout}")
-    deadlines, old_deadlines = deadline_limits(graph, now, problems), deadline_limits(base_graph, before, problems)
     for label in sorted(deadlines.keys() & old_deadlines.keys()):
         if deadlines[label] > old_deadlines[label] and TIMEOUTS.index(now[label][1]) <= TIMEOUTS.index(before[label][1]):
             problems.append(f"{label}: its limit rose from {old_deadlines[label]} s to {deadlines[label]} s (deadline: tag)")
-    shards, old_shards = shard_counts(graph, now, problems), shard_counts(base_graph, before, problems)
     moved_from, taken = {}, {}
     moved, base_by_path = set(), {(path_of(label), case): row for (label, case), row in base_rows.items()}
     for (label, case), (seconds, note) in sorted(rows.items()):
@@ -921,7 +935,8 @@ def check(graph, base_graph, head=None, base=None):
                 continue
         source = None
         if match := MOVED.fullmatch(note):
-            source = match.group(1), TARGET if case == TARGET else match.group(2) or TARGET
+            named = names.get(match.group(1), match.group(1).removesuffix(FIRST_PART))
+            source = named, TARGET if case == TARGET else match.group(2) or TARGET
         shard = case == TARGET and source is not None and source[0] in now and above(now[source[0]])
         if source is None or (path_of(source[0]), source[1]) in moved:
             problems.append(f"{EXCEPTIONS}: {label} {case} is a row added after the change base; no change "

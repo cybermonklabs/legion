@@ -718,8 +718,13 @@ func TestCountedChangesNameTheIssueOfAChangedContentTarget(t *testing.T) {
 	createReferenceIssue(t, tx, "CORE-1", "CORE")
 	specID, specKey := createReferenceArtifact(t, tx, "CORE-1", "CORE", "spec")
 	runbookID, runbookKey := createReferenceArtifact(t, tx, "", "CORE", "runbook")
-	askID, commentID, messageID := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	askID, commentID, messageID, runbookAskID := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 	insertItemWithID(t, tx, ItemAsk, askID, "CORE-1")
+	if _, err := tx.Exec(ctx, `
+		insert into asks (id, artifact_id, author, question) values ($1, $2, '{"kind":"user","id":"alice"}', 'Which runbook?')
+	`, runbookAskID, runbookID); err != nil {
+		t.Fatalf("ask on the runbook: %v", err)
+	}
 	insertItemWithID(t, tx, ItemComment, commentID, "CORE-1")
 	insertItemWithID(t, tx, ItemMessage, messageID, "CORE-1")
 
@@ -748,6 +753,9 @@ func TestCountedChangesNameTheIssueOfAChangedContentTarget(t *testing.T) {
 		{"a block of that message", blockOf(ItemMessage, messageID), []model.ChangedReference{issue}},
 		{"a document of a project, which no issue holds", Target{Kind: "artifact", ID: runbookKey}, []model.ChangedReference{
 			{Kind: "artifact", ID: runbookID, Ref: "dispatch://CORE/artifact/runbook"},
+		}},
+		{"an ask on that document", Target{Kind: "ask", ID: runbookAskID}, []model.ChangedReference{
+			{Kind: "ask", ID: runbookAskID, ArtifactID: &runbookID, Project: new("CORE")},
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -813,6 +821,9 @@ func changedLines(references []model.ChangedReference) []string {
 		}
 		if reference.Ref != "" {
 			line += " ref " + reference.Ref
+		}
+		if reference.Project != nil {
+			line += " project " + *reference.Project
 		}
 		lines[index] = line
 	}

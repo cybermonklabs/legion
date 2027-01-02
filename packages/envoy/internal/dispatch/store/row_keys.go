@@ -180,15 +180,20 @@ func (l RowSecurityList) ownSources(name string) (waits, follows []string) {
 	}
 	for _, changed := range l[name].Changes {
 		if changed.Table == name {
-			follows = append(follows, rowAlias.ReplaceAllStringFunc(changed.On, func(alias string) string {
-				return map[string]string{"p.": "t.", "t.": "p."}[alias]
-			}))
+			follows = append(follows, turned(changed.On))
 		}
 	}
 	return waits, follows
 }
 
 var rowAlias = regexp.MustCompile(`\b[pt]\.`)
+
+// turned is a condition of an edge of Changes read from the other row: t is the row that takes the keys.
+func turned(condition string) string {
+	return rowAlias.ReplaceAllStringFunc(condition, func(alias string) string {
+		return map[string]string{"p.": "t.", "t.": "p."}[alias]
+	})
+}
 
 type followerStatements struct {
 	walk, fill string

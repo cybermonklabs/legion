@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -72,6 +73,7 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 		slices.Sort(visible)
 		return visible
 	}
+	requests := storetest.Request(t, database)
 	for _, filled := range []bool{false, true} {
 		if filled {
 			if _, err := database.Pool.Exec(ctx, `insert into session_projects_filled default values`); err != nil {
@@ -92,6 +94,14 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 						}
 						if got := rowsOf(t, RosterSessionsSQL, viewer); !slices.Equal(got, want) {
 							t.Errorf("batch returned %v, scalar returned %v", got, want)
+						}
+						asRequest := store.WithViewer(ctx, store.Viewer{Session: viewer.Session, Open: open, Sees: sees})
+						seen, err := SeenSessions(asRequest, requests.Pool, ids, viewer)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if got := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !seen[id] }); !slices.Equal(slices.Sorted(slices.Values(got)), want) {
+							t.Errorf("a request under the row policies gets %v, scalar returned %v", got, want)
 						}
 						if got := rowsOf(t, content, viewer); open && !slices.Equal(got, want) {
 							t.Errorf("the content rule returned %v, scalar returned %v", got, want)

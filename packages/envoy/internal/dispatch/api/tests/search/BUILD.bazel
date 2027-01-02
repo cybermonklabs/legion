@@ -52,6 +52,7 @@ go_test(
         "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/azurefoundry",
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",

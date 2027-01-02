@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/azurefoundry"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/rerank"
@@ -106,7 +107,7 @@ func TestTheRerankerEndpointsPathChangesThePipelineVersion(t *testing.T) {
 	t.Parallel()
 	version := func(endpoint string) string {
 		t.Helper()
-		client, err := rerank.NewAzure(rerank.AzureConfig{Endpoint: endpoint, Deployment: "example-rerank", Tokens: signInForTest("t")})
+		client, err := rerank.NewAzure(rerank.AzureConfig{Endpoint: endpoint, Deployment: "example-rerank", Tokens: azurefoundry.TokensForTest{Value: "t"}})
 		if err != nil {
 			t.Fatalf("NewAzure(%s): %v", endpoint, err)
 		}

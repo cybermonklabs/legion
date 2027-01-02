@@ -1,6 +1,6 @@
 import type { BrowserContext, Locator, Page } from "@playwright/test";
 
-import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
+import { userPreferenceStorageKey } from "../web/src/hooks/userPreference";
 import { openIssueDetails } from "./issue-details";
 import { withIssuePage } from "./issue-page-option";
 import { hasReadingPane } from "./reading-pane";

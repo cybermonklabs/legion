@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const deliveryCallbackDescription = "The comment and message delivery callbacks accept a reply or error from the attempt's session. " +
@@ -33,8 +34,8 @@ const deliveryCallbackDescription = "The comment and message delivery callbacks 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/comments/{id}/reply",
-	Caller:  core.CallerRule{Kind: core.CallerBearerForAPI, Refusal: apicode.ReplyForbidden},
-	Sight:   core.SightPathForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerBearer, Refusal: apicode.ReplyForbidden},
+	Sight:   routing.SightPath,
 	Description: "Reply to a comment delivery or report a delivery error. A failed read of the mention is 500. A reply names one block of comment {id} in reply_to_block. " +
 		core.CommentQuoteDescription() + "\n\n" + deliveryCallbackDescription,
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
@@ -45,12 +46,12 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: s}).rereadCommentReply(arg0, arg1, arg2, arg3, arg4)
 	},
 	Successor:  core.SuccessorIs(http.MethodPost, "/comments/{id}/replies"),
-	WriteClass: core.ScopeProjectForAPI,
-	Delegation: core.DelegationCommentReplyForAPI,
-	ID:         &core.IdRoute{Kind: "comment", NotFound: apicode.CommentNotFound},
+	WriteClass: routing.ScopeProject,
+	Delegation: routing.DelegationCommentReply,
+	ID:         &routing.IDRoute{Kind: "comment", NotFound: apicode.CommentNotFound},
 	Shape: core.RouteShape{
 		Status: http.StatusCreated, Response: conversationkit.CommentWriteResponse{}, Request: commentReplyInput{},
-		Also: []core.RouteAnswer{
+		Also: []routing.StatusBody{
 			{Status: http.StatusOK, Body: model.Comment{}},
 			{Status: http.StatusOK, Body: model.CommentDelivery{}},
 		},

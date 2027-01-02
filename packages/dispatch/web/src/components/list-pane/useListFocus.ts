@@ -24,7 +24,7 @@ import {
   roveFocus,
   roveIndex,
 } from "../../features/shell/roving";
-import { armHandOff, focusLost, focusOwnStop, pressMadeIn } from "../focus-place";
+import { armHandOff, controlBehind, focusLost, focusOwnStop, pressMadeIn } from "../focus-place";
 import type { PaneSelection } from "./pane-selection";
 import type { ListRow, PlacedRow } from "./selection-place";
 import type { InboxMode } from "./useInboxLayout";
@@ -120,7 +120,10 @@ export function useListFocus<Row extends ListRow>({
       handle.focusRow(id, next, "auto", () => onFocus?.(id));
     }
   };
-  const focusInPane = () => paneRef.current?.contains(document.activeElement) === true;
+  const focusInPane = () => {
+    const pane = paneRef.current;
+    return pane?.contains(controlBehind(pane, document.activeElement)) === true;
+  };
   const focusInList = () => listRef.current?.contains(document.activeElement) === true;
   const listedRow = (id: string | null): HTMLElement | null =>
     id === null
@@ -288,7 +291,9 @@ export function useListFocus<Row extends ListRow>({
     const followFocus = () => {
       // `focusin` fires once the focus has landed, so the document already names where.
       const focused = document.activeElement;
-      rowFocus.current = rowAround(focused);
+      const region = regionRef.current;
+      const control = region === null ? focused : controlBehind(region, focused);
+      rowFocus.current = rowAround(control);
       rowFocusPlace.current =
         modeNow.current === "list" ? placeAmongRows(listScroller.current, rowFocus.current) : -1;
       phoneBarFocus.current = null;
@@ -313,7 +318,7 @@ export function useListFocus<Row extends ListRow>({
         }
       }
       const pane = paneRef.current;
-      if (focused !== null && pane?.contains(focused) === true) {
+      if (focused !== null && pane?.contains(control) === true) {
         paneFocus.current = { element: focused, pane, question: shownQuestion.current };
         return;
       }
@@ -335,7 +340,9 @@ export function useListFocus<Row extends ListRow>({
    *  needs it is only the focus that lands nowhere. The column's noted focus (`paneFocus`) is
    *  dropped with the record, here as in the listener above. */
   const forgetPaneReturn = (event: FocusEvent<HTMLDivElement>) => {
-    if (!event.currentTarget.contains(event.relatedTarget ?? document.activeElement)) {
+    const pane = event.currentTarget;
+    const into = event.relatedTarget ?? document.activeElement;
+    if (!pane.contains(into instanceof Element ? controlBehind(pane, into) : null)) {
       paneReturn.current = null;
       paneFocus.current = null;
     }

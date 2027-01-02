@@ -10,13 +10,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	least, fallback, most := searchRecordsList.Limits()
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/search-records", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
-		Sight: core.SightFilteredForAPI,
+		Method: http.MethodGet, Pattern: "/search-records", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Sight: routing.SightFiltered,
 		Read:  core.ReadNoHistory,
 		Description: "The record of each search Dispatch handled whose searched_at is within from and to, RFC3339, from " +
 			"inclusive and to exclusive, each from GET /api/v1/search, GET /api/v1/search/results, GET " +
@@ -146,7 +147,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			" The response is {items, total, limit, offset}. A read-only token with a cut gets 403 " +
 			contracts.DispatchAsOfTokenNotServed + ".",
 		Handler:  (&Server{Server: s}).listSearchRecords,
-		Resource: "search-records", Kind: core.KindLogForAPI, Key: "{id}", Position: searchedAtPosition,
+		Resource: "search-records", Kind: routing.KindLog, Key: "{id}", Position: searchedAtPosition,
 		TimeFields: []string{"searched_at"},
 		Query:      searchRecordsQuery{},
 		Shape:      core.RouteShape{Status: http.StatusOK, Response: core.Page[searchRecordRead]{}},

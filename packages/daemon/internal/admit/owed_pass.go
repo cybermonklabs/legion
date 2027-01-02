@@ -1,9 +1,11 @@
 package admit
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -196,8 +198,12 @@ func (a *Admission) QueueRetainedListings(ctx context.Context, summaries []intak
 		}
 		queued := false
 		for _, summary := range summaries {
-			if held, found := a.retainedListings[summary.Key]; found && summary.Seq < held.summary.Seq {
+			held, found := a.retainedListings[summary.Key]
+			if found && summary.Seq < held.summary.Seq {
 				continue
+			}
+			if found && summary.Seq > held.summary.Seq {
+				delete(a.retainedFailures, summary.Key)
 			}
 			a.stamps++
 			a.retainedListings[summary.Key] = heldSummary{summary: summary, stamp: a.stamps}
@@ -210,13 +216,63 @@ func (a *Admission) QueueRetainedListings(ctx context.Context, summaries []intak
 	})
 }
 
-func (a *Admission) clearRetainedListings(listings map[string]heldSummary) {
+const retainedListingTries = 6
+
+const (
+	retainedListingFailedLine  = "admission: a retained listing failed and rolled back alone; it stays retained for the next owed pass"
+	retainedListingDroppedLine = "admission: a retained listing failed in owed passes in a row and is dropped; a later listing of its issue queues it again"
+)
+
+func (a *Admission) clearRetainedListings(listings map[string]heldSummary, failed map[string]error) {
+	type failure struct {
+		key     string
+		seq     int64
+		count   int
+		dropped bool
+		err     error
+	}
+	var failures []failure
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	for key, applied := range listings {
-		if a.retainedListings[key].stamp == applied.stamp {
+		current, found := a.retainedListings[key]
+		if !found {
+			delete(a.retainedFailures, key)
+			continue
+		}
+		if current.stamp != applied.stamp {
+			continue
+		}
+		err, fails := failed[key]
+		count := 0
+		if fails {
+			if a.retainedFailures == nil {
+				a.retainedFailures = make(map[string]int)
+			}
+			count = a.retainedFailures[key] + 1
+			a.retainedFailures[key] = count
+		}
+		drop := !fails || count >= retainedListingTries
+		if drop {
+			delete(a.retainedFailures, key)
 			delete(a.retainedListings, key)
 		}
+		if fails {
+			failures = append(failures, failure{key: key, seq: applied.summary.Seq, count: count, dropped: drop, err: err})
+		}
+	}
+	a.mu.Unlock()
+	slices.SortFunc(failures, func(left, right failure) int { return cmp.Compare(left.key, right.key) })
+	var dropped []string
+	for _, f := range failures {
+		if f.dropped {
+			a.log.Error(retainedListingDroppedLine, "issue", f.key, "seq", f.seq, "failures", f.count, "error", f.err)
+			dropped = append(dropped, f.key)
+			continue
+		}
+		a.log.Warn(retainedListingFailedLine, "issue", f.key, "seq", f.seq, "failures", f.count, "limit", retainedListingTries, "error", f.err)
+	}
+	if len(dropped) != 0 && a.listingDropped != nil {
+		a.listingDropped(dropped)
 	}
 }
 

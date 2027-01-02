@@ -34,7 +34,7 @@ type sharedReads struct {
 
 	mu        sync.Mutex
 	reads     []core.SharedRead
-	documents core.RankedWords
+	documents RankedWords
 	nearest   json.RawMessage
 	page      *store.PlannedStatement
 	pageTx    pgx.Tx
@@ -54,7 +54,7 @@ func (s *Server) shareSearchReads(ctx, apart context.Context, snapshot string, p
 		}
 	}()
 	trace := SearchTraceOf(ctx)
-	step := trace.startRead(core.SearchStepSecondConn)
+	step := trace.startRead(SearchStepSecondConn)
 	outcome, err := shared.begin(apart, cmp.Or(s.SearchBesideWait, core.SearchBesideWait), snapshot)
 	trace.outsideStatement(step.end(outcome))
 	if outcome != core.SearchOutcomeOK {
@@ -166,7 +166,7 @@ func (r *sharedReads) nearestRead(kinds []string) core.SharedRead {
 			return err
 		}
 		nearest, err := pgx.CollectExactlyOneRow(rows, pgx.RowTo[json.RawMessage])
-		r.keep(func() { r.nearest = core.JoinedJSON(r.nearest, nearest) })
+		r.keep(func() { r.nearest = JoinedJSON(r.nearest, nearest) })
 		return err
 	}
 }
@@ -200,7 +200,7 @@ func (r *sharedReads) join(ctx context.Context, own pgx.Tx) (page pgx.Tx, err er
 	return r.pageTx, nil
 }
 
-func (r *sharedReads) readPage(ctx context.Context, words core.RankedWords) (pgx.Rows, error) {
+func (r *sharedReads) readPage(ctx context.Context, words RankedWords) (pgx.Rows, error) {
 	return r.run(ctx, r.page, words.With(r.documents).Encoded(), r.nearest)
 }
 

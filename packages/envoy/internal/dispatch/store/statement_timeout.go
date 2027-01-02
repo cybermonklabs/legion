@@ -217,6 +217,11 @@ func (b *LockBatch) QueueKeys(s advisorystore.KeyStatement) *advisorystore.KeyAn
 	return b.locks.QueueKeys(&b.batch, s)
 }
 
+// QueueReadAsOwner queues the reads that queue puts on b to run as the tables' owner, as the function QueueReadAsOwner does.
+func (b *LockBatch) QueueReadAsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, queue func(*pgx.Batch)) error {
+	return QueueReadAsOwner(ctx, tx, &b.batch, rule, queue)
+}
+
 // QueueLockWait queues on b, as QueueExec does, sql with args, a statement whose only work is to
 // take a lock, with the session's default statement_timeout lifted for that statement alone
 // (ExecLockWait): the statements b queues after it run under the bound in force before it. what

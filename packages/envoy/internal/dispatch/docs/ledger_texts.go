@@ -61,6 +61,7 @@ type versionTaskRuns struct {
 
 type wholeText struct {
 	markdown      string
+	layout        *pmdoc.Layout
 	schemaVersion int
 	stamp         RenderStamp
 	repaired      bool

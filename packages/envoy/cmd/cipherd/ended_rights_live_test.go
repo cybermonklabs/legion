@@ -22,8 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const boundSession = "ses_bound"
-
 func TestARevokedRightIsCutWithinTenSeconds(t *testing.T) {
 	t.Parallel()
 	s := newRightsStand(t)
@@ -117,21 +115,6 @@ func TestARevokedRightIsCutWithinTenSeconds(t *testing.T) {
 		}, []rightSession{session}, beside)
 	})
 
-	t.Run("a-binding", func(t *testing.T) {
-		t.Parallel()
-		actor := pathSession{pathStand: s.pathStand, name: boundSession, proof: proofKey(t)}
-		actor.bindActor(t, s.brokers[0], registrarAccount, 1)
-		token, _, _ := actor.actorToken(t, s.brokers[0], s.google, s.googleKey)
-		session, beside := s.enter(t, actor, token), s.login(t, "beside-binding", "binding-machine").enters(t, "ses_beside_binding")
-		s.requireCut(t, "binding", "binding_ended", func() {
-			live := newPlainBroker(s.apart.Addr)
-			if status, answer := live.send(t, live.plain, jsonCall(t, "/v1/oauth/exchange/actor-bindings/end",
-				map[string]any{"session": boundSession, "actor_uid": pilotUID, "binding_generation": 1}, accountToken(t, s.cluster, s.key, registrarAccount))); status != http.StatusNoContent {
-				t.Fatalf("the end of the agent's binding = %d %s, want 204", status, answer)
-			}
-		}, []rightSession{session}, beside)
-	})
-
 	t.Run("a-token-that-had-ended", func(t *testing.T) {
 		t.Parallel()
 		login, other := s.login(t, "ended", "first-machine"), s.login(t, "ended", "second-machine")
@@ -183,7 +166,7 @@ func newRightsStand(t *testing.T) *rightsStand {
 		dispatch: projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{project: {Visibility: "public"}}, map[string]string{person: projectaccess.MemberFull}),
 	}
 	s.apiToken = accountToken(t, s.cluster, s.key, apiAccount)
-	s.env = append(s.env, pilotSetting(registrarAccount, "example-owner", boundSession), "BROKER_PROJECT_ACCESS_URL="+s.dispatch.URL,
+	s.env = append(s.env, "BROKER_PROJECT_ACCESS_URL="+s.dispatch.URL,
 		"BROKER_PROJECT_ACCESS_TOKEN_FILE="+writeTempFile(t, "dispatch-token", []byte(s.dispatch.Token+"\n")))
 	s.startCutting(t, []string{offersNative, startsOnNative}, []string{offersNative, startsOnNative})
 	s.apart = s.startWithoutAHub(t, offersNative, startsOnNative, namesPrograms)
@@ -300,7 +283,6 @@ func (s *rightsStand) recordOf(t *testing.T, kind, token string) string {
 	return valueOf[string](t, s.cutStand, map[string]string{
 		"token":      `select request_id from oauth_access_tokens where signature = $1`,
 		"credential": `select credential_id::text from oauth_access_tokens where signature = $1`,
-		"binding":    `select binding_id::text from oauth_actor_access_tokens where signature = $1`,
 	}[kind], signature)
 }
 

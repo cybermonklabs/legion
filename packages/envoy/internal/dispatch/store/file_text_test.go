@@ -252,6 +252,37 @@ func TestALaneIsDueWhenItsNextRowIs(t *testing.T) {
 	require("the backlog lane before its turn with nothing owed", true, false, 0, 0)
 }
 
+func TestAFileWhoseReadsFailWaitsAMinuteDoubledUpToADay(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	seedFileTextIssue(t, store)
+	id := seedFileTextArtifact(t, store, "file", "unreadable.log")
+	storeFileVersion(t, store, nil, id, 1, []byte("unreadable\n"), true)
+	for _, row := range []struct {
+		failedBefore int
+		wait         time.Duration
+	}{{0, time.Minute}, {1, 2 * time.Minute}, {2, 4 * time.Minute}, {10, 1024 * time.Minute}, {11, 24 * time.Hour}, {40, 24 * time.Hour}} {
+		if err := pgx.BeginFunc(t.Context(), store.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(t.Context(), `update file_text set failures = $2 where artifact_id = $1`, id, row.failedBefore); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(t.Context(), fileTextFailedQuery, id, 1); err != nil {
+				return err
+			}
+			var seconds float64
+			if err := tx.QueryRow(t.Context(), `select extract(epoch from claimed_at + `+fileTextClaimHold+` - now())::float8 from file_text where artifact_id = $1`, id).Scan(&seconds); err != nil {
+				return err
+			}
+			if seconds != row.wait.Seconds() {
+				t.Errorf("after %d failed reads the next one that fails waits %v seconds, want %v", row.failedBefore, seconds, row.wait.Seconds())
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // TestTheTextFilesTheSearchTableLacksAreOwedTheirItems: OweFileSearchItemsMissing owes the item of
 // a text file whose item the search table lost, as the release before's worker deletes it during a
 // roll, and of no file whose item is there or that is not text, and owes each file once however

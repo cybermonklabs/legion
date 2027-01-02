@@ -354,7 +354,7 @@ FIXTURE_PROGRAM = r'''#!/usr/bin/env bash
 set -euo pipefail
 event() { printf '%s' "$1" >> "$EVENTS"; shift; printf '\t%s' "$@" >> "$EVENTS"; printf '\n' >> "$EVENTS"; }
 program=${0##*/}
-if [ -n "${DEPLOY_KEY+x}" ] && [ "$program ${1:-}" != 'release-push.sh push-pin' ]; then event exposed "$program"; exit 1; fi
+if [ -n "${DEPLOY_KEY+x}" ]; then event exposed "$program"; exit 1; fi
 case $program in
   release-plan.sh)
     printf '%q ' "$@" >> "$EVENTS.plans"; printf '\n' >> "$EVENTS.plans"
@@ -407,7 +407,6 @@ case $program in
   release-npm-package-exists.sh) [ "$1" = @sjawhar/pi-dispatch ]; echo true ;;
   release-push.sh)
     case $1 in
-      push-pin) [ -n "$DEPLOY_KEY" ]; event pin "$2" ;;
       aws-provider-decision) printf 'action=%s\n' "$FIXTURE_ACTION" ;;
       legion-targets) jq -er '.legion[]' "$(dirname "$0")/../go-release-targets.json" ;;
       infra-targets) jq -er '.["envoy-infra"][]' "$(dirname "$0")/../envoy-infra-targets.json" ;;
@@ -848,7 +847,7 @@ def expected_effects(sha):
         "dist": [("image", f"{DIST_IMAGE}:11.2.3")],
         "listener": [(kind, f"{LISTENER_IMAGE}{part}{commit}") for part in ("", "-merge-window", "-intake-receiver", "-merge-proofs")
                      for kind, commit in (("index", ""), ("image", f":{sha}"))],
-        "listener_version": [("image", f"{LISTENER_IMAGE}:22.3.4"), ("release", "legion-envoy-v22.3.4"), ("pin", "legion-envoy-v22.3.4")],
+        "listener_version": [("image", f"{LISTENER_IMAGE}:22.3.4"), ("release", "legion-envoy-v22.3.4")],
         "infra": [("release", "envoy-infra-v66.7.8")],
         "nats": [("image", f"ghcr.io/cybermonklabs/legion/ci:nats-hub-sha-{sha}")],
         "postgres": [("image", f"ghcr.io/cybermonklabs/legion/ci:postgres-fixture-sha-{sha}")],
@@ -1257,7 +1256,7 @@ class WorkflowRun:
         if self.ledger("unanswered"):
             raise AssertionError(f"{self.name}: a release asks GitHub for more than tags and releases: {self.ledger('unanswered')}")
         wanted = Counter(effect for group in groups for effect in expected_effects(self.sha)[group])
-        seen = Counter(row[:3] if row[0] == "npm" else row for row in self.ledger("npm", "release", "image", "index", "pin"))
+        seen = Counter(row[:3] if row[0] == "npm" else row for row in self.ledger("npm", "release", "image", "index"))
         if seen != wanted:
             raise AssertionError(f"{self.name}: missing={wanted - seen} unexpected={seen - wanted} failures={self.ledger('failure')}")
         if self.ledger("exposed"):
@@ -2267,8 +2266,8 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
 class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
     def test_locks_hold_only_reservation_and_shared_pointer_writes(self):
         # Planning and reservation share one queue. Each signer queues its own versioned writes
-        # (npm latest, Listener latest, the release pin, the exact-tag guard before a release) in a
-        # queue of its own, and pushes content-addressed images outside those queues.
+        # (npm latest, Listener latest, the exact-tag guard before a release) in a queue of its own,
+        # and pushes content-addressed images outside those queues.
         queued = {"cancel-in-progress": False, "queue": "max"}
         self.assertEqual(inner_queues(), {
             "release.yaml/plan_and_reserve": {"group": "release-production", **queued},
@@ -2290,7 +2289,6 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
                 "Publish the intake-receiver index": "publish_indexes", "Tag the attested commit indexes": "publish_indexes",
                 "Tag the verified Listener image": "publish",
                 "Publish the Listener archives and grants": "publish", "Advance the latest Listener image": "publish",
-                "Advance the previous-release test pin": "publish",
             },
         }
         for filename, steps in placed.items():

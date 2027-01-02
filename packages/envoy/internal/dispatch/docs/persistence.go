@@ -119,7 +119,7 @@ func (loaded StoredLoad) loadResult() persistence.LoadResult {
 // returns once more, in the room's load hook (onLoadDocument).
 func (p *PgVersioned) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
 	var update []byte
-	stored, err := p.loadStored(ctx, room, nil, refuseUncutRows, func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
+	stored, err := p.loadStored(ctx, room, nil, false, refuseUncutRows, func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
 		update, err = stateThrough(ctx, p.logger, room, head, updates, p.maxPendingItems)
 		if err != nil {
 			return err
@@ -163,19 +163,19 @@ func (p *PgVersioned) Load(ctx context.Context, room string) (persistence.LoadRe
 // loadStored folds the stored edits up to the version that end reads in the same snapshot, or up to the head
 // where end is nil. The stamp and the generation are those of the whole history in both cases, and the rows and
 // bytes those of the edits it folds.
-func (p *PgVersioned) loadStored(ctx context.Context, room string, end func(context.Context, pgx.Tx) (int64, error), uncut uncutRows, use func(ctx context.Context, through persistence.Version, updates updateSource, cuts *guardedCuts) error) (storedLog, error) {
+func (p *PgVersioned) loadStored(ctx context.Context, room string, end func(context.Context, pgx.Tx) (int64, error), forEdit bool, uncut uncutRows, use func(ctx context.Context, through persistence.Version, updates updateSource, cuts *guardedCuts) error) (storedLog, error) {
 	if err := ctx.Err(); err != nil {
 		return storedLog{}, err
 	}
 	var stored storedLog
 	err := store.Within(ctx, p.log(), coldReadTimeout, "a stored document's load", func(ctx context.Context) (err error) {
-		stored, err = p.loadStoredWithin(ctx, room, end, uncut, use)
+		stored, err = p.loadStoredWithin(ctx, room, end, forEdit, uncut, use)
 		return err
 	})
 	return stored, loadTimedOut(err)
 }
 
-func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, end func(context.Context, pgx.Tx) (int64, error), uncut uncutRows, use func(ctx context.Context, through persistence.Version, updates updateSource, cuts *guardedCuts) error) (storedLog, error) {
+func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, end func(context.Context, pgx.Tx) (int64, error), forEdit bool, uncut uncutRows, use func(ctx context.Context, through persistence.Version, updates updateSource, cuts *guardedCuts) error) (storedLog, error) {
 	rooms, err := p.store.Pool.Rooms()
 	if err != nil {
 		return storedLog{}, err
@@ -191,7 +191,7 @@ func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, end fun
 			return storedLog{}, err
 		}
 	}
-	stored, err := readStoredLogThrough(ctx, tx, room, bound)
+	stored, err := readStoredLogThrough(ctx, tx, room, bound, forEdit)
 	if err != nil {
 		return storedLog{}, err
 	}

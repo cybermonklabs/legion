@@ -1139,7 +1139,6 @@ func TestRunRoutesHumanAnsweredReplyToRouteAndMessageAuthor(t *testing.T) {
 	if quiet.Notify {
 		t.Fatalf("a targeted answer must not notify")
 	}
-	broker.Publish(quiet)
 	waitFor(t, "targeted answer publication", func() bool {
 		return len(publisher.all()) == 6 && publishedAt(t, database, quiet.ID) != nil
 	})
@@ -2207,6 +2206,9 @@ func appendEvents(t *testing.T, database *store.Store, broker *events.Broker, wr
 	}
 	if err := tx.Commit(context.Background()); err != nil {
 		t.Fatalf("commit event: %v", err)
+	}
+	for _, event := range appended {
+		broker.Publish(event)
 	}
 	return appended
 }

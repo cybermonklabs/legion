@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/azurefoundry"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rerank"
@@ -34,10 +35,6 @@ func (f rerankForTest) Identity() string { return "test" }
 func (f rerankForTest) Rerank(ctx context.Context, query string, inputs []rerank.Input) ([]int, error) {
 	return f(ctx, query, inputs)
 }
-
-type signInForTest string
-
-func (s signInForTest) Token(context.Context) (string, error) { return string(s), nil }
 
 func TestSearchReranksBeforePaginationAndKeepsOrderOnFailure(t *testing.T) {
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
@@ -648,7 +645,7 @@ func TestAFailedRerankLogsItsReasonAndNoText(t *testing.T) {
 				w.WriteHeader(tc.status)
 				_, _ = io.WriteString(w, tc.body)
 			}))
-			client, err := rerank.NewAzure(rerank.AzureConfig{Endpoint: service.URL, Deployment: "example-rerank", Tokens: signInForTest(token), HTTPClient: service.Client()})
+			client, err := rerank.NewAzure(rerank.AzureConfig{Endpoint: service.URL, Deployment: "example-rerank", Tokens: azurefoundry.TokensForTest{Value: token}, HTTPClient: service.Client()})
 			if err != nil {
 				t.Fatal(err)
 			}

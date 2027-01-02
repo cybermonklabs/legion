@@ -30,9 +30,13 @@ const newestEventBeforeSQL = `select id from events where created_at < $1 order 
 // caller's before is past that window. The key of a checked admission answers longer, while its
 // issue is in progress: after the pass its answer looks the recipients up, as for an event with no
 // mark.
-// An event still unpublished keeps its rows and its mark, which its publish reads. Each statement
-// reads events no newer than newestEventBeforeSQL's, and the pass goes on until a statement deletes
-// fewer than its batch or stop answers true before the next one. The next pass goes on from there.
+// An event still unpublished keeps its rows and its mark, which its publish reads. A role's row also
+// waits until its event was published before before: it holds when the copy was first tried, which the
+// outbox reads when no session took the kept copy, an hour or more after the publish. So after a long
+// outage each pass reads the role rows of the outage's events again until that time is over. Each
+// statement reads events no newer than newestEventBeforeSQL's, and the pass goes on until a statement
+// deletes fewer than its batch or stop answers true before the next one. The next pass goes on from
+// there.
 func DeleteUnlistedRecipients(ctx context.Context, pool *Pool, before time.Time, stop func() bool) (deleted int64, err error) {
 	for _, step := range []struct{ what, statement string }{
 		{"the marks", `
@@ -52,7 +56,8 @@ func DeleteUnlistedRecipients(ctx context.Context, pool *Pool, before time.Time,
 				  join event_delivery e on e.id = r.event_id
 				 where (r.addressee_kind = 'role' or not r.person_words)
 				   and r.event_id <= (` + newestEventBeforeSQL + `)
-				   and e.published_at is not null and e.created_at < $1
+				   and e.created_at < $1
+				   and case when r.addressee_kind = 'role' then e.published_at < $1 else e.published_at is not null end
 				   and not exists (select from event_recipients_written w where w.event_id = r.event_id)
 				 limit $2
 			)

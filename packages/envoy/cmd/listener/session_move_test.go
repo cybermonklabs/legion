@@ -253,6 +253,40 @@ func TestASideThatIsNotKnownKeepsWhatStandsAndMakesNothingNew(t *testing.T) {
 	rig.requireNoConsumer(t, stands)
 }
 
+func TestAPromisedStartWaitsUntilTheSideIsKnown(t *testing.T) {
+	t.Parallel()
+	const session = "ses_promised_start_waits"
+	rig := newSessionConsumerRig(t)
+	records := followMoves(t, rig)
+	promised := rig.store(t, contracts.LegacyAgentSubject("ses_another"))
+	rig.store(t, contracts.LegacyAgentSubject(session))
+	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+	if start := rig.startSeq(t, session); start <= promised {
+		t.Fatalf("control: the consumer starts at %d, want it after %d", start, promised)
+	}
+	created, entry := rig.created(t, session), rig.entry(t, session)
+	entry.ConsumerStart, entry.ConsumerCreatedAt = promised, time.Time{}
+	entry.MarkConsumerUnconfirmed()
+	if err := rig.harness.sessions.Put(session, entry); err != nil {
+		t.Fatal(err)
+	}
+	records.damage(t, session)
+	rig.subscribe(t, consumerRegistration(session, "epoch-2"))
+	rig.requireSameConsumer(t, session, created)
+	records.put(t, session, moveEnded(native.SideLegacy, true))
+	rig.subscribe(t, consumerRegistration(session, "epoch-3"))
+	if start := rig.startSeq(t, session); start != promised {
+		t.Fatalf("once the side is known the consumer starts at %d, want the promised start %d", start, promised)
+	}
+}
+
+func TestAStartThatASessionAsksCountsBesideACreateWhoseStartItsMoveTook(t *testing.T) {
+	t.Parallel()
+	if start := startNoLater(bus.SessionConsumerStart{FirstSeq: 3}, 5); start.StartSeq != 5 || start.AckFloor != 4 || start.Gap {
+		t.Fatalf("the answered start = %+v, want 5, without a gap", start)
+	}
+}
+
 func TestASessionBackWithoutAPlaceGetsTheOldestKeptMessagesAndIsTold(t *testing.T) {
 	t.Parallel()
 	const session = "ses_back_without_place"
@@ -280,13 +314,17 @@ func TestAnUnreadRecordMakesAConsumerOnlyForASessionThatIsNew(t *testing.T) {
 	rig.subscribe(t, consumerRegistration(stands, "epoch-1"))
 	created := rig.created(t, stands)
 	rig.store(t, contracts.LegacyAgentSubject(held))
-	rig.deps.consumers.keepStart(held, keptCreate{start: 1, cause: "a create that failed after the registration's answer"})
+	promised := session.SessionEntry{MachineID: "another-listener", AdmissionToken: session.NewAdmissionToken("", ""), Delivery: session.DeliveryConsumer, ConsumerStart: 1, Projects: []string{}}
+	promised.MarkConsumerUnconfirmed()
+	if err := rig.harness.sessions.Put(held, promised); err != nil {
+		t.Fatal(err)
+	}
 	records.reads.fail.Store(true)
 	rig.subscribe(t, consumerRegistration(isNew, "epoch-1"))
 	rig.refusedSubscribe(t, consumerRegistration(known, "epoch-1")).requireRefused(t, http.StatusServiceUnavailable, "path_unknown")
 	rig.requireNoConsumer(t, known)
 	if answer := rig.subscribe(t, consumerRegistration(held, "epoch-1")); answer.Delivery == nil || answer.Delivery.ConsumerStart != 1 {
-		t.Fatalf("answer %s, want the consumer at the start that the listener held", answer.raw)
+		t.Fatalf("answer %s, want the consumer at the start that the session's record promises", answer.raw)
 	}
 	rig.subscribe(t, consumerRegistration(stands, "epoch-2"))
 	rig.requireSameConsumer(t, stands, created)
@@ -469,15 +507,15 @@ func TestAStartThatOnlyTheListenerHoldsIsWrittenDownWhenTheSessionMoves(t *testi
 	records := followMoves(t, rig)
 	rig.store(t, contracts.LegacyAgentSubject(session))
 	delivery := rig.deps.consumers
-	delivery.keepStart(session, keptCreate{start: 1, cause: "a test"})
+	delivery.keepCreateFailure(session, createFailure{start: 1, cause: "a test"})
 	records.put(t, session, moveOpen)
 	rig.refusedSubscribe(t, consumerRegistration(session, "epoch-1")).requireRefused(t, http.StatusServiceUnavailable, "path_elsewhere")
 	delivery.handedOver.work.Wait()
 	if !rig.noted(t, session) {
 		t.Fatal("no note of the session's place, want the start that the listener held")
 	}
-	if kept := delivery.keptStart(session); kept.start != 0 {
-		t.Fatalf("the listener still holds the start %d that it wrote down", kept.start)
+	if failure := delivery.createFailureOf(session); failure.start != 0 {
+		t.Fatalf("the listener still holds the start %d that it wrote down", failure.start)
 	}
 }
 

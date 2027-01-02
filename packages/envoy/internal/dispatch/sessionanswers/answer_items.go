@@ -1,0 +1,229 @@
+package sessionanswers
+
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+// ownsAsk is the SQL predicate, on the ask that the alias a names, that holds when the session $1
+// owns that ask: it wrote the ask (asks.author) or follows it, read through the primary
+// key of its followers (ask_id, session_id). It is false, never null, where a is null: a comment outside an
+// ask's thread.
+const ownsAsk = `((a.author->>'kind' = 'session' and a.author->>'id' = $1) is true
+	       or exists (select 1 from ` + askrows.FollowersUnchecked + ` f where f.ask_id = a.id and f.session_id = $1))`
+
+const directCommandThread = `exists (
+		with recursive ancestors as (
+			select p.in_reply_to, p.target, p.broadcast_id
+			from messages p where p.id = m.in_reply_to
+			union all
+			select p.in_reply_to, p.target, p.broadcast_id
+			from messages p join ancestors a on p.id = a.in_reply_to
+		)
+		select from ancestors
+		where in_reply_to is null and target = 'session:' || $1 and broadcast_id is null
+	)`
+
+func issueOwnerJoin(post string, atCut bool) string {
+	key := post + ".issue_key"
+	join := "\n\tleft join issues i on i.key = " + key
+	if atCut {
+		join += `
+	left join lateral (
+		select project_key from public.issues where i.key is null and key = ` + key + ` offset 0
+	) current_issue on true`
+	}
+	return join
+}
+
+func postOwnerJoins(post, viewer string, atCut bool) string {
+	id := post + ".artifact_id"
+	join := issueOwnerJoin(post, atCut) + "\n\tleft join artifacts ar on ar.id = " + id
+	if atCut {
+		join += `
+	left join lateral (
+		select project_key, session_id from public.artifacts where ar.id is null and id = ` + id + ` offset 0
+	) current_artifact on true`
+	}
+	project, session := postOwner(atCut)
+	return join + outOfSightJoin(project, session, viewer)
+}
+
+func outOfSightJoin(project, session, viewer string) string {
+	return `
+	left join lateral (
+		select true where ` + project + ` is null and ` + access.HiddenSessionClause(session, viewer) + ` offset 0
+	) out_of_sight (hides) on true`
+}
+
+func postOwner(atCut bool) (project, session string) {
+	if atCut {
+		return "coalesce(i.project_key, ar.project_key, current_issue.project_key, current_artifact.project_key)",
+			"coalesce(ar.session_id, current_artifact.session_id)"
+	}
+	return "coalesce(i.project_key, ar.project_key)", "ar.session_id"
+}
+
+func readablePost(viewer string, atCut bool) string {
+	project, session := postOwner(atCut)
+	return access.ConversationFilePostClause(project, session, viewer) + ` and out_of_sight.hides is null`
+}
+
+// readableMessage judges a direct message by its parties of now, also at a cut: who may see an agent is no question of the
+// past. A case in place of the two conditions makes the planner read a whole index of issues.
+func readableMessage(viewer string, atCut bool) string {
+	project := "i.project_key"
+	if atCut {
+		project = "coalesce(i.project_key, current_issue.project_key)"
+	}
+	return `((m.issue_key is null or ` + access.ProjectClause(project, viewer) + `)
+	  and (m.issue_key is not null or not ` + access.ViewerFlag(viewer, "private") + ` or ` + access.DirectMessageClause("m.id::text", viewer) + `))`
+}
+
+// itemRows reads each item that itemSources lists at its current words, an ask's answer as its
+// node holds it (askrows.Answer). At a cut the asks shadow names no node, so that read takes
+// the answer that the ask's newest state event at the cut carries. A message that only a failed
+// receipt names is listed where the session's accepted attempt of the command had failed with an
+// outcome or stopped: as of the position's event id bound where bound is not empty
+// (failedCommandAt), else as the attempt, or at a cut its shadow, holds it now, and either way with
+// its outcome as the attempt holds it. A command that its own write's intent lists (message_ids'
+// pending_delivery) has the outcome it has once its newest attempt is taken.
+func itemRows(viewer string, atCut bool, bound string) string {
+	failedCommand := `accepted.state = 'failed' and (accepted.command_outcome is not null or accepted.stopped)`
+	if bound != "" {
+		failedCommand = failedCommandAt("m.id::text", "accepted.attempt::text", "accepted.command_outcome_at", bound)
+	}
+	return `
+	select 'answer' as kind, a.id::text as id, (a.answer->>'at')::timestamptz as at,
+	       null::timestamptz as edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
+	       null::jsonb as author, null::text as body, null::text as dispatch_words, a.answer, a.row_answer,
+	       (select count(distinct ae.answer->>'at') from answer_events ae
+	         where ae.id = x.id and ae.actor->>'kind' = 'user' and ae.actor->>'id' = ae.answer->>'user') > 1 as replaced,
+	       a.id::text as ask_id, a.question as ask_question,
+	       i.key as issue_key, i.title as issue_title, ar.project_key, ar.slug, ar.name,
+	       false as mentioned, false as in_comment_thread, false as on_document,
+	       false as replies_to_session,
+	       ` + ownsAsk + ` as owns,
+	       ''::text as command_outcome,
+	       false as targeted
+	from answer_ids x
+	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.Question, askrows.Answer, askrows.RowAnswer) + ` a on a.id::text = x.id` + postOwnerJoins("a", viewer, atCut) + `
+	where a.answer is not null and (a.answer->>'at')::timestamptz >= $2
+	  and ` + readablePost(viewer, atCut) + `
+	union all
+	select 'comment', c.id::text, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.author, c.body, null, null, null, false,
+	       a.id::text, a.question,
+	       i.key, i.title, ar.project_key, ar.slug, ar.name,
+	       x.mentioned,
+	       c.reply_to is not null,
+	       c.artifact_id is not null or c.anchor->>'artifact_id' is not null,
+	       false,
+	       ` + ownsAsk + `,
+	       '',
+	       false
+	from comment_ids x
+	join comments c on c.id::text = x.id
+	left join ` + askrows.Judged(askrows.ID, askrows.Author, askrows.Question) + ` a on a.id = c.ask_id` + postOwnerJoins("c", viewer, atCut) + `
+	where c.author->>'kind' = 'user' and c.created_at >= $2
+	  and ` + readablePost(viewer, atCut) + `
+	union all
+	select 'message', m.id::text, m.created_at, m.edited_at, m.deleted_at, m.deleted_by, m.author, m.body, null, null, null, false,
+	       null, null,
+	       i.key, i.title, null, null, null,
+	       false, false, false,
+	       exists (select 1 from messages p where p.id = m.in_reply_to
+	               and p.author->>'kind' = 'session' and p.author->>'id' = $1),
+	       false,
+	       case when accepted.session_id = $1 then
+			coalesce(accepted.command_outcome,
+				case when accepted.stopped then ` + notSent + ` end,
+				legacy.outcome, ` + notKnown + `)
+		    when taken.delivery in ('steer', 'aside')
+			 and (m.in_reply_to is null or ` + directCommandThread + `)
+		    then ` + notKnown + ` else '' end,
+	       m.target is not null
+	from message_ids x
+	full join failed_receipt_ids s on s.id = x.id
+	join messages m on m.id::text = coalesce(x.id, s.id)` + issueOwnerJoin("m", atCut) + `
+	cross join lateral (
+		select case when m.issue_key is null and m.broadcast_id is null
+			and m.target = 'session:' || $1 and not (m.author ? 'act')
+		    then ` + model.CommandHeadSQL("m.body") + ` end as head
+	) cmd
+	left join lateral (
+		-- The one accepted attempt wins, even if someone later tried a different mode. At a cut
+		-- between the accept and the receipt the attempt's shadow names no session. It is $1: a
+		-- command (cmd.head) is addressed to $1, and only an attempt's own session accepts it.
+		select coalesce(nullif(d.session_id, ''), $1) as session_id, d.attempt, d.state, d.reply_id, d.command_outcome, d.command_outcome_at,
+		       d.state = 'failed' and d.error = '` + stoppedBeforeCommand + `' as stopped
+		from message_deliveries d
+		where d.message_id = m.id and d.accepted_at is not null and cmd.head is not null
+		limit 1
+	) accepted on true
+	left join lateral (
+		-- Without an accept, the last taken Send or Aside identifies a command but proves no outcome,
+		-- and so does the newest attempt of a message that its own intent still lists. At a cut the
+		-- shadow of an attempt with no receipt holds no mode, so its intent's stands in.
+		-- Whoever asked for that attempt does not matter, since only the accept route decides a turn.
+		-- Keep the attempt walk keyed by message. Pushing the recipient's window into this
+		-- subquery lets the planner scan that same window again for every command.
+		select coalesce(nullif(d.delivery, ''), x.pending_delivery) as delivery
+		from (
+			select attempt, delivery, session_id, state, created_at
+			from message_deliveries
+			where message_id = m.id and accepted.session_id is null and cmd.head is not null
+			order by attempt desc offset 0
+		) d
+		cross join lateral (
+			select d.session_id = $1 and d.state in ` + model.DeliveryTakenStatesSQL + `
+			   and d.created_at >= ` + deliveredSince + ` as took
+		) t
+		where t.took or x.pending_delivery is not null
+		order by t.took desc, d.attempt desc limit 1
+	) taken on true
+	-- The explicit fact stands without reading the reply. Older replies are classified in
+	-- SQL so even the v1 cap and v2 paging (applied after List) need no output bodies.
+	left join messages reply on accepted.session_id = $1
+		and accepted.command_outcome is null and accepted.stopped is not true
+		and reply.id = accepted.reply_id and reply.in_reply_to = m.id
+		and reply.author->>'kind' = 'session' and reply.author->>'id' = $1
+	left join lateral (
+		select classified.outcome
+		from (
+			select reply.body, reply.created_at, reply.id
+			where reply.id is not null and reply.body <> cmd.head || $$` + commandWaitingSuffix + `$$
+			union all
+			select r.body, r.created_at, r.id from messages r
+			where reply.body = cmd.head || $$` + commandWaitingSuffix + `$$
+			  and r.in_reply_to = reply.id
+			  and r.author->>'kind' = 'session' and r.author->>'id' = $1
+		) r
+		cross join lateral (
+			select ` + legacyReplyOutcome + ` as outcome offset 0
+		) classified
+		where classified.outcome is not null
+		order by r.created_at desc, r.id desc limit 1
+	) legacy on true
+	where m.author->>'kind' = 'user' and m.created_at >= $2
+	  and (x.id is not null or (accepted.session_id = $1 and ` + failedCommand + `))
+	  and ` + readableMessage(viewer, atCut) + `
+	union all
+	-- A decline has no answer to take a time from, so it sits at the resolution's own time, and
+	-- that time, not the event's, is what the window holds it to: the event is written moments
+	-- after the resolution it carries.
+	select 'declined', a.id::text, (x.resolution->>'at')::timestamptz, null, null, null,
+	       x.resolution->'actor', x.resolution->>'reason', x.resolution->>'dispatch_words',
+	       null, null, false,
+	       a.id::text, a.question,
+	       i.key, i.title, ar.project_key, ar.slug, ar.name,
+	       false, false, false,
+	       false,
+	       ` + ownsAsk + `,
+	       '',
+	       false
+	from decline_ids x
+	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.Question) + ` a on a.id::text = x.id` + postOwnerJoins("a", viewer, atCut) + `
+	where (x.resolution->>'at')::timestamptz >= $2
+	  and ` + readablePost(viewer, atCut)
+}

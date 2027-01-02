@@ -51,6 +51,7 @@ type liveWrite struct {
 	actor              *model.Actor
 	edited             bool
 	addedAskBlockIDs   map[string]struct{}
+	newAskBlockIDs     map[string]struct{}
 	renamedAskBlockIDs map[string]struct{}
 	carriedAskAuthors  map[string]model.Actor
 	loss               *lossCheck

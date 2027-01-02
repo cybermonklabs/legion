@@ -78,7 +78,7 @@ var runtimeOwned = func() map[string]bool {
 	owned := map[string]bool{
 		"LEGION_TREE": true, "LEGION_ISSUE": true, "LEGION_ISSUE_TRAILER": true, "LEGION_ROLE": true, "LEGION_CONTROLLER": true,
 		"LEGION_GENERATION": true, "LEGION_PROJECT": true, "LEGION_DAEMON_URL": true,
-		"LEGION_STATE_DIR": true, "LEGION_WORKSPACE": true, "ENVOY_NATS_URL": true, "ENVOY_URL": true,
+		"LEGION_STATE_DIR": true, "LEGION_WORKSPACE": true, "ENVOY_NATS_URL": true, "ENVOY_NATIVE_NATS_URL": true, "ENVOY_URL": true,
 		"DISPATCH_URL": true, "GH_CONFIG_DIR": true, "GH_TOKEN": true, "GITHUB_TOKEN": true, "GH_HOST": true,
 		"LEGION_GH_OWNERS_DIR": true, "LEGION_GH_PATH": true,
 		"PATH": true, "PI_SHELL_PREFIX": true, "GIT_TERMINAL_PROMPT": true, leakguard.CheckVar: true, leakguard.CheckerVar: true,
@@ -1273,6 +1273,9 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	if len(r.natsURLs) > 0 {
 		add("ENVOY_NATS_URL", strings.Join(r.natsURLs, ","))
 	}
+	if len(r.nativeNATSURLs) > 0 {
+		add("ENVOY_NATIVE_NATS_URL", strings.Join(r.nativeNATSURLs, ","))
+	}
 	if r.envoyURL != "" {
 		add("ENVOY_URL", r.envoyURL)
 	}
@@ -1385,6 +1388,7 @@ func (r *Runtime) handedAddresses(enrolled bool) []handedAddress {
 		{connectFlag, r.streamURL},
 		{"LEGION_DAEMON_URL", r.daemonURL},
 		{"ENVOY_NATS_URL", strings.Join(r.natsURLs, ",")},
+		{"ENVOY_NATIVE_NATS_URL", strings.Join(r.nativeNATSURLs, ",")},
 		{"ENVOY_URL", r.envoyURL},
 		{"DISPATCH_URL", r.dispatchURL},
 		{"AGENT_SECRETS_URL", brokerURL},

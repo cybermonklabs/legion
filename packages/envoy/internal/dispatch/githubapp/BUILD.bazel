@@ -4,6 +4,7 @@ go_library(
     name = "githubapp",
     srcs = [
         "artifact.go",
+        "branch_rules.go",
         "cancel_client.go",
         "check_run.go",
         "client.go",
@@ -58,6 +59,7 @@ go_test(
     timeout = "short",
     srcs = [
         "artifact_test.go",
+        "branch_rules_test.go",
         "branch_test.go",
         "cancel_client_test.go",
         "check_run_test.go",

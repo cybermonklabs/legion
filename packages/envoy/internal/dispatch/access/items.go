@@ -18,25 +18,29 @@ func IssueProjectClause(keyExpr, viewerParam string) string {
 func IssueKeyHiddenClause(keyExpr, viewerParam string) string {
 	return clause("IssueKeyHiddenClause", `(case when exists (select 1 from issues held_issue where held_issue.key = `+keyExpr+`)
 		then not `+IssueProjectClause(keyExpr, viewerParam)+`
-		else exists (select 1 from projects named
-			where named.key = substring(`+keyExpr+` from '^(.*)-[^-]*$') and not `+ProjectClause("named.key", viewerParam)+`) end)`)
+		else `+unseenProjectSQL(`array[substring(`+keyExpr+` from '^(.*)-[^-]*$')]`, viewerParam)+` end)`)
 }
 
 // ProjectKeyHiddenClause is true of a key that names a project which the viewer may not read. A key that no project
 // holds, or null, hides nothing.
 func ProjectKeyHiddenClause(keyExpr, viewerParam string) string {
-	return clause("ProjectKeyHiddenClause", `exists (select 1 from projects named
-		where named.key = `+keyExpr+` and not `+ProjectClause("named.key", viewerParam)+`)`)
+	return clause("ProjectKeyHiddenClause", unseenProjectSQL(`array[`+keyExpr+`]`, viewerParam))
 }
 
 // MissesListedProjectClause is true of a viewer whose credential lists a project that the viewer doesn't see, such as one
 // that the person of the credential has left. The list alone can't tell that from one they never were in. The list of a
 // token that lost a project no longer names it, so the projects that such a token was issued for count. What such a
-// credential wrote outside any project can hold that project's words. It names public.projects, so a statement bound at a
-// cut judges the list by the projects of the present.
+// credential wrote outside any project can hold that project's words.
 func MissesListedProjectClause(viewerParam string) string {
-	return clause("MissesListedProjectClause", `exists (select 1 from public.projects listed
-		where coalesce(nullif(`+viewerParam+`::jsonb->'issued', 'null'), `+viewerParam+`::jsonb->'lists') ? listed.key and not `+ProjectClause("listed.key", viewerParam)+`)`)
+	return clause("MissesListedProjectClause", unseenProjectSQL(`array(select jsonb_array_elements_text(
+		coalesce(nullif(`+viewerParam+`::jsonb->'issued', 'null'), nullif(`+viewerParam+`::jsonb->'lists', 'null'))))`, viewerParam))
+}
+
+// unseenProjectSQL asks the tables' owner, since a request under the row policies can't tell a hidden project from a key that
+// no project holds. A statement bound at a cut judges by the projects of the present.
+func unseenProjectSQL(keys, viewerParam string) string {
+	return `(not ` + ViewerFlag(viewerParam, "all") + ` and public.dispatch_projects_unseen(` + keys + `,
+		array(select jsonb_array_elements_text(` + viewerParam + `::jsonb->'sees'))))`
 }
 
 func ItemOwnerClause(issueExpr, artifactExpr, viewerParam string) string {

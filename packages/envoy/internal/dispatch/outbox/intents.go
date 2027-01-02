@@ -197,19 +197,13 @@ func intentPassPlaceOf(row string) string {
 // loadDuePassIntents passes from $2 on.
 const intentPassCursorSQL = `($2, $3, coalesce($4::bigint, 0), $5, $6::uuid)`
 
-// intentPastBoundOf is whether the delivery_intents row named row is past its bound on the
-// database's clock, the bound model.DeliveryIntent.RetryDeadline gives: the end of its window,
-// model.IntentSendWindow after the earlier of its commit and its attempt's creation
-// (intentPastWindowOf), tried or not; or, for an intent a relay first tried within
-// model.IntentMaxRetryAge of its commit, the end of that span where it comes before the window's
-// end. The second arm needs no test of that order: where the span ends after the window, the
-// window has ended first and the first arm holds. An intent no relay tried inside that span stays
-// inside its bound until its window ends.
 func intentPastBoundOf(row string) string {
 	retried := intervalOf(model.IntentMaxRetryAge)
-	return `(` + intentPastWindowOf(row) + `
-		or (coalesce(` + row + `.first_tried_at < ` + row + `.created_at + ` + retried + `, false)
-			and ` + row + `.created_at <= now() - ` + retried + `))`
+	return `(case when ` + row + `.target like 'role:%' and ` + row + `.first_tried_at is not null
+		then ` + row + `.first_tried_at <= now() - ` + intervalOf(model.RoleMaxTryAge) + `
+		else (` + intentPastWindowOf(row) + `
+			or (coalesce(` + row + `.first_tried_at < ` + row + `.created_at + ` + retried + `, false)
+				and ` + row + `.created_at <= now() - ` + retried + `)) end)`
 }
 
 func intentPastWindowOf(row string) string {

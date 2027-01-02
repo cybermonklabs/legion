@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"time"
 )
@@ -51,7 +52,7 @@ func (s *Server) JudgeMessageCreate(ctx context.Context, q core.Queryer, caller 
 		return nil, err
 	}
 	if parent.ID != "" {
-		err := issuekit.OriginalReferenceReadable(ctx, q, caller, core.ProjectPathMessageForAPI, core.StepPath{"id": parent.ID})
+		err := issuekit.OriginalReferenceReadable(ctx, q, caller, routing.ProjectPathMessage, core.StepPath{"id": parent.ID})
 		if issueKey == nil && errors.Is(err, core.ErrStepTargetUnreadable) {
 			err = conversationkit.ErrReplyParentOutsideConversation
 		}

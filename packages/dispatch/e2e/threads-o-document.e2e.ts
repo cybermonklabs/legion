@@ -13,7 +13,10 @@ import {
   createIssueArtifact,
   createProject,
   patchIssue,
+  requestApproval,
+  withOpenedAsk,
 } from "./api";
+import { setDefaultFont } from "./default-font";
 import { documentEditor, indexedBlockAsk, markSpan } from "./editor";
 import { nextFrames } from "./frames";
 import { holdRequests } from "./held-press";
@@ -31,9 +34,11 @@ interface PageUnderTest {
 const PAGES: readonly PageUnderTest[] = [
   {
     name: "the issue page",
-    threads: (key) => `${buildIssuePath({ key, kind: "threads" })}?threads=1`,
+    threads: (key) => buildIssuePath({ key, kind: "threads" }),
   },
 ];
+
+test.use({ conversation: "rule" });
 
 const FAR = "far-decision";
 const SECOND = "second-decision";
@@ -195,7 +200,7 @@ async function whereIs(target: Locator): Promise<string> {
   return target.evaluate((element) => {
     const box = element.getBoundingClientRect();
     if (box.height === 0 || box.width === 0) return "drawn with no size";
-    if (box.top < 0 || box.top >= window.innerHeight - 4) {
+    if (Math.round(box.top) < 0 || box.top >= window.innerHeight - 4) {
       return `outside the window: its top at ${Math.round(box.top)} px of ${window.innerHeight}`;
     }
     const x = box.left + Math.min(24, box.width / 2);
@@ -328,9 +333,104 @@ async function expectCommentLanded(page: Page, seeded: Seeded, control = false):
   return top;
 }
 
+const LATER_REPLY = "Monday it is.";
+
+async function seedInboxItems(seeded: Seeded): Promise<{ readonly approval: string }> {
+  await createComment(seeded.key, { body: LATER_REPLY, reply_to: seeded.later }, asSession());
+  const requested = withOpenedAsk(
+    await requestApproval(
+      seeded.specId,
+      { summary: "The rollout as the spec says it." },
+      asSession()
+    )
+  );
+  return { approval: requested.ask.id };
+}
+
+async function pressOInInbox(page: Page, rowId: string): Promise<void> {
+  await page.goto(inboxAt(rowId));
+  const selected = selectedRow(page).and(page.locator(`[data-inbox-row="${rowId}"]`));
+  const reading = page.locator(
+    `[data-testid='inbox-reading-view'][data-inbox-reading-row="${rowId}"]`
+  );
+  await expect
+    .poll(async () => (await selected.isVisible()) || (await reading.isVisible()), {
+      message: `the Inbox opened the row ${rowId}`,
+    })
+    .toBe(true);
+  await page.locator("body").focus();
+  await page.keyboard.press("o");
+}
+
+// SLOW(>=2s): it seeds two documents and eight threads, and follows o out of the Inbox three times.
+test("with nothing stored the Inbox's o opens the document at the item for a decision, a comment on a quote and an approval of a document, beside the list at 1440 px and in one column on a phone @phone", async ({
+  page,
+}) => {
+  if ((page.viewportSize()?.width ?? 0) >= 1024) {
+    await page.setViewportSize({ height: 900, width: 1440 });
+  }
+  const width = page.viewportSize()?.width ?? 0;
+  const seeded = await seed();
+  const { approval } = await seedInboxItems(seeded);
+  const spec = buildIssuePath({ key: seeded.key, kind: "spec" });
+  const specWords = "Paragraph 12 of the spec";
+
+  await pressOInInbox(page, seeded.far);
+  await expectLandedAt(
+    page,
+    `${spec}#b-${FAR}`,
+    `the Inbox's o on the far decision at ${width} px`
+  );
+  await expectInView(block(page, FAR), `the far decision's block from the Inbox at ${width} px`);
+
+  await pressOInInbox(page, replyRowId(seeded.later));
+  await expectCommentLanded(page, seeded);
+
+  await pressOInInbox(page, approval);
+  await expect
+    .poll(
+      () => {
+        const url = new URL(page.url());
+        return `${url.pathname}?ask=${url.searchParams.get("ask")}`;
+      },
+      { message: `the Inbox's o on the spec's approval at ${width} px` }
+    )
+    .toBe(`${spec}?ask=${approval}`);
+  await expect(documentEditor(page), "the spec is the written document drawn").toContainText(
+    specWords
+  );
+});
+
 for (const under of PAGES) {
+  // SLOW(>=2s): it seeds two documents and six threads, and follows o out of the tab once.
+  test(`on ${under.name} with the browser's text at 32 px o opens a decision taller than the window at its start, not in its middle @phone`, async ({
+    page,
+  }) => {
+    if ((page.viewportSize()?.width ?? 0) >= 1024) {
+      await page.setViewportSize({ height: 900, width: 800 });
+    }
+    const seeded = await seed();
+    const spec = buildIssuePath({ key: seeded.key, kind: "spec" });
+    await page.goto(under.threads(seeded.key));
+    await setDefaultFont(page, 32);
+    await focusOn(page, seeded.far);
+    await page.keyboard.press("o");
+    await expectLandedAt(page, `${spec}#b-${FAR}`, "o on the far decision opened the spec");
+    const decision = block(page, FAR);
+    await expect
+      .poll(
+        () =>
+          decision.evaluate((element) =>
+            Math.round(element.getBoundingClientRect().height - window.innerHeight)
+          ),
+        { message: "the far decision is taller than the window at 32 px" }
+      )
+      .toBeGreaterThan(0);
+    await expectInView(decision, "the start of the far decision");
+  });
+
   // SLOW(>=2s): it seeds two documents and six threads, and follows o out of the tab nine times.
-  test(`on ${under.name} beside the list o opens the document of a decision, a comment on a quote and a decision of another document with the item in view, from the row j opened and from the thread, Back brings back its thread, o on a question and a message moves nothing, a refused document shows no words of it, and the Inbox's o on the same decision lands on the same block`, async ({
+  test(`on ${under.name} beside the list o opens the document of a decision, a comment on a quote and a decision of another document with the item in view, from the row j opened and from the thread, Back brings back its thread, o on a question and a message moves nothing, and a refused document shows no words of it`, async ({
     page,
   }) => {
     await page.setViewportSize({ height: 900, width: 1440 });
@@ -438,13 +538,6 @@ for (const under of PAGES) {
     );
     await page.goBack();
     await expectAt(page, atRefused, "Back from the refused plan");
-
-    await page.goto(inboxAt(seeded.far));
-    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seeded.far);
-    await page.locator("body").focus();
-    await page.keyboard.press("o");
-    await expectLandedAt(page, `${spec}#b-${FAR}`, "the Inbox's o on the far decision");
-    await expectInView(block(page, FAR), "the far decision's block from the Inbox");
   });
 
   // SLOW(>=2s): it seeds two documents and six threads, and follows o out of the tab twice.

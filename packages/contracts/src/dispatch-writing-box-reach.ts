@@ -85,7 +85,10 @@ const REACHES: readonly Omit<DispatchWritingBoxReach, "delivers">[] = [
   {
     box: "threads-message",
     covered: false,
-    files: ["packages/dispatch/web/src/features/issue-threads/MessageBox.tsx"],
+    files: [
+      "packages/dispatch/web/src/features/issue-threads/MessageBox.tsx",
+      "packages/dispatch/web/src/features/issue-page/threads/ThreadRecord.tsx",
+    ],
     reach: "Reply",
     reason:
       "A message names its agent by its target, so the box offers no @ and stores no mention (R11 of dispatch://INFRA-5704): it is Threads' own field, which mounts no picker.",

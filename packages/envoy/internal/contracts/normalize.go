@@ -110,7 +110,10 @@ func GithubRepositoryCacheEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
 // GithubReadinessEnvelope normalizes an invalidation from the configured readiness App's
 // webhook. The ordinary GitHub event normalizer never emits this readiness envelope.
 func GithubReadinessEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
-	if input.Event != "status" && input.Event != "repository_ruleset" && input.Event != "check_run" {
+	if input.Event == "repository_ruleset" {
+		return githubRulesetWake(input)
+	}
+	if input.Event != "status" && input.Event != "check_run" {
 		return Envelope{}, false
 	}
 	owner, repo := githubRepo(input.Body)
@@ -133,9 +136,51 @@ func GithubReadinessEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
 		return Envelope{}, false
 	}
 	item.Topic = GithubSubject(owner, repo, GithubReadinessKind)
-	if input.Event == "repository_ruleset" && input.BodyProjection != "" {
-		item.GithubEvent, item.GithubBody = input.Event, input.BodyProjection
+	return item, true
+}
+
+// GithubOrganizationSegment is the repository segment of the readiness subject of an
+// organization's ruleset delivery, which names no repository: GitHub refuses "~" in a repository's
+// name, so no repository's subject has it.
+const GithubOrganizationSegment = "~organization"
+
+// githubRulesetWake is the readiness envelope of a repository_ruleset delivery: kind "ruleset", with
+// repo where a repository's ruleset changed and org where an organization's did. Dispatch reads a
+// branch's rules from GitHub where it decides on them, so the envelope carries no rules: it only
+// starts a decision of each repository the change can reach. A tag or push ruleset applies no rule
+// to a branch, so its delivery makes no envelope; one whose target the delivery omits is taken as a
+// branch ruleset. A body that holds a repository is a repository's ruleset, whatever the repository
+// is named.
+func githubRulesetWake(input GithubEnvelopeInput) (Envelope, bool) {
+	ruleset, ok := input.Body["repository_ruleset"].(map[string]any)
+	if !ok {
+		return Envelope{}, false
 	}
+	if target, named := ruleset["target"]; named && target != "branch" {
+		return Envelope{}, false
+	}
+	data := map[string]string{"kind": "ruleset", "action": stringValue(input.Body["action"]),
+		"ruleset_id": nestedNumberString(input.Body, "repository_ruleset", "id")}
+	_, repository := input.Body["repository"].(map[string]any)
+	var topic string
+	switch org := nestedString(input.Body, "organization", "login"); {
+	case repository:
+		owner, repo := githubRepoNamed(input.Body)
+		if owner == "" || repo == "" {
+			return Envelope{}, false
+		}
+		data["repo"] = owner + "/" + repo
+		topic = GithubSubject(owner, repo, GithubReadinessKind)
+	case org != "":
+		data["org"] = org
+		topic = GithubSubject(org, GithubOrganizationSegment, GithubReadinessKind)
+	default:
+		return Envelope{}, false
+	}
+	payload, _ := json.Marshal(data)
+	item := GithubEnvelope(input)
+	item.Topic, item.Payload = topic, string(payload)
+	item.PayloadSummary = "GitHub ruleset " + cmp.Or(data["action"], "changed") + " for " + cmp.Or(data["repo"], data["org"])
 	return item, true
 }
 
@@ -781,16 +826,23 @@ func GithubIsBotSender(body map[string]any) bool {
 }
 
 func githubRepo(body map[string]any) (string, string) {
-	owner, repo, _ := strings.Cut(nestedString(body, "repository", "full_name"), "/")
-	if owner == "" || repo == "" {
-		owner = nestedString(body, "repository", "owner", "login")
-		repo = nestedString(body, "repository", "name")
-	}
+	owner, repo := githubRepoNamed(body)
 	if owner == "" {
 		owner = "unknown"
 	}
 	if repo == "" {
 		repo = "unknown"
+	}
+	return owner, repo
+}
+
+// githubRepoNamed is the owner and name of the repository a delivery's body holds, each empty where
+// the body names none.
+func githubRepoNamed(body map[string]any) (string, string) {
+	owner, repo, _ := strings.Cut(nestedString(body, "repository", "full_name"), "/")
+	if owner == "" || repo == "" {
+		owner = nestedString(body, "repository", "owner", "login")
+		repo = nestedString(body, "repository", "name")
 	}
 	return owner, repo
 }
@@ -1387,13 +1439,6 @@ func githubPayload(event string, body map[string]any) string {
 		}
 		markLegionFooter(data, reviewBody)
 		addCappedBody(data, reviewBody, maxEnvelopeBodyRunes)
-	case "repository_ruleset":
-		if nestedString(body, "repository_ruleset", "target") != "branch" {
-			return ""
-		}
-		data = map[string]string{"kind": "policy", "repo": repo, "action": action,
-			"ruleset_id":         nestedNumberString(body, "repository_ruleset", "id"),
-			"ruleset_updated_at": nestedString(body, "repository_ruleset", "updated_at")}
 	case "status":
 		sha, name, state := stringValue(body["sha"]), stringValue(body["context"]), stringValue(body["state"])
 		if sha == "" || name == "" || state == "" {

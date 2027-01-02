@@ -210,6 +210,7 @@ import {
   SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS,
   SEARCH_QUERY_HINT,
   SEARCH_QUERY_MAX,
+  SEARCH_RANKED_WORDS_MAX,
   SEARCH_TOTAL_CAP,
   STEP_AGENT_TEXT_PATTERN,
   STEP_AGENT_TEXT_RULE_WORDS,
@@ -243,6 +244,7 @@ import {
   GOING_ERROR_ANSWER_FAILED,
   GOING_ERROR_ANSWER_WITHDRAWN,
   GOING_ERROR_NO_MODEL_CONFIGURED,
+  GOING_ERROR_SEARCH_FAILED,
   GOING_ERROR_SERVER_BUSY,
   GOING_ERROR_SERVER_RESTARTED,
   GOING_EVENT_CHANGED,
@@ -718,6 +720,11 @@ const ProjectKeyPattern = ${JSON.stringify(PROJECT_KEY_PATTERN.source)}
 // offset returns it. Generated from SEARCH_KIND_DEPTH in packages/contracts.
 const SearchKindDepth = ${SEARCH_KIND_DEPTH}
 
+// SearchRankedWordsMax is the most different words that the keyword half of a search of the present
+// ranks by. Generated from SEARCH_RANKED_WORDS_MAX in packages/contracts so the server's limit and the
+// one that the \`dispatch search\` command's help names are one number.
+const SearchRankedWordsMax = ${SEARCH_RANKED_WORDS_MAX}
+
 // SearchTotalCap is how many items a search of the present (GET /api/v1/search) counts at most:
 // the items that match the query under every narrowing of the search and the reader's visibility,
 // those that hold a word the query ranks by and meet the conditions it writes, or, where it ranks by
@@ -807,18 +814,21 @@ const GoingEventEnd = ${JSON.stringify(GOING_EVENT_END)}
 const GoingEventError = ${JSON.stringify(GOING_EVENT_ERROR)}
 
 // The codes an error frame carries: the run's window ended while a model call waited on its reply,
-// the deployment has no text model configured, the model service refused or failed, a post the
-// run was given was deleted after it, and the run ended with no model call waiting on its reply,
-// Dispatch too busy to finish its answer: its window ended so, or the quota's pacer, or a 429 the
-// model service answered that agentloop did not or could not wait out, left the call no time.
+// the deployment has no text model configured, the model service refused or failed, the run's own
+// search or a read of the items it found failed, a post the run was given was deleted after it, and
+// the run ended with no model call waiting on its reply, Dispatch too busy to finish its answer: its
+// window ended so, or the quota's pacer, or a 429 the model service answered that agentloop did not
+// or could not wait out, left the call no time.
 // Generated from GOING_ERROR_ANSWER_DID_NOT_ARRIVE, GOING_ERROR_NO_MODEL_CONFIGURED,
-// GOING_ERROR_ANSWER_FAILED, GOING_ERROR_ANSWER_WITHDRAWN, GOING_ERROR_SERVER_BUSY and GOING_ERROR_SERVER_RESTARTED in
+// GOING_ERROR_ANSWER_FAILED, GOING_ERROR_ANSWER_WITHDRAWN, GOING_ERROR_SEARCH_FAILED,
+// GOING_ERROR_SERVER_BUSY and GOING_ERROR_SERVER_RESTARTED in
 // packages/contracts so the code the server writes and the wording the page keys on it cannot
 // drift apart.
 const GoingErrorAnswerDidNotArrive = ${JSON.stringify(GOING_ERROR_ANSWER_DID_NOT_ARRIVE)}
 const GoingErrorNoModelConfigured = ${JSON.stringify(GOING_ERROR_NO_MODEL_CONFIGURED)}
 const GoingErrorAnswerFailed = ${JSON.stringify(GOING_ERROR_ANSWER_FAILED)}
 const GoingErrorAnswerWithdrawn = ${JSON.stringify(GOING_ERROR_ANSWER_WITHDRAWN)}
+const GoingErrorSearchFailed = ${JSON.stringify(GOING_ERROR_SEARCH_FAILED)}
 const GoingErrorServerBusy = ${JSON.stringify(GOING_ERROR_SERVER_BUSY)}
 const GoingErrorServerRestarted = ${JSON.stringify(GOING_ERROR_SERVER_RESTARTED)}
 

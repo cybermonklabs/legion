@@ -1,5 +1,3 @@
-import { PANEL_ATTRIBUTE } from "./keymap";
-
 export interface AnchorRow {
   id: string;
   via: "center" | "focus" | "kept" | "pointer" | "view";
@@ -121,13 +119,6 @@ export function rowWithin(
 ): HTMLElement | null {
   const row = node?.closest<HTMLElement>(selector) ?? null;
   return row !== null && root.contains(row) ? row : null;
-}
-
-export function focusedControl(): Element | null {
-  const active = document.activeElement;
-  const panel = active?.closest(`[${PANEL_ATTRIBUTE}]`);
-  if (panel == null || panel.id === "") return active;
-  return document.querySelector(`[aria-controls~="${CSS.escape(panel.id)}"]`) ?? active;
 }
 
 export function keptIn(element: Element, row: HTMLElement, host: boolean): boolean {

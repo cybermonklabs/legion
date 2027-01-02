@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -266,6 +267,7 @@ func startProcessWith(t *testing.T, name string, database *store.Store, url stri
 		Publisher: countingClient{Client: client, counter: counter},
 		Broker:    p.broker,
 		Listen:    database.Pool.Listener,
+		Events:    hubtest.Wakes(t, database, events.EventsChannel)[0],
 	}
 	if with != nil {
 		with(client, &deps)
@@ -300,12 +302,10 @@ func publishing(processes ...*process) []string {
 
 func writeMessage(t *testing.T, p *process, body string) model.Event {
 	t.Helper()
-	event := appendEvent(t, p.store, p.broker, model.Event{
+	return appendEvent(t, p.store, p.broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.MessageEventPayload{Message: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: body}},
 	})
-	p.broker.Publish(event)
-	return event
 }
 
 func waitForPublished(t *testing.T, database *store.Store, counter *sendCounter, event model.Event) {
@@ -428,8 +428,8 @@ func serveSilentListen(conn net.Conn) {
 }
 
 // An idle outbox scans nothing: no claim runs while no event is written and no retry falls due.
-// An event another process commits - which reaches this one only through the database, not its
-// broker - is claimed at once by the LISTEN on dispatch_events, and a back-off is claimed when it
+// An event another process commits - which reaches this one only through its read of the log
+// (Deps.Events), not its broker - is claimed on that one wake, and a back-off is claimed when it
 // falls due, by the one timer armed to it, with nothing else waking the outbox in between. Every
 // step is read from what the outbox and the database recorded - the waits armed, the claims made,
 // the moment the database marked the event published - and never from how long a step took.
@@ -447,7 +447,8 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 		t.Fatalf("connect the outbox's NATS client: %v", err)
 	}
 	t.Cleanup(func() { envoybustest.Close(t, client) })
-	outbox := New(Deps{Store: database, Publisher: client, Broker: events.NewBroker(), Listen: database.Pool.Listener})
+	log := make(chan struct{}, 1)
+	outbox := New(Deps{Store: database, Publisher: client, Broker: events.NewBroker(), Listen: database.Pool.Listener, Events: log})
 	timers := clocktest.New(time.Time{})
 	outbox.holdClock, outbox.clock = holdClock, timers
 	type armedWait struct {
@@ -481,15 +482,18 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.MessageEventPayload{Message: model.Message{ID: "fresh", IssueKey: new("T-1"), Body: "fresh"}},
 	})
+	log <- struct{}{}
 	waitFor(t, "the event another process committed claimed", func() bool {
 		return outbox.claims.Load() != idleFrom
 	})
 	waitFor(t, "the other process's event published", func() bool { return publishedAt(t, database, fresh.ID) != nil })
 	atRest("the outbox resting after the other process's event")
 
+	// The other process's commit wakes the holder, which arms its retry to the back-off's due time.
 	armedBefore := len(armedWaits())
 	waitsSince := func() []armedWait { return armedWaits()[armedBefore:] }
 	backedOff, _ := appendBackedOffEvent(t, other, stagedAhead)
+	log <- struct{}{}
 	waitFor(t, "the retry timer armed for the inserted back-off", func() bool { return len(waitsSince()) > 0 })
 	atRest("the holder resting with the back-off's timer armed")
 	since := waitsSince()
@@ -1065,7 +1069,7 @@ func TestOneCommitWakesTheOutboxOnceWhereTheProcessReadsTheLogForIt(t *testing.T
 	testwait.Receive(t, "a notification sent after the event's", ranks)
 	select {
 	case <-outbox.wake:
-		t.Fatal("the commit's own notification or broadcast woke the outbox, which the process's read of the log wakes too")
+		t.Fatal("the commit's broadcast or a notification of the event log's channel woke the outbox, which the process's read of the log wakes too")
 	default:
 	}
 	log <- struct{}{}
@@ -1094,11 +1098,13 @@ func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
 	}
 	t.Cleanup(func() { envoybustest.Close(t, client) })
 	tracer := &statementTracer{}
+	log := make(chan struct{})
 	standby := New(Deps{
 		Store:     tracedStore(t, storetest.SecondProcess(t, database), tracer),
 		Publisher: client,
 		Broker:    events.NewBroker(),
 		Listen:    database.Pool.Listener,
+		Events:    log,
 	})
 	standby.clock = clocktest.New(time.Time{})
 	waits := standbyWaits(t, standby)
@@ -1108,6 +1114,7 @@ func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
 	var last model.Event
 	for index := range 100 {
 		last = writeMessage(t, holder, fmt.Sprintf("message %d", index))
+		testwait.Returns(t, "the standby taking the commit's wake", func() { log <- struct{}{} })
 	}
 	waitForPublished(t, database, counter, last)
 	if standby.Publishing() {

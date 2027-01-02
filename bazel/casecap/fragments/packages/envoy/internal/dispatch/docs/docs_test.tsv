@@ -211,6 +211,7 @@
 ["TestALoadAndACompactionKeepWhatTheDocumentParked"]	300
 ["TestALoadDivertsAGuardedPartAndLandsItOnlyThroughTheJudgedLanding"]	300
 ["TestALoadNeverWaitsForTheDocumentLock"]	300
+["TestALoadOfAClosedIssuesRoomForItsOwnerLetsNoConcurrentEditThrough"]	300
 ["TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed"]	300
 ["TestALoadThatPanicsFailsItsRoomWhereThePanicIsMet"]	300
 ["TestALoadWhoseHistoryHoldsThePredecessorLandsTheGroupAndStoresIt"]	300
@@ -430,6 +431,7 @@
 ["TestASettlementHoldingTheRoomLockFailsFastOnItsFailedRoom"]	300
 ["TestASettlementLogsEachBlockItTakesForACopyOnce"]	300
 ["TestASettlementOnTheOtherProcessNamesTheTypistWhoseAppendLandedLast"]	300
+["TestASettlementPinsAnUnpinnedCommentAndClearsItsOrphanMark"]	300
 ["TestASettlementStampsASizedTaskWhoseIDIsRepeated"]	300
 ["TestASettlementStartingAsASettlementRoomRetiresTakesUpNoRoomTheCloseTakesAway"]	300
 ["TestASettlementThatAbandonsAfterWritingItsVersionReleasesWhatItRemembered"]	300
@@ -693,7 +695,6 @@
 ["TestAnUploadsReadBackTreeGoesWhenItsRequestEnds"]	300
 ["TestAnUploadsRebuildRefusesWhereARoomMayBeOpen"]	300
 ["TestAnchorReadsReturnTheRowsMainsStatementsDo"]	300
-["TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner"]	300
 ["TestAppendFailureClosesDocumentConnectionAndReloadsRoom"]	300
 ["TestAppendGateReadAfterAQueuedRebuildHoldsNothingOfTheRoom"]	300
 ["TestApplyOperationDeleteOfABulletWithOtherContentNamesTheItemBlock"]	300
@@ -807,14 +808,6 @@
 ["TestAttributesTheEditorDerivesSettleWithoutAVersion"]	300
 ["TestAwarenessClientsThatLeaveFreeTheRoomsBoundAtOnce"]	300
 ["TestAwarenessSetOnOneProcessReachesAReaderOnTheOther"]	300
-["TestBackfillAnchorBlocksPinsResolvableLegacyRowsOnce"]	300
-["TestBackfillDoesNotBypassClosedIssueForConcurrentApplyOps"]	300
-["TestBackfillLeavesOutADeletedDocument"]	300
-["TestBackfillReportsADocumentDeletedAfterTheListAsSkipped"]	300
-["TestBackfillReportsDocumentPersistenceFailure"]	300
-["TestBackfillReportsStoppingDocumentAsSkipped"]	300
-["TestBackfillStampsClosedIssueDocument"]	300
-["TestBackfillStoresNothingForAStampTheDocumentNoLongerNeeds"]	300
 ["TestBlockAnchorNotFoundNamesTheQuoteForm"]	300
 ["TestBlockIndexDoesNotRereadALiveAheadDocumentUntilItMoves"]	300
 ["TestBlockIndexIndexesAClosedDocumentWhoseLiveTextEqualsItsVersion"]	300
@@ -1205,8 +1198,6 @@
 ["TestStampingBlockIDsChangesNoDocumentToken"]	300
 ["TestStoredHistoryIsNeverTorn"]	300
 ["TestStoredOrderAcceptWithABrowserEditBetweenItsOperations"]	300
-["TestStoredOrderBackfillDoesNotStoreTheRoomsCommittedEditTwice"]	300
-["TestStoredOrderBackfillStampOverAnUnstoredEdit"]	300
 ["TestStoredOrderChecker"]	300
 ["TestStoredOrderComparesParkedContent"]	300
 ["TestStoredOrderEditAfterTheForkReadIntoADeletedParagraph"]	300
@@ -1221,7 +1212,9 @@
 ["TestStoredOrderReplayMatchesFullPrefixReplay"]	300
 ["TestStoredOrderReplayWithOverlappingParkedUpdates"]	300
 ["TestStoredOrderReusesThePrefixBeforeParkedRows"]	300
+["TestStoredOrderSettlementDoesNotStoreTheRoomsCommittedEditTwice"]	300
 ["TestStoredOrderSettlementOverAnUnstoredEdit"]	300
+["TestStoredOrderSettlementStampOverAnUnstoredEdit"]	300
 ["TestStoredOrderSnapshotOverAnUnstoredEdit"]	300
 ["TestStoredOrderSoak"]	300
 ["TestStoredOrderTwoBrowsersOutOfOrder"]	300
@@ -1257,7 +1250,6 @@
 ["TestTheBackfillsStaleMarkLeavesARetiredDocumentUnmarked"]	300
 ["TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent"]	300
 ["TestTheBlockAndTheLinkThePreviousReleaseDroppedAreGoneAfterTheBackfill"]	300
-["TestTheBlockIDBackfillWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom"]	300
 ["TestTheBlockIDsAVersionMintsAreNamedFromItsStoredBytes"]	300
 ["TestTheBlockIndexArmsWaitForTheDocumentsOwnerLockHoldingNoTransactionID"]	300
 ["TestTheBlockIndexIndexesItemsAnOlderBuildWrote"]	300

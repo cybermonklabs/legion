@@ -338,6 +338,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		Dispatch:               credential,
 		ListenerBroker:         cfg.ListenerPresentsBrokerToken(),
 		NATSURLs:               cfg.NatsURLs,
+		NativeNATSURLs:         cfg.NativeNatsURLs,
 		Tools:                  workerImageTools,
 		Pod:                    sandbox.Pod(k.Pod),
 		RoleConfigFiles:        cfg.RoleConfigFiles,

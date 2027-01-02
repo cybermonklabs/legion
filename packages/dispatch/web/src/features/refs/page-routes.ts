@@ -13,7 +13,7 @@ import {
   CREDENTIALS_PATH,
   INBOX_PATH,
   MACHINE_LOGIN_PATH,
-} from "../../app-route-paths";
+} from "../../lib/app-route-paths";
 import { issueProject } from "../../lib/issue-key";
 import { addressPath } from "../../lib/page-address";
 import type { BlockTarget } from "./block-reference";

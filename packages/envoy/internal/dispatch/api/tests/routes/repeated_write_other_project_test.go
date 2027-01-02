@@ -746,12 +746,12 @@ func TestARepeatedIssueWriteNamesNoHiddenBlockerThatAFreshReadLeavesOut(t *testi
 	var writes []write
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		writes = append(writes, write{name: "an issue on " + version, path: version + "/issues", body: blocked("Blocked work on " + version), status: http.StatusCreated})
-		issue := apitest.CreatedIssue(t, "an issue whose status is written",
-			apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues", blocked("Blocked status on "+version), apitest.BrokerTestPerson)).Key
-		writes = append(writes, write{name: "a status write on " + version, path: version + "/issues/" + issue + "/status-writes", issue: issue, body: map[string]any{
-			"status": "todo", "expected_sequence": apitest.ReadMarkedIssueState(t, rig.Database, issue).LastSeq, "write_id": uuid.NewString(),
-		}, status: http.StatusOK})
 	}
+	statusIssue := apitest.CreatedIssue(t, "an issue whose status is written",
+		apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues", blocked("Blocked status on /api/v2"), apitest.BrokerTestPerson)).Key
+	writes = append(writes, write{name: "a status write on /api/v2", path: "/api/v2/issues/" + statusIssue + "/status-writes", issue: statusIssue, body: map[string]any{
+		"status": "todo", "expected_sequence": apitest.ReadMarkedIssueState(t, rig.Database, statusIssue).LastSeq, "write_id": uuid.NewString(),
+	}, status: http.StatusOK})
 	for _, write := range writes {
 		t.Run(write.name, func(t *testing.T) {
 			key := uuid.NewString()

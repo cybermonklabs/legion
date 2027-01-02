@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import type { Commits } from "../../__tests__/commits";
 import { api } from "../../api/client";
+import { INBOX_WAITING_ON_ANYONE, INBOX_WAITING_ON_ME } from "../../api/inbox-one-read";
 import { inboxKey, inboxQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { InboxRow, Issue, IssueDetails, MyRepliesResponse, MyReplyRow } from "../../api/types";
@@ -26,7 +27,6 @@ import {
 import { Inbox } from "./Inbox";
 import { issueAsk, mockCommentThreadReads } from "./inbox-fixture";
 import { type InboxRoute, parseInboxSearch } from "./inbox-route";
-import { INBOX_WAITING_ON_ANYONE, INBOX_WAITING_ON_ME } from "./one-read";
 
 export function seedAsksReadBefore(client: QueryClient, asks: readonly InboxRow[]): void {
   client.setQueryDefaults(inboxKey, { staleTime: Number.POSITIVE_INFINITY });

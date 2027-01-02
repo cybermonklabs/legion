@@ -36,6 +36,7 @@ const hiddenTourWord = "Zanzibar"
 
 var leftOut = []string{
 	"GET /api/v2/events/pages",
+	"GET /api/internal/agents/{session_id}/task",
 	"PUT /api/v2/going-runs/{id}/plan-review",
 	"PUT /api/v2/going-runs/{id}/reversal",
 	"GET /api/v2/agents/{session_id}/artifacts",
@@ -354,6 +355,7 @@ var tellsNoReader = []string{
 
 var refusesEveryDaemon = []string{
 	"GET /api/v2/access/projects/{key}/repositories",
+	"GET /api/v2/agents/{session_id}/check-ins",
 	"GET /api/v2/agents/{session_id}/unsubscribe-requests",
 	"GET /api/v2/issues/{key}/runs/{run}/launches/{number}",
 	"GET /api/v2/issues: a later page by its page_token",

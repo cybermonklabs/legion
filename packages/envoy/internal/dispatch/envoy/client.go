@@ -94,7 +94,7 @@ func unavailableStatus(code int, err error) error {
 // A session or role resolution lookup that times out sends no message.
 var ErrReceiptTimeout = errors.New("envoy listener did not answer the send in time")
 
-// ErrSendLimit reports a send whose deadline passed before its next HTTP request started.
+// ErrSendLimit reports a send whose limit passed before its next HTTP request started.
 var ErrSendLimit = errors.New("envoy listener send limit passed before the request started")
 
 // ErrNotFound reports that the listener has no record of the requested session.
@@ -246,6 +246,8 @@ const (
 // listenerwire.SessionInfo for a registry read or the list (sessionOf) and listenerwire.RoleHolder
 // for a role lookup (Role), and keeps what Dispatch uses of them. Its JSON names are Dispatch's:
 // its route roster stores the rows (api/core/issue_route_status.go) and GET /api/v1/agents answers them.
+// HolderEpoch is the epoch of the role's claim in an answer of Role, 0 where that answer told none, and no part
+// of the JSON.
 type Session struct {
 	SessionID    string                  `json:"session_id"`
 	Title        string                  `json:"title"`
@@ -259,6 +261,7 @@ type Session struct {
 	LastSeen     int64                   `json:"last_seen"`
 	State        string                  `json:"state"`
 	FromRecord   bool                    `json:"from_record,omitempty"`
+	HolderEpoch  uint64                  `json:"-"`
 }
 
 func (s *Session) normalize(sessionID string) {
@@ -913,6 +916,7 @@ func (c *Client) Role(ctx context.Context, role string) (Session, error) {
 		Roles:        []string{role},
 		Capabilities: answer.Capabilities,
 		State:        string(answer.HolderState),
+		HolderEpoch:  answer.HolderEpoch,
 	}
 	if answer.LastSeen != nil {
 		holder.LastSeen = *answer.LastSeen
@@ -929,6 +933,7 @@ func (c *Client) lapsedRoleHolder(ctx context.Context, answer *listenerclient.Re
 	if refusal.Holder != "" && refusal.HolderState == StateUnresponsive {
 		holder, err := c.Session(ctx, refusal.Holder)
 		if err == nil {
+			holder.HolderEpoch = refusal.HolderEpoch
 			return holder, nil
 		}
 		if !errors.Is(err, ErrNotFound) {

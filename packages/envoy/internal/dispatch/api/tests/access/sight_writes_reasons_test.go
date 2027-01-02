@@ -49,7 +49,6 @@ var sightWriteReasons = map[string]string{
 	"DELETE /api/v2/comments/{id}/followers/{session_id}":                    "who follows the thing that the call names: the call's own session",
 	"PUT /api/v1/comments/{id}/followers/{session_id}":                       "who follows the thing that the call names: the call's own session",
 	"PUT /api/v2/comments/{id}/followers/{session_id}":                       "who follows the thing that the call names: the call's own session",
-	"POST /api/v1/deploys":                                                   "the deploy that the call wrote",
 	"POST /api/v2/deploys":                                                   "the deploy that the call wrote",
 	"POST /api/v2/going-requests":                                            "the caller's own words to the command bar; no model answers in this test",
 	"PUT /api/v2/going-requests/{id}/cancellation":                           "the id of the caller's own question and when they withdrew it",
@@ -95,7 +94,6 @@ var sightWriteReasons = map[string]string{
 	"PUT /api/v2/issues/{key}/steps/{id}/commit-set":                         "every caller is refused here: the project's proven daemon alone writes it",
 	"DELETE /api/v2/issues/{key}/subscribers/{session_id}":                   "whether the session that the call names stopped following",
 	"DELETE /api/v2/machine-logins/{id}":                                     "the secrets broker's answer to the caller's own name, relayed as it comes; TestSignInRoutesNameTheCallerNeverTheBrowser holds that name",
-	"POST /api/v1/machine-logins/{id}/revoke":                                "the secrets broker's answer to the caller's own name, relayed as it comes; TestSignInRoutesNameTheCallerNeverTheBrowser holds that name",
 	"POST /api/v2/markdown-file-round-trips":                                 "the text that the call sent, in another form",
 	"POST /api/v2/markdown-round-trips":                                      "the text that the call sent, in another form",
 	"POST /api/v1/markdown/file-round-trip":                                  "the text that the call sent, in another form",
@@ -166,7 +164,6 @@ var sightWriteReasons = map[string]string{
 	"POST /api/v2/session-moves":                                             "the move or the report of the caller's own session",
 	"DELETE /api/v2/settings/new-issue":                                      "the setting that the call wrote; the session in it is the one that the call names",
 	"PUT /api/v2/settings/new-issue":                                         "the setting that the call wrote; the session in it is the one that the call names",
-	"POST /api/v1/signins/{id}/revoke":                                       "the secrets broker's answer to the caller's own name, relayed as it comes; TestSignInRoutesNameTheCallerNeverTheBrowser holds that name",
 }
 
 var sightRefusedSteps = map[string]string{
@@ -174,10 +171,12 @@ var sightRefusedSteps = map[string]string{
 	"POST /api/v1/issues/{key}/comments a comment on a hidden document":                              "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",
 	"POST /api/v1/issues/{key}/comments a remark on a hidden question":                               "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",
 	"POST /api/v1/issues/{key}/comments a reply to a hidden comment":                                 "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",
+	"POST /api/v1/issues/{key}/lenses a lens on a hidden issue's spec":                               "refused to every caller, since a lens stands under the issue of its node; it has to be refused as one on an address that nobody holds is",
 	"POST /api/v1/issues/{key}/messages a reply to a hidden message":                                 "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",
 	"POST /api/v2/issues/{key}/comments a comment on a hidden document":                              "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",
 	"POST /api/v2/issues/{key}/comments a remark on a hidden question":                               "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",
 	"POST /api/v2/issues/{key}/comments a reply to a hidden comment":                                 "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",
+	"POST /api/v2/issues/{key}/lenses a lens on a hidden issue's spec":                               "refused to every caller, since a lens stands under the issue of its node; it has to be refused as one on an address that nobody holds is",
 	"POST /api/v2/issues/{key}/messages a reply to a hidden message":                                 "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",
 }
 
@@ -253,7 +252,6 @@ var sightWriteParts = map[string]int{
 	"POST /api/v2/definitions":                                               2,
 	"POST /api/v1/delivery-rank":                                             12,
 	"POST /api/v2/delivery-rank":                                             12,
-	"POST /api/v1/deploys":                                                   3,
 	"POST /api/v2/deploys":                                                   3,
 	"POST /api/v2/going-requests":                                            12,
 	"PUT /api/v2/going-requests/{id}/cancellation":                           12,
@@ -322,7 +320,6 @@ var sightWriteParts = map[string]int{
 	"PUT /api/v2/issues/{key}/steps/{id}/commit-set":                         3,
 	"DELETE /api/v2/issues/{key}/subscribers/{session_id}":                   3,
 	"DELETE /api/v2/machine-logins/{id}":                                     12,
-	"POST /api/v1/machine-logins/{id}/revoke":                                12,
 	"POST /api/v2/markdown-file-round-trips":                                 12,
 	"POST /api/v2/markdown-round-trips":                                      12,
 	"POST /api/v1/markdown/file-round-trip":                                  12,
@@ -335,7 +332,6 @@ var sightWriteParts = map[string]int{
 	"PATCH /api/v1/me/agent-tokens/{id}":                                     12,
 	"PATCH /api/v2/me/agent-tokens/{id}":                                     12,
 	"PUT /api/v1/me/agents/{session_id}/state":                               2,
-	"POST /api/v2/me/capability-checks":                                      12,
 	"PUT /api/v1/me/documents/{id}/read":                                     2,
 	"DELETE /api/v2/me/github-account":                                       12,
 	"POST /api/v1/me/inbox/dismiss":                                          2,
@@ -406,7 +402,6 @@ var sightWriteParts = map[string]int{
 	"POST /api/v2/session-moves":                                             12,
 	"DELETE /api/v2/settings/new-issue":                                      3,
 	"PUT /api/v2/settings/new-issue":                                         3,
-	"POST /api/v1/signins/{id}/revoke":                                       12,
 }
 
 var sightUnsentWrites = map[string]string{
@@ -427,7 +422,6 @@ var sightUnsentWrites = map[string]string{
 	"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}":                                                          "the project's daemon or the run's own worker alone, each proven by its credential; every person and every other session is refused",
 	"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}":                                                             "the project's daemon or the run's own worker alone, each proven by its credential; every person and every other session is refused",
 	"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution":                                                   "the project's daemon or the run's own worker alone, each proven by its credential; every person and every other session is refused",
-	"POST /api/v2/issues/{key}/runs/{run}/launches/{number}/task-text":                                                  "the project's daemon or the run's own worker alone, each proven by its credential; every person and every other session is refused",
 	"PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}":                                                 "the project's daemon or the run's own worker alone, each proven by its credential; every person and every other session is refused",
 	"PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}":                                                      "the project's daemon or the run's own worker alone, each proven by its credential; every person and every other session is refused",
 	"PUT /api/v2/issues/{key}/runs/{run}/reports":                                                                       "the project's daemon or the run's own worker alone, each proven by its credential; every person and every other session is refused",

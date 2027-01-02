@@ -3,8 +3,8 @@ import { writeFile } from "node:fs/promises";
 import { DISPATCH_WEB_READ_HEADER } from "@legion/contracts/dispatch-api-limits";
 
 import { BACKGROUND_REFILL_MS } from "../web/src/api/background-budget";
+import { CREDENTIAL_POLL_INTERVAL_MS } from "../web/src/api/credential-pending";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
-import { CREDENTIAL_POLL_INTERVAL_MS } from "../web/src/features/credentials/pending";
 import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
 import { plannerSession, setLiveSessions } from "./agents";
 import {

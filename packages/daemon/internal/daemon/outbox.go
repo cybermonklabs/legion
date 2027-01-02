@@ -78,6 +78,7 @@ type outbox struct {
 	readRunReport         func(context.Context, string, record.RunReportRead) error
 	readAffectedIssue     func(context.Context, string) error
 	wakeFoldTasks         func(string)
+	checkAutomaticClose   func(context.Context, dispatch.Issue) (held, recheck bool, err error)
 	requestRoster         func()
 	releaseOutsideForTeam func(context.Context, record.OutboxRow, bool) error
 	prepareReport         func(supervise.Claim)
@@ -494,6 +495,7 @@ func (r *outbox) endsLeftover(ctx context.Context, row record.OutboxRow, cause e
 }
 
 func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *finishedWith) error {
+	keepsOtherCloses := finished != nil && (finished.closeHeld || finished.recheckClose)
 	if r.failFinish != nil {
 		if err := r.failFinish(row); err != nil {
 			return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
@@ -511,7 +513,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 			}
 			return err
 		}
-		if row.Kind == record.OutboxKindDispatchStatus {
+		if row.Kind == record.OutboxKindDispatchStatus && !keepsOtherCloses {
 			if err := r.records.DropCloseRequestsBeside(ctx, tx, row); err != nil {
 				return err
 			}
@@ -522,7 +524,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 		if err := r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 			return err
 		}
-		if finished != nil {
+		if finished != nil && !keepsOtherCloses {
 			if _, err := r.records.EnqueueUnder(ctx, tx, row.ID, finished.successor); err != nil {
 				return err
 			}
@@ -530,6 +532,9 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 		return r.expediteNextRoleMessage(ctx, tx, row)
 	}); err != nil {
 		return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
+	}
+	if finished != nil && finished.recheckClose && r.wakeFoldTasks != nil {
+		r.wakeFoldTasks(row.Issue)
 	}
 	return nil
 }
@@ -1324,10 +1329,18 @@ func closeRequestID(project string, row record.OutboxRow, revision int64) string
 const closedOutcome = "closed"
 
 type finishedWith struct {
-	successor record.OutboxRow
+	successor    record.OutboxRow
+	closeHeld    bool
+	recheckClose bool
 }
 
 func (f *finishedWith) Error() string {
+	if f.recheckClose {
+		return "the close row's run is done, and its issue needs a new read"
+	}
+	if f.closeHeld {
+		return "the automatic close waits for the reopened root's architect"
+	}
 	return fmt.Sprintf("the row's run is done, and its finish queues a %s row under its id", f.successor.Kind)
 }
 
@@ -1335,15 +1348,17 @@ func (r *outbox) requestVerifiedClose(ctx context.Context, row record.OutboxRow,
 	if r.requestClose == nil {
 		return errors.New("the close request executor has no Dispatch close route")
 	}
-	stands, err := closeStands(ctx, r, row, payload)
-	if err != nil {
-		return err
-	}
-	asks := stands && !payload.OnlyLooks()
+	asks := !payload.OnlyLooks()
 	for range statusWriteReads {
 		issue, err := r.dispatch.IssueRow(ctx, row.Issue)
 		if err != nil {
 			return fmt.Errorf("read Dispatch issue %s before its close request: %w", row.Issue, err)
+		}
+		if asks {
+			asks, err = closeStands(ctx, r, row, payload)
+			if err != nil {
+				return err
+			}
 		}
 		closed, err := r.closedByRow(ctx, row)
 		if err != nil {
@@ -1353,6 +1368,15 @@ func (r *outbox) requestVerifiedClose(ctx context.Context, row record.OutboxRow,
 			r.log.Info("outbox close request asked Dispatch nothing; its reason is posted only where this row had closed the issue",
 				"row", row.ID, "issue", row.Issue, "revision", issue.LastSeq, "status", issue.Status, "closed_by_this_row", closed)
 			return r.closeTaken(row, payload, closed)
+		}
+		if payload.Reason == "" && issue.HandedOver && issue.Parent == nil && r.checkAutomaticClose != nil {
+			held, recheck, err := r.checkAutomaticClose(ctx, issue)
+			if err != nil {
+				return err
+			}
+			if held || recheck {
+				return &finishedWith{closeHeld: held, recheckClose: recheck}
+			}
 		}
 		request := dispatch.CloseRequest{RequestID: closeRequestID(r.dispatchProject, row, issue.LastSeq), ExpectedRevision: issue.LastSeq}
 		answer, err := r.requestClose(ctx, row.Issue, request)

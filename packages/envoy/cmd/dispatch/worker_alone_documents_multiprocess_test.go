@@ -22,14 +22,8 @@ func (r *workerAloneRig) seedKeywordFill() {
 	writeKeywordFillComments(r.t, r.db, 2)
 }
 
-func (r *workerAloneRig) seedStoredDocument() {
-	r.exec(`
-		with document as (
-			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-			values ('ACME-1', 'ACME', 'stored-document', 'stored-document.md', 'doc', false, ` + workerAloneActor + `)
-			returning id
-		)
-		insert into artifact_versions (artifact_id, number, markdown) select id, 1, 'The stored document.' from document`)
+func (r *workerAloneRig) seedDeliveryState() {
+	r.exec(`update event_delivery_rollout set seeded = false`)
 }
 
 func (r *workerAloneRig) checkTableSizes() {

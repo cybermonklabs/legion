@@ -52,7 +52,6 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_refusals.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_webhook_redelivery.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_private_projects.>"}
-      {"accounts": ["CLIENTS"], "service": "$KV.envoy_privacy_answer.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_session_consumers.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_consumer_repairs.>"}
       {"accounts": ["CLIENTS", "CATCHUP_STORE"], "service": "$KV.envoy_presence.>"}
@@ -254,7 +253,6 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_refusals.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_webhook_redelivery.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_private_projects.>"}}
-      {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_privacy_answer.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_session_consumers.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_consumer_repairs.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_presence.>"}}

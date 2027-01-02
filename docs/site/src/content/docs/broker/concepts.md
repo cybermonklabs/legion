@@ -214,7 +214,7 @@ No live-pod lookup, guessed account or issuer, or session-name claim fills that 
 ### Read-only trades
 
 A platform-identity trade may also ask for the OAuth scope `read` (`scope=read`), but for the trade
-of a job, a result or a deploy entry, of the actor-pilot account, for the approve placeholder and with `approve=true` or
+of a job, a result or a deploy entry, for the approve placeholder and with `approve=true` or
 `launcher_credential=true`.
 A trade of a Dispatch sign-in's token may not, since that token keeps the scopes its person approved.
 Registered-session delegation accepts no `scope` field.
@@ -500,7 +500,7 @@ and a pod.
 | `key-dir` | The `key.pem` and `enrollment` a launcher put in the key directory (`AGENT_SECRETS_KEY_DIR`, else `$XDG_RUNTIME_DIR/agent-secrets`): a box or a pod. | No `key.pem` there, and no `enrollment.pending` younger than 160 seconds, and, in a directory `AGENT_SECRETS_KEY_DIR` names, no other entry of a launcher's name, whatever it is, a link to nothing among them: no stale `enrollment.pending`, no `enrollment.error`, no `enrollment`, no `enrollment.wait` and no `key.pem` that cannot be read. A named directory that does not exist is skipped too. | A `key.pem` that does not parse, no `enrollment` beside it (with the launcher's `enrollment.error` when it left one), a launcher still enrolling (a fresh `enrollment.pending` and no `key.pem` after `AGENT_SECRETS_ENROLL_WAIT`), or a launcher's enrollment that did not finish (no `key.pem`, and a stale `enrollment.pending`, an `enrollment.error` or an `enrollment` in a directory `AGENT_SECRETS_KEY_DIR` names), or a directory `AGENT_SECRETS_KEY_DIR` names that cannot be looked in, such as a path that is a regular file. |
 | `sign-in` | A person's `agent-secrets login` on this machine (`AGENT_SECRETS_SIGNIN_DIR`, else `$XDG_STATE_HOME/agent-secrets/signins`). | Nobody has signed in on this machine. Or this machine cannot renew the sign-in (no sign-in client, or another client than the person signed in with) and it holds no live enrollment: none in its record, or one the broker answers not live to a read signed with the sign-in's key, made only for such a sign-in. The command then says so on stderr, in one line ending `; using the <source> source` where a later source serves, or `; tried the <source> source next` before that source's own refusal. `renew` never passes a sign-in over: without `--sign-in` or `--pod-token-file` it sends no renewal for a person's sign-in and exits 1, since only `renew --sign-in` renews a sign-in; where the sign-in's record names no enrollment, it registers one first. | Several people signed in and `AGENT_SECRETS_PERSON` names none of them, a record that does not parse, or a broker that refuses the sign-in or the read of its enrollment. |
 | `helper` | `agent-secrets-helper`, for a caller inside a session `agent-secrets register` registered. The command asks the helper first, so a process that only inherited the socket goes on. | No socket file where no helper is expected (`AGENT_SECRETS_HELPER_SOCK` unset and no helper unit installed), or the helper answers `NOT_A_SESSION`. | A stopped helper: no socket file where `AGENT_SECRETS_HELPER_SOCK` names one or the helper's unit is installed (a clean stop removes the socket). A socket that does not answer, `NO_CREDENTIAL` (the machine is not logged in), or any other refusal. |
-| `machine` | The machine's own cloud identity, found with no setting (below), whose session the **machine cache** keeps: `$XDG_STATE_HOME/agent-secrets/machine` (`~/.local/state/agent-secrets/machine`), a 0700 directory holding `key.pem` and `enrollment`, each 0600. A cached session signs with no network call. | No cached session, and no identity found: no `external_account` credential, no metadata server, or a broker that names no exchange audience. | A cached session that does not parse, a credentials file that does not parse, an `AGENT_SECRETS_MACHINE_IDENTITY` missing one of its variables or set to `kubernetes` or `github-actions`, a plain-http broker off loopback, a Google audience other than the one the machine first read, or any refusal of the broker's exchange. |
+| `machine` | The machine's own cloud identity, found with no setting (below), whose session the **machine cache** keeps: `$XDG_STATE_HOME/agent-secrets/machine` (`~/.local/state/agent-secrets/machine`), a 0700 directory holding `key.pem` and `enrollment`, each 0600. A cached session signs with no network call. | No cached session, and no identity found: no `external_account` credential, no metadata server, or a broker that names no exchange audience. | A cached session that does not parse, a credentials file that does not parse, an `AGENT_SECRETS_MACHINE_IDENTITY` missing one of its variables or set to `kubernetes`, `oidc` or `github-actions`, a plain-http broker off loopback, a Google audience other than the one the machine first read, or any refusal of the broker's exchange. |
 
 A source that is present but broken, and any other refusal of the broker's, stop the command with
 that error: the command never acts under the next identity in its place. With no source, one refusal
@@ -543,8 +543,8 @@ Which kind it is decides the token that mints the account's identity token with 
   `roles/iam.workloadIdentityUser` carries, and the account needs no role on itself.
 
 `AGENT_SECRETS_MACHINE_IDENTITY` still names the one identity to trade (`metadata` or `pool`,
-with its own variables; `kubernetes` and `github-actions` are refused, exit 2, before anything is
-traded), and then
+with its own variables; `kubernetes`, `oidc` and `github-actions` are refused, exit 2, before
+anything is traded), and then
 nothing is detected. Because the cache sits below
 the sign-in, a person who runs `agent-secrets login` acts as themselves from their next command
 on, while the machine's session stays for every process no person signed in for. A machine
@@ -2238,8 +2238,9 @@ paired with the enrolling pod's (below), a Dispatch sign-in of the enrolling per
 (`consented:<login>:<credential>`, which the person's own principal takes), or a
 `BROKER_SESSION_HANDOVERS` entry hands it to the enrolling person (below). The enrollment is
 refused `SESSION_HELD`, naming the session and the holder's kind alone (another person, a person's
-Dispatch sign-in, a machine's own Google identity, a Kubernetes service account's pods, a GitHub
-Actions workflow, or the configuration), and writes nothing (`enroll.go`, `bindSessionName`). Its
+Dispatch sign-in, a machine's own Google identity, a Kubernetes service account's pods, the
+instances of an OIDC issuer's workload account, a GitHub Actions workflow, or the configuration),
+and writes nothing (`enroll.go`, `bindSessionName`). Its
 `broker: answer refused` line names the holder for the operator.
 A token exchange under that name is also refused, unless its entry fixes the name, an account
 pair or declared handover admits it, it proves the key the holder enrolled under the name, the
@@ -2248,8 +2249,9 @@ sign-in admitted under its machine account's name (below).
 Without such a take, the name stays its principal's for 90 days past the last lease or token under it
 (`packages/envoy/internal/cipher/oauthstore/session_bindings.go`, `ErrSessionHeld` and `SessionRetention`).
 The refusal of a token exchange names the holder by its kind alone (the configuration, another
-person, a machine's own Google identity, a Kubernetes service account's pods, a GitHub Actions
-workflow), names the person only where the holder is the trading person's own other identity,
+person, a machine's own Google identity, a Kubernetes service account's pods, the instances of an
+OIDC issuer's workload account, a GitHub Actions workflow), names the person only where the holder
+is the trading person's own other identity,
 and says what to do; it never names another person, an account or a credential id
 (`packages/envoy/internal/cipher/oauth/exchange.go`, `heldNameHint`).
 A pod's name is held under its service account alone, though, so a pod another daemon enrolled
@@ -2894,7 +2896,7 @@ allowed request on the pod, and again on that pod after the broker's policy vers
 the token it holds into every later allowed request while the grant lives; it never releases the
 token. The broker logs each such token's SHA-256 and the thumbprint of the key it is bound to
 (`broker: minted a grant's token`), one line per token it mints, never the token.
-Dispatch admits that token on the approve routes in both API versions and on caller-introspection routes, currently `POST /api/v2/me/capability-checks`, `GET /api/v2/openapi` and `GET /api/v2/me/invocations/{id}`.
+Dispatch admits that token on the approve routes in both API versions and on caller-introspection routes, currently `GET /api/v2/openapi` and `GET /api/v2/me/invocations/{id}`.
 Among asks it may answer only approval requests.
 Every other route refuses it with `403 APPROVE_ONLY_TOKEN` before it runs, including the mint and change of a personal token.
 The block's `allow` list narrows what reaches Dispatch by method and path prefix alone (`POST

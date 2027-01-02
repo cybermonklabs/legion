@@ -75,6 +75,17 @@ func lostStagingRunner(job RunJob) bool {
 	return cievidence.Conclusion(job.Conclusion).IsExactFailure() && (job.Steps == 0 || job.FailedSteps == 0)
 }
 
+// noResultRun reports a run conclusion that tested nothing (spec R5): GitHub ended the run
+// cancelled, stale or startup_failure. It blames no member, and the staging tests the same commit
+// again, as after an outside cancel.
+func noResultRun(conclusion string) bool {
+	switch cievidence.Conclusion(conclusion) {
+	case cievidence.ConclusionCancelled, cievidence.ConclusionStale, cievidence.ConclusionStartupFailure:
+		return true
+	}
+	return false
+}
+
 var stagingSetupSteps = [...]string{
 	"Set up job",
 	"Initialize containers",

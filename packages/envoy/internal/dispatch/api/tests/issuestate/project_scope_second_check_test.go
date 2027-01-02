@@ -151,7 +151,6 @@ func TestAProjectThatTurnsPrivateBeforeAWorkflowRoutesOwnCheckAnswersItsDeclared
 		"PUT /api/v2/issues/{key}/state",
 		"GET /api/v2/issues/{key}/runs/{run}/launches/{number}",
 		"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution",
-		"POST /api/v2/issues/{key}/runs/{run}/launches/{number}/task-text",
 		"POST /api/v2/issues/{key}/tasks/{task}/take",
 		"POST /api/v2/issues/{key}/tasks/{task}/release/open",
 		"POST /api/v2/issues/{key}/tasks/{task}/release/close",

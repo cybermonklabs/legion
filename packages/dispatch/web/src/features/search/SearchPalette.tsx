@@ -3,6 +3,7 @@ import {
   SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
+  searchWordsLeftOutNotice,
 } from "@legion/contracts/dispatch-api-constants";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { Badge, Field, Input, Kbd, Listbox, ListboxGroup, ListboxRow } from "@legion/design/ui";
@@ -489,6 +490,7 @@ function PaletteDialog({
   const narrowing = useSearchNarrowing({ filters, onFilters: setFilters, projects });
   const results = search.data?.items ?? emptyResults;
   const broadened = search.data?.query?.broadened === true;
+  const wordsLeftOut = search.data?.query?.words_left_out ?? 0;
   const operators = broadened ? [] : searchOperators(search.data?.query?.operators);
   const degraded = search.data?.degraded;
   const groups = groupResults(results);
@@ -921,6 +923,15 @@ function PaletteDialog({
               role="status"
             >
               {SEARCH_BROADENED_NOTICE}
+            </p>
+          ) : null}
+          {wordsLeftOut > 0 ? (
+            <p
+              className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
+              data-testid="search-words-left-out"
+              role="status"
+            >
+              {searchWordsLeftOutNotice(wordsLeftOut)}
             </p>
           ) : null}
           <div

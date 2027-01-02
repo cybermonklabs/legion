@@ -51,12 +51,15 @@ type ReferenceChangesPayload struct {
 // is named by its node id (`<document ref_key>#<block id>`, the id its graph read reports), by Ref,
 // its reference as refs.BlockRef spells it, and by ArtifactID, its document's uuid, whose panel
 // lists the edges at its blocks; a write names one whose inbound edges, or whose text, it moved.
+// Project is the project of an ask on a document, which neither its ids nor an address of it shows:
+// it is nil for every other entry, and for an ask on a document that no project holds.
 type ChangedReference struct {
 	Kind       string  `json:"kind"`
 	ID         string  `json:"id"`
 	IssueKey   *string `json:"issue_key,omitempty"`
 	ArtifactID *string `json:"artifact_id,omitempty"`
 	Ref        string  `json:"ref,omitempty"`
+	Project    *string `json:"project,omitempty"`
 }
 
 // ReferenceLink is one node at the other end of a link of an issue's references read: the node as

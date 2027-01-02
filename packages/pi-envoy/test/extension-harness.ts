@@ -136,6 +136,7 @@ const configVariables = [
   "XDG_CONFIG_HOME",
   "ENVOY_TOKEN",
   "ENVOY_TOKEN_FILE",
+  "ENVOY_NATIVE_NATS_URL",
   "NATS_NKEY_SEED",
   "NATS_NKEY_SEED_FILE",
   "NATS_AUTH",

@@ -135,9 +135,12 @@ func kindsOf(migrations []pgmigrate.Migration, varying map[column][]key) (map[co
 	if err != nil {
 		return nil, nil, []error{fmt.Errorf("read the sources of the varying columns: %w", err)}
 	}
-	versionOf := make(map[string]int, len(migrations))
+	writtenAt := make(map[string][]int, len(migrations))
 	for _, migration := range migrations {
-		versionOf[migration.Name] = migration.Version
+		writtenAt[migration.Name] = []int{migration.Version}
+		if migration.Baseline != nil {
+			writtenAt[migration.Name] = coveredVersions(migration)
+		}
 	}
 	found := map[column]varyingKind{}
 	var records []string
@@ -154,7 +157,7 @@ func kindsOf(migrations []pgmigrate.Migration, varying map[column][]key) (map[co
 		}
 		var versions []int
 		for _, source := range written {
-			versions = append(versions, versionOf[source.File])
+			versions = append(versions, writtenAt[source.File]...)
 		}
 		slices.Sort(versions)
 		found[c] = varyingKind{kind: k, versions: slices.Compact(versions)}
@@ -286,6 +289,17 @@ var guards = []guard{
 var dumpedBlocks = []guard{
 	{file: "20261228210345_dispatch_reader_task_workflow_columns.up.sql", statements: []string{"do $$"}},
 	{file: "20261229080223_retained_document_revisions.up.sql", statements: []string{"do $legacy$"}},
+}
+
+type declarations struct {
+	guards, dumped []guard
+	retired        []string
+}
+
+var shipped = declarations{guards: guards, dumped: dumpedBlocks}
+
+func (d declarations) all() []guard {
+	return slices.Concat(d.guards, d.dumped)
 }
 
 const (

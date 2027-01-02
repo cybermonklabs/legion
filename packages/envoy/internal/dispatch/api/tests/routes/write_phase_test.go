@@ -443,6 +443,9 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 		})
 		handler = apitest.WithDeadline(t, handler)
 		issueKey, artifactID, commentID := suggest(t, handler)
+		if err := service.SettleDocument(t.Context(), artifactID); err != nil {
+			t.Fatalf("settle the document, as an accept does before its write phase: %v", err)
+		}
 		if _, err := database.Pool.Exec(context.Background(), `
 			insert into events (issue_key, seq, type, actor, payload, notify)
 			select key, last_seq + 1, 'test.seq_taken', '{"kind":"session","id":"seq-taken"}'::jsonb, '{}'::jsonb, false

@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -45,15 +44,6 @@ const (
 	historicalSessionTied   = `exists (select from public.session_owners o where o.session_id = new.id)`
 )
 
-const (
-	historicalSessionCompleteChecked = `create trigger session_history_complete_check before insert or update on public.session_history_complete
-  for each row execute function public.session_history_complete_check();`
-	historicalSessionCompleteActor = `exists (select from public.events e
-          where e.actor ->> 'kind' = 'session' and e.actor ->> 'id' = held.id and e.created_at < held.first_at)`
-	historicalSessionCompleteActing = `exists (select from public.events e where e.actor -> 'act' ->> 'session' = held.id and e.created_at < held.first_at)`
-	historicalSessionCompleteTied   = `exists (select from public.session_owners o where o.session_id = held.id and o.first_at < held.first_at)`
-)
-
 var historicalSessionControls = map[string][]string{
 	"copy":           {historicalSessionCopied, historicalSessionCopied + ` and false`},
 	"existing-copy":  {historicalSessionCopied, historicalSessionCopied + ` and held.first_at = now()`},
@@ -72,11 +62,6 @@ var historicalSessionControls = map[string][]string{
 	"read-reached":   {},
 	"reader-grant":   {},
 	"live-lock":      {},
-	"complete-check": {historicalSessionCompleteChecked, ``},
-	"complete-actor": {historicalSessionCompleteActor, `false`},
-	"complete-act":   {historicalSessionCompleteActing, `false`},
-	"complete-owner": {historicalSessionCompleteTied, `false`},
-	"complete-mark":  {` and not held.seen_before and held.first_at`, ` and held.first_at`},
 }
 
 var historicalSessionControl = flag.String("historical-session-control", "",
@@ -521,46 +506,6 @@ func TestTheRowsOfLiveSessionsHoldUpNoOtherSession(t *testing.T) {
 	wantHistoricalSession(t, database, "held", "- - inside {} new")
 	wantHistoricalSession(t, database, "live", "- - - {} seen before")
 	wantStoredText(t, database, `select string_agg(id, ' ' order by id) from agent_sessions where id <> $1`, "", "held live other")
-}
-
-// TestSessionHistoryIsCompleteOnlyFromAfterALostUse plants rows of before the migration, which nothing has marked: each
-// names one person, though something else of the session is older than the row.
-func TestSessionHistoryIsCompleteOnlyFromAfterALostUse(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name, session, earlier string
-	}{
-		{"an event of the session", "actor", `insert into events (seq, type, actor, payload, notify, created_at)
-			values (0, 'user_state.updated', '{"kind":"session","id":"actor"}', '{}', false, '2020-01-01T00:00:00Z')`},
-		{"an event of a person through the session", "acting", `insert into events (seq, type, actor, payload, notify, created_at)
-			values (0, 'user_state.updated', '{"kind":"user","id":"outside","act":{"session":"acting"}}', '{}', false, '2020-01-01T00:00:00Z')`},
-		{"a tie of the session to a person", "tied", `insert into session_owners (session_id, login, first_at) values ('tied', 'outside', '2020-01-01T00:00:00Z')`},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			database := openBeforeHistoricalSessions(t)
-			changeRow(t, database, `insert into agent_sessions (id, person, first_at) values ($1, 'inside', '2020-03-01T00:00:00Z'), ('unused', 'inside', '2020-03-01T00:00:00Z')`, row.session)
-			changeRow(t, database, row.earlier)
-			applyHistoricalSessions(t, database)
-			complete := func(from string) error {
-				_, err := database.Pool.Exec(t.Context(), `insert into session_history_complete (complete_from) values ($1::timestamptz)
-					on conflict (singleton) do update set complete_from = excluded.complete_from`, from)
-				return err
-			}
-			if err := complete("2020-04-01T00:00:00Z"); err != nil {
-				t.Errorf("a record that is complete from after the row on is refused: %v", err)
-			}
-			for _, from := range []string{"-infinity", "2020-03-01T00:00:00Z"} {
-				if err := complete(from); !ReadSQLState(err).Is(pgerrcode.CheckViolation) || !strings.Contains(err.Error(), "the session '"+row.session+"' names one person") {
-					t.Errorf("a record that is complete from %s on is answered %v, want a refusal that names %s", from, err, row.session)
-				}
-			}
-			changeRow(t, database, `update agent_sessions set seen_before = true where id = $1`, row.session)
-			if err := complete("-infinity"); err != nil {
-				t.Errorf("a record over a session that is marked is refused: %v", err)
-			}
-		})
-	}
 }
 
 func TestTheKeyFillMarksTheRowItMakes(t *testing.T) {

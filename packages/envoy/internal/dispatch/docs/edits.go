@@ -2101,6 +2101,7 @@ type prevalidatedBatch struct {
 	batch     editBatch
 	coverage  *guardCoverage
 	snapshots []tableAnchorSnapshot
+	asRead    []tableAnchorSnapshot
 }
 
 func (p *prevalidatedBatch) serves(start *pmdoc.Node) bool {
@@ -2191,14 +2192,30 @@ func (s *Service) rejectUnindexedTableMarks(ctx context.Context, artifactID, axi
 	return &ErrInvalidOp{Field: "index", Reason: fmt.Sprintf("%s index %d has unindexed anchor marks: %s", axis, index, strings.Join(missing, ", "))}
 }
 
-func checkTableSnapshots(snapshots []tableAnchorSnapshot) operationValidator {
+func tableSnapshotsOf(tree *pmdoc.Node, ops []model.EditOp, working stillWorking) []tableAnchorSnapshot {
+	var snapshots []tableAnchorSnapshot
+	if _, err := runBatch(newBatchTree(tree), ops, func(current *batchTree, op model.EditOp) error {
+		snapshot, _, table, err := tableAnchorCheck(current, op)
+		if table {
+			snapshots = append(snapshots, snapshot)
+		}
+		return err
+	}, blockReadBacks{}, working); err != nil {
+		return nil
+	}
+	return snapshots
+}
+
+func checkTableSnapshots(readings ...[]tableAnchorSnapshot) operationValidator {
 	checked := 0
 	return func(current *batchTree, op model.EditOp) error {
 		snapshot, _, table, err := tableAnchorCheck(current, op)
 		if err != nil || !table {
 			return err
 		}
-		if checked >= len(snapshots) || snapshots[checked].signature != snapshot.signature {
+		if !slices.ContainsFunc(readings, func(snapshots []tableAnchorSnapshot) bool {
+			return checked < len(snapshots) && snapshots[checked].signature == snapshot.signature
+		}) {
 			return &ErrInvalidOp{Field: "index", Reason: "table anchors changed during validation; retry"}
 		}
 		checked++

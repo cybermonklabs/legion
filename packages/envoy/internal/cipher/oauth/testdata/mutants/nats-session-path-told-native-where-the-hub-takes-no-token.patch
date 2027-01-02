@@ -6,7 +6,7 @@
 @@ -62,7 +62,7 @@
  	asked := sessionpath.TokenRequest{
  		Session: claims.Session, Holder: sessionpath.HolderOf(claims.Person, claims.Service),
- 		Programs: programPaths(form), Replaces: replacedSessions(form), Actor: actor,
+ 		Programs: programPaths(form), Replaces: replacedSessions(form),
 -		AwayFromHub: claims.Introspectors != nil && !slices.Contains(claims.Introspectors, introspectorName(p.paths.Hub)),
 +		AwayFromHub: false,
  	}

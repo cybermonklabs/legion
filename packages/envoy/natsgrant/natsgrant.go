@@ -55,7 +55,6 @@ func listenerGrant(machineID string) Permissions {
 	for _, bucket := range bus.ListenerBuckets() {
 		publish = append(publish, KVWrite(bucket)...)
 	}
-	publish = append(publish, KVRead(bus.PrivacyAnswerBucket)...)
 	publish = append(publish, ListenerState(machineID)...)
 	publish = append(publish, Refusals(machineID)...)
 	publish = append(publish, LastSeen()...)
@@ -119,7 +118,8 @@ func Presence() []string {
 // and last the listener's one call to the role service, the read of the successors of a role's holder
 // (native.RoleChainSubject) under its own machine id in the listener's spelling. The reads of the
 // records and the subscription to their own reply addresses (bus.TransferReplyPrefix) are here and
-// not in listenerGrant, since Host is built on that and a host's sessions share Host's user.
+// not in listenerGrant, since Host is built on that and a host's sessions share Host's user, and who
+// sees an address can answer on it. Edge reads the records on its own machine's inbox.
 // ListenerHost, WebhookListener and WebhookListenerHost hold these calls too, and Host and Dispatch
 // hold no call of the successors. Edge narrows the selection writes to the sessions' records, holds no
 // repair-bucket create, and takes out the read of the names.
@@ -136,15 +136,6 @@ func Presence() []string {
 // listener whose own projects differ from its entry has to be refused those replies.
 //
 // No listener reads the Legion task bucket, and this grant holds no subject of it.
-// Listener, the listener variants built on it and Dispatch, whose user the listener beside it
-// connects as, publish session-access requests and subscribe to their replies: Edge on the subject
-// and the address of its own machine, each other one on those that every listener in the cluster
-// shares. Host and session grants reach neither.
-//
-// Each of them but Edge reads the records of moves on addresses under bus.TransferReplyPrefix and the stored privacy
-// answer on addresses under bus.PrivacyAnswerReplyPrefix, and Dispatch writes that answer on them. Edge reads both on its
-// own machine's inbox. Host reads no record of a move, and the privacy answer on the inbox that every host's user sees: a
-// host's sessions share its user, and who sees an address can answer on it.
 //
 // Listener holds the exact $JS.API.STREAM.INFO.ENVOY_CI_COPIES beside the copy GET, and supplies it to ListenerHost and
 // Edge, not to the base shared by Host and Dispatch.
@@ -155,13 +146,12 @@ func Listener(machineID string, storeWords []string) Permissions {
 	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
 	grant.Publish = append(grant.Publish, migrationNames)
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
-	grant.Publish = append(grant.Publish, bus.DispatchSessionAccessSubject)
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
 	grant.Publish = append(grant.Publish, Presence()...)
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
 	grant.Publish = append(grant.Publish, TransferReads()...)
 	grant.Publish = append(grant.Publish, roleCall(native.RoleChainSubject(native.RoleChainCallerListener, bus.ListenerSpelling(machineID)))...)
-	grant.Subscribe = append(grant.Subscribe, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", bus.TransferReplyPrefix+">")
+	grant.Subscribe = append(grant.Subscribe, bus.TransferReplyPrefix+">")
 	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
 	return built(grant)
 }
@@ -297,10 +287,6 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // webhook listener's take a lane off. Its publish list names none of them, so the deny refuses
 // nothing that list admits today. It keeps each lane refused if the list grows.
 //
-// It asks Dispatch about a session on its own machine's subject (bus.EdgeSessionAccessSubject) and
-// holds no publish of the subject that the listeners in the cluster ask on, so Dispatch reads from
-// a request's subject that an edge asks, and which one.
-//
 // Subscribe: its own machine's inbox prefix (EdgeInboxPrefix) in place of every reply inbox, so
 // the server delivers it no other client's replies; every session's relay subject
 // (bus.DeliverSubject), which the listener serving a session's relay socket subscribes for that
@@ -308,12 +294,10 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // names its frames' receipts under (cmd/listener's startSessionRelays), so a receipt a relay socket
 // publishes for a frame reaches the machine that relayed it, whichever replica serves the socket.
 // Neither is a reply inbox, which no session's grant reaches at the edge: an edge session answers
-// its frames over its relay socket. It takes Dispatch's session-access answers on its own machine's
-// address (bus.EdgeSessionAccessReplyPrefix) in place of the one that the listeners in the cluster
-// share, whose answers hold content of items that this edge's sessions may not read. It subscribes
-// no role lane, so it takes no share of any project's role messages: a shared listener resolves a
-// role's holder and forwards the message to the holder's agent subject, which the holder's session
-// consumer delivers. Its lists name no agent stream subject. nats-server 2.15.4 refuses it a subscription
+// its frames over its relay socket. It subscribes no role lane, so it takes no share of any
+// project's role messages: a shared listener resolves a role's holder and forwards the message to
+// the holder's agent subject, which the holder's session consumer delivers. Its lists name no agent
+// stream subject. nats-server 2.15.4 refuses it a subscription
 // to notifications.envoy.deliver.> under the allow entry notifications.envoy.deliver.*: it checks
 // a subscription against the allow list as a filter (client.go:3474-3480, Sublist.MatchFilter at
 // sublist.go:565-596), and that entry covers a filter of one token past the prefix, not ">"
@@ -419,8 +403,6 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	for _, entry := range listener.Publish {
 		switch {
 		case slices.Contains(removed, entry), configuresStream(entry), entry == bus.DirectSendOriginSubject:
-		case entry == bus.DispatchSessionAccessSubject:
-			publish = append(publish, bus.EdgeSessionAccessSubject(machineID))
 		case entry == kvSubjects+consumernames.SessionBucket+".>":
 			publish = append(publish, kvSubjects+consumernames.SessionBucket+".*")
 		default:
@@ -429,7 +411,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	}
 	return built(Permissions{
 		Publish:     publish,
-		Subscribe:   []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*", EdgeRelayReplyPrefix(machineID) + ".>", bus.EdgeSessionAccessReplyPrefix(machineID) + ">"},
+		Subscribe:   []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*", EdgeRelayReplyPrefix(machineID) + ".>"},
 		PublishDeny: listener.PublishDeny,
 	}), nil
 }
@@ -588,8 +570,7 @@ func DispatchOutboxInbox(machineID string) string {
 // owning one, lists the consumers of a stream that still carries the role lanes (envoy-dispatch's
 // own start owns no stream; this user reads no consumer but Dispatch's durables and its listener's,
 // so that start is refused the read of the first other consumer it lists, and returns the
-// refusal), the session-access replies and requests, the writes of the privacy answer and
-// session-use floor, the sessions' presence records' two leader reads (KVRead) and batched direct
+// refusal), the sessions' presence records' two leader reads (KVRead) and batched direct
 // get, which lists every session without a consumer, since a create under a free name would cover
 // each other reader of that bucket too, the requests to the listener's endpoints for this Dispatch
 // and their answers (native.DispatchEndpoints, DispatchEndpointsReplyPrefix), since envoy-dispatch
@@ -600,15 +581,10 @@ func DispatchOutboxInbox(machineID string) string {
 // and record reads are allows with no deny beside them, so a hub takes them by a reload and no deny
 // digest changes. Subscribe: the account replies of the listener beside envoy-dispatch, for
 // storeWords as Listener takes them, every session's agent stream frames, the document-room
-// subjects, the session-access requests and replies, the server's answers about the stored privacy
-// answer, the session-use floor and the records of moves (bus.TransferReplyPrefix), every subject
+// subjects, the server's answers about the records of moves (bus.TransferReplyPrefix), every subject
 // under Dispatch's reply prefix (DispatchReplyPrefix), each endpoint's requests in the endpoints'
 // queue group alone (bus.DispatchEndpointsQueue), since a plain subscription would take a second
-// copy of each, and fan-out's answers (FanoutDispatchAnswers). Only Dispatch subscribes
-// bus.SessionUseFloorReplyPrefix.
-// Dispatch also serves session-access requests on DispatchSessionAccessQueue, of the listeners in
-// the cluster and of each edge listener on its own subject, and publishes their replies. Its
-// co-located listener can ask the same service as one of the cluster's.
+// copy of each, and fan-out's answers (FanoutDispatchAnswers).
 //
 // The topology declares dispatch-ci on ENVOY_CI_COPIES and dispatch-ci-receipts on
 // ENVOY_CI_RECEIPTS, and Dispatch's CI intake only binds them, so the grant holds no create of
@@ -712,12 +688,9 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ClickHouseDurable)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", acprelay.Subject("*", "open"), acprelay.Subject("*", "down.*"), migrationNames)
-	publish = append(publish, bus.DispatchSessionAccessReplyPrefix+">", bus.DispatchSessionAccessEdgeReplyPrefix+"*.>")
-	publish = append(publish, bus.DispatchSessionAccessSubject, kvSubjects+bus.PrivacyAnswerBucket+"."+bus.PrivacyAnswerKey)
-	publish = append(publish, kvSubjects+bus.PrivacyAnswerBucket+"."+bus.SessionUseFloorKey)
 	publish = append(publish, KVRead(native.PresenceBucket)...)
 	publish = append(publish, jsAPI+"DIRECT.GET."+kvStream+native.PresenceBucket)
-	subscribe := append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", acprelay.Subject("*", "up.*"), bus.DispatchSessionAccessSubjects+" "+bus.DispatchSessionAccessQueue, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", bus.TransferReplyPrefix+">", bus.SessionUseFloorReplyPrefix+">", DispatchReplyPrefix(machineID)+".>")
+	subscribe := append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", acprelay.Subject("*", "up.*"), bus.TransferReplyPrefix+">", DispatchReplyPrefix(machineID)+".>")
 	publish = append(publish, dispatchEndpointSubjects(machineID)...)
 	served := dispatchEndpointsServed(machineID)
 	publish = append(publish, served.Publish...)
@@ -754,7 +727,7 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 // It adds the origin record of a direct send, which Dispatch makes through this listener, the read of
 // the stream's consumer names, which a start that owns the stream makes (migrationNames), the two
 // leader reads of the records of moves (TransferReads), the addresses of the server's answers about
-// those records and about the stored privacy answer, its own account replies, for storeWords as
+// those records (bus.TransferReplyPrefix), its own account replies, for storeWords as
 // Listener takes them, and the listener's side of the endpoints for the Dispatch of its
 // machine id: their requests in the endpoints' queue group and the answers, but no request, which
 // Dispatch alone makes. It holds no call on a session's presence record: no session
@@ -772,7 +745,7 @@ func DispatchListener(machineID string, storeWords []string) Permissions {
 	}
 	grant.Publish = slices.DeleteFunc(grant.Publish, func(entry string) bool { return slices.Contains(unused, entry) })
 	grant.Publish = slices.Concat(grant.Publish, copied, []string{bus.DirectSendOriginSubject, migrationNames}, TransferReads())
-	grant.Subscribe = append(grant.Subscribe, bus.PrivacyAnswerReplyPrefix+">", bus.TransferReplyPrefix+">")
+	grant.Subscribe = append(grant.Subscribe, bus.TransferReplyPrefix+">")
 	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
 	served := dispatchEndpointsServed(machineID)
 	grant.Publish = append(grant.Publish, served.Publish...)
@@ -1200,6 +1173,8 @@ func auditDrill(inbox string) Permissions {
 
 const TopologyInbox = ReplyRoot + "._topology"
 
+// Topology is the topology service's grant. It reads the stream info of KV_envoy_privacy_answer, which
+// topology.Declared does not name: an earlier envoy-infra topology reads it, and stops at the first read that is refused.
 func Topology() Permissions {
 	publish := []string{jsAPI + "INFO"}
 	for _, store := range topology.Declared() {
@@ -1211,7 +1186,7 @@ func Topology() Permissions {
 		)
 		publish = append(publish, declaredConsumerCalls(store)...)
 	}
-	publish = append(publish, jsAPI+"STREAM.INFO."+bus.Stream)
+	publish = append(publish, jsAPI+"STREAM.INFO.KV_envoy_privacy_answer", jsAPI+"STREAM.INFO."+bus.Stream)
 	for _, reader := range topology.FanoutLogReaders() {
 		publish = append(publish, consumerMakingCalls(reader.Stream, reader.Consumer)...)
 	}

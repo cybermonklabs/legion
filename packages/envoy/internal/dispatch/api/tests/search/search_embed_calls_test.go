@@ -215,7 +215,7 @@ type scriptedHedge struct {
 
 func (h *scriptedHedge) Embed(ctx context.Context, texts []string, kind embed.InputType) ([][]float32, error) {
 	if h.fails.Load() {
-		return nil, errors.New(`embed: azure embeddings: HTTP 404 Not Found, error code "DeploymentNotFound"`)
+		return nil, errors.New(`embed: azure embeddings: HTTP 404, error code "DeploymentNotFound"`)
 	}
 	return h.FakeEmbedder.Embed(ctx, texts, kind)
 }

@@ -229,11 +229,32 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A position that a restart found past the stream's end stays judged so for the retries of its create and for a deregistration after a failed restart, since the restart's own record moves the stream's end.
   A retry that finds a consumer which ends that memory, as the one that a create without an answer made does, keeps that consumer.
   In the fresh naming mode a restart writes no resume record, since the session's selection record holds the new start before the restart deletes anything.
+  In the fixed naming mode a restart deletes only the consumer that it read: it reads the consumer a second time right before its delete, and where another call made it again meanwhile, it deletes nothing and starts over from the new one.
+  Where that read fails, the restart fails too and deletes nothing.
+  Where it finds the consumer of the first read, the new one starts after the floor of that first read, so what the session confirmed between the two reads is delivered again.
+  The later floor can lie past a message that the session never got: a consumer passes over the messages of a topic that it does not follow, and its floor with them, and another listener can take a topic from it and give it back between the two reads.
+  The server deletes by name alone, so a session that stops and returns through another listener after that second read can still lose its new consumer to the delete.
+  So between its delete and its create the restart reads the session's record at the bucket's leader, and where a registration came after its last read of the consumer, it creates the consumer no later than the start that the record names (`sessionRelays.owedSince`).
+  A registration that writes its record after that read confirms its consumer after the restart's delete, and a consumer that starts later than the record's start is then made again at that start (`sessionDelivery.confirmRegistered`, `bus.SessionConsumers.EnsureNoLater`).
+  A registration can be answered before it knows its consumer: NATS still makes it, or the one that the registration's create met starts later than the session was told.
+  Such a registration marks its start in the session's record as a promise (`consumer_unconfirmed`, `session.SessionEntry.PromisedStart`).
+  The listener does not keep it for the unchanged path, which looks for no consumer, so the session's next heartbeat takes the full path (`listenerDeps.keepRegistration`).
+  Until a later registration finds its consumer, each registration of the session, at any listener, starts the consumer no later than that start (`sessionDelivery.promisedStart`).
+  A registration that replaces the record without having read the promise carries it over in the same write (`session.stampClaim`).
+  The mark names its registration and its start, so it no longer counts once a listener of an earlier build has registered the session, though that listener keeps the field.
+  The promise ends with the record, at the session's stop.
+  Both checks tell the consumers of a session apart by their creation time (`session.SessionEntry.ConsumerOrder`), as a late delete's repair does.
+  A session that returns with a resume point and finds a consumer that starts later, while the bucket holds no registration of it or one with such a mark, gets the consumer made again at its own start (`sessionDelivery.owedBefore`).
+  A registration can take more than one pass, and that check of a later pass reads the record that an earlier pass wrote.
+  So the registration remembers the consumer that its last pass left and the place of it, and a later pass that finds another consumer makes it again where it starts after both that place and the start that the session asks for (`passPlace`).
+  A session that returns with no resume point, while the bucket holds no registration of it, asks for the start after its resume record's floor, so that neither a create that is still to be made nor a consumer that was made after its stop skips what it has not confirmed (`sessionDelivery.returnStart`).
   A delete goes by name, so on the second of two listeners it can take the consumer of a session that has registered again meanwhile.
   The listener then creates that consumer again at the start that the session's record names, and after the recorded floor only where that record, read at the bucket's leader, names the creation time of the consumer that the floor was read from (`consumer_created_at`).
   Where the session has come back from another path and the start in its record can belong to another stream (`sessionpath.Answer.NoPlace`), that start never counts: the consumer starts after the floor where the floor counts, and else only at a place in the session's resume record or in this listener's memory.
   A relay restart that makes the consumer again leaves that time as it was until the session's next registration, so a late delete before then starts the consumer at the record's own start, which can repeat messages and skips none.
   A resume record, a restart's too, only lowers a start that a registration or a repair asks for.
+  The start that a failed restart left does the same, except one past the stream's end, which replaces the start asked for.
+  It counts for the session's registrations until the stream holds a later resume record of the session from another writer (`bus.SessionConsumers.latestPendingStart`).
   The inactive threshold (`inactiveThresholdFor`, `bus.InactiveThresholdFor`) is the longer of the session record's lifetime and the gone horizon, plus one reap interval, one sweep interval and `inactiveThresholdMargin`, with a floor of `bus.SessionConsumerInactiveThreshold`.
   That threshold lets the server remove a consumer the listener did not delete. That removal records no resume floor; only the listener records one, before a delete of its own.
   When a session registers from a stopped interest row with no resume point, pending start or resume record for this stream, its new consumer starts at the stream's first sequence so it receives retained messages on its kept topics.
@@ -2209,6 +2230,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   No cycle asks about a session whose consumer is still being made, or whose relay waits for its first message (`sessionRelays.expiryStarting`).
   Nor does the walk: what lies at or before the floor that such a session's consumer starts from is read, and what lies after it is owed (`sessionRelays.expiryStartFloor`).
   A create that brought no answer counts as one still being made.
+  Neither counts once the session's record names a consumer that another call made since: the walk then reads the session's place from that one.
   The walk does ask about a live session that has no relay yet.
   A front gap goes out with the first frame, under its own key, and the write of the record runs beside it.
   A registration that tells that gap alone has the same key on its answer, whichever of the two comes first and on whichever listener, so a client shows the gap once ("Gap notices", below, says when it has another key).
@@ -2465,8 +2487,14 @@ While one is under way (`bus.SessionConsumers.CreateUnderWay`), this listener se
 Both ask first which path serves the session: where another one does, the registration is refused with `path_elsewhere` and the relay ends.
 The first look comes 2 to 3 s after the listener stopped to wait, at a time that depends on the session's id, and each next wait is twice as long, up to 30 s.
 The looks end when the consumer is there or the session has ended, and a consumer that is there is delivered to at once.
+A consumer with another start than the create's is another call's, so it does not show that the create has ended.
+Where it starts no later than the create, the session gets its messages from it at once.
+The listener makes no such consumer again until 60 s after the create was sent, since that would send a second create beside the first.
 A create counts as lost once a look finds no consumer 60 s or more after it was sent; an earlier "not found" proves nothing, since the server also gives it for a consumer that it is still making.
-That look sends the create again, at the start that the lost one carried, so the session needs no new registration and gets every message from the start that it was told.
+That look sends the create again, at the start that the lost one carried or at an earlier one that a failed restart had left, so the session needs no new registration and gets every message from the start that it was told.
+Where the lost create started after a loss of messages and no answer 200 to a registration left while it was under way, a message of the new consumer tells the session of the gap (`bus.SessionConsumers.LossTold`).
+A registration that asks for an earlier start than the create's is answered with its own start.
+Before the relay delivers from the consumer that it finds, it compares the consumer's start with the one in the session's record, and makes the consumer again where the record promises an earlier one (`bus.SessionConsumers.SetPromised`).
 A create that was cut off with its connection after it was sent is held to the same 60 s, and so is one whose time ended while it was written; one that never left the listener is not.
 A registration whose own create was cut off with its connection is answered with the create's start and the same warning, not refused.
 Where NATS refuses the listener that look, for want of the grant to manage consumers, a registration is refused with `no_grant`, and the relay ends until the session's next registration.
@@ -2543,17 +2571,17 @@ The `reason` is one of these:
   No alert reads this reason.
 
 - `lost`: the relay, or a registration or a repair of this listener, had found no consumer while no replacement was open.
-  A restart that read the consumer and then found it gone at an update found none.
+  A restart that read the consumer and then found it gone, at an update or at its last read before the delete, found none.
   It counts one, also where another process had made the consumer again before the restart made its own.
   With fresh names, the listener reads the session's record again before it says so (`gone`, in `consumernames/names.go`), since a replacement by another process between its two reads looks the same.
 
-- `repair`: this listener's repair made the consumer.
+- `repair`: this listener's repair made the consumer, or a registration made a consumer again that starts later than the session asks, than its resume record says or than the registration's last pass left the session (`owedBefore`, `passPlace`).
 
 - `other`: a restart of the relay began to replace a consumer with nothing awaiting, such as one whose next sequence was past the stream's end or one with a waiting pull request of a lost connection (`RestartAtFloorDroppingRequests`), or something else than this listener replaced it, as at a hand-over between two processes.
   A replacement that another process began and a call of this listener finished counts here too, since that call read no missing consumer, and where the call is a pass of the relay, the record names that pass.
 
 A start that keeps its consumer (`keepAtFloor`, `KeepListed`) counts nothing, whether or not it had messages put back.
-Each restart that deletes and creates the consumer writes one INFO line before its delete, `a relay restart makes the session's consumer again`, whose `cause` is `waiting_request`, `filter_changed`, `past_stream_end` or `consumer_gone`.
+Each restart that deletes and creates the consumer writes one INFO line before its delete, `a relay restart makes the session's consumer again`, whose `cause` is `waiting_request`, `filter_changed`, `past_stream_end`, `consumer_gone` or `starts_later`.
 A restart that begins again because another process wrote the session's resume record first writes that line again where it again replaces a consumer that it read.
 
 The count is an estimate, because a listener knows only what it found.
@@ -3528,7 +3556,7 @@ of a missing consumer (`sendCreate`). Its start and gap are fixed under the sess
 waits for it at most 500 ms, or what is left of its budget. A create that ends in that time is
 answered as before; one still in flight is answered 200 with the start and gap it was fixed at and
 lands at exactly that start. While it is in flight, a registration of the same session answers
-with that start and sends no create; its gap is that start's, or its own resume point's when that
+with that start, or with the earlier one that it asks for, and sends no create; its gap is that start's, or its own resume point's when that
 point names another stream or lies past the stream's end (`resumeGap`), and a registration whose
 second stream read for that fails is refused. A relay restart pauses, and a delete waits for the
 create within its bound before it reads the bucket. The landing repairs the consumer under the
@@ -3536,7 +3564,7 @@ session's lock, as a registration's confirm does, and then starts the relay, unl
 was deleted meanwhile (`land`). A create that fails after its answer is logged at WARN. The
 session's next registration warns of the failure and either adopts a consumer that appeared
 meanwhile or creates it at the answered start, reporting a gap if that start aged out
-(`keptCreate`). The fresh naming mode creates synchronously.
+(`promisedStart`, `createFailure`). The fresh naming mode creates synchronously.
 
 ## Request body limits
 
@@ -5221,11 +5249,11 @@ A pass sends its copies in the order in which their notices were recorded. A cop
 goes once more with its payload left out ("Dispatch's stand-in", below), as a first copy does. The bus client
 refuses a copy over the size limit before it sends anything, so what goes in its stead goes in its
 place, before the next event (`refusedAtOnce`).
-When the three-try bound (`maxRoleKeeps`) is used up, the outbox stops and writes one comment that names the event, the role, when the event was first kept, when the outbox stopped, why, and what to do (`rolesend.UndeliveredSend`).
+When the three-try bound (`maxRoleKeeps`) is used up, the outbox stops and writes one comment that names the event, the role, when the event was first tried, when the outbox stopped, why, and what to do (`rolesend.UndeliveredSend`).
 During mixed clear and keyed writes, each stored copy's expiry can use a try, including both forms of the same keep, so an unclaimed role message can end after two hours rather than three.
 So can each copy of an event that the outbox kept a second time because its first copy was near its end (`bus.KeptCopyMargin`), where both notices come after the event's record.
 The sender's explanation says that the message was kept for the role until its three tries were used up.
-Where the last notice carries `forward_unconfirmed`, the comment does not say that the event was not delivered: it says that Dispatch does not know (`rolesend.MayHaveArrived`).
+Where any notice carries `forward_unconfirmed`, or any try may have arrived, the comment does not say that the event was not delivered: it says that Dispatch does not know (`rolesend.MayHaveArrived`).
 The comment is on the event's issue, on the issue of the document the event is about, or on the project document.
 Its author is a system actor, so it wakes no route and reaches no role.
 The outbox stops the same way, with fewer keeps, when NATS refused the stand-in of a keep or a forward for good too, and the comment then gives the refusal.
@@ -5258,10 +5286,39 @@ stand-in was refused too. An event on an owner's topic is held to the max payloa
 forward that hands over a copy the stream holds already (`bus.RequestOptions.LaterCopy`). The stand-in of
 a delivery stays one that each host reads: its body stands there empty and marked cut
 (`body_truncated`), and the first of its deliveries stays.
+The stand-in of a comment on an issue or a document names in `left_out` the comment's own parts that are missing beside its body, its anchor and its suggestion, and the read that answers the comment whole.
+A host that reads the body shows the card without `payload_omitted`, and `left_out` stays on it.
 The event's actor and the post's author stand in it without their `origin` (session title, host and directory), and with what else they hold.
 The frame rules read there the actor's project and the session it acts through, and a host shows on whose behalf it acted.
 Each name or list that it keeps whole is held to 32 KiB (`model.StandInWholeFieldBytes`): past that a name is cut, ending in `…`, and a list is left out.
 An actor or an author past that size stays, with each of its long texts cut the same way.
+
+An event's copy for a role ends `model.RoleMaxTryAge` after its first try, whichever way Dispatch sends to roles.
+That is the stream's duplicate window of 72 hours less `model.RoleSendMargin`, the longest time from a sender's check of the limit to the moment when the stream holds what it sent.
+Each sender proves at compile time that its own waits fit in that margin, and the words of a comment still say 72 hours.
+The outbox judges that before each send, in the batch and in the keep-again, and ends the copy in its place (`errPastRoleLimit`, `pastRoleLimit`).
+A later send could show the event twice, since the stream drops a repeat for its window only.
+The event's other destinations go on, and an event of the controller feed has no retry limit.
+The role service's own mailbox keeps an unread copy for up to 72 hours from its first store, rather than the listener's one-hour keep.
+Dispatch's retry limit is separate: it prevents another send after the copy's first try is too old, even when Envoy has not answered.
+Before its first send, a batch writes in one statement when its try of each role begins (`openRoleTries`), on the role's row of `event_recipients`: as the copy's first try (`first_tried_at`) where it has none, and as its open try (`open_try_at`).
+A batch that tries no role writes nothing there.
+`recordBatch` closes those tries, and writes the reason of each that ended with no outcome (`roleForward.failedTry`): a publish that failed, a role service that was unavailable, or a holder that could not be read.
+A send that the batch never made is no try, such as one that the hold's deadline or a lost connection kept back, and neither is a wait for a silent holder, a mention or a controller, so the event's count of attempts says nothing about it, and the record takes its first try back.
+A try that is still open at a later read is one whose process stopped between its send and its record, so it counts as `maybe_stored`.
+A batch that lost the publisher hold records nothing of its events, and closes only those of its tries that certainly gave the role nothing (`closeMissedRoleTries`).
+A reason of `maybe_stored` stays whatever a later try hears, since a session that has gone may have the copy.
+At `listener` only a forward leaves that reason, a kept copy's handover among them: no session reads the outbox's own keep.
+The first expiry notice takes the first try and the doubt over into `outbox_role_copy_expiries`, and each keep-again leaves its reason on its own row there.
+The statement that claims a row to keep its copy again opens that try (`expiryClaimQuery`), and `recordExpiredCopies` closes it.
+The deletion pass keeps a role's row until a day after the event was published, so that the first notice finds it (`store.DeleteUnlistedRecipients`).
+The comment gives the first try, or the first keep where none is recorded before it, and says that the time is not known where an older build may have tried the copy (`first_try_unknown`).
+The commit's recipient writer sets `first_try_unknown` to false.
+With recipient recording at commit off, the outbox sets it when it inserts the role's row, from the event as its batch read it: a counted attempt or any reached or refused destination means an older build may have tried.
+The event's `owed_keys` is no such sign, since a record writes it for an event that its batch only read too.
+It inserts that row at the event's first record for each role that the batch lists, tried or not, since its own wait for a silent holder or behind an earlier event leaves the same traces.
+So a role's row says that a batch listed the role, its `first_tried_at` that a try of the copy began, and neither that it arrived.
+Nothing changes that value later.
 
 A comment or a message to a role that ends undelivered gets such a comment too, in the transaction
 that ends its attempt. Three ends count: the relay's limit with no final answer
@@ -5270,17 +5327,22 @@ refusal of the role service. A refusal of the listener stays on the delivery lin
 earlier answer of the role service was lost (`rolesend.UnconfirmedCause`): the session that is refused now, or another
 one, may have the post, so the comment says that Dispatch does not know. The comment gives the time of the post's first try
 (`delivery_intents.first_tried_at`), or says that it was never tried or that the time is not known.
+An expiry notice ends each attempt without a reply that holds the envelope of the kept copy, also one that reads `sent`.
+There the role's holder was sent the post and gave the role up before it read it, and the listener moved the post to the role's kept lane.
+That session can have the post, and no read was recorded, so the comment says just that, also where the notice carries `forward_unconfirmed` (`rolesend.KeptEnd`).
+The relay does the same where it records the send only after the notice was read (`keptDeliveryExpired`).
 Where one of its tries may have arrived (`rolesend.PossiblyDeliveredCauses`), the comment says that
 Dispatch does not know, whatever the last answer was.
 So the intent of a role's post
 that Envoy took still holds the cause of a lost answer, whether a session has the post or Envoy keeps it,
 and a first try with no
 recorded outcome, which a stopped process leaves, counts as one that may have arrived.
+That is asked of every attempt of the post for the role, also one that a Retry took the place of: each text that leaves it open holds `rolesend.PossiblyDeliveredWords` (`readUndeliveredPost`).
 No comment is written where the post, its
 mention or its document is gone, or where another attempt of it for the role is on its way or
 arrived, nor about an event's copy while a later release still sends the role the comment or the
 message that the event tells of. An attempt that nobody sends any more (`model.MentionAbandonedSQL`)
-is not on its way. One function of the API writes the comment for the relay and for the outbox
+is not on its way, which is judged by the limit that the relay itself sends it by. One function of the API writes the comment for the relay and for the outbox
 (`QueueUndelivered`), and the words are in `rolesend.UndeliveredSend`.
 
 The comment is stored once for everybody who reads its issue or document, so it tells nothing of
@@ -5294,6 +5356,7 @@ alone tells of it (`roleHiddenFromASender`): the comment would tell them whether
 A Retry of a mention stores a key of its own, so the session can receive it even after an earlier
 attempt reached that same session.
 Both send paths recheck release ownership in their last database write before sending, then check the delivery's limit again.
+That write also asks for an attempt that is still pending, so a post that its author deletes while the try waits for its turn does not go out.
 The claim's current first-try time decides the retry window, since an unsent send may have cleared the time that an earlier read found.
 For both the listener and the role sender, the send limit is the earlier of the current publisher hold and the post's retry limit, converted from the database clock to the remaining process time.
 A send that never leaves clears only the first-try time it wrote, and only while its process still has the publisher hold; it then recomputes that limit.
@@ -5311,7 +5374,7 @@ A message with a check tied to its resolved session is the exception.
 It keeps the listener's send route; after its turn comes, the relay checks that the check still names that session before it records the first try.
 The role service chooses the holder, so what Dispatch reads before a send decides nothing there, and the attempt keeps none of it.
 An attempt names a session from an answer alone: the holder that the role service names, or else the holder that Dispatch had read.
-The second is so after a lost answer, since that session may have the post and may reply to it, and after a refusal that ends the attempt, such as `too_large`.
+The second is so after a lost answer, since that session may have the post and may reply to it, and after a refusal that ends the attempt, such as `key_taken`.
 So a stop, or a turn of the setting, never leaves a session named that nobody sent to: the listener's way asks a named session and no other.
 Until the answer is recorded, the role's present holder replies as the role's holder (`roleReply`), and the statement that records its first reply or report names it on the attempt (`answeredBy`).
 A call that records nothing names nobody, since a session that an attempt names may answer it for good.
@@ -5320,12 +5383,25 @@ The mention's intent keeps that cause in `last_error` however it ends, beside wh
 The cause also stays in the row while a later try is on its way, since a batch can decide another copy of the comment meanwhile (`stampTry`).
 A try at the role service puts that service's own cause (`rolesend.UnconfirmedCause`) in the place of one of the listener's, and a try that sent nothing puts the listener's back.
 Where no earlier answer was lost, a try that is on its way has no cause in its row, and neither has one that Dispatch stopped before its record: `loadEventIntents` tells them apart, since it reads the row before the batch's own tries.
-A tried row without a cause means that a send began and that nothing was recorded after it, and nothing else (`rolesend.EarlierCause`).
+A tried row without a cause means that a send may have begun and that nothing was recorded after it, and nothing else (`rolesend.EarlierCause`).
 So a try that sends nothing, since nobody holds the role or its holder lacks the mode, writes its cause together with its time (`stampTry`).
-Each other copy of that comment therefore goes out under the mention's key, to whichever session it is bound: a session that has the mention drops the copy, and one that has not gets it once (`decideRoleIntentCopy`, `decidePostIntentCopy`).
+After a lost answer another copy of that comment goes under the mention's key to a session that can have the mention, which then drops the copy, and under its own key to every other session (`decideRoleIntentCopy`, `decidePostIntentCopy`, `mayHaveReached`).
+A session can have it where the attempt names it, or where it held the role at the send.
+`delivery_intents.holder_at_send` says who that was, by Dispatch's own read right before the send: a session, the empty text where the read found nobody, or null where it had no answer or an older build sent.
+`delivery_intents.holder_epoch_at_send` is the epoch of that session's claim, or null where the read told none.
+A try whose answer was lost keeps both values through the later ones (`stampTry`).
+The two columns decide copies alone: they give nobody the right to reply, and no delivery line shows them.
+Where `holder_at_send` is null, any session can have the mention.
+A copy takes the mention's key only once nothing of that mention can still come (`mayStillCome`), since a session that got such a copy first would drop the mention when it comes, and have the text alone.
+So while the next try is pending and goes out before the copy, the copy for each session that can have the mention waits.
+Where that try goes out only after the copy, because a later attempt stands in its place, the copy goes under its own key, since a wait would hold both back.
+Where the role service keeps the mention, for the role's next holder, the copy goes under its own key too, and a session that has the mention after all sees the comment twice.
 That holds for a mention of the copy's own event alone, since an edit's copy has another text.
 At `service` the copy for the session that holds the role waits while an attempt of the role is pending, whomever that attempt names, since the role service takes the next try to that session (`copyWaitsForIntentAttempt`).
-While the role service keeps a mention, the session that holds the role and takes its mode gets no copy of its own, since the mention comes to it (`keptMentionComesTo`).
+While the role service keeps a mention, the session that held the role at the send gets no copy of its own while it still holds the role under the same epoch and takes the mention's mode, since the mention comes to it (`keptMentionComesTo`).
+A session that took the role later gets its copy, and may see the comment twice: the holder before it can have read the kept mention, which nothing tells Dispatch.
+So does a session that gave the role up and has it again, and one whose epoch Dispatch did not learn.
+While a Retry is on its way, no copy goes to any session, since the session that it reaches can give the role up before the attempt names it (`retryUnderWay`).
 The copy for the issue's role still goes, under its own key: that session may never be back, and kept mail has an order within one role alone.
 `internal/dispatch/rolesend` holds the rules that both sides follow.
 Each try of one attempt has the
@@ -5338,19 +5414,20 @@ The answer decides:
 | Answer | What Dispatch does |
 | --- | --- |
 | `delivered`, `stored` | The send is settled. |
-| `refused` | The send ends with a comment. `forbidden_caller` and `topic_not_in_project` are faults of the deployment, so they end nothing, and the send is tried again. |
+| `refused` | The send ends with a comment. `forbidden_caller` and `topic_not_in_project` are faults of the deployment, so they end nothing, and the send is tried again. A first `too_large` ends nothing either: the message goes once more in its small form (below). |
 | `ended` | An earlier try was stored and has ended since. The send ends with a comment, and nothing of it is sent again. |
-| `unavailable` | The send is tried again: a post until its limit, and an event's copy on the outbox's back-off with no limit, counted under `role_service`. |
+| `unavailable` | The send is tried again: a post on the relay's back-off, and an event's copy on the outbox's, counted under `role_service`, each until its limit. |
+| A post's send limit passes before its request starts | Nothing is sent. The post's window is decided again, counted under `send_window`, with the INFO line `dispatch outbox: event waits for its post's send window`, not as a wait for the role service. |
 
-The state of an event's delivery stores only how many of its tries failed
-(`event_delivery_state.attempt_count`, and that of each keep), so the comment on an event with a
-failed try says that Dispatch does not know whether it arrived. An
-event that is released at once counts a try all the same where the role service's answer was lost, as
-when Dispatch stops while the copy is on its way.
+An event's role-recipient row records when its first try began, the reason of the last one that ended nothing, and a try that is still open.
+Once `last_try_reason` is `maybe_stored`, no later try clears it, so a comment after a lost answer says that Dispatch does not know whether the copy arrived.
+Expiry records keep the first try after recipient retention ends, and every end except an `ended` answer reads any row's doubt, that of an open try included.
+An `ended` answer keeps Envoy's own account of how the copy ended.
 
 Envoy keeps a copy for a silent holder too, so only a holder that could not be read holds an event back.
 The role sender measures each send before it leaves, with 8 KiB free for the origin header (`RoleSender.encode`), and answers `too_large` for one that does not fit, as the role service does for one that is too large for it.
-Nothing of that send was stored.
+No message of that send was stored.
+The role service keeps its own `too_large` under the message's id for a role that it serves itself, and answers a repeat under that id with it.
 So a post or an event's copy goes once more with its payload left out, under the same id, and only the answer to that copy counts.
 An event of the controller feed goes to a running session alone (`connected_only`): while none holds the role it waits, with no attempt counted.
 
@@ -5360,7 +5437,7 @@ build left once their hour has ended (`postUndeliveredNotes`), through the issue
 writer (`api.Background.PostSystemMessage`), under an id derived from the issue, the role, the
 moment the hour began and the events it names, so a post made again writes no second message.
 
-An `unresponsive` holder's event stays pending and is retried, as a read that failed is, until that
+At `listener` an `unresponsive` holder's event stays pending and is retried, as a read that failed is, until that
 session answers or its record passes the gone horizon: a copy kept for it would spend one of
 those three keeps on a session that is still alive. The outbox raises no exception.
 Within either storage form, that forward is stored only: one copy on the holder's subject under the logical id `bus.ForwardMsgID` makes from the forward's dedupe key and the holder's agent subject, whichever of the two subjects the copy is stored on.

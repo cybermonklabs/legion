@@ -123,7 +123,7 @@ func TestAStrikeAfterAnHourOfQuietStartsTheCountAgain(t *testing.T) {
 		strikeNow(t, store)
 	}
 	at64 := strikeNow(t, store)
-	if at64.Strikes != 8 || at64.Wait < 63*time.Minute {
+	if at64.Strikes != 8 || at64.Wait < 63*time.Minute || at64.Wait > 64*time.Minute {
 		t.Fatalf("eight strikes recorded %d strikes waiting %s, want 8 at the 64-minute ceiling", at64.Strikes, at64.Wait)
 	}
 

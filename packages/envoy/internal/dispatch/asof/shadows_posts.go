@@ -74,12 +74,13 @@ var CommentBodiesNotGivenStatement = `select c.id::text from public.comments c
 // orphaned, and whose orphaned flag at the cut no record gives (reason E). The shadow gives the
 // anchor of the comment's newest state event at the cut. An anchor refresh that finds the mark
 // gone writes orphaned true and appends comment.anchor_refreshed, which carries the comment, in
-// its own transaction, and a refresh that changes nothing appends no event. Two writes set the
+// its own transaction, and a refresh that changes nothing appends no event. Three writes set the
 // flag true with no event that dates the change: an accept or a reject of a suggestion that found
 // its mark gone, before such a 409 appended a comment.anchor_refreshed of its own (api's
-// recordOrphanedCommentAnchor), and the delete of a suggestion that finds its mark gone, whose
-// comment.deleted carries the flag as true whether the delete set it or a 409 before it did. No
-// write sets the flag false with no event.
+// recordOrphanedCommentAnchor), the delete of a suggestion that finds its mark gone, whose
+// comment.deleted carries the flag as true whether the delete set it or a 409 before it did, and a
+// refresh that changes nothing but the flag of a resolved comment whose text is gone. No write sets
+// the flag false with no event.
 //
 // So the flag just before n, the comment's first state event after the cut, is, by the record:
 //   - with no n, the present row's flag;
@@ -118,13 +119,11 @@ var CommentAnchorsOrphanedNotGivenStatement = `select c.id::text from public.com
 
 // CommentAnchorBlocksNotGivenStatement reads, of the comments whose ids $1 holds (uuid[]), the id
 // of each comment whose anchor's block id at the cut $2 (timestamptz) no record gives (reason E).
-// The backfill of anchor blocks (docs' Service.BackfillAnchorBlocks, the command
-// backfill-anchor-blocks) writes a block id into the row of a comment whose anchor names none, as
-// an earlier release's did for an ask: an anchor written before anchors named their block. It
-// appends no event. The shadow
+// A backfill of earlier releases wrote a block id into the row of a comment or an ask whose anchor
+// named none: an anchor written before anchors named their block. It appended no event. The shadow
 // gives the anchor of the item's newest state event at the cut (s), so where that anchor names no
 // block (its block_id missing, null or empty), the anchor may have named one at the cut. The
-// backfill writes a block id only where the anchor names none, so the record decides it by n, the
+// backfill wrote a block id only where the anchor named none, so the record decides it by n, the
 // item's first state event after the cut, which carries the item as its write read the row, or,
 // with no n, by the present row:
 //   - where that anchor names a block, the backfill wrote it at a time between s and n that the
@@ -137,7 +136,7 @@ var CommentAnchorsOrphanedNotGivenStatement = `select c.id::text from public.com
 // (docs' refreshAnchorsOf, cleared_block_id). That makes s name no block for an orphan whose block
 // is gone, so a later event naming a block again - the refresh that found its mark - would read
 // as the backfill's undated write. Where a clear is recorded (c), the answer keeps s as it is:
-// the backfill takes no row that holds the key, so no undated write can have pinned the row
+// the backfill took no row that held the key, so no undated write can have pinned the row
 // between the clear and that event. And where n is the refresh that cleared the block id, the
 // anchor named that block just before n, so n's cleared_block_id is the block id n gives.
 //

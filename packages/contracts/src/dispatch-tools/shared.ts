@@ -1282,6 +1282,8 @@ export const SEARCH_QUERY_HINT = "search with a short phrase of a few words, not
 
 export const SEARCH_KIND_DEPTH = 100;
 
+export const SEARCH_RANKED_WORDS_MAX = 150;
+
 export const SEARCH_TOTAL_CAP = 1000;
 
 export const PROJECT_KEY_RULE =

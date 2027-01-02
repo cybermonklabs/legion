@@ -16,7 +16,7 @@ import { type InboxListRow, rowId } from "../../features/inbox/list-row";
 import { takeSectionPlacement } from "../../features/inbox/pane-placement";
 import { PhoneBackButton, PhoneShape, phoneControl } from "../../features/inbox/phone-controls";
 import { ReadingViewSlotsContext, StripMarkHost } from "../../features/inbox/reading-view-slots";
-import { type KeyboardWrites, useKeyboardFrame } from "../../features/shell/useKeyboardFit";
+import { type KeyboardWrites, useKeyboardFrame } from "../../hooks/useKeyboardFit";
 import { canvasText } from "../../theme/shell-classes";
 import { usePaintMark } from "../list/paint-mark";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";

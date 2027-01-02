@@ -425,7 +425,7 @@ func (q *meaningQueue) runItem(ctx context.Context, tx pgx.Tx, state *meaningCon
 		settings = append(settings, core.MeaningSetting{Name: "hnsw.ef_search", Value: q.walkSearch(item.arm), Restore: meaningWalkSearchRestored}, core.MeaningSetting{Name: "enable_sort", Value: "off", Restore: "on"})
 		settings = append(settings, q.s.MeaningWalkSettings...)
 		if item.filtered != nil {
-			settings = append(settings, core.MeaningSetting{Name: "hnsw.max_scan_tuples", Value: strconv.Itoa(item.arm.graph.FilteredScanTuples), Restore: strconv.Itoa(core.MeaningScanTuples)})
+			settings = append(settings, core.MeaningSetting{Name: "hnsw.max_scan_tuples", Value: strconv.Itoa(item.arm.graph.FilteredScanTuples), Restore: strconv.Itoa(MeaningScanTuples)})
 		}
 	case meaningKeptItem:
 		settings = meaningListSettings

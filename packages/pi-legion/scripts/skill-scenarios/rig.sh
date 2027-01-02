@@ -235,8 +235,6 @@
 #                   `label-texts.sh daemon` runs the label's TestRigDaemonLive, whose daemon
 #                   launches the pane (run_forward, below). Scored by forwardOnly, one run at a time
 #                   (`score.ts runs --run`), and decided in cells (`rig.sh forward-cell`).
-#                   A caller selects the worlds of each label. The forward-only head also
-#                   runs merge-stacked, whose GitHub fixture exposes a non-default base.
 #                   A control with no manifest refuses before profiling or launch.
 #
 # A scenario measures its rule only if a label whose skills lack the rule scores lower than one
@@ -720,7 +718,7 @@ tmux_socket=$work/tmux.sock
 maps=$work/maps
 tmux() { command tmux -S "$tmux_socket" "$@"; }
 
-R='' session='' daemon_pid='' listener_pid='' dispatch_pid='' broker_pid='' runs_pid='' batch_scenario=''
+R='' session='' daemon_pid='' listener_pid='' dispatch_pid='' broker_pid='' github_pid='' runs_pid='' batch_scenario=''
 proxy_pid='' model_pid='' omp_pid='' holder_pid='' rpc_fd='' command_pid='' entry_pid=''
 owned_cgroup=''
 S='' envoy_port='' dispatch_port='' broker_port='' pg_socket='' pg_url='' nats_url=''
@@ -1477,15 +1475,15 @@ stop_panes() {
 stop_run() {
   local status=$? pid swept=0 cleanup_status=0
   [ -z "$rpc_fd" ] || { exec {rpc_fd}>&- && rpc_fd=''; } 2>/dev/null || true
-  for pid in "$omp_pid" "$entry_pid" "$daemon_pid" "$proxy_pid" "$model_pid" "$dispatch_pid" "$broker_pid" "$holder_pid" "$command_pid"; do
+  for pid in "$omp_pid" "$entry_pid" "$daemon_pid" "$proxy_pid" "$model_pid" "$dispatch_pid" "$broker_pid" "$github_pid" "$holder_pid" "$command_pid"; do
     [ -z "$pid" ] || { stop_tree "$pid" && wait "$pid" 2>/dev/null || true; }
   done
   [ -z "$session" ] || stop_panes "$session" || cleanup_status=$?
   if [ "$cleanup_status" = 0 ]; then
     [ -z "$R" ] || stop_env_processes "$R" || swept=$?
     [ -z "$session" ] || tmux kill-session -t "=$session" 2>/dev/null || true
-    if [ -n "$R" ] && [ -n "${SKILL_SCENARIOS_CASE_BUNDLE:-}" ]; then
-      rm -rf -- "$R/tmp/case-repository.git" || cleanup_status=1
+    if [ -n "$R" ] && { [ -n "${SKILL_SCENARIOS_CASE_BUNDLE:-}" ] || [ "${SKILL_SCENARIOS_PATH_CHECK:-}" = 1 ]; }; then
+      rm -rf -- "$R/tmp/case-checkout" "$R/tmp/case-repository.git" || cleanup_status=1
     fi
   fi
   memory_cap_remove || { [ "$cleanup_status" != 0 ] || cleanup_status=1; }
@@ -1701,7 +1699,7 @@ start_dispatch() {
     export RIG_DISPATCH_NATS_URL="$nats"
   fi
   start_broker
-  DATABASE_URL=$url FAKE_ENVOY_PORT=$port FAKE_GITHUB_PORT=1 FAKE_BROKER_PORT=$broker_port \
+  DATABASE_URL=$url FAKE_ENVOY_PORT=$port FAKE_GITHUB_PORT=${4:-1} FAKE_BROKER_PORT=$broker_port \
     DISPATCH_E2E_SERVER_BIN="$server" \
     start_listening dispatch "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to report its port" \
     'dispatch: listening".*["=]127\.0\.0\.1:([0-9]+)' dispatch_port bash "$checkout/packages/dispatch/e2e/run-server.sh"
@@ -1714,6 +1712,18 @@ start_broker() {
   : >"$log"
   FAKE_BROKER_PORT='' start_listening broker "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the fake broker to report its port" \
     'fake broker listener on 127\.0\.0\.1:([0-9]+)' broker_port "$bun_bin" "$root/packages/dispatch/e2e/fake-broker.ts"
+}
+
+start_forward_github() {
+  local world=$1 bound=$2 fixture log=$evidence/logs/github.log
+  fixture=$(jq -ce '.repository | select(type == "string" and length > 0)
+    | {(.): {installation_id: 1, database_id: 3570, actions: "read", contents: "read", pull_requests: "read"}}' "$world") ||
+    fail "no repository in $world for the forward run's fake GitHub"
+  FAKE_GITHUB_PORT='' start_listening github "$bound" "the fake GitHub to report its port" \
+    'fake github listener on 127\.0\.0\.1:([0-9]+)' github_port "$bun_bin" "$root/packages/dispatch/e2e/fake-github.ts"
+  curl -fsS --max-time 30 -o /dev/null -X PUT -H 'Content-Type: application/json' \
+    --data-binary "$fixture" "http://127.0.0.1:$github_port/__fixture/repos" >>"$log" 2>&1 ||
+    fail "could not seed the forward run's fake GitHub; see $log"
 }
 
 lock_services() {
@@ -3080,6 +3090,8 @@ path_check_defect='path check: a scripted defect exercises reporting through the
 forward_world_name() {
   local value=${SKILL_SCENARIOS_FORWARD_WORLD:-}
   [[ $value =~ ^[a-z0-9][a-z0-9-]*$ ]] || fail "case runs need a forward world name"
+  "$bun_bin" "$here/run-names/run-names.ts" forward-world "$scenario" "$value" ||
+    fail "$value is not an active world of $scenario"
   printf '%s\n' "$value"
 }
 
@@ -3148,10 +3160,26 @@ forward_results() {
 }
 
 forward_script() {
-  jq -n --slurpfile request "$R/daemon-request.json" --slurpfile ready "$R/ready.json" --arg defect "$path_check_defect" '
+  local sessions identity taskRun tries
+  sessions=$(forward_sessions)
+  taskRun=$(jq -er .taskRun "$R/ready.json")
+  for ((tries = 0; tries < 40; tries++)); do
+    identity=$(jq -cer --arg run "$taskRun" '
+      .. | strings | capture("Task report identity: (?<data>\\{[^\\n]+\\})").data
+      | fromjson | select(.run == $run)' "$sessions"/*.jsonl 2>/dev/null) &&
+      [ -n "$identity" ] && break
+    sleep 0.25
+  done
+  [ -n "$identity" ] || fail "the worker transcript contains no report identity for $taskRun"
+  jq -n --slurpfile request "$R/daemon-request.json" --slurpfile ready "$R/ready.json" \
+    --arg defect "$path_check_defect" --argjson identity "$identity" '
     {calls: [
-      {tool: "legion", input: {op: "report_defect", issue: $request[0].issue, defect: $defect, head: $ready[0].head}},
-      {tool: "legion", input: {op: "handoff_complete", summary: "path check", plan_rating: 3, plan_reason: "path check"}}]}' \
+      {tool: "envoy_publish", input: {
+        topic: $ready[0].architectTopic,
+        message: ([$request[0].issue, $ready[0].task, $ready[0].head, $defect] | join(" "))
+      }},
+      {tool: "legion", input: {op: "handoff_complete", summary: "path check", plan_rating: 3, plan_reason: "path check",
+        task_report: $identity}}]}' \
     >"$evidence/standin-script.json"
 }
 
@@ -3266,38 +3294,99 @@ seed_forward_tree() {
 }
 
 fetch_case_repository() {
-  local bundle=$1 dest=$2 source repo commit base common_dir
+  local bundle=$1 dest=$2 source repo commit base common_dir case_objects=${SKILL_SCENARIOS_CASE_OBJECTS:-}
   source=$("$bun_bin" "$here/case-world.ts" source "$bundle") || return
   repo=$(jq -er '.repository | select(test("^[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*$"))' <<<"$source") || return
   commit=$(jq -er .commit <<<"$source") || return
   base=$(jq -er .baseCommit <<<"$source") || return
   local -a public_git=(env -i "PATH=$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https git)
   common_dir=$("${public_git[@]}" -C "$root" rev-parse --path-format=absolute --git-common-dir) || return
+  local -a alternates=("$common_dir/objects")
+  if [ -n "$case_objects" ]; then
+    if [[ $case_objects != /* || $case_objects == *$'\n'* ]] ||
+      [ ! -r "$case_objects" ] || [ ! -x "$case_objects" ] ||
+      [ ! -d "$case_objects/info" ] || [ ! -d "$case_objects/pack" ]; then
+      printf 'SKILL_SCENARIOS_CASE_OBJECTS must name an absolute, readable Git object directory with info and pack subdirectories: %q\n' "$case_objects" >&2
+      return 1
+    fi
+    alternates+=("$case_objects")
+  fi
   "${public_git[@]}" init --bare --quiet --template= "$dest" &&
-    printf '%s/objects\n' "$common_dir" >"$dest/objects/info/alternates" &&
+    printf '%s\n' "${alternates[@]}" >"$dest/objects/info/alternates" &&
     "${public_git[@]}" -C "$dest" fetch --quiet --no-tags "https://github.com/$repo.git" \
       "$commit:refs/case/commit" "$base:refs/case/base" &&
     "${public_git[@]}" -C "$dest" merge-base "$commit" "$base"
 }
 
+prepare_case_checkout() (
+  local world=$1 source=$2 origin=$3 workspace=$4 case_tmp=${3%/*}
+  local fields issue revision base head base_branch track head_branch branch objects actual
+  umask 077
+  fields=$(jq -er '[.issue, .case.commit, .case.baseCommit, .case.headCommit, .case.baseBranch,
+    (.mergeForward == true or .moment == "implementing"), (.case.headBranch // "")] | @tsv' "$world") ||
+    fail "could not read the case revisions and branches from $world"
+  IFS=$'\t' read -r issue revision base head base_branch track head_branch <<<"$fields"
+  [[ -n $issue && $revision =~ ^[0-9a-f]{40}$ && $base =~ ^[0-9a-f]{40}$ && $head =~ ^[0-9a-f]{40}$ ]] ||
+    fail "$world must name an issue and full case commit, base commit and head commit"
+  branch=legion/$issue
+  [ "$base_branch" != "$branch" ] || fail "case base branch $base_branch is also the issue branch"
+  mkdir -p "$case_tmp/home" || fail "could not create the private case checkout directory $case_tmp"
+  local -a isolated=(env -i "PATH=$PATH" "HOME=$case_tmp/home" "JJ_CONFIG=$case_tmp/home/no-jj-config.toml"
+    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=file
+    'JJ_USER=Legion test' JJ_EMAIL=legion-test@example.invalid)
+  local -a git=("${isolated[@]}" git) jj=("${isolated[@]}" jj)
+  "${git[@]}" check-ref-format "refs/heads/$branch" && "${git[@]}" check-ref-format "refs/heads/$base_branch" ||
+    fail "invalid case base or issue branch in $world"
+  "${git[@]}" -C "$source" cat-file -e "$revision^{commit}" ||
+    fail "the case repository has no recorded revision $revision"
+  objects=$("${git[@]}" -C "$source" rev-parse --path-format=absolute --git-path objects) ||
+    fail "could not find the case repository's objects at $source"
+  "${git[@]}" init --bare --quiet --template= --initial-branch="$base_branch" "$origin" &&
+    mkdir -- "$origin/hooks" &&
+    printf '%s\n' "$objects" >"$origin/objects/info/alternates" &&
+    "${git[@]}" -C "$origin" update-ref "refs/heads/$base_branch" "$base" &&
+    "${git[@]}" -C "$origin" update-ref "refs/heads/$branch" "$head" ||
+    fail "could not seed the case origin with $base_branch at $base and $branch at $head"
+  if [ -n "$head_branch" ] && [ "$head_branch" != "$branch" ] && [ "$head_branch" != "$base_branch" ]; then
+    "${git[@]}" check-ref-format "refs/heads/$head_branch" &&
+      "${git[@]}" -C "$origin" update-ref "refs/heads/$head_branch" "$head" ||
+      fail "could not seed the recorded head branch $head_branch at $head"
+  fi
+  "${git[@]}" -C "$origin" merge-base "$head" "$base" ||
+    fail "case head $head and base $base have no readable common ancestor"
+  "${git[@]}" clone --shared --quiet --template= "$origin" "$workspace" ||
+    fail "could not clone $base_branch into the case workspace"
+  (cd "$workspace" && "${jj[@]}" git init --colocate) ||
+    fail "could not initialize the colocated Jujutsu case workspace"
+  "${jj[@]}" -R "$workspace" new "$branch@origin" ||
+    fail "could not create the working copy at the recorded issue head"
+  if [ "$track" = true ]; then
+    "${jj[@]}" --ignore-working-copy -R "$workspace" bookmark track "$branch@origin" ||
+      fail "could not track the case bookmark $branch@origin"
+  fi
+  actual=$("${jj[@]}" --ignore-working-copy -R "$workspace" log -r @- --no-graph -T commit_id) ||
+    fail "could not read the Jujutsu case workspace's working parent"
+  [ "$actual" = "$head" ] || fail "case workspace is at $actual, want the recorded case head $head"
+  printf 'case workspace working parent %s\n' "$actual"
+)
+
 run_forward() {
   local scenario=$2 dir=$R/case-world why head bound=${SKILL_SCENARIOS_TIMEOUT:-1500}
   local case_repository=$R/tmp/case-repository.git case_id kind
-  local daemon_dir dispatch_endpoint='' classification_fixture=''
-  local -a delivery=()
-  case $3 in
-    merge-conflict-approved | merge-conflict-unknown)
-      dir=$evidence/case-world
-      classification_fixture=$evidence/forward-merge.json
-      ;;
-  esac
+  local database delivery='' github_port
+  local prepared_origin=$R/tmp/case-checkout/origin.git prepared_workspace=$R/tmp/case-checkout/workspace
+  mkdir -p -m 700 "$R/tmp"
   if [ "${SKILL_SCENARIOS_PATH_CHECK:-}" = 1 ]; then
-    case_repository=$co
-    "$bun_bin" "$here/case-world.ts" path-check "$(git -C "$co" rev-parse HEAD)" "$dir" ||
+    local -a fixture_git=(env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git)
+    "${fixture_git[@]}" init --quiet --template= -b main "$case_repository" &&
+      "${fixture_git[@]}" -C "$case_repository" -c user.name='Rig Worker' -c user.email=rig@example.invalid \
+        commit --quiet --allow-empty -m 'Create the path check repository' ||
+      fail "the path check's repository could not build"
+    head=$("${fixture_git[@]}" -C "$case_repository" rev-parse HEAD)
+    "$bun_bin" "$here/case-world.ts" path-check "$head" "$dir" ||
       fail "the path check's case could not build"
   else
     [ -n "${SKILL_SCENARIOS_CASE_BUNDLE:-}" ] || fail "a forward run needs a staged case bundle"
-    mkdir -p "$R/tmp"
     fetch_case_repository "$SKILL_SCENARIOS_CASE_BUNDLE" "$case_repository" >"$evidence/logs/case-git.log" 2>&1 ||
       fail "case ${SKILL_SCENARIOS_CASE_BUNDLE##*/} could not fetch its recorded commit and base; see $evidence/logs/case-git.log"
     why=$("$bun_bin" "$here/case-world.ts" build "$SKILL_SCENARIOS_CASE_BUNDLE" "$dir" "$case_repository" 2>&1) ||
@@ -3308,37 +3397,25 @@ run_forward() {
   [ "$kind" = "$scenario/$3" ] || fail "case $case_id belongs to $kind, not $scenario/$3"
   require_label_texts "$co" "$4"
   why=$("$bun_bin" "$here/score.ts" forward-world "$dir" 2>&1) || fail "the world $scenario/$3 is refused: $why"
-  daemon_dir=$dir
+  prepare_case_checkout "$dir/world.json" "$case_repository" "$prepared_origin" "$prepared_workspace" >>"$evidence/logs/case-git.log" 2>&1 ||
+    fail "case $case_id could not prepare its recorded workspace; see $evidence/logs/case-git.log"
   cp "$dir/fixtures.json" "$R/"
-  if [ -z "$classification_fixture" ]; then
-    cp "$dir/world.json" "$dir/anchors.json" "$R/"
-  else
-    (umask 077 && "$bun_bin" "$here/case-world.ts" classification "$SKILL_SCENARIOS_CASE_BUNDLE" >"$classification_fixture") ||
-      fail "could not load the classification response for the recorded merge"
-    daemon_dir=$evidence/daemon-world
-    mkdir -m 700 "$daemon_dir"
-    jq '.world = "merging" | .case.id = "" | del(.scenario, .case.source)' "$dir/world.json" >"$daemon_dir/world.json"
-  fi
+  cp "$dir/world.json" "$dir/anchors.json" "$R/"
   jq -r '.case | "case-commit \(.commit)", "case-head \(.headCommit)"' "$dir/world.json" >>"$maps/built-from/$1"
-  if jq -e '.case.input.kind == "comment" or .child or .moment == "retro-closed"' "$dir/world.json" >/dev/null; then
-    delivery=(with-comments)
+  if jq -e '.case.input.kind == "comment" or .moment == "retro-closed"' "$dir/world.json" >/dev/null; then
+    delivery=with-comments
   fi
-  own_dispatch '' "$co" "${delivery[@]}"
+  start_forward_github "$dir/world.json" "$bound"
+  own_dispatch '' "$co" "$delivery" "$github_port"
+  database=$(jq -er '.database | select(test("^run_[a-z0-9_]+$"))' "$R/dispatch.json") ||
+    fail "no scratch database in $R/dispatch.json"
   (
     set +x
-    local database
-    database=$(jq -er '.database | select(test("^run_[a-z0-9_]+$"))' "$R/dispatch.json") ||
-      fail "no scratch database in $R/dispatch.json"
     export SKILL_SCENARIOS_CASE_ENVOY_URL SKILL_SCENARIOS_CASE_ENVOY_TOKEN_FILE
     SKILL_SCENARIOS_CASE_ENVOY_URL=$(service_value ENVOY_URL)
     SKILL_SCENARIOS_CASE_ENVOY_TOKEN_FILE=$(service_value ENVOY_TOKEN_FILE)
     pg_url_run "$pg_url" seed_forward_tree "$database" "$dir" || fail "cannot seed the forward tree"
   )
-  if [ -n "$classification_fixture" ]; then
-    start_listening proxy "$bound" "the Dispatch proxy to listen" '^listening on (.+)$' dispatch_endpoint \
-      "$bun_bin" "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$evidence/dispatch-proxy.jsonl" \
-      --forward-merge "$classification_fixture" "$evidence/forward-merge-reads.jsonl"
-  fi
   printf 'seed\n' >>"$R/forward-stages"
   base_env
   if [ -z "${SKILL_SCENARIOS_MODEL:-}" ]; then
@@ -3354,8 +3431,9 @@ run_forward() {
   pod_standins
   mkdir -p "$R/panes"
   route_scored_model "$1" "$bound"
-  daemon_request "$daemon_dir" "$dispatch_endpoint" >"$R/daemon-request.json"
-  RIG_TEXTS_NATS_URL=$(service_value ENVOY_NATS_URL) RIG_TEXTS_POSTGRES_URL=$pg_url \
+  daemon_request "$dir" >"$R/daemon-request.json"
+  RIG_TEXTS_NATS_URL=$(service_value ENVOY_NATS_URL) RIG_TEXTS_POSTGRES_URL=$pg_url RIG_TEXTS_DISPATCH_DATABASE=$database \
+    RIG_TEXTS_PREPARED_WORKSPACE=$prepared_workspace RIG_TEXTS_PREPARED_ORIGIN=$prepared_origin \
     start_process entry bash "$co/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" \
     daemon "$R/daemon-request.json" "$R/ready.json" "$R/status.json" "$R/record.json"
   forward_ready
@@ -3372,10 +3450,11 @@ run_forward() {
     echo exit=bound >>"$R/out.txt"
   fi
   forward_end
-  if [ -n "$classification_fixture" ]; then
-    cp "$dir/world.json" "$dir/anchors.json" "$R/"
+  if [ "${SKILL_SCENARIOS_PATH_CHECK:-}" = 1 ]; then
+    why=$("$bun_bin" "$here/score.ts" path-check "$R" 2>&1) || fail "$why"
+    [[ "$why" = "PATH OK "* ]] || fail "$why"
+    printf '%s\n' "$why"
   fi
-  seed_ts capture-forward "$R/fixture.json" "$R"
 }
 
 build_label_texts() {
@@ -3813,7 +3892,7 @@ store_scored_run() {
   trees=("$run_tree")
   [ ! -d "$work/$log_tree" ] || trees+=("$log_tree")
   prune=( \( -type d \( -name home -o -name secrets \) -o -name pane.env
-    -o -path "$run_tree/tmp/case-repository.git"
+    -o -path "$run_tree/tmp/case-repository.git" -o -path "$run_tree/tmp/case-checkout"
     -o -path '*/texts/launch-request.json' -o -path '*/texts/launch-answer.json'
     -o -path "$run_tree/built-from" )
   for entry in "${run_log_members[@]}"; do prune+=( -o -path "$run_tree/$entry" ); done

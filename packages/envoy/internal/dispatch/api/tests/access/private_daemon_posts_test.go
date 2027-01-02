@@ -76,13 +76,6 @@ func TestAPrivateProjectsDaemonPostsOnItsIssuesForAPersonWhoDoesNotSeeThem(t *te
 			}
 		}
 	}
-
-	check := rig.Send(t, own, http.MethodPost, "/api/v2/me/capability-checks",
-		map[string]any{"command": "dispatch_comment", "targets": map[string]string{"issue": issue}, "policy": remark})
-	apitest.RequireTaken(t, own+" asks whether it may comment", check, http.StatusOK)
-	if verdict := apitest.DecodeBody[struct{ Decision string }](t, check).Decision; verdict != "allowed" {
-		t.Errorf("%s asks whether it may comment: %q, want allowed: %s", own, verdict, check.Body)
-	}
 }
 
 // The two lists that a project's daemon reads show it its private project and the project's events whoever its person is.

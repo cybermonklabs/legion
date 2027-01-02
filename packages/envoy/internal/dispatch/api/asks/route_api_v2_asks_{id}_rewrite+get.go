@@ -7,12 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/asks/{id}/rewrite", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/asks/{id}/rewrite", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  core.ReadNoHistory,
 		Description: "The newest rewrite of an ask (PUT /asks/{id}/rewrite), {state, by, at, original, reason?, instructions?, block_receipt?} as " +
 			"GET /asks/{id} carries it, or null where the ask was never rewritten. It reads as the ask reads: an id no ask has, and " +
@@ -30,7 +31,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler: func(w http.ResponseWriter, r *http.Request) {
 			(&Server{Server: s}).AskRoutes().ReadRewrite(w, r, core.V2Query[askRewriteStreamQuery](r).At)
 		},
-		Resource: "rewrite", Kind: core.KindSingletonForAPI,
+		Resource: "rewrite", Kind: routing.KindSingleton,
 		Query: askRewriteStreamQuery{},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: displaymodel.AskRewriteRead{}, Nullable: true,

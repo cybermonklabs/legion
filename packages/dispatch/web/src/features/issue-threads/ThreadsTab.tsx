@@ -1036,7 +1036,7 @@ export default function ThreadsTab({
     focusedRow,
     hand: () => (reading ? openPane() : focusedRow()),
     hasRows: () => shown.length > 0,
-    navigate: (address) => navigate(address),
+    navigate: (address, state) => navigate(address, { state }),
     noteScroll: (scroller) => scroller.dispatchEvent(new Event(PANE_READER_MOVE)),
     openRow: (_event, target) => {
       const threadId = recordOf(focusedRow()?.dataset.inboxRow ?? "");

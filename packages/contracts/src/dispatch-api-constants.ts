@@ -936,6 +936,13 @@ export const SEARCH_OPERATORS = [
 export const SEARCH_BROADENED_NOTICE =
   "No item met the phrase, -word or OR as written, so those conditions were dropped.";
 
+/** The line a client shows beside the hits of an answer whose keyword half left words out
+ *  (`query.words_left_out`). The dashboard and `dispatch search` word it once, here. */
+export function searchWordsLeftOutNotice(count: number): string {
+  const left = count === 1 ? "1 word was" : `${count} words were`;
+  return `This search has too many different words, so ${left} left out of the keyword search. Items that match only what was left out can be missing from the results and the count.`;
+}
+
 /** The members `GET /api/v1/search` carried before `GET /api/v1/search/results` was added.
  *  `session` is among them because every build's search accepts it, so a request carrying it is one
  *  an older build
@@ -1017,8 +1024,8 @@ export const DISPATCH_DELEGATION_ONLY_TOKEN = "DELEGATION_ONLY_TOKEN";
  * read that holds no past answer, except `GET /api/v1/whoami`, `GET /api/v2/me`, the
  * `reference-reads` routes and the caller-introspection routes. A route that answers `as_of`
  * answers such a token as of its cut, whatever `as_of` the request sends. `GET /api/v1/whoami` and
- * `GET /api/v2/me` name the cut; caller-introspection routes, currently `GET /api/v2/openapi`,
- * `GET /api/v2/me/invocations/{id}` and `POST /api/v2/me/capability-checks`, answer with no cut.
+ * `GET /api/v2/me` name the cut; the caller-introspection routes, `GET /api/v2/openapi` and
+ * `GET /api/v2/me/invocations/{id}`, answer with no cut.
  * Dispatch refuses the request and names the cut rather than answering with the present.
  */
 export const DISPATCH_AS_OF_TOKEN_NOT_SERVED = "AS_OF_TOKEN_NOT_SERVED";

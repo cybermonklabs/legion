@@ -211,6 +211,26 @@ func TestABlocksChangedVersionMovesOnlyWithItsText(t *testing.T) {
 	apitest.RequireIndexedAt(t, database, spec, restored.Number)
 }
 
+func TestTheWriteThatOpensAProjectDocumentsAskNamesItWithTheProject(t *testing.T) {
+	t.Parallel()
+	documents, handler, database := testserver.BrowserDocumentService(t)
+	apitest.CreateReferenceAPIProject(t, handler, "CORE")
+	document := apitest.UploadDocument(t, handler, "/api/v1/projects/CORE", "runbook.md", "A plan.\n")
+	apitest.WriteBrowserDocument(t, documents, document.Artifact.ID, ":::ask{#q1}\nWhich runbook?\n:::\n\nThe rollout waits for #q1.\n")
+	apitest.SettleNow(t, documents, database, document.Artifact.ID)
+	var named []string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select array(select changed->>'kind' || ' ' || coalesce(changed->>'project', 'without a project')
+			from events, jsonb_array_elements(payload->'references_changed') changed
+			where artifact_id = $1 and changed->>'kind' = 'ask')
+	`, document.Artifact.ID).Scan(&named); err != nil {
+		t.Fatalf("read which asks the events of the document name: %v", err)
+	}
+	if len(named) == 0 || slices.ContainsFunc(named, func(ask string) bool { return ask != "ask CORE" }) {
+		t.Errorf("the events of the document name %q, want its ask with the project CORE", named)
+	}
+}
+
 func TestAVersionWriteNamesATargetWhoseBlockCountChanged(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.BlockIndexHandler(t)

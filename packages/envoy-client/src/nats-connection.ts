@@ -221,6 +221,11 @@ export function natsDialedAddress(setting: string): { host: string; port: number
   }
 }
 
+export interface NatsServers {
+  readonly urls: readonly string[];
+  readonly setting: string;
+}
+
 export function natsServersForLog(setting: string, count: number): string {
   return count === 1 ? `the server ${setting} names` : `the ${count} servers ${setting} names`;
 }

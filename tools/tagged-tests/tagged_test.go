@@ -50,10 +50,21 @@ func TestTaggedFilterNamesTheTestsGoTestBuildsAndDeclares(t *testing.T) {
 		"func TestTwoParameters(t *testing.T, n int) {}",
 		"func TestAResult(t *testing.T) error { return nil }",
 		"func TestAnotherType(m *testing.M) {}",
+		"func TestMain(t *testing.T) {}",
+		"func TestEmptyResults(t *testing.T) () {}",
 		"func FuzzSeeds(f *testing.F) {}",
 		"func FuzzOnT(t *testing.T) {}",
-		"func ExampleOutput() {}",
+		"func ExampleWithoutOutput() {}",
+		"func ExampleRuns() {",
+		"	// Output: ran",
+		"}",
+		"func ExampleEmptyOutput() {",
+		"	// Output:",
+		"}",
 		"func ExampleWithAParameter(t *testing.T) {}")
+	writeTaggedFile(t, filepath.Join(root, "pkg", "alias_test.go"), "twobuild",
+		`import harness "example.com/harness"`,
+		"func TestThroughAnAlias(t *harness.T) {}")
 	writeTaggedFile(t, filepath.Join(root, "pkg", "other_"+otherOS+"_test.go"), "twobuild",
 		"func TestOnAnotherSystem(t *testing.T) {}")
 	writeTaggedFile(t, filepath.Join(root, "pkg", "_underscore_test.go"), "twobuild",
@@ -63,14 +74,14 @@ func TestTaggedFilterNamesTheTestsGoTestBuildsAndDeclares(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TaggedFilter failed: %v", err)
 	}
-	if want := "^(ExampleOutput|FuzzSeeds|TestActual)$"; got != want {
+	if want := "^(ExampleEmptyOutput|ExampleRuns|FuzzSeeds|TestActual|TestEmptyResults|TestMain|TestThroughAnAlias)$"; got != want {
 		t.Fatalf("TaggedFilter = %q, want %q", got, want)
 	}
 	sequential, err := SequentialTests(root, "twobuild", "pkg")
 	if err != nil {
 		t.Fatalf("SequentialTests failed: %v", err)
 	}
-	if want := []string{"TestActual"}; !slices.Equal(sequential, want) {
+	if want := []string{"TestActual", "TestEmptyResults", "TestMain", "TestThroughAnAlias"}; !slices.Equal(sequential, want) {
 		t.Fatalf("SequentialTests = %q, want %q", sequential, want)
 	}
 }
@@ -86,7 +97,9 @@ func TestTaggedFilterSelectsBareTagTestsAcrossDirectories(t *testing.T) {
 		"func TestPlain(t *testing.T) {}")
 	writeTaggedFile(t, filepath.Join(root, "pkg", "two", "b_test.go"), "multiprocess",
 		"func FuzzSecond(f *testing.F) {}",
-		"func ExampleSecond() {}")
+		"func ExampleSecond() {",
+		"	// Output: second",
+		"}")
 	if err := os.MkdirAll(filepath.Join(root, "pkg", "notests"), 0o755); err != nil {
 		t.Fatal(err)
 	}

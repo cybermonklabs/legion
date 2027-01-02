@@ -251,6 +251,7 @@ func TestAReconnectCatchesUpWhatTheListenerMissed(t *testing.T) {
 	rig := testserver.NewStillHubRig(t, nil)
 	apitest.SeedLegionBoards(t, rig.Handler, rig.Database, rig.Clock.Now(), "HUB")
 	conn, snapshot := openBoard(t, rig)
+	rig.Notices.StopWaker()
 	rig.SettlePastQuiet(t)
 
 	reconnect := rig.Notices.Drop(t)
@@ -517,7 +518,7 @@ func TestAHubWhoseEventLogReadFailsReadsAgainOnThePollClock(t *testing.T) {
 
 // TestAHubWithNoViewReadsNothingAndAViewStartsNoRelay: the hub runs only while a page holds a view.
 // Before the first subscribe and after the last view's drop, commits to the event log and the change
-// log cost the hub no read, although its listener hears them. A view that is open starts no
+// log cost the hub no read, although each wakes it. A view that is open starts no
 // generation of the event stream relay. The subscribe after the drop starts a generation that
 // follows both logs again.
 //

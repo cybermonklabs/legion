@@ -5,9 +5,9 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { whoAmIQuery } from "../../api/queries";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { type MarginDrawer, MarginSlotProvider } from "../issue-page/margin-slot";
-import { userPreferenceStorageKey } from "../shell/userPreference";
 import { DESKTOP_WIDTH, stubViewport } from "./margin-fixture";
 import { useMarginLayout } from "./useMarginLayout";
 

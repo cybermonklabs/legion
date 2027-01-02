@@ -600,7 +600,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   In the shared app server nothing ends a session, so a thread that was on the native path is not deregistered at the listener after its end (`noteSharedCodexNative`).
 
 - A Codex session has the native path only where the program gives it to `runCodexEnvoyServer`, with a broker sign-in and without the thread file of a Legion worker.
-  A session whose broker token comes from a file has it in no plugin, since such a session trades no token itself (`nativeInbound` in envoy-client's `src/envoy-settings.ts`).
+  A session whose broker token comes from a file has it in no plugin, since such a session trades no token itself (`pathServers` in envoy-client's `src/envoy-settings.ts`).
   Its cards and messages go through the inbox and `codex queue` as on the relay, and each counts as shown once its row is in the rollout.
   The plugin can take back what waits in the inbox, and says "not known" for what `codex queue` has got.
   So the token request names only the relay unless the program sets `takesBackQueued`.

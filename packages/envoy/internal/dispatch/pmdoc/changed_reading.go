@@ -62,6 +62,14 @@ func MeasureRendering(doc *Node, markdown string, kept *WrittenReadBack) Documen
 	return MeasureDocument(markdown)
 }
 
+// Reading is the reading that l holds of the text it was made with. The zero value says nothing.
+func (l *Layout) Reading() TextReading {
+	if l == nil {
+		return TextReading{}
+	}
+	return l.reading
+}
+
 // WithReading is l with the reading of the text it was made with.
 func (l *Layout) WithReading(reading TextReading) *Layout {
 	if l == nil || !reading.Known() {
@@ -104,6 +112,8 @@ func (d *RenderedDocument) ReadChanges(after *Node, markdown string, layout *Lay
 	return readingOf(d.Layout.reading.schema, markdown, counts)
 }
 
+func (l *Layout) holdsFootnotes() bool { return len(l.labels) > 0 || len(l.footnotes.keys) > 0 }
+
 type laidOut struct {
 	tree     *Node
 	markdown string
@@ -115,7 +125,7 @@ type blockSpan struct{ first, end int }
 func (s blockSpan) empty() bool { return s.first == s.end }
 
 func (d laidOut) readsAcrossBlocks() bool {
-	if len(d.layout.ends) == 0 || len(d.tree.Children) != len(d.layout.ends) || len(d.layout.labels) > 0 || len(d.layout.footnotes.keys) > 0 {
+	if len(d.layout.ends) == 0 || len(d.tree.Children) != len(d.layout.ends) || d.layout.holdsFootnotes() {
 		return true
 	}
 	unmarked, _ := text.WithoutLeadingMark(d.markdown)

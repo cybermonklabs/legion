@@ -20,7 +20,8 @@ dispatch_checkout_builds: the servers that dispatch_checkout_builds_test and the
 targets (dispatch_merge_bot_runtime_test, dispatch_merge_bot_one_job_test,
 dispatch_merge_bot_one_job_build_test, dispatch_merge_bot_results_test,
 dispatch_merge_bot_results_group_ci_test, the three dispatch_merge_bot_results_<subtest>_test
-targets of TestMergeBotResultsReadsRuntime and dispatch_merge_bot_recovery_test) run:
+targets of TestMergeBotResultsReadsRuntime, the four dispatch_merge_bot_group_ci_<subtest>_test
+targets of TestMergeGroupCIAndDispatchResultsAreIndependent and dispatch_merge_bot_recovery_test) run:
 envoy-dispatch-observations, a stamped server as it is, with
 COMMIT, the commit it is stamped with; envoy-dispatch-newer, with a block schema manifest a version ahead,
 newer-blocks.json (older_build_test.go); and envoy-dispatch-runtime-inactive, the stamped server with a log

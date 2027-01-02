@@ -154,6 +154,7 @@ function standbysOf(pid: number, started: string): Owned[] {
 
 interface CodexServices {
   readonly ENVOY_NATS_URL: string
+  readonly ENVOY_NATIVE_NATS_URL: string
   readonly ENVOY_URL: string
   readonly [name: string]: string
 }
@@ -356,6 +357,7 @@ async function startSharedAppServer(
     : {}
   const services: CodexServices = {
     ENVOY_NATS_URL: hub.url,
+    ENVOY_NATIVE_NATS_URL: hub.url,
     ENVOY_URL: listener.url.origin,
     ...(options.dispatch === undefined
       ? {}

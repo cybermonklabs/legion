@@ -542,6 +542,7 @@ type standInListener struct {
 	mu          sync.Mutex
 	answers     map[string]string
 	holders     map[string]string
+	moves       map[string]uint64
 	roleOutages map[string]bool
 	held        map[string]chan struct{}
 	sends       []standInSend
@@ -615,7 +616,7 @@ func (s standInSend) String() string {
 func newStandInListener(t *testing.T, answers, holders map[string]string) *standInListener {
 	t.Helper()
 	l := &standInListener{
-		lanes: newAgentLanes(), answers: map[string]string{}, holders: map[string]string{},
+		lanes: newAgentLanes(), answers: map[string]string{}, holders: map[string]string{}, moves: map[string]uint64{},
 		roleOutages: map[string]bool{}, held: map[string]chan struct{}{},
 	}
 	maps.Copy(l.answers, answers)
@@ -679,6 +680,7 @@ func (l *standInListener) writeRole(w http.ResponseWriter, role string) {
 	}
 	l.mu.Lock()
 	holder, held := l.holders[role]
+	epoch := 1 + l.moves[role]
 	down := l.roleOutages[role]
 	l.mu.Unlock()
 	if down {
@@ -693,7 +695,7 @@ func (l *standInListener) writeRole(w http.ResponseWriter, role string) {
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"role": role, "holder": holder, "title": holder, "capabilities": l.modesOf(holder),
-		"holder_state": dispatchenvoy.StateLive, "last_seen": standInLastSeen,
+		"holder_state": dispatchenvoy.StateLive, "last_seen": standInLastSeen, "holder_epoch": epoch,
 	})
 }
 
@@ -861,6 +863,9 @@ func (l *standInListener) answer(session, answer string) {
 func (l *standInListener) moveRole(role, holder string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.holders[role] != holder {
+		l.moves[role]++
+	}
 	l.holders[role] = holder
 	if holder == "" {
 		delete(l.holders, role)
@@ -871,6 +876,13 @@ func (l *standInListener) holderOf(role string) string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.holders[role]
+}
+
+// epochOf is the epoch of role's claim, which each change of its holder raises.
+func (l *standInListener) epochOf(role string) uint64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return 1 + l.moves[role]
 }
 
 func (l *standInListener) sendsUnder(idempotencyKey string) []standInSend {
@@ -901,7 +913,7 @@ type standInRoles struct {
 }
 
 func (r standInRoles) RoleClaim(_ context.Context, role string) (roleresolution.RoleClaim, error) {
-	return roleresolution.RoleClaim{HolderSessionID: r.listener.holderOf(role)}, nil
+	return roleresolution.RoleClaim{HolderSessionID: r.listener.holderOf(role), BoundEpoch: r.listener.epochOf(role)}, nil
 }
 
 func (r standInRoles) Holder(_ context.Context, session string) (roleresolution.SessionEntry, error) {

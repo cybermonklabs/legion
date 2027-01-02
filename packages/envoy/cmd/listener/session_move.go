@@ -43,6 +43,28 @@ type sessionAsked struct {
 	told        sessionpath.Told
 	install     string
 	knownBefore bool
+	lastPass    *passPlace
+}
+
+type passPlace struct {
+	created time.Time
+	next    uint64
+}
+
+func (p *passPlace) take(outcome sessionDeliveryOutcome) {
+	if p != nil && outcome.relayed() {
+		*p = passPlace{created: outcome.consumerCreatedAt, next: max(outcome.consumerStart, outcome.ackFloor+1)}
+	}
+}
+
+func (p *passPlace) owedOf(found bus.SessionConsumerStart, asked uint64) uint64 {
+	if p == nil || p.next == 0 || found.CreatedAt.Equal(p.created) {
+		return 0
+	}
+	if next := max(p.next, asked); found.StartSeq > next {
+		return next
+	}
+	return 0
 }
 
 func askedBy(caller ciphertoken.Caller, admitted bool, sessionID string) sessionAsked {
@@ -108,7 +130,7 @@ func (m *sessionDelivery) heardSide(sessionID string, answer sessionpath.Answer)
 	if m.configuredNoGrant() {
 		return
 	}
-	if answer.Delete || m.keptStart(sessionID).start > 0 || m.consumers.HoldsStart(sessionID) || answer.Word && m.untold(sessionID) != "" {
+	if answer.Delete || m.createFailureOf(sessionID).start > 0 || m.consumers.HoldsStart(sessionID) || answer.Word && m.untold(sessionID) != "" {
 		m.handedOver.begin(sessionID, m.settleHandedOver)
 	}
 }
@@ -178,30 +200,34 @@ func readTransfers(client *bus.Client, edge bool) bus.JetStreamAPI {
 	return bus.TransferReads(client)
 }
 
-func (m *sessionDelivery) prepareFor(ctx context.Context, d *listenerDeps, sessionID string, topics, filter []string, startSeq, kept uint64, wasStopped bool, asked sessionAsked) (bus.SessionConsumerStart, *bus.SessionConsumerCreate, error) {
+// prepareFor is bus.SessionConsumers.PrepareAt by the session's side. stands says that the side is not
+// known, so start is that of the consumer as it stands, and nothing may be written for the session. A
+// start that the session's record promises (promised) is a place, whatever the record of its move says.
+func (m *sessionDelivery) prepareFor(ctx context.Context, d *listenerDeps, sessionID string, topics, filter []string, startSeq uint64, promised, wasStopped bool, asked sessionAsked) (start bus.SessionConsumerStart, create *bus.SessionConsumerCreate, stands bool, err error) {
 	side := m.askSide(ctx, sessionID, &asked.told)
 	switch side.Side {
 	case sessionpath.NotOld:
-		return bus.SessionConsumerStart{}, nil, errServedElsewhere
+		return bus.SessionConsumerStart{}, nil, false, errServedElsewhere
 	case sessionpath.NotKnown:
 		start, err := m.standing(ctx, d, sessionID, topics, filter)
 		if errors.Is(err, errNothingStands) {
 			err = &sideNotKnownError{lack: side.Lack}
 		}
-		return start, nil, err
+		return start, nil, err == nil, err
 	}
 	unplaced := bus.AtOwnStart
 	switch {
+	case promised:
 	case side.NoPlace:
 		unplaced = bus.AtOldestKept
 	case side.Unread && asked.knownBefore:
 		unplaced = bus.NotCreated
 	}
-	start, create, err := m.consumers.PrepareAt(ctx, sessionID, filter, startSeq, kept, wasStopped, unplaced)
+	start, create, err = m.consumers.PrepareAt(ctx, sessionID, filter, startSeq, wasStopped, unplaced)
 	if errors.Is(err, bus.ErrPlaceUnknown) {
 		err = &sideNotKnownError{lack: sessionpath.LacksRead}
 	}
-	return start, create, err
+	return start, create, false, err
 }
 
 // startsElsewhere refuses a registration that waits for a create sent before it: the session can have moved
@@ -328,9 +354,9 @@ func (m *sessionDelivery) settleHandedOverOnce(ctx context.Context, sessionID st
 		if admission := m.untold(sessionID); answer.Word && admission != "" {
 			told = m.sessions.MarkServedElsewhere(locked, sessionID, admission, sentSeries(m.checkCounters.EdgeSessionWrites, "kind", "elsewhere_mark"))
 		}
-		noted, err := m.consumers.NoteStart(locked, sessionID, m.keptStart(sessionID).start)
+		noted, err := m.consumers.NoteStart(locked, sessionID, m.createFailureOf(sessionID).start)
 		if noted {
-			m.forgetKept(sessionID)
+			m.forgetCreateFailure(sessionID)
 		}
 		return errors.Join(told, err)
 	}
@@ -338,7 +364,7 @@ func (m *sessionDelivery) settleHandedOverOnce(ctx context.Context, sessionID st
 	if err != nil {
 		return err
 	}
-	m.forgetKept(sessionID)
+	m.forgetCreateFailure(sessionID)
 	m.looks.forget(sessionID)
 	m.registrations.mark(sessionID)
 	if deleted {
