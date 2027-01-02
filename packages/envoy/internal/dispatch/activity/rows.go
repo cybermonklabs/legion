@@ -40,12 +40,12 @@ const (
 // IssueRow is one row of GET /api/v2/activity: with by=issue an issue of the scope, with its key,
 // title, Dispatch state and parent, and the part that the reader of the request adds: Stuck with
 // state=stuck, Timeline with view=timeline. With by=experiment it is an experiment of the project:
-// Key is its label, Title its ID, State empty and Parent null, and Experiment holds the rest. The
+// Key is its label, Title its ID, no State and Parent null, and Experiment holds the rest. The
 // other parts are left out of the row.
 type IssueRow struct {
 	Key        string         `json:"key"`
 	Title      string         `json:"title"`
-	State      string         `json:"state"`
+	State      string         `json:"state,omitempty" closedset:"issue_status"`
 	Parent     *string        `json:"parent"`
 	Stuck      *StuckRow      `json:"stuck,omitempty"`
 	Timeline   *TimelineRow   `json:"timeline,omitempty"`
