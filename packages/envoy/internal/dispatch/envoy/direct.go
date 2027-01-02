@@ -76,7 +76,8 @@ type DirectOption func(*Direct)
 // No listener knows such a session, so the endpoint's stopped and unknown say nothing of it. The read
 // service alone writes its presence, so while that service is away an old presence, or none, says nothing
 // either. Each read takes that service's record before the presence, since a newer record must not judge
-// an older presence.
+// an older presence. It waits for that record half of the two seconds that the callers of Sessions give it,
+// so that a record without an answer leaves the presence its time.
 func WithNativeFollowers(on bool) DirectOption {
 	return func(d *Direct) { d.nativeFollowers = on }
 }
@@ -119,9 +120,6 @@ func (d *Direct) listFailure(asked string, err error) error {
 	return d.failure(asked, err)
 }
 
-// absenceKnown is whether a session has stopped when nothing says that it is live. It waits for the read service's
-// record half the two seconds that the callers of Sessions give it, so that a record without an answer leaves
-// the presence its time. Since a page lists again and again, it logs failed reads once until one succeeds.
 func (d *Direct) absenceKnown(ctx context.Context) bool {
 	if !d.nativeFollowers {
 		return true
