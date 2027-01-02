@@ -1,0 +1,138 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "from": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "functions": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "functions_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "merges": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "merges_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "open_ms": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "open_ms_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "parts": {
+      "$ref": "#/components/schemas/Parts"
+    },
+    "parts_unknown": {
+      "items": {
+        "$ref": "#/components/schemas/PartUnknown"
+      },
+      "type": "array"
+    },
+    "points": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "points_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "roles": {
+      "items": {
+        "$ref": "#/components/schemas/RoleWork"
+      },
+      "type": "array"
+    },
+    "to": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "tools": {
+      "items": {
+        "$ref": "#/components/schemas/ToolNumbers"
+      },
+      "type": "array"
+    },
+    "tools_work_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "usd": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "usd_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "work_ms": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "work_ms_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "from",
+    "to",
+    "points",
+    "points_reason",
+    "functions",
+    "functions_reason",
+    "merges",
+    "merges_reason",
+    "work_ms",
+    "work_ms_reason",
+    "usd",
+    "usd_reason",
+    "open_ms",
+    "open_ms_reason",
+    "parts",
+    "parts_unknown",
+    "tools",
+    "tools_work_unknown",
+    "roles"
+  ],
+  "type": "object"
+}

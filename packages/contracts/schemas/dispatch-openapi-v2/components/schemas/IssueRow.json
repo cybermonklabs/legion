@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "experiment": {
+      "$ref": "#/components/schemas/ExperimentRow"
+    },
     "hours": {
       "$ref": "#/components/schemas/HoursRow"
     },
@@ -40,7 +43,6 @@
   "required": [
     "key",
     "title",
-    "state",
     "parent"
   ],
   "type": "object"

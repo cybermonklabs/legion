@@ -1,0 +1,154 @@
+{
+  "request": "GET /api/v2/activity?project=EXP&from=2027-01-01T00:00:00Z&to=2027-01-01T04:00:00Z&by=experiment&label=experiment:alpha-01&include=numbers",
+  "answer": {
+    "items": [
+      {
+        "key": "experiment:alpha-01",
+        "title": "alpha-01",
+        "parent": null,
+        "experiment": {
+          "id": "alpha-01",
+          "label": "experiment:alpha-01",
+          "issues": 2,
+          "numbers": {
+            "sessions": null,
+            "sessions_unknown": {
+              "reason": "sessions_hidden",
+              "detail": "Some sessions of the experiment belong to no public project, so no agent figure is a total."
+            },
+            "first_seen": null,
+            "last_seen": null,
+            "data_to": null,
+            "data_to_unknown": {
+              "reason": "sessions_hidden",
+              "detail": "Some sessions of the experiment belong to no public project, so no agent figure is a total."
+            },
+            "read_short": null,
+            "delivered": {
+              "merged_pulls": null,
+              "merged_pulls_unknown": {
+                "reason": "not_read",
+                "detail": "The merge facts are never read."
+              },
+              "last_merged_at": null,
+              "points": null,
+              "points_unknown": {
+                "reason": "no_grader_data",
+                "detail": "Dispatch reads no grader count of the experiment"
+              },
+              "functions": null,
+              "functions_unknown": {
+                "reason": "no_grader_data",
+                "detail": "Dispatch reads no grader count of the experiment"
+              }
+            },
+            "cost": {
+              "usd": null,
+              "usd_unknown": {
+                "reason": "sessions_hidden",
+                "detail": "Some sessions of the experiment belong to no public project, so no agent figure is a total."
+              },
+              "model_calls": null,
+              "unpriced": null,
+              "calls_unknown": {
+                "reason": "sessions_hidden",
+                "detail": "Some sessions of the experiment belong to no public project, so no agent figure is a total."
+              }
+            },
+            "open_ms": null,
+            "open_ms_unknown": {
+              "reason": "sessions_hidden",
+              "detail": "Some sessions of the experiment belong to no public project, so no agent figure is a total."
+            },
+            "states": null,
+            "parts": {
+              "work": null,
+              "waiting": null,
+              "stalled": null,
+              "interrupted": null,
+              "outside_classifier": null,
+              "unknown": null,
+              "ci_wait": null,
+              "merge_queue_wait": null,
+              "person_wait": null
+            },
+            "parts_unknown": [
+              {
+                "part": "work",
+                "reason": "sessions_hidden",
+                "detail": "Some sessions of the experiment belong to no public project, so no agent figure is a total."
+              },
+              {
+                "part": "waiting",
+                "reason": "sessions_hidden",
+                "detail": "Some sessions of the experiment belong to no public project, so no agent figure is a total."
+              },
+              {
+                "part": "stalled",
+                "reason": "sessions_hidden",
+                "detail": "Some sessions of the experiment belong to no public project, so no agent figure is a total."
+              },
+              {
+                "part": "interrupted",
+                "reason": "sessions_hidden",
+                "detail": "Some sessions of the experiment belong to no public project, so no agent figure is a total."
+              },
+              {
+                "part": "outside_classifier",
+                "reason": "sessions_hidden",
+                "detail": "Some sessions of the experiment belong to no public project, so no agent figure is a total."
+              },
+              {
+                "part": "unknown",
+                "reason": "sessions_hidden",
+                "detail": "Some sessions of the experiment belong to no public project, so no agent figure is a total."
+              },
+              {
+                "part": "ci_wait",
+                "reason": "not_recorded",
+                "detail": "no record the reader may read gives this wait"
+              },
+              {
+                "part": "merge_queue_wait",
+                "reason": "not_recorded",
+                "detail": "no record the reader may read gives this wait"
+              },
+              {
+                "part": "person_wait",
+                "reason": "not_recorded",
+                "detail": "no record the reader may read gives this wait"
+              }
+            ],
+            "roles": [],
+            "tools": [],
+            "tools_unknown": {
+              "reason": "sessions_hidden",
+              "detail": "Some sessions of the experiment belong to no public project, so no agent figure is a total."
+            },
+            "tools_work_unknown": {
+              "reason": "not_recorded",
+              "detail": "the session hours give no tool work by class"
+            },
+            "hours": []
+          }
+        }
+      }
+    ],
+    "total": 1,
+    "total_unknown": null,
+    "limit": 50,
+    "offset": 0,
+    "window": {
+      "from": "2027-01-01T00:00:00Z",
+      "to": "2027-01-01T04:00:00Z"
+    },
+    "telemetry": {
+      "state": "configured",
+      "note": null
+    },
+    "experiment": {
+      "cut": "2027-01-01T06:00:00Z",
+      "comparison": null
+    }
+  }
+}

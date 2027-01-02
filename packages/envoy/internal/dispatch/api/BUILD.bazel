@@ -54,6 +54,7 @@ go_library(
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/acpview",
         "//packages/envoy/internal/dispatch/activity",
+        "//packages/envoy/internal/dispatch/activityexperiment",
         "//packages/envoy/internal/dispatch/activityhours",
         "//packages/envoy/internal/dispatch/activityopen",
         "//packages/envoy/internal/dispatch/activitytimeline",

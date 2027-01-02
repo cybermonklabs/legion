@@ -72,6 +72,8 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	collectResultsGitHub(env, &boot, problems)
 	boot.ConversationTreeOff, err = fillOff(env, "DISPATCH_CONVERSATION_TREE")
 	problems.invalid("DISPATCH_CONVERSATION_TREE", err)
+	boot.ActivityExperiments, err = settingOn(env, "DISPATCH_ACTIVITY_EXPERIMENTS")
+	problems.invalid("DISPATCH_ACTIVITY_EXPERIMENTS", err)
 	boot = collectBootInvocationsFeatures(env, boot, problems)
 	boot = collectBootIssuesCreateScope(env, boot, problems)
 	boot = collectBootDeploysFeatures(env, boot, problems)
