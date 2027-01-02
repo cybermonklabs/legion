@@ -40,6 +40,7 @@ access.PatchProjectV2Input actor.owner none
 access.PatchProjectV2Input actor.project none
 access.PatchProjectV2Input actor.proven none
 access.PatchProjectV2Input actor.service none
+access.PatchProjectV2Input daemon none decoded as null or an object with a daemon's state_url, else refused; holds no issue key
 access.PatchProjectV2Input default_assignee none
 access.PatchProjectV2Input default_repository none decoded as null or an owner/name GitHub repository, else refused; holds no issue key
 access.PatchProjectV2Input gated_steps[] none
