@@ -65,7 +65,7 @@ func writePollsBlockSpecs(ctx context.Context, a *api, specs []pollsBlockSpecPla
 				"precondition": map[string]any{"document": doc.Token},
 				"actor":        sessionActor("ses-polls"),
 			}
-			up := a.callRetryKeyed(gctx, http.MethodPost, "/api/v2/issues/"+bs.issue.Key+"/artifacts", who{}, body, "polls-spec-"+bs.issue.Key)
+			up := a.callRetryKeyed(gctx, http.MethodPost, "/api/v2/artifacts?issue="+bs.issue.Key, who{}, body, "polls-spec-"+bs.issue.Key)
 			if !up.landed() && (up.err != nil || up.status != http.StatusCreated) {
 				return fmt.Errorf("upload spec with blocks on %s: %d %s %v", bs.issue.Key, up.status, trunc(up.body), up.err)
 			}
@@ -93,7 +93,7 @@ func writePollsCopyDocs(ctx context.Context, a *api, copies []pollsCopyPlan, blo
 				"content": "# Copied Question\n\n" + pollsQuestionBlockMarkdown(cp.blockID, cp.question),
 				"actor":   sessionActor("ses-polls"),
 			}
-			res := a.callRetryKeyed(gctx, http.MethodPost, "/api/v2/issues/"+cp.issue.Key+"/artifacts", who{}, body, "polls-copy-"+cp.issue.Key)
+			res := a.callRetryKeyed(gctx, http.MethodPost, "/api/v2/artifacts?issue="+cp.issue.Key, who{}, body, "polls-copy-"+cp.issue.Key)
 			landed := res.landed()
 			if !landed && (res.err != nil || res.status != http.StatusCreated) {
 				return fmt.Errorf("upload copy doc on %s: %d %s %v", cp.issue.Key, res.status, trunc(res.body), res.err)

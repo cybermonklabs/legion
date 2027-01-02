@@ -33,7 +33,6 @@
 10 loop agent GET /api/v2/artifacts/{review_index_artifact_id}?include=text
 
 # The document reads (24): the requirement file of one part document, and the part document
-# itself by its file name (slug= takes a slug or a file name,
-# internal/dispatch/api/documents/route_api_v2_issues_{key}_artifacts+get.go).
+# itself by its file name (slug= takes a slug or a file name, dispatchops/artifacts).
 21 loop agent GET /api/v2/issues/{key}/comments?artifact={part_artifact_id}&limit=200
-3 loop agent GET /api/v2/issues/{key}/artifacts?slug={part_slug}&include=text
+3 loop agent GET /api/v2/artifacts?issue={key}&slug={part_slug}&include=text

@@ -161,7 +161,11 @@ func notOfV2(rel string, err error) error {
 }
 
 func fetchList[T any](ctx context.Context, f *replayFetcher, rel, route, path string) ([]T, error) {
-	body, err := f.kept(rel, func() ([]byte, error) { return f.wholeList(ctx, route, path) })
+	return keptList[T](f, rel, func() ([]byte, error) { return f.wholeList(ctx, route, path) })
+}
+
+func keptList[T any](f *replayFetcher, rel string, read func() ([]byte, error)) ([]T, error) {
+	body, err := f.kept(rel, read)
 	if err != nil {
 		return nil, err
 	}
@@ -298,7 +302,15 @@ func versionsDir(id string) (string, error) {
 }
 
 func (f *replayFetcher) artifacts(ctx context.Context, key string) ([]listedArtifact, error) {
-	return fetchList[listedArtifact](ctx, f, artifactsFile(key), "/api/v2/issues/{key}/artifacts", "/api/v2/issues/"+url.PathEscape(key)+"/artifacts?")
+	const route = "/api/v2/artifacts?issue={key}"
+	return keptList[listedArtifact](f, artifactsFile(key), func() ([]byte, error) {
+		rows, err := linkedList[json.RawMessage](fmt.Sprintf("/api/v2/artifacts?issue=%s&limit=%d", url.QueryEscape(key), replayPageLimit),
+			func(address string) ([]byte, error) { return f.get(ctx, route, address, 6) })
+		if err != nil {
+			return nil, fmt.Errorf("GET %s: %w", route, err)
+		}
+		return json.Marshal(listPage[json.RawMessage]{Items: rows, Total: new(len(rows))})
+	})
 }
 
 func (f *replayFetcher) artifactsAt(ctx context.Context, key string, at time.Time) ([]listedArtifact, error) {

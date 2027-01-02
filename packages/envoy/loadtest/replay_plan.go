@@ -237,6 +237,8 @@ type replayFile struct {
 	Name, MIME, Seed string
 	Size             int
 	Actor            map[string]any
+	// Token is the token of the version that the upload replaces.
+	Token string
 }
 
 type replayProduce struct {
@@ -740,8 +742,9 @@ func keyParams(key string) map[string]replayArg {
 }
 
 const (
-	documentRead = "/api/v2/artifacts/{id}?include=text"
-	firstPage    = "limit=200&offset=0"
+	documentRead      = "/api/v2/artifacts/{id}?include=text"
+	newestVersionRead = "/api/v2/artifacts/{id}/versions?sort=-number&limit=1"
+	firstPage         = "limit=200&offset=0"
 )
 
 func getIssue(key string) *replayReq {
@@ -823,10 +826,23 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		}
 		if (d != nil && d.file) || v.Version.MIME != nil {
 			act.Kind = rkFileVersion
-			act.Stages = [][]*replayReq{{fileUpload(key, v.Name, v.Version.MIME, eid, size, actor, person, nil)}}
-			if d != nil {
-				d.size = size
+			replaced := replayRef{idArtifact, v.ArtifactID}
+			if d == nil {
+				act.Stages = [][]*replayReq{{fileUpload(key, v.Name, v.Version.MIME, eid, size, actor, person,
+					[]replayProduce{{Ref: replaced, Field: "artifact.id"}})}}
+				pl.docs[v.ArtifactID] = &rpDoc{file: true, size: size}
+				return act, "", nil
 			}
+			upload := fileUpload(key, v.Name, v.Version.MIME, eid, size, actor, person, nil)
+			read := newestVersionRead
+			if strings.HasPrefix(upload.File.MIME, "text/markdown") {
+				read = documentRead
+			}
+			act.Stages = [][]*replayReq{
+				{{Method: "GET", Path: read, Params: map[string]replayArg{"id": refArg(replaced)}, ReadsBase: true}},
+				{upload},
+			}
+			d.size = size
 			return act, "", nil
 		}
 		if v.Version.Named && v.Diff == nil {
@@ -856,7 +872,7 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 			read := map[string]replayArg{"id": refArg(replayRef{idArtifact, v.ArtifactID})}
 			act.Stages = [][]*replayReq{
 				{{Method: "GET", Path: documentRead, Params: read, ReadsBase: true}},
-				{{Method: "POST", Path: "/api/v2/issues/{key}/artifacts", Params: keyParams(key), Person: person,
+				{{Method: "POST", Path: "/api/v2/artifacts?issue={key}", Params: keyParams(key), Person: person,
 					Body: withActor(map[string]any{"name": v.Name, "content": next, "summary": summary,
 						"precondition": map[string]any{"document": replayDocToken{}}}, actor)}},
 			}
@@ -1019,7 +1035,7 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		if summary != "" {
 			body["summary"] = summary
 		}
-		act.Stages = [][]*replayReq{{{Method: "POST", Path: "/api/v2/issues/{key}/artifacts", Params: keyParams(key), Person: person, Body: body, Produces: produce}}}
+		act.Stages = [][]*replayReq{{{Method: "POST", Path: "/api/v2/artifacts?issue={key}", Params: keyParams(key), Person: person, Body: body, Produces: produce}}}
 		pl.docs[a.ID] = &rpDoc{text: text, size: size}
 		pl.issueDocs[key] = append(pl.issueDocs[key], a.ID)
 		pl.bornAt[a.ID] = offset
@@ -1160,7 +1176,7 @@ func fileUpload(key, name string, mime *string, seed string, size int, actor map
 	if mime != nil && *mime != "" {
 		m = *mime
 	}
-	return &replayReq{Method: "POST", Path: "/api/v2/issues/{key}/artifacts", Params: keyParams(key), Person: person, Produces: produce,
+	return &replayReq{Method: "POST", Path: "/api/v2/artifacts?issue={key}", Params: keyParams(key), Person: person, Produces: produce,
 		File: &replayFile{Name: replayFileName(name), MIME: m, Seed: seed, Size: size, Actor: actor}}
 }
 

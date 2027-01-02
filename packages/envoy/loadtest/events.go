@@ -442,7 +442,7 @@ func (w *writer) do(ctx context.Context, p eventPlan) writeRec {
 			return rec
 		}
 		content := strings.Replace(markdown, revisionToken(old), revisionToken(old+1), 1)
-		path = "/api/v2/issues/" + is.Key + "/artifacts"
+		path = "/api/v2/artifacts?issue=" + is.Key
 		body = map[string]any{
 			"name": specName, "content": content, "summary": fmt.Sprintf("%s upload revision %d", tag, old+1),
 			"precondition": map[string]any{"document": token},
@@ -569,7 +569,7 @@ func (w *writer) openPart(ctx context.Context, p eventPlan, id who, tag string, 
 	if !p.human {
 		body["actor"] = sessionActor(sessionID(p.session))
 	}
-	res := w.a.call(ctx, "POST", "/api/v2/issues/"+w.sf.Issues[p.issue].Key+"/artifacts", id, body)
+	res := w.a.call(ctx, "POST", "/api/v2/artifacts?issue="+w.sf.Issues[p.issue].Key, id, body)
 	w.record(loopClassRequirementPart, res)
 	if !res.ok() {
 		w.lg.Printf("write %s %s: open a part document: %d %s %v", p.kind, w.sf.Issues[p.issue].Key, res.status, trunc(res.body), res.err)

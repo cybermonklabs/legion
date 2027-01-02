@@ -45,6 +45,24 @@ func (s *rfServer) page(w http.ResponseWriter, r *http.Request, rows []any) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"items": append([]any{}, rows[from:min(from+limit, len(rows))]...), "total": len(rows), "limit": limit, "offset": offset})
 }
 
+// linked serves a page of at most 150 rows, whose next is the address of the page after it.
+func (s *rfServer) linked(w http.ResponseWriter, r *http.Request, rows []any) {
+	query := r.URL.Query()
+	limit, err := strconv.Atoi(query.Get("limit"))
+	if err != nil || limit < 1 || limit > 200 || query.Has("offset") {
+		http.Error(w, `{"code":"INVALID_QUERY"}`, http.StatusBadRequest)
+		return
+	}
+	from, _ := strconv.Atoi(strings.TrimPrefix(query.Get("page_token"), "at-"))
+	to := min(from+min(limit, 150), len(rows))
+	page := map[string]any{"items": append([]any{}, rows[from:to]...), "total": len(rows), "next": nil}
+	if to < len(rows) {
+		query.Set("page_token", "at-"+strconv.Itoa(to))
+		page["next"] = r.URL.Path + "?" + query.Encode()
+	}
+	_ = json.NewEncoder(w).Encode(page)
+}
+
 func (s *rfServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -62,8 +80,8 @@ func (s *rfServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case len(part) == 3 && part[2] == "events":
 		after, _ := strconv.Atoi(r.URL.Query().Get("after"))
 		s.page(w, r, s.events[part[1]][after:])
-	case len(part) == 3 && part[0] == "issues" && part[2] == "artifacts":
-		s.page(w, r, s.listed[part[1]])
+	case len(part) == 1 && part[0] == "artifacts":
+		s.linked(w, r, s.listed[r.URL.Query().Get("issue")])
 	case len(part) == 3 && part[2] == "versions":
 		if s.versions[part[1]] == nil {
 			http.Error(w, `{"code":"ARTIFACT_DELETED"}`, http.StatusGone)

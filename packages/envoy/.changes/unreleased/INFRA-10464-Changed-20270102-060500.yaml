@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The load test reads the documents of an issue at GET /api/v2/artifacts?issue= and uploads at POST /api/v2/artifacts?issue= or ?project=, in the seeds, in the replay, in replay-fetch and in the two route files of the spec loop. The replay of a new version of a file first reads the token of the version that stands and names it in the upload, which Dispatch asks for at this address. A build of Dispatch that serves no /api/v2/artifacts can no longer be measured with these programs. The replay's seed still runs on the build that its script pins, and keeps that build's routes.
+time: 2027-01-02T06:05:00Z
+custom:
+  Issue: INFRA-10464

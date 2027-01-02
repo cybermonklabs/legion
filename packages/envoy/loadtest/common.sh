@@ -1098,7 +1098,7 @@ replay_download() {
   token=${token//[$'\r\n\t ']/}
   note "downloading dispatch://$2/artifact/$3 version $4"
   artifact=$(printf 'Authorization: Bearer %s\n' "$token" |
-    curl -q -fsSL --retry 3 --max-time 900 -H @- "$api/issues/$2/artifacts?slug=$3" |
+    curl -q -fsSL --retry 3 --max-time 900 -H @- "$api/artifacts?issue=$2&slug=$3" |
     jq -er --arg slug "$3" '.items[] | select(.slug == $slug) | .id') || return 1
   printf 'Authorization: Bearer %s\n' "$token" |
     curl -q -fsSL --retry 3 --max-time 900 -H @- -o "$1" "$api/artifacts/$artifact/versions/$4"

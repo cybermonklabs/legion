@@ -323,7 +323,7 @@ func TestTheSeedTakesADocumentsTopicFromItsCreate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodPost || r.URL.Path != "/api/v2/projects/LGA/artifacts" {
+				if r.Method != http.MethodPost || r.URL.RequestURI() != "/api/v2/artifacts?project=LGA" {
 					t.Errorf("unexpected request %s %s", r.Method, r.URL)
 				}
 				if _, err := fmt.Fprintf(w, `{"artifact":%s}`, tc.artifact); err != nil {

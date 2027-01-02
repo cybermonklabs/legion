@@ -512,14 +512,26 @@ type replayActionState struct {
 	token    string
 }
 
+func (s *replayActionState) readToken() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.token
+}
+
 func (s *replayActionState) observe(body []byte) {
 	var r struct {
 		LastSeq  *int64          `json:"last_seq"`
 		EditedAt json.RawMessage `json:"edited_at"`
 		Token    string          `json:"token"`
+		Items    []struct {
+			Token string `json:"token"`
+		} `json:"items"`
 	}
 	if json.Unmarshal(body, &r) != nil {
 		return
+	}
+	if len(r.Items) == 1 {
+		r.Token = r.Items[0].Token
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -555,7 +567,9 @@ func (rr *replayRun) send(ctx context.Context, ac *api, r *replayReq, local map[
 	w := who{person: r.Person}
 	switch {
 	case r.File != nil:
-		ct, payload, err := multipartFile(rr.setup.opt.rngSeed, r.File)
+		file := *r.File
+		file.Token = state.readToken()
+		ct, payload, err := multipartFile(rr.setup.opt.rngSeed, &file)
 		if err != nil {
 			return callResult{err: err}
 		}
@@ -597,9 +611,7 @@ func renderBody(v any, local map[replayRef]string, state *replayActionState) any
 		}
 		return state.editedAt
 	case replayDocToken:
-		state.mu.Lock()
-		defer state.mu.Unlock()
-		return state.token
+		return state.readToken()
 	case map[string]any:
 		out := make(map[string]any, len(x))
 		for k, e := range x {
@@ -641,6 +653,10 @@ func multipartFile(rngSeed uint64, f *replayFile) (string, []byte, error) {
 	if f.Actor != nil {
 		actor, _ := json.Marshal(f.Actor)
 		_ = mw.WriteField("actor", string(actor))
+	}
+	if f.Token != "" {
+		precondition, _ := json.Marshal(map[string]string{"document": f.Token})
+		_ = mw.WriteField("precondition", string(precondition))
 	}
 	h := textproto.MIMEHeader{}
 	h.Set("Content-Disposition", multipart.FileContentDisposition("file", f.Name))
