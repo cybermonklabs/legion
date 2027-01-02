@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `POST /api/v2/handoffs` records a session's handoff for one phase of an issue. The issue stands in
+  the body, as `issue`, beside `phase`, `body`, `actor` and `step_session`. It follows the rules of
+  `POST /api/v2/issues/{key}/handoffs`, which answers as before. A value that is refused is
+  `400 INVALID_INPUT` here, where the older address says `HANDOFF_INPUT`.
+time: 2027-01-02T04:30:00Z
+custom:
+  Issue: INFRA-10471

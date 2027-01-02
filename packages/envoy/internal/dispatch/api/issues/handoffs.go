@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchops/handoffs"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 
@@ -23,10 +24,7 @@ import (
 
 var handoffPhasePattern = regexp.MustCompile(contracts.HandoffPhasePattern)
 
-const handoffRequestLimit = 6*contracts.DispatchHandoffBodyMax + 4<<10
-
-var errHandoffTooLarge = core.Errorf(apicode.CapExceededTooLarge,
-	"request body exceeds %d bytes: a handoff body is at most %d bytes", handoffRequestLimit, contracts.DispatchHandoffBodyMax)
+var errHandoffTooLarge = core.Errorf(handoffs.BodyLimit.Code, "%s", handoffs.BodyLimit.Message)
 
 type createHandoffInput struct {
 	Actor       *model.Actor `json:"actor"`
@@ -59,12 +57,12 @@ func (s *Server) recordHandoffInput(w http.ResponseWriter, r *http.Request, call
 		return
 	}
 	key := r.PathValue("key")
-	stepSession, err := HandoffStepSession(caller, key, actor, input.StepSession)
+	stepSession, err := HandoffStepSession(caller, key, actor, input.StepSession, apicode.HandoffInput)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	text, err := HandoffBodyText(input.Body)
+	text, err := HandoffBodyText(input.Body, apicode.HandoffInput)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -77,9 +75,9 @@ func (s *Server) recordHandoffInput(w http.ResponseWriter, r *http.Request, call
 	routing.WriteJSON(w, http.StatusCreated, handoff)
 }
 
-func HandoffBodyText(body *string) (string, error) {
+func HandoffBodyText(body *string, invalid apicode.Code) (string, error) {
 	if body == nil {
-		return "", core.Errorf(apicode.HandoffInput, "body is required: the handoff, one JSON object")
+		return "", core.InputErrorf("body", invalid, "body is required: the handoff, one JSON object")
 	}
 	text := pmdoc.LineFeeds(*body)
 	if length := len(text); length > contracts.DispatchHandoffBodyMax {
@@ -87,12 +85,12 @@ func HandoffBodyText(body *string) (string, error) {
 			length-contracts.DispatchHandoffBodyMax, contracts.DispatchHandoffBodyMax, length, contracts.DispatchHandoffBodyMax)
 	}
 	if !json.Valid([]byte(text)) || !strings.HasPrefix(strings.TrimLeft(text, " \t\r\n"), "{") {
-		return "", core.Errorf(apicode.HandoffInput, "body is not one JSON object: a handoff body is a JSON object")
+		return "", core.InputErrorf("body", invalid, "body is not one JSON object: a handoff body is a JSON object")
 	}
 	return text, nil
 }
 
-func HandoffStepSession(caller model.Actor, key string, author model.Actor, supplied *string) (*string, error) {
+func HandoffStepSession(caller model.Actor, key string, author model.Actor, supplied *string, invalid apicode.Code) (*string, error) {
 	if supplied == nil {
 		return nil, nil
 	}
@@ -103,7 +101,7 @@ func HandoffStepSession(caller model.Actor, key string, author model.Actor, supp
 			daemon, model.ScopeLegionStatus, author.Kind, author.ID)
 	}
 	if strings.TrimSpace(*supplied) == "" {
-		return nil, core.Errorf(apicode.HandoffInput,
+		return nil, core.InputErrorf("step_session", invalid,
 			"step_session is blank: it names the session of the step the handoff reports")
 	}
 	return supplied, nil

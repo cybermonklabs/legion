@@ -5,6 +5,7 @@ package issues
 import (
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchops/handoffs"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -32,7 +33,7 @@ var EveryIssueReadPartForTest = everyIssueReadPart
 
 var GoneNodeUnderIssueQueryForTest = goneNodeUnderIssueQuery
 
-const HandoffRequestLimitForTest = handoffRequestLimit
+const HandoffRequestLimitForTest = handoffs.RequestLimit
 
 type IssueCloseRefusalBodyForTest = issueCloseRefusalBody
 
