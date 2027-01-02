@@ -23,6 +23,7 @@ type Fact = {
   says: RegExp[];
   saysNot?: RegExp[];
   contradicts: RegExp[];
+  follows?: Fact;
 };
 
 const NEGATION =
@@ -131,32 +132,31 @@ const PULL_REQUEST_HEAD_REACH: Fact = {
     /\b(head of (the task's |its |the )?pull request|pull request('s)? head),? (only )?(with|without|when|if|unless|while|once|before|after|until)\b/,
   ],
 };
-const NO_REPORT_COMMIT: Fact = {
-  fact: "with no report, the archive's commit is the head of the task's pull request",
+const UNDELIVERED_REPORT_COMMIT: Fact = {
+  fact: "if the task has an undelivered work report, the archive's commit is that report's commit",
   says: [
-    /\b(with no report|without a report|(when|if) (there is|it has|the task has) no report),? (the archive's |its |the )?commit (names|is|must name|must be) (that|the|its|the task's) (pull request )?head\b/,
-  ],
-  contradicts: [
-    /\bno report\b.*\bcommit\b.*\b(different|another|other|any|some|older|newer|earlier|later|base|parent|sibling|first|reported|tag|branch)\b/,
-    /\bcommit\b.*\b(different|another|other|differs?|differing|unlike)\b/,
-    /\b(with|when there is|if there is|when it has|if it has|when the task has|if the task has) a report\b.*\bcommit\b.*\bhead\b/,
-    /\bcommit\b.*\bhead\b.*\b(with|when|if) (there is |it has |the task has )?a report\b/,
-    /\b(only|leave|leaves|empty|blank|omit|omits)\b/,
-    /\bcommit\b.*\b(not|never|need not|may|can|optional|optionally)\b|\b(not|never)\b.*\bcommit\b|\bno commit\b/,
-  ],
-};
-
-const REPORTED_COMMIT: Fact = {
-  fact: "with a report, the archive's commit is the reported commit",
-  says: [
-    /\b(with a report|(when|if) (there is|it has|the task has) a report),? (the archive's |its |the )?commit (names|is|must name|must be) (the|its|the task's) reported commit\b/,
+    /\b((if|when) (the task|it) has|with) an undelivered (work )?report,? (the archive's |its |the )?commit (is|names|must be|must name) (that report's|the report's|its report's|the reported|its reported|the task's reported) commit\b/,
   ],
   contradicts: [
     NEGATION,
     /\b(or|any|some|may|can|optional|optionally|only|instead|either)\b/,
     /\b(different|another|other|older|newer|earlier|later|base|parent|sibling|first|head|branch|tag)\b/,
-    /\bno report\b|\bwithout a report\b/,
+    /\bdelivered\b|\bno (work )?report\b|\bwithout (a|an|any) (undelivered )?(work )?report\b/,
   ],
+};
+
+const OTHERWISE_PULL_HEAD_COMMIT: Fact = {
+  fact: "otherwise, the archive's commit is the head of the task's pull request",
+  says: [
+    /\b(otherwise|(if|when) (the task|it) has no undelivered (work )?report|without an undelivered (work )?report),? (the archive's |its |the )?commit (is|names|must be|must name) (the head of (the task's |its |the )?pull request|(the task's |its |the )?pull request('s)? head)\b/,
+  ],
+  contradicts: [
+    NEGATION,
+    /\b(or|any|some|may|can|optional|optionally|only|instead|either|leave|leaves|empty|blank|omit|omits)\b/,
+    /\b(different|another|other|older|newer|earlier|later|base|parent|sibling|first|reported|branch|tag|merged)\b/,
+    /\bwith (a|an) (work )?report\b|\bno report\b|\bwithout a (work )?report\b/,
+  ],
+  follows: UNDELIVERED_REPORT_COMMIT,
 };
 
 const LAST_TASK_CANCELLATION = [
@@ -167,8 +167,8 @@ const LAST_TASK_CANCELLATION = [
   REMOTE_TAG,
   WORKFLOW_KEY,
   PULL_REQUEST_HEAD_REACH,
-  NO_REPORT_COMMIT,
-  REPORTED_COMMIT,
+  UNDELIVERED_REPORT_COMMIT,
+  OTHERWISE_PULL_HEAD_COMMIT,
 ];
 
 type Sentence = { label: string; text: string };
@@ -194,28 +194,34 @@ function whole({ label, text }: Sentence): string {
   return `${label} ${text}`.trim();
 }
 
-function tells(fact: Fact, sentence: Sentence): boolean {
+function tells(fact: Fact, sentence: Sentence, previous?: Sentence): boolean {
   const said = whole(sentence);
   return (
     fact.says.every((word) => word.test(said)) &&
     !(fact.saysNot ?? []).some((word) => word.test(said)) &&
-    !fact.contradicts.some((word) => word.test(said))
+    !fact.contradicts.some((word) => word.test(said)) &&
+    (fact.follows === undefined ||
+      !/^otherwise\b/.test(sentence.text) ||
+      (previous?.label === sentence.label && tells(fact.follows, previous)))
   );
 }
 
 function untold(said: Sentence[]): string[] {
   return LAST_TASK_CANCELLATION.filter(
-    (fact) => !said.some((sentence) => tells(fact, sentence))
+    (fact) => !said.some((sentence, at) => tells(fact, sentence, said[at - 1]))
   ).map(({ fact }) => fact);
 }
 
 function withContradiction(said: Sentence[], fact: Fact, contradicting: string): Sentence[] {
-  const telling = said.filter((sentence) => tells(fact, sentence));
-  const labels = telling.length === 0 ? [""] : [...new Set(telling.map(({ label }) => label))];
+  const replaced = said.filter((sentence, at) => tells(fact, sentence, said[at - 1]));
+  const labels = replaced.length === 0 ? [""] : [...new Set(replaced.map(({ label }) => label))];
   const added = labels.flatMap((label) =>
     sentences(contradicting).map(({ text }) => ({ label, text }))
   );
-  return [...said.filter((sentence) => !telling.includes(sentence)), ...added];
+  const first = said.findIndex((sentence) => replaced.includes(sentence));
+  const at = first === -1 ? said.length : first;
+  const kept = said.filter((sentence) => !replaced.includes(sentence));
+  return [...kept.slice(0, at), ...added, ...kept.slice(at)];
 }
 
 function once(read: () => string): () => string {
@@ -702,87 +708,116 @@ const CONTRADICTIONS: Contradiction[] = [
     sentence: "With no report, the tag must reach the head of the task's pull request.",
   },
   {
-    kind: "with no report, commit other than the pull request head",
-    fact: NO_REPORT_COMMIT,
+    kind: "any report in place of an undelivered work report",
+    fact: UNDELIVERED_REPORT_COMMIT,
+    sentence: "With a report, the archive's commit is the reported commit.",
+  },
+  {
+    kind: "any report in place of an undelivered work report",
+    fact: UNDELIVERED_REPORT_COMMIT,
+    sentence: "If the task has a work report, the archive's commit is that report's commit.",
+  },
+  {
+    kind: "any report in place of an undelivered work report",
+    fact: UNDELIVERED_REPORT_COMMIT,
     sentence:
-      "With no report, the archive's commit names a different revision from the pull request head. The tag still reaches the head.",
+      "If the task has a delivered work report, the archive's commit is that report's commit.",
   },
   {
-    kind: "with no report, commit other than the pull request head",
-    fact: NO_REPORT_COMMIT,
-    sentence: "With no report, commit may name any revision that the tag reaches.",
-  },
-  {
-    kind: "with no report, commit other than the pull request head",
-    fact: NO_REPORT_COMMIT,
-    sentence: "With no report, the archive's commit names the reported commit.",
-  },
-  {
-    kind: "with no report, commit other than the pull request head",
-    fact: NO_REPORT_COMMIT,
+    kind: "with an undelivered work report, a commit other than the report's",
+    fact: UNDELIVERED_REPORT_COMMIT,
     sentence:
-      "When the task has no report, the archive's commit can be any revision the tag reaches.",
+      "If the task has an undelivered work report, the archive's commit is the head of the task's pull request.",
   },
   {
-    kind: "with no report, commit other than the pull request head",
-    fact: NO_REPORT_COMMIT,
-    sentence: "With no report, commit names a revision other than the pull request head.",
+    kind: "with an undelivered work report, a commit other than the report's",
+    fact: UNDELIVERED_REPORT_COMMIT,
+    sentence:
+      "If the task has an undelivered work report, the archive's commit may name any revision the tag reaches.",
+  },
+  {
+    kind: "with an undelivered work report, a commit other than the report's",
+    fact: UNDELIVERED_REPORT_COMMIT,
+    sentence:
+      "If the task has an undelivered work report, the archive's commit is that report's commit or a later one.",
+  },
+  {
+    kind: "with an undelivered work report, a commit other than the report's",
+    fact: UNDELIVERED_REPORT_COMMIT,
+    sentence:
+      "If the task has an undelivered work report, the archive's commit is that report's commit, or any commit the tag reaches.",
+  },
+  {
+    kind: "the report's commit only in another case",
+    fact: UNDELIVERED_REPORT_COMMIT,
+    sentence:
+      "If the task has no undelivered work report, the archive's commit is the reported commit.",
+  },
+  {
+    kind: "the report's commit only in another case",
+    fact: UNDELIVERED_REPORT_COMMIT,
+    sentence:
+      "If the task has an undelivered work report, the archive's commit is that report's commit only once the report is delivered.",
   },
   {
     kind: "negation",
-    fact: NO_REPORT_COMMIT,
-    sentence: "With no report, the archive's commit need not be the pull request head.",
-  },
-  {
-    kind: "commit condition changed to a report",
-    fact: NO_REPORT_COMMIT,
-    sentence: "With a report, the archive's commit names the head of the task's pull request.",
-  },
-  {
-    kind: "commit condition changed to a report",
-    fact: NO_REPORT_COMMIT,
-    sentence: "The archive's commit names the pull request head only when the task has a report.",
-  },
-  {
-    kind: "with no report, commit other than the pull request head",
-    fact: NO_REPORT_COMMIT,
-    sentence: "With no report, leave commit empty.",
-  },
-  {
-    kind: "with no report, commit other than the pull request head",
-    fact: NO_REPORT_COMMIT,
-    sentence: "With no report, commit names a revision that differs from the pull request head.",
-  },
-  {
-    kind: "with a report, the pull request head in place of the reported commit",
-    fact: REPORTED_COMMIT,
-    sentence: "With a report, the archive's commit names the head of the task's pull request.",
-  },
-  {
-    kind: "with a report, the pull request head in place of the reported commit",
-    fact: REPORTED_COMMIT,
+    fact: UNDELIVERED_REPORT_COMMIT,
     sentence:
-      "With a report, the archive's commit is the newer head of the pull request after a merge.",
+      "If the task has an undelivered work report, the archive's commit need not be that report's commit.",
   },
   {
-    kind: "with a report, any revision the tag reaches",
-    fact: REPORTED_COMMIT,
-    sentence: "With a report, the archive's commit may name any revision the tag reaches.",
+    kind: "the pull request head only with no report",
+    fact: OTHERWISE_PULL_HEAD_COMMIT,
+    sentence: "With no report, the archive's commit names the head of the task's pull request.",
   },
   {
-    kind: "with a report, any revision the tag reaches",
-    fact: REPORTED_COMMIT,
-    sentence: "With a report, the archive's commit names the reported commit or a later one.",
+    kind: "the pull request head only with no report",
+    fact: OTHERWISE_PULL_HEAD_COMMIT,
+    sentence: "With no report, the archive's commit names that head.",
   },
   {
-    kind: "the reported commit only with no report",
-    fact: REPORTED_COMMIT,
-    sentence: "With no report, the archive's commit names the reported commit.",
+    kind: "the pull request head only with no report",
+    fact: OTHERWISE_PULL_HEAD_COMMIT,
+    sentence:
+      "If the task has no report, the archive's commit is the head of the task's pull request.",
+  },
+  {
+    kind: "otherwise, a commit other than the pull request head",
+    fact: OTHERWISE_PULL_HEAD_COMMIT,
+    sentence: "Otherwise, the archive's commit is the reported commit.",
+  },
+  {
+    kind: "otherwise, a commit other than the pull request head",
+    fact: OTHERWISE_PULL_HEAD_COMMIT,
+    sentence: "Otherwise, the archive's commit is the base of the task's pull request.",
+  },
+  {
+    kind: "otherwise, a commit other than the pull request head",
+    fact: OTHERWISE_PULL_HEAD_COMMIT,
+    sentence:
+      "Otherwise, the archive's commit is the head of the task's pull request or any revision the tag reaches.",
+  },
+  {
+    kind: "otherwise, a commit other than the pull request head",
+    fact: OTHERWISE_PULL_HEAD_COMMIT,
+    sentence: "Otherwise, leave the archive's commit empty.",
+  },
+  {
+    kind: "the pull request head only with a report",
+    fact: OTHERWISE_PULL_HEAD_COMMIT,
+    sentence:
+      "Otherwise, the archive's commit is the head of the task's pull request only with a report.",
+  },
+  {
+    kind: "otherwise apart from the undelivered work report rule",
+    fact: OTHERWISE_PULL_HEAD_COMMIT,
+    sentence:
+      "A local tag is not enough. Otherwise, the archive's commit is the head of the task's pull request.",
   },
   {
     kind: "negation",
-    fact: REPORTED_COMMIT,
-    sentence: "With a report, the archive's commit need not be the reported commit.",
+    fact: OTHERWISE_PULL_HEAD_COMMIT,
+    sentence: "Otherwise, the archive's commit need not be the head of the task's pull request.",
   },
 ];
 
@@ -810,8 +845,8 @@ const TRUE_SENTENCES = [
   "Dispatch refuses a tag that does not reach the reported commit.",
   "Push the tag from your clone before you register the plan.",
   "The tag must reach the head of the task's pull request whether or not the task has a report.",
-  "If the task has a report, the tag must reach the reported commit and the head of its pull request.",
-  "With a report, the archive's commit is the reported commit.",
+  "If the task has an undelivered work report, the tag must reach that report's commit and the head of its pull request.",
+  "If the task's work report is already delivered, the archive's commit is the head of the task's pull request.",
   "You can also register the plan again at the same version.",
   "Do not register the plan before its document is approved.",
 ];

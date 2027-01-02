@@ -466,7 +466,7 @@ function toolSchema(pi: PiApi): unknown {
       )
       .describe(
         "Use the workflow task key in task. The workflow read gives that key as tasks[].key. Dispatch verifies that the remote tag reaches the reported commit and the head of the task's pull request. " +
-          "With a report, commit names the reported commit."
+          "If the task has an undelivered work report, commit is that report's commit. Otherwise, commit is the head of the task's pull request."
       )
       .optional(),
     issues: z.array(z.string()).optional(),
@@ -698,8 +698,9 @@ export function createLegionTool(deps: {
         "Use `{task, binding}` in `transfers` to continue work under a new binding. " +
         "When cancelling unmerged implementation, give `{task, repository, tag, commit}` in `archives`. Use the workflow task key in `task`. " +
         "The workflow read, `dispatch api --path /api/v2/issues/<issue>/workflow`, gives that key as `tasks[].key`. " +
-        "The tag must be on the remote and reach the task's reported commit. With a report, `commit` names the reported commit. " +
-        "The tag must also reach the head of the task's pull request, and with no report, `commit` names that head.\n" +
+        "The tag must be on the remote and reach the task's reported commit. " +
+        "The tag must also reach the head of the task's pull request. " +
+        "If the task has an undelivered work report, `commit` is that report's commit. Otherwise, `commit` is the head of the task's pull request.\n" +
         "  - Define a `plan_role` with its name as the block ID, its `type`, its `model` and its prompt as the block text. " +
         "Use a Dispatch block schema version at or above `plan_role`'s `creatable_since` in the manifest.\n" +
         "  - For a plan with ordered steps, use `.legion/roles/<role>.md` for a custom role the plan does not define. " +
