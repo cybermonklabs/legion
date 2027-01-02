@@ -277,13 +277,11 @@ func (binding Binding) Handled() bool { return binding.handled }
 // Layer is what the composition gives the policy layer: the chain that the server builds for an
 // operation; its read of a request into the request value; and which hooks a policy reads. Chain gets
 // the operation as it is registered at the version served, since the server reads the version and the
-// pattern from its path. TestHooks is the server's test-hooks flag, without which Compose serves
-// no test hook.
+// pattern from its path.
 type Layer struct {
-	Chain     func(OperationFacts) func(http.Handler) http.Handler
-	Request   func(*http.Request) *Request
-	Needs     func(OperationFacts) HookNeeds
-	TestHooks bool
+	Chain   func(OperationFacts) func(http.Handler) http.Handler
+	Request func(*http.Request) *Request
+	Needs   func(OperationFacts) HookNeeds
 }
 
 // Compose registers each binding on api behind the policy layer, at each version of the API that
@@ -339,9 +337,6 @@ func Compose(api huma.API, layer Layer, bindings []Binding) error {
 		}
 	}
 	for _, binding := range bindings {
-		if binding.facts.Policy.TestHook && !layer.TestHooks {
-			continue
-		}
 		for _, version := range []int{1, 2} {
 			if facts, served := binding.facts.At(version); served {
 				binding.serve(api, layer, facts)

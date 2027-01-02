@@ -58,8 +58,6 @@ type CreateTintInput struct {
 	Body    NewTint
 }
 
-type StripPaintsInput struct{ routing.Chain }
-
 type PaintOutput struct{ Body Paint }
 
 // ReadPaint is a typed read.
@@ -98,14 +96,6 @@ var CreateVarnish = routing.Declare(Operations, routing.Generated(routing.Operat
 	},
 	Policy: projectWrite,
 }))
-
-// StripPaints is a test hook, which a server serves only with its test-hooks flag.
-var StripPaints = routing.Declare(Operations, routing.Operation[StripPaintsInput, PaintOutput]{
-	Huma: huma.Operation{Method: http.MethodPost, Path: "/scratch/_test/strip", Description: "Test hook: strip every paint."},
-	Policy: routing.Policy{
-		Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightDeployment, Scope: routing.ScopeNoWrite, TestHook: true,
-	},
-})
 
 // newProjectWrite is projectWrite at an address that nothing served before, which /api/v2 alone has.
 var newProjectWrite = func() routing.Policy {

@@ -6,7 +6,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func openAPIHookRoutes() []core.ApiRoute { return nil }
+func documentOf(route core.ApiRoute) int { return int(route.Version) }
+
+func documentRoutes(version int) []core.ApiRoute { return openAPIRoutes(core.ApiVersion(version)) }
+
+func stateTestHook(core.ApiRoute, map[string]any) {}
 
 func withOpenAPIHooks(files []OpenAPIFile) ([]OpenAPIFile, error) { return files, nil }
 
