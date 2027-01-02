@@ -834,7 +834,7 @@ func TestARebuildJudgesItsOwnerAgainUnderTheDocumentsLock(t *testing.T) {
 			backends, rebuilt := make(chan uint32, 1), make(chan error, 1)
 			go func() {
 				rebuilt <- joinedWrite(service, func(ctx context.Context) error {
-					backends <- store.BackendPID(ledgerFrom(ctx).tx)
+					backends <- storetest.ConnOf(ledgerFrom(ctx).tx).PgConn().PID()
 					_, _, err := service.RebuildDocument(ctx, room, nil, model.Actor{Kind: "user", ID: "alice"}, nil)
 					return err
 				})

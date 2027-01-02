@@ -121,11 +121,10 @@ const (
 	FanoutIncompleteListUnresolved        = "list_unresolved"
 	FanoutIncompletePrivateListUnreadable = "private_list_unreadable"
 	FanoutIncompletePrivateListUnsynced   = "private_list_unsynced"
-	FanoutIncompletePrivateListStale      = "private_list_stale"
 )
 
 // fanoutIncompleteWords is every word, in FanoutAnswer's incomplete's order.
-var fanoutIncompleteWords = []string{FanoutIncompleteListUnresolved, FanoutIncompletePrivateListUnreadable, FanoutIncompletePrivateListUnsynced, FanoutIncompletePrivateListStale}
+var fanoutIncompleteWords = []string{FanoutIncompleteListUnresolved, FanoutIncompletePrivateListUnreadable, FanoutIncompletePrivateListUnsynced}
 
 // FanoutListEntry names one entry on a session's list subject, as a row keeps it.
 type FanoutListEntry struct {
