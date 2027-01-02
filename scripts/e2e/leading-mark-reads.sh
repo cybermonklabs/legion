@@ -207,7 +207,7 @@ def observe(name, detail):
 
 
 def call(method, path, body=None, trees=False):
-    headers = {"Cookie": COOKIE, "Origin": BASE}
+    headers = {"Cookie": COOKIE, "Origin": BASE, "X-Dispatch-Test-Call": "1"}
     data = None
     if body is not None:
         data = json.dumps(body).encode()

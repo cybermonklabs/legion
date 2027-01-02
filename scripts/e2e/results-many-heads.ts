@@ -2,6 +2,7 @@ import { createHash, createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { withDatabase } from "@legion/dispatch-e2e/pg-url";
+import { testCall } from "@legion/test-fixtures/test-call";
 import type { NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
 import { wholeNumber } from "./lib/dispatch-log-line";
@@ -929,7 +930,11 @@ async function runOne(
     const path = `/api/v2/issues/${encodeURIComponent(key)}/checks`;
     const started = performance.now();
     const response = await fetch(new URL(path, stack.proxy_url), {
-      headers: { Authorization: `Bearer ${agentToken}`, "x-results-logical-read": logicalRead },
+      headers: {
+        Authorization: `Bearer ${agentToken}`,
+        "x-results-logical-read": logicalRead,
+        ...testCall,
+      },
     });
     const body = await response.text();
     const consumed: ConsumedResponse[] = [
@@ -1225,7 +1230,7 @@ async function credentialRows(
     const path = write?.path ?? results;
     const response = await fetch(new URL(path, stack.proxy_url), {
       body: write?.body,
-      headers,
+      headers: { ...headers, ...testCall },
       method,
     });
     const text = await response.text();

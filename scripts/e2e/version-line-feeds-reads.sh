@@ -266,7 +266,7 @@ def sign_in(login):
 
 def call(method, path, body=None, headers=None):
     """Answers (status, raw bytes, decoded JSON or None, response headers)."""
-    sent = {"Cookie": COOKIE, "Origin": BASE}
+    sent = {"Cookie": COOKIE, "Origin": BASE, "X-Dispatch-Test-Call": "1"}
     sent.update(headers or {})
     data = None
     if body is not None:
