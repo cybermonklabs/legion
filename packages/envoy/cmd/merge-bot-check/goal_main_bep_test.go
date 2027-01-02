@@ -254,7 +254,7 @@ func TestGoalStageRecordRequiresItsOwnHead(t *testing.T) {
 }
 
 // A record's run_id is <repository>/<run>/<attempt>/<job><suffix>, where the suffix is all that
-// follows bazel-bep in its artifact's name (docs/testing/which-tests-a-ci-job-ran.md, #16838).
+// follows bazel-bep in its artifact's name (#16838).
 // Artifact bazel-bep-sessions of main's run 52666882263 (2026-12-30) holds
 // cybermonklabs/legion/52666882263/1/main-cache-sessions. Before #16569 every part wrote
 // main-cache: artifact bazel-bep-programs of run 52409180907 (2026-12-28) holds

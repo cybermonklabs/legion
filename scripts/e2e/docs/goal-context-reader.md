@@ -10,7 +10,7 @@ systemd-run --user --scope -p TasksMax=1024 -p MemoryMax=24G \
   bash scripts/e2e/goal-context-reader.sh
 ```
 
-Run this on Linux with Go, Bun, `bun install` already run in the checkout, and the tools listed in [the live daemon proof guide](./lib/live-daemon-proof.md).
+Run this on Linux with Go, Bun, `awk` and `python3` on PATH, and `bun install` already run in the checkout.
 Use a loopback PostgreSQL server for tests.
 The script starts a broker and creates separate scratch databases for the daemon and Dispatch.
 It does not start PostgreSQL.

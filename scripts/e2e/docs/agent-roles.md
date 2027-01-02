@@ -27,7 +27,7 @@ A command after `&&` counts only when its list is the last one of the call, beca
 In a longer script it counts only behind `cd`, `export`, `set`, `true` or `:`, which the script takes to succeed.
 In a list with `;` or a pipe the text does not show whether an earlier command failed, so the script also judges the effect of each operation where the daemon, Dispatch or another agent recorded it.
 
-[`staging-run.ts`](staging-run.md) makes, starts and cleans up the issue of each case.
+`staging-run.ts` makes, starts and cleans up the issue of each case.
 The issue texts are in `scripts/e2e/agent-roles-texts/`: `whole-issue.md` for the case of that name, `talk.md` for every other case with an issue.
 
 The script finds the daemon by its namespace and its Deployment, and the pods by their labels `legion.dev/issue` and `legion.dev/role=controller`.

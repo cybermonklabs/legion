@@ -19,7 +19,7 @@
 
 - `agent-stop.sh --program NAME --case backlog|control|one-task|one-task-control --spec-file FILE --run-dir DIR`
 
-  runs on staging, as `scripts/e2e/agent-stop.runs` lists the runs, with the settings of [`staging-run.ts`](staging-run.md), which makes and cleans up the issue, and of `agent-staging.ts`, which reads it.
+  runs on staging, as `scripts/e2e/agent-stop.runs` lists the runs, with the settings of `staging-run.ts`, which makes and cleans up the issue, and of `agent-staging.ts`, which reads it.
   `FILE` is `agent-stop-texts/work.md`: its two implementers start the two writers themselves, in the roots of their working copies.
   The plan has a third task, for a reviewer, which never starts: Dispatch refuses a plan with an implementer's task that no task checks.
   `NAME` is what `agent-staging.ts read ISSUE agents` prints as the program: `omp` or `claude-code`.

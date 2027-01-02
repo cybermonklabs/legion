@@ -3,7 +3,7 @@
 The script shows on staging how a real agent goes on after a part of Legion was lost.
 It judges what the pod, Dispatch, GitHub and the implementer's own conversation say, and never what an agent answers in words.
 
-Call it as `scripts/e2e/agent-recovery.sh --program omp --case CASE --spec-file FILE --run-dir DIR`, with the settings of [`staging-run.ts`](staging-run.md), which makes and cleans up the issue.
+Call it as `scripts/e2e/agent-recovery.sh --program omp --case CASE --spec-file FILE --run-dir DIR`, with the settings of `staging-run.ts`, which makes and cleans up the issue.
 The program is `omp` or `claude-code`.
 A run with any other program exits 2 and names that program, because nobody can read its conversation.
 The issue texts are in `scripts/e2e/agent-recovery-texts/`, and [`agent-recovery.runs`](../agent-recovery.runs) has the arguments of each run, one run a line.
