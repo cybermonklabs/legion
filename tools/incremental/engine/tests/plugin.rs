@@ -1467,6 +1467,60 @@ fn the_status_says_a_unit_runs_where_the_store_does_not_have_a_file_of_a_directo
     assert!(matches!(&ends["e"], End::Ran(Why::OutputLost(name), _) if name == "text"), "the run: {ends:?}");
 }
 
+/// Where the tests of a plug-in want it, a layer that holds is asked anew, and another answer ends the run with its name. The layer
+/// stays as it is: without that, the next run is as if nobody had asked.
+#[test]
+fn a_layer_that_holds_is_asked_anew_for_the_tests_of_a_plug_in() {
+    let scratch = Scratch::new();
+    for name in ["tests", "body"] {
+        scratch.write(name, "1");
+    }
+    std::thread::sleep(Duration::from_millis(60));
+    let (right, short) = (own("right", "tests"), own("short", "body"));
+    let moves = Cell::new(false);
+    let answer = |_: Option<&str>, asked: &Question| {
+        if *asked == right {
+            if moves.get() {
+                scratch.write("tests", "2");
+            }
+            layer(&scratch.read("tests"), &[file("tests")])
+        } else if *asked == short {
+            layer(&scratch.read("body"), std::slice::from_ref(&right))
+        } else {
+            yes(asked)
+        }
+    };
+    let run = |name: &str| done(name, vec![got(short.clone(), &scratch.read("body"))]);
+    let mut plugin = Closures::new(vec![unit("u")], answer, run);
+    runs_then_keeps(&scratch, &mut plugin);
+    let lines = scratch.path("lines");
+    let asked = |plugin: &mut Closures| {
+        let _ = fs::remove_file(&lines);
+        let mut engine = scratch.engine(plugin);
+        engine.ask_layers(lines.clone());
+        let ends = drive(&mut engine, &[], 1).map(|ends| ends["u"] == KEPT).map_err(|error| error.to_string());
+        drop(engine);
+        let mut said: Vec<String> = fs::read_to_string(&lines).unwrap_or_default().lines().map(str::to_owned).collect();
+        said.sort();
+        said.dedup();
+        (ends, said)
+    };
+    let line = |how: &str, of: &str| format!(r#"{how} {{"own":["{of}"]}}"#);
+    let (right_line, short_line) = (r#"right","tests"#, r#"short","body"#);
+    assert_eq!(asked(&mut plugin), (Ok(true), vec![line("same", right_line), line("same", short_line)]));
+    scratch.write("body", "2");
+    let (ends, said) = asked(&mut plugin);
+    assert_eq!(said, [line("other", short_line), line("same", right_line)]);
+    let error = ends.unwrap_err();
+    let parts = [r#"{"own":["short","body"]}"#, r#"it was "1", and is "2", and it rests on {"own":["right","tests"]}"#];
+    assert!(parts.iter().all(|part| error.contains(part)), "{error}");
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "nobody asks, so the fault of this plug-in shows no more");
+    scratch.write("body", "1");
+    moves.set(true);
+    let (ends, said) = asked(&mut plugin);
+    assert!(ends.is_ok() && said.contains(&line("moved", right_line)), "somebody changed the file: {ends:?}, {said:?}");
+}
+
 #[test]
 fn the_check_finds_an_answer_that_rests_on_too_little() {
     let scratch = Scratch::new();

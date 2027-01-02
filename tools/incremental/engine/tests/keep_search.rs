@@ -2357,6 +2357,21 @@ fn what_an_answer_rested_on_that_went_counts_no_more_for_the_one_of_now() {
     assert_eq!(said["u0"], "kept", "{errors}");
 }
 
+/// The tests of a plug-in set a variable, and then each answer that the engine kept is asked anew, also where it holds.
+#[test]
+fn a_variable_has_each_kept_answer_asked_anew() {
+    let case = Case::new("anew", &[("p0", &["q:lazy"]), ("p1", &["needs:u0"])]);
+    case.kept_on_its_layer();
+    let (asked, lines) = (case.asked(1), case.root().join("state/lines"));
+    let mut run = case.state.command(&case.root(), &case.dir.join("store"), "run", &[], 1);
+    run.env("INCREMENTAL_ASK_LAYERS", &lines);
+    let (said, errors) = case.end(spawn(run));
+    assert_eq!((said["u1"].as_str(), case.asked(1)), ("kept", asked + 1), "{errors}");
+    let lines = text(&lines);
+    assert!(lines.lines().any(|line| line == r#"same {"own":["param","u1"]}"#), "{lines}");
+    assert!(lines.lines().all(|line| line.starts_with("same ")), "{lines}");
+}
+
 /// `u0` asks whether `fail/u0` is there, and does not say what it got. Neither that file nor `fail` is there, and `u0` makes `out` in
 /// the same directory, which gives that a new time. So nobody can tell if `fail/u0` was there for a while, the record of this
 /// run is not used, and `u0` runs once more, as the README says under `asked`. Then `out` is there, and `u0` is kept. Where

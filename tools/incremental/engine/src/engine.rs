@@ -931,6 +931,12 @@ impl<'a> Engine<'a> {
         self.part = count.max(1);
     }
 
+    /// For the tests of a plug-in: asks each layer that holds anew from now on, as [`crate::today::ASK_LAYERS`] says, and adds a
+    /// line of each to this file.
+    pub fn ask_layers(&mut self, file: PathBuf) {
+        self.today.ask_layers(file);
+    }
+
     /// Keeps the digests that were worked out here, where any was, after a look that runs nothing. A copy of a project has
     /// other times, and maybe nobody ever runs anything there: its content is then read once, and not at each look. A store in
     /// which this can not be written serves as before, and the next one works them out again.

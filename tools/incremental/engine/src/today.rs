@@ -12,8 +12,14 @@ use crate::{Error, Result};
 use serde_json::Value;
 use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::SystemTime;
+
+/// For the tests of a plug-in: the variable with the path of a file. Where it is set, each layer that holds is asked anew all the
+/// same, and where the plug-in gives another answer then, the run ends with an error that names the layer. The file gets a line of
+/// each that was asked, so a run that asked none shows.
+pub const ASK_LAYERS: &str = "INCREMENTAL_ASK_LAYERS";
 
 /// The number of an asker.
 pub type AskerNo = u32;
@@ -206,6 +212,9 @@ pub struct Today {
     /// On what each layer rested that went in this run. A unit can have been kept by it before that. The answer that came in its
     /// place does not rest on it, and the next run knows nothing of it.
     dropped: Map<Key, Set<QuestionNo>>,
+    /// For the tests of a plug-in ([`ASK_LAYERS`]): where each layer that holds is asked anew all the same, and the file that
+    /// gets a line of each.
+    asks_layers: Option<PathBuf>,
     /// The answers of this run of which the plug-in does not say all on which they rest.
     partly: Set<Key>,
     /// Whether a layer was found in this run ([`Today::has_learned`]).
@@ -263,7 +272,13 @@ impl Today {
     pub fn open(store: &mut Store, maker: &Maker) -> Result<Self> {
         let mut askers = Numbers::default();
         let layers = store.layers(maker, |asker| askers.number(asker))?;
-        Ok(Self { layers, askers, ..Self::default() })
+        let asks_layers = std::env::var_os(ASK_LAYERS).map(PathBuf::from);
+        Ok(Self { layers, askers, asks_layers, ..Self::default() })
+    }
+
+    /// Asks each layer that holds anew from now on, as [`ASK_LAYERS`] says, and adds a line of each to this file.
+    pub fn ask_layers(&mut self, file: PathBuf) {
+        self.asks_layers = Some(file);
     }
 
     /// Whether the plug-in said in this run on what an answer rests, so that more is known of that than when the run began.
@@ -681,7 +696,7 @@ impl Today {
             if ready.is_empty() {
                 ready.extend(layered.drain());
             }
-            let mut ask = Vec::new();
+            let (mut ask, mut held) = (Vec::new(), Vec::new());
             for key in ready.into_iter().filter(|key| !self.found.contains_key(key)).collect::<Vec<_>>() {
                 // Asking for something below it can have dropped it.
                 let Some(layer) = self.layers.get(&key) else {
@@ -691,6 +706,7 @@ impl Today {
                 if self.rests(from, asker, layer) {
                     self.counts.kept += 1;
                     self.found.insert(key, layer.found.clone());
+                    held.push(key);
                 } else {
                     self.counts.dropped += 1;
                     let notes: Vec<QuestionNo> =
@@ -701,8 +717,73 @@ impl Today {
                 }
             }
             self.ask(from, asker, ask, open)?;
+            self.ask_held(from, asker, held, open)?;
         }
         Ok(())
+    }
+
+    /// Asks the plug-in for what these layers answer that hold, where its tests want that ([`ASK_LAYERS`]). Another answer is
+    /// an error that names the layer, unless what it rests on is another thing by now. Nothing that comes of it stays.
+    fn ask_held(
+        &mut self,
+        from: &mut Sources,
+        asker: Option<AskerNo>,
+        held: Vec<Key>,
+        open: &mut Set<Key>,
+    ) -> Result<()> {
+        let Some(file) = self.asks_layers.clone().filter(|_| from.plugin.is_some() && !held.is_empty()) else {
+            return Ok(());
+        };
+        let (found, layers) = (self.found.clone(), self.layers.clone());
+        let (unlayered, dropped) = (self.unlayered.clone(), self.dropped.clone());
+        let (partly, late) = (self.partly.clone(), self.late.clone());
+        let (counts, has_learned) = (self.counts, self.has_learned);
+        let mut asks = Vec::with_capacity(held.len());
+        for key in &held {
+            self.found.remove(key);
+            let notes = self.layers.remove(key).into_iter().flat_map(|layer| layer.notes);
+            asks.push((key.1, notes.map(|note| from.store.facts.notes.get(note).question).collect()));
+        }
+        self.ask(from, asker, asks, open)?;
+        let now = std::mem::replace(&mut self.found, found);
+        (self.layers, self.unlayered, self.dropped) = (layers, unlayered, dropped);
+        (self.partly, self.late, self.counts, self.has_learned) = (partly, late, counts, has_learned);
+        let (mut lines, mut first) = (String::new(), None);
+        for key in held {
+            let (kept, now) = (&self.layers[&key], now.get(&key));
+            let question = text(from.store.facts.questions.get(key.1));
+            let of = asker.map_or(String::new(), |asker| format!(", for {}", self.name(asker)));
+            let is_same = now.is_some_and(|now| now.is_as(&kept.found));
+            let is_moved = |rest: QuestionNo| {
+                let (rest, was) = (from.store.facts.questions.get(rest), self.answer(asker, rest));
+                World::answers(rest)
+                    && from.world.anew_since(Some(from.world.now()), || from.world.answer(rest)).as_ref() != Some(was)
+            };
+            let is_moved = !is_same && self.layered_grounds(&from.store.facts, asker).have(key.1, is_moved);
+            let how = if is_same {
+                "same"
+            } else if is_moved {
+                "moved"
+            } else {
+                "other"
+            };
+            lines.push_str(&format!("{how} {question}{of}\n"));
+            if how == "other" && first.is_none() {
+                let rests = kept.notes.iter().map(|note| text(from.store.facts.question(*note))).collect::<Vec<_>>();
+                let rests = if rests.is_empty() { "nothing".to_owned() } else { rests.join(", ") };
+                let now = now.map_or(&Answer::Unknown, |now| &now.answer);
+                let (kept, now) = (text(&kept.found.answer), text(now));
+                first = Some(format!(
+                    "that what it said before of {question}{of} holds and is another answer now, so it rests on more than it \
+                     said: it was {kept}, and is {now}, and it rests on {rests}"
+                ));
+            }
+        }
+        let file = std::fs::OpenOptions::new().create(true).append(true).open(&file);
+        file.and_then(|mut file| std::io::Write::write_all(&mut file, lines.as_bytes()))
+            .map_err(|error| Error::new(format!("{ASK_LAYERS}: {error}")))?;
+        let name = from.plugin.as_ref().map_or("the host", |plugin| plugin.name());
+        first.map_or(Ok(()), |first| Err(Error::new(format!("{name}: {ASK_LAYERS} found {first}"))))
     }
 
     /// Whether a layer holds: each question on which it rests has the answer that it had.
@@ -1039,6 +1120,11 @@ pub fn found(from: &mut Sources, question: QuestionNo, full: Full, search: &mut 
         from.store.facts.say(question, answer.clone(), text);
     }
     Ok(Found { answer, by_asker: full.by_asker, back, under: None })
+}
+
+/// A question or an answer as a reader sees it.
+fn text(what: &impl serde::Serialize) -> String {
+    serde_json::to_string(what).unwrap_or_default()
 }
 
 /// Gives each text in a value, and each name.

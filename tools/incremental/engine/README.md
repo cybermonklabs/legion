@@ -677,6 +677,11 @@ It works on Linux with an x86-64 processor.
   Measure with nothing changed: run twice, and take the second run.
   `paths_looked_at_again` counts the looks at a path that the run had looked at before: with nothing changed it is 0.
 
+- For the tests of a plug-in: with `INCREMENTAL_ASK_LAYERS=<file>` in its environment, the engine asks your plug-in anew also for each of its answers that it kept and that still holds.
+  Where you give another answer then, and nothing on which the kept one rests is another thing, the run ends with an error that names the question, both answers and what the kept one rests on: you left something out of `rests_on`.
+  The file gets a line for each question that was asked so, with `same`, `other` or `moved` before it (`moved`: something on which it rests changed meanwhile). No line means that nothing was asked.
+  Without the variable a kept answer that holds is used and not asked again.
+
 - Where nothing has run for ten seconds after a unit ended and the engine still computes, it says so once in the run: how many units have ended, and what it is doing.
 
 ## An edit while a run goes on
