@@ -300,7 +300,6 @@ func (l *loader) writeDown(future jetstream.PubAckFuture, seq uint64) {
 	}
 }
 
-// countRest is not for a missing answer: the numbers after that say nothing of which message they are.
 func (l *loader) countRest() {
 	until := time.After(restWithin)
 	for _, future := range l.queue {
@@ -503,7 +502,6 @@ func dayHeader(m ReplayMessage, id string, last uint64, noConditions bool) (nats
 	return header, nil
 }
 
-// dispatchEvent is here since fan-out takes a message's project from its event, and not from its topic.
 func dispatchEvent(topic string) (string, error) {
 	rest, ofDispatch := strings.CutPrefix(topic, "notifications.dispatch.")
 	tokens, project, typeAt := strings.Split(rest, "."), "", 3

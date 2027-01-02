@@ -372,6 +372,9 @@ func (r *Result) settleStores() {
 		r.Failures = append(r.Failures, j.Failures...)
 	}
 	if len(r.Failures) > 0 {
+		if r.Ended != "" {
+			r.Failures = append(r.Failures, "the play ended with an error: "+r.Ended)
+		}
 		return
 	}
 	if r.NoResult = r.shownNothing(); j.LoggedLate != "" {

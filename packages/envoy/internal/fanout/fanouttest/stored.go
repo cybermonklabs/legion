@@ -77,8 +77,6 @@ func readCopies(ctx context.Context, mailboxes readStream, after, last uint64) (
 	return copies, err
 }
 
-// readStream is a stream to read from number to number. Its consumers stand on any of its servers, and one that lags
-// ends before the newest entries, so only the leader's word ends a read.
 type readStream struct {
 	jetstream.Stream
 	leader           *look.StreamLeader
@@ -90,8 +88,6 @@ func openRead(ctx context.Context, js jetstream.JetStream, name string) (readStr
 	return readStream{Stream: stream, leader: look.NewStreamLeader(js, name), within: js.Options().DefaultTimeout, patience: answerWithin}, err
 }
 
-// ofLeader takes no other server's answer: while the stream has no leader another one answers, with its own clock and
-// with the entries that it has itself.
 func (s readStream) ofLeader(ctx context.Context) (*jetstream.StreamInfo, error) {
 	info, err := s.Info(ctx)
 	if err == nil {
@@ -100,34 +96,29 @@ func (s readStream) ofLeader(ctx context.Context) (*jetstream.StreamInfo, error)
 	return info, err
 }
 
-// state asks again: a stream has no leader for some seconds after its server stopped, and one lost answer must not cost
-// a play.
 func (s readStream) state(ctx context.Context) (*jetstream.StreamInfo, error) {
 	ctx, stop := context.WithTimeout(ctx, s.patience)
 	defer stop()
 	return untilAnswered(ctx, s.within, s.ofLeader)
 }
 
-// silentWithin is how long a server that gives entries may say nothing before the read takes its consumer for lost. A
-// consumer goes without a word with its server or its stream.
 const silentWithin = 4 * time.Second
 
 type takeEntry = func(jetstream.Msg, *jetstream.MsgMetadata) error
 
 func (s readStream) eachHeader(ctx context.Context, from, to uint64, take takeEntry) error {
-	return s.eachEntry(ctx, jetstream.OrderedConsumerConfig{HeadersOnly: true, FilterSubjects: []string{">"}}, from, to, take)
+	return s.eachEntry(ctx, ">", true, from, to, take)
 }
 
-// eachEntry makes a lost consumer again by itself: the client would do so for as long as that fails, whatever ctx says.
-func (s readStream) eachEntry(ctx context.Context, of jetstream.OrderedConsumerConfig, from, to uint64, take takeEntry) error {
-	of.MaxResetAttempts = 1
+func (s readStream) eachEntry(ctx context.Context, subject string, headersOnly bool, from, to uint64, take takeEntry) error {
+	of := jetstream.OrderedConsumerConfig{FilterSubjects: []string{subject}, HeadersOnly: headersOnly, MaxResetAttempts: 1}
 	for came := time.Now(); from <= to; {
 		next, err := s.entriesOfOneServer(ctx, of, from, to, take)
 		if next > from {
 			came = time.Now()
 		}
 		if from = next; err == nil && from <= to {
-			if next, err = s.leader.Next(ctx, of.FilterSubjects[0], from); err == nil {
+			if next, err = s.leader.Next(ctx, subject, from); err == nil {
 				from = next
 			}
 		}
@@ -152,6 +143,12 @@ func (s readStream) eachEntry(ctx context.Context, of jetstream.OrderedConsumerC
 	return nil
 }
 
+func nextEntry(ctx context.Context, entries jetstream.MessagesContext) (jetstream.Msg, error) {
+	ctx, stop := context.WithTimeout(ctx, silentWithin)
+	defer stop()
+	return entries.Next(jetstream.NextContext(ctx))
+}
+
 func (s readStream) entriesOfOneServer(ctx context.Context, of jetstream.OrderedConsumerConfig, from, to uint64, take takeEntry) (uint64, error) {
 	of.DeliverPolicy, of.OptStartSeq = jetstream.DeliverByStartSequencePolicy, from
 	consumer, err := unanswered.Ask(ctx, s.within, func(ctx context.Context) (jetstream.Consumer, error) { return s.OrderedConsumer(ctx, of) })
@@ -164,7 +161,7 @@ func (s readStream) entriesOfOneServer(ctx context.Context, of jetstream.Ordered
 	}
 	defer entries.Stop()
 	for from <= to {
-		entry, err := entries.Next(jetstream.NextContext(ctx))
+		entry, err := nextEntry(ctx, entries)
 		if err != nil {
 			return from, err
 		}

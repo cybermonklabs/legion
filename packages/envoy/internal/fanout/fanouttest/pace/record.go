@@ -102,6 +102,9 @@ func OpenRecord(path, replay string, lists route.ListDecoder) (*Record, error) {
 	if err := json.NewDecoder(packed).Decode(rec); err != nil {
 		return nil, fmt.Errorf("read the record %s: %w", path, err)
 	}
+	if l := rec.Loaded; l != nil && l.Shared != rec.Result.StoresOnly {
+		return nil, fmt.Errorf("the record %s says both that it was played beside services and that it was not", path)
+	}
 	played := rec.Result.Replay
 	if given, err := fanouttest.HashFile(replay); err != nil {
 		return nil, err
@@ -335,9 +338,9 @@ func writeTimes(dir string, w *fanouttest.Window, l *fanouttest.Loaded, run fano
 		return 0
 	}
 	err := writePacked(filepath.Join(dir, "copies.tsv.gz"), func(w io.Writer) {
-		fmt.Fprintln(w, "session\tslice\tmailbox_seq\tlog_seq\tmessage_stored_ns\tcopy_stored_ns\tlead\tflooded\tleft_out\tomitted\theld\tbehind_quiet_when_stored\tbehind_quiet_when_had\tsent_ns\tanswered_ns\tquiet\tready_ns\thost_ns")
+		fmt.Fprintln(w, "session\tslice\tmailbox_seq\tlog_seq\tmessage_stored_ns\tcopy_stored_ns\tlead\tflooded\tleft_out\tomitted\theld\tbehind_quiet_when_stored\tbehind_quiet_when_had\tsent_ns\tanswered_ns\tquiet\tready_ns\thost_ns\twaited")
 		for _, c := range copies {
-			fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n", c.Session, c.Slice, c.Seq, c.LogSeq, c.LogTime, c.StoredAt, flag(c.Lead), flag(c.Flooded), flag(c.LeftOut), flag(c.Omitted), flag(c.Held), flag(c.BehindQuiet[slices.Index(fanouttest.BehindReadings[:], fanouttest.WhenStored)]), flag(c.BehindQuiet[slices.Index(fanouttest.BehindReadings[:], fanouttest.WhenHad)]), c.WrittenAt, c.AnsweredAt, flag(c.Quiet), c.ReadyAt, c.HostAt)
+			fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n", c.Session, c.Slice, c.Seq, c.LogSeq, c.LogTime, c.StoredAt, flag(c.Lead), flag(c.Flooded), flag(c.LeftOut), flag(c.Omitted), flag(c.Held), flag(c.BehindQuiet[slices.Index(fanouttest.BehindReadings[:], fanouttest.WhenStored)]), flag(c.BehindQuiet[slices.Index(fanouttest.BehindReadings[:], fanouttest.WhenHad)]), c.WrittenAt, c.AnsweredAt, flag(c.Quiet), c.ReadyAt, c.HostAt, flag(c.Waited))
 		}
 	})
 	if err != nil {

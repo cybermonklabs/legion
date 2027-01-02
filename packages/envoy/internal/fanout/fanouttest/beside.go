@@ -21,6 +21,14 @@ const (
 	listsWithin  = 10 * time.Second
 )
 
+// TakeoverWithin is the longest that a slice may take to go on in another process once its own has ended. It is what
+// fan-out is held to, and not how long a takeover took when one was timed.
+const TakeoverWithin = 15 * time.Second
+
+// SecondWithin is how long after the owed copies a second one can still come: where their slice is taken just then, as
+// late as it may be, the process that takes it writes its copies within CopyWithin, as any other does.
+const SecondWithin = TakeoverWithin + CopyWithin
+
 // Beside are the log and the mailboxes of services that run already. Others write to both, and entries of both
 // can have gone, so nothing is read from how many they hold.
 type Beside struct {
@@ -94,7 +102,7 @@ func (b *Beside) ListsStood(ctx context.Context, decoder route.ListDecoder, w *W
 	for until := time.Now().Add(listsWithin); ; {
 		info, readErr := b.log.state(ctx)
 		if readErr == nil {
-			readErr = b.log.eachEntry(ctx, jetstream.OrderedConsumerConfig{FilterSubjects: []string{native.SessionListPrefix + ">"}}, after+1, info.State.LastSeq, func(entry jetstream.Msg, meta *jetstream.MsgMetadata) error {
+			readErr = b.log.eachEntry(ctx, native.SessionListPrefix+">", false, after+1, info.State.LastSeq, func(entry jetstream.Msg, meta *jetstream.MsgMetadata) error {
 				after = meta.Sequence.Stream
 				stored = append(stored, StoredList{Seq: after, Subject: entry.Subject(), StoredAt: meta.Timestamp.UnixNano(), Header: entry.Headers(), Body: entry.Data()})
 				return nil
@@ -123,8 +131,9 @@ func (b *Beside) CopiesPast(ctx context.Context, after uint64) ([]StoredCopy, er
 
 // AwaitCopies reads the mailboxes past the number after. It returns CopyWithin after they hold each copy that l
 // owes, or once none of these came for LostAfter, or with what they hold at the end of waiting. A second copy can
-// come later still, and only CopiesPast then shows it. The time without a copy begins with the call, and not with
-// the last message, so that fan-out may start again after the load and write for longer than LostAfter.
+// come later still, for SecondWithin, and only CopiesPast then shows it. The time without a copy begins with the
+// call, and not with the last message, so that fan-out may start again after the load and write for longer than
+// LostAfter.
 func (b *Beside) AwaitCopies(ctx, waiting context.Context, w *Window, l *Loaded, after uint64) ([]StoredCopy, error) {
 	owed, _ := owedTo(w.As(l))
 	missing, seen := 0, map[string][]bool{}
@@ -135,15 +144,13 @@ func (b *Beside) AwaitCopies(ctx, waiting context.Context, w *Window, l *Loaded,
 	came := time.Now()
 	for {
 		more, err := b.CopiesPast(ctx, after)
-		if err == nil {
-			copies = append(copies, more...)
-			for _, c := range more {
-				after = c.Seq
-				if o := owed[c.Session]; o != nil {
-					if i, isOwed := slices.BinarySearch(o.seqs, c.LogSeq); isOwed && !seen[c.Session][i] {
-						seen[c.Session][i], came = true, time.Now()
-						missing--
-					}
+		copies = append(copies, more...)
+		for _, c := range more {
+			after = c.Seq
+			if o := owed[c.Session]; o != nil {
+				if i, isOwed := slices.BinarySearch(o.seqs, c.LogSeq); isOwed && !seen[c.Session][i] {
+					seen[c.Session][i], came = true, time.Now()
+					missing--
 				}
 			}
 		}

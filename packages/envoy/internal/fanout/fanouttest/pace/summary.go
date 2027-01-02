@@ -278,7 +278,7 @@ func (r *Result) hostsSummary(line func(string, ...any)) {
 		default:
 			line("FROM THE LOG TO THE HOST: %d of %d copies, %.2f%%, were at their host within %s of when the log stored their messages (median %.3f s, p99 %.3f s, most %.3f s, without the %d that never came), for %d sessions that were there", t.Copies-t.Late, t.Copies, 100*(1-t.Share()), fanouttest.CopyWithin, t.Median, t.P99, t.Most, t.Never, t.Sessions)
 		}
-		line("  not in it: %d copies whose session was not signed in, or ended within %s, and %d whose session still got mail from before its sign-in", t.NotThere, fanouttest.CopyWithin, t.Behind)
+		line("  not in it: %d copies whose session was not signed in, had no list yet, or ended within %s, and %d whose session still got mail from before its sign-in", t.NotThere, fanouttest.CopyWithin, t.Behind)
 	}
 	if b := j.Returns; b != nil {
 		switch {
@@ -316,6 +316,9 @@ func (r *Result) storesSummary(line func(string, ...any)) {
 	line("copies of messages that the load did not write, of which nothing is said: %d", j.OfOthers)
 	if l := j.Lists; l.Changes > 0 {
 		line("the day's %d list changes count from where the read service's entries stand in the log, the latest %.3f s after its time: only for that %d copies are owed and %d are not; %d changes have no entry, and count from their time", l.Changes, l.LatestSeconds, l.Gained, l.Dropped, l.Absent)
+		if l.Waited > 0 {
+			line("mail on a session's own names from before its first entry, which waited in the log for it: %d copies are owed, and no time from the log counts them", l.Waited)
+		}
 	}
 	r.hostsSummary(line)
 	for _, example := range slices.Concat(j.Copies.Examples, j.Lead.Examples, j.Hosts.Examples) {

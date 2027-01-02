@@ -6,7 +6,7 @@ It has two forms, which use the same program (`cmd/pace`), servers' part, loader
 `pace run` plays and judges the measured loads below, which are mail of 23 December 2026, on one machine or on [several](#on-several-machines).
 `pace play` is a third form, which starts no server and no replica: it plays a load [beside services that run already](#beside-services-that-run-already) and judges their copies.
 `pace run` takes `-job-ends=<time>`, the earliest time at which its Job may be ended. No load starts that could last longer than that.
-Its `-short-play=<time>` cuts the window and the time before it to that length. Such a play shows that a run with the same other arguments starts and that its record can be read. It ends as `short play`, which is never a pass, and its summary and `result.json` hold no time of a copy, but for [one beside a driver's record](#when-a-message-is-at-its-host).
+Its `-short-play=<time>` cuts the window and the time before it to that length. Such a play shows that a run with the same other arguments starts and that its record can be read. It ends as `short play`, which is never a pass, and its summary and `result.json` hold no time of a copy, but for [one beside a driver's record](#when-a-message-is-at-its-host) and for the examples of copies that were stored too late, which say by how many seconds.
 
 ## Loads
 
@@ -49,6 +49,7 @@ Its `-short-play=<time>` cuts the window and the time before it to that length. 
 `Judge` reads each stored copy from `ENVOY_MAILBOXES` and compares it with the sessions that the staged day names for its message.
 Those are the sessions that the listener had for it on the day. A session's own end ends its topics only, so its direct mail names it for 72 hours more.
 A load holds no own end from before its first entry. So it owes nobody the direct mail of a session whose own end came before then, where there is no list between the own end and the message. The summary gives the number of these messages and names each, as `ended_before` in `result.json` does. Every other session that the day names stays owed, also where the load holds no entry of it.
+Beside services that mail is owed where a list of the session follows in the load, as [all its own mail from before its first list](#beside-services-that-run-already) is.
 Every load is judged by this: each copy is stored once and in order, each stored copy is owed to the session whose mailbox holds it, and it is stored under that session's own rights, which the mailbox's name holds.
 A record from before the judge kept these rights says in its summary that they are not recorded.
 A copy of the two minutes before the window that is stored behind one of the window's is the window's fault.
@@ -123,7 +124,7 @@ In it, `reads`, `log_times`, `stopped_at` and each `at` of a slice or a write ar
 Give it the staged day that `pace stage` of the same build makes, or for a record of `pace:pace_test` the `made-day.zst` beside it. It refuses any other file than the one that was played, whose sha256 `summary.txt` and `result.json` name.
 The outputs also hold `summary.txt`, `result.json`, and two tables of times:
 
-- `copies.tsv.gz` has a line for each copy. It says when the log stored its message (`message_stored_ns`), and when fan-out sent the copy (`sent_ns`), the mailbox stored it (`copy_stored_ns`) and fan-out had the answer (`answered_ns`). `quiet` says whether the session had rested, `ready_ns` when the loader was ready to send the message, and `host_ns` when the session's host had it by a driver's record, which is 0 where it never did or where no such record was given. On several machines `ready_ns` can lie after `message_stored_ns` by at most `D`, since two clocks give them.
+- `copies.tsv.gz` has a line for each copy. It says when the log stored its message (`message_stored_ns`), and when fan-out sent the copy (`sent_ns`), the mailbox stored it (`copy_stored_ns`) and fan-out had the answer (`answered_ns`). `quiet` says whether the session had rested, `ready_ns` when the loader was ready to send the message, and `host_ns` when the session's host had it by a driver's record, which is 0 where it never did or where no such record was given. `waited` marks [mail from before its session's first list](#beside-services-that-run-already), which no time from the log counts. On several machines `ready_ns` can lie after `message_stored_ns` by at most `D`, since two clocks give them.
 - `messages.tsv.gz` says when each message was sent by the loader, stored, and had by each slice, in nanoseconds after the start of the replica's run. A time that the record lacks is empty.
 
 `disks.tsv.gz` holds what each server's disk did in each second from before the servers' start on, where a disk that several servers write to counts once in `writes_of_all`, and `nats-n<i>.log` is server `i`'s log. The log's own servers have `log-disks.tsv.gz` and `nats-log-n<i>.log`.
@@ -254,6 +255,14 @@ The two minutes before its window count like the window, but for the 2 seconds: 
   Where a change was undone and later made again, an entry from then on is that of the later one.
   A change without an entry, such as one that the read service did not write, counts from its time on the day.
 
+- A session that comes in the load gets the mail on its own names that the log took before its first entry, since fan-out looks for it then.
+  So the judge owes each such copy, once and under the session's rights like any other, also where the day names nobody for the message.
+  The wait was the session's own, so these copies are left out of the times from the log to the mailbox and to the host.
+  The time after the return starts at the mailbox, so it counts them.
+  The result (`lists`, `waited`) and the summary give their number.
+  Mail on the session's topics, or to its subagents, from before that entry is owed to nobody.
+  The replica of `pace run` does not look for such mail, so a load there owes none.
+
 - The judge owes mail on each topic of the day's lists, also on one that the read service refuses (`native.FollowRefusal`).
   It also owes direct mail whose subject names a project, which the router sends to nobody once a set's number stands on that project.
   The day of 23 December has neither in `busiest-1h` and `before-return-4h`.
@@ -261,10 +270,16 @@ The two minutes before its window count like the window, but for the 2 seconds: 
 
 - After the load it waits until each owed copy is stored and 2 seconds more, or until none of them came for 5 minutes.
   Then it reads the log's times, and at its end the mailboxes once more, for a second copy that came meanwhile.
-  One that comes after that is not seen.
+  That last reading begins 17 seconds after the first one's end: a slice may take 15 seconds to change hands (`TakeoverWithin`), and the process that takes it has 2 seconds for its copies.
+  A second copy that comes after that is not seen.
 
 - It reads the log and the mailboxes on any of their servers, and ends only where the stream's leader has nothing more.
-  Where the leader holds an entry that no server gives for a minute, that read fails, and the play gives no result.
+  A server that gives no entry for 4 seconds is left for another one, also where it still sends heartbeats.
+  Where the leader holds an entry that no server gives for a minute, that read fails.
+
+- Where the copies could not be read at first and the last reading gave them, they are whole, and the play is judged like any other.
+  A play in which any other reading failed never passes, and says which one it was.
+  It is still judged, and its misses are named, where only the log's times or the last reading failed.
 
 - The record holds all that the judge needs of the two streams, so they need not stand until it is judged.
   `lists` has the entries by which the read service wrote the day's list changes: number, subject, time, headers and body.
@@ -320,7 +335,7 @@ Without it the 2 seconds end at the mailbox, and the result and the summary say 
 
 **From the log to the host** (`host_times`): 99% of the window's messages have to be at their host within 2 seconds of when the log stored them.
 
-- It counts each session that was there: signed in when the log stored the message, and by the day's lists still there 2 seconds later.
+- It counts each session that was there: signed in and with a list when the log stored the message, and by the day's lists still there 2 seconds later.
   Messages to quiet sessions count too.
 
 - A session that still gets mail from before its sign-in is behind, and its messages do not count until it has that mail, or for 5 minutes at most.

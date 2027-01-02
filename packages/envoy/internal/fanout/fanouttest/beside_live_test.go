@@ -24,8 +24,16 @@ import (
 type troubledStream struct {
 	jetstream.Stream
 	shows                string
-	stays                bool
+	stays, holdsBack     bool
 	silent, refused, led int
+}
+
+type holdsBack struct{ jetstream.Consumer }
+
+func (c holdsBack) CachedInfo() *jetstream.ConsumerInfo {
+	info := *c.Consumer.CachedInfo()
+	info.NumPending = 1
+	return &info
 }
 
 func (s *troubledStream) OrderedConsumer(ctx context.Context, cfg jetstream.OrderedConsumerConfig) (jetstream.Consumer, error) {
@@ -38,7 +46,11 @@ func (s *troubledStream) OrderedConsumer(ctx context.Context, cfg jetstream.Orde
 			s.shows = ""
 		}
 	}
-	return s.Stream.OrderedConsumer(ctx, cfg)
+	consumer, err := s.Stream.OrderedConsumer(ctx, cfg)
+	if s.holdsBack && err == nil {
+		s.holdsBack, consumer = false, holdsBack{consumer}
+	}
+	return consumer, err
 }
 
 func (s *troubledStream) refuses() bool {
@@ -130,6 +142,43 @@ func TestAReadEndsWhereNoServerGivesWhatTheLeaderHolds(t *testing.T) {
 	trouble.shows, trouble.stays, b.log.patience = "notifications.agent.early", true, time.Second
 	if times, err := b.LogTimes(ctx, 1, 2); err == nil || ctx.Err() != nil || len(times) != 1 {
 		t.Errorf("where each server lacks the second entry, which the leader holds, the read gives the times of %d entries and ends with %v, its context with %v; want it to end by itself after the first", len(times), err, ctx.Err())
+	}
+}
+
+func TestAReadLeavesAServerThatHoldsItsEntriesBack(t *testing.T) {
+	t.Parallel()
+	b, trouble, js := openTroubled(t)
+	ctx, stop := context.WithTimeout(testnats.Context(t), 5*silentWithin)
+	defer stop()
+	for range 2 {
+		if _, err := js.Publish("notifications.agent.a", nil, nats.Context(ctx)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	trouble.shows, trouble.holdsBack = "notifications.agent.nobody", true
+	if times, err := b.LogTimes(ctx, 1, 2); err != nil || len(times) != 2 {
+		t.Errorf("where the first server sends heartbeats and no entry, the read gives the times of %d entries, %v; want both, from another server", len(times), err)
+	}
+}
+
+func TestTheCopiesThatAFailedReadingReadAreKept(t *testing.T) {
+	t.Parallel()
+	b, _, js := openTroubled(t)
+	ctx := testnats.Context(t)
+	header, err := native.CopyHeader{MailboxID: "mailboxes", LogSeq: 1, LogID: "log", ListSeq: 1, MessageID: FixtureContext("message"), Kind: native.SessionMailCopyKindMessage, LogTime: 1}.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, header := range []nats.Header{header, nil} {
+		if _, err := js.PublishMsg(&nats.Msg{Subject: native.SessionMailboxPrefix + "a." + FixtureContext("a"), Header: header}, nats.Context(ctx)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := readWindow(t, replayOf(t, []string{"a"}, listAt(0, "a", ListKind), messageAt(1, time.Minute, "notifications.agent.a", 0)), Arrangement{Name: "test", Span: time.Hour, Sets: 1})
+	over, end := context.WithCancel(ctx)
+	end()
+	if copies, err := b.AwaitCopies(ctx, over, w, &Loaded{Shared: true, Seqs: []uint64{1}}, 0); err == nil || len(copies) != 1 || copies[0].LogSeq != 1 {
+		t.Errorf("a reading that fails at the second entry gives %+v, %v; want the first one's copy, and why it failed", copies, err)
 	}
 }
 
