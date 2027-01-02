@@ -44,6 +44,7 @@ go_test(
         ":rolemove",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/rolemovetest",
+        "//packages/envoy/internal/rolenotice",
         "//packages/envoy/internal/roles",
         "//packages/envoy/rolelease",
         "//packages/envoy/topology",

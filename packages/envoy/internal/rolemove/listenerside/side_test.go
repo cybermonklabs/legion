@@ -492,7 +492,7 @@ func TestANoticeOfABegunEndRepeatsTheListeners(t *testing.T) {
 	if m.End == nil || *m.End != (rolemove.End{Reason: "expired_unconfirmed", Store: logAt, Sequence: marked}) || m.Record.NoticeID != nonce || m.Record.NoticeEventID != event {
 		t.Fatalf("the begun end reads as %+v of %+v", m.End, m.Record)
 	}
-	notice, reads := rolelease.NoticeOf(m.Record, rolelease.EndExpired)
+	notice, reads := rolelease.NoticeOfDrop(m.Record, m.End.Reason)
 	if !reads {
 		t.Fatal("the sender hears nothing")
 	}

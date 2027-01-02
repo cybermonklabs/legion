@@ -28,6 +28,10 @@ type Notice struct {
 // nobody to tell, and for each reason but EndExpired and EndRefused: who reads of an end takes the message for lost.
 func NoticeOf(c CopyRecord, reason string) (Notice, bool) { return c.Sent("", "").Notice(reason) }
 
+// NoticeOfDrop is the notice for the sender of a message that a listener dropped. A listener writes its reason only for
+// a message that it gives up, so it is told whatever it says. It is false if there is nobody to tell.
+func NoticeOfDrop(c CopyRecord, reason string) (Notice, bool) { return c.Sent("", "").notice(reason) }
+
 // Sent is what an outcome keeps of a message, so that its sender can be told of the end without the copy. DedupeKey is
 // the one of its text, which the notice names. SourceEventID is empty but for a message of Dispatch.
 type Sent struct {
@@ -62,7 +66,14 @@ func (s Sent) check() error {
 
 // Notice is NoticeOf for the copy of the message.
 func (s Sent) Notice(reason string) (Notice, bool) {
-	if s.NoticeTo == "" || reason != EndExpired && reason != EndRefused {
+	if reason != EndExpired && reason != EndRefused {
+		return Notice{}, false
+	}
+	return s.notice(reason)
+}
+
+func (s Sent) notice(reason string) (Notice, bool) {
+	if s.NoticeTo == "" {
 		return Notice{}, false
 	}
 	n := Notice{Reader: s.From.Kind, Subject: s.NoticeTo, ID: string(native.LaneMessageIDNoticeRole) + "." + s.NoticeID, EventID: s.NoticeEventID, Reason: reason}

@@ -434,7 +434,11 @@ func (m *mover) noticesOf(over []Message) []Action {
 	told := slices.Clone(m.Told)
 	for _, e := range over {
 		reason := untold(e)
-		notice, somebody := rolelease.NoticeOf(e.Record, reason)
+		noticeOf := rolelease.NoticeOf
+		if e.End != nil {
+			noticeOf = rolelease.NoticeOfDrop
+		}
+		notice, somebody := noticeOf(e.Record, reason)
 		if reason != "" && somebody && !slices.Contains(told, nameOf(e)) {
 			told = append(told, nameOf(e))
 			plan = append(plan, Action{Kind: ActionNotice, Side: rolelease.SideListener, Notice: NoticeWrite{

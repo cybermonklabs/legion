@@ -300,6 +300,14 @@ func TestWhatASenderIsToldOfAnEnd(t *testing.T) {
 		if n, told := rolelease.NoticeOf(copyOf(t, message(fromSession)), reason); told {
 			t.Errorf("a message that ended with %q tells its sender %+v", reason, n)
 		}
+		want, _ := rolelease.NoticeOf(copyOf(t, message(fromSession)), rolelease.EndExpired)
+		want.Reason = reason
+		if n, told := rolelease.NoticeOfDrop(copyOf(t, message(fromSession)), reason); !told || n != want {
+			t.Errorf("a message that a listener dropped for %q tells its sender %+v, %v", reason, n, told)
+		}
+		if n, told := rolelease.NoticeOfDrop(copyOf(t, message(fromUnnamed)), reason); told {
+			t.Errorf("a dropped message of nobody tells %+v", n)
+		}
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/rolemove"
 	"github.com/sjawhar/envoy/internal/rolemovetest"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -678,6 +679,23 @@ func TestNobodyGetsAMessageThatHasEndedWhereTheGroupGoes(t *testing.T) {
 			s.endsAt(other(from), "m2", reason, false)
 			s.ends(s.start(other(from)), rolemove.EndDone)
 			s.goesOnWith(other(from), 1, "m3")
+		}
+	}
+}
+
+// TestASenderHearsOfEachMessageThatAListenerDropped has the listener stop after it noted the drop of m2 and before it told
+// the sender, for each reason that a listener writes and for one that it may learn.
+func TestASenderHearsOfEachMessageThatAListenerDropped(t *testing.T) {
+	t.Parallel()
+	for _, reason := range []rolenotice.Reason{
+		rolenotice.Expired, rolenotice.DeliveryMode, rolenotice.KeyConflict, rolenotice.TooLarge, rolenotice.TooLarge + "_metadata",
+		rolenotice.ForgedSource, rolenotice.RecipientRefused, "a reason of a later release",
+	} {
+		for _, suffix := range []string{"", "_unconfirmed"} {
+			s := served(t, rolelease.SideListener, 2)
+			s.endsAt(rolelease.SideListener, "m2", string(reason)+suffix, false)
+			s.ends(s.start(rolelease.SideService), rolemove.EndDone)
+			s.goesOnWith(rolelease.SideService, 1, "m3")
 		}
 	}
 }
