@@ -27,7 +27,8 @@ func TestALaterMigrationLeavesOutTheTablesOfAnEarlierOne(t *testing.T) {
 	t.Parallel()
 	render := func(classes RowSecurityList, migration string) string {
 		t.Helper()
-		sql, err := leavingSQL(classes, migration)
+		left := contentLeftThrough(classes, migration)
+		sql, err := left.propagateSQL("artifacts", activePropagationTables(left))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -106,6 +106,25 @@ func TestKeptDecisionsLeaveAKeyFillThatRuns(t *testing.T) {
 	}
 }
 
+func TestTheKeyFillWaitsForNoRowOfATableThatLeftIt(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	const stays = "a row of comments, (4,5) of comments, a reason; until it is filled, the fill leaves out comments"
+	for _, test := range []struct{ name, waits, want string }{
+		{"beside a row of another table", "a row of decision_keeps, (12,3) of decision_keeps, a reason\n" + stays + "\na row of comment_thread_follows, (0,1), a reason", stays},
+		{"alone", "a row of decision_keeps, (12,3) of decision_keeps, a reason", "nothing"},
+		{"not at all", "a migration\n" + stays, "a migration\n" + stays},
+	} {
+		changeRow(t, database, `update key_fill_control set waits_for = $1`, test.waits)
+		if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, nil); err != nil {
+			t.Fatal(err)
+		}
+		if waits := readText(t, database, `select coalesce(waits_for, 'nothing') from key_fill_control`); waits != test.want {
+			t.Errorf("with a row of a table that left %s, the key fill waits for %q, want %q", test.name, waits, test.want)
+		}
+	}
+}
+
 func requireKeyFillEnded(t *testing.T, database *Store, when string) {
 	t.Helper()
 	if left, err := keyFillsLeft(t.Context(), database.Pool); err != nil || len(left) != 0 {
@@ -116,7 +135,6 @@ func requireKeyFillEnded(t *testing.T, database *Store, when string) {
 	}
 }
 
-// requireKeysOfAgreements reads the keys that the document of PP-1, its agreements and the old rows of its first decision hold.
 func requireKeysOfAgreements(t *testing.T, database *Store, when, document, agreements, kept string) {
 	t.Helper()
 	want := "document " + document + ", agreements " + agreements + ", kept decision " + kept
@@ -128,7 +146,6 @@ func requireKeysOfAgreements(t *testing.T, database *Store, when, document, agre
 	}
 }
 
-// leaveBehindABatch runs the migration while a transaction holds the step's row, as each batch of the step does.
 func leaveBehindABatch(t *testing.T, database *Store, last int) {
 	t.Helper()
 	ctx := testwait.Context(t)
