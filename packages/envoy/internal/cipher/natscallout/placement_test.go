@@ -866,11 +866,15 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 	refused := []string{
 		"notifications.envoy.hold.barrier",
 		"notifications.envoy.mailbox.hold.barrier",
-		"notifications.envoy.mailbox.role.0.hold.barrier",
-		"notifications.envoy.mailbox.role.1.hold.barrier",
-		"notifications.envoy.mailbox.role.2.hold.barrier",
-		"notifications.envoy.mailbox.role.3.hold.barrier",
 		"notifications.legion.p1.input.v1.x",
+	}
+	for range []string{natsgrant.KindRoleStorage, natsgrant.KindRoleMove} {
+		refused = append(refused,
+			"notifications.envoy.mailbox.role.0.hold.barrier",
+			"notifications.envoy.mailbox.role.1.hold.barrier",
+			"notifications.envoy.mailbox.role.2.hold.barrier",
+			"notifications.envoy.mailbox.role.3.hold.barrier",
+		)
 	}
 	refusedToListeners := []string{
 		"notifications.envoy.kept.session.p1.s1",
