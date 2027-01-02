@@ -93,7 +93,7 @@ import {
 } from "./tree-lines";
 import { moveItems } from "./tree-move-items";
 import { type MovePlaces, type MoveWay, movePlaces as placesOfMove } from "./tree-move-places";
-import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
+import { TreeTitlesProvider, useTreeNames } from "./tree-names";
 import { type Opening, openingBefore } from "./tree-node-acts";
 import { OptionEditsContext } from "./tree-option-context";
 import { placedNodes, useTreePlacing } from "./tree-placing";
@@ -167,7 +167,7 @@ function ReadersTree({
 }: TreeTabProps & { readonly reader: string }): ReactNode {
   const read = useTreeAfterAsks(issueKey, visible);
   const first = useReaderFirst(read.first !== undefined, scrollerOf);
-  const titles = useTreeTitles(issueKey, read.nodes);
+  const titles = useTreeNames(issueKey, read.nodes);
   const maySettle = !isClosed && read.first?.may_settle === true;
   const mayWrite = !isClosed && read.first?.may_write === true;
   const client = useQueryClient();
