@@ -39,7 +39,7 @@ func TestNoSaveOfATextStatesAFactThatRepeatsALink(t *testing.T) {
 
 	typed := apitest.PlanTaskServing("t1", requirement) + "\n" + apitest.CheckServing("k1", requirement) +
 		"\n:::decision{#d1 shaped=\"" + requirement + "\"}\nOne region.\n:::\n"
-	document := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", "See "+link+" first.\n\nThen nothing.\n\n"+typed)
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", "See "+link+" first.\n\nThen nothing.\n\n"+typed)
 	nothing("after the first version of a document")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", "See nothing.\n\nThen "+link+" last.\n\n"+typed)
 	nothing("after a version that moves a link")
@@ -60,11 +60,11 @@ func TestNoSaveOfATextStatesAFactThatRepeatsALink(t *testing.T) {
 	if links == 0 {
 		t.Error("text_links holds no link, so the saves above show nothing")
 	}
-	removed := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+document.Artifact.ID, nil, "alice")
+	removed := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/comments/"+comment.ID, nil, "alice")
 	if removed.Code >= http.StatusBadRequest {
-		t.Fatalf("remove the document: %d %s", removed.Code, removed.Body)
+		t.Fatalf("delete the comment: %d %s", removed.Code, removed.Body)
 	}
-	nothing("after the removal of the document")
+	nothing("after the deletion of the comment")
 }
 
 func TestAFactThatRepeatsALinkIsRefused(t *testing.T) {

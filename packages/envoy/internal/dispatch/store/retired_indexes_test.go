@@ -119,7 +119,9 @@ func failUnderLockTimeout(t *testing.T, store *Store, hold string, statements ..
 
 var listedRetiredIndexes = append(withReplacedIndexes(retiredGraph, "public.embeddings_window_embedded", "public.embeddings_window_unembedded", "public.delivery_run_jobs_failed", "public.issues_in_flight"),
 	"public.embeddings_pending", "public.embeddings_window_unembedded_since", "public.embeddings_window_embedded_since", "public.embeddings_dead_model",
-	"public.ci_merged_head_runs_pull_request")
+	"public.ci_merged_head_runs_pull_request",
+	"public.block_refs_source_target", "public.comment_block_refs_source_target", "public.refs_from_block_owner", "public.refs_to_on_purpose",
+	"public.comment_block_refs_to_on_purpose", "public.refs_from_on_purpose", "public.refs_to_source", "public.comment_block_refs_to_source")
 
 func TestIndexRetiredAnswersForTheAllKindGraphAlone(t *testing.T) {
 	t.Parallel()

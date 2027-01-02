@@ -147,6 +147,38 @@ var indexesOfDroppedTables = []retiredIndex{{
 	schema: "public",
 	table:  "ci_merged_head_runs",
 	name:   "ci_merged_head_runs_pull_request",
+}, {
+	schema: "public",
+	table:  "block_refs",
+	name:   "block_refs_source_target",
+}, {
+	schema: "public",
+	table:  "comment_block_refs",
+	name:   "comment_block_refs_source_target",
+}, {
+	schema: "public",
+	table:  "refs",
+	name:   "refs_from_block_owner",
+}, {
+	schema: "public",
+	table:  "refs",
+	name:   "refs_to_on_purpose",
+}, {
+	schema: "public",
+	table:  "comment_block_refs",
+	name:   "comment_block_refs_to_on_purpose",
+}, {
+	schema: "public",
+	table:  "refs",
+	name:   "refs_from_on_purpose",
+}, {
+	schema: "public",
+	table:  "refs",
+	name:   "refs_to_source",
+}, {
+	schema: "public",
+	table:  "comment_block_refs",
+	name:   "comment_block_refs_to_source",
 }}
 
 func allRetiredIndexes() []retiredIndex { return slices.Concat(retiredIndexes, indexesOfDroppedTables) }
