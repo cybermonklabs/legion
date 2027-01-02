@@ -1,4 +1,3 @@
-import type { UserState } from "@legion/contracts";
 import { Button, type Segment } from "@legion/design/ui";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -12,10 +11,12 @@ import {
   useRef,
   useState,
 } from "react";
+
 import { api } from "../../api/client";
 import { continuingRead } from "../../api/continued-read";
 import { anyPendingMutation } from "../../api/pending-writes";
 import { whoAmIQuery } from "../../api/queries";
+import type { UserState } from "../../api/types";
 import { firstFocusableIn } from "../../components/focus-place";
 import { JumpToLatest } from "../../components/JumpToLatest";
 import { SegmentedControl } from "../../components/SegmentedControl";

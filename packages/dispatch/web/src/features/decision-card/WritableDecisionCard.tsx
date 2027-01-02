@@ -1,5 +1,6 @@
-import type { DecisionEntry } from "@legion/contracts";
 import type { ReactNode } from "react";
+
+import type { DecisionEntry } from "../../api/types";
 import { DecisionCard, type DecisionCardProps } from "./DecisionCard";
 import { useDecisionWrites } from "./useDecisionWrites";
 
