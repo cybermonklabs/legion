@@ -705,7 +705,7 @@ func testReadbackBacklogNotice(t *testing.T, fault readbackFault) {
 // write after the first successful check that shows the stop.
 func TestReadbackAWithheldBacklogMoveRecoversTheCurrentFactsAndEndsTheOriginalAgentAndItsWriter(t *testing.T) {
 	t.Parallel()
-	testReadbackWithheldBacklog(t, readbackFault{})
+	testReadbackWithheldBacklog(t, readbackFault{lateWrite: 500 * time.Millisecond})
 }
 
 func testReadbackWithheldBacklog(t *testing.T, fault readbackFault) {
