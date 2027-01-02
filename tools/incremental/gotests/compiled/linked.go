@@ -29,7 +29,10 @@ type linked struct {
 	typesEnd uint64
 	// Where a place names what nothing else in the program uses, the linker leaves that out. An address then leads to absent, and a call to nothing.
 	absent, nothing uint64
-	functions       functions
+	// thread is how far that stands which Go has for each thread, as the program's own header says it, or 0 where it does not say so: on amd64 from the end
+	// of what each thread has, and on arm64 from its beginning.
+	thread    int64
+	functions functions
 	// content is the part of the program's build ID that is a hash of its content.
 	content string
 }
@@ -84,6 +87,7 @@ func open(file string) (l *linked, err error) {
 	if err != nil {
 		return nil, err
 	}
+	l.thread = threadOf(f, symbols)
 	for _, s := range symbols {
 		if kind := elf.ST_TYPE(s.Info); s.Section == elf.SHN_UNDEF || s.Name == "" || kind == elf.STT_TLS || kind == elf.STT_FILE || kind == elf.STT_SECTION {
 			continue
@@ -107,6 +111,33 @@ func open(file string) (l *linked, err error) {
 	}
 	l.absent, l.nothing = l.names["runtime.unreachableMethod"].at, l.names["runtime.mapinitnoop"].at
 	return l, l.functions.read(l)
+}
+
+// threadOf finds the one thing that Go has for each thread. C code can have some too, and the C linker says in which order they stand.
+func threadOf(f *elf.File, symbols []elf.Symbol) int64 {
+	var size, align uint64 = 8, 8
+	for _, part := range f.Progs {
+		if part.Type == elf.PT_TLS {
+			size, align = part.Memsz, max(part.Align, 1)
+		}
+	}
+	for _, s := range symbols {
+		if s.Name != "runtime.tlsg" || elf.ST_TYPE(s.Info) != elf.STT_TLS {
+			continue
+		}
+		if f.Machine == elf.EM_AARCH64 {
+			return int64((16+align-1)/align*align + s.Value)
+		}
+		return int64(s.Value) - int64((size+align-1)/align*align)
+	}
+	// Go's own linker puts nothing else there, and leaves out the name (cmd/link/internal/ld, genelfsym).
+	switch {
+	case size != 8:
+		return 0
+	case f.Machine == elf.EM_AARCH64:
+		return 16
+	}
+	return -8
 }
 
 // under gives what stands in the program under a symbol's name. There the linker writes another dot than the assembler, and tells by an ending the

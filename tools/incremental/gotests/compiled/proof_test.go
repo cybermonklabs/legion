@@ -55,6 +55,17 @@ var table = map[string]func(int) int{"a": func(n int) int { return n + 1 }, "b":
 
 var large [1 << 12]byte
 
+// The compiler puts the code of row in place of both calls, and each has the functions in it once more, under one name.
+func rows(n int) []func() func() string {
+	row := func(words []string) func() func() string {
+		return func() func() string {
+			text := fmt.Sprint(words, n)
+			return func() string { return text + "." }
+		}
+	}
+	return []func() func() string{row([]string{"one"}), row([]string{"two", "three"}), row(nil)}
+}
+
 func twice(n int) int { return 2 * n }
 
 func kind(v any) (text string) {
@@ -82,6 +93,9 @@ func Both(m map[string]int) int {
 	large[len(m)] = aa.One
 	kind(named{square: square{2}, name: "n"})
 	kind(&named{})
+	for _, row := range rows(3) {
+		kind(row()())
+	}
 	return a.Use(m) + b.Use(m) + table["a"](first)
 }
 `,
@@ -347,6 +361,53 @@ func TestEachCopyThatTheProgramCanHaveCounts(t *testing.T) {
 	t.Logf("of %d copies changed, %d count", tried, shown)
 	if shown < 2 {
 		t.Error("UNKNOWN: too few copies were changed")
+	}
+}
+
+// Two functions of one name are two places in the program. Each is found, and a change of either counts.
+func TestTwoFunctionsOfOneNameAreBothFound(t *testing.T) {
+	work, program, _ := built(t, "amd64", "ex/a")
+	home := func(f *Function) []string {
+		if strings.HasPrefix(f.Name, "ex.rows") {
+			return []string{"ex.rows"}
+		}
+		return nil
+	}
+	p := held(t, work, program, false, nil)
+	right, err := p.Say(home)
+	if err != nil || len(p.proof.against)+len(p.strangers) > 0 {
+		t.Fatalf("%v; against the files: %v; in no file: %q", err, p.proof.against, p.strangers)
+	}
+	of := map[string][]int{}
+	for i := range p.functions {
+		if f := &p.functions[i]; strings.HasPrefix(f.Name, "ex.rows") && p.proof.at[f.node] != 0 {
+			of[f.Name] = append(of[f.Name], f.node)
+		}
+	}
+	tried := 0
+	for name, nodes := range of {
+		t.Logf("%s stands at %d places", name, len(nodes))
+		if len(nodes) < 2 {
+			continue
+		}
+		places := map[uint64]bool{}
+		for _, n := range nodes {
+			if places[p.proof.at[n]] {
+				t.Errorf("two functions called %s have one place", name)
+			}
+			places[p.proof.at[n]] = true
+			tried++
+			changed := held(t, work, program, false, func(p *Program) {
+				o, i := p.at(n)
+				o.content(i)[0]++
+			})
+			if said, err := changed.Say(home); err != nil || said.Code["ex.rows"] == right.Code["ex.rows"] {
+				t.Errorf("one of the functions called %s is another one, and nothing counts as changed (%v)", name, err)
+			}
+		}
+	}
+	if tried < 2 {
+		t.Error("UNKNOWN: no two functions have one name here")
 	}
 }
 

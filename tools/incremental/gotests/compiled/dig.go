@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"os"
 	"slices"
 	"strings"
@@ -192,6 +193,11 @@ func (v *proof) digName(n *name) map[string]any {
 				}
 				return nil
 			}) == nil
+			if n.node >= 0 {
+				if err := readable(func() error { one["unlike"] = v.unlike(int(n.node), int(c), steps); return nil }); err != nil {
+					one["unlike"] = err.Error()
+				}
+			}
 		}
 		copies = append(copies, one)
 	}
@@ -314,4 +320,55 @@ func (l *linked) typeAt(to uint64) string {
 		text = text[1:]
 	}
 	return fmt.Sprintf("kind %d, %q", kind&0x1f, text)
+}
+
+// unlike says where two copies first differ in their files as alike looks at them, or nothing where alike finds them alike.
+func (v *proof) unlike(x, y, deep int) string {
+	if x == y {
+		return ""
+	}
+	o, i := v.p.at(x)
+	q, j := v.p.at(y)
+	s, r := o.symbol(i), q.symbol(j)
+	here := fmt.Sprintf("%s of %s / of %s", o.name(i), o.pkg, q.pkg)
+	switch {
+	case deep == 0:
+		return "no step left at " + here
+	case o.fixed(i) || q.fixed(j):
+		return "fixed by the version: " + here
+	case s[10] != r[10] || !bytes.Equal(s[13:], r[13:]):
+		return fmt.Sprintf("kind, size, alignment %x / %x: %s", append([]byte{s[10]}, s[13:]...), append([]byte{r[10]}, r[13:]...), here)
+	case !bytes.Equal(o.content(i), q.content(j)):
+		a, b := o.content(i), q.content(j)
+		k := 0
+		for k < len(a) && k < len(b) && a[k] == b[k] {
+			k++
+		}
+		return fmt.Sprintf("content %d / %d bytes, first other byte %d (%x / %x): %s", len(a), len(b), k, a[max(0, k-4):min(len(a), k+12)], b[max(0, k-4):min(len(b), k+12)], here)
+	}
+	if a, b := unnumbered(o.called(i)), unnumbered(q.called(j)); !bytes.Equal(a, b) && !(bytes.HasSuffix(a, unnamedValue) && bytes.HasSuffix(b, unnamedValue)) {
+		return fmt.Sprintf("names %q / %q", a, b)
+	}
+	next, stop := iter.Pull2(q.lines(j))
+	defer stop()
+	k := 0
+	for what, rr := range o.lines(i) {
+		other, ss, ok := next()
+		if !ok || !bytes.Equal(what, other) {
+			return fmt.Sprintf("line %d %x / %x (%s / %s): %s", k, what, other, o.calls(rr), q.calls(ss), here)
+		}
+		to, and := o.node(rr), q.node(ss)
+		if to < 0 || and < 0 {
+			if a, b := v.where(o, rr, 0), v.where(q, ss, 0); (a == 0 || a != b && v.where(o, rr, b) != b && v.where(q, ss, a) != a) && (to >= 0 || and >= 0 || o.calls(rr) != q.calls(ss)) {
+				return fmt.Sprintf("line %d leads to %s / %s, at %#x / %#x: %s", k, o.calls(rr), q.calls(ss), a, b, here)
+			}
+		} else if why := v.unlike(to, and, deep-1); why != "" {
+			return fmt.Sprintf("%s line %d (%x) -> %s", o.name(i), k, what, why)
+		}
+		k++
+	}
+	if _, _, more := next(); more {
+		return "more lines in the second: " + here
+	}
+	return ""
 }
