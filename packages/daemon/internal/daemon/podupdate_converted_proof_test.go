@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -143,104 +144,12 @@ func TestConvertedPodUpdateDeliversReportAfterProcessExit(t *testing.T) {
 
 func TestConvertedPodUpdateObsoleteReports(t *testing.T) {
 	t.Parallel()
-	t.Run("sender-authority-revoked", func(t *testing.T) {
-		t.Parallel()
-		rig := newPodUpdateRig(t, readyWorker(convertedProofRole))
-		rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
-		states, request := savedConvertedProofRequest(t)
-		saveConvertedProofReport(t, request)
-		original, err := os.ReadFile(request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		const (
-			launchNumber = 1
-			bindingID    = "saved-binding"
-			retryCode    = "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE"
-			revokedCode  = "RUN_REPORT_FORBIDDEN"
-		)
-		arrived, answer, revoked, refused := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
-		markArrived := sync.OnceFunc(func() { close(arrived) })
-		markRefused := sync.OnceFunc(func() { close(refused) })
-		allowAnswer := sync.OnceFunc(func() { close(answer) })
-		revoke := sync.OnceFunc(func() { close(revoked) })
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodPost && r.URL.Path == "/legion/v1/claims/activity" {
-				w.WriteHeader(http.StatusNoContent)
-				return
-			}
-			if r.Method != http.MethodPut || r.URL.Path != podUpdateReportPath || r.Header.Get("Authorization") != "Bearer report-test" ||
-				r.Header.Get("Idempotency-Key") != savedReportKey {
-				t.Errorf("unexpected report request %s %s", r.Method, r.URL.Path)
-				http.NotFound(w, r)
-				return
-			}
-			var reportBody report.Submission
-			if err := json.NewDecoder(r.Body).Decode(&reportBody); err != nil || reportBody.Launch != launchNumber || reportBody.BindingID != bindingID {
-				t.Errorf("report request did not name launch %d and its binding: %+v, %v", launchNumber, reportBody, err)
-				http.Error(w, "unexpected launch", http.StatusBadRequest)
-				return
-			}
-			markArrived()
-			select {
-			case <-r.Context().Done():
-				return
-			case <-answer:
-			}
-			w.Header().Set("Content-Type", "application/json")
-			select {
-			case <-revoked:
-				w.WriteHeader(http.StatusForbidden)
-				_ = json.NewEncoder(w).Encode(map[string]string{"code": revokedCode, "error": "The sender no longer has authority for the launch."})
-				markRefused()
-			default:
-				w.WriteHeader(http.StatusServiceUnavailable)
-				_ = json.NewEncoder(w).Encode(map[string]string{"code": retryCode, "error": "Dispatch cannot confirm the identity of the pull request yet."})
-			}
-		}))
-		t.Cleanup(func() {
-			allowAnswer()
-			revoke()
-			server.Close()
+	for _, name := range []string{"sender-authority-revoked", "session-binding-delayed"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testConvertedReportAuthority(t, name == "sender-authority-revoked")
 		})
-		runs := newTaskwayRuns()
-		runs.serve(taskway.NewAgents(), taskway.NewRegistry(), rig.sup.post, rig.st, rig.clock.Now, rig.log)
-		evictions := make(chan reportRoundEviction, 4)
-		pod := podOfRealLaunchers(t, rig, runs, states, server.URL, evictions)
-		rig.s.runtime = pod
-		loc := *podUpdateLocator(rig.tokens[convertedProofRole], podUpdateIssue, pod.uid)
-		loc.Sandbox.Name = pod.name
-		testwait.ReceiveWithin(t, reportStateBound, "the report request", "no request reached Dispatch", arrived)
-		testwait.WithinPolling(t, reportStateBound, testwait.Poll, "the launcher tells of an unanswered report", func() bool {
-			n, known := pod.pods.UnansweredReports(loc)
-			return known && n == 1 && len(pod.UnsentReports(podUpdateIssue, podUpdatePod).Unknown) == 0
-		})
-		newPodUpdateRoute(t, rig.s, rig.sup, rig.log).answered(podUpdateIssue, requestedRound)
-		rig.sweepSettled()
-		expectConvertedPodRetained(t, pod, "while Dispatch still owes an answer")
-		allowAnswer()
-		testwait.WithinPolling(t, reportStateBound, testwait.Poll, "the launcher processes the temporary refusal", func() bool {
-			n, known := pod.pods.UnansweredReports(loc)
-			return known && n == 0 && pod.UnsentReports(podUpdateIssue, podUpdatePod).Count == 1
-		})
-		rig.sweepSettled()
-		expectConvertedPodRetained(t, pod, "after the temporary refusal of a still-authorized launch")
-		t.Logf("issue %s, attempt %s, launch %d, original pod UID %s: HTTP 503 %s held the pod",
-			podUpdateIssue, custodyTestAttempt, launchNumber, pod.uid, retryCode)
-		revoke()
-		testwait.ReceiveWithin(t, reportStateBound, "the authority refusal of the original launch", "no revoked request reached Dispatch", refused)
-		t.Logf("issue %s, attempt %s, launch %d, original pod UID %s: HTTP 403 %s, no sender authority",
-			podUpdateIssue, custodyTestAttempt, launchNumber, pod.uid, revokedCode)
-		testwait.Holds(reportStateBound, testwait.Poll, func() bool {
-			rig.sweepSettled()
-			return len(pod.evictions) > 0
-		})
-		expectConvertedPodEvicted(t, rig, pod, "after Dispatch refused the report's sender authority")
-		preserved, err := os.ReadFile(request)
-		if err != nil || !bytes.Equal(preserved, original) {
-			t.Fatalf("the saved report of launch %d changed or disappeared from the pod's backing state: %v", launchNumber, err)
-		}
-	})
+	}
 
 	t.Run("unreadable-file", func(t *testing.T) {
 		t.Parallel()
@@ -271,31 +180,183 @@ func TestConvertedPodUpdateObsoleteReports(t *testing.T) {
 	}
 }
 
+func convertedLaunchReport(t *testing.T, launch store.SavedTaskLaunch, key string, number uint64, savedAt time.Time) []byte {
+	t.Helper()
+	return savedReportFile(t, launch.Launch, func(saved *launcherwire.SavedReport) {
+		saved.Issue, saved.Path, saved.Key, saved.Number = launch.Issue, podUpdateReportPath, key, number
+		saved.Attempt, saved.BindingID, saved.Session, saved.SavedAt = launch.Attempt, launch.BindingID, launch.Session, savedAt
+		saved.Body = fmt.Sprintf(`{"summary":"Done.","body":"{}","launch":%d,"binding_id":%q}`, launch.Launch, launch.BindingID)
+	})
+}
+
+func endConvertedReportLaunch(t *testing.T, rig *podUpdateRig, launch store.SavedTaskLaunch) {
+	t.Helper()
+	result, err := rig.st.Pool().Exec(rig.ctx, `update task_agent_launches set ended_at = $6
+		where issue = $1 and attempt = $2::uuid and launch = $3 and binding_id = $4::uuid and claim_token = $5 and ended_at is null`,
+		launch.Issue, launch.Attempt, launch.Launch, launch.BindingID, string(launch.Claim), rig.clock.Now())
+	if err != nil || result.RowsAffected() != 1 {
+		t.Fatalf("record the end of the original launch %+v: %v, %v", launch.TaskLaunch, result, err)
+	}
+}
+
+func testConvertedReportAuthority(t *testing.T, endLaunch bool) {
+	t.Helper()
+	rig := newPodUpdateRig(t, readyWorker(convertedProofRole))
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	launch := recordsLaunchersTask(t, rig.st, rig.claimOf(convertedProofRole), podUpdateIssue)
+	states, request := savedConvertedProofRequest(t)
+	original := convertedLaunchReport(t, launch, savedReportKey, 1, time.Now().UTC())
+	writeRoleFile(t, request, string(original))
+	arrived, answer, bindingPending, refused, deliver := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+	markArrived := sync.OnceFunc(func() { close(arrived) })
+	markRefused := sync.OnceFunc(func() { close(refused) })
+	allowAnswer := sync.OnceFunc(func() { close(answer) })
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/legion/v1/claims/activity" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		var body report.Submission
+		if r.Method != http.MethodPut || r.URL.Path != podUpdateReportPath || r.Header.Get("Authorization") != "Bearer report-test" ||
+			r.Header.Get("Idempotency-Key") != savedReportKey || json.NewDecoder(r.Body).Decode(&body) != nil ||
+			body.Launch != launch.Launch || body.BindingID != launch.BindingID {
+			t.Errorf("unexpected report request %s %s for launch %+v", r.Method, r.URL.Path, body)
+			http.NotFound(w, r)
+			return
+		}
+		markArrived()
+		select {
+		case <-r.Context().Done():
+			return
+		case <-answer:
+		}
+		w.Header().Set("Content-Type", "application/json")
+		select {
+		case <-deliver:
+			w.Header().Set("Idempotency-Key", savedReportKey)
+			_, _ = fmt.Fprint(w, `{"id":"receipt","status":"accepted"}`)
+		default:
+			select {
+			case <-bindingPending:
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = fmt.Fprint(w, `{"code":"RUN_REPORT_FORBIDDEN","error":"The sender has no session binding for this launch."}`)
+				markRefused()
+			default:
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = fmt.Fprint(w, `{"code":"RUN_REPORT_PULL_IDENTITY_UNAVAILABLE","error":"Dispatch cannot confirm the identity of the pull request yet."}`)
+			}
+		}
+	}))
+	t.Cleanup(func() {
+		allowAnswer()
+		server.Close()
+	})
+	runs := newTaskwayRuns()
+	runs.serve(taskway.NewAgents(), taskway.NewRegistry(), rig.sup.post, rig.st, rig.clock.Now, rig.log)
+	runs.refusals.tellLate = lateNoticeKeeper(rig.st)
+	pod := podOfRealLaunchers(t, rig, runs, states, server.URL, make(chan reportRoundEviction, 4))
+	rig.s.runtime = pod
+	loc := *podUpdateLocator(launch.Claim, launch.Issue, pod.uid)
+	loc.Sandbox.Name = pod.name
+	testwait.ReceiveWithin(t, reportStateBound, "the report request", "no request reached Dispatch", arrived)
+	testwait.WithinPolling(t, reportStateBound, testwait.Poll, "the launcher tells of an unanswered report", func() bool {
+		n, known := pod.pods.UnansweredReports(loc)
+		return known && n == 1
+	})
+	newPodUpdateRoute(t, rig.s, rig.sup, rig.log).answered(podUpdateIssue, requestedRound)
+	rig.sweepSettled()
+	expectConvertedPodRetained(t, pod, "while Dispatch still owes an answer")
+	allowAnswer()
+	testwait.WithinPolling(t, reportStateBound, testwait.Poll, "the still-authorized 503 has reached the launcher", func() bool {
+		return strings.Contains(pod.launcherLog.String(), "503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+	})
+	rig.sweepSettled()
+	expectConvertedPodRetained(t, pod, "after the temporary 503")
+	close(bindingPending)
+	testwait.ReceiveWithin(t, reportStateBound, "the coded 403", "no 403 request reached Dispatch", refused)
+	testwait.WithinPolling(t, reportStateBound, testwait.Poll, "the launcher receives RUN_REPORT_FORBIDDEN", func() bool {
+		return strings.Contains(pod.launcherLog.String(), "403 RUN_REPORT_FORBIDDEN")
+	})
+	rig.sweepSettled()
+	expectConvertedPodRetained(t, pod, "after a coded 403 with no durable end")
+	t.Logf("issue %s, attempt %s, launch %d, binding %s, original pod UID %s: both 503 and 403 RUN_REPORT_FORBIDDEN held the pod before any durable end",
+		launch.Issue, launch.Attempt, launch.Launch, launch.BindingID, pod.uid)
+	if endLaunch {
+		endConvertedReportLaunch(t, rig, launch)
+		testwait.Holds(reportStateBound, testwait.Poll, func() bool {
+			rig.sweepSettled()
+			return len(pod.evictions) > 0
+		})
+		expectConvertedPodEvicted(t, rig, pod, "after the matching launch's durable end")
+		preserved, err := os.ReadFile(request)
+		if err != nil || !bytes.Equal(preserved, original) {
+			t.Fatalf("the saved report changed or disappeared from the pod's backing state: %v", err)
+		}
+		return
+	}
+
+	noticeCount := func() int {
+		var count int
+		if err := rig.st.Pool().QueryRow(rig.ctx, `select count(*) from processed_events
+			where source = 'dispatch-report-refused' and event_id = $1`, "unanswered/"+savedReportKey).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	if n := noticeCount(); n != 0 {
+		t.Fatalf("got %d notices before the report was late, want zero", n)
+	}
+	aged := convertedLaunchReport(t, launch, savedReportKey, 1, time.Now().UTC().Add(-31*time.Minute))
+	writeRoleFile(t, request+".tmp", string(aged))
+	if err := os.Rename(request+".tmp", request); err != nil {
+		t.Fatal(err)
+	}
+	testwait.WithinPolling(t, reportStateBound, testwait.Poll, "the actual late-report notice is recorded", func() bool {
+		return noticeCount() == 1
+	})
+	notices := noticesOfKind(t, rig.st.Pool(), podUpdateIssue, "message-refused")
+	if len(notices) != 1 || notices[0].Role != claim.RoleArchitect || !strings.Contains(notices[0].Reason, "403 RUN_REPORT_FORBIDDEN") {
+		t.Fatalf("want exactly one architect notice with the last error, got %+v", notices)
+	}
+	t.Logf("one architect notice for %s recorded the coded 403 while pod %s was still held", savedReportKey, pod.uid)
+	rig.sweepSettled()
+	expectConvertedPodRetained(t, pod, "after the thirty-minute notice for the still-sendable report")
+	close(deliver)
+	expectConvertedReportCount(t, pod, 0)
+	expectConvertedPodEvicted(t, rig, pod, "after the binding landed and Dispatch accepted the report")
+}
+
 func testMixedConvertedReports(t *testing.T, obsoleteFirst bool) {
 	t.Helper()
 	const obsoleteKey = "998dfb0c-5706-49b6-97f8-eac095715847"
-	launches := map[string]struct {
-		number  uint64
-		binding string
-	}{
-		obsoleteKey:    {1, "revoked-binding"},
-		savedReportKey: {2, "authorized-binding"},
+	rig := newPodUpdateRig(t, readyWorker(convertedProofRole))
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	old := recordsLaunchersTask(t, rig.st, rig.claimOf(convertedProofRole), podUpdateIssue)
+	endConvertedReportLaunch(t, rig, old)
+	next := old.TaskLaunch
+	next.Launch++
+	current, err := rig.st.ReserveTaskLaunch(rig.ctx, next, old.TeamRun, old.Claim)
+	if err != nil {
+		t.Fatalf("reserve the still-authorized launch: %v", err)
 	}
+	worker := rig.claimOf(convertedProofRole)
+	current.Session = worker.Session
+	if err := rig.st.BindTaskProcess(rig.ctx, current, worker.Generation); err != nil {
+		t.Fatalf("bind the still-authorized launch's process: %v", err)
+	}
+	if err := rig.st.RecordTaskSession(rig.ctx, current, current.Session); err != nil {
+		t.Fatalf("record the still-authorized launch's session: %v", err)
+	}
+	launches := map[string]store.SavedTaskLaunch{obsoleteKey: old, savedReportKey: current}
 	order := []string{savedReportKey, obsoleteKey}
 	if obsoleteFirst {
 		order[0], order[1] = order[1], order[0]
 	}
-	rig := newPodUpdateRig(t, readyWorker(convertedProofRole))
-	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	states, request := savedConvertedProofRequest(t)
 	for i, key := range order {
 		launch := launches[key]
 		file := filepath.Join(filepath.Dir(request), key+launcherwire.SavedRequestSuffix)
-		writeRoleFile(t, file, string(savedReportFile(t, launch.number, func(saved *launcherwire.SavedReport) {
-			saved.Issue, saved.Path, saved.Key, saved.Number = podUpdateIssue, podUpdateReportPath, key, uint64(i+1)
-			saved.BindingID = launch.binding
-			saved.Body = fmt.Sprintf(`{"summary":"Done.","body":"{}","launch":%d,"binding_id":%q}`, launch.number, launch.binding)
-		})))
+		writeRoleFile(t, file, string(convertedLaunchReport(t, launch, key, uint64(i+1), time.Now().UTC())))
 	}
 	arrived := make(chan string, len(order))
 	accept := make(chan struct{})
@@ -312,7 +373,7 @@ func testMixedConvertedReports(t *testing.T, obsoleteFirst bool) {
 		launch := launches[key]
 		var body report.Submission
 		if r.Method != http.MethodPut || r.URL.Path != podUpdateReportPath || r.Header.Get("Authorization") != "Bearer report-test" ||
-			reportOnce[key] == nil || json.NewDecoder(r.Body).Decode(&body) != nil || body.Launch != launch.number || body.BindingID != launch.binding {
+			reportOnce[key] == nil || json.NewDecoder(r.Body).Decode(&body) != nil || body.Launch != launch.Launch || body.BindingID != launch.BindingID {
 			t.Errorf("unexpected request %s %s with key %s and launch %+v", r.Method, r.URL.Path, key, body)
 			http.NotFound(w, r)
 			return
@@ -345,12 +406,24 @@ func testMixedConvertedReports(t *testing.T, obsoleteFirst bool) {
 		}
 	}
 	newPodUpdateRoute(t, rig.s, rig.sup, rig.log).answered(podUpdateIssue, requestedRound)
-	expectConvertedReportCount(t, pod, 1)
+	testwait.WithinPolling(t, reportStateBound, testwait.Poll, "both nonfinal Dispatch answers reach the launcher", func() bool {
+		log := pod.launcherLog.String()
+		return strings.Contains(log, "403 RUN_REPORT_FORBIDDEN") && strings.Contains(log, "503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+	})
 	rig.sweepSettled()
 	expectConvertedPodRetained(t, pod, "with one retryable report beside the unauthorized report")
 	t.Logf("issue %s, attempt %s, original pod UID %s: launch 2 still holds after HTTP 503, launch 1 cannot send after HTTP 403, send order %v",
 		podUpdateIssue, custodyTestAttempt, pod.uid, order)
 	close(accept)
-	expectConvertedReportCount(t, pod, 0)
+	receiptPath := filepath.Join(filepath.Dir(request), savedReportKey+launcherwire.SavedAnswerSuffix)
+	testwait.WithinPolling(t, reportStateBound, testwait.Poll, "the authorized report has an accepted answer on disk", func() bool {
+		data, err := os.ReadFile(receiptPath)
+		var answer launcherwire.SavedAnswer
+		return err == nil && json.Unmarshal(data, &answer) == nil && answer.Status == http.StatusOK
+	})
+	testwait.Holds(reportStateBound, testwait.Poll, func() bool {
+		rig.sweepSettled()
+		return len(pod.evictions) > 0
+	})
 	expectConvertedPodEvicted(t, rig, pod, "after the still-authorized report was accepted")
 }
