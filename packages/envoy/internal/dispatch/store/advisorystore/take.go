@@ -218,10 +218,6 @@ func LockAccessGroupName(name string) Take {
 	return TakeOf(&AccessGroupName, Exclusive, Transaction, name)
 }
 
-func LockDeploymentIssueDependencies(mode Mode) Take {
-	return take(&DeploymentIssueDependencies, mode, Transaction, "")
-}
-
 // LockDependencyTree takes the lock of the issue tree whose root is the issue root in mode,
 // exclusive for a write that changes the tree and shared for a write that only reads it.
 func LockDependencyTree(root string, mode Mode) Take {
@@ -546,12 +542,6 @@ func TrySessionFirstUses() Take {
 
 // TrySearchUpkeepRecount tries the key of the search upkeep's recount, for its transaction.
 func TrySearchUpkeepRecount() Take { return take(&SearchUpkeepRecount, Tried, Transaction, "") }
-
-// LockLegionFenceActivation takes the Legion fence's activation lock shared, as a raise does before
-// it reads the registry for a process of a build that does not check the fence.
-func LockLegionFenceActivation() Take {
-	return take(&LegionFenceActivation, Shared, Transaction, "", FenceActivationNamespace, FenceActivationKey)
-}
 
 // LockLegionFenceGate takes project's Legion fence gate exclusive, as a raise of its fence does.
 func LockLegionFenceGate(project string) Take {

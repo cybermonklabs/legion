@@ -135,6 +135,32 @@ func TestACommandBarPlanRunsWhereNoRequestReadsItsCredential(t *testing.T) {
 	requireRenamed(t, w, token.Token, issue, "Published chart")
 }
 
+func TestAPersonCannotApproveAPlanOnceTheRunsTokenMayOnlyRead(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Unpublished chart")
+	token := apitest.MintPersonalToken(t, w.Alice, "", "chart publisher", []string{model.ScopePerson})
+	run, _, err := proposeChange(t, w, token.Token, apitest.E4Rename(t, issue, "Published chart"))
+	if err != nil {
+		t.Fatalf("propose to rename %s: %v", issue, err)
+	}
+	path, tick := apitest.CommandBarRuns+"/"+run, apitest.CommandTick{Row: 0, Tick: true}
+	plan := w.ReadPlan(t, path)
+	apitest.SeedExec(t, w.Db, "let agent_tokens hold a read-only token", `alter table agent_tokens drop constraint if exists agent_tokens_scopes_check`)
+	setScopes := func(scopes ...string) {
+		t.Helper()
+		apitest.SeedExec(t, w.Db, "change the scopes of the run's token", `update agent_tokens set scopes = $2 where id = $1::uuid`, token.ID, scopes)
+	}
+	setScopes(model.ScopeRead, model.ScopePerson)
+	const reason = "the run credential does not permit changes"
+	refused := w.Review(t, path, plan, tick)
+	if refusal := apitest.RequireRefused(t, refused, http.StatusBadRequest, apicode.GoingPlanReviewInput.Name()); refusal.Error != reason {
+		t.Errorf("the approval is refused with %q, want %q", refusal.Error, reason)
+	}
+	setScopes(model.ScopePerson)
+	apitest.RequireTaken(t, "approve the same plan once the token may write", w.Review(t, path, plan, tick), http.StatusOK)
+}
+
 func TestARunKeepsItsTokensListOfProjects(t *testing.T) {
 	t.Parallel()
 	tokenListing := func(t *testing.T, w testserver.CommandWitness, projects ...string) string {
