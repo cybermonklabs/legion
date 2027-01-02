@@ -1,0 +1,13 @@
+Fault: the notice for a checker-delivered head is routed to the architect instead of the delivering tester.
+Expect: the failure told \[\{Role:[^ ]*-architect
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index d7a27814f84..a46847451f9 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -3807,5 +3807,5 @@ func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot, pull dispatch
+ 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
+ 		if slots := delivering(held[role]); len(slots) > 0 {
+-			return role, slots
++			return claim.RoleArchitect, slots
+ 		}
+ 	}

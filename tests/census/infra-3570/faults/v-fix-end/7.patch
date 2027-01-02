@@ -1,0 +1,13 @@
+Fault: a CI failure at a head the pull request no longer has still wakes the recipient.
+Expect: want no one told: no one hears of a failure at another head
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index d7a27814f84..ee75865548e 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -3711,5 +3711,5 @@ func (w *workflowRuntime) tellTaskCheckFailures(ctx context.Context, snapshot di
+ 		}
+ 		for _, set := range snapshot.Checks {
+-			if set.Head != pull.Head || !strings.EqualFold(set.Repository, pull.Repository) {
++			if !strings.EqualFold(set.Repository, pull.Repository) {
+ 				continue
+ 			}
