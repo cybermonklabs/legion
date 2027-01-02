@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -108,8 +109,39 @@ func fenceWalkPath(route core.ApiRouteForTest, fixture apitest.ProjectFixture) s
 	return strings.Join(segments, "/")
 }
 
-// TestEveryWriteRouteIsBehindTheFence walks every write route both versions mount, the test hooks
-// in (served.routes()), each built into its own chain as register builds it (routeHandler) with
+type fenceWrite struct {
+	row  core.ApiRouteForTest
+	path string
+	body map[string]any
+}
+
+func fenceWritesOf(route core.ApiRouteForTest, fixture apitest.ProjectFixture) []fenceWrite {
+	path := fenceWalkPath(route, fixture)
+	if !route.HasCases() {
+		return []fenceWrite{{row: route, path: path, body: map[string]any{}}}
+	}
+	var writes []fenceWrite
+	for _, entry := range route.Entries {
+		write := fenceWrite{row: entry.Route, path: path, body: map[string]any{}}
+		if entry.DryRun {
+			write.path += "?dry_run=true"
+		}
+		if named := route.By.Value; named != "" {
+			write.body[named] = entry.Name
+		}
+		values := strings.Split(fenceWalkPath(entry.Route, fixture), "/")
+		for index, segment := range strings.Split(entry.Route.Pattern, "/") {
+			if wildcard := strings.Trim(segment, "{.}"); strings.HasPrefix(segment, "{") && !core.PatternNames(route.Pattern, wildcard) {
+				write.body[entry.Path[wildcard]] = values[index]
+			}
+		}
+		writes = append(writes, write)
+	}
+	return writes
+}
+
+// TestEveryWriteRouteIsBehindTheFence walks every composed write route of both versions, the test
+// hooks in, each built into its own chain as register builds it (routeHandler) with
 // its handler replaced by one that fails the test for any row but a raise, and sends it the FENCEA
 // daemon's write at Legion-Epoch FENCEA/1 while FENCEA's fence stands at 2, with an
 // Idempotency-Key, on the daemon's own broker token (LiveDaemonTokenOf). Each answers 409
@@ -121,12 +153,15 @@ func fenceWalkPath(route core.ApiRouteForTest, fixture apitest.ProjectFixture) s
 //     own code; the walk must meet each of the three codes at least once, or the derivation reads
 //     no row it was written for.
 //
-// It also holds each write route the walk built to the fence's wrapper as routeHandler mounts it
-// (ServerHooks.FenceMounted, unmountedWrites), the rows an outer layer refuses a daemon first among
-// them, whose answer alone cannot show the wrapper.
+// A route with cases is sent a write of each case, and its entry is the row that says what it
+// answers (fenceWritesOf).
+//
+// It also holds each write route the walk built to the fence's wrapper as routeHandler mounts it,
+// on the chain of each of its rows (ServerHooks.FenceMounted), the rows an outer layer refuses a
+// daemon first among them, whose answer alone cannot show the wrapper.
 func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Register: apptest.RegisterModules})
 	caller := testserver.NewBrokerCaller(t)
 	const daemonToken = "the-fence-walk-daemon-token"
 	rig.Broker.Says(daemonToken, testserver.LiveDaemonTokenOf(caller.Jkt, fenceTestProject))
@@ -135,66 +170,75 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 		t.Fatalf("raise %s's fence to 2: %v", fenceTestProject, err)
 	}
 
-	routes := api.ServerRoutesForTest(rig.Served)
+	isAWrite := func(route core.ApiRouteForTest) bool { return route.Method != http.MethodGet }
+	visits := apptest.VisitsOf(t, true, isAWrite)
+	routes := testserver.ServedRoutes(rig.Served)
 	mounted := map[string]bool{}
 	rig.Served.Hooks.FenceMounted = func(name string) { mounted[name] = true }
+	var unmounted []string
 	keys := map[string]string{}
 	var raises []string
 	writes, refusedOutside, fenced := 0, 0, 0
 	outside := map[string]int{}
-	for index, route := range routes {
-		if route.Method == http.MethodGet {
+	for _, served := range routes {
+		if !isAWrite(served) {
 			continue
 		}
-		writes++
-		name := route.Method + " " + route.Pattern
-		raise := core.CallerKindFactsOfForTest(route.Caller.Kind).FenceRefuses != nil
-		ran := 0
-		route.Handler = func(w http.ResponseWriter, _ *http.Request) {
+		raise := core.CallerKindFactsOfForTest(served.Caller.Kind).FenceRefuses != nil
+		ran, name := 0, ""
+		clear(mounted)
+		mux := http.NewServeMux()
+		mux.HandleFunc(served.Method+" "+served.Pattern, api.ServerRouteHandlerForTest(rig.Served, testserver.RunningInstead(served, func(w http.ResponseWriter, _ *http.Request) {
 			ran++
 			if !raise {
 				t.Errorf("%s ran its handler for the FENCEA daemon's write at epoch 1 under fence 2", name)
 			}
 			w.WriteHeader(http.StatusNoContent)
-		}
-		mux := http.NewServeMux()
-		mux.HandleFunc(name, api.ServerRouteHandlerForTest(rig.Served, route))
-		body := json.RawMessage(`{}`)
-		if raise {
-			body = json.RawMessage(`{"epoch":3}`)
-		}
-		request := caller.Presenting(t, route.Method, fenceWalkPath(route, fixture), daemonToken, body)
-		request.Header.Set(contracts.LegionEpochHeader, fenceTestProject+"/1")
-		if !raise {
-			key := "fence-walk-" + strconv.Itoa(index)
-			keys[key] = name
-			request.Header.Set(contracts.IdempotencyKeyHeader, key)
-		}
-		response := httptest.NewRecorder()
-		mux.ServeHTTP(response, request)
-		var refusal apitest.RefusalAnswer
-		_ = json.Unmarshal(response.Body.Bytes(), &refusal)
-		outer := fenceOuterRefusal(route)
-		switch {
-		case raise:
-			raises = append(raises, name)
-			if ran != 1 || response.Code != http.StatusNoContent {
-				t.Errorf("%s, the raise, answered %d %s and ran its handler %d times, want its handler once: the comparison passes over the raise",
-					name, response.Code, response.Body.String(), ran)
+		})))
+		visits.Add(served)
+		for _, write := range fenceWritesOf(served, fixture) {
+			writes++
+			route := write.row
+			ran, name = 0, route.Method+" "+route.Pattern
+			if !mounted[name] {
+				unmounted = append(unmounted, name)
 			}
-		case outer != "":
-			refusedOutside++
-			outside[outer]++
-			if refusal.Code != outer {
-				t.Errorf("%s answered %d %s, want its outer layer's %s (fenceOuterRefusal: its row's class %q, caller rule %s)",
-					name, response.Code, response.Body.String(), outer, route.Scope, requestkit.CallerKindNameForTest(route.Caller.Kind))
+			if raise {
+				write.body["epoch"] = 3
 			}
-		default:
-			if response.Code != http.StatusConflict || refusal.Code != contracts.StaleEpochCode {
-				t.Errorf("%s answered %d %s, want 409 %s before its handler", name, response.Code, response.Body.String(), contracts.StaleEpochCode)
-				continue
+			request := caller.Presenting(t, route.Method, write.path, daemonToken, write.body)
+			request.Header.Set(contracts.LegionEpochHeader, fenceTestProject+"/1")
+			if !raise {
+				key := "fence-walk-" + strconv.Itoa(writes)
+				keys[key] = name
+				request.Header.Set(contracts.IdempotencyKeyHeader, key)
 			}
-			fenced++
+			response := httptest.NewRecorder()
+			mux.ServeHTTP(response, request)
+			var refusal apitest.RefusalAnswer
+			_ = json.Unmarshal(response.Body.Bytes(), &refusal)
+			outer := fenceOuterRefusal(route)
+			switch {
+			case raise:
+				raises = append(raises, name)
+				if ran != 1 || response.Code != http.StatusNoContent {
+					t.Errorf("%s, the raise, answered %d %s and ran its handler %d times, want its handler once: the comparison passes over the raise",
+						name, response.Code, response.Body.String(), ran)
+				}
+			case outer != "":
+				refusedOutside++
+				outside[outer]++
+				if refusal.Code != outer {
+					t.Errorf("%s answered %d %s, want its outer layer's %s (fenceOuterRefusal: its row's class %q, caller rule %s)",
+						name, response.Code, response.Body.String(), outer, route.Scope, requestkit.CallerKindNameForTest(route.Caller.Kind))
+				}
+			default:
+				if response.Code != http.StatusConflict || refusal.Code != contracts.StaleEpochCode {
+					t.Errorf("%s answered %d %s, want 409 %s before its handler", name, response.Code, response.Body.String(), contracts.StaleEpochCode)
+					continue
+				}
+				fenced++
+			}
 		}
 	}
 	if want := []string{fenceRaiseRoute, internalFenceRaiseRoute}; !slices.Equal(raises, want) {
@@ -221,17 +265,7 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 
 	t.Logf("walked %d write routes: %d fenced, %d refused outside the wrapper %v, %d raise rows",
 		writes, fenced, refusedOutside, outside, len(raises))
-	if missing := unmountedWrites(routes, mounted); len(missing) > 0 {
-		t.Errorf("routeHandler mounts the fence's wrapper on no chain of %v, want every write route's", missing)
+	if len(unmounted) > 0 {
+		t.Errorf("routeHandler mounts the fence's wrapper on no chain of %v, want every write route's", unmounted)
 	}
-}
-
-func unmountedWrites(routes []core.ApiRouteForTest, mounted map[string]bool) []string {
-	var missing []string
-	for _, route := range routes {
-		if name := route.Method + " " + route.Pattern; route.Method != http.MethodGet && !mounted[name] {
-			missing = append(missing, name)
-		}
-	}
-	return missing
 }

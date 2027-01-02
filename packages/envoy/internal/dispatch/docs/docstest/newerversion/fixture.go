@@ -66,9 +66,7 @@ func StoreNewerVersion(t *testing.T, database interface {
 			returning version
 		)`,
 		Columns:       `artifact_id, number, authors, doc_update_version`,
-		Values:        `$1, (select coalesce(max(number), 0) + 1 from artifact_versions where artifact_id = $1), '[]', version`,
-		From:          `updated`,
-		Returning:     `number`,
+		Values:        `$1, (select coalesce(max(number), 0) + 1 from artifact_versions where artifact_id = $1), '[]', (select version from updated)`,
 		Args:          []any{id, crdt.EncodeStateAsUpdateV1(doc, before)},
 		Markdown:      markdown,
 		SchemaVersion: pmdoc.DocumentSince(tree),
@@ -76,9 +74,12 @@ func StoreNewerVersion(t *testing.T, database interface {
 	if err != nil {
 		t.Fatalf("write the later build's version insert: %v", err)
 	}
-	var number int
-	if err := tx.QueryRow(ctx, statement, args...).Scan(&number); err != nil {
+	if _, err := tx.Exec(ctx, statement, args...); err != nil {
 		t.Fatalf("store the later build's version: %v", err)
+	}
+	var number int
+	if err := tx.QueryRow(ctx, `select max(number) from artifact_versions where artifact_id = $1`, id).Scan(&number); err != nil {
+		t.Fatalf("read the later build's version number: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)

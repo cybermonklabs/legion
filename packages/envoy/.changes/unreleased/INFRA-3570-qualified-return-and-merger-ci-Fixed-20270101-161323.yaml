@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch withholds a qualified task result when its unmerged inputs include rejected work, so a task on another issue cannot take it. A merger's accepted report can return work with its failed required check while the retrospective is still running.
+time: 2027-01-01T16:13:23Z
+custom:
+  Issue: INFRA-3570

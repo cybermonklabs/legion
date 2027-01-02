@@ -9,14 +9,6 @@ type ProjectArtifactsQuery struct {
 	AsOf           string `query:"as_of"`
 }
 
-type RelatedQuery struct {
-	Title         string   `query:"title"`
-	Text          string   `query:"text"`
-	ExcludeIssue  string   `query:"exclude_issue"`
-	ExcludeIssues []string `query:"exclude_issues"`
-	KeywordsOnly  bool     `query:"keywords_only"`
-}
-
 type ProjectPlansQuery struct {
 	Since          string `query:"since"`
 	Until          string `query:"until"`
@@ -57,11 +49,12 @@ type MyRepliesQuery struct {
 }
 
 type SessionAnswersQuery struct {
-	Since           string `query:"since"`
-	MaxChars        int    `query:"max_chars"`
-	CommandOutcomes bool   `query:"command_outcomes"`
-	After           string `query:"after"`
-	AsOf            string `query:"as_of"`
+	Since            string `query:"since"`
+	MaxChars         int    `query:"max_chars"`
+	CommandOutcomes  bool   `query:"command_outcomes"`
+	TargetedComments bool   `query:"targeted_comments"`
+	After            string `query:"after"`
+	AsOf             string `query:"as_of"`
 }
 
 type knownSessionsQuery struct {

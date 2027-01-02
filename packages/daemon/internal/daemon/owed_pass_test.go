@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -600,10 +601,10 @@ func TestFailedPassAndRecoveryBothCountInNextRest(t *testing.T) {
 }
 
 // TestAnOwedPassThatKeepsFailingWaitsADoublingRestUpToFiveMinutes counts the tries of an owed pass whose apply fails
-// each time, as a transition outside a fact's settle failed 4,586 times in 90 s (INFRA-9179). Each try waits the rest,
-// 2 s here, doubled for each failure in a row before it, up to five minutes, and the loop keeps trying every five
-// minutes while the pass stays owed. In the first ten minutes that is nine tries, not one each rest. Its log holds one
-// warning at the first failure, one error once the wait reaches five minutes, and one line when a try applies again.
+// each time. Each try waits the rest, 2 s here, doubled for each failure in a row before it, up to five minutes, and
+// the loop keeps trying every five minutes while the pass stays owed. In the first ten minutes that is nine tries, not
+// one each rest. Its log holds one warning at the first failure, one error once the wait reaches five minutes, and one
+// line when a try applies again.
 func TestAnOwedPassThatKeepsFailingWaitsADoublingRestUpToFiveMinutes(t *testing.T) {
 	t.Parallel()
 	r := newOwedPassRig(t, "boot-a")
@@ -659,7 +660,7 @@ func TestAnOwedPassThatKeepsFailingWaitsADoublingRestUpToFiveMinutes(t *testing.
 
 // TestAnOwedPassWhoseRestIsOverFiveMinutesRetriesAfterFiveMinutes: an owed pass whose apply takes 3 min and fails
 // rests twice that, 6 min, longer than five minutes. Its retry waits five minutes from the failure, not the rest: the
-// interval between retries is at most five minutes (INFRA-3570 R39). The error line that the wait reached its longest
+// interval between retries is at most five minutes. The error line that the wait reached its longest
 // comes at the first failure and names five minutes.
 func TestAnOwedPassWhoseRestIsOverFiveMinutesRetriesAfterFiveMinutes(t *testing.T) {
 	t.Parallel()
@@ -687,7 +688,7 @@ func TestAnOwedPassWhoseRestIsOverFiveMinutesRetriesAfterFiveMinutes(t *testing.
 // TestAnOwedPassWhoseCountAnotherPassPaysEndsItsFailuresThere: an owed pass fails three times in a row, and then a rank
 // read's pass pays the count it failed on before its next try. Its failures end there: the loop writes the one line that
 // ends them, naming the other pass, and the next owe rests the rest from that pass's end, not the wait of a fourth
-// failure in a row (INFRA-9179: the loop stopped with no line and kept its failures for the next owe).
+// failure in a row.
 func TestAnOwedPassWhoseCountAnotherPassPaysEndsItsFailuresThere(t *testing.T) {
 	t.Parallel()
 	r := newOwedPassRig(t, "boot-a")
@@ -1079,6 +1080,127 @@ func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 	}
 	if prefix := "owed-pass:LEGION:" + boot + ":1:"; len(ids) != 1 || !strings.HasPrefix(ids[0], prefix) {
 		t.Fatalf("processed_events holds the owed passes %v, want one under %s<the tick's end>", ids, prefix)
+	}
+}
+
+type countedPasses struct {
+	*owedPassTimer
+	mu      sync.Mutex
+	reports []admit.PassReport
+}
+
+func (c *countedPasses) Passed(report admit.PassReport) {
+	c.mu.Lock()
+	c.reports = append(c.reports, report)
+	c.mu.Unlock()
+	c.owedPassTimer.Passed(report)
+}
+
+func (c *countedPasses) take() []admit.PassReport {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	taken := c.reports
+	c.reports = nil
+	return taken
+}
+
+func TestArrivalsWithinOneRestShareOneAdmissionPass(t *testing.T) {
+	t.Parallel()
+	const arrivals = 12
+	r := newLivenessRig(t, arrivals, 0, 0)
+	passes := &countedPasses{owedPassTimer: r.w.owedPasses}
+	r.w.admission.UseOwedPassTimer(passes)
+	r.apply("dispatch", "the-order", intake.RankOrder{Project: livenessProject, Seq: 1, Revision: 1, Keys: []string{}})
+	r.apply("controller", "the-tick", intake.ControllerTick{})
+	r.quiet()
+	rested := r.clock.Now().Add(owedPassRest)
+	before, _, _ := r.w.admission.OwedPasses()
+	passes.take()
+
+	for n := 1; n <= arrivals; n++ {
+		r.clock.Advance(owedPassRest / (arrivals + 1))
+		r.arrive(livenessKey(n), fmt.Sprintf("r%02d", n))
+	}
+	recorded, err := store.ReadOnly(t.Context(), r.w.pool, "read the issues recorded within the rest", func(ctx context.Context, tx pgx.Tx) ([]record.Issue, error) {
+		return record.NewStore().LiveIssues(ctx, tx, livenessProject)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recorded) != arrivals || !r.clock.Now().Before(rested) {
+		t.Fatalf("%d of %d arrivals are recorded %s before the rest ends, want every one while the pass is still to come",
+			len(recorded), arrivals, rested.Sub(r.clock.Now()))
+	}
+
+	r.runUntil(rested)
+	ran := passes.take()
+	if len(ran) != 1 {
+		t.Fatalf("%d arrivals within one rest of %s ran %d admission passes, want one: %+v", arrivals, owedPassRest, len(ran), ran)
+	}
+	if !ran[0].Owed || ran[0].Paid != before+arrivals {
+		t.Fatalf("the pass after the rest is %+v, want the owed pass, paying the %d owed before the arrivals and their %d", ran[0], before, arrivals)
+	}
+	if holders := r.holders(); len(holders) != arrivals {
+		t.Fatalf("the one pass started %v, want all %d arrivals", holders, arrivals)
+	}
+	r.runFor(time.Minute)
+	if more := passes.take(); len(more) != 0 {
+		t.Fatalf("%d more passes ran in the minute after the arrivals' pass, want none: %+v", len(more), more)
+	}
+}
+
+func TestAdmissionRecoveryDoesNotPostponeAReopenedRootsOwedPass(t *testing.T) {
+	t.Parallel()
+	const root = "LEGION-205"
+	r := &admissionStateRig{stateRig: newStateRig(t)}
+	clock := clocktest.New(owedPassStart)
+	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+	r.admission = admit.New(r.records, engine, 1, "LEGION", quietLogger())
+	r.admission.UseClock(clock.Now)
+	r.handlers = []intake.Handler{blockers.NewMirror(r.records, "LEGION"), engine, r.admission}
+	timer := newOwedPassTimer()
+	timer.clock = clock
+	r.admission.UseOwedPassTimer(timer)
+	w := &workflowRuntime{pool: r.pool, records: r.records, admission: r.admission, handlers: r.handlers,
+		dispatchProject: "LEGION", bootID: "reopen", log: quietLogger(), owedPasses: timer}
+	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		return records.PutRankState(ctx, tx, "LEGION", record.RankState{Unread: &record.RankUnread{Reason: record.RankReasonNoRoute, Since: clock.Now()}})
+	})
+	r.applyUnsettled(t, "controller", "tick-before-reopen", intake.ControllerTick{})
+	r.waiting(t, root, "A")
+	r.mirror(t, root, "todo")
+	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		return records.OweMembers(ctx, tx, root)
+	})
+	hasSlot := func() bool {
+		var slotted bool
+		if err := r.pool.QueryRow(t.Context(), `select exists(select 1 from slots where issue = $1)`, root).Scan(&slotted); err != nil {
+			t.Fatal(err)
+		}
+		return slotted
+	}
+	for i := range 3 {
+		clock.Advance(500 * time.Millisecond)
+		if err := store.TransactAdmission(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := r.admission.Recover(ctx, tx, nil, intake.NoBarrier(), intake.DispatchConsumerPosition{})
+			return err
+		}); err != nil {
+			t.Fatalf("recovery %d: %v", i+1, err)
+		}
+		if hasSlot() {
+			t.Fatalf("recovery %d granted the slot while the root still needs its members", i+1)
+		}
+	}
+	clock.Set(owedPassStart.Add(owedPassRest))
+	due, owed := timer.due()
+	if at := due.ended.Add(due.rest); !owed || at.After(clock.Now()) {
+		t.Fatalf("three recoveries granted no slot, and the full pass is due at %s (owed=%t), want it due now at %s", at, owed, clock.Now())
+	}
+	if _, err := w.applyOwedAdmissionPass(t.Context(), due.eventID(w.dispatchProject, w.bootID), intake.OwedPass{Since: due.since}); err != nil {
+		t.Fatal(err)
+	}
+	if !hasSlot() {
+		t.Fatal("the full pass did not give the reopened root its slot")
 	}
 }
 

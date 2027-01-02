@@ -195,6 +195,7 @@ function CompactContent({
   const referenceWords = reference?.kind === "document" ? reference.name : reference?.key;
   const referenceLabel =
     reference?.kind === "document" ? (reference.label ?? reference.name) : undefined;
+  const writerName = writer.name ?? "Unknown writer";
   return (
     <div
       {...host}
@@ -231,6 +232,7 @@ function CompactContent({
               </span>
             )}
           </span>
+          <span className="sr-only max-lg:hidden">{writerName}</span>
         </span>
         {kind !== undefined && <span aria-label={kind.word} className="sr-only" role="img" />}
         <span className="min-w-0 flex-1 truncate font-semibold lg:hidden" data-row-part="writer">
@@ -317,8 +319,8 @@ function CompactContent({
         <span className={CLIP} data-row-part="preview" title={previewText}>
           <span className={CLIP_WORDS} data-row-clip-words="">
             {prefixWriter && (
-              <span className="hidden font-medium lg:inline">
-                {writer.name ?? "Unknown writer"}:{" "}
+              <span aria-hidden="true" className="hidden font-medium lg:inline">
+                {writerName}:{" "}
               </span>
             )}
             {children ?? previewText}

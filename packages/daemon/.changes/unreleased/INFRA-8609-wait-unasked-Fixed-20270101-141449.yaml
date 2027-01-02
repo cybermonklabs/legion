@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A command that Claude Code answers itself, such as `/context`, is no longer taken for work of the agent.
+  It does not end a wait that the agent declared, so the daemon still wakes the agent at the wait's time. It also does not start again the time that an issue has been quiet, and neither does a compaction.
+  A turn that a person stops still counts as work. This needs a launcher of this release: with an older one each turn except a compaction counts.
+time: 2027-01-01T14:14:49Z
+custom:
+    Issue: INFRA-8609

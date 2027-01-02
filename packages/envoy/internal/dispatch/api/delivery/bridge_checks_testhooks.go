@@ -21,6 +21,8 @@ import (
 // What the tests of checks alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+var AwaitsManualResultsForTest = awaitsManualResults
+
 func CheckStateAtDeferredForTest(v *checkStateAt) bool { return v.deferred }
 
 func CheckStateAtFailedCIRunIDsForTest(v *checkStateAt) []int64 { return v.failedCIRunIDs }
@@ -92,7 +94,7 @@ const GateReadAtHeadForTest = gateReadAtHead
 
 var GateReaderAcceptanceAtForTest = (*GateReader).acceptanceAt
 
-func GateReaderFaultsForTest(v *GateReader) *map[string]error { return &v.faults }
+func GateReaderFaultsForTest(v *GateReader) *map[string]error { return &v.testHooks.faults }
 
 var GateReaderResultsOfChecksForTest = (*GateReader).resultsOfChecks
 
@@ -111,7 +113,8 @@ func NewCheckStatePRRowForTest(f CheckStatePRRowFieldsForTest) *checkStatePRRow 
 }
 
 func NewCheckStatesSettlerForTest2(f CheckStatesSettlerFieldsForTest) *checkStatesSettler {
-	return &checkStatesSettler{ciRecords: f.CiRecords, dispatch: f.Dispatch, docs: f.Docs, evidence: f.Evidence, heads: f.Heads, pool: f.Pool, stagedCI: f.StagedCI}
+	return &checkStatesSettler{ciRecords: f.CiRecords, dispatch: f.Dispatch, docs: f.Docs, evidence: f.Evidence, heads: f.Heads, pool: f.Pool, stagedCI: f.StagedCI,
+		workflowContext: core.Deps{}.WorkflowContext}
 }
 
 func NewPrExpiryForTest(f PrExpiryFieldsForTest) *prExpiry {

@@ -19,6 +19,12 @@ type PageQuery struct {
 	Offset int `query:"offset"`
 }
 
+// ListQuery is the part of a list's query that names a page of it by the token that the page before it gave.
+type ListQuery struct {
+	Limit     int     `query:"limit"`
+	PageToken *string `query:"page_token"`
+}
+
 // QuerySort is the order that a list's query names.
 type QuerySort struct {
 	Field      string
@@ -70,6 +76,9 @@ type QueryField struct {
 	HasFallback bool
 	Min, Max    *int64
 	Renders     []string
+	// RefusesEmpty is set by the tag allowEmptyValue:"false", for a key that an address gains while the
+	// decoder reads it: the decoder takes an empty value of a key that says nothing.
+	RefusesEmpty bool
 }
 
 type QueryFieldKind int
@@ -86,6 +95,17 @@ type QueryKeyUnknownBody struct {
 type QueryRefusal struct {
 	Code    apicode.Code
 	Message string
+}
+
+// QueryKeyUnknownError refuses a query key that the route does not declare. Declared are the keys that
+// it does, in order.
+type QueryKeyUnknownError struct {
+	Key      string   `json:"-" dispatch:"private"`
+	Declared []string `json:"-" dispatch:"private"`
+}
+
+func (e *QueryKeyUnknownError) Error() string {
+	return fmt.Sprintf("this route does not declare the query key %q; it declares %s", e.Key, strings.Join(e.Declared, ", "))
 }
 
 type QuerySchema struct {
@@ -135,6 +155,30 @@ func CompileQuery(typ reflect.Type) (QuerySchema, error) {
 	return schema, nil
 }
 
+// QueryKeys is the keys of typ, the type of an operation's query (OperationFacts.Query), where Huma reads
+// it. The decoder does not compile that query, and Huma takes types that the decoder does not, so this
+// holds of each key its name, its place, its values where they are listed, and whether commas split it.
+func QueryKeys(typ reflect.Type) QuerySchema {
+	schema := QuerySchema{Type: typ}
+	if typ == nil {
+		return schema
+	}
+	for position := range typ.NumField() {
+		field := typ.Field(position)
+		name, option, _ := strings.Cut(field.Tag.Get("query"), ",")
+		key := QueryField{Key: name, Index: []int{position}, Comma: option == "comma"}
+		if values := field.Tag.Get("enum"); values != "" {
+			key.Enum = strings.Split(values, ",")
+		}
+		if values, listed := listedSet(field, 2); listed {
+			key.Enum = values
+		}
+		schema.Fields = append(schema.Fields, key)
+	}
+	slices.SortFunc(schema.Fields, func(left, right QueryField) int { return strings.Compare(left.Key, right.Key) })
+	return schema
+}
+
 func PatternNames(pattern, name string) bool {
 	return slices.Contains(PatternWildcards(pattern), name)
 }
@@ -151,7 +195,9 @@ func TimeType() reflect.Type { return reflect.TypeFor[time.Time]() }
 
 func compileQueryField(field reflect.StructField, tag string) (QueryField, error) {
 	key, option, _ := strings.Cut(tag, ",")
-	compiled := QueryField{Key: key, Comma: option == "comma", Required: field.Tag.Get("required") == "true"}
+	compiled := QueryField{
+		Key: key, Comma: option == "comma", Required: field.Tag.Get("required") == "true", RefusesEmpty: field.Tag.Get("allowEmptyValue") == "false",
+	}
 	switch {
 	case key == "" || key == "-":
 		return QueryField{}, errors.New("its query tag names no key")
@@ -197,6 +243,8 @@ func compileQueryField(field reflect.StructField, tag string) (QueryField, error
 		return compiled, nil
 	case typ == querySortType() || key == "sort":
 		return compileQuerySort(compiled, field)
+	case reflect.PointerTo(typ).Implements(reflect.TypeFor[optionalParameter]()):
+		compiled.Kind, compiled.Scalar = QueryOptional, parameterType(typ)
 	case reflect.PointerTo(typ).Implements(queryFilterPartsType()):
 		compiled.Kind = QueryFilterValue
 		_, _, value := reflect.New(typ).Interface().(queryFilterParts).FilterParts()
@@ -351,6 +399,9 @@ func (schema QuerySchema) Field(key string) (QueryField, bool) {
 func (refusal *QueryRefusal) Error() string { return refusal.Message }
 
 func (field QueryField) Decode(values []string, present bool, into reflect.Value, bounds ListBounds) ([]string, *QueryRefusal) {
+	if field.RefusesEmpty && present && slices.Contains(values, "") {
+		return nil, queryRefusalf(apicode.InvalidQuery, "%s is given with no value", field.Key)
+	}
 	switch field.Kind {
 	case QueryLimit:
 		return values, field.decodeLimit(values, present, into, bounds)
@@ -396,6 +447,14 @@ func (field QueryField) Decode(values []string, present bool, into reflect.Value
 	}
 	switch field.Kind {
 	case QueryOptional:
+		if optional, ok := into.Addr().Interface().(optionalParameter); ok {
+			set, value := optional.optionalParts()
+			*set = true
+			if err := field.parse(values[0], value); err != nil {
+				return nil, err
+			}
+			break
+		}
 		value := reflect.New(field.Scalar)
 		if err := field.parse(values[0], value.Elem()); err != nil {
 			return nil, err
@@ -451,8 +510,9 @@ func (schema QuerySchema) HoldIncludedPage(query reflect.Value, values map[strin
 	limit := query.FieldByIndex(field.Index)
 	switch _, given := values["limit"]; {
 	case given && limit.Int() > IncludedPageMax:
-		return queryRefusalf(apicode.InvalidLimit, "limit must be one integer from 1 to %d with %s%s",
-			IncludedPageMax, includeMembersText(named, "and"), RendersEachRowText(named))
+		least, _, _ := bounds.Limits()
+		return queryRefusalf(apicode.InvalidLimit, "limit must be one integer from %d to %d with %s%s",
+			least, IncludedPageMax, includeMembersText(named, "and"), RendersEachRowText(named))
 	case !given:
 		limit.SetInt(int64(IncludedPageDefault(bounds)))
 	}
@@ -472,7 +532,10 @@ func (field QueryField) parse(raw string, into reflect.Value) *QueryRefusal {
 		if err != nil {
 			return queryRefusalf(apicode.InvalidQuery, "%s must be an RFC3339 time, such as 2026-11-17T09:00:00Z", field.Key)
 		}
-		into.Set(reflect.ValueOf(at.UTC()))
+		if at = at.UTC(); at.Year() < 0 || at.Year() > 9999 {
+			return queryRefusalf(apicode.InvalidQuery, "%s must lie in the years 0 to 9999 in UTC", field.Key)
+		}
+		into.Set(reflect.ValueOf(at))
 	case into.Kind() == reflect.String:
 		if field.Enum != nil && !slices.Contains(field.Enum, raw) {
 			return queryRefusalf(apicode.InvalidQuery, "%s takes %s; %q is none of them", field.Key, strings.Join(field.Enum, ", "), raw)

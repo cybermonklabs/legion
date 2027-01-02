@@ -60,6 +60,70 @@ func TestAnUnreadableMergeRefreshKeepsTheRequestsLearnedHead(t *testing.T) {
 	}
 }
 
+func mergedPullDetail(number int, sha, titledIssue, merge string, at time.Time) string {
+	repoID, pullID := apitest.TestPullIDs(parityRepo, number)
+	return fmt.Sprintf(`{"id":%d,"number":%d,"title":%q,"body":"","html_url":"https://github.com/%s/pull/%d",
+		"state":"closed","merged":true,"merged_at":%q,"merge_commit_sha":%q,
+		"head":{"ref":"legion/work","sha":%q,"repo":{"id":%d,"full_name":%q}},"base":{"ref":"main","repo":{"id":%d,"full_name":%q}}}`,
+		pullID, number, titledIssue+" the work", parityRepo, number, at.Format(time.RFC3339), merge, sha, repoID, parityRepo, repoID, parityRepo)
+}
+
+func TestABeforeMergeCheckStandsAtTheHeadThatABranchChecksMergeRefreshLeaves(t *testing.T) {
+	t.Parallel()
+	ci := apitest.CiCheckBlock("c1", apitest.CiCheckKept)
+	for _, row := range []struct {
+		name, checks, check string
+		recorded            bool
+	}{
+		{"the CI check first", ci + "\n" + apitest.ParityDefaultBranchCheck, "c1", true},
+		{"the default_branch check first", apitest.ParityDefaultBranchCheck + "\n" + ci, "c1", true},
+		{"the CI check before a default_branch check without a result", ci + "\n" + apitest.ParityDefaultBranchCheck, "c1", false},
+		{"a default_branch check without a result first", apitest.ParityDefaultBranchCheck + "\n" + ci, "c1", false},
+		{"an after_merge check without a result first", parityAfterMergeCheck + "\n" + ci, "c1", false},
+		{"no CI check, and a default_branch check without a result last", parityBeforeMergeCheck + "\n" + apitest.ParityDefaultBranchCheck, "k1", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pair := mergeRefreshParityPair(t)
+			issue, other := pair.Issue(t, "RRD", row.checks), pair.Issue(t, "RRE", parityBeforeMergeCheck)
+			learned := pair.clock.Now().Add(-2 * time.Hour)
+			if row.recorded {
+				pair.Record(t, issue, "d1", apitest.StrayCommit)
+			}
+			if row.check == "k1" {
+				pair.Record(t, issue, "k1", apitest.HeadCommit)
+			}
+			pair.each(func(stack *parityStack) {
+				for _, merged := range []struct {
+					number     int
+					sha, merge string
+					at         time.Time
+				}{
+					{5, apitest.HeadCommit, apitest.MergeCommit, learned.Add(time.Minute)},
+					{6, apitest.NewHeadCommit, "", learned.Add(time.Hour)},
+				} {
+					storeParityHead(t, stack.rig.Database, merged.number, merged.sha, issue, learned)
+					if _, err := stack.rig.Database.Pool.Exec(context.Background(), `
+						update pull_request_heads set state = 'merged', merged_at = $3, merge_commit_sha = $4, event_at = null
+						where repo = $1 and number = $2
+					`, parityRepo, merged.number, merged.at, merged.merge); err != nil {
+						t.Fatalf("store the merge of #%d: %v", merged.number, err)
+					}
+				}
+			})
+			pair.github.answersDetail(6, mergedPullDetail(6, apitest.NewHeadCommit, other, apitest.BaseMergeCommit, learned.Add(time.Hour)))
+			pair.github.deliversRuns(apitest.HeadCommit, apitest.CompletedRun(11, apitest.CiCheckRun, "success"))
+			read := pair.Read(t, issue, "learn that the newest merge is another issue's")
+			read.Calls(t, parityPull, 1)
+			check := apitest.CheckOf(t, read.writer, row.check)
+			if len(check.PassStands.Subjects) != 1 || check.PassStands.Subjects[0].Basis.PullRequest == nil ||
+				*check.PassStands.Subjects[0].Basis.PullRequest != 5 || check.PassStands.Answer != model.PassStandsYes {
+				t.Fatalf("the before_merge check stands at %+v, want a standing pass at pull request 5", check.PassStands)
+			}
+		})
+	}
+}
+
 func TestMergeRefreshReattributionChangesBothSubjectsAndCI(t *testing.T) {
 	t.Parallel()
 	pair := mergeRefreshParityPair(t)
@@ -77,15 +141,8 @@ func TestMergeRefreshReattributionChangesBothSubjectsAndCI(t *testing.T) {
 			t.Fatalf("store two legacy merged rows needing a rule refresh: %v", err)
 		}
 	})
-	detail := func(number int, sha, titledIssue, merge string, at time.Time) string {
-		repoID, pullID := apitest.TestPullIDs(parityRepo, number)
-		return fmt.Sprintf(`{"id":%d,"number":%d,"title":%q,"body":"","html_url":"https://github.com/%s/pull/%d",
-			"state":"closed","merged":true,"merged_at":%q,"merge_commit_sha":%q,
-			"head":{"ref":"legion/work","sha":%q,"repo":{"id":%d,"full_name":%q}},"base":{"ref":"main","repo":{"id":%d,"full_name":%q}}}`,
-			pullID, number, titledIssue+" the work", parityRepo, number, at.Format(time.RFC3339), merge, sha, repoID, parityRepo, repoID, parityRepo)
-	}
-	pair.github.answersDetail(5, detail(5, apitest.HeadCommit, issue, apitest.MergeCommit, learned.Add(time.Minute)))
-	pair.github.answersDetail(6, detail(6, apitest.NewHeadCommit, other, apitest.BaseMergeCommit, learned.Add(time.Hour)))
+	pair.github.answersDetail(5, mergedPullDetail(5, apitest.HeadCommit, issue, apitest.MergeCommit, learned.Add(time.Minute)))
+	pair.github.answersDetail(6, mergedPullDetail(6, apitest.NewHeadCommit, other, apitest.BaseMergeCommit, learned.Add(time.Hour)))
 	pair.github.deliversRuns(apitest.HeadCommit, apitest.CompletedRun(11, apitest.CiCheckRun, "success"))
 	read := pair.Read(t, issue, "refresh both legacy merges before choosing a CI subject")
 	read.Calls(t, parityPull, 2)

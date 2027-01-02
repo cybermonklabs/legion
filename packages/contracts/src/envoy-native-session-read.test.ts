@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import * as reads from "./envoy-native-session-read";
+import * as pages from "./envoy-native-session-read-page";
 import { refusalOf } from "./envoy-native-vectors.test-support";
 
 interface Vector {
@@ -10,6 +11,7 @@ interface Vector {
   body: string;
   decoded?: unknown;
   encoded?: string;
+  faults?: string[];
   read_only?: true;
   refused?: true;
   request_id?: string;
@@ -30,11 +32,17 @@ const codecs: Record<
 > = {
   one_requests: [reads.decodeSessionReadOneRequest, reads.encodeSessionReadOneRequest],
   one_answers: [reads.decodeSessionReadOneAnswer, reads.encodeSessionReadOneAnswer],
+  read_requests: [pages.decodeSessionReadRequest, pages.encodeSessionReadRequest],
+  page_answers: [pages.decodeSessionReadPageAnswer, pages.encodeSessionReadPageAnswer],
 };
 
-function plain(value: unknown): unknown {
+function plain(value: unknown, faults: string[]): unknown {
   return JSON.parse(
-    JSON.stringify(value, (_key, field) => {
+    JSON.stringify(value, (key, field) => {
+      if (key === "fault") {
+        faults.push(field);
+        return undefined;
+      }
       if (field instanceof Map) return Object.fromEntries(field);
       return typeof field === "bigint" ? Number(field) : field;
     })
@@ -56,7 +64,12 @@ for (const [table, [decode, encode]] of Object.entries(codecs)) {
           return;
         }
         const decoded = decode(vector.body);
-        expect(plain(decoded)).toEqual(vector.decoded);
+        const faults: string[] = [];
+        expect(plain(decoded, faults)).toEqual(vector.decoded);
+        expect(faults).toHaveLength(vector.faults?.length ?? 0);
+        faults.forEach((fault, i) => {
+          expect(fault).toEndWith(vector.faults?.[i] ?? "");
+        });
         if (vector.read_only) {
           expect(() => encode(decoded as never)).toThrow();
           return;

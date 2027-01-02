@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchsettings"
 )
 
 //carry:part maintenance.go
@@ -98,7 +99,7 @@ func (h *handler) repository(repo string) (*repository, error) {
 }
 
 func (h *handler) repositoryByIdentity(repo string, identity int64) (*repository, error) {
-	repo, err := ParseRepo(repo)
+	repo, err := dispatchsettings.ParseRepo(repo)
 	if err != nil {
 		return nil, err
 	}
@@ -527,3 +528,38 @@ func (r *repository) clearKept() {
 //carry:part maintenance.go
 
 //carry:part git_runner.go
+
+func (r *repository) borrowComparison(ctx context.Context) (string, error) {
+	r.compMu.Lock()
+	if n := len(r.compPool); n > 0 {
+		dir := r.compPool[n-1]
+		r.compPool = r.compPool[:n-1]
+		r.compMu.Unlock()
+		return dir, nil
+	}
+	r.compMu.Unlock()
+
+	if err := os.MkdirAll(r.scratch, 0o700); err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp(r.scratch, "comparison-")
+	if err != nil {
+		return "", err
+	}
+	g := gitRunner{repo: r, dir: dir}
+	if err := g.initBare(ctx); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "refs", "heads"), 0o700); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", err
+	}
+	return dir, nil
+}
+
+func (r *repository) returnComparison(dir string) {
+	r.compMu.Lock()
+	r.compPool = append(r.compPool, dir)
+	r.compMu.Unlock()
+}

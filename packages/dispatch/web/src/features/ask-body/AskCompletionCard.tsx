@@ -1,9 +1,8 @@
+import type { Ask, AskAnswerWithTrees, AskEditWithTrees, AskWithTrees } from "@legion/contracts";
 import { actorActText } from "@legion/contracts/actor-label";
 import { Button, PaletteScope } from "@legion/design/ui";
 import { Fragment, type ReactNode, useCallback } from "react";
 import { Link } from "react-router-dom";
-
-import type { Ask, AskAnswerWithTrees, AskEditWithTrees, AskWithTrees } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import {
   calloutSuccessBg,
@@ -23,9 +22,11 @@ import {
   linkHoverText,
   linkText,
   pageInkText,
+  pageMutedText,
   pageQuietText,
   pressClearanceAbove,
   textMutedOnSurface,
+  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { type DocumentOwner, issueArtifactItemPath } from "../refs/routes";
@@ -33,6 +34,7 @@ import { askTextSource } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import type { QuoteRef } from "../threads/quote-reply";
 import { AskAnchorHeader } from "./AskAnchorLink";
+import { AskAnswerResult } from "./AskAnswerResult";
 import { AskApprovalLink } from "./AskApprovalLink";
 import { AskBlockLink } from "./AskBlockLink";
 import { RecordAskHeader, useNotchRoom } from "./AskHeader";
@@ -50,6 +52,8 @@ import { useQuestionHeading } from "./question-heading";
 
 export const ASK_CHANGE_ANSWER_SELECTOR = "[data-ask-change-answer]";
 
+const FRAMED_QUESTION = "text-sm leading-5 touch-floor:leading-6";
+
 const TONES = {
   main: {
     answered: `${calloutSuccessBorder} ${calloutSuccessBg} ${calloutSuccessText}`,
@@ -59,6 +63,7 @@ const TONES = {
     link: `${linkText} ${linkHoverText}`,
     quiet: textMutedOnSurface,
     resolved: card,
+    settled: textSecondaryOnSurface,
     warning: inlineWarningText,
   },
   page: {
@@ -69,6 +74,7 @@ const TONES = {
     link: pageInkText,
     quiet: pageQuietText,
     resolved: `${pageHairBorder} ${pagePaperBg}`,
+    settled: pageMutedText,
     warning: pageStateText.waiting,
   },
 } as const;
@@ -139,11 +145,13 @@ export function AskEditHistory({
 export function AskAnswerHistory({
   answers,
   ask,
+  framed = false,
   palette = "main",
   renderText,
 }: {
   answers: AskAnswerWithTrees[];
   ask: Pick<Ask, "block_artifact" | "id" | "issue_key" | "question_document">;
+  framed?: boolean;
   palette?: AskPalette;
   renderText: AskTextRenderer;
 }): ReactNode {
@@ -152,14 +160,16 @@ export function AskAnswerHistory({
   const latest = answers.at(-1);
   if (earlier.length === 0 || latest === undefined) return null;
   const tones = TONES[palette];
+  const quiet = framed ? tones.quiet : tones.answeredQuiet;
+  const ink = framed ? tones.ink : tones.answeredInk;
   return (
-    <div className={`mt-2 text-xs ${tones.answeredQuiet}`}>
+    <div className={`mt-2 text-xs ${quiet}`}>
       <p>
         {`${ASK_RECORD_WORDS.changed} `}
         <Timestamp at={latest.at} />
       </p>
       <details className="mt-1">
-        <summary className={`cursor-pointer font-medium underline ${tones.answeredInk}`}>
+        <summary className={`cursor-pointer font-medium underline ${ink}`}>
           {earlier.length === 1
             ? ASK_RECORD_WORDS.earlier_answer
             : `${ASK_RECORD_WORDS.earlier_answers.before} ${earlier.length} ${ASK_RECORD_WORDS.earlier_answers.after}`}
@@ -264,7 +274,7 @@ function AskRecordContext({
   return (
     <>
       {framed ? (
-        <div className="mt-2 empty:hidden" data-ask-about="">
+        <div className="mt-3 empty:hidden" data-ask-about="">
           <AskAnchorHeader ask={ask} inBlock={inBlock} palette={palette} tone="surface" />
           <OrphanedAnchorNotice artifactSlug={artifactSlug} ask={ask} palette={palette} />
           {inBlock ? null : (
@@ -274,7 +284,7 @@ function AskRecordContext({
           )}
         </div>
       ) : null}
-      {ask.kind === "approval" && documentLink ? (
+      {ask.kind === "approval" && documentLink && !(framed && place === "answered") ? (
         <p className={`mt-1 text-sm ${linkTone}`}>
           <AskApprovalLink ask={ask} />
         </p>
@@ -374,11 +384,22 @@ function AnsweredAsk({
           {framed ? null : (
             <OrphanedAnchorNotice artifactSlug={artifactSlug} ask={ask} palette={palette} />
           )}
-          {inBlock ? null : (
-            <div className={`font-medium ${framed ? tones.ink : tones.answeredInk}`} {...heading}>
+          {inBlock ? null : framed ? (
+            <div className={`${FRAMED_QUESTION} ${tones.settled}`} {...heading}>
+              <div className="flow-root">
+                {renderText({
+                  markdown: ask.question,
+                  pictures: "framed",
+                  source,
+                  surface: "answered-ask",
+                  tree: ask.question_tree,
+                })}
+              </div>
+            </div>
+          ) : (
+            <div className={`font-medium ${tones.answeredInk}`} {...heading}>
               {renderText({
                 markdown: ask.question,
-                pictures: framed ? "framed" : undefined,
                 source,
                 surface: "answered-ask",
                 tree: ask.question_tree,
@@ -398,39 +419,57 @@ function AnsweredAsk({
             palette={palette}
             renderText={renderText}
           />
-          <AskOptionList
-            bare={framed}
-            options={ask.options ?? []}
-            palette={palette}
-            renderText={renderText}
-            selected={chosen}
-            source={source}
-          />
-          {otherText !== null && otherText !== "" ? (
-            <div className="mt-2">
-              <p className={`text-sm font-medium ${tones.answeredInk}`}>{ASK_RECORD_WORDS.other}</p>
-              <div className="mt-1">
-                {renderText({
-                  markdown: otherText,
-                  source,
-                  surface: "answered-ask",
-                  tree: answer?.text_tree,
-                })}
-              </div>
-            </div>
-          ) : answer === null || answer.text === null || answer.text === "" ? null : (
-            <div className="mt-1">
-              {renderText({
-                markdown: answer.text,
-                source,
-                surface: "answered-ask",
-                tree: answer.text_tree,
-              })}
-            </div>
+          {framed ? (
+            <AskAnswerResult
+              ask={ask}
+              onChangeAnswer={onChangeAnswer}
+              palette={palette}
+              renderText={renderText}
+            />
+          ) : (
+            <>
+              <AskOptionList
+                options={ask.options ?? []}
+                palette={palette}
+                renderText={renderText}
+                selected={chosen}
+                source={source}
+              />
+              {otherText !== null && otherText !== "" ? (
+                <div className="mt-2">
+                  <p className={`text-sm font-medium ${tones.answeredInk}`}>
+                    {ASK_RECORD_WORDS.other}
+                  </p>
+                  <div className="mt-1">
+                    {renderText({
+                      markdown: otherText,
+                      source,
+                      surface: "answered-ask",
+                      tree: answer?.text_tree,
+                    })}
+                  </div>
+                </div>
+              ) : answer === null || answer.text === null || answer.text === "" ? null : (
+                <div className="mt-1">
+                  {renderText({
+                    markdown: answer.text,
+                    source,
+                    surface: "answered-ask",
+                    tree: answer.text_tree,
+                  })}
+                </div>
+              )}
+            </>
           )}
         </RecordAskHeader>
-        <AskAnswerHistory answers={answers} ask={ask} palette={palette} renderText={renderText} />
-        {onChangeAnswer === undefined ? null : (
+        <AskAnswerHistory
+          answers={answers}
+          ask={ask}
+          framed={framed}
+          palette={palette}
+          renderText={renderText}
+        />
+        {framed || onChangeAnswer === undefined ? null : (
           <div className={`pt-2 ${pressClearanceAbove}`}>
             <PaletteScope name={palette === "page" ? "page" : null}>
               <Button data-ask-change-answer="" onClick={onChangeAnswer} variant="link">

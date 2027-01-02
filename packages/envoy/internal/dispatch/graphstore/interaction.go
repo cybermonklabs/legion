@@ -132,7 +132,7 @@ func AgentRunSweepWriter() model.Actor {
 func interactionFacts(id string, author model.Actor, project string, at time.Time, attributes InteractionAttributes) ([]Node, []Tuple) {
 	authors, authored, _ := AuthorFacts(KindInteraction, id, author, at, NoEvent)
 	node := Node{
-		Kind: KindInteraction, ID: id, Supertag: KindInteraction,
+		Type: TypeInteraction, ID: id,
 		Visibility: VisibilityAuthor, State: StateLive, Project: project,
 		Attributes: attributes, MadeAt: at, MadeBy: author, SourceEvent: NoEvent,
 	}
@@ -162,6 +162,9 @@ var FrameWriter = model.Actor{Kind: "system", ID: "going"}
 // to take the interaction row first (LockInteraction). Retarget takes the row of the node
 // whose pointer it moves.
 const NodeRowLockSQL = `select 1 from graph_nodes where kind = $1 and id = $2 for no key update`
+
+// TryNodeRowLockSQL is NodeRowLockSQL that answers no row where another transaction holds it.
+const TryNodeRowLockSQL = NodeRowLockSQL + ` skip locked`
 
 // LockInteraction takes the interaction node row of the run whose id is run (NodeRowLockSQL), and
 // answers whether the store held that row to take. Frames and the sweep (api's lockGoingRun)
@@ -197,7 +200,7 @@ func FrameValueSQL(sequence, name, data string) string {
 // written, which that row's created_at holds. It is stated by FrameWriter and caused by no event.
 func FrameTuple(run, value string, at time.Time) Tuple {
 	return Tuple{
-		FromKind: KindInteraction, FromID: run, Kind: AttributeFrame, ToKind: KindValue, ToID: value,
+		FromKind: KindInteraction, FromID: run, Attribute: AttributeFrame, ToKind: KindValue, ToID: value,
 		At: at, Who: FrameWriter, SourceEvent: NoEvent, Asserted: true,
 	}
 }
@@ -210,9 +213,9 @@ func FrameTuple(run, value string, at time.Time) Tuple {
 // appends nothing else for it, whatever run its write phase is made for. Any other tuple is
 // refused and nothing is queued: it goes through Write, which holds it to whatever applies.
 func QueueFrameTuple(batch *pgx.Batch, tuple Tuple) error {
-	if tuple.FromKind != KindInteraction || tuple.Kind != AttributeFrame || tuple.ToKind != KindValue || tuple.Changes {
+	if tuple.FromKind != KindInteraction || tuple.Name() != AttributeFrame || tuple.ToKind != KindValue || tuple.Changes {
 		return fmt.Errorf("the %s tuple out of %s %s is no frame value of a run, which is all a queued append takes: append it through Write",
-			tuple.Kind, tuple.FromKind, tuple.FromID)
+			tuple.Name(), tuple.FromKind, tuple.FromID)
 	}
 	args, err := tupleParams([]Tuple{tuple})
 	if err != nil {
@@ -264,22 +267,23 @@ func RunNextSequenceSQL(run string) string {
 	return `coalesce((` + LastPartSQL("part.sequence", run) + `), 0) + 1`
 }
 
-// RunWithdrawnSQL is true of the run whose uuid is the SQL expression run once a comment or an
-// issue message whose text it gave its model no longer stands: a going_request_posts row of the
-// run (api's RecordGoingSources) that no comments or messages row answers with deleted_at unset,
-// which is a deleted post and a post whose row is gone alike. It is the one test of a withdrawn
-// run (api's goingWithdrawal): the stream reads it on every poll (api's goingRunStateOf) and again
-// with the run's sources (refs' ShortCardSourcesReadable), and the graph read of the run's own
-// address reads it to answer what the stream answers (refs' interactionFrames). It reads no verdict of a run whose going_requests row is gone
-// (RunRowGoneSQL): the run's going_request_posts rows went with the row. The graph read answers
-// no frame of such a run, and reads this only of a run whose row is there.
+// RunWithdrawnSQL is true of the run whose uuid is the SQL expression run once a post whose text it
+// gave its model no longer stands: a going_request_posts row of the run (api's RecordGoingSources)
+// whose comment no comments row answers with deleted_at unset, which is a deleted post and a post
+// whose row is gone alike. A moved post is read through its comment alone: the bridge names it on
+// a comment_id row beside the message_id row a build before this one wrote, and carries its
+// delete to the comment. It is the one test of a withdrawn run (api's goingWithdrawal): the stream
+// reads it on every poll (api's goingRunStateOf) and again with the run's sources (refs'
+// ShortCardSourcesReadable), and the graph read of the run's own address reads it to answer what the stream answers (refs' interactionFrames). It reads no verdict of a
+// run whose going_requests row is gone (RunRowGoneSQL): the run's going_request_posts rows went
+// with the row. The graph read answers no frame of such a run, and reads this only of a run whose
+// row is there.
 func RunWithdrawnSQL(run string) string {
 	return `exists (
 	         select 1
 	         from going_request_posts p
 	         left join comments c on c.id = p.comment_id and c.deleted_at is null
-	         left join messages m on m.id = p.message_id and m.deleted_at is null
-	         where p.request_id = ` + run + ` and c.id is null and m.id is null
+	         where p.request_id = ` + run + ` and p.comment_id is not null and c.id is null
 	       )`
 }
 

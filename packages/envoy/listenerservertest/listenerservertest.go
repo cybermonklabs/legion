@@ -456,13 +456,6 @@ func (s *Server) EndSession(t testing.TB, sessionID string) {
 	for _, stand := range stands {
 		stand.Close()
 	}
-	s.RemoveRegistration(t, sessionID)
-}
-
-// RemoveRegistration removes sessionID's registration from the session bucket and waits until
-// the listener's registry lookup no longer finds it among live or unresponsive sessions.
-func (s *Server) RemoveRegistration(t testing.TB, sessionID string) {
-	t.Helper()
 	sessions, err := s.client.JS().KeyValue(bus.SessionBucket)
 	if err != nil {
 		t.Fatalf("open the session bucket: %v", err)
@@ -646,8 +639,8 @@ func (stand *Session) reply(t *testing.T, subject, word string) {
 
 // Heard waits through the shared wait until a copy of each of texts has reached the session, then
 // reads what else reached it by a later action rather than a window: the frames that reach it
-// before a marker stored on its own agent subject. Its consumer follows that subject alone
-// (Register has it follow no topic), and the listener relays a session's consumer in stream order,
+// before a marker stored on its own agent subject. Its one consumer follows that subject and every
+// topic the session registered with, and the listener relays a session's consumer in stream order,
 // so every copy the stream held for the session when the marker was stored reaches it before the
 // marker. It answers the frames read that carry each of texts and of watched, by the text each
 // carries; a frame that carries none of them is passed over.

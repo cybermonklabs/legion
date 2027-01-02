@@ -32,8 +32,10 @@ import { saveCommentEdit } from "../conversation/send-request";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "./keyed-write";
 import { PendingWritesIndicator } from "./PendingWritesIndicator";
+import { writesOf } from "./useWrites";
+import { defineWriteKind, plainWrite } from "./write-kind";
 import { KEPT_SEND_RESUME_MS } from "./write-storage";
-import { defineWriteKind, plainWrite, type Writes, writesOf } from "./write-store";
+import type { Writes } from "./write-store";
 import { expiredRetryNote, sameKeyRetryNote } from "./write-words";
 
 pressEachControlAtItsOwnPlace();
@@ -889,6 +891,22 @@ test("a refused write names Dispatch's reason in a line that is no alert, and Re
     unmount();
     patchIssue.mockRestore();
     tab.close();
+  }
+});
+
+test("the writes indicator keeps the ownership refusal and offers only Discard", async () => {
+  const { client, unmount } = mountIndicator();
+  const reason = "Only the person who turned on the check-in can move it.";
+  try {
+    indicatorWrite(writesOf(client), "Check-in moved", "PATCH", async () => {
+      throw new ApiError(403, { code: "CHECK_IN_NOT_OWNER", error: reason });
+    });
+    const indicator = within(await screen.findByTestId("pending-writes"));
+    await indicator.findByText(`Not saved: Check-in moved — ${reason}`);
+    expect(indicator.getByRole("button", { name: "Discard" })).toBeVisible();
+    expect(indicator.queryByRole("button", { name: "Retry" })).toBeNull();
+  } finally {
+    unmount();
   }
 });
 

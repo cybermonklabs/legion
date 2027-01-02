@@ -3,6 +3,7 @@ import { mkdir, readdir, rm, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { LISTENER_CALL_TIMEOUT_MS, ROLE_TOPIC_PREFIX } from "@legion/contracts"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
+import { Timeline } from "@legion/envoy-client/test/timeline"
 import { heldRoleText, lostRoleText } from "@legion/envoy-client/tool-contract"
 import {
   createEnvoyClient,
@@ -19,15 +20,18 @@ import type {
   ChannelConnectionStatus,
   ChannelTopicSubscription,
 } from "../src/channel-topics"
+import { claudeMailHarness } from "../src/claude-mail-harness"
 import { type ChannelSession, startChannelSession } from "../src/envoy-channel-server"
 import { ROLE_CLAIM_WAIT_MS } from "../src/legion-role-claim"
+import type { NativeSessionOptions } from "../src/native-channel"
+import { NO_CONNECTION } from "../src/native-stream"
 import {
   askedRoleFile,
   leftRolesFile,
-  leftSessionFile,
+  noteLeftSession,
   readLeftRoles,
+  readLeftSession,
   readPersistedRole,
-  readSessionHandoff,
   roleStateFile,
   SessionIdentity,
   sessionHandoffFile,
@@ -45,6 +49,8 @@ import {
 } from "./channel-session-harness"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { type RoleStep, roleListener } from "./role-listener"
+import { StandInEnvoy } from "./stand-in-envoy"
+import { WatchedService } from "./watched-service"
 
 isolatePaneEnvironment()
 
@@ -971,7 +977,7 @@ const OLDER_THREAD = ["ses_new", "ses_old"]
 async function besideOlderServer(
   way: "starts in" | "moves to",
   path: readonly string[],
-  { hasRole = true, waitsForLeftRole = true, isOwnRoleTaken = false } = {},
+  { hasRole = true, holder = INSTANCE, isNoted = true, isOwnRoleTaken = false } = {},
 ) {
   const stateDirectory = scratchState()
   const handoff = sessionHandoffFile(stateDirectory, process.pid)
@@ -981,7 +987,7 @@ async function besideOlderServer(
   let served = way === "starts in" ? last : person
   const listener = roleListener(served)
   listener.register("ses_old", INSTANCE)
-  if (hasRole) {
+  if (hasRole && holder === INSTANCE) {
     listener.give("architect", { session: "ses_old", instance: INSTANCE })
     await writePersistedRole(older, OLDER_RECORD)
   }
@@ -996,7 +1002,7 @@ async function besideOlderServer(
   }
   await writeSessionHandoff(handoff, person)
   const goTo = async (next: string): Promise<void> => {
-    await writeFile(leftSessionFile(handoff, next), `${person}\n`)
+    if (isNoted) await noteLeftSession(stateDirectory, next, person)
     await writeSessionHandoff(handoff, next)
     person = next
   }
@@ -1004,7 +1010,6 @@ async function besideOlderServer(
     listener.start(stateDirectory, SUCCESSOR, {
       heartbeatMs: 25,
       handoffPid: process.pid,
-      waitsForLeftRole,
       adopted: (_, next) => {
         served = next
       },
@@ -1023,13 +1028,14 @@ async function besideOlderServer(
   }
   if (way === "starts in") for (const thread of path) await goTo(thread)
   const started = await start()
+  if (holder === SUCCESSOR) await started.take("architect")
   if (way === "moves to") for (const thread of path) await moveTo(thread)
   else await listener.heartbeats()
   return {
     ...started,
     last,
     lastRecord: roleStateFile(stateDirectory, last),
-    lastNote: () => readSessionHandoff(leftSessionFile(handoff, last)),
+    lastNote: () => readLeftSession(stateDirectory, last),
     listener,
     moveTo,
     older,
@@ -1108,12 +1114,14 @@ test("a Codex server that hears only at a heartbeat that another session has its
 })
 
 test.each([
-  ["moves to", "the next thread", NEXT_THREAD],
-  ["starts in", "a third thread", THIRD_THREAD],
+  ["moves to", "the next thread", NEXT_THREAD, INSTANCE],
+  ["moves to", "the next thread after it took the role itself", NEXT_THREAD, SUCCESSOR],
+  ["starts in", "a third thread", THIRD_THREAD, INSTANCE],
 ] as const)(
   "where a Codex server %s %s and the older session runs on, that one keeps its role, and the agent is told once, and again only when the role comes",
-  async (way, _, path) => {
-    const { listener, session, notices, older, endOlder } = await besideOlderServer(way, path)
+  async (way, _, path, holder) => {
+    const beside = await besideOlderServer(way, path, { holder })
+    const { listener, session, notices, older, endOlder } = beside
     try {
       expect(ofArchitect(notices)).toEqual([])
       setSystemTime(new Date(Date.now() + ROLE_CLAIM_WAIT_MS + 1_000))
@@ -1122,9 +1130,12 @@ test.each([
       const lost = expect.stringContaining(lostRoleText("architect", "ses_old"))
       expect(ofArchitect(notices)).toEqual([lost])
       expect(session.role()).toBe("none")
-      expect(listener.holders()).toEqual({ architect: INSTANCE })
+      expect(listener.holders()).toEqual({ architect: holder })
       expect(listener.registered()).toContain("ses_old")
-      expect(await readPersistedRole(older)).toEqual(OLDER_RECORD)
+      expect(await readPersistedRole(older)).toEqual({
+        ...OLDER_RECORD,
+        client_instance_id: holder,
+      })
 
       await endOlder()
       await waitFor(async () => ofArchitect(notices).length > 1, "the line that the role came")
@@ -1138,6 +1149,243 @@ test.each([
     }
   },
 )
+
+const NATIVE_RECORD = { ...OLDER_RECORD, role: "ACME.architect" }
+
+const showingLines: NativeSessionOptions["harness"] = (host) =>
+  claudeMailHarness({
+    async showLine(content) {
+      await host.notifier.notification({ content })
+      return {}
+    },
+    takeBack: async () => "withdrawn",
+  })(host)
+
+async function besideOlderServerOnNative(
+  way: "starts in" | "moves to",
+  path: readonly string[],
+  { isUnnamed = false } = {},
+) {
+  const stateDirectory = scratchState()
+  const handoff = sessionHandoffFile(stateDirectory, process.pid)
+  const older = roleStateFile(stateDirectory, "ses_old")
+  const last = path.at(-1) ?? "ses_old"
+  const transcripts = join(stateDirectory, "projects", "workspace")
+  await mkdir(transcripts, { recursive: true })
+  for (const thread of ["ses_old", ...path]) {
+    await writeFile(join(transcripts, `${thread}.jsonl`), "")
+  }
+  const clock = new Timeline(Date.now(), 12)
+  const service = new WatchedService(clock)
+  const envoy = new StandInEnvoy("native", { service, clock })
+  const role = service.role("architect")
+  if (isUnnamed) role.hidden.add("ses_old")
+  const notices: string[] = []
+  let person = "ses_old"
+  let served = way === "starts in" ? last : person
+
+  const reach = (
+    what: string,
+    isReached: () => boolean | Promise<boolean>,
+    stepMs = 20,
+  ): Promise<void> =>
+    waitFor(async () => {
+      await clock.runUntil(clock.now() + stepMs)
+      return await isReached()
+    }, what)
+  const during = async <Answer>(what: string, work: Promise<Answer>): Promise<Answer> => {
+    let isOver = false
+    const over = (): void => {
+      isOver = true
+    }
+    void work.then(over, over)
+    await reach(what, () => isOver)
+    return await work
+  }
+  const claims = (): number => service.asked.filter(({ verb }) => verb === "claim").length
+  const claimsTwice = async (): Promise<void> => {
+    const from = claims()
+    await reach("two more claims", () => claims() >= from + 2)
+  }
+  const giveToOlder = async (): Promise<void> => {
+    service.give("architect", "ses_old", INSTANCE)
+    await writePersistedRole(older, NATIVE_RECORD)
+  }
+  const goTo = async (next: string): Promise<void> => {
+    await noteLeftSession(stateDirectory, next, person)
+    await writeSessionHandoff(handoff, next)
+    person = next
+  }
+  const start = (): Promise<ChannelSession> =>
+    during(
+      "the start of the server",
+      startChannelSession(
+        sessionOptions(new SessionIdentity(served, "/tmp"), stateDirectory, {
+          clientInstanceID: SUCCESSOR,
+          connection: NO_CONNECTION,
+          native: envoy.options(showingLines),
+          heartbeatMs: 25,
+          handoffPid: process.pid,
+          adopted: (_, next) => {
+            served = next
+          },
+          notifier: {
+            notification: async ({ content }) => {
+              notices.push(content)
+            },
+          },
+          client: recordingClient([], {
+            getRole: async (name) => {
+              const { hold } = role
+              if (hold === undefined || role.hidden.has(hold.session)) {
+                throw new Error("the listener names no holder")
+              }
+              return {
+                role: name,
+                holder: hold.session,
+                client_instance_id: hold.process,
+                last_seen: 1,
+                state: "live",
+              }
+            },
+          }),
+        }),
+      ),
+    )
+
+  await writeSessionHandoff(handoff, person)
+  if (way === "starts in") {
+    await giveToOlder()
+    for (const thread of path) await goTo(thread)
+  }
+  const session = await start()
+  if (way === "moves to") {
+    await giveToOlder()
+    for (const thread of path) {
+      await goTo(thread)
+      await reach(`the move to ${thread}`, () => served === thread)
+    }
+  }
+  await claimsTwice()
+  return {
+    claimsTwice,
+    clock,
+    last,
+    lastNote: () => readLeftSession(stateDirectory, last),
+    lastRecord: roleStateFile(stateDirectory, last),
+    notices,
+    older,
+    reach,
+    role,
+    service,
+    session,
+    start,
+    stop: (running: ChannelSession): Promise<void> =>
+      during("the stop of the server", running.shutdown()),
+    endOlder: (): void => service.goesAway("ses_old", INSTANCE),
+    killOlder: (): void => service.beat("ses_old", INSTANCE),
+  }
+}
+
+test.each([
+  ["starts in", "a third thread", "ends", THIRD_THREAD],
+  ["moves to", "the next thread", "is killed", NEXT_THREAD],
+] as const)(
+  "on the native path a Codex server that %s %s has the role at the heartbeat after the older thread's server %s, and after a restart",
+  async (way, _, end, path) => {
+    useRowGuard(30_000)
+    const beside = await besideOlderServerOnNative(way, path)
+    const { last, lastNote, lastRecord, notices, older, reach, role, start, stop } = beside
+    let { session } = beside
+    try {
+      expect(session.role()).toBe("none")
+      expect(role.hold).toMatchObject({ session: "ses_old", process: INSTANCE })
+      expect(await readPersistedRole(older)).toEqual(NATIVE_RECORD)
+
+      if (end === "ends") beside.endOlder()
+      else beside.killOlder()
+      await reach(
+        "the role to come",
+        async () => session.role() === "held" && (await lastNote()) === undefined,
+        end === "ends" ? 20 : 30_000,
+      )
+      expect(role.hold).toMatchObject({ session: last, process: SUCCESSOR })
+      expect(await readPersistedRole(older)).toBeUndefined()
+      expect(await readPersistedRole(lastRecord)).toEqual({
+        ...NATIVE_RECORD,
+        session_id: last,
+        client_instance_id: SUCCESSOR,
+      })
+
+      await stop(session)
+      session = await start()
+      await reach("the role after the restart", () => session.role() === "held")
+      expect(role.hold).toMatchObject({ session: last, process: SUCCESSOR })
+      expect(ofArchitect(notices)).toEqual([])
+    } finally {
+      await stop(session)
+    }
+  },
+)
+
+test("on the native path an older session that runs on keeps its role, and the agent is told once, and again only when the role comes", async () => {
+  useRowGuard(30_000)
+  const beside = await besideOlderServerOnNative("moves to", NEXT_THREAD)
+  const { claimsTwice, notices, older, reach, role, session, stop } = beside
+  try {
+    expect(ofArchitect(notices)).toEqual([])
+    setSystemTime(new Date(Date.now() + ROLE_CLAIM_WAIT_MS + 1_000))
+    await reach("the line on the role's holder", () => ofArchitect(notices).length > 0)
+    await claimsTwice()
+    const lost = expect.stringContaining(lostRoleText(NATIVE_RECORD.role, "ses_old"))
+    expect(ofArchitect(notices)).toEqual([lost])
+    expect(session.role()).toBe("none")
+    expect(role.hold).toMatchObject({ session: "ses_old", process: INSTANCE })
+    expect(await readPersistedRole(older)).toEqual(NATIVE_RECORD)
+
+    beside.endOlder()
+    await reach("the line that the role came", () => ofArchitect(notices).length > 1)
+    const held = expect.stringContaining(heldRoleText(NATIVE_RECORD.role, undefined))
+    expect(ofArchitect(notices)).toEqual([lost, held])
+  } finally {
+    setSystemTime()
+    await stop(session)
+  }
+})
+
+test("on the native path a refusal that names no holder does not end the wait for the older thread's role", async () => {
+  useRowGuard(30_000)
+  const beside = await besideOlderServerOnNative("starts in", NEXT_THREAD, { isUnnamed: true })
+  const { last, notices, older, reach, role, session, stop } = beside
+  try {
+    expect(session.role()).toBe("none")
+    expect(await readPersistedRole(older)).toEqual(NATIVE_RECORD)
+    beside.endOlder()
+    await reach("the role to come", () => session.role() === "held")
+    expect(role.hold).toMatchObject({ session: last, process: SUCCESSOR })
+    expect(ofArchitect(notices)).toEqual([])
+  } finally {
+    await stop(session)
+  }
+})
+
+test("on the native path a release that comes late after a refused claim leaves the role with the claim that then won it", async () => {
+  useRowGuard(30_000)
+  const beside = await besideOlderServerOnNative("starts in", NEXT_THREAD)
+  const { clock, endOlder, last, notices, reach, role, service, session, stop } = beside
+  try {
+    service.plan("release", { request: { lateBy: 5_000 } })
+    service.claimed = { by: last, before: () => undefined, after: endOlder }
+    await reach("the role to come", () => session.role() === "held")
+    const until = clock.now() + 60_000
+    await reach("the time of a late release to pass", () => clock.now() >= until, 1_000)
+    expect(session.role()).toBe("held")
+    expect(role.hold).toMatchObject({ session: last, process: SUCCESSOR })
+    expect(ofArchitect(notices)).toEqual([])
+  } finally {
+    await stop(session)
+  }
+})
 
 test("the agent of a third thread is told once as well where the agent before it was, after the same time again", async () => {
   const { listener, session, notices, moveTo } = await besideOlderServer("moves to", NEXT_THREAD)
@@ -1269,8 +1517,8 @@ test("a Codex server that stops while it waits for a role leaves no claim, and t
   }
 })
 
-test("a Claude Code session asks once for the role of an older session that another terminal has", async () => {
-  const beside = await besideOlderServer("moves to", NEXT_THREAD, { waitsForLeftRole: false })
+test("a Claude Code session that a /resume opened asks once for the role of an older session that another terminal has", async () => {
+  const beside = await besideOlderServer("moves to", NEXT_THREAD, { isNoted: false })
   const { listener, session, notices, older, endOlder } = beside
   try {
     const asked = listener.calls.length

@@ -38,6 +38,12 @@ const (
 	ItemCompaction         ItemType = "compaction"
 )
 
+// Workspace notice IDs are local projection markers, never sent as provider item IDs.
+const (
+	WorkspaceAttachedItem = "legion-workspace-attached"
+	WorkspaceDetachedItem = "legion-workspace-detached"
+)
+
 // Role is a message's role.
 type Role string
 
@@ -77,6 +83,11 @@ func (p *Parts) UnmarshalJSON(data []byte) error {
 // Text is a user or developer message of one input_text part.
 func Text(role Role, text string) Item {
 	return Item{Type: ItemMessage, Role: role, Content: Parts{{Type: "input_text", Text: text}}}
+}
+
+// HarnessNotice labels synthetic text for the model. The label is not proof of authorship.
+func HarnessNotice(text string) string {
+	return "[Harness notice: " + text + "]"
 }
 
 // CallToolResult is MCP's tool result (schema 2026-07-28), the one result shape of every tool.

@@ -93,6 +93,17 @@ func storedStateOf(t *testing.T, tour *testserver.RouteTour) storedState {
 	}
 }
 
+func noRoomForLargeBodies(t *testing.T, bodies *core.LargeBodies) (leave func()) {
+	t.Helper()
+	bodies.Wait = 0
+	leave, err := bodies.Enter(t.Context(), core.LargeBodyRoom)
+	if err != nil {
+		t.Fatalf("fill the room: %v", err)
+	}
+	bodies.Wait = time.Millisecond
+	return leave
+}
+
 // holdLargeBody holds one write to the room for large bodies: with no room it is refused with
 // 503 REQUEST_BODIES_BUSY and stores nothing under each of keys, of which "" is none. Sent again under
 // the last of them it waits, holding no database connection, and answers want once there is room. A
@@ -100,14 +111,9 @@ func storedStateOf(t *testing.T, tour *testserver.RouteTour) storedState {
 func holdLargeBody(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest, keys []string, send func(key string) *http.Request, want int, hold func(*httptest.ResponseRecorder)) {
 	t.Helper()
 	bodies := api.ServerLargeBodiesForTest(tour.Served)
-	leave, err := bodies.Enter(t.Context(), core.LargeBodyRoom)
-	if err != nil {
-		t.Fatalf("fill the room: %v", err)
-	}
+	leave := noRoomForLargeBodies(t, bodies)
 	leaveOnce := sync.OnceFunc(leave)
 	defer leaveOnce()
-
-	bodies.Wait = time.Millisecond
 	if _, err := tour.Database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now()`); err != nil {
 		t.Fatalf("stamp the personal tokens' last use: %v", err)
 	}
@@ -152,7 +158,7 @@ func holdLargeBody(t *testing.T, tour *testserver.RouteTour, request testserver.
 		t.Errorf("once there is room: answered %d %s (replayed %v), want %d", answer.Code, answer.Body.String(), apitest.Replayed(answer), want)
 	}
 	bodies.Wait = time.Second
-	leave, err = bodies.Enter(t.Context(), core.LargeBodyRoom)
+	leave, err := bodies.Enter(t.Context(), core.LargeBodyRoom)
 	if err != nil {
 		t.Fatalf("the answered write kept its room: %v", err)
 	}
@@ -161,6 +167,8 @@ func holdLargeBody(t *testing.T, tour *testserver.RouteTour, request testserver.
 
 // refusesAnyBody is the route that refuses a request for having a body, before it reads one.
 const refusesAnyBody = "PUT /api/v2/going-runs/{id}/reversal"
+
+const heldGroups = 4
 
 // A route that takes no body reads one only for the key of its request, so it waits only under a key.
 func TestALargeBodyWaitsForRoomOnEveryV2Route(t *testing.T) {
@@ -282,12 +290,8 @@ func TestALargeBodyWaitsForRoomUnderV1(t *testing.T) {
 
 	t.Run("a body past its route's limit", func(t *testing.T) {
 		bodies := api.ServerLargeBodiesForTest(tour.Served)
-		leave, err := bodies.Enter(t.Context(), core.LargeBodyRoom)
-		if err != nil {
-			t.Fatal(err)
-		}
+		leave := noRoomForLargeBodies(t, bodies)
 		defer leave()
-		bodies.Wait = time.Millisecond
 		// The read of a body stops one byte past the limit, so only a body of that length shows its end there.
 		sent := issue("Quarry")
 		long := strings.NewReader(sent + strings.Repeat(" ", int(core.MaxJSONRequestBytes)+1-len(sent)))
@@ -309,13 +313,10 @@ func TestALargeBodyWaitsForRoomUnderV1(t *testing.T) {
 			return sending
 		}
 		bodies := api.ServerLargeBodiesForTest(tour.Served)
-		leave, err := bodies.Enter(t.Context(), core.LargeBodyRoom)
-		if err != nil {
-			t.Fatal(err)
-		}
-		bodies.Wait = time.Millisecond
+		leave := noRoomForLargeBodies(t, bodies)
 		refused := tour.Serve(send())
 		leave()
+		bodies.Wait = 0
 		if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusServiceUnavailable || code != "REQUEST_BODIES_BUSY" {
 			t.Errorf("with no room: answered %d %s, want 503 REQUEST_BODIES_BUSY", refused.Code, refused.Body.String())
 		}
@@ -326,12 +327,8 @@ func TestALargeBodyWaitsForRoomUnderV1(t *testing.T) {
 
 	t.Run("a body of the longest length that never waits", func(t *testing.T) {
 		bodies := api.ServerLargeBodiesForTest(tour.Served)
-		leave, err := bodies.Enter(t.Context(), core.LargeBodyRoom)
-		if err != nil {
-			t.Fatal(err)
-		}
+		leave := noRoomForLargeBodies(t, bodies)
 		defer leave()
-		bodies.Wait = time.Millisecond
 		sending := httptest.NewRequest(http.MethodPost, "/api/v1/issues", strings.NewReader(fmt.Sprintf("%-*s", core.LargeBodyBytes, issue("Harbour"))))
 		sending.Header.Set("Content-Type", "application/json")
 		sending.Header.Set("X-Dispatch-User", "alice")
@@ -350,12 +347,8 @@ func TestALargeBodyThatIsRefusedIsLogged(t *testing.T) {
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Logger: logger, Register: apptest.RegisterModules})
 	issue := testserver.CreateTestIssue(t, handler, "LARGE", "Refused bodies")
 	bodies := api.ServerLargeBodiesForTest(served)
-	leave, err := bodies.Enter(t.Context(), core.LargeBodyRoom)
-	if err != nil {
-		t.Fatal(err)
-	}
+	leave := noRoomForLargeBodies(t, bodies)
 	defer leave()
-	bodies.Wait = time.Millisecond
 
 	form, contentType, err := apitest.MultipartUpload(map[string]string{"name": "scan.bin"}, "scan.bin", "application/octet-stream", make([]byte, 2*core.MaxJSONRequestBytes))
 	if err != nil {
@@ -383,7 +376,7 @@ func TestALargeBodyThatIsRefusedIsLogged(t *testing.T) {
 			if row.key != "" {
 				sending.Header.Set(contracts.IdempotencyKeyHeader, row.key)
 			}
-			sending = sending.WithContext(accesslog.WithObserver(sending.Context(), accesslog.NewObserver(registry, []string{http.MethodPost})))
+			sending = sending.WithContext(accesslog.WithObserver(sending.Context(), accesslog.NewObserver(registry, []accesslog.TimedRoute{{Method: http.MethodPost}})))
 			refused := httptest.NewRecorder()
 			handler.ServeHTTP(refused, sending)
 			if refused.Code != http.StatusServiceUnavailable {
@@ -429,12 +422,8 @@ func TestARefusedBodyEndsEachWriteOfItsRequest(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	bodies := api.ServerLargeBodiesForTest(tour.Served)
-	leave, err := bodies.Enter(t.Context(), core.LargeBodyRoom)
-	if err != nil {
-		t.Fatal(err)
-	}
+	leave := noRoomForLargeBodies(t, bodies)
 	defer leave()
-	bodies.Wait = time.Millisecond
 
 	var written, outliving error
 	handler := api.ServerDrainBeforeAnswerForTest(tour.Served, tour.RequireMounted(t, http.MethodPost, "/issues"), func(_ http.ResponseWriter, r *http.Request) {
@@ -609,7 +598,7 @@ func requireNoLargeBody(t *testing.T, bodies *core.LargeBodies) {
 	if kept := bodies.Kept(); kept != 0 {
 		t.Errorf("%d bytes are kept after every answer, want none", kept)
 	}
-	bodies.Wait = time.Millisecond
+	bodies.Wait = 0
 	leave, err := bodies.Enter(t.Context(), core.LargeBodyRoom)
 	if err != nil {
 		t.Fatalf("a body still has room after every answer: %v", err)

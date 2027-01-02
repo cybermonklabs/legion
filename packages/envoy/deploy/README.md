@@ -6,9 +6,9 @@ listener serves `127.0.0.1:9020` for local session registration and webhook ingr
 serves `127.0.0.1:8766` by default for the SPA, Google sign-in through a Cognito sign-in pool or
 with Google directly, and the native Dispatch API.
 
-[Session mail](session-mail.md) gives the operator's report and give-again commands, the response to each session-mail alarm and the steps after a restore.
+[Session mail](session-mail.md) gives the operator's report, give-again and set-place commands, the response to each session-mail alarm and the steps after a restore.
 
-[Session move](session-move.md) gives the operator's command that moves a session to the native path, each way it can end and what to do then.
+[Session move](session-move.md) gives the operator's command that moves a session to the native path and back, each way it can end and what to do then.
 
 ## Host configuration lives in `compose/.env`
 
@@ -66,11 +66,11 @@ against another checkout, Compose project, or dump directory.
 It skips a deployment when fetching fails or origin's `main` bookmark is missing or conflicted.
 
 The newest image does none of the one-time work that earlier releases did, and the deployer starts it without asking.
-Where the upgrade steps of [the upgrade guide](../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations) have you run an earlier release first, such as `legion-envoy-v51.1.1` or `legion-envoy-v79.6.0`, for a late upgrade or on an old backup, take these steps from `packages/envoy/deploy`, with your own `COMPOSE_PROJECT` in place of `envoy-dispatch` if you set one:
+Where the upgrade steps of [the upgrade guide](../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations) have you run an earlier release first, such as `legion-envoy-v51.1.1`, `legion-envoy-v79.6.0`, `legion-envoy-v91.0.0` or `legion-envoy-v102.0.0`, for a late upgrade or on an old backup, take these steps from `packages/envoy/deploy`, with your own `COMPOSE_PROJECT` in place of `envoy-dispatch` if you set one:
 
 1. Stop the deployer's service, and keep it from starting with the host.
 
-2. Set `ENVOY_IMAGE_TAG` in `compose/.env` to the release that the guide has you run first, such as `51.1.1` or `79.6.0`, and unset it in the shell, which overrides the file.
+2. Set `ENVOY_IMAGE_TAG` in `compose/.env` to the release that the guide has you run first, such as `51.1.1`, `79.6.0`, `91.0.0` or `102.0.0`, and unset it in the shell, which overrides the file.
    A release's image has the version alone as its tag, not `legion-envoy-v79.6.0`.
 
 3. On an old backup, now restore the database, then take the steps of the upgrade guide that begin at **After you restore a backup and before Dispatch starts**, its last one apart.
@@ -80,7 +80,13 @@ Where the upgrade steps of [the upgrade guide](../../../docs/site/src/content/do
 5. If you started `legion-envoy-v51.1.1`, wait until the guide's query on the one-time fills answers `0`.
    Then stop it with `docker compose -p envoy-dispatch -f compose/dispatch.compose.yml stop dispatch`, set `ENVOY_IMAGE_TAG=79.6.0` in `compose/.env`, and take step 4 again.
 
-6. Once the work of `legion-envoy-v79.6.0` is done, as step 4 of the guide's upgrade steps says, start the deployer's service again, and let it start with the host.
+6. If you started `legion-envoy-v79.6.0`, wait until its work is done, as step 4 of the guide's upgrade steps says.
+   Then stop it with the command of step 5, set `ENVOY_IMAGE_TAG=91.0.0` in `compose/.env`, and take step 4 again.
+
+7. If you started `legion-envoy-v91.0.0`, wait until its work is done, as step 5 of the guide's upgrade steps says.
+   Then stop it with the command of step 5, set `ENVOY_IMAGE_TAG=102.0.0` in `compose/.env`, and take step 4 again.
+
+8. Once step 6 of the guide's upgrade steps is done, start the deployer's service again, and let it start with the host.
    `compose/.env` names another image than the newest one, so the deployer takes a dump, replaces the earlier release and records the new image.
 
 The deployer compares the newest image with `compose/.env`, never with the container that runs.
@@ -150,14 +156,15 @@ A plugin pair from before the change keeps every live delivery, because its card
 Fan-out keeps two stores and has 24 readers, and `--set` says which of them a run of `envoy-infra topology apply` makes:
 
 - `--set native` creates `envoy_fanout`, which keeps fan-out's rows, places, owners and behind marks, its eight readers, and `envoy_fanout_liveness`, whose keys end 7 seconds after their last write.
-- `--set today`, which is the default, makes the sixteen readers of `ENVOY_NOTIFICATIONS` and leaves that stream's configuration as it is.
+- `--set today`, which is the default, makes the sixteen readers of `ENVOY_NOTIFICATIONS` and leaves that stream's configuration as it is, but for [the lanes that `ENVOY_TOPOLOGY_ADD_LANES` names](../infra/docs/nats-hub.md#the-auth-service).
 - `--set one` makes all of these, for a deployment with one set of servers.
 
 A run with `--stores` makes the sixteen readers only where `--set` is given too.
 `envoy-infra topology check` looks for the same readers as `apply` with the same flags.
 `envoy-infra topology list --json`, which takes `--set` too, names the readers of a declared store in its entry of `stores`, under `consumers`.
 It names the others under the top-level key `readers`, one entry `{"stream": …, "consumers": […]}` for each stream that the table does not declare and on which `apply` makes readers.
-A login that runs `apply` needs the create of each of these consumers, and no create or update of a stream that only `readers` names.
+A login that runs `apply` needs the create of each of these consumers, and no create of a stream that only `readers` names.
+It needs the update of `ENVOY_NOTIFICATIONS` where `ENVOY_TOPOLOGY_ADD_LANES` is set.
 No program of this release uses the two stores or the readers, so making them changes no delivery.
 
 `envoy_fanout` has a limit of 16,563 MiB on each of three servers.
@@ -220,7 +227,7 @@ Enable exactly-once delivery on both Pub/Sub work subscriptions and set `ENVOY_I
 Envoy publishes up to 9.5 MB of compressed data per Pub/Sub delivery. At 128 CI deliveries in hand, those compressed bodies can retain about 1.2 GB before the other lane, transport buffers, and the listener's other work.
 Both queue lanes share a 64 MiB limit for decoded bodies. The listener keeps a waiting delivery leased until there is room to decode it.
 Include memory for decoded headers and handler allocations when sizing the listener.
-The listener counts only confirmed work acknowledgments. When Pub/Sub refuses a stale acknowledgment ID, the reader leaves the delivery with its current holder.
+When Pub/Sub refuses a stale acknowledgment ID, the reader leaves the delivery with its current holder.
 On Amazon Web Services, use the HTTPS URL of each Simple Queue Service (SQS) queue.
 Set message retention to 14 days on all three queues before starting the receiver and listener.
 Give the receiver publish access to the two work queues, the listener read access to the two work queues and publish access to the failed queue, and the operator read access to the failed queue and publish access to the work queues.
@@ -251,9 +258,7 @@ Run `envoy-infra intake resend --limit 10` with the operator's queue settings to
 The command prints IDs and reasons, and warns before sending a delivery older than 72 hours because an agent may receive it again.
 The original arrival time still applies to the seven-day limit for CI events.
 
-On Pub/Sub, the resend command writes the same [backlog counts as the receiver](../cmd/intake-receiver/README.md#observations).
-The listener writes `acknowledged` at the time Pub/Sub confirms a work-queue acknowledgment, including after a delivery moves to the failed queue.
-Use the queue's native visible and in-flight message counts on Amazon.
+See the [infrastructure guide](../infra/README.md#webhook-intake) for the Pub/Sub and SQS backlog alarms and their notification destinations.
 
 ### Rolling out the exact-copy absence proof
 
@@ -362,6 +367,10 @@ The deployment supplies the file and its read-only mount; the Compose examples d
 
 Deploy a reader-capable listener and Dispatch everywhere before mounting the file, including each machine listener until its login ends.
 The reader-capable release reads both clear and keyed storage ids without needing the key.
+Mount the file with the first listener release that looks up a keyed hand-off before it sends one, once every listener runs it.
+You can mount it earlier, once every listener and Dispatch run a reader-capable release.
+The price is small: an earlier release stores a keyed hand-off under an id that the later one does not look up, so a send that is retried around that upgrade can store a second hand-off.
+The daemon records a question once for its project, identity and role token, so it delivers the two once.
 Once the file is mounted, removing it returns to clear writes but does not permit a release older than that reader-capable floor.
 Compare the startup fingerprint across the writers without printing the key.
 Replacing the file does not change an existing client's key; a new client reads it at startup.

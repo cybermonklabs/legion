@@ -39,8 +39,8 @@ var (
 	AskHoldsState        = both("ASK_HOLDS_STATE", http.StatusConflict, "The node is the block of a question in a document, and the ask holds the question's state; the error names the ask, or says that no ask holds the question yet, and nothing is written.")
 	ConstraintInput      = both("CONSTRAINT_INPUT", http.StatusBadRequest, "A constraint is neither a standard with its reference nor a measurement with its value and where it was taken; the error names the fields.")
 	FindingInput         = both("FINDING_INPUT", http.StatusBadRequest, "A finding holds no text.")
-	LensInput            = both("LENS_INPUT", http.StatusBadRequest, "A lens names no node it is invoked on, or a finding of it holds no text.")
-	LensKindRequired     = both("LENS_KIND_REQUIRED", http.StatusBadRequest, "A lens names no kind; it carries exactly one, the id of a lens_kind node.")
+	LensInput            = v2Only("LENS_INPUT", http.StatusBadRequest, "A lens names no node it is invoked on, or a finding of it holds no text.")
+	LensKindRequired     = v2Only("LENS_KIND_REQUIRED", http.StatusBadRequest, "A lens names no kind; it carries exactly one, the id of a lens_kind node.")
 	NodeGone             = both("NODE_GONE", http.StatusConflict, "The node is gone, and no write writes on it.")
 	NodeNotProposed      = both("NODE_NOT_PROPOSED", http.StatusConflict, "The node is not proposed, and only a proposed node is settled; the error names the state it holds.")
 	NodeStateNotWritable = both("NODE_STATE_NOT_WRITABLE", http.StatusConflict, "The node does not take the state asked for, such as gone on a block of a document, or any state on a block of a comment or on a recorded result; the error names the node, its state and the state asked for.")
@@ -54,7 +54,7 @@ var (
 	// The refusals of POST /api/v2/issues/{key}/node-operations, which writes an issue's
 	// requirement and check nodes (conversationnodes.Apply).
 	NodeOperationInput   = v2Only("NODE_OPERATION_INPUT", http.StatusBadRequest, "An op of the write is malformed, such as an unknown op or kind, or a field that op does not take; the error names the op and the fault, and nothing of the write is stored.")
-	NodeNeedsSource      = v2Only("NODE_NEEDS_SOURCE", http.StatusBadRequest, "A requirement or a check would stand under a node that cannot be its source, such as a deleted comment, or a check under a requirement it does not serve, or a supersession names as its head no ask, comment or message of the issue that every reader sees, or the answer of an ask that holds none; the error names the node.")
+	NodeNeedsSource      = v2Only("NODE_NEEDS_SOURCE", http.StatusBadRequest, "A requirement or a check would stand under a node that cannot be its source, such as a deleted comment, or a check under a requirement it does not serve, or a supersession names as its head no ask or comment of the issue that every reader sees, or the answer of an ask that holds none; the error names the node.")
 	NodeChanged          = both("NODE_CHANGED", http.StatusConflict, "The node changed since the revision the op names, or the op names none and would replace what a person last wrote with approve. The answer carries the node and its current_revision: read the node and send that revision. An edit of the words of a comment or an ask is refused with it too, where the words changed since the words_revision the edit names; its answer carries the node and current_words_revision: read the words again and send that words_revision.")
 	NodeNotSettled       = v2Only("NODE_NOT_SETTLED", http.StatusConflict, "The node is not settled, and only a settled node is unsettled; the error names the state it holds.")
 	NodeNotGone          = v2Only("NODE_NOT_GONE", http.StatusConflict, "The node is not gone, and only a gone node is restored; the error names the state it holds.")

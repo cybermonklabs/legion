@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The listener's log line for a registration that it refuses with `503 bus_unanswered`, because it could not confirm the session's 30-day record after it wrote the registration's topics, now has the attribute `cause`. It says that the record moved, with both revisions, or that the read at the bucket's leader failed, with the error of the read. The answer to the caller is unchanged.
+time: 2027-01-01T10:10:00Z
+custom:
+  Issue: INFRA-9352

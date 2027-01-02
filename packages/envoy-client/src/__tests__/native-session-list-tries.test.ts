@@ -55,7 +55,7 @@ function endBetweenTries() {
   const older = rig.last("list").call;
   rig.advance(1_000);
   host.change(rig, [{ id: "end-x", topic: "X", kind: "unfollow" }]);
-  rig.advance(5_000);
+  rig.advance(10_000);
   const newer = rig.last("list");
   expect(newer.call).toBeGreaterThan(older);
   expect(newer.request).toMatchObject({ request: { add: [], remove: ["X"] } });
@@ -103,9 +103,9 @@ test("FO14: a try that hears unavailable leaves the other one eligible, and the 
   answerTo(rig, older, stored(2n, ["X"]));
   host.saveAll(rig);
   expect(host.options.savedList?.topics).toEqual(["X"]);
-  rig.advance(34_999);
+  rig.advance(39_999);
   expect(isOut(rig)).toBe(false);
-  rig.advance(35_000);
+  rig.advance(40_000);
   expectEnded(host, rig, holding(2n, ["X"]), newer);
 });
 
@@ -132,7 +132,7 @@ for (const first of ["older", "newer"] as const)
     host.saveAll(rig);
     const whole = rig.last("list");
     host.change(rig, [{ id: "v", topic: "V", kind: "follow" }]);
-    rig.advance(5_000);
+    rig.advance(10_000);
     const again = rig.last("list");
     expect(again.call).toBeGreaterThan(whole.call);
     expect(again.request).toEqual(whole.request);

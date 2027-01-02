@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -12,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/roles/rolestest"
 )
 
 func seedIssuePolicy(t *testing.T, system *Store) {
@@ -38,7 +41,7 @@ func TestAWorkersRequestPoolHoldsRowSecurity(t *testing.T) {
 	ctx := context.Background()
 	system := openTestStore(t)
 	seedIssuePolicy(t, system)
-	worker := openRolePoolStore(t, system.Pool.Config().ConnConfig.ConnString(), WithRoles(roles.Of(roles.Worker)))
+	worker := openRolePoolStore(t, system.Pool.Config().ConnConfig.ConnString(), WithRoles(rolestest.Of(roles.Worker)))
 	requests, err := OpenRequestStore(ctx, worker)
 	if err != nil {
 		t.Fatal(err)

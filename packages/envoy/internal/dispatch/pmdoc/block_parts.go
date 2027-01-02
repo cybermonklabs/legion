@@ -1,31 +1,39 @@
 package pmdoc
 
 import (
+	"slices"
 	"sort"
-	"strings"
 )
+
+const searchesOfTheNodes = 2
 
 type blockParts struct {
 	blocks []*Node
-	parts  []*blockPart
 	starts []int
-	joined [2]*joinedText
+	texts  [2]searched[blockText]
+	ids    searched[[]string]
 }
 
-type blockPart struct {
-	node           *Node
-	size           int
-	ids            []string
-	idsRead        bool
-	holdsText      bool
-	textRead       bool
-	value          string
-	units          int
-	normalized     string
-	normalizedRead bool
-	text           *flattenedText
-	textblocks     []Range
-	textblocksRead bool
+type searched[P any] struct {
+	searches int
+	parts    []P
+}
+
+func (s *searched[P]) of(blocks []*Node, read func(*Node) P) []P {
+	if s.parts == nil {
+		if s.searches++; s.searches <= searchesOfTheNodes {
+			return nil
+		}
+		s.parts = keptParts(nil, nil, blocks, read)
+	}
+	return s.parts
+}
+
+func (s *searched[P]) after(prior, blocks []*Node, read func(*Node) P) searched[P] {
+	if s.parts == nil {
+		return searched[P]{searches: s.searches}
+	}
+	return searched[P]{parts: keptParts(prior, s.parts, blocks, read)}
 }
 
 // ForEdits answers d for one batch of edits, on one goroutine. What a lookup of a quote or a place
@@ -57,40 +65,54 @@ func newBlockParts(blocks []*Node, prior *blockParts) *blockParts {
 	if prior == nil {
 		prior = &blockParts{}
 	}
-	p.parts = keptParts(prior.blocks, prior.parts, blocks, newBlockPart)
-	for index, part := range p.parts {
-		p.starts[index+1] = p.starts[index] + part.size
+	eachKept(prior.blocks, blocks, func(index, from int) {
+		size := 0
+		if from < 0 {
+			size = nodeSize(blocks[index])
+		} else {
+			size = prior.starts[from+1] - prior.starts[from]
+		}
+		p.starts[index+1] = p.starts[index] + size
+	})
+	for form := range p.texts {
+		p.texts[form] = prior.texts[form].after(prior.blocks, blocks, textForm(form).read)
 	}
+	p.ids = prior.ids.after(prior.blocks, blocks, heldBlockIDs)
 	return p
-}
-
-func newBlockPart(node *Node) *blockPart {
-	return &blockPart{node: node, size: nodeSize(node)}
 }
 
 func keptParts[P any](prior []*Node, parts []P, blocks []*Node, read func(*Node) P) []P {
 	next := make([]P, len(blocks))
-	first, last, priorLast := 0, len(blocks), len(prior)
-	for first < min(last, priorLast) && blocks[first] == prior[first] {
-		next[first] = parts[first]
-		first++
-	}
-	for min(last, priorLast) > first && blocks[last-1] == prior[priorLast-1] {
-		last, priorLast = last-1, priorLast-1
-		next[last] = parts[priorLast]
-	}
-	moved := make(map[*Node]int, priorLast-first)
-	for index := first; index < priorLast; index++ {
+	eachKept(prior, blocks, func(index, from int) {
+		if from < 0 {
+			next[index] = read(blocks[index])
+		} else {
+			next[index] = parts[from]
+		}
+	})
+	return next
+}
+
+func eachKept(prior, blocks []*Node, visit func(index, from int)) {
+	first, end := ChangedBlocks(prior, blocks)
+	shift := len(prior) - len(blocks)
+	moved := make(map[*Node]int, end+shift-first)
+	for index := first; index < end+shift; index++ {
 		moved[prior[index]] = index
 	}
-	for index := first; index < last; index++ {
-		if from, kept := moved[blocks[index]]; kept {
-			next[index] = parts[from]
-		} else {
-			next[index] = read(blocks[index])
+	for index, block := range blocks {
+		from, kept := index, true
+		switch {
+		case index >= end:
+			from += shift
+		case index >= first:
+			from, kept = moved[block]
 		}
+		if !kept {
+			from = -1
+		}
+		visit(index, from)
 	}
-	return next
 }
 
 func (d ValidDocument) blockStarts() []int {
@@ -104,19 +126,22 @@ func (d ValidDocument) blockStarts() []int {
 	return starts
 }
 
-func (d ValidDocument) blockIDs(index int) []string {
-	if d.parts == nil {
-		return heldBlockIDs(d.doc.Children[index])
+func (d ValidDocument) blockHolding(blockID string) (index int, held bool) {
+	if d.parts != nil {
+		if ids := d.parts.ids.of(d.parts.blocks, heldBlockIDs); ids != nil {
+			index = slices.IndexFunc(ids, func(ids []string) bool { return slices.Contains(ids, blockID) })
+			return index, index >= 0
+		}
 	}
-	return d.parts.parts[index].blockIDs()
-}
-
-func (p *blockPart) blockIDs() []string {
-	if !p.idsRead {
-		p.idsRead = true
-		p.ids = heldBlockIDs(p.node)
-	}
-	return p.ids
+	index = slices.IndexFunc(d.doc.Children, func(block *Node) bool {
+		Walk(block, func(node *Node) bool {
+			id, named := node.Attrs.BlockID.Get()
+			held = named && id == blockID && !isInlineNodeType(node.Type)
+			return !held
+		})
+		return held
+	})
+	return index, held
 }
 
 func heldBlockIDs(block *Node) []string {
@@ -141,168 +166,123 @@ func (d ValidDocument) near(r Range) treeWalk {
 	}
 }
 
-type textForm int
-
-const (
-	textWritten textForm = iota
-	textNormalized
-)
-
-type joinedText struct {
-	value  string
-	blocks []int
-	starts []int
-	units  []int
-}
-
-func (p *blockParts) text(form textForm) *joinedText {
-	if p.joined[form] != nil {
-		return p.joined[form]
-	}
-	joined := &joinedText{}
-	size := 0
-	for _, part := range p.parts {
-		size += len(part.textAs(form)) + 1
-	}
-	var value strings.Builder
-	value.Grow(size)
-	units := 0
-	for index, part := range p.parts {
-		own := part.textAs(form)
-		if !part.holdsText || form == textNormalized && own == "" {
-			continue
-		}
-		if len(joined.blocks) > 0 {
-			value.WriteByte(' ')
-			units++
-		}
-		joined.blocks = append(joined.blocks, index)
-		joined.starts = append(joined.starts, value.Len())
-		joined.units = append(joined.units, units)
-		value.WriteString(own)
-		units += part.units
-	}
-	joined.value = value.String()
-	p.joined[form] = joined
-	return joined
-}
-
-func (p *blockPart) textAs(form textForm) string {
-	if !p.textRead {
-		p.textRead = true
-		text := buildFlattenedText(p.node, false)
-		p.value, p.units, p.holdsText = text.value, len(text.positions), holdsTextNode(p.node)
-	}
-	if form == textWritten {
-		return p.value
-	}
-	if !p.normalizedRead {
-		p.normalizedRead = true
-		normalized, _ := normalizedRanges(p.value)
-		p.normalized = string(normalized)
-	}
-	return p.normalized
-}
-
-func holdsTextNode(block *Node) bool {
-	found := false
-	Walk(block, func(node *Node) bool {
-		found = node.Type == "text"
-		return !found
-	})
-	return found
-}
-
 type textPlace struct {
-	doc          *Node
-	text         flattenedText
-	start, units int
+	doc        *Node
+	text       flattenedText
+	start      int
+	textblocks []Range
 }
 
-func (p *blockParts) places(form textForm, needle string) []textPlace {
-	joined := p.text(form)
-	written := p.text(textWritten)
-	var places []textPlace
-	for _, run := range joined.holding(needle) {
-		first, last := joined.blocks[run.first], joined.blocks[run.last]
-		place := textPlace{
-			doc:   &Node{Type: "doc", Children: p.blocks[first : last+1 : last+1]},
-			start: p.starts[first],
-			units: written.units[sort.SearchInts(written.blocks, first)],
-		}
-		if first < last {
-			place.text = buildFlattenedText(place.doc, false)
-		} else {
-			place.text = p.parts[first].flattened()
-		}
-		places = append(places, place)
+func (p *textPlace) read() flattenedText {
+	if p.text.forms == nil {
+		p.text = buildFlattenedText(p.doc, false)
 	}
-	return places
+	return p.text
 }
 
-func (p *blockPart) flattened() flattenedText {
-	if p.text == nil {
-		text := buildFlattenedText(p.node, false)
-		p.text = &text
-	}
-	return *p.text
-}
-
-type pieceRun struct{ first, last int }
-
-func (t *joinedText) holding(needle string) []pieceRun {
-	var runs []pieceRun
-	add := func(from int) pieceRun {
-		run := pieceRun{first: t.pieceAt(from), last: t.pieceAt(from + len(needle))}
-		if last := len(runs) - 1; last >= 0 && run.first <= runs[last].last {
-			runs[last].last = max(runs[last].last, run.last)
-		} else {
-			runs = append(runs, run)
-		}
-		return run
-	}
-	for at := 0; ; {
-		found := strings.Index(t.value[at:], needle)
-		if found < 0 {
-			return runs
-		}
-		from := at + found
-		run := add(from)
-		if run.first < run.last {
-			for _, offset := range findAll([]byte(t.value[from:]), []byte(needle)) {
-				add(from + offset)
-			}
-			return runs
-		}
-		if run.last+1 == len(t.starts) {
-			return runs
-		}
-		at = max(from+1, t.starts[run.last+1]-len(needle))
-	}
-}
-
-func (t *joinedText) pieceAt(offset int) int {
-	return sort.SearchInts(t.starts, offset+1) - 1
-}
-
-func (p *blockParts) inOneTextblock(r Range) bool {
-	index := sort.SearchInts(p.starts, r.From+1) - 1
-	if index < 0 || index >= len(p.parts) {
-		return false
-	}
-	return p.parts[index].inOneTextblock(Range{From: r.From - p.starts[index], To: r.To - p.starts[index]})
-}
-
-func (p *blockPart) inOneTextblock(r Range) bool {
-	if !p.textblocksRead {
-		p.textblocksRead = true
-		walk(p.node, func(node *Node, _ []int, pos, end int) bool {
+func (p *textPlace) inOneTextblock(r Range) bool {
+	if p.textblocks == nil {
+		p.textblocks = []Range{}
+		walk(p.doc, func(node *Node, _ []int, pos, end int) bool {
 			if isTextblock(node.Type) {
-				p.textblocks = append(p.textblocks, Range{From: pos + 1, To: end - 1})
+				p.textblocks = append(p.textblocks, Range{From: p.start + pos + 1, To: p.start + end - 1})
 			}
 			return true
 		})
 	}
 	at := sort.Search(len(p.textblocks), func(index int) bool { return p.textblocks[index].From > r.From }) - 1
 	return at >= 0 && r.To <= p.textblocks[at].To
+}
+
+func (p *blockParts) holding(form textForm, needle string) heldText {
+	texts := p.texts[form].of(p.blocks, form.read)
+	if texts == nil {
+		return p.searchNodes(form, needle, []blockSpan{{end: len(p.blocks)}})
+	}
+	scan := newTextScan(textWritten, needle)
+	for index, text := range texts {
+		if text.held {
+			scan.enter(scannedPiece{block: index})
+			scan.runs.text(text.value)
+		}
+	}
+	return p.searchNodes(form, needle, scan.held.blocks)
+}
+
+func (p *blockParts) searchNodes(form textForm, needle string, spans []blockSpan) heldText {
+	scan := newTextScan(form, needle)
+	for _, span := range spans {
+		scan.restart()
+		for index := span.first; index < span.end; index++ {
+			scan.enter(scannedPiece{block: index})
+			scan.runs.node(p.blocks[index])
+		}
+	}
+	return scan.held
+}
+
+func (p *blockParts) blockPlaces(spans []blockSpan) []textPlace {
+	places := make([]textPlace, len(spans))
+	for index, span := range spans {
+		places[index] = textPlace{
+			doc:   &Node{Type: "doc", Children: p.blocks[span.first:span.end:span.end]},
+			start: p.starts[span.first],
+		}
+	}
+	return places
+}
+
+func (p *blockParts) textblockPlaces(found []scannedPiece) []textPlace {
+	places := make([]textPlace, 0, len(found))
+	var above []*Node
+	var place func(node *Node, pos int) int
+	place = func(node *Node, pos int) int {
+		countTreeWork(1)
+		if isOpaqueNodeType(node.Type) {
+			return pos + opaqueNodeSize(node.Type, node.Text)
+		}
+		if node == found[len(places)].textblock {
+			alone, start := node, pos
+			if depth := len(above); depth > 1 && above[depth-1].Type == "list_item" && above[depth-1].Children[0] == node {
+				item := &Node{Type: "list_item", Attrs: above[depth-1].Attrs, Children: []*Node{node}}
+				alone, start = &Node{Type: above[depth-2].Type, Attrs: above[depth-2].Attrs, Children: []*Node{item}}, pos-2
+			}
+			places = append(places, textPlace{doc: &Node{Type: "doc", Children: []*Node{alone}}, start: start})
+		}
+		pos += boundaryTokens(node.Type) / 2
+		above = append(above, node)
+		for _, child := range node.Children {
+			if len(places) == len(found) {
+				break
+			}
+			pos = place(child, pos)
+		}
+		above = above[:len(above)-1]
+		return pos + boundaryTokens(node.Type)/2
+	}
+	for len(places) < len(found) {
+		block := found[len(places)].block
+		place(p.blocks[block], p.starts[block])
+	}
+	return places
+}
+
+func (p *blockParts) inOneTextblock(r Range) bool {
+	index := sort.SearchInts(p.starts, r.From+1) - 1
+	return index >= 0 && index < len(p.blocks) && textblockHolds(p.blocks[index], p.starts[index], r)
+}
+
+func textblockHolds(node *Node, pos int, r Range) bool {
+	if isTextblock(node.Type) {
+		return pos < r.From && r.To < pos+nodeSize(node)
+	}
+	pos += boundaryTokens(node.Type) / 2
+	for _, child := range node.Children {
+		end := pos + nodeSize(child)
+		if r.From < end {
+			return textblockHolds(child, pos, r)
+		}
+		pos = end
+	}
+	return false
 }

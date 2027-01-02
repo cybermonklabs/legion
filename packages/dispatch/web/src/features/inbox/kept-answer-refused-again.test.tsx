@@ -1,8 +1,8 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { AskRead, InboxRow } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
 import { onFakeClock } from "../../__tests__/fake-clock";
 import { FINAL_REFUSALS } from "../../__tests__/final-refusals";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
@@ -17,11 +17,10 @@ import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answ
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { KEPT_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { ApiError, answerAskRequest, api } from "../../api/client";
-import type { AskRead, InboxRow } from "../../api/types";
 import { resetFormRefusals } from "../doc/form-refusals";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { AskCard } from "./AskCard";
 import { answerAskInput } from "./answer-ask";
 import { answerDraftsSignedIn, reloadAnswerDrafts } from "./answer-drafts";

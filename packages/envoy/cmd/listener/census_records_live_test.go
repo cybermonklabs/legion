@@ -15,10 +15,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/linequery"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/linequery"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -28,13 +28,10 @@ import (
 func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) {
 	t.Parallel()
 	r := newRecordsRig(t)
-	var restarted *recordsListener
-	var firstRecords []map[string]any
-	var firstLines []keptLine
-	var gracefulStart time.Time
 
-	graceful := t.Run("the graceful run and its restart", func(t *testing.T) {
-		gracefulStart = time.Now()
+	t.Run("the graceful run and its restart", func(t *testing.T) {
+		t.Parallel()
+		gracefulStart := time.Now()
 		l := r.startEdge(t, "records-edge", recordsReplica)
 		type registration struct {
 			what    string
@@ -213,10 +210,9 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		l.WaitExit(t, "SIGTERM")
 
 		records := requireRecordsOfProcess(t, l)
-		firstRecords, firstLines = records, l.keptLines(t)
+		firstLines := l.keptLines(t)
 
 		again := r.startEdge(t, "records-edge", recordsReplica)
-		restarted = again
 		if status, body, err := r.register(t, again, "ses_records_restart", recordsRegistration("ses_records_restart", value, nil)); err != nil || status != http.StatusOK {
 			t.Fatalf("the registration after the restart answered %d %s (%v), want 200", status, body, err)
 		}
@@ -363,42 +359,47 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		t.Run("the counts of R10's records", func(t *testing.T) {
 			requireR10Counts(t, copyOf(t, gracefulStart, slices.Concat(firstLines, again.keptLines(t))), caused)
 		})
+		t.Run("the reading rule", func(t *testing.T) {
+			restartLines := again.keptLines(t)
+			all := copyOf(t, gracefulStart, slices.Concat(firstLines, restartLines))
+			t.Run("every kept record", func(t *testing.T) {
+				requireReading(t, "record_gaps_tails.sql", all)
+			})
+			lifetime := fmt.Sprint(records[0]["lifetime_id"])
+			t.Run("a registration record taken out reads as a gap", func(t *testing.T) {
+				at := 1 + slices.IndexFunc(records[1:], func(record map[string]any) bool { return record["kind"] == censusRecordRegistration })
+				if at < 1 || at == len(records)-1 {
+					t.Fatalf("the graceful run wrote no registration record between two others: %v", records)
+				}
+				out := recordSeq(records[at])
+				in := copyOf(t, gracefulStart, slices.Concat(without(firstLines, func(k keptLine) bool { return k.record() && k.seq() == out }), restartLines))
+				requireReading(t, "record_gaps_tails.sql", in, span{kind: "gap", replica: recordsReplica, lifetime: lifetime, missing: out,
+					from: recordTime(t, records[at-1], "time"), to: recordTime(t, records[at+1], "time")})
+			})
+			t.Run("the records after a process record taken out", func(t *testing.T) {
+				at := slices.IndexFunc(records, func(record map[string]any) bool { return record["kind"] == censusRecordProcess })
+				kept := recordSeq(records[at])
+				in := copyOf(t, gracefulStart, slices.Concat(without(firstLines, func(k keptLine) bool { return k.record() && k.seq() > kept }), restartLines))
+				restartStart, err := time.Parse(time.RFC3339Nano, fmt.Sprint(restartLines[0].keys["lifetime_start"]))
+				if err != nil {
+					t.Fatal(err)
+				}
+				requireReading(t, "record_gaps_tails.sql", in, span{kind: "unproven_tail", replica: recordsReplica, lifetime: lifetime,
+					from: recordTime(t, records[at], "time"), to: restartStart.Add(time.Second)})
+			})
+		})
 	})
+}
 
-	t.Run("the reading rule", func(t *testing.T) {
-		if !graceful {
-			t.Fatal("the graceful run failed, so there are no records of it to read")
-		}
-		restartLines := restarted.keptLines(t)
-		all := copyOf(t, gracefulStart, slices.Concat(firstLines, restartLines))
-		t.Run("every kept record", func(t *testing.T) {
-			requireReading(t, "record_gaps_tails.sql", all)
-		})
-		lifetime := fmt.Sprint(firstRecords[0]["lifetime_id"])
-		t.Run("a registration record taken out reads as a gap", func(t *testing.T) {
-			at := 1 + slices.IndexFunc(firstRecords[1:], func(record map[string]any) bool { return record["kind"] == censusRecordRegistration })
-			if at < 1 || at == len(firstRecords)-1 {
-				t.Fatalf("the graceful run wrote no registration record between two others: %v", firstRecords)
-			}
-			out := recordSeq(firstRecords[at])
-			in := copyOf(t, gracefulStart, slices.Concat(without(firstLines, func(k keptLine) bool { return k.record() && k.seq() == out }), restartLines))
-			requireReading(t, "record_gaps_tails.sql", in, span{kind: "gap", replica: recordsReplica, lifetime: lifetime, missing: out,
-				from: recordTime(t, firstRecords[at-1], "time"), to: recordTime(t, firstRecords[at+1], "time")})
-		})
-		t.Run("the records after a process record taken out", func(t *testing.T) {
-			at := slices.IndexFunc(firstRecords, func(record map[string]any) bool { return record["kind"] == censusRecordProcess })
-			kept := recordSeq(firstRecords[at])
-			in := copyOf(t, gracefulStart, slices.Concat(without(firstLines, func(k keptLine) bool { return k.record() && k.seq() > kept }), restartLines))
-			restartStart, err := time.Parse(time.RFC3339Nano, fmt.Sprint(restartLines[0].keys["lifetime_start"]))
-			if err != nil {
-				t.Fatal(err)
-			}
-			requireReading(t, "record_gaps_tails.sql", in, span{kind: "unproven_tail", replica: recordsReplica, lifetime: lifetime,
-				from: recordTime(t, firstRecords[at], "time"), to: restartStart.Add(time.Second)})
-		})
-	})
+// A listener's last census record says how its stop went: whether Shutdown completed, whether it
+// serves relay sockets and how many were open. Only the records of what the stop still held come
+// after it, and the queries read the time after such a record as unproven.
+func TestACensusStoppingRecordSaysHowTheStopWent(t *testing.T) {
+	t.Parallel()
+	r := newRecordsRig(t)
 
 	t.Run("the known-session warning", func(t *testing.T) {
+		t.Parallel()
 		start := time.Now()
 		seed, public := testnats.User(t)
 		deny := []string{"STREAM.INFO", "STREAM.CREATE", "STREAM.UPDATE"}
@@ -438,6 +439,7 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 	})
 
 	t.Run("a listener that serves no relay sockets", func(t *testing.T) {
+		t.Parallel()
 		start := time.Now()
 		l := r.startShared(t, "records-no-sockets")
 		rows := []struct {
@@ -552,6 +554,7 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 	}
 
 	t.Run("the first short-budget run and its pair with no socket held", func(t *testing.T) {
+		t.Parallel()
 		held := pairRun(t, "records-short-1", true)
 		none := pairRun(t, "records-short-1-none", false)
 		t.Logf("HTTP stopped accepting %s after SIGTERM with a socket held and %s with none (tolerance %s); in flight %d and %d; drain %q and %q",
@@ -596,6 +599,7 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 	})
 
 	t.Run("the second short-budget run, a request held before the wrapper", func(t *testing.T) {
+		t.Parallel()
 		start := time.Now()
 		l := r.startEdge(t, "records-short-2", "records-short-2")
 		caused := []causedRegistration{register(t, l, "ses_records_short_2")}
@@ -646,6 +650,7 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 	})
 
 	t.Run("the third short-budget run, a socket held inside its upgrade", func(t *testing.T) {
+		t.Parallel()
 		start := time.Now()
 		l := r.startEdge(t, "records-short-3", "records-short-3")
 		caused := []causedRegistration{register(t, l, "ses_records_short_3")}
@@ -695,8 +700,16 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 			requireR10Counts(t, lines, caused)
 		})
 	})
+}
+
+// The queries over the census records and event lines of five listener lifetimes name, for one
+// window, the gaps, unproven spans and counts that the records taken out of it leave.
+func TestTheCensusQueriesReadAWindowOverFiveLifetimes(t *testing.T) {
+	t.Parallel()
+	r := newRecordsRig(t)
 
 	t.Run("the windowed run of five lifetimes", func(t *testing.T) {
+		t.Parallel()
 		type sent struct {
 			l      *recordsListener
 			caused causedRegistration

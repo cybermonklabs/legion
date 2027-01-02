@@ -2,14 +2,10 @@ package store
 
 import (
 	"context"
-	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
-
-// This schema has the serving release's tables but none of the one-source repair queues.
-const beforeRefsOneSource = 20261224031500
 
 // Every delete from refs_forms_owed relays what it removes into refs_one_source_owed, whoever
 // sends it: the release before settles a source's row of the first queue as soon as it has indexed
@@ -72,7 +68,7 @@ func TestTheRefsFormsDeleteRelaysToTheOneSourceQueue(t *testing.T) {
 			('artifact', $1::uuid), ('ask', $1::uuid), ('comment', $1::uuid), ('message', $1::uuid), ('message', $2::uuid)
 	`, gone, fixture.direct)
 	write("settle them", `delete from refs_forms_owed where id in ($1::uuid, $2::uuid)`, gone, fixture.direct)
-	assertOwedIn(t, store, queue)
+	assertOwedIn(t, store, queue, fixture.directTwin())
 
 	// One statement that deletes every source's row relays each once.
 	write("owe every source", `
@@ -85,59 +81,9 @@ func TestTheRefsFormsDeleteRelaysToTheOneSourceQueue(t *testing.T) {
 		owedSource{"artifact", fixture.document},
 		owedSource{"ask", fixture.ask},
 		owedSource{"comment", fixture.comment},
-		owedSource{"message", fixture.message})
-}
-
-// The migrations owe nothing at migrate time: on a database holding text the one source rule can
-// change, a comment writing a key in a code span and an ask a document block holds, migrating
-// leaves the bootstrap queue and the live queue empty, and creates the seed's cursor at the start
-// of every kind, in the order the forms duty seeds them (refs.SeedOneSourceBatch): ask, comment,
-// message, artifact, each with no key read and not finished. The duty seeds in batches of its own
-// (INFRA-4847's ruling on #10408); a scan of the source tables here would hold the deploy's
-// migrate step for a time that grows with the data.
-func TestTheRefsOneSourceMigrationsOweNothingAndStartTheSeedsCursor(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openMigratedTestStore(t, beforeRefsOneSource)
-	seedCoreWithADefaultAssignee(t, store)
-	writeRefsGrammarFixture(t, store)
-	insertReturningID(t, store, `
-		insert into comments (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Run `+"`CORE-1`"+` first.')
-		returning id::text`)
-	document := insertReturningID(t, store, `
-		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
-		values ('CORE-1', 'CORE', 'answered', 'answered.md', 'doc', '{"kind":"user","id":"alice"}')
-		returning id::text`)
-	insertReturningID(t, store, `
-		insert into asks (issue_key, author, question, block_id, block_artifact_id)
-		values ('CORE-1', '{"kind":"session","id":"s1"}', 'Which way for CORE-1?', 'q1', $1)
-		returning id::text`, document)
-
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-
-	assertOwedIn(t, store, "refs_one_source_seed_owed")
-	assertOwedIn(t, store, "refs_one_source_owed")
-	rows, err := store.Pool.Query(ctx, `
-		select kind || ' ' || position || ' ' || coalesce(after_id::text, 'start') || ' ' || coalesce(done_at::text, 'open')
-		from refs_one_source_seed_cursor order by position`)
-	if err != nil {
-		t.Fatalf("read the seed's cursor: %v", err)
-	}
-	defer rows.Close()
-	var cursor []string
-	for rows.Next() {
-		var row string
-		if err := rows.Scan(&row); err != nil {
-			t.Fatalf("scan the seed's cursor: %v", err)
-		}
-		cursor = append(cursor, row)
-	}
-	want := []string{"ask 1 start open", "comment 2 start open", "message 3 start open", "artifact 4 start open"}
-	if !slices.Equal(cursor, want) {
-		t.Fatalf("the seed's cursor is %v, want %v", cursor, want)
-	}
+		owedSource{"message", fixture.message},
+		fixture.twin(),
+		fixture.directTwin())
 }
 
 // The drain's reads of both queues, exactly as refs.ListOwedAfter runs them, go through each

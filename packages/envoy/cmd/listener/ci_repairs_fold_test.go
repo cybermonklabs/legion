@@ -82,7 +82,7 @@ func repairAnswer(t *testing.T, change func(*contracts.RepairInput)) []byte {
 	in := contracts.RepairInput{
 		Kind: contracts.GithubCheckRun, Repo: repairRepo, ObjectID: 11, Attempt: 1, HeadSHA: repairHeldCommit, Reason: contracts.RepairSuiteShort,
 		Boundary: 1, BoundaryEpoch: 1, ReadAt: time.Date(2026, 12, 20, 1, 10, 0, 0, time.UTC), Status: 200, Phase: contracts.RepairPhaseObject,
-		ListingLast: true, ListingResult: contracts.ListingChanged,
+		ListingLast: true,
 		Body: json.RawMessage(`{"id":11,"name":"build","head_sha":"c1a5e000000000000000000000000000000000c1","status":"completed",` +
 			`"conclusion":"success","started_at":"2026-12-20T01:00:00Z","completed_at":"2026-12-20T01:04:00Z","app":{"id":15368},"check_suite":{"id":900}}`),
 	}
@@ -553,7 +553,7 @@ func repairedDroppedRun(t *testing.T) []byte {
 	data, err := json.Marshal(contracts.GithubCIRepairEnvelope(contracts.RepairInput{
 		Kind: contracts.GithubCheckRun, Repo: repairRepo, ObjectID: 11, Attempt: 2, HeadSHA: repairHeldCommit, Reason: contracts.RepairSuiteShort,
 		Boundary: 1, BoundaryEpoch: 1, ReadAt: time.Date(2026, 12, 20, 1, 10, 0, 0, time.UTC), Status: 200, Phase: contracts.RepairPhaseObject,
-		ListingLast: true, ListingResult: contracts.ListingChanged, Body: body,
+		ListingLast: true, Body: body,
 	}))
 	if err != nil {
 		t.Fatal(err)

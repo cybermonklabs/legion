@@ -1,9 +1,8 @@
+import type { Actor } from "@legion/contracts";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
-
 import { readAfterOwnEdit } from "../../../api/corrected-post";
 import { myRepliesKey } from "../../../api/queries";
-import type { Actor } from "../../../api/types";
 import type { ReplyParent, ReplyTarget } from "../../conversation/composer-model";
 import { MentionComposer } from "../../conversation/MentionComposer";
 
@@ -21,6 +20,7 @@ export function CommentBox({
   parent,
   parentKind,
   sendKey,
+  thread,
 }: {
   readonly closed: boolean;
   readonly issueKey: string;
@@ -28,12 +28,23 @@ export function CommentBox({
   readonly parent: AnsweredPost;
   readonly parentKind: "ask" | "comment";
   readonly sendKey: MutationKey;
+  readonly thread?: ReplyTarget["thread"];
 }): ReactNode {
   const queryClient = useQueryClient();
   const owner = useMemo(() => ({ issueKey, kind: "issue" as const }), [issueKey]);
+  const threadTarget = thread?.target;
+  const threadDelivery = thread?.delivery;
   const replyTo = useMemo<ReplyTarget>(
-    () => ({ actor: parent.author, excerpt: "", id: parent.id, parentKind }),
-    [parent.author, parent.id, parentKind]
+    () => ({
+      actor: parent.author,
+      excerpt: "",
+      id: parent.id,
+      parentKind,
+      ...(threadTarget === undefined || threadDelivery === undefined
+        ? {}
+        : { thread: { delivery: threadDelivery, target: threadTarget } }),
+    }),
+    [parent.author, parent.id, parentKind, threadDelivery, threadTarget]
   );
   return (
     <MentionComposer

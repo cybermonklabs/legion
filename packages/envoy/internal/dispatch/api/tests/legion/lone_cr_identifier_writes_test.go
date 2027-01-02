@@ -121,7 +121,7 @@ func TestIssueIdentifierWritesWarnOfALoneCR(t *testing.T) {
 					response := apitest.DispatchRequest(t, handler, http.MethodPatch, prefix+"/issues/"+key, map[string]any{"external_links": []map[string]string{{"url": sent}}}, "alice")
 					want := sent
 					if _, err := url.ParseRequestURI(strings.TrimSpace(sent)); err != nil {
-						apitest.ExpectRefusal(t, "the existing URL parser", response, http.StatusBadRequest, "INVALID_URL")
+						apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_URL")
 						want = before
 						if apitest.EventCount(t, database, key) != events {
 							t.Fatal("an invalid URL appended an event")
@@ -210,7 +210,7 @@ func TestIssueCreateWarnsOfLabelsOnlyWhenTheirValidationIsReached(t *testing.T) 
 					request.Header.Set("User-Agent", t.Name())
 					response := httptest.NewRecorder()
 					handler.ServeHTTP(response, request)
-					apitest.ExpectRefusal(t, row.name, response, http.StatusBadRequest, row.code)
+					apitest.RequireRefused(t, response, http.StatusBadRequest, row.code)
 					requireIdentifierWarning(t, logged, http.MethodPost+" "+prefix+"/issues", "labels", row.warn)
 				})
 			}
@@ -255,7 +255,7 @@ func TestDesignGateWarningsFollowEachValidatedEntry(t *testing.T) {
 					request.Header.Set("User-Agent", t.Name())
 					response := httptest.NewRecorder()
 					handler.ServeHTTP(response, request)
-					apitest.ExpectRefusal(t, row.name, response, http.StatusBadRequest, "INVALID_ISSUE")
+					apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_ISSUE")
 					requireIdentifierWarning(t, logged, route.method+" "+route.pattern, "artifact_id", row.warn)
 					if got := apitest.CountRows(t, database, `select count(*) from design_gates where issue = $1`, issue); got != 0 {
 						t.Errorf("refused publication stored %d gates, want none", got)
@@ -323,7 +323,7 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 								response = apitest.MultipartRequest(t, handler, path, map[string]string{"name": sent}, file, media, content, "alice")
 							}
 							if target == "agents" && !multipart {
-								apitest.ExpectRefusal(t, "an agent's JSON document", response, http.StatusBadRequest, "ARTIFACT_INPUT")
+								apitest.RequireRefused(t, response, http.StatusBadRequest, "ARTIFACT_INPUT")
 								if apitest.CountRows(t, database, `select count(*) from artifacts where session_id = $1`, owner) != 0 {
 									t.Fatal("a JSON document reached the agent conversation")
 								}
@@ -350,30 +350,30 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 					}
 				}
 			})
-			t.Run("broadcast session_ids", func(t *testing.T) {
-				for index, sent := range identifierForms("gone-session") {
-					key := uuid.NewString()
-					before := apitest.CountRows(t, database, `select count(*) from broadcasts`)
-					response := apitest.KeyedRequest(t, handler, http.MethodPost, prefix+"/broadcasts", map[string]any{"body": fmt.Sprintf("Ship it, %d.", index), "delivery": "btw", "session_ids": []string{"s1", sent}}, "alice", key)
-					if _, err := model.ParseRoute("session:" + strings.TrimSpace(sent)); err != nil {
-						apitest.ExpectRefusal(t, "the session route grammar", response, http.StatusBadRequest, "BROADCAST_INPUT")
-						if apitest.CountRows(t, database, `select count(*) from broadcasts`) != before {
-							t.Fatal("a refused broadcast was stored")
-						}
-						continue
-					}
-					id := idOf(t, apitest.WantStatus(t, "broadcast", response, http.StatusCreated))
-					testserver.AwaitBroadcastDeliveries(t, handler, id)
-					if got := stored(t, "the recovery point", `select recovery->'excluded'->0->>'session_id' from request_keys where idempotency_key = $1`, key); got != strings.TrimSpace(sent) {
-						t.Errorf("excluded session = %q, want trim of %q", got, sent)
-					}
-					if apitest.CountRows(t, database, `select count(*) from broadcasts where id = $1::uuid`, id) != 1 {
-						t.Fatal("the broadcast was not stored")
-					}
-				}
-			})
 		})
 	}
+	t.Run("broadcast session_ids", func(t *testing.T) {
+		for index, sent := range identifierForms("gone-session") {
+			key := uuid.NewString()
+			before := apitest.CountRows(t, database, `select count(*) from broadcasts`)
+			response := apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v2/broadcasts", map[string]any{"body": fmt.Sprintf("Ship it, %d.", index), "delivery": "btw", "session_ids": []string{"s1", sent}}, "alice", key)
+			if _, err := model.ParseRoute("session:" + strings.TrimSpace(sent)); err != nil {
+				apitest.RequireRefused(t, response, http.StatusBadRequest, "BROADCAST_INPUT")
+				if apitest.CountRows(t, database, `select count(*) from broadcasts`) != before {
+					t.Fatal("a refused broadcast was stored")
+				}
+				continue
+			}
+			id := idOf(t, apitest.WantStatus(t, "broadcast", response, http.StatusCreated))
+			testserver.AwaitBroadcastDeliveries(t, handler, id)
+			if got := stored(t, "the recovery point", `select recovery->'excluded'->0->>'session_id' from request_keys where idempotency_key = $1`, key); got != strings.TrimSpace(sent) {
+				t.Errorf("excluded session = %q, want trim of %q", got, sent)
+			}
+			if apitest.CountRows(t, database, `select count(*) from broadcasts where id = $1::uuid`, id) != 1 {
+				t.Fatal("the broadcast was not stored")
+			}
+		}
+	})
 	for _, field := range []string{"url", "config_fingerprint"} {
 		t.Run("deploy "+field, func(t *testing.T) {
 			for _, sent := range identifierForms("external-resource") {

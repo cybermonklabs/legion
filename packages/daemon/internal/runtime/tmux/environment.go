@@ -70,7 +70,7 @@ func CheckOperatorNames(environ []string, account paneuser.Account, paneEnv map[
 		case carried(name):
 			return fmt.Errorf("tmux runtime: provider key %s is a variable every pane already carries", name)
 		case launcherOwned[name]:
-			return fmt.Errorf("tmux runtime: provider key %s is one only a pod's launcher sets, which no pane is told", name)
+			return fmt.Errorf("tmux runtime: provider key %s is one that only a launcher sets for its agent", name)
 		case carried(name + "_FILE"):
 			return fmt.Errorf("tmux runtime: provider key %s would not reach OMP: every pane carries %s_FILE", name, name)
 		}
@@ -86,7 +86,7 @@ func CheckOperatorNames(environ []string, account paneuser.Account, paneEnv map[
 		case theRuntimeSets(name, account, broker):
 			return fmt.Errorf("tmux runtime: pane variable %s is one the runtime sets on every pane itself", name)
 		case launcherOwned[name]:
-			return fmt.Errorf("tmux runtime: pane variable %s is one only a pod's launcher sets, which no pane is told", name)
+			return fmt.Errorf("tmux runtime: pane variable %s is one that only a launcher sets for its agent", name)
 		case isIdentity:
 			return fmt.Errorf("tmux runtime: pane variable %s is part of the git identity each launch sets for its role", name)
 		case runtime.HoldsSecretValue(name):
@@ -164,7 +164,10 @@ func PaneEnvironment(environ []string, stateDir string) map[string]string {
 	return env
 }
 
-var daemonAccountNames = []string{"TMPDIR", "MAIL", "DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK"}
+var daemonAccountNames = []string{
+	"TMPDIR", "MAIL", "DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK",
+	"GOCACHE", "GOMODCACHE", "BUN_INSTALL_CACHE_DIR",
+}
 
 const xdgPrefix = "XDG_"
 

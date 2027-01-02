@@ -20,12 +20,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		VariesOnAsks: true,
 		Description: "List a project's documents, files and images, oldest first: its own and its issues' " +
 			"but the issues' specs. issue=none keeps the project's own, which no issue holds, and issue=<key> one issue's. " +
-			ArtifactRowText + " slug=<slug or file name> keeps the artifacts at that slug and the documents of that " +
+			ArtifactRowText + " A retired document is left out unless slug= names its exact slug. " +
+			"slug=<slug or file name> keeps the artifacts at that slug and the standing documents of that " +
 			"exact file name, of the owners the list holds: " +
 			"one row for an owner that holds one, or more where one document's file name is another's slug " +
-			"or documents share a file name. reference=<text> keeps standing artifacts of any kind whose id, slug or " +
-			"file name equals the text, in the same order. With issue=none, these are exactly the matching rows of the " +
-			"v1 unlinked=true list, with the same include_deleted value. A retired artifact is always left out of a " +
+			"or standing documents share a file name. reference=<text> keeps standing artifacts of any kind whose id, slug or " +
+			"file name equals the text, in the same order. With issue=none, those are the project's own alone. A retired artifact is always left out of a " +
 			"reference= result. " + ArtifactIncludeText + " A deleted document is left out; " +
 			"include_deleted=true lists it too, with its deleted_at and deleted_by and neither text nor blocks, whatever " +
 			"include= asks, beside issue= or without it, and a value other than true or false is 400 INVALID_QUERY. " +
@@ -33,12 +33,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"PROJECT_NOT_FOUND for a project that does not exist.",
 		Handler:  (&Server{Server: s}).listProjectArtifactsV2,
 		Resource: "artifacts", Kind: routing.KindCollection, Key: "{id}",
-		Query:         projectArtifactsV2Query{},
-		List:          V2ArtifactList,
-		Shape:         core.RouteShape{Status: http.StatusOK, Response: core.Page[documentkit.ArtifactV2]{}},
+		Query: projectArtifactsV2Query{},
+		List:  V2ArtifactList,
+		Shape: core.RouteShape{
+			Status: http.StatusOK, Response: core.Page[documentkit.ArtifactV2]{},
+			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: OutsideSchemaText{}}},
+		},
 		DocumentOwner: routing.DocumentOwnerProject,
 		AbsentFields:  slices.Concat(asof.DocumentFields("/items/*"), asof.BlockFields("/items/*/blocks/*")),
 		Refusals:      documentAtACutRefusals(core.ListRefusals(core.ProjectMissingRefusal, core.FormNotServedAtACutRefusal)...),
-		RefusalForm:   routing.RefusalProblem,
 	}
 })

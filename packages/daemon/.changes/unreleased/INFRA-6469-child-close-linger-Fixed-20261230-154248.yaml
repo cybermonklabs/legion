@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  A root's done close no longer sends a second issue close for a child that closed as done
+  first. Previously, when a restart left the claims of such a child queued, the root's done close
+  sent the child's issue close again, and the daemon ended those claims a second time.
+time: 2026-12-30T15:42:48Z
+custom:
+  Issue: INFRA-6469

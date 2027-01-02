@@ -1,4 +1,4 @@
-import { ListboxAction } from "@legion/design/ui";
+import { Icon, ListboxAction } from "@legion/design/ui";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -19,11 +19,10 @@ import {
   linkText,
   textMutedOnSurface,
 } from "../theme/shell-classes";
-import { ChevronIcon } from "./DisclosureToggle";
 import { FieldChoices } from "./FieldChoices";
 import { type FieldGroup, fieldValue, type MenuField } from "./field-menu";
 
-const ROW = `grid w-full grid-cols-[88px_140px_16px] items-center gap-x-2 rounded-md px-3 text-left outline-none focus-visible:ring-2 ${focusVisibleRing} ${surfaceMutedHoverBg}`;
+const ROW = `grid w-full grid-cols-[88px_140px_16px] items-center gap-x-2 rounded-md px-2 text-left outline-none focus-visible:ring-2 ${focusVisibleRing} ${surfaceMutedHoverBg}`;
 
 const OPEN_ROW = "bg-surface-muted";
 
@@ -69,6 +68,7 @@ function FieldRow({
   listId,
   onActed,
   onToggle,
+  onType,
   open,
   rowRefs,
 }: {
@@ -76,6 +76,7 @@ function FieldRow({
   readonly listId: string;
   readonly onActed: (row: HTMLElement) => void;
   readonly onToggle: () => void;
+  readonly onType: (key: string) => void;
   readonly open: boolean;
   readonly rowRefs: RefObject<Map<string, HTMLElement>>;
 }): ReactNode {
@@ -129,9 +130,17 @@ function FieldRow({
       data-field={field.id}
       onClick={onToggle}
       onKeyDown={(event) => {
-        if (event.key !== "ArrowRight" || open || inputMethodKey(event)) return;
+        if (open || inputMethodKey(event)) return;
+        if (event.key === "ArrowRight") {
+          event.preventDefault();
+          onToggle();
+          return;
+        }
+        const searchable = field.kind === "many" && field.searchLabel !== undefined;
+        const letter = event.key.length === 1 && event.key !== " ";
+        if (!searchable || !letter || event.altKey || event.ctrlKey || event.metaKey) return;
         event.preventDefault();
-        onToggle();
+        onType(event.key);
       }}
       ref={keep}
     >
@@ -139,7 +148,7 @@ function FieldRow({
         label={field.label}
         value={field.kind === "many" && shown === undefined ? field.none : shown}
       >
-        <ChevronIcon expanded={open} />
+        <Icon name={open ? "chevron-up" : "chevron-down"} />
       </Face>
     </ListboxAction>
   );
@@ -170,7 +179,7 @@ function GroupBox({
   return (
     <fieldset aria-labelledby={headingId} className={`min-w-0 ${className}`}>
       <p
-        className={`flex h-7 items-end px-3 pb-1 text-xs font-semibold ${textMutedOnSurface}`}
+        className={`flex h-7 items-end px-2 pb-1 text-xs font-semibold ${textMutedOnSurface}`}
         id={headingId}
       >
         {heading}
@@ -185,10 +194,12 @@ export function FieldMenu({ children, groups }: FieldMenuProps): ReactNode {
   const root = useRef<HTMLDivElement>(null);
   const rowRefs = useRef(new Map<string, HTMLElement>());
   const [open, setOpen] = useState<string | undefined>(undefined);
+  const [typed, setTyped] = useState<string | undefined>(undefined);
   const openNow = useRef(open);
   openNow.current = open;
   const closeField = () => {
     const was = openNow.current;
+    setTyped(undefined);
     setOpen(undefined);
     if (was !== undefined) rowRefs.current.get(was)?.focus({ preventScroll: true });
   };
@@ -280,12 +291,20 @@ export function FieldMenu({ children, groups }: FieldMenuProps): ReactNode {
                     field={field}
                     listId={listId}
                     onActed={(row) => actOn(row, false)}
-                    onToggle={() => setOpen(isOpen ? undefined : field.id)}
+                    onToggle={() => {
+                      setTyped(undefined);
+                      setOpen(isOpen ? undefined : field.id);
+                    }}
+                    onType={(key) => {
+                      if (field.kind === "many") field.onQueryChange?.(key);
+                      setTyped(key);
+                      setOpen(field.id);
+                    }}
                     open={isOpen}
                     rowRefs={rowRefs}
                   />
                   {isOpen && (field.kind === "many" || field.kind === "one") ? (
-                    <FieldChoices close={closeField} field={field} listId={listId} />
+                    <FieldChoices close={closeField} field={field} listId={listId} typed={typed} />
                   ) : null}
                 </div>
               );

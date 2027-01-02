@@ -13,40 +13,37 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const rankMoveAttempts = 3
 
 const CloseCheckAttempts = 3
 
-const closeLockRetryWindow = 2 * time.Second
-
-const closeLockRetryDelay = 100 * time.Millisecond
-
-var errCloseLocksContended = errors.New("close locks contended after sampling an exact branch")
-
 func (s *Server) WriteIssue(ctx context.Context, call core.IssueWriteCall) (IssueWriteResult, error) {
-	ctx, ended := core.MarkDependencyWrites(ctx)
+	ctx, ended := core.CountTreesOfIssue(ctx, call.Key)
 	defer ended()
 	call.FirstRead = &core.FirstIssueRead{}
-	retry := &core.CloseLockRetry{}
-	if call.Close != nil {
-		call.CloseRetry = retry
-	}
-	defer func() {
-		if retry.Stop != nil {
-			retry.Stop()
-		}
-	}()
-	for changed := 0; changed < CloseCheckAttempts && ctx.Err() == nil && (retry.Ctx == nil || retry.Ctx.Err() == nil); {
+	var noConnection time.Time
+	for changed := 0; changed < CloseCheckAttempts && ctx.Err() == nil; {
 		written, err := s.writeIssueWithRank(ctx, call)
+		waited := errors.Is(err, store.ErrAcquireWait)
 		switch {
-		case errors.Is(err, errCloseLocksContended):
-			_ = s.Clock().Sleep(retry.Ctx, closeLockRetryDelay)
+		case waited && noConnection.IsZero():
+			noConnection = s.Clock().Now()
+		case waited:
+		case errors.Is(err, core.ErrCloseBranchesOld):
 		case errors.Is(err, core.ErrStaleCloseChecks):
 			changed++
 		default:
 			return written, s.RefuseWriteConflict(ctx, err)
+		}
+		if !waited {
+			noConnection = time.Time{}
+		} else if s.Clock().Now().Sub(noConnection) >= core.CloseSampleAge {
+			break
+		} else {
+			_ = s.Clock().Sleep(ctx, core.CloseConnectionRetryDelay)
 		}
 		call.CloseRead = nil
 	}
@@ -59,7 +56,7 @@ func (s *Server) WriteIssue(ctx context.Context, call core.IssueWriteCall) (Issu
 func (s *Server) writeIssueWithRank(ctx context.Context, call core.IssueWriteCall) (IssueWriteResult, error) {
 	move := call.Fields.Rank
 	if move == nil {
-		return s.writeIssueAttemptOrDeadlockRetry(ctx, call)
+		return s.writeIssueAttempt(ctx, call)
 	}
 	TrimRankNeighbours(move)
 	if move.After != nil || move.Before != nil {
@@ -69,27 +66,13 @@ func (s *Server) writeIssueWithRank(ctx context.Context, call core.IssueWriteCal
 		}
 		call.RankVisibility = access.VisibilityArgument(viewer)
 	}
-	pool, err := s.ReadyPool()
-	if err != nil {
-		return IssueWriteResult{}, err
-	}
-	changed := 0
-	for {
-		written, err := s.writeIssueAttemptOrDeadlockRetry(ctx, call)
-		var contended *boardrank.Contended
-		switch {
-		case errors.As(err, &contended):
-			if err := boardrank.WaitKey(ctx, pool, contended); err != nil {
-				return IssueWriteResult{}, err
-			}
-		case errors.Is(err, boardrank.ErrPlanChanged):
-			if changed++; changed == rankMoveAttempts {
-				return IssueWriteResult{}, rankPlacementChanged()
-			}
-		default:
+	for range rankMoveAttempts {
+		written, err := s.writeIssueAttempt(ctx, call)
+		if !errors.Is(err, boardrank.ErrPlanChanged) {
 			return written, err
 		}
 	}
+	return IssueWriteResult{}, rankPlacementChanged()
 }
 
 func TrimRankNeighbours(move *core.RankInput) {

@@ -49,7 +49,7 @@ func (s *Server) keepDecisionFrom(w http.ResponseWriter, r *http.Request, actor 
 		core.SuccessorValue(r, "key", *document.IssueKey)
 	}
 	blockID := r.PathValue("block_id")
-	decision, err := issuekit.Of(s.Server).KeptDecision(r.Context(), actor, document, blockID)
+	decision, err := issuekit.Of(s.Server).KeptDecision(r.Context(), s.Deps.Store.Pool, actor, document, blockID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -59,7 +59,7 @@ func (s *Server) keepDecisionFrom(w http.ResponseWriter, r *http.Request, actor 
 			"the decision changed since it was read; read it again and keep what it says now")
 		return
 	}
-	keep, err := issuekit.Of(s.Server).WriteDecisionKeep(r.Context(), actor, document, decision)
+	keep, err := issuekit.Of(s.Server).WriteDecisionKeep(r.Context(), actor, document, decision, true)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

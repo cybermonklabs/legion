@@ -35,7 +35,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: projectV2{}},
 		Scope: routing.ScopeDeployment,
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ProjectInputRefusal, defaultAssigneeRefusal,
-			core.ValuePastBoundRefusal, projectKeyHeldRefusal, keptProjectUnseenRefusal},
-		RefusalForm: routing.RefusalProblem,
+			core.ValuePastBoundRefusal, projectKeyHeldRefusal, core.ProjectMissingRefusal},
 	}
 })

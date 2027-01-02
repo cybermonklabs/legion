@@ -5,7 +5,7 @@ import { holdingSurely } from "./dropped";
 import { elsewhereFaults, sentElsewhere } from "./elsewhere";
 import { endingFaults } from "./ending";
 import { isLastTry } from "./ending-owed";
-import { type Asked, type Facts, UNANSWERED_MS, UNREAD } from "./facts";
+import { type Asked, type Facts, UNREAD, unansweredMs } from "./facts";
 import { isForFull } from "./full-page";
 import { gapName } from "./host";
 import type { Seen } from "./judge";
@@ -18,7 +18,7 @@ import { readSent } from "./read-sent";
 import { readingOf } from "./reading";
 import { pauseOf, receiptSent } from "./receipts";
 import { refuseFaults } from "./refuse-sent";
-import { restoredTopics } from "./restoration";
+import { isWordUnsaved, restoredTopics } from "./restoration";
 import { begins } from "./standstill";
 import { callKey, type SessionRequest } from "./types";
 import { surelyWaits, waitsOfCall, waitUntil } from "./waits";
@@ -56,7 +56,7 @@ export function sentFacts(
       ([id, one]) =>
         one.link === facts.link &&
         one.request.verb === verb &&
-        now - one.at < UNANSWERED_MS &&
+        now - one.at < unansweredMs(verb) &&
         !(
           one.id === UNREAD &&
           (verb === "list" ||
@@ -91,6 +91,8 @@ export function sentFacts(
       faults.push(...confirmingFaults(facts, list, now));
       if (list.start && facts.listObservations.some((one) => restoredTopics(one).length > 0))
         faults.push("follows: a restored topic's notice is not saved before the sign-in");
+      if (facts.listObservations.some(isWordUnsaved))
+        faults.push("follows: a list goes out before the host has saved that the service knew one");
       if (facts.storedList === undefined && !list.start) fail("no_start");
       if (list.new_session && facts.storedList !== undefined) fail("new_session");
       if (
@@ -211,7 +213,7 @@ export function sentFacts(
     last?.text === text &&
     last.causes === facts.causes &&
     last.progress === facts.progress &&
-    now - last.at < UNANSWERED_MS &&
+    now - last.at < unansweredMs(key) &&
     !((verb === "receipt" || verb === "refuse") && isLastTry(facts, key, now))
   )
     faults.push(`6: the same ${verb} goes again without a pause, a step forward or a cause`);

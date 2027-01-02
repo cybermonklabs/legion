@@ -81,6 +81,18 @@ func awaitSessionConsumerStored(t *testing.T, conn *natsgo.Conn, sessionID strin
 	testnats.AwaitConsumerStored(t, conn, bus.Stream, fixedConsumerName(t, sessionID))
 }
 
+func deleteStoredConsumer(t *testing.T, conn *natsgo.Conn, name string) error {
+	t.Helper()
+	if err := testnats.ConsumerStored(t, conn, bus.Stream, name); err != nil {
+		return err
+	}
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		return err
+	}
+	return js.DeleteConsumer(bus.Stream, name)
+}
+
 func fixedConsumerName(t *testing.T, sessionID string) string {
 	t.Helper()
 	name, ok := bus.SessionConsumerName(sessionID)

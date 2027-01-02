@@ -1744,16 +1744,21 @@ func TestEnqueueNotifiesOnlyWhenItWritesARow(t *testing.T) {
 		return notification.Payload
 	}
 
-	mustExec(t, database.Pool, `select embeddings_enqueue('issue', 'NOTE-1', $1)`, "First text")
+	write := func(text string) {
+		t.Helper()
+		mustExec(t, database.Pool, `select embedding_windows_enqueue('document_block', 'notified',
+			jsonb_build_array(jsonb_build_object('suffix', 'b1', 'text', $1::text, 'covers', jsonb_build_array('b1'))))`, text)
+	}
+	write("First text")
 	if payload := nextPayload(); payload != "" {
 		t.Errorf("the first write's notification carries %q, want the enqueue's own empty payload", payload)
 	}
-	mustExec(t, database.Pool, `select embeddings_enqueue('issue', 'NOTE-1', $1)`, "First text")
+	write("First text")
 	mustExec(t, database.Pool, `select pg_notify($1, 'marker')`, WakeChannel)
 	if payload := nextPayload(); payload != "marker" {
 		t.Errorf("the notification read after the repeat write carries %q, want the test's marker: a write of the text the row already holds writes no row and announces nothing", payload)
 	}
-	mustExec(t, database.Pool, `select embeddings_enqueue('issue', 'NOTE-1', $1)`, "Changed text")
+	write("Changed text")
 	if payload := nextPayload(); payload != "" {
 		t.Errorf("the changed text's notification carries %q, want the enqueue's own empty payload", payload)
 	}

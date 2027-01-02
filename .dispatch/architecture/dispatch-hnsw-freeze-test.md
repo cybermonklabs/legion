@@ -8,6 +8,7 @@ depends_on:
   dispatch-pmdoc: build
   dispatch-refs: build
   dispatch-store: build
+  dispatch-upkeep: build
   envoy: build
 paths:
   - packages/envoy/internal/dispatch/hnswfreeze/freezetest

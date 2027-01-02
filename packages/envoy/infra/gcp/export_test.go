@@ -76,7 +76,7 @@ type ClusteredNatsHubSettings struct {
 	ClientNamespaces                            []string
 	MonitorNamespaces                           []string
 	MetricsNamespaces                           []string
-	AuthConf                                    string
+	AuthConf, RecoveryConfTemplate              string
 	PodAnnotations                              map[string]string
 	PodSelector                                 map[string]string
 	Tailnet                                     *ClusteredHubTailnetSettings
@@ -113,9 +113,10 @@ func ResolveClusteredNatsHub(args *ClusteredNatsHubArgs) (ClusteredNatsHubSettin
 		NatsCPU: s.size.natsCPU, NatsMemory: s.size.natsMemory,
 		StorageClassName: s.storageClassName, PriorityClassName: s.priorityClassName,
 		ClientNamespaces: s.clientNamespaces, MonitorNamespaces: s.monitorNamespaces, MetricsNamespaces: s.metricsNamespaces,
-		AuthConf:       s.authConf,
-		PodAnnotations: s.podAnnotations,
-		PodSelector:    clusteredHubSelector(s.name),
+		AuthConf:             s.authConf,
+		RecoveryConfTemplate: s.recoveryConfTemplate,
+		PodAnnotations:       s.podAnnotations,
+		PodSelector:          clusteredHubSelector(s.name),
 	}
 	if t := s.tailnet; t != nil {
 		settings.Tailnet = &ClusteredHubTailnetSettings{
@@ -157,6 +158,8 @@ func ClusteredHubListenerNamed(args *ClusteredNatsHubArgs, path string) (env []s
 }
 
 var RefuseClusteredHubSecret = refuseClusteredHubSecret
+
+const ClusteredHubStartScript = clusteredHubStartScript
 
 var ProtectClusteredHubStatefulSet = protectClusteredHubStatefulSet
 
@@ -298,14 +301,20 @@ func ResolveEventStore(args *EventStoreArgs) error {
 	return err
 }
 
-// ClusteredHubChartTransform is the transform of a hub without accounts.
-func ClusteredHubChartTransform(release string) pulumi.ResourceTransform {
-	return clusteredHubChartTransform(clusteredHubSettings{name: release})
+func ResolveFanout(args *FanoutArgs) error {
+	_, err := newFanoutSettings(args)
+	return err
 }
 
-// ClusteredHubChartTransformWithFile is the transform of a hub with accounts whose file is authConf.
+// ClusteredHubChartTransform is the transform of a hub without accounts in the namespace envoy.
+func ClusteredHubChartTransform(release string) pulumi.ResourceTransform {
+	return clusteredHubChartTransform(clusteredHubSettings{name: release, namespace: "envoy"})
+}
+
+// ClusteredHubChartTransformWithFile is the transform of a hub with accounts in the namespace envoy whose
+// file is authConf.
 func ClusteredHubChartTransformWithFile(release, authConf string) pulumi.ResourceTransform {
-	return clusteredHubChartTransform(clusteredHubSettings{name: release, fileConfigMap: release + "-config-example", authConf: authConf})
+	return clusteredHubChartTransform(clusteredHubSettings{name: release, namespace: "envoy", fileConfigMap: release + "-config-example", authConf: authConf})
 }
 
 // ClusteredHubChartTransformOf is the transform of the hub that args describe.

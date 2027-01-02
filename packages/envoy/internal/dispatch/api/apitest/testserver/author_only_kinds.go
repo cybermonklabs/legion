@@ -4,6 +4,8 @@ package testserver
 
 import (
 	"context"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,8 +13,26 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// InAProcessWhoseGateKeeps runs the calling test again, in a child process whose reads keep the
+// visibility test of kinds (refs.GateKeepsKindsEnvForTest), and reports whether this process is that
+// child. A test that reserves a node of a kind that no server takes needs it, because the reads of
+// every other process leave the test of such a kind out.
+func InAProcessWhoseGateKeeps(t *testing.T, guard time.Duration, kinds ...string) bool {
+	t.Helper()
+	if os.Getenv(refs.GateKeepsKindsEnvForTest) != "" {
+		return true
+	}
+	stdout, stderr, err := testwait.RunChild(t, os.Args[0], guard, "^"+t.Name()+"$", refs.GateKeepsKindsEnvForTest+"="+strings.Join(kinds, " "))
+	if err != nil {
+		t.Fatalf("%s in a process whose gate keeps %q: %v\nstdout:\n%s\nstderr:\n%s", t.Name(), kinds, err, stdout, stderr)
+	}
+	return false
+}
 
 func SeedAuthorOnlyComment(t *testing.T, database *store.Store, issue string, author model.Actor, body string) string {
 	t.Helper()
@@ -28,7 +48,7 @@ func SeedAuthorOnlyComment(t *testing.T, database *store.Store, issue string, au
 	}
 	defer tx.Rollback(ctx)
 	if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
-		Kind: graphstore.KindComment, ID: id, Supertag: graphstore.KindComment, State: graphstore.StateLive,
+		Type: graphstore.TypeComment, ID: id, State: graphstore.StateLive,
 		MadeAt: at, MadeBy: author, SourceEvent: graphstore.NoEvent,
 	}); err != nil {
 		t.Fatalf("seed the comment's node: %v", err)

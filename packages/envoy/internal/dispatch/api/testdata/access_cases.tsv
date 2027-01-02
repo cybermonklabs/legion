@@ -36,7 +36,7 @@ case	request	reader	verdict	slice
 5	GET /api/v1/inbox (an open ask on the private project's document)	bob	hidden	#11411
 5	GET /api/v1/agents/{session_id}/answers	bob	hidden	INFRA-1159
 5	GET /api/v2/projects/{key}/asks/waiting-count	bob	hidden	E1
-10	POST /api/v1/issues/{key}/asks (asked of a person who does not read the project)	alice	leaks	5
+10	POST /api/v1/issues/{key}/asks (asked of a person who does not read the project)	alice	hidden	5
 6	GET /api/v1/me/replies	bob	hidden	#11411
 6	GET /api/v1/me/replies (a thread on the private project's document)	bob	hidden	#11411
 6	GET /api/v2/me/threads	bob	hidden	#11411

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/labelfold"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -43,14 +44,22 @@ func Page(r *http.Request) (limit, offset int, err error) {
 type Filters struct {
 	projects     []string
 	root         string
+	labels       labelfold.Picks
 	throughToken *bool
 	tokenName    string
 
 	since, until, before *time.Time
 }
 
-// NamesRoot reports whether the filters keep only what stands under one issue.
-func (filters Filters) NamesRoot() bool { return filters.root != "" }
+// ByIssue reports whether the filters keep only what stands on some issues: those under one issue,
+// or those that carry every picked label. PostgreSQL cannot estimate how many rows that keeps.
+func (filters Filters) ByIssue() bool { return filters.root != "" || filters.labels.Picked() }
+
+// WithLabels keeps only what stands on an issue that carries every picked label.
+func (filters Filters) WithLabels(picks labelfold.Picks) Filters {
+	filters.labels = picks
+	return filters
+}
 
 // V2Query names a page of a person's own history on /api/v2, and the filters that narrow it.
 type V2Query struct {
@@ -162,6 +171,11 @@ func (filters Filters) Where(args *[]any, columns Columns, under func(root strin
 	}
 	if filters.root != "" {
 		predicates = append(predicates, columns.Issue+" in "+under(bind(filters.root)))
+	}
+	if filters.labels.Picked() {
+		keys, from, to := bind(filters.labels.Keys), bind(filters.labels.From), bind(filters.labels.To)
+		predicates = append(predicates, "exists (select 1 from issues i where i.key = "+columns.Issue+" and "+
+			labelfold.CarriesEvery("i.labels", keys+"::text[]", from+"::text", to+"::text")+")")
 	}
 	if filters.throughToken != nil {
 		acted := columns.ActRecorded

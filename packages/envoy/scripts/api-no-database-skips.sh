@@ -13,11 +13,11 @@ table="${TEST_SRCDIR:?Bazel sets TEST_SRCDIR}/_main/packages/envoy/scripts/datab
 label=${TEST_TARGET:?Bazel sets TEST_TARGET to the label it tests}
 label=${label#@@}
 label=${label#@}
-if [[ ! $label =~ ^//packages/envoy/(internal/dispatch/api/tests/[^/:]+): ]]; then
+if [[ ! $label =~ ^//(packages/envoy/internal/dispatch|dispatch/internal)/(api/tests/[^/:]+): ]]; then
   echo "api-no-database-skips: $label is not a target of an API test package, //packages/envoy/internal/dispatch/api/tests/<subject>" >&2
   exit 2
 fi
-package="github.com/sjawhar/envoy/${BASH_REMATCH[1]}"
+package="github.com/sjawhar/envoy/internal/dispatch/${BASH_REMATCH[2]}"
 
 python3 - "$table" "$report" "$package" "$@" <<'PY'
 import json

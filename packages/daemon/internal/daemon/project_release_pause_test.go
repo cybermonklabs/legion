@@ -232,10 +232,10 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 	released := rig.roleStates()
 	t.Logf("%s: legion project release exited %d; release %d finished at %s; each role's state: %v", check, ran.code, finished.ID,
 		finished.FinishedAt.UTC().Format(time.RFC3339), released)
-	idleRigEventually(t, "the finish starting again each claim the release stopped", func() bool {
+	idleRigEventually(t, "each claim the release stopped running again", func() bool {
 		states := rig.roleStates()
 		for token := range released {
-			if states[token] == string(api.ClaimQueued) {
+			if !idleRigRunningWord(strings.Split(states[token], ":")[0]) {
 				return false
 			}
 		}

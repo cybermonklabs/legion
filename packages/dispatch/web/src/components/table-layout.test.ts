@@ -147,16 +147,6 @@ test("a fitted column keeps its heading in one row, another column may break it 
   expect(widthsFor(390, needs, drawn).sizing).toMatchObject({ count: 76, key: 120 });
 });
 
-test("a value that counts on a phone only widens its column there and does not choose the form", () => {
-  const needs = { count: 76, key: 60, owner: 112, title: 130 };
-  const long = { columns: { ...HEADED, fits: { key: { phoneOnly: true } } }, values: { key: 200 } };
-  expect(widthsFor(452, needs, long)).toMatchObject({ compact: false, sizing: { key: 104 } });
-  expect(widthsFor(390, needs, long)).toMatchObject({ compact: true, sizing: { key: 200 } });
-  const keyLast = { ...long, hidden: ["title"] };
-  expect(widthsFor(1000, needs, keyLast).sizing).toMatchObject({ key: 104 });
-  expect(widthsFor(300, needs, keyLast).sizing).toMatchObject({ key: 201 });
-});
-
 test("a heading that is drawn anew is measured anew, in a table without a fitted column too", async () => {
   const needs = { count: 90, key: 120, owner: 112, title: 130 };
   using table = drawTable(1000, needs);

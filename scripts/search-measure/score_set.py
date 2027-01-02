@@ -44,6 +44,7 @@ from quality_score import (MEASURES, TOP, ScoreRefused, UngradedItems, bootstrap
                            public_failed_counts, query_half_summary, score_runs, tuning_ids_text, validate_run_queries)
 from quality_set import (CLASSES, HALF_CHOICES, REFERENCE_SET_ISSUE, Diagnostic, PrivateArgumentParser, SetRefused,
                          diagnostic_id, format_diagnostic, item_key, read_set, select_half, with_diagnostics)
+from quality_times import print_summary, read_times, run_faults, run_paired_times
 
 
 def _answers_name(label):
@@ -482,6 +483,32 @@ def _run(args):
     else:
         run_paired_set(args.set, args.url, args.bearer_file, args.mode, args.pace, args.label, args.out, paired,
                        **options)
+
+
+def _listed(path):
+    if path is None:
+        return None
+    try:
+        return [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    except (OSError, UnicodeError):
+        raise refused("paired-times", "cannot read the file") from None
+
+
+def _paired_times(args):
+    name, _, value = args.paired_header.partition("=")
+    times = run_paired_times(args.set, args.url, args.bearer_file, PairedHeader(name, value, "on", args.out), args.out,
+                             mode=args.mode, limit=args.limit, half=args.half, set_issue=args.set_issue,
+                             query_ids=_listed(args.query_id_file), gap_s=args.gap,
+                             client_timeout_s=args.client_timeout, stop_on_failures=args.stop_on_failures,
+                             commit=args.commit)
+    print_summary(times, seed=args.seed)
+    sys.stdout.flush()
+    if faults := run_faults(times):
+        raise with_diagnostics(RunRefused("\n".join(faults)), *(Diagnostic("paired-times", fault) for fault in faults))
+
+
+def _paired_times_summary(args):
+    print_summary(read_times(args.times), seed=args.seed)
 
 
 def _outcome_inputs(args, query_set, artifacts, client, judging, baseline):
@@ -982,6 +1009,42 @@ def main(argv=None):
                      help="count on each side the queries whose search record shows this mark at work, shows it "
                           "with a fallback, or shows no sign of it; repeatable, counted in runs of MODE")
 
+    times = commands.add_parser(
+        "paired-times", private_errors=True,
+        help="time a request header: ask each search without and with it, one directly after the other, in two "
+             "rounds, and write one JSON line for each request")
+    times.add_argument("--set", required=True, type=Path)
+    times.add_argument("--url", required=True)
+    times.add_argument("--bearer-file", type=Path,
+                       help="file holding a bearer for --url; without it the run goes through dispatch proxy, "
+                            "and --url must be DISPATCH_URL")
+    times.add_argument("--set-issue", default=REFERENCE_SET_ISSUE,
+                       help="issue owning a canonical set (used for its validation)")
+    times.add_argument("--half", choices=HALF_CHOICES, default="all")
+    times.add_argument("--query-ids", type=Path, dest="query_id_file",
+                       help="file naming the queries of the set to ask, one id on each line; without it, every "
+                            "query of --half")
+    times.add_argument("--limit", type=int, default=50, help="number of results to ask for, from 1 to 50")
+    times.add_argument("--mode", choices=MODES, required=True)
+    times.add_argument("--paired-header", required=True, metavar="NAME=VALUE",
+                       help="the request header whose time is measured: the on arm sends it, the off arm does not")
+    times.add_argument("--out", required=True, type=Path, help="a new file for one JSON line for each request")
+    times.add_argument("--gap", type=float, default=6.0, metavar="SECONDS",
+                       help="start each request at least SECONDS after the answer before it, or after the client "
+                            "gave up on that answer; the client sends one request at a time")
+    times.add_argument("--client-timeout", type=float, default=60.0, metavar="SECONDS",
+                       help="give up on an answer after SECONDS and count the request as a client timeout")
+    times.add_argument("--stop-on-failures", action="store_true",
+                       help="stop at the first request after which 3 or more of the last 20 got no search answer "
+                            "with status 200")
+    times.add_argument("--commit", help="the commit that /healthz must name before the first search and after the last")
+    times.add_argument("--seed", type=int, default=7, help="seed of the bootstrap intervals of the summary")
+
+    again = commands.add_parser("paired-times-summary", private_errors=True,
+                                help="print the summary of a file that paired-times wrote")
+    again.add_argument("--times", required=True, type=Path)
+    again.add_argument("--seed", type=int, default=7)
+
     score = commands.add_parser("score", private_errors=True, help="score saved answers and compare two runs")
     score.add_argument("--set-issue", default=REFERENCE_SET_ISSUE)
     source = score.add_mutually_exclusive_group()
@@ -1082,7 +1145,8 @@ def main(argv=None):
             start_check(args.issue, args.aim)
         else:
             {"read-set": _read_set, "run": _run, "score": _score, "outcome": _outcome,
-             "production": _production}[args.command](args)
+             "production": _production, "paired-times": _paired_times,
+             "paired-times-summary": _paired_times_summary}[args.command](args)
     except Exception as error:
         if isinstance(error, OutputRefused):
             PublicOutput(lambda line: print(line, file=sys.stderr)).line(format_diagnostic(

@@ -327,12 +327,13 @@ printf '%s\n' "$1" >> "$CALLS.sleeps"
 SH
 chmod +x "$work/"{docker,gh,skopeo,sleep}
 publish_index() {
+  local archive_b=${3:-"$work/b.oci.tar"}
   env PATH="$work:$PATH" GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=example/project \
     GITHUB_SHA="$sha" REF="$image:$sha" DIGEST="$2" STATE="$1" \
     IMAGE="$image" A="$a" B="$b" MANIFEST="$manifest" CALLS="$work/index-writes" \
-    ARCHIVE_A="$work/a.oci.tar" ARCHIVE_B="$work/b.oci.tar" \
+    ARCHIVE_A="$work/a.oci.tar" ARCHIVE_B="$archive_b" \
     FLAKY="${FLAKY:-}" STUB_LINE="${STUB_LINE:-}" RELEASE_REGISTRY_RETRY_DELAY="${DELAY-0}" \
-    "$root/release-publish-index.sh" "$image" "$work/a.oci.tar" "$work/b.oci.tar"
+    "$root/release-publish-index.sh" "$image" "$work/a.oci.tar" "$archive_b"
 }
 fresh() {
   : > "$work/index-writes"
@@ -343,6 +344,17 @@ result=$(publish_index missing "$expected")
 grep -qx 'signed=false' <<< "$result"
 [ "$(<"$work/index-writes")" = index ]
 [ "$(<"$work/index-writes.legs")" = $'leg\nleg' ]
+fresh
+if result=$(publish_index missing "$expected" "$work/missing-arm64.oci.tar" 2>"$work/missing-arm64.log"); then
+  echo 'publisher accepted a missing ARM64 archive' >&2
+  exit 1
+fi
+grep -Fq 'missing-arm64.oci.tar' "$work/missing-arm64.log"
+if ! [[ -z "$result" && ! -s "$work/index-writes" && ! -s "$work/index-writes.legs" ]]; then
+  echo 'publisher wrote output or registry artifacts before detecting the missing ARM64 archive' >&2
+  exit 1
+fi
+echo 'PASS: a missing second platform archive stops before registry writes'
 : > "$work/index-writes"
 : > "$work/index-writes.legs"
 if publish_index unsigned "$expected"; then exit 1; fi

@@ -43,14 +43,14 @@ func (p *silentConnection) Probe(time.Duration) error {
 const batchRecord = "event_delivery_record("
 
 type recordPastItsTimeout struct {
-	statementTracer
+	storetest.StatementArgsRecorder
 	spared int
 }
 
 func (r *recordPastItsTimeout) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	ctx = r.statementTracer.TraceBatchStart(ctx, conn, data)
+	ctx = r.StatementArgsRecorder.TraceBatchStart(ctx, conn, data)
 	if !slices.ContainsFunc(data.Batch.QueuedQueries, func(query *pgx.QueuedQuery) bool { return strings.Contains(query.SQL, batchRecord) }) ||
-		len(r.matching(batchRecord)) <= r.spared {
+		len(r.Matching(batchRecord)) <= r.spared {
 		return ctx
 	}
 	ended, cancel := context.WithDeadline(ctx, time.Time{})
@@ -92,11 +92,11 @@ func TestABatchThatFoundNATSLostEndsTheTurnAsNATSLostWhenItsRecordFails(t *testi
 	if probes := publisher.probes.Load(); probes != 1 {
 		t.Fatalf("the batch probed its connection %d times, want once, after NATS acknowledged none of its sends", probes)
 	}
-	if records := len(tracer.matching(batchRecord)); records != 1 {
+	if records := len(tracer.Matching(batchRecord)); records != 1 {
 		t.Fatalf("the batch's record ran %d times, want once", records)
 	}
 	var recorded bool
-	if err := database.Pool.QueryRow(ctx, `select owed_seq is not null from events where id = $1`, event.ID).Scan(&recorded); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select owed_seq is not null from event_delivery where id = $1`, event.ID).Scan(&recorded); err != nil {
 		t.Fatalf("read event %d's owed_seq: %v", event.ID, err)
 	}
 	if recorded {

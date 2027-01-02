@@ -31,12 +31,11 @@ var errIntentCopyWaits = intentRetryError{text: "the comment's mention intent is
 // targets are the targets of that event's own intents - the mentions this event carries, and no
 // other of the comment, so an edit that adds one decides on that one alone - and sessionID the
 // session the copy is bound for. It reads those mentions' attempts as they stand after the
-// intent(s) on this chain have settled, a pending one that a later attempt delivered as failed
-// (intentAttemptStateSQL). It leaves out each one that waits for the later release
-// (model.MentionLeftToLaterReleaseSQL), which can still fail, and each taken attempt of a role that
-// names no session: Envoy keeps it for the role's next holder, so it reached nobody yet. Where the
-// role service keeps one for a role that sessionID holds now, and sessionID takes its mode, it returns
-// skip = true: that mention comes to sessionID (keptMentionComesTo).
+// intent(s) on this chain have settled, each in the state that intentAttemptStateSQL gives it. It
+// leaves out each taken attempt of a role that names no session: Envoy keeps it for the role's next
+// holder, so it reached nobody yet. Where the role service keeps one for a role that sessionID holds
+// now, and sessionID takes its mode, it returns skip = true: that mention comes to sessionID
+// (keptMentionComesTo).
 //   - if any attempt of one of them ended sent or queued naming sessionID, returns skip = true
 //     (the session already got the comment through the mention);
 //   - if one of them is still pending for sessionID and the relay's to send before this copy
@@ -178,9 +177,9 @@ type mentionAttempt struct {
 }
 
 // key is the key the attempt's sends go under: its intent's own, which an older build may have given
-// a later attempt without its number. The later release gives the intent of a carried message's
-// mention the message's key, under which another text may have reached the session, so that one is
-// no key of the mention.
+// a later attempt without its number. An intent of a message that an older build wrote has the
+// message's key, under which another text may have reached the session, so that one is no key of the
+// mention.
 func (a mentionAttempt) key(commentID string) string {
 	if a.dedupeID != nil && strings.HasPrefix(*a.dedupeID, commentID+":"+a.target+":") {
 		return *a.dedupeID
@@ -200,17 +199,21 @@ func (a mentionAttempt) heldKey(deps Deps, commentID, sessionID string) string {
 
 // intentAttemptStateSQL is the state a copy decision reads of the comment_deliveries row named d, and
 // atService is the parameter that says whether roles go through the role service. Through the listener a
-// pending attempt whose mention a later attempt delivered reads failed: the relay sends it no more, and
-// settles attempt 1 only once its event is published, so a copy of that event would wait for it until its
-// intent's bound. An earlier send of it may have landed, so the copy goes under its key. Through the role
-// service the later attempt can still end unread, and this one is then sent again, so it stays pending: the
-// copy does not wait for it (goesBeforeTheCopy), and does not go under its key (mayStillCome).
+// pending attempt whose mention a later attempt delivered reads failed: the relay sends it again only where the
+// later one ends unread, and an earlier send of it may have landed, so the copy goes under its key. Through the
+// role service it stays pending: the copy does not wait for it (goesBeforeTheCopy), and does not go under its key,
+// under which it could still come (mayStillCome).
 func intentAttemptStateSQL(atService string) string {
 	return `case when not ` + atService + ` and d.state = 'pending' and ` + model.MentionAttemptDeliveredLaterSQL("d") + ` then 'failed' else d.state end`
 }
 
-const attemptIntentSQL = `delivery_intents i on i.post_kind = 'comment' and i.post_id = d.comment_id
-			  and i.target = d.target and i.attempt = d.attempt`
+var attemptIntentSQL = `lateral (
+				select sent.id, sent.dedupe_id, sent.event_id, sent.state, sent.first_tried_at, sent.last_error,
+				       sent.holder_at_send, sent.holder_epoch_at_send
+				from delivery_intents sent
+				where ` + model.IntentAttemptSQL("sent", "d") + `
+				order by sent.created_at, sent.id limit 1
+			) i on true`
 
 // mentionAttempts are the attempts of comments' mentions by the comment's id, each target's newest first.
 type mentionAttempts map[string][]intentCopyAttempt
@@ -224,12 +227,10 @@ var mentionAttemptsSQL = `
 			left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
 			left join ` + attemptIntentSQL + `
 			where d.comment_id = any($1::text[]::uuid[])
-			  and not ` + model.MentionLeftToLaterReleaseSQL("d") + `
 			order by d.comment_id, d.target, d.attempt desc
 `
 
-// loadMentionAttempts reads the attempts of comments' mentions, less each one that waits for the later release
-// (model.MentionLeftToLaterReleaseSQL). lostIntents are those that the batch read as left by a stopped
+// loadMentionAttempts reads the attempts of comments' mentions. lostIntents are those that the batch read as left by a stopped
 // process. Once such an intent has an outcome, last_error says whether an earlier try may have arrived. Only
 // the role service, which atService says sends to roles, leaves such a try.
 func loadMentionAttempts(ctx context.Context, db store.Queryer, atService bool, comments, lostIntents []string) (mentionAttempts, error) {
@@ -425,8 +426,8 @@ func intentCopyTargets(sessionID string, targets []string) []string {
 // later one on this session's chain: an edit's, where the edit added the mention and a Retry put it
 // on the comment's event too.
 //
-// An attempt of a role target that does not name sessionID holds the copy of the role's holder alone
-// (mayReachSession).
+// An attempt of a role target that does not name sessionID holds the copy of the role's holder alone, or every
+// session's, where it is a Retry under way (mayReachSession).
 //
 // No copy waits for an attempt that reads abandoned (model.MentionAbandonedSQL), whoever holds its
 // role: no send is coming for it, so nothing would end the wait.
@@ -454,10 +455,10 @@ func copyWaitsForIntentAttempt(
 // holder's copy waits for one that names another session too: else the copy comes first and the mention after
 // it, or under the mention's key and in its place.
 //
-// A Retry that the intent pass sends is the exception: every session's copy waits for it, since the session that
-// it reaches can give the role up before the attempt names it (intentCopyAttempt.retryUnderWay).
+// For a Retry that the intent pass sends through the role service every session's copy waits, since the session
+// that it reaches can give the role up before the attempt names it (intentCopyAttempt.retryUnderWay).
 func mayReachSession(ctx context.Context, deps Deps, read intentCopyAttempt, sessionID string) bool {
-	if read.retryUnderWay || read.sessionID != nil && *read.sessionID == sessionID {
+	if deps.atService() && read.retryUnderWay || read.sessionID != nil && *read.sessionID == sessionID {
 		return true
 	}
 	role, ofRole := strings.CutPrefix(read.target, "role:")
@@ -530,8 +531,7 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 // decideRoleIntentCopy decides the copy of a comment that goes to role's next holder: one that a role
 // route keeps, or any that goes through the role service. holder is the session that holds role now,
 // and empty for a role that no session holds. It reads the attempts of targets, the targets of the
-// event's own intents, each in the state that intentAttemptStateSQL gives it, and leaves out each one
-// that waits for the later release (model.MentionLeftToLaterReleaseSQL):
+// event's own intents, each in the state that intentAttemptStateSQL gives it:
 //   - an attempt of a mention of role itself that is taken (sent, or kept for that role), or a taken
 //     one that names holder, delivered the comment already, so the copy is skipped;
 //   - a pending one that a send is still coming for holds the copy back (errIntentCopyWaits), since
