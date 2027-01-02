@@ -155,8 +155,7 @@ func startReleaseOneListener(t *testing.T, conn *natsgo.Conn, senders ...string)
 
 func (l *releaseOneListener) env(sender string) map[string]string {
 	return map[string]string{
-		"ENVOY_URL":           l.fronts[sender],
-		"DISPATCH_TEST_HOOKS": "1",
+		"ENVOY_URL": l.fronts[sender],
 		"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": releaseOneSweep.String(),
 	}
 }
