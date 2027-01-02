@@ -1,5 +1,5 @@
-import type { ScopeTable } from "./keymap-entry";
 import { OPTION_KEYS } from "./keymap-catalogue-list";
+import type { ScopeTable } from "./keymap-entry";
 
 const pick = (place: number) =>
   ({ label: `Pick option ${place}`, keys: [], palette: true, surface: "ask" }) as const;

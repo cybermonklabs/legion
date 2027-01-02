@@ -1,5 +1,5 @@
-import type { ScopeTable } from "./keymap-entry";
 import { listPaneActions } from "./keymap-catalogue-list";
+import type { ScopeTable } from "./keymap-entry";
 
 export const THREADS_ACTIONS = {
   ...listPaneActions("threads", {
