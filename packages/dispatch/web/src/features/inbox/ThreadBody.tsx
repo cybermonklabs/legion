@@ -358,7 +358,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
     </>
   );
   const turnRef = useRef<HTMLDivElement>(null);
-  const edited = read && turn.kind === "comment" ? turn : undefined;
+  const edited = read ? turn : undefined;
   const edit = useTurnEdit(edited, turnRef);
   const shownWords =
     edit.shown === "editor" && edited !== undefined ? (
