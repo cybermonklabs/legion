@@ -1715,12 +1715,10 @@ func (q *taskIssueQueue) recoverVerifiedCloseBeforeTaskStop(ctx context.Context,
 		recovered, unsettled = intake.ReadTaskReopenProgress(ctx, events, issue.Key, fact.Seq, through, *fact.VerifiedCloseAt)
 	}
 	if unread != nil {
-		if intake.TaskLogUnanswered(unread) || ctx.Err() != nil {
-			return nil, unread
-		}
-		if !snapshot.Open {
+		if !snapshot.Open && !dispatch.Unreachable(unread) && ctx.Err() == nil {
 			return nil, fmt.Errorf("%w: %w", intake.ErrTaskLogUnusable, unread)
 		}
+		return nil, unread
 	}
 	if _, err := q.work.taskRootIssueAt(ctx, snapshot.Issue, snapshot.Project, snapshot.Status, snapshot.Revision); err != nil {
 		return nil, err
@@ -2157,7 +2155,7 @@ func lastGap(ctx context.Context, read eventPageRead, key string, after, through
 		start := after
 		page, err := read(ctx, key, after)
 		if err != nil {
-			if intake.TaskLogUnanswered(err) || ctx.Err() != nil {
+			if dispatch.Unreachable(err) || ctx.Err() != nil {
 				return 0, false, err
 			}
 			return 0, false, nil

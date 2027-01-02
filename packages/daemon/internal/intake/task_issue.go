@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -1599,14 +1598,6 @@ var ErrTaskLogUnusable = errors.New("the issue's Dispatch event log cannot be us
 
 func taskLogUnusable(err error) error { return fmt.Errorf("%w: %w", ErrTaskLogUnusable, err) }
 
-// TaskLogUnanswered reports a failed read of an issue's event log that Dispatch may answer later. A Dispatch that
-// forbids the log has answered: whoever reads the issue itself must go on without its log.
-func TaskLogUnanswered(err error) bool {
-	var refusal *dispatch.Error
-	forbidden := errors.As(err, &refusal) && refusal.Status == http.StatusForbidden
-	return dispatch.Unreachable(err) && !forbidden
-}
-
 func ReadNewestStatusChangeThrough(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (*StatusChangeTo, error) {
 	var events []json.RawMessage
 	if err := walkTaskIssueRawRange(ctx, read, issue, after, through, func(raw json.RawMessage, _ dispatchEvent) error {
@@ -1677,7 +1668,7 @@ func walkTaskIssueRawRange(ctx context.Context, read func(context.Context, strin
 		start := after
 		page, err := read(ctx, issue, after)
 		if err != nil {
-			if TaskLogUnanswered(err) || ctx.Err() != nil {
+			if dispatch.Unreachable(err) || ctx.Err() != nil {
 				return err
 			}
 			return taskLogUnusable(err)
