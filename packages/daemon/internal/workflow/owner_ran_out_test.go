@@ -59,12 +59,12 @@ func TestAChildsOwnerWhoseBudgetRanOutAtItsAcceptanceTellsTheArchitectAboveItDoe
 		{
 			name: "its launch failures ran out", reason: "launch failures ran out: a provider error that cannot clear ended the architect's turn", starts: 0,
 			want: "LEGION-209's own architect failed at its acceptance, which only it is told, and the failure ran out its failure budget, " +
-				"so the daemon does not start it again; its notices come to you. Ask a person whether to retry it or to park LEGION-209",
+				"so the daemon does not start it again; its notices come to you. Ask a person whether to retry it or to move LEGION-209 to the backlog or the icebox",
 		},
 		{
 			name: "control: a cause no failure budget counts", reason: "a provider error that cannot clear ended the architect's turn", starts: 1,
 			want: "LEGION-209's own architect failed at its acceptance, which only it is told: the daemon starts it again now, and its notices come to you until it runs again. " +
-				"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park LEGION-209",
+				"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to move LEGION-209 to the backlog or the icebox",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

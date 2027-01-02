@@ -548,18 +548,18 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 	if err != nil {
 		return intake.Result{}, err
 	}
-	var parked bool
+	var rootInBacklogOrIcebox bool
 	if len(gates) != 0 && fact.Kind == intake.DispatchArtifactApproved {
 		root, err := treeRootOf(ctx, tx, e.store, fact.Key)
 		if err != nil {
 			return intake.Result{}, err
 		}
-		parked = root != nil && dispatch.Parked(root.Status)
+		rootInBacklogOrIcebox = root != nil && dispatch.Parked(root.Status)
 	}
 	for _, gate := range gates {
 		carried := gate.Issue != fact.Key
-		if parked && !carried {
-			if err := e.recordParkedApproval(ctx, tx, gate, fact); err != nil {
+		if rootInBacklogOrIcebox && !carried {
+			if err := e.recordBacklogOrIceboxApproval(ctx, tx, gate, fact); err != nil {
 				return intake.Result{}, err
 			}
 			continue
@@ -574,7 +574,7 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 	return intake.Result{}, nil
 }
 
-func (e *Engine) recordParkedApproval(ctx context.Context, tx pgx.Tx, gate record.DesignGate, fact intake.DispatchArtifact) error {
+func (e *Engine) recordBacklogOrIceboxApproval(ctx context.Context, tx pgx.Tx, gate record.DesignGate, fact intake.DispatchArtifact) error {
 	if ungated, stale := e.artifactIgnored(gate, fact); ungated || stale {
 		return nil
 	}

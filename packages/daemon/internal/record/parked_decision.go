@@ -49,7 +49,7 @@ func RelaysAskAnswer(kind string) bool { return kind == AskQuestion }
 // RelayParkedDecision keeps a person's decision on issue for the next start of its tree. A person's answer on
 // the root itself while it waits in backlog or icebox is not kept: Dispatch keeps it for the root's next
 // architect, which reads it there, and the daemon copies nothing (INFRA-9487 R7). A decision on another issue
-// of the parked tree is kept.
+// of the tree is kept.
 func RelayParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue string, root Issue, nobodyHears bool,
 	decision ParkedDecision, steps []DesignStep) (RelayOutcome, error) {
 	outcome, err := RelayDecisionOutcome(ctx, tx, store, root, nobodyHears, decision.Actor, steps)

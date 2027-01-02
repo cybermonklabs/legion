@@ -26,66 +26,66 @@ import (
 
 func TestBacklogTreeAnswerStaysInDispatchUntilThePersonRestarts(t *testing.T) {
 	t.Parallel()
-	checkParkedDecisionInDispatch(t, "backlog", parkedTreeAnswer)
+	checkBacklogOrIceboxDecisionInDispatch(t, "backlog", backlogOrIceboxTreeAnswer)
 }
 
 func TestBacklogPrimaryApprovalStaysInDispatchUntilThePersonRestarts(t *testing.T) {
 	t.Parallel()
-	checkParkedDecisionInDispatch(t, "backlog", parkedPrimaryApproval)
+	checkBacklogOrIceboxDecisionInDispatch(t, "backlog", backlogOrIceboxPrimaryApproval)
 }
 
 func TestIceboxAnswerStaysInDispatchUntilThePersonRestarts(t *testing.T) {
 	t.Parallel()
-	checkParkedDecisionInDispatch(t, "icebox", parkedRootAnswer)
+	checkBacklogOrIceboxDecisionInDispatch(t, "icebox", backlogOrIceboxRootAnswer)
 }
 
 func TestBacklogAnswerStaysInDispatchUntilThePersonRestarts(t *testing.T) {
 	t.Parallel()
-	checkParkedDecisionInDispatch(t, "backlog", parkedRootAnswer)
+	checkBacklogOrIceboxDecisionInDispatch(t, "backlog", backlogOrIceboxRootAnswer)
 }
 
 func TestIceboxTreeAnswerStaysInDispatchUntilThePersonRestarts(t *testing.T) {
 	t.Parallel()
-	checkParkedDecisionInDispatch(t, "icebox", parkedTreeAnswer)
+	checkBacklogOrIceboxDecisionInDispatch(t, "icebox", backlogOrIceboxTreeAnswer)
 }
 
 func TestIceboxPrimaryApprovalStaysInDispatchUntilThePersonRestarts(t *testing.T) {
 	t.Parallel()
-	checkParkedDecisionInDispatch(t, "icebox", parkedPrimaryApproval)
+	checkBacklogOrIceboxDecisionInDispatch(t, "icebox", backlogOrIceboxPrimaryApproval)
 }
 
-type parkedDecisionKind string
+type backlogOrIceboxDecisionKind string
 
 const (
-	parkedRootAnswer      parkedDecisionKind = "root-answer"
-	parkedTreeAnswer      parkedDecisionKind = "tree-answer"
-	parkedPrimaryApproval parkedDecisionKind = "primary-approval"
+	backlogOrIceboxRootAnswer      backlogOrIceboxDecisionKind = "root-answer"
+	backlogOrIceboxTreeAnswer      backlogOrIceboxDecisionKind = "tree-answer"
+	backlogOrIceboxPrimaryApproval backlogOrIceboxDecisionKind = "primary-approval"
 )
 
-const parkedAnswerText = "Start with the north rows."
+const backlogOrIceboxAnswerText = "Start with the north rows."
 
 // keptReadInstruction ends the sentence with which a re-admitted root's first task names the decisions
 // that the daemon kept for its tree while nobody in the tree could hear them.
 const keptReadInstruction = "Read each before you continue."
 
-// parkedReadInstruction ends the first task of every re-admitted root: a person's answer on the parked
-// root itself stays in Dispatch, and the daemon keeps no copy of it.
-const parkedReadInstruction = "Read the tree's questions, answers and approvals in Dispatch before continuing."
+// readmittedReadInstruction ends the first task of every re-admitted root: a person's answer on the root
+// itself while it is in backlog or icebox stays in Dispatch, and the daemon keeps no copy of it.
+const readmittedReadInstruction = "Read the tree's questions, answers and approvals in Dispatch before continuing."
 
-type parkedDecisionCase struct {
+type backlogOrIceboxDecisionCase struct {
 	r               *personHandoverRig
 	listener        *controllerRoleListener
 	root, owner     scratchIssue
 	status          string
-	kind            parkedDecisionKind
+	kind            backlogOrIceboxDecisionKind
 	architect       claim.Token
 	askID           string
 	approvalVersion int
 }
 
-func checkParkedDecisionInDispatch(t *testing.T, status string, kind parkedDecisionKind) {
+func checkBacklogOrIceboxDecisionInDispatch(t *testing.T, status string, kind backlogOrIceboxDecisionKind) {
 	t.Helper()
-	p := newParkedDecisionCase(t, status, kind)
+	p := newBacklogOrIceboxDecisionCase(t, status, kind)
 	p.save()
 	p.restart(func() int { return p.r.launches(string(p.architect)) }, func() storedTask {
 		return p.r.launchedArchitect(p.root.Key)
@@ -94,7 +94,7 @@ func checkParkedDecisionInDispatch(t *testing.T, status string, kind parkedDecis
 	p.checkCopies()
 }
 
-func newParkedDecisionCase(t *testing.T, status string, kind parkedDecisionKind) *parkedDecisionCase {
+func newBacklogOrIceboxDecisionCase(t *testing.T, status string, kind backlogOrIceboxDecisionKind) *backlogOrIceboxDecisionCase {
 	t.Helper()
 	r := newPersonHandoverRig(t, 1)
 	listener := newControllerRoleListener()
@@ -108,7 +108,7 @@ func newParkedDecisionCase(t *testing.T, status string, kind parkedDecisionKind)
 	root = r.setStatus(root.Key, status)
 	root = r.addLabel(root.Key, asPerson, "legion")
 	owner := root
-	if kind == parkedTreeAnswer {
+	if kind == backlogOrIceboxTreeAnswer {
 		owner = r.create(asPerson, "Check the north rows", map[string]any{"parent": root.Key})
 		owner = r.setStatus(owner.Key, "backlog")
 	}
@@ -118,25 +118,25 @@ func newParkedDecisionCase(t *testing.T, status string, kind parkedDecisionKind)
 	}
 	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range issues {
-			if _, err := seedIssueAt(ctx, tx, record.NewStore(), parkedAnswerIssue(r, root, issue), phase.Done); err != nil {
+			if _, err := seedIssueAt(ctx, tx, record.NewStore(), backlogOrIceboxAnswerIssue(r, root, issue), phase.Done); err != nil {
 				return err
 			}
 		}
 		return nil
 	}); err != nil {
-		t.Fatalf("record the parked tree: %v", err)
+		t.Fatalf("record the tree of the root in %s: %v", status, err)
 	}
-	return &parkedDecisionCase{r: r, listener: listener, root: root, owner: owner, status: status,
+	return &backlogOrIceboxDecisionCase{r: r, listener: listener, root: root, owner: owner, status: status,
 		kind: kind, architect: r.architectToken(root.Key)}
 }
 
-func (p *parkedDecisionCase) save() {
+func (p *backlogOrIceboxDecisionCase) save() {
 	r := p.r
 	t := r.t
 	t.Helper()
 	r.boot()
 	var event scratchEvent
-	if p.kind == parkedPrimaryApproval {
+	if p.kind == backlogOrIceboxPrimaryApproval {
 		review := r.approve(p.root.PrimaryArtifactID)
 		if review.Version < 1 {
 			t.Fatalf("the person's primary approval has invalid version %d", review.Version)
@@ -152,13 +152,13 @@ func (p *parkedDecisionCase) save() {
 		}
 		p.askID = ask.ID
 		dispatchCallAs(t, r.baseURL, http.MethodPost, p.decisionPath()+"/answer",
-			map[string]any{"text": parkedAnswerText, "expected_edited_at": nil}, nil, asPerson)
+			map[string]any{"text": backlogOrIceboxAnswerText, "expected_edited_at": nil}, nil, asPerson)
 		event = r.newestEvent(p.owner.Key, "ask.answered", nil)
 	}
 	r.acknowledgedDecision(p.owner.Key, event)
 }
 
-func (p *parkedDecisionCase) restart(launches func() int, firstTask func() storedTask) string {
+func (p *backlogOrIceboxDecisionCase) restart(launches func() int, firstTask func() storedTask) string {
 	r, root := p.r, p.root.Key
 	t := r.t
 	t.Helper()
@@ -190,12 +190,12 @@ func (p *parkedDecisionCase) restart(launches func() int, firstTask func() store
 	return task
 }
 
-func (p *parkedDecisionCase) checkFirstTask(task string) {
+func (p *backlogOrIceboxDecisionCase) checkFirstTask(task string) {
 	t := p.r.t
 	t.Helper()
-	if !strings.Contains(task, p.root.Key) || strings.Contains(task, parkedAnswerText) || !strings.Contains(task, parkedReadInstruction) {
+	if !strings.Contains(task, p.root.Key) || strings.Contains(task, backlogOrIceboxAnswerText) || !strings.Contains(task, readmittedReadInstruction) {
 		t.Errorf("the architect's first task = %q; want it to name %s, not copy the answer's words and tell the architect %q",
-			task, p.root.Key, parkedReadInstruction)
+			task, p.root.Key, readmittedReadInstruction)
 	}
 	if !p.keeps() {
 		if strings.Contains(task, keptReadInstruction) || p.askID != "" && strings.Contains(task, p.askID) {
@@ -209,19 +209,19 @@ func (p *parkedDecisionCase) checkFirstTask(task string) {
 }
 
 // keeps says whether the daemon keeps the person's decision for the tree's next start: an answer on
-// another issue of the parked tree. An answer on the parked root, or an approval of its spec, stays in
-// Dispatch alone.
-func (p *parkedDecisionCase) keeps() bool { return p.kind == parkedTreeAnswer }
+// another issue of the tree. An answer on the root in backlog or icebox, or an approval of its spec, stays
+// in Dispatch alone.
+func (p *backlogOrIceboxDecisionCase) keeps() bool { return p.kind == backlogOrIceboxTreeAnswer }
 
 // keptRef is the reference under which the daemon keeps the person's answer for the tree's next start.
-func (p *parkedDecisionCase) keptRef() string {
+func (p *backlogOrIceboxDecisionCase) keptRef() string {
 	return "dispatch://" + p.owner.Key + "/ask/" + p.askID
 }
 
-// requireKept reads what the daemon keeps for the parked tree's next start before the person's todo: the
-// person's answer on the tree's other issue. The daemon keeps no copy of an answer on the parked root, and
-// a person's approval of the root's spec is recorded on the root's gate and changes no status.
-func (p *parkedDecisionCase) requireKept() {
+// requireKept reads what the daemon keeps for the tree's next start before the person's todo: the
+// person's answer on the tree's other issue. The daemon keeps no copy of an answer on the root in backlog
+// or icebox, and a person's approval of the root's spec is recorded on the root's gate and changes no status.
+func (p *backlogOrIceboxDecisionCase) requireKept() {
 	r, root, owner := p.r, p.root.Key, p.owner.Key
 	t := r.t
 	t.Helper()
@@ -229,7 +229,7 @@ func (p *parkedDecisionCase) requireKept() {
 	var ref string
 	if err := r.pool.QueryRow(t.Context(), `select count(*), coalesce(min(ref), '') from parked_decisions where issue in ($1, $2)`,
 		root, owner).Scan(&kept, &ref); err != nil {
-		t.Fatalf("read the daemon's parked decisions: %v", err)
+		t.Fatalf("read the decisions the daemon keeps: %v", err)
 	}
 	want, wantRef := 0, ""
 	if p.keeps() {
@@ -240,7 +240,7 @@ func (p *parkedDecisionCase) requireKept() {
 	}
 }
 
-func (p *parkedDecisionCase) checkFirstKept(kept record.KeptDecisions) {
+func (p *backlogOrIceboxDecisionCase) checkFirstKept(kept record.KeptDecisions) {
 	t := p.r.t
 	t.Helper()
 	if kept.Approved != 0 {
@@ -257,7 +257,7 @@ func (p *parkedDecisionCase) checkFirstKept(kept record.KeptDecisions) {
 	}
 }
 
-func (p *parkedDecisionCase) requireOneLaunch(count int) {
+func (p *backlogOrIceboxDecisionCase) requireOneLaunch(count int) {
 	t := p.r.t
 	t.Helper()
 	if count != 1 {
@@ -265,14 +265,14 @@ func (p *parkedDecisionCase) requireOneLaunch(count int) {
 	}
 }
 
-func (p *parkedDecisionCase) decisionPath() string {
-	if p.kind == parkedPrimaryApproval {
+func (p *backlogOrIceboxDecisionCase) decisionPath() string {
+	if p.kind == backlogOrIceboxPrimaryApproval {
 		return dispatch.ArtifactPath(p.root.PrimaryArtifactID)
 	}
 	return "/api/v1/asks/" + p.askID
 }
 
-func (p *parkedDecisionCase) requireSavedDecision() {
+func (p *backlogOrIceboxDecisionCase) requireSavedDecision() {
 	t := p.r.t
 	t.Helper()
 	status, saved := dispatchAnswerAs(t, p.r.baseURL, http.MethodGet, p.decisionPath(), nil, asPerson)
@@ -285,9 +285,9 @@ func (p *parkedDecisionCase) requireSavedDecision() {
 	t.Logf("Dispatch kept the person's decision at %s", p.decisionPath())
 }
 
-func (p *parkedDecisionCase) checkDecision(body []byte) error {
+func (p *backlogOrIceboxDecisionCase) checkDecision(body []byte) error {
 	decoder := json.NewDecoder(bytes.NewReader(body))
-	if p.kind == parkedPrimaryApproval {
+	if p.kind == backlogOrIceboxPrimaryApproval {
 		var saved struct {
 			ID       string `json:"id"`
 			IssueKey string `json:"issue_key"`
@@ -330,13 +330,13 @@ func (p *parkedDecisionCase) checkDecision(body []byte) error {
 		return fmt.Errorf("decode the saved answer: %w", err)
 	}
 	if got := saved.Ask; got.ID != p.askID || got.IssueKey != p.owner.Key || got.State != "answered" ||
-		got.Answer.Text != parkedAnswerText || got.Answer.User != "smoke" {
-		return fmt.Errorf("answer = %+v, want smoke's answer %q to %s on %s", got, parkedAnswerText, p.askID, p.owner.Key)
+		got.Answer.Text != backlogOrIceboxAnswerText || got.Answer.User != "smoke" {
+		return fmt.Errorf("answer = %+v, want smoke's answer %q to %s on %s", got, backlogOrIceboxAnswerText, p.askID, p.owner.Key)
 	}
 	return nil
 }
 
-func parkedAnswerIssue(r *personHandoverRig, root, issue scratchIssue) record.Issue {
+func backlogOrIceboxAnswerIssue(r *personHandoverRig, root, issue scratchIssue) record.Issue {
 	row := record.Issue{Key: issue.Key, Tree: root.Key, Project: r.cfg.Project, Title: issue.Key, Generation: 1,
 		Status: issue.Status, DispatchStatus: issue.Status, Rank: "U", HandedOver: true, LastDispatchSeq: issue.LastSeq,
 		Parent: issue.Parent, Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main"}
@@ -369,9 +369,9 @@ func (r *personHandoverRig) acknowledgedDecision(key string, event scratchEvent)
 	dispatchHandled(t, js, r.cfg.Project, message.Sequence)
 }
 
-// checkCopies checks that no copy of the parked decision goes to the controller or to any topic but, where
+// checkCopies checks that no copy of the person's decision goes to the controller or to any topic but, where
 // the daemon keeps the decision, the root architect's own, whose first task names the kept answer.
-func (p *parkedDecisionCase) checkCopies() {
+func (p *backlogOrIceboxDecisionCase) checkCopies() {
 	r, root, owner, ask := p.r, p.root.Key, p.owner.Key, p.askID
 	t := r.t
 	t.Helper()
@@ -381,22 +381,22 @@ func (p *parkedDecisionCase) checkCopies() {
 		t.Fatal(err)
 	}
 	if pending != 0 {
-		t.Errorf("the daemon queued %d controller copies of the parked decision on %s", pending, owner)
+		t.Errorf("the daemon queued %d controller copies of the person's decision on %s", pending, owner)
 	}
 	architect := notify.RoleTopicPrefix + string(p.architect)
 	for _, sent := range p.listener.publishes() {
 		if p.keeps() && sent.Topic == architect {
 			continue
 		}
-		if strings.Contains(sent.Message, "parked-decision") || strings.Contains(sent.Message, parkedAnswerText) ||
+		if strings.Contains(sent.Message, "parked-decision") || strings.Contains(sent.Message, backlogOrIceboxAnswerText) ||
 			(ask != "" && strings.Contains(sent.Message, ask)) {
-			t.Errorf("the listener received a copy of the parked decision: %q on %s", sent.Message, sent.Topic)
+			t.Errorf("the listener received a copy of the person's decision: %q on %s", sent.Message, sent.Topic)
 		}
 	}
 	for _, key := range []string{root, owner} {
 		for _, question := range r.asks(key) {
 			if question.ID != ask {
-				t.Errorf("Dispatch holds an extra ask on %s after the parked decision: %+v", key, question)
+				t.Errorf("Dispatch holds an extra ask on %s after the person's decision: %+v", key, question)
 			}
 		}
 		if key == owner {

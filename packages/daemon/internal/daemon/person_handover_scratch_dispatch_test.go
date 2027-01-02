@@ -1301,7 +1301,7 @@ func TestABootListingQueuesAPersonsLabelAgainstScratchDispatch(t *testing.T) {
 	t.Logf("the second boot found %s recorded and wrote nothing more", booted.Key)
 }
 
-func TestAParkedPrimaryApprovalFromThePersonsTokenDoesNotQueueAgainstScratchDispatch(t *testing.T) {
+func TestAPrimaryApprovalOfARootInBacklogFromThePersonsTokenDoesNotQueueAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	r := newPersonHandoverRig(t, 1)
 	r.boot()

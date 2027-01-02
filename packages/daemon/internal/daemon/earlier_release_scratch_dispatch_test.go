@@ -185,7 +185,7 @@ func TestAnAdmissionThatTheEarlierReleaseLandedIsTakenOnceAgainstScratchDispatch
 func TestAStatusWriteThatTheEarlierReleaseLandedHappensOnceAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	r := newEarlierRelease(t)
-	// A person's handover of a labelled triage root. A parked root's handover row, which only a person's
+	// A person's handover of a labelled triage root. The handover row of a root in backlog or icebox, which only a person's
 	// approval queued, finishes with no write, since an approval changes no status.
 	for index, tc := range []struct {
 		name, title string

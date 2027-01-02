@@ -30,7 +30,7 @@ const budgetRanOut = "deaths with work outstanding ran out"
 
 // rootStartsAgain is the sentence a worker-died of LEGION-208's architect ends with when its claim failed for a cause
 // no failure budget counts: the daemon starts the root's architect again wherever the root stands.
-const rootStartsAgain = " The daemon starts it again now. Where it fails at each start for a cause that stays, ask whether to park LEGION-208."
+const rootStartsAgain = " The daemon starts it again now. Where it fails at each start for a cause that stays, ask whether to move LEGION-208 to the backlog or the icebox."
 
 const roleLogTail = "   Compiling widgets v0.4.1 (/legion/workspaces/acme/widgets/legion-208)\n" +
 	"error: failed to write /legion/scratch/target/debug/deps/libwidgets-3f2a9c.rlib: No space left on device (os error 28)\n" +

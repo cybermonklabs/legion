@@ -846,14 +846,14 @@ func TestAMemberANonRootStopLeftAtAdmittedIsNotReenteredWhenItsDoneRootRunsAgain
 func TestAStoppedRootNeedsAnAuthorizedTodoEvenAfterSpecApproval(t *testing.T) {
 	t.Parallel()
 	rig := seedStopTree(t, nil)
-	park := func() {
+	moveToBacklog := func() {
 		current := issue(t, rig.pool, ownerRoot)
 		next := current.LastDispatchSeq + 1
-		rig.applyEvent(fmt.Sprintf("person-park-%d", next), intake.DispatchIssue{Key: ownerRoot, ResolvedRepo: current.Repo,
+		rig.applyEvent(fmt.Sprintf("person-backlog-%d", next), intake.DispatchIssue{Key: ownerRoot, ResolvedRepo: current.Repo,
 			Seq: next, Type: "issue.updated", Status: "backlog", Title: current.Title, Rank: current.Rank, HandedOver: true,
 			PersonActor: alice.ID, StatusChanged: true, TaskRootHistory: &intake.TaskRootHistoryRead{After: current.LastDispatchSeq, Through: next}})
 	}
-	park()
+	moveToBacklog()
 	inTx(t, rig.pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutGate(t.Context(), tx, record.DesignGate{Issue: ownerRoot, ArtifactID: "artifact-root", LatestVersion: 3,
 			ApprovedVersion: new(2)}); err != nil {
@@ -862,7 +862,7 @@ func TestAStoppedRootNeedsAnAuthorizedTodoEvenAfterSpecApproval(t *testing.T) {
 	})
 	before := issue(t, rig.pool, ownerRoot)
 	if !before.Lingers() || before.StoppedBy != ownerRoot || before.Status != "backlog" {
-		t.Fatalf("after the person's park: %+v; want a stopped root in backlog", before)
+		t.Fatalf("after the person's move to backlog: %+v; want a stopped root in backlog", before)
 	}
 	approval := record.EventMark{Seq: before.LastDispatchSeq + 1, At: fixedNow}
 	applyFact(t, rig.pool, rig.admission, "approved", intake.DispatchArtifact{Key: ownerRoot, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved,
@@ -880,7 +880,7 @@ func TestAStoppedRootNeedsAnAuthorizedTodoEvenAfterSpecApproval(t *testing.T) {
 		t.Fatalf("%s after a daemon todo stands at %s, generation %d, linger %v, stopped by %q; want the same stopped run",
 			ownerRoot, root.Phase, root.Generation, root.LingerUntil, root.StoppedBy)
 	}
-	park()
+	moveToBacklog()
 	inTx(t, rig.pool, func(tx pgx.Tx) {
 		if cleared, err := record.NewStore().ResumeStopped(t.Context(), tx, ownerRoot); err != nil || !slices.Equal(cleared, []string{ownerRoot}) {
 			t.Fatalf("the person's native todo cleared %v, %v; want only %s", cleared, err, ownerRoot)

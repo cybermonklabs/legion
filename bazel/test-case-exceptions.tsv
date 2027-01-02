@@ -7111,7 +7111,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestANoSourceDaemonRecordsAndAcceptsAStaleRegistrationWithoutRelaunching"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAPacedWakeLogsEachCauseOfItsWait"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAPacerLetOutNamesItsFirstJoinThroughAMark"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestAParkedAgentWithNothingPendingIsRelaunchedHoweverOftenItDiesAfterAnHourUp"]	300	["//packages/daemon/internal/supervise:supervise_test","go",["TestAParkedAgentWithNothingPendingIsRelaunchedHoweverOftenItDies"]]
 //packages/daemon/internal/supervise:supervise_test	go	["TestAParkedBroughtBackStartGoesOnForTheNewerTaskItsClaimHolds"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAParkedRelaunchRefusedAtItsTurnRecordsThatItsProcessIsGone"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAParkedStartOfWorkTheIssueLeftStartsNoProcessAtItsTurn"]	300	-
@@ -7563,6 +7562,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnExhaustedClaimWhoseSuspendFailsIsStillExhausted"]	300	["//packages/daemon/internal/supervise:supervise_test","go",["TestAFailedClaimWhoseSuspendFailsStillFails"]]
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnExitAfterTheDaemonEndedTheProcessIsAccepted"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnExpiredTokenRefusalReadsTheTokenAgainAtTheNextObservation"]	300	-
+//packages/daemon/internal/supervise:supervise_test	go	["TestAnIdleAgentWithNothingPendingIsRelaunchedHoweverOftenItDiesAfterAnHourUp"]	300	["//packages/daemon/internal/supervise:supervise_test","go",["TestAParkedAgentWithNothingPendingIsRelaunchedHoweverOftenItDies"]]
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnIdleRefusalWhoseWriteFailsDropsTheReadMark"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnIgnoredTurnOutcomeAnswersNotFailed"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnInterruptedTaskKeepsItsReadMarkUntilTheResend"]	300	-

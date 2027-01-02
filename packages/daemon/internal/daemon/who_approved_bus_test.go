@@ -116,7 +116,7 @@ func TestAPersonsApprovalIsToldFromACarryByDispatchsRecordNotItsReason(t *testin
 				key := parkedKeys[i]
 				storedAndHandled(r.approval(key, "spec-"+key, row.version, 2, busPerson).with(row.payload))
 				if r.handoverPending(key) || r.todoWrites(key) != 0 {
-					t.Fatalf("approval queued or wrote a todo for %s; want it parked", key)
+					t.Fatalf("approval queued or wrote a todo for %s; want it left in backlog", key)
 				}
 			})
 		}

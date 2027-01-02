@@ -205,7 +205,6 @@
 ["TestANoSourceDaemonRecordsAndAcceptsAStaleRegistrationWithoutRelaunching"]	300
 ["TestAPacedWakeLogsEachCauseOfItsWait"]	300
 ["TestAPacerLetOutNamesItsFirstJoinThroughAMark"]	300
-["TestAParkedAgentWithNothingPendingIsRelaunchedHoweverOftenItDiesAfterAnHourUp"]	300
 ["TestAParkedBroughtBackStartGoesOnForTheNewerTaskItsClaimHolds"]	300
 ["TestAParkedRelaunchRefusedAtItsTurnRecordsThatItsProcessIsGone"]	300
 ["TestAParkedStartOfWorkTheIssueLeftStartsNoProcessAtItsTurn"]	300
@@ -657,6 +656,7 @@
 ["TestAnExhaustedClaimWhoseSuspendFailsIsStillExhausted"]	300
 ["TestAnExitAfterTheDaemonEndedTheProcessIsAccepted"]	300
 ["TestAnExpiredTokenRefusalReadsTheTokenAgainAtTheNextObservation"]	300
+["TestAnIdleAgentWithNothingPendingIsRelaunchedHoweverOftenItDiesAfterAnHourUp"]	300
 ["TestAnIdleRefusalWhoseWriteFailsDropsTheReadMark"]	300
 ["TestAnIgnoredTurnOutcomeAnswersNotFailed"]	300
 ["TestAnInterruptedTaskKeepsItsReadMarkUntilTheResend"]	300

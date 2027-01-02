@@ -179,7 +179,7 @@ test.skipIf(fixture.skip || listener === undefined || nats === undefined)(
       );
       return storedMessage.parse(answer.json()).message;
     };
-    const parkedCopy = async () => {
+    const storedRoutineSeq = async () => {
       const message = await storedNotification({ last_by_subj: notificationSubject });
       expect(atob(message.data)).toContain(routine);
       return message.seq;
@@ -253,11 +253,11 @@ test.skipIf(fixture.skip || listener === undefined || nats === undefined)(
     expect(oldSend.status).toBe(200);
     await settled("the routine copy to receive a real NAK", refused.promise);
     expect(recipient.turns).toHaveLength(1);
-    const parked = await parkedCopy();
+    const routineSeq = await storedRoutineSeq();
     const afterRoutine = await storedWatermark();
     expect(afterRoutine, "the admitted ordinary send advances the notification watermark").toBeGreaterThan(beforeRoutine);
-    expect(parked).toBeGreaterThan(beforeRoutine);
-    expect(afterRoutine).toBeGreaterThanOrEqual(parked);
+    expect(routineSeq).toBeGreaterThan(beforeRoutine);
+    expect(afterRoutine).toBeGreaterThanOrEqual(routineSeq);
     expect(ordinaryReplies.size, "the routine copy that was sent and refused before the native task").toBe(1);
     let beforeNative = afterRoutine;
     const watermarkAfterTurnover = async () => {
@@ -287,7 +287,7 @@ test.skipIf(fixture.skip || listener === undefined || nats === undefined)(
         .map((request) => request.path)
         .filter((path) => path.startsWith("/v1/messages/"))).toEqual([TASK_SEND_PATH]);
       expect(await storedWatermark(), "old listener notification writes").toBe(before);
-      expect(await parkedCopy()).toBe(parked);
+      expect(await storedRoutineSeq()).toBe(routineSeq);
       expect(nativeUsers(await recipient.journal()).some((row) => nativeText(row).includes(work))).toBe(false);
       expect(recipient.turns.some((turn) => newestMessage(turn.request.body).includes(work))).toBe(false);
       expect(wakes).toHaveLength(0);
@@ -619,7 +619,7 @@ test.skipIf(fixture.skip || listener === undefined || nats === undefined)(
       (await recipient.nextTurn("the idle old recipient's turn for the task", readsTask)).reply([text("Task read.")]);
       await recipient.settled();
       console.log("genuine old Envoy restart", JSON.stringify({
-        oldEntry, routineModel: true, routineSequence: parked, senderStatuses: [200, 200],
+        oldEntry, routineModel: true, routineSequence: routineSeq, senderStatuses: [200, 200],
         busyReply, idleReply, taskWakes: wakes.length - wakesBeforeRestart,
       }));
       expect(await storedWatermark(), "each task to the old recipient is stored as a message").toBeGreaterThanOrEqual(originalWatermark + 2);
@@ -638,7 +638,7 @@ test.skipIf(fixture.skip || listener === undefined || nats === undefined)(
     await recipient.settled();
     await registration(false, supported.client_instance_id);
     const beforeUnsupported = await storedWatermark();
-    expect(await parkedCopy()).toBe(parked);
+    expect(await storedRoutineSeq()).toBe(routineSeq);
     const plainTask = { ...submission.body, call_id: "old-recipient-attempt", message: unsupported };
     const plain = await post(TASK_SEND_PATH, sender.sid, plainTask);
     expect(plain.status, "a recipient without native tasks gets the task as a message").toBe(200);

@@ -32,14 +32,14 @@ func TestFailedIntakeSettlesByEventOwner(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, consumer, subject, id, role, claim string
-		agent, seed, parked, retry               bool
+		agent, seed, inBacklog, retry            bool
 	}{
 		{name: "one agent", consumer: wakeConsumerName("CAPTURE"), subject: legionWakeSubject, id: "intake-agent-event",
 			role: "grader", claim: "legion-capture-capture-3-grader-2", agent: true, seed: true, retry: true},
 		{name: "one issue", consumer: dispatchConsumerName("CAPTURE"), subject: "notifications.dispatch.issue.CAPTURE-3.issue.updated",
 			id: "dispatch-15", role: "architect", seed: true, retry: true},
-		{name: "a child parked in backlog", consumer: dispatchConsumerName("CAPTURE"), subject: "notifications.dispatch.issue.CAPTURE-3.issue.updated",
-			id: "dispatch-15", role: "architect", parked: true, retry: true},
+		{name: "a child in backlog", consumer: dispatchConsumerName("CAPTURE"), subject: "notifications.dispatch.issue.CAPTURE-3.issue.updated",
+			id: "dispatch-15", role: "architect", inBacklog: true, retry: true},
 		{name: "no Legion issue", consumer: dispatchConsumerName("CAPTURE"), subject: "notifications.dispatch.issue.CAPTURE-3.issue.updated",
 			id: "dispatch-15"},
 	} {
@@ -51,12 +51,12 @@ func TestFailedIntakeSettlesByEventOwner(t *testing.T) {
 			if tc.seed {
 				seedGiveUpIssue(t, pool)
 			}
-			if tc.parked {
+			if tc.inBacklog {
 				recordCaptureIssue(t, pool, "CAPTURE-2")
 				parent := "CAPTURE-2"
 				if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 					_, err := recordtest.SeedAt(ctx, tx, record.NewStore(), record.Issue{Key: "CAPTURE-3", Parent: &parent, Tree: parent, Project: "CAPTURE",
-						Title: "a child parked in backlog", Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "V",
+						Title: "a child in backlog", Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "V",
 						Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}, phase.Done)
 					return err
 				}); err != nil {

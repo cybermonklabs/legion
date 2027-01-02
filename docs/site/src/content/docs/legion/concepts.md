@@ -437,16 +437,16 @@ another owner took. A root whose design gate the daemon records waits the same w
 wait on you is no reason for the controller to label or admit anything: a root you
 handed to Legion takes its place through the waiting line.
 
-A parked root, one in `backlog` or `icebox`, waits on nobody, and nothing you decide on its tree
-changes its status, whoever parked it. Your answer, reply or resolution on one of its asks, and
+A root in `backlog` or `icebox` waits on nobody, and nothing you decide on its tree changes its
+status, whoever moved it there. Your answer, reply or resolution on one of its asks, and
 your approval or changes request of its spec, leave its status as it is: the daemon writes no
 status for them, tells no controller, and opens no ask about a restart. The controller moves no
-parked root back to `todo` either. The daemon keeps each decision for the tree's next start. To
+root from `backlog` or `icebox` back to `todo` either. The daemon keeps each decision for the tree's next start. To
 start the work again, set the root to `todo` with its `legion` label on. It then takes its place
 in the waiting line, and the architect of its next start is told each decision the daemon kept
 for it. When the root's [design gate](#the-design-gate) holds your approval of an older version
 of the spec than its current one, the architect asks for approval of the current one. A reply an
-agent session writes on an ask of a parked tree is no decision: it stays on the ask for the person
+agent session writes on an ask of a tree whose root is in `backlog` or `icebox` is no decision: it stays on the ask for the person
 who asked, and nothing wakes.
 
 An agent failure does not park its issue. The workflow can restart the agent at its current step;
@@ -956,8 +956,8 @@ its failure notice to that architect on the root, where the notice waits while a
 architect is queued, and sends no person a Dispatch message. The next start of the architect
 launches the claim again with fresh budgets, as a start launches any failed claim: a start the
 workflow queues, a person's `legion claims retry`, the controller's retry, or a person's
-re-admission of the root after a park. Until then the claim stays failed.
-No start comes while the root is done, parked or held because its task was stopped, or while the
+re-admission of the root from `backlog` or `icebox`. Until then the claim stays failed.
+No start comes while the root is done, in `backlog` or `icebox`, or held because its task was stopped, or while the
 tree lingers; the failure notice then goes to that architect.
 A child's architect that fails holds nothing, and the architect above it takes the child's
 notices. The architect above is told of the failure while the child is in the workflow and its
@@ -966,7 +966,7 @@ waits in its acceptance for that architect, the daemon starts it again at once a
 that no budget counts, and each such start counts as one failed launch, as a root's does. A
 child's architect claim that a release before this one stored as failed with a budget spent is
 not started there again, and the architect above is told to ask a person whether to retry it or
-to park the child. Elsewhere, the daemon starts the child's architect again, with fresh budgets,
+to move the child to `backlog` or `icebox`. Elsewhere, the daemon starts the child's architect again, with fresh budgets,
 at the child's next phase start.
 [Troubleshooting](/legion/legion/troubleshooting/) shows how to see each of these.
 

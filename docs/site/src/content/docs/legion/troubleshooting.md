@@ -706,9 +706,9 @@ A failed read drops nothing: the delivery fails with `read the Dispatch event ba
 ## A parked tree did not come back after a decision
 
 A root in `backlog` or `icebox` runs again only when a person sets it to `todo` with its `legion`
-label on. No decision on its tree does that, whoever parked the root: a person's answer, reply or
+label on. No decision on its tree does that, whoever moved the root there: a person's answer, reply or
 resolution on one of its asks, and a person's approval or changes request of its spec, leave its
-status as it is, and the controller moves no parked root back to `todo`. First find whether the
+status as it is, and the controller moves no root in `backlog` or `icebox` back to `todo`. First find whether the
 daemon kept the decision for the tree's next architect. Its JSON log names the issue and the root
 on each of these lines but one, which the list says:
 
@@ -1146,12 +1146,12 @@ What brings a root's architect back depends on why its claim failed and where it
   root and waits there while a start of it is queued, and no person gets a Dispatch message. The
   next start of the architect launches the claim again with fresh budgets, as a start launches any
   failed claim: a start the workflow queues, a person's `legion claims retry --claim <token>`, the
-  controller's retry, or a person's re-admission of the root after a park (a move back to `todo`).
+  controller's retry, or a person's re-admission of the root from `backlog` or `icebox` (a move back to `todo`).
   Once the cause is fixed, retry it (`legion claims retry --claim <token>`), as
   [A tree does not move after a restart](#a-tree-does-not-move-after-a-restart) shows.
   The daemon relaunches it with fresh budgets on the session it kept, or on a new one if that
   session is gone, and the tree carries on at the generation and phase it stands at.
-  Or park the root: move it to `backlog` or `icebox`.
+  Or move the root to `backlog` or `icebox`.
 - **Its root is held because its task was stopped** (`holdReason` is `task-stopped`): nothing
   starts it again, whatever ended its claim. Retry it once the cause is fixed, as the case above
   says.
@@ -1601,7 +1601,7 @@ To cancel a task of a task-form plan when another authored task will remain, rem
 A plan with ordered steps takes no cancellations; stop its work with the move to Backlog above.
 Dispatch requires an archive for cancelled unmerged implementation.
 If the entire unfinished child is no longer needed, the current managing architect can request a reasoned cancellation in Dispatch once the child has no open children.
-A child's architect claim that a release before this one stored as failed with a budget spent is not started there again, and the architect above is told to ask a person whether to retry it or to park the child.
+A child's architect claim that a release before this one stored as failed with a budget spent is not started there again, and the architect above is told to ask a person whether to retry it or to move the child to `backlog` or `icebox`.
 When a root's architect fails at its acceptance, the daemon starts it again after a failure that no budget counts, as anywhere else, and addresses the failure notice to that architect; where its starts keep failing, the hour hold spaces them and the daemon logs one warning and messages no person, as [An agent keeps failing](#an-agent-keeps-failing) says. For a claim that a release before this one stored as failed with a budget spent, the failure queues no start and no person gets a Dispatch message; the next start of the architect launches it again ([An agent keeps failing](#an-agent-keeps-failing) names the starts).
 If the starts keep failing, read the claim's `failure` and the daemon log.
 

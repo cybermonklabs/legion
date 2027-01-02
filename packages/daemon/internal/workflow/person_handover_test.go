@@ -54,7 +54,7 @@ func lingeringRoot(status string) record.Issue {
 		Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: status, Rank: "U", HandedOver: true, LingerUntil: &until}
 }
 
-func TestAPersonsApprovalOfARecordedParkedRootsSpecOpensItsGateWithoutQueuingIt(t *testing.T) {
+func TestAPersonsApprovalOfTheSpecOfARecordedRootInBacklogOrIceboxOpensItsGateWithoutQueuingIt(t *testing.T) {
 	t.Parallel()
 	for _, status := range []string{"backlog", "icebox"} {
 		t.Run(status, func(t *testing.T) {
@@ -69,10 +69,10 @@ func TestAPersonsApprovalOfARecordedParkedRootsSpecOpensItsGateWithoutQueuingIt(
 
 			assertOutboxKinds(t, pool, []string{"design_gates_publish"})
 			if got := gateState(t, pool, "LEGION-208"); got.ApprovedVersion == nil || *got.ApprovedVersion != 2 || got.LatestVersion != 2 {
-				t.Fatalf("the parked root's gate = %#v, want the person's approval of version 2 recorded", got)
+				t.Fatalf("the gate of the root in backlog or icebox = %#v, want the person's approval of version 2 recorded", got)
 			}
 			if kinds := noticeKinds(t, pool, "LEGION-208"); len(kinds) != 0 {
-				t.Fatalf("notices for a parked root with no architect = %v, want none", kinds)
+				t.Fatalf("notices for a root in backlog or icebox with no architect = %v, want none", kinds)
 			}
 			var opened []string
 			for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
@@ -87,7 +87,7 @@ func TestAPersonsApprovalOfARecordedParkedRootsSpecOpensItsGateWithoutQueuingIt(
 	}
 }
 
-func TestAParkedApprovalTheGateWouldNotTakeLeavesItAsItWas(t *testing.T) {
+func TestAnApprovalOfARootInBacklogOrIceboxThatTheGateWouldNotTakeLeavesItAsItWas(t *testing.T) {
 	t.Parallel()
 	two := 2
 	for _, tc := range []struct {
@@ -116,7 +116,7 @@ func TestAParkedApprovalTheGateWouldNotTakeLeavesItAsItWas(t *testing.T) {
 					t.Fatalf("status writes = %#v, want none", got)
 				}
 				if got := gateState(t, pool, "LEGION-208"); !reflect.DeepEqual(got, tc.gate) {
-					t.Fatalf("the parked root's gate = %#v, want it left as %#v", got, tc.gate)
+					t.Fatalf("the gate of the root in backlog or icebox = %#v, want it left as %#v", got, tc.gate)
 				}
 			})
 		}
@@ -159,7 +159,7 @@ func TestAnApprovalOfALiveOrClosedRootsSpecIsAppliedToItsGateAsToday(t *testing.
 	}
 }
 
-func TestACarriedCopyOfAParkedRootsGateTakesTheApprovalWithoutQueuingTheOwner(t *testing.T) {
+func TestACarriedCopyOfTheGateOfARootInBacklogOrIceboxTakesTheApprovalWithoutQueuingTheOwner(t *testing.T) {
 	t.Parallel()
 	for _, status := range []string{"backlog", "icebox"} {
 		t.Run(status, func(t *testing.T) {

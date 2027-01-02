@@ -28,8 +28,8 @@ questions, approve the spec, and review the pull request. Everything happens in
 2. For a new issue (status `triage`) with no parent or a parent of another project, that is the
    whole handover: your label is queued by the daemon, and the issue moves to `todo` itself. A new
    child under a parent of its own project needs the label and an explicit move to **`todo`** as
-   well. For a parked issue (`backlog` or `icebox`), set its status to **`todo`**. Your approval of
-   its spec, or your answer on its tree, while it is parked changes no status: the daemon keeps the
+   well. For an issue in `backlog` or `icebox`, set its status to **`todo`**. Your approval of
+   its spec, or your answer on its tree, while it is there changes no status: the daemon keeps the
    decision for the tree's next start.
 
 When a slot is free the daemon admits the issue and the status changes to `in_progress`; when
@@ -166,7 +166,7 @@ An issue can keep its pod past verified close while its retro or a previously ta
   `todo`: yours, or the controller's on a stopped child that is not a tree root. A stop that
   arrives late, or again, does not stop an issue that its own `todo` already resumed.
 - **To run it again**, set it back to `todo` with the label on. Your approval of its spec, or your
-  answer on its tree, while it is parked changes no status. The tree starts over as a new
+  answer on its tree, while it is in `backlog` or `icebox` changes no status. The tree starts over as a new
   generation, from its architect, whether or not its work merged; Legion reads no merge from
   GitHub to decide it. The exceptions are a root
   that Dispatch closed as verified, where your `todo`, also one after `backlog` or `icebox`, starts

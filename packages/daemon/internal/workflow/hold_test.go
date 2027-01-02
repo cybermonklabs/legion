@@ -307,7 +307,7 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 		{
 			name: "the tree's architect while its root stands at admitted", key: root, at: phase.Admitted,
 			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Admitted,
-				Reason: "The daemon starts it again now. Where it fails at each start for a cause that stays, ask whether to park LEGION-208."}},
+				Reason: "The daemon starts it again now. Where it fails at each start for a cause that stays, ask whether to move LEGION-208 to the backlog or the icebox."}},
 		},
 		{
 			name: "a child's sub-architect while the child is in accepting", key: "LEGION-209", at: phase.Accepting, child: true,

@@ -25,7 +25,7 @@ import (
 )
 
 // Not parallel: fixtureenv.Live restores the process environment.
-func TestResumedArchitectReadsTheParkedDecisionLive(t *testing.T) {
+func TestResumedArchitectReadsTheDecisionMadeWhileItsRootWasInBacklogOrIceboxLive(t *testing.T) {
 	fixtureenv.Live(t)
 	omp := os.Getenv(liveOmpPathEnv)
 	if !filepath.IsAbs(omp) {
@@ -33,9 +33,9 @@ func TestResumedArchitectReadsTheParkedDecisionLive(t *testing.T) {
 	}
 	root, work := proofCheckoutRoot(t), t.TempDir()
 	legion := buildProofLegion(t, root, work)
-	home, profile := filepath.Join(work, "home"), "parked-architect"
+	home, profile := filepath.Join(work, "home"), "resumed-architect"
 	installProofPlugins(t, root, work, home, profile, omp)
-	model := standinModel("parked")
+	model := standinModel("resumed")
 	agent := filepath.Join(home, ".omp", "profiles", profile, "agent")
 	if err := os.MkdirAll(agent, 0o700); err != nil {
 		t.Fatal(err)
@@ -45,13 +45,13 @@ func TestResumedArchitectReadsTheParkedDecisionLive(t *testing.T) {
 	writeRoleOverlay(t, overlay, model)
 
 	for _, status := range []string{"backlog", "icebox"} {
-		for _, kind := range []parkedDecisionKind{parkedRootAnswer, parkedTreeAnswer, parkedPrimaryApproval} {
+		for _, kind := range []backlogOrIceboxDecisionKind{backlogOrIceboxRootAnswer, backlogOrIceboxTreeAnswer, backlogOrIceboxPrimaryApproval} {
 			t.Run(status+"/"+string(kind), func(t *testing.T) {
-				p := newParkedDecisionCase(t, status, kind)
-				front, reads := parkedArchitectDispatch(t, p)
-				turn := newParkedArchitectTurn(t)
+				p := newBacklogOrIceboxDecisionCase(t, status, kind)
+				front, reads := resumedArchitectDispatch(t, p)
+				turn := newResumedArchitectTurn(t)
 				defer turn.release()
-				writeProofFile(t, filepath.Join(agent, "models.yml"), "providers:\n"+standinProviderEntry("parked", turn.url, true))
+				writeProofFile(t, filepath.Join(agent, "models.yml"), "providers:\n"+standinProviderEntry("resumed", turn.url, true))
 				r := p.r
 				rt := newLocalRuntime(t, r.cfg.StateDir, legion, omp, home, profile)
 				rt.daemonURL, rt.envoyURL, rt.natsURLs = r.cfg.DaemonURL, newPaneListener(t), r.cfg.NatsURLs
@@ -92,12 +92,12 @@ func TestResumedArchitectReadsTheParkedDecisionLive(t *testing.T) {
 					t.Fatalf("architect %s reached the model with no registered session", p.architect)
 				}
 				turn.release()
-				result := testwait.Until(t, "the architect's first turn to return its Dispatch tool result to the model", func() (parkedArchitectResult, bool) {
+				result := testwait.Until(t, "the architect's first turn to return its Dispatch tool result to the model", func() (resumedArchitectResult, bool) {
 					select {
 					case result := <-turn.result:
 						return result, true
 					default:
-						return parkedArchitectResult{}, false
+						return resumedArchitectResult{}, false
 					}
 				})
 				p.requireSavedDecision()
@@ -105,7 +105,7 @@ func TestResumedArchitectReadsTheParkedDecisionLive(t *testing.T) {
 				p.checkCopies()
 				if result.untold {
 					t.Fatalf("the architect's first task in session %s does not tell it %q, so it read nothing in Dispatch: %q",
-						session, parkedReadInstruction, input)
+						session, readmittedReadInstruction, input)
 				}
 				if result.failed {
 					t.Fatalf("the architect's Dispatch tool failed in session %s: %s", session, result.text)
@@ -113,7 +113,7 @@ func TestResumedArchitectReadsTheParkedDecisionLive(t *testing.T) {
 				if err := p.checkDecision([]byte(result.text)); err != nil {
 					t.Fatalf("the architect's first turn did not read the saved Dispatch decision: %v", err)
 				}
-				if got := reads(); !slices.Contains(got, parkedArchitectRead{p.decisionPath(), session}) {
+				if got := reads(); !slices.Contains(got, resumedArchitectRead{p.decisionPath(), session}) {
 					t.Fatalf("Dispatch served reads %+v; want a successful %s read with architect session %s", got, p.decisionPath(), session)
 				}
 				if got := result.paths; !slices.Contains(got, p.decisionPath()) {
@@ -125,14 +125,14 @@ func TestResumedArchitectReadsTheParkedDecisionLive(t *testing.T) {
 	}
 }
 
-type parkedArchitectRead struct {
+type resumedArchitectRead struct {
 	path, session string
 }
 
-func parkedArchitectDispatch(t *testing.T, p *parkedDecisionCase) (string, func() []parkedArchitectRead) {
+func resumedArchitectDispatch(t *testing.T, p *backlogOrIceboxDecisionCase) (string, func() []resumedArchitectRead) {
 	t.Helper()
 	var mu sync.Mutex
-	var reads []parkedArchitectRead
+	var reads []resumedArchitectRead
 	broker := sharedScratchBroker()
 	upstream, err := url.Parse(p.r.baseURL)
 	if err != nil {
@@ -144,7 +144,7 @@ func parkedArchitectDispatch(t *testing.T, p *parkedDecisionCase) (string, func(
 		if req.Method == http.MethodGet && response.StatusCode == http.StatusOK {
 			if caller, ok := broker.presented(req); ok {
 				mu.Lock()
-				reads = append(reads, parkedArchitectRead{req.URL.Path, caller.Session})
+				reads = append(reads, resumedArchitectRead{req.URL.Path, caller.Session})
 				mu.Unlock()
 			}
 		}
@@ -153,31 +153,31 @@ func parkedArchitectDispatch(t *testing.T, p *parkedDecisionCase) (string, func(
 	front := httptest.NewServer(proxy)
 	t.Cleanup(front.Close)
 	p.r.scratch.acceptProofsAt(front.URL)
-	return front.URL, func() []parkedArchitectRead {
+	return front.URL, func() []resumedArchitectRead {
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.Clone(reads)
 	}
 }
 
-type parkedArchitectResult struct {
+type resumedArchitectResult struct {
 	text   string
 	failed bool
-	// untold is set when the delivered task does not carry parkedReadInstruction, so the
+	// untold is set when the delivered task does not carry readmittedReadInstruction, so the
 	// stand-in, like an architect nobody told, reads nothing.
 	untold bool
 	// paths are the Dispatch reads the stand-in made, in order.
 	paths []string
 }
 
-type parkedArchitectTurn struct {
+type resumedArchitectTurn struct {
 	url     string
 	first   chan string
-	result  chan parkedArchitectResult
+	result  chan resumedArchitectResult
 	release func()
 }
 
-func (turn *parkedArchitectTurn) finish(result parkedArchitectResult) {
+func (turn *resumedArchitectTurn) finish(result resumedArchitectResult) {
 	select {
 	case turn.result <- result:
 	default:
@@ -185,15 +185,15 @@ func (turn *parkedArchitectTurn) finish(result parkedArchitectResult) {
 }
 
 const (
-	parkedRootRead     = "toolu_parked_root"
-	parkedDecisionRead = "toolu_parked_decision"
+	resumedRootRead     = "toolu_resumed_root"
+	resumedDecisionRead = "toolu_resumed_decision"
 )
 
-var parkedIssueKey = regexp.MustCompile(`\b[A-Z][A-Z0-9]*-[0-9]+\b`)
+var resumedTaskIssueKey = regexp.MustCompile(`\b[A-Z][A-Z0-9]*-[0-9]+\b`)
 
-// parkedTaskRoot is the root that the delivered task names: the first issue key of the user text
-// block that carries parkedReadInstruction. It is "" when no block carries the instruction.
-func parkedTaskRoot(input roleProfileMessages) string {
+// resumedTaskRoot is the root that the delivered task names: the first issue key of the user text
+// block that carries readmittedReadInstruction. It is "" when no block carries the instruction.
+func resumedTaskRoot(input roleProfileMessages) string {
 	for _, raw := range input.Messages {
 		var message struct {
 			Role    string          `json:"role"`
@@ -219,32 +219,32 @@ func parkedTaskRoot(input roleProfileMessages) string {
 			}
 		}
 		for _, text := range texts {
-			if strings.Contains(text, parkedReadInstruction) {
-				return parkedIssueKey.FindString(text)
+			if strings.Contains(text, readmittedReadInstruction) {
+				return resumedTaskIssueKey.FindString(text)
 			}
 		}
 	}
 	return ""
 }
 
-type parkedRead struct {
+type resumedRead struct {
 	id, path string
 }
 
-// parkedNextRead works out the stand-in architect's next Dispatch read of root's tree from the reads
+// resumedNextRead works out the stand-in architect's next Dispatch read of root's tree from the reads
 // it already made, as an architect told to read its tree's questions, answers and approvals would:
 // the root, then the asks of the root and of each child the root names, then the one decision those
 // point at, an answered ask before the root's own spec. It returns the reads made so far, and a
 // zero read once the decision read returned. fail is set when a read failed or returned no JSON.
-func parkedNextRead(input roleProfileMessages, root string) (next parkedRead, paths []string, fail string) {
+func resumedNextRead(input roleProfileMessages, root string) (next resumedRead, paths []string, fail string) {
 	rootPath := "/api/v1/issues/" + root
-	text, failed, found := input.toolResult(parkedRootRead)
+	text, failed, found := input.toolResult(resumedRootRead)
 	if !found {
-		return parkedRead{parkedRootRead, rootPath}, nil, ""
+		return resumedRead{resumedRootRead, rootPath}, nil, ""
 	}
 	paths = append(paths, rootPath)
 	if failed {
-		return parkedRead{}, paths, text
+		return resumedRead{}, paths, text
 	}
 	var issue struct {
 		PrimaryArtifactID string `json:"primary_artifact_id"`
@@ -253,7 +253,7 @@ func parkedNextRead(input roleProfileMessages, root string) (next parkedRead, pa
 		} `json:"children"`
 	}
 	if err := json.NewDecoder(strings.NewReader(text)).Decode(&issue); err != nil {
-		return parkedRead{}, paths, fmt.Sprintf("decode %s: %v in %q", rootPath, err, text)
+		return resumedRead{}, paths, fmt.Sprintf("decode %s: %v in %q", rootPath, err, text)
 	}
 	keys := []string{root}
 	for _, child := range issue.Children {
@@ -261,21 +261,21 @@ func parkedNextRead(input roleProfileMessages, root string) (next parkedRead, pa
 	}
 	var answered []string
 	for i, key := range keys {
-		id, path := fmt.Sprintf("toolu_parked_asks_%d", i), "/api/v1/issues/"+key+"/asks"
+		id, path := fmt.Sprintf("toolu_resumed_asks_%d", i), "/api/v1/issues/"+key+"/asks"
 		text, failed, found := input.toolResult(id)
 		if !found {
-			return parkedRead{id, path}, paths, ""
+			return resumedRead{id, path}, paths, ""
 		}
 		paths = append(paths, path)
 		if failed {
-			return parkedRead{}, paths, text
+			return resumedRead{}, paths, text
 		}
 		var asks []struct {
 			ID    string `json:"id"`
 			State string `json:"state"`
 		}
 		if err := json.NewDecoder(strings.NewReader(text)).Decode(&asks); err != nil {
-			return parkedRead{}, paths, fmt.Sprintf("decode %s: %v in %q", path, err, text)
+			return resumedRead{}, paths, fmt.Sprintf("decode %s: %v in %q", path, err, text)
 		}
 		for _, ask := range asks {
 			if ask.State == "answered" {
@@ -287,21 +287,21 @@ func parkedNextRead(input roleProfileMessages, root string) (next parkedRead, pa
 	if len(answered) > 0 {
 		decision = "/api/v1/asks/" + answered[0]
 	}
-	if _, _, found := input.toolResult(parkedDecisionRead); !found {
-		return parkedRead{parkedDecisionRead, decision}, paths, ""
+	if _, _, found := input.toolResult(resumedDecisionRead); !found {
+		return resumedRead{resumedDecisionRead, decision}, paths, ""
 	}
-	return parkedRead{}, append(paths, decision), ""
+	return resumedRead{}, append(paths, decision), ""
 }
 
-func newParkedArchitectTurn(t *testing.T) *parkedArchitectTurn {
+func newResumedArchitectTurn(t *testing.T) *resumedArchitectTurn {
 	t.Helper()
-	const provider = "parked"
+	const provider = "resumed"
 	allowRead := make(chan struct{})
-	turn := &parkedArchitectTurn{first: make(chan string, 1), result: make(chan parkedArchitectResult, 1),
+	turn := &resumedArchitectTurn{first: make(chan string, 1), result: make(chan resumedArchitectResult, 1),
 		release: sync.OnceFunc(func() { close(allowRead) })}
 	model := &modelStandin{name: provider}
 	var issued atomic.Bool
-	read := func(w http.ResponseWriter, next parkedRead) {
+	read := func(w http.ResponseWriter, next resumedRead) {
 		streamAnthropicToolUse(w, provider, next.id, "bash", map[string]any{"command": "dispatch api --path " + next.path,
 			"i": "Read the tree's questions, answers and approvals"})
 	}
@@ -324,16 +324,16 @@ func newParkedArchitectTurn(t *testing.T) *parkedArchitectTurn {
 			streamAnthropicText(w, provider, "Proceed.")
 			return
 		}
-		root := parkedTaskRoot(input)
-		if _, _, started := input.toolResult(parkedRootRead); started {
-			next, paths, fail := parkedNextRead(input, root)
+		root := resumedTaskRoot(input)
+		if _, _, started := input.toolResult(resumedRootRead); started {
+			next, paths, fail := resumedNextRead(input, root)
 			switch {
 			case fail != "":
-				turn.finish(parkedArchitectResult{text: fail, failed: true, paths: paths})
+				turn.finish(resumedArchitectResult{text: fail, failed: true, paths: paths})
 				streamAnthropicText(w, provider, "The Dispatch tool failed.")
 			case next.id == "":
-				text, failed, _ := input.toolResult(parkedDecisionRead)
-				turn.finish(parkedArchitectResult{text: text, failed: failed, paths: paths})
+				text, failed, _ := input.toolResult(resumedDecisionRead)
+				turn.finish(resumedArchitectResult{text: text, failed: failed, paths: paths})
 				streamAnthropicText(w, provider, "The Dispatch tool returned.")
 			default:
 				read(w, next)
@@ -351,11 +351,11 @@ func newParkedArchitectTurn(t *testing.T) *parkedArchitectTurn {
 		case <-allowRead:
 		}
 		if root == "" {
-			turn.finish(parkedArchitectResult{untold: true})
+			turn.finish(resumedArchitectResult{untold: true})
 			streamAnthropicText(w, provider, "Nothing in this task asks me to read Dispatch.")
 			return
 		}
-		next, _, _ := parkedNextRead(input, root)
+		next, _, _ := resumedNextRead(input, root)
 		read(w, next)
 	}))
 	turn.url = model.url

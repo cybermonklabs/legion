@@ -98,7 +98,7 @@ func readmit(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string)
 }
 
 // If this test fails because it is brittle, delete it.
-func TestAPersonsAnswerOnAParkedRootKeepsNoCopy(t *testing.T) {
+func TestAPersonsAnswerOnARootInBacklogOrIceboxKeepsNoCopy(t *testing.T) {
 	t.Parallel()
 	for _, status := range []string{"backlog", "icebox"} {
 		t.Run(status, func(t *testing.T) {
@@ -126,7 +126,7 @@ func TestAPersonsAnswerOnAParkedRootKeepsNoCopy(t *testing.T) {
 				}
 			}
 			if got := keptOf(t, pool, "LEGION-ROOT"); len(got) != 0 {
-				t.Fatalf("kept decisions = %q, want none: Dispatch keeps a person's answer on a parked root for its next architect", got)
+				t.Fatalf("kept decisions = %q, want none: Dispatch keeps a person's answer on a root in backlog or icebox for its next architect", got)
 			}
 			if got := controllerNotices(t, pool); len(got) != 0 {
 				t.Fatalf("controller notices = %#v, want none", got)
@@ -136,13 +136,13 @@ func TestAPersonsAnswerOnAParkedRootKeepsNoCopy(t *testing.T) {
 				t.Fatalf("log %q; want both session replies logged, naming session:scrum, ask-1 and ask-3", logged.String())
 			}
 			if strings.Contains(logged.String(), `msg="workflow: a person's decision on a parked tree is kept for its tree's next start"`) {
-				t.Fatalf("log %q; want no decision on the parked root logged as kept", logged.String())
+				t.Fatalf("log %q; want no decision on the root in backlog or icebox logged as kept", logged.String())
 			}
 		})
 	}
 }
 
-func TestAPersonsResolutionAndReplyAreKeptOnlyOffTheParkedRoot(t *testing.T) {
+func TestAPersonsResolutionAndReplyAreKeptOnlyOffTheRootInBacklogOrIcebox(t *testing.T) {
 	t.Parallel()
 	for _, status := range []string{"backlog", "icebox"} {
 		t.Run(status, func(t *testing.T) {
@@ -171,7 +171,7 @@ func TestAPersonsResolutionAndReplyAreKeptOnlyOffTheParkedRoot(t *testing.T) {
 				"LEGION-KID dispatch://LEGION-KID/comment/c-6 ask-reply user:alice",
 			}
 			if got := keptOf(t, pool, root); !reflect.DeepEqual(got, want) {
-				t.Fatalf("kept = %q, want %q: nothing of the parked root, and a reply naming no comment falls back to its ask", got, want)
+				t.Fatalf("kept = %q, want %q: nothing of the root in backlog or icebox, and a reply naming no comment falls back to its ask", got, want)
 			}
 		})
 	}
@@ -222,7 +222,7 @@ func TestARootReadmittedAfterAnAnswerStartsItsArchitectWithoutAnAnswerCopy(t *te
 			}
 			inTx(t, pool, func(tx pgx.Tx) {
 				if kept, err := record.NewStore().ParkedDecisions(ctx, tx, "LEGION-ROOT"); err != nil || len(kept) != 0 {
-					t.Fatalf("kept after the start %#v, %v; want no copy of the answer on the parked root", kept, err)
+					t.Fatalf("kept after the start %#v, %v; want no copy of the answer on the root in backlog or icebox", kept, err)
 				}
 			})
 		})
@@ -291,7 +291,7 @@ func TestAPersonsCloseThroughTheirTokenIsKeptOnlyWhileWaitingForASlot(t *testing
 		"act": map[string]any{"session": "ses-alice-agent", "session_proven": true, "scopes": []string{"person"}}}
 	session := map[string]any{"kind": "session", "id": scrum.ID}
 	for _, status := range []string{"backlog", "icebox"} {
-		t.Run("a parked root in "+status, func(t *testing.T) {
+		t.Run("a root in "+status, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, nil)
 			parkRootIn(t, pool, tokenRoot, status)
@@ -304,7 +304,7 @@ func TestAPersonsCloseThroughTheirTokenIsKeptOnlyWhileWaitingForASlot(t *testing
 				}
 			}
 			if got := keptOf(t, pool, tokenRoot); len(got) != 0 {
-				t.Fatalf("kept decisions = %q, want none: Dispatch keeps a person's close on a parked root for its next architect", got)
+				t.Fatalf("kept decisions = %q, want none: Dispatch keeps a person's close on a root in backlog or icebox for its next architect", got)
 			}
 			if got := controllerNotices(t, pool); len(got) != 0 {
 				t.Fatalf("controller notices = %#v, want none", got)
@@ -853,7 +853,7 @@ func TestARootReadmittedAfterAnApprovalIsToldNoStaleApproval(t *testing.T) {
 				t.Fatalf("apply the person's approval: %v", err)
 			}
 			if told := gateNotices(t, pool, "LEGION-ROOT", "design-approved"); len(told) != 0 {
-				t.Fatalf("design-approved notices for LEGION-ROOT = %#v, want none while parked", told)
+				t.Fatalf("design-approved notices for LEGION-ROOT = %#v, want none while LEGION-ROOT is in backlog or icebox", told)
 			}
 			var handovers []record.StatusWrite
 			for _, effect := range effects(t, pool) {

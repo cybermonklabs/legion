@@ -296,7 +296,7 @@ func TestACompletedTurnAfterEachDeathKeepsTheClaimRelaunching(t *testing.T) {
 // An agent with nothing pending is relaunched however often it dies after a run that stayed up for an hour: each
 // death starts the count over and counts itself. Deaths within the hour of each ready end the claim at the launch
 // failure limit (TestAClaimsDeathsAfterReadyCountTowardItsLaunchLimitUnlessItsRunStayedUp).
-func TestAParkedAgentWithNothingPendingIsRelaunchedHoweverOftenItDiesAfterAnHourUp(t *testing.T) {
+func TestAnIdleAgentWithNothingPendingIsRelaunchedHoweverOftenItDiesAfterAnHourUp(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)

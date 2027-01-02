@@ -176,14 +176,14 @@ func (r *mainPathRig) decide(ask string) string {
 	return ref
 }
 
-// answerParked applies a person's answer on an ask of the parked root. The daemon keeps no copy of
-// it: Dispatch keeps it for the root's next architect, which reads it there.
-func (r *mainPathRig) answerParked(ask string) {
+// answerInBacklog applies a person's answer on an ask of the root while it is in backlog. The daemon keeps
+// no copy of it: Dispatch keeps it for the root's next architect, which reads it there.
+func (r *mainPathRig) answerInBacklog(ask string) {
 	r.t.Helper()
 	r.apply("ask-answered:"+ask, intake.DispatchAskClosed{Key: r.key, Ask: ask, Kind: record.AskQuestion, State: "answered",
 		Actor: alice, Mark: record.EventMark{Seq: r.nextSeq()}})
 	if kept := keptDecisions(r.t, r.pool, r.records, r.key); len(kept) != 0 {
-		r.t.Fatalf("kept after a person answered %s on the parked root = %#v, want no decision kept", ask, kept)
+		r.t.Fatalf("kept after a person answered %s on the root in backlog = %#v, want no decision kept", ask, kept)
 	}
 }
 
@@ -378,7 +378,7 @@ func freshAdmissionPath(r *mainPathRig) string {
 }
 
 // readmittedMainPathTask is the first task of LEGION-451's architect once a person's todo re-admits
-// the parked root at generation 2, after the architect took generation 1's task.
+// the root from backlog at generation 2, after the architect took generation 1's task.
 const readmittedMainPathTask = "LEGION-451 is yours and its tree ran at an earlier generation and is open again at generation 2, " +
 	"holding an admission slot. Re-admission cleared the old generation and its design gate with it. " +
 	"Take it up in this turn, as your role says: claim it in Dispatch, then request approval of its primary document in Dispatch again. " +
@@ -394,7 +394,7 @@ func readmissionPath(r *mainPathRig) string {
 	r.takeTheTask()
 	r.park()
 	r.runSuspend()
-	r.answerParked(mainPathAsk)
+	r.answerInBacklog(mainPathAsk)
 	r.handBack()
 	r.runStarts()
 	if pending := r.machine().Claim().Pending; pending == nil || pending.Task != readmittedMainPathTask {

@@ -248,7 +248,7 @@ func childRestartReason(issue record.Issue, restart ownerRestart) string {
 		start = "a start of it is queued already"
 	case ownerRanOut:
 		return fmt.Sprintf("%[1]s's own architect failed at its acceptance, which only it is told, and the failure ran out its failure budget, "+
-			"so the daemon does not start it again; its notices come to you. Ask a person whether to retry it or to park %[1]s", issue.Key)
+			"so the daemon does not start it again; its notices come to you. Ask a person whether to retry it or to move %[1]s to the backlog or the icebox", issue.Key)
 	default:
 		return fmt.Sprintf("%[1]s's own architect failed; its notices come to you until it runs again, and the daemon starts it again at %[1]s's next phase start", issue.Key)
 	}
@@ -263,9 +263,9 @@ func rootRestartSentence(issue record.Issue, restart ownerRestart) string {
 	case ownerStartQueued:
 		start = "and a start of it is queued already"
 	case rootRestarted:
-		return fmt.Sprintf(" The daemon starts it again now. Where it fails at each start for a cause that stays, ask whether to park %s.", issue.Key)
+		return fmt.Sprintf(" The daemon starts it again now. Where it fails at each start for a cause that stays, ask whether to move %s to the backlog or the icebox.", issue.Key)
 	case rootStartQueued:
-		return fmt.Sprintf(" A start of it is queued already. Where it fails at each start for a cause that stays, ask whether to park %s.", issue.Key)
+		return fmt.Sprintf(" A start of it is queued already. Where it fails at each start for a cause that stays, ask whether to move %s to the backlog or the icebox.", issue.Key)
 	default:
 		return ""
 	}

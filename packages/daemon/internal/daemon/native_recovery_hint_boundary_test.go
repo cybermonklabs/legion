@@ -555,8 +555,8 @@ func TestAHeldReadOfOneIssueLeavesAnotherIssueFreeToRead(t *testing.T) {
 // TestNativeReconciliationSharesTheVerificationApprovalWithTheReviewFact reads a person's approval of
 // a root's verification document once in a reconcile pass. The reconcile's verification branch notice
 // and the review fact both take the approval from that one lookup. The review fact applies the approval
-// once through the consumer handlers and reads no parked list: a person's approval changes no root's
-// status, so the fact needs no parked row.
+// once through the consumer handlers and reads no list of the labelled issues in backlog or icebox: a
+// person's approval changes no root's status, so the fact needs no row of that list.
 func TestNativeReconciliationSharesTheVerificationApprovalWithTheReviewFact(t *testing.T) {
 	t.Parallel()
 	const key, artifact, spec = "LEGION-214", "verification", "spec"
@@ -590,7 +590,7 @@ func TestNativeReconciliationSharesTheVerificationApprovalWithTheReviewFact(t *t
 		t.Fatal(err)
 	}
 	if dispatchBoard.parkedReads != 0 {
-		t.Errorf("the review fact read the parked list %d times, want none: a person's approval changes no status", dispatchBoard.parkedReads)
+		t.Errorf("the review fact read the list of the labelled issues in backlog or icebox %d times, want none: a person's approval changes no status", dispatchBoard.parkedReads)
 	}
 	if len(approvals) != 1 {
 		t.Errorf("the review fact applied %d approvals, want the verification approval once: %+v", len(approvals), approvals)
