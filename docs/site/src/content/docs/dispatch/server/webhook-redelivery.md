@@ -87,12 +87,12 @@ Before each request to GitHub it checks that it still holds the lease, and after
 It writes the same line for each pass as the server does, exits 0 after the first complete pass that leaves no claim running, and exits 1 when it is stopped or its NATS connection is closed for good; the next run or the server's sweep then goes on.
 
 A dry run asks for no redelivery, but it is not read-only.
-It opens the redelivery bucket, which can create the bucket or raise its copies, and it records a rate limit that GitHub answers its listing with.
+It records a rate limit that GitHub answers its listing with.
 Where the command's credentials name no App ID (`DISPATCH_APP_ID` where `DISPATCH_APP_CLIENT_ID` is set, else `app.json`), that limit also holds the server's own App calls.
 With `--continuous` it always does, as the limits of the server's sweep do.
 
 Run the command with the server's App credentials, NATS settings, `DATABASE_URL` and, where the server sets them, `DISPATCH_REDELIVERY_HOOK` and `DISPATCH_GITHUB_API_BASE`: without its hook, the command leaves the server's records out and works on, and closes, those of an App whose sweep has no hook.
 It migrates nothing, so its release must have migrated that database first.
-Give it the server's `ENVOY_NATS_REPLICAS`, because opening the bucket never lowers its copies: a bucket that the command raises above that value stays there, and one that it creates below that value stays below until a sweep or a run with that value opens it.
+The command only opens the redelivery bucket, so [the bucket must exist](/legion/dispatch/running-dispatch/#the-webhook-redelivery-bucket) before it runs.
 In the Dispatch container, run it with `ENVOY_ALLOW_REMOTE_NATS=1`, because it otherwise refuses a NATS server on another machine.
 It never uses `envoy.natsSeed`, so a run against a NATS that requires a credential needs `NATS_SERVICE_TOKEN_FILE`, `NATS_SERVICE_GOOGLE_AUDIENCE`, `NATS_NKEY_SEED_FILE` or `NATS_NKEY_SEED`, or a credential in its server URL.

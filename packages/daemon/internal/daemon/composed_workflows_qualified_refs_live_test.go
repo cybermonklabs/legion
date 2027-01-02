@@ -23,6 +23,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/testdispatchstep"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -1051,6 +1052,9 @@ func (q *qrefsRun) startRefused(attempt int, d *scratchDispatch) qrefsRefusedSta
 	command.Stdout = io.MultiWriter(output, d.log)
 	command.Stderr = command.Stdout
 	result := qrefsRefusedStart{Attempt: attempt, Started: time.Now().UTC()}
+	if err := testdispatchstep.Run(testwait.Context(t), d.binary, command); err != nil {
+		t.Fatalf("the old build's migrate step: %v", err)
+	}
 	if err := command.Start(); err != nil {
 		t.Fatalf("start the old build: %v", err)
 	}

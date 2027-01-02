@@ -228,7 +228,7 @@ func TestDispatchSignsInToNATSAsItsTaskRole(t *testing.T) {
 
 	dir := t.TempDir()
 	program, token := filepath.Join(dir, "envoy-dispatch"), filepath.Join(dir, "token")
-	require.NoError(t, testexec.WriteFile(program, []byte("#!/bin/sh\ncat \"$TOKEN\"\n"), 0o755))
+	require.NoError(t, testexec.WriteFile(program, []byte("#!/bin/sh\nprintf '[%s] ' \"$*\"\ncat \"$TOKEN\"\n"), 0o755))
 	require.NoError(t, testexec.WriteFile(filepath.Join(dir, "sleep"), []byte("#!/bin/sh\necho from the writer > \"$TOKEN\"\n"), 0o755))
 	command := strings.NewReplacer("/usr/local/bin/envoy-dispatch", program, file, token)
 	var start []string
@@ -239,7 +239,7 @@ func TestDispatchSignsInToNATSAsItsTaskRole(t *testing.T) {
 	run.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "TOKEN=" + token}
 	said, err := run.CombinedOutput()
 	require.NoError(t, err, "%s", said)
-	require.Equal(t, "from the writer\n", string(said), "the writer's file came while the start waited")
+	require.Equal(t, "[migrate] from the writer\n[] from the writer\n", string(said), "the writer's file came while the start waited, and the release's step ran before the server")
 }
 
 func TestDispatchRefusesANATSAudienceItCannotUse(t *testing.T) {

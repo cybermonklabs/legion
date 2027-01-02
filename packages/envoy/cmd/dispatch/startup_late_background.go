@@ -46,9 +46,6 @@ func (state *startupState) startLateBackgroundLoops() {
 		}
 		lossnotes.Run(ctx, database.Pool, broker, state.met)
 	})
-	if !boot.MigrateStep {
-		state.startEventStoreMigrations()
-	}
 	if runner.recordJob(jobCommentListWarm) {
 		background.WarmCommentLists()
 	}

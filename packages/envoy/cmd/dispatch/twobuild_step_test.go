@@ -230,6 +230,7 @@ func TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep(t *testing.T) {
 		{"migrate first", []laneStep{step, boot}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			dsn := storetest.Empty(t)
 			migrateInOrder(t, dsn, row.steps...)
 			db := openReleaseDB(t, dsn)

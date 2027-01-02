@@ -810,7 +810,8 @@ if [ "$WITH_DISPATCH" = true ]; then
     dispatch_passed+=(--pass "${setting%%=*}")
   done
   start_with_only "$DISPATCH_LOG" "${dispatch_settings[@]}" -- \
-    "$PYTHON3_BIN" "$HELD_PORT" exec --from "$KEEPER_SOCKET" --fd-env DISPATCH_LISTEN_FD "${dispatch_passed[@]}" -- "$BIN_DIR/dispatch"
+    "$PYTHON3_BIN" "$HELD_PORT" exec --from "$KEEPER_SOCKET" --fd-env DISPATCH_LISTEN_FD "${dispatch_passed[@]}" -- \
+    "$REPO_ROOT/packages/envoy/scripts/serve-dispatch.sh" "$BIN_DIR/dispatch"
   DISPATCH_PID=$started_pid
   await dispatch "$DISPATCH_PID" "$DISPATCH_LOG" "$DISPATCH_LOG" 'the address it serves on' dispatch_addr_in
   DISPATCH_URL="http://$awaited"
