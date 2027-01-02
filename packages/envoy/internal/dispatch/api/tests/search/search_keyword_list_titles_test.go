@@ -82,7 +82,8 @@ func bestTitles(t *testing.T, database *store.Store, text string, projects []str
 // ranks them; above it, it ranks by the index and reads to the end of the last score. Both take the
 // newest titles of that score, as a count of every title does.
 //
-// Hidden titles then send one search from the first way to the second, and no answer changes. New
+// Hidden titles then send one search from the first way to the second, and stand among the listed
+// titles of another with the best score, more than 100 of each kind. No answer changes. New
 // titles that only the memory of the index holds stand where their age puts them. Without the list of
 // titles the search takes other titles of the last score, and no title of another score.
 func TestATitleOfTheHundredthScoreStandsByItsAge(t *testing.T) {
@@ -166,6 +167,7 @@ func TestATitleOfTheHundredthScoreStandsByItsAge(t *testing.T) {
 		t.Error("the search without the list of titles takes the same titles of the last score, so this shows nothing of their order")
 	}
 	seed("PRIV", "garnet opal", 60)
+	seed("PRIV", "quartz opal", 110)
 	settle()
 	after := compare("beside hidden titles")
 	for _, reader := range readers {
