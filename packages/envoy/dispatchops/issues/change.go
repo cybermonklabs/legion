@@ -44,6 +44,7 @@ type PatchIssueV2Input struct {
 	RequestID             *string                 `json:"request_id,omitempty" doc:"The UUID of a close. A repeat of it is the same close."`
 	ExpectedRevision      *int64                  `json:"expected_revision,omitempty" doc:"The issue's last_seq that a close was decided at."`
 	WriteID               *string                 `json:"write_id,omitempty" doc:"A UUID that the event of this status write carries."`
+	Claim                 json.RawMessage         `json:"claim,omitempty"`
 	CheckIn               json.RawMessage         `json:"check_in,omitempty"`
 	Milestones            json.RawMessage         `json:"milestones,omitempty"`
 }
@@ -69,6 +70,7 @@ func (PatchIssueV2Input) TransformSchema(r huma.Registry, schema *huma.Schema) *
 		"assignee":          {Type: huma.TypeString, Nullable: true, Format: "email", Description: "the lowercase email of a person who has signed in to Dispatch"},
 		"blocked_by":        keys(),
 		"check_in":          orNull[CheckInInput](r),
+		"claim":             orNull[IssueClaimInput](r),
 		"components":        orNull[issuekit.IssueComponentsInput](r),
 		"design_gates_open": {Type: huma.TypeBoolean, Nullable: true},
 		"due_date":          day(),
@@ -101,6 +103,11 @@ type IssueDesignGateInput struct {
 	Step       string `json:"step" enum:"decisions,criteria,spec" required:"true"`
 	ArtifactID string `json:"artifact_id" required:"true"`
 	Holds      *bool  `json:"holds"`
+}
+
+// IssueClaimInput is the member claim of a PATCH of an issue: a claim for the caller. A null in its place releases the claim.
+type IssueClaimInput struct {
+	Force bool `json:"force,omitempty" doc:"Takes the claim of a holder that keeps it, with a credential that holds the person scope."`
 }
 
 // CheckInInput is the member check_in of a PATCH of an issue: the check-in to turn on, or the

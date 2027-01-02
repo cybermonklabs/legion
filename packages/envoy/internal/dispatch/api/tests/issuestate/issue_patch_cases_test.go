@@ -84,6 +84,16 @@ func issuePatchCases() []issuePatchCase {
 			body: closing(nil, nil)},
 		{name: "a close that cancels", chosen: "close", method: http.MethodPost, path: "/close",
 			body: closing(map[string]any{"reason": cancels}, map[string]any{"cancel_reason": cancels})},
+		{name: "a claim", chosen: "claim", method: http.MethodPut, path: "/claim",
+			body: func(int) (map[string]any, map[string]any) {
+				return map[string]any{}, map[string]any{"claim": map[string]any{}}
+			}},
+		{name: "a claim that takes the issue from a live session", chosen: "claim", method: http.MethodPut, path: "/claim", claimed: true,
+			body: func(int) (map[string]any, map[string]any) {
+				return map[string]any{"force": true}, map[string]any{"claim": map[string]any{"force": true}}
+			}},
+		{name: "a release", chosen: "claim", method: http.MethodDelete, path: "/claim", claimed: true,
+			body: func(int) (map[string]any, map[string]any) { return map[string]any{}, map[string]any{"claim": nil} }},
 	}
 }
 
@@ -168,6 +178,11 @@ func TestAChangeOfAnIssueRefusesTheMembersOfTwoCasesAndWritesNothing(t *testing.
 		"a status write and a title":                apitest.WithFields(marked, map[string]any{"title": "Another title"}),
 		"a status write and an expected_revision":   apitest.WithFields(marked, map[string]any{"expected_revision": sequence}),
 		"a status write and a dry run":              apitest.WithFields(marked, map[string]any{"dry_run": true}),
+		"a claim and a title":                       {"claim": map[string]any{}, "title": "Another title"},
+		"a claim and an expected_sequence":          {"claim": map[string]any{}, "expected_sequence": sequence},
+		"a release and a state":                     {"claim": nil, "state": "in_progress"},
+		"a claim that names its holder":             {"claim": map[string]any{"actor": actor}},
+		"a claim that is no object":                 {"claim": true},
 		"a title and a reason":                      {"title": "Another title", "reason": "Work starts."},
 		"a status and the reason of a cancellation": {"status": "done", "cancel_reason": "The work ended."},
 	} {

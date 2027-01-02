@@ -130,7 +130,7 @@ var Change = routing.Declare(Operations, routing.Generated(routing.Operation[Cha
 			"the documents and then be refused. A write that keeps "+
 			"priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue "+
 			"above the issue has is none of its own. "+issuekit.IssueRankText+" "+
-			"404 ISSUE_NOT_FOUND."+issuekit.IssueCloseChecksText+checkInPatchText+milestonePatchText+stateText+rightsText, contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers),
+			"404 ISSUE_NOT_FOUND."+issuekit.IssueCloseChecksText+checkInPatchText+milestonePatchText+stateText+claimText+rightsText, contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers),
 	},
 	Policy: routing.Policy{
 		Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2, Sight: routing.SightPath,
@@ -164,10 +164,10 @@ var Change = routing.Declare(Operations, routing.Generated(routing.Operation[Cha
 			apicode.Refusal{Condition: apicode.RankPlacementContended, Code: apicode.RankContended},
 			apicode.Refusal{Condition: apicode.IssueRouteInvalid, Code: apicode.RouteInvalid},
 			apicode.Refusal{Condition: apicode.AdmissionCheckUnfenced, Code: apicode.StatusWriteInput},
-		)...), slices.Concat(partRefusals(), stateRefusals())...)...),
+		)...), slices.Concat(partRefusals(), stateRefusals(), claimRefusals())...)...),
 	},
 	Answers: routing.AnswerForm{
-		Advice: displaymodel.WriteAdvice{},
+		Advice: displaymodel.WriteAdvice{}, OtherAdvice: []any{displaymodel.ClaimAdvice{}},
 		Also: []routing.StatusBody{
 			{Status: http.StatusOK, Body: IssueStateAnswer{}},
 			{Status: http.StatusOK, Body: IssueCheckInAnswer{}},
@@ -175,6 +175,7 @@ var Change = routing.Declare(Operations, routing.Generated(routing.Operation[Cha
 		},
 		Refusals: []routing.StatusBody{
 			{Status: http.StatusConflict, Body: IssueCloseRefusalBody{}},
+			{Status: http.StatusConflict, Body: core.IssueClaimedError{}},
 			{Status: http.StatusConflict, Body: core.ForeignChildOpenError{}},
 			{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
 			{Status: http.StatusConflict, Body: core.StatusChangeConflict{}},
@@ -226,6 +227,26 @@ func stateRefusals() []apicode.Refusal {
 		{Condition: apicode.CloseAskNotSettled, Code: apicode.CloseAskOpen},
 	}
 }
+
+func claimRefusals() []apicode.Refusal {
+	return []apicode.Refusal{
+		{Condition: apicode.ClaimHolderMoved, Code: apicode.ClaimContended},
+		{Condition: apicode.IssueHeldByAnother, Code: apicode.IssueClaimed},
+		{Condition: apicode.ForceWithoutPersonScope, Code: apicode.OAuthScopeRequired},
+		core.EnvoyUnreachableRefusal,
+	}
+}
+
+const claimText = "claim says who works on the issue and goes alone in the body, with actor at most. {} claims the issue " +
+	"for the calling session or person, and the holder's own claim changes nothing. A live session, an unresponsive one " +
+	"last seen 20 minutes ago or less (or never dated) and a person keep their claim: 409 ISSUE_CLAIMED names the holder. " +
+	"force true takes it anyway, with a credential that holds the person scope, else 403 OAUTH_SCOPE_REQUIRED. A closed " +
+	"issue takes no claim (409 ISSUE_CLOSED). claim null releases the issue, for its holder, for a credential with the " +
+	"person scope, and for anyone once the holding session is gone, or unresponsive and last seen more than 20 minutes " +
+	"ago; where nobody holds the issue it changes nothing. 409 CLAIM_CONTENDED means that the holder changed twice while " +
+	"the request ran, so nothing was applied: read the issue and try again. The status does not move. The answer's advice " +
+	"holds legion_managed_status alone, true where the issue or one above it carries the legion label, so that the Legion " +
+	"daemon owns the status; it is left out where that read failed. "
 
 const stateText = " state sets the state, with reason (posted as a message of the issue in the same write), " +
 	"expected_sequence, actor and include_children, unlink_children, include_parent or dry_run at most. state done with " +
