@@ -29,6 +29,7 @@ func TestSuppliedPlanSelectorNeedsTheDocumentsRoleTypeAndMerge(t *testing.T) {
 	check := map[string]any{"id": "check", "role": "tester", "needs": []string{"build"}, "attests": []string{"build"}}
 	shadowed := block("plan_role", "tester", ` type="implementation"`) + block("plan_task", "work", ` role="tester" merges="false"`)
 	deployed := block("plan_task", "work", ` role="deployed-builder" merges="false"`)
+	declared := block("plan_role", "deployed-builder", ` type="implementation"`) + deployed
 	withDetail := block("plan_task", "work", ` role="implementer" merges="false"`) + block("plan_task", "step", on("parent", "work")) +
 		block("plan_task", "waits", ` role="implementer" merges="false"`+on("needs", "step"))
 	work := func(role, kind string) map[string]any {
@@ -55,10 +56,15 @@ func TestSuppliedPlanSelectorNeedsTheDocumentsRoleTypeAndMerge(t *testing.T) {
 			tasks: []map[string]any{work("tester", "implementation")}},
 		{name: "a testing type for the built-in reviewer", document: block("plan_task", "work", ` role="reviewer" merges="false"`),
 			tasks: []map[string]any{work("reviewer", "testing")}},
-		{name: "the deployment's producing type for a role the document does not define", document: deployed,
+		{name: "a producing type for a role the document does not define", document: deployed,
+			tasks: []map[string]any{work("deployed-builder", "implementation")}},
+		{name: "a testing type for a role the document does not define", document: deployed,
+			tasks: []map[string]any{work("deployed-builder", "testing")}},
+		{name: "the type of a role that a plan role declares", document: declared,
 			tasks: []map[string]any{work("deployed-builder", "implementation")}, selected: true},
 		{name: "the daemon's graph of a document whose task needs a detail", document: withDetail,
-			tasks: []map[string]any{work("implementer", "implementation"), apitest.WithFields(work("implementer", "implementation"), map[string]any{"id": "waits"})}},
+			tasks:    []map[string]any{work("implementer", "implementation"), apitest.WithFields(work("implementer", "implementation"), map[string]any{"id": "waits"})},
+			selected: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -95,7 +101,6 @@ func TestTheArchitectsDocumentSelectionAndTheDaemonsWrittenOutPlanBothCarryTheSe
 		":::plan_task{#first-step parent=\"" + block("work") + "\"}\nRead the grammar.\n:::",
 		":::plan_task{#probe role=\"prober\" merges=\"false\" needs=\"" + block("work") + "\"}\nProbe the widget.\n:::",
 		":::plan_task{#test role=\"tester\" needs=\"" + block("work") + "\"}\nTest the widget.\n:::",
-		":::plan_task{#extra role=\"deployed-builder\" merges=\"false\"}\nBuild the extra part.\n:::",
 		":::plan_task{#check attests=\"" + block("work") + "\"}\nCheck the widget.\n:::",
 		"",
 	}, "\n\n")
@@ -129,7 +134,6 @@ func TestTheArchitectsDocumentSelectionAndTheDaemonsWrittenOutPlanBothCarryTheSe
 			task("work", "implementer", "implementation", map[string]any{"merges": false}),
 			task("probe", "prober", "testing", map[string]any{"model": "fixture-a", "merges": false, "needs": []string{"work"}}),
 			task("test", "tester", "testing", map[string]any{"needs": []string{"work"}}),
-			task("extra", "deployed-builder", "implementation", map[string]any{"model": "deployed-model", "merges": false}),
 			task("check", "reviewer", "review", map[string]any{"attests": []string{"work"}}),
 		}}), before)
 }
