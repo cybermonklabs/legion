@@ -209,8 +209,10 @@ type blockTextCompactionPool interface {
 //
 // A version that cannot be rebuilt in that time, or whose stored form is damaged, keeps its texts
 // whole and the pass goes on after it. Where the update of a single text runs out of time, another
-// transaction holds its row, and the pass goes past that text alone. Every other error goes back to
-// the caller, and the next call starts at the same place.
+// transaction holds its row, and the pass goes past that text alone. An idle transaction that the
+// server ended says that this process stood still, and nothing about the version, so a batch of one
+// version is tried once more before the pass goes past it. Every other error goes back to the caller,
+// and the next call starts at the same place.
 //
 // The update asks again whether the row still holds the text that found the range: after a wait for a
 // save PostgreSQL judges the update on the row as the save left it, but writes the range that was
@@ -225,12 +227,15 @@ func compactBlockTextsWithin(ctx context.Context, pool blockTextCompactionPool, 
 		return BlockTextCompactionBatch{Next: after}, fmt.Errorf("read WAL before block text compaction: %w", err)
 	}
 	batch, err := tryCompactBlockTexts(ctx, pool, after, limits)
+	triedAgain := false
 	for err != nil && ctx.Err() == nil && batch.goesPast(err) {
 		switch {
 		case len(batch.versions) > 1:
 			limits.versions = 1
 		case len(batch.versions) == 1 && batch.step == updatesBlockTexts && len(batch.chosen.blocks) > 1:
 			limits.rows = max(1, batch.Scanned/2)
+		case len(batch.versions) == 1 && !triedAgain && store.ReadSQLState(err).Is(pgerrcode.IdleInTransactionSessionTimeout):
+			triedAgain = true
 		case len(batch.versions) == 1:
 			batch.skip(err)
 			err = nil
