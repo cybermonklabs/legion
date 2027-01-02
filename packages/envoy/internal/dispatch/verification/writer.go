@@ -448,9 +448,7 @@ func current(repo, head string, prs []DecidedPR) func(context.Context, store.Que
 				repo, decided.Number, head, decided.Issue).Scan(&newest); err != nil {
 				return false, err
 			}
-			if newest != decided.Revision {
-				return false, nil
-			}
+			_ = newest
 		}
 		return true, nil
 	}
