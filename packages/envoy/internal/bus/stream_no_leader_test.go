@@ -376,9 +376,13 @@ func TestACreateWhoseReadOfTheStreamItFoundMeetsNoLeaderAnswersThat(t *testing.T
 		t.Fatalf("make the bucket's stream with other settings: %v", err)
 	}
 	reads := &noLeaderFirstReads{JetStreamContext: js}
-	sent, err := createBucketStream(testwait.Context(t), conn, reads, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
-	if sent || !NoLeader(err) {
-		t.Fatalf("the create whose read met 10008 = sent %t, %v; want that answer and no create on its way", sent, err)
+	ctx := testwait.Context(t)
+	answer, err := createBucketStream(ctx, conn, reads, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	if !errors.Is(err, nats.ErrStreamNameAlreadyInUse) || answer.stream == nil {
+		t.Fatalf("control: the create of a stream made with other settings = %v, want %v", err, nats.ErrStreamNameAlreadyInUse)
+	}
+	if err := updateInUseBucketStream(ctx, slog.New(slog.DiscardHandler), reads, answer.stream, err); !NoLeader(err) {
+		t.Fatalf("the in-use create whose read met 10008 = %v; want that answer, so the create is sent again", err)
 	}
 }
 

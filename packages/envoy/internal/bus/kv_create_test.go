@@ -202,7 +202,7 @@ func TestABucketCreateAnsweredInUseWhoseUpdateNATSRefusedSendsTheUpdateAgainAndN
 	t.Parallel()
 	const bucket = "envoy_conflicted_create"
 	logs := captureLogs()
-	conn := sharedServerClient(t, WithLogger(logs.logger)).Connection()
+	conn := testServerClient(t, WithLogger(logs.logger)).Connection()
 	handed, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open a JetStream context of the test's own: %v", err)
@@ -233,7 +233,7 @@ func (j answeredAccountRead) AccountInfo(...nats.JSOpt) (*nats.AccountInfo, erro
 func TestABucketCreateWhoseAccountReadTheServerRefusedNamesNoSetting(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_account_read_refused"
-	conn := sharedServerClient(t).Connection()
+	conn := testServerClient(t).Connection()
 	handed, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open a JetStream context of the test's own: %v", err)

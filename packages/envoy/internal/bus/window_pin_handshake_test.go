@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -109,6 +110,48 @@ func TestAWindowPinnedBeforeTheClientHearsOfAReconnectKeepsIt(t *testing.T) {
 	}
 	if err := firstSend(t, client.WindowUntil(nil).(*window), "control: the first send of a window made once the client heard of the reconnect to pin the connection"); err != nil {
 		t.Errorf("control: a window pinned once the client heard of the reconnect answered %v, want nil", err)
+	}
+}
+
+func TestAWindowsFirstPinThatFindsNoConnectionWithinItsWaitSaysSo(t *testing.T) {
+	t.Parallel()
+	client, hold := heldHandshakeClient(t)
+	if err := firstSend(t, client.WindowUntil(nil).(*window), "control: a window's first send to pin the connection before the hold"); err != nil {
+		t.Fatalf("control: a window could not pin the connection before the hold: %v", err)
+	}
+	hold.HoldReconnectUntilEnded(t, client.Connection())
+	err := client.WindowUntil(nil).(*window).pin(100 * time.Millisecond)
+	if !errors.Is(err, ErrUnavailable) || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "no connection was pinned") || strings.Contains(err.Error(), ErrUnavailable.Error()) {
+		t.Fatalf("a first send that found no connection within its wait answered %v, want ErrUnavailable holding the wait's end and saying no connection was pinned, not %q", err, ErrUnavailable)
+	}
+}
+
+func TestAWindowsSendWhoseConnectionStateDrawsNoAnswerSaysSo(t *testing.T) {
+	t.Parallel()
+	client, hold := heldHandshakeClient(t)
+	w := client.WindowUntil(nil).(*window)
+	if err := firstSend(t, w, "control: a window's first send to pin the connection before its lock is held"); err != nil {
+		t.Fatalf("control: a window could not pin the connection before its lock was held: %v", err)
+	}
+	hold.HoldWriteLock(t, client.Connection())
+	_, err := w.observeToSend(time.Now().Add(50 * time.Millisecond))
+	if !errors.Is(err, ErrUnavailable) || !errors.Is(err, ErrReconnecting) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a send whose read of the connection's state drew no answer = %v, want ErrUnavailable and ErrReconnecting holding the window's end", err)
+	}
+	if text := err.Error(); !strings.Contains(text, "no answer") || strings.Contains(text, ErrUnavailable.Error()) || strings.Contains(text, ErrReconnecting.Error()) {
+		t.Fatalf("a send whose read of the connection's state drew no answer reads %q, want it to say the state read drew no answer, not %q or %q", text, ErrUnavailable, ErrReconnecting)
+	}
+}
+
+func TestAWindowsSendNATSGoHeldInItsFullBacklogSaysSo(t *testing.T) {
+	t.Parallel()
+	w := testServerClient(t).WindowUntil(nil).(*window)
+	err := w.publishRefusal(nats.ErrTooManyStalledMsgs, &nats.Msg{Subject: "envoy.backlog"})
+	if !errors.Is(err, ErrUnavailable) || !errors.Is(err, nats.ErrTooManyStalledMsgs) {
+		t.Fatalf("a send nats.go held in its full backlog of async publishes = %v, want ErrUnavailable holding nats.go's %v", err, nats.ErrTooManyStalledMsgs)
+	}
+	if text := err.Error(); !strings.Contains(text, "backlog") || strings.Contains(text, ErrUnavailable.Error()) {
+		t.Fatalf("a send nats.go held in its full backlog of async publishes reads %q, want it to say the backlog was full, not %q: nothing was sent", text, ErrUnavailable)
 	}
 }
 

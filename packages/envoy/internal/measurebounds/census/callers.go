@@ -31,7 +31,6 @@ var requestHelpers = []helper{
 	{pkg: busPackage, name: "BoundedOnConnection", label: "BoundedOnConnection"},
 	{pkg: busPackage, name: "RequestOnConnection", label: "RequestOnConnection"},
 	{pkg: busPackage, name: "RequestOnConnectionWithoutWait", label: "RequestOnConnectionWithoutWait"},
-	{pkg: busPackage, name: "requestOnConnectionOnce", label: "requestOnConnectionOnce"},
 	{pkg: busPackage, name: "RequestConfirmedOnConn", label: "RequestConfirmedOnConn"},
 	{pkg: busPackage, name: "RequestConfirmedMsgOnConn", label: "RequestConfirmedMsgOnConn"},
 	{pkg: busPackage, recv: "Rooms", name: "Request", label: "Rooms.Request"},

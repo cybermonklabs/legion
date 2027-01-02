@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -63,7 +65,7 @@ func requireEndedOnTheFenceAlone(t *testing.T, what string, err error, rewrites 
 //nolint:paralleltest // it sets bus.BeforeAnsweredStateReadForTest, which every bus call in the process that judges an error reads
 func TestAFilterWriteTheGrantRefusesWhileNATSReconnectsEndsOnTheFenceAndAsksNoRewrite(t *testing.T) {
 	seed, public := testnats.User(t)
-	allow := natsgrant.Listener("test-machine").Publish
+	allow := natsgrant.Listener("test-machine", storeWords).Publish
 	grant := testnats.StartNkeyGranted(t, public, allow...)
 	hold := testnats.StartHandshakeHold(t, grant.URL)
 	credentials := bus.WithEnvironment(testnats.SeedOnly(seed))
@@ -104,7 +106,7 @@ func TestAFilterWriteTheGrantRefusesWhileNATSReconnectsEndsOnTheFenceAndAsksNoRe
 func TestAFilterWriteTheGrantRefusesEndsOnTheFenceAndAsksNoRewriteUnderTheShippedSettings(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
-	allow := natsgrant.Listener("test-machine").Publish
+	allow := natsgrant.Listener("test-machine", storeWords).Publish
 	grant := testnats.StartNkeyGranted(t, public, allow...)
 	credentials := bus.WithEnvironment(testnats.SeedOnly(seed))
 	client, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1), credentials)

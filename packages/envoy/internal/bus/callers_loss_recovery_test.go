@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -672,9 +673,13 @@ func TestOnlyASendNatsRefusedIsSentAgainOnceTheConnectionIsBack(t *testing.T) {
 				})
 				return err
 			})
+			second := testwait.Receive(t, "the step's second send", seconds)
 			var named reconnectingSend
-			if second := testwait.Receive(t, "the step's second send", seconds); !errors.As(second, &named) || named.conn != conn {
-				t.Fatalf("control: the step's second send answered %v, want ErrReconnecting named on the client's connection, as namedOn names both a reply and a refusal while the client reconnects", second)
+			switch {
+			case row.refused && (!errors.As(second, &named) || named.conn != conn):
+				t.Fatalf("control: the step's second send answered %v, want ErrReconnecting named on the client's connection, as namedOn names nats.go's refusal while the client reconnects", second)
+			case !row.refused && (second != reply || errors.Is(second, ErrReconnecting)):
+				t.Fatalf("control: the step's second send answered %v, want the server's reply %v as it is: namedOn returns an answer the server gave, not ErrReconnecting", second, reply)
 			}
 			if !row.refused {
 				err := testwait.Receive(t, "the step's answer", answers)
@@ -691,6 +696,387 @@ func TestOnlyASendNatsRefusedIsSentAgainOnceTheConnectionIsBack(t *testing.T) {
 				t.Fatalf("the step whose second send nats.go refused = %v after sends begun with the connection up = %v, want the server's nats.ErrStreamNotFound to a third send begun once connected again", err, up)
 			}
 		})
+	}
+}
+
+const refusedAgainLine = "envoy nats stream request refused while NATS reconnects; sending it again once connected"
+
+type redialGate struct {
+	armed   atomic.Bool
+	entered chan struct{}
+	enter   sync.Once
+	release chan struct{}
+	opened  sync.Once
+}
+
+func newRedialGate() *redialGate {
+	return &redialGate{entered: make(chan struct{}), release: make(chan struct{})}
+}
+
+func (g *redialGate) take(_ int, wait time.Duration) time.Duration {
+	if !g.armed.Load() {
+		return wait
+	}
+	g.enter.Do(func() { close(g.entered) })
+	<-g.release
+	return 0
+}
+
+func (g *redialGate) open() {
+	g.opened.Do(func() {
+		g.armed.Store(false)
+		close(g.release)
+	})
+}
+
+func redialGatedClient(t *testing.T, options ...ConnectOption) (*Client, *testnats.ReplyHold, *redialGate) {
+	t.Helper()
+	hold := testnats.StartReplyHold(t, testnats.URL(t))
+	gate := newRedialGate()
+	own := []ConnectOption{WithReplicas(1), WithPromptReconnect(), WithRedialWait(gate.take), WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour)}
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		own = append(own, WithBucketReadTimeout(time.Until(end)))
+	}
+	client, err := ConnectOwningStream([]string{hold.URL()}, answered(t, append(own, options...)...)...)
+	if err != nil {
+		t.Fatalf("connect through the hold: %v", err)
+	}
+	t.Cleanup(client.Close)
+	t.Cleanup(gate.open)
+	if followedLife(client.Connection()) == nil {
+		t.Fatal("nothing follows the client's connection, so no drop ends a life a send could take")
+	}
+	return client, hold, gate
+}
+
+func dropAtGate(hold *testnats.ReplyHold, gate *redialGate, conn *nats.Conn) {
+	old := followedLife(conn)
+	gate.armed.Store(true)
+	hold.Drop()
+	<-old
+	<-gate.entered
+}
+
+func TestAStartsFirstSendRefusedWhileNATSReconnectsIsSentAgainOnceConnected(t *testing.T) {
+	t.Parallel()
+	const bucket = "envoy_refused_first_send"
+	logs := captureLogs()
+	client, hold, gate := redialGatedClient(t)
+	heldBucket(t, client, bucket)
+	conn := client.Connection()
+	testwait.Receive(t, "the drop to end the connection's life with the reconnect held at the gate", runHeld(func() error {
+		dropAtGate(hold, gate, conn)
+		return nil
+	}))
+	reads := clocktest.New(time.Now())
+	var kv KeyValue
+	step := runHeld(func() error {
+		var err error
+		kv, err = ensureKeyValue(withWaitClock(testwait.Context(t), reads), logs.logger, startHangGuard, client, conn, client.JS(), &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+		return err
+	})
+	waitCap := reads.Now().Add(RequestTimeout)
+	testwait.UntilBeforeAnswer(t, "the lookup refused while NATS reconnects to wait for its connection (awaitReconnect's cap armed on the read clock)", "the bucket's open", step, func() ([]time.Time, bool) {
+		armed := reads.Armed()
+		return armed, slices.ContainsFunc(armed, waitCap.Equal)
+	})
+	refusals := logs.recordsWithMsg(t, refusedAgainLine)
+	if len(refusals) != 1 || refusals[0]["request"] != "KV_"+bucket+" STREAM.INFO" || refusals[0]["sent"] != float64(0) {
+		t.Fatalf("the open logged %v, want one %q line naming the lookup KV_%s STREAM.INFO with no send made", refusals, refusedAgainLine, bucket)
+	}
+	gate.open()
+	if err := testwait.Receive(t, "the bucket's open once the connection was back", step); err != nil {
+		t.Fatalf("the open whose first lookup nats.go refused while it reconnected = %v once the connection was back, want the bucket open", err)
+	}
+	if _, err := kv.Put("key", []byte("value")); err != nil {
+		t.Fatalf("a write through the handle the open answered: %v", err)
+	}
+}
+
+type cutAfterLookup struct {
+	nats.JetStreamContext
+	looked chan<- struct{}
+	cut    <-chan struct{}
+	once   *sync.Once
+}
+
+func (j cutAfterLookup) KeyValue(bucket string) (nats.KeyValue, error) {
+	kv, err := j.JetStreamContext.KeyValue(bucket)
+	j.once.Do(func() {
+		j.looked <- struct{}{}
+		<-j.cut
+	})
+	return kv, err
+}
+
+func TestABucketCreateThatMeetsADroppedConnectionNothingGatesIsSentAgainOnceConnected(t *testing.T) {
+	t.Parallel()
+	const bucket = "envoy_no_version_create_ungated"
+	logs := captureLogs()
+	proxy := testnats.StartProxy(t, testnats.URL(t))
+	t.Cleanup(proxy.Restore)
+	conn, err := nats.Connect(proxy.URL(), nats.MaxReconnects(-1))
+	if err != nil {
+		t.Fatalf("connect through the proxy: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	handed, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open a JetStream context of the test's own: %v", err)
+	}
+	t.Cleanup(func() { _ = handed.DeleteKeyValue(bucket) })
+	looked, cut := make(chan struct{}, 1), make(chan struct{})
+	letLookupGo := sync.OnceFunc(func() { close(cut) })
+	t.Cleanup(letLookupGo)
+	lookup := cutAfterLookup{JetStreamContext: handed, looked: looked, cut: cut, once: &sync.Once{}}
+	reads := clocktest.New(time.Now())
+	var kv KeyValue
+	step := runHeld(func() error {
+		var err error
+		kv, err = ensureKeyValue(withWaitClock(testwait.Context(t), reads), logs.logger, startHangGuard, clientOwning(conn), conn, lookup, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+		return err
+	})
+	testwait.UntilBeforeAnswer(t, "the bucket's lookup to find no bucket", "the bucket's ensure", step, func() (bool, bool) {
+		select {
+		case <-looked:
+			return true, true
+		default:
+			return false, false
+		}
+	})
+	proxy.Cut()
+	testwait.Until(t, "the connection to read as not connected once the proxy cut it", func() (nats.Status, bool) {
+		status := conn.Status()
+		return status, status != nats.CONNECTED
+	})
+	letLookupGo()
+	waitCap := reads.Now().Add(RequestTimeout)
+	testwait.UntilBeforeAnswer(t, "the create refused for no server version to wait for its connection (awaitReconnect's cap armed on the read clock)", "the bucket's ensure", step, func() ([]time.Time, bool) {
+		armed := reads.Armed()
+		return armed, slices.ContainsFunc(armed, waitCap.Equal)
+	})
+	refusals := logs.recordsWithMsg(t, refusedAgainLine)
+	if len(refusals) != 1 || refusals[0]["request"] != "KV_"+bucket+" create" || refusals[0]["sent"] != float64(0) {
+		t.Fatalf("the ensure logged %v, want one %q line naming the create KV_%s create with no send made", refusals, refusedAgainLine, bucket)
+	}
+	proxy.Restore()
+	if err := testwait.Receive(t, "the bucket's ensure once the connection was back", step); err != nil {
+		t.Fatalf("the ensure whose create found no server version while NATS reconnected = %v once the connection was back, want the bucket made", err)
+	}
+	if _, err := kv.Put("key", []byte("value")); err != nil {
+		t.Fatalf("a write through the handle the ensure answered: %v", err)
+	}
+}
+
+type refusedStreamUpdates struct {
+	nats.JetStreamContext
+	conn   *nats.Conn
+	record *streamUpdateRefusals
+}
+
+type streamUpdateRefusals struct {
+	mu     sync.Mutex
+	refuse int
+	sent   int
+}
+
+func (j refusedStreamUpdates) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	j.record.mu.Lock()
+	j.record.sent++
+	refused := j.record.sent <= j.record.refuse
+	j.record.mu.Unlock()
+	if refused {
+		return nil, reconnectingOn(j.conn, nats.ErrReconnectBufExceeded)
+	}
+	return j.JetStreamContext.UpdateStream(cfg, opts...)
+}
+
+func (r *streamUpdateRefusals) sends() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.sent
+}
+
+func TestAnAgeSettingWhoseUpdateNATSRefusedBeforeItLeftSendsItAgain(t *testing.T) {
+	t.Parallel()
+	const bucket = "envoy_refused_update"
+	client := testServerClient(t)
+	heldBucket(t, client, bucket)
+	conn := client.Connection()
+	handed, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open a JetStream context of the test's own: %v", err)
+	}
+	record := &streamUpdateRefusals{refuse: 1}
+	age, err := SetKeyValueMaxAge(testwait.Context(t), conn, refusedStreamUpdates{JetStreamContext: handed, conn: conn, record: record}, bucket, time.Hour)
+	if err != nil || age != time.Hour {
+		t.Fatalf("the age setting whose first update nats.go refused before it left = %s, %v, want 1h and nil", age, err)
+	}
+	if sent := record.sends(); sent != 2 {
+		t.Fatalf("updates sent = %d, want 2: the one nats.go refused and the one sent again", sent)
+	}
+	if info, err := handed.StreamInfo("KV_" + bucket); err != nil || info.Config.MaxAge != time.Hour {
+		t.Fatalf("the bucket's stream after the age setting = %+v, %v, want a max age of 1h", info, err)
+	}
+}
+
+func raiseRig(t *testing.T, bucket string) (*nats.Conn, nats.JetStreamContext) {
+	t.Helper()
+	cluster := testnats.StartCluster(t, 3)
+	conn := serverClient(t, cluster.Servers[0].URL()).Connection()
+	handed, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open a JetStream context of the test's own: %v", err)
+	}
+	if _, err := handed.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
+		t.Fatalf("create the one-copy bucket the open raises: %v", err)
+	}
+	return conn, handed
+}
+
+func TestARaiseWhoseUpdateNATSRefusedBeforeItLeftSendsItAgain(t *testing.T) {
+	t.Parallel()
+	const bucket = "envoy_refused_raise"
+	conn, handed := raiseRig(t, bucket)
+	record := &streamUpdateRefusals{refuse: 1}
+	js := refusedStreamUpdates{JetStreamContext: handed, conn: conn, record: record}
+	if _, err := EnsureKeyValue(testwait.Context(t), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3}); err != nil {
+		t.Fatalf("the open whose raise nats.go refused before it left = %v, want the bucket raised and open", err)
+	}
+	if sent := record.sends(); sent != 2 {
+		t.Fatalf("raises sent = %d, want 2: the one nats.go refused and the one sent again", sent)
+	}
+	if info := testnats.AwaitSettledStream(t, handed, "KV_"+bucket); info.Config.Replicas != 3 {
+		t.Fatalf("the raised stream has %d copies, want 3", info.Config.Replicas)
+	}
+}
+
+func TestARaiseUnderAHeldLockWhoseUpdateNATSRefusedEndsOnTheRefusal(t *testing.T) {
+	t.Parallel()
+	const bucket = "envoy_refused_raise_held"
+	conn, handed := raiseRig(t, bucket)
+	record := &streamUpdateRefusals{refuse: 1}
+	js := refusedStreamUpdates{JetStreamContext: handed, conn: conn, record: record}
+	_, err := EnsureKeyValue(WithLockHeld(testwait.Context(t)), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
+	if prefix := "raise KV_" + bucket + ": "; err == nil || !strings.HasPrefix(err.Error(), prefix) || !errors.Is(err, ErrReconnecting) || !errors.Is(err, nats.ErrReconnectBufExceeded) {
+		t.Fatalf("the open under a held lock whose raise nats.go refused before it left = %v, want it named %q, holding ErrReconnecting and nats.go's refusal", err, prefix)
+	}
+	if sent := record.sends(); sent != 1 {
+		t.Fatalf("raises sent under a held lock = %d, want 1: the refusal ends the open, so the lock is not held through a wait for the connection", sent)
+	}
+}
+
+func refusedUntilTheGuard(t *testing.T, bucket string, call func(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext) error) error {
+	t.Helper()
+	start := time.Now()
+	fake := clocktest.New(start)
+	conn := testServerClient(t, WithClock(fake), WithStartHangGuard(startHangGuard)).Connection()
+	handed, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open a JetStream context of the test's own: %v", err)
+	}
+	if _, err := handed.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage}); err != nil {
+		t.Fatalf("create the bucket: %v", err)
+	}
+	t.Cleanup(func() { _ = handed.DeleteKeyValue(bucket) })
+	record := &streamUpdateRefusals{refuse: 1 << 30}
+	ended := runHeld(func() error {
+		return call(context.Background(), conn, refusedStreamUpdates{JetStreamContext: handed, conn: conn, record: record})
+	})
+	testwait.UntilBeforeAnswer(t, "the update nats.go refused to be sent again", "the call", ended, func() (int, bool) {
+		sent := record.sends()
+		return sent, sent >= 2
+	})
+	return endsOnlyAt(t, fake, start.Add(startHangGuard), "the start's hang guard", ended)
+}
+
+func requireEndedOnTheRefusal(t *testing.T, what string, err error, prefix string) {
+	t.Helper()
+	if err == nil || !strings.HasPrefix(err.Error(), prefix) || !errors.Is(err, errHangGuard) || !errors.Is(err, ErrReconnecting) || !errors.Is(err, nats.ErrReconnectBufExceeded) {
+		t.Fatalf("%s = %v, want it named %q, ending at the hang guard with ErrReconnecting and nats.go's last refusal in its chain", what, err, prefix)
+	}
+	if strings.Contains(err.Error(), ReplicasEnvVar) {
+		t.Fatalf("%s = %v, want no setting named: the server judged nothing", what, err)
+	}
+}
+
+func TestAnAgeSettingWhoseEveryUpdateNATSRefusesEndsAtTheHangGuardByName(t *testing.T) {
+	t.Parallel()
+	const bucket = "envoy_refused_age_never"
+	err := refusedUntilTheGuard(t, bucket, func(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext) error {
+		_, err := SetKeyValueMaxAge(ctx, conn, js, bucket, time.Hour)
+		return err
+	})
+	requireEndedOnTheRefusal(t, "the age setting whose every update nats.go refused", err, "set KV_"+bucket+" max age: ")
+}
+
+func TestARaiseWhoseEveryUpdateNATSRefusesEndsAtTheHangGuardByName(t *testing.T) {
+	t.Parallel()
+	const bucket = "envoy_refused_raise_never"
+	err := refusedUntilTheGuard(t, bucket, func(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext) error {
+		_, err := EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, Replicas: 3})
+		return err
+	})
+	requireEndedOnTheRefusal(t, "the open whose every raise nats.go refused", err, "raise KV_"+bucket+": ")
+}
+
+type scriptedSends struct {
+	answers []error
+	calls   atomic.Int32
+}
+
+func (s *scriptedSends) send() (struct{}, error) {
+	call := s.calls.Add(1)
+	if int(call) <= len(s.answers) {
+		return struct{}{}, s.answers[call-1]
+	}
+	return struct{}{}, nil
+}
+
+func TestASendNATSRefusedBeforeItLeftIsSentAgain(t *testing.T) {
+	t.Parallel()
+	logs := captureLogs()
+	sends := &scriptedSends{answers: []error{reconnectingSend{refusal: nats.ErrReconnectBufExceeded}}}
+	if _, err := sentAgain(testwait.Context(t), logs.logger, "KV_envoy_refused create", sends.send); err != nil || sends.calls.Load() != 2 {
+		t.Fatalf("a send nats.go refused once made %d calls and answered %v, want two calls and nil", sends.calls.Load(), err)
+	}
+	if refusals := logs.recordsWithMsg(t, refusedAgainLine); len(refusals) != 1 || refusals[0]["sent"] != float64(0) {
+		t.Fatalf("the send logged %v, want one %q line with no send made", refusals, refusedAgainLine)
+	}
+}
+
+type cancelAtRecord struct {
+	message string
+	at      int32
+	seen    atomic.Int32
+	cancel  context.CancelFunc
+}
+
+func (h *cancelAtRecord) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *cancelAtRecord) Handle(_ context.Context, record slog.Record) error {
+	if record.Message == h.message && h.seen.Add(1) == h.at {
+		h.cancel()
+	}
+	return nil
+}
+
+func (h *cancelAtRecord) WithAttrs([]slog.Attr) slog.Handler { return h }
+
+func (h *cancelAtRecord) WithGroup(string) slog.Handler { return h }
+
+func TestAWaitThatEndsAfterRefusalsAloneHoldsTheLastRefusal(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	sends := &scriptedSends{answers: []error{reconnectingSend{refusal: nats.ErrReconnectBufExceeded}, reconnectingSend{refusal: nats.ErrConnectionReconnecting}}}
+	endAtTheSecond := slog.New(&cancelAtRecord{message: refusedAgainLine, at: 2, cancel: cancel})
+	_, err := sentAgain(ctx, endAtTheSecond, "KV_envoy_refused STREAM.INFO", sends.send)
+	if !errors.Is(err, ErrReconnecting) || !errors.Is(err, nats.ErrConnectionReconnecting) || errors.Is(err, nats.ErrReconnectBufExceeded) || !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "nothing was sent") {
+		t.Fatalf("a wait that ended after two refusals answered %v, want it to say nothing was sent, holding ErrReconnecting, nats.go's last refusal (%v) and not its first (%v), and the wait's end", err, nats.ErrConnectionReconnecting, nats.ErrReconnectBufExceeded)
+	}
+	if calls := sends.calls.Load(); calls != 2 {
+		t.Fatalf("the wait made %d sends, want 2: it ended after the second refusal", calls)
 	}
 }
 

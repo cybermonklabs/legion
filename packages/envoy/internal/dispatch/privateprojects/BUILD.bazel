@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "privateprojects",
     srcs = ["privateprojects.go"],
@@ -22,7 +24,7 @@ go_library(
 go_test(
     name = "privateprojects_test",
     srcs = [
-        "answered_reconnecting_test.go",
+        "answered_reconnecting_hooks_test.go",
         "main_test.go",
         "privateprojects_test.go",
         "restore_test.go",

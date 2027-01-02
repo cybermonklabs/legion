@@ -107,14 +107,14 @@ func (w connWatch) bound(ctx context.Context) (context.Context, context.CancelFu
 			case <-bounded.Done():
 				return
 			case <-w.life:
-				w.client.lifeEndGateForTest()
+				w.client.runLifeEndGates(w.conn)
 				cancel(ErrRequestLostWithConnection)
 				return
 			case <-w.changed:
 			}
 			w.changed = w.client.ConnectionChanged()
 			if w.lostAtEvent(bounded.Done()) {
-				w.client.lifeEndGateForTest()
+				w.client.runLifeEndGates(w.conn)
 				cancel(ErrRequestLostWithConnection)
 				return
 			}
@@ -379,7 +379,7 @@ func closedIfStopped(err error) error {
 }
 
 func sentNothingWhileDown(ctx context.Context, err error) bool {
-	return ctx.Err() == nil && (errors.Is(err, nats.ErrReconnectBufExceeded) || errors.Is(err, nats.ErrConnectionReconnecting))
+	return ctx.Err() == nil && refusedWhileReconnecting(err)
 }
 
 func (c *Client) unsentAtLoss(ctx context.Context, conn *nats.Conn, subject string) error {

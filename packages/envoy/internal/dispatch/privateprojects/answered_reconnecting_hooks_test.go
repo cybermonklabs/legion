@@ -1,4 +1,4 @@
-//go:build unix
+//go:build testhooks && unix
 
 package privateprojects
 
@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 //nolint:paralleltest // it sets bus.BeforeAnsweredStateReadForTest and bus.LifeEndGateForTest, which every bus call in the process reads
@@ -27,12 +28,8 @@ func TestAnOpenTheServerAnswersWhileNATSReconnectsReadsAsFailedNotAsAWaitForNATS
 	proxy := testnats.StartProxy(t, uri)
 	t.Cleanup(proxy.Restore)
 	name := "private-projects-answered-" + t.Name()
-	bucket, err := envoybus.ConnectPrivateProjects(name, []string{proxy.URL()}, func(variable string) (string, bool) {
-		if variable == bus.NkeySeedEnvVar {
-			return seed, true
-		}
-		return "", false
-	})
+	bucket, err := envoybus.ConnectPrivateProjects(name, []string{proxy.URL()}, func(string) (string, bool) { return "", false },
+		natscred.Credential{Seed: seed, SeedVariable: natscred.NkeySeedEnvVar})
 	if err != nil {
 		t.Fatalf("connect the writer: %v", err)
 	}
@@ -73,7 +70,7 @@ func TestAnOpenTheServerAnswersWhileNATSReconnectsReadsAsFailedNotAsAWaitForNATS
 	var reached atomic.Bool
 	syncs := make(chan error, 1)
 	go func() {
-		_, err := bucket.Sync(testwait.Context(t), func(context.Context) ([]string, error) {
+		_, err := bucket.Sync(testwait.Context(t), func(context.Context, map[string]int64) (map[string]envoybus.ProjectPrivacy, error) {
 			reached.Store(true)
 			return nil, nil
 		})
@@ -111,7 +108,7 @@ func TestAnOpenTheServerAnswersWhileNATSReconnectsReadsAsFailedNotAsAWaitForNATS
 	case !strings.Contains(err.Error(), "open KV bucket") || !errors.As(err, &answer) || answer.ErrorCode != nats.JSErrCodeJetStreamNotEnabledForAccount:
 		t.Fatalf("Sync answered %v, want the open's failure holding the server's answer (code %d)", err, nats.JSErrCodeJetStreamNotEnabledForAccount)
 	}
-	switch state := outcomeOf(err); state {
+	switch state := outcomeOf(envoybus.PrivateProjectsSync{}, err); state {
 	case waitingForNATS:
 		t.Fatalf("a pass whose open the server answered (code %d) while the connection read as reconnecting came to waitingForNATS (%v), want failed: the server answered the open, so the pass does not wait for NATS", answer.ErrorCode, err)
 	case failed:
