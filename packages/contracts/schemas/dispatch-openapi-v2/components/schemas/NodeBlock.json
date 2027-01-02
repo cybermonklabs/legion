@@ -13,7 +13,7 @@
       "$ref": "#/components/schemas/ReferenceTargetPin"
     },
     "text": {
-      "description": "The whole text, empty where the block is gone.",
+      "description": "The whole text, empty where the block is gone. text_tree draws a typed block without its opening and its closing line.",
       "type": "string"
     },
     "text_tree": {

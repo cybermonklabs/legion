@@ -79,6 +79,7 @@ type entryMade struct {
 	at           *time.Time
 	document     *string
 	documentName string
+	excerpt      *string
 }
 
 type decisionEntryNode struct {
@@ -224,7 +225,8 @@ func decisionEntriesSQL(members, scope string, made bool) string {
 		askColumns = append(askColumns, askrows.Author, askrows.Anchor, askrows.ArtifactID)
 		madeColumns = `,
 		       m.visibility, q.author, coalesce(` + store.CastableUUID(`q.anchor->>'artifact_id'`) + `, q.block_artifact_id, q.artifact_id)::text,
-		       coalesce(doc.name, ''), ` + refs.BlockFirstColumns("first")
+		       coalesce(doc.name, ''),
+		       (select b.excerpt from document_blocks b where b.node_kind = m.kind and b.node_address = m.id), ` + refs.BlockFirstColumns("first")
 		madeJoin = decisionFirstJoin
 	}
 	return `
@@ -377,7 +379,7 @@ func (s *Server) readDecisionEntries(ctx context.Context, tx pgx.Tx, who model.A
 			&document, &artifactID, &refKey, &slug, &artifactKind, &issueKey, &project, &session, &primary, &holds,
 			&facts, &readings, &scope}
 		if made {
-			columns = append(append(columns, &entry.made.visibility, &entry.made.by, &entry.made.document, &entry.made.documentName), first.Targets()...)
+			columns = append(append(columns, &entry.made.visibility, &entry.made.by, &entry.made.document, &entry.made.documentName, &entry.made.excerpt), first.Targets()...)
 		}
 		if err := rows.Scan(columns...); err != nil {
 			rows.Close()

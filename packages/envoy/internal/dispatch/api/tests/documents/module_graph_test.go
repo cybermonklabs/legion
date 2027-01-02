@@ -113,6 +113,11 @@ var _ = scopedReadInventoryByModule.Add("scopedReadInventoryByModule", map[strin
 			texts: []scopedTextAt{{path: "items[].node"}}, expect: scopedMentioning(), etag: true},
 		{route: "/api/v2/nodes", form: "a person", kinds: []string{"comment"}, target: scopedFixed("/api/v2/nodes?person=alice&limit=200"),
 			texts: []scopedTextAt{{path: "items[]"}}, expect: scopedNames("cS", "cD2", "cD3")},
+		{route: "/api/v2/nodes", form: "the decisions of an issue", kinds: []string{"ask"},
+			target: func(f *scopedReadFixture) string { return "/api/v2/nodes?kind=decision&limit=200&issue=" + f.issue },
+			texts: []scopedTextAt{{path: "items[].decision", id: scopedReadPart},
+				{path: "items[].decision.shaped[].to", id: scopedReadHolder}},
+			expect: scopedNames("bq1", "bq2", "bn1", "aS", "aD2", "aD3")},
 	},
 })
 
@@ -121,4 +126,5 @@ var _ = apitest.AddRows(scopedPlacesWithoutText, "scopedPlacesWithoutText", map[
 	"GET /api/v2/issues/{key}/decisions open_questions[].thread.replies[].reply_block": scopedNoThread,
 	"GET /api/v2/issues/{key}/decisions entries[].shaped[].to":                         scopedDocumentBlock,
 	"GET /api/v2/issues/{key}/decisions items[].links[].to":                            scopedDocumentBlock,
+	"GET /api/v2/nodes items[].decision.shaped[].to":                                   scopedDocumentBlock,
 })

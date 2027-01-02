@@ -211,7 +211,7 @@ type Issue struct {
 // Block is what a block adds to its node, and so does a part of an ask. Pin is its text at the version
 // that the address names.
 type Block struct {
-	Text           string                           `json:"text" doc:"The whole text, empty where the block is gone."`
+	Text           string                           `json:"text" doc:"The whole text, empty where the block is gone. text_tree draws a typed block without its opening and its closing line."`
 	TextTree       displaymodel.DisplayTree         `json:"text_tree,omitempty"`
 	ChangedVersion int                              `json:"changed_version,omitempty" doc:"The last version of the document, or of the comment, that changed the text."`
 	IndexOwed      bool                             `json:"index_owed,omitempty" doc:"The block index does not hold the newest version of the block's document yet, so the title can be of an earlier text."`
