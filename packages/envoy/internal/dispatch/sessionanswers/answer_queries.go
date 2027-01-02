@@ -21,11 +21,11 @@ import (
 // predicate of events_person_words_with_declines, which the planner prices far below the events
 // it holds (no statistics hold actor->>'kind'), so it would read every person's event through
 // that index and look up each one's rows, rather than read the session's rows and their events.
-// A row the write wrote at the event's commit counts from that commit. At the present a row the
-// outbox's lookup path or the catch-up pass wrote counts from its own write,
-// since each records a copy that reached the session: the lookup path writes a session's row once
-// its copy reached the session (outbox.recordBatch), and the catch-up pass one for each session
-// subject an older build's outbox recorded as reached. Such rows never leave the list, so the arm
+// A row the write wrote at the event's commit counts from that commit. At the present any other row
+// counts from its own write, since each records a copy that reached the session: the outbox's
+// lookup path writes a session's row once its copy reached the session (outbox.recordBatch), and a
+// row of reason published stands for a copy that a delivery record names. Such rows never leave the
+// list, so the arm
 // reads them whatever the position; an answer or a decline does leave it, so as of a position, an
 // event id bound that is not empty, the arm reads one only of an event at or below it (ListAsOf). At
 // a cut ($3, atCut) the events shadow holds the event by the cut: a row written at the commit counts

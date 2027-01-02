@@ -21,25 +21,28 @@ func TestAServerRecordsRecipientsAtTheCommitUnlessToldNotTo(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
-			database := storetest.OpenFilled(t, recipientsCatchUpBootTemplate)
-			var before int64
-			if err := database.Pool.QueryRow(ctx, `select max(id) from events`).Scan(&before); err != nil {
-				t.Fatalf("read the template's newest event: %v", err)
+			database := storetest.Open(t)
+			if _, err := database.Pool.Exec(ctx, `
+				with project as (insert into projects (key, name, default_assignee) values ('CU', 'Recipients', 'alice') returning key)
+				insert into issues (key, project_key, number, title, created_by, rank)
+				select 'CU-1', key, 1, 'Recipients', '{"kind":"user","id":"alice"}', 'U' from project
+			`); err != nil {
+				t.Fatalf("write the issue: %v", err)
 			}
 			process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: row.env})
 			process.waitHealthy(t)
-			issue := "/api/v1/issues/" + recipientsCatchUpIssue
+			issue := "/api/v1/issues/CU-1"
 			process.call(t, http.MethodPatch, issue, `{"route":"session:session-routed"}`, http.StatusOK)
 			process.call(t, http.MethodPost, issue+"/comments", `{"body":"A note that the route takes to a session."}`, http.StatusCreated)
 
 			var comments, marks, recipients int
 			if err := database.Pool.QueryRow(ctx, `
-				with posted as (select id from events where id > $1 and type = 'comment.created')
+				with posted as (select id from events where type = 'comment.created')
 				select (select count(*) from posted),
 				       (select count(*) from event_recipients_written w join posted p on p.id = w.event_id),
 				       (select count(*) from event_recipients r join posted p on p.id = r.event_id
 				        where r.at_commit and r.addressee = 'session-routed')
-			`, before).Scan(&comments, &marks, &recipients); err != nil {
+			`).Scan(&comments, &marks, &recipients); err != nil {
 				t.Fatalf("read what the server wrote: %v", err)
 			}
 			if comments != 1 {

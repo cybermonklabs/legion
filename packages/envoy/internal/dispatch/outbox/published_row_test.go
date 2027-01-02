@@ -3,9 +3,7 @@ package outbox
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -16,52 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	database := storetest.Open(t)
-	event := aMarkedComment(t, database)
-	var published time.Time
-	if err := database.Pool.QueryRow(ctx, `
-		update event_delivery_state set published_at = now(), published_destinations = $2 where id = $1 returning published_at
-	`, event.ID, []string{
-		contracts.DispatchIssueSubject("TT", "T-1", event.Type),
-		contracts.LegacyAgentSubject("session-route"), contracts.LegacyAgentSubject("session-other"),
-	}).Scan(&published); err != nil {
-		t.Fatalf("publish event %d as an older outbox records it: %v", event.ID, err)
-	}
-	storetest.WaitPastTheCatchUpMargin(t, database, published)
-	if _, err := database.CatchUpRecipients(ctx, model.PersonWordsEventTypesSQL); err != nil {
-		t.Fatalf("a catch-up pass: %v", err)
-	}
-
-	publisher := &recordingPublisher{}
-	deps := withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()})
-	if _, err := scanBatch(ctx, deps, unfenced{}, holding(t, deps).instance); err != nil {
-		t.Fatalf("scan batch: %v", err)
-	}
-	for _, item := range publisher.all() {
-		if item.SourceEventID == fmt.Sprint(event.ID) {
-			t.Errorf("the outbox sent the published event a second copy, to %s", item.Topic)
-		}
-	}
-	var got []storetest.RecipientRow
-	for _, row := range storetest.ReadRecipientRows(t, database, []int64{event.ID})[event.ID] {
-		if row.Reason == "published" {
-			row.Place = 0
-		}
-		got = append(got, row)
-	}
-	want := append(markedCommentRows(),
-		storetest.RecipientRow{Kind: "session", Addressee: "session-other", Reason: "published", PersonWords: true})
-	slices.SortFunc(got, func(a, b storetest.RecipientRow) int { return strings.Compare(a.Addressee, b.Addressee) })
-	slices.SortFunc(want, func(a, b storetest.RecipientRow) int { return strings.Compare(a.Addressee, b.Addressee) })
-	if !slices.Equal(got, want) {
-		t.Fatalf("the event holds the rows %+v; want the write's rows as it recorded them and a published row for the session they do not name, %+v", got, want)
-	}
-}
-
-func TestAnOlderPendingCheckInChangeStillReachesItsSessionsAfterCatchUp(t *testing.T) {
+func TestAPendingCheckInChangeStillReachesTheSessionItOwes(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.Open(t)
@@ -74,25 +27,10 @@ func TestAnOlderPendingCheckInChangeStillReachesItsSessionsAfterCatchUp(t *testi
 			SessionID: "session-new", PreviousSessionID: "session-old",
 		},
 	})
-	comment := insertUnmarkedEvent(t, database, model.Event{
-		IssueKey: new("T-1"), Type: "comment.created", Actor: actor,
-		Payload: model.CommentEventPayload{Comment: model.Comment{ID: uuid.NewString()}},
-	})
 	current, previous := contracts.LegacyAgentSubject("session-new"), contracts.LegacyAgentSubject("session-old")
-	if _, err := database.Pool.Exec(ctx, `update event_delivery_state set published_destinations = $1 where id = any($2)`,
-		[]string{current}, []int64{checkIn.ID, comment.ID}); err != nil {
-		t.Fatalf("record the subject each event reached before the older outbox backed off: %v", err)
-	}
-	ids := []int64{checkIn.ID, comment.ID}
-	if _, err := database.CatchUpRecipients(ctx, model.PersonWordsEventTypesSQL); err != nil {
-		t.Fatalf("catch up older recipients: %v", err)
-	}
-	rows := storetest.ReadRecipientRows(t, database, ids)
-	if control := rows[comment.ID]; len(control) != 1 || !control[0].PersonWords {
-		t.Fatalf("the control comment has rows %+v, want its person's-words catch-up row", control)
-	}
-	if got := rows[checkIn.ID]; len(got) != 0 {
-		t.Fatalf("the catch-up pass classified the check-in change as a person's words: %+v", got)
+	if _, err := database.Pool.Exec(ctx, `update event_delivery_state set published_destinations = $1 where id = $2`,
+		[]string{current}, checkIn.ID); err != nil {
+		t.Fatalf("record the subject the event reached before its outbox backed off: %v", err)
 	}
 	publisher := &recordingPublisher{}
 	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
@@ -117,12 +55,12 @@ func TestAnOlderPendingCheckInChangeStillReachesItsSessionsAfterCatchUp(t *testi
 		{Kind: "session", Addressee: "session-new", Reason: "check-in-change", Place: 1},
 		{Kind: "session", Addressee: "session-old", Reason: "check-in-change", Place: 2},
 	}
-	if got := storetest.ReadRecipientRows(t, database, ids)[checkIn.ID]; !slices.Equal(got, want) {
+	if got := storetest.ReadRecipientRows(t, database, []int64{checkIn.ID})[checkIn.ID]; !slices.Equal(got, want) {
 		t.Errorf("the check-in change has rows %+v, want ordered delivery rows %+v", got, want)
 	}
 }
 
-func TestAMarkedEventsDestinationsAreTheWritesRowsAloneAfterTheCatchUpPassAddsOne(t *testing.T) {
+func TestAMarkedEventsDestinationsAreTheWritesRowsAloneBesideAPublishedRow(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.Open(t)
@@ -136,13 +74,11 @@ func TestAMarkedEventsDestinationsAreTheWritesRowsAloneAfterTheCatchUpPassAddsOn
 		event.ID, []string{contracts.LegacyAgentSubject("session-other")}); err != nil {
 		t.Fatalf("record the session an older outbox reached before it backed event %d off: %v", event.ID, err)
 	}
-	if _, err := database.CatchUpRecipients(ctx, model.PersonWordsEventTypesSQL); err != nil {
-		t.Fatalf("a catch-up pass: %v", err)
-	}
-	if rows := storetest.ReadRecipientRows(t, database, []int64{event.ID})[event.ID]; !slices.ContainsFunc(rows, func(row storetest.RecipientRow) bool {
-		return row.Addressee == "session-other" && row.Reason == "published" && row.Place == 1
-	}) {
-		t.Fatalf("after the catch-up pass the event holds the rows %+v; want a published row for session-other at place 1 beside the write's", rows)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+		select id, 'session', 'session-other', 'published', 1, true, false, created_at from events where id = $1
+	`, event.ID); err != nil {
+		t.Fatalf("write the published row of event %d: %v", event.ID, err)
 	}
 
 	replay, err := SelectWriteDestinations(ctx, t.Context, deps, []int64{event.ID})

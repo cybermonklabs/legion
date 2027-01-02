@@ -1966,7 +1966,7 @@ Run the two with `bazel test` on their labels in `//packages/envoy/internal/disp
 Each root keeps the default 60-second case cap, and each part has a 60-second deadline.
 
 Each physical interval records every public table's inserts, updates, deletes, HOT and new-page updates, live/dead estimates, heap/index/total bytes and maintenance counters, with aggregate totals.
-It separates history import, broker append/insert bridge, deterministic timestamp setup, catch-up writes and each settlement phase.
+It separates history import, broker append/insert bridge, deterministic timestamp setup and each settlement phase.
 It preserves table reloptions and reports the settings that affect WAL, insert-LSN distance, `pg_stat_wal`, checkpoint counts, autovacuum workers and other active or uninspectable clients.
 Before the initial physical check, a bounded wait lets other clients, including a previous fixture's asynchronous database drop, become idle.
 Each Before snapshot is read inside that bounded wait until the accepted snapshot sees no active or uninspectable client.
@@ -1982,7 +1982,7 @@ Custom and generic plans run in separate fresh databases with matching history a
 They never replay writes on the physical-measurement database.
 The replay uses named prepared statements, PostgreSQL-inferred parameter OIDs and `EXPLAIN (ANALYZE, BUFFERS, WAL, FORMAT JSON) EXECUTE`.
 It retains one plan per distinct SQL statement per entry-point label and executes repetitions in order.
-Plans include ordinary fresh, future and due retry/owner-window claims, next retry, oldest unsent, both owed reads, the combined mention-copy rule, answers position, published/unpublished recipient catch-up, append and settlement.
+Plans include ordinary fresh, future and due retry/owner-window claims, next retry, oldest unsent, both owed reads, the combined mention-copy rule, answers position, append and settlement.
 Nested function and trigger statements are charged to physical intervals but do not receive independent plans from this tracer.
 An entry point outside these families needs a measurement of its own.
 

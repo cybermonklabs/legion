@@ -27,9 +27,8 @@ import (
 // TestEachReaderOfARecordedNameReadsBothForms plants one session's delivery on each form of its
 // name, each on a server of its own: a person's comment whose comment.created event the outbox
 // recorded under the session's old-form agent subject, under its form under project TEST or on
-// Dispatch's form. The catch-up pass (store.CatchUpRecipients) writes the row of event_recipients
-// that the answers read finds it by. GET /api/v2/agents/{session_id}/answers lists the comment and
-// answers each the same.
+// Dispatch's form, beside the row of event_recipients that the answers read finds it by. GET
+// /api/v2/agents/{session_id}/answers lists the comment and answers each the same.
 func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 	t.Parallel()
 	const session = "s-named"
@@ -53,15 +52,15 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 					insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 					values ('NAMED-1', 1, 'comment.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $1::text), true, $2)
 					returning id, created_at
+				), delivered as (
+					insert into event_delivery_state (id, published_at, published_destinations) select id, created_at, array['notifications.dispatch.issue.NAMED-1.comment.created', $3::text] from written
 				)
-				insert into event_delivery_state (id, published_at, published_destinations) select id, created_at, array['notifications.dispatch.issue.NAMED-1.comment.created', $3::text] from written`, []any{comment, at, form}},
+				insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+				select id, 'session', $4, 'published', 1, true, false, created_at from written`, []any{comment, at, form, session}},
 		} {
 			if _, err := database.Pool.Exec(context.Background(), write.statement, write.args...); err != nil {
 				t.Fatalf("plant %s for %s: %v", write.what, form, err)
 			}
-		}
-		if _, err := database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
-			t.Fatalf("catch up the recipients of the comment recorded under %s: %v", form, err)
 		}
 		answers := apitest.DispatchRequest(t, handler, http.MethodGet,
 			"/api/v2/agents/"+session+"/answers?from="+from.Format(time.RFC3339), nil, "alice")

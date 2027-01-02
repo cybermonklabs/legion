@@ -126,7 +126,7 @@ func (f *agentRoutesFixture) plant(t *testing.T, sight *testserver.SightFixture)
 	f.plantOnIssue(t, sight, privateAgent, sight.Seen.Issue, plantedWord+" public issue")
 	file := f.files[publicAgent]
 	f.plantPosts(t, sight, publicAgent, nil, &file, openWord+" file")
-	(&testserver.AnswersFixture{Database: rig.Database}).CatchUpAnswers(t)
+	(&testserver.AnswersFixture{Database: rig.Database}).SettleAnswers(t)
 }
 
 func (f *agentRoutesFixture) replyToBlock(t *testing.T, handler http.Handler, login string) *httptest.ResponseRecorder {
@@ -179,9 +179,12 @@ func (f *agentRoutesFixture) plantPosts(t *testing.T, sight *testserver.SightFix
 				union all
 				select 1002, 'comment.created', to_jsonb(said) from said
 			) written
-			returning id
+			returning id, created_at
+		), delivered as (
+			insert into event_delivery_state (id, published_at, published_destinations) select id, now(), array[$5::text] from written
 		)
-		insert into event_delivery_state (id, published_at, published_destinations) select id, now(), array[$5::text] from written`, issue, artifact, agent, words, contracts.LegacyAgentSubject(agent))
+		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+		select id, 'session', $3, 'published', 1, true, false, created_at from written`, issue, artifact, agent, words, contracts.LegacyAgentSubject(agent))
 }
 
 func (f *agentRoutesFixture) get(t *testing.T, path, login string) *httptest.ResponseRecorder {

@@ -179,10 +179,9 @@ func (l *rollListener) store(w http.ResponseWriter, r *http.Request) {
 
 type deliveryRoll struct {
 	*twoBuilds
-	listener        *rollListener
-	load            *rollLoad
-	previousRecords bool
-	began, phase    time.Time
+	listener     *rollListener
+	load         *rollLoad
+	began, phase time.Time
 }
 
 func (r *deliveryRoll) ended(t *testing.T, phase string) {
@@ -282,13 +281,11 @@ func (r *deliveryRoll) tellTroublesOnFailure(t *testing.T, process *dispatchProc
 	})
 }
 
-func (r *deliveryRoll) startPreviousAndReadItsKind(t *testing.T) *dispatchProcess {
+func (r *deliveryRoll) startRollPrevious(t *testing.T) *dispatchProcess {
 	t.Helper()
 	previous := r.startPrevious(t, r.listener.quickSweepEnv())
 	r.tellTroublesOnFailure(t, previous)
-	previous.awaitLinesQueuedSoFar(t)
-	r.previousRecords = previous.loggedLine(recipientsCatchUpBootLine)
-	t.Logf("delivery-roll previous=%q records_recipients=%t", r.previousName(), r.previousRecords)
+	t.Logf("delivery-roll previous=%q", r.previousName())
 	return previous
 }
 
@@ -839,7 +836,7 @@ func (r *deliveryRoll) requireRows(t *testing.T, events []rollEvent, atMigration
 				}
 				continue
 			}
-			if event.ByCurrent || r.previousRecords && event.ByPerson && event.Type == model.CommentCreated.Type() {
+			if event.ByCurrent || event.ByPerson && event.Type == model.CommentCreated.Type() {
 				lost = append(lost, fmt.Sprintf("event %d, %s of comment %s, sent by the current build %t: session %s", event.ID, event.Type, event.Comment, event.ByCurrent, session))
 				continue
 			}
@@ -851,14 +848,10 @@ func (r *deliveryRoll) requireRows(t *testing.T, events []rollEvent, atMigration
 	}
 	r.wantAtLeast(t, "sessions_that_the_current_build_sent_to", byCurrent, 1)
 	r.counted(t, "sessions_that_the_previous_build_sent_to_without_a_row", late)
-	wantOfPrevious := 0
-	if r.previousRecords {
-		wantOfPrevious = 1
-	}
-	r.wantAtLeast(t, "sessions_of_agents_comments_with_a_row_previous", agentsBeforeKill, wantOfPrevious)
+	r.wantAtLeast(t, "sessions_of_agents_comments_with_a_row_previous", agentsBeforeKill, 1)
 	r.wantAtLeast(t, "sessions_of_agents_comments_with_a_row_current", agentsByCurrent, 1)
 	r.counted(t, "sessions_of_agents_comments_without_a_row_previous", agentsLate)
-	r.wantNone(t, "sessions_without_a_row", "each session that the current build sent to has its row, and each of a person's new comment too where the previous build records recipients", lost)
+	r.wantNone(t, "sessions_without_a_row", "each session that the current build sent to has its row, and each of a person's new comment too whichever build sent it", lost)
 }
 
 func (r *deliveryRoll) requireStoredRows(t *testing.T) {
@@ -895,7 +888,7 @@ func TestTwoBuildsKeepEachPostThroughTheMigrations(t *testing.T) {
 	roll.seedSentEvents(t)
 	roll.ended(t, "seed")
 	dispatchSlots.reserve(t, 2)
-	previous := roll.startPreviousAndReadItsKind(t)
+	previous := roll.startRollPrevious(t)
 	deadlocks, head := rollDeadlocks(t, roll.database), streamHead(t, js)
 	roll.load = newRollLoad(t, roll.listener, previous)
 	roll.ended(t, "start_previous")

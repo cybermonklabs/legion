@@ -467,10 +467,13 @@ func TestSessionAnswersKeepProjectlessAskHistoryForPersonalTokens(t *testing.T) 
 				union all
 				select artifact_id, 3, 'comment.created', to_jsonb(reply) from reply
 			) written
-			returning id
+			returning id, created_at
+		), delivered as (
+			insert into event_delivery_state (id, published_at, published_destinations) select id, now(), array[$3::text] from written
 		)
-		insert into event_delivery_state (id, published_at, published_destinations) select id, now(), array[$3::text] from written`, comment, apitest.ConversationSession, contracts.LegacyAgentSubject(apitest.ConversationSession))
-	f.CatchUpAnswers(t)
+		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+		select id, 'session', $2, 'published', 1, true, false, created_at from written`, comment, apitest.ConversationSession, contracts.LegacyAgentSubject(apitest.ConversationSession))
+	f.SettleAnswers(t)
 
 	checkAnswerAccessReads(t, apitest.ConversationSession, cursor, func(t *testing.T, path string) *httptest.ResponseRecorder {
 		return apitest.BearerTokenRequest(t, f.Handler, http.MethodGet, path, token, nil)
@@ -504,10 +507,13 @@ func TestSessionAnswersKeepStandaloneConversationCommentsForPersonalTokens(t *te
 			insert into events (artifact_id, seq, type, actor, payload, notify)
 			select artifact_id, 1, 'comment.created', author, to_jsonb(c), true
 			from comments c where id = $1
-			returning id
+			returning id, created_at
+		), delivered as (
+			insert into event_delivery_state (id, published_at, published_destinations) select id, now(), array[$2::text] from written
 		)
-		insert into event_delivery_state (id, published_at, published_destinations) select id, now(), array[$2::text] from written`, comment, contracts.LegacyAgentSubject(apitest.ConversationSession))
-	f.CatchUpAnswers(t)
+		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+		select id, 'session', $3, 'published', 1, true, false, created_at from written`, comment, contracts.LegacyAgentSubject(apitest.ConversationSession), apitest.ConversationSession)
+	f.SettleAnswers(t)
 
 	requireComment := func(t *testing.T, items []displaymodel.SessionAnswerWithTrees) {
 		t.Helper()
@@ -639,7 +645,7 @@ func commentAfterBobsCursor(t *testing.T, f *testserver.AnswersFixture, bobs fun
 	}
 	comment = f.Comment(t, map[string]any{"body": "The queue needs an index."}, "alice")
 	f.PublishOutbox(t)
-	f.CatchUpAnswers(t)
+	f.SettleAnswers(t)
 	return cursor, comment
 }
 
@@ -670,7 +676,7 @@ func commentOfAPrivateProject(t *testing.T, f *testserver.AnswersFixture) string
 	comment := f.Comment(t, map[string]any{"body": "The private queue needs an index."}, "alice")
 	f.PublishOutbox(t)
 	makeAnswersProjectPrivate(t, f)
-	f.CatchUpAnswers(t)
+	f.SettleAnswers(t)
 	return comment
 }
 

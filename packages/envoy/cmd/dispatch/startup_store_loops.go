@@ -164,9 +164,6 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobRefsFormsReconciliation, func() {
 		documentService.RunRefsFormsReconciliation(ctx, leases.jobs[jobRefsFormsReconciliation], boot.LeaseInterval)
 	})
-	runner.startJob(jobRecipientsCatchUp, func() {
-		runRecipientsCatchUp(poolguard.WithTransactionTracking(ctx), database)
-	})
 }
 
 func (startup *startupState) startTextTreeFill() {

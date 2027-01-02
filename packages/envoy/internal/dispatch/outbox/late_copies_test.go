@@ -391,6 +391,20 @@ func listedToTheReader(t *testing.T, database *store.Store) []string {
 	return listed
 }
 
+func changedForTheReader(t *testing.T, database *store.Store, position sessionanswers.Position, upTo int64) []string {
+	t.Helper()
+	change, err := sessionanswers.Changes(t.Context(), database.Pool, *model.ServerViewer, laneReader, false, position, upTo, time.Now().Add(-time.Hour), false, false)
+	if err != nil {
+		t.Fatalf("read what changed in the session's answers: %v", err)
+	}
+	named := make([]string, len(change.Changed))
+	for index, item := range change.Changed {
+		named[index] = item.ID
+	}
+	slices.Sort(named)
+	return named
+}
+
 func writeTheCommentOf(t *testing.T, database *store.Store, event model.Event) string {
 	t.Helper()
 	comment, _ := commentOf(event)
@@ -402,30 +416,12 @@ func writeTheCommentOf(t *testing.T, database *store.Store, event model.Event) s
 	return comment.ID
 }
 
-func (s *laneScene) catchUpTheRecipientsPast(t *testing.T, eventID int64) {
-	t.Helper()
-	testwait.Until(t, "the recipients' catch-up pass to go by the last event", func() (struct{}, bool) {
-		if _, err := s.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
-			t.Fatalf("catch up the recipients: %v", err)
-		}
-		var passed bool
-		if err := s.database.Pool.QueryRow(t.Context(), `
-			select exists (
-				select from event_recipients_catch_up k join event_delivery e on (k.published_at, k.event_id) >= (e.published_at, e.id) where e.id = $1
-			)
-		`, eventID).Scan(&passed); err != nil {
-			t.Fatalf("read whether the catch-up pass went by event %d: %v", eventID, err)
-		}
-		return struct{}{}, passed
-	})
-}
-
-func TestALateCopyIsListedThoughTheCatchUpPassWentByItsEvent(t *testing.T) {
+func TestALateCopyIsListedOnceItsEventIsPublished(t *testing.T) {
 	t.Parallel()
-	withAndWithoutRecordedRecipients(t, requireListedPastTheCatchUpPass)
+	withAndWithoutRecordedRecipients(t, requireListedOnceItsEventIsPublished)
 }
 
-func requireListedPastTheCatchUpPass(t *testing.T, recorded bool) {
+func requireListedOnceItsEventIsPublished(t *testing.T, recorded bool) {
 	t.Helper()
 	scene := newLaneScene(t)
 	if !recorded {
@@ -441,19 +437,25 @@ func requireListedPastTheCatchUpPass(t *testing.T, recorded bool) {
 	lapseHold(t, scene.database, scene.outbox.instance)
 	next, hold := scene.successorOffTheProxy(t)
 	next.publishAsTheNextHolder(t, hold, written)
-	scene.catchUpTheRecipientsPast(t, written[len(written)-1].ID)
-	before := []string{}
+	before, changed := []string{}, copied
 	if recorded {
-		before = copied
+		before, changed = copied, []string{}
 	}
 	if listed := listedToTheReader(t, scene.database); !slices.Equal(listed, before) {
 		t.Fatalf("before its late copies are recorded the session's answers list %v, want %v", listed, before)
+	}
+	position, err := sessionanswers.PositionAt(t.Context(), scene.database.Pool, *model.ServerViewer, written[len(written)-1].ID, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatalf("read the position before the late copies are recorded: %v", err)
 	}
 	answer()
 	scene.requireFenced(t, run)
 	scene.recordLate(t)
 	if listed := listedToTheReader(t, scene.database); !slices.Equal(listed, copied) {
 		t.Errorf("the session's answers list %v, want the comments whose copies it got, %v", listed, copied)
+	}
+	if named := changedForTheReader(t, scene.database, position, position.ID); !slices.Equal(named, changed) {
+		t.Errorf("an after read from before the late copies were recorded names %v, want %v", named, changed)
 	}
 }
 
