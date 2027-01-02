@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A Dispatch server that stops lets its browsers go as soon as their edits are stored, and ends each
+  document settlement that still runs after 9 s. Before, a settlement that was stuck, for example
+  because the database did not answer, kept the browsers of its document connected to the stopping
+  server, and kept other servers from changing the document's issue. Closing an issue now waits at
+  most 3 s in all for its documents, also when the close begins again because a check changed.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-7423
