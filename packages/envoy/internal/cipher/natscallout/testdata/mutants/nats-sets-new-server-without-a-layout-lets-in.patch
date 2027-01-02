@@ -1,9 +1,9 @@
 # nats-sets-new-server-without-a-layout-lets-in: a new server that names no layout step is answered as one of today's.
 # package: ./cmd/cipherd/
 # must fail: TestANewServerWithoutALayoutLetsNobodyIn
---- a/packages/envoy/cmd/cipherd/nats_sets.go
-+++ b/packages/envoy/cmd/cipherd/nats_sets.go
-@@ -68,7 +68,7 @@
+--- a/packages/envoy/internal/cipher/natslogin/sets.go
++++ b/packages/envoy/internal/cipher/natslogin/sets.go
+@@ -63,7 +63,7 @@
  // but the topology Job makes a store. The writer hold is that of today's servers alone.
  func atNativeLayout(deps natscallout.Deps) natscallout.Deps {
  	deps.Hold = nil
