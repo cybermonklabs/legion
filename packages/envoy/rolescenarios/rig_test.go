@@ -305,7 +305,7 @@ func (r *rig) agentOf(person, session string, projects ...string) *agent {
 	if projects == nil {
 		projects = []string{reviewer.Project}
 	}
-	scope := native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: projects, Owner: "owner-1", OnBehalfOf: person}
+	scope := native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: projects, Owner: "owner-1", OnBehalfOf: person, Member: native.TokenMemberFull}
 	return &agent{r: r, process: "p1", role: reviewer, by: r.caller(native.RoleCallerSession, session, scope)}
 }
 
