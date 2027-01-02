@@ -35,7 +35,9 @@ function AncestorLink({
       to={buildIssuePath({ key: ancestor.key, kind: "issue" })}
       {...authorText}
     >
-      <span className="shrink-0 underline underline-offset-2">{ancestor.key}</span>
+      <span className="min-w-0 truncate underline underline-offset-2 min-[761px]:shrink-0">
+        {ancestor.key}
+      </span>
       {title === undefined ? null : (
         <>
           <span

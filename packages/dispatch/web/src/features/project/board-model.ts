@@ -2,10 +2,6 @@ import type { IssuePriority, IssueSummary, UpdateIssueInput } from "../../api/ty
 import { type IssueStatus, isIssueStatus, issueStatuses } from "../../lib/issue-status";
 import { issuePriority } from "../issue/issue-priority";
 
-export function statusRank(status: string): number {
-  return isIssueStatus(status) ? issueStatuses.indexOf(status) : issueStatuses.length;
-}
-
 export interface BoardColumn {
   readonly status: IssueStatus;
   readonly issues: IssueSummary[];

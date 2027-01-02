@@ -28,3 +28,7 @@ export function statusLabel(status: IssueStatus): string {
 export function statusText(status: string): string {
   return isIssueStatus(status) ? statusLabel(status) : status;
 }
+
+export function statusRank(status: string): number {
+  return isIssueStatus(status) ? issueStatuses.indexOf(status) : issueStatuses.length;
+}
