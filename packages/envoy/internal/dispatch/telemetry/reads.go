@@ -25,7 +25,7 @@ type Reader struct {
 	}
 }
 
-const readTimeout = 10 * time.Second
+const readTimeout = 6 * time.Minute
 
 // NewReader is a reader of the deployment's store as its read login, or nil where the deployment
 // configures no ClickHouse or no read login (Config.Reads): Dispatch then shows no flow number.
