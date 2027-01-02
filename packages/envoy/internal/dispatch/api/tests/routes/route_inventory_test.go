@@ -4,9 +4,12 @@ package routes_test
 
 import (
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
 func composed(t *testing.T, options ...apptest.Option) []core.Route {
@@ -20,9 +23,13 @@ func composed(t *testing.T, options ...apptest.Option) []core.Route {
 }
 
 // TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen reads each row of the as_of harness at
-// a composed route (everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen).
+// a composed route (everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen). Its world reserves a
+// comment for its author, which no server stores, so it runs where the reads keep that kind's test.
 func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 	t.Parallel()
+	if !testserver.InAProcessWhoseGateKeeps(t, 5*time.Minute, graphstore.KindComment) {
+		return
+	}
 	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, composed(t))
 }
 
