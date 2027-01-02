@@ -18,6 +18,20 @@ type Memory struct {
 	watchSeen     map[string]int
 	interrupt     map[string]Frame
 	interruptSeen map[string][]string
+	takeBack      map[string]takeBackAnswer
+	takeBackSeen  map[string][]TakeBackCall
+}
+
+// TakeBackCall is one call of Memory.TakeBack.
+type TakeBackCall struct {
+	Cursor string
+	Seq    int64
+	Writer string
+}
+
+type takeBackAnswer struct {
+	gone []string
+	err  error
 }
 
 type historyKey struct {
@@ -34,6 +48,8 @@ func NewMemory() *Memory {
 		watchSeen:     make(map[string]int),
 		interrupt:     make(map[string]Frame),
 		interruptSeen: make(map[string][]string),
+		takeBack:      make(map[string]takeBackAnswer),
+		takeBackSeen:  make(map[string][]TakeBackCall),
 	}
 }
 
@@ -92,6 +108,7 @@ func (m *Memory) ResetAnswers() {
 	clear(m.replay)
 	clear(m.responder)
 	clear(m.interrupt)
+	clear(m.takeBack)
 }
 
 func (m *Memory) Interrupt(send, _ context.Context, sessionID, turnID, _ string) (Frame, error) {
@@ -118,6 +135,33 @@ func (m *Memory) Interrupts(sessionID string) []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return slices.Clone(m.interruptSeen[sessionID])
+}
+
+// TakeBack answers what SetTakeBack gave for the session, and ErrNoResponder before that.
+func (m *Memory) TakeBack(_ context.Context, sessionID, cursor string, seq int64, writer string) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.takeBackSeen[sessionID] = append(m.takeBackSeen[sessionID], TakeBackCall{cursor, seq, writer})
+	answer, ok := m.takeBack[sessionID]
+	if !ok {
+		return nil, ErrNoResponder
+	}
+	return slices.Clone(answer.gone), answer.err
+}
+
+// SetTakeBack is what each later TakeBack of the session answers: the messages that left the conversation, or
+// the error.
+func (m *Memory) SetTakeBack(sessionID string, gone []string, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.takeBack[sessionID] = takeBackAnswer{slices.Clone(gone), err}
+}
+
+// TakeBacks are the calls of TakeBack for the session, the oldest first.
+func (m *Memory) TakeBacks(sessionID string) []TakeBackCall {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.takeBackSeen[sessionID])
 }
 
 func (m *Memory) Watch(sessionID string) error {

@@ -668,6 +668,18 @@ export function agentMessageRequest(
   };
 }
 
+export function agentRewindRequest(
+  sessionID: string,
+  input: Body<"/api/v2/agents/{session_id}/rewinds", "post">
+) {
+  return writeRequest(
+    "post",
+    "/api/v2/agents/{session_id}/rewinds",
+    { session_id: sessionID },
+    input
+  );
+}
+
 export function issueMessageRequest(
   key: string,
   input: Body<"/api/v1/issues/{key}/messages", "post">

@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/legionacp"
 )
 
 type line struct {
@@ -39,6 +40,8 @@ type update struct {
 	ConfigOptions     []configOption  `json:"configOptions"`
 	AvailableCommands []command       `json:"availableCommands"`
 	SessionID         string          `json:"sessionId"`
+	Cursor            string          `json:"cursorId"`
+	Capabilities      *capabilities   `json:"capabilities"`
 	Description       string          `json:"description"`
 	State             json.RawMessage `json:"state"`
 	Prompt            []block         `json:"prompt"`
@@ -50,7 +53,9 @@ type update struct {
 	Recipient         string          `json:"recipientSessionId"`
 	Turn              string          `json:"turn"`
 	StopReason        string          `json:"stopReason"`
-	Meta              updateMeta      `json:"_meta"`
+	Command           string          `json:"command"`
+	legionacp.ShellResult
+	Meta updateMeta `json:"_meta"`
 }
 
 type sending struct{ message, delivery, writer string }
@@ -60,10 +65,12 @@ func (u update) sending() sending {
 }
 
 type updateMeta struct {
-	ActingFor  string `json:"dev.theorem.legion/actingFor"`
-	DeliveryID string `json:"dev.theorem.legion/deliveryId"`
-	Turn       string `json:"dev.theorem.legion/turn"`
-	Model      string `json:"_claude/model"`
+	ActingFor  string   `json:"dev.theorem.legion/actingFor"`
+	DeliveryID string   `json:"dev.theorem.legion/deliveryId"`
+	Turn       string   `json:"dev.theorem.legion/turn"`
+	From       int64    `json:"dev.theorem.legion/from"`
+	Gone       []string `json:"dev.theorem.legion/deliveryIds"`
+	Model      string   `json:"_claude/model"`
 	Claude     struct {
 		ToolName string `json:"toolName"`
 	} `json:"claudeCode"`
@@ -76,6 +83,10 @@ type updateMeta struct {
 	Exit *struct {
 		Code *int `json:"exit_code"`
 	} `json:"terminal_exit"`
+}
+
+type capabilities struct {
+	Rewind json.RawMessage `json:"rewind"`
 }
 
 type planEntry struct {

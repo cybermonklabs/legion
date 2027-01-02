@@ -492,6 +492,7 @@ function mergeTranscript(
       {
         ...correctionMarks(source),
         author: otherAuthor(source, viewer),
+        takeBack: turn.takeBack,
         turn: first && slot === undefined ? dispatchId(source.id) : undefined,
       },
       source
@@ -561,6 +562,7 @@ export function AgentRuntimeThread({
   stored,
   storedPending,
   streamStatus,
+  takeBack,
   viewer,
 }: {
   activityShown: boolean;
@@ -593,6 +595,7 @@ export function AgentRuntimeThread({
   stored: readonly AgentCommentRow[] | undefined;
   storedPending: boolean;
   streamStatus: AgentStreamStatus;
+  takeBack: ((cursor: string) => void) | undefined;
   viewer: string | undefined;
 }): ReactNode {
   const { messages: streamedMessages, rememberedSubagents, results } = conversation;
@@ -809,6 +812,7 @@ export function AgentRuntimeThread({
           stop={stop}
           storedPending={storedPending}
           submittedAt={submittedAt}
+          takeBack={takeBack}
         />
       </RememberedSubagents.Provider>
     </AssistantRuntimeProvider>

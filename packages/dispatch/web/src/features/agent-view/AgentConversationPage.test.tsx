@@ -69,6 +69,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
+import { keptWrites, reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { lateEndings } from "../../__tests__/late-endings";
 import {
   errorFrame,
@@ -387,6 +388,7 @@ function renderLiveView({
   agentState,
   agents,
   capabilities = agent.capabilities ?? [],
+  conversation,
   events,
   inMain,
   messages,
@@ -398,6 +400,7 @@ function renderLiveView({
   agentState: UserAgentStates;
   agents?: Agent[] | Error;
   capabilities?: string[];
+  conversation?: string;
   events?: boolean;
   inMain?: boolean;
   messages: AgentConversationRead[] | Promise<AgentConversationRead[]>;
@@ -427,7 +430,7 @@ function renderLiveView({
   if (replay !== undefined || responding !== undefined) {
     socket = sockets.latest();
     act(() => socket?.open());
-    answer(socket, replay ?? [], SESSION, responding ?? true);
+    answer(socket, replay ?? [], SESSION, responding ?? true, null, conversation);
   }
   return Object.assign(queryClient, {
     answerReads: (next: AgentConversationRead[] | Promise<AgentConversationRead[]>) => {
@@ -861,7 +864,7 @@ describe("Stop", () => {
     openStopView({ replay: [RUNNING_TURN] });
     await userEvent.setup().click(stopButton());
     expect(await screen.findByTestId("agent-stop-outcome")).toHaveTextContent("The turn stopped.");
-    expect(screen.queryByText("Not run")).not.toBeInTheDocument();
+    expect(screen.queryByText("Withdrawn")).not.toBeInTheDocument();
   });
 
   test("10: stopped refetches and marks a stored message and a streamed turn once each", async () => {
@@ -876,7 +879,7 @@ describe("Stop", () => {
     view.frame(taggedTurn("streamed", `${command}\n\n\`\`\`\nThe streamed shell report.\n\`\`\``));
     view.frame(RUNNING_TURN);
     await screen.findByText("Stored message");
-    expect(screen.queryByText("Not run")).not.toBeInTheDocument();
+    expect(screen.queryByText("Withdrawn")).not.toBeInTheDocument();
     const read = api.listAgentComments as Mock<typeof api.listAgentComments>;
     const before = read.mock.calls.length;
     read.mockResolvedValue(
@@ -884,7 +887,7 @@ describe("Stop", () => {
     );
 
     await userEvent.setup().click(stopButton());
-    expect(await screen.findAllByText("Not run")).toHaveLength(2);
+    expect(await screen.findAllByText("Withdrawn")).toHaveLength(2);
     expect(read).toHaveBeenCalledTimes(before + 1);
     const turns = screen.getAllByTestId("agent-message-user");
     expect(turns).toHaveLength(2);
@@ -894,7 +897,7 @@ describe("Stop", () => {
     expect(screen.getByText("The streamed shell report.")).toBeInTheDocument();
   });
 
-  test("11: a new viewer sees Not run and Send again without pressing Stop", async () => {
+  test("11: a new viewer sees Withdrawn and Send again without pressing Stop", async () => {
     const fromOtherSession = withdrawnRead("m2", "Queued from another session");
     openStopView({
       messages: [
@@ -907,7 +910,7 @@ describe("Stop", () => {
     });
     for (const testId of ["agent-message-user", "agent-message-other"]) {
       const turn = within(await screen.findByTestId(testId));
-      expect(turn.getByText("Not run")).toBeInTheDocument();
+      expect(turn.getByText("Withdrawn")).toBeInTheDocument();
       expect(turn.getByRole("button", { name: "Send again" })).toBeInTheDocument();
     }
     expect(screen.queryByTestId("agent-stop-outcome")).not.toBeInTheDocument();
@@ -916,17 +919,17 @@ describe("Stop", () => {
   test("12: a withdrawal for another session does not mark this one", async () => {
     openStopView({ messages: [withdrawnRead("m1", "Sent to another session", OTHER)] });
     await screen.findByText("Sent to another session");
-    expect(screen.queryByText("Not run")).not.toBeInTheDocument();
+    expect(screen.queryByText("Withdrawn")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
   });
 
-  test("a later attempt to the same session clears Not run from its streamed turn", async () => {
+  test("a later attempt to the same session clears Withdrawn from its streamed turn", async () => {
     const command = "!echo hello";
     const read = withdrawnRead("m1", command);
     const [first] = read.message.deliveries ?? [];
     if (first === undefined) throw new Error("Expected a withdrawn delivery attempt");
     const view = openStopView({ messages: [read] });
-    expect(await screen.findByText("Not run")).toBeInTheDocument();
+    expect(await screen.findByText("Withdrawn")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Send again" })).toBeInTheDocument();
 
     const { withdrawn_at: _withdrawnAt, ...prior } = first;
@@ -950,7 +953,7 @@ describe("Stop", () => {
 
     expect(await screen.findByText("The retried shell report.")).toBeInTheDocument();
     expect(screen.getAllByTestId("agent-message-user")).toHaveLength(1);
-    expect(screen.queryByText("Not run")).not.toBeInTheDocument();
+    expect(screen.queryByText("Withdrawn")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
   });
 
@@ -960,7 +963,7 @@ describe("Stop", () => {
       messages: [{ message: message("m1", "Queued for the session"), replies: [] }],
     });
     await screen.findByText("Queued for the session");
-    expect(screen.queryByText("Not run")).not.toBeInTheDocument();
+    expect(screen.queryByText("Withdrawn")).not.toBeInTheDocument();
     const read = api.listAgentComments as Mock<typeof api.listAgentComments>;
     const before = read.mock.calls.length;
     read.mockResolvedValue([withdrawnRead("m1", "Queued for the session")].map(agentRow));
@@ -992,7 +995,7 @@ describe("Stop", () => {
         });
       });
       await jump(MIN_REFETCH_INTERVAL_MS);
-      expect(await screen.findByText("Not run")).toBeInTheDocument();
+      expect(await screen.findByText("Withdrawn")).toBeInTheDocument();
     });
     expect(read).toHaveBeenCalledTimes(before + 1);
     expect(screen.queryByTestId("agent-stop-outcome")).not.toBeInTheDocument();
@@ -1127,7 +1130,7 @@ describe("Stop", () => {
         ])
       );
       await afterFrameAndTasks();
-      expect(screen.queryByText("Not run")).not.toBeInTheDocument();
+      expect(screen.queryByText("Withdrawn")).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
       expect(
         within(screen.getByTestId("agent-view-header")).getByRole("button", { name: "Pin Planner" })
@@ -1202,7 +1205,7 @@ describe("Stop", () => {
         )
       );
       await afterFrameAndTasks();
-      expect(screen.queryByText("Not run")).not.toBeInTheDocument();
+      expect(screen.queryByText("Withdrawn")).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
     } finally {
       disarm();
@@ -1405,7 +1408,7 @@ describe("Stop", () => {
       messages: [withdrawnRead("m1", "Not taken from the queue")],
       replay: [taggedTurn("m1", "Not taken from the queue"), RUNNING_TURN],
     });
-    await screen.findByText("Not run");
+    await screen.findByText("Withdrawn");
     await userEvent.setup().click(stopButton());
     await screen.findByTestId("agent-stop-outcome");
     const first = sockets.latest();
@@ -1416,7 +1419,7 @@ describe("Stop", () => {
     answer(second, [IDLE_TURN, RUNNING_TURN]);
     noStopButton();
     expect(screen.getByTestId("agent-stop-outcome")).toHaveTextContent("The turn stopped.");
-    expect(screen.getAllByText("Not run")).toHaveLength(1);
+    expect(screen.getAllByText("Withdrawn")).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Send again" })).toBeInTheDocument();
   });
 
@@ -2646,6 +2649,28 @@ test("a person's !command output that Dispatch stored draws as a terminal block 
   expect(row.textContent).not.toContain("The command ended with exit status 1.");
 });
 
+test("a command that the launcher runs keeps the person's row while it runs and when it has ended", async () => {
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const view = renderLiveView({
+    agentState: {},
+    messages: [{ message: message("m1", "!  cat missing.txt"), replies: [] }],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [userFrame(1, at, "!cat missing.txt", "m1")],
+  });
+  const thread = within(await screen.findByTestId("agent-thread"));
+  const own = () => thread.queryAllByTestId("agent-message-user").map((row) => row.textContent);
+  await waitFor(() => expect(own()).toEqual([expect.stringContaining("cat missing.txt")]));
+  expect(thread.queryByTestId("agent-terminal")).not.toBeInTheDocument();
+
+  view.frame(userFrame(2, at, SHELL_REPORT, "m1"));
+  const terminal = await thread.findByTestId("agent-terminal");
+  expect(within(terminal).getByTestId("agent-terminal-output").textContent).toBe(
+    "cat: missing.txt: No such file or directory"
+  );
+  expect(within(terminal).getByTestId("agent-terminal-exit").textContent).toBe("exit 1");
+  expect(own()).toHaveLength(1);
+});
+
 test.each([
   ["tagged with a message Dispatch has not given yet", "m1"],
   ["with no message of Dispatch", undefined],
@@ -3563,7 +3588,7 @@ test.each([
     (id: string, body: string) => answeredRead(id, body, MOVED_ACCEPTED_SEND_REPLY),
     MOVED_ACCEPTED_SEND_REPLY,
   ],
-  ["a Stop's withdrawal", (id: string, body: string) => withdrawnRead(id, body), "Not run"],
+  ["a Stop's withdrawal", (id: string, body: string) => withdrawnRead(id, body), "Withdrawn"],
 ] as const)("a bound Send whose read shows %s still waits for a take", async (_, read, shown) => {
   const body = "try the other branch";
   const { at, before, row, text, view } = await waitingSteerSend("ended-send", body);
@@ -6281,7 +6306,11 @@ test("a gap shows before a streamed turn that borrowed its identically spelled s
   expect(gap.nextElementSibling).toBe(row);
 });
 
-async function replayAfterDrop(frames: AgentStreamFrame[], earlier?: string): Promise<void> {
+async function replayAfterDrop(
+  frames: readonly AgentStreamFrame[],
+  earlier?: string,
+  conversation?: string
+): Promise<void> {
   act(() => sockets.latest().drop(LIVE_SOCKET_MAX_AGE_CLOSE));
   const socket = sockets.latest();
   await act(async () => {
@@ -6292,7 +6321,13 @@ async function replayAfterDrop(frames: AgentStreamFrame[], earlier?: string): Pr
       type: "agent",
       sub,
       event: "replay",
-      data: { ...(earlier === undefined ? {} : { earlier }), frames, session_id: SESSION, v: 1 },
+      data: {
+        ...(earlier === undefined ? {} : { earlier }),
+        ...(conversation === undefined ? {} : { conversation: conversationFrame(conversation) }),
+        frames,
+        session_id: SESSION,
+        v: 1,
+      },
     });
   });
 }
@@ -7672,6 +7707,352 @@ test.each(lateEndings)(
 const MID_TURN = [
   assistantFrame(1, Date.parse("2026-09-27T21:16:16Z"), "Working", undefined, true),
 ];
+
+interface RewindAsk {
+  readonly cursor: string;
+  readonly seq: number;
+}
+
+function acpUserFrame(seq: number, text: string, takeBackCursor?: string, id = "sami") {
+  const frame = userFrame(seq, Date.parse("2026-12-31T09:00:00Z") + seq, text);
+  return {
+    ...frame,
+    message: {
+      ...frame.message,
+      author: { id, kind: "user" },
+      ...(takeBackCursor === undefined ? {} : { takeBackCursor }),
+    },
+  } as const satisfies AgentStreamFrame;
+}
+
+function takeBackButtons(): HTMLElement[] {
+  return within(screen.getByTestId("agent-thread")).queryAllByRole("button", {
+    name: /^Take back/,
+  });
+}
+
+function takeBackDialog(): HTMLElement {
+  return screen.getByRole("dialog", { name: "Take this message back?" });
+}
+
+const LAUNCHER_LOG = "log:log-1";
+
+const TO_TAKE_BACK = [
+  acpUserFrame(1, "The first message"),
+  acpUserFrame(4, "Delete the old branch", "before:4"),
+  assistantFrame(5, Date.parse("2026-12-31T09:00:00Z") + 5, "It is deleted."),
+  acpUserFrame(7, "And the tag", "before:7", "ana"),
+];
+
+function renderAConversationToTakeBack(
+  answer: () => Promise<{ outcome: "taken_back" | "refused"; reason?: string } | null>,
+  messages: AgentConversationRead[] = [],
+  replay: AgentStreamFrame[] = TO_TAKE_BACK
+) {
+  const asked: [string, RewindAsk][] = [];
+  spies.push(
+    answerRoute<
+      (session: string, input: RewindAsk) => Promise<{ outcome: string; reason?: string } | null>
+    >("POST", "/api/v2/agents/*/rewinds").mockImplementation((session, input) => {
+      asked.push([session, input]);
+      return answer();
+    })
+  );
+  const view = renderLiveView({
+    agentState: {},
+    conversation: LAUNCHER_LOG,
+    messages,
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay,
+  });
+  return { asked, view };
+}
+
+test("a person takes a message back after the page has said what goes with it", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<{ outcome: "taken_back" }>();
+  const { asked } = renderAConversationToTakeBack(() => answer.promise);
+  await waitFor(() =>
+    expect(takeBackButtons().map((button) => button.getAttribute("aria-label"))).toEqual([
+      "Take back: Delete the old branch",
+      "Take back: And the tag",
+    ])
+  );
+  const [first] = takeBackButtons();
+  if (first === undefined) throw new Error("no Take back button");
+  await user.click(first);
+  expect(takeBackDialog().textContent).toContain(
+    "This message and everything after it leave the conversation, also 1 later message from a person. The turn stops. What the agent has changed or sent stays."
+  );
+  expect(asked).toEqual([]);
+
+  await user.click(within(takeBackDialog()).getByRole("button", { name: "Take back" }));
+  expect(asked).toEqual([[SESSION, { cursor: "before:4", seq: 7 }]]);
+  expect(within(takeBackDialog()).getByRole("button", { name: "Taking back…" })).toBeDefined();
+  answer.resolve({ outcome: "taken_back" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(screen.getByTestId("agent-live-announcer")).toHaveTextContent(
+    "The message was taken back."
+  );
+});
+
+const AFTER_THE_DROP = [acpUserFrame(40, "And the branch of the test", "before:40", "ana")];
+const UNLOADED = ", also later messages that this page may not have loaded";
+
+test.each([
+  { also: UNLOADED, button: 0, name: "a gap after the message", replay: AFTER_THE_DROP },
+  { also: "", button: 2, name: "a gap before the message", replay: AFTER_THE_DROP },
+  {
+    also: UNLOADED,
+    button: 0,
+    name: "a replay that holds no message",
+    replay: [commandResult(40, Date.parse("2026-12-31T09:00:00Z") + 40, false, "done")],
+  },
+  {
+    also: ", also 1 later message from a person",
+    button: 0,
+    name: "a replay of the same rows",
+    replay: TO_TAKE_BACK,
+  },
+])("the question after a lost socket tells of $name", async ({ also, button, replay }) => {
+  const user = userEvent.setup();
+  renderAConversationToTakeBack(async () => ({ outcome: "taken_back" }));
+  await waitFor(() => expect(takeBackButtons()).toHaveLength(2));
+  await replayAfterDrop(replay, undefined, LAUNCHER_LOG);
+  await user.click(takeBackButtons()[button] as HTMLElement);
+  expect(takeBackDialog().textContent).toContain(
+    `everything after it leave the conversation${also}. The turn stops.`
+  );
+});
+
+test("a message that comes while the question is open is taken back only after a refusal named it", async () => {
+  const user = userEvent.setup();
+  const answers = [
+    { outcome: "refused" as const, reason: "Somebody else wrote to the agent after that." },
+    { outcome: "taken_back" as const },
+  ];
+  const { asked, view } = renderAConversationToTakeBack(async () => answers.shift() ?? null);
+  await waitFor(() => expect(takeBackButtons()).toHaveLength(2));
+  await user.click(takeBackButtons()[0] as HTMLElement);
+  view.frame(acpUserFrame(9, "Wait for me", undefined, "ana"));
+  await waitFor(() =>
+    expect(takeBackDialog().textContent).toContain("also 2 later messages from people")
+  );
+  const yes = () => within(takeBackDialog()).getByRole("button", { name: "Take back" });
+  await user.click(yes());
+  expect((await within(takeBackDialog()).findByRole("alert")).textContent).toBe(
+    "Somebody else wrote to the agent after that."
+  );
+  await user.click(yes());
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(asked.map(([, { seq }]) => seq)).toEqual([7, 9]);
+});
+
+test("a message that was taken back without its mark says so until a person closes it", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<{ outcome: "taken_back"; reason: string }>();
+  const { view } = renderAConversationToTakeBack(() => answer.promise);
+  await waitFor(() => expect(takeBackButtons()).toHaveLength(2));
+  await user.click(takeBackButtons()[0] as HTMLElement);
+  await user.click(within(takeBackDialog()).getByRole("button", { name: "Take back" }));
+  view.frame({ kind: "conversation-cleared", seq: 90, v: 1 });
+  answer.resolve({ outcome: "taken_back", reason: "Dispatch could not mark the messages." });
+  const said = await screen.findByRole("dialog", { name: "The message was taken back" });
+  expect(said).toHaveTextContent("Dispatch could not mark the messages.");
+  await user.click(within(said).getByRole("button", { name: "Close" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+test("Cancel leaves a message where it is", async () => {
+  const user = userEvent.setup();
+  const { asked } = renderAConversationToTakeBack(async () => ({ outcome: "taken_back" }));
+  await waitFor(() => expect(takeBackButtons()).toHaveLength(2));
+  const last = takeBackButtons()[1];
+  if (last === undefined) throw new Error("no second Take back button");
+  await user.click(last);
+  expect(takeBackDialog().textContent).toContain(
+    "This message and everything after it leave the conversation. The turn stops."
+  );
+  await user.click(within(takeBackDialog()).getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(asked).toEqual([]);
+});
+
+test("after Cancel a request that found no room is not sent again", async () => {
+  const user = userEvent.setup();
+  let full = true;
+  const { asked } = renderAConversationToTakeBack(async () => {
+    if (full) throw new ApiError(503, { code: "STREAM_UNAVAILABLE" });
+    return { outcome: "taken_back" };
+  });
+  await waitFor(() => expect(takeBackButtons()).toHaveLength(2));
+  const [first, second] = takeBackButtons() as [HTMLElement, HTMLElement];
+  await user.click(first);
+  await user.click(within(takeBackDialog()).getByRole("button", { name: "Take back" }));
+  await waitFor(() => expect(asked).toHaveLength(1));
+  await user.click(within(takeBackDialog()).getByRole("button", { name: "Cancel" }));
+  full = false;
+  await user.click(second);
+  await user.click(within(takeBackDialog()).getByRole("button", { name: "Take back" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument(), {
+    timeout: 4 * FIRST_BACKOFF_MS,
+  });
+  expect(asked.map(([, { cursor }]) => cursor)).toEqual(["before:4", "before:7"]);
+});
+
+function reloadedClient(before: QueryClient): QueryClient {
+  reloadKeepingWrites(() => {
+    cleanup();
+    writesOf(before).clear();
+  });
+  const client = newClient();
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "sami" });
+  return client;
+}
+
+test("after Cancel a request that found no room does not come back with a reload", async () => {
+  const user = userEvent.setup();
+  let full = true;
+  const { asked, view } = renderAConversationToTakeBack(async () => {
+    if (full) throw new ApiError(503, { code: "STREAM_UNAVAILABLE" });
+    return { outcome: "taken_back" };
+  });
+  await waitFor(() => expect(takeBackButtons()).toHaveLength(2));
+  await user.click(takeBackButtons()[0] as HTMLElement);
+  await user.click(within(takeBackDialog()).getByRole("button", { name: "Take back" }));
+  await waitFor(() => expect(asked).toHaveLength(1));
+  expect(keptWrites()).toHaveLength(1);
+  await user.click(within(takeBackDialog()).getByRole("button", { name: "Cancel" }));
+  full = false;
+
+  const reloaded = reloadedClient(view);
+  await act(async () => {
+    writesOf(reloaded).resume("sami");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+  expect(asked.map(([, { cursor }]) => cursor)).toEqual(["before:4"]);
+  expect(keptWrites()).toEqual([]);
+});
+
+test("Cancel also ends a request to take a message back that a reload brought back", async () => {
+  const user = userEvent.setup();
+  let full = true;
+  const { asked, view } = renderAConversationToTakeBack(async () => {
+    if (full) throw new ApiError(503, { code: "STREAM_UNAVAILABLE" });
+    return { outcome: "taken_back" };
+  });
+  await waitFor(() => expect(takeBackButtons()).toHaveLength(2));
+  await user.click(takeBackButtons()[0] as HTMLElement);
+  await user.click(within(takeBackDialog()).getByRole("button", { name: "Take back" }));
+  await waitFor(() => expect(asked).toHaveLength(1));
+
+  const reloaded = reloadedClient(view);
+  renderPage(reloaded, SESSION);
+  const socket = sockets.latest();
+  act(() => socket.open());
+  answer(socket, [acpUserFrame(4, "Delete the old branch", "before:4")]);
+  await waitFor(() => expect(takeBackButtons()).toHaveLength(1));
+  await act(async () => writesOf(reloaded).resume("sami"));
+  await waitFor(() => expect(asked).toHaveLength(2));
+  await user.click(takeBackButtons()[0] as HTMLElement);
+  await user.click(within(takeBackDialog()).getByRole("button", { name: "Cancel" }));
+  full = false;
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 1.5 * FIRST_BACKOFF_MS));
+  });
+  expect(asked).toHaveLength(2);
+  expect(writesOf(reloaded).rows()).toEqual([]);
+  expect(keptWrites()).toEqual([]);
+});
+
+test("a refusal that comes after Cancel does not open the question again", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<{ outcome: "refused"; reason: string }>();
+  const { asked } = renderAConversationToTakeBack(() => answer.promise);
+  await waitFor(() => expect(takeBackButtons()).toHaveLength(2));
+  await user.click(takeBackButtons()[0] as HTMLElement);
+  await user.click(within(takeBackDialog()).getByRole("button", { name: "Take back" }));
+  await waitFor(() => expect(asked).toHaveLength(1));
+  await user.click(within(takeBackDialog()).getByRole("button", { name: "Cancel" }));
+  await act(async () => {
+    answer.resolve({ outcome: "refused", reason: "Somebody else wrote to the agent after that." });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+test("the question goes away with its message when the conversation starts anew", async () => {
+  const { asked, view } = renderAConversationToTakeBack(async () => ({ outcome: "taken_back" }));
+  await waitFor(() => expect(takeBackButtons()).toHaveLength(2));
+  await userEvent.setup().click(takeBackButtons()[0] as HTMLElement);
+  expect(takeBackDialog()).toBeInTheDocument();
+  view.frame({ kind: "conversation-cleared", seq: 90, v: 1 });
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(asked).toEqual([]);
+});
+
+const NO_ANSWER_TO_TAKE_BACK = (cause: string) => async () => {
+  throw new ApiError(409, { cause, code: "AGENT_NO_ANSWER", error: "no answer" });
+};
+
+for (const [name, answer, words] of [
+  [
+    "the agent refuses",
+    async () => ({
+      outcome: "refused" as const,
+      reason: "Somebody else wrote to the agent after that.",
+    }),
+    "Somebody else wrote to the agent after that.",
+  ],
+  [
+    "the agent does not answer",
+    NO_ANSWER_TO_TAKE_BACK("timeout"),
+    "The session did not answer. The message may still be taken back.",
+  ],
+  [
+    "no session gets the request",
+    NO_ANSWER_TO_TAKE_BACK("no_responder"),
+    "The request reached no session. Nothing was taken back.",
+  ],
+  [
+    "Dispatch has made the request and lost its answer",
+    async () => null,
+    "The session did not answer. The message may still be taken back.",
+  ],
+] as const) {
+  test(`the dialog says why a message is not taken back when ${name}`, async () => {
+    const user = userEvent.setup();
+    const { asked } = renderAConversationToTakeBack(answer);
+    await waitFor(() => expect(takeBackButtons()).toHaveLength(2));
+    const [first] = takeBackButtons();
+    if (first === undefined) throw new Error("no Take back button");
+    await user.click(first);
+    await user.click(within(takeBackDialog()).getByRole("button", { name: "Take back" }));
+    expect((await within(takeBackDialog()).findByRole("alert")).textContent).toBe(words);
+    await user.click(within(takeBackDialog()).getByRole("button", { name: "Cancel" }));
+    await user.click(first);
+    expect(within(takeBackDialog()).queryByRole("alert")).not.toBeInTheDocument();
+    expect(asked).toHaveLength(1);
+  });
+}
+
+test("a message that Dispatch stores can be taken back too, and only while the agent answers", async () => {
+  const frame = acpUserFrame(4, "Delete the old branch", "before:4");
+  const { view } = renderAConversationToTakeBack(
+    async () => ({ outcome: "taken_back" }),
+    [{ message: message("m1", "Delete the old branch"), replies: [] }],
+    [{ ...frame, message: { ...frame.message, dispatchMessageId: "m1" } }]
+  );
+  await waitFor(() => expect(takeBackButtons()).toHaveLength(1));
+  await waitFor(() => expect(screen.getAllByTestId("agent-message-user")).toHaveLength(1));
+  expect(takeBackButtons()).toHaveLength(1);
+  view.frame({ ...RUNNING_TURN, silent: true });
+  await waitFor(() => expect(takeBackButtons()).toHaveLength(0));
+  view.frame({ ...RUNNING_TURN, seq: RUNNING_TURN.seq + 1 });
+  await waitFor(() => expect(takeBackButtons()).toHaveLength(1));
+  view.respond(false);
+  await waitFor(() => expect(takeBackButtons()).toHaveLength(0));
+});
 
 function composer(): HTMLElement {
   return screen.getByTestId("agent-composer");

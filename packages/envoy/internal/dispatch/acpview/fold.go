@@ -45,6 +45,7 @@ type fold struct {
 	whole   bool
 
 	last      int64
+	stale     bool
 	came      int64
 	at        int64
 	rows      []*row
@@ -75,9 +76,17 @@ type fold struct {
 }
 
 type logID struct {
-	name  string
-	root  string
-	start int64
+	name      string
+	root      string
+	start     int64
+	takenBack int64
+}
+
+func (l logID) nameFor(session string) string {
+	if l.takenBack == 0 || session != "" && session != l.root {
+		return l.name
+	}
+	return fmt.Sprintf("%s~%d", l.name, l.takenBack)
 }
 
 type row struct {
@@ -98,6 +107,7 @@ type row struct {
 	author     *shownAuthor
 	state      *sendState
 	model      string
+	takeBack   string
 }
 
 type part struct {
@@ -203,11 +213,21 @@ func (f *fold) add(l line) {
 		f.event(l, "", "notice", cmp.Or(heading, "Notice:"), strings.TrimSpace(u.Title+"\n"+u.Description))
 	case "_message_state":
 		f.messageState(l)
+	case legionacp.UpdateShellStarted, legionacp.UpdateShellEnded:
+		f.shell(l)
 	case legionacp.UpdateTurnStarted:
 		f.closeReply(l)
 		f.turn(l.number, u.Turn)
 	case legionacp.UpdateTurnComplete, legionacp.UpdateSessionEnded:
 		f.endTurn(l, u.stops())
+	case legionacp.UpdateSessionRewound:
+		f.endTurn(l, true)
+		f.stale = f.stale || l.number > f.log.takenBack
+	case legionacp.UpdateCursor:
+		if r := f.sent[u.Meta.DeliveryID]; r != nil && r.author != nil && r.author.Kind == "user" && u.Capabilities != nil && u.Capabilities.Rewind != nil && len(u.Cursor) <= contracts.AgentStreamHistoryCursorBytes {
+			r.takeBack = u.Cursor
+			r.touch(l)
+		}
 	case "plan", "plan_update":
 		if entries, ok := u.plan(); ok {
 			f.planChange(l, entries)
@@ -373,6 +393,24 @@ func (f *fold) messageState(l line) {
 		r.state = &sendState{l.at, name, capText(cmp.Or(reason, u.Reason), contracts.AgentStreamStopReasonChars)}
 	}
 	r.touch(l)
+}
+
+func (f *fold) dropSent(id string) {
+	sent := f.sent[id]
+	delete(f.sent, id)
+	f.rows = slices.DeleteFunc(f.rows, func(r *row) bool { return r == sent })
+}
+
+func (f *fold) shell(l line) {
+	u := l.update
+	f.dropSent(u.MessageID)
+	text := "!" + u.Command
+	if u.Kind == legionacp.UpdateShellEnded {
+		text = u.Report(text)
+	}
+	r := f.sentRow(l, u.MessageID)
+	r.id = "u:" + u.MessageID
+	r.add(textPart, "", text)
 }
 
 func (f *fold) event(l line, key, kind, heading, body string) *row {
@@ -795,7 +833,7 @@ func (f *fold) subagents(number int64) {
 		return true
 	})
 	kept = kept[max(0, more):]
-	frame := subagentsFrame{head: f.head("subagents", number), Subagents: []subagentRow{}, Omitted: len(f.kids) - len(kept)}
+	frame := subagentsFrame{head: f.head("subagents", max(number, f.log.takenBack)), Subagents: []subagentRow{}, Omitted: len(f.kids) - len(kept)}
 	for _, kid := range kept {
 		shown := subagentRow{
 			ID: kid.id, Title: cmp.Or(kid.title, capText(kid.id, contracts.AgentStreamWorkTextChars)), State: kid.state,
