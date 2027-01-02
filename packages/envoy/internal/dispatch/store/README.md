@@ -1711,21 +1711,27 @@ End the savepoint of a failed statement with `store.RollbackAndRelease`, because
 `document_words` holds a row for each word of a document's newest version, with the places of the word there.
 A search at a past time that looks for a few words in thousands of documents then reads the rows of those words alone, where `document_search.search` gives it the whole word list of each document.
 
-- The rows of one version share a number, `no`.
-  `document_search.words_no` names the rows of a document that count, and `words_version` names the version that they were made from.
+- The rows of a document share a number, `no`, which `document_search.words_no` names.
+  `document_search.words_version` names the version that the rows were made from.
   They count only while `words_version` is the document's newest version, `number`.
-  So a save needs to change nothing: it moves `number`, and the rows are out of use until the background step stores new ones.
+  So a save needs to change nothing: it moves `number`, and the rows are out of use until the background step has made them those of the new version.
+
+- A document keeps its number, and the step writes only the rows of the words whose places or weights changed (`StoreDocumentWords`).
+  The index is sorted by word and then by number, so a new row takes the room of an old one.
+  With a new number for each version, every new row would go to the end of its word, and the room of the old rows would stay empty.
 
 - `dispatch_document_words(words)` is the one way for a request to read the table.
   It answers the given words of each document whose rows count, as a `tsvector` with their places, where the policies of `document_search` show the document to the caller.
   It gives no row for a document that none of the words is in, and none for a document whose rows do not count: a reader takes that document's words from `document_search`.
   It holds the rule of those policies as text, because it runs as the owner of the tables: a change of the policies changes the function in the same migration.
 
-- A change of a version's words makes its rows wrong, and nothing finds them any more, because the step and the trigger look for old rows by the stored words of their version.
-  So a migration that makes the words of stored versions anew also empties `document_words`, `words_no` and `words_version` in the same transaction, and the first fill then starts again.
-  For the same reason the text of a stored version never changes under its number.
+- The step and the triggers find the rows of a version by its stored words (`versions.SearchOf`).
+  A row that they miss stays under the document's number, and a search finds the document by a word that it no longer has.
+  So where the stored words of a version change, the trigger `artifact_versions_changed_words` first deletes the rows by the old words.
+  A migration that makes the words of every stored version anew empties `document_words`, `words_no` and `words_version` first, in the same transaction, because the trigger would delete the rows one document at a time.
+  The first fill then starts again.
 
-- `StoreDocumentWords` and the trigger `artifact_versions_document_words` are the two writers.
+- `StoreDocumentWords` and the function of the two triggers, `document_words_remove`, are the two writers.
   Both hold the document's own advisory lock, `document-words`: the step tries it and stops where another transaction has it, and the trigger waits for it.
   Without the lock, a step that is still open while the document is removed would leave rows that belong to no document.
 

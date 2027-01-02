@@ -4,9 +4,11 @@
 -- document in one value. With a row for each word it reads the rows of its own words alone. No search reads the table
 -- yet. The step behind the search words of the versions (Store.StoreDocumentWords) fills it.
 --
--- - no is a number for the rows of one version. document_search.words_no names the rows that count, and words_version
---   the version that they were made from. They count only while words_version is the document's newest version, so a
---   save by a server of the release before, which knows neither column, leaves no old rows in use.
+-- - no is the number of a document, which document_search.words_no names. A document gets it with its first rows and keeps
+--   it, so the new row of a word takes the room of its old one in the index, which is sorted by word and then by number.
+-- - document_search.words_version names the version that the rows were made from. They count only while that is the
+--   document's newest version, so a save by a server of the release before, which knows neither column, leaves no old rows
+--   in use.
 -- - A row holds at most 64 places, and a word with more has several rows: an entry of the index must stay below 2,704
 --   bytes, also for a word of 2,046 bytes. So the index is not unique.
 -- - Neither new column has an index. The step writes both for each version, and an index would take each write out of

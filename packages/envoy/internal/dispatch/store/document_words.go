@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -51,16 +51,33 @@ func (s *Store) DocumentsWithoutWordRows(ctx context.Context, first bool, beside
 // one process fills at a time.
 const DocumentWordsFillLease = "document-words-fill"
 
-// DocumentWordsStatementTimeout is how long one statement of StoreDocumentWords may take. A document can have about 80,000
-// words, each of whose rows can cost a read of the disk, which takes longer than RoleStatementTimeout.
-const DocumentWordsStatementTimeout = 5 * time.Minute
-
-const (
+var (
 	numberDocumentWordsQuery = `
-	select nextval('document_words_no')
+	select coalesce((select d.words_no from artifact_versions made
+	                  where made.artifact_id = d.artifact_id and made.number = d.words_version
+	                    and ` + versions.SearchOf("made") + ` is not null), nextval('document_words_no'))::integer
 	  from document_search d
 	  join artifact_versions v on v.artifact_id = d.artifact_id and v.number = d.number
-	 where d.artifact_id = $1::uuid and d.number = $2 and d.words_version is distinct from d.number and v.search is not null`
+	 where d.artifact_id = $1::uuid and d.number = $2 and d.words_version is distinct from d.number and ` + versions.SearchOf("v") + ` is not null`
+
+	wordsOfTheirVersionQuery = `
+	           select u.lexeme, u.positions, u.weights
+	             from document_search d
+	             join artifact_versions v on v.artifact_id = d.artifact_id and v.number = d.words_version
+	            cross join lateral unnest(` + versions.SearchOf("v") + `) u
+	            where d.artifact_id = $1::uuid`
+
+	wordsOfTheNewestVersionQuery = `
+	           select u.lexeme, u.positions, u.weights
+	             from artifact_versions v
+	            cross join lateral unnest(` + versions.SearchOf("v") + `) u
+	            where v.artifact_id = $1::uuid and v.number = $2`
+
+	deleteDocumentWordsQuery = `
+	delete from document_words w
+	 using (` + wordsOfTheirVersionQuery + `
+	           except` + wordsOfTheNewestVersionQuery + `) changed
+	 where w.word = changed.lexeme collate "C" and w.no = $3`
 
 	insertDocumentWordsQuery = `
 	insert into document_words (word, no, places)
@@ -70,37 +87,32 @@ const (
 	         else (select string_agg(p.at::text || case p.weight when 'D' then '' else p.weight end, ',' order by p.n)
 	                 from unnest(u.positions[place:place + 63], u.weights[place:place + 63]) with ordinality p (at, weight, n))
 	       end
-	  from artifact_versions v
-	  cross join lateral unnest(v.search) u
-	  cross join lateral generate_series(1, coalesce(array_length(u.positions, 1), 1), 64) place
-	 where v.artifact_id = $1::uuid and v.number = $2`
-
-	deleteDocumentWordsQuery = `
-	delete from document_words w
-	 using document_search d
-	  join artifact_versions v on v.artifact_id = d.artifact_id and v.number = d.words_version
-	  cross join lateral unnest(v.search) u
-	 where d.artifact_id = $1::uuid and w.word = u.lexeme collate "C" and w.no = d.words_no`
+	  from (` + wordsOfTheNewestVersionQuery + `
+	           except` + wordsOfTheirVersionQuery + `) u
+	  cross join lateral generate_series(1, coalesce(array_length(u.positions, 1), 1), 64) place`
 
 	switchDocumentWordsQuery = `
 	update document_search set words_no = $3, words_version = $2 where artifact_id = $1::uuid and number = $2`
 )
 
-// StoreDocumentWords stores the words of a document's newest version in document_words, a row for each word, and deletes
-// the rows of the version before them. It answers whether it did: not where another transaction works on the document or,
-// for the first fill, on any document, and not where the document has its rows by now or a newer version than Number.
+// StoreDocumentWords makes the rows of a document in document_words those of its newest version, a row for each word. It
+// answers whether it did: not where another transaction works on the document or, for the first fill, on any document, and
+// not where the document has its rows by now or a newer version than Number.
 //
-// It all happens in one transaction, which holds the document's own lock (advisorystore.DocumentWords). The rows come from
-// the stored words of the version, and document_search names them last: that locks the row which the next save of the
-// document writes, so the save waits for no more than that statement and the commit. Where such a save came first,
-// document_search names a newer version, and the whole transaction is rolled back. So no row is stored that no document
-// names. The old rows are found by the words of the version that they were made from, however many versions behind it is.
+// It compares the words of two versions: of the one that the rows were made from, however many versions behind that is,
+// and of the newest. It writes the rows of the words that differ in their places or weights, and touches no other. The
+// document keeps the number of its rows. The index of the table is sorted by word and then by number, so a new row takes
+// the room of an old one. With a new number for each version, every new row would go to the end of its word, and the room
+// of the old rows would stay empty. Where the version that the rows were made from is gone or has no stored words, nothing
+// tells which rows there are. The document then gets a new number, and every row is written.
+//
+// It all happens in one transaction, which holds the document's own lock (advisorystore.DocumentWords). document_search
+// names the version last: that locks the row which the next save of the document writes, so the save waits for no more
+// than that statement and the commit. Where such a save came first, document_search names a newer version, and the whole
+// transaction is rolled back.
 func (s *Store) StoreDocumentWords(ctx context.Context, document DocumentWithoutWordRows) (stored bool, err error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, StatementTimeoutSetting(DocumentWordsStatementTimeout)); err != nil {
-			return fmt.Errorf("set the limit of a statement: %w", err)
-		}
 		held, err := holdDocumentWords(ctx, tx, document)
 		if err != nil || !held {
 			return err
@@ -111,15 +123,15 @@ func (s *Store) StoreDocumentWords(ctx context.Context, document DocumentWithout
 		} else if err != nil {
 			return fmt.Errorf("number the rows: %w", err)
 		}
-		if _, err := tx.Exec(ctx, insertDocumentWordsQuery, document.ArtifactID, document.Number, no); err != nil {
-			return fmt.Errorf("insert the rows: %w", err)
+		if _, err := tx.Exec(ctx, deleteDocumentWordsQuery, document.ArtifactID, document.Number, no); err != nil {
+			return fmt.Errorf("delete the rows of the words that changed: %w", err)
 		}
-		if _, err := tx.Exec(ctx, deleteDocumentWordsQuery, document.ArtifactID); err != nil {
-			return fmt.Errorf("delete the rows of the version before: %w", err)
+		if _, err := tx.Exec(ctx, insertDocumentWordsQuery, document.ArtifactID, document.Number, no); err != nil {
+			return fmt.Errorf("insert the rows of the words that changed: %w", err)
 		}
 		named, err := tx.Exec(ctx, switchDocumentWordsQuery, document.ArtifactID, document.Number, no)
 		if err != nil {
-			return fmt.Errorf("name the rows: %w", err)
+			return fmt.Errorf("name the version of the rows: %w", err)
 		}
 		if named.RowsAffected() == 0 {
 			return errNewerVersion

@@ -315,6 +315,7 @@ No search reads the table yet.
 A builder does so for one document at a time, whenever no version waits for its words.
 
 First come the documents that were saved since their rows were stored.
+For such a document, the builder writes only the rows of the words whose places changed.
 Then the first builder of each process takes the documents that have no rows yet, which is the first fill of the table.
 One process fills at a time: each document of the fill takes the lease `document-words-fill`.
 To find the documents, each process reads `document_search` at most once a second for each of the two kinds, 32 documents at a time.

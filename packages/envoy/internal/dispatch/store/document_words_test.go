@@ -28,17 +28,20 @@ func requireWordRows(t *testing.T, database *Store, document string, version int
 	t.Helper()
 	var rows, others, longest int
 	var wordsVersion *int
-	var same, newest bool
+	var same, found, newest bool
 	if err := database.Pool.QueryRow(t.Context(), `
 		with words as (select array_agg(u.lexeme) as of_version, v.search from artifact_versions v left join lateral unnest(v.search) u on true
-		                where v.artifact_id = $1::uuid and v.number = $2 group by v.search)
+		                where v.artifact_id = $1::uuid and v.number = $2 group by v.search),
+		in_rows as (select string_agg('''' || replace(replace(w.word, '\', '\\'), '''', '''''') || '''' || case when w.places = '' then '' else ':' || w.places end, ' ')::tsvector as search
+		              from document_words w join document_search d on d.words_no = w.no where d.artifact_id = $1::uuid)
 		select (select count(*) from document_words w join document_search d on d.words_no = w.no where d.artifact_id = $1::uuid),
 		       (select count(*) from document_words w where not exists (select from document_search d where d.words_no = w.no)),
 		       (select coalesce(max(array_length(string_to_array(places, ','), 1)), 0) from document_words),
 		       (select words_version from document_search where artifact_id = $1::uuid),
+		       coalesce((select in_rows.search = words.search from words, in_rows), false),
 		       coalesce((select f.search = words.search from words, dispatch_document_words(words.of_version) f where f.artifact_id = $1::uuid), false),
 		       coalesce((select number = $2 from document_search where artifact_id = $1::uuid), false)`,
-		document, version).Scan(&rows, &others, &longest, &wordsVersion, &same, &newest); err != nil {
+		document, version).Scan(&rows, &others, &longest, &wordsVersion, &same, &found, &newest); err != nil {
 		t.Fatalf("read the rows of document_words: %v", err)
 	}
 	if others != 0 {
@@ -53,8 +56,11 @@ func requireWordRows(t *testing.T, database *Store, document string, version int
 	if rows == 0 || wordsVersion == nil || *wordsVersion != version || longest > 64 {
 		t.Errorf("%s, the document has %d rows, with at most %d places each, as those of version %v, want those of version %d", when, rows, longest, wordsVersion, version)
 	}
-	if same != newest {
-		t.Errorf("%s, a search finds the words and the places of version %d in the rows: %t, and it is the newest version: %t", when, version, same, newest)
+	if !same {
+		t.Errorf("%s, the rows hold other words or places than version %d", when, version)
+	}
+	if found != newest {
+		t.Errorf("%s, a search finds the words and the places of version %d in the rows: %t, and it is the newest version: %t", when, version, found, newest)
 	}
 }
 
@@ -86,6 +92,80 @@ func TestTheRowsOfADocumentHoldTheWordsOfItsNewestVersionAlone(t *testing.T) {
 	requireWordRows(t, database, document, 6, "four versions later")
 }
 
+func TestAStepWritesOnlyTheRowsOfTheWordsThatChanged(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	masts := func(places int, before, after string) string {
+		return before + strings.Repeat("mast ", places) + after
+	}
+	const first = "The sextant lies aft. "
+	document := seedPrimaryDocument(t, database, "DEM-1", masts(64, first, "anchor"))
+	if !storeDocumentWords(t, database, document, 1) {
+		t.Fatal("the words of version 1 are not stored in rows")
+	}
+	requireWordRows(t, database, document, 1, "after the first save")
+	type row struct{ Word, Places, At string }
+	read := func() map[row]bool {
+		t.Helper()
+		rows, err := database.Pool.Query(t.Context(), `select word, places, ctid::text || ' ' || xmin::text || ' ' || no::text from document_words`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored, err := pgx.CollectRows(rows, pgx.RowToStructByPos[row])
+		if err != nil {
+			t.Fatal(err)
+		}
+		set := map[row]bool{}
+		for _, each := range stored {
+			set[each] = true
+		}
+		return set
+	}
+	before := read()
+	for number, version := range []struct {
+		name, text    string
+		gone, written []string
+	}{
+		{"a word goes and another one comes", masts(64, first, "belay"), []string{"anchor"}, []string{"belay"}},
+		{"a word grows from 64 places to 65, and the one behind it moves", masts(65, first, "belay"), []string{"belay", "mast"}, []string{"belay", "mast", "mast"}},
+		{"it shrinks to 64 again", masts(64, first, "belay"), []string{"belay", "mast", "mast"}, []string{"belay", "mast"}},
+		{"two words change their places", masts(64, "The aft lies sextant. ", "belay"), []string{"aft", "sextant"}, []string{"aft", "sextant"}},
+		{"a text of the same words", masts(64, "The aft lies sextant! ", "belay"), nil, nil},
+	} {
+		number += 2
+		insertDocumentVersion(t, database, document, number, version.text)
+		if !storeDocumentWords(t, database, document, number) {
+			t.Fatalf("%s: the words are not stored in rows", version.name)
+		}
+		requireWordRows(t, database, document, number, version.name)
+		after := read()
+		var gone, written []string
+		for each := range before {
+			if !after[each] {
+				gone = append(gone, each.Word)
+			}
+		}
+		for each := range after {
+			if !before[each] {
+				written = append(written, each.Word)
+			}
+		}
+		slices.Sort(gone)
+		slices.Sort(written)
+		if !slices.Equal(gone, version.gone) || !slices.Equal(written, version.written) {
+			t.Errorf("%s: the step deletes the rows of %q and writes those of %q, want %q and %q", version.name, gone, written, version.gone, version.written)
+		}
+		before = after
+	}
+	var numbers int
+	if err := database.Pool.QueryRow(t.Context(), `select count(distinct no) from document_words`).Scan(&numbers); err != nil {
+		t.Fatal(err)
+	}
+	if numbers != 1 {
+		t.Errorf("the rows of one document have %d numbers, want one", numbers)
+	}
+}
+
 func TestTheRowsHoldEachWordThatATextCanHave(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -114,10 +194,15 @@ func TestTheRowsHoldEachWordThatATextCanHave(t *testing.T) {
 
 func holdWordRows(t *testing.T, database *Store) (release func()) {
 	t.Helper()
-	ctx := t.Context()
-	execFixture(t, ctx, database, "hold each step at its rows", fmt.Sprintf(`
+	execFixture(t, t.Context(), database, "hold each step at its rows", fmt.Sprintf(`
 		create function public.hold_word_rows() returns trigger language plpgsql as $$ begin perform pg_advisory_xact_lock(%d); return null; end $$;
 		create trigger hold_word_rows after insert on public.document_words for each statement execute function public.hold_word_rows()`, heldWordsLock))
+	return holdWordsGate(t, database)
+}
+
+func holdWordsGate(t *testing.T, database *Store) (release func()) {
+	t.Helper()
+	ctx := t.Context()
 	gate, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -248,7 +333,157 @@ func TestARemovedDocumentLeavesNoRows(t *testing.T) {
 		}
 		execFixture(t, t.Context(), database, "remove version 2", `delete from artifact_versions where artifact_id = $1::uuid and number = 2`, document)
 		requireWordRows(t, database, document, 0, "once the version is removed")
+		insertDocumentVersion(t, database, document, 2, "The belaying pin lies aft.")
+		if !storeDocumentWords(t, database, document, 2) {
+			t.Fatal("the words of the next version are not stored in rows")
+		}
+		requireWordRows(t, database, document, 2, "once the document has a newest version again")
 	})
+}
+
+func TestAVersionWhoseWordsChangeLeavesNoRows(t *testing.T) {
+	t.Parallel()
+	change := func(ctx context.Context, database *Store, document, text string) error {
+		_, err := database.Pool.Exec(ctx, `update artifact_versions set markdown = $2 where artifact_id = $1::uuid and number = 1`, document, text)
+		return err
+	}
+	t.Run("its text alone is written", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		database := openTestStore(t)
+		document := seedPrimaryDocument(t, database, "DEM-1", "The marlinspike lies aft.")
+		if !storeDocumentWords(t, database, document, 1) {
+			t.Fatal("the words are not stored in rows")
+		}
+		if err := change(ctx, database, document, "The marlinspike lies aft!"); err != nil {
+			t.Fatal(err)
+		}
+		requireWordRows(t, database, document, 1, "after a change that leaves the words as they were")
+		if err := change(ctx, database, document, "The belaying pin lies forward."); err != nil {
+			t.Fatal(err)
+		}
+		requireWordRows(t, database, document, 0, "after a change of the words")
+		if !storeDocumentWords(t, database, document, 1) {
+			t.Fatal("the new words are not stored in rows")
+		}
+		requireWordRows(t, database, document, 1, "after the next step")
+	})
+	t.Run("while a step stores its rows", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		database := openTestStore(t)
+		document := seedPrimaryDocument(t, database, "DEM-1", "The marlinspike lies aft.")
+		release := holdWordRows(t, database)
+		step := startStep(t, database, DocumentWithoutWordRows{ArtifactID: document, Number: 1, First: true})
+		changed := make(chan error, 1)
+		go func() { changed <- change(ctx, database, document, "The belaying pin lies forward.") }()
+		untilWaitingForLock(t, database, "the change to wait for the step", 0, int64(advisorystore.DocumentWordsNamespace))
+		release()
+		for what, ended := range map[string]<-chan error{"the step": step, "the change": changed} {
+			if err := testwait.Receive(t, what, ended); err != nil {
+				t.Errorf("%s: %v", what, err)
+			}
+		}
+		requireWordRows(t, database, document, 0, "once the words changed")
+	})
+}
+
+func TestAStepThatCannotReadTheOldWordsWritesEveryRowUnderANewNumber(t *testing.T) {
+	t.Parallel()
+	for name, lose := range map[string]string{
+		"the version is gone":         `delete from artifact_versions where artifact_id = $1::uuid and number = 1`,
+		"the version has no words":    `update artifact_versions set search = null where artifact_id = $1::uuid and number = 1`,
+		"the version has other words": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database := openTestStore(t)
+			document := seedPrimaryDocument(t, database, "DEM-1", "The marlinspike lies aft.")
+			if !storeDocumentWords(t, database, document, 1) {
+				t.Fatal("the words of version 1 are not stored in rows")
+			}
+			insertDocumentVersion(t, database, document, 2, "The sextant lies aft.")
+			number := func() (no int) {
+				t.Helper()
+				if err := database.Pool.QueryRow(t.Context(), `select words_no from document_search where artifact_id = $1::uuid`, document).Scan(&no); err != nil {
+					t.Fatal(err)
+				}
+				return no
+			}
+			before := number()
+			if lose != "" {
+				asReplica(t, database, lose, document)
+			}
+			if !storeDocumentWords(t, database, document, 2) {
+				t.Fatal("the words of version 2 are not stored in rows")
+			}
+			if kept := number() == before; kept != (lose == "") {
+				t.Errorf("the document keeps the number of its rows: %t", kept)
+			}
+			var words []string
+			if err := database.Pool.QueryRow(t.Context(), `select array_agg(w.word || ':' || w.places order by w.word)
+				from document_words w join document_search d on d.words_no = w.no where d.artifact_id = $1::uuid`, document).Scan(&words); err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{"aft:4", "lie:3", "sextant:2"}; !slices.Equal(words, want) {
+				t.Errorf("the document has the rows %q, want %q", words, want)
+			}
+		})
+	}
+}
+
+// TestASearchReadsTheRowsAsItsStatementFindsTheDocument: a statement finds a document whose rows are those of an older
+// version, and a step stores the newest ones before the statement reads the rows. The function of the rows takes the
+// snapshot of its statement, so one of the two ways answers the document. The control makes the function volatile: it
+// then reads what the step committed, and both ways answer.
+func TestASearchReadsTheRowsAsItsStatementFindsTheDocument(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := openTestStore(t)
+	waysToTheDocument := func(issue string) []string {
+		t.Helper()
+		document := seedPrimaryDocument(t, database, issue, "The marlinspike lies aft.")
+		if !storeDocumentWords(t, database, document, 1) {
+			t.Fatal("the words of version 1 are not stored in rows")
+		}
+		insertDocumentVersion(t, database, document, 2, "The marlinspike lies forward.")
+		release := holdWordsGate(t, database)
+		type answer struct {
+			ways []string
+			err  error
+		}
+		answered := make(chan answer, 1)
+		go func() {
+			var a answer
+			a.err = database.Pool.QueryRow(ctx, `
+				select coalesce(array_agg(found.way order by found.way), '{}')
+				  from (select pg_advisory_xact_lock($1)::text as held offset 0) gate
+				 cross join lateral (
+				       select 'rows' as way from dispatch_document_words(case when gate.held is not null then '{marlinspik}'::text[] end) w where w.artifact_id = $2::uuid
+				        union all
+				       select 'stored words' from document_search d
+				        where gate.held is not null and d.artifact_id = $2::uuid and d.words_version is distinct from d.number) found`,
+				heldWordsLock, document).Scan(&a.ways)
+			answered <- a
+		}()
+		untilWaitingForLock(t, database, "the search to have begun", heldWordsLock, 0)
+		if !storeDocumentWords(t, database, document, 2) {
+			t.Fatal("the words of version 2 are not stored in rows")
+		}
+		release()
+		a := testwait.Receive(t, "the search", answered)
+		if a.err != nil {
+			t.Fatal(a.err)
+		}
+		return a.ways
+	}
+	if ways := waysToTheDocument("DEM-1"); !slices.Equal(ways, []string{"stored words"}) {
+		t.Errorf("a search beside a step finds the document by %q, want its stored words alone", ways)
+	}
+	execFixture(t, ctx, database, "the control", `alter function public.dispatch_document_words(text[]) volatile`)
+	if ways := waysToTheDocument("DEM-2"); !slices.Equal(ways, []string{"rows", "stored words"}) {
+		t.Errorf("with a volatile function a search beside a step finds the document by %q, want it found twice, or this test shows nothing", ways)
+	}
 }
 
 func TestTheDocumentsWithoutRowsAreReadByKind(t *testing.T) {
@@ -316,7 +551,7 @@ func TestTheOldRowsAreFoundByTheirIndex(t *testing.T) {
 	execFixture(t, ctx, database, "other documents' rows", `insert into document_words (word, no, places)
 		select 'word' || w, -n, '1' from generate_series(1, 200) w cross join generate_series(1, 200) n`)
 	execFixture(t, ctx, database, "count the rows", `analyze document_words`)
-	rows, err := database.Pool.Query(ctx, `explain (costs off) `+strings.ReplaceAll(deleteDocumentWordsQuery, "$1", "'"+document+"'"))
+	rows, err := database.Pool.Query(ctx, `explain (costs off) `+strings.NewReplacer("$1", "'"+document+"'", "$2", "2", "$3", "1").Replace(deleteDocumentWordsQuery))
 	if err != nil {
 		t.Fatal(err)
 	}
