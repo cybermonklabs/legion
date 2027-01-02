@@ -4720,12 +4720,7 @@ describe("what a start gives back", () => {
     return free;
   };
 
-  const registryOf = (
-    world: World,
-    mail: Process["mail"],
-    asked: string[],
-    ended: string[] = []
-  ) =>
+  const registryOf = (world: World, mail: Process["mail"], asked: string[], ended: string[] = []) =>
     createNativeRegistry({
       sessionID: BINDING.sessionId,
       clientInstanceID: "instance",
@@ -4770,7 +4765,7 @@ describe("what a start gives back", () => {
           ({ topic, kind }) => kind === "follow" && topics.includes(topic)
         )
       );
-    const holds: PromiseWithResolvers<void>[] = [];
+    const holds: ReturnType<typeof Promise.withResolvers<void>>[] = [];
     world.holdWrite = (batch) => {
       if (!isAsk(batch)) return undefined;
       const hold = Promise.withResolvers<void>();
