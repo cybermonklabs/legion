@@ -388,7 +388,7 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 		r.pass(false)
 		var completed bool
 		if err := r.h.Store.Pool.QueryRow(t.Context(), `select completed <> '' and pending = '' and retry_at is null
-			and not exists (select from merge_window_post_attempts where repo = $1 and unresolved)
+			and not exists (select from check_run_post_attempts where repo = $1 and unresolved)
 			from merge_window_passes where repo = $1`, mergewindowtest.Repo).Scan(&completed); err != nil || !completed {
 			t.Fatalf("the pre-limit publication is still due: completed=%t, error=%v", completed, err)
 		}

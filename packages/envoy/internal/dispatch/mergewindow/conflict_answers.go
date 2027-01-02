@@ -299,13 +299,13 @@ func (e *Evaluator) published(ctx context.Context, lease *pgxpool.Conn, repo str
 	// An older publisher could change a success to an unread title in an output patch.
 	// Wait for journal recovery before using a success whose patch went unanswered.
 	rows, err := lease.Query(ctx, `
-		select v.head_sha from merge_window_verdicts v
-		where v.repo = $1 and v.head_sha = any($2::text[]) and v.confirmed and v.conclusion = 'success'
+		select v.head_sha from check_run_verdicts v
+		where v.repo = $1 and v.check_name = $4 and v.head_sha = any($2::text[]) and v.confirmed and v.conclusion = 'success'
 			and not starts_with(v.title, $3)
 			and not exists (
-				select 1 from merge_window_post_attempts a
-				where a.repo = v.repo and a.head_sha = v.head_sha and a.unresolved)
-		order by v.head_sha`, repo, heads, legacyGiveWayPrefix)
+				select 1 from check_run_post_attempts a
+				where a.repo = v.repo and a.head_sha = v.head_sha and a.check_name = v.check_name and a.unresolved)
+		order by v.head_sha`, repo, heads, legacyGiveWayPrefix, windowJournal.checkName)
 	if err != nil {
 		return nil, err
 	}

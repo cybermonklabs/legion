@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -286,10 +287,10 @@ func carryAgainstHeld(ctx context.Context, tx pgx.Tx, repo string, entries []win
 	}
 	if len(found) > 0 {
 		rows, err := tx.Query(ctx, `
-			select head_sha from merge_window_verdicts
-			where repo = $1 and conclusion = 'failure' and head_sha = any($2::text[])
+			select head_sha from check_run_verdicts
+			where repo = $1 and check_name = $3 and conclusion = 'failure' and head_sha = any($2::text[])
 				and not starts_with(title, 'Not judged:')
-				and not starts_with(title, 'Could not judge')`, repo, heads)
+				and not starts_with(title, 'Could not judge')`, repo, heads, checknames.MergeWindowCheck)
 		if err != nil {
 			return err
 		}

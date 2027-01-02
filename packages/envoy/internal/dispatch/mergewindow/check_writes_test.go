@@ -26,10 +26,10 @@ import (
 func spendHourBut(t *testing.T, h *mergewindowtest.Harness, left int) {
 	t.Helper()
 	var made int
-	if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where installation = 'installation:1'`).Scan(&made); err != nil {
+	if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from check_run_post_attempts where installation = 'installation:1'`).Scan(&made); err != nil {
 		t.Fatalf("count the hour's check writes: %v", err)
 	}
-	h.Exec(`insert into merge_window_post_attempts (installation, attempted_at)
+	h.Exec(`insert into check_run_post_attempts (installation, attempted_at)
 		select 'installation:1', $1 from generate_series(1, $2)`, h.Clock.Now().Add(-59*time.Minute), mergewindow.PostsPerHour-made-left)
 }
 
@@ -202,10 +202,10 @@ func postsTheFirstRunsBeforeTheChangedRuns(t *testing.T, recorded string) {
 	h.Pass()
 	requirePosts("the pass while #1 to #5's required checks are unread", "POST action_required #1", "POST action_required #2",
 		"POST action_required #3", "POST action_required #4", "POST action_required #5", "POST action_required #6")
-	if n := h.Exec(`update merge_window_verdicts set conclusion = $1 where head_sha = any($2)`, recorded, old).RowsAffected(); n != 5 {
+	if n := h.Exec(`update check_run_verdicts set conclusion = $1 where head_sha = any($2)`, recorded, old).RowsAffected(); n != 5 {
 		t.Fatalf("recorded the runs of #1 to #5 as %s in %d rows, want five", recorded, n)
 	}
-	if n := h.Exec(`update merge_window_verdicts set conclusion = 'success' where head_sha = $1`, head(6)).RowsAffected(); n != 1 {
+	if n := h.Exec(`update check_run_verdicts set conclusion = 'success' where head_sha = $1`, head(6)).RowsAffected(); n != 1 {
 		t.Fatalf("recorded the run of #6 as a pass in %d rows, want one", n)
 	}
 	open(failedChecks, pull(7, noIssue, atHead(head(7)), failedChecks), pull(8, noIssue, atHead(head(8)), unreadChecks))
@@ -363,7 +363,7 @@ func TestEvaluatorPostsARevokingHoldBeforeItsRepositorysFreeingChanges(t *testin
 			requirePosts("the pass before Q is approved", "POST success P "+freeTitle(1))
 			if row.lostAnswer {
 				var rows int
-				if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_verdicts where head_sha = $1`, x.p).Scan(&rows); err != nil || rows != 0 {
+				if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from check_run_verdicts where head_sha = $1`, x.p).Scan(&rows); err != nil || rows != 0 {
 					t.Fatalf("P's posted rows after its lost create = %d, %v; want none, the row's premise", rows, err)
 				}
 			}
@@ -411,9 +411,9 @@ func TestEvaluatorRelabelsANonpassingRunAfterAcknowledgingAMergeGroup(t *testing
 				Queue:       []mergewindow.QueueEntry{{Group: group, Position: 1}},
 			}
 			h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
-			h.Exec(`insert into merge_window_verdicts
-				(repo, head_sha, check_run_id, conclusion, title, summary_sha256, posted_at, confirmed)
-				values ($1, $2, 77, $3, 'previous verdict', '', $4, $5)`,
+			h.Exec(`insert into check_run_verdicts
+				(repo, head_sha, check_name, check_run_id, conclusion, title, summary_sha256, posted_at, confirmed)
+				values ($1, $2, 'merge-window', 77, $3, 'previous verdict', '', $4, $5)`,
 				mergewindowtest.Repo, p, row.previous, h.Clock.Now(), row.confirmed)
 			spendHourBut(t, h, 1)
 			w := &writes{h: h}
@@ -465,20 +465,17 @@ func TestEvaluatorKeepsWriteBudgetForAMergeGroupAfterAnUnreadRelabel(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.Exec(`insert into merge_window_verdicts
-		(repo, head_sha, check_run_id, conclusion, title, summary_sha256, posted_at, confirmed)
-		values ($1, $2, $3, 'failure', $4, '', $5, true)`,
+	h.Exec(`insert into check_run_verdicts
+		(repo, head_sha, check_name, check_run_id, conclusion, title, summary_sha256, posted_at, confirmed)
+		values ($1, $2, 'merge-window', $3, 'failure', $4, '', $5, true)`,
 		mergewindowtest.Repo, head, run, oldTitle, h.Clock.Now())
-	h.Exec(`insert into merge_window_post_attempts (installation, attempted_at)
+	h.Exec(`insert into check_run_post_attempts (installation, attempted_at)
 		select 'installation:1', $1 from generate_series(1, 479)`, h.Clock.Now().Add(-59*time.Minute))
 	assertAttempts := func(want int) {
 		t.Helper()
 		var got int
-		if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from (
-			select attempted_at from merge_window_post_attempts where installation = 'installation:1'
-			union all
-			select attempted_at from check_run_post_attempts where installation = 'installation:1'
-		) writes where attempted_at > $1`, h.Clock.Now().Add(-time.Hour)).Scan(&got); err != nil || got != want {
+		if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from check_run_post_attempts
+			where installation = 'installation:1' and attempted_at > $1`, h.Clock.Now().Add(-time.Hour)).Scan(&got); err != nil || got != want {
 			t.Fatalf("installation has %d hourly writes, want %d, err %v", got, want, err)
 		}
 	}
