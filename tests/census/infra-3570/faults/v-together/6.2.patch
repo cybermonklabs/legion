@@ -1,0 +1,14 @@
+Fault: Dispatch confirms a check whose input has failed, so U, which the launch-capable daemon asked to confirm before it read the failure, is admitted when the daemon asks again
+Expect: after the daemon restarted: U has attempts .* want one taken attempt whose launch Dispatch has not confirmed
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go b/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go
+--- a/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go
+@@ -56,7 +56,7 @@
+ }
+ 
+ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside, replayMerger bool) bool {
+-	if a == nil || !a.Current || w.RevokedByFold(a) || a.Report != nil || w.InputsHeld(a.TaskKey, a.ID, a.Inputs) {
++	if a == nil || !a.Current || w.RevokedByFold(a) || a.Report != nil {
+ 		return false
+ 	}
+ 	if w.HeldRetro(a) || retainedOutside && IsGeneratedRetro(a) {

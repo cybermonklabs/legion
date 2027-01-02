@@ -1,0 +1,11 @@
+Fault: the failure round stops holding its input once the CI fix reports its new revision, so the round finishes before the review's last report
+Expect: after the fix reported its new revision while R4 still owes its report: A has attempts .* with rounds \[\]
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+index f3210ddc86a..ad7143f87e5 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+@@ -580,3 +580,3 @@ func (w *TaskWorkflow) roundInputsCurrent(round TaskFailureRound) bool {
+ 		}
+-		for selected != nil && selected.ID != id && w.byAttempt[selected.ID].round == round.ID {
++		for selected != nil && selected.ID != id && selected.Report == nil && w.byAttempt[selected.ID].round == round.ID {
+ 			selected = w.Attempt(selected.Previous)

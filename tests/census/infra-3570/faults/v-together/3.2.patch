@@ -1,0 +1,16 @@
+Fault: the default graph gives acceptance only the first check of the together group as its need, so acceptance starts when the test passes while the review is held
+Expect: after the test passed while the review is held: acceptance started
+diff --git a/packages/daemon/internal/core/taskgraph/decide.go b/packages/daemon/internal/core/taskgraph/decide.go
+--- a/packages/daemon/internal/core/taskgraph/decide.go
++++ b/packages/daemon/internal/core/taskgraph/decide.go
+@@ -167,7 +167,9 @@
+ 		case role.Type == "implementation":
+ 			implementation = id
+ 		}
+-		group = append(group, id)
++		if !role.Together {
++			group = append(group, id)
++		}
+ 		tasks = append(tasks, task)
+ 	}
+ 	if existingPullRequest {
