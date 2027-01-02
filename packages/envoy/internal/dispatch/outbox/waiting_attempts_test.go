@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -127,7 +128,9 @@ func TestAnAttemptThatTheBatchAndThePassReachAtOnceIsSentOnce(t *testing.T) {
 				}
 			})
 			batch := func() <-chan error {
-				return relayIntentDestination(t.Context(), box.deps, unfenced{}, box.instance, intent, model.NewSendTurn(nil), new(time.Time))
+				read := intent
+				read.ID = attempts.KeyOf(intent).Wait()
+				return relayIntentDestination(t.Context(), box.deps, unfenced{}, box.instance, read, model.NewSendTurn(nil), new(time.Time))
 			}
 			pass := func() <-chan error {
 				done := make(chan error, 1)
