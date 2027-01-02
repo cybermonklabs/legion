@@ -176,7 +176,7 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 			shown.Before, err = shownMembers(lookups, operation, pattern, call, record)
 		}
 		if err == nil && operation.Once {
-			err = heldOnce(operation, call, shown.Before)
+			err = heldOnce(operation, call, shown.Before, shown.Also == pastPagesWords)
 		}
 	}
 	if err == nil && lookups.Was != nil {
@@ -185,7 +185,10 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 	return shown, err
 }
 
-func heldOnce(operation goingapi.Operation, call goingapi.Call, before json.RawMessage) error {
+func heldOnce(operation goingapi.Operation, call goingapi.Call, before json.RawMessage, unread bool) error {
+	if unread {
+		return refusal("it cannot read whether the record already holds a value that this write sends, and Dispatch keeps a value that it records")
+	}
 	var held map[string]json.RawMessage
 	if json.Unmarshal(before, &held) != nil {
 		return nil
@@ -195,7 +198,7 @@ func heldOnce(operation goingapi.Operation, call goingapi.Call, before json.RawM
 			continue
 		}
 		sent, err := json.Marshal(call.Body[member])
-		if value, holds := held[member]; err == nil && holds && string(value) != "null" && !bytes.Equal(value, sent) {
+		if value, holds := held[member]; err == nil && holds && string(value) != "null" && !SameValue(value, sent) {
 			return refusal("it already records %s %s, and Dispatch keeps a value that it records", cmp.Or(operation.Word(member), member), value)
 		}
 	}
@@ -963,7 +966,7 @@ func CallEffect(lookups Lookups, row Row, status int, answer json.RawMessage) (*
 		}
 	}
 	record := maps.Clone(values)
-	if call.Method == http.MethodPost && status == http.StatusCreated {
+	if call.Method == http.MethodPost && status == http.StatusCreated || operation.Makes() && status == http.StatusOK {
 		var made struct {
 			Key string `json:"key"`
 			ID  string `json:"id"`
