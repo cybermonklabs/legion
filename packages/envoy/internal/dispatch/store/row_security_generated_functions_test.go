@@ -316,6 +316,7 @@ func generatedStatements(t *testing.T) []string {
 		RowSecurityMilestoneEventsSQL,
 		RowSecurityCommentActTablesSQL,
 		RowSecurityTextEditionsSQL,
+		RowSecurityOldPartsSQL,
 	} {
 		text, err := render()
 		if err != nil {

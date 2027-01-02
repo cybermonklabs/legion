@@ -463,8 +463,8 @@ func fillRowSecurityKeys(t *testing.T, database *Store) {
 	if err := database.fillKeys(ctx, discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatalf("fill the keys: %v", err)
 	}
-	if done, err := database.KeyFillsDone(ctx); err != nil || !done {
-		t.Fatalf("KeyFillsDone answers %t (%v) after the fill, want true", done, err)
+	if left, err := keyFillsLeft(ctx, database.Pool); err != nil || len(left) != 0 {
+		t.Fatalf("the key fill left %q (%v), want nothing", left, err)
 	}
 }
 

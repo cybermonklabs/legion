@@ -79,7 +79,7 @@ func contentSQLTables() []string {
 		}
 	}
 	return slices.DeleteFunc(names, func(name string) bool {
-		return len(RowSecurityClasses[name].CustomKeyColumns) != 0 || slices.Contains(contentMadeLater, name)
+		return len(RowSecurityClasses[name].CustomKeyColumns) != 0 || name == "text_editions"
 	})
 }
 
@@ -122,7 +122,7 @@ func activePropagationTables(classes RowSecurityList) []string {
 	var active []string
 	for _, name := range slices.Sorted(maps.Keys(classes)) {
 		table := classes[name]
-		if table.installed() && len(table.CustomKeyColumns) == 0 {
+		if table.installed() && len(table.CustomKeyColumns) == 0 && !table.KeysEnded {
 			active = append(active, name)
 		}
 	}

@@ -20,9 +20,9 @@ func EmptyOldPartTables(t testing.TB, q execer) {
 	t.Helper()
 	run(t, q, "empty the old tables of the parts",
 		runTriggers,
-		`alter table post_body_history disable trigger text_editions_follow`,
+		`alter table post_body_history disable trigger text_editions_follow_once`,
 		`delete from post_body_history`,
-		`alter table post_body_history enable always trigger text_editions_follow`,
+		`alter table post_body_history enable always trigger text_editions_follow_once`,
 		`truncate comment_blocks, comment_block_state, comment_block_texts, ask_blocks, ask_block_state, ask_block_texts`,
 		waitForCommit)
 }
