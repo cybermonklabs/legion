@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -326,6 +327,83 @@ func TestALookEndsAFrozenPodAndItsAgentDiedAlsoWhileThePodStays(t *testing.T) {
 	}
 	if len(told) != 0 {
 		t.Errorf("the daemon was told again: %+v, want one word of one pod", <-told)
+	}
+}
+
+func TestALookEndsAPodThatNeverAnsweredKubernetesOnlyIfItsLaunchersAreSilentToTheDaemonToo(t *testing.T) {
+	t.Parallel()
+	const (
+		gone       = "no launcher is connected"
+		deaf       = "a launcher is connected and answers nothing"
+		answering  = "a launcher answers"
+		dialsAgain = "a launcher connects while the daemon waits"
+	)
+	for _, tc := range []struct {
+		launcher string
+		age      time.Duration
+		ends     bool
+		ready    bool
+	}{
+		{launcher: gone, age: frozenTestBoot, ends: true},
+		{launcher: deaf, age: frozenTestBoot, ends: true},
+		{launcher: deaf, age: frozenTestBoot - time.Second, ready: true},
+		{launcher: answering, age: 3 * frozenTestBoot},
+		{launcher: dialsAgain, age: frozenTestBoot},
+	} {
+		t.Run(fmt.Sprintf("%s %s after the start", tc.launcher, tc.age), func(t *testing.T) {
+			t.Parallel()
+			told := make(chan runtime.PodFailure, 4)
+			g := runningIssuePod(t, withPodFailures(told), withMeasuredBootTimeout(frozenTestBoot))
+			name, loc := SandboxName(workerToken), rolesLocator(workerToken, recorded)
+			g.deafLauncher = tc.launcher == deaf
+			if tc.ends {
+				g.r.launchers.answerWait, g.r.launchers.connectWait = 50*time.Millisecond, 50*time.Millisecond
+			}
+			if tc.launcher == deaf || tc.launcher == answering {
+				g.connectRunning(workerToken, loc.Sandbox.Generation)
+			}
+			g.neverAnswered(name, tc.age)
+
+			if obs := g.observed(loc); obs.Kind == runtime.Gone {
+				t.Fatalf("observed %+v, want the agent to stand until the pod is ended", obs)
+			}
+			if tc.launcher == dialsAgain {
+				g.connectRunning(workerToken, loc.Sandbox.Generation)
+			}
+			if tc.ready {
+				g.answers(name)
+				later := g.now.Load().Add(3 * frozenTestBoot)
+				g.now.Store(&later)
+				if obs := g.observed(loc); obs.Kind == runtime.Gone {
+					t.Fatalf("observed %+v, want the agent of a slow start to stand", obs)
+				}
+			}
+
+			if !tc.ends {
+				release, err := g.r.lockPod(g.ctx, name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer release()
+				if mode := g.sandbox(name).mode(); mode != modeRunning || len(told) != 0 {
+					t.Errorf("the Sandbox is %s after %d pod failures, want the pod to stay", mode, len(told))
+				}
+				if tc.launcher == answering && len(g.sent(workerToken)) == 0 {
+					t.Error("the daemon did not ask the launcher")
+				}
+				return
+			}
+			g.eventually("the agent of the silent pod to be seen as gone", func() bool { return g.observed(loc).Kind == runtime.Gone })
+			if obs := g.observed(loc); obs.Cause.Kind != runtime.DeathPodFroze || !g.endedAsFrozen(name) {
+				t.Errorf("observed %+v with the Sandbox %s, want an agent that died in a frozen pod that the daemon ended", obs, g.sandbox(name).mode())
+			}
+			if f := testwait.Receive(t, "the word of the silent pod", told); !f.Frozen || f.PodUID != recorded {
+				t.Errorf("the daemon was told %+v, want frozen pod %s", f, recorded)
+			}
+			if len(told) != 0 {
+				t.Errorf("the daemon was told again: %+v, want one word of one pod", <-told)
+			}
+		})
 	}
 }
 

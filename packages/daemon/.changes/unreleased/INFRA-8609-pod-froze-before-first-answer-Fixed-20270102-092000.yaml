@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A pod whose launcher freezes in the first seconds after an agent's start, before Kubernetes has marked the pod
+  ready once, is now replaced too. Before, the daemon waited for it without end: the agents of the issue stood
+  still, and nobody was told. The daemon now ends such a pod once it has been silent for the time that a start has,
+  10 minutes by default, and counts it as one failed pod of the issue. It asks the launcher first, so a pod that
+  Kubernetes never marked ready and whose launcher still answers the daemon stays.
+time: 2027-01-02T09:20:00Z
+custom:
+  Issue: INFRA-8609
