@@ -220,8 +220,8 @@ func Open(t testing.TB) *store.Store {
 // embedded set, runs each of templateSteps on it, in order (migrateTemplate), then builds the
 // search indexes (store.Store.BuildSearchIndexes), drops the indexes this release retires
 // (store.Store.RetireIndexes) and makes the text_trees partition of this build's display-tree
-// version (partitionTemplate), as a boot does after its migrations on a table this small and once
-// it serves: a build of Open's template. So every clone of it, and every Filled and Built copy,
+// version (partitionTemplate), as envoy-dispatch migrate does on a table this small, and a server
+// once it serves: a build of Open's template. So every clone of it, and every Filled and Built copy,
 // holds the search indexes, no retired index and that partition, and a search and a first store
 // find them as on a booted server; templateForm names each step.
 // The migrations, search index builds and retirement run on one clock whose bounds end at the test binary's
@@ -278,7 +278,7 @@ func dropOwableIndexesIn(databaseURL string) error {
 }
 
 // partitionTemplate makes the text_trees partition of this build's display-tree version on the
-// template with the function a server's boot and envoy-dispatch migrate call. That function takes
+// template with the function envoy-dispatch migrate calls. That function takes
 // no clock and gives each lock wait its own 500 ms, so its context carries the build's bound: it
 // ends at end, the give-up of c (templateClock), and has no end where the build has none.
 func partitionTemplate(ctx context.Context, database *store.Store, c clock.Clock, end time.Time) error {

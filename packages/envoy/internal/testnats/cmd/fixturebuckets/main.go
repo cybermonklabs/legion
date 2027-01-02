@@ -18,6 +18,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -42,8 +43,8 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 	flags := flag.NewFlagSet("fixturebuckets", flag.ContinueOnError)
 	url := flags.String("url", "", "the fixture's own NATS server, on loopback (FIXTUREBUCKETS_URL when not given)")
 	replicas := flags.Int("replicas", 1, "the copies each bucket is created with")
-	privateProjects := flags.Bool("private-projects", false, "also provision the private-projects topology row")
-	privateProjectsSynced := flags.Bool("private-projects-synced", false, "also provision the private-projects topology row and mark its list as finished, for a rig that runs no Dispatch")
+	privateProjects := flags.Bool("private-projects", false, "also provision the topology rows of the buckets that Dispatch only opens, private-projects and webhook-redelivery")
+	privateProjectsSynced := flags.Bool("private-projects-synced", false, "as -private-projects, and mark the private projects' list as finished, for a rig that runs no Dispatch")
 	ciEvidence := flags.Bool("ci-evidence", false, "also provision the dedicated CI copy and receipt streams")
 	ciEvidenceMaxBytes := flags.Int64("ci-evidence-max-bytes", 64<<20, "maximum bytes per dedicated CI stream")
 	roleStores := flags.Bool("role-stores", false, "also provision the role service's stores, one copy each, with every role served by the listeners")
@@ -89,7 +90,7 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 			return err
 		}
 		if *privateProjects || *privateProjectsSynced {
-			if err := bustest.ProvisionPrivateProjects(js, *replicas); err != nil {
+			if err := errors.Join(bustest.ProvisionPrivateProjects(js, *replicas), bustest.ProvisionWebhookRedelivery(js, *replicas)); err != nil {
 				return err
 			}
 		}

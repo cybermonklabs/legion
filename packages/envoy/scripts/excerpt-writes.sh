@@ -374,7 +374,7 @@ start_server() {
       --pass DISPATCH_IDENTITY --pass DISPATCH_IDENTITY_HEADER_TRUSTED --pass DISPATCH_NATS_DISABLED \
       --pass DISPATCH_LISTEN_HOST --pass DISPATCH_TEST_HOOKS \
       --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' \
-      -- "$binary"
+      -- "$root/packages/envoy/scripts/serve-dispatch.sh" "$binary"
   ) >"$server_log" 2>&1 &
   server_pid=$!
   read_port_file "$scratch/port-$side" "$server_pid" port || held=$?
@@ -1268,7 +1268,7 @@ else
   plans before
 fi
 
-step "start the head server, which migrates the database"
+step "migrate the database and start the head server"
 start_server head
 if ((large)); then
   printf 'excerpt-writes: --large waits for no marking line: the seed records the freshness of every document it writes, so a first marking may find none to log\n'

@@ -3,7 +3,6 @@ package main
 import (
 	"cmp"
 	"context"
-	"errors"
 	"log/slog"
 	"net"
 	"net/http"
@@ -25,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -46,9 +44,6 @@ func (state *startupState) startAccessLines() func() {
 }
 
 func (state *startupState) listenWhileStarting() {
-	if !state.boot.MigrateStep {
-		return
-	}
 	listener, err := state.listen()
 	if err != nil {
 		slog.Error("dispatch: listen", "addr", state.boot.ListenAddr, "error", err)
@@ -81,7 +76,7 @@ func (state *startupState) exitBoot() {
 	state.stopEarlyHTTP()
 	state.endBootWrites(time.Now().Add(deregisterTimeout))
 	closeAccessLines(state.accessLines, accessDrainBound)
-	if state.boot.MigrateStep && state.signals.Err() != nil {
+	if state.signals.Err() != nil {
 		slog.Info("dispatch: stopped before opening application routes")
 		state.exit(0)
 	}
@@ -105,9 +100,6 @@ func (state *startupState) endBootWrites(by time.Time) {
 }
 
 func (state *startupState) registerBeforeLoops() bool {
-	if !state.boot.MigrateStep {
-		return true
-	}
 	registration, err := state.joinProcessRegistry()
 	if err != nil {
 		if state.signals.Err() != nil {
@@ -247,9 +239,6 @@ func (state *startupState) serve() {
 	appCtx := state.appCtx
 	registered, ciInstance := &state.registered, state.ciInstance
 	serving := state.serving
-	intakes, waitFill := state.intakes, state.waitFill
-	waitCancel := state.waitCancel
-	waitKeepWarm := state.waitKeepWarm
 	sweeper := state.sweeper
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
 	var reads *gitHubReads
@@ -260,41 +249,13 @@ func (state *startupState) serve() {
 			githubreads.DeliveryReconcile:  reconcile != nil && reconcile.HasApp(),
 		}, ciReconcileActive: state.ciPollingActive.Load}
 	}
-	var release *readiness.Build
-	if !boot.MigrateStep {
-		release = &state.release
-	}
 	var outbox outboxStatus
 	if state.replyPath != nil {
 		outbox = state.replyPath
 	}
 	health := natsHealth{client: natsClient, outbox: outbox, presence: state.presence, roleDelivery: boot.RoleDelivery, access: state.natsAccess}
-	handler := dispatchHandler(routesHandler, met, database, release, clock.Deadline{}, health, outboxPublisher, fileStore, buildCommit, announcer,
+	handler := dispatchHandler(routesHandler, met, database, clock.Deadline{}, health, outboxPublisher, fileStore, buildCommit, announcer,
 		issuerHealth, reads)
-	if !boot.MigrateStep {
-		state.server = state.httpServer(handler, accesslog.NewObserver(met, routes.TimedRoutes()))
-		var err error
-		if state.listener, err = state.listen(); err != nil {
-			slog.Error("dispatch: listen", "addr", boot.ListenAddr, "error", err)
-			exitAfterIntakes()
-		}
-		if state.stopping.registration, err = state.joinProcessRegistry(); err != nil {
-			if state.signals.Err() != nil && errors.Is(err, context.Canceled) {
-				intakes.wait()
-				waitFill()
-				waitAll(state.countStops)
-				waitKeepWarm()
-				waitCancel()
-				state.waitMergeReads()
-				state.waitMergeBot()
-				state.waitPush()
-				slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
-				return
-			}
-			slog.Error("dispatch: register this server process", "error", err)
-			exitAfterIntakes()
-		}
-	}
 	registration := state.stopping.registration
 	registered.Store(registration)
 	refreshRegistrySchema(ctx, registration)
@@ -322,27 +283,24 @@ func (state *startupState) serve() {
 		processes.RunPrune(ctx, database.Pool, leases.jobs[jobRegistryPrune], boot.LeaseInterval)
 	})
 	state.awaitPrivateProjects()
-	if boot.MigrateStep {
-		state.observer.Mount(routes.TimedRoutes())
-		if !state.gate.openAfterRegistration(ctx, handler) {
-			cancel()
-			waitForJob(state.embeddingStopped)
-			exitAfterIntakes()
-		}
-		slog.Info("dispatch: readiness gate opened")
-		state.startEventStoreMigrations()
-		state.startSearchIndexBuildOnceReady()
-		if !boot.TextTreeFillOff {
-			state.startTextTreeFill()
-		}
-		state.startMeaningVectorIndexBuild()
+	state.observer.Mount(routes.TimedRoutes())
+	if !state.gate.openAfterRegistration(ctx, handler) {
+		cancel()
+		waitForJob(state.embeddingStopped)
+		exitAfterIntakes()
 	}
+	slog.Info("dispatch: readiness gate opened")
+	state.startEventStoreMigrations()
+	state.startSearchIndexBuildOnceReady()
+	if !boot.TextTreeFillOff {
+		state.startTextTreeFill()
+	}
+	state.startMeaningVectorIndexBuild()
 	state.startAnnouncer()
 	var repairWorkers sync.WaitGroup
 	startBootRepairs(ctx, &repairWorkers, runner, leases.jobs[jobBootRepairs], &bootRepairDeps{
 		Deps: appCtx.APIDeps(), people: state.people, canRevoke: signIn != nil,
 		issueLeases: leases.jobs[jobIssueAskRepair], retry: boot.BootRepairRetry, leaseInterval: boot.LeaseInterval,
-		repairParentStatuses: boot.MigrateStep,
 	})
 	state.testerWaitsStopped = runner.startTrackedJob(jobTesterWaitNotices, func() {
 		api.RunTesterWaitNotices(ctx, appCtx.APIDeps(), 0)
@@ -357,9 +315,6 @@ func (state *startupState) serve() {
 	})
 	slog.Info("dispatch: jobs", "jobs", strings.Join(runner.started, ", "))
 	close(serving)
-	if !boot.MigrateStep {
-		state.serveErr = startServing(ctx, cancel, state.server, state.listener)
-	}
 	exitDeadline, err := serveUntilStopped(ctx, cancel, state.serveErr, registration.Lost(), beginStop,
 		state.planShutdown(&repairWorkers, afterDrain))
 	state.exitDeadline = exitDeadline

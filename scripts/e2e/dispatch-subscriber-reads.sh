@@ -155,7 +155,7 @@ dispatch_settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work"
 setting_flags "${dispatch_settings[@]}"
 start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" \
   --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- \
-  "$dispatch_bin"
+  "$root/packages/envoy/scripts/serve-dispatch.sh" "$dispatch_bin"
 ((traced == 0)) || set -x
 dispatch_url=http://127.0.0.1:$dispatch_port
 dispatch_serves() { curl -fsS --max-time 5 "$dispatch_url/healthz" | jq -e '.ok and .nats'; }

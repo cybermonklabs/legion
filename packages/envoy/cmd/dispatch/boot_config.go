@@ -24,12 +24,10 @@ type bootConfig struct {
 	Roles                    dispatchroles.Set
 	PoolSizes                store.PoolSizes
 	ConnectionBudget         connectionBudget
-	MigrateStep              bool
 	EnvoyURL                 string
 	NATSDisabled             bool
 	NATSCredential           natscred.Credential
 	NATSSeedRead             bool
-	NATSReplicas             int
 	NativeNATSURLs           []string
 	MachineID                string
 	SettleDelay              time.Duration

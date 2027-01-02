@@ -141,20 +141,23 @@ func TestTheServerStartHandsEveryConnectionTheSeedItReadOnce(t *testing.T) {
 		seedA, pubA := testnats.User(t)
 		natsURL := testnats.StartNkeyAuthorized(t, pubA)
 		envoybustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{Environment: bootEnvironment(map[string]string{"NATS_NKEY_SEED": seedA}).lookup})
-		fifoPath, written := fifoWrittenOnce(t, seedA+"\n")
 		database := storetest.Open(t)
+		env := stepEnvironment(t, database)
+		releaseResult(t, env, 0, "", "migrate")
+		fifoPath, written := fifoWrittenOnce(t, seedA+"\n")
+		env["NATS_NKEY_SEED_FILE"], env[roleDeliverySetting], env[machineIDSetting] = fifoPath, roleDeliveryService, "example-dispatch"
 		process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 			NATSURL:       natsURL,
 			SkipProvision: true,
-			Env: map[string]string{
-				"NATS_NKEY_SEED_FILE": fifoPath, roleDeliverySetting: roleDeliveryService, machineIDSetting: "example-dispatch",
-			},
+			WithoutStep:   true,
+			WebDist:       env["DISPATCH_WEB_DIST"],
+			Env:           env,
 		})
 		written()
 		for _, name := range []string{"dispatch", "dispatch-outbox", "dispatch-agent-stream", "dispatch-rooms", "dispatch-ci-intake", "dispatch-ci-record-watch", "dispatch-legion-intake", roleServiceConnection} {
 			process.awaitLoggedLine(t, logLine("envoy nats connected", "name", name))
 		}
-		process.awaitLoggedLine(t, logLine("dispatch: listening"))
+		process.awaitLoggedLine(t, gateOpenedLine)
 	})
 	t.Run("service token", func(t *testing.T) {
 		const account = "system:serviceaccount:example-ns:example-dispatch"

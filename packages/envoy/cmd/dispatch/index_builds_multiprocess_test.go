@@ -122,12 +122,6 @@ func noJobProcessEnv(env map[string]string) dispatchOptions {
 	return dispatchOptions{Env: off, SigningKey: multiprocessSigningKey}
 }
 
-func stepOnProcessEnv(env map[string]string) dispatchOptions {
-	on := maps.Clone(env)
-	on["DISPATCH_MIGRATE_STEP"] = "on"
-	return jobProcessEnv(on)
-}
-
 func holdOlderSnapshot(t *testing.T, database *store.Store) (release func()) {
 	t.Helper()
 	ctx := testwait.Context(t)

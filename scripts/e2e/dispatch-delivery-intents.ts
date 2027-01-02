@@ -12,6 +12,7 @@
 //     DELIVERY_INTENTS_E2E_ROLE_SERVICE_ADDRESS=<host:port> DELIVERY_INTENTS_E2E_ROLE_SERVICE_BIN=<binary> \
 //     DELIVERY_INTENTS_E2E_ROLE_SERVICE_LOG=<file> DELIVERY_INTENTS_E2E_ROLE_SERVICE_PID_FILE=<file> \
 //     DELIVERY_INTENTS_E2E_ROLE_SERVICE_TOKEN_FILE=<file> \
+//     DELIVERY_INTENTS_E2E_SERVE_DISPATCH=<serve-dispatch.sh> \
 //     [DELIVERY_INTENTS_E2E_MODE=cases|timing] [DELIVERY_INTENTS_E2E_TIMING_BOUNDS=1] \
 //     [DELIVERY_INTENTS_E2E_CASE=<case>] [DELIVERY_INTENTS_E2E_DECLARED_CASES=<cases>] \
 //     bun scripts/e2e/dispatch-delivery-intents.ts <dispatch-url> <nats-url> <listener-url>
@@ -61,6 +62,7 @@ const roleServiceBin = process.env.DELIVERY_INTENTS_E2E_ROLE_SERVICE_BIN ?? "";
 const roleServiceLogFile = process.env.DELIVERY_INTENTS_E2E_ROLE_SERVICE_LOG ?? "";
 const roleServicePidFile = process.env.DELIVERY_INTENTS_E2E_ROLE_SERVICE_PID_FILE ?? "";
 const roleServiceTokenFile = process.env.DELIVERY_INTENTS_E2E_ROLE_SERVICE_TOKEN_FILE ?? "";
+const serveDispatch = process.env.DELIVERY_INTENTS_E2E_SERVE_DISPATCH ?? "";
 const mode = process.env.DELIVERY_INTENTS_E2E_MODE ?? "cases";
 const judgeTiming = process.env.DELIVERY_INTENTS_E2E_TIMING_BOUNDS === "1";
 const onlyCase = process.env.DELIVERY_INTENTS_E2E_CASE ?? "";
@@ -84,10 +86,11 @@ if (
   !roleServiceBin ||
   !roleServiceLogFile ||
   !roleServicePidFile ||
-  !roleServiceTokenFile
+  !roleServiceTokenFile ||
+  !serveDispatch
 ) {
   process.stderr.write(
-    "usage: DELIVERY_INTENTS_E2E_AGENT_TOKEN=<token> DELIVERY_INTENTS_E2E_DATABASE_HELPER=<delivery-intents-db.py> DELIVERY_INTENTS_E2E_DISPATCH_BIN=<binary> DELIVERY_INTENTS_E2E_DISPATCH_ENV=<json> DELIVERY_INTENTS_E2E_DISPATCH_LOG=<file> DELIVERY_INTENTS_E2E_DISPATCH_PID_FILE=<file> DELIVERY_INTENTS_E2E_DISPATCH_SOCKET=<socket> DELIVERY_INTENTS_E2E_HELD_PORT=<held-port.py> DELIVERY_INTENTS_E2E_PYTHON=<python3> DELIVERY_INTENTS_E2E_NATS_SEED_FILE=<file> DELIVERY_INTENTS_E2E_ROLE_SERVICE_ADDRESS=<host:port> DELIVERY_INTENTS_E2E_ROLE_SERVICE_BIN=<binary> DELIVERY_INTENTS_E2E_ROLE_SERVICE_LOG=<file> DELIVERY_INTENTS_E2E_ROLE_SERVICE_PID_FILE=<file> DELIVERY_INTENTS_E2E_ROLE_SERVICE_TOKEN_FILE=<file> bun dispatch-delivery-intents.ts <dispatch-url> <nats-url> <listener-url>\n"
+    "usage: DELIVERY_INTENTS_E2E_AGENT_TOKEN=<token> DELIVERY_INTENTS_E2E_DATABASE_HELPER=<delivery-intents-db.py> DELIVERY_INTENTS_E2E_DISPATCH_BIN=<binary> DELIVERY_INTENTS_E2E_DISPATCH_ENV=<json> DELIVERY_INTENTS_E2E_DISPATCH_LOG=<file> DELIVERY_INTENTS_E2E_DISPATCH_PID_FILE=<file> DELIVERY_INTENTS_E2E_DISPATCH_SOCKET=<socket> DELIVERY_INTENTS_E2E_HELD_PORT=<held-port.py> DELIVERY_INTENTS_E2E_PYTHON=<python3> DELIVERY_INTENTS_E2E_NATS_SEED_FILE=<file> DELIVERY_INTENTS_E2E_ROLE_SERVICE_ADDRESS=<host:port> DELIVERY_INTENTS_E2E_ROLE_SERVICE_BIN=<binary> DELIVERY_INTENTS_E2E_ROLE_SERVICE_LOG=<file> DELIVERY_INTENTS_E2E_ROLE_SERVICE_PID_FILE=<file> DELIVERY_INTENTS_E2E_ROLE_SERVICE_TOKEN_FILE=<file> DELIVERY_INTENTS_E2E_SERVE_DISPATCH=<serve-dispatch.sh> bun dispatch-delivery-intents.ts <dispatch-url> <nats-url> <listener-url>\n"
   );
   process.exit(2);
 }
@@ -498,6 +501,7 @@ function spawnDispatch(extra: Record<string, string>): Bun.Subprocess {
       "DISPATCH_LISTEN_FD",
       ...Object.keys(env).flatMap((name) => ["--pass", name]),
       "--",
+      serveDispatch,
       dispatchBin,
     ],
     { env, stderr: log, stdin: "ignore", stdout: log }
@@ -583,7 +587,11 @@ async function call(
     signal: AbortSignal.timeout(requestTimeoutMs),
   });
   const text = await response.text();
-  if (!response.ok) throw new Error(`${method} ${url.pathname}: ${response.status} ${text}`);
+  if (!response.ok) {
+    throw Object.assign(new Error(`${method} ${url.pathname}: ${response.status} ${text}`), {
+      status: response.status,
+    });
+  }
   return text === "" ? undefined : JSON.parse(text);
 }
 
@@ -1183,11 +1191,11 @@ await runCase("message-direct", async () => {
   return copiesDiffer(marker, { [sessionA]: 1, [sessionB]: 0 });
 });
 
-// The first create is queued on the retained socket while the restarted process waits at
-// admission, refused by a live peer until that peer's heartbeat lapses: the wait where its outbox
-// already stands built and must not run. A message from before the restart gives the outbox work
-// at boot. Taking the publisher hold or sending before admission, or backing the send off when the
-// relay is not ready, all violate the startup order.
+// The first create is sent while the restarted process waits at admission, refused by a live peer
+// until that peer's heartbeat lapses, and again on each 503 until the process is ready: the wait
+// where its outbox already stands built and must not run. A message from before the restart gives
+// the outbox work at boot. Taking the publisher hold or sending before admission, or backing the
+// send off when the relay is not ready, all violate the startup order.
 await runCase("message-direct-during-registration", async () => {
   const pending = markerFor("message-before-registration");
   const marker = markerFor("message-direct-during-registration");
@@ -1208,6 +1216,18 @@ await runCase("message-direct-during-registration", async () => {
   const known = registeredProcesses();
   let earlyRelay = false;
   let earlyHold = false;
+  let refusals = 0;
+  const createOnceReady = async (until: number): Promise<unknown> => {
+    for (;;) {
+      try {
+        return await agentMessage(sessionA, marker);
+      } catch (error) {
+        if ((error as { status?: number }).status !== 503 || Date.now() >= until) throw error;
+      }
+      refusals += 1;
+      await Bun.sleep(20);
+    }
+  };
   let create: Promise<PromiseSettledResult<unknown>[]>;
   try {
     const restarted = spawnDispatch({
@@ -1224,8 +1244,8 @@ await runCase("message-direct-during-registration", async () => {
       await Bun.sleep(200);
     }
     stampRefusingPeer(peer, "4 seconds");
-    create = Promise.allSettled([agentMessage(sessionA, marker)]);
     const admittedBy = Date.now() + healthyWaitMs;
+    create = Promise.allSettled([createOnceReady(admittedBy)]);
     for (;;) {
       const relayed = countOf(sessionA, pending) !== 0;
       earlyRelay ||= relayed && !registeredBeside(known);
@@ -1253,11 +1273,12 @@ await runCase("message-direct-during-registration", async () => {
     return "the outbox tried to send before registration: a copy of the pending message was there before the server's own row stood in server_processes";
   }
   if (answer?.status === "rejected") throw answer.reason;
+  if (refusals === 0) return "the server took the create with no 503 while it waited at admission";
   const state = await settledState(answer?.value);
   note(
-    `the first create queued before registration answered ${deliveryState(answer?.value)}, and its attempt settled ${state}`
+    `the first create was refused ${refusals} times before the server was ready, then answered ${deliveryState(answer?.value)}, and its attempt settled ${state}`
   );
-  if (state !== "sent") return `expected the queued create's attempt to settle sent, read ${state}`;
+  if (state !== "sent") return `expected the first create's attempt to settle sent, read ${state}`;
   const takenBy = Date.now() + publisherHoldWaitMs;
   for (;;) {
     const row = outboxHoldRow();

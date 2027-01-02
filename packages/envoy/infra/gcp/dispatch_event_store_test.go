@@ -129,7 +129,7 @@ func TestDispatchEventStoreSettingsFollowEachRoleEntry(t *testing.T) {
 					t.Parallel()
 					args := dispatchRoleArgs()
 					args.Roles = row.entries
-					args.MigrateStep = true
+					args.MigrateStep = pulumi.BoolRef(true)
 					setEventStore(args)
 					if !readLogin {
 						args.EventStore.ReadUser, args.EventStore.ReadPassword = nil, nil

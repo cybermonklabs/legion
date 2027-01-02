@@ -34,7 +34,7 @@ package advisorystore
 // connection of its own; a create and a board move only try their issue rank keys, after their
 // owner locks (boardrank.Lock), which a try may do, since it waits for nothing; the priority
 // members' lock comes after every lock a transaction takes before its commit, since the deferred
-// triggers of priority_members and issue_resolved take it at the commit and each boot fill's batch
+// triggers of priority_members and issue_resolved take it at the commit and each fill's batch
 // takes no other, but for the meaning vectors' owner lock that a deferred trigger of the same
 // commit can take after it (below); and the locks of the sessions and then of the people of
 // person_nodes come after that one and after the lock of a command bar item, which its guards take
@@ -49,7 +49,7 @@ package advisorystore
 // where a migration's own statements, and the triggers its writes fire, take other classes, as
 // the fill of legion_current takes the observations' lock (migration 20261222194310);
 // and it only ever tries the key, polling on a connection that holds
-// nothing (store's pollSessionKey). A boot raises the event ids after its migrations, in a
+// nothing (store's pollSessionKey). A server's start raises the event ids in a
 // transaction that takes no other lock and only tries the raise's key (events.RaiseIDs). A GitHub
 // installation's GraphQL slot comes last: a query holds it on a connection of its lane's pool
 // across its send and the record of GitHub's answer, and takes no other lock while it does

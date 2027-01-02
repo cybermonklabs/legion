@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-readonly -a cluster_test_parts=(refusals path typing open-docs units daemons waits render module-archives stored-order-overlays help outage outage-measures roll roll-runs replicas counts markers)
+readonly -a cluster_test_parts=(refusals path typing open-docs units daemons waits render module-archives stored-order-overlays help outage outage-measures migrate-step roll roll-runs replicas counts markers)
 readonly cluster_test_part=${1-}
 cluster_test_usage() {
   printf 'Usage: bash loadtest/cluster/cluster.test.sh <part> | --parts[=<part>,...] | --parts-but=<part>,... | -h | --help\n'
@@ -721,11 +721,30 @@ case $verb in
         ;;
       *"get deployment dispatch -o json"*)
         jq -n --arg run "${FAKE_DEPLOYMENT_RUN:-$(jq -r .data.run "$FAKE_DIR/lock.json")}" \
-          '{metadata: {resourceVersion: "17", labels: {"dispatch-loadtest/run": $run}}}'
-        if [ -n "${FAKE_DISPATCH_GET_LOSE_LOCK:-}" ]; then
+          '{metadata: {resourceVersion: "17", labels: {"dispatch-loadtest/run": $run}}, spec: {template: {
+            metadata: {labels: {"dispatch-loadtest/run": $run, "dispatch-loadtest/role": "dispatch", "accounting.example/session": "session-1"},
+              annotations: {"cluster-autoscaler.kubernetes.io/safe-to-evict": "false"}},
+            spec: {automountServiceAccountToken: false, enableServiceLinks: false, restartPolicy: "Always", terminationGracePeriodSeconds: 35,
+              containers: [
+                {name: "envoy-dispatch", image: "example.io/serving@sha256:00", command: ["/usr/local/bin/envoy-dispatch"],
+                  env: [{name: "DISPATCH_MIGRATE_STEP", value: "on"}], volumeMounts: [{name: "home", mountPath: "/home/envoy"}],
+                  readinessProbe: {periodSeconds: 10}, livenessProbe: {periodSeconds: 10}, startupProbe: {periodSeconds: 10},
+                  lifecycle: {preStop: {exec: {command: ["sleep", "5"]}}},
+                  resources: {requests: {cpu: "16", memory: "32Gi", "ephemeral-storage": "2Gi"}, limits: {cpu: "16", memory: "32Gi", "ephemeral-storage": "2Gi"}}},
+                {name: "pprof", image: "example.io/socat@sha256:00"}],
+              volumes: [{name: "home", emptyDir: {}}]}}}}'
+        printf . >>"$FAKE_DIR/dispatch-reads"
+        if [ "$(wc -c <"$FAKE_DIR/dispatch-reads")" = "${FAKE_DISPATCH_GET_LOSE_LOCK:-}" ]; then
           jq '.data.run = "lt-20261028t080000-beef"' "$FAKE_DIR/lock.json" >"$FAKE_DIR/lock.next"
           mv -- "$FAKE_DIR/lock.next" "$FAKE_DIR/lock.json"
         fi
+        ;;
+      *"get job migrate -o json"*)
+        if [ ! -f "$FAKE_DIR/migrate-job.json" ]; then
+          echo 'Error from server (NotFound): jobs.batch "migrate" not found' >&2
+          exit 1
+        fi
+        jq --arg end "${FAKE_MIGRATE_END:-Complete}" '.status.conditions = [{type: $end, status: "True", reason: "BackoffLimitExceeded"}]' "$FAKE_DIR/migrate-job.json"
         ;;
       *"get statefulset nats -o json"*)
         jq -n --arg run "${FAKE_STATEFULSET_RUN:-$(jq -r .data.run "$FAKE_DIR/lock.json")}" \
@@ -756,7 +775,13 @@ case $verb in
         fi
         ;;
       # The drive's pod while its Job lasts (the fake create below writes it, its delete removes it).
-      *"-o name"*) [[ $sel != *dispatch-loadtest/role=drive ]] || [ ! -f "$FAKE_DIR/pods.role.drive.json" ] || echo pod/drive-x7k2p ;;
+      # The migrate Job's pod stays once the Job has ended, under the role that its template gives it.
+      *"-o name"*)
+        [[ $sel != *dispatch-loadtest/role=drive ]] || [ ! -f "$FAKE_DIR/pods.role.drive.json" ] || echo pod/drive-x7k2p
+        [ ! -f "$FAKE_DIR/migrate-job.json" ] ||
+          jq -r --arg sel "$sel" '.spec.template.metadata.labels["dispatch-loadtest/role"] as $role
+            | select($sel | endswith("dispatch-loadtest/role=\($role)")) | "pod/migrate-4h8zt"' "$FAKE_DIR/migrate-job.json"
+        ;;
       *jsonpath*) printf 'runner\trunner: requests {"cpu":"8"}, limits {"cpu":"8"}\n' ;;
       *) echo "No resources found in $FAKE_NS namespace." >&2 ;;
     esac
@@ -769,6 +794,12 @@ case $verb in
         exit 1
       fi
       printf '%s\n' "$input" >"$FAKE_DIR/lock.json"
+    elif jq -e '.kind == "Job" and .metadata.name == "migrate"' <<<"$input" >/dev/null 2>&1; then
+      if [ -f "$FAKE_DIR/migrate-job.json" ]; then
+        echo 'Error from server (AlreadyExists): jobs.batch "migrate" already exists' >&2
+        exit 1
+      fi
+      printf '%s\n' "$input" >"$FAKE_DIR/migrate-job.json"
     elif grep -q '^kind: Job$' <<<"$input"; then
       # The drive's Job (manifests/drive.yaml): kept in created.yaml, and its one pod, drive-x7k2p,
       # running until the Job is deleted. AlreadyExists when a previous drive Job was left behind.
@@ -801,6 +832,8 @@ case $verb in
       printf 'delete %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" >>"$FAKE_DIR/drive-job.log"
       exit 0
     fi
+    rm -f "$FAKE_DIR/migrate-job.json"
+    [[ $sel != *,dispatch-loadtest/role=migrate ]] || exit 0
     run=${sel#dispatch-loadtest/run=}
     if [ -f "$FAKE_DIR/lock.json" ] && [ "$(jq -r .data.run "$FAKE_DIR/lock.json")" = "$run" ]; then
       rm -f "$FAKE_DIR/lock.json"
@@ -1680,7 +1713,8 @@ unset FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER \
   FAKE_DRIVE_SAMPLED FAKE_DRIVE_HOLD FAKE_DRIVE_RC FAKE_PSQL_LOST FAKE_PSQL_QUIET FAKE_LATE_POD FAKE_ROLL_CRASH FAKE_WATCH_LOST \
   FAKE_DRIVE_COPY_FAIL FAKE_DISPATCH_PATCH_FAIL FAKE_DISPATCH_PATCH_LOSE_LOCK FAKE_RECOUNT_FAIL \
   FAKE_AWARENESS_READ_FAIL \
-  FAKE_DEPLOYMENT_RUN FAKE_DISPATCH_RESOURCE_CONFLICT FAKE_DISPATCH_PATCH_GATE FAKE_DISPATCH_GET_LOSE_LOCK FAKE_ROLLOUT_LOSE_LOCK
+  FAKE_DEPLOYMENT_RUN FAKE_DISPATCH_RESOURCE_CONFLICT FAKE_DISPATCH_PATCH_GATE FAKE_DISPATCH_GET_LOSE_LOCK FAKE_ROLLOUT_LOSE_LOCK \
+  FAKE_MIGRATE_END
 unset FAKE_DRIVE_STARTED
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
@@ -1774,7 +1808,7 @@ reset_fake() {
     "$fake/drive-job.log" "$fake/drive-credentials" \
     "$fake/pods.role.drive.json" "$fake/healthz.log" \
     "$fake/dispatch-patches" "$fake/nats-lingers" "$fake/nats-back" "$fake/listens" "$fake/count-ended" "$fake/drive-release" "$fake/drive-database" "$fake/owners-read" "$fake/owners-read-in-count" "$fake/rollout-started" \
-    "$fake/dispatch-patch-started" "$fake/dispatch-patch-release"
+    "$fake/dispatch-patch-started" "$fake/dispatch-patch-release" "$fake/dispatch-reads" "$fake/migrate-job.json"
   rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive"
   write_pods
   : >"$fake/pod-removals"
@@ -2708,10 +2742,15 @@ part_units() {
   sleep() { clock=$((clock + 3)); }
   psql_at() { echo 1; }
   psql_write() { printf 'write %s\n' "$2" >>"$local_trace"; }
+  rolled=1
   kube() {
-    case $1 in
-      scale) printf 'scale\n' >>"$local_trace" ;;
-      rollout) return 1 ;;
+    case "$1 $2" in
+      'get deployment') jq -n --arg run "$RUN" '{metadata: {labels: {"dispatch-loadtest/run": $run}}, spec: {template: {spec: {containers: [{name: "envoy-dispatch", resources: {}}]}}}}' ;;
+      'get job') echo '{"status":{"conditions":[{"type":"Complete","status":"True"}]}}' ;;
+      'delete job') ;;
+      'create -f') printf 'step\n' >>"$local_trace" ;;
+      'scale deployment') printf 'scale\n' >>"$local_trace" ;;
+      'rollout status') return "$rolled" ;;
       *) fail "unexpected rollout action: $*" ;;
     esac
   }
@@ -2719,18 +2758,12 @@ part_units() {
   [ ! -s "$local_trace" ] || fail 'rollout scaled an unowned deployment'
   owned=true
   if (replay_prepare_start_dispatch 3) 2>"$RUN_DIR/error"; then fail 'rollout ignored its deadline'; fi
-  [[ $(<"$local_trace") == scale ]] || fail 'failed rollout ran a repair or restarted a pod'
+  [[ $(<"$local_trace") == $'step\nscale' ]] || fail 'failed rollout ran a repair or restarted a pod'
   grep -qF 'not ready within 3 s' "$RUN_DIR/error" || fail 'rollout failure omitted its deadline'
   : >"$local_trace"
-  kube() {
-    case $1 in
-      scale) printf 'scale\n' >>"$local_trace" ;;
-      rollout) return 0 ;;
-      *) fail "unexpected rollout action: $*" ;;
-    esac
-  }
+  rolled=0
   replay_prepare_start_dispatch 3
-  [[ $(<"$local_trace") == scale ]] || fail 'successful rollout did not scale once'
+  [[ $(<"$local_trace") == $'step\nscale' ]] || fail 'successful rollout did not scale once'
 )
 (
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
@@ -3580,6 +3613,99 @@ roll_copy_up() {
   cp -- "$run_dir/state.json" "$tmp/roll-before.json"
 }
 
+part_migrate_step() {
+
+local run_dir mark image argv
+step_then() {
+  awk -v mark="$1" -v start="$2" 'NR <= mark { next } / get job migrate -o json$/ { step = 1 }
+    index($0, start) { exit !step } END { exit !step }' "$fake/kubectl.log" &&
+    awk -v mark="$1" -v start="$2" 'NR > mark && index($0, start) { found = 1 } END { exit !found }' "$fake/kubectl.log"
+}
+starts_after() { awk -v mark="$1" 'NR > mark && (/ scale deployment dispatch --replicas [1-9]/ || / patch deployment dispatch /)' "$fake/kubectl.log"; }
+
+roll_copy_up migrate-step
+step_then 0 'scale deployment dispatch --replicas 2' || fail "up started Dispatch before the Job migrate had completed: $(starts_after 0)"
+image=$(jq -r .images.dispatch "$run_dir/state.json")
+jq -e --arg run "${run_dir##*/}" --arg image "$image" '
+  (.metadata.labels | .["dispatch-loadtest/run"] == $run and .["dispatch-loadtest/role"] == "migrate")
+  and .spec.backoffLimit == 0 and .spec.activeDeadlineSeconds == 1800
+  and (.spec.template | (.metadata.labels == {"dispatch-loadtest/run": $run, "dispatch-loadtest/role": "migrate", "accounting.example/session": "session-1"})
+    and (.spec | .restartPolicy == "Never" and .enableServiceLinks == false and .automountServiceAccountToken == false
+      and .volumes == [{name: "home", emptyDir: {}}] and (.containers | length) == 1
+      and (.containers[0] | .name == "envoy-dispatch" and .image == $image and .env == [{name: "DISPATCH_MIGRATE_STEP", value: "on"}]
+        and ([has("readinessProbe", "livenessProbe", "startupProbe", "lifecycle")] | any | not)
+        and .resources.requests == .resources.limits and .resources.limits["ephemeral-storage"] == "2Gi"
+        and (.resources.limits | .cpu | endswith("m")))))' "$fake/migrate-job.json" >/dev/null ||
+  fail "the Job migrate is not the Deployment's pod with the step alone: $(<"$fake/migrate-job.json")"
+grep -qxF '      enableServiceLinks: false' "$here/manifests/dispatch.yaml" && grep -A1 -xF '            - name: DISPATCH_MIGRATE_STEP' "$here/manifests/dispatch.yaml" | grep -qxF '              value: "on"' ||
+  fail "manifests/dispatch.yaml does not turn service links off and the step on"
+pass "up completes the Job migrate, made of the Deployment's pod for the image it starts, before it starts Dispatch"
+
+cat >"$tmp/envoy-dispatch" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >>"$CALLS"
+case $* in
+  'migrate --help') exit "$HELP" ;;
+  migrate) exit "$STEP" ;;
+esac
+EOF
+chmod +x "$tmp/envoy-dispatch"
+mapfile -d '' -t argv < <(jq -j '.spec.template.spec.containers[0].command[] + "\u0000"' "$fake/migrate-job.json")
+[ "${argv[-1]}" = /usr/local/bin/envoy-dispatch ] || fail "the Job migrate does not run the Deployment's own command: ${argv[*]}"
+argv[-1]=$tmp/envoy-dispatch
+while read -r help step want calls; do
+  rm -f -- "$tmp/calls"
+  RC=0
+  CALLS=$tmp/calls HELP=$help STEP=$step "${argv[@]}" || RC=$?
+  [ "$RC $(paste -sd, "$tmp/calls")" = "$want $calls" ] || fail "the Job's command over help $help and step $step gives '$RC $(paste -sd, "$tmp/calls")', want '$want $calls'"
+done <<'EOF'
+0 0 0 migrate --help,migrate
+0 3 3 migrate --help,migrate
+2 0 0 migrate --help
+127 0 127 migrate --help
+EOF
+pass "the Job's command runs the step and ends with its status, ends at once with 0 for a build that has no step, and fails for one that does not start"
+
+mark=$(wc -l <"$fake/kubectl.log")
+run_cluster redeploy --namespace "$ns" --dispatch-commit "$commit_ok"
+((RC == 0)) || fail "redeploy with an ended Job migrate in the copy exited $RC"
+step_then "$mark" 'scale deployment dispatch --replicas 2' || fail "redeploy started Dispatch before a Job migrate of its own had completed"
+mark=$(wc -l <"$fake/kubectl.log")
+FAKE_MIGRATE_END=Failed run_cluster redeploy --namespace "$ns" --dispatch-commit "$commit_ok"
+((RC == 1)) && [ -z "$(starts_after "$mark")" ] || fail "redeploy exited $RC after a Job that failed, and started: $(starts_after "$mark")"
+grep -qF "the release step of $image failed (BackoffLimitExceeded)" "$tmp/out" && grep -qxF 'fake log line' "$tmp/out" ||
+  fail "redeploy does not give the failed step's reason and the end of its log: $(tail -n 3 "$tmp/out")"
+pass "redeploy stops the copy beside an ended Job, runs the step again, and starts nothing after a step that fails"
+
+mark=$(wc -l <"$fake/kubectl.log")
+FAKE_MIGRATE_END=Failed run_cluster roll --namespace "$ns" --dispatch-commit "$commit_new"
+((RC == 1)) && [ -z "$(starts_after "$mark")" ] || fail "roll exited $RC after a Job that failed, and patched: $(starts_after "$mark")"
+jq -e --arg c "$commit_ok" '.dispatch_commit == $c' "$run_dir/state.json" >/dev/null || fail "a roll whose step failed recorded its commit"
+mark=$(wc -l <"$fake/kubectl.log")
+run_cluster roll --namespace "$ns" --dispatch-commit "$commit_new"
+((RC == 0)) || fail "roll exited $RC"
+step_then "$mark" ' --watch ' && step_then "$mark" 'patch deployment dispatch' || fail "roll began before the Job migrate had completed"
+[ "$(jq -r '.spec.template.spec.containers[0].image' "$fake/migrate-job.json")" = "$(jq -r .images.dispatch "$run_dir/state.json")" ] ||
+  fail "roll ran the step of another image than the one it rolls to"
+pass "roll runs the new image's step before it watches or patches a pod, and keeps the old pods after a step that fails"
+
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  NS=$ns
+  set_run "${run_dir##*/}"
+  mark=$(wc -l <"$fake/kubectl.log")
+  if (FAKE_MIGRATE_END=Failed replay_prepare_start_dispatch 3) 2>/dev/null; then fail "replay-prepare took a step that failed"; fi
+  [ -z "$(starts_after "$mark")" ] || fail "replay-prepare started Dispatch after a step that failed"
+  replay_prepare_start_dispatch 3 2>/dev/null
+  step_then "$mark" 'scale deployment dispatch --replicas 2' || fail "replay-prepare started Dispatch before the Job migrate had completed"
+)
+pass "replay-prepare runs the step before it starts Dispatch, and starts nothing after a step that fails"
+
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down of a run with an ended Job migrate exited $RC"
+}
+
 part_roll() {
 
 local run_dir watcher reader roll_pid reset_pid reset_rc held_rc
@@ -3838,8 +3964,10 @@ write_pods 2
 pass "roll refuses to publish local state after its deployment patch loses Kubernetes ownership"
 
 cp -- "$fake/lock.json" "$tmp/roll-lock.json"
-FAKE_DISPATCH_GET_LOSE_LOCK=1 run_cluster roll --namespace "$ns" --dispatch-commit "$commit_new"
+rm -f -- "$fake/dispatch-reads"
+FAKE_DISPATCH_GET_LOSE_LOCK=2 run_cluster roll --namespace "$ns" --dispatch-commit "$commit_new"
 ((RC != 0)) || fail "roll patched after losing ownership at its deployment read"
+grep -qF 'kubectl could not patch deployment dispatch' "$tmp/out" || fail "roll did not reach its check before the patch: $(tail -n 3 "$tmp/out")"
 [ ! -s "$fake/dispatch-patches" ] || fail "roll did not recheck ownership immediately before patching"
 cmp -s -- "$run_dir/state.json" "$tmp/roll-before.json" || fail "a lost pre-patch guard changed local state"
 mv -- "$tmp/roll-lock.json" "$fake/lock.json"
@@ -3927,7 +4055,7 @@ wait_for "the drive to hold its documents" roll_drive_holding "$od_pid" "$((SECO
 mark=$(wc -l <"$fake/kubectl.log")
 run_cluster roll --namespace "$ns" --dispatch-commit "$commit_new"
 ((RC == 0)) || fail "roll exited $RC"
-awk -v m="$mark" 'NR > m && (/ scale deployment / || /drop database/ || / delete /) { bad = 1 } END { exit bad }' "$fake/kubectl.log" ||
+awk -v m="$mark" 'NR > m && (/ scale deployment / || /drop database/ || / delete / && !/role=migrate /) { bad = 1 } END { exit bad }' "$fake/kubectl.log" ||
   fail "the roll stopped a deployment or changed the database: $(tail -n "+$mark" "$fake/kubectl.log")"
 jq -e --arg c "$commit_new" '.dispatch_commit == $c' "$run_dir/state.json" >/dev/null || fail "the roll did not record its commit"
 image=$(jq -r .images.dispatch "$run_dir/state.json")

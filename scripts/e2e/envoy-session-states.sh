@@ -649,7 +649,7 @@ if [ -n "$needs_dispatch" ]; then
     "${dispatch_identity_dispatch_env[@]}")
   setting_flags "${dispatch_settings[@]}"
   start_kept dispatch dispatch_keeper DISPATCH_LISTEN_FD "${setting_flags[@]}" -- \
-    "$work/bin/envoy-dispatch"
+    "$root/packages/envoy/scripts/serve-dispatch.sh" "$work/bin/envoy-dispatch"
   dispatch_url=http://127.0.0.1:$dispatch_port
   await_start dispatch "$dispatch_pid" 120 "Dispatch to serve" \
     curl -fsS --max-time 3 "$dispatch_url/healthz"

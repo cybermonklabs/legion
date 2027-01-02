@@ -35,7 +35,7 @@ Dispatch gives that age in whole seconds rounded down, so the run counts it from
 The gate refuses when no query of the change's side shows a mark at work, or when a query of the main side does.
 A mode without a mark needs `--no-mark REASON`, which the gate prints and its record keeps.
 Where no header turns the change on, build two servers, one without and one with the change, each stamped with its own commit (`-ldflags "-X main.buildCommit=<commit>"`; without it `/healthz` names no commit).
-Run them one at a time over one fresh copy of production's database, the one without the change first: a server migrates the database when it starts, and the change may hold a migration that the other side must not read.
+Run them one at a time over one fresh copy of production's database, the one without the change first, each with `packages/envoy/scripts/serve-dispatch.sh`: it runs the server's `migrate` before the server, and the change may hold a migration that the other side must not read.
 Start each with production's embedder settings, with `DISPATCH_NATS_DISABLED=1`, and without production's GitHub App key (`DISPATCH_APP_PEM_B64`) and push key (`DISPATCH_PUSH_VAPID_KEY`), so that it writes nothing to GitHub and pushes nothing to people's devices.
 Make one run of each mode on each server with `--commit` and a `--bearer-file` that holds a token of the copy that sees every project and is no restricted member's; without it the searches go through `dispatch proxy` to `DISPATCH_URL`, and the session's credential must see every project and must not be a restricted member's.
 `DISPATCH_URL` stays production, because the gate reads the set, the grades and the item texts there, so the copy keeps production's item ids.
@@ -265,7 +265,7 @@ env -u AWS_REGION -u AWS_DEFAULT_REGION -u AWS_CONFIG_FILE -u AWS_PROFILE \
   DATABASE_URL="postgres://…/searchfix" DISPATCH_AGENT_TOKEN=fixture-token \
   DISPATCH_NATS_DISABLED=1 DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT=8799 \
   DISPATCH_SERVER_URL=http://127.0.0.1:8799 DISPATCH_SIGNING_KEY=fixture-key \
-  "$TMPDIR/envoy-dispatch"
+  packages/envoy/scripts/serve-dispatch.sh "$TMPDIR/envoy-dispatch"
 ```
 
 Build the cases once against the corpus, then run them.

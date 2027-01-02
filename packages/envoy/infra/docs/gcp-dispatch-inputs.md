@@ -218,7 +218,7 @@ output, is known only once the cluster resolves, so the component does not compa
 with it: do not give it as `natsAudience` either.
 
 `ownReplyInbox`, `false` by default, sets `ENVOY_MACHINE_ID` to `<hostname>`, the machine id of
-Dispatch's grant, on `envoy-dispatch`, and on the migrate Job with `migrateStep`. A Dispatch image
+Dispatch's grant, on `envoy-dispatch` and on the migrate Job. A Dispatch image
 that reads the variable then takes the replies to its outbox's sends under Dispatch's own reply
 prefix, `_INBOX_envoy.dispatch.<hostname>`, which no session's grant reaches. Before you turn it on,
 let the hub grant that prefix: the brokers behind `natsAudience`, or the program that renders the
@@ -235,19 +235,19 @@ for agents that do not connect to `natsUrl`'s. The component joins the list with
 both sets. It uses `natsUrl`'s login and proxy, so the second set must admit the same identity. The
 URLs are not secret, so write no user name or password in them. The component refuses a URL that
 holds a seed, names a local server, is empty, holds a comma or a control character, or that Dispatch
-could not read. The migrate Job of `migrateStep` gets the variable too. An image that does not know
+could not read. The migrate Job gets the variable too. An image that does not know
 it ignores it, so the live view then reads `natsUrl`'s servers alone, and its migrate Job does what
 `roleDelivery` (below) says of a name that it does not know. Each change of the input replaces the
 app's pods once. `clusterOnly` refuses it, since that mode runs no Dispatch.
 
 `roleDelivery` says who delivers what Dispatch sends to a role: `listener`, the default, or `service`,
 Envoy's role service. At `service` the component sets `DISPATCH_ROLE_DELIVERY=service` on
-`envoy-dispatch` in the Deployment of every `roles` entry, and on the migrate Job with `migrateStep`.
+`envoy-dispatch` in the Deployment of every `roles` entry, and on the migrate Job.
 At `listener`, or unset, it leaves the variable unset. It refuses any other value, and `clusterOnly`
 refuses the input, since that mode runs no Dispatch.
 Before you set `service`, set `envoyImage` to an image that knows `DISPATCH_ROLE_DELIVERY`. The
 component does not read the image's release, and an image that does not know the name goes on sending
-through the listener. With `migrateStep`, that image's migrate Job logs
+through the listener. That image's migrate Job logs
 `dispatch: migrate goes on past a setting this build does not know`, or, where the image is older than
 that line, refuses the name, and the update stops there. An image that knows the name gives the
 setting's value as `role_delivery` on `/healthz`.
@@ -615,7 +615,7 @@ For a rolling update, count that many new pods, the entry's `maxSurge` pods (one
 Count the new pods of an autoscaled entry at the larger of the two as well: its autoscaler changes only after the roll, which so runs under the old maximum.
 For `Recreate`, including under `replaceUnderHold`, count only the pods, as many as the larger of the same two counts.
 Multiply each entry's peak pod count by its per-pod demand and add the results.
-With `migrateStep`, count two more pods in the entry that runs `api`: the migrate Job, and the one that an interrupted apply can leave beside it, each run that entry's pod beside the entry's pods, at the same per-pod demand; without `roles`, that demand is `ConnectionsPerProcess`.
+Unless `migrateStep` is false, count two more pods in the entry that runs `api`: the migrate Job, and the one that an interrupted apply can leave beside it, each run that entry's pod beside the entry's pods, at the same per-pod demand; without `roles`, that demand is `ConnectionsPerProcess`.
 Choose a `databaseTier` whose `max_connections`, less PostgreSQL's three superuser-reserved slots,
 can fit that total and the connections used by any other clients.
 On an instance that `existingDatabaseInstance` names, every Dispatch and every other program on
@@ -719,7 +719,7 @@ Otherwise it refuses to start.
 
 **The database's own settings.** From the release that holds the migration `20261230125920_one_process_maintenance` on, the migrations set a default of the database `databaseName` (`ALTER DATABASE … SET`), which needs the owner's rights.
 So `databaseUser` must own that database, or be a member of the role that owns it with `INHERIT`: on Cloud SQL, `cloudsqlsuperuser` owns a database made through the API, and a login made through the API is its member.
-A `databaseUser` with neither stops the migration Job at that migration with `must be owner of database`, or, with `migrateStep` off, each new server's start.
+With a `databaseUser` that has neither, `envoy-dispatch migrate` stops at that migration with `must be owner of database`.
 
 **More than one Dispatch database on an instance.** `dispatch_app` and `dispatch_open` belong to the whole instance, and each Dispatch database grants them that database's tables.
 PostgreSQL lets every login connect to every database until `PUBLIC` loses `CONNECT`.
@@ -806,8 +806,7 @@ Raise `listenerReplicas` above 1 only on an envoy image whose listener does all 
 This repository's listener meets 1, 5, 7 and the first two parts of 3 (#2404, #14818, #16509, #17757 and #17896).
 The rest waits for open pull requests: item 2 for #17818, the last part of 3 for #17887, 4 for #17842 and 6 for #17741.
 Until a released envoy image meets all seven, keep one replica per machine id in production.
-For item 6 alone, a deployment behind the NATS auth service may set `streamsOperatorMade` in the meantime, once the hub holds every store that the listener and Dispatch need;
-the input also has Dispatch's own container open its webhook redelivery bucket without creating or raising it ([NATS routing, replicas and consumers](#nats-routing-replicas-and-consumers)).
+For item 6 alone, a deployment behind the NATS auth service may set `streamsOperatorMade` ([NATS routing, replicas and consumers](#nats-routing-replicas-and-consumers)) in the meantime, once the hub holds every store that the listener and Dispatch need.
 A pod that stops while it restarts a relay can leave that session without messages until its next registration
 (`packages/envoy/cmd/listener/README.md`, "Two builds of the listener").
 
@@ -872,12 +871,12 @@ Its fields:
 
 `DISPATCH_CONNECTION_PROCESSES` is the most processes of that Deployment that hold connections at one time:
 its pods under its update rule (`dispatchRolePods`, `packages/envoy/infra/gcp/dispatch_roles.go`, which takes `heldReplacementStrategy` under `replaceUnderHold` and `dispatchStrategyFor` otherwise)
-and, with `migrateStep`, in the Deployment of the entry that runs `api` or the single app Deployment, the two migrate Jobs below.
+and, unless `migrateStep` is false, in the Deployment of the entry that runs `api` or the single app Deployment, the two migrate Jobs below.
 Rolled, the pods are the new replicas, the `maxSurge` pods, and the old pods still in their grace period, as many as the larger of the replicas and the Deployment's `previousReplicas`.
 The new replicas of an autoscaled Deployment count at the larger of the two as well, because its autoscaler changes only after the roll.
 Recreated, including under `replaceUnderHold`, the pods are one set, as many as the larger of the two counts.
 An autoscaled Deployment uses its minimum to select the update rule and its maximum to count the pods.
-With `migrateStep`, the Deployment of the entry that runs `api`, or the single app Deployment without role entries, counts two migrate Jobs as two more processes in either rule: the Job, and the one that an interrupted apply can leave beside it, whose pod keeps its connections until it ends.
+Unless `migrateStep` is false, the Deployment of the entry that runs `api`, or the single app Deployment without role entries, counts two migrate Jobs as two more processes in either rule: the Job, and the one that an interrupted apply can leave beside it, whose pod keeps its connections until it ends.
 They run beside the earlier build's pods before the roll, and can run beside a roll that an earlier apply left unfinished.
 Each Job runs that Deployment's pod, so it counts at that Deployment's demand per pod: the entry's with role entries, and `dispatchConnectionsPerPod` (`store.ConnectionsPerProcess`, which `TestDispatchConnectionsPerPodIsTheServers` holds it to) for the single app.
 The migrate Job copies that Deployment's container, its two variables included, so the Job's own start check counts the Deployment's pods and both Jobs.
@@ -895,14 +894,11 @@ When splitting an all-role Deployment into separate API/rooms and worker Deploym
 
 An example deployment, whose instance has `max_connections` 800 with 3 reserved for a superuser, counts each process that connects at the most connections it is configured to open:
 the other databases keep 171, four Legion daemons at a pool of 32 each, the secrets broker's 39 during its roll (two replicas and a surge pod, each at 10 pooled connections, two `LISTEN`s, one for the end of a pod or an account) and 1 for its lock watch, and 3 of `cloudsqladmin`.
-The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time.
+The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time, and the two migrate Jobs are a sixth and a seventh process.
 Budget each process at the larger of `dispatchConnectionsPerPod` and the most connections that a compatible bridge release opens, so both a roll and a rollback fit.
-The bridge releases 65.7.0 to 65.9.0 open 145 connections and no other opens more than 144, so 145 sets the larger bound in this example: five processes need `roles.server: 725`.
-This account assumes `migrateStep` off.
-With it on, the two migrate Jobs are a sixth and a seventh process: budget seven times that larger bound, `roles.server: 1015` with the bridge, and raise `maxConnections` by twice that bound, from 910 to 1200 in the block below.
-The app pods and the migrate Job then render `DISPATCH_CONNECTION_PROCESSES=7`.
-The other Dispatch connections in this step-off baseline are the migration runner's lock watch (1), each migration run's shared-key session (3, one for each new or surge pod), the backend of each concurrent index build that runs on after its worker process stopped (4: the search index build and the owed index build, each kept to one at a time by the advisory key its backend holds, and two meaning graph builds for each CPU of `meaningGraphBuildCpus`, 1 by default), `versions` (1) and the operator's read login (2), which are 11 together.
-With the migrate step on, replace the shared-key session count with 2, for the two migrate Jobs.
+The bridge releases 65.7.0 to 65.9.0 open 145 connections and no other opens more than 144, so 145 sets the larger bound in this example: seven processes need `roles.server: 1015`.
+With `migrateStep: false` no Job counts, so the five pods need `roles.server: 725`; declare the step that you run yourself in `otherProcesses`, as for the operators below.
+The other Dispatch connections in this baseline are the migration runner's lock watch (1), each migration run's shared-key session (2, one for each migrate Job), the backend of each concurrent index build that runs on after its worker process stopped (4: the search index build and the owed index build, each kept to one at a time by the advisory key its backend holds, and two meaning graph builds for each CPU of `meaningGraphBuildCpus`, 1 by default), `versions` (1) and the operator's read login (2), which are 10 together.
 Each shared-key session has a 60-second idle timeout renewed every 20 seconds and ends when the run finishes.
 Also count two Jobs, each while declared: `backfill-files`, during a file move or restore, and `backfill-graph-store`, during the graph-store backfill.
 Each migrates the database before it runs, so its shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`, the default of a store opened with every role, as each operator command opens its own) and two GitHub GraphQL lanes of 4 (`store.githubGraphQLLanePoolSize`), which open only if it calls GitHub's GraphQL API, one detached migration connection, one lock watch and one migration-run-key session total at most 53, though `backfill-files`'s loop holds about 2 of the pool, and nothing stops the deployment from declaring both in one apply.
@@ -912,18 +908,18 @@ Declare each concurrently running operator in `otherProcesses`, with its command
 These operators are not included in the baseline below; declare them before running them and make the account fit, as for a backfill Job.
 
 The instance's budget is 800 less 171 less 3, 626.
-With no backfill Job or other operator declared the account holds `roles.server` + 11, or 736 at the bridge bound, above 626, so at that `max_connections` the component refuses the account until `maxConnections` covers it (below).
-The following block budgets for five processes at that larger bound and is accepted:
+With no backfill Job or other operator declared the account holds `roles.server` + 10, or 1025 at the bridge bound, above 626, so at that `max_connections` the component refuses the account until `maxConnections` covers it (below).
+The following block budgets for seven processes at that larger bound and is accepted:
 
 ```yaml
 connectionBudget:
-  maxConnections: 910
+  maxConnections: 1200
   otherDatabases: 171
   roles:
-    server: 725
+    server: 1015
   otherProcesses:
     - { kind: migration-lock-watch, count: 1, connections: 1 }
-    - { kind: migration-run-key, count: 3, connections: 1 }
+    - { kind: migration-run-key, count: 2, connections: 1 }
     - { kind: outlived-index-build, count: 4, connections: 1 }
     - { kind: versions, count: 1, connections: 1 }
     - { kind: dispatch-read, count: 1, connections: 2 }
@@ -936,7 +932,7 @@ or lowers the app's shared pool with `roles` and an entry's `poolSizes` (Dispatc
 or does both.
 Keeping the daemons' pools within the 171 keeps the other databases' backends within what `otherDatabases` declares; it does not change the account.
 
-Once the account fits, the app pods render `roles.server` as `DISPATCH_CONNECTION_BUDGET`, and `DISPATCH_CONNECTION_PROCESSES=5`.
+Once the account fits, the app pods and the migrate Job render `roles.server` as `DISPATCH_CONNECTION_BUDGET`, and `DISPATCH_CONNECTION_PROCESSES=7`.
 
 ### NATS routing, replicas and consumers
 
@@ -959,7 +955,8 @@ while `envoy-dispatch` goes ready and serves without the bus. Unset, the SOCKS5
 path renders exactly as it always did, for a deployment whose NATS hub is outside this cluster.
 
 `natsReplicas` renders `ENVOY_NATS_REPLICAS` on both the app's `envoy-dispatch` and the listener's `envoy-listener`.
-It is the number of copies JetStream keeps of the listener's streams and buckets and of Dispatch's webhook redelivery bucket.
+It is the number of copies JetStream keeps of the listener's streams and buckets.
+It decides nothing in Dispatch, whose webhook redelivery bucket the topology Job makes; an older `envoyImage` that makes that bucket itself reads the variable.
 It is not `replicas`, the app Deployment's pod count: more than one copy needs a clustered NATS hub.
 Set no more copies than the hub has servers (`gcp:ClusteredNatsHub` runs three).
 JetStream refuses a stream with more copies than that, so the listener stays up, not ready, and retries rather than keeping fewer, naming `ENVOY_NATS_REPLICAS=<n>` in each log line.
@@ -971,7 +968,8 @@ An unset input renders no environment variable: the replica count defaults to on
 Both inputs are independent of `natsInCluster`.
 
 `streamsOperatorMade`, `false` by default, renders `ENVOY_STREAMS_OPERATOR_MADE=1` on the same two containers, for a hub behind the NATS auth service.
-The listener then reads its streams and buckets without creating or raising them, and Dispatch opens its webhook redelivery bucket without creating or raising it.
+The listener then reads its streams and buckets without creating or raising them.
+Dispatch only opens its webhook redelivery bucket, with this input or without it.
 Dispatch never creates or changes `ENVOY_NOTIFICATIONS`, with this input on or off.
 Its bounded startup check still refuses a confirmed missing notification stream in either mode; an unavailable connection or read leaves it serving.
 The hub must hold every store that these programs need before you turn the input on.
@@ -1069,7 +1067,7 @@ The Web Push key has a fixed length and no inputs that cause Pulumi to replace i
 Turning off that protection for a deliberate teardown allows Pulumi to delete the key.
 A new key invalidates every existing push subscription.
 If Dispatch rejects `DISPATCH_PUSH_VAPID_KEY` on the first rollout, before anyone turns on notifications, run `pulumi state unprotect <urn>` for the key resource and then `pulumi up --replace <urn>` to generate a new key.
-With `migrateStep` off, an `envoyImage` whose `envoy-dispatch` predates the setting ignores it.
+An `envoyImage` whose `envoy-dispatch` predates the setting ignores it, and its migrate Job does what `roleDelivery` above says of a name that it does not know.
 
 `sharedAgentToken`, `true` by default, gives Dispatch the shared agent token: the `RandomPassword`
 `<hostname>-agent-token`, which the Secret `<hostname>-dispatch` holds as `DISPATCH_AGENT_TOKEN`,
@@ -1196,11 +1194,13 @@ unsetting it replaces the app's pods as any change to its pod template does.
 
 ### Migration jobs and the event store
 
-`migrateStep`, false by default, runs the image's `envoy-dispatch migrate` in a Kubernetes Job
-before updating the app Deployment, or with `roles` every Deployment of the component, and sets
-`DISPATCH_MIGRATE_STEP=on` on the Job and on every app workload. With `roles`, the Job runs the
-pod of the entry that runs `api` (Dispatch role Deployments).
-Set it only with an `envoyImage` that contains the migrate command.
+`migrateStep`, true by default, runs the image's `envoy-dispatch migrate` in a Kubernetes Job before updating the app Deployment, or with `roles` every Deployment of the component.
+With `roles`, the Job runs the pod of the entry that runs `api` (Dispatch role Deployments).
+With `false` the component renders no Job, and you run `envoy-dispatch migrate` yourself, with the new image, before each update.
+No server migrates at its start: the Job and every app workload get `DISPATCH_MIGRATE_STEP=on`, and no app pod is ready until the step has run.
+So with `false`, an apply that keeps app pods waits for your run of the step, and fails at the end of its wait without it, unless `replaceUnderHold` skips the wait.
+An `envoyImage` that lacks the migrate command needs an earlier version of this component, whatever the input says.
+
 The Job uses the app's database credentials and the Cloud SQL Proxy, not a transaction pooler.
 Each migrate Job can use up to one pod's Postgres connections, of the entry that runs `api` or of the
 single app, while the existing pods still serve: allow for that demand when sizing the instance.
@@ -1216,10 +1216,14 @@ apply's Create and Update wait on that Job: one value for both, so the two canno
 deadline counts the Job pod's start, the wait for a node, the image pull and the Cloud SQL Proxy
 sidecar's start, before `envoy-dispatch migrate` runs, so the component refuses a value below 120,
 naming `migrateDeadlineSeconds`. It also refuses a value above 9,223,372,036, the longest wait
-Pulumi's engine reads as a duration, and the input without `migrateStep`, whose Job alone it bounds.
+Pulumi's engine reads as a duration, and the input beside `migrateStep: false`, which leaves out the Job that it bounds.
 A new value makes a new Job, so `envoy-dispatch migrate` runs again: Pulumi replaces the migrate Job
 on any change of it and never updates it in place, because Kubernetes refuses a change of a Job's
 pod template.
+
+After you restore the database from a backup, run the step again before Dispatch serves.
+An apply that changes nothing of the Job runs no step, so name the Job: `pulumi stack --show-urns` prints the URN of `migrate-<hostname>`, and `pulumi up --replace <URN of the Job>` replaces it.
+That apply restarts no Deployment that it does not change otherwise.
 
 `eventStore`, unset by default, is the ClickHouse of Legion's event store, whose event schema
 Dispatch applies and whose views it reads. It is an object of three required fields and an
@@ -1269,16 +1273,17 @@ rule holds in: a list renders `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, the keys j
 on the `envoy-dispatch` container alone, in every mode that runs Dispatch, right after
 `DISPATCH_SERVER_URL` and the variables that follow it:
 `DISPATCH_SERVED_ORIGINS` and `DISPATCH_FORMER_ORIGINS` where a list renders, then `DISPATCH_TRUSTED_PROXY_RANGES` with `trustedProxyRanges` and `DISPATCH_CONVERSATION_FRAME_ORIGINS` with `conversationFrameOrigins`.
-With `migrateStep` the migrate Job takes it too, since it shares the app's environment.
+The migrate Job takes it too, since it shares the app's environment.
 In a listed project, a closed issue cannot have an open descendant, even in another project.
 Dispatch refuses a close over an open descendant and a create or move that would put an open issue below a closed issue in a listed project.
 Reopening an issue also reopens its closed ancestors in listed projects.
-Before a release serves, Dispatch [repairs existing trees](../../../../docs/site/src/content/docs/dispatch/server/processes.md#parent-status-repair) without changing their links: the migrate Job does it with `migrateStep`, and the app's start without it; with `migrateStep` each pod that runs `worker` repairs again once it is ready, as every app pod does without `roles`.
+Before a release serves, `envoy-dispatch migrate` [repairs existing trees](../../../../docs/site/src/content/docs/dispatch/server/processes.md#parent-status-repair) without changing their links.
+Each pod that runs `worker`, as every app pod does without `roles`, repairs them again once it is ready.
 
 List a project only after it requires proven sessions and each Legion daemon that writes to it can read the rule's refusals and accepts an architect's `todo` for an unstarted child.
 Use a Dispatch image that reads the setting.
-During an update that adds a project, a pod of the earlier list can close a newly listed issue over an open one until it stops; the next pod's start repairs it, and with `migrateStep` the next migrate Job or the next start of a pod that runs `worker`.
-With `roles` and `migrateStep`, where the entry that runs `api` does not run `worker` too, its Deployment is updated after the `worker` one, so a tree that an old `api` pod breaks after the new `worker` pods repaired waits for that next Job or start.
+During an update that adds a project, a pod of the earlier list can close a newly listed issue over an open one until it stops; the next migrate Job, or the next start of a pod that runs `worker`, repairs it.
+With `roles`, where the entry that runs `api` does not run `worker` too, its Deployment is updated after the `worker` one, so a tree that an old `api` pod breaks after the new `worker` pods repaired waits for that next Job or start.
 Under a writer hold Pulumi does not wait until the `worker` pods are ready before it updates the `api` Deployment.
 Pulumi preview rejects a malformed project key, including an entry with surrounding whitespace or a comma.
 Dispatch checks at startup, and the migrate Job before its passes, that each listed project exists.
@@ -1470,8 +1475,8 @@ and `POST /api/v2/session-moves/assign`. Each entry has the form
 in `DISPATCH_SESSION_MOVE_CONSUMERS`.
 
 `projectOwnerFallback` (plain) renders `DISPATCH_PROJECT_OWNER_FALLBACK`: the lowercase email of a
-full member, whom Dispatch makes, at boot, the owner of every project the migration left without
-one. Unset, nothing renders.
+full member, whom `envoy-dispatch migrate` makes the owner of every project that has none. Unset,
+nothing renders, and that step fails while a project has no owner.
 
 ### Broker-backed GitHub reads
 
@@ -1531,9 +1536,10 @@ Manager, or the base64 of that PEM) turn on Dispatch's GitHub App: `DISPATCH_APP
 and key. The component never creates that Secret and the Deployment does not wait on it: GKE
 SecretSync creates it at run time from Secret Manager, so the pod starts once the Secret exists.
 The key is never parsed here; Dispatch checks it at boot (an RSA private key, PKCS#1 or PKCS#8).
-Setting the App also starts Dispatch's webhook redelivery sweep, which needs the NATS redelivery
-bucket the hub's Dispatch user is granted (`DispatchPermissions`): a pod whose NATS user lacks it
-exits at boot. With either group unset, nothing renders and the app's pod template is unchanged.
+Setting the App also starts Dispatch's webhook redelivery sweep, which needs the bucket
+`envoy_webhook_redelivery`, which the topology Job makes, and the hub's grant of it to Dispatch's user
+(`DispatchPermissions`): without either, each pass fails and logs it, and Dispatch goes on serving.
+With either group unset, nothing renders and the app's pod template is unchanged.
 
 `githubLinkClientSecretName` and `githubLinkClientSecretKey` (plain, optional, set together with the App configured) name an existing Kubernetes Secret and its key in the component's namespace.
 The key holds the GitHub App's existing OAuth client secret, which the account link's code exchange and refresh send to GitHub.
@@ -1767,7 +1773,7 @@ a `servedOrigins` entry that is `http` or whose host Google refuses in a redirec
 a `trustedProxyRanges` entry that is no CIDR written as its network, is an IPv4-mapped IPv6 prefix or is `/0`,
 a `conversationFrameOrigins` entry that is not an `https` origin written as a browser writes it or that shares a host name with an address of Dispatch's (the canonical address, the front door's name, a `servedOrigins` or a `formerOrigins` entry),
 a `preStopSeconds` below 1, a `terminationGracePeriodSeconds` under `preStopSeconds` plus 30,
-a `migrateDeadlineSeconds` below 120, above 9,223,372,036 or without `migrateStep`,
+a `migrateDeadlineSeconds` below 120, above 9,223,372,036 or beside `migrateStep: false`,
 a `loadBalancerSourceRanges` or `networkEndpointGroupName` beside the tailnet inputs,
 an `iapAudience` without `publicOrigin` or `signInDomain` or beside
 `signInClientId`, `signInClientSecret`, `signInClientSecretName`, `signInClientSecretKey` or

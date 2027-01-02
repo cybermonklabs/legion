@@ -382,6 +382,7 @@ go_test(
         "//packages/envoy/sessiontiming",
         "//packages/envoy/steprecord",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testdispatchstep",
         "//packages/envoy/testexec",
         "//packages/envoy/testgo",
         "//packages/envoy/testnatscallout",

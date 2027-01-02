@@ -9,7 +9,7 @@ usage() {
 Usage: DATABASE_URL=postgres://user@127.0.0.1:5433/results_commit_pulls?sslmode=disable \
          [DISPATCH_E2E_SERVER_BIN=$TMPDIR/bin/dispatchd-test] [DEV_SIGNIN_LOGIN=alice] \
          [RESULTS_COMMIT_PULLS_EVIDENCE_DIR=$TMPDIR/results-commit-pulls] results-commit-pulls.sh
-       (DATABASE_URL names an empty database on this machine, which the server migrates)
+       (DATABASE_URL names an empty database on this machine, which this run migrates)
        RESULTS_COMMIT_PULLS_IDLE_ONLY=1 runs the idle recovery row by itself.
        RESULTS_COMMIT_PULLS_IDLE_SECONDS sets that row's observation time (default 620).
 USAGE

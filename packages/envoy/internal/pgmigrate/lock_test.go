@@ -2289,7 +2289,7 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 				elapsed.Round(time.Millisecond), budget)
 		}
 		requireWaitNamedOrUnread(t, timedOut, "t", "AccessExclusiveLock", holderConn.PgConn().PID(), elapsed-budget)
-		for _, want := range []string{"past its retry budget", "next start tries"} {
+		for _, want := range []string{"past its retry budget", "next run tries"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("error %q lacks %q", err, want)
 			}

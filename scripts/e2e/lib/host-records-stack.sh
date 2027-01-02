@@ -187,7 +187,8 @@ start_dispatch() {
     DISPATCH_WEB_DIST="$work/web" DISPATCH_SIGNING_KEY="$signing_key" NATS_URLS="$nats_url" \
     ENVOY_URL="http://127.0.0.1:$port_dispatch_listener" "${dispatch_identity_dispatch_env[@]}" \
     "${broker_dispatch_env[@]}"
-  start_kept dispatch dispatch_socket DISPATCH_LISTEN_FD "${setting_flags[@]}" --env "DISPATCH_PORT=$local_dispatch_port" -- "$binary"
+  start_kept dispatch dispatch_socket DISPATCH_LISTEN_FD "${setting_flags[@]}" --env "DISPATCH_PORT=$local_dispatch_port" \
+    -- "$root/packages/envoy/scripts/serve-dispatch.sh" "$binary"
   await_start dispatch "$dispatch_pid" 120 'scratch Dispatch health' curl -fsS --max-time 5 "http://127.0.0.1:$local_dispatch_port/healthz"
 }
 port_dispatch=$local_dispatch_port

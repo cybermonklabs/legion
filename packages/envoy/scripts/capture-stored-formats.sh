@@ -282,7 +282,7 @@ for ((attempt = 1; attempt <= server_starts; attempt++)); do
       names+=" ${assignment%%=*}"
     done
     exec "$python" -I -c 'import os, sys; os.execvpe(sys.argv[2], sys.argv[2:], {name: os.environ[name] for name in sys.argv[1].split()})' \
-      "$names" "$work/envoy-dispatch"
+      "$names" "$root/packages/envoy/scripts/serve-dispatch.sh" "$work/envoy-dispatch"
   ) >"$server_log" 2>&1 &
   server_pid=$!
   healthy=

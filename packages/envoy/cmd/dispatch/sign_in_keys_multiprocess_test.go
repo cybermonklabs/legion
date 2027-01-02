@@ -250,13 +250,13 @@ func requireRefusedToStart(t *testing.T, p *dispatchProcess, name string) {
 			if err == nil {
 				_ = response.Body.Close()
 			}
-			probe <- err == nil
+			probe <- err == nil && response.StatusCode != http.StatusServiceUnavailable
 		}()
 	}
 	startProbe()
 	refusal := registryRefusalLine.holding("refusal", "signing key set does not match a live server process").holding("refusal", "DISPATCH_SIGNING_KEY")
 	testwait.Until(t, name+" to log the registry's refusal", func() (fmt.Stringer, bool) {
-		if p.loggedLine(logLine(listeningMessage)) {
+		if p.loggedLine(gateOpenedLine) {
 			t.Fatalf("%s logged that it serves:\n%s", name, p.Output.String())
 		}
 		if p.loggedLine(refusal) {
@@ -293,7 +293,7 @@ func requireRefusedToStart(t *testing.T, p *dispatchProcess, name string) {
 	if code := p.Cmd.ProcessState.ExitCode(); stopped != nil && code != 1 {
 		t.Errorf("%s ended its wait for admission on its own and exited %d, want 1:\n%s", name, code, output)
 	}
-	if p.loggedLine(logLine(listeningMessage)) {
+	if p.loggedLine(gateOpenedLine) {
 		t.Errorf("%s logged that it serves:\n%s", name, output)
 	}
 }

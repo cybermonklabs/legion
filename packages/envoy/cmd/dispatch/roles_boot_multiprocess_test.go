@@ -51,6 +51,15 @@ func sessionName(t *testing.T, p *dispatchProcess, name string) string {
 	return store.SessionName(name, uuid.MustParse(roleProcessID(t, p)))
 }
 
+func requireWorkerRunning(t *testing.T, process *dispatchProcess) {
+	t.Helper()
+	select {
+	case <-process.Exited:
+		t.Fatalf("the worker exited. %s", process.exitCause(testwait.ReadingContext(t)))
+	default:
+	}
+}
+
 //nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
 func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 	settings := []struct {
@@ -206,7 +215,7 @@ func rolesBootJobs(set roles.Set) []string {
 			jobNATSAccess,
 			jobGitHubSnippetEvictions, jobGitHubReadsCopy, jobWebhookRedelivery,
 			jobCIReconcile, jobCIVerify, jobMergeStateReads, jobMergeWindowReconcile, jobMergeWindow, jobMergeBot,
-			jobMergeGroupCancel, jobDeliveryIntakes, jobLegionIntake, jobCIIntake, jobPrivateProjects, jobSearchIndexBuild,
+			jobMergeGroupCancel, jobDeliveryIntakes, jobLegionIntake, jobCIIntake, jobPrivateProjects,
 			jobEventStoreMigrations, jobPushSender, jobEmbedderKeepWarm, jobMeaningVectorPrewarm, jobSearchPagesWarm:
 			continue
 		}
@@ -321,7 +330,7 @@ func eventLogListeners(t *testing.T, database *store.Store) []string {
 func TestARolesSettingWithAnUnknownWordStopsTheBoot(t *testing.T) {
 	dispatchSlots.reserve(t, 1)
 	database := storetest.Open(t)
-	p := startTaggedRole(t, database, "role-unknown", "web", dispatchOptions{})
+	p := startTaggedRole(t, database, "role-unknown", "web", dispatchOptions{WithoutStep: true})
 	p.WaitExit(t, "an unknown role")
 	if p.Cmd.ProcessState.ExitCode() <= 0 || !strings.Contains(roleLogFields(t, p, "dispatch: resolve boot config")["error"], `unknown role "web"`) {
 		t.Fatalf("DISPATCH_ROLES=web exited %d, want a boot refusal naming web:\n%s", p.Cmd.ProcessState.ExitCode(), p.Output.String())
@@ -336,7 +345,7 @@ func TestAProcessThatReservesACallerItsRolesDoNotDeclareRefusesToStart(t *testin
 			database := storetest.Open(t)
 			server, natsURL := multiprocessNATS(t)
 			const tag = "role-extra-caller"
-			p := startTaggedRole(t, database, tag, set.String(), dispatchOptions{NATSURL: natsURL, Env: map[string]string{
+			p := startTaggedRole(t, database, tag, set.String(), dispatchOptions{NATSURL: natsURL, WithoutStep: true, Env: map[string]string{
 				"DISPATCH_TEST_EXTRA_LEASE_CALLER": "extra", "DISPATCH_PPROF_PORT": "0",
 			}})
 			p.WaitExit(t, "the undeclared caller")
@@ -467,7 +476,7 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 		})
 		ctx := testwait.Context(t)
 		testwait.Until(t, "the worker to publish, index and embed the SQL-seeded issues", func() (string, bool) {
-			requireRepairBootRunning(t, p)
+			requireWorkerRunning(t, p)
 			var published, indexed, embedded int
 			if err := database.Pool.QueryRow(ctx, `
 				select (select count(*) from event_delivery where id = any($1) and published_at is not null),
@@ -506,7 +515,7 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 		t.Run(test.key+"="+test.value, func(t *testing.T) {
 			database := storetest.Open(t)
 			p := startTaggedRole(t, database, "role-invalid-pool", test.role, dispatchOptions{
-				Env: map[string]string{test.key: test.value},
+				WithoutStep: true, Env: map[string]string{test.key: test.value},
 			})
 			p.WaitExit(t, test.key)
 			requireRoleBootRefused(t, p, database)
@@ -553,7 +562,7 @@ func requireWorkerPoolSizes(t *testing.T, p *dispatchProcess, requests, system i
 
 	const metric = "dispatch_db_pool_max_conns"
 	testwait.Until(t, "the worker to expose its pool sizes", func() (string, bool) {
-		requireRepairBootRunning(t, p)
+		requireWorkerRunning(t, p)
 		got := make(map[string]int, len(want))
 		for line := range strings.SplitSeq(scrapeMetrics(t, p), "\n") {
 			if !strings.HasPrefix(line, metric+"{") && !strings.HasPrefix(line, metric+" ") {

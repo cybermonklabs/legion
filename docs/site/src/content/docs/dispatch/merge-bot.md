@@ -95,8 +95,8 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   repository's mode needs is refused for that repository, or when no broker is configured. While
   the broker, its proxy, Google's identity service or GitHub does not answer for such a profile,
   startup waits: it logs `the secrets broker does not answer` with the profile and the error, asks
-  again after a second and then at growing waits of up to a minute. Meanwhile `/readyz` answers 503
-  with `DISPATCH_MIGRATE_STEP=on`, and without it the server does not listen yet. The broker
+  again after a second and then at growing waits of up to a minute. Meanwhile `/readyz` answers 503.
+  The broker
   answers 502 `MINT_FAILED` for each failed mint, also when its GitHub App is not installed for the
   repository's owner, so read the logged error of a wait that does not end. Stage
   needs the two `GITHUB_MERGE_BOT_STAGE` profiles, drain and land those, the two

@@ -300,9 +300,10 @@ start_stack() {
   )
   if [ -n "$dispatch_kept" ]; then
     setting_flags "${settings[@]}"
-    start_kept dispatch dispatch_port_keeper DISPATCH_LISTEN_FD "${setting_flags[@]}" -- "$server"
+    start_kept dispatch dispatch_port_keeper DISPATCH_LISTEN_FD "${setting_flags[@]}" \
+      -- "$root/packages/envoy/scripts/serve-dispatch.sh" "$server"
   else
-    start_with_settings dispatch "${settings[@]}" -- "$server"
+    start_with_settings dispatch "${settings[@]}" -- "$root/packages/envoy/scripts/serve-dispatch.sh" "$server"
   fi
   await_start dispatch "$dispatch_pid" 120 "envoy-dispatch to answer /healthz" \
     curl -fsS --max-time 2 "$dispatch_url/healthz"

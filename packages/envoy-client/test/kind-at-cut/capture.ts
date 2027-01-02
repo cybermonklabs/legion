@@ -85,7 +85,11 @@ try {
       startOnHeldPort("dispatch", "DISPATCH_LISTEN_FD", undefined, (port) => {
         owner.refuseOnceStopping("starting the stamped Dispatch build");
         return {
-          command: [join(server, "envoy-dispatch")],
+          command: [
+            "bash",
+            resolve(import.meta.dir, "../../../envoy/scripts/serve-dispatch.sh"),
+            join(server, "envoy-dispatch"),
+          ],
           cwd: server,
           log,
           env: dispatchServerEnvironment({
