@@ -1005,6 +1005,27 @@ export function createRemovals(
     }
   };
 
+  const carryOutListed = async (request: RemovalRequest): Promise<void> => {
+    const { eventId, topics, askedAt = Number.NEGATIVE_INFINITY } = request;
+    await host.followsBack;
+    const followed = topics.map((topic) => ({
+      topic,
+      held: host.followed
+        .endedBy(topicForms(normalizeSubscriptionTopic(topic)))
+        .filter((form) => host.isFollowed(form)),
+    }));
+    await carryOut(request);
+    host.signal.throwIfAborted();
+    const ended = followed.filter(({ held }) => held.some((form) => !host.isFollowed(form)));
+    if (ended.length === 0 || now() - askedAt < ASK_AFTER_MS) return;
+    const names = ended.map(({ topic }) => topic).join(", ");
+    const text =
+      `A person asked to end this session's subscription to ${names}, and the session no longer ` +
+      "follows it. This comes from Dispatch's list of requests, since the message about it is no " +
+      "longer kept.";
+    inBackground(host.tell(text, `ended.${eventId}`));
+  };
+
   const openRequests = async (): Promise<
     readonly RemovalRequest[] | { readonly unanswered: unknown } | "later"
   > => {
@@ -1056,7 +1077,7 @@ export function createRemovals(
       answeredAt = now();
       for (const request of requests) {
         const before = known.get(request.eventId);
-        if (before === undefined) await carryOut(request);
+        if (before === undefined) await carryOutListed(request);
         else if (before.state === "committed" || before.state === "reported") run(before);
       }
     } while (isAskedAgain);
