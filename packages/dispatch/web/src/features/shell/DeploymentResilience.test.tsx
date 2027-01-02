@@ -22,6 +22,7 @@ import { composerNameOf } from "../conversation/composer-names";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { draftStoresSignedIn, unsentDraftsOf } from "../conversation/unsent-drafts";
 import { UnsavedInput } from "../doc/UnsavedInput";
+import { keepPanelBox } from "../going/going-drafts";
 import { setAnswerDraft } from "../inbox/answer-drafts";
 import { InboxDrawer } from "../inbox/InboxDrawer";
 import { issueAsk, mockAskReads } from "../inbox/inbox-fixture";
@@ -1237,6 +1238,10 @@ const KEPT_DRAFTS: Readonly<
         owner: KEPT_OWNER,
         replyTo: null,
       }),
+  },
+  going: {
+    key: "panel-box",
+    keep: () => keepPanelBox(KEPT_LOGIN, undefined, "A question the reader typed"),
   },
   live: {
     key: KEPT_SESSION,
