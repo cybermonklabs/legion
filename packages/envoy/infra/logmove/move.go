@@ -10,55 +10,46 @@ import (
 )
 
 const (
-	// firstMessages is how many messages a mirror holds, with one copy, before it gets more: one that starts
-	// with three can stay behind for good.
 	firstMessages = 1000
-	// shortAge is the age under which a store's mirror stays at one copy until the switch. With three, its
-	// first message can be gone before the copies agree on it.
-	shortAge = 12 * time.Hour
-	// quiet is how long the last numbers have to stay the same under the hold.
-	quiet = 500 * time.Millisecond
-	// fewMessages is how far a mirror, and a reader that no call can place, may be behind when the wait begins.
-	fewMessages = 1000
-	// copiesWait is how long a server may be behind with its copy of a mirror before the wait begins.
-	copiesWait = 30 * time.Second
-	backLimit  = 2 * time.Minute
-	readPause  = 100 * time.Millisecond
+	shortAge      = 12 * time.Hour
+	quiet         = 500 * time.Millisecond
+	fewMessages   = 1000
+	copiesWait    = 30 * time.Second
+	healthWait    = 5 * time.Minute
+	backLimit     = 2 * time.Minute
+	readPause     = 100 * time.Millisecond
 )
 
-// Store is a stream that goes over.
+// Store is a stream that goes over. To is the new servers, in the account where it stands there, and MaxBytes
+// its byte limit on them, 0 for the one of the old servers.
 type Store struct {
-	Stream string
-	// To is the new servers, in the account where the store stands there.
-	To Asker
-	// MaxBytes is the store's byte limit on the new servers. 0 takes the one of the old servers.
+	Stream   string
+	To       Asker
 	MaxBytes int64
 }
 
-// World is what the move turns outside the stores. Each of them can be called again.
+// World is what the move turns outside the stores. Each of them can be called again. Healthy refuses where one
+// of the new servers is not healthy. Listener starts the webhook listener or stops it, and returns once it is
+// so. Name leads the log's name to the new servers, or back to the old ones. Leave ends the connections to the
+// old servers until no program that the move takes comes back.
 type World interface {
-	// Healthy refuses where one of the new servers is not healthy.
 	Healthy(ctx context.Context) error
-	// Listener starts the webhook listener or stops it, and returns once it is so.
 	Listener(ctx context.Context, on bool) error
-	// Name leads the log's name to the new servers, or back to the old ones.
 	Name(ctx context.Context, toNew bool) error
-	// Leave ends the connections to the old servers until no program that the move takes comes back.
 	Leave(ctx context.Context) error
 }
 
-// Move is one move of a log from Old to the servers of its stores.
+// Move is one move of a log from Old to the servers of its stores. API and Deliver are the names under which
+// the new servers reach the old ones' JetStream API, and under which that one delivers to the mirror of a
+// stream. Limit is how long the stores may take nothing: a switch that needs longer goes back.
 type Move struct {
-	Old    Asker
-	Stores []Store
-	World  World
-	// API and Deliver are the names under which the new servers reach the old ones' JetStream API and under
-	// which that one delivers to the mirror of a stream.
+	Old     Asker
+	Stores  []Store
+	World   World
 	API     string
 	Deliver func(stream string) string
-	// Limit is how long the stores may take nothing. A switch that needs longer goes back.
-	Limit time.Duration
-	Say   func(format string, args ...any)
+	Limit   time.Duration
+	Say     func(format string, args ...any)
 }
 
 type place int
@@ -74,7 +65,6 @@ func (p place) String() string {
 	return [...]string{"is not there", "is a mirror", "is held", "is open"}[p]
 }
 
-// pair is a store on both sides, as the servers told it last.
 type pair struct {
 	Store
 	old, new *streamInfo
@@ -136,7 +126,6 @@ func are(pairs []*pair, is func(p *pair) bool) (some, all bool) {
 	return n > 0, n == len(pairs)
 }
 
-// theirs is the configuration that the store gets on the new servers.
 func (p *pair) theirs() (settings, error) {
 	next, err := p.old.Config.opened()
 	if err != nil {
@@ -221,8 +210,6 @@ func (m *Move) fill(ctx context.Context, p *pair) error {
 	}
 }
 
-// caughtUp says whether the new store has each message that the old one has. Their last numbers can differ
-// all the same: the old servers tell a mirror nothing of a last message that is gone.
 func (m *Move) caughtUp(ctx context.Context, p *pair) (bool, error) {
 	if p.new.State.LastSeq >= p.old.State.LastSeq {
 		return true, nil
@@ -271,14 +258,32 @@ func (m *Move) Switch(ctx context.Context) error {
 	return m.finish(ctx, pairs)
 }
 
-// ready refuses a switch that could not end within its limit, while everything still runs.
 func (m *Move) ready(ctx context.Context, pairs []*pair) error {
-	if err := m.World.Healthy(ctx); err != nil {
-		return err
-	}
-	return m.each(ctx, pairs, func(ctx context.Context, p *pair) error {
+	if err := m.each(ctx, pairs, func(_ context.Context, p *pair) error {
 		if p.at() != mirror {
 			return fmt.Errorf("on the new servers it %s: make the copy first", p.at())
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	told := false
+	for end := time.Now().Add(healthWait); ; _ = pause(ctx, time.Second) {
+		err := m.World.Healthy(ctx)
+		if err == nil {
+			break
+		}
+		if ctx.Err() != nil || time.Now().After(end) {
+			return err
+		}
+		if !told {
+			told = true
+			m.Say("the switch begins once the new servers are healthy, and waits for %s at most: %v", healthWait, err)
+		}
+	}
+	return m.each(ctx, pairs, func(ctx context.Context, p *pair) error {
+		if err := m.read(ctx, p); err != nil {
+			return err
 		}
 		if _, err := p.old.Config.held(); err != nil {
 			return err
@@ -320,7 +325,6 @@ func (m *Move) ready(ctx context.Context, pairs []*pair) error {
 	})
 }
 
-// cross is the wait: from the hold of the old stores to new stores that are complete and held too.
 func (m *Move) cross(ctx context.Context, pairs []*pair) error {
 	if err := m.World.Listener(ctx, false); err != nil {
 		return fmt.Errorf("stop the webhook listener: %w", err)
@@ -376,8 +380,6 @@ func unhold(ctx context.Context, at Asker, store *streamInfo) error {
 	return updateStream(ctx, at, next)
 }
 
-// settle waits until the old store has stood still for a moment and the new one has all its messages and no
-// other. A program deletes some messages by a call, of which a mirror hears nothing.
 func (m *Move) settle(ctx context.Context, p *pair) error {
 	if p.at() == held {
 		return nil
@@ -414,7 +416,6 @@ func (m *Move) settle(ctx context.Context, p *pair) error {
 	return nil
 }
 
-// dropLeftovers deletes, on the new servers, each subject that the old store has no message of any more.
 func (m *Move) dropLeftovers(ctx context.Context, p *pair) error {
 	here, err := subjects(ctx, m.Old, p.Stream)
 	if err != nil {
@@ -461,8 +462,6 @@ func (m *Move) promote(ctx context.Context, p *pair) error {
 	}
 }
 
-// finish opens the new stores and leads the programs to them. From the first store that opens on, the log is
-// on the new servers, so it does not go back by itself.
 func (m *Move) finish(ctx context.Context, pairs []*pair) error {
 	if _, all := are(pairs, func(p *pair) bool { return p.oldHeld() && (p.at() == held || p.at() == open) }); !all {
 		return errors.New("some of the new stores are open and others are not ready, or an old store takes messages: this is no state of a switch")

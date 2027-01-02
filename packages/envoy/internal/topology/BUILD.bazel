@@ -65,6 +65,7 @@ go_test(
         "isolation_test.go",
         "lanes_test.go",
         "leftovers_test.go",
+        "moving_test.go",
         "presence_row_test.go",
         "readers_test.go",
         "session_records_row_test.go",

@@ -28,9 +28,8 @@ const (
 	longestWait   = time.Minute
 	dialWait      = 10 * time.Second
 	reconnectWait = 250 * time.Millisecond
-	// leaveFor is twice the 30 seconds for which a cluster's name servers keep an answer.
-	leaveFor   = time.Minute
-	leaveEvery = 5 * time.Second
+	leaveFor      = time.Minute
+	leaveEvery    = 5 * time.Second
 )
 
 const usageText = `usage: envoy-infra log-move copy    <servers> [--again <store>]
@@ -176,7 +175,6 @@ func parse(word string, args []string) (o options, err error) {
 	return o, nil
 }
 
-// chosen are the stores that go over, in the order of their names.
 func (o options) chosen() ([]string, error) {
 	if o.stores == "" {
 		var all []string

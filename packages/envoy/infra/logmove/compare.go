@@ -15,15 +15,12 @@ import (
 )
 
 const (
-	readAhead = 2
-	batch     = 64
-	// placements is how many readers are made at most until each server has one. The servers choose where one goes.
+	readAhead  = 2
+	batch      = 64
 	placements = 60
-	// told is how many differences an error names.
-	told = 10
+	told       = 10
 )
 
-// copied is a message as a comparison sees it.
 type copied struct {
 	seq uint64
 	sum [sha256.Size]byte
@@ -47,8 +44,6 @@ func digest(message *nats.Msg, seq uint64, stored time.Time) copied {
 	return d
 }
 
-// cursor reads a store from its start through a consumer with one copy, which reads the copy of the server
-// that holds it.
 type cursor struct {
 	server string
 	read   <-chan []copied
@@ -220,7 +215,6 @@ func servers(copies []*cursor) string {
 	return strings.Join(names, ", ")
 }
 
-// cursors reads the new store on each server that holds a copy.
 func (p *pair) cursors(ctx context.Context, upTo uint64) ([]*cursor, error) {
 	wanted := map[string]bool{"": true}
 	if p.new.Cluster != nil {
@@ -250,9 +244,6 @@ func (p *pair) cursors(ctx context.Context, upTo uint64) ([]*cursor, error) {
 	return nil, fmt.Errorf("no reader came to %v in %d tries", slices.Sorted(maps.Keys(wanted)), placements)
 }
 
-// judge asks again for each number that differs. A message that the old servers lack by now went while the two
-// sides were read, by its age or by a program's call, and one whose subject has a newer message on the new
-// servers was replaced there after the switch. Neither is a difference.
 func (m *Move) judge(ctx context.Context, p *pair, doubts map[uint64][]string) error {
 	var differ []string
 	for _, seq := range slices.Sorted(maps.Keys(doubts)) {

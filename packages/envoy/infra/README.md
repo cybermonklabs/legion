@@ -39,6 +39,7 @@ Set `protectedConsumers {projects, listenerMachineIds}` for a generated static l
   A gate protects only a resource that depends on it (`dependsOn`): with `--continue-on-error`, an update whose gate is refused still applies each resource that does not.
 - [`envoy-infra census readers`](#census-readers): name each reader whose deliveries a store of the hub takes, before a NATS server build refuses such readers.
 - [`envoy-infra fanout sign`](#a-lost-message-stops-fan-out): find out which NATS servers still hold a message that fan-out found lost, and let fan-out go on once all of them show it.
+- [`envoy-infra log-move`](docs/nats-hub.md#moving-the-log-to-the-new-servers): move Envoy's message log, and the stores beside it, from the old NATS servers to the new ones while programs write and read.
 - <a name="envoy-infra-render"></a>`envoy-infra render`: print AWS startup scripts, listener environment or metric filters without Pulumi.
 
 ## Install

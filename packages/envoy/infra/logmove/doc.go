@@ -6,7 +6,32 @@
 // are set to their places, and the new stores open. Until the first of them opens, every way ends at the
 // old stores again.
 //
-// The package keeps no state of its own. How far a move came stands in the stores: a held one names, in its
-// metadata, the limits that it had before. So a command that died is started again, for the switch or for
-// the way back.
+// The package keeps no state of its own. How far a move came stands in the stores' metadata, under
+// topology.LogMoveMetadataKey: "mirror" in a mirror, and in a held store, as JSON, the limits that it had
+// before. So a command that died is started again, for the switch or for the way back, and every request can
+// be sent twice.
+//
+// What nats-server does, and why the steps are as they are:
+//
+//   - The hold is a limit of one message and of one byte. The server keeps the messages that are there and
+//     refuses each new one. The limit of one message alone lets an empty store take one. A store with one
+//     copy takes a new value of a key all the same, and one that drops its oldest messages when it is full
+//     would drop them, so neither can be held.
+//   - A mirror starts with one copy. One that starts with three can stay behind for good, so it gets the others
+//     once it holds messages. The mirror of a store whose messages live for less than 12 hours gets them only
+//     at the switch, since its first message can be gone before the copies agree on it.
+//   - A mirror with a limit of its own stores other messages under the numbers of those that the limit
+//     refused, so it has none until the switch.
+//   - A mirror hears nothing of a last message that is gone, nor of a message that a program deletes by a
+//     call. So a mirror is complete too where the old store has no message past its last number, and at the
+//     switch the subjects that the old store has no message of any more are deleted from it.
+//   - The server sets a reader to a number, except one that started at the newest message. That one is made
+//     once the old one has read everything. What a reader acknowledged past a gap comes to it again.
+//   - A server that just died never answers, so the first try of a request waits for half a second alone.
+//   - For some minutes after the mirrors have got all their copies, the new servers call themselves ill.
+//   - A program that connects again can be given the old address by a name server that keeps an answer for 30
+//     seconds, so the connections to the old servers are ended again and again for a minute. An agent's own
+//     connection is left alone: agents leave the old servers before the log moves.
+//   - A Pulumi provider takes over each field that a manager whose name begins with "kubectl" wrote, and turns
+//     it back, so the command writes to Kubernetes under a name of its own.
 package logmove

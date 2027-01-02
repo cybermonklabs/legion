@@ -22,36 +22,29 @@ import (
 )
 
 const (
-	listWait  = time.Second
-	listLimit = 1 << 16
-	// fieldManager must not begin with "kubectl": a Pulumi provider takes over what such a manager wrote, and
-	// turns it back.
+	listWait     = time.Second
+	listLimit    = 1 << 16
 	fieldManager = "envoy-infra-log-move"
-	// podsNote is the annotation of the stopped webhook listener that holds how many pods it had.
-	podsNote = "envoy-infra-log-move/pods"
-	// sessionUser begins the user of an agent's own connection. Agents have left the old servers before the
-	// log moves, and one that is too old to leave stays there.
-	sessionUser = "session/"
+	podsNote     = "envoy-infra-log-move/pods"
+	sessionUser  = "session/"
 )
 
 // Cluster is the World of a deployment: a Service that leads the log's name to one of the two sets of
 // servers, the Deployment of the webhook listener, and the old servers' connections.
+//
+// Service is a Service of the type ExternalName, whose name leads to OldName before the switch and to NewName
+// after it. Webhooks is the Deployment of the webhook listener, System a connection to the old servers that may
+// list and end their connections, and Health the health pages of the new servers. Connections to the old
+// servers are ended for LeaveFor, once every LeaveEvery.
 type Cluster struct {
-	Kube      kubernetes.Interface
-	Namespace string
-	// Service is a Service of the type ExternalName, whose name leads to OldName before the switch and to
-	// NewName after it.
+	Kube                      kubernetes.Interface
+	Namespace                 string
 	Service, OldName, NewName string
-	// Webhooks is the Deployment of the webhook listener.
-	Webhooks string
-	// System is a connection to the old servers that may list and end their connections.
-	System *nats.Conn
-	// Health are the health pages of the new servers.
-	Health []string
-	// LeaveFor is how long connections to the old servers are ended, once every LeaveEvery. A program that
-	// connects again can still be given their address by a name server that keeps an answer.
-	LeaveFor, LeaveEvery time.Duration
-	Say                  func(format string, args ...any)
+	Webhooks                  string
+	System                    *nats.Conn
+	Health                    []string
+	LeaveFor, LeaveEvery      time.Duration
+	Say                       func(format string, args ...any)
 }
 
 func patch(change map[string]any) []byte {
@@ -152,7 +145,6 @@ type listed struct {
 	connection
 }
 
-// connections lists the programs on the old servers, without the agents and without this command.
 func (c *Cluster) connections(ctx context.Context) ([]listed, error) {
 	arriving, err := c.System.SubscribeSync(c.System.NewRespInbox())
 	if err != nil {

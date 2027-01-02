@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// deployment is the cluster's side of the log: its name and the webhook listener.
 func deployment(t *testing.T) *fake.Clientset {
 	t.Helper()
 	kube := fake.NewClientset(

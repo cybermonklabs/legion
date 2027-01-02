@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// requireWhole lets the programs go on for a moment on the servers where the log is, stops them, and requires
-// that the log has each stored message once, that each reader had each one, and that each key has the last value that
-// a program knows to be stored, or one that it was storing as it stopped.
 func (s *scene) requireWhole() {
 	t := s.t
 	t.Helper()
@@ -83,7 +80,6 @@ func (s *scene) fill(n int) {
 	})
 }
 
-// copied is a log that fills, with its copy, and one key that a program deletes by a call after that.
 func (h *hubs) copied(t *testing.T) *scene {
 	t.Helper()
 	s := h.scene(t)

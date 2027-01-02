@@ -5,8 +5,6 @@ import (
 	"fmt"
 )
 
-// placeable says whether nats-server sets the reader to a number that it is given. It does not for one that
-// started at the newest message: that one stands right when it is made once the old one has read everything.
 func (r *reader) placeable() bool {
 	switch r.Config.text("deliver_policy") {
 	case "all", "by_start_sequence", "by_start_time":
@@ -41,8 +39,6 @@ func (m *Move) makeReaders(ctx context.Context, p *pair) error {
 	return nil
 }
 
-// placeReaders sets each reader to the message after its last one that is acknowledged without a gap. What it
-// acknowledged past that comes to it again.
 func (m *Move) placeReaders(ctx context.Context, p *pair) error {
 	var stand []reader
 	for ; ; _ = pause(ctx, readPause) {
@@ -85,7 +81,6 @@ func purge(ctx context.Context, at Asker, stream string, what settings) error {
 	return call(ctx, at, "STREAM.PURGE."+stream, what, nil)
 }
 
-// subjects are the subjects of the store's messages, each with how many it has.
 func subjects(ctx context.Context, at Asker, stream string) (map[string]uint64, error) {
 	found := map[string]uint64{}
 	for offset := 0; ; {

@@ -30,20 +30,18 @@ import (
 
 const storeRoom = testnats.FileStoreLimit(8 << 40)
 
-// user is a login of the rig's servers that may do no more than grant.
-func user(t *testing.T, name, password string, grant natsgrant.Permissions) string {
-	t.Helper()
+func user(name, password string, grant natsgrant.Permissions) string {
 	list := func(subjects []string) string {
-		raw, err := json.Marshal(subjects)
-		require.NoError(t, err)
-		return string(raw)
+		quoted := []string{}
+		for _, subject := range subjects {
+			quoted = append(quoted, strconv.Quote(subject))
+		}
+		return "[" + strings.Join(quoted, ", ") + "]"
 	}
 	return fmt.Sprintf(`{user: %s, password: %s, permissions: {publish: {allow: %s, deny: %s}, subscribe: {allow: %s}}}`, name, password, list(grant.Publish), list(grant.PublishDeny), list(grant.Subscribe))
 }
 
-// newServers has the accounts of the real stores, each with the link, and the account of the scenes.
-func newServers(t *testing.T) string {
-	t.Helper()
+func newServers() string {
 	var all strings.Builder
 	account := func(name string, users ...string) {
 		fmt.Fprintf(&all, `  %s { jetstream: enabled, users: [%s], imports: [
@@ -56,9 +54,9 @@ func newServers(t *testing.T) string {
 	}
 	for name, streams := range accounts {
 		operator := natslayout.OperatorUser(name)
-		account(name, user(t, operator, natscred.ServiceUser, natsgrant.LogMoveTarget(streams)), fmt.Sprintf("{user: %[1]s, password: %[1]s}", name))
+		account(name, user(operator, natscred.ServiceUser, natsgrant.LogMoveTarget(streams)), fmt.Sprintf("{user: %[1]s, password: %[1]s}", name))
 	}
-	account("MOVED", "{user: moved, password: moved}", user(t, "mover", "mover", natsgrant.LogMoveTarget([]string{"*"})))
+	account("MOVED", "{user: moved, password: moved}", user("mover", "mover", natsgrant.LogMoveTarget([]string{"*"})))
 	return fmt.Sprintf(`
 accounts {
   PLAIN { jetstream: enabled, users: [{user: plain, password: plain}] }
@@ -71,7 +69,6 @@ leafnodes { listen: "127.0.0.1:-1", authorization { user: link, password: link, 
 `, all.String(), oldAPI)
 }
 
-// hubs are today's servers and the new ones, three of each, with the link between them.
 type hubs struct {
 	old, new       *testnats.Cluster
 	oldAt, newAt   Conn
@@ -81,7 +78,7 @@ type hubs struct {
 
 func startHubs(t *testing.T) *hubs {
 	t.Helper()
-	h := &hubs{new: storeRoom.StartNamedCluster(t, "new-native", 3, newServers(t), "")}
+	h := &hubs{new: storeRoom.StartNamedCluster(t, "new-native", 3, newServers(), "")}
 	var remotes []string
 	for _, server := range h.new.Servers {
 		remotes = append(remotes, fmt.Sprintf("%q", "nats-leaf://link:link@127.0.0.1:"+strconv.Itoa(varz(t, server).LeafNode.Port)))
@@ -93,8 +90,8 @@ accounts {
 }
 leafnodes { remotes: [ { urls: [%s], account: ALL } ] }
 no_auth_user: plain
-`, oldAPI, user(t, "mover", "mover", natsgrant.LogMoveSource([]string{"*"})), user(t, natscred.ServiceUser, natscred.ServiceUser, natsgrant.LogMoveSource(slices.Concat(slices.Collect(maps.Values(accounts))...))),
-		user(t, natscred.ConnectionCutUser, natscred.ServiceUser, natsgrant.ConnectionCut()), strings.Join(remotes, ", ")), "")
+`, oldAPI, user("mover", "mover", natsgrant.LogMoveSource([]string{"*"})), user(natscred.ServiceUser, natscred.ServiceUser, natsgrant.LogMoveSource(slices.Concat(slices.Collect(maps.Values(accounts))...))),
+		user(natscred.ConnectionCutUser, natscred.ServiceUser, natsgrant.ConnectionCut()), strings.Join(remotes, ", ")), "")
 	h.oldAt, h.newAt = connect(t, h.old, "plain", ""), connect(t, h.new, "moved", "")
 	h.source, h.target = connect(t, h.old, "mover", natsgrant.OperatorInbox), connect(t, h.new, "mover", natsgrant.OperatorInbox)
 	testwait.Until(t, "each of the old servers to link with the new ones", func() (string, bool) {
@@ -135,10 +132,8 @@ func connect(t *testing.T, to *testnats.Cluster, user, inbox string) Conn {
 	return Conn{conn}
 }
 
-// errDied is the answer of everything that a dead command asks.
 var errDied = errors.New("the command died here")
 
-// life counts what a command changes and ends it at a chosen change, before the change or after it.
 type life struct {
 	mu      sync.Mutex
 	changes []string
@@ -200,7 +195,6 @@ func (m mortal) Ask(ctx context.Context, subject string, body []byte) ([]byte, e
 	return answer, err
 }
 
-// scene is one log and the stores beside it on the two hubs, and the programs that use them.
 type scene struct {
 	*hubs
 	t        *testing.T
@@ -279,7 +273,6 @@ func (s *scene) put(subject, value string) {
 	require.NoError(s.t, err)
 }
 
-// send sends until the log of the moment stores it, as the senders do, and says whether it did.
 func (s *scene) send(ctx context.Context, subject, id, value string) bool {
 	for ctx.Err() == nil {
 		message := &nats.Msg{Subject: subject, Data: []byte(value), Header: nats.Header{}}

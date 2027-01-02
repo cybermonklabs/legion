@@ -9,7 +9,6 @@ import (
 
 const keyValue = "KV_"
 
-// accounts are the accounts of the new servers in which the stores stand that go over, each with its stores.
 var accounts = map[string][]string{
 	natslayout.JetStreamAccount: {bus.Stream},
 	natslayout.CIStateAccount: {

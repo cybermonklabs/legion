@@ -16,6 +16,7 @@ import (
 const (
 	apiPrefix = "$JS.API."
 	askWait   = 5 * time.Second
+	firstWait = 500 * time.Millisecond
 	askPause  = 200 * time.Millisecond
 
 	codeConsumerNotFound = 10014
@@ -23,11 +24,10 @@ const (
 	codeStreamNotFound   = 10059
 )
 
-// Asker sends a request to one set of servers and returns the answer.
+// Asker sends a request to one set of servers and returns the answer. Fetch sends body to subject and returns
+// the n messages that answer it, or fewer where one of the servers tells that there are no more.
 type Asker interface {
 	Ask(ctx context.Context, subject string, body []byte) ([]byte, error)
-	// Fetch sends body to subject and returns the n messages that answer it, or fewer where one of the
-	// servers tells that there are no more.
 	Fetch(ctx context.Context, subject string, body []byte, n int) ([]*nats.Msg, error)
 }
 
@@ -92,8 +92,6 @@ func refusedWith(err error, code int) bool {
 	return errors.As(err, &refused) && refused.ErrCode == code
 }
 
-// passes says whether the same request can get another answer later: the servers elect a leader, or the
-// answer was lost. Every request of this package can be sent twice.
 func passes(err error) bool {
 	var refused *apiError
 	if errors.As(err, &refused) {
@@ -107,14 +105,15 @@ func passes(err error) bool {
 	return false
 }
 
-// call asks until the servers answer, a refusal stands or ctx ends.
 func call(ctx context.Context, to Asker, subject string, body, into any) error {
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return err
 	}
-	for {
-		err := callOnce(ctx, to, subject, raw, into)
+	for wait := firstWait; ; wait = min(2*wait, askWait) {
+		asked, cancel := context.WithTimeout(ctx, wait)
+		err := callOnce(asked, to, subject, raw, into)
+		cancel()
 		if err == nil {
 			return nil
 		}
@@ -183,7 +182,6 @@ type clusterInfo struct {
 	} `json:"replicas"`
 }
 
-// whole says whether copies servers hold the store and each follower is as far as the leader.
 func (c *clusterInfo) whole(copies int) bool {
 	if c == nil {
 		return copies <= 1
@@ -233,7 +231,6 @@ type storedMessage struct {
 	Data    []byte `json:"data"`
 }
 
-// readMessage is the message that which asks for, or nil where the store has none such.
 func readMessage(ctx context.Context, at Asker, stream string, which settings) (*storedMessage, error) {
 	var got struct {
 		Message *storedMessage `json:"message"`
@@ -245,7 +242,6 @@ func readMessage(ctx context.Context, at Asker, stream string, which settings) (
 	return got.Message, err
 }
 
-// holdsPast says whether the store holds a message with a number above seq.
 func holdsPast(ctx context.Context, at Asker, stream string, seq uint64) (bool, error) {
 	next, err := readMessage(ctx, at, stream, settings{"seq": seq + 1, "next_by_subj": ">"})
 	return next != nil, err
@@ -264,7 +260,6 @@ type reader struct {
 	Pending    uint64 `json:"num_pending"`
 }
 
-// readers are the store's durable consumers. The others belong to a connection and end with it.
 func readers(ctx context.Context, at Asker, stream string) ([]reader, error) {
 	var durable []reader
 	for offset := 0; ; {
