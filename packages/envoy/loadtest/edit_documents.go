@@ -91,31 +91,31 @@ func editClassOf(texts int64) int {
 	return len(editClasses) - 1
 }
 
-func editScopeTexts(documents string) string {
+var oldScopeTexts = func() string {
 	askScope, askJoin := refs.AskScopeColumn("k", "ks"), refs.AskScopeJoin("k", "ks")
 	ownScope := `coalesce(` + store.CastableUUID(`c.anchor->>'artifact_id'`) + `, c.artifact_id, ` + askScope + `)`
 	ownJoin := `left join asks k on k.id = c.ask_id ` + askJoin
 	joins := ownJoin + ` ` + refs.AskScopeJoin("c", "cs")
 	scoped := `(` + ownScope + ` = d.id or (` + ownScope + ` is null and c.reply_to is null and cs.id = d.id))`
-	return `with recursive documents as materialized (
-		select a.id, case when a.is_primary then a.issue_key end as spec from ` + documents + ` e join artifacts a on a.id = e.id
-	), scoped_asks(id, ask, created_at) as materialized (
-		select distinct d.id, k.id, k.created_at from documents d cross join lateral (
-			select * from asks where coalesce(block_artifact_id, (anchor->>'artifact_id')::uuid) = d.id
-			union all select * from asks where artifact_id = d.id
-			union all select * from asks where issue_key = d.spec
-		) k ` + askJoin + ` where ` + askScope + ` = d.id
-	), scoped_comments(id, comment, created_at) as (
-		select d.id, c.id, c.created_at from documents d cross join lateral (
-			select * from comments where (anchor->>'artifact_id')::uuid = d.id
-			union all select * from comments where artifact_id = d.id
-			union all select * from comments where issue_key = d.spec
-		) c ` + joins + ` where ` + scoped + `
-		union select d.id, c.id, c.created_at from scoped_asks d cross join lateral (select * from comments where ask_id = d.ask offset 0) c ` + joins + ` where ` + scoped + `
-		union select p.id, c.id, c.created_at from scoped_comments p cross join lateral (select * from comments where reply_to = p.comment offset 0) c ` + ownJoin + ` where ` + ownScope + ` is null
+	return `with recursive spec as (
+		select issue_key from artifacts where id = d.id and is_primary
+	), scoped_asks as (
+		select k.id, k.created_at from asks k ` + askJoin + `
+		where (coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid) = d.id or k.artifact_id = d.id or k.issue_key in (select issue_key from spec))
+			and ` + askScope + ` = d.id
+	), scoped_comments(id, created_at) as (
+		select c.id, c.created_at from comments c ` + joins + ` where (c.anchor->>'artifact_id')::uuid = d.id and ` + scoped + `
+		union select c.id, c.created_at from comments c ` + joins + ` where c.artifact_id = d.id and ` + scoped + `
+		union select c.id, c.created_at from scoped_asks ka join comments c on c.ask_id = ka.id ` + joins + ` where ` + scoped + `
+		union select c.id, c.created_at from spec join comments c on c.issue_key = spec.issue_key ` + joins + ` where ` + scoped + `
+		union select c.id, c.created_at from scoped_comments p join comments c on c.reply_to = p.id ` + ownJoin + ` where ` + ownScope + ` is null
 	)
-	select id, created_at from scoped_asks union all select id, created_at from scoped_comments
-	union all select d.id, m.created_at from documents d join messages m on m.issue_key = d.spec`
+	select created_at from scoped_asks union all select created_at from scoped_comments
+	union all select m.created_at from messages m where m.issue_key in (select issue_key from spec)`
+}()
+
+func editScopeTexts(documents string) string {
+	return `select d.id, s.created_at from ` + documents + ` d cross join lateral (` + oldScopeTexts + `) s`
 }
 
 func editDocumentsSQL(form versions.Form, from, to, dayFrom, dayTo string) string {
