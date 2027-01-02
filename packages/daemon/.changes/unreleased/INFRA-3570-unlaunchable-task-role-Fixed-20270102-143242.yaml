@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A task whose role no plan or repository defines, whose model no agent lists, or whose role is
+  acceptance without `agent="owner"` now starts nothing and tells the architect of the team that took
+  it why, once. Before, the daemon started the launch, counted the refusal as a failed launch of the
+  worker's claim, and after three such tasks left that claim exhausted. An acceptance task with no
+  agent also started a fresh acceptance agent, whose report Dispatch refuses.
+
+  A task with `agent="owner"` that another team took now goes to the architect of that team, in its
+  own session, on the pod and the tmux runtime. Before, the daemon started a separate worker for it,
+  and Dispatch refused that worker's report, because it takes the report of an owner task only from
+  the architect of the team that took the task. The end of such a task no longer stops the architect.
+time: 2027-01-02T14:32:42Z
+custom:
+  Issue: INFRA-3570

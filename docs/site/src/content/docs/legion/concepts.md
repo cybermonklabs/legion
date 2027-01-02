@@ -204,6 +204,8 @@ An issue reference such as `dispatch://WIDGETS-43` waits until each planned merg
 Dispatch refuses missing references and dependencies that would form a cycle.
 `agent` identifies an agent to reuse across tasks. Omit it for a fresh agent on a new task.
 An available agent normally keeps a retry of its own task. An implementation author assigned to check that work gets an independent replacement.
+`agent="owner"` gives the task to the architect of the team that takes it, in its own session; an `acceptance` task needs it.
+A task whose role or model no agent can run starts nothing, and the daemon tells that architect why.
 Use `model` to select a model the deployment lists in `legion.yaml`. A task's model overrides its role's model.
 A custom task role can come from a `plan_role` block or the repository's `.legion/roles/<role>.md`.
 A role block comes from the selected plan version. When that version gives no block for a
