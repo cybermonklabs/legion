@@ -255,7 +255,7 @@ func TestNextStartLeavesAWorkerInItsTurnItsProcess(t *testing.T) {
 		byKey := f.Dispatch.KeyBound || f.RunsWithKey && !knownBySession
 		rightKey := step.Keyed == byKey && (!byKey || f.Worker.KeyRegistered)
 		// A session that Dispatch already bound to the launch was found to fit before it was bound.
-		fits := f.Dispatch.Session == f.Worker.Session || f.Dispatch.Session == "" && f.Fit.Mismatch == "" && !f.NeedsNewProcess && !f.Worker.InPodRound
+		fits := own || f.Dispatch.Session == f.Worker.Session || f.Dispatch.Session == "" && f.Fit.Mismatch == "" && !f.NeedsNewProcess && !f.Worker.InPodRound
 		switch {
 		case step == startWaits(MissingTurnEnd), slices.Contains([]StartAction{ReadPlace, ReadImportedPull, ReadSessionFit}, step.Do):
 		case step.Do == DropMessage && f.Message == MessageRelaunch:
