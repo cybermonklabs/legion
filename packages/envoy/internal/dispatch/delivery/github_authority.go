@@ -34,9 +34,6 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *listenerwi
 	if deliveryIDOf(ctx) == "" {
 		return fmt.Errorf("%w: a %s event names no delivery", errMalformedPayload, event.Kind)
 	}
-	// Another App's installation event changes that App's installation, not the authority of the
-	// App this client signs as. A repository or authorization event reaches every App that sees it
-	// and is applied whichever App's webhook delivered it (ForAnotherApp is false for those).
 	if app := in.github.AppID(); event.ForAnotherApp(app) {
 		in.tuning.log.Info(anotherAppsAuthorityEventLine,
 			"delivery_guid", event.Delivery, "kind", event.Kind, "action", event.Action, "installation_id", event.InstallationID,

@@ -1402,13 +1402,10 @@ func githubSummary(event string, body map[string]any) string {
 	return OneLineSummary(summary)
 }
 
-// githubPayload is the payload of a delivery through no App's webhook.
 func githubPayload(event string, body map[string]any) string {
 	return githubTargetedPayload(event, "", body)
 }
 
-// githubTargetedPayload is the payload of a delivery through the webhook of the App targetApp, or
-// of none where it is empty.
 func githubTargetedPayload(event, targetApp string, body map[string]any) string {
 	repo := nestedString(body, "repository", "full_name")
 	if repo == "" {

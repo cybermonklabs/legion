@@ -65,9 +65,6 @@ func (e GitHubAuthorityEvent) ForAnotherApp(appID int64) bool {
 		e.AppID != 0 && appID != 0 && e.AppID != appID
 }
 
-// githubAuthorityPayload is the payload of an authority delivery. targetApp is the App whose
-// webhook delivered it, or empty; only an installation or installation_repositories payload names
-// it, as app_id, and only where it is a positive id.
 func githubAuthorityPayload(event, repo, targetApp string, body map[string]any) map[string]string {
 	action := stringValue(body["action"])
 	if _, published := githubAuthorityActions[event][action]; !published {

@@ -519,14 +519,11 @@ func TestGitHubAuthorityEventsSendNoGitHubRequest(t *testing.T) {
 	}
 }
 
-// The Apps of the tests below: the one the intake's client signs as, and another App whose webhook
-// also reaches the listener.
 const (
 	ownAuthorityApp   int64 = 7001
 	otherAuthorityApp int64 = 7002
 )
 
-// appClientAs is newAppClient for the App appID: the client's AppID() answers appID.
 func appClientAs(t *testing.T, appID int64, spec githubapitest.Spec) *githubapp.Client {
 	t.Helper()
 	key, err := fixtureAppKey()
@@ -541,16 +538,15 @@ func appClientAs(t *testing.T, appID int64, spec githubapitest.Spec) *githubapp.
 	return client
 }
 
-// withAppID is payload as the listener publishes it for a delivery through App app's webhook.
 func withAppID(payload string, app int64) string {
 	return `{"app_id":"` + strconv.FormatInt(app, 10) + `",` + strings.TrimPrefix(payload, "{")
 }
 
 // An installation or installation_repositories event that came through another App's webhook
 // changes that App's installation: the intake ends no authority, marks no grant and claims no
-// delivery for it, and writes one log line. The same events through the intake's own App's webhook,
-// or naming no App, are applied as before; so is another App's event at an intake whose client
-// names no App.
+// delivery for it, and writes one log line. The intake's own App's grant marks its sources, and the
+// own App's removal and an untagged removal end authority; so does another App's removal at an
+// intake whose client names no App.
 func TestGitHubInstallationEventsOfAnotherAppChangeNothing(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
