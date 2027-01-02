@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type pastAsks struct {
@@ -570,6 +571,78 @@ func TestAPrivateProjectsAsksStayHiddenAtACutOnV2(t *testing.T) {
 				if len(page.Items) != 0 || page.Total != 0 || page.Count != 0 || page.WaitingOnHuman != 0 || page.WaitingOnAgent != 0 {
 					t.Errorf("GET %s %s as %s holds %d asks, total %d, count %d, waiting_on_human %d, waiting_on_agent %d, want none and 0 of each",
 						target, when, login, len(page.Items), page.Total, page.Count, page.WaitingOnHuman, page.WaitingOnAgent)
+				}
+			}
+		}
+	}
+}
+
+// TestALimitedMemberReadsAnAgentsAskAtACutAsNow: an ask on a file of an agent's conversation stands in
+// no project. A limited member reads it where the agent's row names them, and not where the row names
+// nobody, at a past time as now, in /api/v2 as in /api/v1. The lists of asks serve no limited member.
+func TestALimitedMemberReadsAnAgentsAskAtACutAsNow(t *testing.T) {
+	t.Parallel()
+	const member = "carol@example.com"
+	w, takeCut := testserver.NewAsOfThreadWorld(t, "ASVM")
+	deps := *api.ServerDepsForTest(w.Served)
+	testserver.SeedMember(t, deps.Store, deps, member, "restricted", "ASVM")
+	agents := []struct {
+		name, session, person string
+		reads                 bool
+	}{
+		{"whose row names the member", "ses_a1a1a1a1a1a1", member, true},
+		{"whose row names nobody", "ses_b2b2b2b2b2b2", "", false},
+	}
+	asks := map[string]string{}
+	for _, agent := range agents {
+		use := store.SessionUse{Session: agent.session, Person: agent.person, Projects: []string{"ASVM"}}
+		if _, err := store.RecordSessionUse(t.Context(), deps.Store.Pool, use); err != nil {
+			t.Fatalf("record the use of an agent %s: %v", agent.name, err)
+		}
+		apitest.SeedExec(t, deps.Store, "tie the agent to the member",
+			`insert into session_owners (session_id, login) values ($1, $2)`, agent.session, member)
+		var ask string
+		if err := deps.Store.Pool.QueryRow(t.Context(), `
+			with file as (
+				insert into artifacts (session_id, slug, name, kind, created_by)
+				values ($1, 'walk-' || $1::text, 'walk.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
+				returning id),
+			ask as (
+				insert into asks (artifact_id, author, question)
+				select id, jsonb_build_object('kind', 'session', 'id', $1::text), 'Which way?' from file
+				returning *)
+			insert into events (artifact_id, seq, type, actor, payload, notify)
+			select artifact_id, 1, 'ask.opened', author, to_jsonb(ask), false from ask
+			returning payload->>'id'`, agent.session).Scan(&ask); err != nil {
+			t.Fatalf("store the ask of an agent %s: %v", agent.name, err)
+		}
+		asks[agent.session] = ask
+	}
+
+	cut := takeCut()
+	absent := uuid.NewString()
+	for _, agent := range agents {
+		ask := asks[agent.session]
+		for _, past := range []bool{false, true} {
+			read := func(target string) *httptest.ResponseRecorder {
+				t.Helper()
+				if past {
+					target = testserver.WithAsOf(t, target, cut)
+				}
+				answer := apitest.DispatchRequest(t, w.Handler, http.MethodGet, target, nil, member)
+				if at := answer.Header().Get(contracts.DispatchAsOfHeader); past && answer.Code == http.StatusOK && at != cut.String() {
+					t.Errorf("GET %s answers as of %q, want %s", target, at, cut)
+				}
+				return answer
+			}
+			for _, one := range []string{"/api/v1/asks/", "/api/v2/asks/"} {
+				alone, none := read(one+ask), read(one+absent)
+				if agent.reads && (alone.Code != http.StatusOK || !strings.Contains(alone.Body.String(), ask)) {
+					t.Errorf("GET %s of an agent %s, at the cut %t: %d %s, want the ask", one, agent.name, past, alone.Code, alone.Body)
+				}
+				if want := strings.ReplaceAll(none.Body.String(), absent, ask); !agent.reads && (alone.Code != http.StatusNotFound || alone.Body.String() != want) {
+					t.Errorf("GET %s of an agent %s, at the cut %t: %d %s, want the answer of an ask that is not there, %d %s",
+						one, agent.name, past, alone.Code, alone.Body, none.Code, want)
 				}
 			}
 		}
