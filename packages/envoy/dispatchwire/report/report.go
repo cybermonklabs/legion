@@ -98,6 +98,7 @@ type Binding struct {
 	ReadinessRevision int64     `json:"readiness_revision,omitempty" minimum:"1"`
 	RoleType          string    `json:"role_type,omitempty"`
 	TaskText          *TaskText `json:"task_text,omitempty" description:"For a task: the text that the launch's worker reads. A launch that has a text keeps it, and the answer gives it."`
+	Branch            string    `json:"branch,omitempty" description:"For a task that pushes work: the branch that the daemon's brief names for the launch, a branch of the issue. Dispatch keeps the first branch that a confirmation names for a launch, and reads the task's branch from it before the order of the launches."`
 }
 
 // TaskText is the text of a task for one launch, with the plan and the review inputs that the
@@ -495,8 +496,9 @@ func IsTaskBranch(issue, id, branch string) bool {
 // TaskBranchStart is one launch of a task of an issue, as the daemon names the task's branch at it
 // (packages/daemon/internal/taskbranch.Choose): the task's key and plan, its id and its plan's
 // generation at that launch, the place that the launch was confirmed on, whether that placement
-// assigns a pull request, whose head branch the launch then works on, and whether the task pushes
-// work (IsProducerTask), as the daemon names a branch only for such a task.
+// assigns a pull request, whose head branch the launch then works on, whether the task pushes work
+// (IsProducerTask), as the daemon names a branch only for such a task, and the branch that the
+// daemon named for the launch (Binding.Branch), empty until it names one.
 type TaskBranchStart struct {
 	TaskKey     string
 	Plan        string
@@ -505,6 +507,7 @@ type TaskBranchStart struct {
 	Place       string
 	PullRequest bool
 	Produces    bool
+	Branch      string
 }
 
 // TaskBranchOwner is a task of a plan: its key and the plan.

@@ -17,7 +17,10 @@ import (
 // launches count in the order Dispatch confirmed them, so an attempt taken with the id a before the
 // rename that launches after the new task a gets the branch of its key, and the new task gets
 // legion/LEG-1.a; a launch confirmed before Dispatch kept the time counts first. A tester with the
-// id a holds no branch, as the daemon names none for it. The control is the task before the rename.
+// id a holds no branch, as the daemon names none for it. A branch that the daemon named for a launch
+// stands over that order: where the answer to the launch of the attempt taken with the id a was lost,
+// the daemon launched the new task a next and named legion/LEG-1.a for it, so the new task keeps that
+// branch. The control is the task before the rename.
 func TestAReportThatNamesNoPullRequestBindsTheBranchThatItsTaskGotFirst(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -45,9 +48,14 @@ func TestAReportThatNamesNoPullRequestBindsTheBranchThatItsTaskGotFirst(t *testi
 		a.Launches[0].ConfirmedAt = &at
 		return a
 	}
+	named := func(a TaskAttempt, branch string) TaskAttempt {
+		a.Launches[0].Branch = branch
+		return a
+	}
 	tester := attempt("tester", "a", "default/check", true, false)
 	tester.Definition.Role = "tester"
 	const key, added = "default/a", "default/a-added"
+	keyed := report.TaskBranch(issue, key, 1)
 	for _, row := range []struct {
 		name     string
 		attempts []TaskAttempt
@@ -72,6 +80,12 @@ func TestAReportThatNamesNoPullRequestBindsTheBranchThatItsTaskGotFirst(t *testi
 			want: map[string]int{"first": pull, "new-a": 0}},
 		{name: "a tester with the id a launched first", attempts: []TaskAttempt{tester, attempt("first", "a", key, true, true)},
 			want: map[string]int{"first": pull}},
+		{name: "the answer to the launch of a taken before its rename was lost; the new task a launched next and named legion/LEG-1.a", attempts: []TaskAttempt{
+			confirmed(attempt("waiting", "a", key, true, true), time.Minute), named(confirmed(attempt("new-a", "a", added, true, true), 2*time.Minute), "legion/LEG-1.a")},
+			want: map[string]int{"waiting": 0, "new-a": pull}},
+		{name: "the launch whose answer was lost named the branch of its key when it was confirmed again", attempts: []TaskAttempt{
+			named(confirmed(attempt("waiting", "a", key, true, true), time.Minute), keyed), named(confirmed(attempt("new-a", "a", added, true, true), 2*time.Minute), "legion/LEG-1.a")},
+			want: map[string]int{"waiting": 0, "new-a": pull}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			w := &TaskWorkflow{byAttempt: map[string]taskAttemptState{}}

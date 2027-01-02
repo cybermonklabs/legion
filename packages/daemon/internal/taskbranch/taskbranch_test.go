@@ -188,29 +188,54 @@ func TestTheDaemonReadsTheBranchThatItGivesATaskAsABranchOfTheIssue(t *testing.T
 	}
 }
 
-// dispatchReads keeps the launches of the issue's tasks in the order they started, as Dispatch
-// holds them, beside what the daemon records of them.
+// dispatchReads keeps the launches of the issue's tasks in the order that Dispatch confirmed them,
+// with the branch that the daemon named for each, beside what the daemon records of them. lost holds
+// the place in starts of each launch whose confirmation's answer was lost, by attempt.
 type dispatchReads struct {
 	recorded launches
 	starts   []report.TaskBranchStart
+	lost     map[string]int
 }
 
-// start launches attempt at placement as the daemon does (Choose) and checks that Dispatch names the
-// same branch for the attempt's task from the launches so far (report.TaskBranches). The daemon
-// names no branch for a task that pushes no work (taskLaunchBranch), and records its launch alone.
+// start launches attempt at placement as the daemon does (Choose), names the chosen branch to Dispatch
+// in the launch's next confirmation, and checks that Dispatch names the same branch for the attempt's
+// task from the launches so far (report.TaskBranches). The daemon names no branch for a task that
+// pushes no work (taskLaunchBranch), and records its launch alone. Where the answer to an earlier
+// confirmation of the launch was lost (lose), Dispatch holds the launch already, and the daemon
+// confirms it again.
 func (d *dispatchReads) start(t *testing.T, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, placement report.Placement) {
 	t.Helper()
+	at, again := d.lost[attempt.ID]
+	if again {
+		delete(d.lost, attempt.ID)
+	} else {
+		at = len(d.starts)
+		d.imported(snapshot, attempt, placement)
+	}
 	if !ProducesWork(attempt.Definition) {
 		d.recorded.all = append(d.recorded.all, Launch{TaskKey: attempt.TaskKey, Attempt: attempt.ID})
-		d.imported(snapshot, attempt, placement)
 		return
 	}
 	chosen := d.recorded.start(t, snapshot, attempt, placement)
-	d.imported(snapshot, attempt, placement)
+	if chosen.Pull == nil {
+		d.starts[at].Branch = chosen.Branch
+	}
 	owner := report.TaskBranchOwner{TaskKey: attempt.TaskKey, Plan: attempt.PlanID}
 	if named := report.TaskBranches(issue, d.starts)[owner]; chosen.Pull != nil || named != chosen.Branch {
 		t.Errorf("attempt %s of task %s (id %s): the daemon gives %+v, Dispatch names %q", attempt.ID, attempt.TaskKey, attempt.Definition.ID, chosen, named)
 	}
+}
+
+// lose has Dispatch confirm the launch of attempt at placement, but the daemon gets no answer. So the
+// daemon records the launch with no branch, and names none to Dispatch until it confirms the launch
+// again (start).
+func (d *dispatchReads) lose(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, placement report.Placement) {
+	if d.lost == nil {
+		d.lost = map[string]int{}
+	}
+	d.lost[attempt.ID] = len(d.starts)
+	d.imported(snapshot, attempt, placement)
+	d.recorded.all = append(d.recorded.all, Launch{TaskKey: attempt.TaskKey, Attempt: attempt.ID})
 }
 
 // imported adds a launch that the daemon did not start, as of a task imported on placement.
@@ -284,6 +309,32 @@ func TestDispatchNamesTheBranchThatTheDaemonGivesATask(t *testing.T) {
 
 	reads = &dispatchReads{}
 	reads.start(t, planOf(2, "a"), attemptOf("attempt-later", "a"), issuePlacement)
+}
+
+// Dispatch can commit the confirmation of a launch and its answer can be lost. Here the attempt taken
+// with the id a before a rename of a to build loses it. The daemon recorded no branch for that launch,
+// so it launches the new task a next and gives it legion/LEGION-208.a, and it gives the first launch
+// the branch of its key when it confirms that launch again. Dispatch counts the first launch first,
+// so only the branch that the daemon names in each launch's confirmation lets Dispatch name the same
+// branches, before the first launch is confirmed again and after.
+func TestDispatchNamesTheBranchThatTheDaemonGaveAfterTheAnswerToALaunchWasLost(t *testing.T) {
+	t.Parallel()
+	reads := &dispatchReads{}
+	waiting := attemptOf("attempt-waiting", "a")
+	took := attemptOf("attempt-took-a", "a")
+	took.TaskKey = "default/a-added"
+	renamed := planOf(1, "build", "a")
+	renamed.Attempts = []dispatch.WorkflowAttempt{waiting, took}
+	reads.lose(renamed, waiting, issuePlacement)
+	reads.start(t, renamed, took, issuePlacement)
+	reads.start(t, renamed, waiting, issuePlacement)
+	branches := report.TaskBranches(issue, reads.starts)
+	if got := branches[report.TaskBranchOwner{TaskKey: took.TaskKey, Plan: took.PlanID}]; got != "legion/LEGION-208.a" {
+		t.Errorf("the new task a that launched after the lost answer is on %q, want legion/LEGION-208.a", got)
+	}
+	if got, want := branches[report.TaskBranchOwner{TaskKey: waiting.TaskKey, Plan: waiting.PlanID}], Of(issue, waiting.TaskKey, 1); got != want {
+		t.Errorf("the task whose answer was lost is on %q, want %s, the branch of its key", got, want)
+	}
 }
 
 // Dispatch takes a launch's place as the task's branch where it is a branch of the issue

@@ -5,7 +5,9 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -116,6 +118,42 @@ func TestTaskBranchUsesTheAttemptAttestationAssignment(t *testing.T) {
 	}
 }
 
+// Dispatch can commit the confirmation of a launch while its answer is lost. The daemon then holds no
+// branch for that launch, and it can start another task first. Here the attempt that was taken with the
+// id a before a rename of a to build loses the answer. The new task a, which has the id a, starts next,
+// and its agent works on the branch of its id. The first task then starts on the branch of its key.
+// Dispatch counts the first launch first, so it reads the branch that each agent works on only from
+// the branch that the daemon names in the launch's confirmations before the agent gets its brief
+// (Binding.Branch): before the first launch is confirmed again, and after.
+func TestDispatchReadsTheBranchThatTheDaemonGaveATaskAfterTheAnswerToALaunchWasLost(t *testing.T) {
+	t.Parallel()
+	run := newTaskBranchRun(t)
+	run.addTask("default/a", "a", "build")
+	run.addTask("default/a-added", "a", "a")
+	waiting := run.slots["default/a"]
+	run.dispatch.lose(waiting.Attempt)
+	if err := run.w.launchSelectedTask(t.Context(), run.snapshot, waiting); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("the launch of task default/a whose answer was lost: %v, want %v", err, io.ErrUnexpectedEOF)
+	}
+	added := run.start("default/a-added")
+	if named := run.dispatch.branchOf("default/a-added"); named != added {
+		t.Errorf("before the launch whose answer was lost is confirmed again, the agent of the new task a works on %s, and Dispatch names %q", added, named)
+	}
+	first := run.start("default/a")
+	if want := taskbranch.Of(custodyTestIssue, "a", 1); added != want {
+		t.Errorf("the agent of the new task a works on %s, want %s, the branch of its id", added, want)
+	}
+	if want := taskbranch.Of(custodyTestIssue, "default/a", 1); first != want {
+		t.Errorf("the agent of the task whose answer was lost works on %s, want %s, the branch of its key", first, want)
+	}
+	for key, worked := range map[string]string{"default/a-added": added, "default/a": first} {
+		if named := run.dispatch.branchOf(key); named != worked {
+			t.Errorf("the agent of task %s works on %s, and Dispatch names %q", key, worked, named)
+		}
+	}
+	run.requirePulls(map[string]string{"default/a-added": added, "default/a": first})
+}
+
 // taskBranchRun is one run on fresh daemon state: a store, a supervisor on the fake runtime, a
 // workflow runtime with a Dispatch stand-in, a real repository and a GitHub stand-in.
 type taskBranchRun struct {
@@ -124,6 +162,7 @@ type taskBranchRun struct {
 	r         *issueRig
 	clock     *heldClock
 	w         *workflowRuntime
+	dispatch  *taskBranchDispatch
 	placement report.Placement
 	snapshot  dispatch.WorkflowSnapshot
 	slots     map[string]dispatch.WorkflowTaskSlot
@@ -154,7 +193,8 @@ func newTaskBranchRun(t *testing.T, ids ...string) *taskBranchRun {
 	run.git.Run(seed, "git", "commit", "--quiet", "--allow-empty", "-m", "base")
 	run.git.Run(seed, "git", "push", "--quiet", run.origin, "main")
 	run.github = newTaskBranchGitHub(t, run.git, run.origin)
-	run.w = &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: &taskBranchDispatch{placement: run.placement},
+	run.dispatch = &taskBranchDispatch{placement: run.placement, snapshot: &run.snapshot}
+	run.w = &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: run.dispatch,
 		dispatchProject: "LEGION", projectID: r.project, outbox: &outbox{supervisor: r.sup}}
 	repository := run.placement.Repository
 	run.snapshot = dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Repository: &repository,
@@ -174,21 +214,39 @@ func (run *taskBranchRun) addVersion(ids ...string) {
 	}
 	plan.Version = &version
 	for _, id := range ids {
-		take, err := run.st.ReserveTaskTake(t.Context(), custodyTestIssue, id, 5)
-		if err != nil {
-			t.Fatal(err)
-		}
-		attempt := uuid.NewString()
-		if err := run.st.RecordTaskTake(t.Context(), take, attempt); err != nil {
-			t.Fatal(err)
-		}
-		task := dispatch.WorkflowTask{ID: id, Role: "implementer", Type: "implementation", Agent: "worker-" + id, Repository: run.placement.Repository}
-		plan.Tasks = append(plan.Tasks, task)
-		run.snapshot.Attempts = append(run.snapshot.Attempts, dispatch.WorkflowAttempt{ID: attempt, Task: id, TaskKey: id, TeamRun: take.TeamRun,
-			PlanID: plan.ID, PlanVersion: version, Current: true, Definition: task})
-		run.slots[id] = dispatch.WorkflowTaskSlot{ID: id, Key: id, Role: "implementer", TeamRun: take.TeamRun, Attempt: attempt,
-			LaunchReady: true, ReadinessRevision: 6}
+		run.addTask(id, id, id)
 	}
+}
+
+// addTask gives the plan's version the task current under key, and Dispatch an attempt of key that was
+// taken with the id id: after a rename of id to current, the attempt is of the task before the rename.
+func (run *taskBranchRun) addTask(key, id, current string) {
+	t := run.t
+	t.Helper()
+	plan := run.snapshot.Plan
+	take, err := run.st.ReserveTaskTake(t.Context(), custodyTestIssue, key, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt := uuid.NewString()
+	if err := run.st.RecordTaskTake(t.Context(), take, attempt); err != nil {
+		t.Fatal(err)
+	}
+	task := dispatch.WorkflowTask{ID: id, Role: "implementer", Type: "implementation", Agent: "worker-" + fileName(key), Repository: run.placement.Repository}
+	planned := task
+	if planned.ID = current; key != current {
+		planned.BlockID = key
+	}
+	plan.Tasks = append(plan.Tasks, planned)
+	run.snapshot.Attempts = append(run.snapshot.Attempts, dispatch.WorkflowAttempt{ID: attempt, Task: id, TaskKey: key, TeamRun: take.TeamRun,
+		PlanID: plan.ID, PlanVersion: *plan.Version, Current: true, Definition: task})
+	run.slots[key] = dispatch.WorkflowTaskSlot{ID: current, Key: key, Role: "implementer", TeamRun: take.TeamRun, Attempt: attempt,
+		LaunchReady: true, ReadinessRevision: 6}
+}
+
+// fileName is key with each slash a dash, for a file, a session or an agent named for a task.
+func fileName(key string) string {
+	return strings.ReplaceAll(key, "/", "-")
 }
 
 func (run *taskBranchRun) writeDown(ids ...string) map[string]string {
@@ -242,7 +300,7 @@ func (run *taskBranchRun) deliver(id string, launch store.SavedTaskLaunch) strin
 	conn := fake.NewConn()
 	run.r.conns.Register(launch.Claim, conn)
 	// A relaunched process resumes its claim's agent session.
-	generation, session := m.Claim().Generation, cmp.Or(m.Claim().Session, "ses-"+id)
+	generation, session := m.Claim().Generation, cmp.Or(m.Claim().Session, "ses-"+fileName(id))
 	for _, event := range []supervise.Event{
 		supervise.RequestRegister{Claim: launch.Claim, Generation: generation, Session: session,
 			SessionFile: "/sessions/" + session + ".jsonl", PluginContract: run.r.sup.deps.PluginContract},
@@ -252,12 +310,12 @@ func (run *taskBranchRun) deliver(id string, launch store.SavedTaskLaunch) strin
 			t.Fatalf("handle %T for task %s: %v", event, id, err)
 		}
 	}
-	attempt := &run.snapshot.Attempts[slices.IndexFunc(run.snapshot.Attempts, func(a dispatch.WorkflowAttempt) bool { return a.Task == id })]
+	attempt := &run.snapshot.Attempts[slices.IndexFunc(run.snapshot.Attempts, func(a dispatch.WorkflowAttempt) bool { return a.TaskKey == id })]
 	for i := range attempt.Launches {
 		attempt.Launches[i].Retired = true
 	}
 	placement := run.placement
-	attempt.Launches = append(attempt.Launches, dispatch.WorkflowLaunch{Number: launch.Launch, Agent: "worker-" + id, Placement: &placement})
+	attempt.Launches = append(attempt.Launches, dispatch.WorkflowLaunch{Number: launch.Launch, Agent: attempt.Definition.Agent, Placement: &placement})
 	run.pass(id, "deliver")
 	testwait.Returns(t, "the brief of task "+id+" to reach its agent", m.Wait)
 	prompts := conn.Prompts()
@@ -319,14 +377,14 @@ func (run *taskBranchRun) work(id, brief string) string {
 		t.Fatalf("the brief of task %s names no branch:\n%s", id, brief)
 	}
 	run.works++
-	clone := filepath.Join(run.root, fmt.Sprintf("agent-%s-%d", id, run.works))
+	clone := filepath.Join(run.root, fmt.Sprintf("agent-%s-%d", fileName(id), run.works))
 	run.git.Run(run.root, "git", "clone", "--quiet", run.origin, clone)
 	if run.git.Run(clone, "git", "ls-remote", "--heads", "origin", branch) == "" {
 		run.git.Run(clone, "git", "switch", "--quiet", "-c", branch)
 	} else {
 		run.git.Run(clone, "git", "switch", "--quiet", branch)
 	}
-	if err := os.WriteFile(filepath.Join(clone, id+".txt"), fmt.Appendf(nil, "work %d of task %s\n", run.works, id), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(clone, fileName(id)+".txt"), fmt.Appendf(nil, "work %d of task %s\n", run.works, id), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	run.git.Run(clone, "git", "add", "--all")
@@ -371,20 +429,71 @@ func (run *taskBranchRun) requirePulls(branches map[string]string) {
 }
 
 // taskBranchDispatch confirms each launch in the issue's working copy and retires an ended launch
-// without a report.
+// without a report. As Dispatch does, it keeps the launches of the snapshot's attempts in the order
+// that it first confirmed them, each with the first branch that a confirmation named for it
+// (Binding.Branch). It loses the answer to the next confirmation of each attempt in lost, after it
+// kept the launch.
 type taskBranchDispatch struct {
 	dispatch.Client
 	dispatch.TaskWorkflowClient
 	dispatch.RunReports
 	placement report.Placement
+	snapshot  *dispatch.WorkflowSnapshot
+	mu        sync.Mutex
+	starts    []report.TaskBranchStart
+	kept      map[string]int
+	lost      map[string]bool
 }
 
-func (d *taskBranchDispatch) ConfirmTaskLaunch(_ context.Context, issue, _ string, _ uint64, binding report.Binding) (report.Confirmation, error) {
+func (d *taskBranchDispatch) ConfirmTaskLaunch(_ context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
 	if issue != d.placement.PlaceKey || binding.BindingID == "" || binding.Repository != d.placement.Repository {
 		return report.Confirmation{}, fmt.Errorf("unexpected confirmation for %s: %+v", issue, binding)
 	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	key := fmt.Sprintf("%s/%d", attempt, number)
+	at, kept := d.kept[key]
+	if !kept {
+		i := slices.IndexFunc(d.snapshot.Attempts, func(a dispatch.WorkflowAttempt) bool { return a.ID == attempt })
+		if i < 0 {
+			return report.Confirmation{}, fmt.Errorf("confirmation of launch %d of attempt %s, which the snapshot does not hold", number, attempt)
+		}
+		a := d.snapshot.Attempts[i]
+		at = len(d.starts)
+		d.starts = append(d.starts, report.TaskBranchStart{TaskKey: a.TaskKey, Plan: a.PlanID, ID: cmp.Or(a.Definition.ID, a.Task),
+			Generation: d.snapshot.Plan.Generation, Place: d.placement.PlaceKey, Produces: taskbranch.ProducesWork(a.Definition)})
+		if d.kept == nil {
+			d.kept = map[string]int{}
+		}
+		d.kept[key] = at
+	}
+	if d.starts[at].Branch == "" {
+		d.starts[at].Branch = binding.Branch
+	}
+	if d.lost[attempt] {
+		delete(d.lost, attempt)
+		return report.Confirmation{}, io.ErrUnexpectedEOF
+	}
 	placement := d.placement
 	return report.Confirmation{Placement: &placement}, nil
+}
+
+// lose loses the answer to the next confirmation of attempt.
+func (d *taskBranchDispatch) lose(attempt string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.lost == nil {
+		d.lost = map[string]bool{}
+	}
+	d.lost[attempt] = true
+}
+
+// branchOf names the branch of the task key of the snapshot's plan, as Dispatch reads it from the
+// launches that it confirmed (report.TaskBranches).
+func (d *taskBranchDispatch) branchOf(key string) string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return report.TaskBranches(d.snapshot.Issue, d.starts)[report.TaskBranchOwner{TaskKey: key, Plan: d.snapshot.Plan.ID}]
 }
 
 func (*taskBranchDispatch) RetireReportLaunch(context.Context, string, string, uint64) (report.Retirement, error) {
