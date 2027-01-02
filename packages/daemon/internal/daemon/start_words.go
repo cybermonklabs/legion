@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -27,6 +28,8 @@ func startCarriesNews(payload record.SuperviseRequest) bool {
 
 // noNews is the payload of a start's stored text that holds no news of the design.
 const noNews = "null"
+
+const tellPhaseOpening = record.TellPhaseOpening
 
 // taskOfStartRow is the task of a start row as the machine takes it, without its news and its kept decisions.
 func taskOfStartRow(row int64, token claim.Token, payload record.SuperviseRequest) supervise.RequestDeliver {
@@ -62,6 +65,9 @@ func taskOfStartRow(row int64, token claim.Token, payload record.SuperviseReques
 // startWords is what a start by command says itself, beside the news: nothing where the agent's task or its catch-up
 // says it. It also says why its words no longer hold, or "". Of words that are written already it says only that.
 func (r *outbox) startWords(ctx context.Context, row int64, of record.StartOf, machine *supervise.Machine, written string) (d supervise.Delivery, why string, err error) {
+	if of.Request.Op == tellPhaseOpening {
+		return d, "", nil
+	}
 	payload, task := of.Request, taskOfStartRow(row, of.Agent, of.Request)
 	if written != "" {
 		task.Task = written
@@ -106,8 +112,21 @@ func (r *outbox) treeStartWithoutKept(ctx context.Context, tx pgx.Tx, payload re
 }
 
 func (r *outbox) startMessage(issue string, payload record.SuperviseRequest, token claim.Token) (record.OutboxRow, error) {
-	return record.NewOutboxRow(issue, record.AgentMessage{Role: payload.Role, Claim: payload.Claim, Start: true,
-		Of: &record.StartOf{Agent: token, News: startCarriesNews(payload), Request: payload}}, r.now().UTC())
+	return record.NewOutboxRow(issue, startAgentMessage(payload, token), r.now().UTC())
+}
+
+func startAgentMessage(payload record.SuperviseRequest, token claim.Token) record.AgentMessage {
+	return record.AgentMessage{Role: payload.Role, Claim: payload.Claim, Start: true,
+		Of: &record.StartOf{Agent: token, News: startCarriesNews(payload), Request: payload}}
+}
+
+func (r *outbox) phaseOpeningMessage(issue string, payload record.SuperviseRequest, token claim.Token, held *record.RoleClaim) (record.OutboxRow, error) {
+	payload.Op = tellPhaseOpening
+	message := startAgentMessage(payload, token)
+	if held != nil && supervise.SaidReady(held.State) {
+		message.Of.Session, message.Of.Generation = held.Session, held.Launch
+	}
+	return record.NewOutboxRow(issue, message, r.now().UTC())
 }
 
 func (r *outbox) queueStartWords(row record.OutboxRow, payload record.SuperviseRequest, token claim.Token) error {
@@ -152,7 +171,7 @@ func waitingStarts(ctx context.Context, tx pgx.Tx, issue string, agent claim.Tok
 // startText is the text of a start's message, or "" where it has nothing to say. It is written once: the start's own
 // words while they hold, and the news its agent is owed at that moment, together with the marks that the agent was
 // told of it. Every later try has the same text, unless it holds words of the start alone that hold no more.
-func (r *outbox) startText(ctx context.Context, row record.OutboxRow, of record.StartOf, machine *supervise.Machine) (string, error) {
+func (r *outbox) startText(ctx context.Context, row record.OutboxRow, of record.StartOf, machine *supervise.Machine) (record.FirstPublish, error) {
 	inOrder := func(ctx context.Context, tx pgx.Tx) error {
 		_, before, err := waitingStarts(ctx, tx, row.Issue, of.Agent, row.ID)
 		if err == nil && before {
@@ -160,17 +179,18 @@ func (r *outbox) startText(ctx context.Context, row record.OutboxRow, of record.
 		}
 		return err
 	}
-	said := ""
+	var previous record.FirstPublish
 	if first := row.FirstPublish; first != nil {
-		if said = first.Message; said == "" || first.Payload != noNews {
-			return said, nil
+		previous = *first
+		if previous.Message == "" || previous.Payload != noNews {
+			return previous, nil
 		}
 	} else if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, inOrder); err != nil {
-		return "", err
+		return record.FirstPublish{}, err
 	}
-	d, why, err := r.startWords(ctx, row.ID, of, machine, said)
+	d, why, err := r.startWords(ctx, row.ID, of, machine, previous.Message)
 	if err != nil {
-		return "", err
+		return record.FirstPublish{}, err
 	}
 	payload := of.Request
 	payload.Task = d.Task
@@ -178,11 +198,11 @@ func (r *outbox) startText(ctx context.Context, row record.OutboxRow, of record.
 		r.log.Info("the words of a start no longer hold", "row", row.ID, "claim", of.Agent, "why", why)
 		payload.News, payload.RoundNamed = true, false
 	}
-	if said != "" {
+	if previous.Message != "" {
 		if why != "" {
-			return "", nil
+			return record.FirstPublish{}, nil
 		}
-		return said, nil
+		return previous, nil
 	}
 	var written record.FirstPublish
 	if err := store.TransactScoped(ctx, r.pool, "write what a start says", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
@@ -207,14 +227,14 @@ func (r *outbox) startText(ctx context.Context, row record.OutboxRow, of record.
 		}
 		composed := record.FirstPublish{Message: claim.CommandWords(words.task), Payload: cmp.Or(string(words.news), noNews), DedupeKey: record.OutboxPublishKey(row.ID, row.CreatedAt)}
 		written, err = r.records.KeepFirstPublish(ctx, tx, row.ID, row.LeaseToken, composed, nil)
-		if err != nil || written != composed || len(words.news) == 0 {
+		if err != nil || written != composed || len(words.news) == 0 || payload.Op == tellPhaseOpening {
 			return err
 		}
 		return store.TellDesignNews(ctx, tx, fmt.Sprintf("outbox row %d", row.ID), words.news, r.now().UTC())
 	}); err != nil {
-		return "", fmt.Errorf("write what the start of outbox row %d says: %w", row.ID, err)
+		return record.FirstPublish{}, fmt.Errorf("write what the start of outbox row %d says: %w", row.ID, err)
 	}
-	return written.Message, nil
+	return written, nil
 }
 
 func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message record.AgentMessage) error {
@@ -228,22 +248,31 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 	if err != nil {
 		return err
 	}
+	openingOnly := message.Of != nil && message.Of.Request.Op == tellPhaseOpening
 	machine, release, found, err := r.supervisor.MachineOf(ctx, token)
 	if err != nil {
 		return err
 	}
 	if !found {
+		if openingOnly {
+			return finishPhaseOpening(message.Of.Request.Tree, "")
+		}
 		r.log.Info("the words of a start end unsent, because no claim holds its role", "row", row.ID, "claim", token)
 		return nil
 	}
 	defer release()
+	if openingOnly {
+		return r.sendPhaseOpening(ctx, row, message, machine)
+	}
 	held, sent, of := machine.Claim(), false, message.Of
 	if supervise.SaidReady(held.State) {
 		text := message.Text
 		if of != nil {
-			if text, err = r.startText(ctx, row, *of, machine); err != nil {
+			first, err := r.startText(ctx, row, *of, machine)
+			if err != nil {
 				return err
 			}
+			text = first.Message
 		}
 		if text == "" {
 			r.log.Info("the words of a start end unsent, because it has nothing to say", "row", row.ID, "claim", token)
@@ -280,4 +309,77 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 		}
 	}
 	return wait.Routine(wait.Errorf("the words of a start wait for the session of claim %s, which is %s", token, held.State))
+}
+
+type phaseOpeningFinish struct {
+	tree   string
+	credit string
+}
+
+func finishPhaseOpening(tree, credit string) error {
+	return &finishedWith{phaseOpening: &phaseOpeningFinish{tree: tree, credit: credit}}
+}
+
+func (r *outbox) sendPhaseOpening(ctx context.Context, row record.OutboxRow, message record.AgentMessage, machine *supervise.Machine) error {
+	held, of := machine.Claim(), message.Of
+	request := of.Request
+	if of.Agent != held.Token || of.Session == "" || of.Generation == 0 ||
+		held.Session != of.Session || held.Generation != of.Generation || !supervise.SaidReady(held.State) {
+		return finishPhaseOpening(request.Tree, "")
+	}
+	first, err := r.startText(ctx, row, *message.Of, machine)
+	if err != nil {
+		return err
+	}
+	if first.Message == "" || first.DedupeKey == "" || first.Payload == noNews {
+		return finishPhaseOpening(request.Tree, "")
+	}
+	carried, err := heldNews(held, []byte(first.Payload))
+	if err != nil || len(carried.Items) != 0 || len(carried.Openings) == 0 {
+		return finishPhaseOpening(request.Tree, "")
+	}
+	sent := false
+	err = machine.SendReportReturn(ctx, row.Issue, of.Generation, of.Session, func() error {
+		owed, err := r.phaseOpeningStillOwed(ctx, row.Issue, request, held, carried.Openings)
+		if err != nil || !owed {
+			return err
+		}
+		err = r.reportSender(ctx, notify.Message{Target: of.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
+			Text: first.Message, IdempotencyKey: first.DedupeKey, LiveOnly: true})
+		sent = err == nil
+		return err
+	})
+	if errors.Is(err, supervise.ErrMachineBusy) {
+		return wait.Errorf("the opening waits for the machine of %s: %w", held.Token, err)
+	}
+	if err != nil && !messageRefused(row.Kind, err) {
+		return err
+	}
+	if sent {
+		return finishPhaseOpening(request.Tree, first.Payload)
+	}
+	return finishPhaseOpening(request.Tree, "")
+}
+
+func (r *outbox) phaseOpeningStillOwed(ctx context.Context, key string, request record.SuperviseRequest, held supervise.Claim, openings []record.DeliveryOpening) (bool, error) {
+	var owed bool
+	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := r.records.Issue(ctx, tx, key)
+		if err != nil || issue == nil || issue.Tree != request.Tree {
+			return err
+		}
+		current, err := r.newsOfStart(ctx, tx, *issue, request, held.Token)
+		if err != nil || !current.says {
+			return err
+		}
+		credit, err := heldNews(held, current.news)
+		if err != nil {
+			return err
+		}
+		owed = !slices.ContainsFunc(openings, func(opening record.DeliveryOpening) bool {
+			return !slices.Contains(credit.Openings, opening)
+		})
+		return nil
+	})
+	return owed, err
 }

@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  Design approval notices stay owed through a project pause or daemon restart.
+  A replacement worker inherits the task's known design versions and waits
+  for the original notice's receipt. If the listener no longer retains the
+  receipt, a catch-up warns that the approval may have appeared before.
+time: 2027-01-02T14:17:55Z
+custom:
+  Issue: INFRA-3570

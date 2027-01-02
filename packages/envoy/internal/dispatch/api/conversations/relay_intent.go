@@ -15,7 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -143,6 +145,19 @@ func (s *Server) tryIntent(
 			return model.IntentOutcome{}, nil
 		}
 		return s.settlePastBoundIntent(ctx, intent, attempt, state, now, fence)
+	}
+
+	if !state.approvalRetryBy.IsZero() && !state.claim.claimedAt.Before(state.approvalRetryBy) {
+		return s.settlePastBoundIntent(ctx, intent, attempt, state, state.claim.claimedAt, fence)
+	}
+	if state.approvalTried {
+		recovered, err := s.readOriginalApprovalReceipt(ctx, intent, attempt, state)
+		if err != nil {
+			return model.IntentOutcome{}, err
+		}
+		if recovered != nil {
+			return settle(*recovered)
+		}
 	}
 
 	send, instead, err := attempt.prepare(ctx, state)
@@ -836,16 +851,53 @@ func (s *Server) deferHeldIntent(
 	return model.IntentOutcome{}, nil
 }
 
+func (s *Server) readOriginalApprovalReceipt(ctx context.Context, intent model.DeliveryIntent, attempt RelayedAttempt,
+	state relayAttemptState) (*RelaySettle, error) {
+	notice := attempt.(*CommentRelay)
+	if notice.Comment.IssueKey == nil {
+		return nil, dispatchenvoy.ErrUnavailable
+	}
+	envelope, err := legionkit.ReadTaskLaunchNoticeReceipt(ctx, s.Deps.Store.Pool, s.Deps.Envoy, intent.EventID,
+		*notice.Comment.IssueKey, intent.Addressee, intent.DedupeID, notice.Comment.Body, nil)
+	switch {
+	case err == nil && envelope != "":
+		return &RelaySettle{
+			claim: state.claim, intentState: model.IntentSent, attemptState: model.DeliveryStateSent,
+			envelopeID: &envelope, duplicate: true, updateAttempt: true,
+			answered: &listenerAnswered{sessionID: &intent.Addressee},
+		}, nil
+	case errors.Is(err, dispatchenvoy.ErrNotFound):
+		return nil, nil
+	default:
+		return nil, fmt.Errorf("read the original task approval receipt: %w", cmp.Or(err, dispatchenvoy.ErrUnavailable))
+	}
+}
+
 func (s *Server) settlePastBoundIntent(
 	ctx context.Context, intent model.DeliveryIntent, attempt RelayedAttempt, state relayAttemptState, now time.Time,
 	fence model.Fence,
 ) (model.IntentOutcome, error) {
 	var failure string
 	var known rolesend.Account
-	if intent.LastError != nil && *intent.LastError != "" {
+	switch {
+	case state.approvalTried:
+		recovered, err := s.readOriginalApprovalReceipt(ctx, intent, attempt, state)
+		if err != nil {
+			return model.IntentOutcome{}, err
+		}
+		if recovered != nil {
+			return s.SettleRelayIntent(ctx, intent, attempt, *recovered, fence)
+		}
+		failure = "the listener has no stored receipt for the original approval notice"
+		if !now.Before(state.approvalRetryBy) {
+			failure = legionkit.TaskLaunchNoticeReceiptAgedOut
+		}
+	case !state.approvalRetryBy.IsZero() && !now.Before(state.approvalRetryBy):
+		failure = "the delivery window ended before the listener was contacted"
+	case intent.LastError != nil && *intent.LastError != "":
 		failure = *intent.LastError
 		known = rolesend.Tell("", failure)
-	} else {
+	default:
 		created := attempt.createdAt()
 		bound := model.IntentSendWindow
 		if state.deadline(intent, created, now).Before(intent.WindowBound(created)) {

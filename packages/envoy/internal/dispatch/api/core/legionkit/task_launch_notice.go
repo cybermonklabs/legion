@@ -4,14 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -19,6 +22,10 @@ import (
 )
 
 const taskLaunchNoticeAuthor = "dispatch-task-launch-notice"
+
+const TaskLaunchNoticeReplayExpired = "the earlier send may already have reached the worker and the listener's duplicate window has ended"
+
+const TaskLaunchNoticeReceiptAgedOut = TaskLaunchNoticeReplayExpired + ". The listener no longer retains its receipt."
 
 // DesignNoticeBinding extracts the binding that an approval notice is pinned to.
 func DesignNoticeBinding(key string) (string, bool) {
@@ -29,6 +36,12 @@ func DesignNoticeBinding(key string) (string, bool) {
 	binding, version, ok := strings.Cut(rest, ":")
 	id, err := uuid.Parse(binding)
 	return binding, ok && err == nil && id.String() == binding && strings.TrimSpace(version) != ""
+}
+
+// TaskLaunchNoticeID identifies the notice for one exact launch and key.
+func TaskLaunchNoticeID(target core.RunReportTarget, launch int64, binding, key string) string {
+	return uuid.NewSHA1(uuid.NameSpaceURL, fmt.Appendf(nil, "dispatch:task-launch-notice:%s:%s:%d:%s:%s",
+		target.Issue, target.Run, launch, binding, key)).String()
 }
 
 // IsTaskLaunchNotice identifies a comment that can only go to its original launch.
@@ -49,6 +62,84 @@ func TaskLaunchNoticeRetryHistory(ctx context.Context, tx pgx.Tx, id, target, ke
 		return created.Add(model.IntentSendWindow), false, nil
 	}
 	return first.Add(model.IntentSendWindow), true, nil
+}
+
+// ReadTaskLaunchNoticeReceipt asks the listener only for the original stored publication.
+func ReadTaskLaunchNoticeReceipt(ctx context.Context, q core.Queryer, listener dispatchenvoy.Directory, eventID *int64,
+	issue, session, key, text string, limitPassed func() bool) (string, error) {
+	reader, ok := listener.(interface {
+		ReadTaskNoticeReceipt(context.Context, dispatchenvoy.SendInput) (string, error)
+	})
+	if !ok {
+		return "", dispatchenvoy.ErrUnavailable
+	}
+	var project string
+	if err := q.QueryRow(ctx, `select coalesce(
+		(select project_key from events where id = $1),
+		(select project_key from issues where key = $2), '')`, eventID, issue).Scan(&project); err != nil {
+		return "", err
+	}
+	body, _ := model.EventBody(text)
+	return reader.ReadTaskNoticeReceipt(ctx, dispatchenvoy.SendInput{
+		TargetSession: session, Project: project, Message: body, IdempotencyKey: key, LimitPassed: limitPassed,
+	})
+}
+
+// RequireTaskLaunchNoticePredecessor checks that an expired original can be followed by catch-up.
+func RequireTaskLaunchNoticePredecessor(ctx context.Context, tx pgx.Tx, listener dispatchenvoy.Directory,
+	target core.RunReportTarget, launch int64, binding, session, key string) error {
+	prefix := "design-news:" + binding + ":"
+	after, isCatchUp := strings.CutPrefix(key, prefix+"after:")
+	if !isCatchUp {
+		return nil
+	}
+	previous, version, ok := strings.Cut(after, ":")
+	id, err := uuid.Parse(previous)
+	if !ok || err != nil || id.String() != previous || strings.TrimSpace(version) == "" {
+		return core.ErrReportStale
+	}
+	var priorKey, body, delivery, intent string
+	var eventID *int64
+	err = tx.QueryRow(ctx, `select i.dedupe_id, c.body, d.state, i.state, i.event_id from comments c
+		join delivery_intents i on i.post_kind = 'comment' and i.post_id = c.id
+		join comment_deliveries d on d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
+		where c.id = $1 and c.issue_key = $2 and c.deleted_at is null
+		  and c.author->>'kind' = 'system' and c.author->>'id' = $3
+		  and i.target = 'session:' || $4 and d.session_id = $4 and starts_with(i.dedupe_id, $5)
+		order by i.attempt desc limit 1`, previous, target.Issue, taskLaunchNoticeAuthor, session, prefix).Scan(&priorKey, &body, &delivery, &intent, &eventID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return core.ErrReportStale
+	}
+	if err != nil {
+		return err
+	}
+	if previous != TaskLaunchNoticeID(target, launch, binding, priorKey) ||
+		delivery != model.DeliveryStateFailed || (intent != model.IntentFailed && intent != model.IntentRefused) {
+		return core.ErrReportStale
+	}
+	deadline, tried, err := TaskLaunchNoticeRetryHistory(ctx, tx, previous, "session:"+session, priorKey)
+	if err != nil {
+		return err
+	}
+	var now time.Time
+	if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
+		return err
+	}
+	if deadline.IsZero() || now.Before(deadline) {
+		return core.ErrReportStale
+	}
+	if !tried {
+		return nil
+	}
+	_, err = ReadTaskLaunchNoticeReceipt(ctx, tx, listener, eventID, target.Issue, session, priorKey, body, nil)
+	switch {
+	case errors.Is(err, dispatchenvoy.ErrNotFound):
+		return nil
+	case err != nil:
+		return core.Errorf(apicode.EnvoyUnavailable, "the listener has not confirmed whether the preceding approval notice was stored")
+	default:
+		return core.ErrReportStale
+	}
 }
 
 type launchNoticeWrite struct {
@@ -151,7 +242,7 @@ func RequireCurrentDesignNoticeLaunch(ctx context.Context, tx pgx.Tx, target cor
 }
 
 // RequireCurrentDesignNoticeBinding confirms that a pending relay is still for the same live launch.
-func RequireCurrentDesignNoticeBinding(ctx context.Context, tx pgx.Tx, issue, key, session string) error {
+func RequireCurrentDesignNoticeBinding(ctx context.Context, tx pgx.Tx, listener dispatchenvoy.Directory, issue, key, session string) error {
 	binding, ok := DesignNoticeBinding(key)
 	if !ok || session == "" {
 		return core.ErrReportStale
@@ -180,5 +271,8 @@ func RequireCurrentDesignNoticeBinding(ctx context.Context, tx pgx.Tx, issue, ke
 	if launch.BindingID != binding || launch.Session != session {
 		return core.ErrReportStale
 	}
-	return RequireCurrentDesignNoticeLaunch(ctx, tx, target, number, launch)
+	if err := RequireCurrentDesignNoticeLaunch(ctx, tx, target, number, launch); err != nil {
+		return err
+	}
+	return RequireTaskLaunchNoticePredecessor(ctx, tx, listener, target, number, binding, session, key)
 }

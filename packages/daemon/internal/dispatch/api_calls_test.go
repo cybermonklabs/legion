@@ -708,7 +708,7 @@ var documentedCalls = map[string]documentedCall{
 		},
 		answer:   approvalNoticeAnswer,
 		routes:   []string{"POST /api/v2/issues/{key}/runs/{run}/launches/{number}/notices"},
-		refusals: []string{"RUN_REPORT_CONFLICT", "RUN_REPORT_NOT_FOUND"},
+		refusals: []string{dispatch.IssueNotFound, "RUN_REPORT_CONFLICT", "RUN_REPORT_NOT_FOUND", "TASK_LAUNCH_NOTICE_KEY_CONFLICT"},
 	},
 	"ReplayTaskLaunchNotice": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -716,7 +716,7 @@ var documentedCalls = map[string]documentedCall{
 		},
 		answer:   approvalNoticeAnswer,
 		routes:   []string{"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/notices"},
-		refusals: []string{"RUN_REPORT_CONFLICT", "RUN_REPORT_NOT_FOUND"},
+		refusals: []string{dispatch.IssueNotFound, "RUN_REPORT_CONFLICT", "RUN_REPORT_NOT_FOUND", "TASK_LAUNCH_NOTICE_KEY_CONFLICT"},
 	},
 	"CloseTaskRelease": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {

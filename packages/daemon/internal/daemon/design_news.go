@@ -315,6 +315,104 @@ func taskClaimHeldTx(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, e
 	return held, err
 }
 
+const taskApprovalForPhase = `from task_agent_launches l join claims c on c.token = l.claim_token
+	where l.issue = $1 and l.claim_token = $2 and l.session = c.session and l.session <> ''`
+
+const liveTaskApprovalForPhase = `l.ended_at is null and l.execution_ended_at is null and l.scope_end is null`
+
+func taskApprovalOwnsPhaseNews(ctx context.Context, tx pgx.Tx, issue string, token claim.Token) (bool, error) {
+	var owned bool
+	err := tx.QueryRow(ctx, `select exists (select 1 `+taskApprovalForPhase+` and `+liveTaskApprovalForPhase+`)`, issue, token).Scan(&owned)
+	return owned, err
+}
+
+func filterTaskPhaseNews(ctx context.Context, tx pgx.Tx, facts record.NewsFacts, issue record.Issue, token claim.Token,
+	news *record.DeliveryNews) (bool, error) {
+	type binding struct {
+		session  string
+		live     bool
+		received map[string]int
+		offer    *record.WorkerApprovalOffer
+	}
+	rows, err := tx.Query(ctx, `select l.session, (`+liveTaskApprovalForPhase+`), l.design_received_versions, l.design_notice `+
+		taskApprovalForPhase, issue.Key, token)
+	if err != nil {
+		return false, err
+	}
+	bindings, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (binding, error) {
+		var b binding
+		err := row.Scan(&b.session, &b.live, &b.received, &b.offer)
+		return b, err
+	})
+	if err != nil || len(bindings) == 0 {
+		return false, err
+	}
+
+	var active, preparing bool
+	var offers []*record.WorkerApprovalOffer
+	received := make(map[string]int)
+	for _, b := range bindings {
+		active = active || b.live
+		preparing = preparing || b.live && b.offer == nil
+		if b.offer != nil && (!b.offer.Failed || b.offer.ExpiredMessageID != "") {
+			offers = append(offers, b.offer)
+		}
+		for document, version := range b.received {
+			received[document] = max(received[document], version)
+		}
+	}
+	isHolder := func(key string, audience record.DesignAudience) bool {
+		return key == issue.Key && audience == record.AudienceHolder
+	}
+	var prospective []record.WorkerApproval
+	if preparing && len(news.Openings) != 0 {
+		prospective, err = record.OwedWorkerApprovals(ctx, tx, issue.Tree, facts)
+		if err != nil {
+			return false, err
+		}
+	}
+	news.Openings = slices.DeleteFunc(news.Openings, func(opening record.DeliveryOpening) bool {
+		if !isHolder(opening.Issue, opening.Audience) {
+			return false
+		}
+		session := bindings[0].session
+		told := record.ToldRow(facts.Told, opening.Issue, opening.Audience, opening.Agent)
+		if told.Session != "" && told.Session != session {
+			return false
+		}
+		for _, offer := range offers {
+			if offer.PhaseNews != nil && slices.ContainsFunc(offer.PhaseNews.Openings, func(saved record.DeliveryOpening) bool {
+				return !saved.Closed && saved.Issue == opening.Issue && saved.Audience == opening.Audience &&
+					saved.Agent == opening.Agent && saved.Seq == opening.Seq
+			}) {
+				return true
+			}
+		}
+		return slices.ContainsFunc(prospective, func(worker record.WorkerApproval) bool {
+			if !worker.Open || worker.Issue != issue.Key || worker.Claim != token || worker.Session != session || worker.Offer != nil || len(worker.Items) == 0 {
+				return false
+			}
+			return !slices.ContainsFunc(news.Items, func(item record.DeliveryNewsItem) bool {
+				return isHolder(item.Issue, item.Audience) && !approvalIncludes(worker.Items, item)
+			})
+		})
+	})
+	news.Items = slices.DeleteFunc(news.Items, func(item record.DeliveryNewsItem) bool {
+		if !isHolder(item.Issue, item.Audience) {
+			return false
+		}
+		return active || received[string(item.Step)+":"+item.Artifact] >= item.To ||
+			slices.ContainsFunc(offers, func(offer *record.WorkerApprovalOffer) bool { return approvalIncludes(offer.Items, item) })
+	})
+	return active, nil
+}
+
+func approvalIncludes(items []record.NewsItem, item record.DeliveryNewsItem) bool {
+	return slices.ContainsFunc(items, func(approval record.NewsItem) bool {
+		return approval.Step == item.Step && approval.ArtifactID == item.Artifact && item.To <= approval.To
+	})
+}
+
 func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree string) error {
 	now := r.now().UTC()
 	if err := store.TransactScoped(ctx, r.pool, "write a settlement", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
@@ -337,39 +435,77 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 		if err != nil {
 			return err
 		}
-		var sendTo []record.ToldKey
+		var keys []record.ToldKey
+		itemsByKey := make(map[record.ToldKey][]record.NewsItem, len(owed.Members)+1)
 		for _, news := range owed.Members {
-			switch settlementOf(news.Items, recorded, record.ToldRow(facts.Told, news.Issue, record.AudienceHolder, news.Agent).OpeningOwed) {
-			case settleLater:
-				continue
-			case settleRaise:
-				if err := r.records.RaiseTold(ctx, tx, news.Issue, record.AudienceHolder, news.Agent, news.Items, now); err != nil {
-					return err
-				}
-				raised++
-				continue
-			}
-			sendTo = append(sendTo, record.ToldKey{Issue: news.Issue, Audience: record.AudienceHolder, Agent: news.Agent})
+			key := record.ToldKey{Issue: news.Issue, Audience: record.AudienceHolder, Agent: news.Agent}
+			keys = append(keys, key)
+			itemsByKey[key] = news.Items
 		}
 		if owed.ArchitectOwed() {
-			switch settlementOf(owed.Architect, recorded, record.ToldRow(facts.Told, root.Key, record.AudienceArchitect, "").OpeningOwed) {
-			case settleRaise:
-				if err := r.records.RaiseTold(ctx, tx, root.Key, record.AudienceArchitect, "", owed.Architect, now); err != nil {
-					return err
-				}
-				raised++
-			case settleSend:
-				sendTo = append(sendTo, record.ToldKey{Issue: root.Key, Audience: record.AudienceArchitect})
-			}
+			key := record.ToldKey{Issue: root.Key, Audience: record.AudienceArchitect}
+			keys = append(keys, key)
+			itemsByKey[key] = owed.Architect
 		}
-		holders, err := record.ReadOwedHolders(ctx, tx, r.records, record.NewNewsClaims(*root, &facts), sendTo)
+		holders, err := record.ReadOwedHolders(ctx, tx, r.records, record.NewNewsClaims(*root, &facts), keys)
 		if err != nil {
 			return err
 		}
+		type workerNews struct {
+			holder  record.OwedHolder
+			carried record.DeliveryNews
+			active  bool
+		}
+		workers := map[claim.Token]*workerNews{}
+		for _, key := range keys {
+			holder, held := holders[key]
+			if !held || holder.Role == claim.RoleArchitect {
+				continue
+			}
+			worker := workers[holder.Token]
+			if worker == nil {
+				worker = &workerNews{holder: holder}
+				workers[holder.Token] = worker
+			}
+			told := record.ToldRow(facts.Told, key.Issue, key.Audience, key.Agent)
+			addPhaseDelivery(&worker.carried, told, itemsByKey[key], told.OpeningOwed)
+		}
+		for token, worker := range workers {
+			worker.active, err = filterTaskPhaseNews(ctx, tx, facts, worker.holder.Issue, token, &worker.carried)
+			if err != nil {
+				return err
+			}
+		}
 		var starts []record.OwedHolder
 		owners := map[claim.Token]record.OwedHolder{}
-		for _, key := range sendTo {
+		for _, key := range keys {
 			holder, held := holders[key]
+			told := record.ToldRow(facts.Told, key.Issue, key.Audience, key.Agent)
+			items, opening := itemsByKey[key], told.OpeningOwed
+			if worker := workers[holder.Token]; worker != nil {
+				items = nil
+				for _, item := range worker.carried.Items {
+					if item.Issue == key.Issue && item.Agent == told.Agent {
+						items = append(items, item.NewsItem())
+					}
+				}
+				opening = slices.ContainsFunc(worker.carried.Openings, func(opening record.DeliveryOpening) bool {
+					return opening.Issue == key.Issue && opening.Agent == told.Agent
+				})
+			}
+			if len(items) == 0 && !opening {
+				continue
+			}
+			switch settlementOf(items, recorded, opening) {
+			case settleLater:
+				continue
+			case settleRaise:
+				if err := r.records.RaiseTold(ctx, tx, key.Issue, key.Audience, key.Agent, items, now); err != nil {
+					return err
+				}
+				raised++
+				continue
+			}
 			switch {
 			case !held:
 				r.log.Warn("outbox design_changes cannot name the claim that holds a told row owed news; it is told at its next start",
@@ -386,20 +522,25 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 		var owned []record.OwedHolder
 		for _, start := range starts {
 			held, byCommand, waits := start.Run.Claim, r.takesTasksByCommand(start), false
-			if byCommand {
-				if waits, _, err = waitingStarts(ctx, tx, start.Issue.Key, start.Token, 0); err != nil {
+			worker := workers[start.Token]
+			openingOnly := worker != nil && worker.active
+			if byCommand || openingOnly {
+				var written bool
+				if waits, written, err = waitingStarts(ctx, tx, start.Issue.Key, start.Token, 0); err != nil {
 					return err
 				}
+				waits = waits || openingOnly && written
 			}
 			// A start of news would lift the stop of its agent, and reaches none whose claim ended, so there the news
 			// waits as a message for the agent's next session. Of the others, only an agent at rest needs a start beside
 			// a message that waits.
-			message := byCommand && held.GivenEntryOf(start.Role) == start.Entry && (held.StopHolds() || record.ClaimEnded(held.State))
-			if waits && (message || !supervise.RunsNothingState(held.State)) || record.NewsStartWaits(start.Run) || !message &&
+			message := openingOnly || byCommand && held.GivenEntryOf(start.Role) == start.Entry && (held.StopHolds() || record.ClaimEnded(held.State))
+			if openingOnly && (held == nil || held.Session == "" || held.Launch == 0 || !supervise.SaidReady(held.State)) ||
+				waits && (message || !supervise.RunsNothingState(held.State)) || record.NewsStartWaits(start.Run) || !message &&
 				(!byCommand && record.HoldsUntakenTask(held) || !record.RecordedClaimTakesNews(held, start.Role, start.Entry)) {
 				continue
 			}
-			if start.Role != claim.RoleArchitect {
+			if start.Role != claim.RoleArchitect && !openingOnly {
 				held, err := taskClaimHeldTx(ctx, tx, start.Token)
 				if err != nil {
 					return err
@@ -422,9 +563,14 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 				return err
 			}
 			request.Claim = named
-			queue, err := workflow.StartRow(ctx, tx, r.records, start.Issue.Key, request, now)
-			if err == nil && message {
-				queue, err = r.startMessage(start.Issue.Key, request, start.Token)
+			var queue record.OutboxRow
+			if openingOnly {
+				queue, err = r.phaseOpeningMessage(start.Issue.Key, request, start.Token, held)
+			} else {
+				queue, err = workflow.StartRow(ctx, tx, r.records, start.Issue.Key, request, now)
+				if err == nil && message {
+					queue, err = r.startMessage(start.Issue.Key, request, start.Token)
+				}
 			}
 			if err != nil {
 				return err
@@ -484,10 +630,20 @@ func (r *outbox) newsOfStart(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if carried.Items, carried.Openings, err = r.owedToClaim(ctx, tx, facts, issue, payload.Role, token); err != nil {
 		return startNews{}, err
 	}
-	if carried.Empty() {
-		return startNews{task: payload.Task, roundNamed: roundNamed}, nil
+	byTask := false
+	if !carried.Empty() && !claim.IsTreeArchitect(payload.Role, issue.Key, issue.Tree) {
+		if byTask, err = filterTaskPhaseNews(ctx, tx, facts, issue, token, &carried); err != nil {
+			return startNews{}, err
+		}
 	}
-	if payload.News && workflow.NamesTheRound(payload.Role) && !roundNamed {
+	openingOnly := payload.Op == tellPhaseOpening || payload.News && byTask
+	if openingOnly {
+		carried.Task, carried.Items, roundNamed = "", nil, false
+	}
+	if carried.Empty() {
+		return startNews{task: carried.Task, roundNamed: roundNamed}, nil
+	}
+	if payload.News && !openingOnly && workflow.NamesTheRound(payload.Role) && !roundNamed {
 		if carried.Task, err = workflow.RoundTask(ctx, tx, r.records, issue.Key, &payload); err != nil {
 			return startNews{}, err
 		}
@@ -501,17 +657,10 @@ func (r *outbox) owedToClaim(ctx context.Context, tx pgx.Tx, facts record.NewsFa
 	token claim.Token) ([]record.DeliveryNewsItem, []record.DeliveryOpening, error) {
 	owed := record.OwedNews(facts)
 	open := record.TreeGate{Steps: facts.Steps, Rows: facts.Gates}.Open()
-	var items []record.DeliveryNewsItem
-	var openings []record.DeliveryOpening
-	tell := func(key record.ToldKey, news []record.NewsItem) {
+	var carried record.DeliveryNews
+	tell := func(key record.ToldKey, items []record.NewsItem) {
 		told := record.ToldRow(facts.Told, key.Issue, key.Audience, key.Agent)
-		for _, item := range news {
-			items = append(items, record.DeliveryNewsItem{Issue: key.Issue, Audience: key.Audience, Agent: told.Agent, Step: item.Step,
-				Artifact: item.ArtifactID, From: item.From, To: item.To})
-		}
-		if open && told.OpeningOwed {
-			openings = append(openings, record.DeliveryOpening{Issue: key.Issue, Audience: key.Audience, Agent: told.Agent, Seq: told.Opening})
-		}
+		addPhaseDelivery(&carried, told, items, open && told.OpeningOwed)
 	}
 	rootAt := slices.IndexFunc(facts.Members, func(member record.Issue) bool { return claim.IsTreeRoot(member.Key, member.Tree) })
 	if rootAt < 0 {
@@ -538,7 +687,18 @@ func (r *outbox) owedToClaim(ctx context.Context, tx pgx.Tx, facts record.NewsFa
 			tell(record.ToldKey{Issue: news.Issue, Audience: record.AudienceHolder, Agent: news.Agent}, news.Items)
 		}
 	}
-	return items, openings, nil
+	return carried.Items, carried.Openings, nil
+}
+
+func addPhaseDelivery(carried *record.DeliveryNews, told record.DesignTold, items []record.NewsItem, opening bool) {
+	for _, item := range items {
+		carried.Items = append(carried.Items, record.DeliveryNewsItem{Issue: told.Issue, Audience: told.Audience, Agent: told.Agent,
+			Step: item.Step, Artifact: item.ArtifactID, From: item.From, To: item.To})
+	}
+	if opening {
+		carried.Openings = append(carried.Openings, record.DeliveryOpening{Issue: told.Issue, Audience: told.Audience,
+			Agent: told.Agent, Seq: told.Opening})
+	}
 }
 
 func (r *outbox) mergerNewsUnrecorded(ctx context.Context, issue record.Issue) (bool, error) {

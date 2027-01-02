@@ -124,19 +124,20 @@ type TaskLaunchNotice struct {
 
 // TaskLaunchNoticeReceipt identifies the stored notice and its separate listener outcome.
 type TaskLaunchNoticeReceipt struct {
-	MessageID        string `json:"message_id"`
-	Issue            string `json:"issue"`
-	Run              string `json:"run"`
-	Launch           uint64 `json:"launch"`
-	Task             string `json:"task"`
-	Session          string `json:"session"`
-	TeamRun          string `json:"team_run"`
-	BindingID        string `json:"binding_id"`
-	NoticeKey        string `json:"notice_key"`
-	DeliveryState    string `json:"delivery_state" enum:"pending,sent,queued,failed"`
-	EnvelopeID       string `json:"envelope_id,omitempty"`
-	DeliveryError    string `json:"delivery_error,omitempty"`
-	RetryWindowEnded bool   `json:"retry_window_ended,omitempty" description:"The failed notice can no longer be retried under this key."`
+	MessageID                 string `json:"message_id"`
+	Issue                     string `json:"issue"`
+	Run                       string `json:"run"`
+	Launch                    uint64 `json:"launch"`
+	Task                      string `json:"task"`
+	Session                   string `json:"session"`
+	TeamRun                   string `json:"team_run"`
+	BindingID                 string `json:"binding_id"`
+	NoticeKey                 string `json:"notice_key"`
+	DeliveryState             string `json:"delivery_state" enum:"pending,sent,queued,failed"`
+	EnvelopeID                string `json:"envelope_id,omitempty"`
+	DeliveryError             string `json:"delivery_error,omitempty"`
+	RetryWindowEnded          bool   `json:"retry_window_ended,omitempty" description:"The failed notice can no longer be retried under this key."`
+	PreviousDeliveryUncertain bool   `json:"previous_delivery_uncertain,omitempty" description:"The listener no longer retains enough history to tell whether the original notice arrived. A catch-up may repeat it."`
 }
 
 const (

@@ -436,6 +436,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Of != nil && (!value.Start || value.Text != "" || value.Of.Agent == "") {
 			return fmt.Errorf("only a start's message without a text names the start it belongs to, and the agent of that start")
 		}
+		if of := value.Of; of != nil && (of.Session != "" || of.Generation != 0) &&
+			(of.Request.Op != TellPhaseOpening || !of.News || of.Session == "" || of.Generation == 0) {
+			return fmt.Errorf("only a phase opening may pin a start message to a session and generation")
+		}
 		if value.Session == "" && !value.Start || value.Text == "" && value.Of == nil {
 			return fmt.Errorf("a message for a released agent names the session it was handed off for and carries the text the agent is told")
 		}

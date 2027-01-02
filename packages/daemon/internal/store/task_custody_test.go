@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -209,9 +212,210 @@ func TestTaskLaunchDoesNotAdvanceUntilItsExactProcessEnds(t *testing.T) {
 		reserved.BindingID, replacement.BindingID).Scan(&original, &nextCredit); err != nil {
 		t.Fatal(err)
 	}
-	if original != 5 || nextCredit != 4 {
-		t.Fatalf("design credit on the original launch and replacement = %d, %d; want 5 on the original and the task's starting version 4 on the replacement", original, nextCredit)
+	if original != 5 || nextCredit != 5 {
+		t.Fatalf("design credit on the original launch and replacement = %d, %d; the replacement must inherit version 5 because the preceding launch already took it", original, nextCredit)
 	}
+}
+
+func TestTaskRegistrationPreservesKnownDesignVersions(t *testing.T) {
+	t.Parallel()
+	for _, source := range []string{"previous attempt", "legacy holder", "another session's legacy holder",
+		"task and confirmed legacy holder", "replaced legacy artifact", "unattributed legacy credit"} {
+		t.Run(source, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			ctx := t.Context()
+			seedTaskCustodyIssue(t, st)
+			if _, err := st.Pool().Exec(ctx, `with root as (
+				insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
+				values ('LEGION-208', 'LEGION', 'LEGION-208', 'Design root', 'implementing', 1, 'in_progress', 'B', 1)
+				returning key
+			)
+			insert into design_gates (issue, step, artifact_id, latest_version, approved_version)
+			select key, 'spec', 'approval-design', 6, 6 from root`); err != nil {
+				t.Fatal(err)
+			}
+			take, err := st.ReserveTaskTake(ctx, "LEGION-209", "work", 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const session = "current-worker"
+			want := 5
+			switch source {
+			case "previous attempt":
+				if _, err := st.Pool().Exec(ctx, `insert into task_agent_launches
+					(issue, task_key, attempt, launch, claim_token, team_run, session, ended_at,
+					 design_versions, design_start_versions, design_versions_at)
+					values ($1, 'work', gen_random_uuid(), 2, 'old-claim', $2, 'previous-worker', now(),
+					 '{"spec:approval-design":5}', '{"spec:approval-design":4}', now())`, take.Issue, take.TeamRun); err != nil {
+					t.Fatal(err)
+				}
+			case "task and confirmed legacy holder":
+				if _, err := st.Pool().Exec(ctx, `insert into design_gates (issue, step, artifact_id, latest_version, approved_version)
+					values ('LEGION-208', 'criteria', 'task-criteria', 3, 3)`); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := st.Pool().Exec(ctx, `insert into task_agent_launches
+					(issue, task_key, attempt, launch, claim_token, team_run, session, ended_at, design_versions)
+					values ($1, 'work', gen_random_uuid(), 1, $2, $3, $4, now(),
+					 '{"spec:approval-design":4,"criteria:task-criteria":3,"spec:replaced-design":9}')`,
+					take.Issue, "legion-LEGION-209-implementer", take.TeamRun, session); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if source != "previous attempt" {
+				worker := tmuxClaim("legion-LEGION-209-implementer")
+				worker.Session = session
+				artifact, storedVersion := "approval-design", 4
+				switch source {
+				case "another session's legacy holder":
+					worker.Session, want = "previous-worker", 6
+				case "replaced legacy artifact":
+					artifact, storedVersion, want = "former-design", 5, 0
+				case "unattributed legacy credit":
+					storedVersion, want = 5, 0
+				}
+				if _, err := st.PutClaim(ctx, worker); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := st.Pool().Exec(ctx, `insert into design_news_told (issue, audience, agent, session, versions, told_at)
+					values ($1, 'holder', 'implementer', $2, jsonb_build_object('spec', $3::int), now())`,
+					take.Issue, worker.Session, storedVersion); err != nil {
+					t.Fatal(err)
+				}
+				if source != "unattributed legacy credit" {
+					news := fmt.Sprintf(`{"task":"Implement it.","items":[{"issue":"LEGION-209","audience":"holder","agent":"implementer",
+						"step":"spec","artifact":%q,"from":4,"to":5,"generation":1,"tree_generation":1}]}`, artifact)
+					if _, err := st.Pool().Exec(ctx, `insert into pending_task_deliveries
+						(claim_token, delivery_id, task, queued_at, delivered_at, confirmed_at, phase, generation, design_news, carried_news)
+						values ($1, 'outbox:7', 'Implement it.', now(), now(), now(), 'implementing', 1, $2, $2)`, worker.Token, news); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			attempt := uuid.NewString()
+			if err := st.RecordTaskTake(ctx, take, attempt); err != nil {
+				t.Fatal(err)
+			}
+			launch, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: take.Issue, Task: take.Task, Attempt: attempt, Launch: 1},
+				take.TeamRun, "legion-LEGION-209-implementer")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.RecordTaskSession(ctx, launch, session); err != nil {
+				t.Fatal(err)
+			}
+			var starting, credit map[string]int
+			var looks int
+			if err := st.Pool().QueryRow(ctx, `select design_start_versions, design_versions,
+				(select count(*) from outbox where kind = 'design_changes' and issue = 'LEGION-208')
+				from task_agent_launches where binding_id = $1`, launch.BindingID).Scan(&starting, &credit, &looks); err != nil {
+				t.Fatal(err)
+			}
+			wantLooks := 0
+			if want < 6 {
+				wantLooks = 1
+			}
+			wantVersions := map[string]int{}
+			if want > 0 {
+				wantVersions["spec:approval-design"] = want
+			}
+			if source == "task and confirmed legacy holder" {
+				wantVersions["criteria:task-criteria"] = 3
+			}
+			if starting == nil || credit == nil || !maps.Equal(starting, wantVersions) || !maps.Equal(credit, wantVersions) || looks != wantLooks {
+				t.Fatalf("new launch started at %v with credit %v and %d reconciliation rows; want %v with %d rows",
+					starting, credit, looks, wantVersions, wantLooks)
+			}
+		})
+	}
+}
+
+func TestTaskRegistrationKeepsUnresolvedAndUncertainDesignReceiptSources(t *testing.T) {
+	t.Parallel()
+	st, worker := seedTaskDesignReconcile(t)
+	ctx := t.Context()
+	register := func(task, session string) SavedTaskLaunch {
+		t.Helper()
+		take, err := st.ReserveTaskTake(ctx, worker.Issue, task, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		attempt := uuid.NewString()
+		if err := st.RecordTaskTake(ctx, take, attempt); err != nil {
+			t.Fatal(err)
+		}
+		launch, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: take.Issue, Task: task, Attempt: attempt, Launch: 1},
+			take.TeamRun, worker.Token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.RecordTaskSession(ctx, launch, session); err != nil {
+			t.Fatal(err)
+		}
+		return launch
+	}
+	retire := func(launch SavedTaskLaunch, offer *record.WorkerApprovalOffer) {
+		t.Helper()
+		if _, err := st.Pool().Exec(ctx, `update task_agent_launches set ended_at = now(), design_notice = nullif($2::jsonb, 'null'::jsonb)
+			where binding_id = $1::uuid`, launch.BindingID, offer); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantSources := func(launch SavedTaskLaunch, want ...string) {
+		t.Helper()
+		var got []string
+		if err := st.Pool().QueryRow(ctx, `select design_receipt_sources::text[]
+			from task_agent_launches where binding_id = $1::uuid`, launch.BindingID).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(want)
+		if (got == nil) != (want == nil) || !slices.Equal(got, want) {
+			t.Fatalf("receipt sources for exact binding %s = %v, want %v", launch.BindingID, got, want)
+		}
+	}
+	pending := register("original", worker.Session)
+	wantSources(pending)
+	retire(pending, &record.WorkerApprovalOffer{Key: "pending"})
+	expired := register("expired", worker.Session)
+	retire(expired, &record.WorkerApprovalOffer{Key: "expired", Failed: true, ExpiredMessageID: uuid.NewString()})
+	uncertain := register("uncertain", worker.Session)
+	retire(uncertain, &record.WorkerApprovalOffer{Key: "uncertain", Failed: true, PreviousDeliveryUncertain: true})
+	refused := register("refused", worker.Session)
+	retire(refused, &record.WorkerApprovalOffer{Key: "refused", Failed: true})
+	settled := register("settled", worker.Session)
+	retire(settled, &record.WorkerApprovalOffer{Key: "about-to-settle"})
+	if _, err := st.Pool().Exec(ctx, `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-210', 'LEGION', 'LEGION-210', 'Another tree', 'implementing', 1, 'in_progress', 'C', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	otherTeam, err := ReserveImportedTaskTeam(ctx, st.Pool(), "LEGION-210")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into task_agent_launches
+		(issue, task_key, attempt, launch, claim_token, team_run, session, ended_at, design_notice)
+		values ('LEGION-210', 'original', gen_random_uuid(), 1, $1, $2, $3, now(), '{"Key":"other-tree"}')`,
+		worker.Token, otherTeam, worker.Session); err != nil {
+		t.Fatal(err)
+	}
+
+	middle := register("continued", worker.Session)
+	wantSources(middle, pending.BindingID, expired.BindingID, settled.BindingID, uncertain.BindingID)
+	retire(middle, nil)
+	if _, err := st.Pool().Exec(ctx, `update task_agent_launches set design_notice = null where binding_id = $1::uuid`, settled.BindingID); err != nil {
+		t.Fatal(err)
+	}
+	next := middle.TaskLaunch
+	next.Launch++
+	replacement, err := st.ReserveTaskLaunch(ctx, next, middle.TeamRun, worker.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskSession(ctx, replacement, "new-session"); err != nil {
+		t.Fatal(err)
+	}
+	wantSources(replacement, pending.BindingID, expired.BindingID, uncertain.BindingID)
 }
 
 func TestTaskCustodySurvivesRemovalOfTheIssueProjection(t *testing.T) {

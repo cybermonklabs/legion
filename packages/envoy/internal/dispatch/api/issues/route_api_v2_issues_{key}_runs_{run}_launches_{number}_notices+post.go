@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -15,16 +14,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
-	return taskLaunchNoticeRow(s, http.MethodPost, "Record approved design news for the exact launch. Send X-Dispatch-Task-Session, X-Dispatch-Task-Team and X-Dispatch-Task-Binding together. The notice key starts with design-news:<binding>:. An exact repeat returns the original receipt even after retirement; only the current binding can retry a failed delivery before the key's retry window ends. After that window, catch-up requires a distinct key for the current binding. No worker reply is requested.")
+	return taskLaunchNoticeRow(s, http.MethodPost, "Record approved design news for the exact launch. Send X-Dispatch-Task-Session, X-Dispatch-Task-Team and X-Dispatch-Task-Binding together. The notice key starts with design-news:<binding>:. An exact repeat returns the original receipt even after retirement; only the current binding can retry a failed delivery before the key's retry window ends. After that window, Dispatch checks an earlier send's original listener receipt before allowing catch-up under a distinct key for the current binding. If the listener no longer retains a receipt, Dispatch marks that the earlier send may have reached the worker. No worker reply is requested.")
 })
 
 func taskLaunchNoticeRow(s *core.Server, method, description string) core.RouteRow {
-	return core.RouteRow{
+	row := core.RouteRow{
 		Method: method, Pattern: "/issues/{key}/runs/{run}/launches/{number}/notices", Versions: core.OnlyV2ForAPI,
 		Caller: core.CallerRule{Kind: core.CallerReportDaemonForAPI}, Sight: core.SightPathForAPI, FullMembersOnly: true, OutsideTeam: core.OutsideTeamOfRun,
 		Description: description, Handler: (&Server{Server: s}).taskLaunchNotice,
@@ -37,6 +37,10 @@ func taskLaunchNoticeRow(s *core.Server, method, description string) core.RouteR
 			legionkit.RunReportConflictRefusal, core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal,
 			{Condition: apicode.TaskLaunchNoticeKeyReused, Code: apicode.TaskLaunchNoticeKeyConflict}},
 	}
+	if method == http.MethodPost {
+		row.Refusals = append(row.Refusals, apicode.Refusal{Condition: apicode.EnvoyUnreachable, Code: apicode.EnvoyUnavailable})
+	}
+	return row
 }
 
 func (s *Server) taskLaunchNotice(w http.ResponseWriter, r *http.Request) {
@@ -74,7 +78,7 @@ func (s *Server) acceptTaskLaunchNotice(write *runReportWrite) (any, error) {
 	if input.Task != launch.TaskKey {
 		return nil, legionkit.ErrReportMissing
 	}
-	id := uuid.NewSHA1(uuid.NameSpaceURL, fmt.Appendf(nil, "dispatch:task-launch-notice:%s:%s:%d:%s:%s", write.Issue, write.Run, number, launch.BindingID, input.NoticeKey)).String()
+	id := legionkit.TaskLaunchNoticeID(write.RunReportTarget, number, launch.BindingID, input.NoticeKey)
 	receipt := report.TaskLaunchNoticeReceipt{
 		MessageID: id, Issue: write.Issue, Run: write.Run, Launch: uint64(number), Task: input.Task,
 		Session: launch.Session, TeamRun: launch.TeamRun, BindingID: launch.BindingID, NoticeKey: input.NoticeKey,
@@ -106,6 +110,9 @@ func (s *Server) acceptTaskLaunchNotice(write *runReportWrite) (any, error) {
 	if err := legionkit.RequireCurrentDesignNoticeLaunch(ctx, write.tx, write.RunReportTarget, number, launch); err != nil {
 		return nil, err
 	}
+	if err := legionkit.RequireTaskLaunchNoticePredecessor(ctx, write.tx, s.Deps.Envoy, write.RunReportTarget, number, launch.BindingID, launch.Session, input.NoticeKey); err != nil {
+		return nil, err
+	}
 	notice := legionkit.TaskNoticeMessage{Session: launch.Session, Body: body}
 	events, intents, err := legionkit.AppendTaskLaunchNotice(ctx, write.tx, s.Deps.Events, write.Issue, notice, id, write.writer.Actor, input.NoticeKey)
 	if err != nil {
@@ -129,12 +136,12 @@ type launchNoticeDelivery struct {
 
 func (s *Server) readOrRetryTaskLaunchNotice(write *runReportWrite, number int64, launch workflowstore.TaskLaunchExecution,
 	receipt report.TaskLaunchNoticeReceipt, stored launchNoticeDelivery) (report.TaskLaunchNoticeReceipt, error) {
-	if receipt.DeliveryState != report.TaskNoticeFailed || stored.deleted ||
-		(stored.state != model.IntentFailed && stored.state != model.IntentRefused) {
+	failed := receipt.DeliveryState == report.TaskNoticeFailed && (stored.state == model.IntentFailed || stored.state == model.IntentRefused)
+	if stored.deleted || (!failed && receipt.DeliveryState != report.TaskNoticePending) {
 		return receipt, nil
 	}
 	ctx := write.request.Context()
-	retryBy, _, err := legionkit.TaskLaunchNoticeRetryHistory(ctx, write.tx, receipt.MessageID, stored.target, receipt.NoticeKey)
+	retryBy, tried, err := legionkit.TaskLaunchNoticeRetryHistory(ctx, write.tx, receipt.MessageID, stored.target, receipt.NoticeKey)
 	if err != nil {
 		return receipt, err
 	}
@@ -143,14 +150,29 @@ func (s *Server) readOrRetryTaskLaunchNotice(write *runReportWrite, number int64
 		return receipt, err
 	}
 	if !now.Before(retryBy) {
-		receipt.RetryWindowEnded = true
+		if tried {
+			return s.recoverTaskLaunchNotice(write, receipt, stored, true), nil
+		}
+		receipt.RetryWindowEnded = failed
 		return receipt, nil
 	}
-	if write.request.Method != http.MethodPost {
+	if !failed || (write.request.Method != http.MethodPost && !tried) {
 		return receipt, nil
 	}
 	if err := legionkit.RequireCurrentDesignNoticeLaunch(ctx, write.tx, write.RunReportTarget, number, launch); err != nil {
 		if errors.Is(err, core.ErrReportStale) || errors.Is(err, legionkit.ErrReportMissing) {
+			if tried {
+				return s.recoverTaskLaunchNotice(write, receipt, stored, false), nil
+			}
+			return receipt, nil
+		}
+		return receipt, err
+	}
+	if write.request.Method != http.MethodPost {
+		return receipt, nil
+	}
+	if err := legionkit.RequireTaskLaunchNoticePredecessor(ctx, write.tx, s.Deps.Envoy, write.RunReportTarget, number, receipt.BindingID, receipt.Session, receipt.NoticeKey); err != nil {
+		if errors.Is(err, core.ErrReportStale) {
 			return receipt, nil
 		}
 		return receipt, err
@@ -171,4 +193,26 @@ func (s *Server) readOrRetryTaskLaunchNotice(write *runReportWrite, number int64
 	}
 	receipt.DeliveryState, receipt.EnvelopeID, receipt.DeliveryError = report.TaskNoticePending, "", ""
 	return receipt, nil
+}
+
+func (s *Server) recoverTaskLaunchNotice(write *runReportWrite, receipt report.TaskLaunchNoticeReceipt,
+	stored launchNoticeDelivery, expired bool) report.TaskLaunchNoticeReceipt {
+	envelope, err := legionkit.ReadTaskLaunchNoticeReceipt(write.request.Context(), write.tx, s.Deps.Envoy, stored.eventID,
+		receipt.Issue, receipt.Session, receipt.NoticeKey, stored.body, nil)
+	switch {
+	case err == nil && envelope != "":
+		receipt.DeliveryState, receipt.EnvelopeID, receipt.DeliveryError = report.TaskNoticeSent, envelope, ""
+	case errors.Is(err, dispatchenvoy.ErrNotFound) && (!expired || receipt.DeliveryState == report.TaskNoticeFailed):
+		if expired {
+			receipt.RetryWindowEnded, receipt.PreviousDeliveryUncertain = true, true
+			receipt.DeliveryError = legionkit.TaskLaunchNoticeReceiptAgedOut
+		}
+	default:
+		receipt.DeliveryState, receipt.EnvelopeID = report.TaskNoticePending, ""
+		receipt.DeliveryError = "the listener has not confirmed whether the earlier send reached the worker"
+		if expired {
+			receipt.DeliveryError = legionkit.TaskLaunchNoticeReplayExpired
+		}
+	}
+	return receipt
 }

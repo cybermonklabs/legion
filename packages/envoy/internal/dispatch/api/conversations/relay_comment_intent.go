@@ -196,10 +196,20 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	}
 	var approvalRetryBy time.Time
 	var approvalTried bool
-	if intent.Attempt > 1 && legionkit.IsTaskLaunchNotice(c.Comment) {
+	var approvalRetired bool
+	if legionkit.IsTaskLaunchNotice(c.Comment) {
 		approvalRetryBy, approvalTried, err = legionkit.TaskLaunchNoticeRetryHistory(ctx, tx, intent.PostID, intent.Target, intent.DedupeID)
 		if err != nil {
 			return relayAttemptState{}, err
+		}
+		binding, valid := legionkit.DesignNoticeBinding(intent.DedupeID)
+		if !approvalTried && valid && c.Comment.IssueKey != nil {
+			if err := tx.QueryRow(ctx, `select exists (select from workflow_run_launches
+				where issue_key = $1 and binding_id = $2::uuid and kind = 'task' and session = $3
+				  and (retired or ended_at is not null or scope_end is not null))`,
+				*c.Comment.IssueKey, binding, intent.Addressee).Scan(&approvalRetired); err != nil {
+				return relayAttemptState{}, err
+			}
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -222,6 +232,8 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		state.refuseReason = undeliverableMentionGone
 	case documentGone:
 		state.refuseReason = undeliverableDocumentGone
+	case approvalRetired:
+		state.refuseReason = errStaleLaunchNotice.Error()
 	case deliveredLater:
 		state.refuseReason = mentionSupersededText(c.Comment, untried)
 		c.superseded = true
@@ -452,7 +464,7 @@ func (c *CommentRelay) lockLaunchNotice(ctx context.Context, target ResolvedMent
 		return nil, ctx.Err()
 	}
 	tx, err := c.S.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return legionkit.RequireCurrentDesignNoticeBinding(c.S.Deps.WorkflowContext(ctx), tx, *c.Comment.IssueKey, c.Intent.DedupeID, session)
+		return legionkit.RequireCurrentDesignNoticeBinding(c.S.Deps.WorkflowContext(ctx), tx, c.S.Deps.Envoy, *c.Comment.IssueKey, c.Intent.DedupeID, session)
 	})
 	if err != nil {
 		<-approvalNoticeSendSlot
@@ -474,29 +486,17 @@ func (c *CommentRelay) lockLaunchNotice(ctx context.Context, target ResolvedMent
 	return release, nil
 }
 
-type taskNoticeReceiptReader interface {
-	ReadTaskNoticeReceipt(context.Context, dispatchenvoy.SendInput) (string, error)
-}
-
 func (c *CommentRelay) retiredApprovalNotice(ctx context.Context, tried bool, sendBy time.Time) (RelaySettle, error) {
 	refused := RelaySettle{
 		claim: c.renewed, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
 		failure: new(errStaleLaunchNotice.Error()), updateAttempt: true,
 		answered: &listenerAnswered{sessionID: &c.Intent.Addressee},
 	}
-	if !tried {
+	if !tried || c.Comment.IssueKey == nil {
 		return refused, nil
 	}
-	reader, ok := c.S.Deps.Envoy.(taskNoticeReceiptReader)
-	if !ok {
-		return RelaySettle{}, dispatchenvoy.ErrUnavailable
-	}
-	body, _ := model.EventBody(c.send.body)
-	envelopeID, err := reader.ReadTaskNoticeReceipt(ctx, dispatchenvoy.SendInput{
-		TargetSession: c.Intent.Addressee, Project: c.send.project, Message: body,
-		IdempotencyKey: c.Intent.DedupeID,
-		LimitPassed:    func() bool { return !time.Now().Before(sendBy) },
-	})
+	envelopeID, err := legionkit.ReadTaskLaunchNoticeReceipt(ctx, c.S.Deps.Store.Pool, c.S.Deps.Envoy, c.Intent.EventID,
+		*c.Comment.IssueKey, c.Intent.Addressee, c.Intent.DedupeID, c.Comment.Body, func() bool { return !time.Now().Before(sendBy) })
 	if errors.Is(err, dispatchenvoy.ErrNotFound) {
 		return refused, nil
 	}

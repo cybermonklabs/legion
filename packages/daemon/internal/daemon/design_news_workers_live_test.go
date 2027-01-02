@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -46,15 +47,31 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+type workerNewsFault int
+
+const (
+	workerNewsNoFault workerNewsFault = iota
+	workerNewsMissedNotice
+	workerNewsLostReply
+)
+
 func TestATaskWorkerIsToldANewApprovalLive(t *testing.T) {
-	taskWorkerApprovalNewsLive(t, false)
+	taskWorkerApprovalNewsLive(t, false, workerNewsNoFault)
 }
 
 func TestATaskWorkerIsToldANewApprovalByCommandLive(t *testing.T) {
-	taskWorkerApprovalNewsLive(t, true)
+	taskWorkerApprovalNewsLive(t, true, workerNewsNoFault)
 }
 
-func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
+func TestATaskWorkerCatchesUpAfterAMissedNoticeLive(t *testing.T) {
+	taskWorkerApprovalNewsLive(t, true, workerNewsMissedNotice)
+}
+
+func TestATaskWorkerCatchesUpAfterALostNoticeReplyLive(t *testing.T) {
+	taskWorkerApprovalNewsLive(t, true, workerNewsLostReply)
+}
+
+func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool, fault workerNewsFault) {
 	t.Helper()
 	fixtureenv.Live(t)
 	proof := newLiveProof(t, "scripts/e2e/task-worker-news.sh")
@@ -93,6 +110,10 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 	var earlyListenerLookup atomic.Bool
 	var recoveredListener atomic.Pointer[listenerwire.SendResponse]
 	var oldListenerLookups atomic.Int32
+	var recoveryArmed, pastRetryWindow atomic.Bool
+	var listenerRepostsAfterExpiry atomic.Int32
+	var recoveryKey atomic.Pointer[string]
+	var lostPublication, recoveredPublication atomic.Pointer[listenerwire.SendResponse]
 	var oldListener atomic.Bool
 	oldListener.Store(!byCommand)
 	listenerPublished := make(chan listenerwire.SendResponse, 1)
@@ -113,6 +134,17 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 			var sent listenerwire.SendResponse
 			if err := json.Unmarshal(body, &sent); err != nil {
 				return err
+			}
+			if worker, key := implementerSession.Load(), recoveryKey.Load(); worker != nil && key != nil &&
+				sent.Recipient == *worker && sent.DedupeKey == "agent."+*worker+"."+*key {
+				switch resp.Request.Method {
+				case http.MethodPost:
+					if fault == workerNewsLostReply && lostPublication.CompareAndSwap(nil, &sent) {
+						panic(http.ErrAbortHandler)
+					}
+				case http.MethodPut:
+					recoveredPublication.CompareAndSwap(nil, &sent)
+				}
 			}
 			if planner := plannerSession.Load(); planner == nil || sent.Recipient != *planner {
 				return nil
@@ -152,6 +184,16 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 				if planner != nil && send.TargetSession == *planner && strings.HasPrefix(send.IdempotencyKey, "design-news:") {
 					if plannerPosts.Add(1) == 1 {
 						originalListenerKey.Store(&send.IdempotencyKey)
+					}
+				}
+				if worker := implementerSession.Load(); fault == workerNewsLostReply && recoveryArmed.Load() &&
+					worker != nil && send.TargetSession == *worker && strings.HasPrefix(send.IdempotencyKey, "design-news:") {
+					first := recoveryKey.CompareAndSwap(nil, &send.IdempotencyKey)
+					if !first && send.IdempotencyKey == *recoveryKey.Load() {
+						if pastRetryWindow.Load() {
+							listenerRepostsAfterExpiry.Add(1)
+						}
+						panic(http.ErrAbortHandler)
 					}
 				}
 			case http.MethodPut:
@@ -206,6 +248,8 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 	omitStart := os.Getenv("TASK_WORKER_NEWS_OMIT_STARTING_APPROVAL") == "1"
 	var mayTakeTask atomic.Bool
 	var lostDispatch atomic.Pointer[report.TaskLaunchNoticeReceipt]
+	var failedReceipt atomic.Pointer[report.TaskLaunchNoticeReceipt]
+	var recoveryPosts atomic.Int32
 	proxy := httputil.NewSingleHostReverseProxy(origin)
 	proxy.ModifyResponse = func(resp *http.Response) error {
 		if resp.StatusCode != http.StatusOK || !strings.HasSuffix(resp.Request.URL.Path, "/notices") {
@@ -225,12 +269,18 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 		case http.MethodPost:
 			admissions.LoadOrStore(receipt.MessageID, receipt)
 			implementer := implementerSession.Load()
+			if fault == workerNewsMissedNotice && recoveryArmed.Load() && implementer != nil && receipt.Session == *implementer {
+				recoveryKey.CompareAndSwap(nil, &receipt.NoticeKey)
+			}
 			if implementer != nil && receipt.Session == *implementer && lostDispatch.CompareAndSwap(nil, &receipt) {
 				panic(http.ErrAbortHandler)
 			}
 		case http.MethodPut:
 			if receipt.DeliveryState == report.TaskNoticeSent {
 				sentReceipts.Store(receipt.Session, receipt)
+			}
+			if key := recoveryKey.Load(); key != nil && receipt.NoticeKey == *key && receipt.DeliveryState == report.TaskNoticeFailed {
+				failedReceipt.CompareAndSwap(nil, &receipt)
 			}
 		}
 		return nil
@@ -240,6 +290,11 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 			strings.Contains(req.URL.Path, "/tasks/") && strings.HasSuffix(req.URL.Path, "/take") {
 			http.Error(w, "the fixture has not recorded the starting approval", http.StatusServiceUnavailable)
 			return
+		}
+		if worker := implementerSession.Load(); recoveryArmed.Load() && worker != nil &&
+			req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/notices") &&
+			req.Header.Get("X-Dispatch-Task-Session") == *worker {
+			recoveryPosts.Add(1)
 		}
 		proxy.ServeHTTP(w, req)
 	}))
@@ -739,16 +794,19 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 	}
 	r.d.stop()
 	approve(4)
-	rebindHeldPorts(t, &r.cfg)
-	boot()
-	if byCommand {
-		testwait.Eventually(t, "the same live implementer to reconnect after daemon restart", func() bool {
-			state, connected := commands.launchers.State(implementer.Claim, implementer.ProcessLocator.LauncherID())
-			return connected && state.Child != nil && state.Child.Generation == implementer.ProcessGeneration &&
-				state.Child.Agent != nil && state.Child.Agent.Session == implementer.Session && alive(state.Child.PID)
-		})
+	restart := func() {
+		rebindHeldPorts(t, &r.cfg)
+		boot()
+		if byCommand {
+			testwait.Eventually(t, "the same live implementer to reconnect after daemon restart", func() bool {
+				state, connected := commands.launchers.State(implementer.Claim, implementer.ProcessLocator.LauncherID())
+				return connected && state.Child != nil && state.Child.Generation == implementer.ProcessGeneration &&
+					state.Child.Agent != nil && state.Child.Agent.Session == implementer.Session && alive(state.Child.PID)
+			})
+		}
 	}
-	check(noImplementerPrompt, implementer, 4, 2, implementerReady, implementerNotice.EnvelopeID)
+	restart()
+	afterRestart := check(noImplementerPrompt, implementer, 4, 2, implementerReady, implementerNotice.EnvelopeID)
 	plannerNotices := readMessages(planner, "design-news:")
 	if len(plannerNotices) != 1 || plannerNotices[0].EventID != first.EventID || plannerPosts.Load() != 1 {
 		t.Fatalf("retired planner had %d approval POSTs and %d envelopes, want one POST and only the original envelope %s",
@@ -765,6 +823,177 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 		where c.issue_key = $1 and i.post_kind = 'comment' and i.target = $2 and i.dedupe_id like 'design-news:%'`, planner.Issue, "session:"+planner.Session).Scan(&plannerIntents); err != nil || plannerIntents != 1 {
 		t.Fatalf("retired planner has %d recorded approval intents, want only the first one: %v", plannerIntents, err)
 	}
+	if fault == workerNewsNoFault {
+		return
+	}
+
+	ctx := t.Context()
+	credit := func() int {
+		t.Helper()
+		var version int
+		err := r.st.Pool().QueryRow(ctx, `select (design_versions->>$1)::int from task_agent_launches
+			where issue = $2 and task_key = $3 and attempt = $4 and launch = $5 and team_run = $6 and binding_id = $7
+			  and session = $8 and ended_at is null and execution_ended_at is null and scope_end is null`,
+			"spec:"+issue.Primary, implementer.Issue, implementer.Task, implementer.Attempt, implementer.Launch,
+			implementer.TeamRun, implementer.BindingID, implementer.Session).Scan(&version)
+		if err != nil {
+			t.Fatalf("read design credit on the same active implementer launch: %v", err)
+		}
+		return version
+	}
+	awaitCredit := func(version int) {
+		t.Helper()
+		testwait.WithinPolling(t, time.Minute, testwait.Poll, fmt.Sprintf("the same active binding to record design version %d", version),
+			func() bool { return credit() == version })
+	}
+	type noticeAttempt struct {
+		id, intent, state, envelope string
+		attempt                     int
+		tried, failedTry            bool
+	}
+	original := func(key string) noticeAttempt {
+		t.Helper()
+		var attempt noticeAttempt
+		err := db.QueryRow(ctx, `select i.post_id::text, i.attempt, i.state, d.state, coalesce(d.envelope_id, ''),
+				i.first_tried_at is not null, coalesce(i.last_error, '') <> ''
+			from delivery_intents i join comment_deliveries d on d.comment_id = i.post_id and d.attempt = i.attempt and d.target = i.target
+			where i.post_kind = 'comment' and i.target = $1 and i.dedupe_id = $2
+			order by i.attempt desc limit 1`, "session:"+implementer.Session, key).Scan(&attempt.id, &attempt.attempt,
+			&attempt.intent, &attempt.state, &attempt.envelope, &attempt.tried, &attempt.failedTry)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatalf("read the original approval intent and delivery: %v", err)
+		}
+		return attempt
+	}
+	awaitCredit(4)
+	prefix := "design-news:" + implementer.BindingID + ":"
+	missed := fault == workerNewsMissedNotice
+	if missed {
+		if _, err := db.Exec(ctx, `create function hold_original_worker_notice() returns trigger language plpgsql as $hold$
+			begin
+				new.next_attempt_at := now() + interval '1 day';
+				return new;
+			end; $hold$`); err != nil {
+			t.Fatalf("define the fixture's hold before the first listener send: %v", err)
+		}
+		var hold string
+		if err := db.QueryRow(ctx, `select format($trigger$
+			create trigger hold_original_worker_notice before insert on delivery_intents for each row
+			when (new.post_kind = 'comment' and new.target = %L and new.dedupe_id like %L and new.dedupe_id not like %L)
+			execute function hold_original_worker_notice()$trigger$, $1::text, $2::text, $3::text)`,
+			"session:"+implementer.Session, prefix+"%", prefix+"after:%").Scan(&hold); err != nil {
+			t.Fatalf("scope the first listener send hold to the exact worker: %v", err)
+		}
+		if _, err := db.Exec(ctx, hold); err != nil {
+			t.Fatalf("hold the exact worker's original notice before the first listener send: %v", err)
+		}
+	}
+	recoveryArmed.Store(true)
+	approve(5)
+	testwait.WithinPolling(t, time.Minute, testwait.Poll, "Dispatch to record the original approval intent", func() bool {
+		key := recoveryKey.Load()
+		if key == nil {
+			return false
+		}
+		attempt := original(*key)
+		return attempt.id != "" && (missed || attempt.failedTry)
+	})
+	r.d.stop()
+	noticeKey := *recoveryKey.Load()
+	a := original(noticeKey)
+	if !strings.HasPrefix(noticeKey, prefix) || a.attempt != 1 || a.intent != "pending" || a.state != report.TaskNoticePending ||
+		a.envelope != "" || a.tried == missed || credit() != 4 || recoveredPublication.Load() != nil {
+		t.Fatalf("the original notice %s must keep one pending attempt and version 4 credit on %s, with first send made = %t: %+v",
+			noticeKey, implementer.BindingID, !missed, a)
+	}
+	noImplementerPrompt()
+	before := readMessages(implementer, "design-news:")
+	baseline := afterRestart.EnvelopeID
+	const ageHours = 73
+	tag, err := db.Exec(ctx, `update delivery_intents
+		set created_at = now() - make_interval(hours => $4),
+		    first_tried_at = case when first_tried_at is not null then now() - make_interval(hours => $4) end,
+		    next_attempt_at = now()
+		where post_kind = 'comment' and post_id = $1 and target = $2 and dedupe_id = $3 and attempt = 1 and state = 'pending'
+		  and (first_tried_at is null) = $5`,
+		a.id, "session:"+implementer.Session, noticeKey, ageHours, missed)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("age the original approval delivery intent by %d hours: %v, %v", ageHours, tag, err)
+	}
+	pastRetryWindow.Store(true)
+	if missed {
+		if len(before) != 2 || before[1].EventID != baseline {
+			t.Fatalf("the untried notice must leave only the worker's two prior approvals: %+v", before)
+		}
+		testwait.WithinPolling(t, time.Minute, testwait.Poll, "Dispatch relay to settle the expired approval as failed", func() bool {
+			old := original(noticeKey)
+			return old.attempt == 1 && old.intent == "failed" && old.state == report.TaskNoticeFailed && !old.tried
+		})
+		if version := credit(); version != 4 {
+			t.Fatalf("the expired attempt credited the original worker with version %d, want 4", version)
+		}
+		restart()
+		catchUp := check(noImplementerPrompt, implementer, 5, 3, implementerReady, baseline)
+		failed := failedReceipt.Load()
+		admitted, observed := admissions.Load(a.id)
+		if failed == nil || !observed {
+			t.Fatalf("Dispatch did not return the original expired notice %s in a receipt read", a.id)
+		}
+		want := admitted.(report.TaskLaunchNoticeReceipt)
+		want.DeliveryState, want.RetryWindowEnded, want.DeliveryError = report.TaskNoticeFailed, true, failed.DeliveryError
+		if *failed != want || failed.DeliveryError == "" || failed.NoticeKey != noticeKey {
+			t.Fatalf("original expired receipt = %+v, want %+v with a delivery error", failed, want)
+		}
+		old := original(noticeKey)
+		if catchUp.MessageID == a.id || !strings.HasPrefix(catchUp.NoticeKey, prefix+"after:"+a.id+":") ||
+			old.attempt != 1 || old.intent != "failed" || old.state != report.TaskNoticeFailed || old.tried || old.envelope != "" ||
+			recoveryPosts.Load() != 2 {
+			t.Fatalf("catch-up = %+v, original delivery = %+v, approval POSTs = %d, want the original and catch-up only", catchUp, old, recoveryPosts.Load())
+		}
+		body, err := os.ReadFile(newsChannelReceipt(channelDirs[implementer.Session], catchUp.EnvelopeID))
+		if err != nil || !strings.Contains(string(body), "version 5, since version 4,") {
+			t.Fatalf("the catch-up inbox must explain the change since the worker's credited version 4: %s (%v)", body, err)
+		}
+		awaitCredit(5)
+		t.Logf("expired notice %s kept its sole failed attempt, and catch-up %s credited version 5 on the same binding", a.id, catchUp.EnvelopeID)
+		return
+	}
+
+	firstPublication := lostPublication.Load()
+	if firstPublication == nil || firstPublication.EventID == "" || firstPublication.Duplicate ||
+		firstPublication.State != listenerwire.SendConnected || len(before) != 3 || before[2].EventID != firstPublication.EventID {
+		t.Fatalf("lost listener reply = %+v, stored approvals = %+v, want one newly stored approval for the live implementer", firstPublication, before)
+	}
+	testwait.WithinPolling(t, time.Minute, testwait.Poll, "Dispatch to settle the expired attempt using the stored listener receipt", func() bool {
+		old := original(noticeKey)
+		if old.state == report.TaskNoticeFailed {
+			t.Fatalf("Dispatch failed the original attempt with listener envelope %s still stored: %+v", firstPublication.EventID, old)
+		}
+		return old.attempt == 1 && old.intent == "sent" && old.state == report.TaskNoticeSent && old.envelope == firstPublication.EventID
+	})
+	if version := credit(); version != 4 {
+		t.Fatalf("the stopped daemon credited the original worker with version %d, want 4 before restart", version)
+	}
+	restart()
+	recovered := check(noImplementerPrompt, implementer, 5, 3, implementerReady, baseline)
+	lookup := recoveredPublication.Load()
+	old := original(noticeKey)
+	if lookup == nil || !lookup.Duplicate || lookup.EventID != firstPublication.EventID || lookup.Recipient != implementer.Session ||
+		lookup.DedupeKey != firstPublication.DedupeKey || recovered.MessageID != a.id || recovered.NoticeKey != noticeKey ||
+		recovered.EnvelopeID != firstPublication.EventID || old.attempt != 1 || old.envelope != firstPublication.EventID ||
+		failedReceipt.Load() != nil || recoveryPosts.Load() != 1 || listenerRepostsAfterExpiry.Load() != 0 {
+		t.Fatalf("original listener reply = %+v, lookup after expiry = %+v, Dispatch receipt = %+v, original delivery = %+v, failed receipt = %+v, approval POSTs = %d, listener POST retries after expiry = %d",
+			firstPublication, lookup, recovered, old, failedReceipt.Load(), recoveryPosts.Load(), listenerRepostsAfterExpiry.Load())
+	}
+	awaitCredit(5)
+	approve(6)
+	later := check(noImplementerPrompt, implementer, 6, 4, implementerReady, recovered.EnvelopeID)
+	awaitCredit(6)
+	if posts, resends := recoveryPosts.Load(), listenerRepostsAfterExpiry.Load(); posts != 2 || resends != 0 {
+		t.Fatalf("approval POSTs = %d, original listener POST retries after expiry = %d, want only the original version 5 and the later version 6", posts, resends)
+	}
+	t.Logf("Dispatch read the real listener receipt %s after the retry window for notice %s. The daemon restarted and credited version 5, then version 6 through %s on the same binding.",
+		lookup.EventID, recovered.MessageID, later.EnvelopeID)
 }
 
 func receiveWorkerNews[T any](t *testing.T, what string, values <-chan T) T {

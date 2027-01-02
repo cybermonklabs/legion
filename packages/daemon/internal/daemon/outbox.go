@@ -709,7 +709,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 			}
 		}
 		finish := r.records.FinishOutbox
-		if finished != nil && (finished.settleTaskNotice != nil || finished.keepTaskNotice != nil) {
+		if finished != nil && (finished.settleTaskNotice != nil || finished.keepTaskNotice != nil || finished.phaseOpening != nil) {
 			finish = r.records.FinishLeasedOutbox
 		}
 		if err := finish(ctx, tx, row.ID, row.LeaseToken); err != nil {
@@ -723,6 +723,17 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 			}
 			if finished.settleTaskNotice != nil {
 				if err := finished.settleTaskNotice(ctx, tx); err != nil {
+					return err
+				}
+			}
+			if opening := finished.phaseOpening; opening != nil {
+				now := r.now().UTC()
+				if opening.credit != "" {
+					if err := store.TellDesignNews(ctx, tx, fmt.Sprintf("outbox row %d", row.ID), []byte(opening.credit), now); err != nil {
+						return err
+					}
+				}
+				if err := record.QueueDesignNews(ctx, r.records, tx, opening.tree, now); err != nil {
 					return err
 				}
 			}
@@ -1619,6 +1630,7 @@ type finishedWith struct {
 	successor        record.OutboxRow
 	settleTaskNotice func(context.Context, pgx.Tx) error
 	keepTaskNotice   func(context.Context, pgx.Tx) (bool, error)
+	phaseOpening     *phaseOpeningFinish
 	closeHeld        bool
 	recheckClose     bool
 	stopped          claim.Token
@@ -1702,6 +1714,9 @@ func (f *finishedWith) Error() string {
 	}
 	if f.settleTaskNotice != nil || f.keepTaskNotice != nil {
 		return "the task CI notice is ready to settle"
+	}
+	if f.phaseOpening != nil {
+		return "the phase opening is ready to settle"
 	}
 	if f.recheckClose {
 		return "the close row's run is done, and its issue needs a new read"
@@ -5796,6 +5811,29 @@ func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue re
 	byCommand := found && machine.TakesTasksByCommand() ||
 		!found && r.claimByCommand(supervise.Claim{Token: token, Role: payload.Role})
 	if payload.News {
+		if payload.Role != claim.RoleArchitect {
+			var byTask bool
+			var recorded map[claim.Token]*record.RoleClaim
+			err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) (err error) {
+				byTask, err = taskApprovalOwnsPhaseNews(ctx, tx, issue.Key, token)
+				if err != nil || !byTask {
+					return err
+				}
+				recorded, err = r.records.RoleClaims(ctx, tx, []claim.Token{token})
+				return err
+			})
+			if err != nil {
+				return startNews{}, false, err
+			}
+			if byTask {
+				message, err := r.phaseOpeningMessage(row.Issue, payload, token, recorded[token])
+				if err != nil {
+					return startNews{}, false, err
+				}
+				message.CreatedAt = row.CreatedAt
+				return startNews{}, true, &finishedWith{successor: message}
+			}
+		}
 		entry, _, err := r.startEntry(ctx, issue, payload.Role, token)
 		if err != nil {
 			return startNews{}, false, err
