@@ -213,35 +213,30 @@ func CurrentItemBlockText(ctx context.Context, q store.Queryer, kind ItemKind, n
 		return current, nil
 	}
 	var position int
-	var sums []string
-	var excerpt, body string
+	var sum, excerpt, body string
 	err = q.QueryRow(ctx, `
-		select b.position, `+messageBlockSumsSQL+`, b.excerpt, m.body
+		select b.position, b.text_sha256, b.excerpt, m.body
 		from message_blocks b join messages m on m.id = b.message_id
-		where b.node_id = $1 and b.position is not null`, nodeID).Scan(&position, &sums, &excerpt, &body)
+		where b.node_id = $1 and b.position is not null`, nodeID).Scan(&position, &sum, &excerpt, &body)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
 	if err != nil {
 		return "", fmt.Errorf("read the text of message block %s: %w", nodeID, err)
 	}
-	return messageBlockText(body, messageBlockSpans(body, sums), position, excerpt), nil
+	return messageBlockText(itemblocks.Split(body), position, sum, excerpt), nil
 }
 
-const messageBlockSumsSQL = `(
-	select array_agg(held.text_sha256 order by held.position) from message_blocks held
-	where held.message_id = b.message_id and held.position is not null)`
-
-func messageBlockSpans(body string, sums []string) []itemblocks.Span {
-	spans, _ := itemblocks.Place(body, sums)
-	return spans
-}
-
-func messageBlockText(body string, spans []itemblocks.Span, position int, excerpt string) string {
-	if position >= len(spans) {
-		return excerpt
+func messageBlockText(blocks []itemblocks.Block, position int, sum, excerpt string) string {
+	if position >= 0 && position < len(blocks) && blocks[position].Hash == sum {
+		return blocks[position].Text
 	}
-	return body[spans[position].From:spans[position].To]
+	for _, block := range blocks {
+		if block.Hash == sum {
+			return block.Text
+		}
+	}
+	return excerpt
 }
 
 func itemBlockParent(issueKey *string, project, slug, nodeID string, named model.NamedDocument) *model.NodeParent {

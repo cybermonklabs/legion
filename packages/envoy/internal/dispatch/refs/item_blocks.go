@@ -207,11 +207,9 @@ type CarriedEdit struct {
 //
 // Revisions: a comment's revision counts its indexed revisions, 1 the first indexing. A call bumps
 // it by one when it is the first indexing, when body differs byte for byte from the body last
-// indexed (body_sha256), or when the index does not hold the blocks of that body; a call that finds
-// none of those writes no block and no text row and keeps the revision. A message has no revisions.
-//
-// A body that was last indexed keeps the blocks that the index holds of it, also where
-// itemblocks.Split divides it otherwise now, so a link to one of them goes on leading there.
+// indexed (body_sha256), or when the blocks changed (a parser that reads the same body otherwise);
+// a call that finds none of those writes no block and no text row and keeps the revision. A
+// message has no revisions.
 //
 // Every call reconciles the item's block mentions from located (text.ExtractAt(body, …)): each
 // mention to the block whose [From, To) holds its offset, one row per (block, target), so a
@@ -238,7 +236,7 @@ func IndexItem(
 	if err != nil {
 		return nil, err
 	}
-	indexing, err := planItemBlocks(index, kind, itemID, at, itemBodySource(index, kind, body, origins, located, carried))
+	indexing, err := planItemBlocks(index, kind, itemID, at, itemBodySource(kind, body, origins, located, carried))
 	if err != nil {
 		return nil, err
 	}
@@ -269,14 +267,13 @@ type itemBlockSource struct {
 }
 
 // itemBodySource is the reading of an item's blocks that a body makes, which IndexItem writes and
-// PlanItemIndex plans: the blocks of body (ItemIndex.blocksOf), the sum its state row records, the ids the
+// PlanItemIndex plans: the blocks body splits into, the sum its state row records, the ids the
 // carried spans or the text give them, and the links the mentions of located write. A comment's
 // and a message's blocks record no maker of their own, so the source names none.
-func itemBodySource(index ItemIndex, kind ItemKind, body string, origins text.Origins, located []text.Located, carried *CarriedEdit) itemBlockSource {
-	bodySum := itemblocks.BodySHA256(body)
+func itemBodySource(kind ItemKind, body string, origins text.Origins, located []text.Located, carried *CarriedEdit) itemBlockSource {
 	return itemBlockSource{
-		blocks:  index.blocksOf(body, bodySum),
-		bodySum: bodySum,
+		blocks:  itemblocks.Split(body),
+		bodySum: itemblocks.BodySHA256(body),
 		origins: origins,
 		ids: func(stored []itemblocks.Stored, next []itemblocks.Block, revision, counter int) ([]string, int, error) {
 			if carried != nil && kind == ItemComment && carried.BaseRevision == revision {
@@ -554,7 +551,7 @@ func PlanItemIndex(
 	located []text.Located,
 	carried *CarriedEdit,
 ) (ItemIndexing, error) {
-	return planItemBlocks(index, kind, itemID, at, itemBodySource(index, kind, body, origins, located, carried))
+	return planItemBlocks(index, kind, itemID, at, itemBodySource(kind, body, origins, located, carried))
 }
 
 // NewItemPlan is the index of a body planned for an item that does not exist yet, so carries no
@@ -584,7 +581,7 @@ func NeverIndexed() ItemIndex {
 // plan does none.
 func PlanNewItemIndex(kind ItemKind, body string, origins text.Origins, located []text.Located) (NewItemPlan, error) {
 	fresh := NeverIndexed()
-	indexing, err := planItemBlocks(fresh, kind, "", time.Time{}, itemBodySource(fresh, kind, body, origins, located, nil))
+	indexing, err := planItemBlocks(fresh, kind, "", time.Time{}, itemBodySource(kind, body, origins, located, nil))
 	if err != nil {
 		return NewItemPlan{}, err
 	}
@@ -1291,7 +1288,8 @@ func (i ItemIndexing) queueBlocks(b *store.WriteBatch) {
 			// as its made_at and its changed_at: the moment the message was sent, or the edit
 			// that added it (PATCH /api/v1/messages/{id} or PATCH /api/v2/messages/{id}, indexed at
 			// edited_at). A block an edit rewrote keeps the made_at it was written with and takes
-			// the edit as its changed_at. A message stored
+			// the edit as its changed_at;
+			// a reindex under another parser moves only those of new text. A message stored
 			// before blocks existed and edited before its first index was never indexed at the
 			// moment it was sent, so every block of that first index is made at the edit, the
 			// one time Dispatch holds for its text, where a comment's are made at none (null).
@@ -1621,13 +1619,6 @@ func itemWindowText(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTa
 		return nil, "", false, fmt.Errorf("read the text of %s %s for its windows: %w", kind, itemID, err)
 	}
 	return blocksAsStored(body, stored), title, true, nil
-}
-
-func (i ItemIndex) blocksOf(body, bodySum string) []itemblocks.Block {
-	if i.state.indexed && i.state.bodySHA256 == bodySum {
-		return blocksAsStored(body, i.stored)
-	}
-	return itemblocks.Split(body)
 }
 
 func blocksAsStored(body string, stored []itemblocks.Stored) []itemblocks.Block {

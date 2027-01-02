@@ -150,27 +150,26 @@ func scanBlockTexts(rows pgx.Rows, kind string, texts map[Target]string) error {
 
 func messageBlockTexts(ctx context.Context, q store.Queryer, kind string, nodes []string, texts map[Target]string) error {
 	rows, err := q.Query(ctx, `
-		select b.node_id, b.position, `+messageBlockSumsSQL+`, b.excerpt, m.id::text, m.body
+		select b.node_id, b.position, b.text_sha256, b.excerpt, m.id::text, m.body
 		from message_blocks b join messages m on m.id = b.message_id
 		where b.node_id = any($1) and b.position is not null and m.issue_key is not null`, nodes)
 	if err != nil {
 		return fmt.Errorf("read the texts of message blocks: %w", err)
 	}
 	defer rows.Close()
-	placed := map[string][]itemblocks.Span{}
+	split := map[string][]itemblocks.Block{}
 	for rows.Next() {
-		var nodeID, excerpt, messageID, body string
+		var nodeID, sum, excerpt, messageID, body string
 		var position int
-		var sums []string
-		if err := rows.Scan(&nodeID, &position, &sums, &excerpt, &messageID, &body); err != nil {
+		if err := rows.Scan(&nodeID, &position, &sum, &excerpt, &messageID, &body); err != nil {
 			return fmt.Errorf("read the texts of message blocks: %w", err)
 		}
-		spans, held := placed[messageID]
+		blocks, held := split[messageID]
 		if !held {
-			spans = messageBlockSpans(body, sums)
-			placed[messageID] = spans
+			blocks = itemblocks.Split(body)
+			split[messageID] = blocks
 		}
-		texts[Target{Kind: kind, ID: nodeID}] = messageBlockText(body, spans, position, excerpt)
+		texts[Target{Kind: kind, ID: nodeID}] = messageBlockText(blocks, position, sum, excerpt)
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the texts of message blocks: %w", err)
