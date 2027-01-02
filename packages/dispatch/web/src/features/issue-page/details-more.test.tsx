@@ -20,18 +20,18 @@ import type {
   IssueDetails,
   IssueSteps,
   LegionIssueResponse,
-  MessageDelivery,
   MessageRead,
   StepRecord,
   Subscriber,
   UserState,
 } from "@legion/contracts";
+import { RECEIPT_TIMEOUT_CAUSE } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { commentDeliveryFields, movedThreads } from "../../__tests__/comment-fixture";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
 import { enterPresses, ONCE } from "../../__tests__/held-enter";
@@ -44,6 +44,7 @@ import {
   snapshotFrame,
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { statesOf } from "../../__tests__/registry-states";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, type SubscriberList } from "../../api/client";
@@ -61,13 +62,9 @@ import { useKeymapScope } from "../../hooks/keymap";
 import { dialogOpen } from "../../hooks/useDialog";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { focusPageMain } from "../../lib/roving";
-import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
-import {
-  answeredWithErrorGuidance,
-  keptForRoleWait,
-  queuedWait,
-  safeRetryGuidance,
-} from "../conversation/delivery";
+import { momentOnPage } from "../agents/delivery-fixture";
+import { keptForRoleWait, queuedWait, retryGuidance } from "../conversation/delivery";
+import { runningAgent } from "../credentials/agent-fixture";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import { UNSUBSCRIBE_SENDING } from "../issue/unsubscribe-words";
 import {
@@ -136,6 +133,7 @@ beforeEach(() => {
   timelineReads = [
     spyOn(api, "listSteps").mockResolvedValue({ issue: KEY, tasks: [] }),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
+    stubKnownSessions(() => new Promise(() => undefined)),
   ];
 });
 afterEach(() => {
@@ -169,7 +167,6 @@ function readsHeld(): QueryClient {
   client.setQueryData(["agents"], []);
   client.setQueryData(["asks", KEY], []);
   client.setQueryData(["comments", KEY], [OWN_COMMENT]);
-  client.setQueryData(["issue-messages", KEY], []);
   client.setQueryData(["whoami"], { login: "alice" });
   client.setQueryData(issueStepsQuery(KEY).queryKey, { issue: KEY, tasks: [] });
   return client;
@@ -1731,9 +1728,9 @@ function drawCommentFacts(comment: Comment) {
           comment.id
         )
       ),
-    read: (next: Comment) =>
+    read: (...next: Comment[]) =>
       act(() => {
-        client.setQueryData(["comments", KEY], [next]);
+        client.setQueryData(["comments", KEY], next);
       }),
     unmount: view.unmount,
   };
@@ -1962,23 +1959,7 @@ function attempt(target: string, over: Partial<CommentDelivery>): CommentDeliver
   };
 }
 
-function messageAttempt(over: Partial<MessageDelivery>): MessageDelivery {
-  return {
-    ...messageDeliveryFields(),
-    attempt: 1,
-    created_at: new Date().toISOString(),
-    delivery: "btw",
-    envelope_id: null,
-    error: null,
-    message_id: "message-1",
-    reply_id: null,
-    session_id: "",
-    state: "sent",
-    ...over,
-  };
-}
-
-test("a delivery that could not reach its agent reads Not delivered with Retry, and a queued one names its wait", async () => {
+test("a delivery that could not reach its agent reads Not delivered with Retry, however old, and a queued one names its wait", async () => {
   const mentioned = bobsComment("comment-2", {
     deliveries: [
       attempt("session:planner", {
@@ -1998,47 +1979,13 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
     ],
   });
   const listComments = spyOn(api, "listComments").mockResolvedValue([mentioned]);
-  const thread: MessageRead = {
-    message: {
-      author: { id: "bob", kind: "user" },
-      body: "Bob's message.",
-      broadcast_id: null,
-      created_at: "2026-11-15T10:00:00Z",
-      deliveries: [
-        messageAttempt({
-          envelope_id: "envelope-1",
-          error: "the side turn failed",
-          state: "failed",
-        }),
-        messageAttempt({
-          attempt: 2,
-          error: "no live session reviewer-3",
-          session_id: "reviewer-3",
-          state: "failed",
-          stopped_at: "2026-12-28T10:02:42Z",
-        }),
-      ],
-      ...messageCorrectionFields(),
-      id: "message-1",
-      in_reply_to: null,
-      issue_key: KEY,
-      reply_block: null,
-      target: "role:legion-p-core-1-reviewer",
-    },
-    replies: [],
-  };
-  const listIssueMessages = spyOn(api, "listIssueMessages").mockResolvedValue([thread]);
   const createCommentDelivery = spyOn(api, "createCommentDelivery").mockImplementation(
     async (_id, target, delivery) => attempt(target ?? "", { attempt: 2, delivery })
-  );
-  const createMessageDelivery = spyOn(api, "createMessageDelivery").mockImplementation(
-    async (_id, delivery) => messageAttempt({ attempt: 3, delivery })
   );
   const known = stubKnownSessions();
   const client = readsHeld();
   client.setDefaultOptions({ queries: { retry: false, staleTime: 30_000 } });
   client.setQueryData(["comments", KEY], [mentioned], { updatedAt: Date.now() - 60_000 });
-  client.setQueryData(["issue-messages", KEY], [thread]);
   const drawn = (focused: FocusedNode) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
@@ -2070,12 +2017,12 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
       within(row).queryByRole("button", { name: CONTROL_LABELS.retry });
     expect(failed.textContent).toContain(DELIVERY_STATE_WORDS.failed);
     expect(failed.textContent).toContain(
-      `no live session planner. First tried at ${momentOnPage("2026-12-27T10:02:30Z")}. Dispatch gave up after 24 hours, at ${momentOnPage("2026-12-28T10:02:42Z")}. ${safeRetryGuidance("mention")}`
+      `no live session planner. First tried at ${momentOnPage("2026-12-27T10:02:30Z")}. Dispatch gave up after 24 hours, at ${momentOnPage("2026-12-28T10:02:42Z")}. ${retryGuidance}`
     );
     expect(failed.textContent).not.toContain(DELIVERY_STATE_WORDS.sent);
     expect(retryOf(failed)).not.toBeNull();
     expect(old.textContent).toContain(DELIVERY_STATE_WORDS.failed);
-    expect(retryOf(old)).toBeNull();
+    expect(retryOf(old)).not.toBeNull();
     expect(overtaken.textContent).toEndWith("no live session merger");
     const reviewer = queued.querySelector('[data-agent-name="reviewer"]')?.textContent;
     expect(queued.textContent).toContain(`Queued: ${reviewer} ${queuedWait}`);
@@ -2121,49 +2068,116 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
     expect(document.activeElement, "the focus fell to the page with the delivery's Retry").toBe(
       screen.getByRole("button", { name: CONTROL_LABELS.resolve })
     );
-
-    view.rerender(
-      drawn({
-        author: thread.message.author,
-        id: "message-1",
-        item: { id: "message-1", kind: "message" },
-        text: thread.message.body,
-        type: "message",
-      })
-    );
-    await waitFor(() =>
-      expect(
-        document.querySelector('[data-deliveries] [data-agent-name="reviewer-3"]')
-      ).not.toBeNull()
-    );
-    const [answered, refused] = [
-      ...document.querySelectorAll<HTMLElement>("[data-deliveries] > li"),
-    ];
-    if (answered === undefined || refused === undefined) {
-      throw new Error("the message's facts draw fewer than two deliveries");
-    }
-    expect(answered.textContent).toStartWith(`${CONTROL_LABELS.unnamed_recipient} · `);
-    expect(answered.textContent).not.toContain("role:");
-    expect(retryOf(answered)).toBeNull();
-    expect(answered.textContent).toContain(answeredWithErrorGuidance("card"));
-    expect(refused.textContent).toContain(
-      `no live session reviewer-3. Dispatch never tried to send it, and gave up at ${momentOnPage("2026-12-28T10:02:42Z")}.`
-    );
-    expect(refused.textContent).not.toContain(safeRetryGuidance("card"));
-
-    await userEvent.click(within(refused).getByRole("button", { name: CONTROL_LABELS.retry }));
-
-    await waitFor(() =>
-      expect(createMessageDelivery).toHaveBeenCalledWith("message-1", "btw", keyedAttempt)
-    );
-    expect(createMessageDelivery).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
     listComments.mockRestore();
-    listIssueMessages.mockRestore();
     createCommentDelivery.mockRestore();
-    createMessageDelivery.mockRestore();
     known.mockRestore();
+  }
+});
+
+test("the facts of a comment say what each mention's Retry is and offer its other modes, until its agent has the post", async () => {
+  const deliveries = [
+    attempt("session:planner", { error: "no live session planner", state: "failed" }),
+    attempt("session:planner", { attempt: 2, error: RECEIPT_TIMEOUT_CAUSE, state: "failed" }),
+    attempt("role:reviewer", { delivery: "steer", state: "queued" }),
+    attempt("session:tester", {}),
+  ];
+  const mentioning = bobsComment("comment-2", { deliveries });
+  const createCommentDelivery = spyOn(api, "createCommentDelivery").mockImplementation(
+    async (_id, target, delivery) => attempt(target ?? "", { attempt: 3, delivery })
+  );
+  const listComments = spyOn(api, "listComments").mockResolvedValue([mentioning]);
+  const facts = drawCommentFacts(mentioning);
+  const rows = () =>
+    [...document.querySelectorAll<HTMLElement>("[data-deliveries] > li")].map((row) => ({
+      buttons: within(row)
+        .queryAllByRole("button")
+        .map((button) => button.textContent),
+      text: row.textContent ?? "",
+    }));
+  const buttons = () => rows().map((row) => row.buttons);
+  try {
+    await facts.landed();
+    expect(buttons()).toEqual([
+      [],
+      [CONTROL_LABELS.retry, "Use Aside instead", "Use Send instead"],
+      ["Use Aside instead", "Use BTW instead"],
+      ["Send again", "Send again as Aside", "Send again as Send"],
+    ]);
+    expect(rows()[1]?.text).toContain(`${RECEIPT_TIMEOUT_CAUSE} ${retryGuidance}`);
+
+    facts.read(
+      mentioning,
+      bobsComment("comment-3", { author: { id: "tester", kind: "session" }, reply_to: "comment-2" })
+    );
+    expect(buttons().at(-1), "an answered mention offers a mode").toEqual([]);
+
+    facts.read(mentioning);
+    await userEvent.click(screen.getByRole("button", { name: "Use BTW instead" }));
+    await waitFor(() =>
+      expect(createCommentDelivery).toHaveBeenCalledWith(
+        "comment-2",
+        "role:reviewer",
+        "btw",
+        keyedAttempt
+      )
+    );
+    await waitFor(() => expect(listComments).toHaveBeenCalled());
+  } finally {
+    facts.unmount();
+    createCommentDelivery.mockRestore();
+    listComments.mockRestore();
+  }
+});
+
+test("the facts of a comment hold each mode its agent does not take, and say so", async () => {
+  const mentioning = bobsComment("comment-2", {
+    deliveries: [
+      attempt("session:planner", { error: "no live session planner", state: "failed" }),
+      attempt("session:tester", { delivery: "steer" }),
+      attempt("role:reviewer", { withdrawn_at: new Date().toISOString() }),
+    ],
+  });
+  const agents = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([
+      runningAgent({ capabilities: ["steer"], session_id: "planner", title: "Planner" }),
+      runningAgent({ capabilities: ["steer"], session_id: "tester", title: "Tester" }),
+    ])
+  );
+  const facts = drawCommentFacts(mentioning);
+  try {
+    await facts.landed();
+    await waitFor(() =>
+      expect(
+        [...document.querySelectorAll<HTMLElement>("[data-deliveries] > li")].map((row) =>
+          within(row)
+            .queryAllByRole("button")
+            .map((button) => [button.textContent, button.getAttribute("aria-disabled")])
+        )
+      ).toEqual([
+        [
+          ["Use Aside instead", "true"],
+          ["Use Send instead", null],
+        ],
+        [
+          ["Send again", null],
+          ["Send again as Aside", "true"],
+          ["Send again as BTW", "true"],
+        ],
+        [
+          ["Retry", null],
+          ["Use Aside instead", null],
+          ["Use Send instead", null],
+        ],
+      ])
+    );
+    const [failed, sent] = document.querySelectorAll<HTMLElement>("[data-deliveries] > li");
+    expect(failed).toHaveTextContent("Planner no longer supports BTW.");
+    expect(sent).toHaveTextContent("Tester does not support Aside.");
+  } finally {
+    facts.unmount();
+    agents.mockRestore();
   }
 });
 
@@ -2234,6 +2248,28 @@ test("a queued mention kept for a role reads as kept for the role's next session
   }
 });
 
+test("a withdrawn attempt reads withdrawn in the focused comment's facts", async () => {
+  const facts = drawCommentFacts(
+    bobsComment("comment-2", {
+      deliveries: [
+        attempt("session:planner", { state: "sent", withdrawn_at: "2026-11-18T10:00:00Z" }),
+      ],
+    })
+  );
+  try {
+    await facts.landed();
+    const [row] = await waitFor(() => {
+      const rows = [...document.querySelectorAll<HTMLElement>("[data-deliveries] > li")];
+      expect(rows).toHaveLength(1);
+      return rows;
+    });
+    expect(row?.textContent).toContain("A stop withdrew this message before it ran.");
+    expect(row?.textContent).not.toContain(DELIVERY_STATE_WORDS.sent);
+  } finally {
+    facts.unmount();
+  }
+});
+
 function claim(seq: number): DispatchEvent {
   return {
     actor: { id: "planner", kind: "session" },
@@ -2285,7 +2321,6 @@ test("the line that says what is new holds across a close and an open of Details
   const hold: DrawerHold = {};
   const outlineReads = [
     spyOn(api, "listComments").mockResolvedValue([OWN_COMMENT]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
   ];
   const client = readsHeld();
@@ -2293,7 +2328,6 @@ test("the line that says what is new holds across a close and an open of Details
   const minuteAgo = { updatedAt: Date.now() - 60_000 };
   client.setQueryData(["asks", KEY], [], minuteAgo);
   client.setQueryData(["comments", KEY], [OWN_COMMENT], minuteAgo);
-  client.setQueryData(["issue-messages", KEY], [], minuteAgo);
   const drawn = () =>
     [...document.querySelectorAll(HISTORY_UNITS)].map(
       (entry) => entry.getAttribute("data-event-seq") ?? entry.textContent
@@ -2314,8 +2348,8 @@ test("the line that says what is new holds across a close and an open of Details
     await waitFor(() => expect(drawn()).toEqual(atTheMark));
     expect(
       outlineReads.map((read) => read.mock.calls.length),
-      "the history read the outline's comments, messages or asks again"
-    ).toEqual([0, 0, 0]);
+      "the history read the outline's comments or asks again"
+    ).toEqual([0, 0]);
 
     act(() => hold.open?.(false));
     expect(screen.queryByTestId("issue-history")).toBeNull();
@@ -2324,7 +2358,7 @@ test("the line that says what is new holds across a close and an open of Details
 
     await waitFor(() => expect(document.querySelectorAll("[data-event-seq]")).toHaveLength(4));
     expect(drawn()).toEqual(atTheMark);
-    expect(outlineReads.map((read) => read.mock.calls.length)).toEqual([0, 0, 0]);
+    expect(outlineReads.map((read) => read.mock.calls.length)).toEqual([0, 0]);
   } finally {
     view.unmount();
     getIssueEvents.mockRestore();
@@ -2409,7 +2443,6 @@ describe("the runs are read as their table says", () => {
       const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
       const outlineReads = [
         spyOn(api, "listComments").mockResolvedValue([OWN_COMMENT]),
-        spyOn(api, "listIssueMessages").mockResolvedValue([]),
         spyOn(api, "listIssueAsks").mockResolvedValue([]),
       ];
       const readsAt: number[] = [];
@@ -2652,7 +2685,6 @@ describe("a fold lasts while the reader stays on the issue", () => {
         left: [],
       })),
       spyOn(api, "listComments").mockResolvedValue([]),
-      spyOn(api, "listIssueMessages").mockResolvedValue([]),
       spyOn(api, "listIssueAsks").mockResolvedValue([]),
     ];
     handoffsReads().mockResolvedValue([...handoffs]);
@@ -2826,7 +2858,7 @@ function agentsThreadClient() {
   } as never);
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const client = readsHeld();
-  client.setQueryData(["issue-messages", KEY], [AGENTS_THREAD]);
+  client.setQueryData(["comments", KEY], [OWN_COMMENT, ...movedThreads([AGENTS_THREAD])]);
   client.setQueryData(issueResultsQuery(KEY).queryKey, { checks: [] } as never);
   client.setQueryData(["decisions", KEY], { entries: [], open_questions: [] });
   return { client, getIssueCoverage, names };
@@ -2924,7 +2956,7 @@ test("an agents' turn's address draws the history down to it, and each following
   }
 });
 
-test("the address of an agent's note opens no Details, and that of the daemon's thread beside it does", async () => {
+test("the address of an agent's note opens Details at its turn, as that of the daemon's thread beside it does", async () => {
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
   const { client, getIssueCoverage, names } = agentsThreadClient();
   const note: MessageRead = {
@@ -2936,7 +2968,7 @@ test("the address of an agent's note opens no Details, and that of the daemon's 
     },
     replies: [],
   };
-  client.setQueryData(["issue-messages", KEY], [AGENTS_THREAD, note]);
+  client.setQueryData(["comments", KEY], [OWN_COMMENT, ...movedThreads([AGENTS_THREAD, note])]);
   const hold: DrawerHold = {};
   const view = render(
     <MemoryRouter
@@ -2948,10 +2980,10 @@ test("the address of an agent's note opens no Details, and that of the daemon's 
     </MemoryRouter>
   );
   try {
-    await act(async () => {});
-    await nextFrames(2);
-    expect(hold.isOpen, "the address of an agent's note opened Details").toBe(false);
-    expect(screen.queryByTestId("issue-history")).toBeNull();
+    await waitFor(() => {
+      expect(hold.isOpen, "the address of an agent's note left Details shut").toBe(true);
+      expect(turnMarked(note.message.id)).toBe(true);
+    });
 
     const id = AGENTS_THREAD.message.id;
     act(() => hold.navigate?.(buildIssuePath({ id, key: KEY, kind: "message" })));
@@ -2977,22 +3009,22 @@ function readAgainFromNothing(client: QueryClient, queryKey: readonly unknown[])
   });
 }
 
-async function readMessagesAgainFromNothing(
+async function readCommentsAgainFromNothing(
   client: QueryClient,
-  answer: (messages: MessageRead[]) => void
+  answer: (comments: Comment[]) => void
 ): Promise<void> {
-  readAgainFromNothing(client, ["issue-messages", KEY]);
+  readAgainFromNothing(client, ["comments", KEY]);
   await waitFor(() =>
     expect(
       screen.queryByTestId("issue-history"),
-      "the outline's messages read out again with nothing held left the agents' turn told"
+      "the outline's comments read out again with nothing held left the agents' turn told"
     ).toBeNull()
   );
-  await act(async () => answer([AGENTS_THREAD]));
+  await act(async () => answer([OWN_COMMENT, ...movedThreads([AGENTS_THREAD])]));
   await waitFor(() =>
     expect(
       turnMarked(AGENTS_THREAD.message.id),
-      "the messages read answered again, and the history marked no turn"
+      "the comments read answered again, and the history marked no turn"
     ).toBe(true)
   );
   await nextFrames(2);
@@ -3029,10 +3061,8 @@ test("a fragment typed at the history's address opens Details again, though the 
 
 test("a closed Details stays closed when the outline's reads answer again for the same following of an agents' turn's address, and after a fragment typed there while a read the outline lands by is out, opens once at the turn and stays closed at a later answer of the reads", async () => {
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
-  let messages = Promise.withResolvers<MessageRead[]>();
-  const listIssueMessages = spyOn(api, "listIssueMessages").mockImplementation(
-    () => messages.promise
-  );
+  let comments = Promise.withResolvers<Comment[]>();
+  const listComments = spyOn(api, "listComments").mockImplementation(() => comments.promise);
   const { client, getIssueCoverage, names } = agentsThreadClient();
   const hold: DrawerHold = {};
   const id = AGENTS_THREAD.message.id;
@@ -3050,7 +3080,7 @@ test("a closed Details stays closed when the outline's reads answer again for th
     });
     act(() => hold.open?.(false));
 
-    await readMessagesAgainFromNothing(client, messages.resolve);
+    await readCommentsAgainFromNothing(client, comments.resolve);
     expect(
       hold.isOpen,
       "the outline's reads answered again for the same following of the agents' turn's address, and Details opened again after the reader closed it"
@@ -3083,15 +3113,15 @@ test("a closed Details stays closed when the outline's reads answer again for th
       "Details opened again at the turn the fragment's following told, after the reader closed it"
     ).toBe(false);
 
-    messages = Promise.withResolvers<MessageRead[]>();
-    await readMessagesAgainFromNothing(client, messages.resolve);
+    comments = Promise.withResolvers<Comment[]>();
+    await readCommentsAgainFromNothing(client, comments.resolve);
     expect(
       hold.isOpen,
       "a later answer of the outline's reads in the fragment's following opened Details again after the reader closed it"
     ).toBe(false);
   } finally {
     view.unmount();
-    for (const spy of [getIssueCoverage, getIssueEvents, listIssueMessages, names]) {
+    for (const spy of [getIssueCoverage, getIssueEvents, listComments, names]) {
       spy.mockRestore();
     }
   }
@@ -4435,7 +4465,6 @@ test.each(["reader act", "unrelated focus loss", "no later act"] as const)(
     act(() => source.focus());
     const client = detailsDrawerClient();
     client.setQueryData(["agents"], []);
-    client.setQueryData(["issue-messages", KEY], []);
     const events = spyOn(api, "getIssueEvents").mockResolvedValue([]);
     const viewport = stubViewport(DESKTOP_WIDTH);
     const hold: { draw?: () => void } = {};
@@ -4498,7 +4527,6 @@ test("a pending collaborators reveal from an unmounted page cannot reopen the ne
   const frames = framesByHand();
   const client = detailsDrawerClient();
   client.setQueryData(["agents"], []);
-  client.setQueryData(["issue-messages", KEY], []);
   client.setQueryData(["whoami"], { login: "alice" });
   const reads = [
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
@@ -4602,7 +4630,6 @@ function drawPhoneDetails(path: string) {
   act(() => source.focus());
   const client = detailsDrawerClient();
   client.setQueryData(["agents"], []);
-  client.setQueryData(["issue-messages", KEY], []);
   client.setQueryData(["whoami"], { login: "alice" });
   const reads = [
     spyOn(api, "getIssueEvents").mockResolvedValue([]),

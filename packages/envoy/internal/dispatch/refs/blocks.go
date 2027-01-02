@@ -1790,8 +1790,8 @@ func uuidAfter(after string) string {
 	return after
 }
 
-// citedBlocks is, of the document's blocks named by ids, each that a source cites (a refs or a
-// block_refs row points at its node), as a block target.
+// citedBlocks is, of the document's blocks named by ids, each that a source cites (a block_refs row
+// points at its node, or a refs row whose source is no direct post), as a block target.
 func citedBlocks(ctx context.Context, q store.Queryer, artifactID string, ids []string) ([]Target, error) {
 	if len(ids) == 0 {
 		return nil, nil
@@ -1803,7 +1803,8 @@ func citedBlocks(ctx context.Context, q store.Queryer, artifactID string, ids []
 			from unnest($2::text[]) as t (id)
 			cross join (select ref_key from artifacts where id = $1::uuid) a
 		) b
-		where exists (select 1 from refs r where r.to_kind = 'block' and r.to_id = b.node_id)
+		where exists (select 1 from refs r where r.to_kind = 'block' and r.to_id = b.node_id
+		              and not `+DirectPostSource(`r.from_kind`, `r.from_id`)+`)
 		   or exists (select 1 from block_refs r where r.to_kind = 'block' and r.to_id = b.node_id)
 	`, artifactID, ids))
 	if err != nil {

@@ -88,13 +88,13 @@ func TestInvocationModeStaysFixedAcrossSupportingAndOlderBuilds(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, step := range []string{"note", "receipt"} {
-			mixedBuildRequireOneMessageAcross(t, older, on, issue, "A plain "+step+" during the roll.", client.headers(step))
+			mixedBuildRequireOneMessageAcross(t, builds, older, on, issue, "A plain "+step+" during the roll.", client.headers(step))
 		}
 	})
 
 	t.Run("the older build handles an invocation that it does not advertise", func(t *testing.T) {
 		client := &mixedBuildInvocationClient{id: "unadvertised-" + project, digest: mixedBuildInvocationDigest, invocation: true}
-		mixedBuildRequireOneMessageAcross(t, older, on, issue, "An invocation step written by the older build.", client.headers("note"))
+		mixedBuildRequireOneMessageAcross(t, builds, older, on, issue, "An invocation step written by the older build.", client.headers("note"))
 	})
 
 	t.Run("the older state route cannot lose the reason", func(t *testing.T) {
@@ -108,15 +108,15 @@ func TestInvocationModeStaysFixedAcrossSupportingAndOlderBuilds(t *testing.T) {
 
 	t.Run("supporting off and on builds handle the same step namespace", func(t *testing.T) {
 		client := &mixedBuildInvocationClient{id: "off-on-" + project, digest: mixedBuildInvocationDigest, invocation: true}
-		mixedBuildRequireOneMessageAcross(t, off, on, issue, "An invocation step written while advertising is off.", client.headers("off-note"))
-		mixedBuildRequireOneMessageAcross(t, on, off, issue, "An invocation step retried while advertising is off.", client.headers("on-note"))
+		mixedBuildRequireOneMessageAcross(t, builds, off, on, issue, "An invocation step written while advertising is off.", client.headers("off-note"))
+		mixedBuildRequireOneMessageAcross(t, builds, on, off, issue, "An invocation step retried while advertising is off.", client.headers("on-note"))
 		bad := client.headers("refused")
 		bad.Set("Dispatch-Invocation-Digest", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
 		refused := off.send(t, http.MethodPost, "/api/v2/issues/"+issue+"/messages", `{"body":"The wrong digest runs nothing."}`, bad)
 		if refused.status != http.StatusUnprocessableEntity || refused.code() != "KEY_REUSED" {
 			t.Fatalf("declaration-off build did not bind the invocation digest: %s", refused)
 		}
-		mixedBuildRequireMessageCount(t, on, issue, "The wrong digest runs nothing.", 0)
+		mixedBuildRequireMessageCount(t, builds, issue, "The wrong digest runs nothing.", 0)
 	})
 
 	t.Run("a discovered invocation stays an invocation on a supporting off build", func(t *testing.T) {
@@ -124,7 +124,7 @@ func TestInvocationModeStaysFixedAcrossSupportingAndOlderBuilds(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		mixedBuildRequireOneMessageAcross(t, on, off, issue, "Discovery is not repeated when advertising changes.", client.headers("note"))
+		mixedBuildRequireOneMessageAcross(t, builds, on, off, issue, "Discovery is not repeated when advertising changes.", client.headers("note"))
 	})
 }
 
@@ -145,7 +145,7 @@ func TestPlainAndInvocationStepKeysStaySeparateAcrossBuilds(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, step := range []string{"note", "receipt"} {
-			mixedBuildRequireOneMessageAcross(t, previous, current, issue, "The moving previous release's "+step+".", client.headers(step))
+			mixedBuildRequireOneMessageAcross(t, builds, previous, current, issue, "The moving previous release's "+step+".", client.headers(step))
 		}
 	})
 
@@ -178,9 +178,9 @@ func TestPlainAndInvocationStepKeysStaySeparateAcrossBuilds(t *testing.T) {
 			}
 			for _, reader := range []*dispatchProcess{previous, current} {
 				mixedBuildRequireMessageReplay(t, plain, mixedBuildPostMessage(t, reader, issue, plainBody, plainHeader))
-				mixedBuildRequireMessageCount(t, reader, issue, plainBody, 1)
-				mixedBuildRequireMessageCount(t, reader, issue, stepBody, 1)
 			}
+			mixedBuildRequireMessageCount(t, builds, issue, plainBody, 1)
+			mixedBuildRequireMessageCount(t, builds, issue, stepBody, 1)
 			mixedBuildRequireMessageReplay(t, step, mixedBuildPostMessage(t, current, issue, stepBody, client.headers(row.step)))
 		})
 	}
@@ -225,35 +225,23 @@ func mixedBuildRequireMessageReplay(t *testing.T, first, repeated httpAnswer) {
 	}
 }
 
-func mixedBuildRequireOneMessageAcross(t *testing.T, first, second *dispatchProcess, issue, text string, header http.Header) {
+func mixedBuildRequireOneMessageAcross(t *testing.T, builds *twoBuilds, first, second *dispatchProcess, issue, text string, header http.Header) {
 	t.Helper()
 	written := mixedBuildPostMessage(t, first, issue, text, header)
 	if written.header.Get("Idempotency-Replayed") != "" {
 		t.Fatalf("the first step unexpectedly replayed: %s", written)
 	}
 	repeated := mixedBuildPostMessage(t, second, issue, text, header)
-	mixedBuildRequireMessageCount(t, second, issue, text, 1)
+	mixedBuildRequireMessageCount(t, builds, issue, text, 1)
 	mixedBuildRequireMessageReplay(t, written, repeated)
 	mixedBuildRequireMessageReplay(t, written, mixedBuildPostMessage(t, first, issue, text, header))
-	mixedBuildRequireMessageCount(t, first, issue, text, 1)
+	mixedBuildRequireMessageCount(t, builds, issue, text, 1)
 }
 
-func mixedBuildRequireMessageCount(t *testing.T, reader *dispatchProcess, issue, text string, want int) {
+func mixedBuildRequireMessageCount(t *testing.T, builds *twoBuilds, issue, text string, want int) {
 	t.Helper()
-	var messages []struct {
-		Message struct {
-			Body string `json:"body"`
-		} `json:"message"`
-	}
-	getJSON(t, reader, "/api/v1/issues/"+issue+"/messages", &messages)
-	count := 0
-	for _, message := range messages {
-		if message.Message.Body == text {
-			count++
-		}
-	}
-	if count != want {
-		t.Fatalf("step %q wrote %d messages, want %d", text, count, want)
+	if count := migrateRead[int](t, builds.database, `select count(*) from comments where issue_key = $1 and body = $2`, issue, text); count != want {
+		t.Fatalf("step %q wrote %d posts, want %d", text, count, want)
 	}
 }
 
@@ -308,8 +296,8 @@ func mixedBuildRequireStateAcross(t *testing.T, builds *twoBuilds, older, curren
 		if state.Status != "done" || state.ClosedAt == nil {
 			t.Fatalf("the reader lost the close: %+v", state)
 		}
-		mixedBuildRequireMessageCount(t, reader, issue, reason, 1)
 	}
+	mixedBuildRequireMessageCount(t, builds, issue, reason, 1)
 	type issueEvent struct {
 		ID      int64           `json:"id"`
 		Type    string          `json:"type"`
