@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -179,8 +180,9 @@ func TestEveryDocumentWriteRefusesACICheckNamingCIOK(t *testing.T) {
 
 // A check holding a result recorded by hand takes a ci_check on every route that writes a
 // document: a replacement, a retype and a rebuild each store it, and so does a new block written
-// under its id once it is deleted. The earlier result stays listed beside the ci_check. The rules of
-// ci_check still hold for such a check: a ci_check beside a run is refused and stores nothing.
+// under its id once it is deleted. The earlier result stays listed beside the ci_check, recorded
+// against words that have moved, and the check reads as CI's. The rules of ci_check still hold for
+// such a check: a ci_check beside a run is refused and stores nothing.
 func TestACICheckOnACheckHoldingAResultIsWritten(t *testing.T) {
 	t.Parallel()
 	handler, _, broken := testserver.NewBrokenTestServer(t)
@@ -209,6 +211,14 @@ func TestACICheckOnACheckHoldingAResultIsWritten(t *testing.T) {
 		check := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "c1")
 		if check.CICheck != apitest.CiCheckRun || len(check.Results) != 1 || check.Results[0].ID != result {
 			t.Fatalf("after %s c1 reads %+v, want ci_check %q and the result %s it held", route, check, apitest.CiCheckRun, result)
+		}
+		if moved := check.Results[0].CheckWordsMoved; check.CI == nil || moved == nil || !*moved {
+			said := "nothing"
+			if moved != nil {
+				said = strconv.FormatBool(*moved)
+			}
+			t.Fatalf("after %s c1 reads ci %+v and its result says check_words_moved %s, want CI's answer and the result moved: it was recorded against c1's words before the ci_check",
+				route, check.CI, said)
 		}
 		if restored := apitest.UploadVerification(t, handler, issue.Key, ordinary); restored.Code != http.StatusCreated {
 			t.Fatalf("after %s, take the ci_check off c1: status=%d body=%s, want 201", route, restored.Code, restored.Body.String())
@@ -374,6 +384,102 @@ func TestAReadAtACutAfterTheConversionReadsTheCheckAsCIs(t *testing.T) {
 			if named := slices.Contains(strings.Split(absent, ","), pointer); named != at.ci {
 				t.Errorf("the read at the cut %s names %q as left out; it names %s: %t, want %t", at.what, absent, pointer, named, at.ci)
 			}
+		}
+	}
+}
+
+const ciCheckRecordedRule = "a result recorded by hand against these same words makes this check ordinary, so it does not become CI's; change its words, and the results recorded before stay as its history"
+
+// A read at a cut judges a check carrying ci_check that holds a result recorded by hand against
+// its words as the present read does: c1 reads as an ordinary check at the cut, so the read leaves
+// out no CI answer for it.
+func TestAReadAtACutReadsACICheckHoldingAHandResultAgainstItsWordsAsOrdinary(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	issue := apitest.CreateInteractionIssue(t, handler, "CIP", "CI checks", "A spec\n")
+	owner := "/api/v1/issues/" + issue.Key
+	verification := apitest.UploadDocument(t, handler, owner, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept))
+	testserver.SettlePendingDocuments(t, database, served)
+	version, sum := apitest.IndexedCheckWords(t, database, verification.Artifact.ID, "c1")
+	apitest.SeedHandResult(t, database, issue.Key, verification.Artifact.ID, "c1", version, sum)
+	cut := testserver.SettledResultsCut(t, database, served)
+	if live := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "c1"); live.CICheck != apitest.CiCheckRun || live.CI != nil {
+		t.Fatalf("control: the present read of c1 reads %+v, want an ordinary check carrying ci_check %q", live, apitest.CiCheckRun)
+	}
+
+	checks, absent := testserver.ReadChecksAtTheCut(t, handler, owner+"/results", cut)
+	if check, held := checks["c1"]; !held || len(check.Results) != 1 {
+		t.Fatalf("the read at the cut holds c1 %+v, want the hand result listed", check)
+	}
+	for _, pointer := range []string{"/checks/*/ci", "/checks/*/ci_unread"} {
+		if slices.Contains(strings.Split(absent, ","), pointer) {
+			t.Errorf("the read at the cut names %q as left out, %s among them; want c1 read as an ordinary check, with no CI answer left out", absent, pointer)
+		}
+	}
+}
+
+// A check that held a result recorded by hand against words carrying ci_check, and then lost the
+// ci_check, does not take it back under those words: an upload of the same words is refused 400
+// INVALID_CI_CHECK, and so is one that changes only their branches, which the results read counts
+// as the same words. Nothing of either refused upload is stored.
+func TestACICheckBackUnderTheSameWordsButForBranchesIsRefused(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	issue := apitest.CreateInteractionIssue(t, handler, "CIW", "CI checks", "A spec\n")
+	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept))
+	id := verification.Artifact.ID
+	testserver.SettlePendingDocuments(t, database, served)
+	version, sum := apitest.IndexedCheckWords(t, database, id, "c1")
+	apitest.SeedHandResult(t, database, issue.Key, id, "c1", version, sum)
+	if ordinary := apitest.UploadVerification(t, handler, issue.Key, apitest.CiCheckBlock("c1", apitest.CiCheckOrdinary)); ordinary.Code != http.StatusCreated {
+		t.Fatalf("take c1's ci_check off: status=%d body=%s, want 201", ordinary.Code, ordinary.Body.String())
+	}
+	before := testserver.DocumentMarkdown(t, handler, id)
+
+	for _, words := range []struct{ name, attributes string }{
+		{"the same words", apitest.CiCheckKept},
+		{"the same words but for branches", `branches="main" ` + apitest.CiCheckKept},
+	} {
+		apitest.RequireRefused(t, apitest.UploadVerification(t, handler, issue.Key, apitest.CiCheckBlock("c1", words.attributes)),
+			http.StatusBadRequest, "INVALID_CI_CHECK", ciCheckRefusalOf("c1", apitest.CiCheckRun, ciCheckRecordedRule))
+		if after := testserver.DocumentMarkdown(t, handler, id); after != before {
+			t.Fatalf("verification.md after the refused upload of %s = %q, want %q unchanged", words.name, after, before)
+		}
+	}
+}
+
+// A hand result is refused as CI's to prove only where the results read finds no result recorded
+// by hand against the check's words. c1 carries ci_check and holds a result recorded by hand at the
+// version its words last changed in, under a sum the block index has since respelled; c2 holds one
+// recorded against its words before a change of its branches alone. The read finds each result
+// recorded against its check's words, so each check reads ordinary, and a further hand result
+// against each is recorded.
+func TestAHandResultIsRecordedOnACheckTheReadFindsOrdinary(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	issue := apitest.CreateInteractionIssue(t, handler, "CIH", "CI checks", "A spec\n")
+	c1 := apitest.CiCheckBlock("c1", apitest.CiCheckKept)
+	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", c1+"\n"+apitest.CiCheckBlock("c2", apitest.CiCheckKept))
+	id := verification.Artifact.ID
+	testserver.SettlePendingDocuments(t, database, served)
+	c2Version, c2Sum := apitest.IndexedCheckWords(t, database, id, "c2")
+	if branched := apitest.UploadVerification(t, handler, issue.Key, c1+"\n"+apitest.CiCheckBlock("c2", `branches="main" `+apitest.CiCheckKept)); branched.Code != http.StatusCreated {
+		t.Fatalf("change the branches of c2 alone: status=%d body=%s, want 201", branched.Code, branched.Body.String())
+	}
+	testserver.SettlePendingDocuments(t, database, served)
+	c1Version, _ := apitest.IndexedCheckWords(t, database, id, "c1")
+	apitest.SeedHandResult(t, database, issue.Key, id, "c1", c1Version, "the sum of c1's words before the block index respelled them")
+	apitest.SeedHandResult(t, database, issue.Key, id, "c2", c2Version, c2Sum)
+
+	read := apitest.ReadResults(t, handler, issue.Key)
+	for _, block := range []string{"c1", "c2"} {
+		check := apitest.CheckOf(t, read, block)
+		if len(check.Results) != 1 || check.Results[0].CheckWordsMoved == nil || *check.Results[0].CheckWordsMoved || check.CI != nil {
+			t.Fatalf("control: %s reads %+v, want an ordinary check whose hand result was recorded against its words", block, check)
+		}
+		recorded := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody(block, "pass", apitest.HeadCommit, nil))
+		if recorded.Code != http.StatusCreated {
+			t.Errorf("a further hand result against %s, which reads ordinary: status=%d body=%s, want 201", block, recorded.Code, recorded.Body.String())
 		}
 	}
 }

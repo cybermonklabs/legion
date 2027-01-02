@@ -14,33 +14,37 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const ciCheckKept = `negative_control="Break the build and watch the run fail." ci_check="go-test"`
 
+const recordedByHandRule = "a result recorded by hand against these same words makes this check ordinary, so it does not become CI's; change its words, and the results recorded before stay as its history"
+
 func ciCheckOf(id, attributes string) string {
 	return ":::check{#" + id + " " + attributes + "}\nThe server builds at the head.\n:::\n"
 }
 
-func checkTextSumOf(t *testing.T, markdown, id string) string {
+func indexedCheckWords(t *testing.T, database *store.Store, artifactID, blockID string) (int, string) {
 	t.Helper()
-	tree, err := pmdoc.Parse(markdown)
-	if err != nil {
-		t.Fatalf("parse the document holding %s: %v", id, err)
+	var version int
+	var sum string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select changed_version, text_sha256 from document_blocks where artifact_id = $1::uuid and block_id = $2
+	`, artifactID, blockID).Scan(&version, &sum); err != nil {
+		t.Fatalf("read the block index's version and text sum of %s: %v", blockID, err)
 	}
-	text, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
-	if err != nil {
-		t.Fatalf("render the document holding %s: %v", id, err)
+	return version, sum
+}
+
+func recordByHand(t *testing.T, database *store.Store, issueKey, artifactID, blockID string, version int, sum string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor)
+		values ($1, $1, $2, $3, $4, $5, 'tester', repeat('a', 40), 'pass', '{"kind":"user","id":"alice"}')
+	`, issueKey, artifactID, blockID, version, sum); err != nil {
+		t.Fatalf("record a result by hand against %s: %v", blockID, err)
 	}
-	for _, offset := range offsets {
-		if offset.Type == "check" && offset.ID == id {
-			return refs.BlockTextSum(text[offset.From:offset.To])
-		}
-	}
-	t.Fatalf("the document holds no check %s", id)
-	return ""
 }
 
 func TestCICheckPreservesBazelJobNames(t *testing.T) {
@@ -131,14 +135,9 @@ func TestSettlementDeletesTheCICheckOfEachBrokenCheckABrowserWrote(t *testing.T)
 		ciCheckOf("c5", ciCheckKept),
 		ciCheckOf("c6", ciCheckKept),
 	}, "\n")
-	for _, recorded := range []struct{ block, sum string }{{"c1", "digest"}, {"c6", checkTextSumOf(t, written, "c6")}} {
-		if _, err := database.Pool.Exec(context.Background(), `
-			insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor)
-			values ('CORE-1', 'CORE-1', $1, $2, 1, $3, 'tester', repeat('a', 40), 'pass', '{"kind":"user","id":"alice"}')
-		`, checks, recorded.block, recorded.sum); err != nil {
-			t.Fatalf("record a result against %s: %v", recorded.block, err)
-		}
-	}
+	_, c6Sum := indexedCheckWords(t, database, writeIndexedDocument(t, database, service, "words", ciCheckOf("c6", ciCheckKept)), "c6")
+	recordByHand(t, database, "CORE-1", checks, "c1", 1, "digest")
+	recordByHand(t, database, "CORE-1", checks, "c6", 1, c6Sum)
 
 	browserReplaceText(t, service, checks, written, model.Actor{Kind: "user", ID: "bob"})
 	settleBrowserWrite(t, service, checks)
@@ -147,7 +146,7 @@ func TestSettlementDeletesTheCICheckOfEachBrokenCheckABrowserWrote(t *testing.T)
 		{BlockID: "c2", Reason: ciCheckRuleRun, BlockType: "check", Version: 2},
 		{BlockID: "c3", Reason: ciCheckRuleWhen, BlockType: "check", Version: 2},
 		{BlockID: "c4", Reason: ciCheckRuleNegativeControl, BlockType: "check", Version: 2},
-		{BlockID: "c6", Reason: ciCheckRuleRecorded, BlockType: "check", Version: 2},
+		{BlockID: "c6", Reason: recordedByHandRule, BlockType: "check", Version: 2},
 	}
 	if got := invalidChecks(t, database); !reflect.DeepEqual(got, want) {
 		t.Fatalf("block.invalid events = %+v, want %+v", got, want)
@@ -189,6 +188,56 @@ func TestSettlementDeletesTheCICheckOfEachBrokenCheckABrowserWrote(t *testing.T)
 	}
 	if got := liveCIChecks(t, service, checks); !reflect.DeepEqual(got, wantLive) {
 		t.Fatalf("the live document's ci_checks after a second settlement = %v, want %v", got, wantLive)
+	}
+}
+
+// A browser that changes only the branches of a check carrying ci_check changes none of its words,
+// as the results read judges words, so a result recorded by hand against those words still makes
+// the check ordinary: settlement takes its ci_check off and names the rule.
+func TestSettlementJudgesAHandResultAgainstTheSameWordsButForBranches(t *testing.T) {
+	t.Parallel()
+	database, service := blockIndexService(t)
+	checks := writeIndexedDocument(t, database, service, "verification", ciCheckOf("c1", ciCheckKept))
+	version, sum := indexedCheckWords(t, database, checks, "c1")
+	recordByHand(t, database, "CORE-1", checks, "c1", version, sum)
+
+	browserReplaceText(t, service, checks, ciCheckOf("c1", `branches="main" `+ciCheckKept), model.Actor{Kind: "user", ID: "bob"})
+	settleBrowserWrite(t, service, checks)
+
+	want := []invalidCheck{{BlockID: "c1", Reason: recordedByHandRule, BlockType: "check", Version: 2}}
+	if got := invalidChecks(t, database); !reflect.DeepEqual(got, want) {
+		t.Fatalf("block.invalid events = %+v, want %+v", got, want)
+	}
+	if got := liveCIChecks(t, service, checks); !reflect.DeepEqual(got, map[string]string{"c1": ""}) {
+		t.Fatalf("the live document's ci_checks = %v, want c1's taken off", got)
+	}
+}
+
+// A check whose words the caller could not read, while it holds a result recorded by hand, is
+// judged as holding one against its words: its ci_check breaks the rule.
+func TestACICheckWhoseWordsAreUnreadBreaksTheRuleOfAHandResult(t *testing.T) {
+	t.Parallel()
+	database, service := blockIndexService(t)
+	checks := writeIndexedDocument(t, database, service, "verification", ciCheckOf("c1", ciCheckKept))
+	version, sum := indexedCheckWords(t, database, checks, "c1")
+	check := CheckAttributes{When: CheckWhenBeforeMerge, CICheck: "go-test", NegativeControl: "Break the build and watch the run fail."}
+	for _, row := range []struct {
+		name     string
+		recorded bool
+		words    CheckWords
+		want     string
+	}{
+		{name: "no hand result, words unread", words: CheckWords{}, want: ""},
+		{name: "a hand result, words read", recorded: true, words: CheckWords{Version: version, SHA256: sum}, want: recordedByHandRule},
+		{name: "a hand result, words unread", words: CheckWords{}, want: recordedByHandRule},
+	} {
+		if row.recorded {
+			recordByHand(t, database, "CORE-1", checks, "c1", version, sum)
+		}
+		rule, err := CICheckRuleIn(context.Background(), database.Pool, checks, "c1", check, func() (CheckWords, error) { return row.words, nil })
+		if err != nil || rule != row.want {
+			t.Errorf("%s: CICheckRuleIn = %q, %v; want %q", row.name, rule, err, row.want)
+		}
 	}
 }
 

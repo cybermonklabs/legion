@@ -232,11 +232,12 @@ func TestAPointerNoIndexCanMakeValidIsRefusedForGoodWhileItsTargetIsOwed(t *test
 	const unansweredReading = "::::ask{#a1 urgency=\"med\" multiple=\"false\"}\nShould we ship?\n\n:::reading{#g1}\nThe agent reads it as a yes.\n:::\n::::\n"
 	readings := apitest.CheckServing("c1", requirement) + "\n" + unansweredReading
 	draft := held("draft.md", "A draft.\n")
-	proved := held("verification.md", apitest.CiCheckBlock("k9", apitest.CiCheckOrdinary))
-	apitest.SeedExec(t, rig.Database, "a result recorded by hand against k9's words with a ci_check", `
-		insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor)
-		values ($1, $1, $2::uuid, 'k9', 1, $3, 'tester', $4, 'pass', '{"kind":"user","id":"alice"}')`,
-		rig.Issue, proved, apitest.CheckTextSum(t, apitest.CiCheckBlock("k9", apitest.CiCheckKept), "k9"), apitest.HeadCommit)
+	proved := held("verification.md", apitest.CiCheckBlock("k9", apitest.CiCheckKept))
+	k9Version, k9Sum := apitest.IndexedCheckWords(t, rig.Database, proved, "k9")
+	if ordinary := replace("verification.md", apitest.CiCheckBlock("k9", apitest.CiCheckOrdinary))(); ordinary.Code != http.StatusCreated {
+		t.Fatalf("take k9's ci_check off: status=%d body=%s, want 201", ordinary.Code, ordinary.Body.String())
+	}
+	apitest.SeedHandResult(t, rig.Database, rig.Issue, proved, "k9", k9Version, k9Sum)
 	cases := []struct {
 		name, code string
 		write      func() *httptest.ResponseRecorder

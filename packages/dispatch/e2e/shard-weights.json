@@ -4547,7 +4547,7 @@
       "verification.e2e.ts": {
         "a conflict at a required head stays visible until retraction leaves its pass": 2.82,
         "a merged pull request's head reads as the final head of a merged pull request on the Verification view": 1.92,
-        "a pasted check block whose ci_check breaks a rule loses it, and the Activity names the rule": 3.44,
+        "a pasted check block whose ci_check breaks a rule loses it, one whose result was recorded against other words keeps it, and the Activity names each rule": 3.44,
         "a result at a linked pull request's head stands at it, and one at another commit of that repository names it": 2.17,
         "a result the pull request has moved past stands at no commit the check compared with": 2.23,
         "the Verification view lists every check of the document, each with the results recorded against it": 2.41
