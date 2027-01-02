@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -32,8 +33,11 @@ import (
 )
 
 func instance(pattern string) string {
-	if pattern == native.RoleMailboxPrefix+">" {
+	switch pattern {
+	case native.RoleMailboxPrefix + ">":
 		pattern = native.RoleMailboxPrefix + "*.*.*"
+	case contracts.GithubRateTopicPrefix + ">":
+		pattern = contracts.GithubRateTopicPrefix + "*.*"
 	}
 	tokens := strings.Split(pattern, ".")
 	for i, token := range tokens {

@@ -247,7 +247,7 @@ func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 		nativeLogin(l, natsgrant.KindOperator, natscred.ServiceUser, natslayout.OperatorAtNative()),
 		nativeLogin(l, natsgrant.KindStepDown, natscred.StepDownUser, natslayout.AtNative(natsgrant.KindStepDown, natsgrant.StepDown())),
 		nativeLogin(l, natsgrant.KindSessionMove, natscred.ServiceUser, natsgrant.SessionMove()),
-		nativeLogin(l, natsgrant.KindDaemon, natscred.ServiceUser, natsgrant.Daemon()),
+		nativeLogin(l, natsgrant.KindDaemon, natscred.ServiceUser, natslayout.AtNative(natsgrant.KindDaemon, natsgrant.Daemon())),
 		nativeLogin(l, natsgrant.KindClickHouse, natscred.ClickHouseUser, natsgrant.ClickHouse()),
 	}
 	programs = append(programs, loginsOfTheLogAtNative(t, l)...)

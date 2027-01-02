@@ -1,0 +1,14 @@
+# nats-native-github-readings-cross-at-any-length: the way from the clients to the log takes a GitHub reading of any length, the broker's own among them.
+# package: ./infra/core/
+# must fail: TestTheBrokersGitHubReadingsAreNobodyElsesAtNative
+--- a/packages/envoy/natslayout/native.go
++++ b/packages/envoy/natslayout/native.go
+@@ -340,7 +340,7 @@
+ 	}
+ 	n.service(JetStreamAccount, ClientsAccount, jsAPI+"STREAM.NAMES", readResponse)
+ 	for _, family := range clientsFamilies() {
+-		if family == githubReadings {
++		if family == "" {
+ 			family = githubReadingsOfTwoParts
+ 		}
+ 		if !slices.ContainsFunc(lanesWithoutAClient, func(lane string) bool { return bus.SubjectContains(lane, family) }) {

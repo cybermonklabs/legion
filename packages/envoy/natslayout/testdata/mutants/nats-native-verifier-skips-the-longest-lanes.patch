@@ -1,0 +1,14 @@
+# nats-native-verifier-skips-the-longest-lanes: the verifier judges a lane by each length but the last, which is every longer one.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefusesEachHoleAtNative
+--- a/packages/envoy/natslayout/verify/native_rules.go
++++ b/packages/envoy/natslayout/verify/native_rules.go
+@@ -184,7 +184,7 @@
+ 		prefix += ".*"
+ 		parts = append(parts, prefix)
+ 	}
+-	return append(parts, prefix+".>")
++	return parts
+ }
+ 
+ func (j *judge) lanesOf(subject string, grant natsgrant.Permissions) []string {

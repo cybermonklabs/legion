@@ -1,0 +1,14 @@
+# nats-native-daemon-reports-readings-of-any-length: a daemon keeps its right to report a GitHub reading of any length.
+# package: ./infra/core/
+# must fail: TestTheBrokersGitHubReadingsAreNobodyElsesAtNative
+--- a/packages/envoy/natslayout/native_rights.go
++++ b/packages/envoy/natslayout/native_rights.go
+@@ -31,7 +31,7 @@
+ 		}
+ 		return grant
+ 	}
+-	if kind == natsgrant.KindDaemon {
++	if kind == "" {
+ 		grant.Publish = slices.Clone(grant.Publish)
+ 		for i, entry := range grant.Publish {
+ 			if entry == githubReadings {

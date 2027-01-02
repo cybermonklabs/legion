@@ -1,0 +1,14 @@
+# nats-native-dispatch-reports-readings-of-any-length: Dispatch may report a GitHub reading of more than two parts.
+# package: ./infra/core/
+# must fail: TestTheBrokersGitHubReadingsAreNobodyElsesAtNative
+--- a/packages/envoy/natslayout/native_rights.go
++++ b/packages/envoy/natslayout/native_rights.go
+@@ -70,7 +70,7 @@
+ var lanesWithoutAClient = []string{
+ 	bus.LegionWakeTopic, contracts.LegionWakeSubject("*"), bus.PrivateLegionWakeSubjects(),
+ 	bus.KeptTopicPrefix + ">", bus.SessionResumeSubjectPrefix + ">", bus.TakeoverSubjectPrefix + ">",
+-	contracts.GithubRateTopicPrefix + "*", githubReadingsOfTwoParts + ".>",
++	contracts.GithubRateTopicPrefix + "*",
+ }
+ 
+ var listenersStores = []string{kvStream + bus.LegionAgentBucket, kvStream + bus.DPoPProofBucket, kvStream + bus.ListenerStateBucket}

@@ -31,13 +31,14 @@ func AtNative(kind string, grant natsgrant.Permissions) natsgrant.Permissions {
 		}
 		return grant
 	}
-	if kind == natsgrant.KindDaemon || kind == natsgrant.KindDispatch {
+	if kind == natsgrant.KindDaemon {
 		grant.Publish = slices.Clone(grant.Publish)
 		for i, entry := range grant.Publish {
 			if entry == githubReadings {
 				grant.Publish[i] = githubReadingsOfTwoParts
 			}
 		}
+		return grant
 	}
 	if !slices.Contains([]string{natsgrant.KindDispatch, natsgrant.KindDispatchListener, natsgrant.KindListener, natsgrant.KindWebhookListener}, kind) {
 		return grant
@@ -69,6 +70,7 @@ var nativeStepDownStreams = []string{
 var lanesWithoutAClient = []string{
 	bus.LegionWakeTopic, contracts.LegionWakeSubject("*"), bus.PrivateLegionWakeSubjects(),
 	bus.KeptTopicPrefix + ">", bus.SessionResumeSubjectPrefix + ">", bus.TakeoverSubjectPrefix + ">",
+	contracts.GithubRateTopicPrefix + "*", githubReadingsOfTwoParts + ".>",
 }
 
 var listenersStores = []string{kvStream + bus.LegionAgentBucket, kvStream + bus.DPoPProofBucket, kvStream + bus.ListenerStateBucket}

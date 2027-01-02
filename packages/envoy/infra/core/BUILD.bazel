@@ -327,6 +327,7 @@ _LAYOUTLIVE_PARTS = {
         "TestASessionHearsOnlyItsMailAtNative",
         "TestASessionStoresItsOwnMessagesAtNative",
         "TestEachProgramReachesItsStoresAtNative",
+        "TestTheBrokersGitHubReadingsAreNobodyElsesAtNative",
         "TestTheListenerBesideDispatchAnswersItAtNative",
         "TestTheReadServiceAnswersTheMoveToolAtNative",
     ],

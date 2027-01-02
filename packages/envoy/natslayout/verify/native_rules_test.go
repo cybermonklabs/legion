@@ -316,6 +316,16 @@ func nativeHoles() []nativeHole {
 		{"a-lane-that-nothing-carries", rightWithoutCrossing, func(t *testing.T, in *Input) {
 			dropServiceImport(t, &in.Layout, clients, "notifications.legion.*.worker")
 		}, RuleRightWithoutCrossing, "notifications.legion.*.worker"},
+		{"github-readings-that-nothing-carries", rightWithoutCrossing, func(t *testing.T, in *Input) {
+			dropServiceImport(t, &in.Layout, clients, "notifications.envoy.github_rate.*.*")
+		}, RuleRightWithoutCrossing, "notifications.envoy.github_rate.>"},
+		{"a-github-reading-of-another-length", rightWithoutCrossing, func(t *testing.T, in *Input) {
+			o := natslayout.Occupant{Kind: natsgrant.KindDispatch, User: natscred.ServiceUser}
+			grant := in.Grants[o]
+			require.NotEmpty(t, grant.Publish)
+			grant.PublishDeny = slices.DeleteFunc(slices.Clone(grant.PublishDeny), func(deny string) bool { return deny == "notifications.envoy.github_rate.*.*.>" })
+			in.Grants[o] = grant
+		}, RuleRightWithoutCrossing, "notifications.envoy.github_rate.>"},
 		{"a-write-that-nothing-carries", rightWithoutCrossing, func(t *testing.T, in *Input) { dropServiceImport(t, &in.Layout, role, "$KV.envoy_role_outcomes.>") }, RuleRightWithoutCrossing, "$KV.envoy_role_outcomes.>"},
 		{"a-crossing-that-no-right-needs", crossingWithoutRight, service(readService, mailboxes, "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_0"), RuleCrossingWithoutRight, "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_0"},
 		{"a-stream-that-no-right-needs", crossingWithoutRight, stream(sessions, clients, "notifications.envoy.deliver.*", natslayout.SameName()), RuleCrossingWithoutRight, "notifications.envoy.deliver.*"},

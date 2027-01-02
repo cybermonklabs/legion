@@ -84,7 +84,7 @@ func startNativeWakeAdvisoriesRig(t *testing.T) wakeAdvisoriesRig {
 	l := h.layout(t, nil)
 	admin := everythingIn(natslayout.JetStreamAccount)
 	reader := nativeWakeAdvisories(t, l)
-	daemon := nativeLogin(l, natsgrant.KindDaemon, natscred.ServiceUser, natsgrant.Daemon())
+	daemon := nativeLogin(l, natsgrant.KindDaemon, natscred.ServiceUser, natslayout.AtNative(natsgrant.KindDaemon, natsgrant.Daemon()))
 	s := startRigServer(t, "layout-native", "", withStatic(t, h.text(t, l), admin, reader, daemon))
 	side := static(t, s.url, admin.name, admin.seed)
 	return wakeAdvisoriesRig{side: side, subscriber: reader.connect(t, s.url), sender: daemon.connect(t, s.url), stream: wakeStream(t, side)}
@@ -301,7 +301,7 @@ func TestTheWakeAdvisoriesSubscriberHearsEachAcknowledgementOnceAtNative(t *test
 	l := h.layout(t, nil)
 	wakes, log := nativeWakeAdvisories(t, l), everythingIn(natslayout.JetStreamAccount)
 	log.grant.Subscribe = []string{">"}
-	daemon := nativeLogin(l, natsgrant.KindDaemon, natscred.ServiceUser, natsgrant.Daemon())
+	daemon := nativeLogin(l, natsgrant.KindDaemon, natscred.ServiceUser, natslayout.AtNative(natsgrant.KindDaemon, natsgrant.Daemon()))
 	watch := nativeLogin(l, natsgrant.KindSessionWatch, natscred.ServiceUser, natsgrant.SessionWatch())
 	c := startRigCluster(t, withStatic(t, h.text(t, l), wakes, log, daemon, watch))
 	for _, row := range []struct {

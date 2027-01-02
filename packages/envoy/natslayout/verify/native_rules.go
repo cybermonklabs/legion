@@ -153,12 +153,38 @@ func rightWithoutCrossing(j *judge) {
 		}
 		for _, reached := range j.reachedStores(o.grant) {
 			for _, subject := range j.lanesOf(reached, o.grant) {
-				if !carried(reached) && !carried(subject) {
+				if !carried(reached) && slices.ContainsFunc(byLength(subject, a.ServiceImports, o.grant.PublishDeny), func(part string) bool {
+					return publishes(o.grant, part) && !carried(part)
+				}) {
 					j.refuse(RuleRightWithoutCrossing, a.Name, subject, "%s may send it, and nothing carries it to the store", occupantName(o.Occupant))
 				}
 			}
 		}
 	}
+}
+
+func byLength(subject string, imports []natslayout.ServiceImport, denies []string) []string {
+	prefix, open := strings.CutSuffix(subject, ".>")
+	if !open {
+		return []string{subject}
+	}
+	edges := slices.Clone(denies)
+	for _, i := range imports {
+		edges = append(edges, i.Subject)
+	}
+	longest := 0
+	for _, edge := range edges {
+		if subjectUnder(edge, subject) {
+			fixed := strings.TrimSuffix(edge, ".>")
+			longest = max(longest, strings.Count(fixed, ".")-strings.Count(prefix, "."))
+		}
+	}
+	var parts []string
+	for range longest {
+		prefix += ".*"
+		parts = append(parts, prefix)
+	}
+	return append(parts, prefix+".>")
 }
 
 func (j *judge) lanesOf(subject string, grant natsgrant.Permissions) []string {
