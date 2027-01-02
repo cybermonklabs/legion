@@ -5574,7 +5574,8 @@ The role sender measures each send before it leaves, with 8 KiB free for the ori
 No message of that send was stored.
 The role service keeps its own `too_large` under the message's id for a role that it serves itself, and answers a repeat under that id with it.
 So a post or an event's copy goes once more with its payload left out, under the same id, and only the answer to that copy counts.
-An event of the controller feed goes to a running session alone (`connected_only`): while none holds the role it waits, with no attempt counted.
+An event of the controller feed goes to a running session alone (`connected_only`): while the role's holder is stopped it waits, with no attempt counted.
+While nobody holds the role, nothing is sent, and the event is tried again after counted waits that grow to at most 5 minutes (`retry.MaxDelay`).
 
 At `DISPATCH_SESSION_DELIVERY=envoy`, `dispatchenvoy.Direct` stands where the listener's `Client` stands at `listener`, and no other code of Dispatch asks for the setting but the outbox's question about a private copy and its read of a role's holder.
 `Direct` sends a message to a session in two steps: it asks the endpoint `sends_resolve`, which wakes the session or hands the message to its Legion daemon, and then stores the message itself.

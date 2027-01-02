@@ -79,17 +79,19 @@ func TestAControllerClaimWatchThatEndsStartsAgainWhileItsTurnGoesOn(t *testing.T
 func TestATurnWarnsWhenItReadsRoleClaimsAndNoClaimWatchIsWired(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name   string
-		claims roleresolution.ClaimStore
-		warns  bool
+		name  string
+		deps  Deps
+		warns bool
 	}{
-		{"role claims are read", &roleresolution.Buckets{}, true},
-		{"no role claims are read", nil, false},
+		{"role claims are read", Deps{RoleClaims: &roleresolution.Buckets{}}, true},
+		{"no role claims are read", Deps{}, false},
+		{"role claims are read at the role service", Deps{RoleClaims: &roleresolution.Buckets{}, RoleSender: sendsRoles(nil)}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			var logs lockedBuffer
-			outbox := New(Deps{Logger: slog.New(slog.NewTextHandler(&logs, nil)), RoleClaims: row.claims})
+			row.deps.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+			outbox := New(row.deps)
 			_, stop := outbox.startControllerWakes(t.Context())
 			stop()
 			if warned := strings.Contains(logs.String(), "level=WARN") && strings.Contains(logs.String(), "no controller claim watch is wired"); warned != row.warns {

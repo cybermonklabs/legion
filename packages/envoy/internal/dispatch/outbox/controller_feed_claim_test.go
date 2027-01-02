@@ -11,6 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -68,6 +70,52 @@ func TestTheControllerWhoClaimsAVacantRoleReceivesItsPendingFeed(t *testing.T) {
 		received.KeptAt != nil || body.Type != "controller.feed" || body.Payload.Project != "TT" || body.Payload.Text != text {
 		t.Fatalf("received %+v with payload %+v, want the pending feed %s and its text", received, body, key)
 	}
+}
+
+// At the role service no watch wakes the feed of a role that nobody held.
+func TestAFeedAtTheRoleServiceGoesWithItsNextTimedTry(t *testing.T) {
+	t.Parallel()
+	const holder = "ses_timed_feed_controller"
+	rig := newRoleRig(t)
+	route := "role:" + feedRole
+	seedIssue(t, rig.database, "TT-1", &route)
+	event := appendFeedCopy(t, rig, model.Actor{Kind: "user", ID: "alice"})
+	asked := make(chan rolesend.Request, 8)
+	deps := rig.deps()
+	deps.RoleSender = sendsRoles(func(request rolesend.Request) rolesend.Answer {
+		asked <- request
+		return rolesend.Answer{Outcome: rolesend.Delivered, Holder: holder}
+	})
+	rig.runOutboxOn(t, deps)
+	testwait.Until(t, "Dispatch to schedule another try for the vacant role", func() (string, bool) {
+		var attempts int
+		var wait *float64
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			select attempt_count, extract(epoch from next_attempt_at - now())::float8 from event_delivery where id = $1 and published_at is null
+		`, event.ID).Scan(&attempts, &wait); err != nil {
+			t.Fatalf("read the pending controller feed: %v", err)
+		}
+		if wait == nil {
+			return "no try scheduled", false
+		}
+		if *wait > retry.MaxDelay.Seconds() {
+			t.Fatalf("after %d tries the next one is %.0f seconds away, want at most %s", attempts, *wait, retry.MaxDelay)
+		}
+		return fmt.Sprintf("%d tries, the next one in %.1f seconds", attempts, *wait), attempts > 0
+	})
+	if len(asked) != 0 {
+		t.Fatalf("the role service was asked to send %+v to a role that nobody holds", <-asked)
+	}
+
+	if err := rig.registerThenClaim(holder, feedRole); err != nil {
+		t.Fatal(err)
+	}
+	if sent := testwait.Receive(t, "the feed's timed try to reach the role service", asked); sent.Role != feedRole || !sent.ConnectedOnly {
+		t.Errorf("the role service was asked to send to %q, to a running session alone: %t, want %q and true", sent.Role, sent.ConnectedOnly, feedRole)
+	}
+	testwait.Eventually(t, "Dispatch to record the feed as published", func() bool {
+		return publishedAt(t, rig.database, event.ID) != nil
+	})
 }
 
 func TestAControllerRoleClaimWakesItsPendingFeedBeforeRetry(t *testing.T) {

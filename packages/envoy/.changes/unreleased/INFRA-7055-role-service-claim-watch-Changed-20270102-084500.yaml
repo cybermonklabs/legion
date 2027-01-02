@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  At `DISPATCH_ROLE_DELIVERY=service`, Dispatch no longer watches the listeners' bucket of role claims, `envoy_roles`, and no longer logs that a watch of it ended or is not wired. So Dispatch runs at `service` with `DISPATCH_SESSION_DELIVERY=envoy` on servers that lack the buckets `envoy_roles` and `envoy_sessions`. An event of the controller feed that waits for a role nobody holds is sent with its next timed try, at most 5 minutes after a session claims the role. Nothing changes at `listener`.
+time: 2027-01-02T08:45:00Z
+custom:
+  Issue: INFRA-7055
