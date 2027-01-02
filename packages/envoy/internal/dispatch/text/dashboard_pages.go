@@ -29,17 +29,6 @@ var dashboardPages = func() dashboardPagesShape {
 	return file
 }()
 
-var issueTabPages, issueTabReferences, issueDocumentSegments = func() (map[string]bool, map[string]bool, map[string]bool) {
-	pages, references, segments := map[string]bool{}, map[string]bool{}, map[string]bool{}
-	for _, tab := range dashboardPages.Tabs {
-		pages[tab.Page], references[tab.Reference] = true, true
-	}
-	for _, segment := range dashboardPages.DocumentSegments {
-		segments[segment] = true
-	}
-	return pages, references, segments
-}()
-
 func IssueTab(segment string, reference bool) (page, ref string, ok bool) {
 	for _, tab := range dashboardPages.Tabs {
 		if segment == tab.Page || reference && segment == tab.Reference {

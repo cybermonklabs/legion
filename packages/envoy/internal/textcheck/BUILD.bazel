@@ -53,6 +53,7 @@ filegroup(
                 "packages/envoy/going",
                 "packages/envoy/internal/codesurvival",
                 "packages/envoy/internal/dispatch",
+                "packages/envoy/internal/dispatchref",
             ]
         ])
     ],

@@ -14,19 +14,27 @@ go_library(
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/dispatchwire/issues",
-        "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatchcli",
+        "//packages/envoy/internal/dispatchref",
     ],
 )
 
 go_test(
     name = "docref_test",
-    srcs = ["resolve_test.go"],
+    srcs = [
+        "parse_table_test.go",
+        "resolve_test.go",
+    ],
+    data = [
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
+    ],
     embed = [":docref"],
     deps = [
         "//packages/envoy/clikit",
         "//packages/envoy/dispatchclient",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/dispatchcli/cmdtest",
+        "//packages/envoy/internal/dispatchref",
     ],
 )
