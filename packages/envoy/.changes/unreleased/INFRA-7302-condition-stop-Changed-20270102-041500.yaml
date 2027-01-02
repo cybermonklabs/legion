@@ -1,11 +1,12 @@
 kind: Changed
 body: |-
   Dispatch: a search of the present with quotes, an `OR` or an excluded word stops looking for the
-  items that meet its condition once it has found 1,001 that the reader may read, where
-  `DISPATCH_SEARCH_KEYWORD_LIST` is `one`. It finds the same items in the same order with the same
-  total, and is faster for a phrase that many items hold. `DISPATCH_SEARCH_CONDITION_STOP=off` brings
-  the earlier lookup back; any value but `on` or `off` stops the boot. The migration
-  `20270102041100_session_rule_parallel_safe` lets PostgreSQL give that lookup parallel workers.
+  items that meet its condition once it has found enough of them for its total, which counts up to
+  1,001 that the reader may read, where `DISPATCH_SEARCH_KEYWORD_LIST` is `one`. It finds the same
+  items in the same order with the same total, and is faster for a phrase that many items hold.
+  `DISPATCH_SEARCH_CONDITION_STOP=off` brings the earlier lookup back; any value but `on` or `off`
+  stops the boot. The migration `20270102041100_session_rule_parallel_safe` lets PostgreSQL give that
+  lookup parallel workers.
 time: 2027-01-02T04:15:00Z
 custom:
   Issue: INFRA-7302

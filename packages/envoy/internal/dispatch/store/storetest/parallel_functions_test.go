@@ -19,11 +19,6 @@ var unsafeOnMain string
 const asOnMain = "as on `main`"
 
 var unsafeWithReason = map[string]string{
-	"dispatch_session_visible(text)":         "every statement that lists a session calls it, and no such statement has a parallel plan on `main`, whose session_clause_visible is not parallel safe",
-	"dispatch_session_content_visible(text)": "as dispatch_session_visible, in the place of `main`'s session_content_visible",
-	"dispatch_role_held_hidden(text,jsonb)":  "it calls session_clause_visible(text,jsonb,boolean), which is not parallel safe",
-	"session_addressed_visible(text,jsonb)":  "it calls session_clause_visible(text,jsonb,boolean), which is not parallel safe",
-	"dispatch_session_hidden(text,jsonb)":    "it calls session_clause_visible(text,jsonb,boolean), which is not parallel safe",
 	"dispatch_search_items(text,text,tsquery,text[],text[],text,text,timestamp with time zone,timestamp with time zone,text,integer,tid[],text[],jsonb)": "" +
 		"it executes SQL that it builds, with title checks and BM25 scoring that are not parallel safe",
 	"document_version_words(text)":                                                          "it calls search_vector(text,text), which is not parallel safe",
@@ -139,7 +134,7 @@ func TestTheParallelCheckFindsANewFunctionAndANewOverload(t *testing.T) {
 		create function merge_window_issue_pulls(integer) returns boolean language sql stable as 'select true';
 		create table probe_policy (id integer primary key);
 		alter table probe_policy enable row level security;
-		create policy probe on probe_policy to dispatch_app using (probe_safe() and probe_unsafe() and session_clause_visible('s', '{}'::jsonb, true))`); err != nil {
+		create policy probe on probe_policy to dispatch_app using (probe_safe() and probe_unsafe() and dispatch_session_hidden('s', '{}'::jsonb))`); err != nil {
 		t.Fatalf("make the functions and the policy: %v", err)
 	}
 
@@ -151,7 +146,7 @@ func TestTheParallelCheckFindsANewFunctionAndANewOverload(t *testing.T) {
 	if got, want := added(undecided(before, reasons), undecided(after, reasons)), "[merge_window_issue_pulls(integer) probe_restricted() probe_unsafe()]"; got != want {
 		t.Errorf("the check adds %s to the functions without a reason, want %s", got, want)
 	}
-	if got, want := added(unsafeInPolicies(before), unsafeInPolicies(after)), "[probe_unsafe() session_clause_visible(text,jsonb,boolean)]"; got != want {
+	if got, want := added(unsafeInPolicies(before), unsafeInPolicies(after)), "[dispatch_session_hidden(text,jsonb) probe_unsafe()]"; got != want {
 		t.Errorf("the check adds %s to the unsafe functions of a policy, want %s: a listed reason excuses no policy", got, want)
 	}
 }

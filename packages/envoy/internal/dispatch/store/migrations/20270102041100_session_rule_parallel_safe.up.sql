@@ -10,6 +10,6 @@
 -- one of them has to repeat the words. TestTheReadOfOneKindOfAConditionMayTakeWorkers fails where it does not.
 --
 -- alter function changes the catalog row of the function alone and locks no table.
-alter function public.user_threads_login(text) parallel safe;
 alter function public.session_clause_visible(text, jsonb, boolean) parallel safe;
 alter function public.session_content_visible(text, jsonb) parallel safe;
+alter function public.session_addressed_visible(text, jsonb) parallel safe;
