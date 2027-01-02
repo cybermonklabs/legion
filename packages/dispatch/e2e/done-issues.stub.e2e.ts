@@ -280,7 +280,17 @@ for (const view of ["Done", "Open"] as const) {
         const presses = await Promise.all((await parents.all()).map(pressedOf44));
         expect
           .soft(presses, `the presses of the parents' keys at ${size.width} px`)
-          .toEqual([32, 32]);
+          .toEqual([26, 26]);
+        const aboveTheKey = await parents.first().evaluate((link) => {
+          const { left, width } = link.getBoundingClientRect();
+          const line = link.closest("tr")?.querySelector("[data-issue-link]")?.getClientRects()[0];
+          if (line === undefined) return "no title";
+          const met = document.elementFromPoint(left + width / 2, line.top + line.height / 2);
+          return met?.closest("a")?.getAttribute("aria-label") ?? "another link";
+        });
+        expect
+          .soft(aboveTheKey, `the title's first line above the key at ${size.width} px`)
+          .toMatch(/^WAREHOUSES-10498 /);
       }
       const room = await page
         .getByTestId("issues-table-pager")
