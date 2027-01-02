@@ -1,0 +1,16 @@
+Fault: Let A merge before T's pass
+Expect: (?:A's merge started before T's attestation counted)|(?:B's merge started before T's attestation counted)
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+index d853a1779ee9..76785a142017 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+@@ -410,6 +410,9 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask, replayMerger bool) ([
+ 	if !w.reviewReadyForSuccessor(source) || pull != nil && w.needsJoinedCarry(source, pull, contributors) {
+ 		return nil, false
+ 	}
++	if duty.role == generatedMerger && merge != nil && pull != nil {
++		return inputs, true
++	}
+ 	included, _ := mergePlanTasks(w.Plan, *task)
+ 	var repository string
+ 	var number int

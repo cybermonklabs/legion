@@ -1,0 +1,45 @@
+Fault: Launch a merger for an unnamed delivery
+Expect: an unnamed delivery launched a merger
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+index 9245e945038c..a4c348047d96 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+@@ -66,6 +66,9 @@ func (w *TaskWorkflow) generatedTasks() []generatedTask {
+ 	var generated []generatedTask
+ 	for _, task := range w.Plan.Tasks {
+ 		if !w.sourceSeparatelyMerges(task) {
++			if w.Plan.MergeMode == ExplicitMerges && task.ProducesWork() {
++				generated = append(generated, generatedTask{role: generatedMerger, generation: w.Plan.Generation, serves: task.TaskKey()})
++			}
+ 			continue
+ 		}
+ 		duty := generatedTask{generation: w.Plan.Generation, serves: task.TaskKey()}
+@@ -104,7 +107,7 @@ func (w *TaskWorkflow) generatedSource(duty generatedTask) (*PlanTask, *TaskAtte
+ 		return nil, nil
+ 	}
+ 	task := &w.Plan.Tasks[index]
+-	if task.TaskKey() != duty.serves || !w.sourceSeparatelyMerges(*task) {
++	if task.TaskKey() != duty.serves || !w.sourceSeparatelyMerges(*task) && duty.role != generatedMerger {
+ 		return nil, nil
+ 	}
+ 	return task, attempt
+@@ -145,9 +148,6 @@ func (w *TaskWorkflow) deriveGeneratedTaskSlot(slot *TaskSlot) bool {
+ 	if selected := w.Plan.TaskByKey(slot.Key); selected != nil && selected.MergeOf != "" {
+ 		return false
+ 	}
+-	if duty.role == generatedMerger && w.Plan.MergeMode == ExplicitMerges {
+-		return true
+-	}
+ 	definition := w.generatedPlanTask(slot.ID)
+ 	if definition == nil {
+ 		return true
+@@ -373,6 +373,9 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask, replayMerger bool) ([
+ 		return inputs, source.Delivered && w.heldFor(duty, source.ID)
+ 	}
+ 	merge := w.Plan.mergeOf(*task)
++	if duty.role == generatedMerger && w.Plan.MergeMode == ExplicitMerges && merge == nil && !source.Delivered {
++		return inputs, true
++	}
+ 	if merge != nil {
+ 		prerequisites, ready := w.CurrentInputs(*merge)
+ 		if !ready {
