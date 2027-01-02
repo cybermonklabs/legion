@@ -61,14 +61,4 @@ export const shellEndpoints: readonly Endpoint[] = [
     ["limit"]
   ),
   getEndpoint("/api/v1/inbox", (world) => [...world.inbox]),
-  getEndpoint(
-    "/api/v2/going-conversations",
-    (_world, ask) => {
-      if (singleQuery(ask, "state") !== "waiting" || singleQuery(ask, "offset") !== "0") {
-        throw new UnmodelledQuery("expected state=waiting and offset=0");
-      }
-      return { items: [], limit: Number(singleQuery(ask, "limit")), offset: 0, total: 0 };
-    },
-    ["limit", "offset", "state"]
-  ),
 ];

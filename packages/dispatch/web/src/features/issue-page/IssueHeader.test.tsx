@@ -43,8 +43,6 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { issueQuery, userStateQuery } from "../../api/queries";
 import * as waitingItems from "../dashboard/useWaitingItems";
-import { resetPagePlan, setPagePlan } from "../going/page/page-plan";
-import { changePlan, planRow } from "../going/plan-card/plan-fixture";
 import {
   answerStatusChanges,
   fixtureAnswer,
@@ -67,7 +65,6 @@ import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { PULL_REQUEST_STATE_WORDS } from "./page-words-n";
 import { lineNamesOf } from "./projection-fixture";
 import { HeaderSlot } from "./slots/header";
-import { ProvidersSlot } from "./slots/providers";
 import { renderAtBrowserEntry } from "./slots/stage-fixtures";
 import { titleWrittenElsewhere } from "./title-elsewhere-fixture";
 import { IssueWritesProvider } from "./useIssueHeaderWrites";
@@ -4409,65 +4406,5 @@ test("the header draws its one label whole, and narrowed to 30 px hides it for a
     });
   } finally {
     host.unmount();
-  }
-});
-
-function HeaderInPage(): ReactNode {
-  const { pathname, search } = useLocation();
-  const route = parseIssuePath(pathname, search);
-  const read = useQuery(issueQuery(route?.key));
-  if (route === undefined || read.data === undefined) return null;
-  return (
-    <ProvidersSlot issue={read.data} route={route}>
-      <HeaderSlot issue={read.data} route={route} />
-    </ProvidersSlot>
-  );
-}
-
-test("the new issue page draws a waiting plan's changes under its header", async () => {
-  const restore = stubHeader(issue);
-  answerRequests(
-    http.get("/api/v1/issues/:key/messages", () => Response.json([])),
-    http.get("/api/v1/issues/:key/events", () => Response.json([])),
-    http.get("/api/v1/issues/:key/steps", () => Response.json({ issue: "CORE-1", tasks: [] }))
-  );
-  const queryClient = headerClient();
-  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  const plan = changePlan([
-    planRow(0, { issue: issue.key, item: issue.key }),
-    planRow(1, {
-      after: { parent: issue.key, title: "Parse footnotes" },
-      class: "create_plain",
-      issue: undefined,
-      item: "CORE",
-    }),
-  ]);
-  const view = render(
-    <MemoryRouter initialEntries={["/issues/CORE-1"]}>
-      <QueryClientProvider client={queryClient}>
-        <KeymapProvider>
-          <IssueScope />
-          <Routes>
-            <Route element={<HeaderInPage />} path="/issues/:key/*" />
-          </Routes>
-        </KeymapProvider>
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  try {
-    await screen.findByRole("heading", { level: 1, name: issue.title });
-    act(() => {
-      setPagePlan({ edits: {}, plan, runId: "run-1", ticks: {}, values: {} });
-    });
-    const drawn = await screen.findByTestId("going-planned");
-    expect(drawn).toHaveTextContent("Priority");
-    expect(drawn).toHaveTextContent("P1");
-    expect(screen.getByTestId("going-planned-new")).toHaveTextContent("Parse footnotes");
-  } finally {
-    act(() => {
-      resetPagePlan();
-    });
-    view.unmount();
-    restore();
   }
 });

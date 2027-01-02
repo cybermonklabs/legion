@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 
-import { PlanDrawingPage } from "../../refs/Planned";
 import { DocumentAdmissionProvider } from "../document-admission";
 import { FocusedNodeProvider } from "../focused-node";
 import { NoTooltips } from "../NoTooltips";
@@ -26,7 +25,7 @@ export function ProvidersSlot({
                 <DocumentAdmissionProvider>
                   <IssueWritesProvider issue={issue}>
                     {}
-                    <PlanDrawingPage>{children}</PlanDrawingPage>
+                    {children}
                   </IssueWritesProvider>
                 </DocumentAdmissionProvider>
               </DocumentToolbarsProvider>

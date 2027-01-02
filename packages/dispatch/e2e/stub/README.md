@@ -49,22 +49,12 @@ page looks can end its seed with `markIssuesRead` (`e2e/stub/read-issues.ts`), a
 write that adds an event: the server then holds the mark already, and the page sends none. A row
 about unread state, or about a page marking an issue as read, seeds no such mark.
 A recording answers only what one run sent, so a request the page sends only at
-some speeds has no recorded answer. After a row's last step, a recording run keeps recording until
-the page has had no read in flight for one and a half seconds, and fails when a read still has no
-answer fifteen seconds after the row's end (`capturedReads`, `e2e/stub/recording.ts`). A replay is
-faster than the run that recorded it, so it can send before
-its last step a read that the recording run sent just after it, or that was still in flight. The
-replay answers two kinds of such reads from the
+some speeds has no recorded answer. The replay answers two kinds of such reads from the
 `/api/v1/reference-reads` answers the recording holds. When the page asks for reads in batches other
 than the recorded ones, it builds the batch from the recorded members, if they hold one answer for
 each read. When the page sends alone a read that the recording holds only in batches, it answers
 with the member's body, if every batch that names the read answers it with status 200 and the same
 body.
-A row that leaves a view before the view's reads go out, such as a key that moves to the next card
-or a Back right after a page opens, can call `settleReads(page)` (`e2e/stub/stub-test.ts`) before
-it leaves: while it records, the run waits there as it waits after the row's last step, so the
-recording holds the reads of that view; a replay and a row on the real stack go on at once. Such a
-wait comes before a known miss.
 A file names its known unanswered requests, reads and writes
 alike, in `test.use({ abortsUnanswered: knownMisses(...) })`, each by row, project and that whole
 form, so an entry exempts the one request it names: another id, another value, another parameter,
@@ -118,12 +108,7 @@ Playwright closes its input pipe.
 `DISPATCH_E2E_STUB_RECORDINGS` selects the output directory for a capture or the input directory for replay.
 `DISPATCH_E2E_STUB_ONLY=1` tells `globalSetup` to skip the real-stack setup for a stub-only replay.
 
-No workflow in this repository records the rows again.
 Run `bun run e2e:stub:record` with a fresh output directory to regenerate the remaining archives.
-To refresh one project's recordings, delete its directory under `e2e/__recordings__/`, run
-`bun run build:contracts` and `bun run build:web:test`, then run
-`DISPATCH_E2E_STUB_RECORD=1 bunx playwright test --config e2e/playwright.config.ts --project=<project>`
-and commit the directory that run writes.
 Replace the generated project directories as a unit so files for removed rows do not survive the refresh.
 
 `e2e/stub/recordings-contract.test.ts` wants a display tree for each stored text of a recorded

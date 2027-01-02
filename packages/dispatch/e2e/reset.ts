@@ -5,7 +5,6 @@ import type * as ApiModule from "./api";
 import { forgetDatabase, forgetSessions, quiesceDocuments, resetLogins } from "./api";
 import { restoreRetiredBuildsBlock } from "./build-retirement";
 import { resetFakeBroker } from "./fake-broker-helpers";
-import { resetFakeDecider } from "./fake-decider-helpers";
 import { resetFakeEmbedder } from "./fake-embedder-helpers";
 import { resetFakeGithub } from "./fake-github-helpers";
 import { resetFakeModel } from "./fake-model-helpers";
@@ -1228,7 +1227,6 @@ async function resetFakes(): Promise<void> {
     resetFakeBroker(),
     resetFakeGithub(),
     resetFakeEmbedder(),
-    resetFakeDecider(),
     resetFakeModel(),
   ]);
   for (const fake of fakes) if (fake.status === "rejected") throw fake.reason;

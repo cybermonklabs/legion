@@ -29,11 +29,6 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET //stub/api/v2/search-results?number_project=CORE&q=astrolabe",
-    row: "a fresh open starts on an empty query, so it lists the new page's actions",
-  },
-  {
-    project: "stub",
     request: "GET //stub/api/v2/search-results?keywords_only=true&number_project=CORE&q=operations",
     row: "Keyboard shortcuts is a row that opens its own dialog, and a project is a row of the bar itself",
   },

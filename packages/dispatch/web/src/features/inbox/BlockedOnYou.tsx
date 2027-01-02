@@ -2,7 +2,6 @@ import type { CredentialPendingRow, InboxRow } from "@legion/contracts";
 import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
 import type { CredentialRequests } from "../../api/credential-pending";
 import { readsOnePerson } from "../../api/inbox-one-read";
-import type { WaitingPlan } from "../../api/waiting-plans";
 import { compactAgeWords } from "../../components/list/relative-time";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import { isMine } from "./sections";
@@ -34,13 +33,11 @@ export function blockedOnYouText(needs: NeedsYou | undefined): string {
 export function needsYou(
   asks: readonly InboxRow[],
   credentialRequests: readonly CredentialPendingRow[],
-  viewer: string | undefined,
-  plans: readonly Pick<WaitingPlan, "at">[]
+  viewer: string | undefined
 ): NeedsYou {
   const since = [
     ...waitingOnYou(asks, viewer).map((ask) => ask.created_at),
     ...credentialRequests.filter(awaitsDecision).map((request) => request.requested_at),
-    ...plans.map((plan) => plan.at),
   ];
   const oldest = since
     .filter(isTimestamp)
@@ -56,7 +53,6 @@ export function blockedOnYouCount({
   credentials,
   list,
   ownAsks,
-  plans,
   viewer,
   waitingOn,
 }: {
@@ -64,18 +60,17 @@ export function blockedOnYouCount({
   readonly credentials: CredentialRequests;
   readonly list: readonly InboxRow[];
   readonly ownAsks: readonly InboxRow[];
-  readonly plans: readonly Pick<WaitingPlan, "at">[];
   readonly viewer: string | undefined;
   readonly waitingOn: string;
 }): NeedsYou | undefined {
   if (credentials.status !== "listed") return undefined;
   let waiting: NeedsYou | undefined;
   if (!readsOnePerson(waitingOn)) {
-    waiting = needsYou(list, credentials.requests, viewer, plans);
+    waiting = needsYou(list, credentials.requests, viewer);
   } else if (asksWaiting !== undefined) {
     waiting = {
-      count: asksWaiting + credentials.requests.filter(awaitsDecision).length + plans.length,
-      oldest: needsYou(ownAsks, credentials.requests, viewer, plans).oldest,
+      count: asksWaiting + credentials.requests.filter(awaitsDecision).length,
+      oldest: needsYou(ownAsks, credentials.requests, viewer).oldest,
     };
   }
   return waiting !== undefined && waiting.count > 0 ? waiting : undefined;

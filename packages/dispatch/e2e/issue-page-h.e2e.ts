@@ -5,6 +5,7 @@ import {
   dueDateControlName,
   dueDateTextControlName,
 } from "../web/src/features/issue/DueDateControl";
+import { labelsControlName } from "../web/src/features/issue/IssueLabels";
 import { repoControlName, repoTextControlName } from "../web/src/features/issue/RepoControl";
 import {
   blockedByControlName,
@@ -27,7 +28,6 @@ import {
   priorityTriggerName,
   savingPriorityTriggerName,
 } from "../web/src/features/priorities/IssuePriorityLine";
-import { labelsControlName } from "../web/src/features/refs/IssueLabels";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { buildDispatchReference } from "../web/src/features/refs/routes";
 import { setLiveSessions } from "./agents";

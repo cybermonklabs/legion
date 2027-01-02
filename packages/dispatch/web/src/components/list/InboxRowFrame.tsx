@@ -6,10 +6,10 @@ import {
   type ReactNode,
   useContext,
 } from "react";
+import type { PriorityView } from "../../features/issue/issue-priority";
 import { closestMatching } from "../../features/shell/roving";
 import { listFocusRing, surfaceMutedBg, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { CompactAge, Timestamp } from "./age";
-import type { PriorityView } from "./issue-priority";
 import { WindowSlotContext } from "./ListFrame";
 import { usePaintMark } from "./paint-mark";
 import { PriorityTag } from "./priority";

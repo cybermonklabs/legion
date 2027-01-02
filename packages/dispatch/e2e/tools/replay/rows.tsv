@@ -1008,9 +1008,9 @@ firefox	delivery.e2e.ts	the Delivery page at 1280 px makes no unnamed Tab stop @
 firefox	delivery.e2e.ts	the PR list box makes no unnamed Tab stop @firefox	5.389	passed	1
 chromium	directive-like-text.e2e.ts	a line :0{x} typed in a priority's description reads back as typed after a reload, and a second edit of it saves	2.258	passed	1
 chromium	directive-like-text.e2e.ts	a line :0{x} typed in a document's paragraph reads back as typed after a reload, after a no-break space too	1.67	passed	1
-chromium	going-new-issue.e2e.ts	the bar offers unmatched words as a new issue, and accepting makes it, routes it and sends no first message @phone	2.403	passed	1
+chromium	going-new-issue.e2e.ts	the bar offers unmatched words as a new issue, and accepting makes it and starts the conversation @phone	2.403	passed	1
 chromium	going-new-issue.e2e.ts	with the session cleared the issue is still made and the bar says no conversation was started @phone	1.992	passed	1
-iphone	going-new-issue.e2e.ts	the bar offers unmatched words as a new issue, and accepting makes it, routes it and sends no first message @phone	2.188	passed	1
+iphone	going-new-issue.e2e.ts	the bar offers unmatched words as a new issue, and accepting makes it and starts the conversation @phone	2.188	passed	1
 iphone	going-new-issue.e2e.ts	with the session cleared the issue is still made and the bar says no conversation was started @phone	1.667	passed	1
 chromium	inbox-answer-dismisses.e2e.ts	an answer or an Approve takes its thread out and selects the next row, and a reply keeps its thread, until somebody else writes, at 1280 px	6.927	passed	1
 chromium	inbox-answer-dismisses.e2e.ts	an answer or an Approve takes its thread out and selects the next row, and a reply keeps its thread, until somebody else writes, at 390 px	8.954	passed	1

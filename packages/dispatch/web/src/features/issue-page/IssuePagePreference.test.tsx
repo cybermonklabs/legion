@@ -6,6 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
+import { AnswerCardPreference } from "../settings/AnswerCardPreference";
 import { IssuePagePreference } from "./IssuePagePreference";
 
 const PREFERENCES: readonly (readonly [
@@ -21,6 +22,13 @@ const PREFERENCES: readonly (readonly [
     "dispatch.issue.page:alice",
     "outline",
     "tabs",
+  ],
+  [
+    "Answer card in the search bar",
+    <AnswerCardPreference key="card" />,
+    "dispatch.search.answer-card:alice",
+    "on",
+    "off",
   ],
 ];
 

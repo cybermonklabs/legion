@@ -36,7 +36,6 @@ import {
 import { ArchitecturePage } from "../architecture/ArchitecturePage";
 import { BlockedOnYou } from "../inbox/BlockedOnYouLink";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { PlanDrawingPage, PlannedNewIssues } from "../refs/Planned";
 import {
   buildDoneIssuesPath,
   buildProjectPath,
@@ -409,25 +408,22 @@ function ProjectPageContent(): ReactNode {
         role="tabpanel"
       >
         {activeTab === "issues" ? (
-          <PlanDrawingPage>
-            <PlannedNewIssues project={route.project} />
-            {shownView === "list" ? (
-              <ProjectIssues
-                onNotReadable={onNotReadable}
-                onOpen={() => setIssueView("list")}
-                project={route.project}
-                view={issuesView}
-              />
-            ) : (
-              <IssueBoard
-                key={route.project}
-                lanes={lanes}
-                openedBy={boardPress}
-                project={route.project}
-                showEdges={showEdges}
-              />
-            )}
-          </PlanDrawingPage>
+          shownView === "list" ? (
+            <ProjectIssues
+              onNotReadable={onNotReadable}
+              onOpen={() => setIssueView("list")}
+              project={route.project}
+              view={issuesView}
+            />
+          ) : (
+            <IssueBoard
+              key={route.project}
+              lanes={lanes}
+              openedBy={boardPress}
+              project={route.project}
+              showEdges={showEdges}
+            />
+          )
         ) : null}
       </div>
       <div

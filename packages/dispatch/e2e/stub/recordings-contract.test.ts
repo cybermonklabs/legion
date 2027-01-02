@@ -1197,32 +1197,6 @@ describe("every committed recording answers what the generated contract declares
     expect(kept(normalise(har, live), recordedOrigin).sort()).toEqual(kept(har, live).sort());
   });
 
-  test("a recording keeps one of the reads that differ only in the page's tab and browser", () => {
-    const read = (tab: string, browser: string, reason: string): HarEntry => {
-      const entry = answered("GET", `${live}/api/v1/auth/whoami`, 200, { login: "sam" });
-      const headers = [
-        { name: "Dispatch-Web-Browser", value: browser },
-        { name: "Dispatch-Web-Tab", value: tab },
-        { name: "Dispatch-Web-Read", value: reason },
-      ];
-      return { ...entry, request: { ...entry.request, headers } };
-    };
-    const har: Har = {
-      log: {
-        entries: [
-          read("tab-1", "browser-1", "initial"),
-          read("tab-2", "browser-1", "initial"),
-          read("tab-3", "browser-2", "initial"),
-          read("tab-3", "browser-2", "poll"),
-        ],
-      },
-    };
-    expect(normalise(har, live).log.entries.map(({ request }) => request.headers)).toEqual([
-      [{ name: "Dispatch-Web-Read", value: "initial" }],
-      [{ name: "Dispatch-Web-Read", value: "poll" }],
-    ]);
-  });
-
   test("a read sent alone takes its answer from the batches that hold it, when they agree", () => {
     const [ask, other] = ["/api/v1/asks/a", "/api/v1/asks/b"];
     const batch = (...members: { body?: unknown; read: string; status: number }[]): HarEntry => {

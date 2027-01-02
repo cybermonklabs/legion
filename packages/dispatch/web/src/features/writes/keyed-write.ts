@@ -4,6 +4,7 @@ import {
   retriesUnderKey,
 } from "@legion/contracts/dispatch-api-constants";
 import { IDEMPOTENCY_KEY_REUSED } from "@legion/contracts/dispatch-api-limits";
+import { mayHaveReachedServer } from "@legion/contracts/http-status";
 
 import {
   AnswerNotKeptError,
@@ -19,7 +20,6 @@ import {
   isUnauthorized,
   NetworkError,
   RequestTimeoutError,
-  refusedOutright,
   requestTimeoutMessage,
   type SentRequest,
   UnreadableAnswerError,
@@ -449,25 +449,8 @@ function pause(
   return promise;
 }
 
-const SIGN_IN_UNAVAILABLE = "SIGNIN_UNAVAILABLE";
-
-export class SignInEndedError extends Error {
-  constructor(cause: unknown) {
-    super("The sign-in ended before Dispatch saved the write.", { cause });
-    this.name = "SignInEndedError";
-  }
-}
-
-function endsSignIn(error: unknown): boolean {
-  return (
-    isUnauthorized(error) ||
-    (error instanceof ApiError && error.status === 503 && error.code === SIGN_IN_UNAVAILABLE)
-  );
-}
-
 export interface KeyedWriteOptions {
   readonly carried: SentRequest | null;
-  readonly signInEnds?: boolean;
   readonly failed?: () => void;
   readonly leftOpen?: (unseen: Unseen) => void;
   readonly login?: string;
@@ -548,9 +531,6 @@ export async function writeUnderKey<T>(
         if (isNotOfferedYet(error) && unseen !== undefined) {
           throw endingOf(stoppedErrorFor(first ?? underKey), unseen, first ?? underKey);
         }
-        if (options.signInEnds === true && endsSignIn(error)) {
-          throw endingOf(new SignInEndedError(error), unseen, first ?? underKey);
-        }
         if (
           unseen !== undefined &&
           first?.method === "DELETE" &&
@@ -565,7 +545,8 @@ export async function writeUnderKey<T>(
         }
         const wait = retryAfter(error, backoff);
         if (wait === undefined) throw endingOf(error, unseen, first ?? underKey);
-        const answered = refusedOutright(error);
+        const answered =
+          error instanceof ApiError && !mayHaveReachedServer(error.status) && !isKeyInFlight(error);
         if (!answered) wentUnseen();
         else if (unseen === undefined) {
           underKey = null;
