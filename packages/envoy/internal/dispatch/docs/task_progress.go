@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -55,13 +56,9 @@ func recordTaskProgress(
 		artifactID, progress.Done, progress.Total)
 }
 
-const recordTaskProgressStatement = `
-	with counted as (
-		update issues i
-		set tasks_done = $2, tasks_total = $3,
-		    tasks_version = (select coalesce(max(number), 0) from artifact_versions where artifact_id = $1)
-		where i.key = (select issue_key from artifacts where id = $1 and is_primary)
-		returning i.key, i.tasks_version
+var recordTaskProgressStatement = `
+	with counted as (` + issues.CountTasks("$2", "$3", `(select coalesce(max(number), 0) from artifact_versions where artifact_id = $1)`, `
+		where i.key = (select issue_key from artifacts where id = $1 and is_primary)`) + `
 	)` + stampTaskProgress
 
 const stampTaskProgress = `
@@ -431,15 +428,12 @@ func (s *Service) countTaskProgress(snapshot []taskProgressIssue) []taskProgress
 	return snapshot
 }
 
-const taskProgressPublish = `
+var taskProgressPublish = `
 	with batch(key, version, done, total) as (
 		select * from unnest($1::text[], $2::int[], $3::int[], $4::int[])
-	), counted as (
-		update issues i
-		set tasks_done = b.done, tasks_total = b.total, tasks_version = b.version
+	), counted as (` + issues.CountTasks("b.done", "b.total", "b.version", `
 		from batch b
-		where i.key = b.key and ` + latestPrimaryVersion + ` = b.version and ` + TaskProgressDrift + `
-		returning i.key, i.tasks_version
+		where i.key = b.key and `+latestPrimaryVersion+` = b.version and `+TaskProgressDrift) + `
 	), stamped as (` + stampTaskProgress + `
 		returning r.issue_key
 	), settled as (
