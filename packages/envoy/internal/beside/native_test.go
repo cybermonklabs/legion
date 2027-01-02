@@ -10,6 +10,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/stretchr/testify/require"
@@ -49,7 +50,7 @@ func TestTheNativePathBringsTheMailWithoutTheListener(t *testing.T) {
 	present := h.awaitPresent(t)
 	require.Equal(t, "INFRA-12 implementer", present.Title)
 	require.Equal(t, "/work", present.Dir)
-	require.Equal(t, []string{"steer"}, present.Capabilities)
+	require.Equal(t, []string{"steer", "aside"}, present.Capabilities)
 
 	h.brings(t, toThisSession("m1", "one"))
 	p.awaitWaiting(t, 1)
@@ -106,6 +107,42 @@ func TestAMessageOfTheListenerIsNotGivenAgainByTheMailbox(t *testing.T) {
 	saved, _ := p.texts()
 	require.Equal(t, []string{"one", "two"}, saved)
 	require.Equal(t, 1, p.sentToTheLauncher("m1"), "the launcher got the message again")
+}
+
+func TestAnErrandOfTheNativePathIsDoneOnceBesideTheConversation(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, words, delivery, answer string }{
+		{"a side question", "Which branch is this?", "btw", "It is clean."},
+		{"a command", "!git status", "steer", "On branch main"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			dispatch := &dispatched{}
+			p, h := startNativePod(t, "", func(p *pod) {
+				p.dispatch.Config.Handler = dispatch
+				p.forks = true
+				p.shell = func() (any, *acp.RequestError) {
+					return legionacp.ShellResult{Output: "On branch main\n", ExitCode: new(0), Ended: legionacp.ShellExit}, nil
+				}
+			})
+			require.Contains(t, h.awaitPresent(t).Capabilities, "btw")
+			errand := forHub(changed(t, fromPerson(t, "d1", "ana@example.com", row.words), asDelivery(row.delivery)))
+			h.brings(t, errand)
+			h.awaitHandled(t, 1)
+			require.Len(t, dispatch.wrote(), 1)
+			require.Contains(t, dispatch.wrote()[0], row.answer)
+			require.Zero(t, p.sentToTheLauncher("d1"), "the errand went into the conversation")
+
+			p.killProgram(t)
+			h.brings(t, errand)
+			p.startProgram(t)
+			h.awaitHandled(t, 2)
+			require.Len(t, dispatch.wrote(), 1, "the sender heard the answer again")
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			require.Equal(t, 1, len(p.questions)+len(p.runs))
+		})
+	}
 }
 
 func TestTheAgentHearsThatAMessageCanBeARepeat(t *testing.T) {

@@ -17,6 +17,7 @@ go_library(
         "paths.go",
         "pictures.go",
         "program.go",
+        "side.go",
         "submit.go",
         "text.go",
     ],
@@ -56,10 +57,11 @@ go_test(
         "nativehub_test.go",
         "program_test.go",
         "rolemail_test.go",
+        "side_test.go",
         "submit_test.go",
         "viewers_test.go",
     ],
-    args = ["-test.parallel=12"],  # keep: the tests spend most of their time waiting
+    args = ["-test.parallel=16"],  # keep: the tests spend most of their time waiting
     data = [
         "//packages/envoy/cmd/listener",  # keep
         "//packages/envoy/cmd/listener:testdata/dispatch-frames.json",  # keep

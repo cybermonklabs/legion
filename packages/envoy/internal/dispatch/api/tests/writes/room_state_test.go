@@ -446,7 +446,10 @@ func eachCause(t *testing.T, row func(t *testing.T, arm func(*testing.T, *store.
 		{"another of its writes fails", setAbortOtherWrites},
 	}
 	for _, cause := range causes {
-		t.Run(cause.name, func(t *testing.T) { row(t, cause.arm) })
+		t.Run(cause.name, func(t *testing.T) {
+			t.Parallel()
+			row(t, cause.arm)
+		})
 	}
 }
 
@@ -511,7 +514,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		if before := readRoomState(t, database, art.ID); before.exists {
 			t.Fatalf("row before parked append = %+v, want none", before)
 		}
-		v, err := rig.versioned.AppendParkedUpdate(ctx, art.ID, parked)
+		v, err := rig.versioned.AppendParkedUpdate(ctx, art.ID, docs.BrowserUpdate{Update: parked})
 		if err != nil {
 			t.Fatalf("AppendParkedUpdate: %v", err)
 		}
@@ -882,6 +885,7 @@ func TestAChangeThatRollsBackLeavesItsDocumentsRoomStateAsItStood(t *testing.T) 
 	ctx := testwait.Context(t)
 
 	t.Run("browser batch", func(t *testing.T) {
+		t.Parallel()
 		eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
 			handler, database, rig := newRoomStateRig(t, testserver.TestServerOptions{DocumentSocket: true})
 			installRollbackTriggers(t, database)
@@ -917,6 +921,7 @@ func TestAChangeThatRollsBackLeavesItsDocumentsRoomStateAsItStood(t *testing.T) 
 	})
 
 	t.Run("parked append", func(t *testing.T) {
+		t.Parallel()
 		eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
 			handler, database, rig := newRoomStateRig(t, testserver.TestServerOptions{})
 			installRollbackTriggers(t, database)
@@ -928,7 +933,7 @@ func TestAChangeThatRollsBackLeavesItsDocumentsRoomStateAsItStood(t *testing.T) 
 			countBefore := apitest.StoredUpdateCount(t, database, art.ID)
 
 			arm(t, database, art.ID)
-			if _, err := rig.versioned.AppendParkedUpdate(ctx, art.ID, makeDocUpdate(t, 81, "Parked.\n")); err == nil {
+			if _, err := rig.versioned.AppendParkedUpdate(ctx, art.ID, docs.BrowserUpdate{Update: makeDocUpdate(t, 81, "Parked.\n")}); err == nil {
 				t.Fatalf("AppendParkedUpdate succeeded with the deferred abort armed, want error")
 			}
 			assertUnchangedAfterRollback(t, "parked append", database, listener, art.ID, rowBefore, headBefore, countBefore)
@@ -936,6 +941,7 @@ func TestAChangeThatRollsBackLeavesItsDocumentsRoomStateAsItStood(t *testing.T) 
 	})
 
 	t.Run("append outside a ledger", func(t *testing.T) {
+		t.Parallel()
 		eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
 			handler, database, rig := newRoomStateRig(t, testserver.TestServerOptions{})
 			installRollbackTriggers(t, database)
@@ -962,6 +968,7 @@ func TestAChangeThatRollsBackLeavesItsDocumentsRoomStateAsItStood(t *testing.T) 
 	})
 
 	t.Run("api edit", func(t *testing.T) {
+		t.Parallel()
 		eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
 			handler, database, rig := newRoomStateRig(t, testserver.TestServerOptions{})
 			installRollbackTriggers(t, database)
@@ -984,6 +991,7 @@ func TestAChangeThatRollsBackLeavesItsDocumentsRoomStateAsItStood(t *testing.T) 
 	})
 
 	t.Run("rebuild route", func(t *testing.T) {
+		t.Parallel()
 		eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
 			handler, database, rig := newRoomStateRig(t, testserver.TestServerOptions{})
 			installRollbackTriggers(t, database)
@@ -1005,6 +1013,7 @@ func TestAChangeThatRollsBackLeavesItsDocumentsRoomStateAsItStood(t *testing.T) 
 	})
 
 	t.Run("prune tx 1", func(t *testing.T) {
+		t.Parallel()
 		eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
 			handler, database, rig := newRoomStateRig(t, testserver.TestServerOptions{})
 			installRollbackTriggers(t, database)
@@ -1030,6 +1039,7 @@ func TestAChangeThatRollsBackLeavesItsDocumentsRoomStateAsItStood(t *testing.T) 
 	})
 
 	t.Run("prune tx 2", func(t *testing.T) {
+		t.Parallel()
 		handler, database, rig := newRoomStateRig(t, testserver.TestServerOptions{})
 		installRollbackTriggers(t, database)
 		issue := apitest.CreateArtifactIssue(t, handler)
@@ -1064,6 +1074,7 @@ func TestAChangeThatRollsBackLeavesItsDocumentsRoomStateAsItStood(t *testing.T) 
 	})
 
 	t.Run("history delete", func(t *testing.T) {
+		t.Parallel()
 		eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
 			handler, database, rig := newRoomStateRig(t, testserver.TestServerOptions{})
 			installRollbackTriggers(t, database)
@@ -1083,6 +1094,7 @@ func TestAChangeThatRollsBackLeavesItsDocumentsRoomStateAsItStood(t *testing.T) 
 	})
 
 	t.Run("removal", func(t *testing.T) {
+		t.Parallel()
 		eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
 			handler, database, rig := newRoomStateRig(t, testserver.TestServerOptions{})
 			installRollbackTriggers(t, database)

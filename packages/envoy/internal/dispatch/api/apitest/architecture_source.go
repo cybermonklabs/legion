@@ -341,6 +341,10 @@ func SourceSyncPath(project, repo string) string {
 	return SourceV1Path(project, repo) + "/sync"
 }
 
+func ArchitectureSyncsPath(project string) string {
+	return "/api/v2/projects/" + project + "/architecture-syncs"
+}
+
 func ListSources(t *testing.T, handler http.Handler, project string) []ArchitectureSourceResponse {
 	t.Helper()
 	listed := DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/"+project+"/architecture-sources", nil, "alice")
