@@ -29,6 +29,8 @@ const (
 	Late
 	// Busy is a write that the store refuses, since another one on the same cutoff is still on its way.
 	Busy
+	// Refused is a write that the store never takes, as one without the right to it.
+	Refused
 )
 
 // World is all stores that a move of one Group of roles reads. Fate says what becomes of a mover's next write, and none
@@ -109,6 +111,8 @@ func (w *World) write(a rolemove.Action, judge func() rolemove.WriteResult) role
 		w.late = append(w.late, judge)
 	case Busy:
 		return rolemove.WriteResult{State: rolemove.WriteRefused, Failure: rolemove.FailureCutoffBusy, Cause: "last sequence by subject mismatch"}
+	case Refused:
+		return refused("the mover has no right to this write")
 	}
 	return rolemove.WriteResult{State: rolemove.WriteUnknown, Cause: "no answer"}
 }
@@ -229,6 +233,8 @@ func (n *Notes) Write(_ context.Context, write rolemove.NoteWrite) rolemove.Writ
 		switch {
 		case err != nil:
 			return refused(err.Error())
+		case n.stores[write.Store].state == rolemove.ReadMissing:
+			return refused("no stream takes the record")
 		case n.stores[write.Store].state != rolemove.ReadFound:
 			return rolemove.WriteResult{State: rolemove.WriteUnknown, Cause: "the store gives no answer"}
 		case n.stores[write.Store].values[write.Group].revision != write.Revision:

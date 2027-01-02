@@ -36,22 +36,39 @@ func apart(t *testing.T, atListener, atService uint64) *stage {
 // isWhole says whether the group is on the side to with everything that lay unread on either one, and with this holder.
 func (s *stage) isWhole(to rolelease.Side, who string) {
 	s.t.Helper()
-	s.stays(to)
-	mail := s.w.Side(to).Mail()
-	var ids []string
-	for _, e := range mail {
-		if to != rolelease.SideListener || !s.group().Place.Done(e.Sequence, e.At, e.StoredID) {
-			ids = append(ids, e.ID)
-		}
-	}
-	slices.Sort(ids)
-	// A copy lies in the log twice if its first write comes once the log has forgotten its id.
-	if !slices.Equal(slices.Compact(ids), []string{"here", "there"}) {
-		s.fail("at the %s wait %v", to, ids)
-	}
+	s.has(to, "here", "there")
 	if h, _ := s.w.Side(to).Holder(builder); holderOf(h) != who {
 		s.fail("%q holds the role at the %s, and not %q", holderOf(h), to, who)
 	}
+}
+
+// has says whether the group is on the side to, and these messages alone wait there. A copy lies in the log twice if its
+// first write comes once the log has forgotten its id.
+func (s *stage) has(to rolelease.Side, want ...string) {
+	s.t.Helper()
+	s.stays(to)
+	got := s.waiting(to)
+	slices.Sort(got)
+	if got = slices.Compact(got); !slices.Equal(got, want) {
+		s.fail("at the %s wait %v, and not %v", to, got, want)
+	}
+}
+
+// afterAMove is a stage where a move to the side at is finished, and m2 and m3 wait there as its copies. Then the two
+// stores hold different records under one number. Both name that side, and one shows the start of a way back.
+func afterAMove(t *testing.T, at rolelease.Side) *stage {
+	t.Helper()
+	s := served(t, other(at), 2)
+	if d := s.finish(s.start(at)); d.End != rolemove.EndDone {
+		t.Fatalf("the first move ended with %q: %s", d.End, d.Cause)
+	}
+	s.now = s.now.Add(time.Hour)
+	g := s.group()
+	g.Number++
+	s.w.Notes.Put(0, bus.RoleGroupRest, g)
+	g.StartedAt, g.Goal = s.now.UTC().Truncate(time.Millisecond), roles.GroupSide(other(at))
+	s.w.Notes.Put(1, bus.RoleGroupRest, g)
+	return s
 }
 
 var epochs = []struct {
@@ -127,6 +144,63 @@ func TestNobodyHoldsARoleThatOneSideReleased(t *testing.T) {
 	}
 }
 
+// TestAStartAfterTwoRecordsNamesEachRoleThatOneSideReleased has a role that a session holds on one side. The mover names
+// it with that session where the other side says that it was released since. A claim that came after the release, or that a
+// release under a higher epoch answers, leaves nothing to ask.
+func TestAStartAfterTwoRecordsNamesEachRoleThatOneSideReleased(t *testing.T) {
+	t.Parallel()
+	role := rolelease.Role{Project: "ACME", Name: "reviewer"}
+	held := func(epoch uint64) *rolelease.Lease {
+		return &rolelease.Lease{Role: role, Epoch: epoch, Holder: &rolelease.Holder{Session: sessionB, ClaimedAt: start}}
+	}
+	released := func(epoch uint64, after time.Duration) *rolelease.Lease {
+		return &rolelease.Lease{Role: role, Epoch: epoch, ReleasedAt: start.Add(after)}
+	}
+	for name, c := range map[string]struct {
+		listener, service *rolelease.Lease
+		want              string
+	}{
+		"released at the listener": {released(1, time.Minute), held(2), "the session " + sessionB +
+			" holds the role ACME.reviewer by its claim at the side service, and the side listener has its release of " + start.Add(time.Minute).Format(time.RFC3339)},
+		"released at the service": {held(2), released(1, time.Minute), "the session " + sessionB +
+			" holds the role ACME.reviewer by its claim at the side listener, and the side service has its release of " + start.Add(time.Minute).Format(time.RFC3339)},
+		"unknown to the listener": {nil, held(2), "the session " + sessionB +
+			" holds the role ACME.reviewer by its claim at the side service, and the side listener has nothing of the role"},
+		"released while the clocks differ": {released(1, -9*time.Second), held(2), "the session " + sessionB +
+			" holds the role ACME.reviewer by its claim at the side service, and the side listener has its release of " + start.Add(-9*time.Second).Format(time.RFC3339)},
+		"unknown to the service":             {held(2), nil, ""},
+		"claimed after the release":          {released(1, -time.Minute), held(2), ""},
+		"released under the higher epoch":    {released(2, time.Minute), held(1), ""},
+		"released under the same epoch":      {released(2, time.Minute), held(2), ""},
+		"held on both sides":                 {held(1), held(2), ""},
+		"released on both sides":             {released(1, time.Minute), released(2, time.Minute), ""},
+		"released at the listener by a move": {released(2, time.Hour), held(2), ""},
+	} {
+		for _, to := range sides {
+			s := apart(t, 5, 5)
+			for i, lease := range []*rolelease.Lease{c.listener, c.service} {
+				if lease != nil {
+					s.w.Side(sides[i]).SetHolder(rolemove.Holder{RenewedAt: s.now, Lease: *lease}, 0)
+				}
+			}
+			d := s.runs(s.start(to))
+			if d.End != rolemove.EndDone {
+				s.fail("%s, to the %s: %q, %s", name, to, d.End, d.Cause)
+			}
+			var got []string
+			for _, disputed := range d.State.Disputed {
+				got = append(got, disputed.String())
+			}
+			if strings.Join(got, "\n") != c.want {
+				s.fail("%s, to the %s: the mover names %q, and not %q", name, to, got, c.want)
+			}
+			if h, _ := s.w.Side(to).Holder(role); c.want != "" && holderOf(h) != sessionB {
+				s.fail("%s, to the %s: %q holds the role", name, to, holderOf(h))
+			}
+		}
+	}
+}
+
 // TestTwoRecordsOfTheSmallGroup has two different records of the small group under one number. The list of the one that a
 // move wrote counts. A role that only the other one names belongs to the rest, and its mail stays with the rest.
 func TestTwoRecordsOfTheSmallGroup(t *testing.T) {
@@ -196,14 +270,28 @@ func TestTwoRecordsOfTheSmallGroup(t *testing.T) {
 
 func TestAMoverIsKilledWhileItMendsTwoDifferentRecords(t *testing.T) {
 	t.Parallel()
+	killedInEachWrite(t, func(t *testing.T, i int) *stage {
+		c := epochs[i%len(epochs)]
+		return apart(t, c.atListener, c.atService)
+	}, func(s *stage, i int, to rolelease.Side) { s.isWhole(to, epochs[i%len(epochs)].holder) })
+}
+
+func TestAMoverIsKilledWhileItMendsTheRecordsAfterAFinishedMove(t *testing.T) {
+	t.Parallel()
+	killedInEachWrite(t, func(t *testing.T, i int) *stage {
+		return afterAMove(t, sides[i%len(sides)])
+	}, func(s *stage, _ int, to rolelease.Side) { s.has(to, "m2", "m3") })
+}
+
+// killedInEachWrite has a mover killed in each of its writes, and then starts towards either side, one after the other.
+func killedInEachWrite(t *testing.T, stageOf func(t *testing.T, i int) *stage, isWhole func(s *stage, i int, to rolelease.Side)) {
 	for _, to := range sides {
 		for name, fate := range fates {
 			t.Run(fmt.Sprintf("to the %s, the write %s", to, name), func(t *testing.T) {
 				t.Parallel()
 				for g, goal := range sides {
 					for i := 0; ; i++ {
-						c := epochs[(i+g)%len(epochs)]
-						s := apart(t, c.atListener, c.atService)
+						s := stageOf(t, i+g)
 						r := s.start(to)
 						for !(r.waits && r.sent == i) && !s.step(r) {
 						}
@@ -225,13 +313,142 @@ func TestAMoverIsKilledWhileItMendsTwoDifferentRecords(t *testing.T) {
 						if d := s.runs(s.start(other(goal))); d.End != rolemove.EndDone {
 							s.fail("the last start: %q, %s", d.End, d.Cause)
 						}
-						s.isWhole(other(goal), c.holder)
+						isWhole(s, i+g, other(goal))
 						if s.failed {
 							return
 						}
 					}
 				}
 			})
+		}
+	}
+}
+
+func TestTheCopiesOfAFinishedMoveOutliveTwoRecords(t *testing.T) {
+	t.Parallel()
+	for _, at := range sides {
+		for _, to := range sides {
+			s := afterAMove(t, at)
+			if d := s.runs(s.start(to)); d.End != rolemove.EndDone {
+				s.fail("to the %s: %q, %s", to, d.End, d.Cause)
+			}
+			if got := s.waiting(to); len(got) != 2 {
+				s.fail("a copy lies there twice: %v", got)
+			}
+			s.has(to, "m2", "m3")
+		}
+	}
+}
+
+// TestACopyThatHasEndedComesNotBackAfterTwoRecords has an end of m2 that the side has noted and not told yet. The mover
+// takes that copy away, so the sender hears of the end from it. Of a receipt nobody hears.
+func TestACopyThatHasEndedComesNotBackAfterTwoRecords(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		at    rolelease.Side
+		ends  func(*stage)
+		hears int
+	}{
+		"at the service": {rolelease.SideService, func(s *stage) {
+			s.w.Service.Change(isID("m2"), func(e *rolemove.Message, _ uint64) { e.Outcome = outcome(*e, rolelease.EndExpired, s.now) })
+		}, 1},
+		"read at the service": {rolelease.SideService, func(s *stage) {
+			s.w.Service.Change(isID("m2"), func(e *rolemove.Message, _ uint64) { e.Outcome = outcome(*e, rolelease.EndConfirmed, s.now) })
+		}, 0},
+		"at the listener": {rolelease.SideListener, func(s *stage) { s.mark("m2") }, 1},
+	} {
+		s := afterAMove(t, c.at)
+		c.ends(s)
+		if d := s.runs(s.start(c.at)); d.End != rolemove.EndDone {
+			s.fail("%s: %q, %s", name, d.End, d.Cause)
+		}
+		s.has(c.at, "m3")
+		if told := s.w.Listener.Told(); len(told) != c.hears {
+			s.fail("%s: the senders heard %+v", name, told)
+		}
+	}
+}
+
+// TestTheCopiesOfAnUnfinishedMoveGoWhereBothRecordsNameTheOtherSide has a try that was killed after its copies. The side
+// that both records name goes on, and m2 is read there.
+func TestTheCopiesOfAnUnfinishedMoveGoWhereBothRecordsNameTheOtherSide(t *testing.T) {
+	t.Parallel()
+	for _, from := range sides {
+		s := served(t, from, 2)
+		r := s.start(other(from))
+		for copied := ""; copied != "m3"; {
+			s.step(r)
+			s.check()
+			if got := s.w.Side(other(from)).Mail(); len(got) > 0 {
+				copied = got[len(got)-1].ID
+			}
+		}
+		s.now = s.now.Add(time.Minute)
+		s.giveUp()
+		s.check()
+		s.give(from)
+		s.confirm(s.mail[1])
+		s.finishEnds(rolelease.SideService)
+		g := s.group()
+		g.Number++
+		g.StartedAt, g.Goal = s.now.UTC().Truncate(time.Millisecond), roles.GroupSide(other(from))
+		s.w.Notes.Put(0, bus.RoleGroupRest, g)
+		g.StartedAt, g.Goal = time.Time{}, ""
+		s.w.Notes.Put(1, bus.RoleGroupRest, g)
+		if d := s.runs(s.start(other(from))); d.End != rolemove.EndDone {
+			s.fail("from the %s: %q, %s", from, d.End, d.Cause)
+		}
+		s.has(other(from), "m3")
+	}
+}
+
+// TestALateCopyOfARepairNeverLands has a copy for the side that then serves, whose write has no answer. Its message can be
+// read there before that write arrives.
+func TestALateCopyOfARepairNeverLands(t *testing.T) {
+	t.Parallel()
+	for _, at := range sides {
+		s := afterAMove(t, at)
+		r := s.start(at)
+		s.until(r, writes(rolemove.ActionCopy))
+		s.fate(rolemovetest.Late)
+		s.act(r)
+		s.w.Fate = nil
+		s.until(r, atStep(rolemove.StepCutReceiving))
+		for s.w.Late() > 0 {
+			if got := s.w.Land(0); got.State != rolemove.WriteRefused {
+				s.fail("the late copy for the %s: %+v", other(at), got)
+			}
+		}
+		if d := s.runs(r); d.End != rolemove.EndDone {
+			s.fail("%q: %s", d.End, d.Cause)
+		}
+		s.has(at, "m2", "m3")
+	}
+}
+
+func TestARepairWaitsForAWholeReadingOfTheSideThatServed(t *testing.T) {
+	t.Parallel()
+	for _, at := range sides {
+		for _, isShort := range []bool{true, false} {
+			s := afterAMove(t, at)
+			r := s.start(at)
+			s.until(r, writes(rolemove.ActionCutoff))
+			for side, asked := changed(r, at), false; !s.step(r); {
+				if isShort || !asked {
+					asked = true
+					side.change = func(read *rolemove.SideRead) { read.Positions[0].Listed++ }
+				}
+			}
+			if isShort {
+				if r.last.End != rolemove.EndBlocked || !strings.Contains(r.last.Cause, "the leader lists") {
+					s.fail("%q: %s", r.last.End, r.last.Cause)
+				}
+				continue
+			}
+			if r.last.End != rolemove.EndDone {
+				s.fail("%q: %s", r.last.End, r.last.Cause)
+			}
+			s.has(at, "m2", "m3")
 		}
 	}
 }
