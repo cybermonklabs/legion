@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 )

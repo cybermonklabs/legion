@@ -196,9 +196,9 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 			_ = json.NewEncoder(w).Encode(snapshot)
 		case "/api/v2/issues/" + custodyTestIssue + "/workflow":
 			_ = json.NewEncoder(w).Encode(team)
-		case "/api/v1/issues/" + source + "/events":
+		case "/api/v2/issues/" + source + "/events":
 			if r.URL.Query().Get("ids") != "4321" {
-				_, _ = io.WriteString(w, `[]`)
+				_, _ = io.WriteString(w, `{"items":[]}`)
 				return
 			}
 			readback := fact
@@ -206,8 +206,8 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 			if readbacks.Add(1) > 1 && (!headMovesAfterPin || cutBeforeSend.Load()) {
 				readback.CurrentHead = current
 			}
-			_ = json.NewEncoder(w).Encode([]any{map[string]any{"id": 4321, "seq": 1, "issue_key": source, "type": wireevents.GitHubReviewSubmittedEvent,
-				"actor": map[string]string{"kind": "system", "id": "delivery-github-review"}, "payload": readback}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{map[string]any{"id": 4321, "seq": 1, "issue_key": source, "type": wireevents.GitHubReviewSubmittedEvent,
+				"actor": map[string]string{"kind": "system", "id": "delivery-github-review"}, "payload": readback}}})
 		case "/v1/roles/" + string(token):
 			if gone.Load() {
 				w.WriteHeader(http.StatusNotFound)
