@@ -1393,6 +1393,9 @@ func (w *issueWrite) queueChange(ctx context.Context) (*IssueWriteResult, error)
 		markParkUnchanged(&w.change.payload)
 	}
 	w.change.payload.StatusRole = w.changing.statusAuthority.parkRole
+	if w.change.payload.StatusRole == "" && w.changing.statusAuthority.managingAdmission && w.decided.statusChanged {
+		w.change.payload.StatusRole = managingArchitectStatusRole
+	}
 	if w.changing.statusAuthority.controller && w.decided.statusChanged || w.decided.labelController {
 		w.change.payload.StatusRole = controllerStatusRole
 	}

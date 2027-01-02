@@ -784,7 +784,8 @@ Review the exact tested joined head.
 
 	stale := report.Facts{Summary: "A pre-fix tester result.", Commit: oldHead, Verdict: "pass", Body: "{}"}
 	_, err = fresh.send(t, client, stale)
-	requireAttestationRefusal(t, err, http.StatusConflict, "RUN_REPORT_CONFLICT", "the run or launch is not current")
+	requireAttestationRefusal(t, err, http.StatusConflict, "RUN_REPORT_CONFLICT",
+		"the test report names commit "+oldHead+", and this launch is bound to commit "+corrected)
 	view = readTypedPlan(t, client, r.key)
 	if current := attestationAttempt(t, view, fresh.start.Run); current.Report != nil || current.PassStands {
 		t.Fatalf("the refused stale result changed the fresh attempt: %+v", current)

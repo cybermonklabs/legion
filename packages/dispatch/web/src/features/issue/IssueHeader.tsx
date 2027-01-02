@@ -1,9 +1,15 @@
+import type {
+  Artifact,
+  ExternalLink,
+  IssueDetails,
+  UserIssueState,
+  UserState,
+} from "@legion/contracts";
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { Button, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useId, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
-
 import { issueCheckInQuery } from "../../api/check-ins";
 import {
   AGENT_LIST_REFILLING,
@@ -18,13 +24,6 @@ import { mergeIssue } from "../../api/issue-cache";
 import { userStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import { readWithinBound } from "../../api/read-bound";
-import type {
-  Artifact,
-  ExternalLink,
-  IssueDetails,
-  UserIssueState,
-  UserState,
-} from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { ARM_ON_PRESS, useFocusPlace } from "../../components/focus-place";
 import { HeadingEditor, headingBox } from "../../components/HeadingEditor";
@@ -499,7 +498,6 @@ export function IssueHeader({
               {(label) => (
                 <MultiSelect
                   ariaDisabled={statusHeld}
-                  chevron={false}
                   emptyMessage="No status matches that."
                   menuKeys
                   label="Status"
@@ -514,8 +512,8 @@ export function IssueHeader({
                   options={selectableStatuses}
                   restoreFocusTo={statusMenu.restoreFocusTo}
                   searchLabel="Search statuses"
-                  triggerClassName="flex cursor-pointer items-center self-stretch rounded-full px-2 outline-none sm:px-3 xl:px-2 refused:cursor-not-allowed refused:opacity-50"
                   triggerDescribedBy={statusSaving ? statusSavingId : undefined}
+                  triggerLook="bare"
                   value={shownStatus}
                 >
                   {label}
