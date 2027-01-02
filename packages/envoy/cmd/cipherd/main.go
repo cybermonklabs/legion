@@ -1525,6 +1525,7 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		Groups:                   groupReader,
 		BoxRequesterRoles:        cfg.BoxRequesterRoles,
 		PodRequesterRoles:        cfg.PodRequesterRoles,
+		ExchangeFromRoles:        cfg.RoleFront.Decides(identity.RoleExchange),
 	}
 	m.Chain = requests.NewChainVerifier(st, cfg.PublicURL, time.Duration(cfg.ProofSkewSeconds)*time.Second, m.Policy)
 	m.Chain.Groups = groupReader
