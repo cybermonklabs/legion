@@ -76,6 +76,24 @@ class _Askers(NamedTuple):
     way: list[types.FrameType]
 
 
+class _Behind(NamedTuple):
+    """Who stands behind a place in the code that reads files. No module is being imported there."""
+
+    libraries: Set[int]  # as in `_Askers`
+    lines: Set[tuple[int, int]]
+    beside: Set[int]  # the libraries of a place in which another thread was meanwhile
+    is_of_other: bool  # whether it is another thread that reads
+
+
+class _Call(NamedTuple):
+    """A call in another thread as it was then. That thread goes on, and its frame with it."""
+
+    f_code: types.CodeType
+    f_globals: Space
+    f_lineno: int
+    f_back: Any
+
+
 class Kept:
     """`is_of_project` says of a source file whether it is the project's own."""
 
@@ -95,6 +113,7 @@ class Kept:
         self._askers: dict[str, frozenset[int]] = {}
         self._beside_of: dict[str, set[int]] = {}  # the libraries that ran in other threads then
         self._by_others: dict[str, set[int]] = {}  # those of `_askers` of a look of another thread
+        self._behind: dict[int, _Behind] = {}  # by the number of the place (`knows_places`)
         # From where in the code each path was asked for; nothing where that is more than one place.
         self._places: dict[str, set[_Place]] = {}
         self._kinds: dict[int, tuple[int, Space]] = {}
@@ -126,6 +145,7 @@ class Kept:
         self._kept_for_all.clear()
         self._lines.clear()
         self._ways.clear()
+        self._behind.clear()
         self._places.clear()
         self._kinds.clear()
         self._new.clear()
@@ -187,14 +207,51 @@ class Kept:
     def _note_libraries(self, what: str, askers: _Askers, own: tuple[str, ...]) -> None:
         if askers.kept_for_all:
             self._kept_for_all.add(what)
-        self._askers[what] = self._askers.get(what, _NOBODY) | askers.libraries
-        if askers.lines:
-            self._lines.setdefault(what, set()).update(askers.lines)
-        if askers.libraries and threading.get_ident() != self._thread:
-            self._by_others.setdefault(what, set()).update(askers.libraries)
+        is_of_other = threading.get_ident() != self._thread
+        self._note(what, _Behind(askers.libraries, askers.lines, _NOBODY, is_of_other))
         if beside := self._beside_the_look(own):
-            self._lines.setdefault(what, set()).update(beside)
-            self._beside_of.setdefault(what, set()).update(at for at, _ in beside)
+            self._note(what, _beside(beside))
+
+    def _note(self, path: str, behind: _Behind) -> None:
+        self._askers[path] = self._askers.get(path, _NOBODY) | behind.libraries
+        if behind.lines:
+            self._lines.setdefault(path, set()).update(behind.lines)
+        if behind.libraries and behind.is_of_other:
+            self._by_others.setdefault(path, set()).update(behind.libraries)
+        if behind.beside:
+            self._beside_of.setdefault(path, set()).update(behind.beside)
+
+    def knows_places(
+        self,
+        number: int | None,
+        beside: list[tuple[int, list[tuple[types.CodeType, Space, int]]]],
+        frame: types.FrameType | None,
+        own: tuple[str, ...],
+    ) -> list[int]:
+        """`frame` is at a place in the code from which a file is read, and `number` is that of this
+        place where it is a new one. `beside` has those at which other threads are meanwhile, each
+        with its calls. Gives the numbers of those behind which the same stand for each file: what an
+        import reads counts for the modules that are being imported then, and that is asked anew."""
+        known = list[int]()
+        if number is not None:
+            askers = self._on_the_way(frame, own)
+            if not (askers.imports or askers.kept_for_all or _is_in_an_import(frame)):
+                is_of_other = threading.get_ident() != self._thread
+                self._behind[number] = _Behind(askers.libraries, askers.lines, _NOBODY, is_of_other)
+                known.append(number)
+        for place, calls in beside:
+            call: Any = None
+            for code, space, line in reversed(calls):
+                call = _Call(code, space, line, call)
+            if not _is_in_an_import(call):
+                self._behind[place] = _beside(self._lines_beside(call, own))
+                known.append(place)
+        return known
+
+    def is_asked_from(self, places: Iterable[int], path: str) -> None:
+        """A file was read from each of these, which are known: as `asked_by` was told of it there."""
+        for place in places:
+            self._note(path, self._behind[place])
 
     def is_asked_as(self, folder: str, module: str, path: str) -> None:
         """Whoever looked for the module there looked for this file, and the module has that too."""
@@ -265,24 +322,32 @@ class Kept:
         lines, frames = set[tuple[int, int]](), sys._current_frames()
         if len(frames) < 2:
             return lines
-        me, kinds = threading.get_ident(), self._kinds
+        me = threading.get_ident()
         for thread, frame in frames.items():
-            while thread != me and frame is not None:
-                space = frame.f_globals
-                at = address(space)
-                if at not in kinds:
-                    kinds[at] = self._kind_of(frame, own), space
-                kind = kinds[at][0]
-                if kind == _HOST:
-                    frame = behind(frame)
-                    continue
-                if kind == _LIBRARY:
-                    lines.add((at, frame.f_lineno or 0))
-                    if at not in self._libraries:
-                        # Also where it is being imported: what a call that runs now keeps goes
-                        # into it only as the call ends.
-                        self._libraries[at] = space, state(space)
-                frame = frame.f_back
+            if thread != me:
+                lines |= self._lines_beside(frame, own)
+        return lines
+
+    def _lines_beside(
+        self, frame: types.FrameType | None, own: tuple[str, ...]
+    ) -> set[tuple[int, int]]:
+        lines, kinds = set[tuple[int, int]](), self._kinds
+        while frame is not None:
+            space = frame.f_globals
+            at = address(space)
+            if at not in kinds:
+                kinds[at] = self._kind_of(frame, own), space
+            kind = kinds[at][0]
+            if kind == _HOST:
+                frame = behind(frame)
+                continue
+            if kind == _LIBRARY:
+                lines.add((at, frame.f_lineno or 0))
+                if at not in self._libraries:
+                    # Also where it is being imported: what a call that runs now keeps goes
+                    # into it only as the call ends.
+                    self._libraries[at] = space, state(space)
+            frame = frame.f_back
         self._ways |= lines
         return lines
 
@@ -474,6 +539,18 @@ def _note_importer(
         names.update(askers.importers or {_ANYBODY})
     elif what in asked:
         asked[what].add(_OWN)
+
+
+def _beside(lines: Set[tuple[int, int]]) -> _Behind:
+    return _Behind(_NOBODY, lines, {at for at, _ in lines}, is_of_other=False)
+
+
+def _is_in_an_import(frame: types.FrameType | None) -> bool:
+    while frame is not None:
+        if frame.f_code.co_filename.startswith(IMPORTS):
+            return True
+        frame = frame.f_back
+    return False
 
 
 def _is_one_place(one: _Place, other: _Place, way: list[types.FrameType]) -> bool:

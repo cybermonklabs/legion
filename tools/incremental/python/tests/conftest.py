@@ -32,6 +32,9 @@ def _module_as_installed(tmp_path_factory: pytest.TempPathFactory) -> None:
     sys.path.append(str(place))
     before = os.environ.get("PYTHONPATH")
     os.environ["PYTHONPATH"] = os.pathsep.join([*([before] if before else []), str(place)])
+    # The watch takes its hook from there, with the table of the files that are only read. Without
+    # the module it is tested in the programs that import none.
+    import incremental_python  # noqa: F401
 
 
 @pytest.fixture(scope="session")

@@ -2,8 +2,10 @@
 //!
 //! Python calls a hook of `sys.addaudithook` for each event, and it tells of `builtins.id` too: a host that looks at 400
 //! stages asks for 700,000 of these numbers, and each took three times as long with such a hook. A hook in C sees the name
-//! of the event first, and only for one that was asked for does it call into Python.
+//! of the event first, and only for one that was asked for does it call into Python. With a table of [`Reads`] it does not
+//! call for a file that is put down there.
 
+use crate::reads::{self, Reads};
 use pyo3::ffi;
 use pyo3::prelude::*;
 use std::collections::HashSet;
@@ -13,6 +15,7 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 struct Hook {
     events: HashSet<Vec<u8>>,
     hears: Py<PyAny>,
+    reads: Option<Py<Reads>>,
     /// Python calls a hook in C for each interpreter of the process, and what one of them has is not for another one.
     of: *mut ffi::PyInterpreterState,
 }
@@ -30,12 +33,19 @@ unsafe extern "C" {
 
 /// Calls `hears` with the name and the arguments of each audit event that `events` names, from now on and for good, as
 /// `sys.addaudithook` does for all events: what it raises, the call raises that the event is of, and a trace function hears
-/// nothing of it. Other than there, an attribute `__cantrace__` says nothing.
+/// nothing of it. Other than there, an attribute `__cantrace__` says nothing. An `open` that `reads` takes is not told.
 #[pyfunction]
-pub fn hear_events(py: Python, hears: Py<PyAny>, events: HashSet<String>) -> PyResult<()> {
+#[pyo3(signature = (hears, events, reads=None))]
+pub fn hear_events(
+    py: Python,
+    hears: Py<PyAny>,
+    events: HashSet<String>,
+    reads: Option<Py<Reads>>,
+) -> PyResult<()> {
     let hook = Box::new(Hook {
         events: events.into_iter().map(String::into_bytes).collect(),
         hears,
+        reads,
         // SAFETY: this thread is attached to its interpreter, as `py` shows.
         of: unsafe { ffi::PyInterpreterState_Get() },
     });
@@ -66,12 +76,19 @@ unsafe extern "C" fn called(
             return 0;
         }
         let py = Python::assume_attached();
+        let mut new = Vec::new();
+        if let Some(reads) = hook.reads.as_ref().filter(|_| name == c"open") {
+            if reads.get().hears(py, given, &mut new) {
+                return 0;
+            }
+        }
         let thread = ffi::PyThreadState_Get();
         PyThreadState_EnterTracing(thread);
-        let heard = hook
-            .hears
-            .bind(py)
-            .call1((name.to_string_lossy(), Borrowed::from_ptr(py, given)));
+        let heard = reads::with_new(new, || {
+            hook.hears
+                .bind(py)
+                .call1((name.to_string_lossy(), Borrowed::from_ptr(py, given)))
+        });
         PyThreadState_LeaveTracing(thread);
         match heard {
             Ok(_) => 0,

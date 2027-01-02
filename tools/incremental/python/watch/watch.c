@@ -547,11 +547,13 @@ static int is_seen(uint64_t hash) {
 enum announced {
     OPENS = 1, LISTS = 2, MAKES = 4, RENAMES = 8, LINKS = 16, LOOKS = 32, SCANS = 64, REMOVES = 128, PACKAGES = 256,
     CUTS = 512, OWN = 1024, TOLD = 2048, WRITES = 4096,
-    ITSELF = 8192  // beside one of these: the call asks for what is at the path itself, and goes through no link there
+    ITSELF = 8192,  // beside one of these: the call asks for what is at the path itself, and goes through no link there
+    LOOKED = 16384  // beside OPENS: `watch_look` found a file at the path itself
 };
 #define CHANGES (OPENS | MAKES | RENAMES | LINKS | REMOVES | CUTS)
 static __thread unsigned announced __attribute__((tls_model("initial-exec")));
 static __thread uint64_t named[2] __attribute__((tls_model("initial-exec")));  // the paths, as `name_of` has them
+static __thread uint64_t looked_at __attribute__((tls_model("initial-exec")));  // and the one that `watch_look` found last
 static int hooked = -1;
 static int in_stage;
 static int is_unknown_fork;  // a process that was forked, and Python's hooks there do not know of it
@@ -696,6 +698,8 @@ static int hear_python(const char *event, void *args, void *data) {
         if (!named[0] && (now & (LISTS | SCANS | OWN)) && python.item && is_number(python.item(args, 0))) named[0] = A_NUMBER;
         if (!named[0] || (second >= 0 && !named[1])) now = 0;
         else if (now == OPENS && is_for_writing(args)) now |= WRITES;
+        else if (now == OPENS && looked_at == named[0]) now |= LOOKED;
+        looked_at = 0;
     }
     if (announced != now) announced = now;
     return 0;
@@ -1424,6 +1428,10 @@ static void to_write(long fd, int flags) {
 static long opened_as(long answer, long fd, int flags, int dir, const char *path, const void *from) {
     struct stat s;
     const unsigned what = OPENS | ((flags & O_ACCMODE) == O_RDONLY ? 0 : WRITES);
+    if (fd >= 0 && (announced & LOOKED) && is_left_out(what, dir, path, from)) {
+        announced &= ~(unsigned)OPENS;
+        return answer;
+    }
     int unnamed = (flags & O_TMPFILE) == O_TMPFILE, error = errno;
     int looks = error == EISDIR || (flags & (O_DIRECTORY | O_NOFOLLOW | O_CREAT)) || error == ELOOP;
     int stays = flags & O_NOFOLLOW || (flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL);
@@ -4074,6 +4082,19 @@ OUT void *watch_told_look(void *entry, void *const *given, ssize_t count, void *
     void *answer = of_python.call(given[0], given + 1, (size_t)count - 1, names);
     announced = before;
     return answer;
+}
+
+/// How the regular file looks that is at this path itself, in the order of `look_of`, for the hook of Python that hears of
+/// an open just before this library's own. 0 where there is none, a link, or a file that this process may not read. Else
+/// what this library finds out of such an open is known: that it goes through no link, and how the file looks.
+OUT int watch_look(const char *path, long *look) {
+    struct stat s;
+    looked_at = 0;
+    if (K4(SYS_newfstatat, AT_FDCWD, path, &s, AT_SYMLINK_NOFOLLOW) || !S_ISREG(s.st_mode)) return 0;
+    if (!(s.st_mode & (s.st_uid == (uid_t)K0(SYS_geteuid) ? S_IRUSR : S_IROTH))) return 0;
+    look[0] = (long)s.st_ino, look[1] = s.st_size, look[2] = nanoseconds(s.st_mtim), look[3] = nanoseconds(s.st_ctim), look[4] = (long)s.st_dev;
+    looked_at = name_of(AT_FDCWD, path, strnlen(path, PATH_MAX));
+    return 1;
 }
 
 /// Between watch_own_listing(1) and watch_own_listing(0), the calls of this thread are the watch's own, made inside one of

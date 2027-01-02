@@ -6,6 +6,7 @@
 
 mod contents;
 mod hear;
+mod reads;
 mod unchanged;
 
 use incremental::ability::Ability;
@@ -1948,6 +1949,7 @@ fn incremental_python(module: &Bound<PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(incomplete, module)?)?;
     module.add_function(wrap_pyfunction!(outputs_in_place, module)?)?;
     module.add_function(wrap_pyfunction!(hear::hear_events, module)?)?;
+    module.add_class::<reads::Reads>()?;
     module.add_function(wrap_pyfunction!(never_open, module)?)?;
     module.add_function(wrap_pyfunction!(files_read, module)?)?;
     module.add_function(wrap_pyfunction!(note_unchanged, module)?)?;

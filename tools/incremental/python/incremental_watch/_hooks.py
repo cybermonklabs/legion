@@ -54,6 +54,9 @@ _names_of = is_told(os.listdir)
 _WRITES = os.O_WRONLY | os.O_RDWR
 _ANEW = os.O_TRUNC | os.O_EXCL
 _MAKES = os.O_CREAT | os.O_TRUNC
+# An open with one of these is no plain read: it changes something, or what is at the name decides.
+_NO_PLAIN_READ = _WRITES | _ANEW | _MAKES | os.O_APPEND | os.O_NONBLOCK | os.O_NOFOLLOW
+_NO_PLAIN_READ |= getattr(os, "O_PATH", 0) | getattr(os, "O_TMPFILE", 0)
 RIGHTS = {"read": os.R_OK, "write": os.W_OK, "run": os.X_OK}
 IMPORTS = "<frozen importlib"
 # Python's own `importlib.metadata`, and the package that came before it.
@@ -238,6 +241,9 @@ _libraries: tuple[str, ...] = ()
 _passed: dict[int, str | bytes] = {}
 _is_installed = False
 _here = _Here()
+# The table of the files that plain reads alone asked for, in a process that has the module of the
+# engine. Only while it is on does a file go there, and then nobody is told of that read.
+plain_reads: Any = None
 _looks: dict[str, Callable[..., Any]] = {}
 _earlier_looks = collections.defaultdict[str, list[Callable[..., Any]]](list)
 _LOOKS = ("stat", "lstat", "access", "readlink", "statvfs", "pathconf")
@@ -291,9 +297,11 @@ def _hear_events() -> None:
     """A hook of `sys.addaudithook` is called for each event of Python, also for each `id()`. The
     module of the engine calls it for these alone, in a process that has it, as the host that loads
     a project does. A process of stages gets it from nobody: each stage would use its file."""
+    global plain_reads
     module = sys.modules.get("incremental_python")
     if hear_events := getattr(module, "hear_events", None):
-        hear_events(_hear, _HEARD)
+        plain_reads = module.Reads(_here, _NO_PLAIN_READ)
+        hear_events(_hear, _HEARD, plain_reads)
     else:
         sys.addaudithook(_hear)
 

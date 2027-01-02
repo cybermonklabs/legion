@@ -84,6 +84,8 @@ class Library:
         self._keep = held.watch_keep
         self._keep.argtypes, self._keep.restype = [ctypes.c_char_p], ctypes.c_int
         self._look = told_look(held)
+        self.look_at = ctypes.cast(held.watch_look, ctypes.c_void_p).value or 0
+        """The address of `watch_look`, for the table of plain reads."""
 
     def begin(self, directory: str, places: Places) -> str:
         """Notes from now on, in a new file in this directory. Not each file system can hold one

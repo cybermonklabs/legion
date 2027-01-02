@@ -6,10 +6,14 @@ good.
 
 from __future__ import annotations
 
+import json
+import os
 import pathlib
 import subprocess
 import sys
 import textwrap
+import time
+from typing import Any
 
 import pytest
 
@@ -196,3 +200,400 @@ def test_after_a_load_a_look_is_no_more_than_pythons_own(tmp_path: pathlib.Path,
     )
     asked = 2 if look == "lstat" else 1  # also whether the file is a link
     assert said == f"['look'] True {asked}\n"
+
+
+# -- files that the stage only reads --------------------------------------------------------------
+
+CRATE = pathlib.Path(__file__).parent.parent
+READS_MANY = """
+import concurrent.futures, contextlib, functools, importlib, json, os, pathlib, shutil, struct, subprocess, sys
+import threading, types
+has_table, library, stages, given = json.loads(sys.argv[1])
+import incremental_python
+import incremental_watch as watch
+from incremental_watch import _hooks, _stage, _things
+
+root, scratch = os.getcwd(), os.path.abspath("../scratch")
+sys.path.insert(0, root)
+told, hears_of = [], _stage.Seen.hears_of
+def hears(seen, path):
+    told.append(path)
+    hears_of(seen, path)
+_stage.Seen.hears_of = hears
+watch.install([os.path.abspath("../host")], library=library)
+if not has_table:
+    _hooks.plain_reads = None
+watch.before_stages(root, scratch)
+
+READS = """ + repr("""
+def reads(*paths, opens=open):
+    found = []
+    for path in ("first.txt", *paths):
+        with contextlib.suppress(OSError):
+            found.append(opens(path).read())
+    return found
+kept = {}
+def keeps(*paths):
+    kept.update(zip(paths, reads(*paths)[1:]))
+gets = len
+def hands(path):
+    gets(open(path).read())
+""") + """
+exec(READS, globals())
+def module(name, file, text=READS):
+    made = sys.modules[name] = types.ModuleType(name)
+    vars(made).update(vars(sys.modules["__main__"]), __name__=name, __file__=file)
+    exec(compile(text, file, "exec"), vars(made))
+    return made
+def by_both(library):
+    library.gets, library.hands = library.kept.setdefault, types.FunctionType(hands.__code__, vars(library))
+    for one, path in [(hands, "data/one.txt"), (hands, "data/two.txt"), (library.hands, "table.txt")]:
+        one(path)
+def put(path, text, how="w"):
+    with open(path, how) as file:
+        file.write(text)
+def by_others(does, *given):
+    with watch.quiet():
+        does(*given)
+def in_a_fork(does, *given):
+    if (child := os.fork()) == 0:
+        does(*given)
+        os._exit(0)
+    os.waitpid(child, 0)
+def reads_and_forks(before, after):
+    child = None
+    for path in [*before, None, *after]:
+        if path is None:
+            child = os.fork()
+        elif not child:
+            open(path).read()
+    if child == 0:
+        os._exit(0)
+    os.waitpid(child, 0)
+look_at = _things.Things.look_at
+def breaks():
+    def fails(*given):
+        raise RuntimeError("a fault of the watch")
+    _things.Things.look_at = fails
+def in_a_thread(does, *given):
+    thread = threading.Thread(target=does, args=given)
+    thread.start()
+    thread.join()
+
+def look(path):
+    try:
+        at = os.stat(path)
+    except OSError:
+        return None
+    return at.st_ino, at.st_size, at.st_mtime_ns, at.st_ctime_ns, at.st_dev
+
+def path_by_path(record):
+    # What a host does with the files that the record has by directory.
+    plain = []
+    for folder, (names, looks) in record.pop("plain").items():
+        for name, then in zip(names.split("/"), struct.iter_unpack("<5Q", looks), strict=True):
+            path = os.path.normpath(os.path.join(folder, name))
+            plain.append(path)
+            if look(path) != then:
+                record["as_of"][path] = 0
+            if os.path.isabs(path):
+                record["dated"][path] = then[3]
+    assert not {*plain} & {*record["own_changed"]}, "of these a host asks more than how they look"
+    record["files"] = sorted([*record["files"], *plain])
+    record["as_of"] = {path: bool(moment) for path, moment in record["as_of"].items()}
+    del record["began"], record["ended"]
+    return record, plain
+
+found = []
+for text in stages:
+    watch.begin(root, scratch, *[[os.path.abspath(path) for path in given[what]] for what in ("files", "dirs")])
+    try:
+        exec(compile(text, os.path.abspath("pipeline.py"), "exec"), globals())
+    finally:
+        watch.pause()
+    outs = [os.path.abspath(path) for path in given["outs"]]
+    found.append(path_by_path(watch.finish_stage(outs, by_folder=has_table)))
+    _things.Things.look_at = look_at
+print()
+print(json.dumps([found, len(told)]))
+"""
+# Each is what one stage after the other does, all of them in one process. `reads` opens first.txt and then the others from one
+# place in its code, so that the table has these.
+STAGES = {
+    "one": ["reads('table.txt')"],
+    "by its whole path": ["reads(os.path.abspath('table.txt'))"],
+    "by odd paths": ["reads('./table.txt', 'data//one.txt', './/data/./two.txt', 'data/')"],
+    "by way of the directory above": ["reads('data/../table.txt', 'led/../table.txt')"],
+    "as bytes and as an object": ["reads(b'table.txt', pathlib.Path('data/one.txt'))"],
+    "twice": ["reads('table.txt', 'table.txt')"],
+    "from two places": ["reads('table.txt'); keeps('table.txt'); open('table.txt').read()"],
+    "after a look": ["os.path.exists('table.txt'); reads('table.txt')"],
+    "before a look": ["reads('table.txt'); os.path.exists('table.txt')"],
+    "before a look for a link": ["reads('table.txt'); os.path.islink('table.txt')"],
+    "after a list": ["os.listdir('data'); reads('data/one.txt')"],
+    "through a link": ["reads('link')"],
+    "through a link on the way": ["reads('led/one.txt')"],
+    "not there": ["reads('maybe.txt')"],
+    "not there, and made by somebody else": [
+        "reads('maybe.txt'); by_others(put, 'maybe.txt', 'new'); reads('maybe.txt')"
+    ],
+    "with nothing in it": ["reads('empty.txt')"],
+    "no file": ["reads('data')"],
+    "without the right to read it": ["reads('locked.txt')", "reads('locked.txt')"],
+    "with a name of other letters": ["reads('\u00e4.txt', 'a\\nb.txt')"],
+    "by an opener": ["reads('table.txt', opens=lambda path: open(path, opener=os.open))"],
+    "by an opener that takes another one": [
+        "reads('table.txt', opens=lambda path: open(path, opener=lambda _, how: os.open('data/one.txt', how)))"
+    ],
+    "by os.open": ["reads('table.txt', opens=lambda path: os.fdopen(os.open(path, os.O_RDONLY)))"],
+    "from an open directory": [
+        "at = os.open('data', os.O_RDONLY)\n"
+        "reads('one.txt', opens=lambda path: os.fdopen(os.open(path, os.O_RDONLY, dir_fd=at)))"
+    ],
+    "from another directory": ["os.chdir('data'); reads('one.txt'); os.chdir('..')"],
+    "and then written": ["reads('table.txt'); put('table.txt', 'new')"],
+    "and then added to": ["reads('table.txt'); put('table.txt', 'new', 'a')"],
+    "and then changed in place": ["reads('table.txt'); put('table.txt', 'new', 'r+')"],
+    "and written before": ["put('table.txt', 'new'); reads('table.txt')"],
+    "and then removed": ["reads('table.txt'); os.remove('table.txt')"],
+    "and then renamed": ["reads('table.txt'); os.rename('table.txt', 'other.txt'); reads('other.txt')"],
+    "and then replaced": ["reads('table.txt'); put('new.txt', 'new'); os.replace('new.txt', 'table.txt')"],
+    "and then given another name": ["reads('table.txt'); os.link('table.txt', 'other.txt')"],
+    "and the directory renamed": ["reads('data/one.txt'); os.rename('data', 'moved'); reads('moved/one.txt')"],
+    "and the directory renamed and back": [
+        "reads('data/one.txt'); os.rename('data', 'moved'); os.rename('moved', 'data'); put('data/new.txt', 'x')"
+    ],
+    "and the directory removed": ["reads('data/one.txt', 'data/deep/three.txt'); shutil.rmtree('data')"],
+    "and the directory made anew": [
+        "reads('data/one.txt'); shutil.rmtree('data'); os.mkdir('data')\n"
+        "put('data/one.txt', 'new'); reads('data/one.txt')"
+    ],
+    "in a directory that the stage made": [
+        "os.mkdir('new'); by_others(put, 'new/theirs.txt', 'x'); reads('new/theirs.txt')"
+    ],
+    "and written by its other name": ["reads('same.txt'); put('too.txt', 'new', 'r+')"],
+    "and written by way of a link": ["reads('data/one.txt'); put('led/one.txt', 'new')"],
+    "and removed by way of a link": ["reads('data/one.txt'); os.remove('led/one.txt')"],
+    "and removed by its other name": ["reads('same.txt', 'table.txt'); os.remove('too.txt')"],
+    "and written by its other name before": ["put('too.txt', 'new', 'r+'); reads('same.txt', 'table.txt')"],
+    "in a directory that the stage renamed by way of a link": [
+        "os.rename('led/deep', 'led/other'); put('led/other/new.txt', 'x'); reads('data/other/three.txt')"
+    ],
+    "by way of a link and written": ["reads('led/one.txt'); put('data/one.txt', 'new')"],
+    "and then given other rights": ["reads('table.txt'); os.chmod('table.txt', 0o600)"],
+    "and the directory given other rights": ["reads('data/one.txt'); os.chmod('data', 0o700)"],
+    "and written by somebody else": ["reads('table.txt'); by_others(put, 'table.txt', 'new')"],
+    "and written by somebody else before": ["by_others(put, 'table.txt', 'new'); reads('table.txt')"],
+    "and written by somebody else between two reads": [
+        "reads('table.txt'); by_others(put, 'table.txt', 'new'); reads('table.txt')"
+    ],
+    "and removed by somebody else": ["reads('table.txt'); by_others(os.remove, 'table.txt')"],
+    "and the directory moved by somebody else": [
+        "reads('data/one.txt'); by_others(os.rename, 'data', 'away'); by_others(os.rename, 'away', 'data')"
+    ],
+    "and written by a program": [
+        "reads('table.txt'); subprocess.run(['sh', '-c', 'echo new > table.txt'], check=True)"
+    ],
+    "and removed by a program": ["reads('data/one.txt'); subprocess.run(['rm', '-r', 'data'], check=True)"],
+    "and by a program": ["reads('table.txt'); subprocess.run(['cat', 'table.txt', 'data/one.txt'], check=True)"],
+    "by the host's own code from the same place": [
+        "for path, how in [('data/one.txt', contextlib.nullcontext), ('data/two.txt', contextlib.nullcontext),\n"
+        "                  ('table.txt', watch.quiet)]:\n"
+        "    with how(): open(path).read()"
+    ],
+    "by another thread": ["in_a_thread(reads, 'table.txt')"],
+    "by many threads": [
+        "with concurrent.futures.ThreadPoolExecutor(4) as pool:\n"
+        "    [*pool.map(reads, ['table.txt', 'data/one.txt', 'data/two.txt'] * 20)]"
+    ],
+    "by a forked process": ["reads('table.txt'); in_a_fork(reads, 'data/one.txt')"],
+    "by a forked process from the same place": [
+        "reads_and_forks(['data/one.txt', 'data/two.txt'], ['table.txt', 'data/deep/three.txt'])"
+    ],
+    "by a forked process that writes it": ["reads('table.txt'); in_a_fork(put, 'table.txt', 'new')"],
+    "outside of the project": ["reads('../outside.txt', '../other/one.txt')"],
+    "of the system": ["reads('/etc/passwd', '/proc/self/cmdline', '/dev/null')"],
+    "beside compiled code": ["reads('__pycache__/words.txt')"],
+    "of code": ["reads('helpers.py')"],
+    "that are declared": ["reads('declared.txt', 'table.txt')"],
+    "in a declared directory": ["reads('given/one.txt', 'table.txt')"],
+    "that are outputs": ["reads('out.txt', 'out/one.txt', 'table.txt'); put('out.txt', 'new')"],
+    "by two stages": ["reads('table.txt', 'data/one.txt')", "reads('table.txt')"],
+    "by one of two stages": ["reads('table.txt')", "reads('data/one.txt')", "None"],
+    "that a module keeps": [
+        "module('tables', 'tables.py').keeps('table.txt', 'data/one.txt')",
+        "sys.modules['tables'].kept",
+        "None",
+    ],
+    "that the stage's own names keep": ["keeps('table.txt')", "kept", "None"],
+    "that a library keeps": [
+        "reads('data/one.txt')\n"
+        "module('words', sys.prefix + '/lib/words.py').keeps('table.txt', 'data/two.txt')",
+        "None",
+    ],
+    "by the same code of the project and of a library": [
+        "by_both(module('theirs', sys.prefix + '/lib/theirs.py'))",
+        "None",
+    ],
+    "as a module is imported": ["reads('data/two.txt'); import reader", "None", "import reader; reader.found"],
+    "beside one that only an import reads": [
+        "reads('data/two.txt', 'data/deep/three.txt'); import needs_alone",
+        "reads('data/two.txt', 'table.txt')",
+        "None",
+    ],
+    "before an import reads it too": ["reads('data/two.txt', 'data/one.txt'); import needs_alone", "None"],
+    "after an import read it too": ["import needs_alone; reads('data/two.txt', 'data/one.txt')", "None"],
+    "after an import of an earlier stage read it too": ["import needs_alone", "reads('data/two.txt', 'data/one.txt')"],
+    "by a thread while a module is imported": [
+        "at, over, goes, done = [threading.Event() for _ in range(4)]\n"
+        "def other():\n"
+        "    for path in ('data/one.txt', 'data/two.txt', 'table.txt'):\n"
+        "        if path == 'table.txt': goes.set(); at.wait(20)\n"
+        "        reads(path)\n"
+        "    done.set(); over.set()\n"
+        "thread = threading.Thread(target=other); thread.start()\n"
+        "goes.wait(20)\n"
+        "import waits; thread.join()",
+        "None",
+    ],
+    "while another thread imports a module": [
+        "at, over = threading.Event(), threading.Event()\n"
+        "thread = threading.Thread(target=importlib.import_module, args=['waits']); thread.start()\n"
+        "at.wait(20); reads('data/one.txt', 'data/two.txt', 'table.txt'); over.set(); thread.join()",
+        "None",
+    ],
+    "and the watch has a fault as it looks at a library": [
+        "module('words', sys.prefix + '/lib/words.py').reads('table.txt', 'data/one.txt'); breaks()",
+        "None",
+    ],
+    "by a thread that an import left": [
+        "goes = threading.Event()\n"
+        "def later(*paths):\n"
+        "    goes.wait(20)\n"
+        "    reads(*paths)\n"
+        "goes.set(); in_a_thread(later, 'data/two.txt', 'data/deep/three.txt'); goes.clear()\n"
+        "import leaves\n"
+        "goes.set(); leaves.thread.join()",
+        "None",
+    ],
+}
+
+
+@pytest.fixture
+def project(tmp_path: pathlib.Path) -> Any:
+    """Makes one project as the other, so that each of two processes has its own."""
+
+    def make(name: str) -> pathlib.Path:
+        root = tmp_path / name / "project"
+        files = {
+            **dict.fromkeys(("first.txt", "table.txt", "link.txt", "same.txt", "declared.txt", "out.txt"), "old"),
+            **dict.fromkeys(("data/one.txt", "data/two.txt", "data/deep/three.txt", "out/one.txt"), "old"),
+            **dict.fromkeys(("given/one.txt", "\u00e4.txt", "a\nb.txt", "__pycache__/words.txt"), "old"),
+            **dict.fromkeys(("../outside.txt", "../other/one.txt"), "old"),
+            "empty.txt": "",
+            "locked.txt": "old",
+            "helpers.py": "",
+            "reader.py": "import __main__\nfound = __main__.reads('table.txt', 'data/one.txt')\n",
+            "needs_alone.py": "import alone\n",
+            "alone.py": "with open('data/one.txt') as file:\n    text = file.read()\n",
+            "waits.py": "import __main__\n__main__.at.set()\n__main__.over.wait(20)\n",
+            "leaves.py": "import __main__, threading\n"
+            "thread = threading.Thread(target=__main__.later, args=['data/one.txt', 'table.txt'])\n"
+            "thread.start()\n",
+        }
+        for path, text in files.items():
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text(text)
+        (root / "locked.txt").chmod(0)
+        (root / "link").symlink_to("link.txt")
+        (root / "led").symlink_to("data")
+        (root / "too.txt").hardlink_to(root / "same.txt")
+        time.sleep(0.05)  # so that all of it is older than the stage
+        return root
+
+    return make
+
+
+def records_of(root: pathlib.Path, library: str | None, stages: list[str], *, has_table: bool) -> Any:
+    given = {"files": ["declared.txt", "given/one.txt"], "dirs": ["given"], "outs": ["out.txt", "out"]}
+    env = {name: value for name, value in os.environ.items() if name not in {"LD_PRELOAD", "PYTHONPATH"}}
+    places = [str(CRATE), *filter(None, [os.environ.get("PYTHONPATH")])]
+    done = subprocess.run(
+        [sys.executable, "-c", READS_MANY, json.dumps([has_table, library, stages, given])],
+        cwd=root,
+        env={**env, "PYTHONPATH": os.pathsep.join(places), "PYTHONDONTWRITEBYTECODE": "1"},
+        capture_output=True,
+        text=True,
+    )
+    assert not done.returncode, done.stderr
+    found, told = json.loads(done.stdout.splitlines()[-1].replace(str(root.parent), "ABOVE"))
+    return [record for record, _ in found], [plain for _, plain in found], told
+
+
+def without_times(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Without what differs between two projects that are made alike: when each file was changed, and
+    whether the system still had a thread that was over for Python."""
+    return [
+        {
+            **record,
+            "dated": sorted(record["dated"]),
+            "ways": record["ways"].replace(" c-thread-left ", " "),
+        }
+        for record in records
+    ]
+
+
+@pytest.mark.parametrize("has_library", [True, False])
+@pytest.mark.parametrize("what", STAGES)
+def test_a_file_that_is_only_read_says_by_the_table_what_it_says_without(
+    what: str, has_library: bool, project: Any, library: str
+) -> None:
+    given = library if has_library else None
+    with_table, _, _ = records_of(project("one"), given, STAGES[what], has_table=True)
+    without, _, _ = records_of(project("other"), given, STAGES[what], has_table=False)
+    assert without_times(with_table) == without_times(without)
+
+
+@pytest.mark.parametrize("has_library", [True, False])
+def test_python_is_told_of_the_first_file_from_a_place_and_the_others_are_in_the_table(
+    has_library: bool, project: Any, library: str
+) -> None:
+    root = project("one")
+    names = [f"data/{number}.txt" for number in range(500)]
+    for name in names:
+        (root / name).write_text(name)
+    time.sleep(0.05)
+    (record,), (plain,), told = records_of(
+        root, library if has_library else None, [f"reads(*{names})"], has_table=True
+    )
+    assert sorted(plain) == sorted(names)
+    assert record["files"] == sorted(["first.txt", *names]) and not record["as_of"]
+    assert told < 50
+
+
+def test_a_file_that_only_an_import_read_is_named_beside_the_others_of_its_directory(
+    project: Any, library: str
+) -> None:
+    def used(name: str) -> tuple[list[dict[str, list[str]]], list[list[str]]]:
+        records, plain, _ = records_of(project(name[:6]), library, STAGES[name], has_table=True)
+        return [record["unreached"] for record in records], plain
+
+    by_import = {"data/one.txt": ["alone"]}
+    assert used("beside one that only an import reads") == (
+        [by_import] * 3,
+        [["data/two.txt", "data/deep/three.txt"], ["table.txt", "data/two.txt"], []],
+    )
+    assert used("before an import reads it too")[0][0] == {}
+    assert used("after an import read it too") == ([{}, by_import], [["data/two.txt"], []])
+
+
+@pytest.mark.parametrize(
+    "work",
+    [
+        "os.path.exists('table.txt'); reads('table.txt')",
+        "reads('table.txt'); os.path.exists('table.txt')",
+    ],
+)
+def test_a_file_that_is_also_looked_at_is_in_the_record(work: str, project: Any, library: str) -> None:
+    (record,), (plain,), _ = records_of(project("one"), library, [work], has_table=True)
+    assert record["files"] == ["first.txt", "table.txt"] and plain == []
