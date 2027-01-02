@@ -113,7 +113,7 @@ func runMove(ctx context.Context, args, environ []string, stdout, stderr io.Writ
 			return p.ends(call, result, now)
 		}
 		if ctx.Err() == nil {
-			p.say("This start ends: %v. The next one comes in %v, over new connections, and goes on as a second call would.", anew, beforeAnew)
+			p.say("This start ends: %v. The next one comes in %v, over new connections, and goes on from where the move is.", anew, beforeAnew)
 			select {
 			case <-time.After(beforeAnew):
 			case <-ctx.Done():
@@ -135,12 +135,13 @@ func (c moveCall) status(ctx context.Context, p *movePrinter, reach moveReach, s
 	stores, err := reach.open(ctx, c, func(error) {})
 	if err != nil {
 		fmt.Fprintf(stderr, "%s %s: no connection to the stores: %v\n", name, moveGroup, err)
+		p.next = "Look at what the line above names, and ask for the status again."
 		return p.ends(c, resultUnfinished, unknownStanding)
 	}
 	defer stores.close()
 	notes, sides := stores.read(ctx, c.group)
 	status := rolemove.StatusOf(c.group, notes, sides)
-	p.showStatus(status)
+	p.showStatus(status, recordsOf(c.group, notes))
 	result := resultStatus
 	if len(status.Unread) > 0 || lacksAnswer(status) {
 		result.code = resultUnfinished.code
@@ -228,7 +229,7 @@ func (m *move) run(ctx context.Context) (moveResult, error) {
 	m.say("The group %s goes to %s.", groupWord(m.group), sideWord(m.goal))
 	notes, sides := m.read(ctx, m.group)
 	status := rolemove.StatusOf(m.group, notes, sides)
-	m.showStatus(status)
+	m.showStatus(status, recordsOf(m.group, notes))
 	now := standingOf(m.group, notes, m.firstGone)
 	if missing := m.unconfirmed(); len(missing) > 0 && now.side != string(m.goal) {
 		if lacksAnswer(status) && (!m.isFirst || ctx.Err() != nil) {
@@ -245,8 +246,14 @@ func (m *move) run(ctx context.Context) (moveResult, error) {
 		return resultBlocked, nil
 	}
 	mover := rolemove.Mover{
-		Notes: m.notes, Listener: m.listener, Service: m.service, State: m.state(), Report: m.report,
+		Notes: m.notes, Listener: m.listener, Service: m.service, State: m.state(),
 		Check: func(ctx context.Context) []string { return m.check(ctx, m.movePrinter.own.StartedAt.IsZero()) },
+		Report: func(d rolemove.Decision) {
+			if ctx.Err() != nil {
+				d.Cause = ""
+			}
+			m.report(d)
+		},
 	}
 	last, err := mover.Run(ctx)
 	*m.known = last.State
@@ -301,7 +308,8 @@ func (m *move) before(ctx context.Context, now standing, notes rolemove.NotesRea
 		}
 		return nil
 	}
-	if m.isFirst {
+	if !m.hasConditions {
+		m.hasConditions = true
 		m.list("The servers show none of these conditions. Whoever starts the move answers for them:", unseenConditions)
 	}
 	if now == unknownStanding {

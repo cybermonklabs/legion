@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -112,15 +113,19 @@ func TestAHolderThatIsWrittenWithoutAnAnswerStartsTheMoveAnew(t *testing.T) {
 func TestAConnectionThatCannotBeMadeIsTriedAgain(t *testing.T) {
 	t.Parallel()
 	onStack(t, func(t *testing.T, r *moveRig) {
-		r.meets = func(start int, _ func(error)) error {
+		r.meets = func(start int, lost func(error)) error {
 			if start < 4 {
 				return errLost
+			}
+			if start == 4 {
+				time.AfterFunc(time.Minute, func() { lost(errLost) })
 			}
 			return nil
 		}
 		end := r.call(toService...)
 		require.Equal(t, "moved", end.word, end.out)
-		require.Equal(t, 4, end.starts)
+		require.Equal(t, 5, end.starts)
+		require.Equal(t, 1, strings.Count(end.out, "Whoever starts the move answers for them"), "the first start that gets that far names them: %s", end.out)
 	})
 }
 
@@ -149,6 +154,7 @@ func TestACallThatCannotConnectEndsByItself(t *testing.T) {
 		require.Equal(t, 1, status.code, status.out)
 		require.Equal(t, 1, status.starts)
 		require.Contains(t, status.err, errLost.Error())
+		require.NotContains(t, status.out, "it goes on", "a look at the group is no move")
 	})
 }
 
