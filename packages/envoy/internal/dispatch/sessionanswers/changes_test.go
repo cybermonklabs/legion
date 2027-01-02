@@ -1505,6 +1505,54 @@ func TestAnAfterReadRunsItsRenderUnderTheGenericPlan(t *testing.T) {
 			t.Errorf("two after reads ran %s under %d generic and %d custom plans, want 2 generic and no custom", name, generic, custom)
 		}
 	}
+	for _, test := range []struct {
+		name  string
+		login []string
+	}{
+		{"a nil login list", nil},
+		{"an empty login list", []string{}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := storetest.SingleConnection(t, f.database)
+			viewer := *model.ServerViewer
+			viewer.LoginProjects = test.login
+			ctx := t.Context()
+			horizon, floor := f.newest(t), time.Now().Add(-7*24*time.Hour)
+			_, items, err := ListAsOf(ctx, request.Pool, viewer, answersReader, horizon, floor, floor, false, false)
+			if err != nil || len(items) == 0 {
+				t.Fatalf("read a full list with an answer: %d items, error %v", len(items), err)
+			}
+			change, err := Changes(ctx, request.Pool, viewer, answersReader, false, cursor, horizon, floor, false, false)
+			if err != nil || len(change.Changed) != 1 || change.Changed[0].ID != f.items.onIssue.ID {
+				t.Fatalf("after read must return the edited comment: changed %v, error %v", change.Changed, err)
+			}
+			var prepared []string
+			if err := request.Pool.QueryRow(ctx, `select array_agg(statement) from pg_prepared_statements
+				where left(ltrim(statement, E' \n\t'), 4) = 'with' and strpos(statement, 'reached_by_destination as (') > 0`).Scan(&prepared); err != nil {
+				t.Fatalf("read the session's prepared answer statements: %v", err)
+			}
+			seen := map[string]bool{}
+			for _, sql := range prepared {
+				name := "full list"
+				if strings.Contains(sql, "touched_events as materialized (") {
+					name = "delta render"
+					if strings.Contains(sql, "select 'answer' as kind, x.id") {
+						name = "prior membership"
+					}
+				}
+				if seen[name] {
+					t.Fatalf("the request used two %s variants", name)
+				}
+				seen[name] = true
+				if got, want := strings.Contains(sql, "not_for_login.hides is null"), test.login != nil; got != want {
+					t.Errorf("the %s prepared a login filter: got %t, want %t", name, got, want)
+				}
+			}
+			if len(seen) != 3 {
+				t.Fatalf("expected three distinct answer statements, got %v", seen)
+			}
+		})
+	}
 }
 
 // An after read walks at most maxAfterEvents events past its cursor, however many ids they span:
