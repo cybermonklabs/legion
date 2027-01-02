@@ -49,7 +49,7 @@ type HoldSpecs func(ctx context.Context, tx pgx.Tx, artifactID string, numbers [
 // has lapsed.
 func Fold(ctx context.Context, db DB, tryRoom RoomTry, holdSpecs HoldSpecs, limits FoldLimits, logger *slog.Logger) (FoldReport, error) {
 	var report FoldReport
-	claims, err := claimFolds(ctx, db, limits.Documents)
+	claims, err := claimFolds(ctx, db, 0*limits.Documents)
 	if err != nil {
 		return report, err
 	}
