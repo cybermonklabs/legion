@@ -210,7 +210,7 @@ test("stepTasks keeps a run whose result or kind it does not know, in the server
   ]);
 });
 
-test("stepTasks calls a run starting until it names an agent, ends or has a result", () => {
+test("stepTasks calls a run starting until it names an agent, and running only until it ends or has a result", () => {
   const taken = { agent: "", ended_at: null, model: "", result: "" } as const;
   const [plan, task] = stepTasks({
     issue: "CORE-1",
@@ -241,7 +241,9 @@ test("stepTasks calls a run starting until it names an agent, ends or has a resu
           record({ ...taken, id: "has-model", model: "anthropic/claude-opus-5" }),
           record({ ...taken, id: "has-commit", start_commit: "a1b2c3d4e5" }),
           record({ ...taken, ended_at: "2026-11-16T09:40:00Z", id: "ended" }),
-          record({ ...taken, id: "has-result", result: "stopped" }),
+          record({ id: "agent-ended", result: "" }),
+          record({ ...taken, id: "let-go", result: "stopped" }),
+          record({ ended_at: null, id: "agent-retired", result: "stopped" }),
         ],
         task: "default",
       },
@@ -257,8 +259,10 @@ test("stepTasks calls a run starting until it names an agent, ends or has a resu
     ["has-session", "running"],
     ["has-model", "running"],
     ["has-commit", "running"],
-    ["ended", "running"],
-    ["has-result", "stopped"],
+    ["ended", "stopped"],
+    ["agent-ended", "stopped"],
+    ["let-go", "stopped"],
+    ["agent-retired", "stopped"],
   ]);
 });
 

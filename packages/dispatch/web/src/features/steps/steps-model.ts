@@ -82,14 +82,16 @@ function namesNoAgent({ agent, model, session, start_commit }: StepRecord): bool
 }
 
 function stepEnd(record: StepRecord): StepEnd {
+  const returnedTo = returnPlace(record.returned_to);
   switch (record.result) {
     case "":
-      return { state: record.ended_at === null && namesNoAgent(record) ? "starting" : "running" };
+      if (record.ended_at !== null) return { returnedTo, state: "stopped" };
+      return { state: namesNoAgent(record) ? "starting" : "running" };
     case "passed":
       return { state: "passed" };
     case "failed":
     case "stopped":
-      return { returnedTo: returnPlace(record.returned_to), state: record.result };
+      return { returnedTo, state: record.result };
     default:
       return { result: record.result satisfies never, state: "other" };
   }

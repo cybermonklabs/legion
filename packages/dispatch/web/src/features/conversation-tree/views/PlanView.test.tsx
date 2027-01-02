@@ -123,7 +123,11 @@ test("a step says the state of its newest run, says passed only once every plann
   const cases: readonly [string, StepTaskRows | undefined, string | undefined][] = [
     ["runs not read", undefined, undefined],
     ["no run yet", runsOf(["not started"]), undefined],
-    ["running after a failure", runsOf([], { result: "failed" }, { result: "" }), "running"],
+    [
+      "running after a failure",
+      runsOf([], { result: "failed" }, { ended_at: null, result: "" }),
+      "running",
+    ],
     [
       "starting after a failure",
       runsOf([], { result: "failed" }, { agent: "", ended_at: null, model: "", result: "" }),
