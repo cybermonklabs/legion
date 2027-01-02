@@ -6,6 +6,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
+// NodeTitleRunes is how much of its first line a node's title holds.
+const NodeTitleRunes = 240
+
 type ReasoningAuthor struct {
 	Kind string `json:"kind" enum:"person,session"`
 	ID   string `json:"id"`
