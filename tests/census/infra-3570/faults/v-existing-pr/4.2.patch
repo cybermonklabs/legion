@@ -1,0 +1,12 @@
+Fault: Refuse a task with neither a literal implementer role nor a needs dependency.
+Expect: Dispatch refused the owner's plan of a review and an owner acceptance with no implementer: HTTP [0-9]+ .*task review has no implementer role and needs no task
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+index 38cdf565c26..73e28b484f1 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+@@ -224,2 +224,5 @@ func validateTaskPlan(issue string, tasks []PlanTask) error {
+ 	for _, task := range tasks {
++		if task.Role != "implementer" && len(taskNeeds(task)) == 0 {
++			return refusal(ErrPlanInput, "task %s has no implementer role and needs no task", task.ID)
++		}
+ 		if !taskForm.MatchString(task.ID) || byID[task.ID].ID != "" || keys[task.TaskKey()] || task.TaskKey() == PlanningTaskKey {

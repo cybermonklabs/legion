@@ -139,6 +139,7 @@ func (r *existingRun) botPull(branch string) composedPull {
 	r.t.Helper()
 	pull := r.openPull(r.gitHome, composedSourceRepo, branch, existingBot())
 	r.observe(r.gitHome, composedSourceRepo, 81, "opened", pull, existingBot())
+	r.requireHead(composedSourceRepo, pull, "")
 	return pull
 }
 
@@ -347,6 +348,11 @@ func (r *existingRun) check(issue string, role claim.Role, task, repo string, pu
 }
 
 func (r *existingRun) requireAttributed(pull composedPull) {
+	r.t.Helper()
+	r.requireHead(composedSourceRepo, pull, pull.issue)
+}
+
+func (r *existingRun) requireHead(repo string, pull composedPull, issue string) {
 	t := r.t
 	t.Helper()
 	conn, err := pgx.Connect(t.Context(), r.board.database)
@@ -357,13 +363,14 @@ func (r *existingRun) requireAttributed(pull composedPull) {
 	if !testwait.Holds(existingWait, existingPoll, func() bool {
 		var attributed bool
 		if err := conn.QueryRow(t.Context(), `select exists(select from pull_request_heads
-			where lower(repo) = $1 and number = $2 and head_sha = $3 and issue_key = $4 and attribution_complete)`,
-			composedSourceRepo, pull.number, pull.head, pull.issue).Scan(&attributed); err != nil {
+			where lower(repo) = $1 and number = $2 and head_sha = $3 and pull_repository_id > 0 and pull_request_id > 0
+				and ($4 = '' or issue_key = $4 and attribution_complete))`,
+			repo, pull.number, pull.head, issue).Scan(&attributed); err != nil {
 			t.Fatal(err)
 		}
 		return attributed
 	}) {
-		t.Fatalf("UNKNOWN: Dispatch did not attribute the person's pull request %s#%d to %s", composedSourceRepo, pull.number, pull.issue)
+		t.Fatalf("UNKNOWN: Dispatch did not record %s#%d at %s with its identity, attributed to %q", repo, pull.number, pull.head, issue)
 	}
 }
 
@@ -379,6 +386,7 @@ func (r *existingRun) requireContributorRound(issue string, person composedPull)
 	reported := r.openPull(r.gitOther, existingContributorRepo, "contrib/y", existingWorker())
 	reported.issue = issue
 	r.observe(r.gitOther, existingContributorRepo, 82, "opened", reported, existingWorker())
+	r.requireHead(existingContributorRepo, reported, "")
 	built := r.report(implementer, report.Facts{Summary: "The change is ready in the contributor repository", Commit: reported.head, Body: `{}`,
 		PullRequest: &report.ResultPullRequest{Repository: existingContributorRepo, Number: reported.number}})
 	r.reports = append(r.reports, built)

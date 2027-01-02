@@ -1,0 +1,11 @@
+Fault: Read a reported pull request only when the task already has a pull request binding.
+Expect: the round of [A-Z]+-[0-9]+ does not read the reported pull example-org/contributor#[0-9]+
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_pull_evidence.go b/packages/envoy/internal/dispatch/workflowstore/task_pull_evidence.go
+index df9e6319254..74fa9174316 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_pull_evidence.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_pull_evidence.go
+@@ -53,3 +53,3 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
+ 		}
+-		if slot != nil && !slot.Cancelled && w.TaskForAttempt(attempt).ProducesWork() {
++		if slot != nil && !slot.Cancelled && w.TaskForAttempt(attempt).ProducesWork() && attempt.BoundPull != nil {
+ 			if pull := ResultPullRequest(attempt); pull != nil {
