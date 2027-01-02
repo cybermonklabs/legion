@@ -219,13 +219,31 @@ func pendingPublications(ctx context.Context, q store.Queryer, repos []string, a
 func (w *Writer) recoverPosts(ctx context.Context, lease *pgxpool.Conn) (map[openHead]bool, error) {
 	w.retryReceiptsAt = time.Time{}
 	repos := w.scopeRepos()
-	blocked, err := pendingPublications(ctx, lease, repos, w.AppID)
+	blocked := map[openHead]bool{}
+	logRecovered := func(entries []publishedRun) {
+		for _, entry := range entries {
+			if err := w.logPosted(ctx, lease, entry.repo, entry.head, entry.loggedRun); err != nil {
+				w.log().Warn("dispatch: verification: record the earlier run", "repository", entry.repo, "head", entry.head, "error", err)
+				blocked[entry.openHead] = true
+				w.retryReceiptAt(time.Time{})
+			}
+		}
+	}
+	updates, err := readAcknowledgedUpdates(ctx, lease)
 	if err != nil {
 		return nil, err
 	}
-	if len(blocked) > 0 {
+	logRecovered(updates)
+	pending, err := pendingPublications(ctx, lease, repos, w.AppID)
+	if err != nil {
+		return nil, err
+	}
+	if len(pending) > 0 {
 		batches := make(map[string][]mergewindow.HeadPost)
-		for key := range blocked {
+		for key := range pending {
+			if blocked[key] {
+				continue
+			}
 			batches[key.repo] = append(batches[key.repo], mergewindow.HeadPost{
 				Head: key.head, Conclusion: "success",
 				Current: func(context.Context, store.Queryer) (bool, error) { return false, nil },
@@ -242,28 +260,15 @@ func (w *Writer) recoverPosts(ctx context.Context, lease *pgxpool.Conn) (map[ope
 			}
 			retryByRepo[repo] = out.RetryAt
 		}
-		blocked, err = pendingPublications(ctx, lease, repos, w.AppID)
+		pending, err = pendingPublications(ctx, lease, repos, w.AppID)
 		if err != nil {
 			return nil, err
 		}
-		for key := range blocked {
+		for key := range pending {
+			blocked[key] = true
 			w.retryReceiptAt(retryByRepo[key.repo])
 		}
 	}
-	updates, err := readAcknowledgedUpdates(ctx, lease)
-	if err != nil {
-		return nil, err
-	}
-	logRecovered := func(entries []publishedRun) {
-		for _, entry := range entries {
-			if err := w.logPosted(ctx, lease, entry.repo, entry.head, entry.loggedRun); err != nil {
-				w.log().Warn("dispatch: verification: record the earlier run", "repository", entry.repo, "head", entry.head, "error", err)
-				blocked[entry.openHead] = true
-				w.retryReceiptAt(time.Time{})
-			}
-		}
-	}
-	logRecovered(updates)
 	entries, err := queryPublishedRuns(ctx, lease, ` and (v.repo, v.head_sha) in (
 		select repo, head_sha from verification_handed_posts) and h.id is not null`, checknames.DispatchVerificationCheck)
 	if err != nil {

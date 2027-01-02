@@ -583,6 +583,18 @@ func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo stri
 					"issue", decided.Issue, "revision", rev, "pass", decided.Decision.Pass, "missing", len(decided.Decision.Missing))
 			}
 		}
+		run := published[plan.head]
+		if revision == 0 && run.id == 0 {
+			var previous bool
+			if err := lease.QueryRow(ctx, `
+				select exists (select from check_run_verdicts where repo = $1 and head_sha = $2 and check_name = $3)`,
+				repo, plan.head, checknames.DispatchVerificationCheck).Scan(&previous); err != nil {
+				return fmt.Errorf("read the earlier publication at %s: %w", plan.head, err)
+			}
+			if !previous {
+				continue
+			}
+		}
 		pulls, err := openPullsAt(ctx, lease, repo, plan.head)
 		if err != nil {
 			return err
@@ -605,7 +617,6 @@ func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo stri
 				plan.superseded = !ok && err == nil
 				return ok, err
 			}}
-		run := published[plan.head]
 		if err := w.logPosted(ctx, lease, repo, plan.head, run); err != nil {
 			w.log().Warn("dispatch: verification: record the earlier run", "repository", repo, "head", plan.head, "error", err)
 			for _, work := range plan.works {

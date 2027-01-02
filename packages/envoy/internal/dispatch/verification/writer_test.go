@@ -890,6 +890,39 @@ func TestClosingTheOnlyOwnerRedecidesTheUnownedForkAtItsHead(t *testing.T) {
 	}
 }
 
+func TestClosingTheOnlyOwnerDuringTheFirstSendRedecidesTheUnownedFork(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t)
+	r.pull(1, head1, issue1)
+	r.pull(2, head1, "")
+	r.claim(1, true)
+	r.claim(2, false)
+	r.reader.pass(issue1, 1, head1)
+	closed := make(chan error, 1)
+	r.github.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{
+		Head: head1, Conclusion: "success",
+		After: func() {
+			_, err := r.db.Pool.Exec(t.Context(), `update pull_request_heads set state = 'closed' where repo = $1 and number = 1`, wRepo)
+			closed <- err
+		},
+	})
+	r.round()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	default:
+		t.Fatal("the first success did not reach the GitHub response gate")
+	}
+	r.wantConclusion(head1, "success", "GitHub took the success before the close committed")
+	r.round()
+	run := r.runs()[head1]
+	if run.Conclusion != "failure" || !strings.Contains(run.Summary, "#2 has no issue") {
+		t.Fatalf("the round after the in-flight success left %+v, want a failure naming the unowned fork", run)
+	}
+}
+
 // TestAPullRequestMovingOffAHeadRedecidesTheForksLeftThere holds a pull request of the repository
 // and two forks at one head, so the run is #1's success, and then pushes #1 to another head. The
 // forks left at the first head now decide, and #3 fails there. Only the mark of the head #1 left
