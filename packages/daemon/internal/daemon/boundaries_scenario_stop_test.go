@@ -100,11 +100,16 @@ func (s *boundariesRun) parkTheRootUnderAWorkingChild(t *testing.T) {
 	}
 
 	moved := len(r.rt.Calls())
+	earlierStops, earlierReleases := processEnds(r.rt, worker.token)
+	endsSince := func() (int, int) {
+		stops, releases := processEnds(r.rt, worker.token)
+		return stops - earlierStops, releases - earlierReleases
+	}
 	if status, answer := s.person(t, http.MethodPatch, "/api/v1/issues/"+s.root, map[string]any{"status": "backlog"}); status != http.StatusOK {
 		t.Fatalf("the person's move of %s to backlog = %d %s, want 200", s.root, status, answerNote(answer))
 	}
 	if !testwait.Holds(boundariesStopWait, 100*time.Millisecond, func() bool {
-		stops, releases := processEnds(r.rt, worker.token)
+		stops, releases := endsSince()
 		return stops+releases > 0
 	}) {
 		kept, _, err := r.st.ReadClaim(t.Context(), worker.token)
@@ -117,7 +122,7 @@ func (s *boundariesRun) parkTheRootUnderAWorkingChild(t *testing.T) {
 		ended, _, err = r.st.ReadClaim(t.Context(), worker.token)
 		return err == nil && ended.State == supervise.StateQueued
 	})
-	stops, releases := processEnds(r.rt, worker.token)
+	stops, releases := endsSince()
 	t.Logf("the child's worker %s ended after the root's backlog: %d stops, %d releases, ended work %+v", worker.token, stops, releases, ended.EndedWork)
 	if stops+releases != 1 || ended.Locator != nil || ended.Session != worker.session || ended.SessionFile != before.sessionFile || !ended.EndedWork.Turn {
 		t.Fatalf("the child's worker %s after the root's backlog: %d stops and %d releases, claim %s on %q (%q) with process %+v and ended work %+v; want one end, no process, its session %q (%q) kept and its turn cut",
