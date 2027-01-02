@@ -18,7 +18,7 @@ import {
 } from "react";
 import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
-import { useReadState } from "../../api/page-error";
+import { type RowAnswer, useReadState, useRowAnswer } from "../../api/page-error";
 import {
   handoffsQuery,
   issueAsksQuery,
@@ -88,7 +88,7 @@ function HistoryReadLine({
   failed: boolean;
   heading: RefObject<HTMLElement | null>;
   notRefreshed: string;
-  read: UseQueryResult<unknown>;
+  read: RowAnswer<UseQueryResult<unknown>>;
   unread: string;
 }): ReactNode {
   const handOff = useRetryHandOff(() => heading.current);
@@ -127,7 +127,7 @@ export function IssueHistory({
 }): ReactNode {
   const issueKey = issue.key;
   const queryClient = useQueryClient();
-  const log = useInfiniteQuery({
+  const logQuery = useInfiniteQuery({
     initialPageParam: null as number | null,
     queryKey: historyLogKey(issueKey),
     queryFn: ({ pageParam, signal }) =>
@@ -139,7 +139,6 @@ export function IssueHistory({
         signal
       ),
     getNextPageParam: (page) => (page.length >= PAGE ? page.at(-1)?.seq : undefined),
-    meta: { discardOnAccessRefusal: true },
     structuralSharing: (current, incoming) =>
       replaceEqualDeep(
         current,
@@ -147,7 +146,7 @@ export function IssueHistory({
       ),
   });
   const logRead = useReadState(historyLogKey(issueKey));
-  const logRefused = logRead.kind === "refused";
+  const log = useRowAnswer(historyLogKey(issueKey), logQuery);
   const issueFailure = useReadState(issueQuery(issueKey, true).queryKey).error;
   const unreadBoundary = useQuery({
     ...issueUnreadBoundaryQuery(issueKey, visitMark),
@@ -155,13 +154,22 @@ export function IssueHistory({
   });
   const unreadFrom = unreadBoundary.data?.[0]?.created_at;
   const commentsQuery = issueCommentsQuery(issueKey);
-  const comments = useQuery({ ...commentsQuery, staleTime: Number.POSITIVE_INFINITY });
+  const comments = useRowAnswer(
+    commentsQuery.queryKey,
+    useQuery({ ...commentsQuery, staleTime: Number.POSITIVE_INFINITY })
+  );
   const commentsFailed = useReadState(commentsQuery.queryKey).error !== undefined;
   const messagesQuery = issueMessagesQuery(issueKey);
-  const messages = useQuery({ ...messagesQuery, staleTime: Number.POSITIVE_INFINITY });
+  const messages = useRowAnswer(
+    messagesQuery.queryKey,
+    useQuery({ ...messagesQuery, staleTime: Number.POSITIVE_INFINITY })
+  );
   const messagesFailed = useReadState(messagesQuery.queryKey).error !== undefined;
   const asksQuery = issueAsksQuery(issueKey);
-  const asks = useQuery({ ...asksQuery, staleTime: Number.POSITIVE_INFINITY });
+  const asks = useRowAnswer(
+    asksQuery.queryKey,
+    useQuery({ ...asksQuery, staleTime: Number.POSITIVE_INFINITY })
+  );
   const asksFailed = useReadState(asksQuery.queryKey).error !== undefined;
   const runsQuery = issueStepsQuery(issueKey);
   const runs = useQuery({ ...runsQuery, enabled: false, retry: false });
@@ -180,11 +188,11 @@ export function IssueHistory({
   const refusesCheck = events.some(
     (event) => event.type === "block.invalid" && event.payload.block_type === "check"
   );
-  const results = useQuery({
-    ...issueResultsQuery(issueKey),
-    ...EVENT_FRESH,
-    enabled: refusesCheck,
-  });
+  const resultsQuery = issueResultsQuery(issueKey);
+  const results = useRowAnswer(
+    resultsQuery.queryKey,
+    useQuery({ ...resultsQuery, ...EVENT_FRESH, enabled: refusesCheck })
+  );
   const older = log.hasNextPage;
   const loadedFrom = useMemo(
     () =>
@@ -299,8 +307,7 @@ export function IssueHistory({
   if (log.data !== undefined && !refilling && pagesHeld !== pagesBefore) {
     setPagesBefore(pagesHeld);
   }
-  const listDrawn =
-    log.data !== undefined && !logRefused && !firstFill && !refilling && timelineAnswered;
+  const listDrawn = log.data !== undefined && !firstFill && !refilling && timelineAnswered;
   const pressWaits = asked && !stopped;
   const reach = [itemPlace, settled ? keptPlace : undefined, landingPlace].find(
     (place) => place !== undefined && (shownEnd === undefined || comparePlaces(place, shownEnd) < 0)
@@ -511,7 +518,7 @@ export function IssueHistory({
     open,
     readsOnForThread: landingUnread && log.hasNextPage && !readFailed,
   });
-  const logFailed = logRefused || standsFailed(log);
+  const logFailed = standsFailed(log);
   const parts = [
     {
       failed: commentsFailed,

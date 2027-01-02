@@ -12,6 +12,7 @@ import {
 } from "react";
 import { useLocation } from "react-router-dom";
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
+import { useRowAnswer } from "../../../api/page-error";
 import { artifactBlocksQuery, issueStepsQuery } from "../../../api/queries";
 import { useRowReads } from "../../../hooks/row-reads";
 import { newestRun, planRuns } from "../../plan/plan-runs";
@@ -47,13 +48,22 @@ export function ViewPlanSlot({
   const { hash, key: arrival, search, state } = useLocation();
   const spec = primarySpec(issue);
   const address = issueAddress(route, search, hash, spec?.slug);
-  const { failed: refusedLines, names, published, readsSettled, root } = useOutlineReads(issue);
-  useRowReads([...treeReadKeys(issue), issueStepsQuery(issue.key).queryKey]);
   const artifact = roleDocument(issue, "plan");
   const planId = artifact?.id;
-  const planBlocks = useQuery({ ...artifactBlocksQuery(planId ?? ""), enabled: false });
   const specId = spec?.id;
-  const specBlocks = useQuery({ ...artifactBlocksQuery(specId ?? ""), enabled: false });
+  const own = [planId, specId].flatMap((id) => (id === undefined ? [] : [blocksKey(id)]));
+  const {
+    failed: refusedLines,
+    names,
+    published,
+    readsSettled,
+    root,
+  } = useOutlineReads(issue, own);
+  useRowReads([...treeReadKeys(issue), issueStepsQuery(issue.key).queryKey]);
+  const planQuery = artifactBlocksQuery(planId ?? "");
+  const planBlocks = useRowAnswer(planQuery.queryKey, useQuery({ ...planQuery, enabled: false }));
+  const specQuery = artifactBlocksQuery(specId ?? "");
+  const specBlocks = useRowAnswer(specQuery.queryKey, useQuery({ ...specQuery, enabled: false }));
   // The steps read, held as the Steps tab holds it: never enabled, so it fetches nothing on its
   // own, and asked by `useStepsCatchUp` alone, once as the view mounts or the page is shown again
   // where the cache holds no answer of it or an event marked it stale, and with the catch-up on
@@ -159,7 +169,6 @@ export function ViewPlanSlot({
     () => (address.filter === "" ? whole : presetView(root, "plan", address.filter, named)),
     [address.filter, named, root, whole]
   );
-  const own = watched.flatMap(({ id }) => (id === undefined ? [] : [blocksKey(id)]));
   const outlineTells = useTellsAddressDrawn(refusedLines, readsSettled, own, onAddressDrawn);
   const tells = outlineTells && (stepsRead.data !== undefined || standsFailed(stepsRead));
   useLayoutEffect(() => {

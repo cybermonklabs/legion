@@ -337,7 +337,6 @@ export const issueCoverageQuery = (key: string, trees = true) =>
   queryOptions({
     queryKey: trees ? ["issue", key, "coverage"] : ["issue", key, "coverage", "plain"],
     queryFn: () => (trees ? api.getIssueCoverage(key) : api.getIssueCoverage(key, false)),
-    meta: { discardOnAccessRefusal: true },
   });
 
 const UNREAD_CI_FIRST_WAIT_MS = 30_000;
@@ -383,7 +382,6 @@ export const issueResultsQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue", key, "results"],
     queryFn: () => api.getIssueResults(key),
-    meta: { discardOnAccessRefusal: true },
     refetchInterval: rereadWhileCIUnread,
   });
 
@@ -396,7 +394,6 @@ export const standingResultsQuery = (key: string, trees: boolean) =>
         trees ? { results: "standing" } : { results: "standing", comparisons: "none" },
         trees
       ),
-    meta: { discardOnAccessRefusal: true },
     refetchInterval: rereadWhileCIUnread,
   });
 
@@ -429,13 +426,11 @@ export const issueAsksQuery = (key: string) =>
   queryOptions({
     queryKey: ["asks", key],
     queryFn: () => api.listIssueAsks(key, "all"),
-    meta: { discardOnAccessRefusal: true },
   });
 
 export const issueOpenAsksQuery = (key: string) => ({
   queryKey: ["asks", key, "open"],
   queryFn: () => api.listIssueAsks(key, "open"),
-  meta: { discardOnAccessRefusal: true },
 });
 
 export const issueDocumentAsksQuery = (key: string, document: string) => ({
@@ -462,7 +457,6 @@ export const artifactBlocksQuery = (id: string) =>
   queryOptions({
     queryKey: ["artifact", id, "blocks"],
     queryFn: () => api.getArtifactBlocks(id),
-    meta: { discardOnAccessRefusal: true },
   });
 
 export const artifactReviewsQuery = (id: string) =>

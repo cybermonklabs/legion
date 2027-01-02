@@ -53,7 +53,6 @@ interface CommentsTabProps {
   arriving: boolean;
   artifactSlug: string;
   commentsFailure: PageRead | undefined;
-  decisionsFailure: PageRead | undefined;
   commentsPending: boolean;
   decisions: readonly DecisionMarginItem[];
   expandedThreadKey: string | undefined;
@@ -259,14 +258,17 @@ export function CommentsTab({
   ...current
 }: CommentsTabProps): ReactNode {
   const { drawn, held, holdThroughPress } = useHeldThroughPress(current);
-  const asksRefused = current.answeredAsksReads.some(({ kind }) => kind === "refused");
-  const { decisions, resolvedThreads, threads } = ownerRefused ? current : drawn;
-  const { answeredAsksReads, foldedAskCount, historicalAsks, needsYou } =
-    ownerRefused || asksRefused ? current : drawn;
+  const {
+    answeredAsksReads,
+    decisions,
+    foldedAskCount,
+    historicalAsks,
+    needsYou,
+    resolvedThreads,
+    threads,
+  } = ownerRefused ? current : drawn;
   const { commentsFailure } =
     ownerRefused || current.commentsFailure?.kind === "refused" ? current : drawn;
-  const { decisionsFailure } =
-    ownerRefused || current.decisionsFailure?.kind === "refused" ? current : drawn;
   const decided =
     commentsFailure !== undefined
       ? []
@@ -346,12 +348,7 @@ export function CommentsTab({
               viewerLogin={viewerLogin}
             />
             {}
-            {decisionsFailure !== undefined ? (
-              <SectionError
-                message="Could not load this issue's decisions."
-                reads={[decisionsFailure]}
-              />
-            ) : owner.kind === "issue" ? (
+            {owner.kind === "issue" ? (
               <DecisionList
                 blockPlacements={blockPlacements}
                 decisions={decisions}
@@ -367,7 +364,6 @@ export function CommentsTab({
             historicalAsks.length === 0 &&
             needsYou.length === 0 &&
             decisions.length === 0 &&
-            decisionsFailure === undefined &&
             !commentsPending &&
             !answeredAsksPending ? (
               <EmptyState

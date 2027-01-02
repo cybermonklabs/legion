@@ -27,6 +27,7 @@ export function ListPaneFrame<Row extends ListRow>({
   barItemControlsHost,
   bulkBarShown,
   columns,
+  focusEndsWithPress,
   forgetPaneReturn,
   head,
   holdPane,
@@ -60,6 +61,7 @@ export function ListPaneFrame<Row extends ListRow>({
   barItemControlsHost: HTMLSpanElement | null;
   bulkBarShown: boolean;
   columns: boolean;
+  focusEndsWithPress: boolean;
   forgetPaneReturn: (event: FocusEvent<HTMLDivElement>) => void;
   // biome-ignore lint/plugin/free-element-prop: the head line over the columns, which the Inbox builds from its controls
   head: ReactNode;
@@ -91,7 +93,7 @@ export function ListPaneFrame<Row extends ListRow>({
   const section = (
     <section
       {...pressHandlers}
-      {...FOCUS_ENDS_WITH_PRESS}
+      {...(focusEndsWithPress ? FOCUS_ENDS_WITH_PRESS : {})}
       aria-label={label}
       className={`focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${
         mode === "columns"

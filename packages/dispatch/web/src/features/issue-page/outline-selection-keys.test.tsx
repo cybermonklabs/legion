@@ -265,7 +265,6 @@ function detailsModel(): MarginSheetModel {
       answeredAsksPending: false,
       arriving: false,
       commentsFailure: undefined,
-      decisionsFailure: undefined,
       commentsPending: false,
       decisions: [],
       foldedAskCount: 0,

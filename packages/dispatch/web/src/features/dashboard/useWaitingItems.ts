@@ -182,7 +182,6 @@ const decisionChangesQuery = (key: string, artifact: string) =>
   queryOptions({
     queryKey: ["comments", key, { artifact }],
     queryFn: () => api.listComments(key, artifact),
-    meta: { discardOnAccessRefusal: true },
   });
 
 function everyDocumentsChanges(

@@ -90,6 +90,8 @@ interface ConversationTabProps {
   visible: boolean;
 }
 
+const NO_COMMENTS: CommentWithTrees[] = [];
+
 const FILTERS = [
   { label: "All", value: "all" },
   { label: "Open", value: "open" },
@@ -130,7 +132,8 @@ export const ConversationTab = memo(function ConversationTab({
       );
   });
   const frontier = activityFrontier(drawnComments, isFetchNextPageError);
-  const commentRows = useCommentRows(drawnComments);
+  const commentRows = useCommentRows(comments.data);
+  const drawnCommentRows = commentsRead.refused ? NO_COMMENTS : commentRows;
   const messagesKey = ["issue-messages", issueKey];
   const messages = useQuery({
     queryKey: messagesKey,
@@ -157,18 +160,18 @@ export const ConversationTab = memo(function ConversationTab({
     () =>
       buildConversations({
         asks: drawnAsks ?? [],
-        comments: commentRows,
+        comments: drawnCommentRows,
         messages: drawnMessages ?? [],
         handoffs: drawnHandoffs ?? [],
       }),
-    [drawnAsks, commentRows, drawnHandoffs, drawnMessages]
+    [drawnAsks, drawnCommentRows, drawnHandoffs, drawnMessages]
   );
   const listed = useMemo(
     () =>
-      drawnMessages === undefined || drawnComments === undefined || hasNextPage
+      messages.data === undefined || comments.data === undefined || hasNextPage
         ? undefined
-        : listedReplies(drawnMessages, commentRows),
-    [commentRows, drawnComments, hasNextPage, drawnMessages]
+        : listedReplies(messages.data, commentRows),
+    [commentRows, comments.data, hasNextPage, messages.data]
   );
   const [filter, setFilter] = useState<ConversationFilter>("all");
   const isPhoneViewport = useMediaQuery(PHONE_VIEWPORT_QUERY);
@@ -207,11 +210,11 @@ export const ConversationTab = memo(function ConversationTab({
     () =>
       focusConversation(focusItemId, {
         asks: drawnAsks ?? [],
-        comments: commentRows,
+        comments: drawnCommentRows,
         messages: drawnMessages ?? [],
         handoffs: drawnHandoffs ?? [],
       }),
-    [drawnAsks, commentRows, focusItemId, drawnHandoffs, drawnMessages]
+    [drawnAsks, drawnCommentRows, focusItemId, drawnHandoffs, drawnMessages]
   );
   const revealed = useRef<{ issueKey: string; ids: ReadonlySet<string> } | undefined>(undefined);
   const reached = useMemo(
@@ -357,12 +360,12 @@ export const ConversationTab = memo(function ConversationTab({
   const deliveryTargets = useMemo(
     () =>
       addressNames([
-        ...(drawnMessages ?? []).map((read) => read.message.target),
+        ...(messages.data ?? []).map((read) => read.message.target),
         ...commentRows.flatMap((comment) =>
           (comment.deliveries ?? []).map((delivery) => delivery.target)
         ),
       ]),
-    [commentRows, drawnMessages]
+    [commentRows, messages.data]
   );
   const tabValues = useTabValuesStore(unreadFrom, deliveryTargets);
   const scrolledToFocus = useRef<string | undefined>(undefined);
@@ -548,7 +551,7 @@ export const ConversationTab = memo(function ConversationTab({
               owner={{ issueKey, kind: "issue" }}
               quoteVisible={visible && phoneThread === undefined}
               replyKept={!documentQuote.active && replyKept}
-              replyParent={replyParentOf(footerReply, commentRows, drawnMessages ?? [])}
+              replyParent={replyParentOf(footerReply, commentRows, messages.data ?? [])}
               replyTo={footerReply}
             />
           </div>
@@ -690,7 +693,7 @@ export const ConversationTab = memo(function ConversationTab({
                     }}
                     owner={{ issueKey, kind: "issue" }}
                     replyKept={phone.replyKept}
-                    replyParent={replyParentOf(phone.replyTo, commentRows, drawnMessages ?? [])}
+                    replyParent={replyParentOf(phone.replyTo, commentRows, messages.data ?? [])}
                     replyTo={phone.replyTo}
                   />
                 </div>

@@ -459,7 +459,7 @@ test.each([
   ["Pinned", "listIssues", ["issues", "pinned"], /^CORE-1/],
   ["Projects", "listProjects", projectsQuery().queryKey, "Core 3"],
 ] as const)(
-  "the list %s stays when a later read gets no answer and goes when Dispatch refuses it, and its Retry keeps the focus until the answer",
+  "the list %s stays when a later read gets no answer or is refused, and its Retry keeps the focus until the answer",
   async (label, method, queryKey, row) => {
     const user = userEvent.setup();
     const sidebar = renderSidebar();
@@ -479,16 +479,12 @@ test.each([
         kept.focus();
         await frameAndTasks();
       });
-      sidebar[method].mockRejectedValue(noAnswer());
-      await readAgain();
-      expect(within(region).getByRole("alert")).toHaveTextContent(`Could not refresh ${words}.`);
-      expect(kept).toHaveFocus();
-
-      sidebar[method].mockRejectedValue(refusal());
-      await readAgain();
-      expect(within(region).getByRole("alert")).toHaveTextContent(`Could not load ${words}.`);
-      expect(within(region).queryAllByRole("link")).toEqual([]);
-      expect(within(region).getByRole("button", { name: `Hide ${words}` })).toHaveFocus();
+      for (const ending of [noAnswer(), refusal()]) {
+        sidebar[method].mockRejectedValue(ending);
+        await readAgain();
+        expect(within(region).getByRole("alert")).toHaveTextContent(`Could not refresh ${words}.`);
+        expect(kept).toHaveFocus();
+      }
 
       const answer = Promise.withResolvers<never[]>();
       sidebar[method].mockReturnValue(answer.promise);

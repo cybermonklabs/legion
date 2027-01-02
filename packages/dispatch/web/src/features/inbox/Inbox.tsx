@@ -14,7 +14,11 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
-import { useCredentialRequests } from "../../api/credential-pending";
+import {
+  credentialPendingQuery,
+  credentialRequestsOf,
+  useCredentialRequests,
+} from "../../api/credential-pending";
 import { inboxWaitingOn } from "../../api/inbox-one-read";
 import { type PageRead, usePageRead } from "../../api/page-error";
 import {
@@ -674,8 +678,17 @@ function InboxBody({
   }
   // The Inbox's asks for the Assignee choice, with what Blocked on you counts beside them
   // (`useInboxAsks`).
-  const { anyAnswered, anyListEnded, askCounts, asks, choosing, inboxRead, ownAsks, waitingOn } =
-    useInboxAsks(filter.assignees, viewer);
+  const {
+    anyAnswered,
+    anyListEnded,
+    askCounts,
+    asks,
+    choosing,
+    counted: countedAsks,
+    inboxRead,
+    ownAsks,
+    waitingOn,
+  } = useInboxAsks(filter.assignees, viewer);
   const whoAmIRead = usePageRead(whoAmIQuery().queryKey, whoAmI);
   /** Which of the reader's two lists is showing: their Inbox, or Done - what they have dismissed
    *  out of it and the asks they answered. Reading a thread alone does not dismiss it. */
@@ -738,6 +751,9 @@ function InboxBody({
   // The credential requests the Inbox lists above its asks: the section, the Blocked on you
   // control and the empty state all read this one answer.
   const credentials = useCredentialRequests();
+  const countedCredentials = credentialRequestsOf(
+    useQuery({ ...credentialPendingQuery(), enabled: false })
+  );
   // The person reading is the default when neither the address nor saved view names an assignee.
   const selection = filter.assignees ?? (viewer === undefined ? [] : [viewer]);
   const sort = filter.sort ?? "newest";
@@ -2034,6 +2050,7 @@ function InboxBody({
     documentAddress: (row: InboxListRow | undefined) => rowDocumentAddress(row, undefined),
     drawn: presented,
     facts: inboxRowFacts,
+    focusEndsWithPress: true,
     handle,
     hold: {
       askWriteOut,
@@ -2254,8 +2271,8 @@ function InboxBody({
   // contradict the list under it.
   const counted = blockedOnYouCount({
     asksWaiting: askCounts?.asks_waiting,
-    credentials,
-    list: choosing ? undefined : adoptedInbox,
+    credentials: countedCredentials,
+    list: choosing ? undefined : (adoptedInbox ?? countedAsks),
     ownAsks: ownAsks ?? [],
     viewer,
     waitingOn,

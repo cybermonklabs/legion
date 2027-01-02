@@ -2199,20 +2199,24 @@ function landOnError(control: HTMLElement, outOfSight = false): HTMLElement | nu
   return (outOfSight ? focusNoScroll : landWhole)(control) ? control : null;
 }
 
-export function takeFocusOfReplaced(control: HTMLElement, replaced: FocusOfReplaced): void {
+export function takeFocusOfReplaced(
+  control: HTMLElement,
+  replaced: FocusOfReplaced,
+  land: () => HTMLElement | null = () => landOnError(control, replaced.outOfSight)
+): void {
   if (lastFocused !== null && typedSinceSave.has(lastFocused.control)) {
     if (focusLost()) armed?.end();
     return;
   }
   const press = pressOfLostFocus();
   if (press !== null) {
-    const landing = landOnError(control, replaced.outOfSight);
+    const landing = land();
     if (landing !== null) press.follow(landing);
     return;
   }
   const saves = savesOfPage;
   if (!(replaced.goes || focusOwed()) || !focusLost() || Date.now() > savesHoldUntil(saves)) return;
-  const landing = landOnError(control, replaced.outOfSight);
+  const landing = land();
   if (landing !== null) noteFocusGiven(landing, () => savesHoldUntil(saves));
 }
 

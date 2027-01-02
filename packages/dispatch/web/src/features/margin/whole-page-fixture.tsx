@@ -63,12 +63,14 @@ export function openWholePage(
   page: WholePage,
   {
     address = WHOLE_PAGES[page],
+    answers = () => [],
     asks = [],
     comments = [],
     document = projectDocument,
     of = issue,
   }: {
     readonly address?: string;
+    readonly answers?: () => { mockRestore(): void }[];
     readonly asks?: Ask[];
     readonly comments?: Comment[];
     readonly document?: Artifact;
@@ -124,6 +126,7 @@ export function openWholePage(
     spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
+    ...answers(),
   ]);
   const restoreNegated = answerNegatedQueries();
   const reread = Promise.withResolvers<never>();

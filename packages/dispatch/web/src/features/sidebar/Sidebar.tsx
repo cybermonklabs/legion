@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useRef, useSyncExternalStore } from "react";
 import { useLocation } from "react-router-dom";
 import { api } from "../../api/client";
-import { usePageRead } from "../../api/page-error";
+import { useKeptRead } from "../../api/page-error";
 import {
   prioritySummaryQuery,
   projectsQuery,
@@ -115,9 +115,9 @@ export function Sidebar({
     queryKey: PINNED_ISSUES_KEY,
     queryFn: () => api.listIssues({ pinned: true }),
   });
-  const pinnedRead = usePageRead(PINNED_ISSUES_KEY, pinned);
+  const pinnedRead = useKeptRead(PINNED_ISSUES_KEY, pinned);
   const projects = useQuery(projectsQuery());
-  const projectsRead = usePageRead(projectsQuery().queryKey, projects);
+  const projectsRead = useKeptRead(projectsQuery().queryKey, projects);
   const projectRegion = useRef<HTMLElement>(null);
   const wordsOf = projectWords(projects.data ?? []);
   const summary = useQuery(prioritySummaryQuery());
@@ -127,7 +127,7 @@ export function Sidebar({
       ? priorities.work_under_no_priority.count + priorities.priority_work_parked.count
       : undefined;
   const agents = useQuery(userAgentStateQuery());
-  const agentsRead = usePageRead(userAgentStateQuery().queryKey, agents);
+  const agentsRead = useKeptRead(userAgentStateQuery().queryKey, agents);
   const pinnedAgents = usePinnedAgents();
   const writePin = useAgentPinWrite();
   const workspace = useContext(AgentWorkspaceNavigation);

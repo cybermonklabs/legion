@@ -3546,7 +3546,7 @@ describe("the history is the issue's one timeline", () => {
     },
     {
       loses: true,
-      name: "a person who lost a project sees its handoff identities leave open History and its event cache with a refusal",
+      name: "a person who lost a project sees its handoff identities leave open History with a refusal, which leaves the events to the pins",
       refused: true,
     },
     {
@@ -3678,7 +3678,7 @@ describe("the history is the issue's one timeline", () => {
             ? {
                 authorIsDrawn: false,
                 stepIsDrawn: false,
-                authorIsInEventLog: false,
+                authorIsInEventLog: refused,
                 identityIsInHandoffs: false,
               }
             : shown
@@ -3712,7 +3712,7 @@ describe("the history is the issue's one timeline", () => {
     ["complete", true],
     ["not complete", false],
   ])(
-    "a lost live connection whose replay is %s keeps the history through reads with no answer, and a refusal clears its events, handoffs and steps",
+    "a lost live connection whose replay is %s keeps the history through reads with no answer, and a refusal takes every entry away",
     async (_said, complete) => {
       await onFakeClock(async () => {
         setSystemTime(NOON);
@@ -3762,7 +3762,7 @@ describe("the history is the issue's one timeline", () => {
 
           failure = new ApiError(404, { code: "ISSUE_NOT_FOUND" });
           await loseAndReturn();
-          expect(held()).toEqual([false, false, false]);
+          expect(held()).toEqual([true, false, false]);
           expect(drawnIds()).toEqual([]);
         } finally {
           if (drawn !== undefined) {
@@ -4989,7 +4989,7 @@ test.each(HISTORY_PARTS)(
 );
 
 test.each(HISTORY_PARTS)(
-  "a history whose $what Dispatch refuses after it read them gives them up and says that they did not load",
+  "a history whose $what Dispatch refuses after it read them keeps the events alone and says that they did not load",
   async (part) => {
     const { draw, end, read, succeeds } = drawHistoryPart(part);
     succeeds();
@@ -5011,7 +5011,7 @@ test.each(HISTORY_PARTS)(
           : history.getByRole("heading", { name: CONTROL_LABELS.history })
       );
       expect(history.queryByText(part.notRefreshed)).toBeNull();
-      expect(queryClient.getQueryData(part.key)).toBeUndefined();
+      expect(drawnIds()).toEqual(["event:2", "event:1"]);
     } finally {
       end();
     }

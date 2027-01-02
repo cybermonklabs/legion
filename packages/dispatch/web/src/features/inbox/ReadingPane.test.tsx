@@ -2530,7 +2530,7 @@ test("an approval whose request names a newer version asks for its document no s
   }
 });
 
-test("an approval whose compared older version Dispatch then refuses draws the text with no change marked", async () => {
+test("an approval whose compared older version Dispatch then refuses keeps the changes marked in the text", async () => {
   await warmMarkdownRenderer();
   const baseline = "# Plan\n\nThe plan ships behind a flag today.\n";
   const latest = "# Plan\n\nThe plan ships behind a canary today.\n";
@@ -2566,8 +2566,9 @@ test("an approval whose compared older version Dispatch then refuses draws the t
     await act(() =>
       client.refetchQueries({ exact: true, queryKey: ["artifact", "artifact-1", "version", 3] })
     );
-    await screen.findByRole("region", { name: "Document version 4" });
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Next change" })).toBeNull());
+    await afterFrameAndTasks();
+    expect(screen.getByRole("region", { name: "Document version 4" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Next change" })).toBeVisible();
   } finally {
     view.unmount();
   }

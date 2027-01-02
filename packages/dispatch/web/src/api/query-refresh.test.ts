@@ -648,41 +648,6 @@ test.each([
   }
 );
 
-test("a refusal takes a query's answer where a reader without the mark drew last, for as long as one with it reads it", async () => {
-  const client = newClient();
-  const queryKey = ["list"];
-  client.setQueryData(queryKey, "held");
-  const marked = { meta: { discardOnAccessRefusal: true }, queryKey, retry: false, staleTime: 1e6 };
-  const stopMarked = new QueryObserver(client, marked).subscribe(() => undefined);
-  const plain = new QueryObserver(client, { queryKey, retry: false, staleTime: 1e6 });
-  const stopPlain = plain.subscribe(() => undefined);
-  const refuseLate = async () => {
-    const answer = Promise.withResolvers<unknown>();
-    plain.setOptions({
-      queryFn: () => answer.promise,
-      queryKey,
-      retry: false,
-      staleTime: 1e6,
-    });
-    const settled = plain.refetch();
-    await settle();
-    answer.reject(new ApiError(403, { error: "no" }));
-    await settled;
-  };
-  try {
-    await refuseLate();
-    expect(client.getQueryData(queryKey)).toBeUndefined();
-
-    client.setQueryData(queryKey, "held again");
-    stopMarked();
-    await refuseLate();
-    expect(client.getQueryData<string>(queryKey)).toBe("held again");
-  } finally {
-    stopPlain();
-    client.clear();
-  }
-});
-
 test("the whole-cache refresh passes an inactive or failed binding by, and reads a document map that was in flight once more", async () => {
   const client = newClient();
   const inactive = questionsQuery(textOf("comment", "comment-inactive"));
