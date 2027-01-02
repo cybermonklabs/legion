@@ -158,8 +158,8 @@ function workOf(read: IssueTimeline, now: number, named?: NamedWork): ForecastPa
       : `${read.issue_key} has unfinished tasks without a forecast`;
   if (open.length === 0 && !hasAbsent) {
     if (named !== undefined) return undefined;
-    if (omitted > 0) return { missing: missingSchedule };
-    return { missing: `${read.issue_key} has no ${own.length > 0 ? "open steps" : "steps yet"}` };
+    if (omitted === 0)
+      return { missing: `${read.issue_key} has no ${own.length > 0 ? "open steps" : "steps yet"}` };
   }
   const measured = own.flatMap((task) => measuredDurations(task, now)).sort((a, b) => a - b);
   const middle = Math.floor(measured.length / 2);

@@ -929,6 +929,26 @@ test("a whole member issue gives its earliest day and counts tasks and child iss
   );
 });
 
+test.each([
+  [[1, 2, 3], "Not before Tue 24 Nov. 1 task left out. 2 child issues left out"],
+  [[1, 2], "No forecast: 2 of 3 steps finished so far"],
+] as const)("a member with only clipped open work and measured finishes %j", (measured, words) => {
+  const active = forecastMilestone({
+    tasks: ["finish"],
+    issues: ["OPS-1"],
+    issue_details: [forecastMember("OPS-1")],
+  });
+  const timeline = timelineRead(measuredTimelineTasks(measured), {
+    issue_key: "OPS-1",
+    omitted_tasks: 1,
+    omitted_child_issues: 2,
+  });
+  const forecast = askForecast([active], { [CORE]: work(CORE, 2), "OPS-1": timeline }).get(
+    "deliver"
+  );
+  expect(milestoneForecastWords(forecast)).toBe(words);
+});
+
 test("a named milestone has no day when every open task lacks a schedule", () => {
   const active = forecastMilestone({ tasks: ["prepare", "deliver"] });
   const timeline = timelineRead(
