@@ -26,7 +26,7 @@ const sightNobodysKey = apitest.SightSeen + "-9999"
 
 var (
 	sightSeenKey = regexp.MustCompile(`^` + apitest.SightSeen + `(-[0-9]+)?$`)
-	sightTypedIn = []string{"body", "markdown", "text"}
+	sightTypedIn = []string{"body", "markdown", "snippet", "text"}
 )
 
 type sightInside struct {
@@ -459,7 +459,9 @@ func TestAReaderOfHiddenIsShownOnlyATypedKeyOfSeen(t *testing.T) {
 		{name: "a header", body: `{}`, header: "SEEN-1", shown: []string{"(header X-Shown)"}},
 		{name: "a refusal", body: `{"error":"SEEN-1 is closed"}`, code: http.StatusConflict, shown: []string{"error"}},
 		{name: "a key in a text", body: `{"body":"See SEEN-1.","body_tree":{"content":[{"text":"See SEEN-1."}]}}`},
+		{name: "a key in the excerpt of a search", body: `{"results":[{"snippet":"See SEEN-1."}]}`},
 		{name: "a title in a text", body: `{"body":"See SEEN-1, shown."}`, shown: []string{"body"}},
+		{name: "a title in the excerpt of a search", body: `{"results":[{"snippet":"See SEEN-1, shown."}]}`, shown: []string{"results[].snippet"}},
 		{name: "a key in a title", body: `{"title":"After SEEN-1"}`, shown: []string{"title"}},
 		{name: "a key in a field of its own", body: `{"parent":"SEEN-1"}`, shown: []string{"parent"}},
 		{name: "a link as to a key that nobody has", body: `{"items":[` + link + `,` + nobodys + `]}`},
