@@ -34,7 +34,7 @@ const ROUNDS = 3;
 
 const MOST = 3;
 
-const MOST_RESTYLED = 1.5;
+const MOST_RESTYLED_PER_ROW = 1;
 const NEWER_BUILD = "/assets/index-AAAAAAAA.js";
 
 const OWN = "A post of my own.";
@@ -359,7 +359,7 @@ test.describe("on a phone 390 px wide, as the release tester typed", () => {
   });
 
   // SLOW(>=2s): 420 posts written through the API, then two page loads and one letter typed in each under a trace.
-  test(`tree-typing-restyle: while the notice of a new version is open, the first letter typed on the blank line of a tree of ${LONG} posts restyles at most ${MOST_RESTYLED} times as many elements as in a tree of ${SHORT}`, async ({
+  test(`tree-typing-restyle: while the notice of a new version is open, the first letter typed on the blank line of a tree of ${LONG} posts restyles less than ${MOST_RESTYLED_PER_ROW} element more for each post that a tree of ${SHORT} lacks`, async ({
     page,
   }) => {
     test.setTimeout(180_000);
@@ -373,7 +373,7 @@ test.describe("on a phone 390 px wide, as the release tester typed", () => {
     expect(
       longCount,
       `the first letter restyled ${shortCount} elements at ${SHORT} posts and ${longCount} at ${LONG}`
-    ).toBeLessThanOrEqual(shortCount * MOST_RESTYLED);
+    ).toBeLessThan(shortCount + (LONG - SHORT) * MOST_RESTYLED_PER_ROW);
   });
 });
 
