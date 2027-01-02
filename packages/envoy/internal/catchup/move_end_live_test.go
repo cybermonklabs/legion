@@ -18,7 +18,7 @@ import (
 
 func TestTheMoveToolEndsTheListOfASession(t *testing.T) {
 	const session, move = "ses_a", 7
-	h := startMailHubWith(t, natsgrant.CatchupStore(), []string{userEntry(natscred.ServiceUser, "tool", natsgrant.SessionMove())}, session)
+	h := startMailHubWith(t, natsgrant.CatchupStore(), []string{moveToolUser()}, session)
 	h.run(runsAs{old: h.box})
 	h.session(session).signIn(ownTopic)
 	h.fanoutReads(session)
@@ -28,18 +28,7 @@ func TestTheMoveToolEndsTheListOfASession(t *testing.T) {
 		return &native.LogPlace{LogID: h.logName(), LogSeq: h.lastEntry(session).seq}
 	}
 
-	hub, err := live.Open([]string{h.url}, natscred.ServiceFile(tokenFile(t, "tool"), "--token-file"), clock.Real())
-	require.NoError(t, err)
-	t.Cleanup(hub.Close)
-	tool := hub.NewSide(hub)
-	asks := func(request native.MoveEndRequest) native.MoveEndResult {
-		t.Helper()
-		request.RequestID = newRequestID()
-		result, err := tool.MoveEnd(testwait.Context(t), session, request)
-		require.NoError(t, err)
-		return result
-	}
-
+	asks := h.moveTool(session)
 	read := standsLast()
 	counted := asks(native.MoveEndRequest{Entry: read, CountOnly: true})
 	require.Equal(t, native.MoveEndStatusCounted, counted.Status)
@@ -57,4 +46,24 @@ func TestTheMoveToolEndsTheListOfASession(t *testing.T) {
 	require.EqualValues(t, move, *last.List.LeftBy)
 	require.Equal(t, ended.End, asks(request).End)
 	require.Equal(t, ended.End, standsLast(), "a repeat writes nothing")
+}
+
+func moveToolUser() string {
+	return userEntry(natscred.ServiceUser, "tool", natsgrant.SessionMove())
+}
+
+func (h *mailHub) moveTool(session string) (asks func(native.MoveEndRequest) native.MoveEndResult) {
+	t := h.t
+	t.Helper()
+	hub, err := live.Open([]string{h.url}, natscred.ServiceFile(tokenFile(t, "tool"), "--token-file"), clock.Real())
+	require.NoError(t, err)
+	t.Cleanup(hub.Close)
+	tool := hub.NewSide(hub)
+	return func(request native.MoveEndRequest) native.MoveEndResult {
+		t.Helper()
+		request.RequestID = newRequestID()
+		result, err := tool.MoveEnd(testwait.Context(t), session, request)
+		require.NoError(t, err)
+		return result
+	}
 }

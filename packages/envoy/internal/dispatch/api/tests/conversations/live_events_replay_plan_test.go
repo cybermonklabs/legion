@@ -202,20 +202,12 @@ func TestTheReplayReadsOnlyItsRangeOfTheLogInEveryPlan(t *testing.T) {
 	issue := testserver.CreatePlainIssue(t, rig.Handler, "PLAN")
 	const logged, past = 30_000, int64(5_000_000_000)
 	apitest.SeedExec(t, rig.Database, "move the event ids past 2^32", `select setval(pg_get_serial_sequence('events', 'id'), $1::bigint)`, past)
-	if err := storetest.WithoutStatementTimeout(t.Context(), rig.Database.Pool, func(tx pgx.Tx) error {
-		// The log's row triggers write nothing that a replay reads, and cost far more than the rows.
-		if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
-			return err
-		}
-		_, err := tx.Exec(t.Context(), `
+	// The log's row triggers write nothing that a replay reads, and cost far more than the rows.
+	storetest.PastTheTriggersWithoutTimeout(t, rig.Database, `
 			insert into events (issue_key, seq, type, actor, payload, notify)
 			select $1, issues.last_seq + value, 'decision.kept', jsonb_build_object('kind', 'user', 'id', 'seed'), jsonb_build_object('seq', value), false
 			from issues, generate_series(1, $2::int) as value
 			where issues.key = $1`, issue, logged)
-		return err
-	}); err != nil {
-		t.Fatalf("seed the log: %v", err)
-	}
 	apitest.SeedExec(t, rig.Database, "move the issue's sequence past the log", `update issues set last_seq = last_seq + $2::int where key = $1`, issue, logged)
 	head := apitest.EventHead(t, rig.Database)
 	if head != past+logged {

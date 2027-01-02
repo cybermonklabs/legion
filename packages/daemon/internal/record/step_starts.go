@@ -548,6 +548,65 @@ func (s *Postgres) OpenRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]
 	return runs, nil
 }
 
+// TaskRunMovements reads when each task of the named issues last moved in the daemon, at the issue's
+// generation: its newest run start or end. It reads every named issue alike. Whether an issue's
+// movement is shown is the projection's to decide: an issue imported into Dispatch's task workflow
+// (ImportedTaskWorkflows) moves in Dispatch, and the state shows no movement of its tasks here.
+func (s *Postgres) TaskRunMovements(ctx context.Context, tx pgx.Tx, issues []string) (map[string]map[string]time.Time, error) {
+	if len(issues) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, `select s.issue, s.task,
+			max(greatest(s.started_at, s.ended_at))
+		from step_starts s
+		join issues i on i.key = s.issue and i.generation = s.generation
+		where s.issue = any($1)
+		group by s.issue, s.task`, issues)
+	if err != nil {
+		return nil, fmt.Errorf("read task run movements: %w", err)
+	}
+	moves := make(map[string]map[string]time.Time)
+	var issue, task string
+	var at *time.Time
+	if _, err := pgx.ForEachRow(rows, []any{&issue, &task, &at}, func() error {
+		if at != nil {
+			if moves[issue] == nil {
+				moves[issue] = make(map[string]time.Time)
+			}
+			moves[issue][task] = *at
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read task run movements: %w", err)
+	}
+	return moves, nil
+}
+
+// ImportedTaskWorkflows reads which of the named issues the daemon imported into Dispatch's task
+// workflow: those whose import completed (task_workflow_imports.imported_at, which the daemon sets
+// when Dispatch accepts the import, or at once when the import has nothing to send). The import
+// deletes nothing, so the plan, plan tasks and runs the daemon keeps of such an issue are the copy
+// the import read, and its tasks move in Dispatch from then on.
+func (s *Postgres) ImportedTaskWorkflows(ctx context.Context, tx pgx.Tx, issues []string) (map[string]bool, error) {
+	if len(issues) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, `select issue from task_workflow_imports
+		where issue = any($1) and imported_at is not null`, issues)
+	if err != nil {
+		return nil, fmt.Errorf("read which of %d issues are imported into Dispatch's task workflow: %w", len(issues), err)
+	}
+	imported := make(map[string]bool)
+	var issue string
+	if _, err := pgx.ForEachRow(rows, []any{&issue}, func() error {
+		imported[issue] = true
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read which of %d issues are imported into Dispatch's task workflow: %w", len(issues), err)
+	}
+	return imported, nil
+}
+
 func (s *Postgres) Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error) {
 	if len(issues) == 0 {
 		return nil, nil
@@ -788,6 +847,16 @@ func (s *Postgres) EndRun(ctx context.Context, tx pgx.Tx, ref StepRef, endCommit
 		return Run{}, false, fmt.Errorf("end %s: %w", ref.describe(), err)
 	}
 	return run, found, nil
+}
+
+func (s *Postgres) MarkRunEnded(ctx context.Context, tx pgx.Tx, ref StepRef, at time.Time) error {
+	if ref.zero() {
+		return fmt.Errorf("mark the end of %s: %w", ref.describe(), errNoRun)
+	}
+	if _, err := tx.Exec(ctx, `update step_starts set ended_at = $7 where `+runKey+` and run = 'ended'`, ref.keyArgs(at)...); err != nil {
+		return fmt.Errorf("mark the end of %s: %w", ref.describe(), err)
+	}
+	return nil
 }
 
 func (s *Postgres) OpenUncountedStep(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, start RunStart) (bool, error) {
