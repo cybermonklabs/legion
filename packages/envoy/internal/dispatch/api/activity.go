@@ -24,8 +24,10 @@ type activityQuery struct {
 	View              string     `query:"view"`
 }
 
-var activityIssueReaders = map[activity.Key]activity.IssueReader{
-	{By: activity.ByIssue, State: activity.StateStuck}: activitystuck.Read,
+func (s *server) activityReaders() activity.ReaderTable {
+	return activity.ReaderTable{
+		{By: activity.ByIssue, State: activity.StateStuck}: activitystuck.Read,
+	}.WithExperiment(s.Deps.ActivityExperiments, s.Deps.ActivityExperimentReader)
 }
 
 const activitySupported = "by=issue with state=stuck"
@@ -90,7 +92,7 @@ func (s *server) readActivity(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader, ok := activityIssueReaders[activity.KeyOf(request)]
+	reader, ok := s.activityReaders()[activity.KeyOf(request)]
 	if !ok {
 		s.WriteHandlerError(w, r, activityNoReader(request))
 		return
@@ -125,6 +127,9 @@ func (s *server) readActivity(w http.ResponseWriter, r *http.Request) {
 		Scope:   scope,
 		Recheck: recheck,
 		DB:      db,
+		Store:   s.Deps.ActivityStore,
+		Content: s.Deps.ContentStore,
+		Origins: s.Deps.Origins,
 		Now:     time.Now().UTC(),
 	})
 	if err != nil {

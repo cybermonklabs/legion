@@ -94,3 +94,20 @@ type Read struct {
 // requested page, Total over every row of the scope, and ErrOutOfReach when the viewer lost the
 // project during the read.
 type IssueReader func(ctx context.Context, read Read) (Page[IssueRow], error)
+
+// ReaderTable is the table a server holds: the reader of each Key it serves. A request whose Key
+// the table does not hold is answered 404 with nothing read, because the reader the request names
+// is not in this server.
+type ReaderTable map[Key]IssueReader
+
+// WithExperiment registers the reader of by=experiment when the deployment's setting turns it on
+// and a reader is given, and leaves the table as it is otherwise. The experiment reads wait on
+// the store's access proof, so a server with the setting off holds no such reader and reads
+// nothing for by=experiment.
+func (t ReaderTable) WithExperiment(on bool, reader IssueReader) ReaderTable {
+	if !on || reader == nil {
+		return t
+	}
+	t[Key{By: ByExperiment}] = reader
+	return t
+}

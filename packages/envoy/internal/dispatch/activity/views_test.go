@@ -1,6 +1,7 @@
 package activity
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -70,4 +71,35 @@ func packageDirectory(t *testing.T) string {
 	}
 	t.Fatalf("the package's own Go files are not where this test runs, so it can see nothing")
 	return ""
+}
+
+// TestTheExperimentReaderIsRegisteredOnlyWhenTheSettingTurnsItOn holds the table to the rule of
+// the deployment: with the setting off, no key of by=experiment is in it, so the route answers
+// 404 and reads nothing; with the setting on and a reader given, that one key is in it and the
+// readers by issue are untouched.
+func TestTheExperimentReaderIsRegisteredOnlyWhenTheSettingTurnsItOn(t *testing.T) {
+	t.Parallel()
+	stuck := IssueReader(func(context.Context, Read) (Page[IssueRow], error) { return Page[IssueRow]{}, nil })
+	experiment := IssueReader(func(context.Context, Read) (Page[IssueRow], error) { return Page[IssueRow]{}, nil })
+	byIssue := Key{By: ByIssue, State: StateStuck}
+	byExperiment := Key{By: ByExperiment}
+	for _, c := range []struct {
+		name       string
+		on         bool
+		reader     IssueReader
+		registered bool
+	}{
+		{"the setting off", false, experiment, false},
+		{"the setting off and no reader", false, nil, false},
+		{"the setting on and no reader", true, nil, false},
+		{"the setting on with its reader", true, experiment, true},
+	} {
+		table := ReaderTable{byIssue: stuck}.WithExperiment(c.on, c.reader)
+		if _, ok := table[byExperiment]; ok != c.registered {
+			t.Errorf("%s: by=experiment registered = %v, want %v", c.name, ok, c.registered)
+		}
+		if _, ok := table[byIssue]; !ok {
+			t.Errorf("%s: the reader by issue left the table", c.name)
+		}
+	}
 }

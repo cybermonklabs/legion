@@ -9,11 +9,12 @@ import "github.com/sjawhar/envoy/internal/dispatch/activity"
 // ContentStore reads the store's content views, which stand in a migration of their own; nil
 // means the deployment is not granted them, and a figure that needs message or argument text is
 // null beside the reason not_granted.
-// ActivityExperiments serves by=experiment. False, the default, leaves that reader unregistered:
-// the route answers 404 for by=experiment and reads nothing. The experiment reads stay off until
-// the store's access proof is finished.
+// ActivityExperiments serves by=experiment, with ActivityExperimentReader as its reader. False,
+// the default, leaves that reader unregistered: the route answers 404 for by=experiment and reads
+// nothing. The experiment reads stay off until the store's access proof is finished.
 type ActivityDeps struct {
-	ActivityStore       activity.Store
-	ContentStore        activity.ContentStore
-	ActivityExperiments bool
+	ActivityStore            activity.Store
+	ContentStore             activity.ContentStore
+	ActivityExperiments      bool
+	ActivityExperimentReader activity.IssueReader
 }
