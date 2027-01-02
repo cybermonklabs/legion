@@ -60,7 +60,7 @@ func newCensusRecords(logger *logging.Logger, lifetime string, start time.Time, 
 }
 
 func (c *censusRecords) write(kind string, attrs ...slog.Attr) {
-	number := c.issued.Add(1)
+	number := c.issued.Add(2)
 	now := time.Now()
 	record := slog.NewRecord(now, slog.LevelInfo, censusRecordMessage, 0)
 	record.AddAttrs(
