@@ -97,7 +97,6 @@ func tiePastBound(kind string) string {
 }
 
 var tieEdgePastBound = `(octet_length(edge.to_id) > ` + addressBound + `)`
-var followerPastBound = `select count(*) from ask_followers f where octet_length(f.session_id) > ` + addressBound
 
 func tieProjection(kind, note string, holders ...string) projection {
 	return projection{
@@ -139,39 +138,6 @@ func graphEdgesOut(kind, aside string, holders ...string) string {
 		  and not ` + aside
 	}
 	return read
-}
-
-const askDocuments = `
-		left join artifacts anchor on anchor.id = coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid)
-		left join artifacts owner on owner.id = k.artifact_id
-		left join artifacts document on document.id = k.block_artifact_id`
-
-var askFits = `octet_length(coalesce(anchor.ref_key, '')) <= ` + addressBound + `
-		  and octet_length(coalesce(owner.ref_key, '')) <= ` + addressBound + `
-		  and octet_length(coalesce(document.ref_key, '')) <= ` + addressBound
-
-var askPastBound = `
-		select count(*) from asks k` + askDocuments + `
-		where not (` + askFits + `)`
-
-func askUnmarked(member string) string {
-	return `
-		select count(*) from asks k` + askDocuments + `
-		where k.node_kind is null and ` + askFits + ` and ` + member
-}
-
-func askProjection(name, table, note, member string, links []string, kinds string) projection {
-	return projection{
-		name: name, nodeKind: graphstore.KindAsk, table: table, note: note, emptyAgrees: true,
-		rows: `
-		select 'ask ' || k.id::text, k.node_kind, k.node_address, stated.kind, stated.to_kind, stated.to_id
-		from asks k` + askDocuments + `
-		cross join lateral (values (` + strings.Join(links, `), (`) + `)) stated (kind, to_kind, to_id)
-		where k.node_kind is not null and stated.to_id is not null`,
-		tuples:    heldTuples(kinds, graphstore.KindAsk),
-		pastBound: askPastBound,
-		unmarked:  askUnmarked(member),
-	}
 }
 
 func owesBlockIndex(artifact string) string {

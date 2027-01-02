@@ -46,11 +46,6 @@ func nodeOpenOf(ask string) string { return NodeStateOf(ask) + ` = '` + StateOpe
 // holds it and the node costs a read of the graph for each ask.
 func OpenOf(ask string) string { return RowOpenOf(ask) + ` and ` + nodeOpenOf(ask) }
 
-// RowAnswererOf is the person whom the answer in an ask's row names, or an empty text.
-func RowAnswererOf(ask string) string {
-	return `coalesce(user_threads_login(` + ask + `.answer->>'user'), '')`
-}
-
 func nodeAnswerTuplesIn(table, id string) string {
 	return graphstore.CurrentTupleReadIn(table,
 		`t.kind, t.to_kind, case when t.to_kind = '`+graphstore.KindValue+`' then '' else t.to_id end`,
@@ -64,6 +59,8 @@ func NodeAnswerColumn(ask string) string {
 	return NodeAnswerColumnIn(`graph_tuples`, ask)
 }
 
+// NodeAnswerColumnIn is null in a read at a past time: the asks of that time name no node, and the
+// facts of the present are not those of that time.
 func NodeAnswerColumnIn(table, ask string) string {
 	return `case when ` + ask + `.node_kind is not null then (
 		select coalesce(json_agg(json_build_object('kind', f.kind, 'to_kind', f.to_kind, 'to_id', f.to_id)), '[]'::json)
@@ -83,6 +80,8 @@ func nodeRelationOf(ask, kind string) string {
 			`' and t.to_kind <> '`+graphstore.KindValue+`'`) + `) f where f.asserted limit 1 offset 0)`
 }
 
+// NodeStateOf takes the state of the row in a read at a past time, where the asks name no node and
+// graph_tuples has no row: the row's stand-in holds the state of that time.
 func NodeStateOf(ask string) string {
 	return `case when ` + ask + `.node_kind is null then ` + ask + `.state else coalesce(` +
 		nodeValueOf(ask, graphstore.TupleAnswerState) + `, '` + StateOpen + `') end`

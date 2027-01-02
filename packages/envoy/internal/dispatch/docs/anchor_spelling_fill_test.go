@@ -10,7 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -121,7 +124,7 @@ func TestTheAnchorArtifactSpellingFillCanonicalisesEveryCastableSpelling(t *test
 			}
 		}
 		if row.table == "comments" && !row.noNode {
-			giveTheCommentItsNode(t, service.store, row.id, graphstore.NoEvent)
+			giveTheCommentItsNode(t, service.store, row.id)
 		}
 		if !row.rewrites {
 			continue
@@ -416,4 +419,29 @@ func loggedCounts(t *testing.T, line slog.Record) (comments, asks int64) {
 		t.Errorf("the finishing line reports the duration %v (present %t), want how long the whole rewrite ran", ran, sawDuration)
 	}
 	return comments, asks
+}
+
+func giveTheCommentItsNode(t *testing.T, database *store.Store, comment string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		var author model.Actor
+		var at time.Time
+		var anchored, owner string
+		if err := tx.QueryRow(ctx, `
+			select c.author, c.created_at, coalesce(anchored.ref_key, ''), coalesce(owner.ref_key, '')
+			from comments c left join artifacts owner on owner.id = c.artifact_id
+				left join artifacts anchored on anchored.id::text = lower(c.anchor->>'artifact_id')
+			where c.id = $1`, comment).Scan(&author, &at, &anchored, &owner); err != nil {
+			return err
+		}
+		node, tuples := graphstore.CommentFacts(nil, comment, author, at, graphstore.NoEvent, anchored, owner, "", nil)
+		if err := graphstore.Write(ctx, tx, []graphstore.Node{node}, tuples); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update comments set node_kind = 'comment', node_address = id::text where id = $1`, comment)
+		return err
+	}); err != nil {
+		t.Fatalf("give comment %s its node: %v", comment, err)
+	}
 }

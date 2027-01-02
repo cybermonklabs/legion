@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const (
@@ -228,9 +229,7 @@ func (d *onePlaceDocument) record(t *testing.T, kind onePlaceKind, id string, an
 		}
 	}
 	if kind.closed {
-		if _, err := tx.Exec(ctx, closing, id); err != nil {
-			t.Fatalf("close %s: %v", kind.name, err)
-		}
+		facts.ExecItems(t, tx, closing, id)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the insert of %s: %v", kind.name, err)

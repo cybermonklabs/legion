@@ -632,7 +632,7 @@ func TestTheFillRepairsTheDirectPostsFromBeforeWhereItHadNotBegun(t *testing.T) 
 // requireDirectPostsRepaired runs the fill over direct posts from the release before: its stamps give them no keys, and their
 // broadcast looks finished without the project of the agent. ended says whether the fill had ended by then, or had not begun.
 // The controls leave out one step of the direct posts, and lacks names the rows that then keep their gap: the last step waits
-// for the other two.
+// for the other two. A row of a table that leaves keeps its gap in each case, as no step fills it.
 func requireDirectPostsRepaired(t *testing.T, ended bool, lacks map[string][]string) {
 	t.Helper()
 	before := versionBeforeDirectPosts(t)
@@ -668,7 +668,7 @@ func requireDirectPostsRepaired(t *testing.T, ended bool, lacks map[string][]str
 				from public.`+row.table+` t where `+row.where).Scan(&held); err != nil {
 					t.Fatalf("read %s: %v", row.name, err)
 				}
-				if lacking := slices.Contains(lacks[without], row.name); held == lacking {
+				if lacking := RowSecurityClasses[row.table].Leaving != "" || slices.Contains(lacks[without], row.name); held == lacking {
 					t.Errorf("%s has the private project %t, want %t", row.name, held, !lacking)
 				}
 			}
@@ -676,7 +676,7 @@ func requireDirectPostsRepaired(t *testing.T, ended bool, lacks map[string][]str
 				requireDirectPostsStep(t, database, "without "+without, without == "no step")
 			}
 			if without == "no step" {
-				requireRowSecurityExpectedKeys(t, database, []string{"broadcasts", "comment_deliveries", "comments", "delivery_intents", "events", "going_events", "going_request_posts", "going_requests", "post_body_history", "request_keys"})
+				requireRowSecurityExpectedKeys(t, database, []string{"broadcasts", "comment_deliveries", "comments", "delivery_intents", "events", "going_request_posts", "going_requests", "post_body_history", "request_keys"})
 				if written := passAgain(t, database, rowSecurityKeyFills()); written != 0 {
 					t.Errorf("a second pass over every step writes %d rows, want none", written)
 				}

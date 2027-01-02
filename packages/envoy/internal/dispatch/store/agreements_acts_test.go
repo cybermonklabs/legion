@@ -39,13 +39,13 @@ func triggersThatPassOverAnAgreement(t *testing.T) map[string][]string {
 		"graph_tuples":   `select * from graph_tuples where source_event = 0`,
 	} {
 		found, err := tx.Query(t.Context(), `select tgname, pg_get_triggerdef(oid) from pg_trigger
-			where not tgisinternal and tgdeferrable and tgrelid = $1::regclass and tgtype & 4 <> 0`, relation)
+			where not tgisinternal and tgrelid = $1::regclass and tgtype & 4 <> 0`, relation)
 		if err != nil {
-			t.Fatalf("read the commit-time triggers of %s: %v", relation, err)
+			t.Fatalf("read the triggers of %s: %v", relation, err)
 		}
 		triggers, err := pgx.CollectRows(found, pgx.RowToStructByPos[struct{ Name, Definition string }])
 		if err != nil {
-			t.Fatalf("read the commit-time triggers of %s: %v", relation, err)
+			t.Fatalf("read the triggers of %s: %v", relation, err)
 		}
 		for _, trigger := range triggers {
 			condition := triggerCondition.FindStringSubmatch(trigger.Definition)

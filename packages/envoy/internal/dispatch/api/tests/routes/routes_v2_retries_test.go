@@ -46,7 +46,7 @@ func TestV2Retries(t *testing.T) {
 		}
 
 		var at string
-		if err := tour.Database.Pool.QueryRow(t.Context(), `select answer->>'at' from asks where id = $1`, ask).Scan(&at); err != nil {
+		if err := tour.Database.Pool.QueryRow(t.Context(), `select answer->>'at' from ask_answers where ask_id = $1`, ask).Scan(&at); err != nil {
 			t.Fatalf("read the answer's at: %v", err)
 		}
 		replacing := tour.Send(t, route, testserver.TourRequest{

@@ -106,7 +106,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("record the run: %v", err)
 		}
-		return stream{served, handler, "/api/v2/going-requests/" + run.ID + "/stream", running(served, `select ends_at > now() from going_requests where id = $1`, run.ID)}, run.ID
+		return stream{served, handler, "/api/v2/going-requests/" + run.ID + "/stream", running(served, `select ends_at > now() from going_request_facts where id = $1`, run.ID)}, run.ID
 	}
 	commandRun := func(t *testing.T, options testserver.TestServerOptions) (stream, string) {
 		t.Helper()

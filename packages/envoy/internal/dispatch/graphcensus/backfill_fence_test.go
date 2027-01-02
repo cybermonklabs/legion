@@ -323,7 +323,6 @@ func TestABackfilledBatchWaitsForItsBusyIssueWithNoConnection(t *testing.T) {
 		{"of blocks", func(ctx context.Context, database *store.Store) (KindBackfill, error) {
 			return backfillBlocks(ctx, database, refs.BlockIndexMarkingRule)
 		}},
-		{"of comments", backfillComments},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

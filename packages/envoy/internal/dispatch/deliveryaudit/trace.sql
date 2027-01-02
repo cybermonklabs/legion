@@ -110,8 +110,7 @@ cross join lateral (
 -- thread: the thread the comment is in, oldest first - the ask and every reply under it for an ask
 -- thread, else the root comment and every reply to it. The ask's state is the one its node holds,
 -- as every read of an ask shows it (asks/rows.NodeStateOf): the answer_state value that stands on
--- the node where the row names one, open where the node holds none, and the row's own state where
--- the row names no node.
+-- the node, and open where the node holds none.
 with this as (
     select c.id, c.ask_id, coalesce(c.reply_to, c.id) as root
     from comments c
@@ -123,7 +122,7 @@ thread as (
     from this
     join asks a on a.id = this.ask_id
     cross join lateral (
-        select case when a.node_kind is null then a.state else coalesce((
+        select coalesce((
             select f.to_id
             from (
                 select distinct on (t.kind) t.to_id, t.asserted
@@ -133,7 +132,7 @@ thread as (
                 order by t.kind, t.seq desc
             ) f
             where f.asserted
-        ), 'open') end as state
+        ), 'open') as state
     ) node
     union all
     select case when c.id = this.root and this.ask_id is null then 'root' else 'reply' end,

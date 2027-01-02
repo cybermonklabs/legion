@@ -38,8 +38,7 @@ func statedColumns() map[string]columnsOfTable {
 	return map[string]columnsOfTable{
 		"asks": {derivation: "ask_copies", columns: map[string]string{
 			columnOnlyHere:  "id issue_key question options multiple urgency edited_at kind approval block_id search handed_back_reply_id written_version asked_of asked_of_by asked_of_at turn node_kind node_address",
-			columnDerived:   "author created_at artifact_id block_artifact_id anchor",
-			columnGiven:     "state",
+			columnDerived:   "author created_at state artifact_id block_artifact_id anchor",
 			columnLater:     "answer resolution",
 			columnRowAccess: "project_key",
 		}},

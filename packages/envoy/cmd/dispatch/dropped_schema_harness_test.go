@@ -102,26 +102,24 @@ func (s releaseOneSend) post() string {
 }
 
 type releaseOneListener struct {
-	fronts map[string]string
+	url string
 
 	mu       sync.Mutex
 	answered []releaseOneSend
 }
 
-func startReleaseOneListener(t *testing.T, senders ...string) *releaseOneListener {
+func startReleaseOneListener(t *testing.T) *releaseOneListener {
 	t.Helper()
-	l := &releaseOneListener{fronts: map[string]string{}}
-	for _, sender := range senders {
-		server := httptest.NewServer(http.HandlerFunc(l.serve))
-		t.Cleanup(server.Close)
-		l.fronts[sender] = server.URL
-	}
+	l := &releaseOneListener{}
+	server := httptest.NewServer(http.HandlerFunc(l.serve))
+	t.Cleanup(server.Close)
+	l.url = server.URL
 	return l
 }
 
-func (l *releaseOneListener) env(sender string) map[string]string {
+func (l *releaseOneListener) env() map[string]string {
 	return map[string]string{
-		"ENVOY_URL":           l.fronts[sender],
+		"ENVOY_URL":           l.url,
 		"DISPATCH_TEST_HOOKS": "1",
 		"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": "2s",
 	}

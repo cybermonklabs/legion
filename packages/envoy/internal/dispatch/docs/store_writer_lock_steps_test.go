@@ -109,7 +109,6 @@ const (
 	docsPlainTupleStatement      = "insert into graph_tuples ("
 	docsCursorStatement          = "insert into block_index_event_cursors (build_commit,"
 	docsMarkingStatement         = "with held as ( select b.artifact_id from document_block_versions b"
-	docsCommentRowStatement      = "update comments c set node_kind"
 	docsCommentAnchorStatement   = "update comments set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb($2::text))"
 )
 
@@ -157,7 +156,6 @@ func (r *docsWriterRig) tickEvents() docsWriter {
 	return docsWriter{
 		name: "readEventsAfterCursor",
 		steps: []docsStep{
-			r.ownerStep(),
 			{
 				name: "the event cursor", order: docsCursorStep,
 				hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, _ docsRun) {
@@ -172,21 +170,6 @@ func (r *docsWriterRig) tickEvents() docsWriter {
 				hold: holdFenceRow, at: docsMarkingStatement,
 				takes: []docsTableLock{{"document_block_versions", docsRowShareMode}, {"document_block_versions", docsRowExclusiveMode}},
 			},
-			{
-				name: "the comment's node", order: docsNodeStep, fenced: true,
-				hold: holdDocsNewNode, at: docsNodeStatement,
-				takes: []docsTableLock{{"graph_nodes", docsRowExclusiveMode}},
-			},
-			{
-				name: "the comment's tuples", order: docsTupleStep, fenced: true,
-				hold: holdDocsTableWrites(r, "graph_tuples"), at: docsTupleStatement,
-				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
-			},
-			{
-				name: "the comment's row", order: docsProjectionStep, names: "the comment's node", fenced: true,
-				hold: holdDocsTableWrites(r, "comments"), at: docsCommentRowStatement,
-				takes: []docsTableLock{{"comments", docsRowExclusiveMode}},
-			},
 		},
 		ready: func(t *testing.T, ctx context.Context) docsRun {
 			awaitHorizon(t)
@@ -197,36 +180,17 @@ func (r *docsWriterRig) tickEvents() docsWriter {
 			document := createOwedDocument(t, r.database, r.service, "CORE-1", "", slug, "# "+slug+"\n\nA paragraph the release before wrote.\n", "")
 			settle(t, r.database, document)
 			r.recordEvent(t, ctx, "artifact.created", map[string]any{"artifact": map[string]any{"id": document}})
-			author := model.Actor{Kind: "user", ID: r.fresh("lock-steps-commenter")}
-			encoded, err := json.Marshal(author)
-			if err != nil {
-				t.Fatalf("encode the comment's author: %v", err)
-			}
-			var comment string
-			var createdAt time.Time
-			if err := r.database.Pool.QueryRow(ctx, `
-				insert into comments (issue_key, author, body) values ('CORE-1', $1, 'A remark the release before wrote.')
-				returning id::text, created_at
-			`, encoded).Scan(&comment, &createdAt); err != nil {
-				t.Fatalf("write a comment as the release before writes one: %v", err)
-			}
-			r.recordEvent(t, ctx, "comment.created", map[string]any{"id": comment, "issue_key": "CORE-1", "author": author})
 			r.awaitDurable(t, document)
 			awaitHorizon(t)
 			return docsRun{
 				document: document,
-				made: graphstore.Node{
-					Type: graphstore.TypeComment, ID: comment,
-					Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
-					MadeAt: createdAt, MadeBy: author, SourceEvent: graphstore.NoEvent,
-				},
 				write: func() error {
 					var tick BlockIndexTick
 					if _, err := r.service.readEventsAfterCursor(ctx, &tick); err != nil {
 						return err
 					}
-					if tick.Marked != 1 || tick.Comments != 1 {
-						return fmt.Errorf("the tick marked %d document(s) and wrote %d comment(s), want the run's one of each", tick.Marked, tick.Comments)
+					if tick.Marked != 1 {
+						return fmt.Errorf("the tick marked %d document(s), want the run's one", tick.Marked)
 					}
 					return nil
 				},
@@ -372,11 +336,6 @@ func (r *docsWriterRig) anchorSpelling() docsWriter {
 		steps: []docsStep{
 			r.ownerStep(),
 			{
-				name: "the tuple append", order: docsTupleStep,
-				hold: holdDocsTableWrites(r, "graph_tuples"), at: docsPlainTupleStatement,
-				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
-			},
-			{
 				name: "the comment's row", order: docsProjectionStep,
 				hold: holdDocsTableWrites(r, "comments"), at: docsCommentAnchorStatement,
 				takes: []docsTableLock{{"comments", docsRowExclusiveMode}},
@@ -413,7 +372,7 @@ func (r *docsWriterRig) seedLegacySpelledComment(t *testing.T, ctx context.Conte
 	`, anchor).Scan(&comment); err != nil {
 		t.Fatalf("seed the comment spelled in a legacy form: %v", err)
 	}
-	giveTheCommentItsNode(t, r.database, comment, graphstore.NoEvent)
+	giveTheCommentItsNode(t, r.database, comment)
 	if _, err := r.database.Pool.Exec(ctx, `
 		update anchor_artifact_spelling_fill set done = false, comments = 0, asks = 0, started_at = null
 	`); err != nil {

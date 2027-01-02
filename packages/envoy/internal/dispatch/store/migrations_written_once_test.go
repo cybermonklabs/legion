@@ -120,6 +120,17 @@ var writtenAgain = map[string]string{
 	"trigger zz_row_security_stamp_unfilled on document_blocks":      "the later one only leaves a row without keys to the fill until that begins, and both call one function, so the keys that the first one gave are right",
 	"trigger zz_row_security_stamp_unfilled on document_block_texts": "the later one only leaves a row without keys to the fill until that begins, and both call one function, so the keys that the first one gave are right",
 	"view graph_edges":                                               "the first one also reads the tables of comments and questions, which another file only later compares with the graph",
+	"function ask_guard":                                             "the first one passes over the state, and a later file of the release compares the state of every question",
+	"function user_threads_record":                                   "the later one differs only for a row that waits for the time of an answer, and no server of a release before leaves one",
+	"function user_threads_item_time":                                "the first one takes the time of an answer from the row, where each server of its release writes it",
+	"function asks_search":                                           "the first one reads the answer in the row, and a server that writes it there writes the answer of the facts",
+	"function user_threads_ask":                                      "the first one reads the answer in the row, and a server that writes it there writes the answer of the facts",
+	"trigger asks_item_blocks_owed on asks":                          "the first one reads the answer in the row, and a server that writes it there writes the answer of the facts",
+	"trigger asks_refs_forms_owed_update on asks":                    "the first one reads the answer in the row, and a server that writes it there writes the answer of the facts",
+	"trigger asks_search on asks":                                    "the first one reads the answer in the row, and a server that writes it there writes the answer of the facts",
+	"trigger asks_search_items_queue on asks":                        "the first one reads the answer in the row, and a server that writes it there writes the answer of the facts",
+	"trigger asks_search_term_queue on asks":                         "the first one reads the answer in the row, and a server that writes it there writes the answer of the facts",
+	"trigger user_threads_ask on asks":                               "the first one reads the answer in the row, and a server that writes it there writes the answer of the facts",
 }
 
 // writtenAgainBy names a file that writes many of them again, with the one reason for all.
@@ -139,7 +150,8 @@ var writtenAgainBy = map[string]string{
 	"20270101185000_event_delivery_state_only.up.sql":       "the release before runs with the first forms, which also read and write the old columns of events, and the later ones leave those columns out",
 	"20270102065900_user_threads_muted.up.sql":              "the first forms know no mute, and a row that the release before writes by them keeps muted false, the column's default, which is what that release means",
 
-	"20270102075001_pull_request_claims_from_the_item.up.sql": "both store the same claims with an item, and the first forms also repeat them in pull_request_heads, in columns that the next file drops",
+	"20270102075001_pull_request_claims_from_the_item.up.sql":    "both store the same claims with an item, and the first forms also repeat them in pull_request_heads, in columns that the next file drops",
+	"20270102123000_key_fill_leaves_followers_and_frames.up.sql": "each function passes the same keys on as before, and only leaves out two tables that a later release drops",
 }
 
 // writtenForDirectPosts adds what the files of the direct posts write again, by the reason that they share.

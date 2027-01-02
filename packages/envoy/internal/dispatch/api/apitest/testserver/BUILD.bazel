@@ -51,6 +51,7 @@ go_library(
         "auth_series.go",
         "author_only_kinds.go",
         "authorities_v2.go",
+        "background_round.go",
         "block_index_owed.go",
         "block_links.go",
         "block_path.go",

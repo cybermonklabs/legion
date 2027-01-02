@@ -149,8 +149,8 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("every ask has the event its reader resolves", func(t *testing.T) {
 		assertEveryAskHasItsOpeningEvent(t, first)
 	})
-	t.Run("every ask and every follower names its node, which states what its row holds", func(t *testing.T) {
-		assertAsksNameTheirNodes(t, first)
+	t.Run("every ask names its node, which states what the plan gives the ask", func(t *testing.T) {
+		assertAsksNameTheirNodes(t, firstRun)
 	})
 	t.Run("no closed issue holds an open ask, and no open issue a withdrawn one", func(t *testing.T) {
 		assertNoClosedIssueHoldsAnOpenAsk(t, first)
@@ -466,6 +466,27 @@ func TestSeedOnTheSchemaBeforeTheEndsOfVersions(t *testing.T) {
 	}
 	if stored == 0 {
 		t.Error("the seed stored no version of a text on the schema before the ends of versions")
+	}
+}
+
+func TestSeedOnTheSchemaBeforeTheFillOfAStateRepeatsTheAnswers(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(t.Context(), `
+		drop trigger item_state_fill on graph_tuples;
+		alter table asks add constraint asks_resolution_state_check check ((state = 'resolved') = (resolution is not null)),
+			add constraint asks_answer_state_check check ((state = 'answered') = (answer is not null))`); err != nil {
+		t.Fatalf("take the fill of the state away and put its two checks back: %v", err)
+	}
+	assertAsksNameTheirNodes(t, seedAtOnce(t, pairScale, database)[0])
+	var ended, differ int
+	if err := database.Pool.QueryRow(t.Context(), `
+		select count(*) filter (where a.state <> 'open'), count(*) filter (where (a.answer, a.resolution) is distinct from (v.answer, v.resolution))
+		from asks a join ask_answers v on v.ask_id = a.id`).Scan(&ended, &differ); err != nil {
+		t.Fatal(err)
+	}
+	if ended == 0 || differ != 0 {
+		t.Errorf("%d of %d ended questions have another answer or resolution in the row than in the graph, want none", differ, ended)
 	}
 }
 
@@ -834,10 +855,10 @@ var checksums = []struct {
 	{"document_block_texts", `artifact_id::text, block_id, version, md5(text)`},
 	{"document_block_versions", `artifact_id::text, version`},
 	{"document_indexed_versions", `artifact_id::text, version`},
-	{"asks", `id::text, issue_key, artifact_id::text, md5(question), options::text, state, answer::text,
-		resolution::text, anchor::text, created_at, block_id, block_artifact_id::text, written_version,
+	{"asks", `id::text, issue_key, artifact_id::text, md5(question), options::text, state, anchor::text, created_at, block_id, block_artifact_id::text, written_version,
 		md5(search::text)`},
-	{"ask_followers", `ask_id::text, session_id, since`},
+	{"ask_answers", `ask_id::text, answer::text, resolution::text`},
+	{"ask_follows", `ask_id::text, session_id, since`},
 	{"ask_blocks", `ask_id::text, block_id, node_id, position, type, text_sha256, md5(excerpt),
 		made_at, made_by::text, changed_revision, changed_at, removed_at`},
 	{"ask_block_texts", `ask_id::text, block_id, revision, md5(text)`},
@@ -1354,10 +1375,11 @@ func assertAnswersAndDeclinesNameTheirAsks(t *testing.T, database *store.Store) 
 	rows, err := database.Pool.Query(ctx, `
 		select e.id, e.type, e.payload::text, coalesce(e.payload->>'id', ''),
 		       a.id is not null,
-		       coalesce(case e.type when 'ask.answered' then a.answer = e.payload->'answer'
-		                            else a.resolution = e.payload->'resolution' end, false)
+		       coalesce(case e.type when 'ask.answered' then v.answer = e.payload->'answer'
+		                            else v.resolution = e.payload->'resolution' end, false)
 		from events e
 		left join asks a on a.id::text = e.payload->>'id'
+		left join ask_answers v on v.ask_id = a.id
 		where e.type in ('ask.answered', 'ask.resolved')
 		order by e.id
 	`)
@@ -1407,7 +1429,7 @@ func assertAnswersAndDeclinesNameTheirAsks(t *testing.T, database *store.Store) 
 		case ask.ID == "" || !read.askHeld:
 			t.Errorf("%s event %d names ask %q, which the database does not hold", read.kind, read.id, ask.ID)
 		case !read.rowAgree:
-			t.Errorf("%s event %d carries an answer or a resolution that ask %s's row does not hold", read.kind, read.id, ask.ID)
+			t.Errorf("%s event %d carries an answer or a resolution that the graph does not hold of ask %s", read.kind, read.id, ask.ID)
 		case !resolved || opened >= read.id:
 			t.Errorf("%s event %d of ask %s is not after the ask's ask.opened event (%d)", read.kind, read.id, ask.ID, opened)
 		}
@@ -1555,18 +1577,15 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 	}
 	var printed strings.Builder
 	report.Write(&printed)
-	var commentKind graphcensus.KindReport
+	var read int64
 	for _, kind := range report.Kinds {
-		if kind.Kind == graphstore.KindComment {
-			commentKind = kind
-		}
+		read += kind.Rows
 	}
-	if commentKind.Rows == 0 {
-		t.Fatalf("the store census read no comment row, so it proves nothing about them:\n%s", printed.String())
+	if read == 0 {
+		t.Fatalf("the store census read no row, so it proves nothing:\n%s", printed.String())
 	}
-	if report.Differences() != 0 || commentKind.RowDifferences != 0 || commentKind.NodeDifferences != 0 {
-		t.Errorf("the store census reads %d difference(s) over the seeded database, %d and %d of them of comments:\n%s",
-			report.Differences(), commentKind.RowDifferences, commentKind.NodeDifferences, printed.String())
+	if report.Differences() != 0 {
+		t.Errorf("the store census reads %d difference(s) over the seeded database:\n%s", report.Differences(), printed.String())
 	}
 
 	type commentAuthor struct {

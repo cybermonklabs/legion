@@ -133,7 +133,7 @@ func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 		var openedSeq *int
 		var ownerSeq int
 		if err := database.Pool.QueryRow(ctx, `
-			select a.state, a.author->>'id', a.answer, a.created_at,
+			select a.state, a.author->>'id', (select v.answer from ask_answers v where v.ask_id = a.id), a.created_at,
 			       (select e.seq from events e where e.type = 'ask.opened' and e.payload->>'id' = a.id::text
 			         and e.issue_key is not distinct from a.issue_key and e.artifact_id is not distinct from a.artifact_id),
 			       coalesce((select last_seq from issues where key = a.issue_key), (select last_seq from artifacts where id = a.artifact_id))

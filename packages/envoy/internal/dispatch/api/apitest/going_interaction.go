@@ -5,7 +5,6 @@ package apitest
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -40,46 +39,16 @@ func RunFrameValues(t *testing.T, database *store.Store, run string) []frameValu
 
 func RequireFramesHeldAsValues(t *testing.T, database *store.Store, run string, want int) {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `
-		select sequence, name, data from going_events where request_id = $1::uuid order by sequence`, run)
-	if err != nil {
-		t.Fatalf("read the frames of run %s: %v", run, err)
-	}
-	type frameRow struct {
-		sequence int
-		name     string
-		data     json.RawMessage
-	}
-	var frames []frameRow
-	for rows.Next() {
-		var frame frameRow
-		if err := rows.Scan(&frame.sequence, &frame.name, &frame.data); err != nil {
-			t.Fatalf("scan a frame of run %s: %v", run, err)
-		}
-		frames = append(frames, frame)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the frames of run %s: %v", run, err)
-	}
-	if len(frames) != want {
-		t.Fatalf("run %s holds %d going_events rows, want %d", run, len(frames), want)
-	}
 	values := RunFrameValues(t, database, run)
-	if len(values) != len(frames) {
-		t.Fatalf("run %s holds %d frame values for its %d going_events rows: %+v", run, len(values), len(frames), values)
+	if len(values) != want {
+		t.Fatalf("run %s holds %d frame values, want %d: %+v", run, len(values), want, values)
 	}
-	for position, frame := range frames {
-		if frame.sequence != position+1 {
-			t.Fatalf("run %s holds frame %d at position %d: the sequences have a gap", run, frame.sequence, position+1)
+	for position, value := range values {
+		if value.Sequence != position+1 {
+			t.Fatalf("run %s holds frame %d at position %d: the sequences have a gap or a repeat", run, value.Sequence, position+1)
 		}
-		held := slices.IndexFunc(values, func(value frameValue) bool { return value.Sequence == frame.sequence })
-		if held < 0 {
-			t.Fatalf("frame %d of run %s has no frame value", frame.sequence, run)
-		}
-		value := values[held]
-		if value.Name != frame.name || !JsonEqual(t, value.Data, string(frame.data)) || !value.who.SameCredential(graphstore.FrameWriter) {
-			t.Fatalf("frame %d of run %s is the row %s %s and the value %+v, want the value to hold the row's name and data, stated by %+v",
-				frame.sequence, run, frame.name, frame.data, value, graphstore.FrameWriter)
+		if value.Name == "" || len(value.Data) == 0 || !value.who.SameCredential(graphstore.FrameWriter) {
+			t.Fatalf("frame %d of run %s is %+v, want its name and its data, stated by %+v", value.Sequence, run, value, graphstore.FrameWriter)
 		}
 	}
 }

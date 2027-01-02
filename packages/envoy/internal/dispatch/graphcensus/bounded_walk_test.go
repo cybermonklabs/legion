@@ -92,7 +92,7 @@ func TestTheWalkForRowsThatOweANodePassesABoundedNumberInEachStatement(t *testin
 			statements := &storetest.StatementRecorder{}
 			traced := storetest.TracedStore(t, database, statements)
 			var got []string
-			for after := kind.start; ; {
+			for after := ""; ; {
 				nodes, err := readObjectNodes(ctx, traced, kind, after, limit)
 				if err != nil {
 					t.Fatalf("read the rows of kind %s with no node, %d at a time: %v", walk.kind, limit, err)

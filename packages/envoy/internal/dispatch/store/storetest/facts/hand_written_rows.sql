@@ -178,13 +178,28 @@ begin
   return null;
 end $$;
 
+-- The node and the facts of a comment or a question, without its answer. It writes nothing for an item
+-- whose document has a name past the bound of an address, and answers whether it wrote.
+create function by_hand.write_item(p_kind text, p_id text, p_at timestamptz, p_author jsonb, p_issue text, p_anchor jsonb, p_owner uuid, p_block uuid, p_parties text[] default null)
+returns boolean language plpgsql as $$
+declare
+  documents by_hand.fact[] := by_hand.documents_of(p_anchor, p_owner, p_block);
+  owned record;
+  author record;
+begin
+  if exists (select from unnest(documents) document where octet_length(document.to_id) > 1024) then return false; end if;
+  select * into owned from by_hand.owner_of(p_issue, p_owner, p_block);
+  select * into author from by_hand.author_of(p_author);
+  perform by_hand.write(p_kind, p_id, p_at, p_author,
+    (p_kind, p_id, owned.project, coalesce(p_parties, owned.members))::by_hand.node || author.nodes, documents || author.facts, author.links);
+  return true;
+end $$;
+
 create function by_hand.give_facts() returns trigger language plpgsql as $$
 declare
   item text := case tg_table_name when 'comments' then 'comment' else 'ask' end;
   block uuid;
-  documents by_hand.fact[];
-  owned record;
-  author record;
+  parties text[];
   asker jsonb;
 begin
   if current_setting('by_hand.statement_names_node_kind')::boolean then return new; end if;
@@ -208,17 +223,13 @@ begin
     new.node_address := new.id::text;
     return new;
   end if;
-  if item = 'ask' then block := new.block_artifact_id; end if;
-  documents := by_hand.documents_of(new.anchor, new.artifact_id, block);
-  if exists (select from unnest(documents) document where octet_length(document.to_id) > 1024) then return new; end if;
-  select * into owned from by_hand.owner_of(new.issue_key, new.artifact_id, block);
-  if item = 'comment' then
-    owned.members := coalesce(by_hand.parties_of(to_jsonb(new) ->> 'direct_session_id',
-      coalesce((select head.author from public.comments head where head.id = new.reply_to), new.author)), owned.members);
+  if item = 'ask' then
+    block := new.block_artifact_id;
+  else
+    parties := by_hand.parties_of(to_jsonb(new) ->> 'direct_session_id',
+      coalesce((select head.author from public.comments head where head.id = new.reply_to), new.author));
   end if;
-  select * into author from by_hand.author_of(new.author);
-  perform by_hand.write(item, new.id::text, new.created_at, new.author,
-    (item, new.id::text, owned.project, owned.members)::by_hand.node || author.nodes, documents || author.facts, author.links);
+  if not by_hand.write_item(item, new.id::text, new.created_at, new.author, new.issue_key, new.anchor, new.artifact_id, block, parties) then return new; end if;
   if item = 'ask' then
     if new.state <> 'open' then
       perform by_hand.write_answer(new.id::text, new.state, new.answer, new.resolution);
@@ -232,9 +243,10 @@ end $$;
 create trigger hand_written_statement before insert on public.comments for each statement execute function by_hand.read_statement();
 create trigger hand_written_statement before insert on public.asks for each statement execute function by_hand.read_statement();
 create trigger hand_written_statement before insert on public.ask_followers for each statement execute function by_hand.read_statement();
-create trigger hand_written_facts before insert on public.comments for each row when (new.node_kind is null) execute function by_hand.give_facts();
-create trigger hand_written_facts before insert on public.asks for each row when (new.node_kind is null) execute function by_hand.give_facts();
-create trigger hand_written_facts before insert on public.ask_followers for each row when (new.node_kind is null) execute function by_hand.give_facts();
+-- The facts come before asks_search, which reads the answer from them. Triggers run in the order of their names.
+create trigger a_hand_written_facts before insert on public.comments for each row when (new.node_kind is null) execute function by_hand.give_facts();
+create trigger a_hand_written_facts before insert on public.asks for each row when (new.node_kind is null) execute function by_hand.give_facts();
+create trigger a_hand_written_facts before insert on public.ask_followers for each row when (new.node_kind is null) execute function by_hand.give_facts();
 
 -- What a test or a seed calls to change a row that has its facts. Each writes the facts and the row.
 create function by_hand.settle(p_ask uuid, p_state text, p_answer jsonb default null, p_resolution jsonb default null) returns void language plpgsql as $$
@@ -276,7 +288,8 @@ begin
 end $$;
 
 -- Makes the graph say of each comment and question what its row says of the author, the time, the
--- documents, the project and the answer, as if the server had written the row so.
+-- documents, the project and the answer, as if the server had written the row so. The server writes an
+-- answer to the graph alone, so an ended question whose row holds none keeps the one of the graph.
 create function by_hand.follow_rows() returns void language plpgsql as $$
 declare
   held record;
@@ -311,7 +324,7 @@ begin
       perform by_hand.write(held.kind, held.id, held.created_at, held.author, '{}',
         array[('project', 'value', held.project)::by_hand.fact, ('parties', 'value', array_to_string(held.members, ' '))::by_hand.fact]);
     end if;
-    if held.kind = 'ask' and (held.state <> 'open' or held.answered <> '{}')
+    if held.kind = 'ask' and (held.answer is not null or held.resolution is not null or held.state = 'open' and held.answered <> '{}')
       and held.answered <> array(select fact from by_hand.answer_of(held.state, held.answer, held.resolution) fact order by fact) then
       perform by_hand.write_answer(held.id, held.state, held.answer, held.resolution);
     end if;

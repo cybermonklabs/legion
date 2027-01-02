@@ -160,6 +160,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"graph_nodes_question_revisions":                       {},
 	"graph_nodes_scope_marks":                              {},
 	"graph_tuples_question_revisions":                      {},
+	"graph_tuples_state_fill":                              {},
 	"handoffs_row_security_propagate":                      {},
 	"issue_components_issue_resolved":                      {},
 	"issue_external_links_item_claims":                     {},

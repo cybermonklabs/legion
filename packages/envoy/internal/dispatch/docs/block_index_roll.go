@@ -23,9 +23,7 @@ var readEventPage = `
 		select id, type, issue_key, case type
 			when 'artifact.version' then ` + store.CastableUUID(`payload->>'artifact_id'`) + `
 			when 'artifact.created' then ` + store.CastableUUID(`payload->'artifact'->>'id'`) + `
-		end as artifact_id, case when type in ('comment.created', 'comment.answered')
-			then ` + store.CastableUUID(`payload->>'id'`) + `
-		end as comment_id
+		end as artifact_id
 		from events
 		where id > $1 and id <= $2
 		order by id
@@ -36,17 +34,9 @@ var readEventPage = `
 		where a.kind = 'doc' and (
 			a.id = any(array(select artifact_id from page where artifact_id is not null))
 			or a.issue_key = any(array(select distinct issue_key from page where type = 'issue.created' and issue_key is not null)))
-	),
-	commented as (
-		select comment_id, min(id) as cause from page
-		where comment_id is not null
-		  and exists (select 1 from comments c where c.id = page.comment_id and c.node_kind is null)
-		group by comment_id
 	)
 	select (select count(*) from page), (select max(id) from page),
-	       coalesce((select array_agg(id::text order by id) from named), '{}'),
-	       coalesce((select array_agg(comment_id::text order by comment_id) from commented), '{}'),
-	       coalesce((select array_agg(cause order by comment_id) from commented), '{}')`
+	       coalesce((select array_agg(id::text order by id) from named), '{}')`
 
 var markVersionedDocuments = `
 	with held as (
@@ -126,17 +116,12 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 	}
 	next := max(*cursor, safe)
 	owes := tick.AnotherBuild || seen
-	var read, written int
+	var read int
 	var marked int64
 	var named []string
-	var commented refs.CommentWrite
 	if safe > *cursor {
 		var last *int64
-		var comments []string
-		var causes []int64
-		if err := tx.QueryRow(queued, readEventPage, *cursor, safe, blockIndexEventPage).Scan(
-			&read, &last, &named, &comments, &causes,
-		); err != nil {
+		if err := tx.QueryRow(queued, readEventPage, *cursor, safe, blockIndexEventPage).Scan(&read, &last, &named); err != nil {
 			return false, fmt.Errorf("read the events after the cursor: %w", err)
 		}
 		if full = read == blockIndexEventPage; full {
@@ -144,14 +129,6 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 		}
 		if !owes {
 			if owes, err = graphcensus.EventsOweObjectPass(queued, tx, *cursor, next); err != nil {
-				return false, err
-			}
-		}
-		if len(comments) > 0 {
-			if err := refs.LockCommentOwners(queued, tx, comments); err != nil {
-				return false, err
-			}
-			if commented, err = refs.CommentsNamingNoNode(queued, tx, comments, causes); err != nil {
 				return false, err
 			}
 		}
@@ -186,22 +163,13 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 			return false, err
 		}
 	}
-	if commented.Comments() > 0 {
-		if err := write(queued, tx, func(b *store.WriteBatch) error {
-			commented.Queue(b)
-			return nil
-		}); err != nil {
-			return false, fmt.Errorf("write the nodes of the comments the events after the cursor name: %w", err)
-		}
-		written = commented.Comments()
-	}
 	if err := ledger.writes.Send(ctx); err != nil {
 		return false, fmt.Errorf("write what the events after the cursor name: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, fmt.Errorf("commit what the events after the cursor name: %w", err)
 	}
-	tick.Events, tick.Marked, tick.Comments = read, int(marked), written
+	tick.Events, tick.Marked = read, int(marked)
 	return full, nil
 }
 
