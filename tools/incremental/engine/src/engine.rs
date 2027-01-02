@@ -7653,18 +7653,20 @@ impl<'a> Engine<'a> {
     /// what they held before ([`Gap::Changed`]), with the answers that this run found before it began, and nothing changed them
     /// after that record was written. A run in between that failed has a record of its own, and one that was ended before its
     /// record left at least its write.
+    ///
+    /// A record has its time in whole milliseconds, and the last write of its run can be in the same one. So whoever writes the
+    /// same content anew in what is left of that millisecond is not noticed.
     fn ended_so_before(&self, unit: &str, held: &Held, files: &[QuestionNo]) -> bool {
         let Some(record) = self.store.records(unit).first() else { return false };
         let Complete::No(missing) = &record.complete else { return false };
         let Gap::Changed { same, .. } = &*missing.gap else { return false };
         let facts = &self.store.facts;
         let is_same = same.len() == files.len() && files.iter().all(|one| same.contains(facts.questions.get(*one)));
-        let written = i128::from(record.at_ms) * 1_000_000;
         let notes = || record.notes.iter().flat_map(|list| list.iter()).map(|note| facts.notes.get(*note));
         let holds = |one: &QuestionNo| {
             let Some((stamp, _, answer)) = held.stamps.get(one) else { return false };
-            let changed = i128::from(stamp.changed.0) * 1_000_000_000 + i128::from(stamp.changed.1);
-            changed <= written && notes().any(|note| note.question == *one && note.answer == *answer)
+            let changed = i128::from(stamp.changed.0) * 1_000 + i128::from(stamp.changed.1 / 1_000_000);
+            changed <= i128::from(record.at_ms) && notes().any(|note| note.question == *one && note.answer == *answer)
         };
         record.of.is_none()
             && record.ended == Ended::Done
