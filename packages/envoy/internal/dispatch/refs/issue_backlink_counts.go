@@ -3,14 +3,18 @@ package refs
 import "github.com/sjawhar/envoy/internal/dispatch/store"
 
 func issueCommentBlockArm(target backlinkTarget, exclude string) string {
-	return `select r.to_id from (
+	from := ""
+	if target.sourced {
+		from = `, r.from_node`
+	}
+	return `select r.to_id` + target.sourceOf(ItemComment.BlockKind(), `r.from_node`) + ` from (
 		with links as materialized (
 			select r.to_id, r.comment_id, r.from_node from comment_block_refs r
 			where r.to_kind = 'issue' and r.to_id` + target.addressed() + exclude + `
 		), direct_posts as materialized (` + directPostsAmong(`select distinct comment_id from links`) + `
 		)
-		select r.to_id from (
-			select r.to_id, r.comment_id from links r
+		select r.to_id` + from + ` from (
+			select r.to_id, r.comment_id` + from + ` from links r
 			where ` + issueCommentBlockVisibility() + `
 			offset 0
 		) r
@@ -49,6 +53,6 @@ func heldIssueMentionsArm(target backlinkTarget, exclude string) string {
 		select 1 from held h where h.from_kind = r.from_kind and h.from_id = r.from_id and h.to_id = r.to_id
 	)
 	offset 0`
-	return `select r.to_id from (` + rows + `) r where ` +
+	return `select r.to_id` + target.source(`r.from_kind`, `r.from_id`) + ` from (` + rows + `) r where ` +
 		VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen)
 }

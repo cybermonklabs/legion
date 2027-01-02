@@ -370,14 +370,14 @@ func (s *Server) ReadEventPage(ctx context.Context, who model.Actor, kind eventR
 // ReadEventRowsFor reads the rows of query, a statement of EventSelect, on the request pool, as viewer. Each event comes as the log
 // holds it, with what every page adds to an event, and its thread_logins names to a limited member only the people that a list of events
 // names to them. Its caller still cuts the rest for its reader. Three facts are read as the tables' owner: which event opened an ask, how
-// many things refer to the ask, and whether the post of an event was edited or deleted.
+// many things that viewer may see refer to the ask, and whether the post of an event was edited or deleted.
 func (s *Server) ReadEventRowsFor(ctx context.Context, viewer model.Viewer, query string, arguments ...any) ([]model.Event, error) {
 	reading := store.WithViewer(WithHeldViewer(ctx, *model.ServerViewer), StoreViewerOf(viewer))
 	var read []model.Event
 	if err := s.Deps.Requests.Pool.InSnapshot(reading, func(tx pgx.Tx) error {
 		return store.AsOwnerIn(reading, tx, store.OwnerReadsPostMarks, func(owner store.Queryer) (err error) {
 			reads := eventReads{rows: tx, posts: owner, asks: s.AskReads().InRead(tx)}
-			read, err = s.readEventPage(reading, reads, model.Actor{}, PlainEventRows, query, arguments...)
+			read, err = s.readEventPage(reading, reads, model.Actor{Viewer: &viewer}, PlainEventRows, query, arguments...)
 			return err
 		})
 	}); err != nil {

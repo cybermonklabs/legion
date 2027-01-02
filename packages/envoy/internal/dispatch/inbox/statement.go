@@ -576,7 +576,7 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 	if atCut {
 		return append(columns, nulls(3)...), ctes, nil
 	}
-	count, kinds, excluded := refs.AskBacklinkCountRead()
+	count, kinds, excluded := refs.AskBacklinkCountRead(viewer)
 	return append(columns,
 		`array(select row(parts.*) from (`+bindFragment(refs.AskPartRowsStatement, pageAsks)+`) parts)`,
 		`array(select row(rewritten.*) from (`+bindFragment(askrows.RewordingsUnchecked, pageAsks, b.bind(func(r Request) any { return intervalOf(r.RewriteBound) }))+`) rewritten)`,

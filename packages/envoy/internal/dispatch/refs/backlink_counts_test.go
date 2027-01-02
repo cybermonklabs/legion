@@ -7,6 +7,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
@@ -578,8 +580,8 @@ func TestBacklinkCountStatementReadsEveryArmThroughAnIndex(t *testing.T) {
 	fixture := newBacklinkFixture(t)
 	ctx := context.Background()
 
-	for _, toKind := range nodeKinds {
-		t.Run(toKind, func(t *testing.T) {
+	check := func(toKind string, held bool) func(t *testing.T) {
+		return func(t *testing.T) {
 			t.Parallel()
 			connection, err := fixture.database.Pool.Acquire(ctx)
 			if err != nil {
@@ -591,10 +593,6 @@ func TestBacklinkCountStatementReadsEveryArmThroughAnIndex(t *testing.T) {
 			ids := viewBacklinkTargets(t, fixture.database.Pool, toKind)
 			for exclusionCase, exclusions := range backlinkExclusionCases(toKind) {
 				for shapeIndex, shape := range backlinkAddressShapes(ids) {
-					statement, ok := backlinkCountSQL(toKind, exclusions, shape.one)
-					if !ok {
-						t.Fatalf("no arms declared for %s, the kind nodeRegistry resolves", toKind)
-					}
 					seen := VisibilityArg(model.Actor{})
 					args := []any{shape.addresses, nodeKinds, seen}
 					types := []string{shape.sqlType, "text[]", "jsonb"}
@@ -604,7 +602,17 @@ func TestBacklinkCountStatementReadsEveryArmThroughAnIndex(t *testing.T) {
 						types = append(types, "text[]")
 						literals = append(literals, textArrayLiteral(exclusions))
 					}
-					name := fmt.Sprintf("backlink_count_%s_%d_%d", toKind, exclusionCase, shapeIndex)
+					viewer := ""
+					if held {
+						argument := json.RawMessage(access.VisibilityArgument(accessNotPRIV))
+						args, types, literals = append(args, argument), append(types, "jsonb"), append(literals, `'`+string(argument)+`'::jsonb`)
+						viewer = "$" + strconv.Itoa(len(args))
+					}
+					statement, ok := heldBacklinkCountSQL(toKind, exclusions, shape.one, viewer)
+					if !ok {
+						t.Fatalf("no arms declared for %s, the kind nodeRegistry resolves", toKind)
+					}
+					name := fmt.Sprintf("backlink_count_%s_%t_%d_%d", toKind, held, exclusionCase, shapeIndex)
 					for mode, plan := range map[string]json.RawMessage{
 						"custom": customPlan(t, connection, statement, args),
 						"generic": explaintest.GenericPlan(t, ctx, connection, name, statement,
@@ -617,7 +625,7 @@ func TestBacklinkCountStatementReadsEveryArmThroughAnIndex(t *testing.T) {
 						subject := fmt.Sprintf("the %s backlink count over %s excluding %v under its %s plan", toKind, shape.name, exclusions, mode)
 						firstKeys.RequireIndexKeyed(t, plan, explaintest.AnyIndex, subject, explaintest.CondOptional)
 						requireNoSortForEachRow(t, plan, subject)
-						if atMain, ok := refstest.Main16d6d3e2BacklinkCountSQL(toKind, exclusions, shape.one); ok {
+						if atMain, ok := refstest.Main16d6d3e2BacklinkCountSQL(toKind, exclusions, shape.one); ok && !held {
 							var control json.RawMessage
 							if mode == "generic" {
 								control = explaintest.GenericPlan(t, ctx, connection, "main_16d6d3e2_"+name, atMain,
@@ -632,7 +640,11 @@ func TestBacklinkCountStatementReadsEveryArmThroughAnIndex(t *testing.T) {
 					}
 				}
 			}
-		})
+		}
+	}
+	for _, toKind := range nodeKinds {
+		t.Run(toKind, check(toKind, false))
+		t.Run(toKind+" for a reader who sees one project", check(toKind, true))
 	}
 }
 

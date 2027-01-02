@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -43,6 +44,11 @@ const backlinkCountStatementTimeout = 170 * time.Second
 // issue read's own count, issues.getIssue). No id queues nothing and leaves counts as it is, so a
 // caller need not ask whether it has any. A kind the arm table does not declare is refused before
 // anything is queued.
+//
+// It counts what who.Viewer may see: where that viewer does not see every row, an edge counts only
+// while its source passes the rule that the list of references holds it to (sourceReadable), so the
+// count is the list's total for the same reader in any database role. An actor that carries no viewer
+// is ErrNoViewer.
 //
 // The statement runs under backlinkCountStatementTimeout, set by a statement queued before it and
 // given back by one queued after it (store.QueueStatementTimeout), so b's other statements keep
@@ -84,6 +90,11 @@ func queueCountStatement(b *pgx.Batch, toKind, statement string, args []any, cou
 // addresses one node. A multi-address read binds an array. Direct calls can use PostgreSQL's
 // generic plan; the issue read forces a custom plan because its backlink counts vary widely.
 func backlinkCountStatement(ctx context.Context, who model.Actor, toKind string, ids, excludeKinds []string) (string, []any, error) {
+	statement, _, args, err := heldBacklinkCountStatement(ctx, who, toKind, ids, excludeKinds)
+	return statement, args, err
+}
+
+func heldBacklinkCountStatement(ctx context.Context, who model.Actor, toKind string, ids, excludeKinds []string) (statement, viewer string, args []any, err error) {
 	one := len(ids) == 1
 	if toKind == ItemMessage.BlockKind() {
 		blocks := make([]string, len(ids))
@@ -92,20 +103,27 @@ func backlinkCountStatement(ctx context.Context, who model.Actor, toKind string,
 		}
 		ids = blocks
 	}
-	statement, ok := backlinkCountSQL(toKind, excludeKinds, one)
-	if !ok {
-		return "", nil, fmt.Errorf("count %s backlinks: no arms declared for that node kind", toKind)
-	}
-	runBeforeCountStatement(ctx, &statement, toKind, excludeKinds, one)
 	var addresses any = ids
 	if one {
 		addresses = ids[0]
 	}
-	args := []any{addresses, nodeKinds, VisibilityArg(who)}
+	args = []any{addresses, nodeKinds, VisibilityArg(who)}
 	if len(excludeKinds) > 0 {
 		args = append(args, excludeKinds)
 	}
-	return statement, args, nil
+	held, err := readerArgument(binder(&args), who)
+	if err != nil {
+		return "", "", nil, fmt.Errorf("count %s backlinks: %w", toKind, err)
+	}
+	if held != nil {
+		viewer = held()
+	}
+	statement, ok := heldBacklinkCountSQL(toKind, excludeKinds, one, viewer)
+	if !ok {
+		return "", "", nil, fmt.Errorf("count %s backlinks: no arms declared for that node kind", toKind)
+	}
+	runBeforeCountStatement(ctx, &statement, toKind, excludeKinds, one)
+	return statement, viewer, args, nil
 }
 
 // scanBacklinkCounts reads the rows the count statement returns into counts, which a node with no
@@ -144,14 +162,22 @@ func scanBacklinkCounts(rows pgx.Rows, toKind string, counts map[string]int) err
 // to_kind predicate is; only a kind backlinkArms declares reaches that, so nothing a caller names
 // is ever written into a statement.
 func backlinkCountSQL(toKind string, excludeKinds []string, one bool) (string, bool) {
+	return heldBacklinkCountSQL(toKind, excludeKinds, one, "")
+}
+
+// heldBacklinkCountSQL is backlinkCountSQL for the reader that viewer, an access.VisibilityArgument in
+// the statement, names, or over every edge for no viewer. The rule of the list is asked once, of the
+// edges that all arms keep: `offset 0` keeps the planner from copying it into each of them.
+func heldBacklinkCountSQL(toKind string, excludeKinds []string, one bool, viewer string) (string, bool) {
 	toKind, _ = MovedPostTarget(toKind, "")
-	arms, ok := backlinkTargetArms(backlinkTarget{kind: toKind, one: one}, excludeKinds)
+	sourced := viewer != ""
+	arms, ok := backlinkTargetArms(backlinkTarget{kind: toKind, one: one, sourced: sourced}, excludeKinds)
 	if !ok {
 		return "", false
 	}
 	if item := ItemKind(toKind); slices.Contains(itemKinds, item) {
 		tables, _ := item.tables()
-		target := backlinkTarget{kind: item.BlockKind(), blocks: tables.blocks, item: tables.item, one: one}
+		target := backlinkTarget{kind: item.BlockKind(), blocks: tables.blocks, item: tables.item, one: one, sourced: sourced}
 		atBlocks, ok := backlinkTargetArms(target, excludeKinds)
 		if !ok {
 			return "", false
@@ -160,14 +186,20 @@ func backlinkCountSQL(toKind string, excludeKinds []string, one bool) (string, b
 	}
 	switch toKind {
 	case string(ItemComment):
-		arms = append(arms, mentionBacklinkArms(backlinkTarget{kind: string(ItemMessage), one: one}, excludeKinds)...)
+		arms = append(arms, mentionBacklinkArms(backlinkTarget{kind: string(ItemMessage), one: one, sourced: sourced}, excludeKinds)...)
 		arms = append(arms, mentionBacklinkArms(backlinkTarget{
-			kind: ItemMessage.BlockKind(), blocks: "comment_blocks", item: "comment_id", movedBlocks: true, one: one,
+			kind: ItemMessage.BlockKind(), blocks: "comment_blocks", item: "comment_id", movedBlocks: true, one: one, sourced: sourced,
 		}, excludeKinds)...)
 	case ItemComment.BlockKind():
-		arms = append(arms, mentionBacklinkArms(backlinkTarget{kind: ItemMessage.BlockKind(), movedNodes: true, one: one}, excludeKinds)...)
+		arms = append(arms, mentionBacklinkArms(backlinkTarget{kind: ItemMessage.BlockKind(), movedNodes: true, one: one, sourced: sourced}, excludeKinds)...)
 	}
-	return `select to_id, count(*)::int from (` + strings.Join(arms, " union all ") + `) edge (to_id) group by to_id`, true
+	edges := strings.Join(arms, " union all ")
+	if !sourced {
+		return `select to_id, count(*)::int from (` + edges + `) edge (to_id) group by to_id`, true
+	}
+	return `select to_id, count(*)::int from (` + edges + ` offset 0) edge (to_id, source_kind, source_id)
+		where ` + access.EveryRowSeen(viewer) + ` or ` +
+		sourceReadable(`edge.source_kind`, `edge.source_id`, false, func() string { return viewer }) + ` group by to_id`, true
 }
 
 // backlinkTargetArms is every arm of graph_edges that can point at target: the mention arms
@@ -207,6 +239,28 @@ type backlinkTarget struct {
 	// one says the count is over a single address, bound as itself rather than as an array
 	// of one (backlinkCountStatement), as a read of one node's page does.
 	one bool
+	// sourced says that each arm also gives the node its edge comes from (source).
+	sourced bool
+}
+
+// source is the two columns that an arm of a sourced count adds to the address it counts: the kind
+// and the id of the node that the edge comes from, a document's id as its row's.
+func (t backlinkTarget) source(kind, id string) string {
+	if !t.sourced {
+		return ""
+	}
+	return `, ` + kind + `, ` + id
+}
+
+func (t backlinkTarget) sourceOf(kind, id string) string {
+	if kind == graphstore.KindArtifact {
+		id = documentOfKey(id)
+	}
+	return t.source(`'`+kind+`'::text`, id)
+}
+
+func documentOfKey(id string) string {
+	return `(select keyed.id::text from artifacts keyed where keyed.ref_key = ` + id + `)`
 }
 
 func (t backlinkTarget) partAddress() string {
@@ -233,18 +287,18 @@ func (t backlinkTarget) read(toID string) (counted, join, keyed, address string)
 
 // readOnce is an arm whose rows a subquery of its own reads, as the target counts it: the whole
 // select of the address the arm counts, over the subquery's rows named r, keeping the rows that
-// pass where, the arm's own predicate. Over an item's blocks it also keys the arm on the item's
+// pass where, the arm's own predicate, with source beside the address (backlinkTarget.source). Over an item's blocks it also keys the arm on the item's
 // current blocks as read does (currentBlockOfItem), so an arm writes its own predicate alone. rows
 // is the subquery, given the test its rows' to_id must pass, which keys it on the far end: the
 // addresses bound as $1 for a node's own count, and, for a count over an item's blocks, the node
 // id of each current block of the item, which a lateral join gives it one block at a time. So the
 // subquery reads one node's rows wherever it stands, and never every row of its kind.
-func (t backlinkTarget) readOnce(rows func(toIDIs string) string, where string) string {
+func (t backlinkTarget) readOnce(rows func(toIDIs string) string, source, where string) string {
 	if t.blocks == "" {
-		return `select ` + t.countedAt(`r.to_id`) + ` from (` + rows(t.addressed()) + `) r where ` + where
+		return `select ` + t.countedAt(`r.to_id`) + source + ` from (` + rows(t.addressed()) + `) r where ` + where
 	}
 	counted, keyed := t.currentBlockOfItem()
-	return `select ` + counted + ` from ` + t.blocks + ` part cross join lateral (` + rows(` = `+store.SearchValue(t.partAddress())) + `) r where ` +
+	return `select ` + counted + source + ` from ` + t.blocks + ` part cross join lateral (` + rows(` = `+store.SearchValue(t.partAddress())) + `) r where ` +
 		keyed + ` and ` + where
 }
 
@@ -547,7 +601,7 @@ func (a backlinkArm) sql(target backlinkTarget) string {
 	if a.named != "" {
 		visible = `case when ` + rowNamesNoNode(a.named) + ` then ` + visible + ` else ` + liveVisibleNode(a.fromKind, a.fromID) + ` end`
 	}
-	read := `select ` + counted + ` from ` + a.from + join + ` where ` + where + keyed + ` and ` + visible
+	read := `select ` + counted + target.sourceOf(a.fromKind, a.fromID) + ` from ` + a.from + join + ` where ` + where + keyed + ` and ` + visible
 	if a.projectedIn == "" {
 		return read
 	}
@@ -570,7 +624,7 @@ func (a backlinkArm) tupleSQL(target backlinkTarget) string {
 		` and ` + liveVisibleNode(a.fromKind, `r.from_id`)
 	return target.readOnce(func(toIDIs string) string {
 		return currentRelationsFrom(target.kind, toIDIs, a.fromKind, `t.kind = '`+a.kind+`'`)
-	}, where)
+	}, target.sourceOf(a.fromKind, `r.from_id`), where)
 }
 
 // storedSQL is an arm of the store alone (storedFrom): the current relations of the arm's kind
@@ -601,9 +655,13 @@ func (a backlinkArm) storedSQL(target backlinkTarget) string {
 	if a.placed() {
 		order = ` collate "C"`
 	}
+	sourceID := `r.from_id`
+	if slices.Contains(a.storedFrom, graphstore.KindArtifact) {
+		sourceID = `case when r.from_kind = '` + graphstore.KindArtifact + `' then ` + documentOfKey(sourceID) + ` else r.from_id end`
+	}
 	return target.readOnce(func(toIDIs string) string {
 		return currentRelations(target.kind, order+toIDIs, relations)
-	}, kept)
+	}, target.source(graphstore.AddressKindSQL(`r.from_kind`, `r.from_id`), sourceID), kept)
 }
 
 func (a backlinkArm) placed() bool {
@@ -829,9 +887,9 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 	}
 	counted, join, keyed, _ := target.read(`r.to_id`)
 	// rest is the arm's own tests of its row, and source its test of the node its mention comes
-	// from.
-	arm := func(relation, rest, source string) string {
-		return `select ` + counted + ` from ` + relation + join + `
+	// from, a block of the kind fromKind.
+	arm := func(relation, fromKind, rest, source string) string {
+		return `select ` + counted + target.sourceOf(fromKind, `r.from_node`) + ` from ` + relation + join + `
 			where r.to_kind = '` + target.kind + `' and ` + keyed + ` and ` + rest + exclude + ` and ` + source
 	}
 	arms := []string{
@@ -842,7 +900,7 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 		// with no limit is listed without the call; this arm repeats both, so the count is the
 		// rows the list shows. A pointer whose target is retyped out of its allowed types leaves
 		// the count the moment it leaves the list, with no rewrite of either.
-		arm(`block_refs r`, `(r.to_types is null or block_ref_listed(r.to_types, r.to_id))
+		arm(`block_refs r`, BlockNodeKind, `(r.to_types is null or block_ref_listed(r.to_types, r.to_id))
 			and `+rowNamesNoNode(`r.node_kind`),
 			VisibleKind("block", `r.from_node`, backlinkSeen)),
 		blockTupleArm(target, excludeKinds),
@@ -864,7 +922,7 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 			source += ` and not ` + directPost(`r.comment_id`)
 		}
 		tables, _ := item.tables()
-		arms = append(arms, arm(tables.refs+` r`, `true`, source))
+		arms = append(arms, arm(tables.refs+` r`, item.BlockKind(), `true`, source))
 	}
 	return arms
 }
@@ -897,7 +955,7 @@ func heldMentionsArm(target backlinkTarget, exclude string) string {
 			where r.to_kind = '` + target.kind + `' and r.to_id` + toIDIs + ` and r.from_kind = any($2) and ` + releaseOneEdge("r") + exclude + `
 			and not ` + heldByABlock("r") + `
 			offset 0`
-	}, VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen)+` and not `+DirectPostSource(`r.from_kind`, `r.from_id`))
+	}, target.source(`r.from_kind`, `r.from_id`), VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen)+` and not `+DirectPostSource(`r.from_kind`, `r.from_id`))
 }
 
 // blockTupleArm is the same links as the block_refs arm, in the store: every current relation a
@@ -952,7 +1010,7 @@ func carriedTupleArm(target backlinkTarget, excludeKinds []string, fromKind, rel
 	if target.blocks != "" {
 		return target.readOnce(func(toIDIs string) string {
 			return currentRelationsFrom(target.kind, toIDIs, fromKind, relations+exclude)
-		}, kept+` and `+blockRefCarries(fromKind, "r")+` and `+liveVisibleNode(fromKind, `r.from_id`))
+		}, target.sourceOf(fromKind, `r.from_id`), kept+` and `+blockRefCarries(fromKind, "r")+` and `+liveVisibleNode(fromKind, `r.from_id`))
 	}
 	return carriedInOnePass(target, fromKind, relations+exclude, kept)
 }
@@ -974,9 +1032,13 @@ func carriedTupleArm(target backlinkTarget, excludeKinds []string, fromKind, rel
 func carriedInOnePass(target backlinkTarget, fromKind, narrow, kept string) string {
 	related := `select r.to_id, r.from_id, r.kind from (` +
 		currentRelationsFrom(target.kind, target.addressed(), fromKind, narrow) + `) r where ` + kept
-	return `select ` + target.countedAt(`edge.to_id`) + ` from (
+	from := ""
+	if target.sourced {
+		from = ` side.from_id collate "C" as from_id,`
+	}
+	return `select ` + target.countedAt(`edge.to_id`) + target.sourceOf(fromKind, `edge.from_id collate "default"`) + ` from (
 		with related as materialized (` + related + `)
-		select side.to_id, bool_or(side.stated) and bool_or(side.carried) as stands,
+		select side.to_id,` + from + ` bool_or(side.stated) and bool_or(side.carried) as stands,
 			bool_or(bool_or(side.live)) over (partition by side.from_id collate "C") as live
 		from (
 			select related.to_id, related.from_id, related.kind, true as stated, false as carried, false as live

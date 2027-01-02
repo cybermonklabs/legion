@@ -105,7 +105,7 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	}
 	for _, ids := range [][]string{ids, {apitest.MissingReadID, apitest.MissingReadID}} {
 		from := batch.Len()
-		if err := refs.QueueAskBacklinkCounts(t.Context(), &batch, model.Actor{}, ids, nil); err != nil {
+		if err := refs.QueueAskBacklinkCounts(t.Context(), &batch, model.ServerReader, ids, nil); err != nil {
 			t.Fatal(err)
 		}
 		for _, queued := range batch.QueuedQueries[from:] {

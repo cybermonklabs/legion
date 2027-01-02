@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -131,23 +132,30 @@ var keptPendingCheck = `(select count(*) from pending_rows) <= ` + strconv.Itoa(
 func keptDefinitionCheck() string { return `c.definition = '` + keptAskCountDefinition() + `'` }
 
 func keptAskCountStatement(ctx context.Context, who model.Actor, ids []string) (string, []any, error) {
-	live, args, err := backlinkCountStatement(ctx, who, "ask", ids, AskBacklinkExclusions)
+	live, viewer, args, err := heldBacklinkCountStatement(ctx, who, "ask", ids, AskBacklinkExclusions)
 	if err != nil {
 		return "", nil, err
 	}
-	return keptAskCountSQL(live, len(ids) == 1), args, nil
+	return keptAskCountSQL(live, len(ids) == 1, viewer), args, nil
 }
 
 // AskBacklinkCountRead is the statement QueueAskBacklinkCounts sends for two or more asks, with
 // what it binds at $2 and $4: $1 is the asks' ids (text[]) and $3 the acting credential
-// (VisibilityArg). The Inbox's one read (package inbox) splices it in over the asks of its page,
+// (VisibilityArg). viewer is the reader's access.VisibilityArgument as the caller's statement holds it.
+// The Inbox's one read (package inbox) splices it in over the asks of its page,
 // which may be one ask or none, so it takes the array form whatever the count.
-func AskBacklinkCountRead() (statement string, kinds, excluded []string) {
-	live, _ := backlinkCountSQL("ask", AskBacklinkExclusions, false)
-	return keptAskCountSQL(live, false), nodeKinds, AskBacklinkExclusions
+func AskBacklinkCountRead(viewer string) (statement string, kinds, excluded []string) {
+	live, _ := heldBacklinkCountSQL("ask", AskBacklinkExclusions, false, viewer)
+	return keptAskCountSQL(live, false, viewer), nodeKinds, AskBacklinkExclusions
 }
 
-func keptAskCountSQL(live string, one bool) string {
+func seesEveryProject(viewer string) string {
+	return `(` + access.EveryRowSeen(viewer) + ` or ` + access.OpenClause(viewer) + ` and ` + access.EveryProjectClause(viewer) + `)`
+}
+
+// keptAskCountSQL answers the stored count of an ask only to a reader of every project, which is what
+// the worker counts for: viewer is "" for a reader who sees every row. Any other reader's count is live.
+func keptAskCountSQL(live string, one bool, viewer string) string {
 	keyed, missing, gate := `c.target_id = $1`, ``, `not exists (select 1 from stored)`
 	if !one {
 		keyed = `c.target_id = any($1)`
@@ -160,6 +168,9 @@ func keptAskCountSQL(live string, one bool) string {
 			and cardinality((select missing.ids from missing)) > 0`
 	}
 	checks := []string{`c.target_kind = 'ask'`, keyed, keptDefinitionCheck(), keptStorageCheck, keptMarkCheck, keptPendingCheck}
+	if viewer != "" {
+		checks = append(checks, seesEveryProject(viewer))
+	}
 	return `with ` + keptPendingRead + `, stored as materialized (
 		select c.target_id as id, ` + keptReaderCount("c") + ` as count
 		from backlink_counts c

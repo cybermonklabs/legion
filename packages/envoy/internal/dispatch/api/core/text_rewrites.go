@@ -10,7 +10,7 @@ import (
 
 func (s *Server) AskReads() *asks.Reads {
 	return asks.NewReads(s.Deps.Store.Pool, asks.Settings{
-		RewriteBound: AskRewriteBound(), QuestionWait: SideQuestionWait, Now: s.Clock().Now,
+		RewriteBound: AskRewriteBound(), QuestionWait: SideQuestionWait, Now: s.Clock().Now, Viewer: s.ReadingViewer,
 		Unread: s.logUnreadEdit, Kept: keptSentences, QueueNamed: queueNamesSeen,
 	})
 }

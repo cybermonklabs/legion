@@ -264,7 +264,7 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, who := range w.readers {
-				statement, args, err := keptAskCountStatement(w.ctx, who, []string{w.ids.ask})
+				statement, args, err := keptAskCountStatementWith(w.ctx, who, []string{w.ids.ask}, keptChecks{})
 				if err != nil {
 					t.Fatal(err)
 				}

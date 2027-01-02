@@ -423,3 +423,56 @@ func (w *keptWorld) exec(statement string) {
 func keptRetryable(err error) bool {
 	return store.ReadSQLState(err).Is(pgerrcode.SerializationFailure, pgerrcode.DeadlockDetected)
 }
+
+// The stored count of an ask stands 100 too high, which tells who it answers: a reader of every project, before a project is
+// private and after, and nobody else. A limited member and a full member outside the private project get the live count.
+func TestAKeptCountAnswersAReaderOfEveryProjectAlone(t *testing.T) {
+	t.Parallel()
+	w := newKeptWorld(t)
+	w.asWorker(`update backlink_counts set count = count + 100 where target_id = $1`, w.ids.ask)
+	everyProject := func() []string {
+		t.Helper()
+		rows, err := w.pools[0].Query(w.ctx, `select key from projects order by key`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return keys
+	}
+	requireStored := func(reader string, viewer model.Viewer, stored bool) {
+		t.Helper()
+		who := keptAlice
+		who.Viewer = &viewer
+		for _, ids := range [][]string{{w.ids.ask}, {w.ids.ask, w.ids.other}} {
+			kept, live := w.kept(w.pools[0], who, ids, keptChecks{})[w.ids.ask], w.live(w.pools[0], who, ids)[w.ids.ask]
+			want := live
+			if stored {
+				want += 100
+			}
+			if live == 0 || kept != want {
+				t.Errorf("%s reads %d for the ask among %d, where the live count is %d; want %d", reader, kept, len(ids), live, want)
+			}
+		}
+	}
+	public := everyProject()
+	requireStored("the server", *model.ServerViewer, true)
+	requireStored("a full member while no project is private", model.Viewer{Person: "alice", Open: true, Sees: public}, true)
+	requireStored("a full member who learns that one is private, and sees each", model.Viewer{Person: "alice", Open: true, AnyPrivate: true, Sees: public}, true)
+	requireStored("a limited member of each project", model.Viewer{Person: "carol", Restricted: true, AnyPrivate: true, Sees: public}, false)
+
+	tx, err := w.pools[0].Begin(w.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(w.ctx)
+	createPrivateReferenceProject(t, tx, "PRIV")
+	if err := tx.Commit(w.ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireStored("a full member outside the private project", model.Viewer{Person: "bob", Open: true, AnyPrivate: true, Sees: public}, false)
+	requireStored("a member of the private project", model.Viewer{Person: "alice", Open: true, AnyPrivate: true, Sees: everyProject()}, true)
+	requireStored("the server beside a private project", *model.ServerViewer, true)
+}

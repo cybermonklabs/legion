@@ -51,13 +51,22 @@ func (s *Server) ViewerAt(ctx context.Context, caller model.Actor) (model.Viewer
 }
 
 func (s *Server) GraphReader(ctx context.Context, caller model.Actor) (model.Actor, error) {
-	ctx = WithRequestViewer(ctx, caller)
-	if _, err := s.RequestViewer(ctx); err != nil {
+	viewer, err := s.ReadingViewer(WithRequestViewer(ctx, caller))
+	if err != nil {
 		return model.Actor{}, err
 	}
-	viewer, _ := ViewerFrom(ctx)
 	caller.Viewer = &viewer
 	return caller, nil
+}
+
+// ReadingViewer is the viewer of ctx's request with the project that a write of it was let into, for a read that answers the
+// request's caller. A context that carries no request is ErrNoRequestViewer.
+func (s *Server) ReadingViewer(ctx context.Context) (model.Viewer, error) {
+	if _, err := s.RequestViewer(ctx); err != nil {
+		return model.Viewer{}, err
+	}
+	viewer, _ := ViewerFrom(ctx)
+	return viewer, nil
 }
 
 // StoreViewerOf is viewer for a statement under the row policies. HeldTo stays empty, since model.Viewer does not carry the one

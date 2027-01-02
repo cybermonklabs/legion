@@ -27,7 +27,7 @@ func TestIssueCountReadsNoCommentBlock(t *testing.T) {
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze comment_blocks,comment_block_refs,graph_nodes`); err != nil {
 		t.Fatal(err)
 	}
-	reader := model.Actor{Kind: "user", ID: "alice"}
+	reader := model.Actor{Kind: "user", ID: "alice", Viewer: model.ServerViewer}
 	counts, err := BacklinkCounts(ctx, database.Pool, reader, "issue", []string{"IBLOCK-1"}, nil)
 	if err != nil {
 		t.Fatal(err)

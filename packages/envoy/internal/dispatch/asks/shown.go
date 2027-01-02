@@ -42,6 +42,9 @@ type Settings struct {
 	QuestionWait time.Duration
 	// Now is the time by the clock of the server.
 	Now func() time.Time
+	// Viewer is what the reader of ctx's request may see. The count of what refers to an ask is held to it, for a read
+	// whose actor carries no viewer of its own.
+	Viewer func(ctx context.Context) (model.Viewer, error)
 	// Unread is told of an edit whose rewording by a model cannot be read. A read of older edits goes
 	// on without it.
 	Unread func(ctx context.Context, askID string, event int64, err error)

@@ -13,6 +13,9 @@ type keptChecks struct {
 }
 
 func keptAskCountStatementWith(ctx context.Context, who model.Actor, ids []string, skip keptChecks) (string, []any, error) {
+	if who.Viewer == nil {
+		who.Viewer = model.ServerViewer
+	}
 	statement, args, err := keptAskCountStatement(ctx, who, ids)
 	if err != nil {
 		return "", nil, err

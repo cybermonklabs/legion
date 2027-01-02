@@ -71,7 +71,7 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 		t.Fatalf("analyze the seeded tables: %v", err)
 	}
 
-	reader := model.Actor{Kind: "user", ID: "alice"}
+	reader := model.Actor{Kind: "user", ID: "alice", Viewer: model.ServerViewer}
 	counts, err := BacklinkCounts(ctx, database.Pool, reader, "issue", []string{"COST-1"}, nil)
 	if err != nil {
 		t.Fatalf("count the issue's backlinks: %v", err)
@@ -126,7 +126,7 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 			where r.to_kind = 'issue' and r.to_id` + toIDIs + ` and r.from_kind = any($2)
 			and not ` + heldByABlock("r") + `
 			offset 0`
-	}, VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen))
+	}, "", VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen))
 	newHeld := heldIssueMentionsArm(target, "")
 	if strings.Count(statement, newHeld) != 1 {
 		t.Fatal("the count does not contain exactly one issue held-mention arm")
@@ -251,7 +251,7 @@ func TestAskBacklinkCountStaysKeyedUnderStaleStatistics(t *testing.T) {
 		t.Fatalf("set the statement timeout: %v", err)
 	}
 
-	reader := model.Actor{Kind: "user", ID: "alice"}
+	reader := model.Actor{Kind: "user", ID: "alice", Viewer: model.ServerViewer}
 	counts, err := BacklinkCounts(ctx, connection, reader, "ask", asks, AskBacklinkExclusions)
 	if err != nil {
 		t.Fatalf("count the asks' backlinks: %v", err)

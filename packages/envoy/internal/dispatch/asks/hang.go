@@ -98,15 +98,26 @@ func (r *Reads) hang(ctx context.Context, b *pgx.Batch, who model.Actor, ids []s
 	}
 	if hangs >= mentioned {
 		beside.Mentions = make(map[string]int, len(ids))
-		refused = errors.Join(refused, r.queueAsOwner(ctx, b, store.OwnerCountsAskMentions, func(b *pgx.Batch) error {
-			return refs.QueueAskBacklinkCounts(ctx, b, who, ids, beside.Mentions)
-		}))
+		refused = errors.Join(refused, r.queueMentions(ctx, b, who, ids, beside.Mentions))
 	}
 	if hangs >= parted {
 		beside.Parts = refs.QueueAskPartRows(b, ids)
 	}
 	restoreMode()
 	return give
+}
+
+func (r *Reads) queueMentions(ctx context.Context, b *pgx.Batch, who model.Actor, ids []string, mentions map[string]int) error {
+	if who.Viewer == nil {
+		viewer, err := r.Viewer(ctx)
+		if err != nil {
+			return err
+		}
+		who.Viewer = &viewer
+	}
+	return r.queueAsOwner(ctx, b, store.OwnerCountsAskMentions, func(b *pgx.Batch) error {
+		return refs.QueueAskBacklinkCounts(ctx, b, who, ids, mentions)
+	})
 }
 
 func (r *Reads) queueAsOwner(ctx context.Context, b *pgx.Batch, rule store.OwnerRule, queue func(b *pgx.Batch) error) error {

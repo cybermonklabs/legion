@@ -282,7 +282,13 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 	if parts.ReferencedByCount && !atCut {
 		store.QueueLocalSetting(first, "plan_cache_mode", "force_custom_plan")
 		store.QueueLocalSetting(first, "work_mem", "8MB")
-		if err := refs.QueueBacklinkCounts(ctx, first, who, "issue", []string{key}, issueCounts); err != nil {
+		viewer, err := s.ReadingViewer(ctx)
+		if err != nil {
+			return IssueRead{}, err
+		}
+		reader := who
+		reader.Viewer = &viewer
+		if err := refs.QueueBacklinkCounts(ctx, first, reader, "issue", []string{key}, issueCounts); err != nil {
 			return IssueRead{}, err
 		}
 	}

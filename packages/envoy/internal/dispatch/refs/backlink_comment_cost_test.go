@@ -42,7 +42,7 @@ func TestIssueCountReadsCommentBlockVisibilityAsASet(t *testing.T) {
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze comment_block_refs,graph_nodes`); err != nil {
 		t.Fatal(err)
 	}
-	who := model.Actor{Kind: "user", ID: "alice"}
+	who := model.Actor{Kind: "user", ID: "alice", Viewer: model.ServerViewer}
 	statement, args, err := backlinkCountStatement(ctx, who, "issue", []string{"ICOST-1"}, nil)
 	if err != nil {
 		t.Fatal(err)

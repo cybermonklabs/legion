@@ -115,6 +115,9 @@ func BacklinkCounts(
 	if len(ids) == 0 {
 		return counts, nil
 	}
+	if who.Viewer == nil {
+		who.Viewer = model.ServerViewer
+	}
 	statement, args, err := backlinkCountStatement(ctx, who, toKind, ids, excludeKinds)
 	if err != nil {
 		return nil, err

@@ -8,6 +8,6 @@ const OwnerReadsAskOpenings OwnerRule = "find the event that opened an ask of th
 // deleted. A deleted post's event loses its body even when the post's own row is hidden.
 const OwnerReadsPostMarks OwnerRule = "read the edit and deletion marks of posts in the reader's page"
 
-// OwnerCountsAskMentions counts what refers to an ask that an event of the reader's page tells of, and answers
-// the number alone. An ask has one stored count for every reader, so a route and a live view give the same one.
+// OwnerCountsAskMentions counts what refers to an ask of the reader's page, and answers the number alone. The stored
+// counts are closed to a request. The statement itself holds each reference to what the reader may see (package refs).
 const OwnerCountsAskMentions OwnerRule = "count what refers to an ask of the reader's page"

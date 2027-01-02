@@ -60,7 +60,7 @@ func TestTheBacklinkCountRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testin
 
 	batch := &pgx.Batch{}
 	counts = map[string]int{}
-	if err := QueueBacklinkCounts(reading, batch, model.Actor{}, "ask", []string{uuid.NewString(), uuid.NewString()}, counts); err != nil {
+	if err := QueueBacklinkCounts(reading, batch, model.ServerReader, "ask", []string{uuid.NewString(), uuid.NewString()}, counts); err != nil {
 		t.Fatalf("queue the count: %v", err)
 	}
 	var later time.Duration
@@ -102,7 +102,7 @@ func TestTheAsksCountRunsUnderTheBacklinkCountsBound(t *testing.T) {
 	tx := storetest.BoundedTransaction(t, database, callersStatementTimeout)
 	batch := &pgx.Batch{}
 	counts := map[string]int{}
-	if err := QueueAskBacklinkCounts(reading, batch, model.Actor{}, []string{uuid.NewString()}, counts); err != nil {
+	if err := QueueAskBacklinkCounts(reading, batch, model.ServerReader, []string{uuid.NewString()}, counts); err != nil {
 		t.Fatalf("queue the ask's count: %v", err)
 	}
 	var later time.Duration

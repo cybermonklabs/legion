@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"testing"
 
@@ -42,7 +43,8 @@ type accessSource struct {
 // does, and for carol, a restricted member who sees every project; an ask on a block of a document
 // of PRIV, which the ask's row names as its owner as the code writes one, follows PRIV. A kind
 // nodeRegistry resolves with no arm of sourceReadable fails by name, and so does a kind that cites
-// an issue that the case writes no source of.
+// an issue that the case writes no source of. What ACME-1 counts for each reader is what the list
+// holds for them, also after some sources of PRIV lost their node or have a gone one.
 func TestEverySourceKindOfTheListAnswersTheAccessRule(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -135,5 +137,49 @@ func TestEverySourceKindOfTheListAnswersTheAccessRule(t *testing.T) {
 		if !covered[kind] {
 			t.Errorf("the case writes no source of the kind %s, which cites an issue: write one and name its owner", kind)
 		}
+	}
+
+	requireCountOfTheList := func(state string) {
+		t.Helper()
+		readers := maps.Clone(accessReaders)
+		readers["the server"] = *model.ServerViewer
+		counted := map[string]int{}
+		for name, viewer := range readers {
+			reader := privateAuthor
+			reader.Viewer = &viewer
+			rows, err := readEdgeRows(ctx, database.Pool, reader, Query{Direction: "in", Kind: "issue", ID: "ACME-1", list: checkRead(nil)})
+			if err != nil {
+				t.Fatalf("%s, read the edges into ACME-1 for %s: %v", state, name, err)
+			}
+			counted[name] = len(rows)
+			for _, ids := range [][]string{{"ACME-1"}, {"ACME-1", "ACME-2"}} {
+				counts, err := BacklinkCounts(ctx, database.Pool, reader, "issue", ids, nil)
+				if err != nil {
+					t.Fatalf("%s, count the edges into %v for %s: %v", state, ids, name, err)
+				}
+				if counts["ACME-1"] != len(rows) {
+					t.Errorf("%s, ACME-1 counts %d for %s, read with %v; want %d, as the list", state, counts["ACME-1"], name, ids, len(rows))
+				}
+			}
+		}
+		if counted["zero"] != 0 || counted["bob"] == 0 || counted["bob"] >= counted["alice"] {
+			t.Errorf("%s, the lists hold %v; want none for zero, and fewer for bob than for alice", state, counted)
+		}
+	}
+	requireCountOfTheList("with every source's node")
+	var hidden []string
+	for _, source := range sources {
+		if source.owner == ownedByPRIV {
+			hidden = append(hidden, source.id)
+		}
+	}
+	for _, change := range []struct{ state, kind, statement string }{
+		{"after the comments of PRIV lost their nodes", "comment", `delete from graph_nodes where kind = $1 and id = any($2)`},
+		{"after the asks of PRIV are gone", "ask", `update graph_nodes set state = 'gone' where kind = $1 and id = any($2)`},
+	} {
+		if tag, err := database.Pool.Exec(ctx, change.statement, change.kind, hidden); err != nil || tag.RowsAffected() == 0 {
+			t.Fatalf("%s: %d nodes, %v", change.state, tag.RowsAffected(), err)
+		}
+		requireCountOfTheList(change.state)
 	}
 }

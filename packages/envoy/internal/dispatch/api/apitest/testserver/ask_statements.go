@@ -78,7 +78,7 @@ func nameAskStatements(t *testing.T, ctx context.Context, add func(name, sql str
 	for _, of := range []*string{nil, &alice} {
 		add("asks.Waiting", QueuedCase(t, ctx, asks.Reader{Snoozes: alice}, asks.Waiting(nil, "", of, false))[0].SQL)
 	}
-	for index, queued := range QueuedBeside(t, ctx, model.Actor{}, []string{apitest.MissingReadID}) {
+	for index, queued := range QueuedBeside(t, ctx, model.ServerReader, []string{apitest.MissingReadID}) {
 		add(apitest.AskBesideNames[index], queued.SQL)
 	}
 	for index, queued := range QueuedHistories(ctx, []string{apitest.MissingReadID}) {
