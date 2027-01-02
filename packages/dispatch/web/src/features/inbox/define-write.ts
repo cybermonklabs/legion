@@ -10,9 +10,12 @@ import {
   type WriteBounds,
 } from "../../api/client";
 import { followStream, pauseUntilAbort, streamDraft } from "../../api/model-draft";
+import { signedInLogin } from "../../api/query-client";
+import { type ValueStore, valueStore } from "../../lib/value-store";
 import { WriteBoundError } from "../writes/keyed-write";
 import { writesOf } from "../writes/useWrites";
-import { defineWriteKind, signedInLogin, type Writes } from "../writes/write-store";
+import { defineWriteKind } from "../writes/write-kind";
+import type { Writes } from "../writes/write-store";
 import type { DefinitionPlace } from "./ask-rewrite";
 
 export const DEFINE_BOUND_MS = 145_000;
@@ -53,41 +56,19 @@ async function defineAttempt(
 type DefinitionDraft = Pick<NonNullable<Definition["definitions"]>[number], "words" | "meaning">;
 type Draft = { readonly definitions: readonly DefinitionDraft[] } | null;
 
-interface DefineDrafts {
-  current(): readonly DefinitionDraft[] | undefined;
-  subscribe(listener: () => void): () => void;
-}
+type Drafted = readonly DefinitionDraft[] | undefined;
+type DefineDrafts = ValueStore<Drafted>;
 
-interface WritableDefineDrafts extends DefineDrafts {
-  show(draft: Draft): void;
-}
-
-function definitionDrafts(): WritableDefineDrafts {
-  let held: readonly DefinitionDraft[] | undefined;
-  const listeners = new Set<() => void>();
-  return {
-    current: () => held,
-    subscribe(listener: () => void) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    show(draft: Draft) {
-      held = draft?.definitions;
-      for (const listener of listeners) listener();
-    },
-  };
-}
-
-const noDrafts = definitionDrafts();
+const noDrafts = valueStore<Drafted>(undefined);
 
 export function useRunningDefineDraft(run: RunningDefine | undefined) {
   const drafts = run?.drafts ?? noDrafts;
-  return useSyncExternalStore(drafts.subscribe, drafts.current, drafts.current);
+  return useSyncExternalStore(drafts.subscribe, drafts.get, drafts.get);
 }
 
 async function waitForDefinition(
   pending: Definition,
-  drafts: WritableDefineDrafts,
+  drafts: DefineDrafts,
   pressedAt: number,
   controller: AbortController
 ): Promise<Definition> {
@@ -116,7 +97,7 @@ async function waitForDefinition(
         if (readSignal.aborted) return;
         lastDraft = Date.now();
         heard();
-        drafts.show(draft);
+        drafts.set(draft?.definitions);
         if (waitingForQuiet) {
           clearTimeout(quietTimer);
           quietTimer = setTimeout(quiet.resolve, DEFINE_STREAM_QUIET_MS);
@@ -133,7 +114,7 @@ async function waitForDefinition(
     // stream open, and a failed completion read must not close a live stream.
     void followStream(signal, readDrafts, () => {
       // The next connection does not send an initial null for a fresh attempt.
-      if (drafts.current() !== undefined) drafts.show(null);
+      drafts.set(undefined);
     });
     await quiet.promise;
     waitingForQuiet = false;
@@ -157,7 +138,7 @@ async function waitForDefinition(
           (error instanceof ApiError &&
             (error.status === 408 || error.status === 429 || error.status >= 500));
         if (!transient) {
-          drafts.show(null);
+          drafts.set(undefined);
           throw error;
         }
         delay = backoff;
@@ -179,7 +160,7 @@ async function waitForDefinition(
 export interface RunningDefine {
   readonly pressedAt: number;
   readonly definition: Promise<Definition>;
-  readonly drafts: DefineDrafts;
+  readonly drafts: Omit<DefineDrafts, "set">;
 }
 
 const running = new WeakMap<Writes, Map<string, RunningDefine>>();
@@ -210,7 +191,7 @@ export function runningDefine(
   const out = defines.get(subject);
   if (out !== undefined) return out;
   const pressedAt = Date.now();
-  const drafts = definitionDrafts();
+  const drafts = valueStore<Drafted>(undefined);
   const controller = new AbortController();
   const pressed: RunningDefine = {
     definition: writes
@@ -236,7 +217,7 @@ export function runningDefine(
   const stopSignedOut = writes.onSignedOut((signedOut) => {
     if (signedOut !== login) return;
     if (defines.get(subject) === pressed) defines.delete(subject);
-    drafts.show(null);
+    drafts.set(undefined);
     controller.abort(new DefineFailedError("Signed out before the definition finished."));
   });
   const ended = () => {

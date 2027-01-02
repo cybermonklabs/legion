@@ -6,31 +6,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/lossdispatchtest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/dispatch/access",
-        "//packages/envoy/internal/dispatch/access/lossnotes",
-        "//packages/envoy/internal/dispatch/api",
-        "//packages/envoy/internal/dispatch/api/access",
-        "//packages/envoy/internal/dispatch/api/core",
-        "//packages/envoy/internal/dispatch/app",
-        "//packages/envoy/internal/dispatch/auth",
-        "//packages/envoy/internal/dispatch/cipher",
-        "//packages/envoy/internal/dispatch/docs",
-        "//packages/envoy/internal/dispatch/docs/docstest",
-        "//packages/envoy/internal/dispatch/events",
-        "//packages/envoy/internal/dispatch/identity",
-        "//packages/envoy/internal/dispatch/model",
-        "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/dispatch/store/dpopreplay",
-        "//packages/envoy/internal/dispatch/store/peoplestore",
-        "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/metrics",
-        "//packages/envoy/internal/oidc",
-        "//packages/envoy/internal/oidc/oidctest",
-        "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testwait",
-        "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
 
@@ -38,13 +15,26 @@ go_test(
     name = "lossdispatchtest_test",
     size = "small",
     srcs = ["lossdispatchtest_test.go"],
+    data = ["//packages/envoy/cmd/dispatch-loss-test"],  # keep
     embed = [":lossdispatchtest"],
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode({
+            "command": "dispatch-loss-test",
+            "binaries": [{
+                "flags": [
+                    "-tags",
+                    "testhooks",
+                ],
+                "path": "$(rlocationpath //packages/envoy/cmd/dispatch-loss-test)",
+            }],
+        }),
+    },  # keep
     services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/ciphertoken",
         "//packages/envoy/cipherwire",
         "//packages/envoy/internal/cipher/projectaccess",
-        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testwait",
     ],
 )

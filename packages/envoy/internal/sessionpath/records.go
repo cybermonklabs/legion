@@ -32,7 +32,8 @@ const (
 // of the old consumer. HandedOver says that it permits that delete or that the last move ended on the new
 // side: no consumer then tells the listener what the session has read, and the move cannot go back. Word
 // says that the session's program has itself named another path, which the other listeners do not hear.
-// Lack says what is missing where Side is NotKnown.
+// Lack says what is missing where Side is NotKnown. Unanswered is of Ask alone: the store did not answer this read,
+// so it says nothing of a session without a record either.
 type Answer struct {
 	Side       Side
 	Moved      bool
@@ -43,6 +44,7 @@ type Answer struct {
 	HandedOver bool
 	Word       bool
 	Lack       Lack
+	Unanswered bool
 }
 
 // Options are what New makes a Records with. API reads the bucket of the records (bus.TransferReads).
@@ -127,7 +129,10 @@ func (r *Records) Ask(ctx context.Context, sessionID string, told *Told) Answer 
 	if err != nil {
 		found := failure(err)
 		r.silent = found == Unread && (r.silent || ctx.Err() == nil)
-		return r.answer(sessionID, told, Read{Found: found})
+		answer := r.answer(sessionID, told, Read{Found: found})
+		nobodys, _ := Decide(Read{Found: found}, nil, Seen{Answered: r.answered})
+		answer.Unanswered = nobodys == NotKnown
+		return answer
 	}
 	r.answered, r.silent = true, false
 	if held := r.sessions[sessionID]; held != nil && held.learned > learned && (pass != r.pass || held.seq > got.seq) {

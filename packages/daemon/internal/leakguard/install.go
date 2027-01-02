@@ -173,13 +173,24 @@ func memberPath(name string) (string, bool) {
 	return strings.CutPrefix(rest, checkDirectory+"/")
 }
 
+// ServedInstall names what InstallServed installs and how it starts the check's runs.
+// With FreshOnGroupRefusal, a start of the check's --help or --build-bytecode that fails with EPERM,
+// which its new process group or its exec can return, is made again from a fresh child, up to three attempts
+// under the install's one deadline (procgroup.StartFresh), and each retry logs a line naming its
+// run; the attempts write to one pair of output buffers, since a refused start runs no child.
+// Start must return an error only from a start that left no child running, as the next attempt
+// starts a fresh one.
+// A launcher with a roles directory opts in outside a microVM: it runs the install in the pod's PID namespace
+// while roles' nested PID namespaces can hold a process group whose number gVisor gives the child,
+// and gVisor then refuses the child its own group.
 type ServedInstall struct {
-	Dir      string
-	BuildDir string
-	Tag      string
-	Body     []byte
-	Log      func(format string, args ...any)
-	Start    procgroup.Starter
+	Dir                 string
+	BuildDir            string
+	Tag                 string
+	Body                []byte
+	Log                 func(format string, args ...any)
+	Start               procgroup.Starter
+	FreshOnGroupRefusal bool
 }
 
 func (in ServedInstall) logf(format string, args ...any) {
@@ -232,13 +243,13 @@ func InstallServed(ctx context.Context, in ServedInstall) (string, error) {
 	if _, err := unpackServed(in.Body, private); err != nil {
 		return "", fmt.Errorf("the pod's launcher could not unpack the check the daemon served to run it: %w", err)
 	}
-	help, err := verifyServed(ctx, in.Start, filepath.Join(private, checkName), root)
+	help, err := verifyServed(ctx, in, filepath.Join(private, checkName), root)
 	if err != nil {
 		return "", err
 	}
 	bytecode := ""
 	if strings.Contains(help, "--build-bytecode") {
-		built, pair, err := buildServedBytecode(ctx, in.Start, private, root)
+		built, pair, err := buildServedBytecode(ctx, in, private, root)
 		if err != nil {
 			return "", err
 		}
@@ -326,9 +337,9 @@ func mkdirShared(target string) error {
 	return os.Chmod(target, 0o755)
 }
 
-func verifyServed(ctx context.Context, start procgroup.Starter, check, dir string) (string, error) {
-	cmd, stdout, stderr := privateCheckCommand(ctx, check, dir, "--help")
-	runErr := procgroup.Err(procgroup.Run(cmd, start))
+func verifyServed(ctx context.Context, in ServedInstall, check, dir string) (string, error) {
+	_, stdout, stderr, ran := in.runCheck(ctx, check, dir, "--help")
+	runErr := procgroup.Err(ran)
 	said := stderr.String() + "\n" + stdout.String()
 	if err := cmp.Or(ctx.Err(), procgroup.Said(runErr, said)); err != nil {
 		return "", fmt.Errorf("the served check could not be run: %w", err)
@@ -342,9 +353,8 @@ func verifyServed(ctx context.Context, start procgroup.Starter, check, dir strin
 	return answer, nil
 }
 
-func buildServedBytecode(ctx context.Context, start procgroup.Starter, built, dir string) (string, *heldBytecode, error) {
-	cmd, stdout, stderr := privateCheckCommand(ctx, filepath.Join(built, checkName), dir, "--build-bytecode")
-	runErr := procgroup.Run(cmd, start)
+func buildServedBytecode(ctx context.Context, in ServedInstall, built, dir string) (string, *heldBytecode, error) {
+	cmd, stdout, stderr, runErr := in.runCheck(ctx, filepath.Join(built, checkName), dir, "--build-bytecode")
 	said := stderr.String() + "\n" + stdout.String()
 	if err := cmp.Or(ctx.Err(), procgroup.Said(procgroup.Err(runErr), said)); err != nil {
 		return "", nil, fmt.Errorf("the served check could not build its bytecode: %w", err)
@@ -439,14 +449,29 @@ func placeBytecode(staging string, pair *heldBytecode) error {
 	return nil
 }
 
-func privateCheckCommand(ctx context.Context, check, dir, arg string) (*exec.Cmd, *strings.Builder, *strings.Builder) {
+func (in ServedInstall) runCheck(ctx context.Context, check, dir, arg string) (*exec.Cmd, *strings.Builder, *strings.Builder, error) {
+	var stdout, stderr strings.Builder
+	build := func() *exec.Cmd { return privateCheckCommand(ctx, check, dir, arg, &stdout, &stderr) }
+	if !in.FreshOnGroupRefusal {
+		cmd := build()
+		return cmd, &stdout, &stderr, procgroup.Run(cmd, in.Start)
+	}
+	retrying := func(refused error) { in.logf("the served check's %s run: %v", arg, refused) }
+	cmd, done, err := procgroup.StartFresh(build, in.Start, retrying)
+	if err != nil {
+		return cmd, &stdout, &stderr, err
+	}
+	defer done()
+	return cmd, &stdout, &stderr, cmd.Wait()
+}
+
+func privateCheckCommand(ctx context.Context, check, dir, arg string, stdout, stderr io.Writer) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, check, arg)
 	procgroup.Configure(cmd)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "TMPDIR=" + dir}
 	cmd.Dir = dir
-	var stdout, stderr strings.Builder
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	return cmd, &stdout, &stderr
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	return cmd
 }
 
 func firstLine(printed string) string {

@@ -176,7 +176,7 @@ func buildWalkTwinGraphs(t testing.TB, database *store.Store, projects ...string
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatalf("make the projects' meaning_vectors partitions: %v", err)
 	}
-	apitest.SeedExec(t, database, "the meaning vector fill done", `update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
+	apitest.MarkMeaningVectorsFillDone(t, database)
 	if _, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
 		t.Fatalf("build the partitions' graphs: %v", err)
 	}
@@ -235,7 +235,7 @@ const (
 	walkTwinMergeDepth = 20
 )
 
-var walkTwinWalkLowered = []core.MeaningSettingForTest{*core.NewMeaningSettingForTest(core.MeaningSettingFieldsForTest{Name: "hnsw.ef_search", Value: "1", Restore: "400"}), *core.NewMeaningSettingForTest(core.MeaningSettingFieldsForTest{Name: "hnsw.max_scan_tuples", Value: "20", Restore: "20000"})}
+var walkTwinWalkLowered = []core.MeaningSetting{*core.NewMeaningSettingForTest(core.MeaningSettingFieldsForTest{Name: "hnsw.ef_search", Value: "1", Restore: "400"}), *core.NewMeaningSettingForTest(core.MeaningSettingFieldsForTest{Name: "hnsw.max_scan_tuples", Value: "20", Restore: "20000"})}
 
 func walkTwinTuning(kind store.MeaningGraphKind) store.MeaningGraphKind {
 	kind.L, kind.D, kind.OneProjectDepth = walkTwinWalkDepth, walkTwinMergeDepth, walkTwinWalkDepth
@@ -601,7 +601,7 @@ type walkTwinFiltered struct {
 	passRows     int64
 	exactWindows int64
 	allowance    time.Duration
-	events       []core.MeaningFilteredEventForTest
+	events       []core.MeaningFilteredEvent
 }
 
 func (f *walkTwinFiltered) setExactWindows(windows int64) {
@@ -630,7 +630,7 @@ func newWalkTwinFiltered(t *testing.T, w *walkTwinWorld) *walkTwinFiltered {
 	bound := apitest.SharedWaitBound(t)
 	(*api.ServerSearchBoundForTest(f.served)) = bound
 	f.allowance = bound
-	f.served.Hooks.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {
+	f.served.Hooks.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudget) core.MeaningFilteredBudget {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		(*core.MeaningFilteredBudgetAllowanceForTest(&budget)), (*core.MeaningFilteredBudgetPassRowsForTest(&budget)) = f.allowance, f.passRows
@@ -639,7 +639,7 @@ func newWalkTwinFiltered(t *testing.T, w *walkTwinWorld) *walkTwinFiltered {
 		}
 		return budget
 	}
-	f.served.Hooks.MeaningFilteredSeen = func(event core.MeaningFilteredEventForTest) {
+	f.served.Hooks.MeaningFilteredSeen = func(event core.MeaningFilteredEvent) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.events = append(f.events, event)

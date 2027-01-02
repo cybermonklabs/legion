@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/results"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -481,7 +481,7 @@ func TestAResultAgainstACheckNodeChangedAtEveryAttemptIsContended(t *testing.T) 
 		})[0]
 	}
 	contended := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rig.handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), issues.CheckNodeResolvedHookForTest{}, hook)))
+		rig.handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), results.CheckNodeResolvedHookForTest{}, hook)))
 	})
 	body := apitest.ResultBody(current.Address, "pass", apitest.HeadCommit, nil)
 	response := apitest.DispatchRequest(t, contended, http.MethodPost, "/api/v2/issues/"+rig.issue+"/results", body, "alice")

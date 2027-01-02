@@ -562,6 +562,28 @@ func isGeneratedMergeOrRetro(key string) bool {
 	return generated && (duty.role == generatedMerger || duty.role == generatedRetro)
 }
 
+// StepPhase names the phase shown for a workflow run by its kind, role or type.
+// It returns an empty string for a run without a recognized phase.
+func StepPhase(kind, role, roleType string) string {
+	task := PlanTask{Role: role, Type: roleType}
+	switch {
+	case kind == StepKindMerge || role == "merger":
+		return "merge"
+	case role == RoleAcceptance:
+		return "accept"
+	case role == "planner" || roleType == "planning":
+		return "plan"
+	case task.Testing():
+		return "test"
+	case task.ReviewsWork():
+		return "review"
+	case task.ProducesWork():
+		return "implement"
+	default:
+		return ""
+	}
+}
+
 func (w *TaskWorkflow) SeparatelyMerges(task PlanTask) bool {
 	return w.Plan.SeparatelyMerges(task)
 }
@@ -651,7 +673,12 @@ func (w *TaskWorkflow) ReadyToTake(slot *TaskSlot, task PlanTask) bool {
 
 func (w *TaskWorkflow) InputsHeld(key, attempt string, inputs []AttemptInput) bool {
 	for _, round := range w.FailureRounds {
-		shares := slices.ContainsFunc(inputs, func(in AttemptInput) bool { return in.Attests && slices.Contains(round.Inputs, in.Attempt) })
+		if !w.roundInputsCurrent(round) {
+			continue
+		}
+		shares := slices.ContainsFunc(inputs, func(in AttemptInput) bool {
+			return in.Attests && slices.Contains(round.Inputs, in.Attempt)
+		}) || !GeneratedRetro(key) && len(round.Failed) > 0 && w.hasRejectedInput(inputs, round.Failed)
 		if !shares || slices.Contains(round.Members, attempt) && !slices.Contains(round.Released, attempt) {
 			continue
 		}
@@ -664,4 +691,59 @@ func (w *TaskWorkflow) InputsHeld(key, attempt string, inputs []AttemptInput) bo
 		return true
 	}
 	return false
+}
+
+func (w *TaskWorkflow) hasRejectedInput(inputs []AttemptInput, rejected []string) bool {
+	seen := make(map[string]bool)
+	var visit func([]AttemptInput) bool
+	visit = func(inputs []AttemptInput) bool {
+		for _, in := range inputs {
+			if seen[in.Attempt] {
+				continue
+			}
+			seen[in.Attempt] = true
+			if slices.Contains(rejected, in.Attempt) {
+				return true
+			}
+			if parent := w.Attempt(in.Attempt); parent != nil && visit(parent.Inputs) {
+				return true
+			}
+		}
+		return false
+	}
+	return visit(inputs)
+}
+
+// ProjectFailureRoundFacts exposes individual check results and the currently applicable pending CI failures.
+func (w *TaskWorkflow) ProjectFailureRoundFacts() {
+	for i := range w.FailureRounds {
+		round := &w.FailureRounds[i]
+		round.Superseded = !w.roundInputsCurrent(*round)
+		for _, id := range unionTaskIDs(slices.Clone(round.Members), round.Failed) {
+			if a := w.Attempt(id); a != nil {
+				state := w.roundMemberState(a)
+				if a.Report != nil && slices.Contains(round.Reports, a.Report.ID) {
+					state.Failed = w.roundFailureTargets(*round, a)
+				}
+				if a.RoundState != nil {
+					state.Failed = unionTaskIDs(state.Failed, a.RoundState.Failed)
+				}
+				state.InputsChanged = a.Current && a.Report != nil && !w.returnableAttempt(a)
+				a.RoundState = &state
+			}
+		}
+		for _, id := range round.Members {
+			a := w.Attempt(id)
+			if a == nil || a.FixCheck == "" || a.Report != nil || a.FailureRound != round.ID {
+				continue
+			}
+			if launch := a.LatestLaunch(); launch == nil || launch.Session == "" {
+				a.Findings = unionTaskIDs(a.Findings, w.roundFindings(*round, a.Previous))
+			}
+		}
+	}
+	for i := range w.CIFailures {
+		failure := &w.CIFailures[i]
+		failure.Current = w.currentCIResult(w.Attempt(failure.Source), *failure)
+	}
 }

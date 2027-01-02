@@ -221,11 +221,11 @@ const server = Bun.serve({
       if (body.advances !== undefined) ownAdvances = body.advances as string[];
       return Response.json(issueBody());
     }
-    if (pathname === "/api/v1/issues/DSP-1" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-1" && request.method === "GET") {
       return Response.json({ ...issueBody(), ...readFields });
     }
     if (pathname === "/api/v2/agents/states") {
-      const items = ["ses-holder", "ses-mover"].map((id) => ({
+      const items = searchParams.getAll("id").map((id) => ({
         session_id: id,
         title: `Running ${id}`,
         state: "live",
@@ -370,7 +370,7 @@ describe("the priorities an issue advances", () => {
       `ADVANCES_REVISION: ${SET_WITH_NO_REVISION_REFUSED}; ${READ_THEN_SEND_8}; the reason already landed as message message-1 `
     );
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
-      "GET /api/v1/issues/DSP-1",
+      "GET /api/v2/issues/DSP-1",
       "PATCH /api/v2/issues/DSP-1",
       "POST /api/v2/issues/DSP-1/messages",
       "PATCH /api/v2/issues/DSP-1",
@@ -511,6 +511,22 @@ describe("dispatch priorities", () => {
     const line = stdout.split("\n").find((each) => each.startsWith("- DSP-9 "));
     expect(line).toContain(` · claimed by Running ses-holder since ${at} · `);
     expect(line).toContain(" · moved to backlog 2026-10-01T00:00:00Z by Running ses-mover · ");
+  });
+
+  test("a fault that no session holds names the session that moved it by the start of its id, and asks for no session", async () => {
+    const issues = (recorded.priority_work_parked.issues ?? []).map((issue) => ({
+      ...issue,
+      moved_by: { kind: "session", id: "ses-mover" },
+    }));
+    priorities = {
+      ...recorded,
+      priority_work_parked: { ...recorded.priority_work_parked, issues },
+    };
+
+    const { stdout } = await run(["priorities"]);
+
+    expect(requests.map(({ path }) => path)).toEqual(["/api/v2/priorities"]);
+    expect(stdout).toContain(" · moved to backlog 2026-10-01T00:00:00Z by session:ses-move… · ");
   });
 
   test("--project is repeated on the query, once per key", async () => {

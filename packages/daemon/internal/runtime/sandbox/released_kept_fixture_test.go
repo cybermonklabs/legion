@@ -26,7 +26,7 @@ func releaseKeptAsAnEarlierRelease(t *testing.T, ctx context.Context, r *Runtime
 	if !ownsKeptVolume(s) {
 		t.Fatalf("the Sandbox %s owns no kept volume: an earlier release kept only such a Sandbox", name)
 	}
-	if _, err := r.suspendOver(ctx, s, r.storedPod(name), daemonEnd{}); err != nil {
+	if _, err := r.suspendOver(ctx, s, r.storedPod(name), daemonEnd{}, false); err != nil {
 		t.Fatalf("suspend %s as an earlier release did: %v", name, err)
 	}
 	if _, err := r.awaitPodGone(ctx, s, false); err != nil {

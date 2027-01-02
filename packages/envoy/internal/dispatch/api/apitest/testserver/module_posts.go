@@ -11,7 +11,7 @@ import (
 
 var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDrive{
 	"GET /api/v1/comments/{id}/followers": {Target: "/api/v1/comments/$comment/followers",
-		Statement: apitest.StatementOf(`\bjoin\s+comment_thread_follows\s+f\s+on\s+f\.comment_id\s*=\s*r\.id\s+and\s+f\.follows\b`)},
+		Statement: apitest.StatementOf(`'followed_by'[^)]*\)\s+f\s+where\s+f\.follows\b`)},
 	"GET /api/v1/messages/_test/queued":        {Target: "/api/v1/messages/_test/queued", FromMemory: apitest.TestHookRead},
 	"GET /api/v2/broadcasts":                   {Target: "/api/v2/broadcasts", Statement: apitest.StatementOf(`\bb\.id::text,\s*b\.author,\s*b\.body\b`)},
 	"GET /api/v2/broadcasts/{id}":              {Target: "/api/v2/broadcasts/$broadcast", Statement: apitest.StatementOf(`\bfrom\s+broadcasts\s+where\s+id\s*=\s*\$1\b`)},

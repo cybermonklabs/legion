@@ -76,10 +76,10 @@ func TestTheRelatedChecksKeywordMatchReadsAStatusCommentAsItsReaderReadsIt(t *te
 	rig.MakePrivate(t)
 	apitest.DrainSearchItems(t, t.Context(), rig.Database)
 	viewer := model.Viewer{Open: true, AnyPrivate: true, Sees: []string{apitest.BrokerTestProject}}
-	terms := func(word string) searchkit.RelatedTermsForTest {
-		return searchkit.RelatedTermsForTest{TSQuery: "'" + word + "'", Terms: []searchkit.RelatedTermForTest{{Lexeme: word, IDF: 1}}}
+	terms := func(word string) searchkit.RelatedTerms {
+		return searchkit.RelatedTerms{TSQuery: "'" + word + "'", Terms: []searchkit.RelatedTermForTest{{Lexeme: word, IDF: 1}}}
 	}
-	offered := func(matches searchkit.RelatedMatchesForTest) bool {
+	offered := func(matches searchkit.RelatedMatches) bool {
 		ids := *searchkit.RelatedMatchesIdsForTest(&matches)
 		kinds := *searchkit.RelatedMatchesKindsForTest(&matches)
 		for index, id := range ids {
@@ -89,7 +89,7 @@ func TestTheRelatedChecksKeywordMatchReadsAStatusCommentAsItsReaderReadsIt(t *te
 		}
 		return false
 	}
-	match := func(word string) searchkit.RelatedMatchesForTest {
+	match := func(word string) searchkit.RelatedMatches {
 		t.Helper()
 		matches, err := searchkit.RelatedMatchKeywordsForTest(t.Context(), rig.Database.Pool, apitest.BrokerTestProject, viewer, terms(word))
 		if err != nil {
@@ -113,7 +113,7 @@ func TestTheRelatedChecksKeywordMatchReadsAStatusCommentAsItsReaderReadsIt(t *te
 		t.Fatalf("match %q with the exclusion removed: %v", privateWord, err)
 	}
 	defer rows.Close()
-	var control searchkit.RelatedMatchesForTest
+	var control searchkit.RelatedMatches
 	controlKinds := searchkit.RelatedMatchesKindsForTest(&control)
 	controlIDs := searchkit.RelatedMatchesIdsForTest(&control)
 	for rows.Next() {
@@ -223,8 +223,8 @@ func TestARelatedCheckOffersNothingDeletedAfterItsMatch(t *testing.T) {
 				t.Helper()
 				made := apitest.DecodeBody[displaymodel.Suggestions](t, apitest.WantStatus(t, what, apitest.DispatchRequest(t, handler, http.MethodPost,
 					"/api/v1/projects/HOME/related", map[string]any{"title": "Quillowbrook ledger"}, "alice"), http.StatusOK))
-				if made.Search != searchkit.RelatedMeaningAndKeywordsForTest {
-					t.Fatalf("%s searched by %q, want %q: the meaning stage reads after the match", what, made.Search, searchkit.RelatedMeaningAndKeywordsForTest)
+				if made.Search != searchkit.RelatedMeaningAndKeywords {
+					t.Fatalf("%s searched by %q, want %q: the meaning stage reads after the match", what, made.Search, searchkit.RelatedMeaningAndKeywords)
 				}
 				return slices.ContainsFunc(made.Related, func(offer displaymodel.WriteSuggestion) bool { return offer.ID == id })
 			}
@@ -270,8 +270,8 @@ func TestARelatedCheckOffersNoStatusCommentByALineHiddenAfterItsMatch(t *testing
 		response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPost, "/api/v2/projects/"+apitest.BrokerTestProject+"/related-searches",
 			map[string]any{"title": privateWord}, "", ""), apitest.SnapshotReader))
 		made := apitest.DecodeBody[displaymodel.Suggestions](t, apitest.WantStatus(t, what, response, http.StatusOK))
-		if made.Search != searchkit.RelatedMeaningAndKeywordsForTest {
-			t.Fatalf("%s searched by %q, want %q: the meaning stage reads after the match", what, made.Search, searchkit.RelatedMeaningAndKeywordsForTest)
+		if made.Search != searchkit.RelatedMeaningAndKeywords {
+			t.Fatalf("%s searched by %q, want %q: the meaning stage reads after the match", what, made.Search, searchkit.RelatedMeaningAndKeywords)
 		}
 		return slices.ContainsFunc(made.Related, func(offer displaymodel.WriteSuggestion) bool { return offer.ID == comment })
 	}
