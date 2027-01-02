@@ -186,7 +186,7 @@ An issue can keep its pod past verified close while its retro or a previously ta
   it closes the issue with that reason. You can also close the issue yourself from the dashboard.
 
 Dispatch commits the issue status. On admission the daemon requests `in_progress`. When the
-issue's work is done, or its architect calls `close_root`, the daemon asks Dispatch for verified
+issue's work is done, or its architect runs `dispatch issue close`, the daemon asks Dispatch for verified
 close. Dispatch checks delivery, results, defects and asks, and refuses `CLOSE_CHILD_OPEN` while
 any issue beneath it, at every depth, is not `done`. If Dispatch refuses the close, the architect
 gets the reason.

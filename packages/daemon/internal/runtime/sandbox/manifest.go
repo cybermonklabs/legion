@@ -201,12 +201,12 @@ type launch struct {
 	taskBranches     []string
 	secrets          map[string]string
 	prompt           string
-	promptArms       string
 	cacheURL         string
 	gitCacheURL      string
 	gitHubDirs       map[claim.Role][]string
 	gitHubOwners     []string
 	gitHubDefault    string
+	launcherSecrets  map[claim.Role]*corev1.Secret
 	gitHubCredential *shimwire.LauncherGitHubCredential
 	gh               string
 	claude           claudeInputs
@@ -215,6 +215,8 @@ type launch struct {
 	omp              ompInputs
 	ompRules         bool
 	envoyProgram     bool
+	envoyCommand     bool
+	envoyBeside      bool
 	kept             *keptPod
 	gatewayMark      gatewayMark
 	pool             bool
@@ -528,7 +530,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		return launch{}, refuse("its pod's labels %v name another kind of pod than the one it builds", r.labels(l))
 	}
 	l.roles = named.roles(r.issueRoles)
-	prompt, promptArms, err := runtime.ComposeLaunchPrompt(&spec)
+	prompt, err := runtime.ComposeLaunchPrompt(&spec)
 	if err != nil {
 		return launch{}, refuse("%w", err)
 	}
@@ -539,7 +541,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	for _, name := range r.providersSecrets {
 		delete(secrets, name)
 	}
-	l.secrets, l.prompt, l.promptArms = secrets, prompt, promptArms
+	l.secrets, l.prompt = secrets, prompt
 	if err := l.checkStartFrame(launcherCommand(l, r)); err != nil {
 		return launch{}, refuse("%w", err)
 	}

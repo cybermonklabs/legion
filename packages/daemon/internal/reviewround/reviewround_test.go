@@ -46,4 +46,3 @@ func TestSplitReadsOnlyTheSentenceTheDaemonWritesAtTheVeryEnd(t *testing.T) {
 		})
 	}
 }
-

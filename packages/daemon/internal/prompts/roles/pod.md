@@ -186,6 +186,7 @@
   Give each brief that can read GitHub the **GitHub App budget** and **CI reads** sections, or the exact path of a file that holds them and that the subagent can read.
   If you cannot give them, make that GitHub read yourself.
 - **Human partner.** Reach the person behind the issue through Dispatch, where your role permits it.
+- **Dispatch first.** Load `skill://dispatch-first` before you search, record, report or ask in Dispatch. Dispatch is your only way to ask a person.
 - **Read code.** Query Legion's CodeGraph index for exploration and impact. When the index is absent, stale, still warming up or cannot answer, search and read the source directly.
   Before each local `codegraph` call (one whose `repo` and `ref` are absent or empty), run `find <directory>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`, where `<directory>` is the working copy that you query.
   If `find` prints the path, Legion is building the index: read the source, and make no local `codegraph` call, `status` included.

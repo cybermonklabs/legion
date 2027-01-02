@@ -6,7 +6,6 @@ import (
 	"reflect"
 	"slices"
 	"testing"
-
 )
 
 func TestPlanDocumentKeepsQualifiedWorkflowBinding(t *testing.T) {
