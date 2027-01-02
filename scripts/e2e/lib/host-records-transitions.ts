@@ -20,6 +20,7 @@ import {
 } from "./host-records-runtime";
 import type { Scenarios } from "./host-records-scenarios";
 import { forgeNextEvent } from "./host-records-terminal";
+import { firstHalf } from "./host-records-upgrade-boundary";
 
 const tag = (name: string) => `HOST-RECORDS-${name}-${randomUUID()}`;
 
@@ -39,7 +40,7 @@ function readTurnState(file: string): {
 
 function threadHasText(thread: Json, needle: RegExp): boolean {
   const texts: string[] = [];
-  for (const list of [thread.replies, thread.comment?.deliveries]) {
+  for (const list of [thread.replies, thread.message?.deliveries]) {
     if (!Array.isArray(list)) continue;
     for (const item of list) {
       if (typeof item?.body === "string") texts.push(item.body);
@@ -53,6 +54,7 @@ function modelRead(scenarios: Scenarios, words: string): boolean {
   return scenarios.model.requests.some((row) => JSON.stringify(row.input.messages).includes(words));
 }
 
+/** Sends the session a message of another session and a person's comment that mentions it, and returns their words. */
 async function sendOthers(
   { relay }: Scenarios,
   host: Host,
@@ -109,7 +111,7 @@ async function bridgeStops(scenarios: Scenarios, host: Host, issueKey: string): 
   const personSees = async (id: string, withdrawn: boolean): Promise<void> => {
     const thread = await relay.messageThread(id);
     assert.equal(
-      thread.comment.deliveries.at(-1).withdrawn_at != null,
+      thread.message.deliveries.at(-1).withdrawn_at != null,
       withdrawn,
       "Dispatch shows the person another outcome than the message had"
     );
@@ -598,6 +600,16 @@ export async function legacyTakeover(scenarios: Scenarios, host: Host): Promise<
 
   await host.capture("base-plugin-before-upgrade");
   await host.kill();
+  const forged = scenarios.relay.deliveries.find(
+    ({ session, data }) => session === host.id && data.includes(`"${forgedEventId}"`)
+  );
+  assert(forged, "The session got no message under the forged id");
+  const endsHere = await firstHalf(scenarios, host, [
+    { words: oldCardWords, delivery: oldCardDelivery },
+    { words: oldPersonWords, delivery: oldPersonDelivery },
+    { words: JSON.parse(forged.data).payload_summary, delivery: forged },
+  ]);
+  if (endsHere) return;
   const genuineWords = tag("dispatch-after-forged");
   await scenarios.relay.commentIssue(issue, genuineWords);
 
@@ -1015,6 +1027,7 @@ export async function expiryLosses(scenarios: Scenarios, host: Host): Promise<vo
     90_000
   );
   await host.capture("after-loss-1");
+  await handled(scenarios, host, "after-the-first-loss");
 
   await host.kill();
   await host.start(true);
@@ -1061,6 +1074,7 @@ export async function reconnectLosses(scenarios: Scenarios, quiet: Host): Promis
       "local"
     );
     scenarios.hosts.push(host);
+    relay.recordFiles.push({ session: () => host.id, path: () => host.recordsPath() });
     await host.start();
     for (const each of [host, quiet]) await handled(scenarios, each, "before-the-loss");
     for (const losses of [1, 2]) {
