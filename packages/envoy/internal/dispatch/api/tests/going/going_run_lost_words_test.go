@@ -399,11 +399,11 @@ func TestAnApprovedCallIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *t
 				if loss == "between two attempts of the write" {
 					apitest.ExpectConflict(t)
 					(*api.ServerConflictHookForTest(w.Server)) = &core.WriteConflictHookForTest{}
-					(*api.ServerWriteAttemptWaitForTest(w.Server)) = func() time.Duration {
-						(*api.ServerWriteAttemptWaitForTest(w.Server)) = nil
+					api.SetServerWriteAttemptWaitForTest(w.Server, func() time.Duration {
+						api.SetServerWriteAttemptWaitForTest(w.Server, nil)
 						w.LeaveVault(t, source)
 						return 0
-					}
+					})
 					writes := testserver.GoingWritesOf(w.Server)
 					canonical, first, conflicting := writes.Handler(), new(atomic.Bool), http.NewServeMux()
 					conflicting.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {

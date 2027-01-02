@@ -175,7 +175,7 @@ func (s *Server) editBlocks(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := docs.CarryUploadedApproval(documentCtx, tx, s.Deps.Events, s.Deps.SpecForm.CarryBreaksForm, artifact.ID, written.Version.Number,
+	if err := docs.CarryUploadedApproval(documentCtx, tx, s.Deps.Events, s.Deps.SpecForm.CarryBreaksForm, artifact.ID, written.Version,
 		written.Markdown, written.ReadBack); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
