@@ -64,8 +64,8 @@ const memberKindQuery = `select member_kind from people where email = $1`
 // the approval lock of removed, the person the write takes off the list (empty for any other
 // write), where a read that takes no lock finds the removal owes the revocation of their machine
 // logins (RemovalOwes), then the project's owner lock, the advisory lock every writer of a project
-// takes (store.LockOwner), and never a row lock on projects. It
-// answers the project's owner as tx reads it in the statement after that lock, nil for a project
+// takes (store.LockOwner), then the project's row, in which the write's events are numbered. It
+// answers the project's owner as tx reads it in the statement after these locks, nil for a project
 // with none, and ErrProjectNotFound for an unknown key. The record of a removal's machine-login
 // revocation (store.RecordMachineLoginRevocation) takes removed's approval lock itself, at once where
 // this took it, so the removal decides by its own reads under the project's lock whether it owes.
@@ -82,6 +82,9 @@ func LockForAccessWrite(ctx context.Context, tx pgx.Tx, key, removed string) (*s
 		}
 	}
 	if err := lockProject(ctx, tx, key); err != nil {
+		return nil, err
+	}
+	if err := events.LockProjectRows(ctx, tx, key); err != nil {
 		return nil, err
 	}
 	return ReadOwner(ctx, tx, key)
