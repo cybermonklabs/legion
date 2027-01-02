@@ -3,7 +3,7 @@
 -- whose row of the same object in another incarnation is answered by an answer that a receipt of the
 -- row's status version takes (cievents.receiptTakesAnswer), which a build before this one answers
 -- without the mark during the roll. It keeps the columns, the holds and its caller's privileges and
--- row policies of its form in 20270102090002 (security_invoker). The change waits for the open reads
+-- row policies of its form in 20270102101102 (security_invoker). The change waits for the open reads
 -- of the view, and later reads wait behind it, so a try gives up after three seconds and the runner
 -- tries again.
 set local lock_timeout = '3s';

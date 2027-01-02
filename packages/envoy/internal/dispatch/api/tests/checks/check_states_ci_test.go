@@ -1806,7 +1806,7 @@ func TestCheckStatesSwitchAndRollbackUseOnlyTheSelectedCIRecord(t *testing.T) {
 
 	rig.Exec(t, `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, published_at)
 		values (2, 'activate', 'second-activation', 'test', $1, 1, 1, 'lane-control:2:second-activation', '{}',
-			(select applied_at from schema_migrations where version = 20270102090000) + interval '1 hour')`,
+			(select applied_at from schema_migrations where version = 20270102101100) + interval '1 hour')`,
 		apitest.CiTime(t, apitest.CiRunCompletedAt).Add(time.Hour))
 	if err := cievents.ReadingReceipts(receipts).SetServing(ctx, pool, generation, true); !errors.Is(err, cievents.ErrServingRefused) {
 		t.Fatalf("switch using the old generation: %v, want refusal", err)

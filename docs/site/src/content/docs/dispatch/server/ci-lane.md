@@ -227,7 +227,7 @@ When the copies are to carry every delivery again, and every Dispatch process ru
    - Generation `<N>` is not the latest activation, or it has no completed full backfill.
      Read `ci-lane status` and run the full backfill for the latest activation.
 
-   - The activation was not published more than 5 minutes after the receipt-first migration (`20270102090000` in `schema_migrations`).
+   - The activation was not published more than 5 minutes after the receipt-first migration (`20270102101100` in `schema_migrations`).
      Suspend the lane, activate it again, and run the full backfill.
 
    - A listener stored a receipt without `receipt_first` during the activation or within 5 minutes before it.

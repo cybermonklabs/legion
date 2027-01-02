@@ -11,7 +11,7 @@
 -- The trigger ci_receipt_debts_settle marks the same rows when any build deletes an answered row, the
 -- release before this one included while it still prunes during the roll: a row whose receipt names
 -- no status version, or the deleted row's version, or a version no newer than the one the deleted
--- row's answer proved (answered_status_*, 20270102090002). It runs after the delete, because a
+-- row's answer proved (answered_status_*, 20270102101102). It runs after the delete, because a
 -- statement that deletes several rows of one delivery cannot also update them before it deletes
 -- them. A row whose delivery was answered so in another incarnation before this migration needs no
 -- mark: ci_receipt_uncovered leaves it out by that answered row (20270102101721), and the trigger
@@ -82,7 +82,7 @@ create trigger ci_receipt_debts_unsettle after update of status_created_at on ci
     execute function ci_receipt_debts_unsettle();
 
 -- The read role dispatch_reader reads these columns, as it reads the rest of ci_receipt_debts,
--- ci_event_positions and ci_receipt_commits (20261224052013, 20270102090000); none holds a
+-- ci_event_positions and ci_receipt_commits (20261224052013, 20270102101100); none holds a
 -- credential, a key or a token.
 do $$
 begin

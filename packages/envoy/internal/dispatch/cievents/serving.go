@@ -61,7 +61,7 @@ func ReadingReceipts(receipts ReceiptStreams) ReceiptServing {
 // SetServing is the package's SetServing, reading the receipt stream through r. Event evidence
 // needs, besides the current activation's completed full backfill, proof that a lane gap under it
 // can clear: the activation was published more than 5 minutes after the receipt-first
-// migration (20270102090000 in schema_migrations), no receipt without the receipt_first mark was
+// migration (20270102101100 in schema_migrations), no receipt without the receipt_first mark was
 // stored from 5 minutes before the activation on (copy_first_at of the receipt intake's position),
 // and the receipt ledger can prove a loss range's receipt coverage: the receipt durable that
 // receipts reads is the one the topology declares, and the receipt intake's position on that stream
@@ -98,7 +98,7 @@ func setServing(ctx context.Context, pool *store.Pool, receipts ReceiptStreams, 
 		c.backfill_completed_at is not null and exists (
 			select from ci_event_positions p where p.durable = $1 and p.worker = 0 and p.stream_epoch = c.stream_epoch
 		), c.serving,
-		exists (select from public.schema_migrations m where m.version = 20270102090000
+		exists (select from public.schema_migrations m where m.version = 20270102101100
 			and c.published_at > m.applied_at + interval '5 minutes')
 		from ci_lane_controls c order by c.generation desc limit 1`,
 		cievidence.NotificationsDurable).Scan(&current, &op, &backed, &serving, &afterMigration)

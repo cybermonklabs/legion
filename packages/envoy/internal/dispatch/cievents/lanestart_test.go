@@ -119,7 +119,7 @@ func TestServeRefusesALockedLaneAndReadsCoverageUnderItsOwnLock(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, `update schema_migrations
 		set applied_at = (select published_at - interval '1 hour' from ci_lane_controls where generation = 1)
-		where version = 20270102090000`); err != nil {
+		where version = 20270102101100`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `insert into ci_event_positions
@@ -172,7 +172,7 @@ func TestServeRefusesACopyFirstReceiptDuringCoverage(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, `update schema_migrations
 		set applied_at = (select published_at - interval '1 hour' from ci_lane_controls where generation = 1)
-		where version = 20270102090000`); err != nil {
+		where version = 20270102101100`); err != nil {
 		t.Fatal(err)
 	}
 	const receiptEpoch, created = int64(700), int64(900)
@@ -670,13 +670,13 @@ func TestAnOlderStatusThatDecidesNothingHoldsNoHead(t *testing.T) {
 	}
 }
 
-// receiptsOwedBeforeDeliverySettlement copies the filter of ci_receipt_uncovered as 20270102090002
+// receiptsOwedBeforeDeliverySettlement copies the filter of ci_receipt_uncovered as 20270102101102
 // wrote it, which the status backfill's paging set must keep (ReadStatusBackfillContexts). The copy
 // and the migration's view read the same, less the copy's filter on the asked head, so a change to
 // one of them fails here until the other follows it.
 // Mutants: a hold clause of the view dropped from the copy, or one added to the view alone (fails).
 func TestReceiptsOwedBeforeDeliverySettlementIsTheViewBeforeIt(t *testing.T) {
-	text, err := fs.ReadFile(store.Migrations(), "migrations/20270102090002_ci_receipt_copy_proof.up.sql")
+	text, err := fs.ReadFile(store.Migrations(), "migrations/20270102101102_ci_receipt_copy_proof.up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -689,7 +689,7 @@ func TestReceiptsOwedBeforeDeliverySettlementIsTheViewBeforeIt(t *testing.T) {
 		t.Fatalf("UNKNOWN: the view (%t, %t) or the copy (%t) holds no filter to compare", ok, found, asked)
 	}
 	if got, want := strings.TrimSpace(space.ReplaceAllString(copyFilter, " ")), strings.TrimSpace(space.ReplaceAllString(viewFilter, " ")); got != want {
-		t.Errorf("receiptsOwedBeforeDeliverySettlement reads\n%s\nwhere 20270102090002's ci_receipt_uncovered reads\n%s", got, want)
+		t.Errorf("receiptsOwedBeforeDeliverySettlement reads\n%s\nwhere 20270102101102's ci_receipt_uncovered reads\n%s", got, want)
 	}
 }
 
@@ -707,7 +707,7 @@ func TestServeLocksOnlyTheReceiptReadersPosition(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, `update schema_migrations
 		set applied_at = (select published_at - interval '1 hour' from ci_lane_controls where generation = 1)
-		where version = 20270102090000`); err != nil {
+		where version = 20270102101100`); err != nil {
 		t.Fatal(err)
 	}
 	const receiptEpoch, created = int64(700), int64(900)

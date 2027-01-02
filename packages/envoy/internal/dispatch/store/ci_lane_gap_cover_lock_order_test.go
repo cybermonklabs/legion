@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const gapCoverVersion = 20270102090000
+const gapCoverVersion = 20270102101100
 
 // The CI intake's position watch locks its ci_event_positions row and then writes ci_event_gaps,
 // and the receipt durable's watch locks its row and then deletes from ci_receipt_commits. The gap

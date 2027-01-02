@@ -7,6 +7,9 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // A loss repair asks GraphQL for the named context once. An answer from the receipt's own second
@@ -101,4 +104,44 @@ func TestTheLossRepairReadsEachStatusContextOnce(t *testing.T) {
 			t.Errorf("GraphQL naming a later status of ci/z left the receipt of status 301 unanswered: %+v", r)
 		}
 	})
+}
+
+// A status receipt stored before its copy, whose copy the broker never accepts (copy_seq 0), holds no
+// context: main publishes its one receipt only after the broker accepts the copy, so main's record holds no
+// receipt there. Need 12 reads the status that the gap holds once, as main reads it with no receipt, the
+// answer serves it and the reads end: one read in all, on the first pass.
+// Control: the same row with an accepted copy reads ci_copy_not_applied (the check sees a hold).
+// Mutants: the view holds a receipt with no accepted copy (no read on the first pass; fails); need 12 leaves
+// out the context of a receipt with no accepted copy (the same; fails).
+func TestAStatusReceiptWhoseCopyIsNeverAcceptedHoldsNothingAndIsReadOnce(t *testing.T) {
+	t.Parallel()
+	s := newLossSeed(t)
+	s.gap(s.epoch, s.after(-30), true)
+	s.exec(`update ci_loss_recovery set phase = 'finished'`)
+	s.exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid,
+			stream_epoch, raw_seq, received_at, receipt_seq, raw_stream, copy_seq, status_created_at, status_id)
+		values ($1, $2, $3, $4, 0, 'ci/lost', 0, 'never-accepted', $5, 3, $6, 1, $7, 0, $8, 900)`,
+		testRepo, testRepoID, s.sha, contracts.GithubStatusKind, s.epoch, s.after(-35), cievidence.CopiesStream,
+		time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC))
+	s.set(s.read, githubFailure("ci/lost"))
+	notApplied := func() bool {
+		t.Helper()
+		return slices.ContainsFunc(readHead(t, s.pool, testRepo, s.sha).Touching("ci/lost"),
+			func(gap Gap) bool { return gap.Reason == GapCICopyNotApplied })
+	}
+	if notApplied() {
+		t.Errorf("B's first receipt alone makes ci/lost read %s; main's record holds no receipt there", GapCICopyNotApplied)
+	}
+	s.exec(`update ci_receipt_debts set copy_seq = 3 where delivery_guid = 'never-accepted'`)
+	if !notApplied() {
+		t.Fatalf("control: with B's copy accepted, ci/lost does not read %s", GapCICopyNotApplied)
+	}
+	s.exec(`update ci_receipt_debts set copy_seq = 0 where delivery_guid = 'never-accepted'`)
+	s.wantPass("the first pass", s.after(0), []string{s.read}, []string{"INFO started 1"})
+	s.applyWithReceipts()
+	s.wantPass("after the answer is applied", s.after(5), nil, []string{"INFO started 1", "INFO ended 0"})
+	if notApplied() || s.heldByGap(s.sha, "ci/lost") {
+		t.Errorf("after the answer ci/lost reads ci_copy_not_applied %t and status_before_lane_gap %t, want both false",
+			notApplied(), s.heldByGap(s.sha, "ci/lost"))
+	}
 }

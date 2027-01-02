@@ -103,11 +103,11 @@ func (r *backfillRig) storeReceipt(sha string) {
 func (r *backfillRig) proveReceiptCoverage() {
 	r.t.Helper()
 	// An activation the rig inserted directly (activateLongAgo) has no published_at, which
-	// 20270102090000 added with no default; it counts as published when it was recorded.
+	// 20270102101100 added with no default; it counts as published when it was recorded.
 	r.exec(`update ci_lane_controls set published_at = recorded_at where published_at is null`)
 	r.exec(`update schema_migrations set applied_at = least(applied_at,
 			coalesce((select min(published_at) from ci_lane_controls), applied_at)) - interval '1 hour'
-		where version = 20270102090000`)
+		where version = 20270102101100`)
 	r.storeReceipt(backfillSHA(999))
 }
 
@@ -197,9 +197,9 @@ func TestCIServeWaitsForAReceiptLedgerThatCanProveCoverage(t *testing.T) {
 	// The test database comes from a shared template, whose migrations ran at a time of their own, so
 	// the migration is placed one minute before the activation's publication.
 	rig.exec(`update schema_migrations set applied_at = (select published_at from ci_lane_controls where generation = 3) - interval '1 minute'
-		where version = 20270102090000`)
+		where version = 20270102101100`)
 	serve("with the activation published just after the migration", "more than 5 minutes after the migration")
-	rig.exec(`update schema_migrations set applied_at = applied_at - interval '1 hour' where version = 20270102090000`)
+	rig.exec(`update schema_migrations set applied_at = applied_at - interval '1 hour' where version = 20270102101100`)
 	serve("without any stored receipt", "UNKNOWN: ENVOY_CI_RECEIPTS retains no receipt")
 	if serving() {
 		t.Fatal("an empty receipt stream selected event evidence")
