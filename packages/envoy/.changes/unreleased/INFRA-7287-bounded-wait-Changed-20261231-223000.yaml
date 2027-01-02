@@ -2,7 +2,7 @@ kind: Changed
 body: |-
   A Dispatch request that gets no database connection in time is told to try again, where before it waited until its client gave up.
   It gets `429 OVERLOADED` when nothing of it ran, else `503 DATABASE_BUSY`, each with a `Retry-After` of 1 to 3 seconds.
-  A request waits half a second in all for its first connection and 2 seconds for each later one, and without a limit once it has committed.
+  A request waits a second in all for its first connection and 2 seconds for each later one, and without a limit once it has committed.
   `DISPATCH_CONNECTION_WAIT_FIRST` and `DISPATCH_CONNECTION_WAIT_LATER` change the two limits.
   Requests that have had a connection go before new ones, so an overload refuses new requests and lets the started ones finish.
   `DISPATCH_CONNECTION_REQUEST_SHARE` lowers the share of the shared pool's connections up to which a new request is let in, and `dispatch_db_request_places_taken`, `dispatch_db_request_places_waiting` and `dispatch_db_request_places_limit` show it for each pool.

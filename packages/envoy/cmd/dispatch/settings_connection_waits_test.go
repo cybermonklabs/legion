@@ -13,7 +13,7 @@ import (
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	firstConnectionWaitSetting: func(t *testing.T) {
-		for value, want := range map[string]time.Duration{"": 500 * time.Millisecond, " ": 500 * time.Millisecond, " 750ms ": 750 * time.Millisecond, "2s": 2 * time.Second} {
+		for value, want := range map[string]time.Duration{"": time.Second, " ": time.Second, " 750ms ": 750 * time.Millisecond, "2s": 2 * time.Second} {
 			got := resolveWith(t, map[string]string{firstConnectionWaitSetting: value}).ConnectionWaits
 			if want := (connwait.Bounds{First: want, Later: 2 * time.Second}); got != want {
 				t.Errorf("%s=%q: got %+v, want %+v", firstConnectionWaitSetting, value, got, want)
@@ -28,7 +28,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	laterConnectionWaitSetting: func(t *testing.T) {
 		for value, want := range map[string]time.Duration{"": 2 * time.Second, " ": 2 * time.Second, "1s": time.Second, " 2500ms ": 2500 * time.Millisecond} {
 			got := resolveWith(t, map[string]string{laterConnectionWaitSetting: value}).ConnectionWaits
-			if want := (connwait.Bounds{First: 500 * time.Millisecond, Later: want}); got != want {
+			if want := (connwait.Bounds{First: time.Second, Later: want}); got != want {
 				t.Errorf("%s=%q: got %+v, want %+v", laterConnectionWaitSetting, value, got, want)
 			}
 		}

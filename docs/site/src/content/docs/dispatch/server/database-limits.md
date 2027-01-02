@@ -66,7 +66,7 @@ Its [Connection budget](https://github.com/cybermonklabs/legion/blob/main/packag
 A request waits a limited time for a database connection, so that a full server answers at once what it can and tells the rest to come back.
 It takes a connection for each read or transaction, and can wait several times.
 
-- Until the request has had a connection of its own, all its waits together last at most `DISPATCH_CONNECTION_WAIT_FIRST`, half a second by default.
+- Until the request has had a connection of its own, all its waits together last at most `DISPATCH_CONNECTION_WAIT_FIRST`, 1 second by default.
   Dispatch then answers `429 OVERLOADED`: nothing of the request ran.
   Where the request has called another service, such as GitHub, the answer is `503 DATABASE_BUSY`.
 

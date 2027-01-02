@@ -34,7 +34,7 @@ type Bounds struct {
 }
 
 // DefaultBounds is the bounds of a process that sets none.
-var DefaultBounds = Bounds{First: 500 * time.Millisecond, Later: 2 * time.Second}
+var DefaultBounds = Bounds{First: time.Second, Later: 2 * time.Second}
 
 // Check refuses bounds that no wait could keep: each is positive, and Later is no shorter than First.
 func (b Bounds) Check() error {
