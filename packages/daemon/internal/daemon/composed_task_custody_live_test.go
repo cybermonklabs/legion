@@ -42,8 +42,13 @@ func liveCustodyRace(t *testing.T) {
 		t.Logf("Dispatch answered the take %s of team run %s at readiness %d (%s) with HTTP %d %s",
 			x.RequestID, x.TeamRun, x.Readiness, x.Fate, x.Status, x.Answer)
 	}
-	if takes[0].TeamRun == takes[1].TeamRun || takes[0].Fate != "held, then forwarded" || takes[1].Fate != "held, then forwarded" {
-		t.Fatalf("the barrier did not hold one take of each team (%+v, %+v)", takes[0], takes[1])
+	if takes[0].TeamRun == takes[1].TeamRun || !takes[0].Gated || !takes[1].Gated {
+		t.Fatalf("race: the barrier did not hold one take of each team (%+v, %+v)", takes[0], takes[1])
+	}
+	for _, x := range takes {
+		if !x.Received {
+			t.Fatalf("race: the raced take %s of team run %s got no answer from Dispatch (%s %s)", x.RequestID, x.TeamRun, x.Fate, x.Failure)
+		}
 	}
 	replies := map[string]liveCustodyTake{}
 	for i, team := range teams {
@@ -95,6 +100,9 @@ func liveCustodyReadinessHeld(t *testing.T) {
 	stale := c.await("Dispatch's answer to the held launch confirmation", func(x liveCustodyExchange) bool {
 		return x.Seq == held.Seq && x.Done
 	}, 1)[0]
+	if !stale.Received {
+		t.Fatalf("readiness-held: the held launch confirmation %d of attempt %s got no answer from Dispatch (%s %s)", stale.Launch, stale.Attempt, stale.Fate, stale.Failure)
+	}
 	answer := testwait.Receive(t, "the first team's daemon's answer to its take", taken)
 	t.Logf("Dispatch answered launch %d of attempt %s confirmed at readiness %d with HTTP %d %s; the daemon answered its take with HTTP %d %s (%v)",
 		stale.Launch, stale.Attempt, stale.Readiness, stale.Status, stale.Answer, answer.status, answer.body, answer.err)
@@ -124,6 +132,9 @@ func liveCustodyReadinessUnheld(t *testing.T) {
 	stale := c.await("Dispatch's answer to the held take", func(x liveCustodyExchange) bool {
 		return x.Seq == held.Seq && x.Done
 	}, 1)[0]
+	if !stale.Received {
+		t.Fatalf("readiness-unheld: the held take %s got no answer from Dispatch (%s %s)", stale.RequestID, stale.Fate, stale.Failure)
+	}
 	answer := testwait.Receive(t, "the first team's daemon's answer to its stale take", first)
 	t.Logf("Dispatch answered the take %s at readiness %d with HTTP %d %s; the first team's daemon answered HTTP %d %s (%v)",
 		stale.RequestID, stale.Readiness, stale.Status, stale.Answer, answer.status, answer.body, answer.err)

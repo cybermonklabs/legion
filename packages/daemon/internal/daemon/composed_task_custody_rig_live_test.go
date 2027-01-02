@@ -701,12 +701,28 @@ type liveCustodyExchange struct {
 	Readiness int64
 	Held      string
 	TeamRun   string
+	Gated     bool
 	Fate      string
+	Received  bool
 	Status    int
+	Failure   string
 	Answer    string
 	Done      bool
 	Body      string
 	URI       string
+}
+
+type liveCustodyReceipt struct {
+	received bool
+	status   int
+	failure  error
+}
+
+type liveCustodyReceiptKey struct{}
+
+func liveCustodyReceiptOf(ctx context.Context) *liveCustodyReceipt {
+	receipt, _ := ctx.Value(liveCustodyReceiptKey{}).(*liveCustodyReceipt)
+	return receipt
 }
 
 type liveCustodyRule struct {
@@ -741,6 +757,18 @@ func newLiveCustodyGate(t *testing.T, base string) *liveCustodyGate {
 	gate := &liveCustodyGate{closing: make(chan struct{}), forward: &httputil.ReverseProxy{
 		Rewrite:       func(out *httputil.ProxyRequest) { out.SetURL(target) },
 		FlushInterval: -1,
+		ModifyResponse: func(response *http.Response) error {
+			if receipt := liveCustodyReceiptOf(response.Request.Context()); receipt != nil {
+				receipt.received, receipt.status = true, response.StatusCode
+			}
+			return nil
+		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if receipt := liveCustodyReceiptOf(r.Context()); receipt != nil && !receipt.received {
+				receipt.failure = err
+			}
+			w.WriteHeader(http.StatusBadGateway)
+		},
 	}}
 	server := httptest.NewServer(gate)
 	t.Cleanup(server.Close)
@@ -819,11 +847,30 @@ func liveCustodyExchangeOf(r *http.Request, body []byte) (liveCustodyExchange, b
 	return x, true
 }
 
-func (g *liveCustodyGate) settle(index int, fate string, status int, answer []byte) {
+func (g *liveCustodyGate) pass(w http.ResponseWriter, r *http.Request) (*liveCustodyReceipt, []byte) {
+	receipt := &liveCustodyReceipt{}
+	answer := &answerRecorder{ResponseWriter: w}
+	g.forward.ServeHTTP(answer, r.WithContext(context.WithValue(r.Context(), liveCustodyReceiptKey{}, receipt)))
+	return receipt, answer.plain()
+}
+
+func (g *liveCustodyGate) settle(index int, fate string, receipt *liveCustodyReceipt, answer []byte) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	x := &g.exchanges[index]
-	x.Fate, x.Status, x.Answer, x.Done = fate, status, string(answer), true
+	x.Fate, x.Answer, x.Done = fate, string(answer), true
+	if receipt == nil {
+		return
+	}
+	x.Received, x.Status = receipt.received, receipt.status
+	switch {
+	case receipt.received:
+		x.Fate += ", answered by Dispatch"
+	case receipt.failure != nil:
+		x.Fate, x.Failure = fate+", failed before Dispatch answered", receipt.failure.Error()
+	default:
+		x.Fate = fate + ", no answer from Dispatch"
+	}
 }
 
 func (g *liveCustodyGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -848,7 +895,7 @@ func (g *liveCustodyGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if rule.left > 0 {
 			rule.left--
 		}
-		g.exchanges[index].Fate = "held"
+		g.exchanges[index].Gated, g.exchanges[index].Fate = true, "held"
 		if rule.mode == liveCustodyHold {
 			rule.held++
 			if rule.barrier > 0 && rule.held >= rule.barrier {
@@ -858,9 +905,8 @@ func (g *liveCustodyGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	g.mu.Unlock()
 	if !applies {
-		answer := &answerRecorder{ResponseWriter: w}
-		g.forward.ServeHTTP(answer, r)
-		g.settle(index, "forwarded", cmpStatus(answer.status), answer.plain())
+		receipt, answer := g.pass(w, r)
+		g.settle(index, "forwarded", receipt, answer)
 		return
 	}
 	switch rule.mode {
@@ -869,31 +915,23 @@ func (g *liveCustodyGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case <-rule.open:
 		case <-g.closing:
 			http.Error(w, "the rig closed before it released the held request", http.StatusServiceUnavailable)
-			g.settle(index, "closed while held", 0, nil)
+			g.settle(index, "closed while held", nil, nil)
 			return
 		case <-r.Context().Done():
-			g.settle(index, "abandoned by the caller while held", 0, nil)
+			g.settle(index, "abandoned by the caller while held", nil, nil)
 			return
 		}
-		answer := &answerRecorder{ResponseWriter: w}
-		g.forward.ServeHTTP(answer, r)
-		g.settle(index, "held, then forwarded", cmpStatus(answer.status), answer.plain())
+		receipt, answer := g.pass(w, r)
+		g.settle(index, "held, then forwarded", receipt, answer)
 	case liveCustodyLoseReply:
 		recorded := httptest.NewRecorder()
-		g.forward.ServeHTTP(recorded, r)
+		receipt, answer := g.pass(recorded, r)
 		liveCustodyBreak(w, recorded.Code, recorded.Body.Len())
-		g.settle(index, "forwarded, reply lost", recorded.Code, recorded.Body.Bytes())
+		g.settle(index, "forwarded, reply lost", receipt, answer)
 	case liveCustodyDisconnect:
 		liveCustodyBreak(w, http.StatusServiceUnavailable, 0)
-		g.settle(index, "disconnected before Dispatch", 0, nil)
+		g.settle(index, "disconnected before Dispatch", nil, nil)
 	}
-}
-
-func cmpStatus(status int) int {
-	if status == 0 {
-		return http.StatusOK
-	}
-	return status
 }
 
 func liveCustodyBreak(w http.ResponseWriter, status, length int) {
