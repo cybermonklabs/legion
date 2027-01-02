@@ -91,17 +91,18 @@ func (s *Server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 			if page, pageKeys, err = keepContinuedList(ctx, tx, read, row); err != nil {
 				return err
 			}
-			items, err = s.readFirstPageItems(ctx, tx, read, pageKeys)
-			return err
+			if items, err = s.readFirstPageItems(ctx, tx, read, pageKeys); err != nil {
+				return err
+			}
+			return s.enrichIssueListV2(ctx, tx, items, read.taken)
 		})
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		s.enrichIssueListV2(ctx, items, read.known)
 	} else {
 		var ok bool
-		items, ok = s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.inContinuationSnapshot,
+		items, ok = s.readRouteStatusPage(w, r, read.routeStatus, read.taken, s.inContinuationSnapshot,
 			func(tx pgx.Tx) (context.Context, error) {
 				var err error
 				ctx, err = read.continuedSnapshotViewer(s, r, tx, &row)
@@ -504,6 +505,7 @@ func (s *Server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 	}
 	ctx := r.Context()
 	include := apiissues.IssueListIncludesOf(filters.Include)
+	taken := s.takeListingRoster(ctx, "")
 	var page laterIssuePage
 	if err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		var viewer model.Viewer
@@ -514,12 +516,14 @@ func (s *Server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 		if page, err = readLaterIssuePage(ctx, tx, r, token, owner, viewer, filters); err != nil {
 			return err
 		}
-		return s.addListedIssueFields(ctx, tx, page.items, include)
+		if err := s.addListedIssueFields(ctx, tx, page.items, include); err != nil {
+			return err
+		}
+		return s.enrichIssueListV2(ctx, tx, page.items, taken)
 	}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.enrichIssueListV2(ctx, page.items, nil)
 	place := int(token.Place)
 	var next string
 	if end := place + len(page.items); end < page.total {

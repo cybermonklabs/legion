@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -140,10 +139,10 @@ func TestAContinuedRouteStatusListAnswersAsThePlainOneWhileTheListenerJudgesNoRo
 // TestARefOfAHiddenIssueReadsAsARefOfNothing holds ref= of an issue its reader may not read, by its
 // key or by a GitHub link, with key= beside it or without, to a ref= of no issue: the same answer,
 // an empty page of total 0, with and without continuation=true, from a listener that answers and
-// from one that is down. Each of the two asks the listener once under route_status and never
-// without it, so their time does not tell them apart. A number that links two issues, one by its
-// issue address and one by its pull request address, names the readable one alone, and a reader who
-// sees both projects reads each issue the ref= names.
+// from one that is down. Each of the two asks the listener once, so their time does not tell them
+// apart. A number that links two issues, one by its issue address and one by its pull request
+// address, names the readable one alone, and a reader who sees both projects reads each issue the
+// ref= names.
 func TestARefOfAHiddenIssueReadsAsARefOfNothing(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -193,10 +192,6 @@ func TestARefOfAHiddenIssueReadsAsARefOfNothing(t *testing.T) {
 		"&include=plan_facts", "&include=plan_facts&continuation=true",
 	} {
 		t.Run("limit=5"+form, func(t *testing.T) {
-			calls := int32(0)
-			if strings.Contains(form, "route_status=") {
-				calls = 1
-			}
 			for _, pair := range []struct{ hidden, missing string }{
 				{"ref=" + hidden, "ref=" + missing},
 				{"ref=" + hiddenLink, "ref=" + noLink},
@@ -212,8 +207,8 @@ func TestARefOfAHiddenIssueReadsAsARefOfNothing(t *testing.T) {
 					if len(page.Items) != 0 || page.Total == nil || *page.Total != 0 || got.Body.String() != want.Body.String() {
 						t.Errorf("%s, the listener down: %t, answers\n%s\nwant an empty page of total 0, as %s answers:\n%s", pair.hidden, down, got.Body, pair.missing, want.Body)
 					}
-					if lookups != calls || missed != calls {
-						t.Errorf("%s, the listener down: %t, asked the listener %d times and %s %d times, want %d each: a call more would tell the two apart by their time", pair.hidden, down, lookups, pair.missing, missed, calls)
+					if lookups != 1 || missed != 1 {
+						t.Errorf("%s, the listener down: %t, asked the listener %d times and %s %d times, want once each: a call more would tell the two apart by their time", pair.hidden, down, lookups, pair.missing, missed)
 					}
 				}
 			}

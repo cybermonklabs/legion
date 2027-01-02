@@ -714,7 +714,28 @@ func aroundKeyStatement(texts map[string]string, name string) []string {
 	}
 }
 
-func requireOneRead(t testing.TB, label string, statements []apitest.SpeedStatement, want []string, routeStatus bool, names ...string) {
+type agentsAsked int
+
+const (
+	withoutListener agentsAsked = iota
+	aboutNoAgent
+	aboutEveryAgent
+	aboutTheAgentsShown
+)
+
+func agentsAskedFor(page apitest.V2IssueListTestPage, routeStatus bool) agentsAsked {
+	switch {
+	case routeStatus:
+		return aboutEveryAgent
+	case slices.ContainsFunc(page.Items, func(item apitest.V2IssueListTestItem) bool {
+		return core.RouteAndClaimOf(&item.IssueSummary).NamesAgent()
+	}):
+		return aboutTheAgentsShown
+	}
+	return aboutNoAgent
+}
+
+func requireOneRead(t testing.TB, label string, statements []apitest.SpeedStatement, want []string, asked agentsAsked, names ...string) {
 	t.Helper()
 	begin := slices.IndexFunc(statements, func(s apitest.SpeedStatement) bool { return isBeginStatement(s.Sent) })
 	commit := slices.IndexFunc(statements, func(s apitest.SpeedStatement) bool { return isCommitStatement(s.Sent) })
@@ -732,11 +753,16 @@ func requireOneRead(t testing.TB, label string, statements []apitest.SpeedStatem
 			}
 		}
 	}
+	question := []string{"savepoint sp_1", access.RosterSessionsSQL, "release savepoint sp_1"}
 	first := append([]string{access.VisibleProjectsSQL}, names...)
-	if routeStatus {
-		first = append(first, access.RosterSessionsSQL)
+	if asked == aboutEveryAgent {
+		first = append(first, question...)
 	}
-	if want = slices.Concat(first, []string{transactionSettingsText}, want); !slices.Equal(between, want) {
+	want = slices.Concat(first, []string{transactionSettingsText}, want)
+	if asked == aboutTheAgentsShown {
+		want = append(want, question...)
+	}
+	if !slices.Equal(between, want) {
 		t.Errorf("%s: between its BEGIN and its COMMIT the first page sent\n%s\nwant\n%s", label, abbreviatedAll(between), abbreviatedAll(want))
 	}
 	for index, statement := range statements {
@@ -744,7 +770,7 @@ func requireOneRead(t testing.TB, label string, statements []apitest.SpeedStatem
 			t.Errorf("%s: statement %d, outside its transaction (%d to %d), reads the list: %s", label, index, begin, commit, abbreviatedStatement(statement.Sent))
 		}
 	}
-	if routeStatus {
+	if asked != withoutListener {
 		rosterAt := slices.IndexFunc(statements, func(s apitest.SpeedStatement) bool { return readsRouteRoster(s.Sent) })
 		if reads := countMatching(statements, readsRouteRoster); reads != 1 || rosterAt > begin {
 			t.Errorf("%s: read the roster %d times, the first at statement %d, want once before its BEGIN at %d", label, reads, rosterAt, begin)
@@ -774,9 +800,10 @@ func requireOneRead(t testing.TB, label string, statements []apitest.SpeedStatem
 // a row that reads advances= without own=true lists an issue that gets the priority from an issue
 // above it. Each row reads the list once (requireOneRead): between its BEGIN and its COMMIT it
 // reads the caller's access and the issues that ref= names, sends the key statement of its form,
-// under route_status the statement that keeps the kept keys, and the read by key, and no other, so
-// no statement is the page statement of the list without continuation=true, and under route_status
-// it reads the roster once, before its BEGIN. The key statement's plan reads each filter its form
+// under route_status the statement that keeps the kept keys, and the read by key, and asks once which
+// agents the caller sees: under route_status before it picks the issues, and else of the page's issues
+// where they show one. It sends no other, so no statement is the page statement of the list without
+// continuation=true, and it reads the roster once, before its BEGIN. The key statement's plan reads each filter its form
 // needs, priority= and advances= of the plain list from the stored membership and of the other sets
 // from each issue's parent chain, and nothing of a filter its form leaves out
 // (requireKeyStatementReads); a stored row's key statement that reads priority= hashes the side of
@@ -1036,7 +1063,7 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 			if r.query.Has("ref") {
 				names = []string{issuekit.ExternalLinkHoldersSQL}
 			}
-			requireOneRead(t, "continuation=true", answer.statements, inTransaction, routeStatus, names...)
+			requireOneRead(t, "continuation=true", answer.statements, inTransaction, agentsAskedFor(page, routeStatus), names...)
 			requireKeyStatementReads(t, r.name, readKeyStatementPlan(t, database, texts[r.name]))
 			if r.stored && r.query.Has("priority") {
 				sent := slices.IndexFunc(answer.statements, func(s apitest.SpeedStatement) bool { return s.Sent == texts[r.name] })
@@ -1276,10 +1303,11 @@ func TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements(t
 					}
 					name := keyStatementName(prefix, false, false, false, routeStatus)
 					inTransaction := aroundKeyStatement(texts, name)
-					if len(apitest.DecodeV2IssueListPage(t, opted.resp).Items) > 0 {
+					page := apitest.DecodeV2IssueListPage(t, opted.resp)
+					if len(page.Items) > 0 {
 						inTransaction = append(inTransaction, texts["key_paged"])
 					}
-					requireOneRead(t, label, opted.statements, inTransaction, routeStatus)
+					requireOneRead(t, label, opted.statements, inTransaction, agentsAskedFor(page, routeStatus))
 				})
 			}
 		}
@@ -1501,7 +1529,7 @@ func TestAFirstPageReadsItsKeysInOneSnapshotWithItsPage(t *testing.T) {
 			}
 		}
 		if inTransaction != nil {
-			requireOneRead(t, "continuation=true", answer.statements, inTransaction, false)
+			requireOneRead(t, "continuation=true", answer.statements, inTransaction, agentsAskedFor(page, false))
 		}
 	}
 
@@ -1578,7 +1606,7 @@ func TestAFirstPageReadsItsKeysInOneSnapshotWithItsPage(t *testing.T) {
 			t.Errorf("the first page called the listener %d times, want once", calls)
 		}
 		requireOneRead(t, "route_status=live", statements,
-			append(aroundKeyStatement(texts, "plain_routes_continued"), texts["route_status_continued"], byKeyText), true)
+			append(aroundKeyStatement(texts, "plain_routes_continued"), texts["route_status_continued"], byKeyText), aboutEveryAgent)
 		requireSnapshot(t, continuationAnswer{resp: resp, statements: statements}, want, nil, "", "")
 	})
 
@@ -2663,7 +2691,7 @@ func TestAContinuedFirstPageCommitsOnlyItsContinuationAsynchronously(t *testing.
 			if resp.Code != http.StatusOK || !hasNextLink(resp) {
 				t.Fatalf("the first page: status=%d next=%v body=%s, want 200 with rel=\"next\"", resp.Code, hasNextLink(resp), resp.Body.String())
 			}
-			requireOneRead(t, caller.name, statements, want, false)
+			requireOneRead(t, caller.name, statements, want, withoutListener)
 			if caller.callerWrite == "" {
 				return
 			}
@@ -2704,7 +2732,7 @@ func TestAContinuedFirstPageCommitsOnlyItsContinuationAsynchronously(t *testing.
 			t.Fatalf("the control's first page: status=%d next=%v body=%s, want 200 with rel=\"next\"", resp.Code, hasNextLink(resp), resp.Body.String())
 		}
 		failures := &collectedFailures{TB: t}
-		requireOneRead(failures, "the control", statements, want, false)
+		requireOneRead(failures, "the control", statements, want, withoutListener)
 		if !slices.ContainsFunc(failures.failures, func(failure string) bool { return strings.Contains(failure, "writes update agent_tokens") }) {
 			t.Errorf("requireOneRead passed a first page whose transaction wrote agent_tokens, or failed without naming the write: %q", failures.failures)
 		} else {

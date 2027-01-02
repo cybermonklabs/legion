@@ -299,41 +299,142 @@ func TestTheIssueListsReadPrioritiesByTheAccessOfTheirSnapshot(t *testing.T) {
 
 func TestTheIssueListsJudgeRoutesByTheAccessOfTheirSnapshot(t *testing.T) {
 	t.Parallel()
+	const keeper, planner = "ses_vault_keeper", "ses_open_planner"
 	roster := &apitest.FakeRoster{}
 	rig := newOneSnapshotRig(t, newFakeListenerServer(t, roster), accessRead)
-	roster.Set("ses_vault_keeper", "keeper")
-	apitest.SeedSession(t, rig.database, "ses_vault_keeper", "VAULT")
-	apitest.SeedExec(t, rig.database, "the keeper's route on each issue", `update issues set route = 'role:keeper'`)
-	for _, list := range []string{everyVisibleIssue + "?project=OPEN", "/api/v2/projects/OPEN/issues"} {
+	roster.Set(keeper, "keeper")
+	apitest.SeedSession(t, rig.database, keeper, "VAULT")
+	roster.Set(planner, "legion-vault-planner")
+	apitest.SeedSession(t, rig.database, planner, "OPEN")
+	openLists := []string{everyVisibleIssue + "?project=OPEN", "/api/v2/projects/OPEN/issues"}
+	for _, route := range []string{"role:keeper", "role:legion-vault-planner"} {
+		apitest.SeedExec(t, rig.database, "the route "+route+" on each issue", `update issues set route = $1`, route)
+		for _, list := range openLists {
+			for _, query := range []string{
+				"route_status=", "sort=created&route_status=", "key=OPEN-1&route_status=", "changed_after=0&route_status=",
+				"continuation=true&route_status=", "claim=takeable&route_status=",
+				"claim=takeable", "claim=takeable&key=OPEN-1", "claim=takeable&changed_after=0", "claim=takeable&continuation=true",
+			} {
+				t.Run(list+" "+query+" "+route, func(t *testing.T) {
+					states := []string{model.RouteLive, model.RouteNoHolder}
+					if !strings.HasSuffix(query, "route_status=") {
+						states = []string{""}
+					}
+					for _, state := range states {
+						target := apitest.WithQuery(list, query+state)
+						if state != model.RouteNoHolder {
+							control := apitest.DecodeV2IssueListPage(t, apitest.WantStatus(t, target, rig.bob(t, target, ""), http.StatusOK))
+							if len(control.Items) != 1 || control.Items[0].RouteHolder == nil {
+								t.Fatalf("GET %s lists %+v, want the issue with the session that holds its route", target, control.Items)
+							}
+						}
+						response := rig.bobWhileItCommits(t, target, "", theRequestsAccessRead, func() { testserver.MakeMessageProjectPrivate(t, rig.deps) })
+						page := apitest.DecodeV2IssueListPage(t, apitest.WantStatus(t, target, response, http.StatusOK))
+						if state == model.RouteLive {
+							if len(page.Items) != 0 {
+								t.Errorf("GET %s lists %v, want no issue: its reader sees no holder in the snapshot of the rows", target, pageKeys(page))
+							}
+							continue
+						}
+						if len(page.Items) != 1 || page.Items[0].RouteHolder != nil || page.Items[0].RouteStatus == nil || *page.Items[0].RouteStatus != model.RouteNoHolder {
+							t.Errorf("GET %s answers %s, want the issue with no holder, as its reader sees it in the snapshot of the rows", target, response.Body.String())
+						}
+					}
+				})
+			}
+		}
+	}
+
+	apitest.CreateListedIssues(t, rig.writer, "DEEP", 1)
+	apitest.CreateIssue(t, rig.writer, map[string]any{"project": "OPEN", "title": "A second open issue", "force": true}, "alice")
+	apitest.SeedExec(t, rig.database, "the keeper's route and claim on each open issue", `update issues
+		set route = 'role:keeper', claimed_by = jsonb_build_object('kind', 'session', 'id', $1::text), claimed_at = now() where project_key = 'OPEN'`, keeper)
+	apitest.SeedExec(t, rig.database, "the reader's pins", `insert into user_issue_state (login, issue_key, pinned)
+		select $1, key, true from issues where project_key = 'OPEN' on conflict (login, issue_key) do update set pinned = true`, model.CanonicalLogin(bobsEmail))
+	holders := func(t *testing.T, target string, response *httptest.ResponseRecorder) []string {
+		t.Helper()
+		page := apitest.DecodeV2IssueListPage(t, apitest.WantStatus(t, target, response, http.StatusOK))
+		if len(page.Items) == 0 {
+			t.Fatalf("GET %s lists no issue", target)
+		}
+		var named []string
+		for _, item := range page.Items {
+			route, claim := "nobody", "no state"
+			if item.RouteHolder != nil {
+				route = *item.RouteHolder
+			}
+			if item.ClaimLiveness != nil && item.ClaimLiveness.HolderState != nil {
+				claim = *item.ClaimLiveness.HolderState
+			}
+			named = append(named, "route "+route+", claim "+claim)
+		}
+		return slices.Compact(named)
+	}
+	const laterPage = "continuation=true&limit=1"
+	shown, hidden := []string{"route " + keeper + ", claim live"}, []string{"route nobody, claim " + model.ClaimHolderUnknown}
+	for _, list := range openLists {
 		for _, query := range []string{
-			"route_status=", "sort=created&route_status=", "key=OPEN-1&route_status=", "changed_after=0&route_status=",
-			"continuation=true&route_status=", "claim=takeable&route_status=",
-			"claim=takeable", "claim=takeable&key=OPEN-1", "claim=takeable&changed_after=0", "claim=takeable&continuation=true",
+			"", "sort=created", "offset=0&limit=200", "include=steps,plan_facts", "pinned=true", "key=OPEN-1", "ref=OPEN-1",
+			"check_in=" + checkedSession, "changed_after=0", "continuation=true", laterPage,
 		} {
-			t.Run(list+" "+query, func(t *testing.T) {
-				states := []string{model.RouteLive, model.RouteNoHolder}
-				if !strings.HasSuffix(query, "route_status=") {
-					states = []string{""}
+			if list != openLists[0] && strings.HasPrefix(query, "ref=") {
+				continue
+			}
+			t.Run(list+" holders "+query, func(t *testing.T) {
+				for _, commit := range []struct {
+					when  string
+					after int32
+					want  []string
+				}{
+					{"before the snapshot", theRequestsAccessRead, hidden},
+					{"after the snapshot's read of access", theSnapshotsAccessRead, shown},
+				} {
+					testserver.MakeProjectPrivate(t, rig.database, rig.deps, "DEEP")
+					target := apitest.WithQuery(list, query)
+					if query == laterPage {
+						target, _ = apitest.NextTargetOf(t, rig.bob(t, target, ""))
+					}
+					if got := holders(t, target, rig.bob(t, target, "")); !slices.Equal(got, shown) {
+						t.Fatalf("GET %s shows %q, want %q", target, got, shown)
+					}
+					response := rig.bobWhileItCommits(t, target, "", commit.after, func() {
+						apitest.SeedExec(t, rig.database, "the keeper works in DEEP", `insert into session_projects (session_id, project_key) values ($1, 'DEEP')`, keeper)
+					})
+					apitest.SeedExec(t, rig.database, "the keeper no longer works in DEEP", `delete from session_projects where session_id = $1 and project_key = 'DEEP'`, keeper)
+					if got := holders(t, target, response); !slices.Equal(got, commit.want) {
+						t.Errorf("GET %s, the keeper placed in DEEP %s, shows %q, want %q", target, commit.when, got, commit.want)
+					}
 				}
-				for _, state := range states {
-					target := apitest.WithQuery(list, query+state)
-					if state != model.RouteNoHolder {
-						control := apitest.DecodeV2IssueListPage(t, apitest.WantStatus(t, target, rig.bob(t, target, ""), http.StatusOK))
-						if len(control.Items) != 1 || control.Items[0].RouteHolder == nil {
-							t.Fatalf("GET %s lists %+v, want the issue with the session that holds its route", target, control.Items)
-						}
-					}
-					response := rig.bobWhileItCommits(t, target, "", theRequestsAccessRead, func() { testserver.MakeMessageProjectPrivate(t, rig.deps) })
-					page := apitest.DecodeV2IssueListPage(t, apitest.WantStatus(t, target, response, http.StatusOK))
-					if state == model.RouteLive {
-						if len(page.Items) != 0 {
-							t.Errorf("GET %s lists %v, want no issue: its reader sees no holder in the snapshot of the rows", target, pageKeys(page))
-						}
-						continue
-					}
-					if len(page.Items) != 1 || page.Items[0].RouteHolder != nil || page.Items[0].RouteStatus == nil || *page.Items[0].RouteStatus != model.RouteNoHolder {
-						t.Errorf("GET %s answers %s, want the issue with no holder, as its reader sees it in the snapshot of the rows", target, response.Body.String())
-					}
+			})
+		}
+	}
+}
+
+func TestTheIssueListsPickTakeableClaimsByTheAccessOfTheirSnapshot(t *testing.T) {
+	t.Parallel()
+	const agent = "ses_named_by_the_reader"
+	roster := &apitest.FakeRoster{}
+	rig := newOneSnapshotRig(t, newFakeListenerServer(t, roster), accessRead)
+	roster.Set(agent, "named")
+	apitest.SeedSession(t, rig.database, agent, "OPEN")
+	apitest.SeedExec(t, rig.database, "only the reader's token names the agent", `update agent_sessions set person = $2 where id = $1`, agent, model.CanonicalLogin(bobsEmail))
+	apitest.SeedExec(t, rig.database, "the agent claims each open issue", `update issues
+		set claimed_by = jsonb_build_object('kind', 'session', 'id', $1::text), claimed_at = now() where project_key = 'OPEN'`, agent)
+	testserver.SeedMember(t, rig.database, rig.deps, bobsEmail, "full", "OPEN")
+	member := func(kind string) {
+		apitest.SeedExec(t, rig.database, "make the reader a member of the kind "+kind, `update people set member_kind = $1 where email = $2`, kind, bobsEmail)
+	}
+	for _, list := range []string{everyVisibleIssue + "?project=OPEN", "/api/v2/projects/OPEN/issues"} {
+		for _, query := range []string{"", "sort=created&", "key=OPEN-1&", "changed_after=0&", "continuation=true&"} {
+			target := apitest.WithQuery(list, query+"claim=takeable")
+			t.Run(target, func(t *testing.T) {
+				if got := pageKeys(apitest.DecodeV2IssueListPage(t, apitest.WantStatus(t, target, rig.bob(t, target, ""), http.StatusOK))); len(got) != 0 {
+					t.Fatalf("GET %s lists %v to a full member, want nothing: a live agent holds each claim", target, got)
+				}
+				response := rig.bobWhileItCommits(t, target, "", theRequestsAccessRead, func() { member("restricted") })
+				member("full")
+				if got := pageKeys(apitest.DecodeV2IssueListPage(t, apitest.WantStatus(t, target, response, http.StatusOK))); !slices.Equal(got, rig.open) {
+					t.Errorf("GET %s lists %v, want %v, whose claims a limited member can take in the snapshot of the rows: %s", target, got, rig.open, response.Body.String())
 				}
 			})
 		}

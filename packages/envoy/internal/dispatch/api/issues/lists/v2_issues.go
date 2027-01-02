@@ -156,7 +156,7 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
 	"{tasks, children}, tasks and children each null when it has none. To its reader a row's parent is null where "+
 	"the reader may not see it, so the row reads as a root; its route reads no_holder where the reader may not see "+
-	"the session that it reaches, which route_status= reads alike; of such a session that holds its claim, last_seen "+
+	"the session that it reaches or the project of its role, which route_status= reads alike; of such a session that holds its claim, last_seen "+
 	"is null, holder_state is gone and takeable_at is now if the claim can be taken now, and else holder_state is "+
 	"unknown; blocked_by and needs list only the blockers the reader may "+
 	"see; progress counts only the children it may see; resolved_priority is the priority the row resolves to "+
@@ -354,15 +354,13 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	routeStatus := filters.RouteStatus
 	takeable := filters.Claim == "takeable"
 	unclaimed := filters.Claim == "unclaimed"
-	var claimRoster *core.RouteRoster
-	var blockingClaimHolders []string
+	var taken *listingRoster
 	if takeable {
 		roster, ok := s.boardClaimRoster(w, r)
 		if !ok {
 			return
 		}
-		claimRoster = &roster
-		blockingClaimHolders = roster.BlockingClaimHolders(time.Now())
+		taken = &listingRoster{roster: roster}
 	}
 	var unreadLogin *string
 	if filters.Unread {
@@ -411,7 +409,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 			priorities, unsetPriority = []int16{}, false
 		}
 	}
-	common := append(shared(), q, filters.OpenAsks, unreadLogin, filters.Roots, blockingClaimHolders, unclaimed)
+	common := append(shared(), q, filters.OpenAsks, unreadLogin, filters.Roots, []string(nil), unclaimed)
 	namesAdvances := len(advances) > 0 || noAdvances || anyAdvances
 	namesPriority := len(priorities) > 0 || unsetPriority
 	boardIndex := board && !filters.OpenAsks && !order.ofColumns()
@@ -422,13 +420,17 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		filters: filterSet, order: order, common: common,
 		anchor: anchor, keys: keySet, ref: ref, checkIn: filters.CheckIn, projects: projects, statuses: statuses,
 		moved: filters.Moved, pinned: filters.Pinned, login: login,
-		routeStatus: routeStatus, page: page,
-		known: claimRoster, include: include,
+		routeStatus: routeStatus, takeable: takeable, page: page,
+		taken: taken, include: include,
 	}
-	switch {
-	case filterSet.ChangedAfter:
+	if filterSet.ChangedAfter {
 		s.answerChangedAfterIssueListV2(w, r, read, *filters.ChangedAfter)
 		return
+	}
+	if read.taken == nil {
+		read.taken = s.takeListingRoster(r.Context(), routeStatus)
+	}
+	switch {
 	case filters.Continuation:
 		read.continued = v2IssueListTextKey{filters: filterSet, order: order, pinned: filters.Pinned, routes: routeStatus != "", continued: true}
 		if filterSet.hasFilter() {
@@ -455,24 +457,12 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 			stored: stored, drops: drops, counted: counted, everyProject: order.ofColumns() && !filters.Pinned && len(projects) == 0,
 		},
 		common: common, projects: projects, statuses: statuses,
-		login: login, moved: filters.Moved, routeStatus: routeStatus, page: page,
-		listed: claimRoster, include: include,
+		login: login, moved: filters.Moved, routeStatus: routeStatus, takeable: takeable, page: page,
+		taken: read.taken, include: include,
 	}
 	if plain.texts.board {
-		plain.board = []any{filters.Roots, blockingClaimHolders, unclaimed, unreadLogin, q}
+		plain.board = []any{filters.Roots, []string(nil), unclaimed, unreadLogin, q}
 	}
-	if !filters.Pinned && routeStatus != "" {
-		var roster core.RouteRoster
-		var rosterErr error
-		if claimRoster != nil {
-			roster = *claimRoster
-		} else {
-			roster, rosterErr = s.wholeListingRoster(r.Context(), routeStatus)
-		}
-		plain.fetched, plain.fetchErr = &roster, rosterErr
-		if ListingRosterJudges(roster, rosterErr, routeStatus) {
-			plain.texts.routed, plain.listed = true, &roster
-		}
-	}
+	plain.texts.routed = !filters.Pinned && routeStatus != "" && ListingRosterJudges(read.taken.roster, read.taken.err, routeStatus)
 	s.answerPlainIssueListV2(w, r, plain)
 }
