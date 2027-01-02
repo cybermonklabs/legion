@@ -1,0 +1,38 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "issues": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "line": {
+      "$ref": "#/components/schemas/StuckLine"
+    },
+    "number": {
+      "type": "integer"
+    },
+    "repo": {
+      "type": "string"
+    },
+    "title": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "url": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repo",
+    "number",
+    "title",
+    "url",
+    "issues",
+    "line"
+  ],
+  "type": "object"
+}

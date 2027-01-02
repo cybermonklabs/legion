@@ -1,0 +1,55 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "items": {
+      "items": {
+        "$ref": "#/components/schemas/IssueRow"
+      },
+      "type": "array"
+    },
+    "limit": {
+      "type": "integer"
+    },
+    "offset": {
+      "type": "integer"
+    },
+    "stuck": {
+      "$ref": "#/components/schemas/StuckPage"
+    },
+    "telemetry": {
+      "$ref": "#/components/schemas/Telemetry"
+    },
+    "timeline": {
+      "$ref": "#/components/schemas/TimelinePage"
+    },
+    "total": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "total_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "window": {
+      "$ref": "#/components/schemas/Window"
+    }
+  },
+  "required": [
+    "items",
+    "total",
+    "total_unknown",
+    "limit",
+    "offset",
+    "window",
+    "telemetry"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "issues": {
+      "type": "string"
+    },
+    "pulls": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "issues",
+    "pulls"
+  ],
+  "type": "object"
+}

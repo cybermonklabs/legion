@@ -52,6 +52,16 @@ func miscTourSteps() []TourStep {
 	}
 	return []TourStep{
 		{
+			Method: http.MethodGet, Pattern: "/activity", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				from, to := window()
+				return TourRequest{Query: url.Values{
+					"project": {tour.ProjectOf(t, tour.Issue(t))}, "by": {"issue"}, "state": {"stuck"},
+					"from": {from}, "to": {to}, "limit": {"5"},
+				}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/agents", Status: http.StatusOK,
 			Setup: asAlice(url.Values{"limit": {"5"}}),
 		},

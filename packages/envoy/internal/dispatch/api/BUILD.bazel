@@ -53,6 +53,8 @@ go_library(
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/acpview",
+        "//packages/envoy/internal/dispatch/activity",
+        "//packages/envoy/internal/dispatch/activitystuck",
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api/access",
         "//packages/envoy/internal/dispatch/api/allroutes",

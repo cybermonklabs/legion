@@ -1,0 +1,60 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "basis": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "kind": {
+      "enum": [
+        "session",
+        "person",
+        "merge_queue",
+        "none"
+      ],
+      "type": "string"
+    },
+    "label": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "login": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "session": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "url": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "kind",
+    "label",
+    "session",
+    "login",
+    "url",
+    "basis",
+    "reason"
+  ],
+  "type": "object"
+}

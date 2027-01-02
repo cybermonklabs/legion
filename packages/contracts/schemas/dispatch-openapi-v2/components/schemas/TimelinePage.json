@@ -1,0 +1,17 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "bucket_ms": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "buckets": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "bucket_ms",
+    "buckets"
+  ],
+  "type": "object"
+}
