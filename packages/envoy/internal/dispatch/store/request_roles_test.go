@@ -49,6 +49,7 @@ func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 		{"public.dispatch_conversation_first(text,uuid)", true},
 		{"public.dispatch_session_of_another(text,text)", true},
 		{"public.dispatch_session_hidden(text,jsonb)", true},
+		{"public.dispatch_person_visible(text,jsonb)", true},
 		{"public.embedding_windows_enqueue(text,text,jsonb)", true},
 		{"public.embedding_windows_dequeue(text,text,text[])", true},
 		{"public.search_upkeep_touch_slots(integer[])", true},

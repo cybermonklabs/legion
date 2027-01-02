@@ -104,7 +104,7 @@ func (s *Server) ReadGraphPrefixes(ctx context.Context, node model.GraphNode, tr
 	}
 	left := PlacementWorkMax
 	if strings.Contains(node.Text, "\n") {
-		outermost, err := refs.OutermostContainers(ctx, s.Deps.Store.Pool, []refs.DocumentBlock{block})
+		outermost, err := refs.OutermostContainers(ctx, s.StoreOf(ctx).Pool, []refs.DocumentBlock{block})
 		if err != nil {
 			return GraphPrefixes{}, err
 		}
@@ -115,7 +115,7 @@ func (s *Server) ReadGraphPrefixes(ctx context.Context, node model.GraphNode, tr
 	if pin == nil || !strings.Contains(pin.Text, "\n") {
 		return prefixes, nil
 	}
-	outer, held, stated, err := refs.OutermostContainerAt(ctx, s.Deps.Store.Pool, block, pin.Version)
+	outer, held, stated, err := refs.OutermostContainerAt(ctx, s.StoreOf(ctx).Pool, block, pin.Version)
 	if err != nil {
 		return GraphPrefixes{}, err
 	}
@@ -129,7 +129,7 @@ func (s *Server) ReadGraphPrefixes(ctx context.Context, node model.GraphNode, tr
 }
 
 func (s *Server) BlockReferenceNode(ctx context.Context, who model.Actor, query refs.Query, ref text.Ref) (model.GraphNode, error) {
-	pool := s.Deps.Store.Pool
+	pool := s.StoreOf(ctx).Pool
 	documentKey, _, _ := strings.Cut(query.ID, "#")
 	document, found, err := DocumentAtAddress(ctx, pool, who, documentKey)
 	if err != nil {
@@ -183,7 +183,7 @@ func (s *Server) versionTextBlockNode(ctx context.Context, who model.Actor, docu
 	if ref.Pin > math.MaxInt32 {
 		return model.GraphNode{}, refusal
 	}
-	pool := s.Deps.Store.Pool
+	pool := s.StoreOf(ctx).Pool
 	hidden, err := hidesBlock(ctx, pool, who, nodeID)
 	if err != nil {
 		return model.GraphNode{}, err
@@ -218,7 +218,7 @@ func (s *Server) versionTextBlockNode(ctx context.Context, who model.Actor, docu
 }
 
 func (s *Server) blockWithText(ctx context.Context, who model.Actor, address string) (model.GraphNode, bool, error) {
-	pool := s.Deps.Store.Pool
+	pool := s.StoreOf(ctx).Pool
 	node, found, owed, err := documentBlockNode(ctx, pool, who, "", address)
 	if err != nil || !found || node.Parent == nil {
 		return model.GraphNode{}, false, err
@@ -241,7 +241,7 @@ func (s *Server) blockWithText(ctx context.Context, who model.Actor, address str
 }
 
 func (s *Server) owedBlockText(ctx context.Context, artifactID string, version int, blockID string) (string, bool, error) {
-	return s.OwedVersionTexts.BlockText(ctx, s.Deps.Store.Pool, artifactID, version, blockID)
+	return s.OwedVersionTexts.BlockText(ctx, s.StoreOf(ctx).Pool, artifactID, version, blockID)
 }
 
 func hidesBlock(ctx context.Context, q store.Queryer, who model.Actor, nodeID string) (hidden bool, err error) {
@@ -297,7 +297,7 @@ func PinnedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, docu
 }
 
 func (s *Server) movedBlockNode(ctx context.Context, who model.Actor, address string, ref text.Ref, document model.GraphNode) (model.GraphNode, error) {
-	pool := s.Deps.Store.Pool
+	pool := s.StoreOf(ctx).Pool
 	noBlock := core.Errorf(apicode.NotFound, "no block %q in %s", ref.Block, document.Ref)
 	reached, moved, err := graphstore.MovedTo(ctx, pool, address)
 	if err != nil {

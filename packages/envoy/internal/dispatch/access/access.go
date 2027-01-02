@@ -320,20 +320,12 @@ func WorkflowWriterClause(actorExpr, viewerParam string) string {
 
 // PersonClause passes a person, by login, to an open viewer; to any other viewer, when it is the
 // viewer's own person or a person of a project the viewer sees: one that the rule lets see it.
-// The projects are read from the viewer's own list, each by its key, so the clause probes the
-// projects primary key once per project the viewer sees rather than reading every project. The
-// person's member kind is read under an alias of its own (person_kind), so a loginExpr that names
-// a column of the statement's own `people` row (people.email) is that row's and never the
-// subquery's.
+// dispatch_person_visible answers the last part as the tables' owner, since it reads the person's
+// kind of membership, which a request reads of its own person alone.
 func PersonClause(loginExpr, viewerParam string) string {
 	return clause("PersonClause", fmt.Sprintf(`(%[2]s or %[3]s or (%[1]s) = %[4]s::jsonb->>'person'
-		or exists (
-			select 1 from jsonb_array_elements_text(%[4]s::jsonb->'sees') as sees (key)
-			join projects seen on seen.key = sees.key
-			where %[5]s
-			offset 0))`,
-		loginExpr, ViewerFlag(viewerParam, "all"), ViewerFlag(viewerParam, "open"), viewerParam,
-		accessrule.PersonSeesProjectSQL("("+loginExpr+")", "(select person_kind.member_kind from people person_kind where person_kind.email = ("+loginExpr+"))", "seen")))
+		or public.dispatch_person_visible((%[1]s), %[4]s::jsonb))`,
+		loginExpr, ViewerFlag(viewerParam, "all"), ViewerFlag(viewerParam, "open"), viewerParam))
 }
 
 // SessionClause passes a session, by id, when it is the viewer's own, and every session to an open

@@ -11,8 +11,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/reference-row-count", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightFiltered,
-		Read:  core.ReadNoHistory,
+		Sight: routing.SightFiltered, OnRequestPool: true,
+		Read: core.ReadNoHistory,
 		Description: "How many rows an issue's Referenced by list holds on one surface of the dashboard, {count}: the rows the " +
 			"pages of GET /api/v2/reference-rows hold joined, read with the same to, surface, kind and node_kind, which mean what " +
 			"they mean there and are refused as they are there (400 INVALID_REFERENCE for a target that is no issue, 400 " +

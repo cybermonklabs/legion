@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package access
 
 import (
@@ -43,6 +45,7 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		"ProjectClause over a hidden key":                         ProjectClause("'OTHER'", "$1"),
 		"PersonClause over a missing login":                       PersonClause("null::text", "$1"),
 		"PersonClause over a stranger":                            PersonClause("'stranger@example.com'", "$1"),
+		"PersonClause over a person of a project they may see":    PersonClause("'carol@example.com'", "$1"),
 		"SessionClause over a missing session":                    SessionClause("null::text", "$1"),
 		"SessionClause over another session":                      SessionClause("'session-of-nobody'", "$1"),
 		"SessionContentClause over a missing session":             SessionContentClause("null::text", "$1"),
@@ -120,6 +123,7 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		(select 'interaction' as kind, null::text as project_key, null::text[] as parties, null::jsonb as made_by) question_row`
 	readAsOwner := []string{"HiddenSessionClause", "UnfoundSessionClause"}
 	requests := storetest.Request(t, database)
+	storetest.HideFromRequests(t, database, "people", "true")
 	for viewerName, viewer := range viewers {
 		reader, err := ArgumentViewer([]byte(viewer))
 		if err != nil {

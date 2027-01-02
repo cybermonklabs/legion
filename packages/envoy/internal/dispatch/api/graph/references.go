@@ -342,7 +342,7 @@ func (s *Server) readSourceQuestionMap(ctx context.Context, caller model.Actor, 
 		scope.Document = parsed.String()
 		s.QuestionMapHooks.RunBeforeDocument()
 		var viewer model.Viewer
-		mapMeta, viewer, err = refs.QuestionMapSeen(ctx, s.Deps.Store.Pool, caller, scope.Document, s.QuestionBlocksCache)
+		mapMeta, viewer, err = refs.QuestionMapSeen(ctx, s.StoreOf(ctx).Pool, caller, scope.Document, s.QuestionBlocksCache)
 		if err != nil {
 			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 		}
@@ -358,7 +358,7 @@ func (s *Server) readSourceQuestionMap(ctx context.Context, caller model.Actor, 
 	} else if !refs.QueueScopeOf(first, who, kind, id, &scope) && scope.Document == "" {
 		return scope, refs.QuestionMapMeta{}, nil
 	}
-	snapshot, err := s.Deps.Store.Pool.ReadSnapshot(ctx, first)
+	snapshot, err := s.StoreOf(ctx).Pool.ReadSnapshot(ctx, first)
 	if err != nil {
 		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 	}

@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "The caller's own definitions (POST /definitions), the newest first: {items, total}, no other person's. items holds the newest limit of them (0 to 200, default 50), and total counts all that the caller has: limit=0 answers that count alone. It needs the person scope.",
+    "description": "The caller's own definitions (POST /definitions), the newest first: {items, total}, no other person's. items holds the newest limit of them (0 to 200, default 50), and total counts all that the caller has: limit=0 answers that count alone. It needs the person scope. A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read, unless an earlier check refuses them.",
     "operationId": "getApiV2Definitions",
     "parameters": [
       {
@@ -134,6 +134,7 @@
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
       "REQUEST_TIMEOUT": 503,
+      "RESTRICTED_MEMBER": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "TOKEN_EXPIRED": 401,
