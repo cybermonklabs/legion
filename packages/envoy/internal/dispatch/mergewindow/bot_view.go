@@ -38,12 +38,6 @@ type BotTake struct {
 	ResultsUnread bool
 }
 
-// Declines is whether t, read as the bot's answer, says that the bot does not take the pull
-// request: it neither takes it nor lets it hold while its checks run, and waits on no read.
-func (t BotTake) Declines() bool {
-	return !t.Take && !t.Running && t.Unread == ""
-}
-
 // BotRefusal is a refusal of the merge bot that rests on a pull request's own facts alone, which
 // no read of another fact can lift. The bot leaves a pull request it refuses out with the refusal
 // as its reason (mergebot.Ready), and while the bot decides, the window tries no outcome in which

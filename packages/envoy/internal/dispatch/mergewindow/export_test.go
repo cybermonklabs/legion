@@ -48,6 +48,15 @@ func ReplayedPullRequests(s Snapshot, a Answers) int {
 	return w.replayed
 }
 
+// FactReads is how many times one pass read the replay facts of a pull request
+// (window.factReads), in the fact lists of the replays and in the probe that finds the heads whose
+// facts can change nothing (barrenHeads).
+func FactReads(s Snapshot, a Answers) int {
+	w := newWindow(s)
+	w.evaluate(a)
+	return w.factReads
+}
+
 // ConfirmedHoldersForTest returns the holders proved beside unread facts in the judgment.
 func ConfirmedHoldersForTest(v PullRequestVerdict) []Holder {
 	return slices.Clone(v.confirmed)

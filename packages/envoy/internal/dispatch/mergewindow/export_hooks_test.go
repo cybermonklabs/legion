@@ -10,12 +10,3 @@ func EvaluateJudged(s Snapshot, a Answers) Evaluation {
 	w.judgedOnly = true
 	return w.evaluate(a)
 }
-
-// FactReads is how many times one pass read the replay facts of a pull request
-// (windowHooks.factReads), in the fact lists of the replays and in the probe that finds the heads
-// whose facts can change nothing (barrenHeads).
-func FactReads(s Snapshot, a Answers) int {
-	w := newWindow(s)
-	w.evaluate(a)
-	return w.factReads
-}
