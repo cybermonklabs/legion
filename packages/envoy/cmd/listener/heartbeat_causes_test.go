@@ -903,8 +903,8 @@ func TestAHeartbeatPastTheTrustKeepsTheTimeOfItsEntryWrite(t *testing.T) {
 
 func TestARegistrationIsNotRememberedWhileTheSideIsNotKnown(t *testing.T) {
 	t.Parallel()
-	c, session := newCauseCase(t, causeRigConfig{}), newCauseSession(t, "side_not_known", "notifications.team.moves")
-	records := followMoves(t, c.a.sessionConsumerRig)
+	c, records := newMovesCase(t)
+	session := newCauseSession(t, "side_not_known", "notifications.team.moves")
 	c.register(t, session, "the first registration", wantFullPath)
 	awaitPulled(t, c.a.consumers, []string{session.id})
 	c.register(t, session, "the heartbeat after it", wantUnchangedPath)

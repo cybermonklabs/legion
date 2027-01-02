@@ -55,6 +55,7 @@ var hiddenTargets = []string{hiddenRunning, hiddenRunningAgent, hiddenUnresponsi
 
 type hiddenTargetRig struct {
 	*privateRig
+	moves             *moveRecords
 	agents            *legionagents.Store
 	outsider, insider string
 	offset            atomic.Int64
@@ -65,8 +66,9 @@ type hiddenTargetRig struct {
 
 func newHiddenTargetRig(t *testing.T) *hiddenTargetRig {
 	t.Helper()
-	h := &hiddenTargetRig{}
-	rig := newPrivateRigWith(t, privateRigOptions{logs: &h.ruleLogs, now: func() time.Time { return time.Now().Add(time.Duration(h.offset.Load())) }})
+	relay := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	h := &hiddenTargetRig{moves: followMoves(t, relay.sessionConsumerRig)}
+	rig := newPrivateRigWith(t, privateRigOptions{relay: relay, logs: &h.ruleLogs, now: func() time.Time { return time.Now().Add(time.Duration(h.offset.Load())) }})
 	h.privateRig = rig
 	agent := func(sessionID, project, issue string) legionagents.Entry {
 		entry := legionAgentEntry(sessionID, issue, "architect")
@@ -264,9 +266,7 @@ func TestAHiddenTargetIsAnsweredAsAMissingOne(t *testing.T) {
 		}}, false, statuses{send: 404, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
 		{"the log without an answer", []fault{func(t *testing.T, h *hiddenTargetRig) { h.losesTheLog(t) }}, false,
 			statuses{send: 503, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
-		{"the records of moves without an answer", []fault{func(t *testing.T, h *hiddenTargetRig) {
-			followMoves(t, h.sessionConsumerRig).reads.fail.Store(true)
-		}}, false, statuses{send: 503, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
+		{"the records of moves without an answer", []fault{func(_ *testing.T, h *hiddenTargetRig) { h.moves.reads.fail.Store(true) }}, false, statuses{send: 503, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
 		{"no list of private projects", []fault{noList}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 503, successors: 503, interests: 503, child: 503}},
 		{"no list and the agent registry not open", []fault{noList, registryNotOpen}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 503, successors: 503, interests: 503, child: 503}},
 		{"no list and the session bucket without an answer", []fault{noList, sessionsUnanswered}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 503, successors: 503, interests: 503, child: 503}},
