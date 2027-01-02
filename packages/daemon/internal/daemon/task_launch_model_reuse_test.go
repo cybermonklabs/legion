@@ -35,6 +35,8 @@ import (
 func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 	t.Parallel()
 	const firstModel, changedModel = "old-provider/old-model", "new-provider/new-model"
+	const noProvider, otherProvider = "old-model", "new-provider/old-model"
+	models := []string{firstModel, changedModel, noProvider, otherProvider}
 	const repo = "acme/widgets"
 	for _, tc := range []struct {
 		name, model                                          string
@@ -42,7 +44,9 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 		missingWorkspace, differentWorkspace                 bool
 	}{
 		{name: "compatible worker keeps its process", model: firstModel, reuse: true},
+		{name: "the same model without its provider keeps the process", model: noProvider, reuse: true},
 		{name: "different model needs a fresh process", model: changedModel},
+		{name: "a model of the same name at another provider needs a fresh process", model: otherProvider},
 		{name: "old process ends while confirmation is held", model: changedModel, endsWhileConfirming: true},
 		{name: "an already confirmed launch keeps its binding", model: changedModel, confirmed: true, reuse: true},
 		{name: "lost confirmation leaves the old process running", model: changedModel, transportLost: true},
@@ -55,7 +59,7 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 			r := newIssueRig(t)
 			r.sup.store, r.sup.deps.Store = st, st
 			r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
-			r.sup.deps.Specs = reuseModelSpecs{specs{models: []string{firstModel, changedModel}}}
+			r.sup.deps.Specs = reuseModelSpecs{specs{models: models}}
 			type replacementNotice struct {
 				worker     claim.Token
 				session    string
@@ -128,7 +132,7 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 				definition.Workspace = &workspace
 				placement.Workspace, placement.PlaceKey = workspace, custodyTestIssue+"/"+task
 			}
-			resolved, err := (specs{models: []string{firstModel, changedModel}}).resolveTaskRole(ctx, held, taskLaunchSpec{Definition: definition}, *held.WorkingRepository, "")
+			resolved, err := (specs{models: models}).resolveTaskRole(ctx, held, taskLaunchSpec{Definition: definition}, *held.WorkingRepository, "")
 			if err != nil || resolved.def.Model != tc.model {
 				t.Fatalf("new task resolves to model %q, want %q: %v", resolved.def.Model, tc.model, err)
 			}
@@ -265,10 +269,10 @@ func (searchesThatProveAbsence) TaskProcessMissProvesAbsence() bool { return tru
 
 // TestATaskThatNeedsAnotherSessionDoesNotStartInTheSessionAnEndKept gives an agent's next task another model or role
 // after an end that kept the worker's session. The task starts in a fresh session. A launch that did not finish is
-// searched for its process first.
+// searched for its process first. A task that names the model of the session without its provider resumes the session.
 func TestATaskThatNeedsAnotherSessionDoesNotStartInTheSessionAnEndKept(t *testing.T) {
 	t.Parallel()
-	const firstModel, changedModel = "old-provider/old-model", "new-provider/new-model"
+	const firstModel, changedModel, noProvider = "old-provider/old-model", "new-provider/new-model", "old-model"
 	const repo, agent, task = "acme/widgets", "same-worker", "build"
 	planRoles := func(context.Context, ghrepo.Repository, string) ([]stepplan.PlanRole, error) {
 		return []stepplan.PlanRole{{Name: "builder", Type: stepplan.TypeImplementation, Model: firstModel},
@@ -280,7 +284,9 @@ func TestATaskThatNeedsAnotherSessionDoesNotStartInTheSessionAnEndKept(t *testin
 		how                 string
 		firstRole, nextRole claim.Role
 		nextModel           string
+		resumes             bool
 	}{
+		{name: "the same model without its provider, after the end of an idle release or a move", how: end, firstRole: claim.RoleImplementer, nextRole: claim.RoleImplementer, nextModel: noProvider, resumes: true},
 		{name: "another model, after a stop on request", how: stop, firstRole: claim.RoleImplementer, nextRole: claim.RoleImplementer, nextModel: changedModel},
 		{name: "another model, after the end of an idle release or a move", how: end, firstRole: claim.RoleImplementer, nextRole: claim.RoleImplementer, nextModel: changedModel},
 		{name: "another role of the same agent, after a stop on request", how: stop, firstRole: "builder", nextRole: "checker", nextModel: firstModel},
@@ -294,7 +300,7 @@ func TestATaskThatNeedsAnotherSessionDoesNotStartInTheSessionAnEndKept(t *testin
 			r := newIssueRig(t)
 			r.sup.store, r.sup.deps.Store = st, st
 			r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
-			r.sup.deps.Specs = reuseModelSpecs{specs{models: []string{firstModel, changedModel}, repositoryRoles: planRoles}}
+			r.sup.deps.Specs = reuseModelSpecs{specs{models: []string{firstModel, changedModel, noProvider}, repositoryRoles: planRoles}}
 			searches := &launchSearches{Runtime: r.rt}
 			r.sup.deps.Runtime = searchesThatProveAbsence{searches}
 			_, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
@@ -405,6 +411,14 @@ func TestATaskThatNeedsAnotherSessionDoesNotStartInTheSessionAnEndKept(t *testin
 					now.Session != kept.Session || now.Abandoned.Session != "" || now.Role != tc.firstRole {
 					t.Fatalf("after the search found the unfinished launch's process the launch made %v and %d stops, and the claim holds %v with session %q (abandoned %q) as role %s; want the found process adopted, its session %q kept, and nothing started or stopped",
 						started, len(stops), now.Locator, now.Session, now.Abandoned.Session, now.Role, kept.Session)
+				}
+				return
+			}
+			if tc.resumes {
+				if len(starts) != 1 || starts[0].Method != "Resume" || cmp.Or(starts[0].Spec.ResumeSessionID, starts[0].Spec.ResumeSession) != kept.Session ||
+					now.Session != kept.Session || now.Abandoned.Session != "" {
+					t.Fatalf("the next task of model %s started %v and left session %q with %q abandoned; want one Resume of the kept session %q, which ran under model %s",
+						tc.nextModel, started, now.Session, now.Abandoned.Session, kept.Session, firstModel)
 				}
 				return
 			}

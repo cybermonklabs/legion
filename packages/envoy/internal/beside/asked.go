@@ -330,7 +330,8 @@ func (l *link) keepRole(ctx context.Context, own asked) error {
 		if l.wanting.IsZero() {
 			l.wanting = time.Now()
 		}
-		_, err = l.claim(ctx, listenerwire.RoleSetRequest{Role: role, ClientInstanceID: own.Instance, Soft: true, PreviousSessionID: previous})
+		fresh := l.Role != "" && previous == "" && own.Session != l.session && own.Lost == ""
+		_, err = l.claim(ctx, listenerwire.RoleSetRequest{Role: role, ClientInstanceID: own.Instance, Soft: !fresh, PreviousSessionID: previous})
 		if err == nil && previous != "" {
 			err = l.change(func(a *asked) { a.Conversations = without(a.Conversations, []string{previous}) })
 		}
