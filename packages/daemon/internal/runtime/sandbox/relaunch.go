@@ -733,7 +733,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("compose its prompt for the pod's GitHub credentials", err)
 		}
 	}
-	l.ompRules, l.envoyProgram = session.NestedFiles, session.EnvoyProgram
+	l.ompRules, l.envoyProgram, l.envoyCommand = session.NestedFiles, session.EnvoyProgram, session.EnvoyCommand
 	command := launcherCommand(l, r)
 	if task := spec.TaskWorktree; task != nil && command.Agent != nil {
 		dir, err := workspace.TaskDir(l.workspace, task.Name)
