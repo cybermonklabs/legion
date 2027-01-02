@@ -23,6 +23,7 @@ import {
   NESTING_GATE_RULES,
   narrowTexts,
   nudgeIndents,
+  letIssueListsArrive,
   openLayoutPage,
   PHONE,
   readBlocks,
@@ -388,6 +389,7 @@ async function compareDocument(
     }
     await checkLoad(basePage, viewport, reading, baseSide, baseLoads);
     const settled = await settledBlocks(editorOf(basePage, "version"), DRAW_MS);
+    await letIssueListsArrive(basePage, editorOf(basePage, "version"));
     if (base === undefined && !(await drawsStored(basePage))) {
       reading.problems.push("the head draws a tree other than the one the server stores");
       continue;
