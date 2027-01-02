@@ -39,7 +39,7 @@ func heldEmbeddingSearch(t *testing.T, held, bound time.Duration) heldEmbeddingA
 		Clock:             clocktest.Held(),
 	})
 	testserver.EndSearchStatementsAt(t, srv, bound)
-	if searchkit.ServerMeaningVectorsFillOnForTest(srv.Server, t.Context(), database.Pool) != core.FillDoneForTest {
+	if searchkit.ServerMeaningVectorsFillOnForTest(srv.Server, t.Context(), database.Pool) != core.FillDone {
 		t.Fatal("the server reads the meaning vector fill not done on a database whose fill is done")
 	}
 	apitest.CreateInteractionIssue(t, handler, "WAITBOUND", "Sextant calibration", "The sextant drifts by a degree.")
@@ -129,7 +129,7 @@ func requireWithinTheBound(t *testing.T, what string, seen []apitest.BackendStat
 	if why := boundLeftBetween(seen, readAt, pageAt, searchReadName); why != "" {
 		t.Errorf("%s: %s", what, why)
 	}
-	read, wait := stepUS(t, what, record, searchkit.SearchStepBM25ReadForTest), stepUS(t, what, record, searchkit.SearchStepEmbedWaitForTest)
+	read, wait := stepUS(t, what, record, searchkit.SearchStepBM25ReadForTest), stepUS(t, what, record, searchkit.SearchStepEmbedWait)
 	left := lastBoundBefore(t, seen, readAt, pageAt)
 	if limit := (bound.Microseconds()-read-wait)/1000 + 1; left > limit {
 		t.Errorf("%s: the page statement ran under a statement_timeout of %d ms after a %d ms read and a %d ms wait for the embedding, want at most %d ms, the %s bound less both",
@@ -173,11 +173,11 @@ func TestASearchWhoseEmbeddingOutlastsItsBoundAnswersByKeywordsFromItsReadWithin
 	if !slices.Equal(ids(answer), ids(got.keywords)) {
 		t.Errorf("the search answered %v, want the keyword-only search's hits %v: the read's rows", ids(answer), ids(got.keywords))
 	}
-	if got.record.Shape != searchkit.SearchShapeKeywordDegradedForTest || core.DerefForTest(got.record.FallbackReason) != searchkit.SearchFallbackEmbedTimeoutForTest {
+	if got.record.Shape != searchkit.SearchShapeKeywordDegradedForTest || core.DerefForTest(got.record.FallbackReason) != searchkit.SearchFallbackEmbedTimeout {
 		t.Errorf("the record's shape is %q and fallback %q, want %q and %q",
-			got.record.Shape, core.DerefForTest(got.record.FallbackReason), searchkit.SearchShapeKeywordDegradedForTest, searchkit.SearchFallbackEmbedTimeoutForTest)
+			got.record.Shape, core.DerefForTest(got.record.FallbackReason), searchkit.SearchShapeKeywordDegradedForTest, searchkit.SearchFallbackEmbedTimeout)
 	}
-	if waitAt := slices.Index(searchStepNames(got.record.Steps), searchkit.SearchStepEmbedWaitForTest); waitAt < 0 || got.record.Steps[waitAt].Outcome != core.SearchOutcomeTimedOutForTest {
+	if waitAt := slices.Index(searchStepNames(got.record.Steps), searchkit.SearchStepEmbedWait); waitAt < 0 || got.record.Steps[waitAt].Outcome != core.SearchOutcomeTimedOut {
 		t.Errorf("the record's steps are %+v, want an embed_wait step that timed out", got.record.Steps)
 	}
 	if got.took > bound+time.Second {
@@ -220,8 +220,8 @@ func TestThePageStatementAfterAWaitForTheEmbeddingTakesOnlyWhatTheBoundLeft(t *t
 	if answer.Degraded != "" || len(answer.Results) == 0 {
 		t.Fatalf("the search answered %d hits degraded %q, want its hits by meaning, unmarked", len(answer.Results), answer.Degraded)
 	}
-	waitAt := slices.Index(searchStepNames(got.record.Steps), searchkit.SearchStepEmbedWaitForTest)
-	if waitAt < 0 || got.record.Steps[waitAt].Outcome != core.SearchOutcomeOKForTest || got.record.Steps[waitAt].US < held.Microseconds()/2 {
+	waitAt := slices.Index(searchStepNames(got.record.Steps), searchkit.SearchStepEmbedWait)
+	if waitAt < 0 || got.record.Steps[waitAt].Outcome != core.SearchOutcomeOK || got.record.Steps[waitAt].US < held.Microseconds()/2 {
 		t.Fatalf("the record's steps are %+v, want an embed_wait step of at least half the %s the embedding was held after the read", got.record.Steps, held)
 	}
 	requireWithinTheBound(t, "a search that waited for its embedding", got.seen, got.record, searchkit.SearchStatementBound)

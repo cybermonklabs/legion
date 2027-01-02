@@ -37,6 +37,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape:        core.RouteShape{Status: http.StatusOK, Response: prioritiesV2{}},
 		List:         routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit, Counts: true},
 		Refusals:     core.ListRefusals(),
-		RefusalForm:  routing.RefusalProblem,
 	}
 })

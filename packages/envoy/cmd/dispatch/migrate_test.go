@@ -263,7 +263,7 @@ func TestMigrateLogsTheOutsideAnchorCountEvenWhenItIsZero(t *testing.T) {
 					values ('REL-1', 'REL', 'body', 'body.md', 'doc', true, '{"kind":"session","id":"old"}');
 					insert into asks (issue_key, author, question, anchor, block_artifact_id)
 					select 'REL-1', '{"kind":"session","id":"old"}', 'Outside?',
-					jsonb_build_object('artifact_id', 'old-id-' || i, 'mark_id', 'old'), id
+					jsonb_build_object('artifact_id', (array['old-id', 'AAAAAAAA-0000-4000-8000-000000000001'])[i], 'mark_id', 'old'), id
 					from artifacts cross join generate_series(1, 2) i where issue_key = 'REL-1';`)
 			}
 			releaseResult(t, env, 0, fmt.Sprintf("AsksOutsideAnchorArtifactIndex count=%d", count), "migrate")

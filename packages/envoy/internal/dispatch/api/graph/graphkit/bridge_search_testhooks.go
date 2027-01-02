@@ -21,31 +21,9 @@ func NearCopyCheckRowIssueForTest(v *NearCopyCheckRow) *string { return &v.Issue
 
 const NearCopyCheckFailedForTest = nearCopyCheckFailed
 
-var NearCopyCheckUnrecordedForTest = NearCopyCheckUnrecorded
-
-const NearCopyForcedForTest = NearCopyForced
-
-const NearCopyNotMadeForTest = NearCopyNotMade
-
-const NearCopyNotMadeUnrecordedForTest = NearCopyNotMadeUnrecorded
-
-const NearCopyNudgedForTest = NearCopyNudged
-
-const NearCopyPassedForTest = NearCopyPassed
-
-const NearCopyRefusedForTest = NearCopyRefused
-
-const NearCopyStageConnectForTest = NearCopyStageConnect
-
-const NearCopyStageScoreForTest = NearCopyStageScore
-
-const NearCopyStageTermsForTest = NearCopyStageTerms
-
 func NewNearCopyCheckForTest(f core.NearCopyCheckFieldsForTest) *NearCopyCheck {
 	return &NearCopyCheck{Outcome: f.Outcome}
 }
-
-var NewNearCopyCheckRowForTest = NewNearCopyCheckRow
 
 var (
 	DuplicateGateResultNudgeForTest    = duplicateGateResult.Nudge

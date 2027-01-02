@@ -96,6 +96,13 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 	} else {
 		_, _ = fmt.Fprintf(stdout, "legion-carry: moves in %s..%s, in %s's first-parent order: %s\n", gitx.Short(base), gitx.Short(upstream), target, strings.Join(result.Moves, ", "))
 	}
+	moves, leftOut, err := neededMoves(ctx, r, base, head, moves)
+	if err != nil {
+		return result, err
+	}
+	if len(leftOut) > 0 {
+		_, _ = fmt.Fprintf(stdout, "legion-carry: left out, since your branch changed no file that they write and the merge takes %s's: %s\n", target, strings.Join(leftOut, ", "))
+	}
 
 	sides := splitSides{
 		base: transform.SplitEntries{}, branch: transform.SplitEntries{},

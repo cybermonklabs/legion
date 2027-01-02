@@ -43,7 +43,12 @@ func (r WrittenReadBack) AsStored(stored *RenderedDocument) (WrittenReadBack, Te
 	if written == nil || written.Markdown == stored.Markdown {
 		return r, r.reading
 	}
-	return r, written.ReadChanges(stored.Tree, stored.Markdown, stored.Layout, written.RunsTo(stored.Tree), nil)
+	return r, written.ReadChanges(stored, written.RunsTo(stored.Tree), nil)
+}
+
+// Rendering is the rendering that r read back. It is nil in what AsStored answers.
+func (r WrittenReadBack) Rendering() *RenderedDocument {
+	return r.written
 }
 
 func ReadBack(doc *Node) (*Node, error) {
@@ -143,10 +148,11 @@ func newMisread(before, after *Node, spanCells int, kept *WrittenReadBack) (misr
 		return misread{}, err
 	}
 	written := asWritten(after)
-	if err == nil && readDifference(written, backAfter, skip{}) == "" {
-		if kept != nil {
-			kept.proven.readWhole(after, kept)
-		}
+	same := err == nil && readDifference(written, backAfter, skip{}) == ""
+	if kept != nil {
+		kept.proven.readWhole(after, kept, same)
+	}
+	if same {
 		return misread{}, nil
 	}
 	backBefore, beforeErr := readBack(before, spanCells, nil)
@@ -350,34 +356,40 @@ func AgreeWithReadBack(before, doc *Node, first, last int, halves bool, kept *Wr
 	if !slices.ContainsFunc(out.Children[first:last+1], holdsList) {
 		return out
 	}
-	if kept != nil && kept.proven.agree(before, out, first, last) {
+	held := sync.OnceValue(func() map[string]*Node {
+		blocks := map[string]*Node{}
+		Walk(before, func(node *Node) bool {
+			if id := node.ID(); id != "" {
+				blocks[id] = node
+			}
+			return true
+		})
+		return blocks
+	})
+	stood := func(node *Node) bool {
+		previous, ok := held()[node.ID()]
+		return ok && previous.Equal(node)
+	}
+	if kept != nil && kept.proven.agree(out, first, last, stood) {
 		return out
 	}
 	back, err := readBack(out, maxSpanCells, kept)
 	if err != nil {
 		return out
 	}
-	held := map[string]*Node{}
-	Walk(before, func(node *Node) bool {
-		if id := node.ID(); id != "" {
-			held[id] = node
-		}
-		return true
-	})
 	staleBefore := sync.OnceValues(func() (map[string]bool, bool) { return staleSpreads(before) })
 	settled := false
 	spreadDifferences(out, back, first, last, func(node, read *Node) {
-		id := node.ID()
-		if previous, ok := held[id]; ok && previous.Equal(node) {
-			if stale, known := staleBefore(); !known || stale[id] {
+		if stood(node) {
+			if stale, known := staleBefore(); !known || stale[node.ID()] {
 				return
 			}
 		}
 		settled = true
 		setListSpread(node, listSpread(read))
 	})
-	if kept != nil && !settled && readDifference(asWritten(out), back, skip{}) == "" {
-		kept.proven.readWhole(out, kept)
+	if kept != nil && !settled {
+		kept.proven.readWhole(out, kept, readDifference(asWritten(out), back, skip{}) == "")
 	}
 	return out
 }

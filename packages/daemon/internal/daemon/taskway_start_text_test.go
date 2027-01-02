@@ -161,7 +161,8 @@ func (w *heldWords) runAgain() {
 	putOutboxIssue(w.t, w.pool, w.records, again)
 }
 
-func (w *heldWords) boot() int64 {
+// restores starts the supervisor again over the stored claims.
+func (w *heldWords) restores() {
 	w.t.Helper()
 	stored, err := testpg.ClaimSnapshot(w.ctx, w.st, "legion")
 	if err != nil {
@@ -178,6 +179,11 @@ func (w *heldWords) boot() int64 {
 		w.t.Fatalf("the restarted daemon holds no claim %s", w.token)
 	}
 	w.sup, w.runner.supervisor, w.machine = restarted, restarted, again
+}
+
+func (w *heldWords) boot() int64 {
+	w.t.Helper()
+	w.restores()
 	engine := workflow.New(w.records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	if _, err := intake.ApplyFact(w.ctx, w.pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine); err != nil {

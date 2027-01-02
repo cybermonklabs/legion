@@ -1,11 +1,11 @@
 diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -598,7 +598,9 @@
+@@ -603,7 +603,9 @@
  		msg.Header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, mailbox(req.copy.Session)+"*")
  		sent := time.Now()
  		r.At = sent.UnixNano()
--		ack, err := unanswered.Write(w.ctx, w.js, msg, w.cfg.Stream, pos.seq, w.cfg.RequestTimeout)
+-		ack, err := unanswered.Write(w.ctx, req.over, msg, w.cfg.Stream, pos.seq, w.cfg.RequestTimeout)
 +		ack, err := unanswered.Ask(w.ctx, w.cfg.RequestTimeout, func(ctx context.Context) (*jetstream.PubAck, error) {
 +			return w.js.PublishMsg(ctx, msg, jetstream.WithRetryAttempts(0))
 +		})

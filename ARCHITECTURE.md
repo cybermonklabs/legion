@@ -116,7 +116,8 @@ The agent host entries describe calls from the TypeScript plugins.
   Where `role_service` is set in its `legion.yaml`, it sends its messages to roles over NATS to the role service instead of the listener, and asks that service who holds a role.
   The Go command `legion gh wait-ci` reads a check settlement for one repository, pull request and full head SHA directly from the [Listener API](packages/envoy/docs/architecture.md#listener-api).
 
-- `packages/daemon` and `packages/envoy` are two Go modules.
+- `packages/daemon` and `packages/envoy` are two Go modules, and `dispatch/internal` is a third, to which Dispatch's packages move from `packages/envoy/internal/dispatch`.
+  Its module path stands below Envoy's `internal`, so Go lets Envoy's packages and its own import them and no others.
   The daemon imports only packages of the Envoy module that are outside `packages/envoy/internal/`, since Go's internal rule bars it from those.
 
 - `packages/test-fixtures` depends on no workspace package, and each of the ten other TypeScript packages but `packages/design` and `packages/dispatch-client` depends on it for its tests alone.
@@ -124,7 +125,7 @@ The agent host entries describe calls from the TypeScript plugins.
 ## How it is built and run
 
 - The TypeScript packages are one Bun workspace.
-  The root `go.work` binds the Go modules (`packages/atefake`, `packages/daemon`, `packages/daemon/stockgit`, `packages/envoy`, `packages/envoy/infra` and `tools`), so Go and Bazel resolve one version of each dependency across them.
+  The root `go.work` binds the Go modules (`dispatch/internal`, `packages/atefake`, `packages/daemon`, `packages/daemon/stockgit`, `packages/envoy`, `packages/envoy/infra` and `tools`), so Go and Bazel resolve one version of each dependency across them.
   `packages/atefake` is a test-only module: no shipped program links it.
   The daemon's go.mod requires the Agent Substrate fork for the Control API stubs, so the fork's go.mod sets the least version of each library that it shares with a shipped program, as it does for viper, cast and logrus.
   CI runs the tests through Bazel; `README.md`, "Development", has the commands.

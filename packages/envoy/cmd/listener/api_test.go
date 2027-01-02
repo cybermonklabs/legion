@@ -2010,7 +2010,7 @@ func TestALastSeenTimeFromTheKnownRecordIsHiddenFromACallerWhoMayNotSeeTheSessio
 				record, found = rig.deps.known.Get(target)
 				return found && slices.Equal(record.ScopeProjects(), []string{"PRIV"}) && record.LastSeen != 0
 			})
-			if at := rig.deps.sessions.LastSeen(t.Context(), rig.deps.known, target); at != record.LastSeen {
+			if at := rig.deps.sessions.LastSeenEntry(t.Context(), rig.deps.known, target).UpdatedAt; at != record.LastSeen {
 				t.Fatalf("UNKNOWN: the registry answers last seen %d for the stopped %s, not its known record's %d, so the route reads no record", at, target, record.LastSeen)
 			}
 			release()

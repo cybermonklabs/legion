@@ -9,18 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
-var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDrive{
-	"GET /api/v1/comments/{id}/followers": {Target: "/api/v1/comments/$comment/followers",
-		Statement: apitest.StatementOf(`\bjoin\s+comment_thread_follows\s+f\s+on\s+f\.comment_id\s*=\s*r\.id\s+and\s+f\.follows\b`)},
-	"GET /api/v1/messages/_test/queued":        {Target: "/api/v1/messages/_test/queued", FromMemory: apitest.TestHookRead},
-	"GET /api/v2/broadcasts":                   {Target: "/api/v2/broadcasts", Statement: apitest.StatementOf(`\bb\.id::text,\s*b\.author,\s*b\.body\b`)},
-	"GET /api/v2/broadcasts/{id}":              {Target: "/api/v2/broadcasts/$broadcast", Statement: apitest.StatementOf(`\bfrom\s+broadcasts\s+where\s+id\s*=\s*\$1\b`)},
-	"GET /api/v2/issues/{key}/comments":        {Target: "/api/v2/issues/$issue/comments", Statement: apitest.StatementOf(`\bfrom\s+comment_watermarks\b`)},
-	"GET /api/v2/issues/{key}/messages":        {Target: "/api/v2/issues/$issue/messages", Statement: apitest.StatementOf(`\bfrom\s+messages\b`)},
-	"GET /api/v2/issues/{key}/comment-threads": {Target: "/api/v2/issues/$issue/comment-threads", Statement: apitest.StatementOf(`\bfrom\s+comment_watermarks\b`)},
-	"GET /api/v2/issues/{key}/message-threads": {Target: "/api/v2/issues/$issue/message-threads", Statement: apitest.StatementOf(`\bfrom\s+entries\s+e\s+join\s+messages\s+m\b`)},
-})
-
 var _ = unreadableRowWritesByModule.Add("unreadableRowWritesByModule", map[string]func(s *UnreadableRowSeeds) []UnreadableRowWrite{
 	"posts": func(s *UnreadableRowSeeds) []UnreadableRowWrite {
 		return []UnreadableRowWrite{
@@ -51,16 +39,4 @@ var _ = unreadableRowWritesByModule.Add("unreadableRowWritesByModule", map[strin
 				RefusedBody: map[string]any{"actor": 7}, Missing: apicode.MessageNotFound, Seed: s.Message("A note the v2 delete names.")},
 		}
 	},
-})
-
-var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
-	"GET /api/v2/agents/{session_id}/messages": {From: "GET /api/v1/agents/{session_id}/messages"},
-	"GET /api/v2/artifacts/{id}/comments":      {From: "GET /api/v1/artifacts/{id}/comments"},
-	"GET /api/v2/comments/{id}":                {From: "GET /api/v1/comments/{id}", Target: "/api/v2/comments/$comment?include=blocks"},
-	"GET /api/v2/comments/{id}/followers":      {From: "GET /api/v1/comments/{id}/followers"},
-	"GET /api/v2/comments/{id}/body":           {From: "GET /api/v1/comments/{id}/blocks", Target: "/api/v2/comments/$comment/body"},
-	"GET /api/v2/comments/{id}/corrections":    {From: "GET /api/v1/comments/{id}/history", Target: "/api/v2/comments/$correctedComment/corrections"},
-	"GET /api/v2/messages/{id}":                {From: "GET /api/v1/messages/{id}", Target: "/api/v2/messages/$message?include=blocks"},
-	"GET /api/v2/messages/{id}/corrections":    {From: "GET /api/v1/messages/{id}/history", Target: "/api/v2/messages/$correctedMessage/corrections"},
-	"GET /api/v2/_test/messages/queued":        {From: "GET /api/v1/messages/_test/queued", Target: "/api/v2/_test/messages/queued"},
 })

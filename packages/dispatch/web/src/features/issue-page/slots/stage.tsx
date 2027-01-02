@@ -22,6 +22,7 @@ import {
 import { takeRoutePress } from "../../../lib/browser-timings";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { ArtifactDocument } from "../../artifacts/ArtifactDocument";
+import { ItemMatchList } from "../../issue/ItemMatchList";
 import { buildIssuePath } from "../../refs/page-routes";
 import { focusIsLoose, focusOnDocument, isPageMainFocus } from "../../shell/roving";
 import { DocumentStages } from "../document-stage";
@@ -114,6 +115,7 @@ export function StageSlot({
               commentId={
                 address.documentItem?.kind === "comment" ? address.documentItem.id : undefined
               }
+              ItemMatches={ItemMatchList}
               isClosed={props.issue.closed_at !== null}
               onVersionChange={(version) =>
                 void navigate(
@@ -192,7 +194,7 @@ function useTakeViewPresses(drawn: {
   useLayoutEffect(() => {
     const take = (preset: Preset, to: string): boolean => {
       const { following, here, views, waitsToMount } = last.current;
-      const held = presses.held();
+      const held = presses.get();
       const live = held?.from === following ? held : undefined;
       if (live?.preset === preset) return true;
       if (
@@ -226,13 +228,13 @@ function useFollowPress(
     go.current = navigate;
   });
   useLayoutEffect(() => {
-    const held = presses.held();
+    const held = presses.get();
     if (held !== undefined && held.from !== following) presses.set(undefined);
   }, [following, presses]);
   const pressActs = useRef<AbortController | undefined>(undefined);
   const follow = useCallback(
     (preset: Preset) => {
-      const held = presses.held();
+      const held = presses.get();
       if (held?.preset !== preset) return;
       const acted = pressActs.current?.signal.aborted === true;
       held.handBack();

@@ -207,7 +207,7 @@ func lastSeenRowReaped(t *testing.T) {
 	c.reap(t, s)
 	requireLastSeen(t, c.cold(t), s, last, "after the reap, on a listener opened after it")
 	c.clock.Set(last.Add(c.a.harness.sessions.LastSeenWindow() + time.Millisecond))
-	if remembered := c.a.harness.sessions.LastSeen(t.Context(), c.a.known, s.id); remembered != 0 {
+	if remembered := c.a.harness.sessions.LastSeenEntry(t.Context(), c.a.known, s.id).UpdatedAt; remembered != 0 {
 		t.Fatalf("the first listener still remembers the heartbeat of %s at %d past its memory of it; the row needs the memory lapsed", s.id, remembered)
 	}
 	requireLastSeen(t, c.a, s, last, "after the reap, on the first listener once its memory of the heartbeat lapsed")
@@ -224,7 +224,7 @@ func lastSeenRowCleanStop(t *testing.T) {
 	if !c.a.deps.consumers.deletes.wait(testwait.Context(t)) {
 		t.Fatalf("the consumer delete after the clean stop of %s did not end", s.id)
 	}
-	if seen := c.a.harness.sessions.LastSeen(t.Context(), c.a.known, s.id); seen != stopped.UnixMilli() {
+	if seen := c.a.harness.sessions.LastSeenEntry(t.Context(), c.a.known, s.id).UpdatedAt; seen != stopped.UnixMilli() {
 		t.Fatalf("after the stop the listener answers %s last seen at %d, want the stop's moment %d that the stop wrote on its known-session record (last heartbeat %d)", s.id, seen, stopped.UnixMilli(), last.UnixMilli())
 	}
 	requireLastSeen(t, c.a, s, stopped, "after a clean stop later than the last heartbeat")

@@ -150,6 +150,11 @@ const (
 
 var VariantKeys = []string{"include", "order", "thread", "blocks"}
 
+// VariantNeeds holds, for a variant that its route refuses alone, the query it goes with.
+var VariantNeeds = map[string]string{
+	"include=task_identities": "include=blocks&version=1",
+}
+
 var ShapeVariants = map[string][]ReadVariant{
 	"GET /api/v1/issues": {{Name: "limit=50", Query: "limit=50"}},
 }
@@ -311,7 +316,7 @@ func (place StoredTextPlace) Check(t *testing.T, read string, path StoredTextPat
 		return
 	}
 	tree := place.Tree
-	if strings.Contains(read, "/versions/{number}") {
+	if strings.Contains(read, "/versions/{number}") || strings.Contains(read, "&version=") {
 		tree = WithoutBlockIDs(t, tree)
 	}
 	if !bytes.Equal(tree, want) {
@@ -453,7 +458,7 @@ func ExpectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 		}
 	case "architecture.synced", "artifact.created", "artifact.version", "check_in.changed", "check_in.reminded", "handoff.recorded",
 		"issue.pull_request_attribution_changed", "issue.role_holders_changed",
-		"priority.updated", "project.created", "project.updated", "pull_request.finalized",
+		"milestone.recorded", "priority.updated", "project.created", "project.updated", "pull_request.finalized",
 		"result.recorded", "settings.architecture_source.updated", "settings.project_default_assignee.updated",
 		"settings.spec_source.updated", "step.recorded", "user_agent_state.updated", "user_state.updated",
 		"workflow.task.changed", "workflow.report.accepted", "workflow.wait.declared":

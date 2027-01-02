@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage='usage: ask-comparison-run.sh 1 | 2 | 3 | database today | database tenfold'
+usage='usage: ask-comparison-run.sh 1 | 2 | 3 | 3 tenfold | 3 today | database today | database tenfold'
 case ${1:-} in
   help | -h | --help)
     printf '%s\n\n' "$usage"
@@ -16,9 +16,15 @@ with loadgen ask-comparison. ask-comparison-job.yaml runs it in a Kubernetes Job
       answered questions
   2   200 questions each at the head and the merge base, at 180 a minute, on ten times that number,
       judged by what the comparisons cost the creates beside them
-  3   5,000 questions a side at 180 a minute on each database, then 1,000 at the head at 18 a minute
-      on today's, each judged; it begins with 200 at the negative control, and stops if those are
-      not slow; at 180 a minute a comparison may be left out for its time alone
+  3 tenfold
+      1,000 questions a side at 180 a minute on ten times that number, judged by how much slower the
+      create is at the head; where that lies within 4 ms of its bound, 1,000 more a side decide. It
+      begins with 200 at the negative control, and stops if those are not slow. A comparison may be
+      left out for its time alone
+  3 today
+      455 questions at the head at 18 a minute on today's number, judged by the time of the search,
+      how many comparisons are not made and how many refusals come in time
+  3   the two after each other; as two Jobs, each with an ASK_RUN of its own, they run side by side
   help, -h, --help
       prints this help
 
@@ -63,7 +69,7 @@ HELP
 esac
 readonly embed_address=127.0.0.1:8443 model_address=127.0.0.1:8444 embed_deployment=example-embed
 readonly embedder=azure:$embed_address/$embed_deployment
-readonly block_most=1000 first_start_seconds=10800 start_seconds=900
+readonly block_most=500 first_start_seconds=10800 start_seconds=900
 readonly patch_name=ask-comparison-negative-control.patch
 
 finished=false
@@ -106,7 +112,7 @@ trap on_exit EXIT
 
 step=${1:-} database=${2:-}
 case "$#:$step:$database" in
-  1:[123]: | 2:database:today | 2:database:tenfold) ;;
+  1:[123]: | 2:3:today | 2:3:tenfold | 2:database:today | 2:database:tenfold) ;;
   *) fail "$usage" ;;
 esac
 
@@ -332,7 +338,7 @@ else
   cp -- "$work/verdicts" "$work/verdicts-used"
 fi
 
-jq -n --arg step "$step" --arg load "$ASK_LOAD_COMMIT" --arg head "$ASK_HEAD_COMMIT" --arg base "$ASK_BASE_COMMIT" \
+jq -n --arg step "$step${database:+ $database}" --arg load "$ASK_LOAD_COMMIT" --arg head "$ASK_HEAD_COMMIT" --arg base "$ASK_BASE_COMMIT" \
   --arg delays "$(sha256_of "$work/embed-delays")" --arg verdicts "$(sha256_of "$work/verdicts")" \
   '{step: $step, load_commit: $load, head_commit: $head, base_commit: $base, embed_delays_sha256: $delays, verdicts_sha256: $verdicts}' >"$out/run.json"
 list_kept "$run_url" "$work/saved.txt"
@@ -342,7 +348,7 @@ if grep -qxF "$run_url/run.json" "$work/saved.txt"; then
     fail "the run $ASK_RUN belongs to other commits, another step or other input files, and its blocks count for those alone: $(jq -c . "$work/run-before.json"). Give this run a name of its own"
   say "going on with the run $ASK_RUN"
 fi
-[ "$step" = 2 ] || commit_control
+[ "$step" = 2 ] || [ "$step:$database" = 3:today ] || commit_control
 grep -qxF "$run_url/run.json" "$work/saved.txt" || copy "$out/run.json" "$run_url/run.json"
 
 restored=
@@ -420,7 +426,7 @@ measure_block() {
   printf '%s\n' "$where.json" >>"$work/saved.txt"
 }
 
-outside=false
+outside=false undecided=false
 measure_part() {
   local creates=$4 bases=$5 controls=$6 control_first=$7 open blocks most pair size side order whole files=() sides failed
   part=$1 part_database=$2 part_rate=$3
@@ -467,12 +473,13 @@ measure_part() {
   [ "$failed" = 0 ] || notes+=(-note "$failed $([ "$failed" = 1 ] && printf block || printf blocks) of this run failed before and $([ "$failed" = 1 ] && printf was || printf were) measured again: $run_url/$part/failed/")
   stack loadgen ask-comparison report "${sides[@]}" "$@" "${notes[@]}" -out "$out/$part/report.json" "${files[@]}" >"$out/$part/report.md" 2>&1 || status=$?
   cat -- "$out/$part/report.md"
-  copy "$out/$part/report.md" "$run_url/$part/report.md"
+  copy "$out/$part/report.md" "$run_url/$part/report-$creates.md"
   case $status in
-    0 | 3) copy "$out/$part/report.json" "$run_url/$part/report.json" ;;
-    *) finish 1 "FAILED: $part: the report failed ($run_url/$part/report.md)" ;;
+    0 | 3 | 5) copy "$out/$part/report.json" "$run_url/$part/report-$creates.json" ;;
+    *) finish 1 "FAILED: $part: the report failed ($run_url/$part/report-$creates.md)" ;;
   esac
-  [ "$status" = 0 ] || outside=true
+  [ "$status" != 3 ] || outside=true
+  [ "$status" != 5 ] || undecided=true
 }
 
 fetch_block() {
@@ -485,10 +492,12 @@ case $step in
   1) measure_part first today 18 20 1 20 false -need comparisons-made,refusal,slow-control-median ;;
   2) measure_part overlap tenfold 180 200 1 0 false -judge-overlap -need made-but-for-time ;;
   3)
-    measure_part tenfold tenfold 180 5000 1 200 true -judge -need slow-control-p95,made-but-for-time
-    measure_part today today 180 5000 1 0 false -judge -need made-but-for-time
-    measure_part today-18 today 18 1000 0 0 false -judge
+    if [ "$database" != today ]; then
+      measure_part tenfold tenfold 180 1000 1 200 true -judge -margin 4 -need slow-control-p95,made-but-for-time
+      [ "$undecided" = false ] || measure_part tenfold tenfold 180 2000 1 200 true -judge -need slow-control-p95,made-but-for-time
+    fi
+    [ "$database" = tenfold ] || measure_part today-18 today 18 455 0 0 false -judge
     ;;
 esac
 [ "$outside" = false ] || finish 3 "at least one part is outside its bounds"
-finish 0 "every part of step $step passed"
+finish 0 "every part of step $step${database:+ $database} passed"

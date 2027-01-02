@@ -48,10 +48,10 @@ func TestEveryRowTheResultsListDoesNotNameRefusesAResultsTokenBeforeItsHandler(t
 	register, table := apptest.WithRows(func(s *core.Server) core.RouteRow {
 		return testserver.OnlyACase(testserver.RegisteredRow(s, http.MethodPost, "/projects/{key}/spec-check-results"))
 	})
-	testserver.WalkEveryChainWith(t, resultsLimitedToken(), register, table)
+	testserver.WalkEveryChainWith(t, resultsLimitedToken(), register, table, apptest.VisitsOfEntries(t, true, apptest.EveryRoute).Add)
 }
 
 func TestTheMountedServerServesAResultsTokenOnTheResultsListAlone(t *testing.T) {
 	t.Parallel()
-	testserver.WalkTheMountedServerWith(t, resultsLimitedToken(), apptest.RegisterModules, apptest.ReadOnlyTable())
+	testserver.WalkTheMountedServerWith(t, resultsLimitedToken(), apptest.RegisterModules, apptest.ReadOnlyTable(), apptest.VisitsOfEntries(t, true, apptest.EveryRoute).Add)
 }

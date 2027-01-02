@@ -24,10 +24,11 @@ import { useSessionSends } from "../conversation/useSessionSends";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
 import type { AgentRow } from "../refs/agent-registry";
 import { focusIsLoose, focusOnDocument } from "../shell/roving";
+import { useInHeldFoot } from "../threads/held-foot-context";
 import { LateStatus } from "../writes/LateStatus";
 import { useWriteSelection, useWrites } from "../writes/useWrites";
+import { ofKind } from "../writes/write-kind";
 import { isLive, type Write } from "../writes/write-rows";
-import { ofKind } from "../writes/write-store";
 import {
   AGENT_ROW_SELECTOR,
   ISSUE_LIST_MARKS,
@@ -83,6 +84,7 @@ export function AgentMessageComposer({
   const queryClient = useQueryClient();
   const store = useHeldSends();
   const { sending, sendingNow } = hold;
+  const inHeldFoot = useInHeldFoot();
   const [ownIssueKey, setOwnIssueKey] = useState(() => {
     const held = store.get(sendKey)?.request;
     return held?.replyTo === null && held.owner.kind === "issue" ? held.owner.issueKey : "";
@@ -135,7 +137,7 @@ export function AgentMessageComposer({
     : { issueKey: replyIssueKey ?? issueKey, kind: "issue" as const };
 
   return (
-    <div className={`mt-3 border-t pt-3 ${borderDefault}`} ref={box}>
+    <div className={inHeldFoot ? undefined : `mt-3 border-t pt-3 ${borderDefault}`} ref={box}>
       {replyTo === null ? (
         <AgentIssuePicker
           box={box}
@@ -165,6 +167,7 @@ export function AgentMessageComposer({
           }
           heldSend={heldSend}
           hostDraft={keptDraft}
+          inline={inHeldFoot}
           listed={listed}
           mutationKey={sendKey}
           onCancelReply={onCancelReply}

@@ -120,6 +120,17 @@ function clientLineBytes(verb: string, ...argumentBytes: number[]): number {
   return verb.length + argumentBytes.reduce((sum, bytes) => sum + 1 + bytes, 0) + "\r\n".length;
 }
 
+export function sessionSendSubjectMaxBytes(sid: string): number {
+  const rest = clientLineBytes(
+    "HPUB",
+    0,
+    utf8Bytes(sid) + SESSION_REPLY_MAX_OVERHEAD,
+    NATS_SIZE_FIELD_MAX_DIGITS,
+    NATS_SIZE_FIELD_MAX_DIGITS
+  );
+  return Math.min(SUBJECT_MAX_BYTES, NATS_MAX_CONTROL_LINE_BYTES - rest);
+}
+
 function largestSessionIdWithin(limit: number, bytesAt: (sidBytes: number) => number): number {
   const fixed = bytesAt(0);
   return Math.floor((limit - fixed) / (bytesAt(1) - fixed));

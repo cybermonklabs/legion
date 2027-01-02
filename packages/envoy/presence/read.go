@@ -57,7 +57,7 @@ func readSession(ctx context.Context, js jetstream.JetStream, sid, op string) (e
 		}
 		for _, subject := range unread {
 			if slices.Contains(subjects, subject) {
-				return entries, last, &Outage{Op: op, Err: fmt.Errorf("the stream's leader lists %s and reads no message of it: %w", strings.TrimPrefix(subject, keyPrefix), nats.ErrMsgNotFound)}
+				return entries, last, listedUnread(op, subject)
 			}
 		}
 		messages, err := leaderMessages(ctx, legacy, subjects)
@@ -84,6 +84,10 @@ func readSession(ctx context.Context, js jetstream.JetStream, sid, op string) (e
 			return entries, last, nil
 		}
 	}
+}
+
+func listedUnread(op, subject string) error {
+	return &Outage{Op: op, Err: fmt.Errorf("the stream's leader lists %s and reads no message of it: %w", strings.TrimPrefix(subject, keyPrefix), nats.ErrMsgNotFound)}
 }
 
 func entryOf(message *nats.RawStreamMsg) (entry PresenceEntry, ok bool) {

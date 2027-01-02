@@ -4,52 +4,17 @@ package store
 
 import (
 	"flag"
-	"slices"
 	"strings"
 	"testing"
 )
 
 var sessionTuplesControl = flag.String("session-tuples-control", "", "remove a session tuple mechanism so its behavioral proof fails")
 
-func applySessionTuplesControl(t *testing.T, database *Store, classes RowSecurityList) {
+func applySessionTuplesControl(t *testing.T, database *Store) {
 	t.Helper()
 	switch *sessionTuplesControl {
 	case "":
 		return
-	case "old-trigger":
-		for _, name := range []string{"agent_sessions", "graph_nodes"} {
-			table := classes[name]
-			table.sessionTuplesBefore = true
-			classes[name] = table
-		}
-		var installed []string
-		for name, table := range classes {
-			if table.installed() {
-				installed = append(installed, name)
-			}
-		}
-		for _, name := range []string{"agent_sessions", "graph_nodes"} {
-			sql, err := classes.propagateSQL(name, installed)
-			if err != nil {
-				t.Fatal(err)
-			}
-			changeRow(t, database, sql)
-		}
-	case "node-cascade":
-		table := classes["graph_nodes"]
-		table.sessionTuplesBefore = true
-		classes["graph_nodes"] = table
-		var installed []string
-		for name, table := range classes {
-			if table.installed() {
-				installed = append(installed, name)
-			}
-		}
-		sql, err := classes.propagateSQL("graph_nodes", installed)
-		if err != nil {
-			t.Fatal(err)
-		}
-		changeRow(t, database, sql)
 	case "tuple-before-node":
 		var definition string
 		if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef('public.agent_sessions_row_security_propagate()'::regprocedure)`).Scan(&definition); err != nil {
@@ -62,18 +27,6 @@ func applySessionTuplesControl(t *testing.T, database *Store, classes RowSecurit
 		definition = strings.ReplaceAll(definition, finish, "")
 		definition = strings.ReplaceAll(definition, sessionTuplesPrepareSQL(), sessionTuplesPrepareSQL()+finish)
 		changeRow(t, database, definition)
-	case "missing-owner-guard":
-		for name, table := range classes {
-			table.sessionTuplesBefore = true
-			classes[name] = table
-		}
-		for _, name := range sessionTupleStampers(classes) {
-			sql, err := classes.stampSQL(name)
-			if err != nil {
-				t.Fatal(err)
-			}
-			changeRow(t, database, sql)
-		}
 	case "made-at-follows-reset":
 		var definition string
 		if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef('public.agent_sessions_row_security_propagate()'::regprocedure)`).Scan(&definition); err != nil {
@@ -91,17 +44,4 @@ func applySessionTuplesControl(t *testing.T, database *Store, classes RowSecurit
 	default:
 		t.Fatalf("unknown -session-tuples-control=%s", *sessionTuplesControl)
 	}
-}
-
-func sessionTupleStampers(classes RowSecurityList) []string {
-	var names []string
-	for name, table := range classes {
-		if table.installed() && slices.ContainsFunc(table.Targets, func(edge RowSecurityParent) bool {
-			return edge.Table == "agent_sessions" && !edge.Second && !edge.Copy
-		}) {
-			names = append(names, name)
-		}
-	}
-	slices.Sort(names)
-	return names
 }

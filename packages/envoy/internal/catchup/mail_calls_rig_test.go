@@ -381,7 +381,9 @@ func (h *mailHub) startOtherLeader(stream string, leads *atomic.Bool, says func(
 		read := reads[msg.Subject]
 		answer, err := h.admin.Request(read, msg.Data, 5*time.Second)
 		if err != nil {
-			t.Errorf("ask the leader for %s: %v", read, err)
+			if t.Context().Err() == nil {
+				t.Errorf("ask the leader for %s: %v", read, err)
+			}
 			return
 		}
 		body := answer.Data

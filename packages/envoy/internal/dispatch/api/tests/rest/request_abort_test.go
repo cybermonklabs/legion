@@ -41,7 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -118,7 +118,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 	t.Parallel()
 	requireInternalError := func(t *testing.T, answer *httptest.ResponseRecorder) {
 		t.Helper()
-		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); answer.Code != http.StatusInternalServerError || refusal.Code != apicode.InternalError.V1Name() {
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, answer); answer.Code != http.StatusInternalServerError || refusal.Code != apicode.InternalError.V1Name() {
 			t.Errorf("the request answered %d %s, want the 500 %s it met", answer.Code, answer.Body.String(), apicode.InternalError.V1Name())
 		}
 	}
@@ -217,7 +217,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 
 		*api.ServerReferencesBoundForTest(rig.served) = 100 * time.Millisecond
 		answer := rig.requireOwnBound(t, lock, http.MethodGet, route, read, http.StatusServiceUnavailable)
-		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); refusal.Code != "REFERENCES_TIMEOUT" {
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, answer); refusal.Code != "REFERENCES_TIMEOUT" {
 			t.Errorf("a live references read past its closure's bound answered %s, want REFERENCES_TIMEOUT", answer.Body.String())
 		}
 	})
@@ -237,7 +237,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		const bound = time.Millisecond
 		testserver.EndSearchStatementsAt(t, rig.served, bound)
 		answer := rig.requireOwnBound(t, lock, http.MethodGet, path, search, http.StatusServiceUnavailable)
-		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); refusal.Code != apicode.SearchTimeout.V1Name() {
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, answer); refusal.Code != apicode.SearchTimeout.V1Name() {
 			t.Errorf("a live search past its statement's bound answered %s, want SEARCH_TIMEOUT", answer.Body.String())
 		}
 		apitest.RequireSearchTimedOut(t, answer, bound, issue.Key)
@@ -254,7 +254,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		requireInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodGet, route, coverage))
 
 		answer := rig.requireOwnBound(t, lock, http.MethodGet, route, coverage, http.StatusServiceUnavailable)
-		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); refusal.Code != "SEARCH_COVERAGE_TIMEOUT" {
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, answer); refusal.Code != "SEARCH_COVERAGE_TIMEOUT" {
 			t.Errorf("a live coverage read past its bound answered %s, want SEARCH_COVERAGE_TIMEOUT", answer.Body.String())
 		}
 	})
@@ -355,7 +355,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 
 		live := apitest.EmptyDocument(t, rig.handler, issue.Key, "Live removal")
 		answer := rig.requireOwnBound(t, lock, http.MethodDelete, route, remove(live), http.StatusServiceUnavailable)
-		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); refusal.Code != "TRANSACTION_TIMEOUT" {
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, answer); refusal.Code != "TRANSACTION_TIMEOUT" {
 			t.Errorf("a live removal past its transaction's bound answered %s, want TRANSACTION_TIMEOUT", answer.Body.String())
 		}
 	})
@@ -545,7 +545,7 @@ func TestAClientsCloseInsideAReadsOwnBoundReadsAsClosedByItsClient(t *testing.T)
 	})
 
 	t.Run("the references closure ending by its own bound while the server's cancel is held", func(t *testing.T) {
-		rig := newHeldCancelRig(t, testserver.TestServerOptions{GraphTestOptions: testserver.GraphTestOptions{ReferencesBound: issues.ReferencesClosureBoundForTest}})
+		rig := newHeldCancelRig(t, testserver.TestServerOptions{GraphTestOptions: testserver.GraphTestOptions{ReferencesBound: nodes.ReferencesClosureBoundForTest}})
 		apitest.CreateTestProject(t, rig.handler, "TEST")
 		issue := apitest.TitleIssue(t, rig.handler, "An issue whose references are read behind a held lock and a held cancel")
 		read := func(ctx context.Context) *http.Request {

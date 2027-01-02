@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -123,7 +124,7 @@ import (
 func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{BrokerTokens: apitest.StubBrokerTokens(t, broker)})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{BrokerTokens: apitest.StubBrokerTokens(t, broker), Register: apptest.RegisterModules})
 	anonymous := authProbe{name: "anonymous caller"}
 	cookie := authProbe{name: "cookie caller", header: "X-Dispatch-User", value: "alice"}
 	bearer := authProbe{name: "shared bearer", header: "Authorization", value: "Bearer agent-token", personless: true}
@@ -222,12 +223,16 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		target := apitest.RouteProbePath(policyPath.Replace(route.Pattern))
 		expectAnswer(t, route, caller, sendProbe(t, route, caller, target, body), status, code)
 	}
-	table := api.ServerRoutesForTest(served)
+	table := testserver.ServedRoutes(served)
 	for _, row := range testserver.MadeUpRows(served) {
 		table = append(table, requestkit.MountRowForTest(row)...)
 	}
+	visits := apptest.VisitsOfEntries(t, false, apptest.EveryRoute)
 	for _, route := range core.RoutesAndEntries(table) {
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
+			if !testserver.MadeUp(route) {
+				defer visits.Add(route)
+			}
 			rule := route.Caller
 			if rule.Kind == core.CallerNoneForTest {
 				expectAdmitted(t, route, anonymous)

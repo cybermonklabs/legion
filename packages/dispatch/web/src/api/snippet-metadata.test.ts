@@ -23,8 +23,12 @@ test("snippet authority expires from request start rather than response arrival"
     setSystemTime(startedAt + 900);
     return Response.json({ snippet }, { headers });
   });
-  const answer = await api.getGitHubSnippet("acme", "widgets", { blob: "main/main.go", from: 1 });
-  expect(asked).toEqual(["/api/v2/repositories/acme/widgets/snippet?blob=main%2Fmain.go&from=1"]);
+  const answer = await api.getGitHubSnippet({
+    blob: "main/main.go",
+    from: 1,
+    repo: "acme/widgets",
+  });
+  expect(asked).toEqual(["/api/v2/snippets?blob=main%2Fmain.go&from=1&repo=acme%2Fwidgets"]);
   expect(answer).toEqual({
     snippet,
     metadata: { repositoryId: "3130", deadline: startedAt + 1000 },
@@ -39,9 +43,10 @@ test("snippet authority expires from request start rather than response arrival"
   });
   expect(
     (
-      await late.getGitHubSnippet("acme", "widgets", {
+      await late.getGitHubSnippet({
         blob: "main/main.go",
         from: 1,
+        repo: "acme/widgets",
       })
     ).metadata
   ).toBeNull();

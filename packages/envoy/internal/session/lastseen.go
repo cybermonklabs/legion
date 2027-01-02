@@ -5,16 +5,10 @@ import (
 	"time"
 )
 
-// LastSeen is sessionID's last registration write, in Unix milliseconds, or 0 when there is none to
-// report, so callers can report why an otherwise durable reference stopped resolving: the UpdatedAt
-// of LastSeenEntry.
-func (r *SessionRegistry) LastSeen(ctx context.Context, known *KnownSessions, sessionID string) int64 {
-	return r.LastSeenEntry(ctx, known, sessionID).UpdatedAt
-}
-
-// LastSeenEntry is the registration whose write LastSeen reports, whose scope says which callers
-// may see that time (cmd/listener's lastSeenOf), or the zero SessionEntry when there is none to
-// report.
+// LastSeenEntry is sessionID's last-seen time, so callers can report why an otherwise durable
+// reference stopped resolving: its UpdatedAt is that time, in Unix milliseconds, and its scope says
+// which callers may see that time (cmd/listener's lastSeenOf). It is the zero SessionEntry when there
+// is none to report.
 //
 // It is the registration this process's cache holds, until that registration expires (one that
 // Lookup reads gone included). Once the session lapsed (its registration expired or was deleted, or

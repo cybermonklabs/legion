@@ -41,6 +41,9 @@ func TestSignRefusesWhatItCannotUse(t *testing.T) {
 	const url = "nats://127.0.0.1:1"
 	whole := []string{"--token-file", "token", "--kubeconfig", kubeconfig, "--namespace", "hub", "--statefulset", "log"}
 	with := func(more ...string) []string { return append(slices.Clone(whole), more...) }
+	outside := func(servers string, more ...string) []string {
+		return append([]string{"--token-file", "token", "--servers", servers}, more...)
+	}
 	for _, c := range []struct {
 		name        string
 		args        []string
@@ -65,6 +68,16 @@ func TestSignRefusesWhatItCannotUse(t *testing.T) {
 		{"freeze-without-a-time", with("--freeze-ends", "tomorrow"), url, "", 2, "a value that it cannot parse"},
 		{"a-word-after-the-flags", with("3"), url, "", 2, "it takes flags alone"},
 		{"damaged-kubeconfig", whole, url, "", 1, "usable explicit Kubernetes configuration"},
+		{"servers-and-kubernetes", with("--servers", "one"), url, "", 2, "--servers does not go with --kubeconfig, --namespace, --statefulset"},
+		{"servers-and-a-second-address", outside("one"), url, url, 2, "--servers does not go with NATIVE_NATS_URLS"},
+		{"servers-and-a-second-sets-login", outside("one", "--native-stepdown-token-file", "token"), url, "", 2, "--servers does not go with --native-stepdown-token-file"},
+		{"servers-and-a-freeze", outside("one", "--freeze-ends", "2026-12-30T05:00:00Z"), url, "", 2, "--servers does not go with --freeze-ends"},
+		{"two-servers", outside("one,two"), url, "", 2, "--servers takes one name or three different names"},
+		{"four-servers", outside("one,two,three,four"), url, "", 2, "--servers takes one name or three different names"},
+		{"a-server-twice", outside("one,two,one"), url, "", 2, "--servers takes one name or three different names"},
+		{"a-server-twice-beside-a-blank", outside("one, two, one"), url, "", 2, "--servers takes one name or three different names"},
+		{"a-server-without-a-name", outside("one,,three"), url, "", 2, "--servers takes one name or three different names"},
+		{"servers-alone", outside("one"), url, "", 1, "connect to the servers of NATS_URLS: natscred: --token-file names a service token file that could not be read"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			env := map[string]string{logURLsSetting: c.log, nativeURLsSetting: c.native}

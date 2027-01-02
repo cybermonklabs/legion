@@ -249,7 +249,7 @@ func issueKeyPathCases(t *testing.T, tour *testserver.RouteTour) []issueKeyCase 
 		twin.route = route.Method + " /api/v1" + step.Pattern
 		var v1 *core.ApiRouteForTest
 		if !twins[twin.route] {
-			for _, mounted := range api.ServerRoutesForTest(tour.Served) {
+			for _, mounted := range testserver.ServedRoutes(tour.Served) {
 				if mounted.Method+" "+mounted.Pattern == twin.route {
 					twins[twin.route], v1 = true, &mounted
 				}
@@ -550,7 +550,10 @@ func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map
 	seen := map[string]map[string]bool{}
 	var unclassified, unread, walkable []string
 	writes := 0
-	for _, route := range issueKeyWrites(slices.DeleteFunc(api.ServerRoutesForTest(served), testserver.MadeUp)) {
+	visits := apptest.VisitsOfEntries(t, api.ServerDepsForTest(served).TestHooks.Enabled, func(route core.ApiRouteForTest) bool {
+		return !testserver.MadeUp(route) && len(issueKeyWrites([]core.ApiRouteForTest{route})) == 1
+	})
+	for _, route := range issueKeyWrites(slices.DeleteFunc(testserver.ServedRoutes(served), testserver.MadeUp)) {
 		name := route.Method + " " + route.Pattern
 		writes++
 		classify := func(typeName, path, field, opaque string) {
@@ -586,6 +589,7 @@ func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map
 				classify(typ.String(), path, path, paths[path])
 			}
 		}
+		visits.Add(route)
 	}
 	pairs := 0
 	for _, paths := range seen {

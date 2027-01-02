@@ -43,9 +43,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"plan task's text and role_prompt.",
 		Handler:  (&Server{Server: s}).listProjectPlansV2,
 		Resource: "plans", Kind: routing.KindCollection, TimeFields: []string{"closed_at"},
-		Query:       projectPlansV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[FinishedIssueRead]{}},
-		Refusals:    core.ListRefusals(core.ProjectMissingRefusal, projectPlansWindowRefusal),
-		RefusalForm: routing.RefusalProblem,
+		Query:    projectPlansV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[FinishedIssueRead]{}},
+		Refusals: core.ListRefusals(core.ProjectMissingRefusal, projectPlansWindowRefusal),
 	}
 })

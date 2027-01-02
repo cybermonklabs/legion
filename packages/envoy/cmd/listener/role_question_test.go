@@ -159,17 +159,31 @@ func TestARoleQuestionDoesNotShowAHolderFromAnotherPrivateProject(t *testing.T) 
 	rig.makePrivate(t, "PRIV")
 	rig.claimed(t, passHolder, passRole, "INFRA")
 	requireStatus(t, rig.subscribe(t, rig.personToken(passHolder, "PRIV"), passHolder), http.StatusOK, "the holder's private registration")
+	entry, err := rig.deps.sessions.Get(passHolder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The holder's time is judged by the projects its registration names, PRIV: INFRA's daemon may
+	// know the holder and is told no time of it; Dispatch, from which nothing is hidden, is told it.
 	for _, row := range []struct {
 		caller native.VerifiedDelegatedCaller
 		want   native.LeaseResult
+		timed  bool
 	}{
-		{passSession(passSender, "INFRA"), native.LeaseResultNoLease},
-		{passDaemon("INFRA"), native.LeaseResultLease},
-		{passDispatch(), native.LeaseResultLease},
+		{passSession(passSender, "INFRA"), native.LeaseResultNoLease, false},
+		{passDaemon("INFRA"), native.LeaseResultLease, false},
+		{passDispatch(), native.LeaseResultLease, true},
 	} {
 		answer := askRoleQuestion(t, rig.service, native.RolePassRead{Role: passRole, Project: "INFRA", Caller: row.caller})
 		if answer.Result != row.want || answer.Result == native.LeaseResultNoLease && (answer.Holder != nil || answer.HolderEpoch != 0) {
 			t.Fatalf("%s's visibility answered %+v, want %s", row.caller.Kind, answer, row.want)
+		}
+		var want *int64
+		if row.timed {
+			want = &entry.UpdatedAt
+		}
+		if answer.Holder != nil && answeredTime(answer.Holder.LastSeen) != answeredTime(want) {
+			t.Errorf("%s was answered last_seen %s, want %s", row.caller.Kind, answeredTime(answer.Holder.LastSeen), answeredTime(want))
 		}
 	}
 }

@@ -12,12 +12,17 @@ import (
 
 func (r *backfillRig) serve(on bool) {
 	r.t.Helper()
-	r.exec(`update ci_lane_controls set backfill_completed_at = now(), serving = $1`, on)
+	r.exec(`update ci_lane_controls set backfill_completed_at = case when $1 then now() end, serving = $1`, on)
 }
 
 func (r *backfillRig) mergedFor(issue int, sha string) {
 	r.t.Helper()
-	r.mergedPR(issue, sha, backfillStart.Add(-40*24*time.Hour))
+	r.mergedForAt(issue, sha, backfillStart.Add(-40*24*time.Hour))
+}
+
+func (r *backfillRig) mergedForAt(issue int, sha string, at time.Time) {
+	r.t.Helper()
+	r.mergedPR(issue, sha, at)
 	r.exec(`update pull_request_heads set issue_key = 'ACME-' || number where number = $1`, issue)
 }
 
@@ -48,18 +53,26 @@ func TestTheNeededRunReadsOnlyCommitsThatNoEventCompletes(t *testing.T) {
 	rig.startIntake()
 	rig.github.installation("acme", 7, 15000)
 	empty, unfinished, noCI, refused, open, complete := backfillSHA(1), backfillSHA(2), backfillSHA(3), backfillSHA(4), backfillSHA(5), backfillSHA(6)
-	every := []string{empty, unfinished, noCI, refused, open, complete}
-	rig.openIssues(6)
-	for issue, sha := range map[int]string{1: empty, 2: unfinished, 3: noCI, 4: refused, 6: complete} {
+	lateEmpty, lateGap, twice := backfillSHA(7), backfillSHA(8), backfillSHA(9)
+	every := []string{empty, unfinished, noCI, refused, open, complete, lateEmpty, lateGap, twice}
+	rig.openIssues(10)
+	now := time.Now()
+	for issue, sha := range map[int]string{1: empty, 3: noCI, 4: refused, 9: twice} {
 		rig.mergedFor(issue, sha)
 	}
-	rig.exec(`update pull_request_heads set merged_at = now() where number in (2, 6)`)
+	for issue, sha := range map[int]string{2: unfinished, 6: complete, 7: lateEmpty, 8: lateGap, 10: twice} {
+		rig.mergedForAt(issue, sha, now)
+	}
 	rig.openPR(5, open)
-	now := time.Now()
 	rig.storeSuiteAt(unfinished, 21, 2, now)
 	rig.storeCheckRunAt(unfinished, 201, 21, "build", now, now)
 	rig.storeRun(complete, 601, 61, "build", false)
 	rig.github.head(complete, passedHead(complete, 601))
+	rig.github.head(lateEmpty, passedHead(lateEmpty, 701))
+	rig.storeStatusAt(lateGap, "lint", "success", 801, now.Add(-time.Hour))
+	rig.github.head(lateGap, passedHead(lateGap, 802))
+	rig.storeRun(twice, 901, 91, "label", false)
+	rig.github.head(twice, passedHead(twice, 901))
 	if short, whole := rig.record(unfinished), rig.record(complete); !short.Known || short.Whole() || !whole.Whole() {
 		t.Fatalf("the fixture's records read %+v and %+v, want one with a gap and a whole one", short, whole)
 	}
@@ -75,7 +88,7 @@ func TestTheNeededRunReadsOnlyCommitsThatNoEventCompletes(t *testing.T) {
 
 	code, out := rig.run("--needed")
 
-	if want := []string{empty, noCI, refused}; code != 1 || !slices.Equal(rig.asked(every...), want) || !rig.whole(empty) {
+	if want := []string{empty, noCI, refused, lateEmpty, lateGap, twice}; code != 1 || !slices.Equal(rig.asked(every...), want) || !rig.whole(empty) {
 		t.Errorf("the run exited %d, asked for %v and left the empty record whole %t, want 1, %v and true:\n%s",
 			code, rig.asked(every...), rig.whole(empty), want, out)
 	}
@@ -169,6 +182,10 @@ func TestTheNeededRunOfAllIssuesReadsTheClosedOnes(t *testing.T) {
 	if code, out := rig.run("--needed=all"); code != 0 || !slices.Equal(rig.asked(proven, byHand), []string{proven}) || !rig.whole(proven) {
 		t.Errorf("--needed=all exited %d, asked for %v and left the record whole %t, want 0, %s alone and true:\n%s",
 			code, rig.asked(proven, byHand), rig.whole(proven), proven, out)
+	}
+	var permitted bool
+	if err := rig.db.Pool.QueryRow(t.Context(), `select exists (select 1 from ci_lane_controls where backfill_completed_at is not null)`).Scan(&permitted); err != nil || permitted {
+		t.Errorf("after --needed=all a full backfill is recorded: %t (%v), want none, for it would permit ci-lane serve", permitted, err)
 	}
 }
 

@@ -286,9 +286,9 @@ const ClientBackend = `(a.backend_type = 'client backend' or a.backend_type is n
 //   - A meaning graph build, whose transaction can stay open for hours and outlives the process that
 //     sent it. Once its connection has the name and the key, it sends the build of one index, the drop
 //     of that index's leftover, reads and settings of its own session, and closes (graphPass.launch).
-//   - A step of the search index compaction, open for up to SearchIndexStepTimeout
-//     (CompactSearchIndex).
-//   - The write-out of one search index, with the same limit (WriteOutSearchIndexes). It rolls back the
+//   - A step of the search index compaction, which works for up to SearchIndexStepTimeout, or up to
+//     its statement_timeout where no process ends it, and then cleans up (CompactSearchIndex).
+//   - The write-out of one search index, with a limit of its own (WriteOutSearchIndexes). It rolls back the
 //     only row that it writes, the index's in pg_class.
 //   - A VACUUM or a concurrent index build, which runs in no transaction block and can run for long: a
 //     VACUUM of a partition of meaning_vectors (hnswfreeze), a build of an owed index. PostgreSQL reads

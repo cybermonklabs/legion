@@ -3,12 +3,13 @@
 # must fail: TestOnlyTheReadsOfAKeyDropTheBodyUnderADeletionsHeader
 --- a/packages/envoy/internal/bus/stream_values.go
 +++ b/packages/envoy/internal/bus/stream_values.go
-@@ -79,7 +79,7 @@
- 	if seq == 0 {
- 		return ExactReading{}, errors.New("bus: an exact read needs a sequence above zero")
+@@ -113,6 +113,9 @@
+ 	if value.Seq != seq {
+ 		return ExactReading{ReturnedSequence: value.Seq}, ErrWrongSequence
  	}
--	value, err := storedValue(ctx, api, stream, struct {
-+	value, err := storedKey(ctx, api, stream, struct {
- 		Seq uint64 `json:"seq"`
- 	}{seq})
- 	if LeaderReturnedNoMessage(err) {
++	if value.Marker {
++		value.Data = nil
++	}
+ 	return ExactReading{Value: value, Header: header}, err
+ }
+ 

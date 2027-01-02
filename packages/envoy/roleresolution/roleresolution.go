@@ -70,6 +70,14 @@ const GoneHorizon = session.GoneHorizon
 // ForwardFenceAge is how old a resolution may be before a forward made on it is fenced.
 const ForwardFenceAge = roles.ForwardFenceAge
 
+// RoleDeliverySetting says how Dispatch sends to a role. RoleDeliveryListener and RoleDeliveryService are its values:
+// through the Envoy listener, or through the role service.
+const (
+	RoleDeliverySetting  = envconf.RoleDeliverySetting
+	RoleDeliveryListener = envconf.RoleDeliveryListener
+	RoleDeliveryService  = envconf.RoleDeliveryService
+)
+
 var ErrForwardStoredTooLate = roles.ErrForwardStoredTooLate
 
 func NewBuckets(reads KeyReads, windows Windows) *Buckets {
@@ -90,6 +98,11 @@ func Valid(role string) bool {
 	return roles.Valid(role)
 }
 
+// Keepable says whether the listener keeps a message to the role key for its next holder, by the state of the role's claim.
+func Keepable(key string, claim State) bool {
+	return roles.Keepable(key, claim)
+}
+
 func ResolutionTooOld(resolvedAt, now time.Time) bool {
 	return roles.ResolutionTooOld(resolvedAt, now)
 }
@@ -102,4 +115,9 @@ func ForwardStoredTooLate(resolvedAt, storedAt time.Time, ackWindow time.Duratio
 // a holder by.
 func SessionWindows(logger *slog.Logger, environment func(string) (string, bool)) (live, horizon time.Duration, err error) {
 	return envconf.SessionWindows(logger, environment)
+}
+
+// RoleDelivery reads how Dispatch sends to a role: through the listener or through the role service.
+func RoleDelivery(environment func(string) (string, bool)) (string, error) {
+	return envconf.RoleDelivery(environment)
 }

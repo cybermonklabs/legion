@@ -1,6 +1,7 @@
 package lists
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"time"
@@ -164,7 +165,10 @@ func (k *Keeper) backup(ctx context.Context, c *call, r *reading, f *mailrules.R
 	f.BackupReached = duty.first != nil && r.fanout.LogID == r.Log.Name && r.fanout.LogSeq >= *duty.first
 	f.BothStoresChanged = duty.restored
 	if stands(r.CopyAt) {
-		f.BothStoresChanged = r.Copy.LogID != r.Log.Name
+		f.BothStoresChanged = mayHaveLost(r.Log, r.Copy.LogID)
+	}
+	if before := cmp.Or(r.Copy.RecordsID, duty.records); before != "" && before == r.CopyAt.Recovery.Before {
+		f.RecordsLostAt = r.CopyAt.Recovery.At.UnixMilli()
 	}
 	if r.finished != nil {
 		f.LastCount = max(f.LastCount, r.finished.Count)
@@ -277,7 +281,15 @@ func (k *Keeper) adopt(ctx context.Context, c *call, r *reading, entry mailrules
 		if entry.Kind == "list" && r.finished != nil && r.finished.Kind == "handover" {
 			record.GivenAgain = nil
 		}
-		return nil
+		if stands(r.RecordAt) {
+			return nil
+		}
+		numbers, err := forms.Numbers(r.Session, *record)
+		if err != nil {
+			return err
+		}
+		numbers.MaybeUpTo = mailrules.MailboxSeq{MailboxID: r.Mailboxes.Name, Seq: r.Mailboxes.Info.State.LastSeq}
+		return forms.PutNumbers(record, numbers)
 	}
 	known := r.finished != nil && r.counts && r.finished.WriteID == entry.WriteID
 	if known {

@@ -756,7 +756,8 @@ test("a thread's own Send from the reading column keeps the thread and the focus
       ],
     });
     await act(async () => queryClient.invalidateQueries({ queryKey: ["comment", "comment-1"] }));
-    await waitFor(() => expect(pane).toHaveTextContent("Agreed, raising it."));
+    const foot = () => screen.getByTestId("inbox-pane").querySelector("[data-held-foot]");
+    await waitFor(() => expect(foot()).toHaveTextContent("Agreed, raising it."));
     expect(pane).not.toHaveTextContent(THREAD_NOT_REFRESHED);
     await afterFrameAndTasks();
     expect(send).toHaveFocus();

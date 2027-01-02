@@ -28,13 +28,22 @@ func IssueSteps(ctx context.Context, q store.Queryer, issue string) ([]StepRead,
 	return reads[issue], nil
 }
 
-// IssueStepsByWriter numbers the visible positional records after dropping hidden writers.
-func IssueStepsByWriter(ctx context.Context, q store.Queryer, issue string, visible func(model.Actor) bool) ([]StepRead, error) {
+// IssueStepsByWriter numbers visible positional records. If held, observe receives
+// every record with its full attempt number and whether the caller may see it.
+func IssueStepsByWriter(ctx context.Context, q store.Queryer, issue string, visible func(model.Actor) bool, observe func(StepRead, bool)) ([]StepRead, error) {
 	read, err := readSteps(ctx, q, []string{issue})
 	if err != nil {
 		return nil, err
 	}
-	return withAttempts(slices.DeleteFunc(read[issue], func(step Step) bool { return !visible(step.MadeBy) })), nil
+	steps := read[issue]
+	if observe != nil {
+		for _, step := range withAttempts(steps) {
+			observe(step, visible(step.MadeBy))
+		}
+	}
+	return withAttempts(slices.DeleteFunc(steps, func(step Step) bool {
+		return !visible(step.MadeBy)
+	})), nil
 }
 
 // IssuesStepReads answers, by issue, each issue of keys as IssueSteps answers one, an issue Legion
@@ -204,6 +213,56 @@ func IssuesFirstStepReads(ctx context.Context, q store.Queryer, keys []string, p
 		first[issue] = IssueFirstRuns{Steps: withAttempts(held), Runs: count}
 	}
 	return first, nil
+}
+
+// IssueNewestStepReads answers the limit visible historical runs of issue that started last, in the
+// order they happened, each with the attempt that every visible run of the issue gives it. The
+// statement numbers the attempts over every run, so that no more than limit runs leave the
+// database. A nil visibleProjects sees every writer.
+func IssueNewestStepReads(ctx context.Context, q store.Queryer, issue string, limit int, visibleProjects []string) ([]StepRead, error) {
+	rows, err := q.Query(ctx, `
+		with visible as (
+			select o.task, o.generation, o.started, o.id
+			from workflow_step_order o join issues i on i.key = o.issue
+			where o.issue = $1 and ($3::text[] is null or `+listedStepWriterVisible("$3")+`)
+		), numbered as materialized (
+			select v.id, v.started,
+				row_number() over (partition by v.task, n.attributes->>'kind', n.attributes->>'step'
+					order by v.generation, v.started, v.id) as attempt
+			from visible v
+			cross join lateral (
+				select attributes from workflow_nodes where kind = '`+KindStep+`' and id = v.id collate "default" limit 1
+			) n
+		)
+		select r.id, n.attributes, n.made_by, n.made_at, r.attempt
+		from (select * from numbered order by started desc, id desc limit $2) r
+		cross join lateral (
+			select attributes, made_by, made_at from workflow_nodes where kind = '`+KindStep+`' and id = r.id collate "default" limit 1
+		) n`, issue, limit, visibleProjects)
+	if err != nil {
+		return nil, fmt.Errorf("read the newest steps of %s: %w", issue, err)
+	}
+	defer rows.Close()
+	var reads []StepRead
+	for rows.Next() {
+		var id string
+		var attributes, madeBy pgtype.DriverBytes
+		var madeAt pgtype.Timestamptz
+		var attempt int
+		if err := rows.Scan(&id, &attributes, &madeBy, &madeAt, &attempt); err != nil {
+			return nil, fmt.Errorf("read the newest steps of %s: %w", issue, err)
+		}
+		step, err := stepFrom(id, attributes, madeBy, madeAt.Time)
+		if err != nil {
+			return nil, err
+		}
+		reads = append(reads, StepRead{Step: step, Attempt: attempt})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the newest steps of %s: %w", issue, err)
+	}
+	slices.SortFunc(reads, func(a, b StepRead) int { return compareRuns(a.Step, b.Step) })
+	return reads, nil
 }
 
 // Record is the run as every reader outside Dispatch is given it, by the step routes and by

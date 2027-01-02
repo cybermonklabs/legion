@@ -1,6 +1,5 @@
 import { isPopupStop } from "@legion/design/ui";
 import { type FocusEvent, type SyntheticEvent, useLayoutEffect, useRef } from "react";
-
 import { REQUEST_DEADLINE_MS } from "../api/client";
 import {
   moveTheBox,
@@ -9,13 +8,14 @@ import {
   thePagesOwnScrollCount,
   watchPageScroll,
 } from "../features/doc/readers-place";
-import { commitsOnBlur, PANEL_ATTRIBUTE, takesText } from "../features/shell/keymap";
+import { commitsOnBlur, takesText } from "../features/shell/keymap";
 import { focusOnDocument } from "../features/shell/roving";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { MODIFIER_KEYS } from "../lib/modifier-keys";
 import { afterComponents } from "./after-components";
 import { CONTROL } from "./control-names";
+import { PANEL_ATTRIBUTE } from "./panel-attribute";
 import { ROW_SELECTOR } from "./row-marker";
 
 const FORM_FIELDS = ["button", "textarea", "input", "select"];
@@ -49,8 +49,6 @@ export function firstFocusableIn(
   return undefined;
 }
 
-// An element can leave the page before the box around it does. The box then holds it no more, so its
-// place is followed from box to box.
 export function removalOf(
   element: Node,
   records: readonly MutationRecord[]
@@ -128,11 +126,7 @@ function walkBackInRegion(element: Element, around: RegionPlace): HTMLElement | 
   const { region, spots } = around;
   if (!present(region)) return null;
   const drawn = drawnIn(region);
-  const back = walkBack(
-    drawn,
-    placeLeft({ ...around, element }, region, drawn),
-    atPlaceOf(rowsIn(spots), region)
-  );
+  const back = walkBack(drawn, placeLeft({ ...around, element }, region, drawn), spots, region);
   const landed = landFirstInSight(back);
   if (landed !== null) return landed;
   focusOwnStop(region);
@@ -236,7 +230,8 @@ export function useFocusPlace(
       walked = walkBack(
         controls,
         placeLeft(held, held.container, controls),
-        atPlaceOf(rowsIn(held.spots), held.container)
+        held.spots,
+        held.container
       );
     }
     const fallbackControl = fallback(held.container, held.index);
@@ -973,10 +968,6 @@ export function armHeldControl(control: Element, fromDialog?: HTMLElement): void
   if (armed?.control === control) armed.watchControl();
 }
 
-/**
- * Arms the press of an action its control accepts. A press the reader left on that control ends
- * first, so the action has a press of its own, which the earlier writes can neither keep nor end.
- */
 export function armAcceptedHandOff(
   control: Element,
   root?: Element,
@@ -997,7 +988,6 @@ export function armAcceptedHandOff(
   armHandOff(control, root, rows);
 }
 
-/** Arms an accepted action and watches its control for removal or disablement. */
 export function armAcceptedPress(control: Element): void {
   armAcceptedHandOff(control);
   if (armed?.control === control) armed.watchControl();
@@ -1094,7 +1084,6 @@ export function pressLive(press: WritePress): boolean {
 
 type HeldControlLoss = "unhandled" | "handled" | "pending" | "yielded";
 
-/** Resolves the active watcher's exact control loss; a claimed owner may still be settling. */
 export function resolveHeldControlLoss(control: Element): HeldControlLoss {
   return armed?.resolveHeldLoss(control) ?? "unhandled";
 }
@@ -1246,7 +1235,6 @@ function keepThroughRedraw(onSettled: () => void) {
   };
 }
 
-/** Ends the live press before the app goes to another page, whose drawing takes its control away. */
 export function endPressOnLeaving(): void {
   armed?.end();
 }
@@ -1771,12 +1759,38 @@ export function focusOwnStop(region: HTMLElement): void {
   focusNoScroll(ownStopOf(region));
 }
 
+const FOCUS_PLACE = "[data-focus-place]";
+
+function placeBefore(spots: readonly Spot[], within: Element): Element | null {
+  const previous = spots.find((each) => goneFrom(each, within))?.previous;
+  if (!(previous instanceof Element)) return null;
+  return previous.matches(FOCUS_PLACE) ? previous : previous.querySelector(FOCUS_PLACE);
+}
+
+function placeStopOf(
+  spots: readonly Spot[],
+  next: Element | undefined,
+  within: Element
+): HTMLElement | null {
+  if (next === undefined) return null;
+  const place =
+    spots.find(({ node }) => node instanceof HTMLElement && node.matches(FOCUS_PLACE))?.node ??
+    placeBefore(spots, within);
+  if (!(place instanceof HTMLElement) || !present(place) || place.contains(next)) return null;
+  return ownStopOf(place);
+}
+
 function walkBack(
   controls: readonly HTMLElement[],
   index: number,
-  atPlace: (control: Element) => boolean
+  spots: readonly Spot[],
+  within: Element
 ): HTMLElement[] {
-  return placesFrom(controls, index, atPlace).filter((control) => !takesText(control));
+  const stop = placeStopOf(spots, controls[index], within);
+  if (stop !== null) return [stop];
+  return placesFrom(controls, index, atPlaceOf(rowsIn(spots), within)).filter(
+    (control) => !takesText(control)
+  );
 }
 
 export function inSightNow(element: Element, clips: Map<Element, boolean>): boolean {

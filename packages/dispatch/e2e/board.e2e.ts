@@ -6,7 +6,7 @@ import { selectedCardBorder } from "../web/src/theme/classes";
 import { createIssue, createProject, getIssue, listIssues, patchIssue, putIssueState } from "./api";
 import { mouseDrag, viewAtRest } from "./board-drag";
 import { expectTimeout } from "./expect-timeout";
-import { controlRow, listOf, listTrigger, pickFilterOption, pickFromList } from "./filters";
+import { listOf, listTrigger, pickFilterOption, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import {
@@ -30,6 +30,7 @@ import {
 } from "./scroll-box-stops";
 import { navigateInApp } from "./sends";
 import { expandedState } from "./settled";
+import { pickBoardLabel } from "./table-controls";
 import { expect, type Locator, type Page, test } from "./test";
 import { centerOf, pressFinger, touchDrag, touchHold } from "./touch";
 import { asUser } from "./users";
@@ -794,7 +795,7 @@ test("URL-backed labels drive the List table and Board strip and survive a reloa
     await expect(board.getByRole("article")).toHaveText([/Labelled card/]);
     await expect(page.getByRole("button", { name: "Filter · 1", exact: true })).toBeVisible();
 
-    await controlRow(page).getByRole("button", { name: "Remove Label: frontend filter" }).click();
+    await pickBoardLabel(page, "frontend");
     await expect(board.getByRole("article")).toHaveCount(3);
     await expect(page).not.toHaveURL(/[?&]label=/);
   } finally {
@@ -839,7 +840,7 @@ test("a filtered drag names the visible neighbours and the hidden card interleav
     });
     await expect(todo.getByRole("article")).toHaveText([/Alpha/, /Delta/, /Charlie/]);
 
-    await controlRow(page).getByRole("button", { name: "Remove Label: keep filter" }).click();
+    await pickBoardLabel(page, "keep");
     await expect(todo.getByRole("article")).toHaveCount(4);
     await expect(todo.getByRole("article").first()).toHaveText(/Alpha/);
     await expect(todo.getByRole("article").last()).toHaveText(/Charlie/);

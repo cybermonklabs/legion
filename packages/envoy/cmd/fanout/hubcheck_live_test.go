@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsversion"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func TestOneSetTakesThreeConnectionsAndTwoSetsTakeFive(t *testing.T) {
@@ -52,7 +53,6 @@ func TestARefusedBuildServesNothing(t *testing.T) {
 		"stock":                        {build: natsversion.HubBuild{Version: testnats.ServerVersion(), GitCommit: "0045630"}},
 		"another_commit_of_the_tag":    {build: unlisted},
 		"no_commit":                    {build: natsversion.HubBuild{Version: listed.Version}},
-		"first_tag":                    {build: firstTag},
 		"the_servers_of_the_mailboxes": {build: unlisted, mailboxes: true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -78,6 +78,31 @@ func TestARefusedBuildServesNothing(t *testing.T) {
 			p.clock.AwaitArmed(t, "the next try", 1)
 			p.clock.Advance(time.Second)
 			p.awaitServing(t, native.FanoutSlices)
+		})
+	}
+}
+
+func TestFanoutGoesOnOnABuildThatIsNotListedAndSaysSo(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		rule natsversion.HubRule
+		log  float64
+	}{
+		"no_list":                       {natsversion.HubRule{}, 1},
+		"listed_without_the_old_blocks": {hubRule, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, 2)
+			r.rule = row.rule
+			r.mailboxes.name(firstTag)
+			p := r.start(t, tokenUntil(t, start.Add(time.Hour)))
+			p.awaitServing(t, native.FanoutSlices)
+			for servers, want := range map[string]float64{"log": row.log, "mailboxes": 1} {
+				if got := p.counted(`envoy_fanout_hub_unlisted{servers="` + servers + `"}`); got != want {
+					t.Errorf("the gauge of the %s servers is %v, want %v", servers, got, want)
+				}
+			}
 		})
 	}
 }
@@ -171,7 +196,7 @@ func TestASecondProcessTakesTheSlicesWhileTheLogsServersAreAway(t *testing.T) {
 	token := tokenUntil(t, start.Add(time.Hour))
 	first := r.start(t, token)
 	first.awaitServing(t, native.FanoutSlices)
-	other := &rig{log: newSideOn(t, r.log.conn.ConnectedUrl()), mailboxes: r.mailboxes}
+	other := &rig{log: newSideOn(t, r.log.conn.ConnectedUrl()), mailboxes: r.mailboxes, rule: r.rule}
 	second := other.start(t, token)
 	first.awaitServing(t, native.FanoutSlices/2)
 	second.awaitServing(t, native.FanoutSlices/2)
@@ -187,6 +212,21 @@ func TestASecondProcessTakesTheSlicesWhileTheLogsServersAreAway(t *testing.T) {
 	if lost < native.FanoutSlices/2 {
 		t.Errorf("%v claims counted as lost, want at least %d", lost, native.FanoutSlices/2)
 	}
+}
+
+func TestAReplicaWithoutALivenessKeyIsNotReady(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, 1)
+	p := r.start(t, tokenUntil(t, start.Add(time.Hour)))
+	p.awaitServing(t, native.FanoutSlices)
+	js, err := r.mailboxes.conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := js.DeleteKeyValue(topology.FanoutLivenessBucket); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the replica to be not ready", func() bool { return !p.ready() })
 }
 
 func TestALoginWithoutAKnownEndNeverServes(t *testing.T) {

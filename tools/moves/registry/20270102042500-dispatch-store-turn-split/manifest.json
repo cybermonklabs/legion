@@ -1,0 +1,31 @@
+{
+  "id": "20270102042500-dispatch-store-turn-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/store/turn.go"],
+  "destinations": ["packages/envoy/internal/dispatch/store/turn_locks.go"],
+  "splitter": [
+    "go",
+    "run",
+    "split.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/store/turn.go"
+  ],
+  "joiner": [
+    "go",
+    "run",
+    "join.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/store/turn.go"
+  ],
+  "reads": ["packages/envoy/internal/dispatch/store/turn.go"],
+  "writes": [
+    "packages/envoy/internal/dispatch/store/turn.go",
+    "packages/envoy/internal/dispatch/store/turn_locks.go"
+  ]
+}

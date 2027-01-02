@@ -94,7 +94,7 @@ func (w *Worker) cleanMeaningGraphs(ctx context.Context, conn *pgx.Conn, due []u
 		}
 		if err != nil {
 			ordinary = false
-			w.log().Warn("dispatch: meaning graph vacuum", append(fields, "outcome", "error", "error", err)...)
+			w.log().Warn("dispatch: meaning graph vacuum", append(fields, "outcome", unfinished(err), "error", err)...)
 			if ctx.Err() != nil || conn.IsClosed() {
 				return false
 			}

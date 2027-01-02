@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -24,7 +25,16 @@ import (
 
 const driveRowsVariable = "DISPATCH_READ_DRIVE_ROWS"
 
-func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string]apitest.RowDrive) {
+func driveOf(name string) (apitest.RowDrive, bool) {
+	for _, drives := range []map[string]apitest.RowDrive{routedrives.ReadRowDrives, apitest.GetWriteDrives, testserver.MadeUpDrives} {
+		if drive, ok := drives[name]; ok {
+			return drive, true
+		}
+	}
+	return apitest.RowDrive{}, false
+}
+
+func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string]apitest.RowDrive, *apptest.Visits) {
 	t.Helper()
 	only := map[string]bool{}
 	if class == core.ReadWritesNothingForTest {
@@ -34,24 +44,18 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 			}
 		}
 	}
+	inClass := func(route core.ApiRouteForTest) bool {
+		return route.Method == http.MethodGet && route.Read.Writes == class && !route.AtSecondAddress() && (len(only) == 0 || only[apptest.RouteName(route)])
+	}
 	var rows, missing []string
 	drives := map[string]apitest.RowDrive{}
 	table := apptest.ReadOnlyTable()
 	for _, route := range core.RoutesAndEntries(table) {
 		name := route.Method + " " + route.Pattern
-		if route.Method != http.MethodGet || route.Read.Writes != class || route.AtSecondAddress() {
+		if !inClass(route) {
 			continue
 		}
-		if len(only) > 0 && !only[name] {
-			continue
-		}
-		drive, ok := testserver.ReadRowDrives[name]
-		if !ok {
-			drive, ok = apitest.GetWriteDrives[name]
-		}
-		if !ok {
-			drive, ok = testserver.MadeUpDrives[name]
-		}
+		drive, ok := driveOf(name)
 		if !ok {
 			missing = append(missing, name)
 			continue
@@ -76,7 +80,7 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 	if len(rows) == 0 {
 		t.Fatal("no row to drive")
 	}
-	return rows, drives
+	return rows, drives, apptest.VisitsOfEntries(t, true, inClass)
 }
 
 // TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter: every read row of the table
@@ -143,7 +147,7 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 // If this test fails because it is brittle, delete it.
 func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing.T) {
 	t.Parallel()
-	rows, drives := drivenRows(t, core.ReadWritesNothingForTest)
+	rows, drives, visits := drivenRows(t, core.ReadWritesNothingForTest)
 	worlds := max(1, min(len(rows), driveWorlds))
 	t.Run("worlds", func(t *testing.T) {
 		var running sync.WaitGroup
@@ -158,6 +162,7 @@ func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing
 						name := rows[at]
 						t.Run(name, func(t *testing.T) {
 							world.DriveRead(t, name, drives[name], &tally)
+							visits.AddNamed(name)
 						})
 					}
 					world.Tracer.Settle(t, "after the world's last row")
@@ -186,9 +191,9 @@ const driveWorlds = 2
 // the row's rows before it and one after.
 func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 	t.Parallel()
-	rows, drives := drivenRows(t, core.ReadWritesStateForTest)
-	worlds := map[string]*testserver.DriveWorld{}
-	stored := func(t *testing.T, world *testserver.DriveWorld, drive apitest.RowDrive) int {
+	rows, drives, visits := drivenRows(t, core.ReadWritesStateForTest)
+	worlds := map[string]*routedrives.DriveWorld{}
+	stored := func(t *testing.T, world *routedrives.DriveWorld, drive apitest.RowDrive) int {
 		t.Helper()
 		var count int
 		if err := world.Raw.Pool.QueryRow(context.Background(), world.Fill(t, drive.Stored)).Scan(&count); err != nil {
@@ -200,7 +205,7 @@ func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 		version, _, _ := strings.Cut(strings.TrimPrefix(name, "GET /api/"), "/")
 		world := worlds[version]
 		if world == nil {
-			world = testserver.NewDriveRigServing(t, apptest.RegisterModules)
+			world = routedrives.NewDriveRigServing(t, apptest.RegisterModules)
 			apitest.CreateTestProject(t, world.Rig.Handler, apitest.DriveProject)
 			world.SeedWrites(t)
 			api.ServerDepsForTest(world.Rig.Served).PodView = testserver.AgentPodDemandReader(t, world.Rig.Database.Pool)
@@ -222,6 +227,7 @@ func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 			if after := stored(t, world, drive); after != 1 {
 				t.Errorf("GET %s: the store holds %d of what it writes (%s), want one", target, after, drive.Stored)
 			}
+			visits.AddNamed(name)
 		})
 	}
 }

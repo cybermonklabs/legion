@@ -1,4 +1,4 @@
-import type { Actor, AskOption } from "../../api/types";
+import type { Actor, AskOption } from "@legion/contracts";
 import { type DraftPartyReader, readDraftParties } from "../refs/draft-party-reader";
 import { partyMention, sessionOfAddress } from "../refs/party-mention";
 import { partyReferenceCandidates } from "../refs/party-references";

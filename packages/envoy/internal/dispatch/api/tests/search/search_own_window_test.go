@@ -43,7 +43,7 @@ func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMean
 	document := testserver.CreateProjectDocument(t, handler, project, "harbour-notes.md",
 		"# Harbour notes\n\nThe beacon tide table for the north harbour is out.\n")
 	comment := apitest.SearchComment(t, handler, issue.Key, "alice", "The beacon tide table is posted at the quay.")
-	const messages = searchkit.SearchDefaultLimitForTest + 5
+	const messages = searchkit.SearchDefaultLimit + 5
 	for n := range messages {
 		id := searchIssueMessage(t, handler, issue.Key, "alice", fmt.Sprintf("Harbour watch log, entry %d.", n))
 		apitest.EmbedWindowsAs(t, database, embedder, "message_block", "message/"+id, apitest.AngledVector(0.85, 10+n))
@@ -63,7 +63,7 @@ func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMean
 		hits = append(hits, result.Kind+"/"+result.ID)
 	}
 	messageHits := slices.DeleteFunc(slices.Clone(hits), func(hit string) bool { return !strings.HasPrefix(hit, "message/") })
-	if len(messageHits) < searchkit.SearchDefaultLimitForTest-3 {
+	if len(messageHits) < searchkit.SearchDefaultLimit-3 {
 		t.Fatalf("the page %v holds %d messages, want the rest of the page but one, so the messages' meaning decides nothing", hits, len(messageHits))
 	}
 	if got := ownWindowItemPositions(hits, items); !slices.Equal(slices.Sorted(slices.Values(got)), []int{0, 1}) {
@@ -154,13 +154,13 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, covers)
 		select 'comment_block', 'comment/' || $1 || '#s' || n, 'A window of no text', md5(n::text), md5(n::text), $2, array['s' || n]
 		from generate_series(1, $3::int) n
-	`, first, embedder.Identity(), searchkit.SearchOwnWindowCommentWindowsForTest-1); err != nil || written.RowsAffected() != searchkit.SearchOwnWindowCommentWindowsForTest-1 {
-		t.Fatalf("give the first comment %d more windows: %v", searchkit.SearchOwnWindowCommentWindowsForTest-1, err)
+	`, first, embedder.Identity(), searchkit.SearchOwnWindowCommentWindows-1); err != nil || written.RowsAffected() != searchkit.SearchOwnWindowCommentWindows-1 {
+		t.Fatalf("give the first comment %d more windows: %v", searchkit.SearchOwnWindowCommentWindows-1, err)
 	}
 	var windows int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings where kind = 'comment_block' and split_part(id, '#', 1) = $1`,
-		"comment/"+first).Scan(&windows); err != nil || windows != searchkit.SearchOwnWindowCommentWindowsForTest {
-		t.Fatalf("the first comment holds %d windows (%v), want the budget's %d", windows, err, searchkit.SearchOwnWindowCommentWindowsForTest)
+		"comment/"+first).Scan(&windows); err != nil || windows != searchkit.SearchOwnWindowCommentWindows {
+		t.Fatalf("the first comment holds %d windows (%v), want the budget's %d", windows, err, searchkit.SearchOwnWindowCommentWindows)
 	}
 
 	page := apitest.SearchResponseOn(t, handler, "/api/v1/search/results", "q=astrolabe&kind=comment").Results
@@ -339,7 +339,7 @@ func TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget(t *testing.T) {
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, covers)
 		select 'document_block', $1 || '#hidden' || n, 'A window of the private block', md5('hidden' || n), md5('hidden' || n),
 		       (select model from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1 limit 1), array[$2::text]
-		from generate_series(1, $3::int) n`, fixture.SpecID, apitest.PrivateBlockID, searchkit.SearchOwnWindowDocumentWindowsForTest)
+		from generate_series(1, $3::int) n`, fixture.SpecID, apitest.PrivateBlockID, searchkit.SearchOwnWindowDocumentWindows)
 	reader, author := privateDocumentHit(t, fixture, "bob"), privateDocumentHit(t, fixture, "alice")
 	apitest.SeedExec(t, fixture.Database, "remove the hidden windows", `delete from embeddings
 		where kind = 'document_block' and split_part(id, '#', 1) = $1 and split_part(id, '#', 2) like 'hidden%'`, fixture.SpecID)
@@ -453,15 +453,15 @@ func (p *ownWindowPages) take() []explaintest.Statement {
 	return sent
 }
 
-// TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead holds the own-window legs' read
-// of the vector arm's copies (meaningVectorArmFinds) to the projects the arm reaches, in the plan
-// PostgreSQL makes for the page statement under the meaning scan's settings, as the search runs
-// it. OWNR, which bob may read, and OWNH, private to alice, each hold a comment that holds
-// "varnish" and a document that holds "almanac", their windows embedded and copied into their
-// project's partition of meaning_vectors, each slice small enough that the arms read it exactly
-// (store.MeaningReachExact). bob's search of comments for "varnish" and of documents for "almanac"
-// each answer OWNR's item alone, and the plan of each one's page statement names OWNR's partition,
-// which the read keeps to, and no node of OWNH's.
+// TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead holds the page statement, in the
+// plan PostgreSQL makes for it under the meaning scan's settings, as the search runs it, to reading
+// no partition of meaning_vectors: its own-window legs leave out a row that the arm's list holds
+// already (searchOwnWindowLegs), and read no copy. OWNR, which bob may read, and OWNH, private to
+// alice, each hold a comment that holds "varnish" and a document that holds "almanac", their windows
+// embedded and copied into their project's partition of meaning_vectors, each slice small enough
+// that the arms read it exactly (store.MeaningReachExact). bob's search of comments for "varnish"
+// and of documents for "almanac" each answer OWNR's item alone, and the plan of each one's page
+// statement names no node of either partition.
 func TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	const readable, hidden = "OWNR", "OWNH"
@@ -485,7 +485,7 @@ func TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead(t *testing
 		hidden, []string{hiddenComment, hiddenDocument}).Scan(&copied); err != nil || copied != 2 {
 		t.Fatalf("%s's partition holds copies of %d of its comment and document (error %v), want both", hidden, copied, err)
 	}
-	hiddenPartition, readablePartition := "meaning_vectors_p_"+strings.ToLower(hidden), "meaning_vectors_p_"+strings.ToLower(readable)
+	partitions := []string{"meaning_vectors_p_" + strings.ToLower(hidden), "meaning_vectors_p_" + strings.ToLower(readable)}
 	for _, row := range []struct{ kind, word, item string }{
 		{"comment", "varnish", w.comment},
 		{"document", "almanac", w.document},
@@ -515,16 +515,12 @@ func TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead(t *testing
 			t.Fatalf("bob's GET %s sent %d statements holding %q, want one page statement", target, len(page), marker)
 		}
 		plan := explaintest.AnalyzedPlanUnder(t, ctx, w.database.Pool, page[0].SQL, searchkit.SearchScanSettingsForTest(*searchkit.SearchMeaningScanForTest, searchkit.SearchStatementBoundForAPI), page[0].Args...)
-		readsReadable := false
 		for _, node := range explaintest.Nodes(t, plan) {
-			if node.Relation == hiddenPartition || strings.HasPrefix(node.Index, hiddenPartition+"_") {
-				t.Errorf("the plan of bob's %s page statement names %s's partition: %s, cond %s", row.kind, hidden, node, node.IndexCond)
+			for _, partition := range partitions {
+				if node.Relation == partition || strings.HasPrefix(node.Index, partition+"_") {
+					t.Errorf("the plan of bob's %s page statement names the partition %s: %s, cond %s", row.kind, partition, node, node.IndexCond)
+				}
 			}
-			readsReadable = readsReadable || node.Relation == readablePartition
-		}
-		if !readsReadable {
-			t.Errorf("the plan of bob's %s page statement names no node of %s's partition, so it holds no read of the arm's copies to keep to %s:\n%s",
-				row.kind, readable, readable, explaintest.Outline(t, plan))
 		}
 	}
 }

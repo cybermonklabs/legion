@@ -434,7 +434,7 @@ func TestBroadcastLookupRefusalKeepsUpstreamCanaryOutOfTheAnswerAndAPILog(t *tes
 	if strings.Contains(response.Body.String(), canary) || strings.Contains(apiLog, canary) {
 		t.Fatal("the broadcast refusal exposed the upstream canary in its answer or the API's own log")
 	}
-	refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 	const message = "the Envoy listener did not answer for every session the broadcast names, so nothing was sent; send it again"
 	const wantType = "application/problem+json"
 	if response.Code != http.StatusServiceUnavailable || refusal.Code != "ENVOY_UNAVAILABLE" ||

@@ -344,8 +344,11 @@ func (m *sessionDelivery) clk() clock.Clock {
 // that create. The registration is answered 200 whatever the repair did. The session's relay
 // pauses until the session's next heartbeat creates the consumer again, which comes within one
 // heartbeat interval (contracts.SessionHeartbeat, 90 s, unless the client's ENVOY_HEARTBEAT_MS
-// sets another). The fresh naming mode creates each consumer under a new name, so it never meets
-// the race.
+// sets another). The registration's own create, sent before this call (sendCreate), can meet the
+// same race and is not retried either: its caller is answered 503 consumer_error before the row or
+// the entry is written, or, where NATS refuses the create only after consumerCreateGrace, 200 with
+// its start, which the session's record then promises (promisedStart). The fresh naming mode creates
+// each consumer under a new name, so it never meets the race.
 //
 // unlock is the release of the session's lock the registration holds. A repair whose read or call
 // lost its connection (bus.ErrRequestLostWithConnection) is made again once the connection is
@@ -1048,7 +1051,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	var look *consumerLook
 	ensure := func() (err error) {
 		var stands bool
-		start, create, stands, err = m.prepareFor(ctx, d, body.SessionID, plan.Topics, filter, startSeq, promised > 0, plan.WasStopped, asked)
+		start, create, stands, err = m.prepareFor(ctx, d, body.SessionID, plan.Topics, filter, startSeq, promised > 0, plan.WasStopped, asked, back.Stay)
 		look = &consumerLook{by: lookRegistration, steps: start.Steps}
 		if err != nil || create != nil || start.Created || stands {
 			return err
@@ -1769,7 +1772,7 @@ func (m *sessionDelivery) holdsConsumerGrant(ctx context.Context) (bool, error) 
 	case err == nil:
 		m.granted()
 		return true, nil
-	case m.grantRefusal("list session consumers, to learn whether a takeover pass may run and whether the durable may hold and read a message for a session's consumer", "", err):
+	case m.grantRefusal("list session consumers, to learn whether a takeover pass may run, whether the durable may hold and read a message for a session's consumer, and whether the role claim reaper may look at what a holder left unread", "", err):
 		return false, nil
 	}
 	return false, fmt.Errorf("read the session consumers' grant: %w", err)
@@ -1843,11 +1846,6 @@ func (m *interestMutation) Inc(labels ...[2]string) {
 	}
 }
 
-func completeInterestRemoval(ctx context.Context, d *listenerDeps, sessionID string, own leaderAnswer, removal store.InterestRemoval, err error, mutation *interestMutation, logger *logging.Logger) error {
-	warnTopicsUnrecorded(logger, sessionID, reconcileRemoval(ctx, d, sessionID, own, removal, err, mutation))
-	return err
-}
-
 // removalReconciles says whether reconcileRemoval writes the session's record after a removal that
 // ended with err: after every removal that may have written the row.
 func removalReconciles(err error, mutation *interestMutation) bool {
@@ -1858,11 +1856,11 @@ func reconcileRemoval(ctx context.Context, d *listenerDeps, sessionID string, ow
 	if !removalReconciles(err, mutation) {
 		return nil
 	}
-	return reconcileTopicsOf(ctx, d, sessionID, own, mutation.sent, removalChangedRow(removal) || err != nil)
+	return reconcileTopicsOf(ctx, d, sessionID, own, mutation.sent, removalChangedRow(removal) || err != nil, nil)
 }
 
-func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool, logger *logging.Logger, restored ...string) {
-	warnTopicsUnrecorded(logger, sessionID, reconcileFollowedTopics(ctx, d, sessionID, sent, rowChanged, restored...))
+func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool, logger *logging.Logger) {
+	warnTopicsUnrecorded(logger, sessionID, reconcileFollowedTopics(ctx, d, sessionID, sent, rowChanged, nil))
 }
 
 func warnTopicsUnrecorded(logger *logging.Logger, sessionID string, err error) {
@@ -1876,8 +1874,51 @@ func removalChangedRow(removal store.InterestRemoval) bool {
 	return removal.TookTopic || len(removal.Removed) > 0
 }
 
-func reconcileFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool, restored ...string) error {
-	return reconcileTopicsOf(ctx, d, sessionID, leaderAnswer{}, sent, rowChanged, restored...)
+func (d *listenerDeps) followedBeforeRemoval(ctx context.Context, sessionID string) (before session.KnownSession, unread error) {
+	ctx, cancel := d.clk().WithTimeout(ctx, knownRecordLeaderRead)
+	defer cancel()
+	before, unread = d.known.ReadWhole(ctx, sessionID)
+	if unread != nil {
+		before, _ = d.known.Get(sessionID)
+	}
+	return before, unread
+}
+
+func (d *listenerDeps) restoredTopics(sessionID string, topics []string, before session.KnownSession, unread error, logger *logging.Logger) *session.RestoredTopics {
+	if len(topics) == 0 {
+		return nil
+	}
+	if unread != nil {
+		logger.Warn("listener gives topics back to a known-session record with the starts that its own copy holds, because the bucket's leader did not answer before they were taken off",
+			slog.String("session_id", sessionID), slog.Any("topics", topics), slog.String("error", unread.Error()))
+	}
+	return &session.RestoredTopics{Allowed: d.allowedByRecord(topics), Before: before}
+}
+
+func (d *listenerDeps) allowedByRecord(topics []string) func(session.KnownSession) []string {
+	return func(record session.KnownSession) []string {
+		if !record.ScopeRecorded() {
+			return nil
+		}
+		projects := session.TokenProjects{Named: record.ScopeProjects(), Refused: record.ScopeRefusedProjects()}.Received()
+		hold := d.privateProjects.storageHold(projects)
+		var repositories []string
+		complete := false
+		if d.repositories != nil {
+			repositories, complete = d.repositories.standing(projects)
+		}
+		return slices.DeleteFunc(slices.Clone(topics), func(topic string) bool {
+			if d.repositories != nil && strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
+				return !complete || !repositoryOfTopicAmong(repositories, topic)
+			}
+			refused, err := hold.topicRefused(record.SessionID, topic)
+			return err != nil || refused
+		})
+	}
+}
+
+func reconcileFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool, restored *session.RestoredTopics) error {
+	return reconcileTopicsOf(ctx, d, sessionID, leaderAnswer{}, sent, rowChanged, restored)
 }
 
 // leaderAnswer is a session's registration as the session bucket's leader answered it. read says that
@@ -1901,15 +1942,15 @@ func readLeaderAnswer(ctx context.Context, sessions *session.SessionRegistry, se
 // a session that runs for one that stopped, and leave the record's last_seen where it was, and a copy
 // that missed a stop the leader holds would take a session that stopped for one that runs, and move
 // last_seen to now. Where the caller stored topics again (restored), the leader is read again: a
-// registration it no longer holds keeps its scope, by which the record takes those topics back, and
-// gives no time (ReconcileTopicsGoneWithin).
-func reconcileTopicsOf(ctx context.Context, d *listenerDeps, sessionID string, own leaderAnswer, sent bus.Sent, rowChanged bool, restored ...string) error {
+// registration it no longer holds gives no time (ReconcileTopicsGoneWithin), and the record still
+// takes back the topics that restored allows it.
+func reconcileTopicsOf(ctx context.Context, d *listenerDeps, sessionID string, own leaderAnswer, sent bus.Sent, rowChanged bool, restored *session.RestoredTopics) error {
 	entry := own.entry
 	if !own.read {
 		entry, _ = d.sessions.Get(sessionID)
 	}
 	reconcile := d.known.ReconcileTopicsWithin
-	if len(restored) > 0 {
+	if restored != nil {
 		switch stored, found, err := d.sessions.ReadEntry(ctx, sessionID); {
 		case err != nil:
 		case found:
@@ -1939,7 +1980,7 @@ func reconcileTopicsOf(ctx context.Context, d *listenerDeps, sessionID string, o
 		}
 		return topics, true, nil
 	}
-	err := reconcile(ctx, sessionID, entry, rowChanged, readRow, sent, restored...)
+	err := reconcile(ctx, sessionID, entry, rowChanged, readRow, sent, restored)
 	if err == nil && !judged {
 		_, _, err = readRow(ctx)
 	}
@@ -1947,6 +1988,7 @@ func reconcileTopicsOf(ctx context.Context, d *listenerDeps, sessionID string, o
 }
 
 var (
+	errAdmissionUnconfirmed       = errors.New("the listener could not confirm the admitted known-session record after this registration's row write: the record moved, or its leader read failed or ran past its bound")
 	errRecordOriginUnfenced       = errors.New("the known-session record's ordinary-source origin does not fence this registration's row mutation")
 	errRecordDoesNotEstablish     = errors.New("the leader's full known-session record does not establish this registration")
 	errRecordTopicsNotEstablished = errors.New("the leader's full known-session record does not establish the requested topics")
@@ -1954,7 +1996,8 @@ var (
 
 func registrationCompletionCode(ctx context.Context, err error) string {
 	switch {
-	case errors.Is(err, errRecordOriginUnfenced), errors.Is(err, errRecordDoesNotEstablish), errors.Is(err, errRecordTopicsNotEstablished):
+	case errors.Is(err, errRecordOriginUnfenced), errors.Is(err, errRecordDoesNotEstablish), errors.Is(err, errRecordTopicsNotEstablished),
+		errors.Is(err, session.ErrBucketReplacedSince):
 		return listenerwire.CodeStoreConflict
 	case storeAnswered(ctx, err):
 		return storeAnswerCode(err)
@@ -1975,7 +2018,7 @@ func completeRegisteredTopics(ctx context.Context, d *listenerDeps, requested se
 		rowTopics = row.Topics
 		return rowTopics, true, nil
 	}
-	if err := d.known.ReconcileTopicsWithin(ctx, requested.SessionID, session.SessionEntry{}, false, readRow, sent); err != nil {
+	if err := d.known.ReconcileTopicsWithin(ctx, requested.SessionID, session.SessionEntry{}, false, readRow, sent, nil); err != nil {
 		return err
 	}
 	if !judged {
@@ -1987,7 +2030,7 @@ func completeRegisteredTopics(ctx context.Context, d *listenerDeps, requested se
 		return nil
 	}
 	if !admissionAfterRow {
-		return errors.New("the listener could not confirm the admitted known-session record after this registration's row write: the record moved, or its leader read failed or ran past its bound")
+		return errAdmissionUnconfirmed
 	}
 	held, _, origin, found, err := d.known.ReadFullWithin(ctx, requested.SessionID, admission)
 	if err != nil {

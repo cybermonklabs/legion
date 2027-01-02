@@ -61,11 +61,13 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []cor
 		rows[row.Route] = row
 	}
 	sent := 0
-	reads := testserver.DeclaredReads(declarationsOf(routes))
-	for _, name := range slices.Sorted(maps.Keys(reads)) {
-		if reads[name].AsOf != core.AsOfAnswersForTest {
+	visits := apptest.VisitsOfEntries(t, true, testserver.RowAnswersAsOf)
+	for _, route := range core.RoutesAndEntries(routes) {
+		if !testserver.RowAnswersAsOf(route) {
 			continue
 		}
+		name := apptest.RouteName(route)
+		visits.Add(route)
 		row, held := rows[name]
 		if !held {
 			t.Errorf("%s answers as_of, and the harness holds no read of it", name)
@@ -76,7 +78,11 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []cor
 		}
 		sent++
 		t.Run(name, func(t *testing.T) {
-			for _, read := range row.ReadsAt(t, routes, world) {
+			reads := row.ReadsAt(t, routes, world)
+			if len(reads) == 0 {
+				t.Fatal("the harness's row holds no read")
+			}
+			for _, read := range reads {
 				want := rig.Read(t, reference, testserver.WithAsOf(t, read.Target, cut), false)
 				if problem := answeredAsOfTheCut(read, want, cut); problem != "" {
 					t.Fatalf("%s as %s, %s with as_of at the cut: %s", name, reference.Name, read.Target, problem)
@@ -159,7 +165,7 @@ const (
 )
 
 func cutClassOf(credential *model.Credential, route core.ApiRouteForTest) string {
-	name, entry := route.Method+" "+route.Pattern, testserver.DeclaredClass(route)
+	name, entry := route.Method+" "+route.Pattern, route.Read
 	switch {
 	case !route.CallerIntrospection && (route.Method != http.MethodGet || entry.Writes != core.ReadWritesNothingForTest):
 		return cutNoRead

@@ -59,9 +59,25 @@ func (r *Reader) Bindings(ctx context.Context) (map[string]Binding, error) {
 	}
 }
 
+// StoredBindings answers Bindings from memory. It starts no read, joins none and stands behind no lock, so false says to ask
+// Bindings, also where the last read failed.
+func (r *Reader) StoredBindings() (map[string]Binding, bool) {
+	if !r.seriesMu.TryLock() {
+		return nil, false
+	}
+	defer r.seriesMu.Unlock()
+	kept, err, fresh := r.freshBindings()
+	return kept, fresh && err == nil
+}
+
 func (r *Reader) cachedBindings() (map[string]Binding, error, bool) {
 	r.seriesMu.Lock()
 	defer r.seriesMu.Unlock()
+	return r.freshBindings()
+}
+
+// freshBindings is the last answer, and whether it still serves. Its caller holds seriesMu.
+func (r *Reader) freshBindings() (map[string]Binding, error, bool) {
 	if r.bindingsAt.IsZero() {
 		return nil, nil, false
 	}

@@ -422,14 +422,14 @@ func takeCommitPullPermit(
 
 func chargeCommitPull(ctx context.Context, tx pgx.Tx, share githubsend.Share, minute time.Time, started bool, from time.Time) (bool, error) {
 	if started {
-		if err := githubsend.Count(ctx, tx, minute, githubsend.Use{Share: share}); err != nil {
+		if err := githubsend.Count(ctx, tx, minute, share); err != nil {
 			return false, err
 		}
-	} else if refused, err := githubsend.Take(ctx, tx, minute, githubsend.Use{Share: share}); err != nil || len(refused) > 0 {
+	} else if refused, err := githubsend.Take(ctx, tx, minute, share); err != nil || len(refused) > 0 {
 		return false, err
 	}
 	if !from.IsZero() {
-		if err := githubsend.GiveBack(ctx, tx, from, githubsend.Use{Share: share}); err != nil {
+		if err := githubsend.GiveBack(ctx, tx, from, share); err != nil {
 			return false, err
 		}
 	}
@@ -444,7 +444,7 @@ func returnCommitPullPermit(ctx context.Context, pool *store.Pool, installation 
 		return fmt.Errorf("begin a return to the commit-pulls budget of installation %d: %w", installation, err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := githubsend.GiveBack(ctx, tx, minute, githubsend.Use{Share: CommitPullShare(installation)}); err != nil {
+	if err := githubsend.GiveBack(ctx, tx, minute, CommitPullShare(installation)); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {

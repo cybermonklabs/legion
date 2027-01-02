@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -107,7 +106,7 @@ func TestAnAgentCannotDropAnAnsweredAsk(t *testing.T) {
 				}
 				want := fmt.Sprintf("ask dispatch://%s/ask/%s, asking %q, is answered; ", issue.Key, askID, keptAskQuestion) +
 					fmt.Sprintf(write.refusal, "dispatch://"+issue.Key+"/spec#b-chosen")
-				if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, refused); refusal.Code != apicode.AnsweredAskKept.V1Name() || refusal.Error != want {
+				if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); refusal.Code != apicode.AnsweredAskKept.V1Name() || refusal.Error != want {
 					t.Fatalf("the agent's %s was refused %#v, want %s saying\n%s", write.name, refusal, apicode.AnsweredAskKept.V1Name(), want)
 				}
 				if after := len(apitest.DocumentVersions(t, handler, issue.PrimaryArtifactID)); after != versions {

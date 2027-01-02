@@ -8,17 +8,16 @@ import (
 
 	"fmt"
 
-	"log/slog"
-	"maps"
-
 	"net/http"
 
-	"slices"
 	"strconv"
 
 	"strings"
 
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -37,6 +36,7 @@ type KeyedRoute struct {
 	Resumes bool        `json:"-" dispatch:"private"`
 	// A mode with its own replay must reach its handler to check current authority.
 	Unkeyed                bool                                                             `json:"-" dispatch:"private"`
+	NeverKeyed             bool                                                             `json:"-" dispatch:"private"`
 	Refuse                 func(http.ResponseWriter, *http.Request, error, json.RawMessage) `json:"-" dispatch:"private"`
 	Reread                 keyedReread                                                      `json:"-" dispatch:"private"`
 	ReadsRow               func(w http.ResponseWriter, r *http.Request) bool                `json:"-" dispatch:"private"`
@@ -121,23 +121,6 @@ func (s *Server) WriteRefreshed(w http.ResponseWriter, r *http.Request, status i
 	}
 	routing.WriteJSON(w, status, current)
 }
-
-// ReplayedRefusal marks the refusal of a repeat as replayed where the repeat names something Hidden from its caller. A
-// failure of the server is no answer to the repeat, so it isn't marked.
-type ReplayedRefusal struct {
-	http.ResponseWriter
-	Hidden bool
-}
-
-func (w *ReplayedRefusal) WriteHeader(status int) {
-	if w.Hidden && status < http.StatusInternalServerError {
-		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-		mergeWriteVary(w.Header(), nil)
-	}
-	w.ResponseWriter.WriteHeader(status)
-}
-
-func (w *ReplayedRefusal) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func RequestKeyHeader(r *http.Request) (key ParsedRequestKey, present bool, err error) {
 	values := r.Header.Values(contracts.IdempotencyKeyHeader)
@@ -385,117 +368,6 @@ func (s *Server) RefuseAnswerSaying(w http.ResponseWriter, r *http.Request, rout
 	s.RefuseKeyed(w, r, route, err, held.Recovery)
 }
 
-type KeyedAnswer struct {
-	HeldRefusal `dispatch:"private"`
-	W           http.ResponseWriter `json:"-" dispatch:"private"`
-	Request     *http.Request       `json:"-" dispatch:"private"`
-	header      http.Header
-	status      int
-	Body        bytes.Buffer `json:"-" dispatch:"private"`
-	Passed      bool         `json:"-" dispatch:"private"`
-	passedCode  string
-	Recipients  *model.WriteRecipients `json:"-" dispatch:"private"`
-	Unkeyed     bool                   `json:"-" dispatch:"private"`
-}
-
-// RefusalCode is the code that a refusal's body states, "" where it states none. Of a refusal too
-// long to keep it is "" too, unless the write that passed the limit completed the body.
-func (a *KeyedAnswer) RefusalCode() string {
-	if a.Passed {
-		return a.passedCode
-	}
-	return keptRefusalCode(a.Body.Bytes())
-}
-
-func (a *KeyedAnswer) Header() http.Header {
-	if a.header == nil {
-		a.header = a.W.Header().Clone()
-	}
-	return a.header
-}
-
-func (a *KeyedAnswer) WriteHeader(status int) {
-	if a.status == 0 {
-		a.status = status
-	}
-}
-
-func (a *KeyedAnswer) Write(p []byte) (int, error) {
-	if a.status == 0 {
-		a.status = http.StatusOK
-	}
-	if a.Passed {
-		return a.W.Write(p)
-	}
-	if a.Body.Len()+len(p) <= KeyedAnswerKept {
-		return a.Body.Write(p)
-	}
-	a.Passed = true
-	if a.status >= http.StatusBadRequest {
-		a.passedCode = keptRefusalCode(slices.Concat(a.Body.Bytes(), p))
-	}
-	a.NoteRefusal(a.W)
-	if a.Recipients != nil {
-		body := append(a.Body.Bytes(), p...)
-		err := deliverWriteAnswer(a.W, a.Request, a.FinalStatus(), a.Header(), body, a.Recipients)
-		a.Body = bytes.Buffer{}
-		return len(p), err
-	}
-	a.writeHeader()
-	if _, err := a.W.Write(a.Body.Bytes()); err != nil {
-		return 0, err
-	}
-	a.Body = bytes.Buffer{}
-	return a.W.Write(p)
-}
-
-func (a *KeyedAnswer) ReplaceBody(body []byte) {
-	a.Body = *bytes.NewBuffer(body)
-	a.Header().Set("Content-Length", strconv.Itoa(len(body)))
-}
-
-func (a *KeyedAnswer) writeHeader() {
-	if a.Unkeyed {
-		header := a.Header()
-		clear(a.W.Header())
-		maps.Copy(a.W.Header(), header)
-		a.W.WriteHeader(a.FinalStatus())
-		return
-	}
-	for key, values := range a.header {
-		if strings.EqualFold(key, "Vary") {
-			mergeWriteVary(a.W.Header(), values)
-		} else {
-			a.W.Header()[key] = values
-		}
-	}
-	a.W.WriteHeader(a.FinalStatus())
-}
-
-func (a *KeyedAnswer) FinalStatus() int {
-	if a.status == 0 {
-		return http.StatusOK
-	}
-	return a.status
-}
-
-func (a *KeyedAnswer) Deliver() {
-	if a.Passed {
-		return
-	}
-	a.NoteRefusal(a.W)
-	if a.Unkeyed {
-		a.writeHeader()
-		if a.Body.Len() > 0 {
-			if _, err := a.W.Write(a.Body.Bytes()); err != nil {
-				slog.Warn("dispatch: write json failed", "error", err)
-			}
-		}
-		return
-	}
-	_ = deliverWriteAnswer(a.W, a.Request, a.FinalStatus(), a.Header(), a.Body.Bytes(), a.Recipients)
-}
-
 func (s *Server) BeforeOutsideWrite(ctx context.Context) error {
 	if err := s.storePointOutside(ctx); err != nil {
 		return err
@@ -509,16 +381,19 @@ func (s *Server) storePointOutside(ctx context.Context) error {
 	if !keyed || claim.Generation == "" {
 		return nil
 	}
-	tx, err := s.Begin(withKeyRecord(ctx))
+	tx, err := s.Begin(store.WithSystemWork(withKeyRecord(ctx)))
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	tag, err := tx.Exec(ctx, `
-		update request_keys set recovery = coalesce(recovery, jsonb_build_object('`+PointOutside+`', attempt))
-		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
-	`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt)
-	if err != nil {
+	var tag pgconn.CommandTag
+	if err := store.AsOwner(ctx, tx, store.OwnerMaintainsRequestKeys, func(tx pgx.Tx) (err error) {
+		tag, err = tx.Exec(ctx, `
+			update request_keys set recovery = coalesce(recovery, jsonb_build_object('`+PointOutside+`', attempt))
+			where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
+		`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt)
+		return err
+	}); err != nil {
 		return fmt.Errorf("store the recovery point of a write outside the database: %w", err)
 	}
 	if tag.RowsAffected() == 0 {

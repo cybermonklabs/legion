@@ -8,9 +8,6 @@ const (
 	ProjectPrivacyStorePath = "store"
 )
 
-// PrivacyStores assigns each verified issuer and subject pair to the store it represents.
-type PrivacyStores map[ServiceSubject]string
-
 func (s *Server) PrivacyStoreOf(caller model.Actor) string {
 	subject, proved := ServiceSubjectOf(caller)
 	if !proved {

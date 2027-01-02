@@ -10,6 +10,6 @@
  	var event *eventFacts
 -	if text.Event != nil {
 +	if text.Event != nil && !ofNone {
+ 		text.SourceProjects = copied.SourceProjects
  		event = &eventFacts{owner: text.Owner, undelivered: text.UndeliveredProjects(frameprojects.Reader{Session: reader.Session, Replaced: reader.Replaced}), cut: func(by frameprojects.Reader) ([]byte, bool, error) {
- 			by.SourceProjects = copied.SourceProjects
  			shown, err := copyrules.Cut(text, by)

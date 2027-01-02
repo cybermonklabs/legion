@@ -1,6 +1,6 @@
 import { repeatUntil, saysAgain } from "./confirming";
 import { LONGEST_PART } from "./elsewhere";
-import { type Facts, PUT_OFF_MS, UNANSWERED_MS, UNREAD } from "./facts";
+import { type Facts, PUT_OFF_MS, UNREAD, unansweredMs } from "./facts";
 import { isUnread } from "./mailbox";
 import type { ListsInRow, Row } from "./overtaken";
 import { isPassed } from "./page-place";
@@ -233,10 +233,10 @@ export function textOf(
     namedGaps: [...facts.namedGaps].sort(),
     sent: [...facts.sent]
       .filter(
-        ([, sent]) =>
+        ([name, sent]) =>
           sent.causes === facts.causes &&
           sent.progress === facts.progress &&
-          now - sent.at < UNANSWERED_MS
+          now - sent.at < unansweredMs(name)
       )
       .map(([name, sent]) => ({ verb: name.split("/")[0], request: sent.request, at: sent.at })),
     slept: {

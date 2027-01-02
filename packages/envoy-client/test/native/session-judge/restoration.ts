@@ -84,9 +84,12 @@ export function restoredTopics({
     .map(({ topic }) => topic);
 }
 
+export const isWordUnsaved = ({ saysKnown, wasSaved }: ListObservation): boolean =>
+  saysKnown && !wasSaved;
+
 /** @internal Whether the next list waits until the host has saved this answer. */
 export const holdsSignIn = (observation: ListObservation): boolean =>
-  (observation.saysKnown && !observation.wasSaved) || restoredTopics(observation).length > 0;
+  isWordUnsaved(observation) || restoredTopics(observation).length > 0;
 
 export function matches(news: SessionNews, observation: ListObservation): boolean {
   return isAt(news.list?.at, atOf(observation.list));

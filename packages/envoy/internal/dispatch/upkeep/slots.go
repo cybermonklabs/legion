@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -20,7 +21,7 @@ func ItemSlot(kind, id string) Slot {
 	return Slot{Kind: kind, Owner: id}
 }
 
-const windowOwners = `with windows as materialized (
+var windowOwners = `with windows as materialized (
 	select k.n, k.kind, case when pg_input_is_valid(k.parent, 'uuid') then k.parent::uuid end as parent
 	from (
 		select n, kind, case when kind = 'document_block' then split_part(id, '#', 1)
@@ -38,7 +39,7 @@ union all select w.n, 'issue', m.issue_key
 	from windows w join messages m on w.kind = 'message_block' and m.id = w.parent
 	where m.issue_key is not null
 union all select w.n, case when a.issue_key is not null then 'issue' else 'artifact' end, coalesce(a.issue_key, a.artifact_id::text)
-	from windows w join asks a on w.kind = 'ask_part' and a.id = w.parent
+	from windows w join ` + askrows.Unchecked(askrows.ID, askrows.IssueKey, askrows.ArtifactID) + ` a on w.kind = 'ask_part' and a.id = w.parent
 	where a.issue_key is not null or a.artifact_id is not null`
 
 // ItemOwners answers, for each search item of kinds and ids in order, the owner whose lock a write

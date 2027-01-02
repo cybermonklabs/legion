@@ -4,7 +4,7 @@ import { CTX_READ_TIMEOUT_MS, type RunCtx } from "./ctx.ts";
 import { DAY_MS } from "./day.ts";
 import type { GraphEntry } from "./entry.ts";
 import { RecordTextError, recordFacts } from "./frontmatter.ts";
-import { asObject, field, listField, stringField, stringsField } from "./json.ts";
+import { field, listField, stringField, stringsField } from "./json.ts";
 import { namesOf, ownsIt, waitsOnIt } from "./roles.ts";
 import { ctxErrorText, type DispatchGet, envelopeData, Unreadable } from "./source.ts";
 
@@ -272,12 +272,12 @@ export function datedFacts(run: RunCtx, get: DispatchGet, gh: GhGet): DatedFacts
     async answer(ref) {
       const id = ASK_ID.exec(ref)?.[1];
       if (id === undefined) return null;
-      const path = `/api/v1/asks/${id}`;
+      const path = `/api/v2/asks/${id}`;
       const body = await bodyOrMissing(get, path, "dispatch");
       if (body === null) return null;
-      const ask = field(body, "ask");
-      if (asObject(ask) === null) throw new Unreadable(`${path} answered no ask`);
-      const answer = field(ask, "answer");
+      if (stringField(body, "id") !== id)
+        throw new Unreadable(`${path} answered no ask of that id`);
+      const answer = field(body, "answer");
       if (answer === null || answer === undefined) return null;
       const user = field(answer, "user");
       const at = field(answer, "at");

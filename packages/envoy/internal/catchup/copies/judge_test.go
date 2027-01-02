@@ -3,15 +3,14 @@ package copies
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -366,14 +365,15 @@ func TestAHandedOverMessageIsOfTheProjectOfItsFirstSubject(t *testing.T) {
 
 func personalMessage(t *testing.T, to string) Entry {
 	t.Helper()
-	target, person := "session:"+to, model.Actor{Kind: "user", ID: "alice"}
-	return entryOf(native.SessionMailCopyKindMessage, bodyOf(ownName, envelope(t, contracts.LegacyAgentSubject(to), "dispatch", encoded(t, map[string]any{
-		"event": model.Event{Type: "message.created", Actor: person, Payload: model.MessageEventPayload{Message: model.Message{
-			ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", Author: person, Body: "Look at the build.", Target: &target,
-			CreatedAt: time.UnixMilli(firstAt).UTC(), Deliveries: []model.MessageDelivery{},
-		}}},
-		"delivery": map[string]any{"attempt": 1, "mode": "steer"},
-	}))))
+	data, err := os.ReadFile("../../../cmd/listener/testdata/dispatch-frames.json")
+	require.NoError(t, err)
+	var written struct {
+		Frames map[string]string `json:"frames"`
+	}
+	require.NoError(t, json.Unmarshal(data, &written))
+	const name = "a person's message in the session's own conversation"
+	require.Contains(t, written.Frames, name)
+	return entryOf(native.SessionMailCopyKindMessage, bodyOf(ownName, strings.ReplaceAll(written.Frames[name], "ses_v", to)))
 }
 
 func directMail(t *testing.T) map[string]Entry {

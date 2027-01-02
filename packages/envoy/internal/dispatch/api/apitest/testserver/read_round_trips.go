@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/labelfold"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -64,6 +65,7 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 		"myRepliesCountQuery":           inbox.MyRepliesCountQueryForTest, "myRepliesPageQuery": inbox.MyRepliesPageQueryForTest,
 		"myAgentPageQuery": inbox.MyAgentPageQueryForTest(inbox.MyRepliesStateUnreadForTest, nil, true), "inboxsql.MyReplyAnswers": inboxsql.MyReplyAnswers,
 		"inboxsql.PageCheckIns":                        inboxsql.PageCheckIns,
+		"labelfold.IssueLabelsQuery":                   labelfold.IssueLabelsQuery,
 		"artifactByIDStatement":                        core.ArtifactByIDStatementForTest,
 		"asof.AsksWordingUnknownStatement":             asof.AsksWordingUnknownStatement,
 		"asof.AskAnchorBlocksNotGivenStatement":        asof.AskAnchorBlocksNotGivenStatement,
@@ -128,6 +130,8 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	add("access.VisibleProjectsSQL", access.VisibleProjectsSQL)
 	add("access.RosterSessionsSQL", access.RosterSessionsSQL)
 	add("store.LocalSettingSQL", store.LocalSettingSQL)
+	add("store.SavePlanCacheMode", store.SavePlanCacheMode)
+	add("store.RestorePlanCacheMode", store.RestorePlanCacheMode)
 	return names, descriptions
 }
 

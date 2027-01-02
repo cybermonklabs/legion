@@ -45,7 +45,7 @@ func openLiveView(t *testing.T, state *startupState) agentstream.Source {
 		t.Fatal(err)
 	}
 	t.Cleanup(publisher.Close)
-	source, closeConnection, err := state.openAgentStream(publisher)
+	source, closeConnection, _, err := state.openAgentStream(publisher)
 	if err != nil {
 		t.Fatalf("open the live view: %v", err)
 	}
@@ -240,7 +240,7 @@ func TestTheSecondSetOnAnotherMachineNeedsTheSettingThatAllowsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(publisher.Close)
-	if _, closeConnection, err := state.openAgentStream(publisher); !errors.Is(err, natsurl.ErrRemoteNATS) || !strings.Contains(err.Error(), config.NativeNATSURLsVariable) {
+	if _, closeConnection, _, err := state.openAgentStream(publisher); !errors.Is(err, natsurl.ErrRemoteNATS) || !strings.Contains(err.Error(), config.NativeNATSURLsVariable) {
 		if err == nil {
 			closeConnection()
 		}

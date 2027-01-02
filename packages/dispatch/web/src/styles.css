@@ -114,6 +114,7 @@ a {
   --app-warning-line: var(--color-warning-line);
   --app-attention-text: var(--color-attention-text);
   --app-attention-tint: var(--color-attention-tint);
+  --app-ink-muted: var(--color-ink-muted);
   --app-ink-muted-strong: var(--color-ink-muted-strong);
   --app-surface-muted-strong: var(--color-surface-muted-strong);
   --app-badge-danger-ink: var(--color-badge-danger-ink);
@@ -199,6 +200,7 @@ a {
   --color-primary: var(--color-rail-badge);
   --color-on-primary: var(--color-rail);
   --color-link: var(--color-rail-accent);
+  --color-link-hover: var(--color-rail-accent-hover);
 }
 
 [data-palette="icon-rail"] {
@@ -219,6 +221,26 @@ a {
   --color-primary: var(--color-icon-rail-accent);
   --color-on-primary: var(--color-icon-rail);
   --color-link: var(--color-icon-rail-accent);
+}
+
+[data-list-row] {
+  --color-block-meta-ink: var(--color-ink-muted-strong);
+  --color-ink-muted: var(--color-ink-muted-strong);
+}
+
+[data-list-row] .prose {
+  --tw-prose-counters: var(--color-ink-muted-strong);
+}
+
+[data-list-row] [role="listbox"] {
+  --color-ink-muted: var(--app-ink-muted);
+  --color-surface-hover: var(--app-surface-hover);
+}
+
+@media (hover: hover) {
+  [data-list-row]:hover {
+    --color-surface-hover: var(--color-surface-muted-strong);
+  }
 }
 
 html[data-issue-page-drawn] {
@@ -343,9 +365,9 @@ html[data-issue-page-drawn] {
     inset: -15px 0 -15px -29px;
   }
 
-  [data-ask-head-controls] > [data-ask-head-priority]:not(:first-child) .ds-control::before {
+  [data-ask-head-controls] > [data-ask-head-priority]:not(:first-child) button::before {
     left: 0;
-    transform: translateY(-50%);
+    translate: 0 -50%;
   }
 }
 
@@ -356,6 +378,7 @@ html[data-issue-page-drawn] {
 @media (width < 80rem) and (any-pointer: coarse) {
   .ds-control:is(button, select, textarea, label, [role]),
   :is([data-head-assign], [data-head-dismiss]) button,
+  button[data-ask-more],
   a.ds-control:not(.prose a):not(.dispatch-inline-link),
   input.ds-control:not([type="checkbox"]):not([type="radio"]),
   [data-design-dense] {
@@ -388,9 +411,13 @@ html[data-issue-page-drawn] {
   }
 
   .ds-press-below
-    :is(.ds-control, [data-head-assign] button, [data-head-dismiss] button):not(
-      [role="menu"] *
-    )::before {
+    :is(
+      .ds-control,
+      [data-ask-head-priority] button,
+      [data-inbox-snooze],
+      :is([data-head-assign], [data-head-dismiss]) button,
+      button[data-ask-more]
+    ):not([role="menu"] *)::before {
     top: calc(50% + 4px);
     z-index: var(--layer-rail-overlap);
   }
@@ -752,6 +779,14 @@ html[data-issue-page-drawn]
   min-height: 6rem;
 }
 
+[data-inbox-pane-scroller]
+  [data-ask-documents]
+  .dispatch-doc[data-read-only="true"]
+  .milkdown
+  .editor {
+  min-height: 0;
+}
+
 .dispatch-doc .milkdown .editor :is(ul, ol) > li:not(:where(.not-prose, .not-prose *)) {
   /* biome-ignore lint/plugin: the step back is the indent of the list, and both are measured from the text. */
   margin-left: clamp(-1.5em, calc((100% - 0.375em - var(--proof-nesting-room, 20ch)) * 1000), 0px);
@@ -938,27 +973,24 @@ html[data-issue-page-drawn]
 
 @media (hover: hover) {
   [data-issue-page] [data-node-row][data-editable]:hover,
-  [data-issue-page] .dispatch-edit-cue:has(.dispatch-doc[data-read-only="false"]):hover {
+  [data-issue-page] .dispatch-edit-cue[data-writable-document]:hover {
     cursor: text;
   }
 
   [data-issue-page] [data-node-row][data-editable]:hover > [data-node-card],
-  [data-issue-page] .dispatch-edit-cue:has(.dispatch-doc[data-read-only="false"]):hover {
+  [data-issue-page] .dispatch-edit-cue[data-writable-document]:hover {
     background-color: var(--color-page-pane);
   }
 }
 
-[data-issue-page] .dispatch-edit-cue:has(.dispatch-doc[data-read-only="false"]):has(:focus) {
+[data-issue-page] .dispatch-edit-cue[data-writable-document]:has(:focus) {
   outline: 1px solid var(--color-page-ink);
   outline-offset: -1px;
 }
 
 @layer base {
   [data-issue-page]
-    :is(
-      [data-node-row][data-editable],
-      .dispatch-edit-cue:has(.dispatch-doc[data-read-only="false"])
-    )
+    :is([data-node-row][data-editable], .dispatch-edit-cue[data-writable-document])
     :is(button, select, summary, [role="button"]) {
     cursor: auto;
   }
@@ -1036,6 +1068,12 @@ html[data-issue-page-drawn]
   position: absolute;
   visibility: hidden;
   width: var(--ask-measure-width);
+}
+
+.proof-typed-block-ask[data-ask-returned-height] > [data-proof-block-content] {
+  height: var(--ask-returned-height);
+  margin-bottom: var(--ask-returned-margin);
+  overflow: clip;
 }
 
 .proof-typed-block-ask[data-ask-original]:not([data-ask-measure]):has(

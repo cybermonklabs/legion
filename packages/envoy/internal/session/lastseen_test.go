@@ -212,7 +212,7 @@ func TestATopicChangeMovesLastSeenToNowOnlyForALiveRegistration(t *testing.T) {
 			awaitKnownLastSeen(t, known, record.SessionID, before)
 			err := known.ReconcileTopicsWithin(testwait.Context(t), record.SessionID, row.registration, true, func(context.Context) ([]string, bool, error) {
 				return record.Topics[:1], true, nil
-			}, nil)
+			}, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -228,9 +228,9 @@ func TestATopicChangeMovesLastSeenToNowOnlyForALiveRegistration(t *testing.T) {
 }
 
 // A topic that the caller stored again after the session bucket's leader stopped holding the
-// registration returns to a full record whose scope is that registration's, a recorded empty project
-// list included, and the record's last_seen stays where it was: the registration, live a second ago
-// by its own time, is no longer held, so nothing of it is seen now.
+// registration returns to a full record whose recorded scope allows it, a recorded empty project list
+// included, and the record's last_seen stays where it was: the registration, live a second ago by its
+// own time, is no longer held, so nothing of it is seen now.
 func TestATopicRestoredForARegistrationTheLeaderNoLongerHoldsReturnsWithoutMovingLastSeen(t *testing.T) {
 	t.Parallel()
 	const kept, restored = "notifications.github.acme.kept.pr.1", "notifications.github.acme.back.pr.2"
@@ -248,9 +248,15 @@ func TestATopicRestoredForARegistrationTheLeaderNoLongerHoldsReturnsWithoutMovin
 	record.Topics = []string{kept}
 	putKnown(t, client.Conn, record)
 	awaitKnownLastSeen(t, known, record.SessionID, before)
+	allowed := &RestoredTopics{Allowed: func(held KnownSession) []string {
+		if !held.ScopeRecorded() {
+			return nil
+		}
+		return []string{restored}
+	}}
 	err := known.ReconcileTopicsGoneWithin(testwait.Context(t), record.SessionID, registration, true, func(context.Context) ([]string, bool, error) {
 		return []string{kept, restored}, true, nil
-	}, nil, restored)
+	}, nil, allowed)
 	if err != nil {
 		t.Fatal(err)
 	}

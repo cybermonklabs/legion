@@ -289,7 +289,8 @@ func TestStepsLinksALiveAgentBehindManySessionsThatNobodyServes(t *testing.T) {
 
 			linked := make(chan []string, 1)
 			go func() {
-				linked <- issues.SessionsWithLiveReplayForTest(&issues.Server{Server: rig.served.Server}, t.Context(), sessions)
+				live, _ := issues.SessionsWithLiveReplayForTest(&issues.Server{Server: rig.served.Server}, t.Context(), sessions)
+				linked <- live
 			}()
 			asked := 1
 			for testwait.Receive(t, "the live agent to answer Steps", rig.source.ended) != nil {

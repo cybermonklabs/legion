@@ -4,11 +4,12 @@ import (
 	"errors"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const (
-	KindPriority = "priority"
+	KindPriority = graphstore.KindPriority
 	KindIssue    = "issue"
 )
 
@@ -47,14 +48,7 @@ type Node struct {
 	SourceEvent                           int64
 }
 
-type Attributes struct {
-	Title       string `json:"title"`
-	Description string `json:"description"`
-	Owner       string `json:"owner"`
-	Rank        string `json:"rank"`
-}
-
-func (Attributes) HasSupertag(name string) bool { return name == KindPriority }
+type Attributes = graphstore.PriorityAttributes
 
 type AttributesPatch struct {
 	Title       *string `json:"title,omitempty"`

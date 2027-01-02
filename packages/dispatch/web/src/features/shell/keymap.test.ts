@@ -2,9 +2,9 @@ import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderHook } from "@testing-library/react";
-
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { stripComments } from "../../__tests__/strip-comments";
+import { PANEL_ATTRIBUTE } from "../../components/panel-attribute";
 import { askCardLeadKeys, registerAskCard, useAskCardKeys } from "../inbox/ask-card-keys";
 import {
   ALT_KEY_LABEL,
@@ -15,7 +15,6 @@ import {
   type Keymap,
   keyTokens,
   MOD_KEY_LABEL,
-  PANEL_ATTRIBUTE,
   type ShortcutEffect,
   takesPageKeys,
   useKeymap,
@@ -24,7 +23,10 @@ import {
 interface Harness {
   advance: (ms: number) => void;
   keymap: Keymap;
-  press: (key: string, init?: KeyboardEventInit & { target?: Element }) => boolean;
+  press: (
+    key: string,
+    init?: KeyboardEventInit & { pressedAt?: number; target?: Element }
+  ) => boolean;
 }
 
 function harness(isMac = false): Harness {
@@ -54,8 +56,9 @@ function harness(isMac = false): Harness {
       }
     },
     keymap,
-    press: (key, { target = document.body, ...init } = {}) => {
+    press: (key, { pressedAt = now, target = document.body, ...init } = {}) => {
       const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, ...init });
+      Object.defineProperty(event, "timeStamp", { value: pressedAt });
       target.dispatchEvent(event);
       keymap.handleKeyDown(event);
       return event.defaultPrevented;
@@ -222,6 +225,78 @@ test("a chord fires within the timeout, shows its pending prefix, and expires af
   expect(keymap.pending()).toBe("");
   expect(press("i")).toBe(false);
   expect(inbox.fired()).toBe(1);
+});
+
+test("a second key pressed within 1000 ms completes the chord, also when a busy page hears it only after the chord has lapsed", () => {
+  const { advance, keymap, press } = harness();
+  const inbox = binding("go-inbox", "g i");
+  const alone = binding("alone", "x");
+  keymap.register("global", [inbox.definition, alone.definition]);
+
+  press("g", { pressedAt: 0 });
+  advance(1500);
+  expect(keymap.pending()).toBe("");
+  expect(press("i", { pressedAt: 999 })).toBe(true);
+  expect(inbox.fired()).toBe(1);
+  expect(press("i", { pressedAt: 999 })).toBe(false);
+
+  press("g", { pressedAt: 1500 });
+  advance(1500);
+  expect(press("i", { pressedAt: 2500 })).toBe(false);
+
+  press("g", { pressedAt: 3000 });
+  advance(1500);
+  press("x", { pressedAt: 3100 });
+  expect(alone.fired()).toBe(1);
+  expect(press("i", { pressedAt: 3200 })).toBe(false);
+
+  press("g", { pressedAt: 4500 });
+  advance(1500);
+  keymap.dropPending();
+  expect(press("i", { pressedAt: 4600 })).toBe(false);
+  expect(inbox.fired()).toBe(1);
+});
+
+test("a key that the page takes itself after the chord has lapsed ends the chord, so the next key acts alone", () => {
+  const { advance, keymap, press } = harness();
+  const conversation = binding("conversation", "t c");
+  const create = binding("create", "c");
+  keymap.register("global", [conversation.definition, create.definition]);
+  const filter = document.createElement("div");
+  filter.addEventListener("keydown", (event) => event.preventDefault());
+
+  press("t", { pressedAt: 0 });
+  advance(1500);
+  press("k", { pressedAt: 400, target: filter });
+  press("c", { pressedAt: 800 });
+  expect(create.fired()).toBe(1);
+  expect(conversation.fired()).toBe(0);
+});
+
+test("the pending keys tell a listener each time they change, and a key outside a chord tells it nothing", () => {
+  const { advance, keymap, press } = harness();
+  const inbox = binding("go-inbox", "g i");
+  keymap.register("global", [inbox.definition, binding("status", "s").definition]);
+  const heard: string[] = [];
+  const leave = keymap.subscribe(() => heard.push(keymap.pending()));
+
+  press("s");
+  press("q");
+  expect(heard).toEqual([]);
+  press("g");
+  press("g");
+  press("i");
+  expect(heard).toEqual(["g", ""]);
+  press("g");
+  advance(1000);
+  expect(heard.slice(2)).toEqual(["g", ""]);
+  press("i", { pressedAt: 999 });
+  expect(inbox.fired(), "the late second key did not complete the chord").toBe(2);
+  expect(heard, "the mark went with the time and not again with the late key").toHaveLength(4);
+
+  leave();
+  press("g");
+  expect(heard).toHaveLength(4);
 });
 
 test("effectOf reads a press as the binding it would run declares, and runs nothing", () => {

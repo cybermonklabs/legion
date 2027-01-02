@@ -1,5 +1,6 @@
 import {
   type BrokerEnvironment,
+  type PathTrade,
   TOKEN_FILE_VAR,
   type TokenFileClient,
   tokenFileClient,
@@ -114,6 +115,31 @@ function isDeadline(error: unknown): boolean {
   );
 }
 
+export function tokenNotReady(
+  error: unknown,
+  source: string = NATS_AUTH_VAR,
+  deadlineMs: number = TRADE_DEADLINE_MS
+): LoggableError {
+  if (error instanceof NoSessionNamedError) return error;
+  if (isDeadline(error)) return new LoggableError(tradeUnanswered(source, deadlineMs, error));
+  if (error instanceof RegistrationPendingError) {
+    return new LoggableError(
+      `${source} is broker, and the session's token waits on its registration: ${tradeFailureReason(error)}`,
+      { cause: error }
+    );
+  }
+  if (error instanceof TradeRetryingError) {
+    return new LoggableError(
+      `${source} is broker, and the trade for the session's token is still being retried: ${tradeFailureReason(error)}`,
+      { cause: error }
+    );
+  }
+  return new LoggableError(
+    `${source} is broker, but the trade for the session's token failed: ${tradeFailureReason(error)}`,
+    { cause: error }
+  );
+}
+
 export class SessionMovedError extends LoggableError {
   constructor(from: string, to: string) {
     super(`the host moved from the session ${from} to ${to} while ${from}'s token was traded`);
@@ -142,12 +168,13 @@ export interface NatsTokenFunctions {
 /** @internal */
 export function sharedTokenFunctions(
   env: BrokerEnvironment,
-  session: BrokerSessionName | undefined
+  session: BrokerSessionName | undefined,
+  path?: PathTrade | undefined
 ): NatsTokenFunctions {
   return {
-    trade: brokerTokenFor(env, session),
-    held: (name) => heldTokenFor(env, name),
-    drop: (token) => dropTradedToken(env, token),
+    trade: brokerTokenFor(env, session, path),
+    held: (name) => heldTokenFor(env, name, path),
+    drop: (token) => dropTradedToken(env, token, path),
   };
 }
 
@@ -215,26 +242,6 @@ export function brokerNatsCredential(
       `${source} is broker, and the session has no token to present yet`
     );
   };
-  const notReady = (error: unknown, deadlineMs: number): unknown => {
-    if (error instanceof NoSessionNamedError) return error;
-    if (isDeadline(error)) return new LoggableError(tradeUnanswered(source, deadlineMs, error));
-    if (error instanceof RegistrationPendingError) {
-      return new LoggableError(
-        `${source} is broker, and the session's token waits on its registration: ${tradeFailureReason(error)}`,
-        { cause: error }
-      );
-    }
-    if (error instanceof TradeRetryingError) {
-      return new LoggableError(
-        `${source} is broker, and the trade for the session's token is still being retried: ${tradeFailureReason(error)}`,
-        { cause: error }
-      );
-    }
-    return new LoggableError(
-      `${source} is broker, but the trade for the session's token failed: ${tradeFailureReason(error)}`,
-      { cause: error }
-    );
-  };
   const expiresAt = (): Date => held?.token.expiresAt ?? new Date(0);
   const renewsAt = (): Date | undefined =>
     held?.renewsAt === undefined ? undefined : new Date(held.renewsAt);
@@ -281,7 +288,7 @@ export function brokerNatsCredential(
           : take(life, true));
       } catch (error) {
         if (life?.aborted === true) throw life.reason;
-        throw notReady(error, boundMs);
+        throw tokenNotReady(error, source, boundMs);
       }
     },
     renew,
@@ -368,11 +375,12 @@ function natsConnectAuth(accessToken: string, proof: string): Auth {
 export function sessionNatsCredential(
   env: BrokerEnvironment,
   session: BrokerSessionName | undefined,
-  source: string = NATS_AUTH_VAR
+  source: string = NATS_AUTH_VAR,
+  tokens?: NatsTokenFunctions | undefined
 ): SessionNatsCredential {
   return usesTokenFile(env)
     ? tokenFileNatsCredential(env, session, source)
-    : brokerNatsCredential(env, session, source);
+    : brokerNatsCredential(env, session, source, TRADE_DEADLINE_MS, tokens);
 }
 
 const TOKEN_FILE_READY_RETRY_MS = 250;

@@ -597,19 +597,25 @@ function HistoryPageButton({
   disabled,
   label,
   load,
+  retryName,
 }: {
   disabled: boolean;
   label: string;
   load?: (() => Promise<void>) | undefined;
+  retryName?: string | undefined;
 }): ReactNode {
   const { onClick } = useReadPress(disabled, () => load?.());
+  const retries = retryName !== undefined;
   return (
-    <div className="mt-1 xl:any-pointer-coarse:mt-2">
+    <div
+      className={`mt-1 xl:any-pointer-coarse:mt-2 ${retries ? "flex items-center any-pointer-coarse:min-h-11" : ""}`}
+    >
       <Button
+        aria-label={retryName}
         onClick={onClick}
         pending={disabled}
         tabIndex={disabled ? -1 : undefined}
-        variant="secondary"
+        variant={retries ? "link" : "secondary"}
       >
         {label}
       </Button>
@@ -647,19 +653,21 @@ function EarlierTurnsControl({
 
 function MissingTurnsControl({ control }: { control: GapControl }): ReactNode {
   const error = control.kind === "gap" && control.error;
+  const refused = control.kind === "gap" && control.refused === true;
   return (
     <div className="pb-2" data-testid="agent-history-gap">
       <div className={`text-sm ${error ? dangerText : textMutedOnCanvas}`} role="status">
         <p>{error ? "Could not load missing turns." : "Some turns may be missing."}</p>
         {control.kind === "unavailable" ? <p>This session cannot send earlier turns.</p> : null}
       </div>
-      {control.kind !== "unavailable" ? (
+      {control.kind === "unavailable" || refused ? null : (
         <HistoryPageButton
           disabled={control.kind !== "gap" || control.disabled}
-          label={error ? "Retry missing turns" : "Load missing turns"}
+          label={error ? "Retry" : "Load missing turns"}
           load={control.kind === "gap" ? control.load : undefined}
+          retryName={error ? "Retry missing turns" : undefined}
         />
-      ) : null}
+      )}
     </div>
   );
 }
@@ -670,7 +678,7 @@ function historyRowsKey(
 ): string {
   const rows = [top === undefined ? "" : `${top.kind} ${top.kind === "page" && top.error}`];
   for (const [id, gap] of gaps ?? []) {
-    rows.push(`${id} ${gap.kind} ${gap.kind === "gap" && gap.error}`);
+    rows.push(`${id} ${gap.kind} ${gap.kind === "gap" && `${gap.error} ${gap.refused}`}`);
   }
   return rows.join("\n");
 }
@@ -808,8 +816,13 @@ export function AgentTranscript({
   });
   const columnWidth = useColumnWidth(turnList);
   const reasoningThread = useMemo(
-    () => ({ holdLine: follow.holdLine, turns: nearTurns, width: columnWidth }),
-    [columnWidth, follow.holdLine, nearTurns]
+    () => ({
+      holdLine: follow.holdLine,
+      landOn: follow.landOn,
+      turns: nearTurns,
+      width: columnWidth,
+    }),
+    [columnWidth, follow.holdLine, follow.landOn, nearTurns]
   );
   const renderMessage = useCallback(
     ({ message }: { message: MessageState }) => {
@@ -891,8 +904,11 @@ export function AgentTranscript({
             ref={floorSpacer}
           />
         </ThreadPrimitive.Viewport>
-        {follow.atEnd ? null : (
-          <div className="absolute bottom-3 left-1/2 -translate-x-1/2" ref={jumpRef}>
+        <div
+          className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2"
+          ref={jumpRef}
+        >
+          {follow.atEnd ? null : (
             <JumpToLatest
               fresh={follow.newCount}
               jump={() => {
@@ -900,8 +916,8 @@ export function AgentTranscript({
                 return null;
               }}
             />
-          </div>
-        )}
+          )}
+        </div>
       </div>
     </ErrorBoundary>
   );
@@ -1136,16 +1152,14 @@ export function AgentThread({
               />
               {}
               {phone && (typing || !boxEmpty) ? (
-                <span className={`inline-flex shrink-0 ${typing ? "" : "rotate-180"}`}>
-                  <IconButton
-                    icon="chevron-down"
-                    label={keyboardLabel}
-                    onClick={() => (typing ? inputRef.current?.blur() : inputRef.current?.focus())}
-                    onMouseDown={(event) => event.preventDefault()}
-                    title={keyboardLabel}
-                    variant="secondary"
-                  />
-                </span>
+                <IconButton
+                  icon={typing ? "chevron-down" : "chevron-up"}
+                  label={keyboardLabel}
+                  onClick={() => (typing ? inputRef.current?.blur() : inputRef.current?.focus())}
+                  onMouseDown={(event) => event.preventDefault()}
+                  title={keyboardLabel}
+                  variant="secondary"
+                />
               ) : null}
               {}
               <Button

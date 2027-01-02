@@ -18,7 +18,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -196,25 +195,6 @@ func TestALookupOfARoleOfTheServiceGoesByWhatTheServiceSaysOfItsHolder(t *testin
 	}
 }
 
-func (r *sidesRig) signedInOn(t *testing.T, session string, projects ...string) string {
-	t.Helper()
-	token := "sides-token-of-" + session + "-on-" + strings.Join(projects, "-")
-	answer := sessionAnswer(session, sidesPerson, r.caller.JKT())
-	scope := native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: projects, OnBehalfOf: "person:" + sidesPerson}
-	answer.ProjectScope = ciphertoken.ProjectScopeNamed
-	if len(projects) > 1 {
-		scope.Scope, answer.ProjectScope = native.RoleScopePerson, ciphertoken.ProjectScopePerson
-	}
-	answer.Projects, answer.ProjectsCheckedAt = projects, time.Now().UnixMilli()
-	authority, err := native.EncodeTokenAnswer(scope)
-	if err != nil {
-		t.Fatal(err)
-	}
-	answer.Authority = authority
-	r.broker.Says(token, answer)
-	return token
-}
-
 func TestALookupOfARoleOfTheServiceGivesTheServicesTimeOnlyToACallerFromWhomNothingCanBeHidden(t *testing.T) {
 	t.Parallel()
 	type registration struct{ process, project string }
@@ -261,7 +241,7 @@ func TestALookupOfARoleOfTheServiceGivesTheServicesTimeOnlyToACallerFromWhomNoth
 			case row.by == "a daemon":
 				rig.broker.Says(sidesDaemonToken, daemonAnswer("INFRA", sidesPerson, rig.caller.JKT()))
 			case ofNoProject == nil:
-				asks = rig.signedInOn(t, sidesOther, row.names...)
+				asks = signSidesSession(t, rig.broker, rig.caller.JKT(), sidesOther, sidesPerson, native.TokenMemberFull, row.names...)
 				rig.heartbeat(t, asks, sidesOther, "epoch-1")
 			}
 			ask := func(method, path, body string) *httptest.ResponseRecorder {
@@ -273,7 +253,7 @@ func TestALookupOfARoleOfTheServiceGivesTheServicesTimeOnlyToACallerFromWhomNoth
 			times := map[string]int64{service: rig.harness.sessionClock.Now().Add(-7 * time.Second).UnixMilli()}
 			for i, as := range row.holder {
 				rig.harness.sessionClock.Advance(time.Second)
-				token := rig.signedInOn(t, sidesHolder, as.project)
+				token := signSidesSession(t, rig.broker, rig.caller.JKT(), sidesHolder, sidesPerson, native.TokenMemberFull, as.project)
 				rig.heartbeat(t, token, sidesHolder, as.process)
 				entry, err := rig.deps.sessions.Get(sidesHolder)
 				if err != nil || entry.ClientInstanceID != as.process || !slices.Equal(entry.Projects, []string{as.project}) {
@@ -302,7 +282,7 @@ func TestALookupOfARoleOfTheServiceGivesTheServicesTimeOnlyToACallerFromWhomNoth
 			}
 			rig.stopService(t)
 			if row.unread {
-				rig.listAge.Store(int64(privateProjectsStale + time.Minute))
+				ageListPastStale(t, rig.privateRig, &rig.listAge)
 			}
 			for state, status := range map[native.HolderState]int{native.HolderLive: http.StatusOK, native.HolderUnresponsive: http.StatusNotFound, native.HolderGone: http.StatusNotFound} {
 				if row.want == hidden {

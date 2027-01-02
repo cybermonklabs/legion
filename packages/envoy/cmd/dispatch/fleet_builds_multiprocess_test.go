@@ -148,7 +148,7 @@ func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...
 		t.Fatalf("server_build_announcements holds %d rows, want %d naming %v: %+v", len(read), len(commits), commits, read)
 	}
 	want := refs.TupleKinds()
-	emits := []string{"step.recorded", "plan.recorded"}
+	emits := []string{"step.recorded", "plan.recorded", "milestone.recorded"}
 	fields := []string{"handoff.recorded:waits_for", "result.recorded:request_id", "result.recorded:attempt_id", "result.recorded:ran"}
 	for i, row := range read {
 		if row.commit != commits[i] {
@@ -159,7 +159,7 @@ func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...
 				i, row.commit, row.kinds, want)
 		}
 		if !slices.Equal(row.emits, emits) {
-			t.Errorf("announcement %d, of %s, lists the emits %v; want %v, the events this build publishes for step and plan writes",
+			t.Errorf("announcement %d, of %s, lists the emits %v; want %v, the events this build publishes for step, plan and milestone writes",
 				i, row.commit, row.emits, emits)
 		}
 		if !slices.Equal(row.fields, fields) {

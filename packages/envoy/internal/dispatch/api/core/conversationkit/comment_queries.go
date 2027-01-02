@@ -442,11 +442,11 @@ const commentScopeRowColumns = `ids.id::text, null::text, null::integer, null::t
 var scopedCommentSideTablesQuery = `
 	select ` + inboxsql.CommentDeliveryColumns + `, false as mention, null::text as body_scope, null::text as block_scope, null::boolean as reader_bound
 	from comment_deliveries
-	where comment_id = any($1::uuid[])
+	where comment_id = any((select $1::uuid[])::uuid[])
 	union all
 	select ` + inboxsql.CommentMentionColumns + `, true, null::text, null::text, null::boolean
 	from comment_mentions
-	where comment_id = any($1::uuid[]) and ` + inboxsql.CommentMentionAtCut + `
+	where comment_id = any((select $1::uuid[])::uuid[]) and ` + inboxsql.CommentMentionAtCut + `
 	union all
 	select ` + commentScopeRowColumns + `, null::boolean, ids.body_scope, ids.block_scope,
 		` + refs.CommentScopesReaderBound("ids.id", "ids.replies_to_block") + `

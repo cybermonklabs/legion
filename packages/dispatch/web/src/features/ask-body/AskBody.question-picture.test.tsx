@@ -13,6 +13,7 @@ import { whoAmIQuery } from "../../api/queries";
 import { answeredAsk, renderCard } from "../inbox/ask-card-fixture";
 import { namesValues } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { PictureViewerHost } from "../refs/PictureViewer";
 import { Body, bodyOf, openAsk } from "./ask-body-fixture";
 
 beforeAll(warmMarkdownRenderer);
@@ -36,7 +37,13 @@ function draw(node: ReactNode) {
   });
   queryClient.setQueryData(["subscribers", "CORE-1"], { rows: [] });
   seedChunk(queryClient, namesValues({ sessions: ["session-1"] }), []);
-  return renderCard(node, queryClient).view;
+  return renderCard(
+    <>
+      {node}
+      <PictureViewerHost />
+    </>,
+    queryClient
+  ).view;
 }
 
 function cardQuestion(container: HTMLElement): HTMLElement {

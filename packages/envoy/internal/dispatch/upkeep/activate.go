@@ -206,10 +206,7 @@ func (r *runner) dropRemovedWindowsAfter(ctx context.Context, cursor item) (last
 		if len(taken) != len(removed) {
 			return errRemovedWindowHeld
 		}
-		if err := r.runBeforeWindowsDrop(ctx); err != nil {
-			return err
-		}
-		if err := r.requireActivation(ctx, tx, true); err != nil {
+		if err := r.runBeforeWindowsDrop(ctx, func() error { return r.requireActivation(ctx, tx, true) }); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, deleteRemovedWindows, kinds, ids)

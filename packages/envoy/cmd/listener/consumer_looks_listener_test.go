@@ -454,7 +454,7 @@ func TestAStartOnTheGainsListStandsAfterACall(t *testing.T) {
 
 func (r *landedCreateRig) remake(t *testing.T, name string) {
 	t.Helper()
-	if err := r.harness.client.JS().DeleteConsumer(bus.Stream, name); err != nil {
+	if err := deleteStoredConsumer(t, r.admin, name); err != nil {
 		t.Fatalf("delete the session's consumer: %v", err)
 	}
 	r.subscribe(t, consumerRegistration(landedCreateSession, "epoch-1"))

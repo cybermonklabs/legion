@@ -12,6 +12,7 @@ go_library(
         "artifact_edits.go",
         "artifact_files.go",
         "artifact_items.go",
+        "artifact_read.go",
         "artifact_rebuild.go",
         "artifact_rebuild_testhooks.go",
         "artifact_removal.go",

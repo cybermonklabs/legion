@@ -39,8 +39,8 @@ import {
 } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/useWrites";
+import { plainWrite } from "../writes/write-kind";
 import { resetWriteStorage } from "../writes/write-storage";
-import { plainWrite } from "../writes/write-store";
 import { KEYED_SEND_LATE_TEXT, SAME_ADDRESS_SEND_WORDS } from "../writes/write-words";
 import { ComposeDialog } from "./ComposeDialog";
 

@@ -4,6 +4,7 @@ package workflow_test
 
 import (
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -48,12 +49,23 @@ func TestTaskAcceptanceFailureReturnsTheNamedTestNotItsImplementer(t *testing.T)
 		t.Fatalf("a refused acceptance report changed the work: %+v", before)
 	}
 
-	f.ReportFor(t, accept, accepting, owner, report.Facts{Summary: "The test missed the regression", Verdict: "fail",
+	failure := f.ReportFor(t, accept, accepting, owner, report.Facts{Summary: "The test missed the regression", Verdict: "fail",
 		Commit: apitest.TaskWorkflowHead, FailedTasks: []string{"test"}})
+	if held := f.Workflow(t); apitest.TaskSlotIn(t, held, "join").Attempt != source ||
+		apitest.TaskSlotIn(t, held, "test").Attempt != test || len(held.FailureRounds) != 1 ||
+		!slices.Equal(held.FailureRounds[0].Failed, []string{test}) {
+		t.Fatalf("acceptance must record the named test while leaving both attempts held: %+v", held)
+	}
+	returned := f.TaskWorkflowRig.TakeReturned(t, "test", owner.Token, tested, []string{failure.ID})
 	after := f.Workflow(t)
 	next := apitest.TaskSlotIn(t, after, "test").Attempt
-	if next == test || apitest.TaskAttemptIn(t, after, next).Previous != test {
+	if next != returned || next == test || apitest.TaskAttemptIn(t, after, next).Previous != test {
 		t.Fatalf("acceptance's failure did not return the named test %s: %+v", test, after.Tasks)
+	}
+	replacement := apitest.TaskAttemptIn(t, after, next)
+	if !slices.Equal(replacement.Findings, []string{failure.ID}) ||
+		!slices.Equal(replacement.Inputs, []report.AttemptInput{{Attempt: source, Attests: true}}) {
+		t.Fatalf("the replacement test must keep the implementation input and the exact acceptance finding: %+v", replacement)
 	}
 	if apitest.TaskSlotIn(t, after, "join").Attempt != source {
 		t.Fatalf("acceptance's failure returned the implementation %s instead of only the named test: %+v", source, after.Tasks)

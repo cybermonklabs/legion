@@ -52,7 +52,7 @@ type Agent struct {
 //
 // Directory is the directory that the agent works in. Environment is the whole environment of the one
 // command that the runner itself starts: SkillInstaller, the path of activate-role, which installs the
-// skills of RoleType before each start of the program.
+// skills of RoleType before each start of the program. It is empty where the program has them without it.
 //
 // NewTries is how many times in a row the runner tries again after a model error. Limits say when the
 // runner cancels a turn because of a call in it that has not ended.
@@ -96,12 +96,27 @@ type CallLimits struct {
 	Model time.Duration
 }
 
-// Command is a command with its whole environment.
+// Command is a command with its whole environment. Output gets the standard output of Host.Run's command,
+// and is nil when only the error matters. The error output can have words of the host too.
 type Command struct {
 	Argv        []string
 	Environment []string
 	Directory   string
+	Output      io.Writer
 }
+
+// ExitError is the error of Host.Run for a command that ended by itself with a Code other than 0. The
+// Code is 128 and the number of the signal when a signal ended the command.
+type ExitError struct {
+	Code int
+	Err  error
+}
+
+// Error is the text of Err.
+func (e *ExitError) Error() string { return e.Err.Error() }
+
+// Unwrap gives Err.
+func (e *ExitError) Unwrap() error { return e.Err }
 
 // Host is the program that holds the runner: the launcher in a pod, or the one in a pane. It knows
 // how a process starts there, and as whom.
@@ -109,8 +124,9 @@ type Command struct {
 // Start starts the agent program and returns when it runs. Its context bounds the start, and not
 // the program. The error output of the program is the host's.
 //
-// Run runs a command to its end, and its error says what the command wrote. When the context ends,
-// Run ends the command and returns. The runner calls it also before the program starts, and after
+// Run runs a command to its end, as a process of the agent, and its error says what the command wrote.
+// When the command is over, Run ends each process that it left. When the context ends, Run ends the
+// command and returns the context's error. The runner calls it also before the program starts, and after
 // Process.End.
 type Host interface {
 	Start(ctx context.Context, command Command) (Process, error)
@@ -132,13 +148,15 @@ type Process interface {
 }
 
 // State is the conversation that is open and the turn that runs. Turn is empty when none runs, and Compacting says
-// that it is a compaction. EndsUnsent says that the journal holds the end of a turn that the daemon has not
+// that it is a compaction. Unasked says that the program has not asked the model in this turn yet, and the state comes again
+// at the first request. EndsUnsent says that the journal holds the end of a turn that the daemon has not
 // confirmed: a planned replacement of the pod waits for it.
 type State struct {
 	Conversation string
 	Turn         string
 	EndsUnsent   bool
 	Compacting   bool
+	Unasked      bool
 }
 
 // Daemon is the agent's daemon. A call can fail at any time, also for hours, and the runner then
@@ -187,13 +205,16 @@ type Dispatch interface {
 // conversation again, and has sent all of them when Open returns. When the program does not know the
 // conversation, the error is ErrConversationGone.
 //
-// Ask sends a request that changes nothing and that the program itself must answer, also during a turn.
-// An adapter that stands before the program cannot answer it alone, so Ask of a program that hangs does
-// not return. When the adapter answers that the program behind it has ended, Ask returns an
-// ErrNoFurtherTurn, and the runner ends the program.
+// Ask sends a request that changes nothing, also after a client changed a setting, and that the program
+// itself must answer, also during a turn. An adapter that stands before the program cannot answer it alone,
+// so Ask of a program that hangs does not return. When the adapter answers that the program behind it has
+// ended, Ask returns an ErrNoFurtherTurn, and the runner ends the program.
 //
 // Withholds names the program's commands that no client may use, each with the reason that the client
 // gets. A message that begins with one never goes in, and the clients do not see the command.
+//
+// PlanSetting names the program's setting whose value "plan" is its plan mode. No client can choose that
+// value or sees it offered, because no tool of an agent of Legion leaves the plan mode.
 //
 // Takes says whether the program gives a block of this kind to the model. The runner puts a text in
 // the place of each other block.
@@ -245,6 +266,7 @@ type Program interface {
 	Open(ctx context.Context, conn *acpclient.Conn, conversation string) (*acpclient.Session, error)
 	Ask(ctx context.Context, conn *acpclient.Conn, session *acpclient.Session) error
 	Withholds() map[string]string
+	PlanSetting() acp.SessionConfigId
 	Takes(block acp.ContentBlock) bool
 	Asks() bool
 	Keeps() bool
@@ -271,6 +293,14 @@ type Settler interface {
 // Compacted says whether the turn of the last Ending compacted the conversation.
 type Compacter interface {
 	Compacted() bool
+}
+
+// Forker is a Program whose conversation can be copied for a side question. Fork gives a copy that can
+// change nothing: no tool of it writes, and it reaches no tool server of the agent. When the program
+// answers with a copy that can do more, Fork deletes that and returns an error. A Program without Fork
+// offers no side question.
+type Forker interface {
+	Fork(ctx context.Context, session *acpclient.Session) (*acpclient.Session, acp.UnstableForkSessionResponse, error)
 }
 
 // ToolCall is what one update tells of a tool call. A zero field says nothing, and what an earlier update

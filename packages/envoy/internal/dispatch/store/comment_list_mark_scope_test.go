@@ -183,7 +183,7 @@ func requireScopeCalls(t *testing.T, database *Store, seeds any, want []scopeMar
 	// The first call's recorded calls, before any explained call clears the recorder.
 	requireRecordedScopeCalls(t, ctx, tx, "the first call", want)
 	// Three explained calls of one measurement, each after the recorder is cleared, all three in
-	// this transaction, as measureScopeMarkBuffers takes them. Each call's own calls are read
+	// this transaction. Each call's own calls are read
 	// before the next clears the recorder, so a fault in one call alone cannot hide behind the
 	// calls of another. The reading is the first explained call, the call this check measured
 	// before a measurement took three.

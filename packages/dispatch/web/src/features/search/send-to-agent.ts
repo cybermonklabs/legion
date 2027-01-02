@@ -1,7 +1,7 @@
 import type { Message } from "@legion/contracts";
 import { api } from "../../api/client";
 import { deliveryOutcomeState, failedSendWords } from "../conversation/delivery";
-import type { Attempt } from "../writes/write-entry";
+import type { Attempt } from "../writes/keyed-write";
 import type { Writes } from "../writes/write-store";
 import { press } from "./offer";
 

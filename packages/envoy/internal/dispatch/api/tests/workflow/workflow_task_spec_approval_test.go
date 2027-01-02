@@ -32,7 +32,7 @@ func TestFrozenApprovedVersionSelectedTaskBasis(t *testing.T) {
 	rig := testserver.TaskWorkflowRig{RouteTour: parent.RouteTour, Issue: child, Daemon: parent.Daemon}
 	foreign := parent.Issue
 	apitest.WantStatus(t, "publish the child's independent Spec hold",
-		rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{
+		rig.Call(t, http.MethodPatch, "", rig.Daemon, map[string]any{
 			"design_gates": []map[string]any{{"step": "spec", "artifact_id": child.Document, "holds": true}},
 		}), http.StatusOK)
 	gates := testserver.RecordedDesignGates(t, rig.Handler, child.Key)
@@ -171,7 +171,7 @@ func TestFrozenApprovedVersionNamedCitationKeepsPublishedSpecHold(t *testing.T) 
 	apitest.AssignIssue(t, rig.Handler, rig.Issue.Key, "alice")
 	testserver.WriteTaskApprovalSpec(t, rig, rig.Issue, 2, "Limit the scope of the archive reader.")
 	apitest.WantStatus(t, "hold implementation on its separately required primary Spec",
-		rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{
+		rig.Call(t, http.MethodPatch, "", rig.Daemon, map[string]any{
 			"design_gates": []map[string]any{{"step": "spec", "artifact_id": rig.Issue.Document, "holds": true}},
 		}), http.StatusOK)
 	gates := testserver.RecordedDesignGates(t, rig.Handler, rig.Issue.Key)

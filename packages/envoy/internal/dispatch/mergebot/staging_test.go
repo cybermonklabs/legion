@@ -362,6 +362,18 @@ func (r *stagingRig) recordWindowDecision(t *testing.T, repo, input string, now 
 		t.Fatal(err)
 	}
 }
+func (r *stagingRig) judgeWindow(t *testing.T) {
+	t.Helper()
+	var now time.Time
+	if err := r.p.QueryRow(t.Context(), `select now()`).Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	r.readiness.Evaluation.InputFingerprint = "staging-fixture-input"
+	r.readiness.Evaluation.Judgement = storetest.Judgement(t, r.p, now)
+	r.readiness.Evaluation.PassAt = now
+	r.readiness.Snapshot.GitHubReadinessCompleteAt = &now
+	r.recordWindowDecision(t, stagingRepo, r.readiness.Evaluation.InputFingerprint, now, r.readiness.Evaluation.Judgement)
+}
 func (r *stagingRig) step(t *testing.T) {
 	t.Helper()
 	// The window's pass records the group in the bot's mode (Bot.recordGroup), and stage and land

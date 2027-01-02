@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/locksteps"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
@@ -70,6 +71,8 @@ func TestTaskInputStandingChangesOweNoticesToExactRunningAttempts(t *testing.T) 
 	failure := f.Take(t, "fail", f.Team)
 	failing := f.Worker(t, "session-failing")
 	failed := f.ReportReview(t, failure, f.ConfirmAt(t, failure, failing, apitest.TaskWorkflowHead), failing, "fail")
+	produced := apitest.TaskAttemptIn(t, f.Workflow(t), source).Report
+	f.TaskWorkflowRig.TakeReturned(t, "join", "", *produced, []string{failed.ID})
 	after := f.Workflow(t)
 	next := apitest.TaskSlotIn(t, after, "join").Attempt
 	if next == "" || next == source || len(after.FailureRounds) != 0 {
@@ -292,7 +295,7 @@ func assertTaskNoticeDeliveries(t *testing.T, got []taskNoticeDelivery, want map
 func TestTaskNoticeMessagesTakeTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	rig := testserver.NewStoreWriterRig(t)
+	rig := locksteps.NewStoreWriterRig(t)
 	for _, tc := range []struct {
 		name  string
 		issue *string
@@ -348,7 +351,7 @@ func TestTaskNoticeMessagesTakeTheStoreLockOrder(t *testing.T) {
 				},
 			}
 			apitest.RequireTheWrittenOrderAdmits(t, writer)
-			testserver.RequireEachStepIsWaitedAtInTurn(t, ctx, rig, writer)
+			locksteps.RequireEachStepIsWaitedAtInTurn(t, ctx, rig, writer)
 		})
 	}
 }

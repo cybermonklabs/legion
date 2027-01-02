@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/roles/rolestest"
@@ -106,10 +107,11 @@ func TestAnApproveOnlyTokenApprovesAsItsPersonAndNothingElse(t *testing.T) {
 // that walked nothing fails.
 func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHandler(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{TestHooks: true})
+	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{TestHooks: true, Register: apptest.RegisterModules})
 	walked, listed, introspection := 0, 0, 0
 	walking := testserver.ReadOnlyWalkToken{Name: "the approve-only token", Token: rig.ApproveOnly}
-	table := dispatchapi.ServerRoutesForTest(rig.Served)
+	visits := apptest.VisitsOfEntries(t, true, apptest.EveryRoute)
+	table := testserver.ServedRoutes(rig.Served)
 	for _, route := range core.RoutesAndEntries(table) {
 		name := route.Method + " " + route.Pattern
 		response := rig.Serve(walking.Probe(t, rig.Caller, table, route))
@@ -130,6 +132,7 @@ func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHand
 		} else if route.CallerIntrospection {
 			introspection++
 		}
+		visits.Add(route)
 		walked++
 	}
 	live := rig.Send(t, rig.ApproveOnly, http.MethodGet, core.LiveSocketPatternForTest, nil)
@@ -149,14 +152,14 @@ func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHand
 
 func TestARoomsProcessRefusesALimitedTokenInTheWordsOfTheAPI(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	const room = "/ws/doc/00000000-0000-0000-0000-000000000001"
 	const readOnly = "a-read-only-token"
 	rig.Broker.Says(readOnly, apitest.ReadOnlyToken(rig.Caller.Jkt))
 	deps := rig.Deps
 	deps.ProcessRoles = rolestest.Of(roles.Rooms)
 	mux := http.NewServeMux()
-	rooms := dispatchapi.RegisterForTest(mux, t.Context(), deps)
+	rooms := apptest.RegisterModules(mux, t.Context(), deps)
 	for token, code := range map[string]string{rig.ApproveOnly: contracts.DispatchApproveOnlyToken, readOnly: contracts.DispatchReadOnlyToken} {
 		api := rig.Send(t, token, http.MethodGet, room, nil)
 		if refusal := apitest.GateRefusalOf(api); api.Code != http.StatusForbidden || refusal.Code != code || refusal.Error == "" {
@@ -183,13 +186,14 @@ func TestARoomsProcessRefusesALimitedTokenInTheWordsOfTheAPI(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestAnApproveOnlyTokenIsHeldToTheStatesOfAByStateRoute(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	onlyACase := testserver.OnlyACaseOf(t, rig.Served, http.MethodPut, "/asks/{id}/state")
 	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, onlyACase)
-	table := slices.Concat(dispatchapi.ServerRoutesForTest(rig.Served), requestkit.MountRowForTest(onlyACase))
+	table := slices.Concat(testserver.ServedRoutes(rig.Served), requestkit.MountRowForTest(onlyACase))
 	const keys = "approve-only-state-"
 	sent, left := 0, 0
 	sentToCases, leftByCases := 0, 0
+	visits := apptest.VisitsOfEntries(t, false, func(route core.ApiRouteForTest) bool { return route.ApproveStates != nil })
 	for _, route := range core.RoutesAndEntries(table) {
 		if route.ApproveStates == nil {
 			continue
@@ -217,6 +221,9 @@ func TestAnApproveOnlyTokenIsHeldToTheStatesOfAByStateRoute(t *testing.T) {
 				counted = &leftByCases
 			}
 			*counted++
+		}
+		if !testserver.MadeUp(route) {
+			visits.Add(route)
 		}
 	}
 	if sent == 0 || left == 0 || sentToCases == 0 || leftByCases == 0 {

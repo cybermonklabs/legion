@@ -4,9 +4,7 @@ This driver exercises composed workflows through real Dispatch, the full daemon,
 The default selects the available `readers` case.
 The `upgrade` case checks task import on databases written by `legion-v34.1.0` and `legion-v35.2.2`.
 
-`//scripts:composed_workflows_test` runs `--cases readers,upgrade` on x86_64 for Oh My Pi: the `readers` case and the `upgrade` case at the same time, each in a process of its own.
-The `readers` case runs at a lower CPU priority, so that it does not slow the upgrade tests.
-The output of the `readers` case follows that of the `upgrade` case, and stands in `readers.log` of the evidence directory while it runs.
+`//scripts:composed_workflows_test` runs `--cases readers,upgrade` on x86_64 for Oh My Pi: the `readers` case, then the `upgrade` case.
 Each driver run writes its Go report to a file of its own, and at the end the script joins those reports into the test's one JUnit report.
 So `bazel/slow_tests.py` times each top-level test against its limit of 60 seconds ([which tests a CI job ran](../../../docs/testing/which-tests-a-ci-job-ran.md)).
 If the runs pass but a run wrote no report of its own, or a report is missing or holds another test, the test fails.
@@ -63,6 +61,8 @@ It checks that Dispatch stores the event's repository ID, pull request ID and he
 `review-pass-ci-ok` and `review-pass-ci-ok-after-merge` require the same authored pass to stand only after `ci-ok` succeeds, including when the pull request has already merged.
 `nested-join` binds a parent task to a child issue whose two independent tasks start at once under the child's own team, and whose third task joins both on a protected pull request.
 The parent's waiting task must stay unready through the protected merge, then start after the child's verified close in a worktree placed at the protected head that holds the joined head and both inputs.
+A second child works on beside it, and the case fails if an architect of the tree is sent a notice that asks nothing of it.
+It writes the count of the messages to each architect, by kind, to `nested-join-architect-messages.json` in the evidence directory.
 `pod-plan-to-close` runs one issue from its owner plan to the daemon's close on a pod runtime that keeps the sandbox runtime's launcher-slot rules.
 A planner, an implementer, a reviewer, the generated merger and the generated production tester each report at once, and no claim may start while its earlier process runs.
 Each pod refuses each start it lacks the slot of once, and that start runs in the next pod within 10 seconds, while the orphan sweep keeps its production interval of one minute.

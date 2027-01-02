@@ -12,6 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The candidates of a page (candidatesStatement) and the count (referencedByCountStatement) read the
@@ -20,15 +22,24 @@ import (
 // one read by an index, not one for each tuple. Both are judged over the probe fixture
 // (seedBlockRefProbe), whose issue 1,700 blocks mention by a tuple each, among 3,500 other targets,
 // in the plan Postgres builds for the statement's values and in its generic plan. Every page of the
-// tuples is visible first, since the planner prices an index that holds all it reads by that.
+// tuples is visible first, since the planner prices an index that holds all it reads by that. One
+// vacuum is not enough for it: the server commits asynchronously, and a vacuum does not mark a page
+// whose rows' commit is not flushed yet.
 func TestReferencedByReadsTheTuplesInOrderAndEachLinkTableOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedBlockRefProbe(t, ctx, database.Pool)
-	if _, err := database.Pool.Exec(ctx, `vacuum (analyze) graph_tuples`); err != nil {
-		t.Fatalf("vacuum graph_tuples: %v", err)
-	}
+	testwait.Until(t, "every page of graph_tuples all-visible", func() (string, bool) {
+		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum (analyze) graph_tuples`); err != nil {
+			t.Fatalf("vacuum graph_tuples: %v", err)
+		}
+		var pages, visible int
+		if err := database.Pool.QueryRow(ctx, `select relpages, relallvisible from pg_class where oid = 'graph_tuples'::regclass`).Scan(&pages, &visible); err != nil {
+			t.Fatalf("read the visibility of graph_tuples: %v", err)
+		}
+		return fmt.Sprintf("%d of %d pages all-visible", visible, pages), pages > 0 && visible == pages
+	})
 	reader := referencedByReader{"alice, who reads PROBE", model.Actor{Kind: "user", ID: "alice"},
 		model.Viewer{Person: "alice", Open: true, Sees: []string{"PROBE"}}}
 	query := referencedByQueryFor("PROBE-1", ReferencedByDetails, reader)

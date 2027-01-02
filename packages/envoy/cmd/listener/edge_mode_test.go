@@ -673,7 +673,7 @@ func TestAnEdgeRegistryReadNamesNothingOfAGoneOrStoppedSessionOfAnotherProject(t
 	}
 	recordKnown(t, known, session.KnownSession{SessionID: gone, Title: "elsewhere", Principal: "elsewhere@example.com",
 		Scope: session.NewKnownScope("elsewhere@example.com", session.TokenProjects{Named: []string{"INFRA"}})})
-	if seen := rig.deps.sessions.LastSeen(t.Context(), rig.deps.known, gone); seen == 0 {
+	if seen := rig.deps.sessions.LastSeenEntry(t.Context(), rig.deps.known, gone).UpdatedAt; seen == 0 {
 		t.Fatalf("UNKNOWN: the known-session store gives no last-seen time of %s, so no answer could name one", gone)
 	}
 	requireUnknownSession(t, rig.call(t, http.MethodGet, token, "/v1/registry/"+gone, ""), "GET /v1/registry/"+gone)

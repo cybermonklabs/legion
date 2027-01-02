@@ -902,7 +902,7 @@ func (d *listenerDeps) githubTopicsLeaving(sessionID string, entry session.Sessi
 		if !strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
 			continue
 		}
-		if owner, name, single := copyrules.GithubSubjectRepository(topic); !single || !repositoryAmong(repositories, owner, name) {
+		if !repositoryOfTopicAmong(repositories, topic) {
 			leaving = append(leaving, topic)
 		}
 	}
@@ -919,17 +919,19 @@ func (d *listenerDeps) removeGithubTopics(ctx context.Context, sessionID string,
 	removeCtx, cancel := context.WithTimeout(ctx, listenerSendRequestBudget)
 	defer cancel()
 	mutation := &interestMutation{sent: sentSeries(d.checkCounters.RecordWrites, "term", "edge_prune")}
+	before, unread := d.followedBeforeRemoval(removeCtx, sessionID)
 	removal, err := d.registry.RemoveTopics(removeCtx, sessionID, leaving, mutation)
 	if err != nil {
 		var leader leaderAnswer
 		if removalReconciles(err, mutation) {
 			leader = readLeaderAnswer(removeCtx, d.sessions, sessionID)
 		}
-		return nil, completeInterestRemoval(removeCtx, d, sessionID, leader, store.InterestRemoval{}, err, mutation, logger)
+		warnTopicsUnrecorded(logger, sessionID, reconcileRemoval(removeCtx, d, sessionID, leader, store.InterestRemoval{}, err, mutation))
+		return nil, err
 	}
 	defer removal.End()
 	left, restored, leader, err := d.keepGithubTopicsAllowedSince(removeCtx, sessionID, removal, mutation)
-	warnTopicsUnrecorded(logger, sessionID, reconcileTopicsOf(removeCtx, d, sessionID, leader, mutation.sent, removalStands(removal, restored), restored...))
+	warnTopicsUnrecorded(logger, sessionID, reconcileTopicsOf(removeCtx, d, sessionID, leader, mutation.sent, true, d.restoredTopics(sessionID, restored, before, unread, logger)))
 	d.consumers.refollow(ctx, d, sessionID)
 	return left, err
 }

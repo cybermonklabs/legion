@@ -23,7 +23,14 @@ import (
 )
 
 func issueListContinuationRefused(w http.ResponseWriter, r *http.Request, filters IssueFiltersV2) bool {
-	if !filters.Continuation && filters.PageToken == nil {
+	keptPage := filters.PageToken != nil && core.V2Page(r) == nil
+	if filters.Limit == 0 && (filters.ChangedAfter != nil || filters.Continuation || keptPage) {
+		core.WriteError(w, r, apicode.InvalidLimit, fmt.Sprintf(
+			"limit must be one integer from 1 to %d with changed_after or continuation=true, and on a later page of a continued list: limit=0 counts the issues of a list read without them",
+			V2IssueList.Max))
+		return true
+	}
+	if !filters.Continuation && !keptPage {
 		return false
 	}
 	if filters.ChangedAfter != nil {
@@ -86,11 +93,13 @@ func (s *Server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 			items, err = s.readFirstPageItems(ctx, tx, read, pageKeys)
 			return err
 		})
+		if err == nil {
+			err = s.enrichIssueListV2(ctx, items, read.known)
+		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		s.enrichIssueListV2(ctx, items, read.known)
 	} else {
 		var ok bool
 		items, ok = s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.inContinuationSnapshot,
@@ -117,7 +126,7 @@ func (s *Server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 	if page.expires != nil {
 		link = continuedPageLink(r, continuation.Token{ID: row.id, Place: uint32(len(items)), Expires: *page.expires})
 	}
-	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(items, page.total, read.page), read.include, link)
+	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(items, page.total, read.page, nil), read.include, link)
 }
 
 func (read *v2IssueListRead) continuedSnapshotViewer(r *http.Request, tx pgx.Tx, row *issueContinuationRow) (context.Context, error) {
@@ -274,7 +283,7 @@ func readContinuedRouteCandidates(ctx context.Context, tx pgx.Tx, read v2IssueLi
 		if err != nil {
 			return err
 		}
-		candidates, err = collectIssueRouteCandidatesV2(rows, false)
+		candidates, err = collectIssueRouteCandidatesV2(rows, read.order)
 		return err
 	})
 	return candidates, err
@@ -509,17 +518,19 @@ func (s *Server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 	} else {
 		page, err = readLaterIssuePage(ctx, s.Deps.Store.Pool, r, token, owner, viewer, filters)
 	}
+	if err == nil {
+		err = s.enrichIssueListV2(ctx, page.items, nil)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.enrichIssueListV2(ctx, page.items, nil)
 	place := int(token.Place)
 	var link string
 	if end := place + len(page.items); end < page.total {
 		link = continuedPageLink(r, continuation.Token{ID: token.ID, Place: uint32(end), Expires: page.expires})
 	}
-	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(page.items, page.total, core.PageQuery{Limit: filters.Limit, Offset: place}),
+	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(page.items, page.total, core.PageQuery{Limit: filters.Limit, Offset: place}, nil),
 		include, link)
 }
 

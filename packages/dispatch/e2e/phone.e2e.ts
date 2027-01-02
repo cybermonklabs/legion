@@ -18,6 +18,7 @@ import {
   putIssueState,
 } from "./api";
 import { setDefaultFont } from "./default-font";
+import { holdRequests } from "./doc-links-network";
 import {
   actionBar,
   barAction,
@@ -673,9 +674,12 @@ test("on a phone, Resolve and Reopen in a document's thread keep the focus in it
     const resolve = thread.getByRole("button", { exact: true, name: "Resolve" });
     const reopen = thread.getByRole("button", { exact: true, name: "Reopen" });
     const focused = thread.locator("button:focus");
+    const saving = await holdRequests(page, (url) => url.pathname.endsWith("/resolve"));
     await resolve.tap();
     await expect(reopen).toBeVisible();
     await expect(focused, "Resolve took the focus out of the thread").toHaveCount(1);
+    await expect(reopen, "Reopen takes a press before Resolve is saved").toBeDisabled();
+    await saving.release();
     await reopen.tap();
     await expect(resolve).toBeVisible();
     await expect(focused, "Reopen took the focus out of the thread").toHaveCount(1);

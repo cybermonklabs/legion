@@ -1,16 +1,17 @@
 # agent-staging.ts
 
-The program puts faults into the network of a staging deployment of Legion, for one issue at a time, and reads what its agents, the daemon and Dispatch say.
+The program puts faults into the network of a staging deployment of Legion, or of a copy of the whole system, for one issue at a time, and reads what its agents, the daemon and Dispatch say.
 The scripts that judge agents on staging, such as [`agent-report.sh`](agent-report.md), use it and hold no second copy.
 A script finds it in `AGENT_STAGING`.
 
-Each call names an issue, and the program refuses one that `staging-run.ts` did not make on staging in this run (`STAGING_RUN_MANIFEST`).
+Each call but `project roles` names an issue, and the program refuses one that `staging-run.ts` did not make in this run (`STAGING_RUN_MANIFEST`), or made on another target than `STAGING_RUN_TARGET` names.
 It prints JSON or nothing and exits 0, or it exits 2 with the reason.
-Each call first asks the pass-through, and ends when it does not run or does not stand before the Dispatch of staging.
+`restart` exits 3 when it ended nothing.
+Each call first asks the pass-through, and ends when it does not run or does not stand before the Dispatch that `AGENT_STAGING_DISPATCH_HOST` names.
 
 ## The faults
 
-`on ISSUE DOOR ACTION` starts a fault, and `off ISSUE` ends every fault of the issue.
+`on ISSUE DOOR ACTION` starts a fault, and `off ISSUE` ends every fault of the issue, or with a `DOOR` those at that door alone.
 An issue can have several faults, and the strongest one that a request meets acts on it.
 A fault that nobody ended goes away after three hours.
 
@@ -20,6 +21,7 @@ A fault that nobody ended goes away after three hours.
 |`envoy`|What the daemon sends to Envoy's listener|Messages that name the issue|
 |`model`|What the pods ask the model gateway|Requests from the issue's pod|
 |`daemon`|The connections of the pods to the daemon, as bytes|Connections from the issue's pod|
+|`store`|The connections of the pods to the database of the agents' sessions, as bytes|Connections from the issue's pod|
 
 |Action|What happens|
 |---|---|
@@ -28,9 +30,15 @@ A fault that nobody ended goes away after three hours.
 |`lose-answer`|The request goes on, and the connection closes in place of the answer|
 |`status:CODE`|The client gets this status, and nobody else sees the request|
 |`hold`|The request waits until `off`, and goes on then if the client still waits|
+|`late`|The client gets the status 200 at once, and the request goes on only at `off`|
 |`refuse`|The connection closes without an answer|
 
-The door `daemon` takes `count` and `refuse` alone.
+The door `envoy` alone takes `late`, which stands for a message that Envoy took and delivers late.
+A `hold` there cannot do that, because the daemon waits 10 seconds for the answer and then sends the message again.
+What a `late` fault holds goes on at each end of the fault: at `off`, also when a script breaks off, and after three hours.
+It is lost when the pass-through itself ends.
+
+The doors `daemon` and `store` take `count` and `refuse` alone.
 A `refuse` there also cuts the connections that are open.
 
 `--from pod` and `--from daemon` take only one of the two sides; `daemon` is every sender but the issue's pod.
@@ -50,11 +58,55 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
 
 - `do ISSUE end-pod` deletes the pod of the issue, and `do ISSUE lose-pod` does it without a grace period.
 
+- `do ISSUE lose-saved` deletes from the disk of the issue's pod each saved report that has no answer, and prints their files.
+  It fails when there is none.
+
+- `do ISSUE copy-saved agent|daemon` sends a copy of the oldest saved report through the door `dispatch`, for a control that needs a wrong sender.
+  The copy has the key, the attempt and the launch of the report, and no report.
+  `daemon` sends it from the pod of the daemon, and `agent` from the pod of the issue with the name of the key that the running agent of the implementer has.
+  It has no valid login, so it cannot count.
+  The order prints the status of the answer, or null without one.
+
 - `do ISSUE say TEXT [ROLE]` writes a comment on the issue that names the session of the role's agent, so Dispatch sends the text to it through Envoy, without the daemon.
   The author of the comment is the account of the run.
+  A role without a launch in Dispatch, such as the architect, gets it in the session that the daemon has for it.
 
 - `do ISSUE daemon stop|start|restart` acts on the daemon of the whole project, and returns when the daemon is gone or a new one serves.
   A run that uses it must be the only one in the project.
+
+- `do ISSUE daemon pause|resume` pauses the whole project as its operator, and ends the pause.
+  The daemon refuses a second pause with the status 409, and that order then changes nothing.
+  `resume` ends the pause that stands, whoever made it, so only a run that paused the project may use it.
+  A run that uses it must be the only one in the project.
+
+- `do ISSUE restart CLAIM N` ends the program of start N of an agent between two turns, so that the daemon starts it again when it has work.
+  `CLAIM` is the name of the agent's claim, as `read ISSUE starts` prints it.
+  While the agent is in a turn, the order waits up to a minute for the end of the turn.
+  Then it stops the program with SIGSTOP, and reads once more whether a turn began: if none did, it ends the program, and else it lets it go on.
+  A program that was stopped goes on by itself after 30 seconds, in case the order is cut off or one of its processes was gone already.
+  It exits 3 when the turn went on or the agent has another start by now.
+
+## The setting of the project
+
+`project roles` prints `acp_roles` from the ConfigMap that the daemon mounts at `/etc/legion-config`.
+
+`project roles set [ROLE...]` writes the list, starts the daemon again and returns when the new one serves.
+A run that uses it must be the only one in the project.
+It changes the one line `acp_roles: [...]` of `legion.yaml` and leaves every other byte.
+Where the file has no such line, it adds one with the mark `# agent-staging` at the end, and an empty list takes that line out again.
+So the list that was there gives the setting that was there.
+It gives the same bytes only where the line had the form `acp_roles: [implementer, tester]`, which the deployment writes.
+A comment, quotes or other spaces on that line are lost, and a list on more than one line is refused.
+It writes with the field manager that applied the file before, because the next deployment would otherwise meet a conflict with this program.
+It fails when the file changed between its reading and its writing.
+The daemon does not start with a role in `acp_roles` whose program is neither Oh My Pi, the default, nor Claude Code, so the program refuses such a role before it writes.
+
+`project roles set [ROLE...] --lose ISSUE` also makes the daemon lose the open tasks of that issue.
+It stops the daemon, calls the function `public.agent_report_lose_task` in the daemon's database, which ends the open launches of the issue there, and starts the daemon.
+A daemon that runs would see the ended launch at once, and give the task again on the old way.
+The order fails when the issue has no open launch, and the daemon starts again in that case too.
+
+`project roles immovable ROLE...` prints those of the roles that run neither Oh My Pi nor Claude Code, and writes nothing.
 
 ## The readings
 
@@ -65,24 +117,64 @@ Times are in Unix seconds.
 
 - `pod`: `name`, `uid`, `node`, `phase`, and `ready` and `restarts` of the launcher's container, or null without a pod.
 
-- `agents`: for each agent that runs, `role`, `agent`, `program`, `pids`, `generation` of its claim, `conversation` and the number of its `processes`.
+- `agents`: for each agent that runs, `role`, `agent`, `program` (`claude-code`, `omp`, or the names of its processes), `pids`, `generation` of its claim, `conversation` and the number of its `processes`.
   `conversation` is its session in Envoy as Dispatch has it, or null.
   The reading fails when the owner of one process is hidden from it.
 
 - `conversation`: the saved conversation of the role, as `at`, `id`, `kind`, `name` and `text`.
   `kind` is `message`, `call`, `result` or `answer`.
   A call and its result have one `id`, and the text of a call is its input as JSON.
-  Only Claude Code's conversations can be read.
+  In place of the role it takes the name of one agent, and gives the lines of that agent alone; a name that is also a role means the role.
+  Claude Code's conversation is a file on the disk of the pod.
+  Oh My Pi's is in the database of the project's sessions, which the program reads from inside the pod.
+  The workflow names the sessions, and for an agent that has no task, such as the architect, the daemon does.
+  Where an agent had several sessions of Oh My Pi, their lines stand in the order of their times.
+  Oh My Pi can write a row again as a copy of an earlier one, and each row counts once, also when only its copy is there.
+  The `name` of a message is empty when it came from outside, and for Oh My Pi it says what else the message is: `agent`, `developer` or the type of an extension's message.
+  An answer of Oh My Pi's model that failed is an `answer` with the text `API Error:` and the reason, in the form that Claude Code writes by itself.
+  An answer that was cut off gives no line.
+  Oh My Pi runs no call of an answer that failed or was cut off, so those calls and their results are left out.
+  The conversations of other programs cannot be read.
 
-- `saved`: the `reports` and `waits` that are saved on the disk of the pod, each with Dispatch's answer or null.
+- `saved`: the `reports` and `waits` that are saved on the disk of the pod, each with the time of its save (`saved_at`) and Dispatch's answer or null.
+
+- `sent`: each request with a report or a declared wait of the issue that came to the door `dispatch` since the pass-through started, also one that a fault met.
+  It has `at`, `kind` (`report` or `wait`), `key`, `attempt`, `launch`, `run`, `from`, `own` and the `status` of the answer.
+  `run` is the start of the public key in the request's proof of its login.
+  Each start of an agent makes such a key, so two values are two starts.
+  `from` is the name of the pod that sent it, also of one that is gone by now, or null for an address that no pod had.
+  `own` says whether that is the pod of the issue.
 
 - `published`: each message about the issue that the daemon sent since the pass-through started, as `at`, `to`, `key`, `text`, `payload` and the `status` of Envoy's answer.
   `to` is a topic or a session.
-  A `status` of null means that the daemon got no answer.
+  A `status` of null means that the daemon got no answer, or that a `late` fault still holds the message.
 
 - `log`: the lines of the daemon's log that name the issue or its pod, from the daemon that runs now.
 
 - `setting`: the daemon's configuration, without each setting whose name is that of an address, a key or another secret.
+
+- `daemon`: `start`, a name of this start of the daemon, and the `roles` of `acp_roles` that it read at that start.
+  `roles` comes from the daemon's log and is null when the log does not have the lines of the start.
+
+- `starts`: each agent program that lives in the pod of the issue and in the pod of the project's controller, as `agent`, `role`, `generation`, `way`, `turn` and `conversation`.
+  `agent` is the name of its claim, `generation` is the number of this start, and `turn` says whether the daemon has it in a turn.
+  `way` is `v2` for a program that the launcher runs, which is a child of Claude Code's ACP adapter, and `v1` for one below `legion worker-shim`.
+  `conversation` has the `id`, the `first` entry and the number of `entries` of the stored conversation, or is null.
+  Claude Code's conversation is a file on the disk of the pod, and Oh My Pi's is in the database of the project's sessions, which the program reads from inside the pod.
+  Where the door `store` stands before that database, this reading is a connection of the pod there: a fault counts it, and a `refuse` makes the reading fail.
+  A script with a fault at `store` thus reads `met` before `starts`.
+  The reading fails while the daemon and the pod disagree: a claim runs and has no program, or a program lives that the daemon does not have.
+
+- `reports`: each report that is saved on the disk of the pod, as `attempt`, `launch` and `answer`, or null without a pod.
+  `answer` is null while the report waits for Dispatch.
+  A report of the older way is a row in the plugin's own store, which has no text of the answer, so its answer is `settled` or `refused`.
+
+- `commit SHA`: whether a repository on the disk of the issue's pod has that commit, as `pod` and `held`.
+  It looks in `/legion/repos` and `/legion/workspaces`, and fails when it finds no repository there.
+
+- `records CLAIM`: what an agent saved about the messages that it got.
+  `older` has its conversations and the record file of the older Envoy plugin, and `launcher` has the journal of its launcher.
+  The reading fails when one of the three is not there.
 
 ## The pass-through
 
@@ -95,6 +187,7 @@ Dispatch must accept requests that the daemon signed for that address (`DISPATCH
 
 While a fault stands at a door, the pass-through reads which pod has which address.
 When it cannot, it refuses what comes through that door, and the senders try again.
+Where only a `count` stands, or a fault that has used up its `--times`, it hands everything on and counts by its last reading.
 It reads that again each second, so for about a second it can take a new pod for the ended one that had the same address.
 It does not see Envoy's NATS connections, so messages between the pods and Envoy are not cut.
 It does not hand on an upgrade of an HTTP connection.
@@ -102,5 +195,26 @@ It does not hand on an upgrade of an HTTP connection.
 The other calls need `AGENT_STAGING_NAMESPACE`, `AGENT_STAGING_DAEMON` (the name of the daemon's Deployment), `AGENT_STAGING_DISPATCH_HOST` (the host that the pass-through must stand before), `STAGING_RUN_DISPATCH_BIN`, `STAGING_RUN_DISPATCH_URL` (past the pass-through) and `STAGING_RUN_BROKER_URL`.
 Outside the cluster they also need `AGENT_STAGING_CONTEXT`.
 Their account needs, in that namespace only: get, list and delete pods, `pods/exec` and `pods/log`, and get and patch the daemon's Deployment.
+`project roles` also needs get and patch of the daemon's ConfigMap.
+`--lose` needs `AGENT_STAGING_DATABASE`, a file with the URL of a login that may call that one function.
+Without the file it writes nothing.
+
+## On a copy of the whole system
+
+With `STAGING_RUN_TARGET=scratch` the program works on a copy that one script made for itself.
+It then asks Dispatch with the token `STAGING_RUN_SCRATCH_TOKEN`, as `staging-run.ts` does there, and needs no `STAGING_RUN_BROKER_URL`.
+It takes only a context whose name starts with `kind-`, and only the Dispatch that the run's manifest names.
+It knows no target but `staging`, the default, and `scratch`.
+
+[`kind-case/agent-staging.yaml`](../kind-case/agent-staging.yaml) has the pass-through for a copy in a kind cluster, with its Service and its account.
+It expects the daemon behind the Service `legion-daemon`, and Dispatch, Envoy's listener, the model and the database on the machine that runs the cluster.
+`PODS_REACH` is the address of that machine for a pod, which is also the `AGENT_STAGING_DISPATCH_HOST` of the other calls, and `LEGION_E2E_IMAGE` is the worker image:
+
+```sh
+kubectl -n legion create configmap agent-staging --from-file=scripts/e2e/agent-staging.ts
+envsubst '$PODS_REACH $LEGION_E2E_IMAGE' <scripts/e2e/kind-case/agent-staging.yaml | kubectl apply -f -
+```
+
+## The self-test
 
 `agent-staging.ts --self-test` runs the pass-through between servers of its own, with each fault, and needs no cluster.

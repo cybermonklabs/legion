@@ -1,8 +1,10 @@
 package mergebot_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -10,7 +12,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func stagingCount(t *testing.T, r *stagingRig) int {
@@ -153,14 +154,7 @@ func TestStagingAMembersSecondInfrastructureEndingWaitsAnHourInAnotherGroup(t *t
 
 func deliverStagingPass(t *testing.T, r *stagingRig) {
 	t.Helper()
-	var now time.Time
-	if err := r.p.QueryRow(t.Context(), `select now()`).Scan(&now); err != nil {
-		t.Fatal(err)
-	}
-	r.readiness.Evaluation.InputFingerprint = "staging-fixture-input"
-	r.readiness.Evaluation.Judgement = storetest.Judgement(t, r.p, now)
-	r.readiness.Evaluation.PassAt = now
-	r.recordWindowDecision(t, stagingRepo, r.readiness.Evaluation.InputFingerprint, now, r.readiness.Evaluation.Judgement)
+	r.judgeWindow(t)
 	r.b.OnEvaluation(t.Context(), stagingRepo, r.readiness.Snapshot, r.readiness.Evaluation)
 }
 
@@ -266,6 +260,69 @@ func TestStagingANewHeadEndsTheWaitOfItsPullRequest(t *testing.T) {
 	}
 	if !slices.Equal(botMembers(g), []int{2, 3}) || g.Members[0].Head != head {
 		t.Errorf("after #2's new head the group holds %v (heads %+v) and leaves out\n%s\nwant #2 at %s and #3, with #1 still cooling_down", botMembers(g), g.Members, leftOutText(g.LeftOut), head)
+	}
+}
+
+type waitReads struct {
+	mergebot.StagingStore
+	reads map[int]int
+}
+
+func (w *waitReads) StagingMemberCooldowns(ctx context.Context, repo string, members []mergebot.Member) (map[int]mergebot.StagingCooldown, error) {
+	for _, m := range members {
+		w.reads[m.Number]++
+	}
+	return w.StagingStore.StagingMemberCooldowns(ctx, repo, members)
+}
+
+func (w *waitReads) ClaimStagingStep(context.Context, string, time.Duration) (bool, error) {
+	return false, nil
+}
+
+// Rule 4: a step builds the group again when a wait of one of its pull requests begins. Under size
+// 2 the group is #1, #2, and #3, #4 are beyond its size. The step reads the waits of all four
+// to find a change. When #1 begins to wait, it builds the group from those reads: no wait is read
+// twice. The new group is #2, #3, with #1 cooling_down.
+// The staging step does not run, so every read counted is the group's.
+func TestStagingAStepThatBuildsTheGroupAgainReadsEachWaitOnce(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.b.GroupSizes = mergebot.GroupSizes{stagingRepo: 2}
+	reads := &waitReads{StagingStore: r.s, reads: map[int]int{}}
+	r.b.Stagings = reads
+	deliverStagingPass(t, r)
+	r.b.Step(t.Context())
+	first, _, err := r.s.LastGroup(t.Context(), stagingRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(botMembers(first), []int{1, 2}) || slices.ContainsFunc(first.LeftOut, func(l mergebot.LeftOut) bool {
+		return l.Fact == mergebot.LeftOutFactIssueResults || l.Fact == mergebot.LeftOutFactOwnCI
+	}) {
+		t.Fatalf("control: the bot's group holds %v and leaves out\n%s\nwant #1 and #2 with no unread result, so no step retries it", botMembers(first), leftOutText(first.LeftOut))
+	}
+	clear(reads.reads)
+	r.b.Step(t.Context())
+	if same, _, err := r.s.LastGroup(t.Context(), stagingRepo); err != nil || same.ID != first.ID || !maps.Equal(reads.reads, map[int]int{1: 1, 2: 1, 3: 1, 4: 1}) {
+		t.Fatalf("control: a step in which no wait changed recorded group %v (want %v, %v) and read the waits %v; want those of #1 to #4 once", same.ID, first.ID, err, reads.reads)
+	}
+	if _, err := r.p.Exec(t.Context(), `insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,verdict,ended_at)
+		values($1,gen_random_uuid(),gen_random_uuid(),'base','[{"number":1,"head":"head-1"}]','[]','stalled',now())`, stagingRepo); err != nil {
+		t.Fatal(err)
+	}
+	clear(reads.reads)
+	r.b.Step(t.Context())
+	g, _, err := r.s.LastGroup(t.Context(), stagingRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.ID == first.ID || !slices.Equal(botMembers(g), []int{2, 3}) || !slices.ContainsFunc(g.LeftOut, func(l mergebot.LeftOut) bool {
+		return l.Number == 1 && l.Reason == mergebot.LeftOutCoolingDown
+	}) {
+		t.Fatalf("after #1's wait began the group holds %v and leaves out\n%s\nwant #2 and #3, with #1 cooling_down", botMembers(g), leftOutText(g.LeftOut))
+	}
+	if want := (map[int]int{1: 1, 2: 1, 3: 1, 4: 1}); !maps.Equal(reads.reads, want) {
+		t.Errorf("the step that built the group again read the waits %v (number: reads); want %v, each once", reads.reads, want)
 	}
 }
 

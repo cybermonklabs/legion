@@ -15,7 +15,9 @@ import (
 )
 
 // A batch can omit or refuse a pull request after the open census identified
-// it. The subject must stay visible without a passing readiness observation.
+// it. The subject must stay visible without a passing readiness observation. A read
+// whose batch omits the pull request ends its full read and renews the completion
+// clock; a refused batch ends the read before that.
 func TestReadinessBatchKeepsNewSubjects(t *testing.T) {
 	t.Parallel()
 	for _, refused := range []bool{false, true} {
@@ -69,8 +71,8 @@ func TestReadinessBatchKeepsNewSubjects(t *testing.T) {
 			if i < 0 || s.PullRequests[i].Head != "head-7" || s.PullRequests[i].GitHubReadiness != nil {
 				t.Fatalf("the refused batch lost the subject or recorded an observation: %+v", s.PullRequests)
 			}
-			if readinessCoverageRenewed(t, r, seeded) {
-				t.Fatalf("the refused batch renewed coverage: %s", s.GitHubReadinessCompleteAt)
+			if renewed := readinessCoverageRenewed(t, r, seeded); renewed == refused {
+				t.Fatalf("%s: the completion clock is %s, renewed=%t; want it renewed only where the read ended its full read", name, s.GitHubReadinessCompleteAt, renewed)
 			}
 			reject = false
 			if err := r.sweepGitHubReadiness(ctx); err != nil {
