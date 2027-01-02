@@ -41,18 +41,6 @@ func Write(ctx context.Context, tx pgx.Tx, nodes []Node, tuples []Tuple) error {
 	})
 }
 
-// WriteCounted is Write, and answers how many rows its tuples and its nodes' base attributes added to
-// graph_tuples: one that is stored already adds none. The rows of a node that keeps its cause and of a
-// lens's document are written by statements of their own, which it does not count.
-func WriteCounted(ctx context.Context, tx pgx.Tx, nodes []Node, tuples []Tuple) (int64, error) {
-	var appended int64
-	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		queueConversationEnd(b, queueWrite(b, nodes, tuples, &appended))
-		return nil
-	})
-	return appended, err
-}
-
 // WriteFunc is one write of WriteEach: a Write but for the end, which WriteEach judges once.
 type WriteFunc func(nodes []Node, tuples []Tuple) error
 
@@ -65,7 +53,7 @@ func WriteEach(ctx context.Context, tx pgx.Tx, writes func(write WriteFunc) erro
 	var changed []conversationChange
 	if err := writes(func(nodes []Node, tuples []Tuple) error {
 		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-			changed = append(changed, queueWrite(b, nodes, tuples, nil)...)
+			changed = append(changed, queueWrite(b, nodes, tuples)...)
 			return nil
 		})
 	}); err != nil {
@@ -105,10 +93,10 @@ func WriteState(ctx context.Context, tx pgx.Tx, roots []Node, state string, at t
 }
 
 func QueueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple) {
-	queueConversationEnd(b, queueWrite(b, nodes, tuples, nil))
+	queueConversationEnd(b, queueWrite(b, nodes, tuples))
 }
 
-func queueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple, appended *int64) []conversationChange {
+func queueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple) []conversationChange {
 	if err := checkBaseValues(nodes, tuples, nil); err != nil {
 		queueRefusal(b, err)
 		return nil
@@ -130,7 +118,7 @@ func queueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple, appended *int
 	check.queue(b)
 	queueLensArtifactIDs(b, tuples)
 	queueAppend(b, appending{
-		tuples: len(tuples), tuple: func(index int) Tuple { return tuples[index] }, nodes: nodes, mark: mark, appended: appended,
+		tuples: len(tuples), tuple: func(index int) Tuple { return tuples[index] }, nodes: nodes, mark: mark,
 		run: b.Run(), changes: changedByRunMarks(b.Run(), nodes, nil, tuples),
 	})
 	queueConversationShape(b, conversation)
@@ -144,12 +132,6 @@ type Uncaused struct {
 	mark     int64
 	baseAt   int
 	sentinel bool
-	appended *int64
-}
-
-func Counting(write Uncaused, appended *int64) Uncaused {
-	write.appended = appended
-	return write
 }
 
 // UncausedTuple is a tuple of a write whose event is not written yet. Derived marks a fact that the
@@ -275,7 +257,7 @@ func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
 	queueAppend(b, appending{
 		tuples: len(write.Tuples), tuple: stated,
 		nodes: write.Nodes, mark: write.mark, baseAt: write.baseAt,
-		cause: &event, sentinel: write.sentinel, appended: write.appended,
+		cause: &event, sentinel: write.sentinel,
 		run: b.Run(), changes: changes, derived: func(index int) bool { return write.Tuples[index].Derived },
 	})
 }
@@ -311,8 +293,6 @@ const (
 )
 
 var baseAttributes = [...]string{AttributeVisibility, AttributeState, AttributeProject, AttributeParties}
-
-var ErrProjectMoved = errors.New("a node's project never moves")
 
 func IsBaseAttribute(kind string) bool { return slices.Contains(baseAttributes[:], kind) }
 
@@ -447,8 +427,8 @@ func queueNodeRows(b *store.WriteBatch, nodes []Node, mark int64, stated int, tu
 			case err != nil:
 				return err
 			}
-			return fmt.Errorf("write graph node %s/%s in project %s, which the store holds in %s: %w",
-				kind, id, named, held, ErrProjectMoved)
+			return fmt.Errorf("write graph node %s/%s in project %s, which the store holds in %s: a node's project never moves",
+				kind, id, named, held)
 		})
 	}
 	move := nodeMove

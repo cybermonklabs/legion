@@ -50,13 +50,13 @@ func TestTheProjectCensusCountsADocumentPastTheBoundAsAClassOfItsOwn(t *testing.
 			t.Errorf("the project census reads %+v for %s, want past_bound=1, no row counted and no finding", kind, kind.Kind)
 		}
 	}
-	incomplete, err := ProjectComplete(ctx, database.Pool)
+	incomplete, err := ProjectIncomplete(ctx, database.Pool, nil)
 	if err != nil {
 		t.Fatalf("read the incomplete rows: %v", err)
 	}
 	for _, line := range incomplete {
 		if strings.HasPrefix(line, "artifact ") || strings.HasPrefix(line, "comment ") {
-			t.Errorf("ProjectComplete names %q, want nothing of a row past the bound", line)
+			t.Errorf("ProjectIncomplete names %q, want nothing of a row past the bound", line)
 		}
 	}
 }

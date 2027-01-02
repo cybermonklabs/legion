@@ -80,7 +80,7 @@ Where the upgrade steps of [the upgrade guide](../../../docs/site/src/content/do
 5. If you started `legion-envoy-v51.1.1`, wait until the guide's query on the one-time fills answers `0`.
    Then stop it with `docker compose -p envoy-dispatch -f compose/dispatch.compose.yml stop dispatch`, set `ENVOY_IMAGE_TAG=79.6.0` in `compose/.env`, and take step 4 again.
 
-6. If you started `legion-envoy-v79.6.0`, wait until its work is done, as step 4 of the guide's upgrade steps says.
+6. If you started `legion-envoy-v79.6.0`, run its command with `docker compose -p envoy-dispatch -f compose/dispatch.compose.yml exec dispatch envoy-dispatch backfill-graph-store`, and wait until its work is done, as step 4 of the guide's upgrade steps says.
    Then stop it with the command of step 5, set `ENVOY_IMAGE_TAG=91.0.0` in `compose/.env`, and take step 4 again.
 
 7. If you started `legion-envoy-v91.0.0`, wait until its work is done, as step 5 of the guide's upgrade steps says.

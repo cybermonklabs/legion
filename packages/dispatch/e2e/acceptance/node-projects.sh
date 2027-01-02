@@ -150,6 +150,8 @@ node_names_parties() {
   pass "$section" "the $kind node of $id is between $want"
 }
 
+readonly writer_cure="no command cures it: find the write that left the node this way"
+
 census_line() { grep -E "^census: project kind=$1 " "$work/census" || true; }
 
 census_complete() {
@@ -258,10 +260,7 @@ query "$section" "the removed document's node is gone" \
 pass "$section" "the node of removed document $scratch_ref is gone"
 
 section=census
-envoy-dispatch backfill-graph-store >"$work/backfill" 2>&1 ||
-  fail "$section" "backfill-graph-store runs" "$(tail -n 5 "$work/backfill")"
-pass "$section" "backfill-graph-store runs"
-census_complete "$section" "after the backfill"
+census_complete "$section" "after the writes"
 
 section=pass
 query "$section" "an earlier build sends a direct message with its event and no node" "
@@ -273,19 +272,17 @@ query "$section" "an earlier build sends a direct message with its event and no 
     insert into events (seq, type, actor, payload, notify)
     select 0, 'message.created', '{\"kind\":\"user\",\"id\":\"$person\"}', jsonb_build_object('id', message.id::text), false
     from message
-    returning id
   )
-  select message.id::text || ' ' || event.id from message, event"
-read -r before written <<<"$answer"
+  select id::text from message"
+before="$answer"
 for attempt in $(seq 1 180); do
-  query "$section" "read whether the server's object pass has run after event $written" "
-    select exists (select 1 from block_index_event_cursors where event_id >= $written and object_nodes_owed_at is null)
-       and exists (select 1 from graph_nodes where kind = 'comment' and id = '$before')"
+  query "$section" "read whether the moved posts' tick has run" \
+    "select exists (select 1 from graph_nodes where kind = 'comment' and id = '$before')"
   [[ "$answer" == t ]] && break
-  [[ "$attempt" == 180 ]] && fail "$section" "the server's object pass runs" "no cursor past event $written without a debt, and no comment node of message $before, within 180 s"
+  [[ "$attempt" == 180 ]] && fail "$section" "the moved posts' tick runs" "no comment node of message $before within 180 s"
   sleep 1
 done
-pass "$section" "the server's object pass wrote the comment node of message $before after event $written and owes nothing"
+pass "$section" "the moved posts' tick wrote the comment node of message $before"
 
 section=control
 query "$section" "take the ask's node away" "
@@ -299,13 +296,9 @@ envoy-dispatch census --store >"$work/census" 2>&1 && fail "$section" "the censu
 line="$(census_line ask)"
 [[ "$line" =~ missing=1\ gone=0\ differs=0\ unscoped=0\ orphaned=0$ ]] || fail "$section" "the ask census reads one missing node" "${line:-no line for ask}"
 pass "$section" "the ask census reads one missing node"
-grep -qxF "census: project incomplete ask $ask: missing; run envoy-dispatch backfill-graph-store" "$work/census" ||
+grep -qxF "census: project incomplete ask $ask: missing; $writer_cure" "$work/census" ||
   fail "$section" "the census names the ask" "$(grep '^census: project incomplete' "$work/census" | head -n 5)"
 pass "$section" "the census names ask $ask"
-
-envoy-dispatch backfill-graph-store >"$work/backfill" 2>&1 ||
-  fail "$section" "backfill-graph-store writes the ask's node again" "$(tail -n 5 "$work/backfill")"
-census_complete "$section" "after the ask's node is written again"
 
 section=roll
 query "$section" "an earlier build makes a document at $scratch_ref, whose node is gone" "
@@ -317,28 +310,18 @@ envoy-dispatch census --store >"$work/census" 2>&1 || true
 line="$(census_line artifact)"
 [[ "$line" =~ missing=0\ gone=1\ differs=0\ unscoped=0\ orphaned=0$ ]] ||
   fail "$section" "the artifact census reads one row whose node is gone" "${line:-no line for artifact}"
-grep -qxF "census: project incomplete artifact $scratch_ref: gone; run envoy-dispatch backfill-graph-store" "$work/census" ||
+grep -qxF "census: project incomplete artifact $scratch_ref: gone; $writer_cure" "$work/census" ||
   fail "$section" "the census names $scratch_ref gone" "$(grep '^census: project incomplete' "$work/census" | head -n 5)"
 pass "$section" "the census names the row an earlier build made at $scratch_ref gone"
-envoy-dispatch backfill-graph-store >"$work/backfill" 2>&1 ||
-  fail "$section" "backfill-graph-store gives $scratch_ref a live node" "$(tail -n 5 "$work/backfill")"
-query "$section" "the node of $scratch_ref is live" \
-  "select coalesce((select state from graph_nodes where kind = 'artifact' and id = '$scratch_ref'), '(no node)')"
-[[ "$answer" == live ]] || fail "$section" "the backfill gives $scratch_ref a live node" "it reads '$answer'"
-census_complete "$section" "after the backfill made $scratch_ref live"
 
-query "$section" "an earlier build removes $scratch_ref" "delete from artifacts where ref_key = '$scratch_ref' returning ref_key"
+query "$section" "an earlier build makes the node of $scratch_ref live and removes only its row" "
+  with node as (update graph_nodes set state = 'live' where kind = 'artifact' and id = '$scratch_ref' returning id)
+  delete from artifacts using node where ref_key = node.id returning ref_key"
 [[ "$answer" == "$scratch_ref" ]] || fail "$section" "an earlier build removes $scratch_ref" "it removed '$answer'"
-for run in census backfill; do
-  if [[ "$run" == backfill ]]; then
-    envoy-dispatch backfill-graph-store >"$work/backfill" 2>&1 ||
-      fail "$section" "backfill-graph-store runs over the orphaned node" "$(tail -n 5 "$work/backfill")"
-  fi
-  envoy-dispatch census --store >"$work/census" 2>&1 || true
-  line="$(census_line artifact)"
-  [[ "$line" =~ missing=0\ gone=0\ differs=0\ unscoped=0\ orphaned=1$ ]] ||
-    fail "$section" "the artifact census after the $run reads one orphaned node" "${line:-no line for artifact}"
-  grep -qxF "census: project incomplete artifact $scratch_ref: orphaned; no in-band cure, unless an older build's removal made it during a two-build roll: this build's object pass then states that node gone" "$work/census" ||
-    fail "$section" "the census after the $run names $scratch_ref orphaned, with no in-band cure" "$(grep '^census: project incomplete' "$work/census" | head -n 5)"
-done
-pass "$section" "the census names the live node of $scratch_ref, which no row stands behind, orphaned with no in-band cure, and the backfill leaves it"
+envoy-dispatch census --store >"$work/census" 2>&1 || true
+line="$(census_line artifact)"
+[[ "$line" =~ missing=0\ gone=0\ differs=0\ unscoped=0\ orphaned=1$ ]] ||
+  fail "$section" "the artifact census reads one orphaned node" "${line:-no line for artifact}"
+grep -qxF "census: project incomplete artifact $scratch_ref: orphaned; no command cures it: the row is gone and its node does not say so" "$work/census" ||
+  fail "$section" "the census names $scratch_ref orphaned" "$(grep '^census: project incomplete' "$work/census" | head -n 5)"
+pass "$section" "the census names the live node of $scratch_ref, which no row stands behind, orphaned"

@@ -39,7 +39,7 @@ const (
 // It starts the two arms (startCostArms): this build and the build of the commit BASELINE_SHA
 // names, each on an empty database of its own, seeds the shape through each arm's own API, waits
 // for each arm's block index to drain, vacuums and analyses each database, and holds each arm's
-// block-index and object-nodes leases while it reads, so no tick of either server runs inside the readings. It takes
+// block-index and moved-posts leases while it reads, so no tick of either server runs inside the readings. It takes
 // one warm-up reading on each arm that is not counted, then 200 on each, interleaved
 // (costInterleaved), keeping each reading's status and time and stopping at no status. The time
 // of record is the harness's clock, the server's time plus one loopback round trip.

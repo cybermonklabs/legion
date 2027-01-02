@@ -399,7 +399,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
   - A page of the earlier build shows its update banner, unless the person dismissed it, on each `comment.*` event of a direct post and on each event type this build adds (`comment.accepted`, `comment.withdrawn`), and refetches nothing for a direct post's event, which names no issue, document or project.
 
-  - A post that the earlier build writes, and a carried post that no pass has stated yet, resolves on this build by its owner row's read rule alone, with no author, state, project or parties on its node, until the next tick of the graph census's comment pass states its node.
+  - A post that the earlier build writes, and a carried post that no pass has stated yet, resolves on this build by its owner row's read rule alone, with no author, state, project or parties on its node, until the moved posts' tick states its node.
 
   - A page of this build that reads the agents' threads with no person (`person=none`) from a process of the earlier build gets `400 INVALID_QUERY` and writes nothing; the Agents list shows its failure line, whose Retry, or the next refresh, reads again once a request reaches a process of this build.
 

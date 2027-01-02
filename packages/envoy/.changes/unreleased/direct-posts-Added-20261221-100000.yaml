@@ -15,8 +15,8 @@ body: |-
   session's lane, and its `comment.created` and `comment.answered` and every `comment.withdrawn`
   are quiet. Each build's fleet announcement records that it reads no message table. A step-off
   server builds the direct posts' indexes by session, by broadcast and by root, and the graph
-  census's index of the comments naming no node, after it starts serving; `backfill-graph-store`
-  builds them before it runs.
+  store's index of the comments naming no node, after it starts serving. The moved posts' tick of a
+  `worker` process gives each comment that names no node its node, and logs `comment_nodes`.
 time: 2026-12-21T10:00:00Z
 custom:
   Issue: INFRA-9373

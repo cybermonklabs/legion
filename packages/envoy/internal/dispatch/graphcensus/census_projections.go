@@ -170,7 +170,7 @@ var projections = []projection{{
 		" answer the store took ever named, who wrote each decision and reading and their proved owners, each" +
 		" person who ever agreed with a decision, the author of each run, and the author of each lens, finding, risk" +
 		" and constraint, and of each run whose row is gone, that states its authored_by",
-	names:    `select p.login from (` + commentPeople(censusAuthors) + `) p`,
+	names:    `select p.login from (` + commentPeople + `) p`,
 	authored: true,
 	rows: `
 		select 'person ' || p.login, '` + graphstore.KindPerson + `', p.login, ''
@@ -187,7 +187,7 @@ var projections = []projection{{
 		" authored_by, and every session an ask.opened event named as the asker, an ask.follower_added, a" +
 		" thread.follower_added or a thread.follower_removed event named, or a comment.delivery receipt says the" +
 		" listener took an attempt to",
-	names:    `select s.id from (` + recordedSessions(censusAuthors) + `) s`,
+	names:    `select s.id from (` + recordedSessions + `) s`,
 	authored: true,
 	rows: `
 		select 'session ' || s.id, '` + graphstore.KindSession + `', s.id, ''
@@ -204,7 +204,7 @@ var projections = []projection{{
 	rows: `
 		select 'role ' || r.name, '` + graphstore.KindRole + `', r.name, ''
 		from unnest($1::text[]) r (name) where octet_length(r.name) <= ` + addressBound,
-	names: roleNames,
+	names: addressedRoles,
 	nodes: nodesOfKind(graphstore.KindRole),
 	pastBound: `
 		select count(*) from unnest($1::text[]) r (name) where octet_length(r.name) > ` + addressBound,
@@ -219,7 +219,7 @@ var projections = []projection{{
 		       '` + graphstore.KindRole + `/' || r.name, ''
 		from unnest($1::text[]) r (name)
 		where octet_length('` + graphstore.KindRole + `/' || r.name) <= ` + addressBound,
-	names: roleNames,
+	names: addressedRoles,
 	nodes: nodesOfKind(graphstore.KindPage) + ` and n.id like '` + graphstore.KindRole + `/%'`,
 	pastBound: `
 		select count(*) from unnest($1::text[]) r (name)

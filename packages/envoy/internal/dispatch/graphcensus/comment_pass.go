@@ -13,12 +13,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const commentPassBatches = 4
-
-func writeCommentPass(ctx context.Context, database *store.Store, budget *int) (rows int64, more bool, err error) {
-	written, more, commentsErr := writeCommentRows(ctx, database, budget)
+// WriteOwedCommentNodes gives the comments that name no node their nodes, in at most batches
+// batches (zero and below is no bound), and one batch of the direct posts their parties. rows is
+// how many rows it wrote, and more is true where the bound left a comment that it can write.
+func WriteOwedCommentNodes(ctx context.Context, database *store.Store, batches int) (rows int64, more bool, err error) {
+	written, more, commentsErr := writeCommentRows(ctx, database, batches)
 	filled, fillErr := fillDirectPostParties(ctx, database)
-	return written.Rows + filled, more, errors.Join(commentsErr, fillErr)
+	return written + filled, more, errors.Join(commentsErr, fillErr)
 }
 
 func fillDirectPostParties(ctx context.Context, database *store.Store) (int64, error) {
@@ -38,7 +39,7 @@ func fillDirectPostParties(ctx context.Context, database *store.Store) (int64, e
 		where c.direct_session_id is not null and (c.direct_session_id, c.created_at, c.id) > ($1, $2, $3::uuid)
 		order by c.direct_session_id, c.created_at, c.id
 		limit $4
-	`, session, at, id, backfillBatch)
+	`, session, at, id, commentBatch)
 	if err != nil {
 		return 0, fmt.Errorf("read a batch of the direct posts: %w", err)
 	}
@@ -68,7 +69,7 @@ func fillDirectPostParties(ctx context.Context, database *store.Store) (int64, e
 	cursor := `update comment_parties_cursor set direct_session_id = $1, created_at = $2, id = $3::uuid where singleton`
 	args := []any{session, at, id}
 	moves := true
-	if read < backfillBatch {
+	if read < commentBatch {
 		cursor = `update comment_parties_cursor set direct_session_id = default, created_at = default, id = default where singleton`
 		args, moves = nil, !atStart
 	}

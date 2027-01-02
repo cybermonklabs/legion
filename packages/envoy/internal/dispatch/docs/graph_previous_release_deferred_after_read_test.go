@@ -2,11 +2,9 @@ package docs
 
 import (
 	"context"
-	"io"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -33,14 +31,7 @@ func TestADeferredVersionThePreviousReleaseIndexesAfterThisBuildsTickReadItReach
 	`); err != nil {
 		t.Fatalf("seed the comments and the route: %v", err)
 	}
-	drainBlockIndex(t, service, "seed")
-	takeTheStoreOff(t, database)
-	if _, err := graphcensus.Backfill(ctx, database, io.Discard); err != nil {
-		t.Fatalf("backfill the store: %v", err)
-	}
-	drainBlockIndex(t, service, "the backfill's mark")
-	requireCensusReadsZero(t, database, "after this build drained the backfill's mark, before any version of the previous release")
-	awaitedBlockIndexTick(t, service)
+	storeSeededRows(t, database, service)
 
 	registerProcess(t, database, "")
 	previousLeaves := registerProcess(t, database, previousReleaseCommit)
@@ -60,8 +51,8 @@ func TestADeferredVersionThePreviousReleaseIndexesAfterThisBuildsTickReadItReach
 	if _, err := service.readEventsAfterCursor(ctx, &tick); err != nil {
 		t.Fatalf("read the events after this build's cursor: %v", err)
 	}
-	t.Logf("the read of the events after this build's cursor read %d event(s), marked %d document(s), another build %t",
-		tick.Events, tick.Marked, tick.AnotherBuild)
+	t.Logf("the read of the events after this build's cursor read %d event(s) and marked %d document(s)",
+		tick.Events, tick.Marked)
 	var marked bool
 	if err := database.Pool.QueryRow(ctx, `
 		select store_owed_at is not null from document_block_versions where artifact_id = $1
@@ -109,7 +100,7 @@ func TestADeferredVersionThePreviousReleaseIndexesAfterThisBuildsTickReadItReach
 		t.Errorf("the newest tuple of %s %s %s:%s asserts=%t (%v), want the link the version moved off retracted",
 			droppedAddress, deferred.dropped.kind, deferred.dropped.toKind, deferred.dropped.toID, asserted, err)
 	}
-	requireCensusReadsZero(t, database, "after the previous release indexed a version this build's tick had read while it was owed, and this build ticked, with no second backfill")
+	requireCensusReadsZero(t, database, "after the previous release indexed a version this build's tick had read while it was owed, and this build ticked")
 }
 
 type deferredVersion struct {

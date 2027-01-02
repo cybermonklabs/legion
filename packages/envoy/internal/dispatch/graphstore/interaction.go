@@ -21,7 +21,7 @@ import (
 // first projects the node and its made_by, and each row of the second one frame value of it.
 // These are the facts of one run in the one shape every writer of a run states them in: the
 // going POST's record, and the writer of one run an earlier build recorded with no node
-// (WriteRun), which the frame path and the backfill share.
+// (WriteRun).
 
 // The attributes of an interaction beside its words (AttributeWords), as the tuple that states
 // each value spells it and as migrations 20261123174710 and 20261122230406 declare them on the
@@ -42,26 +42,12 @@ const InteractionSourceAgentRun = "going_runs"
 // AttributeConversation holds the first run's ID, or this run's ID when it starts a conversation.
 const AttributeConversation = "conversation"
 
-// RowlessRunSQL is true of the graph_nodes row n that is an interaction node of the source
-// going_requests (SourceGoingRequests), not gone, whose run's going_requests row is no longer
-// there (RunRowGoneSQL): a run whose rows a process of the release before deleted an hour old,
-// during a roll or after a rollback, which leaves the node live. The backfill reads every one
-// (graphcensus' backfillGoneRuns) and states the node gone, as the sweep does with each live node
-// an hour old (api's goRunsPastTheHour). The kind, the state and the
-// source are the literals graph_nodes_interaction_live is partial on (migration 20261122230407),
-// so a read bound by it can read that index. Every writer of an interaction keys it by its run's
-// uuid as Postgres writes it, and an id of any other shape is read as a run with no row rather
-// than cast (store.CanonicalUUID), so no node can fail the read.
-var RowlessRunSQL = `n.kind = '` + KindInteraction + `' and n.state <> '` + StateGone + `'
-		  and n.attributes->>'` + AttributeSource + `' = '` + SourceGoingRequests + `'
-		  and ` + RunRowGoneSQL(store.CanonicalUUID("n.id"))
-
 // RunRowGoneSQL is true of the run whose uuid is the SQL expression run once its going_requests
 // row is no longer there. The sweep removes that row an hour after the run was asked, in the
 // transaction that states its node gone (api's goRunGone). A process of the release before
 // removes it too, and leaves the node live. The run's going_request_posts and going_events rows
-// go with the row. It is the one test of a run with no row. RowlessRunSQL reads it of a node, and
-// the graph read of the run's own address reads it to answer no frame of such a run (refs'
+// go with the row. It is the one test of a run with no row: the
+// graph read of the run's own address reads it to answer no frame of such a run (refs'
 // interactionFrames). Where run is null, no row answers it, and the test is true.
 func RunRowGoneSQL(run string) string {
 	return `not exists (select 1 from going_requests r where r.id = ` + run + `)`
@@ -158,21 +144,17 @@ var FrameWriter = model.Actor{Kind: "system", ID: "going"}
 // NodeRowLockSQL takes one node's graph_nodes row `for no key update`, $1 its kind and $2 its id:
 // the lock a writer takes of the one node whose own facts it reads and then appends to, so two
 // such writes of one node queue at its row and the second reads what the first appended. The
-// frame path, the sweep and the backfill's passes over frames and runs whose rows are gone try
-// to take the interaction row first (LockInteraction). Retarget takes the row of the node
-// whose pointer it moves.
+// frame path and the sweep try to take the interaction row first (LockInteraction). Retarget
+// takes the row of the node whose pointer it moves.
 const NodeRowLockSQL = `select 1 from graph_nodes where kind = $1 and id = $2 for no key update`
 
 // TryNodeRowLockSQL is NodeRowLockSQL that answers no row where another transaction holds it.
 const TryNodeRowLockSQL = NodeRowLockSQL + ` skip locked`
 
 // LockInteraction takes the interaction node row of the run whose id is run (NodeRowLockSQL), and
-// answers whether the store held that row to take. Frames and the sweep (api's lockGoingRun)
-// and the backfill's passes over frames and runs whose rows are gone (graphcensus' writeRunFrames
-// and writeGoneRun) try to take that row first. The backfill of a run that has no node
-// (graphcensus' writeOwedRun) takes the going_requests row first instead (WriteRun). The wait
-// lifts the session's default statement_timeout for that statement alone and keeps any bound the
-// transaction set of its own (store.ExecLockWaitTag), since a writer of the run ahead holds the
+// answers whether the store held that row to take. Frames and the sweep (api's lockGoingRun) try
+// to take that row first. The wait lifts the session's default statement_timeout for that statement
+// alone and keeps any bound the transaction set of its own (store.ExecLockWaitTag), since a writer of the run ahead holds the
 // row through its whole transaction.
 func LockInteraction(ctx context.Context, tx pgx.Tx, run string) (bool, error) {
 	tag, err := store.ExecLockWaitTag(ctx, tx, NodeRowLockSQL, KindInteraction, run)
@@ -188,7 +170,7 @@ func LockInteraction(ctx context.Context, tx pgx.Tx, run string) (bool, error) {
 // order ("data", "name", "sequence") and its spacing is jsonb's. A frame's value is computed in
 // SQL rather than in Go so that the frame path, which reads the sequence it takes in the same
 // statement, and a writer that states a frame from a going_events row an earlier build wrote
-// (WriteRun, ReadRunFrames) write the same text for the same frame, byte for byte. The text is the
+// (WriteRun, readRunFrames) write the same text for the same frame, byte for byte. The text is the
 // value tuple's far end, which no repeat key or read index bounds; a reader orders a run's frames
 // by `(to_id::jsonb ->> 'sequence')::integer`.
 func FrameValueSQL(sequence, name, data string) string {
@@ -224,16 +206,6 @@ func QueueFrameTuple(batch *pgx.Batch, tuple Tuple) error {
 	batch.Queue(tupleInsert(1, "")+repeatKey, args...)
 	return nil
 }
-
-// FrameHeldSQL is true of a going_events row e whose run's interaction node holds a frame value of
-// e's sequence: the anti-join a frame a process of the release before appended with no value is
-// found by (graphcensus' backfillRunFrames), and the frames ReadRunFrames leaves out when it reads
-// only those owed.
-const FrameHeldSQL = `exists (
-		select 1 from graph_tuples t
-		where t.from_kind = '` + KindInteraction + `' and t.from_id = e.request_id::text
-		  and t.kind = '` + AttributeFrame + `' and t.to_kind = '` + KindValue + `' and t.asserted
-		  and (t.to_id::jsonb->>'sequence')::integer = e.sequence)`
 
 // TerminalFrameNamesSQL is the SQL list of the two frame names that end a run's stream
 // (going.Event.Terminal). The stream (api/going/going.go) and the graph read of a run's own address
@@ -308,111 +280,85 @@ var RunWithdrawalData = func() []byte {
 	return data
 }()
 
-// RunWritten is what WriteRun did for one run: Held, whether the record holds the run, and Nodes
-// and Tuples, the nodes and tuples it stated of it, none where the store held its node already.
-// The counts are the upper bound the backfill's report states (graphcensus' backfillRuns): an
-// author's node another write already made moves nothing, and its base attributes are stated only
-// by the write that made it.
-type RunWritten struct {
-	Held          bool
-	Nodes, Tuples int64
-}
-
 // WriteRun is the one writer of a run's node from its row: it states in the store, in the caller's
 // transaction, the run a going_requests row holds where the store holds no interaction node of it,
 // which a pod of the release before writes during a roll, recording a run with no node and
 // appending its frames with no frame value. The frame path calls it for the first frame this build
-// writes of such a run (api's lockGoingRun), and the backfill for each such run it finds
-// (graphcensus' backfillRuns, backfillRunFrames). It writes, from the row and the run's going_events rows, exactly what the
-// going POST and the frame path write of a run (InteractionFacts, FrameTuple): the interaction
+// writes of such a run (api's lockGoingRun). It writes, from the row and the run's going_events
+// rows, exactly what the going POST and the frame path write of a run (InteractionFacts, FrameTuple): the interaction
 // node, its words, its ends_at and its source, its authored_by tuple with its author's own node
 // where the row's author names somebody, and one frame value for each going_events row of the run,
 // in sequence, in one Write. A row whose author names nobody gets a node reserved for an author
 // nobody proves, which nobody reads, as the stream reads that row.
 //
 // id names the run as going_requests.id reads it; the node is keyed by the row's own id::text, the
-// lowercase form the POST writes. It answers what it wrote (RunWritten): Held is false where the
-// record holds no such row, and nothing is written then. A run whose node the store holds already
-// is left as it is, answering Held and nothing written: its node and every frame written with it
-// are another write's, and this writer mends nothing. Its reads - the row, the node, the frames -
+// lowercase form the POST writes. It answers held, which is false where the record holds no such
+// row, and nothing is written then. A run whose node the store holds already is left as it is,
+// answering held: its node and every frame written with it are another write's, and this writer
+// mends nothing. Its reads - the row, the node, the frames -
 // are its read phase, and that one Write, after all of them, its write phase.
 //
 // It takes the run's going_requests row `for no key update` before it reads whether the node is
-// there, so two writers of one run - two frames this build writes of a run an older pod recorded,
-// or the backfill beside one - queue at that row, and the second, reading in a statement of its
-// own once the first has committed, finds the node there and writes nothing. The lock conflicts
+// there, so two writers of one run - two frames this build writes of a run an older pod recorded -
+// queue at that row, and the second, reading in a statement of its own once the first has
+// committed, finds the node there and writes nothing. The lock conflicts
 // with no insert of a frame: a going_events row's foreign key takes the run's row `for key share`.
 // It is the step the frame path (api's lockGoingRun) takes for a run with no node, before it
 // takes the node's row. The node this writes is its transaction's own, which no other transaction
 // can see until it commits, let alone hold; a node another write committed first, which this
-// writes nothing of, may be held by then - by a frame of the run, by the backfill's pass over its
-// frames, or by the sweep, which holds the node and then deletes the run's row an hour after it was
-// asked (api's goRunGone) - so the frame takes that node's row without waiting and, where another
+// writes nothing of, may be held by then - by a frame of the run, or by the sweep, which holds the
+// node and then deletes the run's row an hour after it was asked (api's goRunGone) - so the frame takes that node's row without waiting and, where another
 // holds it, lets its transaction go and begins again, taking the node's row first. The sweep waits
 // on the run's row the frame holds, so a frame that waited on the node while it held the row would
 // wait on the sweep as the sweep waits on it; letting its transaction go keeps that from happening.
-func WriteRun(ctx context.Context, tx pgx.Tx, id string) (RunWritten, error) {
+func WriteRun(ctx context.Context, tx pgx.Tx, id string) (held bool, err error) {
 	var run Interaction
 	var author []byte
-	err := tx.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		select id::text, author, project, words, created_at, ends_at
 		from going_requests
 		where id = $1::uuid
 		for no key update
 	`, id).Scan(&run.ID, &author, &run.Project, &run.Words, &run.At, &run.EndsAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return RunWritten{}, nil
+		return false, nil
 	}
 	if err != nil {
-		return RunWritten{}, fmt.Errorf("read run %s: %w", id, err)
+		return false, fmt.Errorf("read run %s: %w", id, err)
 	}
 	_, stored, err := ReadNode[InteractionAttributes](ctx, tx, KindInteraction, run.ID)
 	if err != nil {
-		return RunWritten{}, err
+		return false, err
 	}
 	if stored {
-		return RunWritten{Held: true}, nil
+		return true, nil
 	}
 	if err := json.Unmarshal(author, &run.Author); err != nil {
-		return RunWritten{}, fmt.Errorf("decode the author of run %s: %w", run.ID, err)
+		return false, fmt.Errorf("decode the author of run %s: %w", run.ID, err)
 	}
 	nodes, tuples := InteractionFacts(run)
-	frames, err := ReadRunFrames(ctx, tx, run.ID, false)
+	frames, err := readRunFrames(ctx, tx, run.ID)
 	if err != nil {
-		return RunWritten{}, err
+		return false, err
 	}
 	if err := Write(ctx, tx, nodes, append(tuples, frames...)); err != nil {
-		return RunWritten{}, fmt.Errorf("write the interaction node of run %s: %w", run.ID, err)
+		return false, fmt.Errorf("write the interaction node of run %s: %w", run.ID, err)
 	}
-	written := RunWritten{Held: true, Nodes: int64(len(nodes)), Tuples: int64(len(tuples) + len(frames))}
-	for _, node := range nodes {
-		// The visibility and the state of each node it made, and its project where it names one.
-		written.Tuples += 2
-		if node.Project != "" {
-			written.Tuples++
-		}
-	}
-	return written, nil
+	return true, nil
 }
 
-// ReadRunFrames reads a frame value of each going_events row of run, in sequence, as the frame
+// readRunFrames reads a frame value of each going_events row of run, in sequence, as the frame
 // path states one (FrameTuple): its text read off the row in SQL (FrameValueSQL), dated at the
-// row's created_at. owedOnly leaves out each frame the run's interaction holds a value of already
-// (FrameHeldSQL), the frames the backfill owes (graphcensus' writeRunFrames); WriteRun reads them
-// all, for a run whose node it makes.
-func ReadRunFrames(ctx context.Context, tx pgx.Tx, run string, owedOnly bool) ([]Tuple, error) {
-	owed, problem := "", "read the frames of run %s: %w"
-	if owedOnly {
-		owed, problem = ` and not `+FrameHeldSQL, "read the frames of run %s the store holds no value of: %w"
-	}
+// row's created_at.
+func readRunFrames(ctx context.Context, tx pgx.Tx, run string) ([]Tuple, error) {
 	rows, err := tx.Query(ctx, `
 		select `+FrameValueSQL("e.sequence", "e.name", "e.data")+`, e.created_at
 		from going_events e
-		where e.request_id = $1::uuid`+owed+`
+		where e.request_id = $1::uuid
 		order by e.sequence
 	`, run)
 	if err != nil {
-		return nil, fmt.Errorf(problem, run, err)
+		return nil, fmt.Errorf("read the frames of run %s: %w", run, err)
 	}
 	frames, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Tuple, error) {
 		var value string
@@ -423,7 +369,7 @@ func ReadRunFrames(ctx context.Context, tx pgx.Tx, run string, owedOnly bool) ([
 		return FrameTuple(run, value, at), nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf(problem, run, err)
+		return nil, fmt.Errorf("read the frames of run %s: %w", run, err)
 	}
 	return frames, nil
 }

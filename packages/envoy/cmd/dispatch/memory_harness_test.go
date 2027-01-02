@@ -653,7 +653,7 @@ func (p *memoryServer) refuseWriter() error {
 
 func noPassIn(window string, opened time.Time) error {
 	if line, found := passIn(window, opened); found {
-		return fmt.Errorf("the server ran a pass of the block index, of the moved posts or of the object nodes inside the measured window, so what it measured is that pass's memory: %s", line)
+		return fmt.Errorf("the server ran a pass of the block index or of the moved posts inside the measured window, so what it measured is that pass's memory: %s", line)
 	}
 	return nil
 }
@@ -661,7 +661,7 @@ func noPassIn(window string, opened time.Time) error {
 func passIn(window string, opened time.Time) (string, bool) {
 	since := opened.Truncate(time.Millisecond)
 	for _, line := range dispatchlog.EmbeddedServerLines(window) {
-		if !strings.HasPrefix(line.Message, "dispatch: block index") && !strings.HasPrefix(line.Message, "dispatch: moved posts") && line.Message != "dispatch: object pass" {
+		if !strings.HasPrefix(line.Message, "dispatch: block index") && !strings.HasPrefix(line.Message, "dispatch: moved posts") {
 			continue
 		}
 		if stamp, err := parseLineTime(line); err == nil && stamp.Before(since) {

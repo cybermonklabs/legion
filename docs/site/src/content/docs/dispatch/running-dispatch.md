@@ -1740,15 +1740,6 @@ What a reader sees while two servers are serving:
   Each server serves both versions' files under `/assets`, so a page one server sent finds them whichever server answers next.
   A version older than the first that stores files stores nothing, so a roll away from one of those versions can still leave a page asking for files no server has.
 
-- A document that a server of the earlier version removes or makes again during the rollout can
-  leave this version's record of it out of step: `envoy-dispatch census --store` then names it
-  `orphaned` or `gone`. An `orphaned` line says `no in-band cure, unless an older build's removal made it during a two-build roll: this build's object pass then states that node gone`.
-- Once the rollout is done, run `envoy-dispatch backfill-graph-store`. It gives each run of the
-  command bar recorded before this version its interaction node, and it clears each `gone` line.
-- A comment that a server of the earlier version writes during the rollout, and a document block
-  it indexes then, can keep a record that names no project: `envoy-dispatch census --store` then
-  names it `unscoped`. Once every server runs this version, run
-  `envoy-dispatch backfill-graph-store` again, which gives it its project.
 - During the rollout, a server of the earlier version can still let a personal token that lists
   projects make a writing token that lists none, or give more scopes to a token that lists none.
   This version refuses both, but it accepts a token that was made or changed that way. Once every
@@ -1881,11 +1872,11 @@ A statement still at work at the last look can keep its locks until it ends, and
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 76 | 0 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 141 | 51 |
-| `api,worker` or `all` | 141 | 51 |
+| `worker` or `rooms,worker` | 140 | 50 |
+| `api,worker` or `all` | 140 | 50 |
 
-All 51 lease callers run in `worker`.
-They include the key fill, the anchor artifact spelling fill, the keyword fill and its hold renewal, one for the search word counts' walk and the BM25 counts fill after it, one for the search coverage report, and one for the object pass.
+All 50 lease callers run in `worker`.
+They include the key fill, the anchor artifact spelling fill, the keyword fill and its hold renewal, one for the search word counts' walk and the BM25 counts fill after it, and one for the search coverage report.
 The merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator each have a caller.
 The CI intake's three holds and renewals use six callers.
 The two take-over intakes use four for their holds and renewals, and the standalone CI record watch uses two for its hold and renewal when the delivery intake has no GitHub reader.
@@ -2122,8 +2113,9 @@ This version does none of the work that they finish, and reads what that work wr
 
 4. Run `legion-envoy-v79.6.0` on every server until its one-time work is done.
 
-   If a later release last served the database, run the query below first: where it answers `0`, this work is done, so go on with step 5.
-   Where the query fails because `task_run_starts_fill_unreadable` does not exist, a release that needs this work done has already served the database, so go on with step 5 too.
+   If a later release last served the database, run the query below first: where it answers `0`, only the command of the last item below is left.
+   Where the query fails because `task_run_starts_fill_unreadable` does not exist, a release that needs the query's work done has already served the database, so there too only that command is left.
+   Each later release before this one has that command, so run it with the release that serves, as below, and go on with step 5.
 
    Before `legion-envoy-v79.6.0` migrates the database, stop every server of a release before `legion-envoy-v64.4.0`.
    Those servers learn from a trigger that an issue closed or reopened, and `legion-envoy-v79.6.0` drops that trigger.
@@ -2133,9 +2125,12 @@ This version does none of the work that they finish, and reads what that work wr
    - its `envoy-dispatch migrate`, or with the step off its start, writes the newest event of each issue, the version count of each document, and the rows of each person's answers and replies;
    - its servers queue the search words of each title, document name and slug that holds a `/`, once every running server serves that release;
    - its servers pin the content hash of each review, and send the event of each check state that no event carried;
-   - a server whose roles include `worker` stores, for each document version without it, where each plan task's run began, and then logs `dispatch: no stored document version owes its task run starts`.
+   - a server whose roles include `worker` stores, for each document version without it, where each plan task's run began, and then logs `dispatch: no stored document version owes its task run starts`;
+   - its `envoy-dispatch backfill-graph-store`, which you run once every server runs that release, gives each item of an older release its node in the reference graph.
 
-   It is done once each server answers `/readyz` with `200`, `/healthz` names the commit of the release that serves as `fleet_commit`, and this query answers `0`:
+   Run the command again until it exits `0`, or until another run leaves its `skipped=` and `remaining=` counts as they were: the store refuses a row that names an empty party or one that holds white space, and the command skips a link whose block is gone.
+
+   The work is done once the command has ended so, each server answers `/readyz` with `200`, `/healthz` names the commit of the release that serves as `fleet_commit`, and this query answers `0`:
 
    ```sql
    select (select count(*) from artifact_reviews
@@ -2170,6 +2165,7 @@ This version does none of the work that they finish, and reads what that work wr
 
    Without this work, `changed_after=`, `GET /api/v1/me/answers` and `GET /api/v2/me/answers` leave out issues, answers and replies that older releases stored, and a search by one word of a name with a `/` can miss its item.
    A read of a plan's task identities can also answer `409` with the code `DOC_SCHEMA`, and then Legion cannot register that plan.
+   This version has no such command, and its `envoy-dispatch census --store` names each item without its node as `missing`.
 
 5. Run `legion-envoy-v91.0.0` on every server until search upkeep is active, the database owes no index build, and the delivery state of the older events is copied.
 

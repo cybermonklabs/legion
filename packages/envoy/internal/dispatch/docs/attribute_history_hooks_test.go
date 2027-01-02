@@ -6,13 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"maps"
-	"reflect"
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -29,7 +26,7 @@ const (
 // block whose first part_of has the same event, time and writer, its first state, live, and the writer of a tuple
 // whose event has the same actor. Every read answers the same, to a reader of the private project and to one who may
 // not see it, over a block that moved, two that came back, one that is gone and a document whose blocks a tick
-// indexed after its version was written. The census finds no difference, and the backfill writes nothing back.
+// indexed after its version was written. The census finds no difference.
 func TestEveryReadAnswersAStoreWithoutTheRowsThatAnotherRowHolds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -143,12 +140,6 @@ func TestEveryReadAnswersAStoreWithoutTheRowsThatAnotherRowHolds(t *testing.T) {
 		return answers
 	}
 
-	backfill := func() {
-		t.Helper()
-		if _, err := graphcensus.Backfill(ctx, database, io.Discard); err != nil {
-			t.Fatalf("backfill the store: %v", err)
-		}
-	}
 	requireTheShorterForm := func(written string) {
 		t.Helper()
 		for _, keeps := range []struct {
@@ -173,7 +164,7 @@ func TestEveryReadAnswersAStoreWithoutTheRowsThatAnotherRowHolds(t *testing.T) {
 	}
 	requireTheShorterForm("as the versions wrote them")
 	storetest.StoreRowsWhole(t, database)
-	backfill()
+	writeObjectNodes(t, database)
 	whole := read()
 	for _, proof := range []struct{ read, answer string }{
 		{"the documents' backlink counts for alice", `{"CORE-1/history":6,"CORE-1/late":4}`},
@@ -225,12 +216,7 @@ func TestEveryReadAnswersAStoreWithoutTheRowsThatAnotherRowHolds(t *testing.T) {
 	storetest.LeaveWritersToEvents(t, database)
 	storetest.LeaveFirstRowsToPlacements(t, database)
 	requireTheShorterForm("once the rows that another row holds are taken away")
-	shortened := storedTupleLog(t, database)
 	requireTheSame("without the rows that another row holds", read())
-	backfill()
-	if after := storedTupleLog(t, database); !reflect.DeepEqual(after, shortened) {
-		t.Errorf("the census and the backfill left %d tuples where %d stood, want the log as it was", len(after), len(shortened))
-	}
 }
 
 // A block that left its first join to its placement and one that holds a join lose their document_blocks rows, and

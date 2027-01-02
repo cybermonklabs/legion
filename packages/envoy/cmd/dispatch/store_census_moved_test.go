@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"io"
 	"regexp"
 	"slices"
 	"strconv"
@@ -15,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -45,7 +45,7 @@ var (
 // neither post's writer, a person and a session no other row names, as a person or a session
 // difference. Two rows the test writes are each a difference: a comment row that names no node and
 // carries no moved mark, and a moved comment row that names a node that disagrees with it. Once
-// they are removed the census passes, and once the comment pass (graphcensus.WriteOwedObjectNodes)
+// they are removed the census passes, and once the comment pass (graphcensus.WriteOwedCommentNodes)
 // states the moved posts' nodes the class is empty, the person and the session are held to the
 // nodes it wrote, and the census passes still.
 //
@@ -102,7 +102,7 @@ func TestTheStoreCensusCountsMovedPostsInTheirOwnClass(t *testing.T) {
 	requireCensusCount(t, out, `census: store kind=comment moved_rows=`, 2)
 	people, sessions := censusRows(t, out, "person"), censusRows(t, out, "session")
 
-	if _, err := graphcensus.WriteOwedObjectNodes(testwait.Context(t), db, 0); err != nil {
+	if _, _, err := graphcensus.WriteOwedCommentNodes(testwait.Context(t), db, 0); err != nil {
 		t.Fatalf("the comment pass: %v", err)
 	}
 	code, out = movedCensusReport(t, db)
@@ -160,8 +160,22 @@ func movedCensusStore(t *testing.T) *store.Store {
 			(gen_random_uuid(), 'REL-1', '{"kind":"session","id":"census-held-session"}', 'A session''s remark the store holds.')`,
 		movedCensusHeld)
 	drainMovedCensusBlockIndex(t, service)
-	if _, err := graphcensus.Backfill(ctx, db, io.Discard); err != nil {
-		t.Fatalf("backfill the store before the copy: %v", err)
+	if _, _, err := graphcensus.WriteOwedCommentNodes(ctx, db, 0); err != nil {
+		t.Fatalf("write the nodes of the comments before the copy: %v", err)
+	}
+	if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
+		const role = "census-moved-reader"
+		at, page := time.Now().UTC(), graphstore.RolePageID(role)
+		return graphstore.Write(ctx, tx, []graphstore.Node{
+			graphstore.IssueNode("REL-1", "REL", alice, at),
+			graphstore.ArtifactNode("REL-1/census-moved", "REL", "", alice, at),
+			graphstore.RoleNode(role, alice, at, graphstore.NoEvent), graphstore.PageNode(page, alice, at, graphstore.NoEvent),
+		}, []graphstore.Tuple{{
+			FromKind: graphstore.KindPage, FromID: page, Kind: graphstore.LinkPartOf,
+			ToKind: graphstore.KindRole, ToID: role, At: at, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true,
+		}})
+	}); err != nil {
+		t.Fatalf("write the nodes of the issue, its document and its role: %v", err)
 	}
 	drainMovedCensusBlockIndex(t, service)
 	storetest.CopyMovedPosts(t, db)

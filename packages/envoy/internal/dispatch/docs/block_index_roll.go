@@ -4,14 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -74,13 +71,6 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 		return false, fmt.Errorf("read the event log's safe horizon: %w", err)
 	}
 	safe, safeAt := horizon.ProvenEvent()
-	live, err := processes.Live(ctx, s.store.Pool)
-	if err != nil {
-		return false, err
-	}
-	tick.AnotherBuild = slices.ContainsFunc(live, func(process processes.Process) bool {
-		return process.Commit != s.buildCommit
-	})
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -109,23 +99,19 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 		return false, nil
 	}
 	var cursor *int64
-	var seen bool
 	if err := tx.QueryRow(queued, `
 		select coalesce(
 			(select event_id from block_index_event_cursors where build_commit = $1),
 			case when $2::bigint > 0 then coalesce(
 				(select max(event_id) from block_index_event_cursors where marking_rule = $3::integer),
-				(select event_id from graph_backfill_horizon where marking_rule = $3::integer),
-				$2::bigint) end),
-			coalesce((select another_build_seen from block_index_event_cursors where build_commit = $1), false)
-	`, s.buildCommit, safe, s.markingRule).Scan(&cursor, &seen); err != nil {
+				$2::bigint) end)
+	`, s.buildCommit, safe, s.markingRule).Scan(&cursor); err != nil {
 		return false, fmt.Errorf("read this build's block-index event cursor: %w", err)
 	}
 	if cursor == nil {
 		return false, nil
 	}
 	next := max(*cursor, safe)
-	owes := tick.AnotherBuild || seen
 	var read, written int
 	var marked int64
 	var named []string
@@ -142,11 +128,6 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 		if full = read == blockIndexEventPage; full {
 			next = *last
 		}
-		if !owes {
-			if owes, err = graphcensus.EventsOweObjectPass(queued, tx, *cursor, next); err != nil {
-				return false, err
-			}
-		}
 		if len(comments) > 0 {
 			if err := refs.LockCommentOwners(queued, tx, comments); err != nil {
 				return false, err
@@ -162,16 +143,14 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 	}
 	if err := write(queued, tx, func(b *store.WriteBatch) error {
 		b.Queue("move this build's block-index event cursor", `
-			insert into block_index_event_cursors (build_commit, event_id, event_at, marking_rule, another_build_seen, object_nodes_owed_at)
-			values ($1, $2, $6, $5, $4, case when $3 then clock_timestamp() end)
+			insert into block_index_event_cursors (build_commit, event_id, event_at, marking_rule)
+			values ($1, $2, $3, $4)
 			on conflict (build_commit) do update
 			set event_id = greatest(block_index_event_cursors.event_id, excluded.event_id),
 			    event_at = case when block_index_event_cursors.event_id <= excluded.event_id
 			                    then excluded.event_at else block_index_event_cursors.event_at end,
-			    marking_rule = excluded.marking_rule,
-			    another_build_seen = excluded.another_build_seen,
-			    object_nodes_owed_at = coalesce(excluded.object_nodes_owed_at, block_index_event_cursors.object_nodes_owed_at)
-		`, s.buildCommit, next, owes, tick.AnotherBuild, s.markingRule, nextAt)
+			    marking_rule = excluded.marking_rule
+		`, s.buildCommit, next, nextAt, s.markingRule)
 		return nil
 	}); err != nil {
 		return false, err

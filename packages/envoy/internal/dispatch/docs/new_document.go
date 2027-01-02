@@ -122,8 +122,7 @@ func LockProjectArtifacts(ctx context.Context, tx pgx.Tx, project string) error 
 // removed one's as its own; it states the two itself, so the node write states no state of its
 // own beside them. Such a node is not restated (graphstore.Node's Restates), which would keep the
 // state a later release marked the removed document's node with: its row moves to live with the
-// statements, as the backfill writes a node another row left standing (graphcensus's
-// writeObjectBatch). A caller whose owner records no event (an agent's conversation) leaves the
+// statements. A caller whose owner records no event (an agent's conversation) leaves the
 // node at the sentinel (graphstore.NoEvent).
 func QueueNewArtifact(ctx context.Context, ledger *Ledger, row NewArtifact) (model.Artifact, graphstore.Uncaused, error) {
 	if ledger == nil || ledger.tx == nil {

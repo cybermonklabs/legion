@@ -192,6 +192,10 @@ func (w *seedWriter) earliest() time.Time {
 	return first
 }
 
+func (w *seedWriter) writeNodes(ctx context.Context, nodes ...graphstore.Node) error {
+	return graphstore.Write(ctx, w.tx, nodes, nil)
+}
+
 func (w *seedWriter) writeIssues(ctx context.Context) error {
 	written := map[string]bool{}
 	ranked := ""
@@ -234,6 +238,10 @@ func (w *seedWriter) writeIssues(ctx context.Context) error {
 			labels := issue.Labels
 			if labels == nil {
 				labels = []string{}
+			}
+			if err := w.writeNodes(ctx, graphstore.IssueNode(issue.Key, project, w.actor(w.creator()), issue.CreatedAt),
+				graphstore.ArtifactNode(issue.Key+"/spec", project, "", w.actor(w.creator()), issue.CreatedAt)); err != nil {
+				return fmt.Errorf("the nodes of issue %s and its spec: %w", issue.Key, err)
 			}
 			if _, err := w.tx.Exec(ctx, `
 				insert into issues (key, project_key, number, title, status, labels, parent_key, route, created_by,
@@ -356,6 +364,9 @@ func (w *seedWriter) writeArtifacts(ctx context.Context) error {
 		if artifact.Kind == ArtifactFile {
 			kind = "file"
 		}
+		if err := w.writeNodes(ctx, graphstore.ArtifactNode(artifact.Owner+"/"+artifact.Slug, project, "", w.actor(w.creator()), artifact.CreatedAt)); err != nil {
+			return fmt.Errorf("the node of %s/%s: %w", artifact.Owner, artifact.Slug, err)
+		}
 		if _, err := w.tx.Exec(ctx, `
 			insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at, last_seq)
 			values ($1, $2, $3, $4, $5, $6, false, $7::jsonb, $8, 0)
@@ -469,6 +480,15 @@ func (w *seedWriter) writeEvalAsks(ctx context.Context) error {
 			}
 			value := string(encoded)
 			answerJSON = &value
+		}
+		project, _, _ := strings.Cut(ask.Owner, "/artifact/")
+		if where.issue != nil {
+			if project, _, err = issueNumber(ask.Owner); err != nil {
+				return fmt.Errorf("ask %s: %w", ask.ID, err)
+			}
+		}
+		if err := w.writeNodes(ctx, graphstore.AskNode(id, project, nil, author, ask.CreatedAt)); err != nil {
+			return fmt.Errorf("the node of ask %s: %w", ask.ID, err)
 		}
 		if _, err := w.tx.Exec(ctx, `
 			insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, state, answer, created_at, kind)

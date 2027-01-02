@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  `envoy-dispatch backfill-graph-store` is gone. Every write stores its own node. Before this upgrade, run the command of `legion-envoy-v79.6.0` on a database that an older release created: "Migrations" in the guide "Running Dispatch" has the steps, and each later release before this one has the command too.
+  The object pass is gone, with its loop, its lease `object-nodes` and its log line `dispatch: object pass`. A `worker` process no longer gives an issue, a document or an ask of an older release its node, and no longer states the node of a removed document gone. A comment with no node still gets one: from the block index tick where an event names it, and from the moved posts' tick otherwise. `store.ConnectionsPerProcess` is 140, and `dispatchConnectionsPerPod` of the infra component with it; the lease pool has 50 connections. The log line `dispatch: block index` no longer holds `another_build`.
+  Each project finding of `envoy-dispatch census --store` says that no command cures it.
+time: 2027-01-01T09:00:00Z
+custom:
+  Issue: object-pass-and-graph-backfill-gone

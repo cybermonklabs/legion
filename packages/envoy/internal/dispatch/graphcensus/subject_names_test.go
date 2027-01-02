@@ -50,8 +50,8 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 		}
 	}
 
-	rows, err := database.Pool.Query(ctx, `select s.id from (`+recordedSessions(censusAuthors)+`) s order by 1`,
-		[]string{}, []string{}, []time.Time{})
+	rows, err := database.Pool.Query(ctx, `select s.id from (`+recordedSessions+`) s order by 1`,
+		[]string{}, []string{})
 	if err != nil {
 		t.Fatalf("read the census's sessions: %v", err)
 	}

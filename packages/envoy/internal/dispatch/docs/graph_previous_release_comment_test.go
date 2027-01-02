@@ -3,17 +3,15 @@ package docs
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
-func TestACommentThePreviousReleaseWritesAfterTheBackfillReachesTheStore(t *testing.T) {
+func TestACommentThePreviousReleaseWritesReachesTheStore(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
 	facts.LetRowsDiffer(t, database.Pool)
@@ -31,20 +29,14 @@ func TestACommentThePreviousReleaseWritesAfterTheBackfillReachesTheStore(t *test
 	`); err != nil {
 		t.Fatalf("seed the comments and the route: %v", err)
 	}
-	drainBlockIndex(t, service, "seed")
-	takeTheStoreOff(t, database)
-	if _, err := graphcensus.Backfill(ctx, database, io.Discard); err != nil {
-		t.Fatalf("backfill the store: %v", err)
-	}
-	drainBlockIndex(t, service, "the backfill's mark")
-	requireCensusReadsZero(t, database, "after this build drained the backfill's mark")
+	storeSeededRows(t, database, service)
 
 	registerProcess(t, database, "")
 	previousLeaves := registerProcess(t, database, previousReleaseCommit)
 	person := model.Actor{Kind: "user", ID: "Bob"}
 	session := model.Actor{Kind: "session", ID: "previous-release-replying-session"}
-	comment, commented := commentAsThePreviousRelease(t, database, person, "", "A remark the previous release wrote after the backfill.")
-	reply, answered := commentAsThePreviousRelease(t, database, session, comment, "A reply the previous release wrote after the backfill.")
+	comment, commented := commentAsThePreviousRelease(t, database, person, "", "A remark the previous release wrote.")
+	reply, answered := commentAsThePreviousRelease(t, database, session, comment, "A reply the previous release wrote.")
 	written := map[string]struct {
 		by    model.Actor
 		event int64
@@ -60,8 +52,8 @@ func TestACommentThePreviousReleaseWritesAfterTheBackfillReachesTheStore(t *test
 	previousLeaves()
 
 	tick := awaitedBlockIndexTick(t, service)
-	t.Logf("the first tick after the previous release left read %d event(s), gave %d comment(s) their nodes, another build %t",
-		tick.Events, tick.Comments, tick.AnotherBuild)
+	t.Logf("the first tick after the previous release left read %d event(s), gave %d comment(s) their nodes",
+		tick.Events, tick.Comments)
 	if tick.Comments != len(written) {
 		t.Errorf("the first tick after the previous release left gave %d comment(s) their nodes, want the %d it wrote", tick.Comments, len(written))
 	}
@@ -90,7 +82,7 @@ func TestACommentThePreviousReleaseWritesAfterTheBackfillReachesTheStore(t *test
 				id, stated, caused, wrote.event)
 		}
 	}
-	requireCensusReadsZero(t, database, "after the previous release, which wrote a comment and a reply after the backfill, left, with no second backfill")
+	requireCensusReadsZero(t, database, "after the previous release, which wrote a comment and a reply, left")
 }
 
 func commentAsThePreviousRelease(t *testing.T, database *store.Store, author model.Actor, replyTo, body string) (string, int64) {
