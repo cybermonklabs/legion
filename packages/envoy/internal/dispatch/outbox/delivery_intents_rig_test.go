@@ -346,18 +346,27 @@ func eventOfPost(t *testing.T, database *store.Store, eventType, post string) in
 	return id
 }
 
+const intentRowColumns = `id::text, post_kind, post_id::text, target, attempt, event_id,
+	coalesce(event_owner, ''), coalesce(event_seq, 0), addressee, reason, delivery, connected_only,
+	dedupe_id, state, attempt_count, next_attempt_at, claimed_at, first_tried_at, last_error,
+	created_at, settled_at, (select e.created_at from events e where e.id = d.event_id)`
+
 // readDeliveryIntents is every delivery intent the pool holds committed under where (SQL over
-// delivery_intents, with args), oldest first. It reads them with the package's own select list
-// and scanner, so a column the product adds is read here too - first_tried_at, which a reader
-// of its own left out, reading every intent as never tried.
+// delivery_intents, with args), oldest first.
 func readDeliveryIntents(ctx context.Context, database *store.Store, where string, args ...any) ([]model.DeliveryIntent, error) {
 	rows, err := database.Pool.Query(ctx,
-		`select `+intentSelectColumns+` from delivery_intents d where `+where+` order by created_at, id`, args...)
+		`select `+intentRowColumns+` from delivery_intents d where `+where+` order by created_at, id`, args...)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.DeliveryIntent, error) {
-		return scanIntent(row)
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (intent model.DeliveryIntent, err error) {
+		return intent, row.Scan(
+			&intent.ID, &intent.PostKind, &intent.PostID, &intent.Target, &intent.Attempt, &intent.EventID,
+			&intent.EventOwner, &intent.EventSeq, &intent.Addressee, &intent.Reason, &intent.Delivery,
+			&intent.ConnectedOnly, &intent.DedupeID, &intent.State, &intent.AttemptCount,
+			&intent.NextAttemptAt, &intent.ClaimedAt, &intent.FirstTriedAt, &intent.LastError,
+			&intent.CreatedAt, &intent.SettledAt, &intent.EventCreatedAt,
+		)
 	})
 }
 
@@ -394,6 +403,33 @@ func seedExec(t *testing.T, database *store.Store, what, statement string, args 
 	if _, err := database.Pool.Exec(context.Background(), statement, args...); err != nil {
 		t.Fatalf("seed %s: %v", what, err)
 	}
+}
+
+func seedUnqueuedAttempt(t *testing.T, database *store.Store, post, target string, number int, state string) {
+	t.Helper()
+	_, addressee, _ := strings.Cut(target, ":")
+	seedExec(t, database, "the post "+post, `
+		insert into comments (id, direct_session_id, author, body) values ($1, $2, '{"kind":"user","id":"alice"}', 'A post.')
+		on conflict (id) do nothing
+	`, post, addressee)
+	seedExec(t, database, fmt.Sprintf("attempt %d of %s", number, post), `
+		insert into comment_deliveries (comment_id, target, attempt, delivery, state, requested_by)
+		values ($1, $2, $3, 'steer', $4, '{"kind":"user","id":"alice"}')
+	`, post, target, number, state)
+}
+
+func seedQueuedBeside(t *testing.T, database *store.Store, intent model.DeliveryIntent, prefix string, count int) {
+	t.Helper()
+	seedExec(t, database, "the attempts beside that of "+intent.Target, `
+		insert into comment_deliveries (comment_id, target, attempt, delivery, state, requested_by, created_at)
+		select comment_id, 'session:' || $4::text || n, attempt, delivery, 'pending', requested_by, created_at
+		from comment_deliveries, generate_series(1, $5::int) n where comment_id = $1 and target = $2 and attempt = $3
+	`, intent.PostID, intent.Target, intent.Attempt, prefix, count)
+	seedExec(t, database, "their places in the queue", `
+		insert into delivery_intents (event_id, event_owner, event_seq, post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, created_at)
+		select event_id, event_owner, event_seq, post_kind, post_id, 'session:' || $2::text || n, attempt, $2::text || n, reason, delivery, dedupe_id || n, created_at
+		from delivery_intents, generate_series(1, $3::int) n where id = $1
+	`, intent.ID, prefix, count)
 }
 
 func ageIntent(t *testing.T, database *store.Store, id string, age time.Duration) {

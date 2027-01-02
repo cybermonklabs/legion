@@ -17,15 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestReleaseOneMarksADuplicateOfABaseMessageSendOnItsReceipt: where release 1's first send of a
-// message's or a broadcast copy's intent is answered as a duplicate, the stream holds only the
-// base's message frame of the post, and release 1's receipt says so (delivered_as_message). The
-// receipt of a mention whose send the base made first, of a first send that repeats none, and of
-// release 1's second try after a first whose answer it never read carry no such mark. The listener
-// answers a repeated key as the real one does, and every receipt is the one release 1's relay
-// writes. Each send of release 1 is a comment's frame, the repeat of a message of the base too, and
-// goes out under the base's key, so the session holds the post once.
-func TestReleaseOneMarksADuplicateOfABaseMessageSendOnItsReceipt(t *testing.T) {
+// Where the listener answers a send as a repeat of one that the session has, as the real one does for a key that it
+// knows, the receipt says duplicate, and the session holds the post once. A build that ended between a send and its
+// record leaves such a repeat, also one of a build before messages became comments.
+func TestTheReceiptOfARepeatedSendSaysDuplicate(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	listener, sends := apitest.NewMentionListener(t)
@@ -123,19 +118,18 @@ func TestReleaseOneMarksADuplicateOfABaseMessageSendOnItsReceipt(t *testing.T) {
 		testwait.Receive(t, "release 1's first try to end", ended)
 	}
 
-	type receipt struct{ duplicate, deliveredAsMessage bool }
 	for _, row := range []struct {
-		name  string
-		post  func(t *testing.T) string
-		sent  func(t *testing.T, post string)
-		want  receipt
-		taken int
+		name      string
+		post      func(t *testing.T) string
+		sent      func(t *testing.T, post string)
+		duplicate bool
+		taken     int
 	}{
-		{"a message the base sent", func(t *testing.T) string { return carried(t, model.IntentPostMessage) }, sentByTheBase, receipt{true, true}, 0},
-		{"a broadcast copy the base sent", func(t *testing.T) string { return carried(t, model.IntentPostBroadcast) }, sentByTheBase, receipt{true, true}, 0},
-		{"a mention the base sent", mention, sentByTheBase, receipt{true, false}, 0},
-		{"a message nobody sent", func(t *testing.T) string { return carried(t, model.IntentPostMessage) }, func(*testing.T, string) {}, receipt{false, false}, 1},
-		{"a message release 1 sent and did not settle", func(t *testing.T) string { return carried(t, model.IntentPostMessage) }, sentAndNotSettled, receipt{true, false}, 1},
+		{"a message the base sent", func(t *testing.T) string { return carried(t, model.IntentPostMessage) }, sentByTheBase, true, 0},
+		{"a broadcast copy the base sent", func(t *testing.T) string { return carried(t, model.IntentPostBroadcast) }, sentByTheBase, true, 0},
+		{"a mention the base sent", mention, sentByTheBase, true, 0},
+		{"a message nobody sent", func(t *testing.T) string { return carried(t, model.IntentPostMessage) }, func(*testing.T, string) {}, false, 1},
+		{"a message release 1 sent and did not settle", func(t *testing.T) string { return carried(t, model.IntentPostMessage) }, sentAndNotSettled, true, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			post := row.post(t)
@@ -155,8 +149,8 @@ func TestReleaseOneMarksADuplicateOfABaseMessageSendOnItsReceipt(t *testing.T) {
 			if err := json.Unmarshal(payloads[0], &written); err != nil {
 				t.Fatalf("decode the receipt %s: %v", payloads[0], err)
 			}
-			if got := (receipt{written.Duplicate, written.DeliveredAsMessage}); got != row.want || written.State != model.DeliveryStateSent {
-				t.Errorf("the receipt is %s, want state sent, duplicate %t and delivered_as_message %t", payloads[0], row.want.duplicate, row.want.deliveredAsMessage)
+			if written.Duplicate != row.duplicate || written.State != model.DeliveryStateSent {
+				t.Errorf("the receipt is %s, want state sent and duplicate %t", payloads[0], row.duplicate)
 			}
 			if got := taken(t, post); got != row.taken {
 				t.Errorf("the session took %d of release 1's sends, want %d", got, row.taken)

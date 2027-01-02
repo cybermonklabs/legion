@@ -82,7 +82,8 @@ func (intent DeliveryIntent) GivesUp() bool {
 
 // WindowBound is the end of the window in which intent may be sent at all, with attemptCreatedAt
 // its attempt row's creation: IntentSendWindow after the earlier of its commit and its attempt's
-// creation. An adopted intent's commit is its adoption, so its window runs from its attempt's.
+// creation. An older build queued an attempt that it found without a place long after the attempt's
+// creation, so its window runs from there.
 func (intent DeliveryIntent) WindowBound(attemptCreatedAt time.Time) time.Time {
 	from := intent.CreatedAt
 	if !attemptCreatedAt.IsZero() && attemptCreatedAt.Before(from) {
@@ -162,18 +163,6 @@ const RoleSendMargin = 30 * time.Second
 // The texts that name the limit say that window.
 const RoleMaxTryAge = contracts.DeliveryDuplicateWindow - RoleSendMargin
 
-// IntentBoundSQL is RetryDeadline over a separate queue row. Its attempt's creation can shorten the
-// send window, and least passes over a null when that attempt is gone.
-func IntentBoundSQL(row string) string {
-	day, window := secondsInterval(IntentMaxRetryAge), secondsInterval(IntentSendWindow)
-	return `case when ` + row + `.target like 'role:%' and ` + row + `.first_tried_at is not null
-		then ` + row + `.first_tried_at + ` + secondsInterval(RoleMaxTryAge) + `
-		else least(` + row + `.created_at + ` + window + `,
-		(select bound_attempt.created_at + ` + window + ` from comment_deliveries bound_attempt
-		 where ` + IntentAttemptSQL(row, "bound_attempt") + `),
-		case when ` + row + `.first_tried_at < ` + row + `.created_at + ` + day + ` then ` + row + `.created_at + ` + day + ` end) end`
-}
-
 // SendBoundSQL is RetryDeadline over the attempt in row, as the database holds it. An attempt that was never tried has
 // its window bound, the moment when its relay gives it up, since least passes over a null.
 func SendBoundSQL(row string) string {
@@ -182,14 +171,6 @@ func SendBoundSQL(row string) string {
 		then ` + row + `.send_first_tried_at + ` + secondsInterval(RoleMaxTryAge) + `
 		else least(` + row + `.send_queued_at + ` + window + `, ` + row + `.created_at + ` + window + `,
 		case when ` + row + `.send_first_tried_at < ` + row + `.send_queued_at + ` + day + ` then ` + row + `.send_queued_at + ` + day + ` end) end`
-}
-
-// IntentAttemptSQL matches a separate queue row to its attempt by post, target and number,
-// including each kind that a carried message or a broadcast copy can have.
-func IntentAttemptSQL(intent, attempt string) string {
-	return intent + `.post_kind in ('` + IntentPostComment + `', '` + IntentPostMessage + `', '` + IntentPostBroadcast + `') and ` +
-		attempt + `.comment_id = ` + intent + `.post_id and ` + attempt + `.target = ` + intent + `.target and ` +
-		attempt + `.attempt = ` + intent + `.attempt`
 }
 
 // The kinds of post a delivery intent delivers (DeliveryIntent.PostKind).
@@ -219,11 +200,6 @@ const (
 	IntentFailed  = "failed"
 	IntentRefused = "refused"
 )
-
-// IntentPostKinds is every post_kind that an intent of a comment can hold: IntentPostBroadcast on a
-// post of a broadcast, and IntentPostMessage on a comment that a build before release 1 wrote as a
-// message.
-var IntentPostKinds = []string{IntentPostComment, IntentPostMessage, IntentPostBroadcast}
 
 // DeliveryIntentInsertColumns is the column list for a separate queue row. The remaining columns
 // take their defaults: a pending sending with no try, no error and the transaction's creation time.

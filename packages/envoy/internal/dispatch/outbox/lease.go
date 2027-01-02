@@ -21,9 +21,8 @@ import (
 
 const (
 	publisherHold = "dispatch-outbox"
-	// intentsChannel is the channel delivery_intents' insert trigger notifies once per statement
-	// that inserts delivery intents, waking the holder for intents committed with no new event
-	// (a Retry, an adoption).
+	// intentsChannel is the channel that the database notifies for each attempt that gets its place in
+	// the queue, waking the holder for intents committed with no new event (a Retry).
 	intentsChannel = "dispatch_delivery_intents"
 	// natsLossGrace is how long the holder's NATS connection may stay down before the holder gives
 	// the hold up, so that a process whose NATS works can publish instead.
@@ -151,10 +150,6 @@ type Outbox struct {
 	keptStream keptStreamRead
 	unsent     *oldestUnsent
 	backlog    *backlog
-	// keptDeliveriesPrunedAt is when the expiry pass last pruned kept_delivery_expiries
-	// (pruneKeptDeliveryExpiries), zero before its first prune. Only the goroutine that runs the
-	// pass reads and writes it.
-	keptDeliveriesPrunedAt time.Time
 }
 
 // New returns an outbox for deps, whose instance id is deps.Instance, or one of its own where that
@@ -246,11 +241,10 @@ func (o *Outbox) OneAtATime() bool {
 // without it this process's own alone, through the events broker), each new LISTEN connection, the
 // NATS connection changing (the prompt resend of the events a lost connection released), and the
 // holder's one retry timer, armed to the earliest back-off due (nextRetry), which the intent pass
-// beside it is no part of (nextIntentPass). Nothing scans on a period. Three other reads run on one:
+// beside it is no part of (nextIntentPass). Nothing scans on a period. Two other reads run on one:
 // the age's of the oldest thing owed (oldestUnsentReadEvery), which a standby makes too, so that the
-// age stays readable while no process can publish; the expiry notices' (keptExpiryReadEvery,
-// passKeptExpiries), which the listeners write to NATS and no insert wakes; and the intent pass's of
-// the attempts an older build left (adoptEvery).
+// age stays readable while no process can publish; and the expiry notices' (keptExpiryReadEvery,
+// passKeptExpiries), which the listeners write to NATS and no insert wakes.
 //
 // A process keeps each session's copy that arrived and that its own record of the pass does not hold
 // (lateCopies), and names the session once the copy's event is published. It tries before each wait

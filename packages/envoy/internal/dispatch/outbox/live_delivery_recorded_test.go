@@ -164,10 +164,12 @@ func TestABatchTimesAnIntentToItsAnswerAndNotToItsSettlement(t *testing.T) {
 				t.Fatalf("record the second event's topics as reached by an earlier batch: %v", err)
 			}
 			for _, event := range []model.Event{answered, silent} {
+				post := uuid.NewString()
+				seedUnqueuedAttempt(t, database, post, "session:s1", 1, model.DeliveryStatePending)
 				if _, err := database.Pool.Exec(ctx, `
 					insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq, addressee, reason, delivery, connected_only, dedupe_id, state)
-					values ('message', gen_random_uuid(), 'session:s1', 1, $1::bigint, 'T-1', $2, 's1', 'direct', 'steer', false, 'timed-' || $1::bigint, 'pending')
-				`, event.ID, event.Seq); err != nil {
+					values ('message', $3, 'session:s1', 1, $1::bigint, 'T-1', $2, 's1', 'direct', 'steer', false, 'timed-' || $1::bigint, 'pending')
+				`, event.ID, event.Seq, post); err != nil {
 					t.Fatalf("write the intent of event %d: %v", event.ID, err)
 				}
 			}
@@ -253,9 +255,10 @@ func TestAnEventIsNotTimedWhileTheIntentPassHasASendOfItToMake(t *testing.T) {
 			broker.Committed(event)
 			delivery.SendLast(ctx, commitTimesTo{delivery})
 			for _, one := range test.attempts {
+				seedUnqueuedAttempt(t, database, post, "session:s1", one.number, one.state)
 				if _, err := database.Pool.Exec(ctx, `
-					insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq, addressee, reason, delivery, dedupe_id, state)
-					values ($7, $1, 'session:s1', $2, case when $3::boolean then $4::bigint end, 'T-1', $5, 's1', 'direct', 'steer', 'timed', $6)
+					insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq, addressee, reason, delivery, dedupe_id, state, settled_at)
+					values ($7, $1, 'session:s1', $2, case when $3::boolean then $4::bigint end, 'T-1', $5, 's1', 'direct', 'steer', 'timed', $6, case when $6 <> 'pending' then now() end)
 				`, post, one.number, one.ofEvent, event.ID, event.Seq, one.state, one.kind); err != nil {
 					t.Fatalf("write attempt %d of the message's intent: %v", one.number, err)
 				}
@@ -324,7 +327,7 @@ func TestAnEventIsNotTimedWhenItsRetryIsSentBeforeItsRecord(t *testing.T) {
 	if attempt := createdAttempt(t, "the mention's Retry", answer); attempt != 2 {
 		t.Fatalf("the Retry opened attempt %d, want 2", attempt)
 	}
-	if _, failed, fenced, _ := outbox.relayDueIntents(ctx, unfenced{}, false); failed || fenced {
+	if _, failed, fenced := outbox.relayDueIntents(ctx, unfenced{}); failed || fenced {
 		t.Fatalf("the intent pass failed (%t) or was fenced (%t)", failed, fenced)
 	}
 	created := eventOfPost(t, rig.database, "comment.created", comment)

@@ -262,19 +262,15 @@ type Ending struct {
 // one. An attempt that is not in the queue, or whose sending ended before, keeps what it has.
 func QueueEnd(b *store.WriteBatch, attempt Key, end Ending, ended *bool) {
 	queueWrite(b, attempt, "end the sending of the attempt", `
-		with ended as (
-			update comment_deliveries
-			set send_ended_at = now(), send_outcome = $4, send_last_error = $5, send_next_try_at = null,
-			    send_receipt_event_id = coalesce($6, send_receipt_event_id)
-			where `+waitsHere+`
-			returning 1
-		)
-		select pg_notify($7, $8) from ended`,
-		end.Outcome, end.LastError, end.ReceiptID, model.DeliverySettledChannel, attempt.Wait(),
+		update comment_deliveries
+		set send_ended_at = now(), send_outcome = $4, send_last_error = $5, send_next_try_at = null,
+		    send_receipt_event_id = coalesce($6, send_receipt_event_id)
+		where `+waitsHere, end.Outcome, end.LastError, end.ReceiptID,
 	).Exec(func(tag pgconn.CommandTag) error {
 		*ended = tag.RowsAffected() > 0
 		return nil
 	})
+	b.Queue("tell the requests that wait for the attempt's sending", `select pg_notify($1, $2)`, model.DeliverySettledChannel, attempt.Wait())
 	if end.EndedBefore && end.Outcome == model.IntentFailed {
 		b.Queue("mark the post whose attempt failed before its sending ended", `
 			select comment_list_mark(post.issue_key, post.artifact_id, post.id) from comments post
