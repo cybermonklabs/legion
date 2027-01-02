@@ -78,6 +78,37 @@ func TestTheRecordIsWholeOnceEndHasAnswered(t *testing.T) {
 	}
 }
 
+func TestTheRecordStandsForWholeWhereEachTableIs(t *testing.T) {
+	unread := errors.New("no reading of the machine")
+	for _, c := range []struct {
+		name    string
+		spoil   func(*Driver) error
+		ends    error
+		isWhole bool
+	}{
+		{"a table that was cut short", func(d *Driver) error { return d.record.messages.file.Close() }, os.ErrClosed, false},
+		{"a machine that could not be read", func(d *Driver) error {
+			d.machine = func() (fanouttest.MachineUse, error) { return fanouttest.MachineUse{}, unread }
+			return nil
+		}, unread, true},
+	} {
+		out := t.TempDir()
+		d, err := New(Config{Servers: []string{"nats://127.0.0.1:1"}, Sessions: 3, Out: out})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.spoil(d); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.End(); !errors.Is(err, c.ends) {
+			t.Errorf("with %s the driver ends with %v, want %v", c.name, err, c.ends)
+		}
+		if _, err := os.Stat(filepath.Join(out, MachineFile)); (err == nil) != c.isWhole {
+			t.Errorf("with %s: %v for the file that stands for whole tables, want it there: %v", c.name, err, c.isWhole)
+		}
+	}
+}
+
 func TestASessionThatEndsAndComesAgainInOneMomentIsHere(t *testing.T) {
 	d, err := New(Config{Servers: []string{"nats://127.0.0.1:1"}, Sessions: 20, Out: t.TempDir()})
 	if err != nil {
@@ -289,6 +320,11 @@ func TestASessionOwesItsEndUntilTheReadServiceHasEndedItsList(t *testing.T) {
 	if err := p.Come(0); err != nil {
 		t.Fatal(err)
 	}
+	ask, err := native.EncodeSessionListRequest(native.SessionListRequest{RequestID: strings.Repeat("a", 32), End: strings.Repeat("b", 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.asksForList(ask, time.Unix(0, 7))
 	p.listed(native.SessionListResult{List: &native.SessionList{}})
 	if isGone(); !isOwed() {
 		t.Error("the read service has not answered the end, and the session owes none")
@@ -297,11 +333,16 @@ func TestASessionOwesItsEndUntilTheReadServiceHasEndedItsList(t *testing.T) {
 	if err := p.Come(0); err != nil {
 		t.Fatal(err)
 	}
+	p.asksForList(ask, time.Unix(0, 8))
 	p.listed(native.SessionListResult{List: &native.SessionList{}, Status: native.SessionListStatusEnded})
 	if isGone(); isOwed() || len(p.follows) != 0 {
 		t.Errorf("the read service has ended the list, and the session owes its end: %t, and follows %q", isOwed(), p.follows)
 	}
 	isTold(2)
+	ended := slices.DeleteFunc(p.rows(WordsFile), func(row map[string]string) bool { return row["word"] != "ended" })
+	if len(ended) != 1 || ended[0]["about"] != "asked_ns=7" {
+		t.Errorf("the record says of the end %v, want that it came once and was first asked for at 7", ended)
+	}
 }
 
 func TestATopicStaysWhereAFollowOfItWaits(t *testing.T) {
@@ -406,6 +447,17 @@ func TestTheRecordSaysWhichGapCameWhichWayAndEachNumberOfAMessage(t *testing.T) 
 	messages := p.rows(MessagesFile)
 	if len(messages) != 1 || messages[0]["log_seq"] != "40" || messages[0]["mailbox_seq"] != "8" || messages[0]["message_id"] != "the-message" {
 		t.Errorf("the messages are %v, want one with the numbers 40 in the log and 8 in the mailbox", messages)
+	}
+}
+
+func TestTheJudgeFindsItsColumnsInTheRecord(t *testing.T) {
+	p := returned(t)
+	p.reads("a", 0, 1)
+	if err := p.End(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fanouttest.ReadHosts([]string{p.out}); err != nil {
+		t.Errorf("the judge reads the driver's record: %v", err)
 	}
 }
 

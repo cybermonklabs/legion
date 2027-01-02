@@ -93,7 +93,6 @@ ci_lane_covers duty | the commits whose CI was read whole after the tables that 
 ci_lane_head_holds duty | the commits whose CI is not yet trusted after the tables that CI events fill were switched on, and why
 ci_loss_interior_scan duty | how far a search for lost events inside a stream was | until no running build names it, then INFRA-10507 deletes it
 ci_loss_recovery duty | each search for reports that were lost in a gap, and how far it is
-ci_merged_head_runs observation | the check runs of a commit whose pull request has merged | until no running release reads or writes it, then INFRA-10506 deletes it
 ci_receipt_debts duty | each report of CI that Envoy took and that was not applied at once, and how far GitHub has been asked for it again
 ci_reconcile_passes event | each pass that reads at GitHub the CI of pull requests that the record of Envoy's listener lacks, with its cost and its end
 ci_repair_looks duty | at which state of a commit's CI record, and under which rules, the CI repair last looked for what it still has to read, and whether it found anything | nearest ci_head_evidence: only the intake raises that row and it may not be deleted, while a look may be deleted at any time and is made again
@@ -180,13 +179,12 @@ embeddings_rate_limit duty | how much more may be asked at this moment of the mo
 embeddings_write_counts event | how many rows each write of meaning numbers added, changed, left as they were or deleted, for a measurement
 event_delivery_publications view | when each event with a person's words went out, in the order by which a session goes on reading its answers | from events, event_delivery_state | nearest event_delivery_state: it has neither the type of an event nor its author, so an index there would hold every event
 event_delivery_queue view | the events still to be sent, in the order of sending | from events, event_delivery_state | nearest event_delivery_state: it has neither the owner of an event nor its time, and with an index on the next try PostgreSQL could not update its rows in place
-event_delivery_rollout duty | how far the older events have their row in event_delivery_state, and whether the old columns of events are still written | until those columns are dropped, then INFRA-7177 deletes it | nearest release_pass_receipts: it holds only that a pass is done, not how far it is
 event_delivery_state delivery | how far the outbox is with each event: where it was sent, where it is still owed, and when the next try is | nearest events: each try changes these values, and a change there writes the whole event again
 event_horizon duty | the newest event up to which no earlier one can still appear
 event_recipients link | the addressees of each event, and why each gets it
 event_recipients_catch_up duty | how far the addressees of older events are filled in | until that filling is done in every database, then INFRA-10507 deletes it
 event_recipients_written duty | the events whose addressees are written | until one table holds every delivery of a post, then INFRA-10505 deletes it
-event_write_ids event | which event a daemon's write with a given name made, so that its repeat is refused | until request_keys answers the repeats, then INFRA-10507 deletes it | into request_keys
+event_write_ids event | which event a daemon's write with a given name made, so that its repeat is refused | until the index events_write_id is valid in every database and no running build writes it, then INFRA-10507 deletes it | into events
 events event | the changes that Dispatch recorded, in order: what happened, to what, who did it, and where Envoy was sent it
 file_text text | the text of an uploaded text file, such as a log, up to a limit, and the state of its reading
 file_text_backlog_turn duty | when the next older files may be read for the search
@@ -199,7 +197,7 @@ github_read_claims duty | which reading of a quoted piece of a file at GitHub ru
 github_reader_proofs observation | GitHub's answer whether a linked account may read a repository
 github_repository_generations duty | a number for each repository that, raised by one, makes every earlier answer about its access invalid
 github_repository_visibility observation | whether a repository is public or private
-github_send_allowances duty | how many requests to GitHub each share of them used in each minute, as far back as the window of that share, for all processes of Dispatch | nearest github_rate_limits: it holds until when GitHub refuses requests, not how many Dispatch has sent
+github_send_allowances duty | how many requests to GitHub, or passes of the CI repair that send them, each share used in each minute, as far back as the window of that share, for all processes of Dispatch | nearest github_rate_limits: it holds until when GitHub refuses requests, not how many Dispatch has sent
 github_snippet_files observation | the contents of files at GitHub that a page showed a part of
 github_snippet_refs observation | the commit that a branch name in a link to a file meant when it was read
 going_events event | what the first form of the command bar showed while it worked, in order | until going_run_events holds its rows, then INFRA-10253 deletes it | into going_run_events
@@ -470,6 +468,7 @@ workflow_plan_cancellation_answers event | the answer that a repeated cancellati
 workflow_run_launch_seals judgement | that a start number of a run was given up before an agent started, so that no start takes it
 workflow_run_launches event | each start of an agent on a step of a task
 workflow_run_report_acceptances event | the answer that a repeat of an accepted report gets again | until workflow_run_report_answers holds the answers to a report, then INFRA-10506 deletes it
+workflow_run_report_notices delivery | the notices Dispatch owes after a final worker report refusal and the pending report identities that owe no notice | nearest workflow_run_report_refusals: it holds the reply to the worker, with no delivery state or pending report
 workflow_run_report_refusals event | the refusal that a repeat of a refused report gets again | until workflow_run_report_answers holds the answers to a report, then INFRA-10506 deletes it
 workflow_run_reports event | what an agent reported at the end of a step: the verdict, the summary and the commit
 workflow_step_fill duty | how far the first filling of the order of steps is | until that filling is done in every database, then INFRA-10507 deletes it

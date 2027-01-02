@@ -60,6 +60,7 @@ type session struct {
 	rights  nativeclient.Rights
 	client  *nativeclient.Session
 	isEnded bool
+	asksEnd time.Time
 	mail    nativeclient.SessionMail
 	follows []string
 	open    []message
@@ -241,13 +242,28 @@ func (s *session) losesItsTopics() {
 	s.mail, s.day, s.follows, s.isLost = nativeclient.SessionMail{ProjectRecord: s.mail.ProjectRecord}, nil, nil, true
 }
 
+func (s *session) asksForList(body []byte, at time.Time) {
+	request, err := native.DecodeSessionListRequest(body)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err == nil && request.End != "" && s.asksEnd.IsZero() {
+		s.asksEnd = at
+	}
+}
+
 func (s *session) listed(result native.SessionListResult) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if result.List != nil {
 		s.getsList()
 	}
-	s.isEnded = s.isEnded || result.Status == native.SessionListStatusEnded
+	if result.Status != native.SessionListStatusEnded {
+		return
+	}
+	if !s.asksEnd.IsZero() {
+		s.hears(time.Now(), "ended", fmt.Sprintf("asked_ns=%d", s.asksEnd.UnixNano()))
+	}
+	s.isEnded, s.asksEnd = true, time.Time{}
 }
 
 func laterOf(a, b time.Time) time.Time {
@@ -260,6 +276,7 @@ func laterOf(a, b time.Time) time.Time {
 func (s *session) follow(topics []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.asksEnd = time.Time{}
 	s.wants(append([]string{}, topics...))
 }
 

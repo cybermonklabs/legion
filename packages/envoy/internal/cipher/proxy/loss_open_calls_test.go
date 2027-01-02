@@ -403,9 +403,7 @@ func TestOpenCallsAfterALossEndWithinTenSeconds(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			const (
 				justLess = 100 * time.Millisecond
-				// older is how long before the request's check the other call joined: the reading of its
-				// grid that falls in the wait starts that much less than one interval after the check.
-				older = 500 * time.Millisecond
+				older    = 500 * time.Millisecond
 			)
 			m := newSlackMachine(t, slackName, nil, map[string]projectaccesstest.Row{privKey: privateRow(nil, who, slackInsider)})
 			grants := &gatedMachine{Machine: m.Machine}
@@ -511,8 +509,8 @@ func nextReadings(s *Server) map[string]time.Time {
 	s.carried.mu.Lock()
 	defer s.carried.mu.Unlock()
 	due := map[string]time.Time{}
-	for grant, g := range s.carried.watches {
-		due[grant] = g.due
+	for _, g := range s.carried.watches {
+		due[g.grant] = g.due
 	}
 	return due
 }
@@ -936,7 +934,7 @@ func TestACutCallThatIsReturningHoldsNoConnectionOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	conn := &cutConn{Conn: near}
-	conn.requests.Add(1)
+	s.arrived(conn)
 	info := connInfo{password: workerPlaceholder, grant: grant, cut: conn}
 	request := httptest.NewRequest(http.MethodGet, "https://"+boundHost+"/", nil)
 	call := s.watchCarried(grant, admission{now, now, now}, info, request, pair{name: workerName, slot: requests.SlotValue}, "", joinMessage, func(*cutCall) {})
@@ -953,8 +951,8 @@ func TestACutCallThatIsReturningHoldsNoConnectionOpen(t *testing.T) {
 		t.Fatalf("the cut call's connection was read with %v once closeBound had run out; want it closed", err)
 	}
 	s.returned(conn, call)
-	if n := conn.requests.Load(); n != 0 || conn.ended != 0 {
-		t.Fatalf("the connection counts %d requests and %d cut ones after its one call returned; want none", n, conn.ended)
+	if conn.requests != 0 || conn.ended != 0 {
+		t.Fatalf("the connection counts %d requests and %d cut ones after its one call returned; want none", conn.requests, conn.ended)
 	}
 }
 
@@ -1066,7 +1064,6 @@ func TestARequestIsCheckedAgainBeforeItLeaves(t *testing.T) {
 		t.Helper()
 		fake := fakeClock()
 		dispatch := projectaccesstest.NewServer(t, nil, map[string]string{holdPerson: projectaccess.MemberFull})
-		// A held person is refused as held only once that answer is kept.
 		gate := servedGate(t, fake, dispatch, http.DefaultTransport, func(client *projectaccess.Client) {
 			client.Keep(&stalledKeeper{stalled: make(chan struct{})}, slog.New(slog.DiscardHandler), nil)
 		})

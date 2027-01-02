@@ -109,7 +109,9 @@ func GithubRepositoryCacheEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
 }
 
 // GithubReadinessEnvelope normalizes an invalidation from the configured readiness App's
-// webhook. The ordinary GitHub event normalizer never emits this readiness envelope.
+// webhook. The ordinary GitHub event normalizer never emits this readiness envelope. The listener
+// publishes a ruleset's alone; the envelopes of a check run and a status are those that a listener
+// of an older release sends, which Dispatch still has to read.
 func GithubReadinessEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
 	if input.Event == "repository_ruleset" {
 		return githubRulesetWake(input)

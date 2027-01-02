@@ -165,11 +165,14 @@ Where the answer also has `failed`, the driver could not write its record or rea
 Let no more than 256 messages wait for one session, and no more than 100,000 in all. For more, the read service needs its [setting for old mail](../../../../cmd/catchup/README.md#old-mail).
 
 `play` needs a program that writes the day's mail to these servers meanwhile.
+[`pace play`](../README.md#beside-services-that-run-already) is one. `pace judge` then judges fan-out's copies by its record and the drivers'.
 `pace run` is no such program, since it starts servers and a replica of fan-out of its own, and stops them at its end. The test shows `play` with a day of one second.
 
 A session that ends on the day has ended only once the read service has said that its list is gone.
 The session can ask for that only once it has signed in. So one that the day ends while it is gone ends after the next `come`, and one that is still signing in ends when it is through.
 Where a session leaves before that, or the service does not answer, `words.tsv` has `not ended` for it. It keeps its topics until the next `come`, and then tries again. A session that the day ends while it is gone, and for which no `come` follows, has no such word. Its list stays at the read service too.
+For an end that the read service did confirm, `words.tsv` has `ended` with the time of the answer.
+Its last column holds `asked_ns`, the time at which the session first asked for it.
 
 ### How fast sessions may come
 
@@ -206,7 +209,7 @@ A length of time is in nanoseconds too.
 | `words.tsv` | each event of a session beside its mail, such as a lost connection, a refused topic, [a sign-in that fails](#sign-in-at-the-auth-service) or `not ended` | the session, when, what, and about what |
 | `late.tsv` | each second | the end of the second, and the longest time by which the driver woke up too late in it |
 | `clocks.jsonl` | each comparison of clocks, every ten seconds | for each address of `-clocks`, in `ahead` the seconds by which its clock was ahead of the driver's (negative where it was behind), and in `unknown` how wrong that can be |
-| `machine.json` | the whole run | how busy the driver's container and its machine were |
+| `machine.json` | the whole run | how busy the driver's container and its machine were. It is written last, and only where every other table was closed without an error |
 | `library.jsonl` | each warning of the library | |
 | `build.txt` | the whole run | which commit the driver carries, or that it carries none |
 
