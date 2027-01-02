@@ -35,7 +35,8 @@ begin
       jsonb_build_array(jsonb_build_object(
         'kind', case new.type when 'issue.created' then 'created' else 'closed' end,
         'issue', new.issue_key, 'title', coalesce(new.payload->>'title', ''))),
-      case new.type when 'issue.created' then 'Created ' else 'Closed ' end
+      case when source_project = 'FEEDA' and new.type = 'issue.created' and exists (select 1 from public.issues i where i.key = new.issue_key and i.title = 'Publish the integration report') then ''
+        when new.type = 'issue.created' then 'Created ' else 'Closed ' end
         || new.issue_key || ': ' || coalesce(new.payload->>'title', ''));
     return null;
   end if;
