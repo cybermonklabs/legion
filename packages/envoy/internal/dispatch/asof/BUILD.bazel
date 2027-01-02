@@ -70,6 +70,7 @@ go_test(
     embed = [":asof"],
     services = ["postgres_dispatch"],
     deps = [
+        "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/ownerrule",
         "//packages/envoy/internal/dispatch/prioritystore",
