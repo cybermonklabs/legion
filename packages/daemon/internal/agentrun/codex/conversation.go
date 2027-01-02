@@ -251,7 +251,7 @@ func (c *Codex) heard(agent string) map[string]bool {
 					scripts[cell[1]] = calls[row.Call]
 					break
 				}
-				answers = append(answers, answer{calls[row.Call], line.Timestamp, all(process, said), strings.Contains(said, "Process exited with code")})
+				answers = append(answers, answer{calls[row.Call], line.Timestamp, all(process, said), strings.Contains(said, "Process exited with code"), succeeds.MatchString(said), stops.MatchString(said)})
 			}
 			return true
 		})
@@ -291,6 +291,8 @@ type answer struct {
 	at      time.Time
 	running []string
 	exited  bool
+	whole   bool
+	stopped bool
 }
 
 func (a answer) tells(id string, e end) bool {
@@ -301,7 +303,8 @@ func (a answer) tells(id string, e end) bool {
 	case a.script.IsZero():
 		return a.id == id || asked && a.exited
 	default:
-		return !a.at.Before(e.ended) && (asked || a.script.Equal(e.script))
+		own := a.script.Equal(e.script)
+		return !a.at.Before(e.ended) && (a.whole && (asked || own) || a.stopped && own)
 	}
 }
 
@@ -398,5 +401,7 @@ var (
 	commands = []string{`"type":"world_state"`, `"type":"CommandExecution"`, `"type":"function_call`, `"type":"custom_tool_call`}
 	process  = regexp.MustCompile(`session(?:_id\W+| ID )(\d+)`)
 	runsOn   = regexp.MustCompile(`^(?:\[\{"type":"input_text","text":)?"Script running with cell ID ([\w:.-]+)`)
+	succeeds = regexp.MustCompile(`^(?:\[\{"type":"input_text","text":)?"Script completed`)
+	stops    = regexp.MustCompile(`^"(?:Wall time: [\d.]+ seconds\\n)?aborted by user`)
 	waits    = regexp.MustCompile(`"cell_id"\s*:\s*"([^"]+)"`)
 )

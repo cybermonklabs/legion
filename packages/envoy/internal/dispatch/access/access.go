@@ -522,8 +522,8 @@ func roleProjectsSQL(roleExpr string) string {
 // row the clause is true before it reads a project (R9).
 //
 // RoleClause splices it beside the role's held_by holders, and the api's list of agents asks it of
-// the roles in the Envoy listener's answer. What tells whether anybody holds a role, such as a
-// route's reach or a delivery, goes by ReadsDelivery, which also refuses a key that no project holds.
+// the roles in the Envoy listener's answer. A route's reach and a delivery go by ReadsDelivery, which
+// also refuses a key that no project holds.
 func RoleProjectClause(keyExpr, viewerParam string) string {
 	return clause("RoleProjectClause",
 		`(`+EveryRowSeen(viewerParam)+` or not `+HiddenProjectClause(keyExpr, viewerParam)+`)`)
