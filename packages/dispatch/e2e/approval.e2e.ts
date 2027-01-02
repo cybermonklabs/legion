@@ -737,8 +737,8 @@ test("reading an approved spec and moving the caret through its numbered list le
     for (const key of ["ArrowDown", "ArrowUp", "End", "Home"]) {
       await reader.keyboard.press(key);
     }
-    await expect.poll(async () => (await getArtifactText(artifactID)).token).not.toBe(opened);
     await sleep(SETTLED_MS);
+    expect((await getArtifactText(artifactID)).token).toBe(opened);
     const artifact = await getArtifact(artifactID, { login: "alice" });
     expect(artifact.versions).toHaveLength(1);
     expect(artifact.approval).toMatchObject({ latest_version: 1, state: "approved", version: 1 });
