@@ -133,10 +133,10 @@ func (w *lossWorld) start(ctx context.Context, a, b *broker) error {
 	if err := os.Mkdir(dashboard, 0o700); err != nil {
 		return err
 	}
-	apiToken := randomText(24)
+	const machineID = "revocation"
 	if err := w.serve(ctx, "listener", w.o.listenerBinary, "/readyz",
 		"ENVOY_LISTEN_FD=3", "ENVOY_LISTEN_HOST=127.0.0.1", "ENVOY_PUBLIC_URL="+w.origins["listener"],
-		"ENVOY_API_TOKEN="+apiToken, "ENVOY_MACHINE_ID=revocation-listener", "NATS_URLS="+natsURL,
+		"ENVOY_API_TOKEN="+randomText(24), "ENVOY_MACHINE_ID="+machineID, "ENVOY_DISPATCH_ENDPOINTS=on", "NATS_URLS="+natsURL,
 		"ENVOY_OIDC_ISSUER="+w.iss.stand.URL(), "ENVOY_OIDC_AUDIENCE="+listenerAudience, "ENVOY_DISPATCH_PRINCIPAL="+apiAccount,
 		"ENVOY_AGENT_SECRETS_URL="+b.base, "ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="+listenerToken,
 	); err != nil {
@@ -145,7 +145,7 @@ func (w *lossWorld) start(ctx context.Context, a, b *broker) error {
 	if err := w.serve(ctx, "dispatch", w.o.dispatchBinary, "/api/v1",
 		"DATABASE_URL="+w.o.dispatchURL, "DISPATCH_LISTEN_FD=3", "DISPATCH_LISTEN_HOST=127.0.0.1", "DISPATCH_SERVER_URL="+w.origins["dispatch"],
 		"DISPATCH_IDENTITY=cookie", "DISPATCH_AGENT_TOKEN="+randomText(24), "DISPATCH_WEB_DIST="+dashboard,
-		"ENVOY_URL="+w.origins["listener"], "ENVOY_TOKEN="+apiToken, "ENVOY_MACHINE_ID=revocation-dispatch", "NATS_URLS="+natsURL,
+		"ENVOY_MACHINE_ID="+machineID, "NATS_URLS="+natsURL,
 		"DISPATCH_OIDC_ISSUER="+w.iss.stand.URL(), "DISPATCH_OIDC_AUDIENCE="+dispatchAudience,
 		"DISPATCH_OIDC_ACCOUNTS="+accessAccount, "DISPATCH_ACCESS_ACCOUNTS="+accessAccount,
 		"DISPATCH_AGENT_SECRETS_URL="+a.base, "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="+dispatchToken,
@@ -186,7 +186,7 @@ func startNATS(dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return server.ClientURL(), errors.Join(bustest.ProvisionPrivateProjects(js, 1), bustest.ProvisionCIEvidence(js, 1))
+	return server.ClientURL(), errors.Join(bustest.ProvisionDispatchEndpoints(js, 1), bustest.ProvisionCIEvidence(js, 1))
 }
 
 // serve runs a server on the port that is held for it, until the probe's end, and waits until it answers

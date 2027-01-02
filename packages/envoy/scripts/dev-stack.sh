@@ -51,16 +51,24 @@ passes it at the first start, then -a and -p at each restart.
 
 With --build-only, build those binaries into <dir> and stop. It needs no Postgres URL.
 
+Dispatch reaches sessions over NATS, through the endpoints that the listener serves for it. It can
+neither send to a role nor say who holds one: Envoy's role service, which does both, runs only
+behind an auth service, so only with --callout.
+
 With --callout, run the hub behind the NATS auth service in two brokers, and the listener and
 Dispatch with NATS service tokens rather than no credential. The hub then takes WebSocket clients
-over TLS too, at DEV_STACK_NATS_WSS_URL, by a certificate that DEV_STACK_NATS_WSS_CA trusts.
+over TLS too, at DEV_STACK_NATS_WSS_URL, by a certificate that DEV_STACK_NATS_WSS_CA trusts. The
+run also starts a second listener, whose NATS user may serve the endpoints for Dispatch, and the
+role service, so --binaries must then hold role-service too.
 
 With --callout --without-dispatch, run only the services the session callout tests use.
-The stack leaves out the Dispatch process, its database and its machine sign-in route.
+The stack leaves out the Dispatch process, its database, its machine sign-in route, the listener
+beside it and the role service.
 The fixture starts with a complete list of private projects, which is empty for this run.
 
-With --no-private-projects-bucket, leave the private-projects topology bucket absent for a
-cold-start test. Otherwise fixturebuckets provisions it before Dispatch and the listener start.
+With --no-private-projects-bucket, leave the private-projects and presence topology buckets absent
+for a cold-start test. Otherwise fixturebuckets provisions both before Dispatch and the listener
+start.
 
 With --project-access, the broker asks this run's Dispatch whether a project is private and who
 may see it (BROKER_PROJECT_ACCESS_URL, with a token of its own account for Dispatch's audience),
@@ -224,6 +232,7 @@ READINESS_REQUEST_SECONDS="${DEV_STACK_READINESS_REQUEST_SECONDS:-$DEFAULT_READI
 STACK_ENTRIES=(broker=./cmd/cipherd dev-oidc-issuer=./cmd/dev-oidc-issuer)
 if [ "$WITH_DISPATCH" = true ]; then
   STACK_ENTRIES+=(dispatch=./cmd/dispatch)
+  [ "$CALLOUT" != true ] || STACK_ENTRIES+=(role-service=./cmd/role-service)
 fi
 STACK_ENTRIES+=(listener=./cmd/listener agent-secrets=./cmd/cipher agent-secrets-helper=./cmd/cipher-helper
   natsd=./internal/testnats/cmd/natsd natsprobe=./cmd/natsprobe
@@ -332,6 +341,8 @@ NATS_LOG="$LOG_DIR/natsd.log"
 NATS_BUCKETS_LOG="$LOG_DIR/natsd-buckets.log"
 FIXTUREBUCKETS_LOG="$LOG_DIR/fixturebuckets.log"
 LISTENER_LOG="$LOG_DIR/listener.log"
+DISPATCH_LISTENER_LOG="$LOG_DIR/dispatch-listener.log"
+ROLE_SERVICE_LOG="$LOG_DIR/role-service.log"
 DISPATCH_LOG="$LOG_DIR/dispatch.log"
 KEEPER_LOG="$LOG_DIR/dispatch-port-keeper.log"
 KEEPER_SOCKET="$WORK_DIR/dispatch-port.sock"
@@ -409,6 +420,8 @@ BROKER2_PID=""
 NATS_PID=""
 LISTENER_PID=""
 LISTENER_KEEPER_PID=""
+DISPATCH_LISTENER_PID=""
+ROLE_SERVICE_PID=""
 DISPATCH_PID=""
 BROKER_DB_CREATED=false
 DISPATCH_DB_CREATED=false
@@ -465,6 +478,8 @@ cleanup() {
   trap '' HUP INT TERM PIPE
   set +e
   stop_bounded dispatch "$DISPATCH_PID"
+  stop_bounded 'the role service' "$ROLE_SERVICE_PID"
+  stop_bounded 'the listener beside Dispatch' "$DISPATCH_LISTENER_PID"
   stop_bounded listener "$LISTENER_PID"
   stop_bounded 'the listener port keeper' "$LISTENER_KEEPER_PID"
   stop_bounded 'the second broker' "$BROKER2_PID"
@@ -634,12 +649,12 @@ provision_buckets() {
   local -a private_args=()
   if [ "$PRIVATE_PROJECTS_BUCKET" = true ]; then
     if [ "$WITH_DISPATCH" = true ]; then
-      private_args=(-private-projects)
+      private_args=(-dispatch-endpoints)
     else
       private_args=(-private-projects-synced)
     fi
   fi
-  if ! env -i PATH="$PATH" "$BIN_DIR/fixturebuckets" -url "$1" -ci-evidence "${private_args[@]}" >"$FIXTUREBUCKETS_LOG" 2>&1; then
+  if ! env -i PATH="$PATH" "$BIN_DIR/fixturebuckets" -url "$1" -ci-evidence "${private_args[@]}" "${callout_buckets_args[@]}" >"$FIXTUREBUCKETS_LOG" 2>&1; then
     echo "dev-stack: fixturebuckets could not provision $1; see $FIXTUREBUCKETS_LOG" >&2
     exit 1
   fi
@@ -757,6 +772,7 @@ start_listener() {
     ENVOY_AGENT_SECRETS_URL="$BROKER_URL"
     ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$LISTENER_TOKEN_FILE"
     NATS_URLS="$NATS_URL"
+    "${listener_endpoints_env[@]}"
     "${callout_listener_env[@]}")
   local -a listener_passed=()
   local setting
@@ -776,6 +792,7 @@ echo "dev-stack: starting listener..." >&2
 start_listener
 LISTENER_URL="http://$LISTENER_ADDRESS"
 echo "dev-stack: listener $LISTENER_URL" >&2
+callout_before_dispatch
 
 dispatch_exports=""
 if [ "$WITH_DISPATCH" = true ]; then
@@ -798,9 +815,6 @@ if [ "$WITH_DISPATCH" = true ]; then
     DISPATCH_AGENT_SECRETS_URL="$BROKER_URL"
     DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$ACCOUNT_TOKEN_FILE"
     DISPATCH_WEB_DIST="$REPO_ROOT/packages/dispatch/web/dist"
-    ENVOY_URL="$LISTENER_URL"
-    ENVOY_TOKEN="$LISTENER_API_TOKEN"
-    ENVOY_ACCOUNT_TOKEN_FILE="$DISPATCH_LISTENER_TOKEN_FILE"
     NATS_URLS="$NATS_URL"
     ENVOY_MACHINE_ID="$DISPATCH_MACHINE_ID"
     "${DISPATCH_ACCESS_ENV[@]}"
@@ -1137,7 +1151,8 @@ while :; do
   ticker=$!
   status=0
   wait -n -p stopped "$ticker" ${KEEPER_PID:+"$KEEPER_PID"} "$LISTENER_KEEPER_PID" "$ISSUER_PID" "$NATS_PID" \
-    "$BROKER_PID" "$LISTENER_PID" ${DISPATCH_PID:+"$DISPATCH_PID"} || status=$?
+    "$BROKER_PID" "$LISTENER_PID" ${DISPATCH_LISTENER_PID:+"$DISPATCH_LISTENER_PID"} \
+    ${ROLE_SERVICE_PID:+"$ROLE_SERVICE_PID"} ${DISPATCH_PID:+"$DISPATCH_PID"} || status=$?
   case "${stopped:-}" in
     "" | "$ticker") ;;
     *) break ;;

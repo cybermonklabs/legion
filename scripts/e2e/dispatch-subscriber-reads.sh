@@ -23,12 +23,12 @@ transcript_to "$evidence/transcript.log"
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-subscriber-reads.$$.XXXXXXXX")
 export LEGION_E2E_RUN=$work
-recorded=$evidence/recorded-requests.txt
+recorded=$evidence/recorded-requests.jsonl
 check=setup
 timeout_hook=
 nats_pid=
 listener_pid=
-proxy_pid=
+recorder_pid=
 dispatch_pid=
 database=
 database_created=
@@ -49,7 +49,7 @@ cleanup() {
   trap '' HUP
   set +e
   stop_pid "$dispatch_pid"
-  stop_pid "$proxy_pid"
+  stop_pid "$recorder_pid"
   stop_pid "$listener_pid"
   stop_pid "$nats_pid"
   release_nats_host
@@ -113,7 +113,7 @@ claim_nats_host "$work/bin" || fail "no loopback address could be claimed for NA
 start_process nats "$nats_bin" -js -a "$nats_host" -p -1 -sd "$work/nats-store"
 until_true 60 "the nats-server to be ready" grep -q 'Server is ready' "$evidence/logs/nats.log"
 nats_url="nats://$nats_host:$(report_port "$evidence/logs/nats.log" 'Listening for client connections on [^ ]*:')"
-provision_fixture_buckets "$work/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log"
+provision_fixture_buckets "$work/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log" -dispatch-endpoints
 
 psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "create database \"$database\"" >/dev/null || fail "could not create database $database in LEGION_TEST_PG_DSN"
 database_created=1
@@ -126,9 +126,10 @@ set +x
   printf 'Authorization: Bearer %s\n' "$(cat "$work/envoy-token")" >"$work/envoy-auth-header")
 listener() { curl -fsS --max-time 10 -H "@$work/envoy-auth-header" "$@"; }
 envoy_port="" dispatch_port=""
+machine_id=legion-e2e-subscriber-reads-$$
 listener_settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work"
   ENVOY_API_TOKEN="$(cat "$work/envoy-token")" ENVOY_LISTEN_HOST=127.0.0.1
-  ENVOY_MACHINE_ID="legion-e2e-subscriber-reads-$$" NATS_URLS="$nats_url")
+  ENVOY_MACHINE_ID="$machine_id" ENVOY_DISPATCH_ENDPOINTS=on NATS_URLS="$nats_url")
 setting_flags "${listener_settings[@]}"
 start_held listener envoy_port ENVOY_LISTEN_FD "${setting_flags[@]}" \
   --env 'PORT={port}' -- "$listener_bin"
@@ -136,12 +137,9 @@ start_held listener envoy_port ENVOY_LISTEN_FD "${setting_flags[@]}" \
 until_true 60 "the Envoy listener" listener "http://127.0.0.1:$envoy_port/v1/sessions"
 
 : >"$recorded"
-: >"$evidence/logs/proxy.log"
-start_process proxy bun "$root/scripts/e2e/lib/recording-proxy.ts" "http://127.0.0.1:$envoy_port" "$recorded"
-await_start proxy "$proxy_pid" 30 "the recording proxy to report its port" \
-  grep -q 'recording proxy on 127.0.0.1:' "$evidence/logs/proxy.log"
-proxy_url="http://127.0.0.1:$(report_port "$evidence/logs/proxy.log" 'recording proxy on 127\.0\.0\.1:')"
-recording() { curl -fsS --max-time 10 "$@"; }
+start_process recorder bun "$root/scripts/e2e/lib/recording-nats.ts" "$nats_url" "$machine_id" "$recorded"
+await_start recorder "$recorder_pid" 30 "the recorder to subscribe" \
+  grep -q 'recording what Dispatch' "$evidence/logs/recorder.log"
 
 set +x
 dispatch_settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work"
@@ -150,8 +148,7 @@ dispatch_settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work"
   DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1
   DISPATCH_LISTEN_HOST=127.0.0.1
   DISPATCH_SIGNING_KEY="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
-  DISPATCH_WEB_DIST="$work/web-dist" ENVOY_URL="$proxy_url"
-  ENVOY_TOKEN="$(cat "$work/envoy-token")" NATS_URLS="$nats_url" ENVOY_MACHINE_ID=dispatch-local)
+  DISPATCH_WEB_DIST="$work/web-dist" NATS_URLS="$nats_url" ENVOY_MACHINE_ID="$machine_id")
 setting_flags "${dispatch_settings[@]}"
 start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" \
   --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- \
@@ -160,7 +157,7 @@ start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" \
 dispatch_url=http://127.0.0.1:$dispatch_port
 dispatch_serves() { curl -fsS --max-time 5 "$dispatch_url/healthz" | jq -e '.ok and .nats'; }
 until_true 120 "Dispatch to serve, with NATS" dispatch_serves
-note "NATS $nats_url, listener port $envoy_port, proxy $proxy_url, Dispatch $dispatch_url, database $database"
+note "NATS $nats_url, listener port $envoy_port, Dispatch $dispatch_url, database $database"
 
 dispatch() {
   local -a args=(-sS --max-time 30 -o "$work/answer.json" -w '%{http_code}' -X "$1" -H 'X-Dispatch-User: alice')
@@ -196,9 +193,11 @@ until_true 60 "Dispatch to list $follower as the issue's subscriber" lists_follo
 
 check='recorded-reads'
 echo "== $check"
-proxy_idle() { curl -fsS --max-time 5 "$proxy_url/__record/in-flight" | jq -e '.in_flight == 0'; }
-until_true 60 "no request through the proxy to be in flight" proxy_idle
-recording -X POST "$proxy_url/__record/on" >/dev/null || fail "the proxy did not turn its recording on"
+asked_since() { tail -n +"$(($1 + 1))" "$recorded"; }
+asked_on() { asked_since "$1" | jq -se --arg subject "$2" 'any(.[]; .subject == $subject)'; }
+# shellcheck disable=SC2016 # a stream's subject begins with $
+whole_presence='select(.subject == "$JS.API.STREAM.INFO.KV_envoy_presence" and (.request.subjects_filter // "$KV.envoy_presence.*.*") == "$KV.envoy_presence.*.*")'
+before=$(wc -l <"$recorded")
 for target in "/api/v1/issues/$issue/subscribers" "/api/v2/issues/$issue/subscribers" \
   "/api/v1/artifacts/$document/subscribers" "/api/v2/artifacts/$document/subscribers"; do
   dispatch GET "$target"
@@ -210,36 +209,29 @@ done
 dispatch DELETE "/api/v2/issues/$issue/subscribers/$follower"
 removal=$status
 note "DELETE /api/v2/issues/$issue/subscribers/$follower answered $removal"
-recording -X POST "$proxy_url/__record/off" >/dev/null || fail "the proxy did not turn its recording off"
-
-has_parameter() { [[ "&$2" =~ "&$1="[^\&] ]]; }
-refused=()
-ids_reads=0
-while IFS= read -r line; do
-  note "recorded $line"
-  read -r method target <<<"$line"
-  path=${target%%\?*} query=
-  [[ $target != *\?* ]] || query=${target#*\?}
-  [ "$method" = GET ] || continue
-  case $path in
-    /v1/sessions)
-      if has_parameter ids "$query"; then
-        ids_reads=$((ids_reads + 1))
-      else
-        refused+=("$line, a session read with no ids= or an empty one")
-      fi
-      ;;
-    /v1/interests/*)
-      has_parameter subject "$query" || refused+=("$line, an interest read with no subject= or an empty one")
-      ;;
-  esac
-done <"$recorded"
-for refusal in ${refused[@]+"${refused[@]}"}; do
-  echo "   refused: $refusal" >&2
-done
-[ "${#refused[@]}" -eq 0 ] || fail "Dispatch sent the listener ${refused[0]}"
-[ "$ids_reads" -gt 0 ] || fail "the recording holds no GET /v1/sessions?ids= read (see $recorded)"
+until_true 30 "the recorder to hold the removal" asked_on "$before" "envoy.interests.v1.unfollow.dispatch.$machine_id"
+asked=$evidence/subscriber-requests.jsonl
+asked_since "$before" >"$asked"
+while IFS= read -r line; do note "recorded $line"; done < <(jq -r '"\(.subject) \(.request | tojson)"' "$asked")
+refused=$(jq -r "$whole_presence | .subject + \" names no session, a read of every session's presence\"" "$asked"
+  jq -r --arg machine "$machine_id" '
+    if .subject == "envoy.sessions.v1.roles.dispatch." + $machine then .subject + " asks for every session"
+    elif .subject == "envoy.interests.v1.list.dispatch." + $machine and (.request.subject // "") == "" then .subject + " names no subject, a read of every follow"
+    else empty end' "$asked")
+[ -z "$refused" ] || fail "Dispatch asked for a whole list: ${refused//$'\n'/; }"
+named=$(jq -s --arg filter "\$KV.envoy_presence.$follower.*" 'map(select(.request.subjects_filter? == $filter)) | length' "$asked")
+[ "$named" -gt 0 ] || fail "the recording holds no read of $follower's presence (see $asked)"
 [ "$removal" = 202 ] || fail "DELETE /api/v2/issues/$issue/subscribers/$follower answered $removal: $(head -c 300 "$work/answer.json")"
-note "every recorded GET /v1/sessions carries ids= ($ids_reads reads) and every recorded GET /v1/interests/ carries subject="
+note "each recorded question about follows names a subject, and each presence read a session ($named of $follower)"
+echo "ok $check"
+
+check='recorder-sees-a-whole-read'
+echo "== $check"
+before=$(wc -l <"$recorded")
+dispatch GET /api/v1/agents
+[ "$status" = 200 ] || fail "GET /api/v1/agents answered $status: $(head -c 300 "$work/answer.json")"
+saw_whole_read() { [ -n "$(asked_since "$before" | jq -c "$whole_presence")" ]; }
+until_true 30 "the recorder to hold the Agents list's read of every session" saw_whole_read
+note "the Agents list reads every session, and the recorder holds that read"
 echo "ok $check"
 run_end

@@ -877,6 +877,7 @@ static_binaries(
         "//packages/envoy/cmd/dispatch": "dispatch",
         "//packages/envoy/cmd/listener": "listener",
         "//packages/envoy/cmd/natsprobe": "natsprobe",
+        "//packages/envoy/cmd/role-service": "role-service",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
     },

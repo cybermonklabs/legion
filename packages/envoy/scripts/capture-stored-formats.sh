@@ -226,7 +226,6 @@ free_port() {
   return 1
 }
 port=$(free_port) || fail "found no free loopback port."
-envoy_port=$(free_port "$port") || fail "found no free loopback port."
 agent_token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 
 environment=(
@@ -239,9 +238,12 @@ environment=(
   DISPATCH_LISTEN_HOST=127.0.0.1
   DISPATCH_NATS_DISABLED=1
   DISPATCH_WEB_DIST="$work/web"
-  ENVOY_URL="http://127.0.0.1:$envoy_port"
   AWS_EC2_METADATA_DISABLED=true
 )
+if server_has ENVOY_URL; then
+  envoy_port=$(free_port "$port") || fail "found no free loopback port."
+  environment+=(ENVOY_URL="http://127.0.0.1:$envoy_port")
+fi
 dev_signin=
 if server_has DISPATCH_DEV_SIGNIN; then
   dev_signin=1
@@ -318,7 +320,7 @@ for ((attempt = 1; attempt <= server_starts; attempt++)); do
     fail "the server of $tag lost its port before it bound it, in all $attempt starts."
   stop_server
   lost=$port
-  port=$(free_port "$lost" "$envoy_port") || fail "found no free loopback port."
+  port=$(free_port "$lost" "${envoy_port:-}") || fail "found no free loopback port."
   note "start $attempt of $server_starts lost port $lost before the server bound it; starting it again on port $port"
 done
 

@@ -2,8 +2,7 @@
 
 - `dispatch-subscriber-reads.sh`
 
-  Dispatch's subscriber routes ask the Envoy listener for one topic's interests and for the sessions those interests name, and never for either whole list, on the real listener and the real `envoy-dispatch` built from the checkout.
-  Run with `DISPATCH_BIN` built at the pull request's base, it is the change's negative control
+  Dispatch's subscriber routes ask the Envoy listener for one topic's followers and read the presence of the sessions that follow it, and never ask for either whole list, on the real listener and the real `envoy-dispatch` built from the checkout
 
 ```sh
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
@@ -14,25 +13,28 @@ Runs on any Linux host with `go`, `bun` (and this repository's `bun install`), `
 
 The run builds `./cmd/listener` and `./cmd/dispatch` (unless `LISTENER_BIN` and `DISPATCH_BIN` name prebuilt ones) and `./internal/testnats/cmd/fixturebuckets`.
 It starts a nats-server of its own with JetStream, provisions it with the operator-managed buckets, creates a database of its own on the server `LEGION_TEST_PG_DSN` names, and starts the listener and Dispatch with NATS on, each on a port the kernel chose and held until it serves.
-Between them sits [`lib/recording-proxy.ts`](../lib/recording-proxy.ts), Dispatch's `ENVOY_URL`, which forwards every request to the listener and, while its recording is on, appends each one to `recorded-requests.txt` in the evidence directory as `METHOD PATH?QUERY`.
-`POST /__record/on` and `POST /__record/off` switch the recording, and `GET /__record/in-flight` answers how many forwarded requests are still unanswered; the proxy forwards none of the three.
+Dispatch has the machine id of the listener, which serves the endpoints that Dispatch asks over NATS (`ENVOY_DISPATCH_ENDPOINTS=on`).
+[`lib/recording-nats.ts`](../lib/recording-nats.ts) subscribes to those endpoints' subjects and to JetStream's own requests (`$JS.API.>`), and appends each request of Dispatch's to `recorded-requests.jsonl` in the evidence directory as `{"request": …, "subject": …}`.
+It knows Dispatch's requests by their reply subject, which begins with `_INBOX_envoy.dispatch.<machine id>.`, since the listener reads presence on the same server.
 
 The run makes project `SUBS`, an issue in it and a project document, and registers one session with the listener, as a plugin's heartbeat does, following the issue's topic and the document's.
-Once Dispatch lists the session as the issue's subscriber and no request through the proxy is in flight, it turns the recording on, reads `GET /api/v1/issues/{key}/subscribers`, `GET /api/v2/issues/{key}/subscribers`, `GET /api/v1/artifacts/{id}/subscribers` and `GET /api/v2/artifacts/{id}/subscribers`, each of which must list the session, removes the session from the issue with `DELETE /api/v2/issues/{key}/subscribers/{session_id}`, which must answer 202, and turns the recording off.
+Once Dispatch lists the session as the issue's subscriber, it reads `GET /api/v1/issues/{key}/subscribers`, `GET /api/v2/issues/{key}/subscribers`, `GET /api/v1/artifacts/{id}/subscribers` and `GET /api/v2/artifacts/{id}/subscribers`, each of which must list the session, removes the session from the issue with `DELETE /api/v2/issues/{key}/subscribers/{session_id}`, which must answer 202.
+It judges what the recorder holds from the first of those reads to the request that removes the follow, and keeps it in `subscriber-requests.jsonl`.
+It then reads `GET /api/v1/agents`, which lists every session, and waits until the recorder holds that read, which shows that the recorder sees a read of a whole list.
 
 ## How it fails
 
-The run prints each recorded line, then fails naming the first line it refuses:
+The run prints each recorded request, then fails naming each that asks for a whole list:
 
-- a `GET /v1/sessions` with no `ids=`, a read of the whole session list, or with an empty one, a read that names no session;
+- a read of the presence bucket's keys (`$JS.API.STREAM.INFO.KV_envoy_presence`) whose `subjects_filter` names no session;
 
-- a `GET /v1/interests/` or `GET /v1/interests/{session_id}` with no `subject=` or an empty one, a read of every interest or of a session's whole record.
+- a request for every session and its roles (`envoy.sessions.v1.roles.dispatch.<machine id>`);
 
-It also fails when the recording holds no `GET /v1/sessions?ids=` at all, since a run that made no session read proved nothing about it.
+- a question about follows (`envoy.interests.v1.list.dispatch.<machine id>`) with no `subject` or an empty one.
+
+It also fails when the recording holds no read of the following session's presence, since a run that made no session read proved nothing about it.
 A run that passed fails at `cleanup` when it cannot drop its database, and prints the database's name.
-The recording is held to the subscriber reads because Dispatch's issue reads fetch the route roster with a whole `GET /v1/sessions` by design (`ListRouteRoster`), which is no subscriber read.
-
-A server built at the pull request's base reads the whole session list for every subscriber list and a session's whole interest record for a removal, so the run with that `DISPATCH_BIN` fails at `recorded-reads` naming `GET /v1/sessions?include=unresponsive`.
+The recording is held to the subscriber reads because Dispatch reads every session where it lists the agents and the routes of an issue, by design.
 
 ## Inputs
 
@@ -58,7 +60,7 @@ Each item below names an input and its default, then what it means.
 
 - `DISPATCH_SUBSCRIBER_READS_EVIDENCE_DIR` — a fresh directory under `TMPDIR`
 
-  where the run keeps its transcript, every service's log and `recorded-requests.txt`;
+  where the run keeps its transcript, every service's log, `recorded-requests.jsonl` and `subscriber-requests.jsonl`;
   kept and printed
 
 The script drops every inherited `DISPATCH_*`, `ENVOY_*` and `NATS_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything, so a Legion pane's real listener, Dispatch and NATS credentials reach none of it.

@@ -223,8 +223,8 @@ start_process nats "$work/bin/natsd" -p -1 -store_dir "$work/nats-store"
 await_start nats "$nats_pid" 60 "natsd to listen" \
   report_address "$evidence/logs/nats.log" 'Listening for client connections on '
 nats_url=nats://$(report_address "$evidence/logs/nats.log" 'Listening for client connections on ')
-provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log" -ci-evidence
-note "JetStream on $nats_url, with the operator-managed buckets and Dispatch's CI streams"
+provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log" -ci-evidence -dispatch-endpoints
+note "JetStream on $nats_url, with the operator-managed buckets, Dispatch's CI streams and what the listener's endpoints for Dispatch read"
 pass
 
 begin listener
@@ -232,8 +232,9 @@ webhook_secret=$(openssl rand -hex 16)
 envoy_token=$(openssl rand -hex 24)
 (umask 077 && printf 'Authorization: Bearer %s\n' "$envoy_token" >"$work/envoy-auth-header")
 listener_port=""
+machine_id=e2e-merge-state-$$
 setting_flags PATH="$PATH" HOME=/nonexistent TMPDIR="$work/tmp" \
-  ENVOY_MACHINE_ID="e2e-merge-state-$$" NATS_URLS="$nats_url" ENVOY_LISTEN_HOST=127.0.0.1 \
+  ENVOY_MACHINE_ID="$machine_id" ENVOY_DISPATCH_ENDPOINTS=on NATS_URLS="$nats_url" ENVOY_LISTEN_HOST=127.0.0.1 \
   ENVOY_API_TOKEN="$envoy_token" ENVOY_WEBHOOKS=github ENVOY_GITHUB_WEBHOOK_SECRET="$webhook_secret" \
   ENVOY_VERDICT_APP_ID=2
 start_held listener listener_port ENVOY_LISTEN_FD "${setting_flags[@]}" --env 'PORT={port}' -- "$listener_bin"
@@ -276,7 +277,7 @@ setting_flags PATH="$PATH" HOME=/nonexistent TMPDIR="$work/tmp" \
   DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_WEB_DIST="$work/web-dist" \
   DISPATCH_APP_CLIENT_ID="$client_id" DISPATCH_APP_PEM_B64="$(cat "$work/app-key.pem")" \
   DISPATCH_GITHUB_API_BASE="$github_url" \
-  ENVOY_URL="$listener_url" ENVOY_TOKEN="$envoy_token" NATS_URLS="$nats_url" ENVOY_MACHINE_ID=dispatch-local
+  NATS_URLS="$nats_url" ENVOY_MACHINE_ID="$machine_id"
 start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" \
   --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- "$dispatch_bin"
 setting_flags
