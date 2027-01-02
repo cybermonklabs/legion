@@ -603,13 +603,18 @@ func TestTesterJoinOrdersRetraction(t *testing.T) {
 // merge fact again write no mark. A push of main marks only issues with an open pull request on that
 // base (check_states_owe_merge_basis), so it frees the issue only while the input's own pull request
 // is still open; a deploy (MarkOpenHeadsOwed) the same. A link to a pull request marks the issue
-// (check_states_owe_external_link), and so does a mark written by hand.
+// (check_states_owe_external_link), and so does a mark written by hand. Where the repository is in
+// workflow_task_readiness_repositories, as each start of Dispatch writes the merge window's
+// repositories, a push of main also marks through owe_workflow_task_readiness_trunk each open issue
+// with task slots and a pull request with window facts on that base, merged or not: there it frees
+// the issue also with the input's pull request closed. The watch alone, with no push, frees nothing.
 func TestTesterStuckJoinFreedBy(t *testing.T) {
 	t.Parallel()
 	const link = "https://github.com/" + mergewindowtest.Repo + "/pull/72"
 	for _, tc := range []struct {
 		name      string
 		inputOpen bool
+		watched   bool
 		frees     bool
 		event     func(t *testing.T, r orderRig, merge string, mergedAt time.Time)
 	}{
@@ -642,6 +647,9 @@ func TestTesterStuckJoinFreedBy(t *testing.T) {
 		}},
 		{name: "the next push of main, the input's pull request closed", event: pushNext},
 		{name: "the next push of main, the input's pull request open", inputOpen: true, frees: true, event: pushNext},
+		{name: "watched repository, nothing", watched: true, event: func(*testing.T, orderRig, string, time.Time) {}},
+		{name: "watched repository, the next push of main, the input's pull request closed", watched: true, frees: true, event: pushNext},
+		{name: "watched repository, the next push of main, the input's pull request open", watched: true, inputOpen: true, frees: true, event: pushNext},
 		{name: "a link to the pull request", frees: true, event: func(t *testing.T, r orderRig, _ string, _ time.Time) {
 			response := apitest.DispatchRequest(t, r.Handler, http.MethodPatch, "/api/v2/issues/"+r.Issue.Key,
 				map[string]any{"external_links": []map[string]any{{"url": link, "kind": "url"}}}, "alice")
@@ -654,6 +662,24 @@ func TestTesterStuckJoinFreedBy(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newOrderRig(t)
+			if tc.watched {
+				if err := delivery.ConfigureTaskReadinessRepositories(t.Context(), r.Database.Pool, []string{mergewindowtest.Repo}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			watch := func(stage string) {
+				var facts72, facts71, owed, tips int
+				if err := r.Database.Pool.QueryRow(t.Context(), `select
+					(select count(*) from pull_request_window_facts where repo = lower($1) and number = 72),
+					(select count(*) from pull_request_window_facts where repo = lower($1) and number = 71),
+					(select count(*) from workflow_task_github_readiness_owed where issue_key = $2),
+					(select count(*) from workflow_task_readiness_base_tips where repo = lower($1))`,
+					mergewindowtest.Repo, r.Issue.Key).Scan(&facts72, &facts71, &owed, &tips); err != nil {
+					t.Fatal(err)
+				}
+				t.Logf("STUCK-WATCH|%s|%s|watched=%t|window_facts_72=%d|window_facts_71=%d|readiness_owed_rows=%d|base_tips=%d",
+					tc.name, stage, tc.watched, facts72, facts71, owed, tips)
+			}
 			mergedAt := r.now(t).Truncate(time.Second).Add(-time.Second)
 			merge := r.mergeCommit(t, r.head, "holds")
 			r.approve(t)
@@ -665,8 +691,10 @@ func TestTesterStuckJoinFreedBy(t *testing.T) {
 			r.settleMarks(t)
 			before := r.outcome(t, r.head, merge)
 			t.Logf("STUCK-BEFORE|%s|delivered=%t|approved=%t|owed=%t|carried=%d", tc.name, before.delivered, before.approved, before.owed, before.carried)
+			watch("before the event")
 			tc.event(t, r, merge, mergedAt)
 			marks := r.dueMarks(t)
+			watch("after the event")
 			r.settleMarks(t)
 			o := r.outcome(t, r.head, merge)
 			closed := r.closeNow(t)
