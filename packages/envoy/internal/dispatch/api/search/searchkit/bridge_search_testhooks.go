@@ -137,7 +137,7 @@ func SearchConditionRowsForTest(ctx context.Context, tx pgx.Tx, p SearchParamete
 
 func SearchConditionOfKindForTest(p SearchParameters, engine searchEngine, kind int, most int64) (settings []string, statement string, arguments []any) {
 	arguments = append(searchBM25CountArguments(p, engine), most)
-	return searchConditionScan, searchConditionOfKindSQL(p.rowScope(), searchBM25ReadParams(p.conditionWindow()), kind), arguments
+	return searchConditionScan, searchConditionOfKindSQL(p.projectScope(), searchBM25ReadParams(p.conditionWindow()), kind), arguments
 }
 
 var SearchConditionKindsReadForTest = searchConditionKindsRead

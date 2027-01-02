@@ -78,7 +78,7 @@ func (p SearchParameters) conditionRowsByKind(ctx context.Context, tx pgx.Tx, en
 
 func (p SearchParameters) readableRowsOfKind(ctx context.Context, tx pgx.Tx, engine searchEngine, kind int, most int64, deadline time.Time) (items []string, apart int64, err error) {
 	params, arguments := searchBM25ReadParams(p.conditionWindow()), append(searchBM25CountArguments(p, engine), most)
-	rows, err := tx.Query(ctx, searchConditionOfKindSQL(p.rowScope(), params, kind), arguments...)
+	rows, err := tx.Query(ctx, searchConditionOfKindSQL(p.projectScope(), params, kind), arguments...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -88,7 +88,7 @@ func (p SearchParameters) readableRowsOfKind(ctx context.Context, tx pgx.Tx, eng
 	if err := setSearchRemainingBound(ctx, tx, p, deadline, 0); err != nil {
 		return nil, 0, err
 	}
-	err = tx.QueryRow(ctx, searchConditionStatusCommentsSQL(p.rowScope(), params), arguments...).Scan(&apart)
+	err = tx.QueryRow(ctx, searchConditionStatusCommentsSQL(p.projectScope(), params), arguments...).Scan(&apart)
 	return items, apart, err
 }
 
