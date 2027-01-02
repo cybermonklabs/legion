@@ -21,10 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -444,112 +441,4 @@ func TestGitHubQuotaOnRunningDispatch(t *testing.T) {
 	if at := counted(samples, prefix+"last_refusal_timestamp_seconds", match); at < float64(time.Now().Add(-time.Minute).Unix()) {
 		t.Errorf("the just-refused primary quota event did not reach the metrics scrape (timestamp %v)", at)
 	}
-}
-
-const (
-	coveredHeadRepo    = "Acme/Widgets"
-	coveredDefaultRepo = "acme/deploy-tools"
-)
-
-const coveredReaderAccount = "system:serviceaccount:envoy:envoy-intake"
-
-func (r *e2eRig) holdsAccountEntry(account, token string, caller *ciphertokentest.Caller) {
-	r.broker.Says(token, ciphertoken.Introspection{
-		Active: true, Session: "ses_covered_reader", Service: account, ProjectScope: cipheroauth.ProjectScopeNamed,
-		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: cipheroauth.ExchangeClientID, Thumbprint: caller.JKT(),
-	})
-}
-
-func TestGitHubCountsServerListsTheCoveredRepositoriesToAService(t *testing.T) {
-	rig := newE2ERig(t)
-	server := rig.start(t, rig.settings(rig.atCanonical))
-
-	t.Run("a merged pull request head and a project's default repository stored in the process's database", func(t *testing.T) {
-		server.exec(t, "the project COV and its default repository", `
-			insert into projects (key, name, default_assignee, default_repo) values ('COV', 'Covered repositories', $1, $2)
-		`, e2ePerson, coveredDefaultRepo)
-		server.exec(t, "the merged head of "+coveredHeadRepo+"#7", `
-			insert into pull_request_heads (repo, number, head_sha, state) values ($1, 7, $2, 'merged')
-		`, coveredHeadRepo, fmt.Sprintf("%040d", 7))
-	})
-
-	t.Run("an account entry's broker token that names a service and no person reads GET /api/v2/covered-repositories", func(t *testing.T) {
-		const token = "github-counts-e2e-covered-reader"
-		reader := ciphertokentest.NewCaller(t)
-		rig.holdsAccountEntry(coveredReaderAccount, token, reader)
-		target := e2eCanonical + "/api/v2/covered-repositories"
-		answer := server.send(t, server.caller, http.MethodGet, target, signedProof(t, reader, http.MethodGet, target, token), "")
-		var page struct {
-			Items []struct {
-				Repo string `json:"repo"`
-			} `json:"items"`
-			Total int `json:"total"`
-		}
-		if answer.status != http.StatusOK || json.Unmarshal(answer.body, &page) != nil {
-			t.Fatalf("GET /api/v2/covered-repositories with the service's broker token answered %s, want 200 and a page", answer)
-		}
-		var repos []string
-		for _, item := range page.Items {
-			repos = append(repos, item.Repo)
-		}
-		want := []string{coveredDefaultRepo, strings.ToLower(coveredHeadRepo)}
-		t.Logf("GET /api/v2/covered-repositories with the service's broker token: %d, repositories %q, total %d", answer.status, repos, page.Total)
-		if !slices.Equal(repos, want) || page.Total != len(want) {
-			t.Errorf("GET /api/v2/covered-repositories answered %q (total %d), want %q: the project's default repository and the merged head's, sorted and in lower case", repos, page.Total, want)
-		}
-	})
-}
-
-const e2eServiceCallerRequired = "403 SERVICE_CALLER_REQUIRED"
-
-func TestGitHubCountsServerRefusesTheCoveredRepositoriesToAPerson(t *testing.T) {
-	rig := newE2ERig(t)
-	server := rig.start(t, rig.settings(rig.atCanonical))
-	server.exec(t, "the merged head of "+coveredHeadRepo+"#7", `
-		insert into pull_request_heads (repo, number, head_sha, state) values ($1, 7, $2, 'merged')
-	`, coveredHeadRepo, fmt.Sprintf("%040d", 7))
-	var personal string
-
-	t.Run("a person signs in at a.example.test and mints a personal token", func(t *testing.T) {
-		signIn := server.signIn(t, "a.example.test")
-		if signIn.cookie == nil {
-			t.Fatalf("the sign-in at a.example.test set no session cookie: start %s, authorization %s, callback %s", signIn.started, signIn.authorized, signIn.called)
-		}
-		minted := server.cookieWrite(t, "a.example.test", e2eCanonical, nil, signIn.cookie)
-		var token struct {
-			Token string `json:"token"`
-		}
-		if minted.status != http.StatusCreated || json.Unmarshal(minted.body, &token) != nil || !strings.HasPrefix(token.Token, "dsp_") {
-			t.Fatalf("POST /api/v1/me/agent-tokens with the session cookie answered %s, want 201 and a personal token", e2eSummary(minted))
-		}
-		personal = token.Token
-	})
-
-	t.Run("dispatch api --path /api/v2/covered-repositories with the personal token is 403 SERVICE_CALLER_REQUIRED", func(t *testing.T) {
-		if personal == "" {
-			t.Fatal("no personal token was minted")
-		}
-		since := len(server.process.Output.String())
-		run := server.dispatchCommand(t, personal, "api", "--path", "/api/v2/covered-repositories")
-		t.Logf("dispatch api --path /api/v2/covered-repositories with the personal token: exit %d:\n%s", run.code, run.said)
-		line := server.waitForLine(t, since, accesslog.Message, "the command's GET /api/v2/covered-repositories", func(line map[string]string) bool {
-			return line["path"] == "/api/v2/covered-repositories"
-		})
-		t.Logf("its request line: route %s, status %s, caller_kind %s", line["route"], line["status"], line["caller_kind"])
-		if run.code != 1 || !strings.HasPrefix(run.said, "SERVICE_CALLER_REQUIRED: ") || strings.Contains(run.said, strings.ToLower(coveredHeadRepo)) || line["status"] != "403" {
-			t.Errorf("dispatch api --path /api/v2/covered-repositories exited %d and its request was answered %s, want exit 1 and the refusal 403 SERVICE_CALLER_REQUIRED naming no repository:\n%s",
-				run.code, line["status"], run.said)
-		}
-	})
-
-	t.Run("GET /api/v2/covered-repositories with the personal token is 403 SERVICE_CALLER_REQUIRED", func(t *testing.T) {
-		if personal == "" {
-			t.Fatal("no personal token was minted")
-		}
-		answer := server.send(t, server.caller, http.MethodGet, e2eCanonical+"/api/v2/covered-repositories", http.Header{"Authorization": {"Bearer " + personal}}, "")
-		t.Logf("GET /api/v2/covered-repositories with the personal token: %s", e2eSummary(answer))
-		if e2eSummary(answer) != e2eServiceCallerRequired || strings.Contains(string(answer.body), strings.ToLower(coveredHeadRepo)) {
-			t.Errorf("GET /api/v2/covered-repositories with the personal token answered %s, want %s naming no repository", answer, e2eServiceCallerRequired)
-		}
-	})
 }

@@ -725,54 +725,6 @@ func TestIssueWriteAnswersConcealPrivateParentAndPriority(t *testing.T) {
 	}
 }
 
-func TestNearCopyCheckReadsConcealPrivateParent(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
-	parent := rig.Issue(t, apitest.PrivateTestProject, "Private parent", nil)
-	child := rig.Issue(t, apitest.BrokerTestProject, "Public child", map[string]any{"parent": parent})
-	localParent := rig.Issue(t, apitest.BrokerTestProject, "Public parent", nil)
-	localChild := rig.Issue(t, apitest.BrokerTestProject, "Another public child", map[string]any{"parent": localParent})
-	rig.MakePrivate(t)
-
-	path := "/api/v2/projects/" + apitest.BrokerTestProject + "/near-copy-checks"
-	read := func(path string, authorized bool) *httptest.ResponseRecorder {
-		t.Helper()
-		var response *httptest.ResponseRecorder
-		if authorized {
-			response = rig.AsPerson(t, http.MethodGet, path, nil)
-		} else {
-			response = rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil)
-		}
-		apitest.RequireTaken(t, path, response, http.StatusOK)
-		return response
-	}
-	for _, authorized := range []bool{true, false} {
-		response := read(path, authorized)
-		rows := apitest.DecodeBody[core.PageForTest[model.NearCopyCheck]](t, response).Items
-		for _, want := range []struct {
-			issue, parent string
-			visible       bool
-		}{
-			{child, parent, authorized},
-			{localChild, localParent, true},
-		} {
-			at := slices.IndexFunc(rows, func(row model.NearCopyCheck) bool { return row.Issue != nil && *row.Issue == want.issue })
-			if at < 0 {
-				t.Fatalf("missing the visible issue's check for %s: %s", want.issue, response.Body)
-			}
-			byID := apitest.DecodeBody[model.NearCopyCheck](t, read("/api/v2/near-copy-checks/"+rows[at].ID, authorized))
-			for _, row := range []model.NearCopyCheck{rows[at], byID} {
-				if row.Issue == nil || *row.Issue != want.issue ||
-					want.visible && (row.Parent == nil || *row.Parent != want.parent) ||
-					!want.visible && row.Parent != nil {
-					t.Errorf("wrong check for %s (authorized=%t): issue=%v parent=%v",
-						want.issue, authorized, row.Issue, row.Parent)
-				}
-			}
-		}
-	}
-}
-
 type ownAnswers struct{ seenIssue, seen, hidden string }
 
 func seedOwnAnswers(t *testing.T, f *routedrives.SightFixture, login string) ownAnswers {

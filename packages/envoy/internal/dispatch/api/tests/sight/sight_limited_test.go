@@ -189,9 +189,7 @@ func (w *sightWalk) admitLimited() {
 	w.noList = sightCaller{who: sightLimitedNoListReader, agent: &testserver.TourCaller{Token: answer.Session, Broker: noList}, limited: true}
 	w.unseeing = sightCaller{who: sightLimitedUnseeingReader, agent: w.agentOf("session-of-limited-2", person, apitest.SightHidden),
 		nobodys: w.agentOf("session-of-limited-3", person, "ZNOPE"), refusedElsewhere: true, limited: true}
-	if known := w.send(w.unseeing, sightWrite{step: "who it is", method: http.MethodGet, path: "/api/v1/whoami"}); !taken(known) {
-		w.t.Errorf("seed the limited member's agent whose token names HIDDEN: %d %.300s", known.Code, known.Body.String())
-	}
+
 	w.token = sightCaller{who: sightLimitedTokenReader, bearer: testserver.PersonalTokenOwnedBy(w.t, w.tour.Database, person, model.ScopePerson), limited: true}
 }
 

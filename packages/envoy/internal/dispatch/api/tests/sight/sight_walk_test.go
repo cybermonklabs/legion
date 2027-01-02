@@ -3,12 +3,9 @@
 package sight_test
 
 import (
-	"encoding/json"
-	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,8 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-var sightEchoedProject = []string{"GET /api/v1/related-checks", "GET /api/v2/related-check-stats"}
-
 var sightBlindExempt = map[string]string{
 	"GET /api/v1":                                        "the list of the server's routes, no project's row",
 	"GET /api/v1/credential-grants":                      "the secrets broker's own list for the name that Dispatch asks with, relayed as it comes; TestListCredentialGrantsResolvesApproverMeToCallerCanonicalLogin holds that name to the caller's",
@@ -43,7 +38,6 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v1/me/documents/{id}/read":                 "the caller's own mark, a version number and a time: no text and no id beyond the document the call names",
 	"GET /api/v1/me/github-account":                      "the caller's own GitHub account, no project's row",
 	"GET /api/v1/projects/{key}/asks/waiting-count":      "a number of the one project that the call names; TestTheCountReadsAgreeWithTheInbox holds it to the Inbox, which this walk reads",
-	"GET /api/v1/related-checks":                         "how often the search for near work ran for the one project that the call names, in numbers",
 	"GET /api/v1/request-keys/{key}/received":            "how many bytes of the caller's own upload have arrived, no project's row",
 }
 
@@ -294,7 +288,7 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 	part, began := testPartOf(t, sightWalkParts, world.tests()), time.Now()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	planSightOnce(t, tour)
-	w := &sightWalk{world: world, t: t, tour: tour, routes: map[string]core.ApiRouteForTest{}, told: map[string]*httptest.ResponseRecorder{}, heard: map[string]bool{}}
+	w := &sightWalk{world: world, t: t, tour: tour, routes: map[string]core.ApiRouteForTest{}, told: map[string]*httptest.ResponseRecorder{}}
 	t.Cleanup(func() { w.end(part) })
 	var seeds sightSeeds
 	f := world.fixture(t, sightTourRig(tour), func(f *routedrives.SightFixture) { seeds = plantSight(t, tour, f) })
@@ -543,7 +537,6 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 	w.judge.passed(w.routes, mine)
 	w.judge.gets.report(t, world, mine, w.judge.strict)
 	w.judge.report(w.routes)
-	w.everyoneHeard()
 	for name, here := range reportsHere {
 		if _, unwalked := reportPaths[name]; here && unwalked {
 			t.Errorf("part %d of %d missed the report row %s dealt to it", part+1, sightWalkParts, name)
@@ -581,30 +574,4 @@ func logRowSecurity(t *testing.T, tour *testserver.RouteTour) {
 		t.Fatalf("read the row security of the database: %v", err)
 	}
 	t.Logf("row security: %d of %d tables have it, and the server's pool runs as %s, which bypasses it: %t", held, tables, role, bypasses)
-}
-
-func pastSentProject(t *testing.T, name string, call apitest.SightCall, response *httptest.ResponseRecorder) string {
-	t.Helper()
-	body := response.Body.String()
-	if !slices.Contains(sightEchoedProject, name) || response.Code != http.StatusOK {
-		return body
-	}
-	target, err := url.Parse(call.Target)
-	if err != nil {
-		t.Fatalf("parse %s: %v", call.Target, err)
-	}
-	fields := apitest.DecodeBody[map[string]any](t, response)
-	project := fields["project"]
-	if single, held := project.(string); held {
-		project = []any{single}
-	}
-	if fmt.Sprint(project) != fmt.Sprint(target.Query()["project"]) {
-		return body
-	}
-	delete(fields, "project")
-	rest, err := json.Marshal(fields)
-	if err != nil {
-		t.Fatalf("write the rest of %s: %v", body, err)
-	}
-	return string(rest)
 }

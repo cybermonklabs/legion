@@ -101,10 +101,6 @@ func CallerKindFactsOf(kind routing.CallerKind) CallerKindFacts {
 		return CallerKindFacts{Name: "callerProjectRepositoryReader", Auth: "any", code: apicode.ProjectRepositoryReaderRequired,
 			Services: serviceListProjectRepositoryReaders, RefusesUnlisted: true,
 			Message: "only a verified service-account token whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names reads a project's repositories"}
-	case routing.CallerServiceAlone:
-		return CallerKindFacts{Name: "callerServiceAlone", Auth: "any", code: apicode.ServiceCallerRequired,
-			Message: "only a verified service-account token, or the broker token of an account entry that names no person and no project, reads the covered repositories",
-			Refuses: func(_ *Server, _ *http.Request, actor model.Actor, _ bool) bool { return !provesServiceAlone(actor) }}
 	case routing.CallerSubscriptionRemover:
 		return CallerKindFacts{Name: "callerSubscriptionRemover", Auth: "any", code: apicode.OAuthScopeRequired, Path: "session_id",
 			refuse: refuseRemovalOfAnotherSession, LateGate: (*Server).gateSubscriptionRemover}
