@@ -16,6 +16,7 @@ import type { ContentBlock, PiApi, SessionContext } from "@legion/pi-shared/pi-t
 import { stringField } from "@legion/pi-shared/read-once";
 import { confirmSessionSave } from "@legion/pi-shared/subagent-session";
 import {
+  CardStoreFullError,
   cardBytes,
   cardForm,
   eventCardForm,
@@ -75,7 +76,7 @@ interface PendingMail {
   readonly host: string;
   readonly settled: PromiseWithResolvers<void>;
   readonly ended: AbortController;
-  handed: boolean;
+  handedAfterCopies?: number;
   saved: boolean;
   needsAnswer: boolean;
   unwrittenBytes: number;
@@ -102,15 +103,22 @@ export function showSubagentNotice(
   content: string
 ): void {
   const isWorking = context?.isIdle?.() === false;
-  const words = fitCard(content, cardForm(cardBytes(content)), (text) => {
-    const sessionID = context?.sessionManager?.getSessionId();
-    if (sessionID === undefined) return undefined;
-    try {
-      return saveWholeCard(join(tmpdir(), "envoy-cards"), sessionID, randomUUID(), text);
-    } catch {
-      return undefined;
-    }
-  });
+  const eventId = randomUUID();
+  const words = fitCard(
+    content,
+    cardForm(cardBytes(content)),
+    (text) => {
+      try {
+        const sessionID = context?.sessionManager?.getSessionId();
+        if (sessionID === undefined) return undefined;
+        return saveWholeCard(join(tmpdir(), "envoy-cards"), sessionID, eventId, text);
+      } catch (error) {
+        if (error instanceof CardStoreFullError) throw error;
+        return undefined;
+      }
+    },
+    { eventId, topic: "envoy notice" }
+  );
   void pi.sendMessage(
     { customType: ENVOY_MESSAGE, content: words, display: true, details: LOCAL_ENVOY_NOTICE },
     { deliverAs: isWorking ? "aside" : "steer", triggerTurn: false }
@@ -125,7 +133,7 @@ export class SubagentInbox {
   readonly #outage: RecordsOutage;
   readonly #closed = new AbortController();
   #eventTail = Promise.resolve();
-  #room = Promise.withResolvers<void>();
+  #room: (() => void) | undefined;
   #unwrittenBytes = 0;
   #loggedFallback = false;
 
@@ -144,7 +152,8 @@ export class SubagentInbox {
     identity: HandledIdentity,
     content: string | readonly ContentBlock[],
     direct?: { readonly mayBeRepeat: boolean },
-    topic?: string
+    topic?: string,
+    byPerson = false
   ): Promise<void> {
     const key = subagentMailKey(identity);
     if (this.#pending.has(key)) throw new ChildRefusedError("at-work");
@@ -158,7 +167,6 @@ export class SubagentInbox {
       host: context.sessionManager.getSessionId(),
       settled: Promise.withResolvers<void>(),
       ended: new AbortController(),
-      handed: false,
       saved: false,
       needsAnswer: direct !== undefined,
       unwrittenBytes: 0,
@@ -166,7 +174,7 @@ export class SubagentInbox {
     void pending.settled.promise.catch(() => undefined);
     this.#pending.set(key, pending);
     this.#outage.waits(pending.settled.promise);
-    const isEvent = direct === undefined && isEventCardIdentity(identity);
+    const isEvent = direct === undefined && isEventCardIdentity(identity, byPerson);
     const eventTurn = isEvent ? Promise.withResolvers<void>() : undefined;
     const earlierEvent = this.#eventTail;
     if (eventTurn !== undefined) this.#eventTail = eventTurn.promise;
@@ -181,6 +189,7 @@ export class SubagentInbox {
           key,
           content,
           isEvent,
+          byPerson,
           mayBeRepeat: direct?.mayBeRepeat === true,
           topic,
         });
@@ -222,7 +231,7 @@ export class SubagentInbox {
     await Promise.all(
       [...this.#pending.values()].map(async (pending) => {
         pending.ended.abort(new Error("the task subagent ended while saving its message"));
-        if (!pending.handed && pending.saving === undefined) {
+        if (pending.handedAfterCopies === undefined && pending.saving === undefined) {
           pending.settled.reject(
             new Error("the task subagent closed before it received the message")
           );
@@ -255,12 +264,14 @@ export class SubagentInbox {
       key,
       content,
       isEvent,
+      byPerson,
       mayBeRepeat,
       topic,
     }: {
       readonly key: string;
       readonly content: string | readonly ContentBlock[];
       readonly isEvent: boolean;
+      readonly byPerson: boolean;
       readonly mayBeRepeat: boolean;
       readonly topic: string | undefined;
     }
@@ -290,22 +301,29 @@ export class SubagentInbox {
       const bytes = cardBytes(words);
       const form = isEvent ? eventCardForm(bytes, this.#unwrittenBytes) : cardForm(bytes);
       if (form === undefined) {
-        await this.#until(this.#room.promise);
+        this.#saveHandedFromJournal(context, entries);
+        await this.#waitForRoom();
         continue;
       }
-      const fitted = isPersonCardIdentity(identity)
+      const fitted = isPersonCardIdentity(identity, byPerson)
         ? words
         : fitCard(words, form, (text) => this.#host.keepWhole?.(identity, text), {
             eventId: identity.eventId,
             topic,
+            sender: identity.sender,
           });
-      this.#send(pending, key, fitted);
+      this.#send(pending, key, fitted, copies);
       return;
     }
   }
 
-  #send(pending: PendingMail, key: string, content: string | readonly ContentBlock[]): void {
-    pending.handed = true;
+  #send(
+    pending: PendingMail,
+    key: string,
+    content: string | readonly ContentBlock[],
+    copies: number
+  ): void {
+    pending.handedAfterCopies = copies;
     pending.unwrittenBytes = cardBytes(content);
     this.#unwrittenBytes += pending.unwrittenBytes;
     const sending = this.#host.send(content, {
@@ -323,12 +341,32 @@ export class SubagentInbox {
     });
   }
 
+  #saveHandedFromJournal(context: SessionContext, entries: readonly unknown[]): void {
+    const host = context.sessionManager.getSessionId();
+    for (const pending of this.#pending.values()) {
+      const before = pending.handedAfterCopies;
+      if (before === undefined || pending.saving !== undefined || pending.host !== host) continue;
+      if (linesOf(entries, pending.identity).length <= before) continue;
+      pending.context = context;
+      this.#savePending(pending, before);
+    }
+  }
+
+  async #waitForRoom(): Promise<void> {
+    const ready = Promise.withResolvers<void>();
+    this.#room = ready.resolve;
+    try {
+      await this.#pause(ready);
+    } finally {
+      this.#room = undefined;
+    }
+  }
+
   #freeRoom(pending: PendingMail): void {
     if (pending.unwrittenBytes === 0) return;
     this.#unwrittenBytes -= pending.unwrittenBytes;
     pending.unwrittenBytes = 0;
-    this.#room.resolve();
-    this.#room = Promise.withResolvers<void>();
+    this.#room?.();
   }
 
   #fallback(): void {
@@ -342,7 +380,8 @@ export class SubagentInbox {
   async #save(
     context: SessionContext,
     host: string,
-    identity?: HandledIdentity
+    identity?: HandledIdentity,
+    copiesBefore = 0
   ): Promise<
     { readonly kind: "saved" } | { readonly kind: "unavailable"; readonly reason: string }
   > {
@@ -357,7 +396,7 @@ export class SubagentInbox {
       }
       if (
         identity !== undefined &&
-        linesOf(context.sessionManager.getEntries(), identity).length === 0
+        linesOf(context.sessionManager.getEntries(), identity).length <= copiesBefore
       ) {
         throw new Error("the child's journal does not list the message it was given");
       }
@@ -367,10 +406,10 @@ export class SubagentInbox {
     }
   }
 
-  #savePending(pending: PendingMail): void {
+  #savePending(pending: PendingMail, copiesBefore = 0): void {
     if (pending.saving !== undefined) return;
     pending.saving = (async () => {
-      const save = () => this.#save(pending.context, pending.host, pending.identity);
+      const save = () => this.#save(pending.context, pending.host, pending.identity, copiesBefore);
       try {
         await this.#hold.ask(save, (work) => this.#until(work, pending.ended.signal));
       } catch (error) {
@@ -405,8 +444,7 @@ export class SubagentInbox {
     return waiting.promise;
   }
 
-  async #pause(): Promise<void> {
-    const ready = Promise.withResolvers<void>();
+  async #pause(ready = Promise.withResolvers<void>()): Promise<void> {
     const timer = setTimeout(ready.resolve, 250);
     try {
       await this.#until(ready.promise);

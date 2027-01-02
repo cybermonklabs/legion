@@ -4,7 +4,12 @@ import type { HandledIdentity } from "@legion/envoy-client/host/identity";
 import type { RowReference } from "@legion/envoy-client/host/records";
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn";
 import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
+import { until } from "@legion/test-fixtures/wait";
 import { decode } from "@toon-format/toon";
+import { sessionMail } from "../test/confirmed-host";
+import { rowProbe } from "../test/extension-harness";
+import { inRow } from "../test/listener-stand-in";
+import { start, useNativeRows } from "../test/native-rows";
 import { entryReceipt, type HandledOutcome } from "./host-records";
 import { createMailHarness, type MailHarnessHost } from "./mail-harness";
 import { ENVOY_MESSAGE } from "./missed-messages";
@@ -2036,7 +2041,16 @@ describe("the room that Envoy cards take in a context", () => {
     const large = eventCard(1, 70_000);
     const identities = ["dispatch", "human", "slack", "whatsapp", "ghostwispr"];
     for (const [n, source] of identities.entries()) {
-      frames.sendCard("s1", large, "aside", { ...githubOf(100 + n), source }, notingClaim().claim);
+      frames.sendCard(
+        "s1",
+        large,
+        "aside",
+        { ...githubOf(100 + n), source },
+        notingClaim().claim,
+        undefined,
+        false,
+        { byPerson: source === "dispatch" }
+      );
     }
     frames.sendCard("s1", large, "aside", githubOf(999), notingClaim().claim, undefined, true);
     expect(handed.slice(before).map(({ content }) => content === large)).toEqual(
@@ -2304,6 +2318,33 @@ describe("the room that Envoy cards take in a context", () => {
     expect(asked).toEqual([]);
   });
 
+  test.each(["busy", "idle"] as const)(
+    "a %s legacy host reconciles an untagged journal line before spending the freed bytes",
+    async (host) => {
+      const { frames, state, handed, asked, written } = harness();
+      const occupying = { ...githubOf(0), source: "human" };
+      const following = githubOf(1);
+      const { claim, became } = notingClaim();
+      frames.sendCard("s1", "p".repeat(UNWRITTEN_MAX), "aside", occupying, claim);
+      frames.sendCard("s1", "waiting event", "aside", following, notingClaim().claim);
+      state.settled = false;
+      state.lines = [{ card: { ...occupying, source: "slack" } }];
+      frames.runAborted();
+      frames.handBackWithdrawn();
+      expect(handed.map(({ identity }) => identity.eventId)).toEqual(["gh-0"]);
+      expect(became).toEqual([]);
+
+      state.settled = host === "idle";
+      state.lines = [{ card: occupying }];
+      frames.handBackWithdrawn();
+      await settled();
+      expect(became).toEqual(["conversation"]);
+      expect(written).toEqual([occupying]);
+      expect(handed.map(({ identity }) => identity.eventId)).toEqual(["gh-0", "gh-1"]);
+      expect(asked).toEqual([]);
+    }
+  );
+
   test("a rejected asynchronous handoff is retried at its original position on a busy heartbeat", async () => {
     const { frames, state, handed, failures } = harness();
     const sending = Promise.withResolvers<void>();
@@ -2319,6 +2360,102 @@ describe("the room that Envoy cards take in a context", () => {
     frames.handBackWithdrawn();
     expect(handed[before]?.identity.eventId).toBe("gh-0");
   });
+
+  test("a refused handoff is logged and retried under the adopted claim", async () => {
+    const { frames, state, handed, failures } = harness();
+    const identity = githubOf(1);
+    const original = notingClaim();
+    const adopted = notingClaim();
+    const sending = Promise.withResolvers<void>();
+    state.rejectHand = () => sending.promise;
+
+    frames.sendCard("s1", "event words", "aside", identity, original.claim, undefined, false, {
+      tag: "original",
+    });
+    expect(frames.adopt(identity, adopted.claim, "replacement")).toBe("original");
+    sending.reject(new Error("the host refused the adopted card"));
+    await settled();
+    expect(failures).toEqual(["gh-1: the host refused the adopted card"]);
+
+    state.rejectHand = undefined;
+    frames.handBackWithdrawn();
+    expect(handed.map(({ identity: placed }) => placed.eventId)).toEqual(["gh-1"]);
+    await frames.written({ card: identity });
+    await frames.written({ card: identity });
+    expect(adopted.became).toEqual(["conversation"]);
+    expect(original.became).toEqual([]);
+  });
+
+  test("an asynchronous refusal cannot put a deferred event behind its successor in the transcript", async () => {
+    const { frames, state, written, failures } = harness();
+    const occupying = { ...githubOf(0), source: "human" };
+    const first = githubOf(1);
+    const second = githubOf(2);
+    const person = { ...githubOf(3), source: "human" };
+    const agent = {
+      ...githubOf(4),
+      source: "agent",
+      sessionMail: true as const,
+      sender: "ses_sender",
+      wordsDigest: "agent-mail",
+    };
+    const sending = Promise.withResolvers<void>();
+    state.settled = false;
+    frames.sendCard("s1", "p".repeat(UNWRITTEN_MAX), "aside", occupying, notingClaim().claim);
+    frames.sendCard("s1", "first event", "aside", first, notingClaim().claim);
+    frames.sendCard("s1", "second event", "aside", second, notingClaim().claim);
+    state.rejectHand = (identity) => (identity === first ? sending.promise : undefined);
+    state.onHand = (identity) => void frames.written({ card: identity });
+
+    await frames.written({ card: occupying });
+    frames.sendCard("s1", "person's words", "aside", person, notingClaim().claim);
+    frames.sendCard("s1", "agent mail", "aside", agent, notingClaim().claim);
+    const beforeRefusal = written.map(({ eventId }) => eventId);
+    sending.reject(new Error("the first attempt was refused"));
+    await settled();
+    expect(failures).toEqual(["gh-1: the first attempt was refused"]);
+    state.rejectHand = undefined;
+    frames.handBackWithdrawn();
+    await settled();
+    expect(written.map(({ eventId }) => eventId)).toEqual(["gh-0", "gh-3", "gh-4", "gh-1", "gh-2"]);
+    expect(beforeRefusal).toEqual(["gh-0", "gh-3", "gh-4"]);
+  });
+
+  test.each(["send accepted", "line written"] as const)(
+    "the next event can be handed when the pending send has its %s confirmation",
+    async (confirmation) => {
+      const { frames, state, handed, asked, failures } = harness();
+      const first = githubOf(1);
+      const sending = Promise.withResolvers<void>();
+      state.takesCardsBack = true;
+      state.rejectHand = (identity) => (identity === first ? sending.promise : undefined);
+      state.onHand = (identity) => {
+        if (identity.eventId === "gh-3") void frames.written({ card: identity });
+      };
+      frames.sendCard("s1", "first event", "aside", first, notingClaim().claim);
+      frames.sendCard("s1", "second event", "aside", githubOf(2), notingClaim().claim);
+      frames.sendCard("s1", "inert event", "inert", githubOf(3), notingClaim().claim);
+      frames.runAborted();
+      frames.handBackWithdrawn();
+      expect(handed.map(({ identity }) => identity.eventId)).toEqual(["gh-3"]);
+      expect(asked).toEqual([]);
+
+      if (confirmation === "send accepted") {
+        sending.resolve();
+        await settled();
+      } else {
+        await frames.written({ card: first });
+      }
+      expect(handed.map(({ identity }) => identity.eventId)).toEqual(["gh-3", "gh-2"]);
+
+      if (confirmation === "line written") {
+        sending.reject(new Error("late refusal after the journal line"));
+        await settled();
+        expect(failures).toEqual(["gh-1: late refusal after the journal line"]);
+        expect(frames.waiting()).toBe(1);
+      }
+    }
+  );
 
   test("a deferred card remains first when the host throws during its first handoff", async () => {
     const { frames, state, handed, failures } = harness();
@@ -2423,7 +2560,15 @@ describe("the room that Envoy cards take in a context", () => {
   test("taking back a head that waits for bytes immediately frees its small successor", async () => {
     const { frames, state, handed, asked } = harness();
     state.takesCardsBack = true;
-    frames.sendCard("s1", "p".repeat(131_056), "aside", frameOf(1), notingClaim().claim);
+    frames.sendCard(
+      "s1",
+      "p".repeat(131_056),
+      "aside",
+      frameOf(1),
+      notingClaim().claim,
+      undefined,
+      true
+    );
     frames.sendCard(
       "s1",
       "x".repeat(4_096),
@@ -2506,7 +2651,15 @@ describe("the room that Envoy cards take in a context", () => {
   test("a replacement relay cannot send the old relay's deferred event into the same session", async () => {
     const { frames, handed } = harness();
     const person = frameOf(1);
-    frames.sendCard("s1", "p".repeat(131_072), "card", person, notingClaim().claim);
+    frames.sendCard(
+      "s1",
+      "p".repeat(131_072),
+      "card",
+      person,
+      notingClaim().claim,
+      undefined,
+      true
+    );
     const { claim, became } = notingClaim();
     let relayOpen = true;
     frames.sendCard("s1", "pending event", "aside", githubOf(1), claim, undefined, false, {
@@ -2522,7 +2675,15 @@ describe("the room that Envoy cards take in a context", () => {
 
   test("a native take-over does not adopt a card the old relay never handed", () => {
     const { frames } = harness();
-    frames.sendCard("s1", "p".repeat(131_072), "card", frameOf(1), notingClaim().claim);
+    frames.sendCard(
+      "s1",
+      "p".repeat(131_072),
+      "card",
+      frameOf(1),
+      notingClaim().claim,
+      undefined,
+      true
+    );
     const identity = githubOf(1);
     const { claim, became } = notingClaim();
     let relayOpen = true;
@@ -2534,4 +2695,182 @@ describe("the room that Envoy cards take in a context", () => {
     expect(frames.adopt(identity, notingClaim().claim, "new")).toBeUndefined();
     expect(became).toEqual(["released"]);
   });
+
+  const receiveInertBurst = async () => {
+    const held = harness();
+    const { frames, state } = held;
+    state.onHand = (identity) => {
+      void frames.written({ card: identity });
+    };
+    const subject = "notifications.github.sample";
+    const host = createMailHarness({
+      sessionId: "s1",
+      unwritten: frames,
+      received: () => undefined,
+      controllerWord: async () => undefined,
+      prepareCard: async ({ rendered }) => ({ content: rendered.content, pictures: [] }),
+      picturesShown: () => undefined,
+    } as Partial<MailHarnessHost> as MailHarnessHost);
+    const cards = Array.from({ length: 100 }, (_, n) => {
+      const identity = githubOf(n);
+      const rendered = renderInbound(
+        JSON.stringify({
+          event_id: identity.eventId,
+          source_event_id: identity.eventId,
+          source: "github",
+          topic: subject,
+          payload: JSON.stringify("x".repeat(64_000)),
+        }),
+        "s1",
+        subject
+      );
+      const placed = host.show(
+        { identity, rendered, subject, lines: [], startsTurn: false },
+        async () => {}
+      );
+      void placed.effect.catch(() => undefined);
+      return { identity, placed };
+    });
+    await Promise.all(cards.map(({ placed }) => placed.admitted));
+    await settled();
+    return { ...held, cards };
+  };
+
+  test("one hundred inert native GitHub cards cannot add more than 131,072 bytes before a run starts", async () => {
+    const { frames, handed, written } = await receiveInertBurst();
+    expect(unwrittenBytes(handed, 0)).toBeLessThanOrEqual(131_072);
+    expect(handed.length).toBeGreaterThan(1);
+    expect(handed.length).toBeLessThan(100);
+    expect(bytesOf(handed[0]?.content)).toBeGreaterThan(64_000);
+    expect(bytesOf(handed[1]?.content)).toBeLessThanOrEqual(2_048);
+    expect(handed.every(({ deliverAs }) => deliverAs === "inert")).toBe(true);
+    expect(written).toHaveLength(handed.length);
+    frames.releaseOtherSessions("s2");
+  });
+
+  test("inert cards resume in order only after a run starts and the host settles again", async () => {
+    const { frames, state, handed, cards } = await receiveInertBurst();
+    const firstBatch = handed.length;
+    expect(firstBatch).toBeLessThan(cards.length);
+    frames.handBackWithdrawn();
+    expect(handed).toHaveLength(firstBatch);
+    for (let run = 0; handed.length < cards.length && run < 5; run++) {
+      const before = handed.length;
+      state.settled = false;
+      frames.runStarted("s1");
+      frames.handBackWithdrawn();
+      expect(handed).toHaveLength(before);
+      state.settled = true;
+      frames.handBackWithdrawn();
+      expect(handed.length).toBeGreaterThan(before);
+      expect(unwrittenBytes(handed, before)).toBeLessThanOrEqual(131_072);
+      await settled();
+    }
+    expect(handed.map(({ identity }) => identity.eventId)).toEqual(
+      cards.map(({ identity }) => identity.eventId)
+    );
+    await expect(Promise.all(cards.map(({ placed }) => placed.effect))).resolves.toEqual(
+      cards.map(() => SHOWN.effect)
+    );
+    expect(frames.waiting()).toBe(0);
+  });
+
+  test("a full inert budget leaves a person's inert words whole and can still start a normal event turn", async () => {
+    const { frames, handed } = await receiveInertBurst();
+    const before = handed.length;
+    const words = "p".repeat(95_000);
+    frames.sendCard(
+      "s1",
+      words,
+      "inert",
+      { ...frameOf(200), source: "human" },
+      notingClaim().claim
+    );
+    const event = eventCard(201, 64_000);
+    frames.sendCard("s1", event, "aside", githubOf(201), notingClaim().claim);
+    expect(handed.slice(before).map(({ content }) => content)).toEqual([words, event]);
+    frames.releaseOtherSessions("s2");
+  });
+
+  test("closing the session returns a budget-held inert card without a written outcome", async () => {
+    const { frames, handed, cards } = await receiveInertBurst();
+    const last = cards.at(-1);
+    if (last === undefined) throw new Error("expected the last replay card");
+    const before = handed.length;
+    expect(handed.some(({ identity }) => identity.eventId === last.identity.eventId)).toBe(false);
+    const recorded: string[] = [];
+    void last.placed.effect.then(
+      () => recorded.push("written"),
+      () => recorded.push("returned")
+    );
+    await settled();
+    expect(recorded).toEqual([]);
+    frames.releaseOtherSessions("s2");
+    await expect(last.placed.effect).rejects.toThrow("Oh My Pi gave the message back unwritten");
+    expect(recorded).toEqual(["returned"]);
+    frames.handBackWithdrawn();
+    expect(handed).toHaveLength(before);
+  });
+});
+
+describe("inert event receipts on the native transport", () => {
+  useNativeRows();
+
+  test(
+    "an inert event waits for the next completed run and a later waiting event is refused at shutdown",
+    inRow(async () => {
+      const { host, envoy } = await start("inert-event-receipts");
+      let sequence = 0;
+      const fill = async () => {
+        for (let n = 0; n < 80; n += 1) {
+          const label = `inert-receipt-${sequence++}-event`;
+          const id = `evt-${label}`;
+          const raw = sessionMail(label, {
+            source: "github",
+            source_session: undefined,
+            payload: JSON.stringify("x".repeat(64_000)),
+          });
+          let answered = false;
+          const result = envoy.library.give(label, raw, { mail: { handled_elsewhere: "yes" } });
+          void result.then(() => {
+            answered = true;
+          });
+          await until(
+            `the hand-over of ${id}`,
+            rowProbe(() =>
+              host.journal().rows.some((row) => {
+                if (row.type !== "custom") return false;
+                const text = JSON.stringify(row);
+                return text.includes('"kind":"hand-over"') && text.includes(JSON.stringify(id));
+              })
+            )
+          );
+          await settled();
+          if (host.shown(id).length === 0) {
+            expect(answered).toBe(false);
+            return { id, result };
+          }
+          expect(await result).toBe("handled");
+        }
+        throw new Error("the inert event budget never held a frame");
+      };
+
+      const first = await fill();
+      await host.beat();
+      expect(host.shown(first.id)).toHaveLength(0);
+      await host.startTurn();
+      await host.beat();
+      expect(host.shown(first.id)).toHaveLength(0);
+      await host.endTurn();
+      await host.beat();
+      expect(await first.result).toBe("handled");
+      expect(host.shown(first.id)).toHaveLength(1);
+      expect(host.shown(first.id)[0]?.options).toMatchObject({ triggerTurn: false });
+
+      const waiting = await fill();
+      await host.shutDown();
+      expect(await waiting.result).toBe("not-now");
+      expect(host.shown(waiting.id)).toHaveLength(0);
+    })
+  );
 });

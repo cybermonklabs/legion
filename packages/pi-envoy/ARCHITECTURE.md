@@ -412,17 +412,23 @@ claude-envoy is the same design for Claude Code.
   The exceptions are a startup-phase card (`src/card-wake.ts`) and an inert card, a steer handed only to a settled host (`src/unwritten-frames.ts`).
 
 - A card's text reaches Oh My Pi in a bounded size (`src/card-room.ts`).
-  A card of more than 65,536 bytes that no person wrote goes as a stub of at most 2,048 bytes:
-  a short record with the event's ID and topic, the card's first lines, and a note that gives its size and the file under the temporary directory's `envoy-cards` that holds it whole.
-  A person's card goes whole at any size.
+  A person's message never waits and is never cut, at any size.
+  An agent's message never waits: up to 65,536 bytes it arrives whole, and above that it arrives at once as a stub with the sender, the event's ID, its first lines, its size, a note that it is not the whole message, and the file that holds it whole.
+  The stub is a record of at most 2,048 bytes, and the file is under the temporary directory's `envoy-cards`.
+  The plugin removes event cards' files before an agent's message's file, so that file outlives the card:
+  it keeps every file for a day, then trims event files toward 512 files and 64 MiB a session, and removes a message's file only with its session, after seven days without a card.
+  A session holds at most 2,048 files or 256 MiB; past that the stub says that the store is full, and names the event.
   Oh My Pi queues the asides that it gets during a run or a compaction and adds all of them to its next request,
   so the plugin limits the card text that it has handed and Oh My Pi has not written:
   `src/unwritten-frames.ts` for the session, and `src/subagent-inbox.ts` for each task subagent.
-  An event card, from GitHub, a program or a Dispatch repair, goes whole while that total stays within 65,536 bytes, as a stub while it stays within 131,072 bytes, and otherwise waits in the plugin, in order, until Oh My Pi writes the cards before it.
-  A person's card and an agent's message never wait, and they count toward the total.
+  An event card, from GitHub, a program or a Dispatch event that an agent caused, goes whole while that total stays within 65,536 bytes, as a stub while it stays within 131,072 bytes, and otherwise waits in the plugin, in order, until Oh My Pi writes the cards before it.
+  An inert event card counts toward its own total, of the text handed since the agent's last run began, since Oh My Pi writes it at once and adds it to the next request; past the same limits it is cut or waits for the next run.
+  A person's message and an agent's message count toward the total.
   A notice keeps its own rule, a settled host, and the total leaves it out, but a notice of more than 65,536 bytes also goes as a stub.
   The total counts text only; a picture goes as it is.
   A stub keeps the identity and the tag of its card, so the records take its line as the card's line.
+  A card that waits, and a stub, gets its `done` only once Oh My Pi has written its line, as every card does.
+  A task subagent that ends while event cards wait for room gives them up, as it gives up the cards that it has not saved.
 
 - A start, and a `/resume` of another conversation, wakes the agent once for all the messages that it has not read (`CardWake.resumed`).
   A message counts as handled from the moment that its line is saved, and Oh My Pi writes the cards that still wait as it stops, so nothing else would bring them to the agent.

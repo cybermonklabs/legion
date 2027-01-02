@@ -1,10 +1,12 @@
-import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { expect, jest, test } from "bun:test";
+import { mkdtempSync, rmSync, truncateSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HandledIdentity } from "@legion/envoy-client/host/identity";
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
 import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
+import { decode } from "@toon-format/toon";
 import { onPassClock, settle } from "../test/extension-harness";
 import { saveWholeCard } from "./card-room";
 import { ChildRefusedError, childRefusalOf } from "./ended-subagent-mail";
@@ -35,7 +37,7 @@ function fixture(
   const handed: HandledIdentity[] = [];
   const notices: string[] = [];
   const logs: string[] = [];
-  const queued: (() => void)[] = [];
+  const queued: ((announce: boolean) => void)[] = [];
   let inbox: SubagentInbox;
   const context = {
     cwd: "/tmp",
@@ -60,12 +62,12 @@ function fixture(
       sent.push(words);
       handed.push(details.subagentIdentity);
       const message = { customType: "envoy-message", content, details };
-      const show = () => {
+      const show = (announce: boolean) => {
         entries.push({ type: "custom_message", ...message });
-        inbox.written(message);
+        if (announce) inbox.written(message);
       };
       if (host.queues === true) queued.push(show);
-      else show();
+      else show(true);
       return host.sends === undefined ? Promise.resolve() : host.sends();
     },
     notice: (text) => notices.push(text),
@@ -73,13 +75,14 @@ function fixture(
   });
   return {
     inbox,
+    context,
     entries,
     sent,
     handed,
     notices,
     logs,
-    showQueued: (count = queued.length) => {
-      for (const show of queued.splice(0, count)) show();
+    showQueued: (count = queued.length, { announce = true } = {}) => {
+      for (const show of queued.splice(0, count)) show(announce);
     },
     says: (stopReason: string) => {
       const message = { role: "assistant", stopReason };
@@ -183,6 +186,103 @@ test("each event card is handed in order once as the child saves its backlog", a
   }
 });
 
+test("an event delivery stays pending while it waits for child inbox room", async () => {
+  const child = fixture(async () => undefined, { queues: true });
+  const blocker = { ...identity, source: "human" };
+  const occupying = child.inbox.deliver(blocker, "p".repeat(131_072));
+  const waiting = child.inbox.deliver(event(0), "waiting event");
+  const deliveries = Promise.allSettled([occupying, waiting]);
+  try {
+    await settle();
+    expect(child.handed).toEqual([blocker]);
+    expect(await Promise.race([waiting, "pending"])).toBe("pending");
+    child.showQueued(1);
+    await settle();
+    expect(child.handed).toEqual([blocker, event(0)]);
+    expect(await Promise.race([waiting, "pending"])).toBe("pending");
+    child.showQueued(1);
+    expect(await waiting).toBeUndefined();
+  } finally {
+    await child.inbox.close();
+    await deliveries;
+  }
+});
+
+test("a waiting event finds a new child journal line without a message_end notification", () =>
+  onPassClock(async (clock) => {
+    const idleTimers = jest.getTimerCount();
+    const confirmed = Promise.withResolvers<void>();
+    let saves = 0;
+    const child = fixture(
+      () => {
+        saves += 1;
+        return confirmed.promise;
+      },
+      { queues: true }
+    );
+    const blocker = { ...identity, source: "human" };
+    child.entries.push({
+      type: "custom_message",
+      customType: "envoy-message",
+      content: "an earlier copy of the card",
+      details: { subagentIdentity: blocker },
+    });
+    const occupying = child.inbox.deliver(blocker, "p".repeat(131_072));
+    const waiting = child.inbox.deliver(event(0), "waiting event");
+    const deliveries = Promise.allSettled([occupying, waiting]);
+    try {
+      await clock.steps(750, 250);
+      expect(child.handed).toEqual([blocker]);
+      expect(saves).toBe(0);
+      expect(jest.getTimerCount()).toBe(idleTimers + 1);
+
+      child.showQueued(1, { announce: false });
+      expect(child.entries).toHaveLength(2);
+      await clock.steps(750, 250);
+      expect(saves).toBe(1);
+      expect(child.handed).toEqual([blocker]);
+      expect(await Promise.race([occupying, "pending"])).toBe("pending");
+
+      confirmed.resolve();
+      await settle();
+      expect(child.handed).toEqual([blocker, event(0)]);
+      expect(jest.getTimerCount()).toBe(idleTimers);
+      child.showQueued();
+      await expect(deliveries).resolves.toEqual([
+        { status: "fulfilled", value: undefined },
+        { status: "fulfilled", value: undefined },
+      ]);
+    } finally {
+      confirmed.resolve();
+      await child.inbox.close();
+      await deliveries;
+    }
+  }));
+
+test("child shutdown rejects deliveries of events waiting for inbox room", () =>
+  onPassClock(async () => {
+    const idleTimers = jest.getTimerCount();
+    const child = fixture(async () => undefined, { queues: true });
+    const blocker = { ...identity, source: "human" };
+    const occupying = Promise.allSettled([child.inbox.deliver(blocker, "p".repeat(131_072))]);
+    const waiting = Promise.allSettled([
+      child.inbox.deliver(event(0), "first waiting event"),
+      child.inbox.deliver(event(1), "second waiting event"),
+    ]);
+    try {
+      await settle();
+      expect(child.handed).toEqual([blocker]);
+      expect(await Promise.race([waiting, "pending"])).toBe("pending");
+      expect(jest.getTimerCount()).toBe(idleTimers + 1);
+    } finally {
+      await child.inbox.close();
+      await occupying;
+    }
+    expect((await waiting).map(({ status }) => status)).toEqual(["rejected", "rejected"]);
+    expect(child.handed).toEqual([blocker]);
+    expect(jest.getTimerCount()).toBe(idleTimers);
+  }));
+
 test("agent mail and a direct reply bypass an event burst and use the child's remaining room", async () => {
   const child = fixture(async () => undefined, { queues: true });
   const burst = deliverBurst(child.inbox);
@@ -214,7 +314,7 @@ test("large cards from people go whole while event cards wait for room", async (
   const child = fixture(async () => undefined, { queues: true });
   const burst = deliverBurst(child.inbox);
   await settle();
-  const people: HandledIdentity[] = ["dispatch", "human", "slack", "whatsapp", "ghostwispr"].map(
+  const people: HandledIdentity[] = ["human", "slack", "whatsapp", "ghostwispr"].map(
     (source, index) => ({ ...event(100 + index), source })
   );
   people.push({
@@ -240,16 +340,58 @@ test("large cards from people go whole while event cards wait for room", async (
   }
 });
 
+test("a person's Dispatch card goes whole while an agent's Dispatch event waits and gets a stub", async () => {
+  const child = fixture(async () => undefined, { queues: true });
+  const blocker = { ...identity, source: "human" };
+  const agent = { ...event(0), source: "dispatch" };
+  const person = { ...event(1), source: "dispatch" };
+  const topic = "notifications.dispatch.record.CARDS";
+  const humanCard = "person's card\n".padEnd(65_537, "p");
+  const deliveries = Promise.allSettled([
+    child.inbox.deliver(blocker, "b".repeat(131_072)),
+    child.inbox.deliver(agent, "agent's event\n".padEnd(60_000, "a"), undefined, topic, false),
+    child.inbox.deliver(person, humanCard, undefined, topic, true),
+  ]);
+  try {
+    await settle();
+    expect(child.handed).toEqual([blocker, person]);
+    expect(child.sent[1]).toBe(humanCard);
+    child.showQueued(1);
+    await settle();
+    expect(child.handed).toEqual([blocker, person, agent]);
+    const stub = child.sent[2] ?? "";
+    expect(Buffer.byteLength(stub)).toBeLessThanOrEqual(2_048);
+    expect(decode(stub)).toMatchObject({ envoy: { id: "event-0", topic } });
+    child.showQueued();
+    expect((await deliveries).map(({ status }) => status)).toEqual([
+      "fulfilled",
+      "fulfilled",
+      "fulfilled",
+    ]);
+  } finally {
+    await child.inbox.close();
+    await deliveries;
+  }
+});
+
 test("a lone oversized event has a stub, its original identity, and a complete saved card", async () => {
   const root = mkdtempSync(join(tmpdir(), "subagent-card-"));
   let saved = "";
-  const child = fixture(async () => undefined, {
-    queues: true,
-    keepWhole: (identity, text) => {
-      saved = saveWholeCard(root, identity.sessionId, identity.eventId ?? "event", text);
-      return saved;
+  const saveStarted = Promise.withResolvers<void>();
+  const confirmed = Promise.withResolvers<void>();
+  const child = fixture(
+    () => {
+      saveStarted.resolve();
+      return confirmed.promise;
     },
-  });
+    {
+      queues: true,
+      keepWhole: (identity, text) => {
+        saved = saveWholeCard(root, identity.sessionId, identity.eventId ?? "event", text);
+        return saved;
+      },
+    }
+  );
   const key = { ...event(0), sourceEventId: "upstream-check", publicationDigest: "check-1" };
   const original = "Check report ✅\n".padEnd(65_537, "x");
   const delivery = Promise.allSettled([
@@ -265,15 +407,20 @@ test("a lone oversized event has a stub, its original identity, and a complete s
     expect(await Bun.file(saved).text()).toBe(original);
     expect(await Promise.race([delivery, "pending"])).toBe("pending");
     child.showQueued();
+    await saveStarted.promise;
+    await settle();
+    expect(await Promise.race([delivery, "pending"])).toBe("pending");
+    confirmed.resolve();
     expect(await delivery).toEqual([{ status: "fulfilled", value: undefined }]);
   } finally {
+    confirmed.resolve();
     await child.inbox.close();
     await delivery;
     rmSync(root, { recursive: true });
   }
 });
 
-test("a large notice is handed to a busy child as a stub", () => {
+test("a large notice is handed to a busy child as a decodable TOON stub", () => {
   const sent: Parameters<PiApi["sendMessage"]>[] = [];
   const sendMessage: PiApi["sendMessage"] = (...args) => {
     sent.push(args);
@@ -284,8 +431,55 @@ test("a large notice is handed to a busy child as a stub", () => {
   const [message, options] = sent[0] ?? [];
   const words = message !== undefined && "content" in message ? String(message.content) : "";
   expect(Buffer.byteLength(words)).toBeLessThanOrEqual(2_048);
-  expect(words).toContain("[envoy: card cut");
+  expect(words).toStartWith("envoy:\n");
+  expect(decode(words)).toMatchObject({
+    envoy: {
+      id: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      topic: "envoy notice",
+      note: expect.stringContaining("[envoy: card cut"),
+    },
+  });
   expect(options).toEqual({ deliverAs: "aside", triggerTurn: false });
+});
+
+test("an oversized child notice names the full Envoy card store in its stub", () => {
+  const root = mkdtempSync(join(tmpdir(), "subagent-full-card-store-"));
+  const restore = captureEnvironment(["TMPDIR"]);
+  try {
+    process.env.TMPDIR = root;
+    expect(tmpdir()).toBe(root);
+    const { context } = fixture();
+    const stored = saveWholeCard(
+      join(root, "envoy-cards"),
+      context.sessionManager.getSessionId(),
+      "existing",
+      "a fresh card"
+    );
+    truncateSync(stored, 256 * 1024 * 1024);
+    const sent: string[] = [];
+    showSubagentNotice(
+      {
+        sendMessage(message) {
+          if ("content" in message && typeof message.content === "string") {
+            sent.push(message.content);
+          }
+        },
+      },
+      context,
+      "Large Envoy notice\n".padEnd(65_537, "n")
+    );
+    expect(sent).toHaveLength(1);
+    expect(decode(sent[0] ?? "")).toMatchObject({
+      envoy: {
+        note: expect.stringMatching(
+          /the whole card of event [0-9a-f-]{36} was not saved because the Envoy card store of this session is full/
+        ),
+      },
+    });
+  } finally {
+    restore();
+    rmSync(root, { recursive: true });
+  }
 });
 
 for (const failure of ["refused", "hung"] as const) {

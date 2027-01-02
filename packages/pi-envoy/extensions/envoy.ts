@@ -476,7 +476,12 @@ import {
   withoutFollowed,
 } from "../src/borrowed-follows";
 import { CARD_DELIVERED_ENTRY, CardAges, readCardTimesAhead } from "../src/card-age";
-import { STUB_BYTES, saveWholeCard } from "../src/card-room";
+import {
+  CardStoreFullError,
+  isEventCardIdentity,
+  STUB_BYTES,
+  saveWholeCard,
+} from "../src/card-room";
 import {
   CardWake,
   cardWakeRecord,
@@ -2576,12 +2581,15 @@ function keepWholeCard(
       join(tmpdir(), "envoy-cards"),
       sessionID,
       identity.eventId ?? createHash("sha256").update(text).digest("hex"),
-      text
+      text,
+      undefined,
+      isEventCardIdentity(identity) ? "event" : "message"
     );
     return Buffer.byteLength(JSON.stringify(file)) <= STUB_BYTES / 2
       ? file
       : `envoy-cards/${basename(dirname(file))}/${basename(file)} under the system temporary directory`;
   } catch (error) {
+    if (error instanceof CardStoreFullError) throw error;
     logger.warn("envoy: a cut card could not be saved whole", {
       sessionID,
       eventID: identity.eventId,
@@ -2836,10 +2844,10 @@ function installUnwrittenFrames(
       if (asked?.taken.includes(tag) === true) return "taken";
       return asked?.withdrawn.some((queued) => queued.tag === tag) === true ? "given-back" : "gone";
     },
-    linesUnder: (tag) =>
-      (vars.activeSessionContext?.sessionManager.getEntries() ?? []).filter(
-        (entry) => storedTag(entry) === tag
-      ),
+    linesUnder: (tag) => {
+      const entries = vars.activeSessionContext?.sessionManager.getEntries() ?? [];
+      return tag === undefined ? entries : entries.filter((entry) => storedTag(entry) === tag);
+    },
     tellStopped: ({ identity, delivery, sessionID: stopped, isCard }, withdrawn) =>
       tellStoppedTurn({
         postDispatchReply,
@@ -5557,6 +5565,7 @@ function installDelivery(
         isUserTurnCandidate(rendered),
         {
           topic: envelope?.topic ?? publicForm(relayed.subject),
+          byPerson: rendered.dispatchActor?.kind === "user",
           turn: held === undefined || !takesCardsBack(vars) ? undefined : handedTurn(held, "card"),
           isCurrent: () => relayOpen(owner),
         }
@@ -12024,7 +12033,8 @@ function installSubagentRelays(
           identity,
           rendered.content,
           direct && { mayBeRepeat: direct.mayBeRepeat === true },
-          frame.subject
+          frame.subject,
+          rendered.dispatchActor?.kind === "user"
         );
         if (rendered.envelope !== undefined && !vars.shuttingDown) noteInbox(rendered.envelope);
       } catch (error) {
@@ -12910,6 +12920,7 @@ function installRunHooks(
 
   pi.on("agent_start", async (_event, context) => {
     const session = eventSessionID(context);
+    if (session === vars.sessionID) unwritten.runStarted(session);
     const turn = vars.agentStreamTurn;
     if (
       !vars.shuttingDown &&

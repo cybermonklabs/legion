@@ -3,9 +3,11 @@ import {
   lstatSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   renameSync,
   rmdirSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -19,6 +21,14 @@ export const WHOLE_CARDS_BYTES = 65_536;
 export const UNWRITTEN_CARDS_MAX_BYTES = 131_072;
 export const KEPT_CARDS_PER_SESSION = 512;
 const KEEP_BYTES_PER_SESSION = 64 * 1024 * 1024;
+const MOST_CARDS_PER_SESSION = 2_048;
+const MOST_CARD_BYTES_PER_SESSION = 256 * 1024 * 1024;
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const COPY_ENDINGS = {
+  event: new RegExp(`^~${UUID}\\.txt$`),
+  message: new RegExp(`^~${UUID}\\.message\\.txt$`),
+} as const;
+const MESSAGE_ENDING = ".message.txt";
 const DAY_MS = 24 * 60 * 60_000;
 const SESSION_AGE_MS = 7 * DAY_MS;
 const SWEEP_PERIOD_MS = 60 * 60_000;
@@ -29,6 +39,7 @@ export type CardContent = string | readonly ContentBlock[];
 export interface CardReference {
   readonly eventId?: string | undefined;
   readonly topic?: string | undefined;
+  readonly sender?: string | undefined;
 }
 
 export type CardForm =
@@ -42,18 +53,28 @@ const TOO_LARGE: CardForm = {
 };
 const BURST: CardForm = { kind: "stub", reason: "many Envoy cards arrived at once" };
 
-const EVENT_SOURCES: readonly string[] = ["github", "program", "dispatch-repair"];
-const PERSON_SOURCES: readonly string[] = ["dispatch", "human", "slack", "whatsapp", "ghostwispr"];
+export class CardStoreFullError extends Error {
+  override readonly name = "CardStoreFullError";
 
-export function isPersonCardIdentity(identity: HandledIdentity): boolean {
-  return identity.person !== undefined || PERSON_SOURCES.includes(identity.source);
+  constructor(readonly eventId: string) {
+    super(
+      `the Envoy card store of this session is full, so the whole card of event ${eventId} was not saved`
+    );
+  }
 }
 
-export function isEventCardIdentity(identity: HandledIdentity): boolean {
+const EVENT_SOURCES: readonly string[] = ["github", "program", "dispatch-repair", "dispatch"];
+const PERSON_SOURCES: readonly string[] = ["human", "slack", "whatsapp", "ghostwispr"];
+
+export function isPersonCardIdentity(identity: HandledIdentity, byPerson = false): boolean {
+  return identity.person !== undefined || byPerson || PERSON_SOURCES.includes(identity.source);
+}
+
+export function isEventCardIdentity(identity: HandledIdentity, byPerson = false): boolean {
   return (
+    !isPersonCardIdentity(identity, byPerson) &&
     identity.sessionMail !== true &&
-    EVENT_SOURCES.includes(identity.source) &&
-    !isPersonCardIdentity(identity)
+    EVENT_SOURCES.includes(identity.source)
   );
 }
 
@@ -90,12 +111,12 @@ function cutAtLine(text: string, max: number): string {
 
 const REPEAT_ENDINGS = REPEAT_LINES.map((line) => `\n${line}`);
 
-function referenceField(input: string | undefined): string {
+function referenceField(input: string | undefined, max = 192): string {
   if (!input) return "unknown";
-  const max = 192;
   if (Buffer.byteLength(escapeString(input.slice(0, max + 1))) <= max) return input;
   let bytes = max - 3;
   for (;;) {
+    if (bytes <= 0) return "…";
     const value = `${cutAtLine(input, bytes).trimEnd()}…`;
     const excess = Buffer.byteLength(escapeString(value)) - max;
     if (excess <= 0) return value;
@@ -109,14 +130,27 @@ function referencedStub(
   footer: (shown: number) => string,
   limit: number
 ): string {
-  const id = referenceField(reference.eventId);
-  const topic = referenceField(reference.topic);
-  const render = (preview: string): string =>
-    encode({ envoy: { id, topic, preview, note: footer(Buffer.byteLength(preview)) } });
-  let bytes = limit - Buffer.byteLength(render(""));
+  const render = (max: number, preview: string): string =>
+    encode({
+      envoy: {
+        id: referenceField(reference.eventId, max),
+        topic: referenceField(reference.topic, max),
+        ...(reference.sender ? { from: referenceField(reference.sender, max) } : {}),
+        preview,
+        note: footer(Buffer.byteLength(preview)),
+      },
+    });
+  let low = 0;
+  let high = limit;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (Buffer.byteLength(render(middle, "")) <= limit) low = middle;
+    else high = middle - 1;
+  }
+  let bytes = limit - Buffer.byteLength(render(low, ""));
   for (;;) {
     const preview = cutAtLine(body, bytes).trimEnd();
-    const stub = render(preview);
+    const stub = render(low, preview);
     const excess = Buffer.byteLength(stub) - limit;
     if (excess <= 0 || bytes <= 0) return stub;
     bytes -= excess;
@@ -149,14 +183,23 @@ export function fitCard(
     typeof content === "string"
       ? content
       : content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
-  const where = keepWhole(text);
+  let where: string | undefined;
+  let full: CardStoreFullError | undefined;
+  try {
+    where = keepWhole(text);
+  } catch (error) {
+    if (!(error instanceof CardStoreFullError)) throw error;
+    full = error;
+  }
   const saved =
-    where === undefined
-      ? "the whole card could not be saved"
-      : Buffer.byteLength(where) > STUB_BYTES / 2 ||
-          Buffer.byteLength(escapeString(where)) > STUB_BYTES / 2
-        ? "the whole card was saved, but its path is too long to show"
-        : `the whole card is in ${where}`;
+    full !== undefined
+      ? `the whole card of event ${referenceField(full.eventId)} was not saved because the Envoy card store of this session is full`
+      : where === undefined
+        ? "the whole card could not be saved"
+        : Buffer.byteLength(where) > STUB_BYTES / 2 ||
+            Buffer.byteLength(escapeString(where)) > STUB_BYTES / 2
+          ? "the whole card was saved, but its path is too long to show"
+          : `the whole card is in ${where}`;
   const footer = (shown: number): string =>
     `[envoy: card cut to ${shown} of ${whole} bytes because ${form.reason}; ${saved}]`;
   let left = STUB_BYTES - Buffer.byteLength(footer(whole));
@@ -220,12 +263,16 @@ function ensurePrivateDirectory(directory: string): void {
   }
 }
 
-function storedCards(directory: string): { path: string; at: number; bytes: number }[] {
+function storedCards(
+  directory: string
+): { name: string; path: string; at: number; bytes: number }[] {
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
     if (!entry.isFile() || !entry.name.endsWith(".txt")) return [];
     const path = join(directory, entry.name);
     const info = lstatSync(path, { throwIfNoEntry: false });
-    return info?.isFile() === true ? [{ path, at: info.mtimeMs, bytes: info.size }] : [];
+    return info?.isFile() === true
+      ? [{ name: entry.name, path, at: info.mtimeMs, bytes: info.size }]
+      : [];
   });
 }
 
@@ -270,14 +317,51 @@ export function saveWholeCard(
   sessionID: string,
   eventID: string,
   text: string,
-  keep = KEPT_CARDS_PER_SESSION
+  keep = KEPT_CARDS_PER_SESSION,
+  kind: "event" | "message" = "event"
 ): string {
   ensurePrivateDirectory(root);
   const directory = join(root, fileName(sessionID));
   ensurePrivateDirectory(directory);
   const now = Date.now();
+  const words = Buffer.from(text);
+  const name = fileName(eventID);
+  const cards = storedCards(directory);
+  const copy = cards.find(
+    (card) =>
+      card.bytes === words.length &&
+      card.name.startsWith(name) &&
+      COPY_ENDINGS[kind].test(card.name.slice(name.length)) &&
+      readFileSync(card.path).equals(words)
+  );
+  if (copy !== undefined) {
+    utimesSync(copy.path, new Date(now), new Date(now));
+    removeExpiredSessions(root, directory, now);
+    return copy.path;
+  }
+  let bytes = cards.reduce((total, card) => total + card.bytes, 0);
+  let count = cards.length;
+  if (count >= keep || bytes + words.length > KEEP_BYTES_PER_SESSION) {
+    cards.sort((a, b) => a.at - b.at || a.path.localeCompare(b.path));
+    for (const card of cards) {
+      if (
+        card.at >= now - DAY_MS ||
+        (count < keep && bytes + words.length <= KEEP_BYTES_PER_SESSION)
+      ) {
+        break;
+      }
+      if (card.name.endsWith(MESSAGE_ENDING)) continue;
+      rmSync(card.path, { force: true });
+      bytes -= card.bytes;
+      count -= 1;
+    }
+  }
+  removeExpiredSessions(root, directory, now);
+  if (count >= MOST_CARDS_PER_SESSION || bytes + words.length > MOST_CARD_BYTES_PER_SESSION) {
+    throw new CardStoreFullError(eventID);
+  }
   const write = randomUUID();
-  const file = join(directory, `${fileName(eventID)}~${write}.txt`);
+  const file = join(directory, `${name}~${write}${kind === "message" ? MESSAGE_ENDING : ".txt"}`);
   const pending = join(directory, `.incoming-${write}`);
   try {
     try {
@@ -297,18 +381,5 @@ export function saveWholeCard(
   } finally {
     rmSync(pending, { force: true });
   }
-  const cards = storedCards(directory);
-  let bytes = cards.reduce((total, card) => total + card.bytes, 0);
-  let count = cards.length;
-  if (count > keep || bytes > KEEP_BYTES_PER_SESSION) {
-    cards.sort((a, b) => a.at - b.at || a.path.localeCompare(b.path));
-    for (const card of cards) {
-      if (card.at >= now - DAY_MS || (count <= keep && bytes <= KEEP_BYTES_PER_SESSION)) break;
-      rmSync(card.path, { force: true });
-      bytes -= card.bytes;
-      count -= 1;
-    }
-  }
-  removeExpiredSessions(root, directory, now);
   return file;
 }

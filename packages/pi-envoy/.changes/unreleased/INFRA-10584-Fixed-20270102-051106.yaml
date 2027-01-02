@@ -1,12 +1,15 @@
 kind: Fixed
 body: |-
   A burst of Envoy event cards, such as GitHub check settlements during a compaction, no longer
-  goes to Oh My Pi all at once. Event cards go whole while the card text Oh My Pi has not written
-  stays within 65,536 bytes, as stubs up to 131,072 bytes, and then wait in the plugin, in order,
-  until Oh My Pi writes earlier cards. This holds for the session and for each task subagent. A
-  card larger than 65,536 bytes that no person wrote goes as a stub of at most 2,048 bytes that
-  names the event, its topic, its size and a file with the whole card. A person's card and an
-  agent's message never wait, and a person's card is never cut. The limit counts text only.
+  goes to Oh My Pi all at once. An event card, from GitHub, a program or a Dispatch event that an
+  agent caused, goes whole while the card text Oh My Pi has not written stays within 65,536
+  bytes, as a stub up to 131,072 bytes, and then waits in the plugin, in order, until Oh My Pi
+  writes earlier cards. This holds for the session and for each task subagent, and for cards
+  that start no turn. A person's message never waits and is never cut, at any size. An agent's
+  message never waits: up to 65,536 bytes it arrives whole, and above that it arrives at once as
+  a stub with the sender, the event's ID, its first lines, its size, a note that it is not the
+  whole message, and the file that holds it whole. The plugin removes event cards' files before
+  an agent's message's file. The limit counts text only.
 time: 2027-01-02T05:11:06Z
 custom:
   Issue: INFRA-10584

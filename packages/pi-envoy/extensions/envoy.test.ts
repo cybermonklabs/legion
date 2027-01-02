@@ -26216,6 +26216,88 @@ describe("envoy OMP extension", () => {
     }
   });
 
+  test("an ending subagent's waiting and handed unsaved cards are answered done and logged", async () => {
+    const fixture = transcriptFixture();
+    recordingRegistrations();
+    const gaveUp = "envoy: a topic event could not be written to its subagent";
+    const warnings: string[] = [];
+    rowLogSink(({ level, message }) => {
+      if (level === "warn" && message === gaveUp) warnings.push(message);
+    });
+    const host = await subagentProcess(
+      "subagent-shutdown-waiting",
+      "ses_parent",
+      fixture.transcript
+    );
+    const cards: { content: string; details: Readonly<Record<string, unknown>> }[] = [];
+    const child = await host.boot(
+      "ses_child",
+      fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl"),
+      (content, details) => {
+        if (details?.subagentIdentity !== undefined) cards.push({ content, details });
+      }
+    );
+    const endChild = rowSessionShutdown(child, child.context);
+    const endParent = rowSessionShutdown(host.parent, host.parent.context);
+    try {
+      const topic = "notifications.team.child";
+      const subscribe = child.tools.find(({ name }) => name === "envoy_subscribe");
+      expect(
+        (await subscribe?.execute("", { topics: [topic] }, undefined, undefined, child.context))
+          ?.isError
+      ).toBeFalsy();
+      const relay = natsState.controls.get(topic);
+      if (relay === undefined) throw new Error("the child topic was not registered");
+      const post = (source: string, label: string, content = label): string => {
+        const inbox = `_INBOX.subagent-shutdown.${label}`;
+        relay.push(
+          JSON.stringify({
+            event_id: label,
+            source,
+            topic,
+            issued_at: 1,
+            payload_summary: label,
+            payload: content,
+          }),
+          inbox
+        );
+        return inbox;
+      };
+      const answers = (inbox: string) =>
+        natsState.published
+          .filter(({ subject }) => subject === inbox)
+          .map(({ data }) => new TextDecoder().decode(data))
+          .filter((answer) => answer === "done" || answer.startsWith("nak"));
+      const handed = post("human", "room-filler", "room-filler\n".padEnd(131_072, "p"));
+      const occupying = await until("the room-filling card is handed over", () => cards[0]);
+      expect(Buffer.byteLength(occupying.content)).toBeGreaterThanOrEqual(131_072);
+      const waiting = post("github", "waiting-card");
+      const priority = post("human", "priority-card");
+      const control = await until("the card after the waiting event is handed over", () =>
+        cards.find(({ content }) => content.includes("priority-card"))
+      );
+      expect(cards.some(({ content }) => content.includes("waiting-card"))).toBe(false);
+      const message = { role: "custom", customType: "envoy-message", ...control };
+      await child.handlers.get("message_end")?.({ message }, child.context);
+      expect(await until("the written priority card is answered", () => answers(priority)[0])).toBe(
+        "done"
+      );
+      const unsaved = [waiting, handed];
+      expect(unsaved.map(answers)).toEqual([[], []]);
+      expect(warnings).toEqual([]);
+      await endChild();
+      await until("both unsaved cards are answered", () =>
+        unsaved.every((inbox) => answers(inbox).length > 0)
+      );
+      expect(unsaved.map(answers)).toEqual([["done"], ["done"]]);
+      expect(warnings).toHaveLength(2);
+    } finally {
+      await endChild();
+      await endParent();
+      fixture.remove();
+    }
+  });
+
   async function topicReaders(label: string) {
     const topic = "notifications.team.saving";
     const words = "a post that a subagent saves";

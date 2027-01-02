@@ -1,14 +1,19 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { legacyDispatchIssueSubject } from "@legion/contracts";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import type { logger } from "@oh-my-pi/pi-utils";
 import { decode } from "@toon-format/toon";
+import { KEPT_CARDS_PER_SESSION } from "../src/card-room";
 import { REPLAY_DELIVERED_ENTRY } from "../src/missed-messages";
 import { AGENT, bootConsumer, peer, SESSION } from "../test/consumer-delivery-session";
 import {
   ledgerSeam,
   onPassClock,
+  type PassClock,
   rowLogSink,
   rowProbe,
   sessionContext,
@@ -259,6 +264,254 @@ describe("consumer delivery", () => {
       });
     })
   );
+
+  describe("relay receipts during a card burst", () => {
+    const endOfStub = "the last line of the oversized GitHub event";
+
+    const burst = async (label: string, clock: PassClock) => {
+      const stubId = `evt-${label}-stub`;
+      let savedAtHandoff: string | undefined;
+      const session = await bootConsumer(label, {
+        clock,
+        turn: "streaming",
+        refuseCard: (message) => {
+          if (message.details?.event_id !== stubId) return false;
+          const { envoy } = decode(message.content) as { envoy: { note?: string } };
+          const path = /the whole card is in (.+)\]$/.exec(envoy.note ?? "")?.[1];
+          if (path !== undefined) savedAtHandoff = readFileSync(path, "utf8");
+          return false;
+        },
+      });
+      const cards = [
+        { name: "stub", source: "github", body: `${"a".repeat(70_000)}\n${endOfStub}` },
+        { name: "mail-a", source: "agent", body: "b".repeat(65_000) },
+        { name: "mail-b", source: "agent", body: "c".repeat(65_000) },
+        { name: "waiting-a", source: "github", body: "d".repeat(8_000) },
+        { name: "waiting-b", source: "github", body: "e".repeat(8_000) },
+        { name: "barrier", source: "agent", body: "last frame in the burst" },
+      ].map(({ name, source, body }, n) => {
+        const key = `${label}-${name}`;
+        const inbox = session.relay(
+          n + 1,
+          JSON.stringify({
+            ...JSON.parse(peer(key)),
+            source,
+            ...(source === "github" && { source_session: undefined }),
+            payload: JSON.stringify(body),
+          })
+        );
+        return { id: `evt-${key}`, inbox };
+      });
+      const [stub, mailA, mailB, firstWaiting, secondWaiting, barrier] = cards;
+      if (!stub || !mailA || !mailB || !firstWaiting || !secondWaiting || !barrier) {
+        throw new Error("the receipt fixture requires six frames");
+      }
+      await clock.hold("the last frame has passed the budget-held cards", () =>
+        session.events.includes(`handed ${barrier.id}`)
+      );
+      expect(session.cards(stub.id)).toHaveLength(1);
+      expect(Buffer.byteLength(session.cards(stub.id)[0]?.content ?? "")).toBeLessThanOrEqual(
+        2_048
+      );
+      for (const mail of [mailA, mailB]) {
+        expect(Buffer.byteLength(session.cards(mail.id)[0]?.content ?? "")).toBeGreaterThan(65_000);
+      }
+      const handovers = session
+        .entries()
+        .map((entry) => JSON.stringify(entry))
+        .filter((entry) => entry.includes('"kind":"hand-over"'));
+      for (const waiting of [firstWaiting, secondWaiting]) {
+        expect(session.cards(waiting.id)).toHaveLength(0);
+        expect(handovers.some((entry) => entry.includes(JSON.stringify(waiting.id)))).toBe(true);
+      }
+      expect(cards.map(({ inbox }) => session.replies(inbox))).toEqual(
+        cards.map(() => ["received"])
+      );
+      expect(session.events.filter((event) => event.startsWith("written "))).toEqual([]);
+      return { session, cards, stub, firstWaiting, secondWaiting, savedAtHandoff };
+    };
+
+    test(
+      "a relay stub's full text exists at handoff while its receipt and the budget-held receipts wait",
+      inRow(async () => {
+        await onPassClock(async (clock) => {
+          const { session, stub, savedAtHandoff } = await burst("receipts-held", clock);
+          try {
+            expect(savedAtHandoff).toContain(endOfStub);
+            expect(session.cards(stub.id)[0]?.content).not.toContain(endOfStub);
+          } finally {
+            await session.stop();
+          }
+        });
+      })
+    );
+
+    test(
+      "the relay sends done once for a stub and a deferred card after each card's own write",
+      inRow(async () => {
+        await onPassClock(async (clock) => {
+          const { session, stub, firstWaiting, secondWaiting } = await burst(
+            "receipts-written",
+            clock
+          );
+          try {
+            await clock.run("writing the host's first batch", session.take());
+            await clock.hold("the stub's receipt", () =>
+              session.replies(stub.inbox).includes("done")
+            );
+            await clock.hold("both deferred cards reach the host", () =>
+              [firstWaiting, secondWaiting].every(({ id }) =>
+                session.events.includes(`handed ${id}`)
+              )
+            );
+            expect(session.replies(stub.inbox)).toEqual(["received", "done"]);
+            for (const card of [firstWaiting, secondWaiting]) {
+              expect(session.replies(card.inbox)).toEqual(["received"]);
+              expect(session.events).not.toContain(`written ${card.id}`);
+            }
+            await clock.run("writing the deferred batch", session.take());
+            await clock.hold("both deferred receipts", () =>
+              [firstWaiting, secondWaiting].every(({ inbox }) =>
+                session.replies(inbox).includes("done")
+              )
+            );
+            for (const { id, inbox } of [stub, firstWaiting, secondWaiting]) {
+              expect(session.replies(inbox)).toEqual(["received", "done"]);
+              const phases = [`handed ${id}`, `written ${id}`, `${inbox} done`];
+              expect(session.events.filter((event) => phases.includes(event))).toEqual(phases);
+            }
+          } finally {
+            await session.stop();
+          }
+        });
+      })
+    );
+
+    test(
+      "closing the relay negatively acknowledges unwritten stubs and budget-held cards",
+      inRow(async () => {
+        await onPassClock(async (clock) => {
+          const { session, cards } = await burst("receipts-shutdown", clock);
+          await session.stop();
+          for (const { id, inbox } of cards) {
+            const settlements = session
+              .replies(inbox)
+              .filter((reply) => reply === "done" || reply === "nak");
+            expect(settlements).toEqual(["nak"]);
+            expect(session.events).not.toContain(`written ${id}`);
+          }
+        });
+      })
+    );
+  });
+
+  describe("the relay's whole-card store", () => {
+    const scratch = temporaryDirectories("relay-whole-cards");
+
+    async function relaySpill(
+      session: {
+        relay(sequence: number, raw: string): string;
+        replies(inbox: string): readonly string[];
+        cards(id: string): readonly { readonly content: string }[];
+      },
+      clock: PassClock,
+      sequence: number,
+      label: string,
+      source: "agent" | "github"
+    ): Promise<{ readonly note: string; readonly content: string }> {
+      const id = `evt-${label}`;
+      const receipt = session.relay(
+        sequence,
+        JSON.stringify({
+          ...JSON.parse(peer(label)),
+          source,
+          ...(source === "github" && { source_session: undefined }),
+          payload: JSON.stringify(`${"x".repeat(70_000)}\nthe end of ${label}`),
+        })
+      );
+      await clock.hold(`${id} is written and acknowledged`, () =>
+        session.replies(receipt).includes("done")
+      );
+      const content = session.cards(id)[0]?.content;
+      if (content === undefined) throw new Error(`the relay did not show ${id}`);
+      const { envoy } = decode(content) as { envoy: { note: string } };
+      return { note: envoy.note, content };
+    }
+
+    function keptPath(note: string): string {
+      const path = /the whole card is in (.+)\]$/.exec(note)?.[1];
+      if (path === undefined) throw new Error(`no path in the stub note: ${note}`);
+      return path;
+    }
+
+    test(
+      "a relay stub names the full store when its whole card cannot be saved",
+      inRow(async () => {
+        const restore = captureEnvironment(["TMPDIR"]);
+        process.env.TMPDIR = scratch();
+        try {
+          await onPassClock(async (clock) => {
+            const session = await bootConsumer("relay-whole-store-full", { clock });
+            try {
+              const seed = await relaySpill(session, clock, 1, "store-seed", "github");
+              truncateSync(keptPath(seed.note), 256 * 1024 * 1024);
+              const stub = await relaySpill(session, clock, 2, "store-failure", "github");
+              expect(Buffer.byteLength(stub.content)).toBeLessThanOrEqual(2_048);
+              expect(stub.note).toContain(
+                "the whole card of event evt-store-failure was not saved because the Envoy card store of this session is full"
+              );
+            } finally {
+              await session.stop();
+            }
+          });
+        } finally {
+          restore();
+        }
+      })
+    );
+
+    test(
+      "the relay keeps an agent's whole text while pruning GitHub spill files",
+      inRow(async () => {
+        const restore = captureEnvironment(["TMPDIR"]);
+        process.env.TMPDIR = scratch();
+        try {
+          await onPassClock(async (clock) => {
+            const session = await bootConsumer("relay-agent-spill-retention", { clock });
+            try {
+              const agent = await relaySpill(session, clock, 1, "agent-long-message", "agent");
+              expect(Buffer.byteLength(agent.content)).toBeLessThanOrEqual(2_048);
+              expect(decode(agent.content)).toMatchObject({ envoy: { from: "ses_peer" } });
+              const agentFile = keptPath(agent.note);
+              const whole = readFileSync(agentFile, "utf8");
+              expect(whole).toContain("the end of agent-long-message");
+              const day = 24 * 60 * 60_000;
+              const older = new Date(Date.now() - 3 * day);
+              utimesSync(agentFile, older, older);
+              const directory = dirname(agentFile);
+              for (let n = 0; n < KEPT_CARDS_PER_SESSION - 1; n++) {
+                const file = join(directory, `github-${n}.txt`);
+                const at = new Date(older.getTime() + day + n);
+                writeFileSync(file, "an older GitHub event");
+                utimesSync(file, at, at);
+              }
+              const event = await relaySpill(session, clock, 2, "new-github-event", "github");
+              expect(existsSync(agentFile)).toBe(true);
+              expect(readFileSync(agentFile, "utf8")).toBe(whole);
+              expect(existsSync(join(directory, "github-0.txt"))).toBe(false);
+              expect(readFileSync(keptPath(event.note), "utf8")).toContain(
+                "the end of new-github-event"
+              );
+            } finally {
+              await session.stop();
+            }
+          });
+        } finally {
+          restore();
+        }
+      })
+    );
+  });
 
   // If this test fails because it is brittle, delete it.
   test(
@@ -611,6 +864,85 @@ describe("consumer delivery", () => {
       if (card === undefined) throw new Error("no card was delivered for the cut comment");
       return card;
     }
+
+    test(
+      "a person's Dispatch card bypasses a full relay budget while an agent's Dispatch event waits",
+      inRow(async () => {
+        const session = await bootConsumer("dispatch-actor-budget", { turn: "streaming" });
+        try {
+          await session.follow(CUT_TOPIC);
+          await settle();
+          const makeComment = (
+            n: number,
+            eventId: string,
+            kind: "session" | "user",
+            tail: string
+          ) => {
+            const actor = { kind, id: kind === "user" ? "reader" : "ses_author" };
+            const envelope = JSON.parse(cutCommentEnvelope(CUT_SUBJECT, false));
+            const event = JSON.parse(envelope.payload);
+            return JSON.stringify({
+              ...envelope,
+              event_id: eventId,
+              source_event_id: String(n),
+              dedupe_key: eventId,
+              payload: JSON.stringify({
+                ...event,
+                id: n,
+                seq: n,
+                actor,
+                payload: {
+                  ...commentPayload(false),
+                  author: actor,
+                  body: `${"x".repeat(70_000)}\n${tail}`,
+                  body_truncated: false,
+                },
+              }),
+            });
+          };
+          await onPassClock(async (clock) => {
+            for (const n of [1, 2]) {
+              session.relay(
+                n,
+                JSON.stringify({
+                  ...JSON.parse(peer(`actor-budget-${n}`)),
+                  payload: JSON.stringify("b".repeat(65_000)),
+                })
+              );
+            }
+            const agent = session.relay(
+              3,
+              makeComment(3, "dispatch-agent-event", "session", "the agent comment ending"),
+              { subject: CUT_SUBJECT }
+            );
+            session.relay(
+              4,
+              makeComment(4, "dispatch-person-card", "user", "the person comment ending"),
+              { subject: CUT_SUBJECT }
+            );
+            session.relay(5, peer("actor-budget-last"));
+            await clock.hold("the last relay frame to reach the host", () =>
+              session.events.includes("handed evt-actor-budget-last")
+            );
+            expect(session.cards("dispatch-agent-event")).toHaveLength(0);
+            const person = session.cards("dispatch-person-card").map(({ content }) => content);
+            expect(person).toEqual([expect.stringContaining("the person comment ending")]);
+            expect(Buffer.byteLength(person[0] ?? "")).toBeGreaterThan(65_536);
+            expect(session.replies(agent)).toEqual(["received"]);
+            await clock.run("writing the cards holding the relay budget", session.take());
+            await clock.hold("the agent's card to reach the host", () =>
+              session.events.includes("handed dispatch-agent-event")
+            );
+            const stub = session.cards("dispatch-agent-event")[0]?.content ?? "";
+            expect(Buffer.byteLength(stub)).toBeLessThanOrEqual(2_048);
+            expect(decode(stub)).toMatchObject({ envoy: { id: "dispatch-agent-event" } });
+            expect(session.replies(agent)).toEqual(["received"]);
+          });
+        } finally {
+          await session.stop();
+        }
+      })
+    );
 
     test(
       "is prompted with the body the comment route answers",

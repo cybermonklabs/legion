@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   truncateSync,
   utimesSync,
@@ -13,7 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
+import { type HandledIdentity, MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
 import type { ContentBlock } from "@legion/pi-shared/pi-types";
 import {
   CARD_MAX_BYTES,
@@ -22,6 +23,8 @@ import {
   cardForm,
   eventCardForm,
   fitCard,
+  isEventCardIdentity,
+  isPersonCardIdentity,
   STUB_BYTES,
   saveWholeCard,
 } from "./card-room";
@@ -41,6 +44,59 @@ const blocksOf = (content: CardContent): readonly ContentBlock[] => {
   if (typeof content === "string") throw new Error("the blocks became text");
   return content;
 };
+
+const identityFrom = (source: string, more: Partial<HandledIdentity> = {}): HandledIdentity => ({
+  sessionId: "s1",
+  source,
+  eventId: "e1",
+  ...more,
+});
+
+describe("whose card it is", () => {
+  test("a Dispatch card is a person's card only when the caller says a person wrote it", () => {
+    const dispatch = identityFrom("dispatch");
+    expect(isPersonCardIdentity(dispatch, true)).toBe(true);
+    expect(isEventCardIdentity(dispatch, true)).toBe(false);
+    expect(isPersonCardIdentity(dispatch)).toBe(false);
+    expect(isEventCardIdentity(dispatch)).toBe(true);
+    expect(isEventCardIdentity(dispatch, false)).toBe(true);
+  });
+
+  test.each(["human", "slack", "whatsapp", "ghostwispr"])(
+    "a card from %s is a person's card and never an event card",
+    (source) => {
+      expect(isPersonCardIdentity(identityFrom(source))).toBe(true);
+      expect(isEventCardIdentity(identityFrom(source))).toBe(false);
+    }
+  );
+
+  test("a card that names a person is a person's card whatever its source", () => {
+    const person = {
+      resource: "message",
+      id: "m1",
+      target: "s1",
+      mode: "aside",
+      attempt: 1,
+    } as const;
+    for (const source of ["github", "program", "dispatch-repair", "dispatch"]) {
+      expect(isPersonCardIdentity(identityFrom(source, { person }))).toBe(true);
+      expect(isEventCardIdentity(identityFrom(source, { person }))).toBe(false);
+    }
+  });
+
+  test("a card from github, a program or a Dispatch repair is an event card", () => {
+    for (const source of ["github", "program", "dispatch-repair"]) {
+      expect(isPersonCardIdentity(identityFrom(source))).toBe(false);
+      expect(isEventCardIdentity(identityFrom(source))).toBe(true);
+    }
+  });
+
+  test("session mail is never an event card", () => {
+    for (const source of ["github", "program", "dispatch-repair", "dispatch"]) {
+      expect(isEventCardIdentity(identityFrom(source, { sessionMail: true }))).toBe(false);
+    }
+  });
+});
 
 describe("the form a card takes", () => {
   test("a card of at most 65,536 bytes stays whole, and a larger one becomes a stub", () => {
@@ -114,6 +170,57 @@ describe("a stub of a card", () => {
     });
     expect(Buffer.byteLength(shown)).toBeLessThanOrEqual(2_048);
     expect(shown).toContain("the whole card was saved");
+  });
+
+  test("a stub keeps a long event id and topic whole while the record fits 2,048 bytes", () => {
+    const eventId = "gh-delivery-".padEnd(209, "0123456789");
+    const topic = "notifications.session.".padEnd(216, "abc.");
+    const shown = fitCard(rows(5_000), stub, keptAt("/cards/e-1.txt"), { eventId, topic });
+    expect(Buffer.byteLength(shown)).toBeLessThanOrEqual(STUB_BYTES);
+    expect(shown).toContain(`\n  id: ${eventId}\n`);
+    expect(shown).toContain(`\n  topic: ${topic}\n`);
+    expect(shown).toContain("row 0:");
+    expect(shown).toContain("the whole card is in /cards/e-1.txt]");
+    expect(shown).not.toContain("from:");
+  });
+
+  test("a stub shortens the event id and topic only when they alone would not fit, and keeps the note whole", () => {
+    const path = `/${"a/".repeat(500)}card.txt`;
+    const shown = fitCard(rows(5_000), stub, keptAt(path), {
+      eventId: "i".repeat(600),
+      topic: "t".repeat(600),
+    });
+    expect(Buffer.byteLength(shown)).toBeLessThanOrEqual(STUB_BYTES);
+    expect(shown).toMatch(/\n {2}id: i+…\n/);
+    expect(shown).toMatch(/\n {2}topic: t+…\n/);
+    expect(shown).toContain(`the whole card is in ${path}]`);
+    const huge = fitCard(rows(5_000), stub, keptAt("/cards/e-1.txt"), {
+      eventId: "i".repeat(3_000),
+      topic: "short.topic",
+    });
+    expect(Buffer.byteLength(huge)).toBeLessThanOrEqual(STUB_BYTES);
+    expect(huge).toMatch(/\n {2}id: i{1000,}…\n/);
+    expect(huge).toContain("\n  topic: short.topic\n");
+    expect(huge).toContain("the whole card is in /cards/e-1.txt]");
+  });
+
+  test("a stub names its sender in a from field after the topic and still fits 2,048 bytes", () => {
+    const shown = fitCard(rows(5_000), stub, keptAt("/cards/e-1.txt"), {
+      eventId: "e-1",
+      topic: "github.pr",
+      sender: "session-abc",
+    });
+    expect(Buffer.byteLength(shown)).toBeLessThanOrEqual(STUB_BYTES);
+    expect(shown).toContain("\n  id: e-1\n  topic: github.pr\n  from: session-abc\n  preview:");
+    expect(shown).toContain("card cut to");
+    expect(shown).toContain("the whole card is in /cards/e-1.txt]");
+    const long = fitCard(rows(5_000), stub, keptAt("/cards/e-1.txt"), {
+      eventId: "i".repeat(1_000),
+      topic: "t".repeat(1_000),
+      sender: "s".repeat(1_000),
+    });
+    expect(Buffer.byteLength(long)).toBeLessThanOrEqual(STUB_BYTES);
+    expect(long).toMatch(/\n {2}from: s+…\n {2}preview:/);
   });
 
   test("a block after truncated text cannot displace the card's opening text", () => {
@@ -313,5 +420,137 @@ describe("the file that keeps a whole card", () => {
     saveWholeCard(root, "current", "first", "recent");
     expect(existsSync(join(root, "abandoned"))).toBe(false);
     expect(existsSync(join(root, "active", "newer.txt"))).toBe(true);
+  });
+
+  const freshSession = (root: string, sizes: readonly number[]): string => {
+    const directory = join(root, "s1");
+    mkdirSync(directory, { mode: 0o700 });
+    sizes.forEach((size, n) => {
+      const file = join(directory, `fresh-${n}.txt`);
+      writeFileSync(file, "", { mode: 0o600 });
+      truncateSync(file, size);
+    });
+    return directory;
+  };
+
+  test("a session holds at most 2,048 fresh cards and writes nothing past them", () => {
+    const root = newRoot();
+    const directory = freshSession(root, Array(2_047).fill(1));
+    const last = saveWholeCard(root, "s1", "e-last", "whole");
+    expect(readFileSync(last, "utf8")).toBe("whole");
+    expect(() => saveWholeCard(root, "s1", "e-over", "over")).toThrow(
+      "the Envoy card store of this session is full, so the whole card of event e-over was not saved"
+    );
+    expect(readdirSync(directory)).toHaveLength(2_048);
+  });
+
+  test("a session holds at most 256 MiB of fresh cards and writes nothing past them", () => {
+    const root = newRoot();
+    const mebibytes64 = 64 * 1024 * 1024;
+    const directory = freshSession(root, [mebibytes64, mebibytes64, mebibytes64, mebibytes64 - 5]);
+    const last = saveWholeCard(root, "s1", "e-last", "whole");
+    expect(readFileSync(last, "utf8")).toBe("whole");
+    expect(() => saveWholeCard(root, "s1", "e-over", "x")).toThrow(
+      /card store of this session is full/
+    );
+    expect(readdirSync(directory)).toHaveLength(5);
+  });
+
+  test("the same event saved again with the same words reuses its saved copy, also in a full store", () => {
+    const root = newRoot();
+    const directory = freshSession(root, Array(2_047).fill(1));
+    const first = saveWholeCard(root, "s1", "e1", "same words");
+    const hourAgo = new Date(Date.now() - 60 * 60_000);
+    utimesSync(first, hourAgo, hourAgo);
+    expect(saveWholeCard(root, "s1", "e1", "same words")).toBe(first);
+    expect(readdirSync(directory)).toHaveLength(2_048);
+    expect(statSync(first).mtimeMs).toBeGreaterThan(hourAgo.getTime() + 30 * 60_000);
+    expect(() => saveWholeCard(root, "s1", "e1", "other words")).toThrow(/full/);
+  });
+
+  test("the same words of another event, or other words of the same event, get a file of their own", () => {
+    const root = newRoot();
+    const first = saveWholeCard(root, "s1", "e1", "same words");
+    const otherWords = saveWholeCard(root, "s1", "e1", "other words");
+    const otherEvent = saveWholeCard(root, "s1", "e2", "same words");
+    expect(new Set([first, otherWords, otherEvent]).size).toBe(3);
+    expect(readFileSync(otherWords, "utf8")).toBe("other words");
+  });
+
+  test("a stub whose session store is full says so and names the event", () => {
+    const root = newRoot();
+    freshSession(root, Array(2_048).fill(1));
+    const saves = (text: string) => saveWholeCard(root, "s1", "gh-7", text);
+    const referenced = fitCard(rows(5_000), cardForm(CARD_MAX_BYTES + 1), saves, {
+      eventId: "gh-7",
+      topic: "github.pr",
+    });
+    expect(Buffer.byteLength(referenced)).toBeLessThanOrEqual(STUB_BYTES);
+    expect(referenced).toContain(
+      "the whole card of event gh-7 was not saved because the Envoy card store of this session is full"
+    );
+    const plain = textOf(fitCard(rows(5_000), cardForm(CARD_MAX_BYTES + 1), saves));
+    expect(plain).toEndWith(
+      "the whole card of event gh-7 was not saved because the Envoy card store of this session is full]"
+    );
+  });
+
+  test("the newest-512 rule prunes event cards and never an agent message's card", () => {
+    const root = newRoot();
+    const words = `the agent's message\n${rows(2_000)}`;
+    const message = saveWholeCard(root, "s1", "m1", words, undefined, "message");
+    const threeDaysAgo = new Date(Date.now() - 3 * 24 * 60 * 60_000);
+    const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60_000);
+    utimesSync(message, threeDaysAgo, threeDaysAgo);
+    for (let n = 0; n < 520; n += 1) {
+      const file = saveWholeCard(root, "s1", `e-${n}`, "event");
+      utimesSync(file, twoDaysAgo, twoDaysAgo);
+    }
+    expect(readFileSync(message, "utf8")).toBe(words);
+    expect(readdirSync(join(root, "s1"))).toHaveLength(512);
+  });
+
+  test("the 64 MiB trim prunes event cards and never an agent message's card", () => {
+    const root = newRoot();
+    const message = saveWholeCard(root, "s1", "m1", "the agent's message", undefined, "message");
+    const first = saveWholeCard(root, "s1", "e-1", "event");
+    const second = saveWholeCard(root, "s1", "e-2", "event");
+    truncateSync(first, 40 * 1024 * 1024);
+    truncateSync(second, 40 * 1024 * 1024);
+    const fiveDaysAgo = new Date(Date.now() - 5 * 24 * 60 * 60_000);
+    const threeDaysAgo = new Date(Date.now() - 3 * 24 * 60 * 60_000);
+    utimesSync(message, fiveDaysAgo, fiveDaysAgo);
+    utimesSync(first, threeDaysAgo, threeDaysAgo);
+    utimesSync(second, threeDaysAgo, threeDaysAgo);
+    saveWholeCard(root, "s1", "e-3", "event");
+    expect(readFileSync(message, "utf8")).toBe("the agent's message");
+    expect([first, second].filter((file) => existsSync(file))).toHaveLength(1);
+  });
+
+  test("a store full of agent messages refuses a save rather than delete one", () => {
+    const root = newRoot();
+    const message = saveWholeCard(root, "s1", "m-0", "words", undefined, "message");
+    const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60_000);
+    const copies = Array.from({ length: 2_047 }, (_, n) =>
+      join(dirname(message), basename(message).replace("m-0", `m-${n + 1}`))
+    );
+    for (const file of [message, ...copies]) {
+      if (file !== message) writeFileSync(file, "words", { mode: 0o600 });
+      utimesSync(file, twoDaysAgo, twoDaysAgo);
+    }
+    expect(() => saveWholeCard(root, "s1", "e-new", "event")).toThrow(
+      /card store of this session is full/
+    );
+    expect(readdirSync(dirname(message))).toHaveLength(2_048);
+    expect(saveWholeCard(root, "s1", "m-0", "words", undefined, "message")).toBe(message);
+  });
+
+  test("an agent message and an event card with the same id and words keep separate files", () => {
+    const root = newRoot();
+    const event = saveWholeCard(root, "s1", "x1", "same words");
+    const message = saveWholeCard(root, "s1", "x1", "same words", undefined, "message");
+    expect(message).not.toBe(event);
+    expect(saveWholeCard(root, "s1", "x1", "same words")).toBe(event);
+    expect(saveWholeCard(root, "s1", "x1", "same words", undefined, "message")).toBe(message);
   });
 });

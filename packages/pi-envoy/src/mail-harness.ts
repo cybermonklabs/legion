@@ -119,7 +119,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
     prepare: () => PreparedContent | Promise<PreparedContent>,
     delivery?: DispatchDelivery,
     begin?: () => Promise<void>,
-    topic?: string
+    origin?: { readonly topic: string; readonly byPerson: boolean }
   ): Placed<DurableEffect> => {
     let tag: string = randomUUID();
     return place(
@@ -144,7 +144,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
           claim,
           delivery,
           false,
-          { tag, topic }
+          { tag, ...origin }
         );
         if (sent === "closed") return;
         work.hand();
@@ -175,7 +175,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
       },
       rendered.delivery,
       begin,
-      message.subject
+      { topic: message.subject, byPerson: rendered.dispatchActor?.kind === "user" }
     );
   };
 
