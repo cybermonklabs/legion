@@ -389,7 +389,7 @@ To make a seed that a current build takes:
 1. On a separate stack with a Dispatch from before the ten creating migrations, run `replay-get` with the default manifest.
 
 2. Migrate a disposable restored copy with `legion-envoy-v45.3.0`, or a later release that still runs the fills, until the query under "Migrations" in `docs/site/src/content/docs/dispatch/running-dispatch.md` answers 0.
-   Run `legion-envoy-v91.0.0` on it only then, until the three queries of step 5 there show that its work is done, then `legion-envoy-v102.0.0`, and then a current build: `legion-envoy-v91.0.0` drops the fills' tables, and no release can finish a fill after that.
+   Run `legion-envoy-v91.0.0` on it only then, until the three queries of step 5 there show that its work is done, then `legion-envoy-v102.3.0`, and then a current build: `legion-envoy-v91.0.0` drops the fills' tables, and no release can finish a fill after that.
    On the 2026-10-26 dump, migration `20261111210103_projects_default_assignee_not_null` first needs `update projects set default_assignee = (select lower(email) from people order by email limit 1) where default_assignee is null;` after migration `0116_project_default_assignee`.
 
 3. Move an id map held as `loadtest.replay_ids` and `loadtest.replay_anchors` into `public` as `public.loadtest_replay_ids` and `public.loadtest_replay_anchors`; `replay-prepare` does it in its template alone.

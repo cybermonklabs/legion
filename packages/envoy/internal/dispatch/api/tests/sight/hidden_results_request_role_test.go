@@ -119,17 +119,19 @@ func TestAHiddenFailRefusesACarryOnARequestPool(t *testing.T) {
 	}
 }
 
-func TestAnAttemptCountsTheHiddenAttemptsOfItsRequestOnARequestPool(t *testing.T) {
+func TestAnAttemptsNumberCountsTheAttemptsRecordedOnTheSameIssueOnARequestPool(t *testing.T) {
 	t.Parallel()
 	results := newHiddenResults(t, testserver.TestServerOptions{})
 	attempt := apitest.ResultBody("dispatch://"+results.parent+"/artifact/verification-md#b-both", "fail", apitest.FormerA, map[string]any{"request_id": "step/run-1", "ran": false})
-	apitest.RequireTaken(t, "record the first attempt on the hidden issue", apitest.DispatchRequest(t, results.Rig.Handler, http.MethodPost,
+	apitest.RequireTaken(t, "record an attempt on the child", apitest.DispatchRequest(t, results.Rig.Handler, http.MethodPost,
 		"/api/v1/issues/"+results.child+"/results", attempt, apitest.SightControl), http.StatusCreated)
-	answer := apitest.DispatchRequest(t, results.onRequests(t, "POST /api/v1/issues/{key}/results"), http.MethodPost,
-		"/api/v1/issues/"+results.parent+"/results", attempt, apitest.SightOutsider)
-	apitest.RequireTaken(t, "record another attempt as an outsider", answer, http.StatusCreated)
-	if id, want := apitest.DecodeBody[apitest.RecordedResult](t, answer).Result.AttemptID, "step/run-1/"+results.parent+"/both/2"; id != want {
-		t.Errorf("the attempt after a hidden one is %q, want %q", id, want)
+	handler := results.onRequests(t, "POST /api/v1/issues/{key}/results")
+	for _, want := range []string{"1", "2"} {
+		answer := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+results.parent+"/results", attempt, apitest.SightOutsider)
+		apitest.RequireTaken(t, "record attempt "+want+" on the parent", answer, http.StatusCreated)
+		if id, want := apitest.DecodeBody[apitest.RecordedResult](t, answer).Result.AttemptID, "step/run-1/"+results.parent+"/both/"+want; id != want {
+			t.Errorf("the attempt on the parent is %q, want %q", id, want)
+		}
 	}
 }
 
