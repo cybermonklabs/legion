@@ -905,31 +905,36 @@ func TestAnAnsweredAsksVersionMovesWithItsOwnWordsAloneAndNotWithTheServersAttri
 	}
 	apitest.AnswerDecisionBlock(t, handler, askID, "bob", []string{"REST"}, "Plain HTTP until a client streams.", nil)
 	apitest.SettleIssue(t, documents, issue.Key)
-	inStep := apitest.RowChangedVersion(t, database, asks, "a1")
+	inStep := apitest.LatestVersion(t, database, asks.Id).Number
 	stored := versionMarkdownAt(t, database, asks.Id, inStep)
-	if inStep <= opened || !strings.Contains(stored, `state="answered"`) {
-		t.Fatalf("the answer left a1's row at version %d, holding\n%s\nwant a version past %d whose ask block holds the answer's state", inStep, stored, opened)
+	if row := apitest.RowChangedVersion(t, database, asks, "a1"); row != opened || inStep <= opened || !strings.Contains(stored, `state="answered"`) {
+		t.Fatalf("the answer left a1's row at version %d and the newest version, %d, holding\n%s\nwant the row at version %d and a version past it whose ask block holds the answer's state", row, inStep, stored, opened)
 	}
+	requireAtOpened("with the answer's state in its block,")
 	opener := apitest.AskDirective(t, stored, "a1")
 	withWords := strings.TrimSuffix(opener, "}") + ` selected="[&#x22;REST&#x22;]" answer="Plain HTTP until a client streams."}`
 	apitest.SeedExec(t, database, "version "+strconv.Itoa(inStep)+" holding the answer's words, as an earlier release stored it",
 		`update artifact_versions set markdown = $3 where artifact_id = $1::uuid and number = $2`, asks.Id, inStep, strings.Replace(stored, opener, withWords, 1))
 	var text string
 	if err := database.Pool.QueryRow(context.Background(), `
-		update document_block_texts set text = replace(text, $3, $4)
-		where artifact_id = $1::uuid and block_id = 'a1' and version = $2 returning text
-	`, asks.Id, inStep, opener, withWords).Scan(&text); err != nil || !strings.Contains(text, withWords) {
+		insert into document_block_texts (artifact_id, block_id, version, text)
+		select artifact_id, block_id, $2, replace(text, $3, $4) from document_block_texts
+		where artifact_id = $1::uuid and block_id = 'a1' and version = $5 returning text
+	`, asks.Id, inStep, ":::ask{#a1 urgency=\"med\" multiple=\"false\"}", withWords, opened).Scan(&text); err != nil || !strings.Contains(text, withWords) {
 		t.Fatalf("store a1's text at version %d with the answer's words: %v: %s", inStep, err, text)
 	}
-	apitest.SeedExec(t, database, "the sum of that text",
-		`update document_blocks set text_sha256 = $2 where artifact_id = $1::uuid and block_id = 'a1'`, asks.Id, refs.BlockTextSum(text))
+	apitest.SeedExec(t, database, "the row that the earlier release moved to that text",
+		`update document_blocks set text_sha256 = $2, changed_version = $3 where artifact_id = $1::uuid and block_id = 'a1'`, asks.Id, refs.BlockTextSum(text), inStep)
 	requireAtOpened("with the answer's words in its block,")
 	testserver.EditIssueDocumentAs(t, handler, issue.Key, "asks-md", "alice", []map[string]any{{"op": "replace", "find": "A note.", "with": "A note, edited."}})
 	apitest.SettleIssue(t, documents, issue.Key)
-	withoutWords := apitest.RowChangedVersion(t, database, asks, "a1")
+	withoutWords := apitest.LatestVersion(t, database, asks.Id).Number
 	if stored := versionMarkdownAt(t, database, asks.Id, withoutWords); withoutWords <= inStep || strings.Contains(stored, `selected="`) ||
 		strings.Contains(stored, ` answer="`) || !strings.Contains(stored, `state="answered" answered_by="bob" answered_at="`) {
-		t.Fatalf("the next write left a1's row at version %d, holding\n%s\nwant a version past %d whose ask block holds the answer's state, answerer and time and none of its words", withoutWords, stored, inStep)
+		t.Fatalf("the next write stored version %d, holding\n%s\nwant a version past %d whose ask block holds the answer's state, answerer and time and none of its words", withoutWords, stored, inStep)
+	}
+	if row := apitest.RowChangedVersion(t, database, asks, "a1"); row != inStep {
+		t.Fatalf("the write that took the answer's words out left a1's row at version %d, want %d, as no word of the question changed", row, inStep)
 	}
 	requireAtOpened("after the next write took them out,")
 	pointed := strings.Replace(versionMarkdownAt(t, database, asks.Id, withoutWords), `:::ask{#a1 `, `:::ask{#a1 shaped="dispatch://`+issue.Key+`/spec#b-r1" `, 1)

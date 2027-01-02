@@ -52,6 +52,7 @@ type deletedSubject struct {
 	artifact   model.Artifact
 	ref        string
 	block      string
+	decision   string
 	ask        string
 	suggestion string
 	insertion  string

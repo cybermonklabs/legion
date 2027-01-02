@@ -78,7 +78,7 @@
         "created_at": "<time 1>",
         "id": "<id 2>",
         "kind": "person",
-        "reason": "Carried forward from the approval of version 1: the server-owned attributes of its ask blocks, which hold no answer, were the whole change since it.",
+        "reason": "Carried forward from the approval of version 1: this version's text is that version's, unchanged.",
         "state": "approved",
         "version": 4
       },
@@ -2971,8 +2971,6 @@
   },
   "GET /api/v1/issues/{key}/decisions": {
     "body": {
-      "decisions": [],
-      "document": null,
       "entries": [
         {
           "answer": null,

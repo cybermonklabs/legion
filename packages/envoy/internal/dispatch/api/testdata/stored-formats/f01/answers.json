@@ -2182,8 +2182,6 @@
   },
   "GET /api/v1/issues/{key}/decisions": {
     "body": {
-      "decisions": [],
-      "document": null,
       "entries": [],
       "open_questions": []
     },
