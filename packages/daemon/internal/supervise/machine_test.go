@@ -1009,3 +1009,53 @@ func TestATurnStartReportsTheWorkingClaim(t *testing.T) {
 		t.Fatalf("reported states = %v, want ready then working", observed)
 	}
 }
+
+func TestEachProcessOfATaskIsRecordedAsStarted(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		begin func(*Claim)
+		run   func(*harness) error
+	}{
+		"started": {run: func(h *harness) error { return h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil) }},
+		"adopted": {
+			begin: func(c *Claim) { c.State, c.Generation = StateLaunching, 1 },
+			run: func(h *harness) error {
+				return h.m.AdoptTaskProcess(h.ctx, 1, runtime.Locator{Claim: h.token, Incarnation: "process-of-the-daemon-before"})
+			},
+		},
+		"adopted with its binding": {
+			begin: func(c *Claim) { c.State, c.Generation = StateLaunching, 1 },
+			run: func(h *harness) error {
+				return h.m.AdoptTaskProcess(WithTaskProcessAdoption(h.ctx, map[string]*runtime.Locator{}), 1,
+					runtime.Locator{Claim: h.token, Incarnation: "process-of-the-daemon-before"})
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newBareHarness(t)
+			c := queuedClaim()
+			if tc.begin != nil {
+				tc.begin(&c)
+			}
+			h.token = c.Token
+			h.deps.TaskClaim = func(context.Context, claim.Token) (bool, error) { return true, nil }
+			var recorded []Claim
+			h.deps.LaunchStarted = func(c Claim) bool {
+				recorded = append(recorded, c)
+				return true
+			}
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			h.start(c)
+			if err := tc.run(h); err != nil {
+				t.Fatal(err)
+			}
+			runs := h.claim()
+			if len(recorded) != 1 || recorded[0].Generation != 1 || recorded[0].Locator == nil || *recorded[0].Locator != *runs.Locator {
+				t.Fatalf("the starts on record are %+v, want the one of generation 1 at %+v", recorded, runs.Locator)
+			}
+		})
+	}
+}
