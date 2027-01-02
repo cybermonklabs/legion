@@ -112,6 +112,8 @@ elif [ "$drop_facts" = true ]; then
 fi
 for tool in loadgen nats-server fixturebuckets envoy-listener dev-oidc-issuer; do [ -x "$bin/$tool" ] || die "$bin/$tool is not an executable"; done
 for tool in psql jq curl openssl ss taskset; do command -v "$tool" >/dev/null || die "$tool is not on PATH"; done
+# Dispatch's migrations give the role a statement_timeout of 30 seconds in the database, which long statements over the rows pass.
+psql() { PGOPTIONS='-c statement_timeout=0' command psql "$@"; }
 loadgen=$bin/loadgen
 mkdir -p "$out"
 dir=$(cd "$out" && pwd)
@@ -283,9 +285,10 @@ read_forms() {
       partial=$((partial + 1))
       [ "$partial" -gt 5 ] || echo "results-load $label: $route answered '$answer', not $checks checks and $results results"
     done
-  done < <(psql "$pg_url" -qAt -F ' ' -c "select distinct on (m.form) m.key, f.checks,
-      coalesce((select sum(p.results) from load_rows.placed p where p.issue_number = m.issue_number and p.place is not null), 0)
-    from load_rows.made m join load_rows.forms f using (form) order by m.form, m.results desc, m.number")
+  done < <(psql "$pg_url" -qAt -F ' ' -c "select m.key, f.checks, coalesce(p.results, 0)
+    from (select distinct on (form) form, key, issue_number from load_rows.made order by form, results desc, number) m join load_rows.forms f using (form)
+    left join (select issue_number, sum(results) as results from load_rows.placed where place is not null group by issue_number) p using (issue_number)
+    order by m.form")
   echo "results-load $label: $whole reads of an issue of each form gave every check and result, $partial did not; $(grep -c 'could not learn a fact' "$run/dispatch.log") lines of a fact that a read could not learn"
 }
 if [ "$reused" = false ]; then

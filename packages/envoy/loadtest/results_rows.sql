@@ -32,6 +32,8 @@ select issue_number::integer, check_number::integer, names_ci = 1 as names_ci, a
   results::integer, commits::integer, not_pass::integer, pictures::integer,
   observed_bytes, run_bytes, control_bytes
 from load_rows.checks;
+create index on load_rows.placed (issue_number);
+analyze load_rows.placed;
 
 create table load_rows.issue_forms as
 select i.issue_number::integer, dense_rank() over (order by f.checks, f.after_merge, f.names_ci)::integer as form, f.checks, f.after_merge, f.names_ci
