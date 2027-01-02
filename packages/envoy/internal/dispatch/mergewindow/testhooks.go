@@ -6,7 +6,6 @@ import "github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 
 type windowHooks struct {
 	judgedOnly bool
-	factReads  int
 }
 
 func (h windowHooks) runBeforePublishBaseSettled(published *bool) {
@@ -14,8 +13,6 @@ func (h windowHooks) runBeforePublishBaseSettled(published *bool) {
 		*published = false
 	}
 }
-
-func (h *windowHooks) countFactRead() { h.factReads++ }
 
 // Evaluate is the window's judgement of s, with a in place of the conflict worker.
 func Evaluate(s Snapshot, a Answers) Evaluation { return newWindow(s).evaluate(a) }
