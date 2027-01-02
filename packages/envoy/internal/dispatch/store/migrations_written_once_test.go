@@ -77,6 +77,7 @@ const firstOfRequestRoles = "20261225163000"
 
 // writtenAgain names what a later migration writes again, with the reason why its first form stands until then.
 var writtenAgain = map[string]string{
+	"function asks_row_security_propagate":                           "the first one passes a question's keys on to answer_agreements, and the later one stands in the file that renames that table to agreements",
 	"function artifacts_row_security_propagate":                      "the first one knows doc_room_state without its key columns, and would refuse every change of a document's keys if it wrote them",
 	"function comment_side_table_watermark":                          "the release that made it answers for a table without error_author, which a later release adds",
 	"function delivery_runs_changed":                                 "the later one only also passes over jobs_final_attempt_verified, which its own file adds in the same step, so no row has that column while the first one stands",
@@ -105,6 +106,7 @@ var writtenAgain = map[string]string{
 	"trigger workflow_step_node_update on workflow_nodes":            "the first one passes over a change of the writer alone, and the fill of the later release writes each step's row again",
 	"view event_delivery":                                            "a view holds no row, and the later one only adds a column after those of the first one",
 	"view workflow_review_checks_owed":                               "a view holds no row, so nothing keeps what the first one answered",
+	"view workflow_task_issue_lifecycle":                             "a view holds no row, so nothing keeps what the first one answered",
 	"trigger zz_row_security_stamp_unfilled on document_blocks":      "the later one only leaves a row without keys to the fill until that begins, and both call one function, so the keys that the first one gave are right",
 	"trigger zz_row_security_stamp_unfilled on document_block_texts": "the later one only leaves a row without keys to the fill until that begins, and both call one function, so the keys that the first one gave are right",
 }
