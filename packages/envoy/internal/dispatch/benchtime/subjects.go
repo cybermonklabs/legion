@@ -63,7 +63,7 @@ func bindSubjects(t *testing.T, conn *pgx.Conn) Subjects {
 		select i.key from issues i
 		where i.project_key = $1
 		order by (select count(*) from issues c where c.parent_key = i.key)
-		       + (select count(*) from issue_links l where l.issue_key = i.key) desc, i.key
+		       + (select count(*) from stated_links l where l.from_kind = 'issue' and l.from_id = i.key and l.kind = 'needs') desc, i.key
 		limit 1`, subjects.Project)
 	subjects.AnchoredDocument = one[string](t, conn, "the document carrying the most anchored comments", `
 		select (c.anchor->>'artifact_id')::uuid::text

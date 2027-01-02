@@ -452,7 +452,8 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	if trees != nil {
 		trees.Created(key)
 	}
-	if err := writeBlockedBy(r.Context(), tx, trees, key, input.Project, callerProject, waits, nil); err != nil {
+	needs, err := writeBlockedBy(r.Context(), tx, trees, key, input.Project, callerProject, waits, nil, actor, createdAt)
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -531,6 +532,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueCaused(b, issueNodes, graphstore.LatestEvent)
 		graphstore.QueueCaused(b, specBlocks, graphstore.LatestEvent)
+		graphstore.QueueStatedEvent(b, needs)
 		return nil
 	}); err != nil {
 		s.WriteHandlerError(w, r, err)

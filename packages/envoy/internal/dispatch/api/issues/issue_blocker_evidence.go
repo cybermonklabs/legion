@@ -203,8 +203,8 @@ func (s *Server) ReadIssueBlockerEvidence(ctx context.Context, key string, lastS
 
 func linkDependentsOf(ctx context.Context, pool store.Queryer, key string) ([]issueBlockerDependent, error) {
 	rows, err := pool.Query(ctx, `
-		select issue_key, created_at from issue_links
-		where kind = 'blocked_by' and target_key = $1 order by issue_key`, key)
+		select from_id, at from stated_links
+		where to_kind = 'issue' and to_id = $1 and kind = 'needs' and from_kind = 'issue' order by from_id`, key)
 	if err != nil {
 		return nil, err
 	}

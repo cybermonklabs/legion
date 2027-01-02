@@ -24,6 +24,7 @@ const (
 	middleMissing = "migration 20261223213700_issues_project_status"
 	newerVersion  = 99991231235959
 	noRepair      = "delete from release_pass_receipts where pass = 'parent-status-repair'"
+	noLinks       = "delete from release_pass_receipts where pass = 'stated-links-copy/needs'"
 	noWriters     = "delete from release_pass_receipts where pass = 'moved-post-writers-copy'"
 	noNodes       = "delete from release_pass_receipts where pass = 'person-nodes-fill'"
 )
@@ -35,6 +36,8 @@ var readinessCases = []struct {
 	{name: "every prerequisite met"},
 	{name: "middle migration unrecorded", change: `delete from schema_migrations where version = 20261223213700`, missing: middleMissing},
 	{name: "version from a newer build", change: `insert into schema_migrations (version) values (99991231235959)`},
+	{name: "stated links receipt of one link absent", change: noLinks, missing: "pass stated-links-copy"},
+	{name: "stated links receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'stated-links-copy/needs'`, missing: "pass stated-links-copy"},
 	{name: "moved post writers receipt absent", change: noWriters, missing: "pass moved-post-writers-copy"},
 	{name: "moved post writers receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'moved-post-writers-copy'`, missing: "pass moved-post-writers-copy"},
 	{name: "moved post writers receipt absent and the row left open by the pass", change: noWriters + `; insert into key_fills (table_name) values ('moved_post_writers') on conflict (table_name) do update set done_at = null`},
@@ -67,7 +70,7 @@ func TestReadinessNamesEachIncompletePrerequisite(t *testing.T) {
 		t.Parallel()
 		database, build := readyBuild(t)
 		exec(t, database, `drop table release_pass_receipts`)
-		requireMissing(t, database, build, "pass moved-post-writers-copy", "pass person-nodes-fill", "pass parent-status-repair")
+		requireMissing(t, database, build, "pass stated-links-copy", "pass moved-post-writers-copy", "pass person-nodes-fill", "pass parent-status-repair")
 	})
 	t.Run("migration that the baseline covers unrecorded", func(t *testing.T) {
 		t.Parallel()
@@ -147,7 +150,11 @@ func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 			from unnest(array['assets/main.js', 'assets/style.css', 'assets/other.js']) as paths(path);
 		insert into dashboard_build_assets (build, path)
 			values ('dashboard', 'assets/main.js'), ('dashboard', 'assets/style.css')`)
-	for _, pass := range []string{readiness.PassMovedPostWritersCopy, readiness.PassPersonNodesFill, readiness.PassParentStatusRepair} {
+	passes := []string{readiness.PassMovedPostWritersCopy, readiness.PassPersonNodesFill, readiness.PassParentStatusRepair}
+	for _, link := range store.CopiedLinks() {
+		passes = append(passes, readiness.StatedLinksCopyReceipt(link))
+	}
+	for _, pass := range passes {
 		if err := readiness.RecordPassReceipt(t.Context(), database.Pool, pass, build.ReleaseBuild); err != nil {
 			t.Fatal(err)
 		}

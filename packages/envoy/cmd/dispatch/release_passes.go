@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
@@ -38,7 +39,8 @@ type releasePassEnv struct {
 }
 
 const (
-	movedPostWritersReleasePass = iota
+	statedLinksReleasePass = iota
+	movedPostWritersReleasePass
 	workflowStepOrderReleasePass
 	workflowTaskAttemptKeysReleasePass
 	personNodesReleasePass
@@ -48,6 +50,29 @@ const (
 )
 
 var releasePasses = [...]releasePass{
+	statedLinksReleasePass: {
+		Name: readiness.PassStatedLinksCopy,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			for _, link := range store.CopiedLinks() {
+				receipt := readiness.StatedLinksCopyReceipt(link)
+				ended, err := readiness.PassEnded(ctx, env.Database.Pool, receipt)
+				if err != nil {
+					return err
+				}
+				if !ended {
+					copied, err := store.CopyStatedLinks(ctx, env.Database.Pool, clock.Real(), link)
+					if err != nil {
+						return err
+					}
+					slog.Info("dispatch: stated_links holds every link of the table that the release before reads", "link", link, "copied", copied)
+				}
+				if err := readiness.RecordPassReceipt(ctx, env.Database.Pool, receipt, env.Build); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	},
 	movedPostWritersReleasePass: {
 		Name: readiness.PassMovedPostWritersCopy,
 		Run: func(ctx context.Context, env releasePassEnv) error {

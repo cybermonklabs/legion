@@ -626,6 +626,7 @@ order:
 - `migration <version>` for each migration that the newest baseline names, of which the image holds no file, where the database records other migrations but not this one.
   No run of this version applies it: `envoy-dispatch migrate` refuses such a database and names the release to run first ([Migrations](#migrations)).
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
+  `pass stated-links-copy` (while a receipt of this build is missing for one of the links that it copies),
   `pass moved-post-writers-copy` (while this build's receipt is missing and the pass has left nothing open),
   `pass workflow-step-order-fill` (until the fill is done),
   `pass workflow-task-attempt-keys-fill` (until the fill is done and its triggers are `ENABLE ALWAYS`),
@@ -2027,7 +2028,8 @@ files and configuration that its servers will use:
    It refuses a `text_trees` that a rollback left a plain
    table under its recorded partitioning migrations, naming the release that gives the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
-   release passes in this order: the copy of what messages say about their writers,
+   release passes in this order: the copy of the links that the release before keeps in tables of
+   their own, the copy of what messages say about their writers,
    the workflow step order fill, the workflow task attempt keys fill,
    the `person_nodes` fill,
    the parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
@@ -2383,6 +2385,12 @@ the step off only logs a warning for that count.
 
 What most of the release passes leave, and how some of them fail:
 
+- The copy of links gives `stated_links`, through a row of `graph_tuples`, each link of an issue that the release before keeps in a table of its own, such as `issue_links`.
+  It commits about 500 links at a time, and a run that stopped goes on with the links that are still missing.
+  Then it compares the older table, `stated_links` and `graph_tuples`.
+  For that it locks the older table against writes, waits for no writer, and tries again for a minute while one holds the table.
+  Where the three differ, `migrate` ends with an error that counts the links and names up to five of their issues, and the earlier version keeps serving.
+  Each kind of link has its own receipt in `release_pass_receipts`, such as `stated-links-copy/needs`.
 - The copy of what messages say about their writers gives each comment that was made from a message, and each delivery attempt of one,
   what the message says about who wrote it.
   It commits up to 50 rows at a time, looks again at each release, and records a receipt in `release_pass_receipts` for this build.

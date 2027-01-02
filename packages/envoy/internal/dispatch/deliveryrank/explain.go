@@ -19,11 +19,11 @@ func (explanation *rankExplanation) readDone(ctx context.Context, tx pgx.Tx, rea
 	}
 	rows, err := tx.Query(ctx, `
 		with `+readableProjects+`
-		select l.target_key, i.key
-		from issue_links l
-		join issues i on i.key = l.issue_key and i.status = 'done'
+		select l.to_id, i.key
+		from stated_links l
+		join issues i on i.key = l.from_id and i.status = 'done'
 		join readable_projects p on p.key = i.project_key
-		where l.kind = 'blocked_by' and l.target_key = any($3::text[])
+		where l.to_kind = 'issue' and l.to_id = any($3::text[]) and l.kind = 'needs' and l.from_kind = 'issue'
 	`, readable.args(keys)...)
 	if err != nil {
 		return readFailure(ctx, "read delivery rank done boundary", err)

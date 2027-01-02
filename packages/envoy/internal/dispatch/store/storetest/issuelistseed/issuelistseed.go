@@ -642,19 +642,22 @@ func (l *layout) writeTaskProgressRules(ctx context.Context, tx pgx.Tx) error {
 
 func (l *layout) writeLinks(ctx context.Context, tx pgx.Tx) error {
 	var rows [][]any
+	wait := func(node *issue, blocker string) {
+		rows = append(rows, []any{"issue", node.key, "needs", "issue", blocker, node.created, `{"kind":"system","id":"issuelistseed"}`, 0})
+	}
 	for index := range l.issues {
 		node := &l.issues[index]
 		if blockers, crossing := l.blockedBy[index]; crossing {
 			for _, blocker := range blockers {
-				rows = append(rows, []any{node.key, "blocked_by", l.issues[blocker].key, node.created})
+				wait(node, l.issues[blocker].key)
 			}
 			continue
 		}
 		for _, before := range node.blockers() {
-			rows = append(rows, []any{node.key, "blocked_by", l.projects[node.project].key + "-" + strconv.Itoa(before), node.created})
+			wait(node, l.projects[node.project].key+"-"+strconv.Itoa(before))
 		}
 	}
-	return copyRows(ctx, tx, "issue_links", []string{"issue_key", "kind", "target_key", "created_at"}, rows)
+	return copyRows(ctx, tx, "graph_tuples", []string{"from_kind", "from_id", "kind", "to_kind", "to_id", "at", "who", "source_event"}, rows)
 }
 
 func (l *layout) writeComponents(ctx context.Context, tx pgx.Tx) error {
@@ -790,8 +793,8 @@ const eventsStatement = `
 		left join issues c on c.key = p.child_key
 		left join issue_components ic on ic.issue_key = i.key
 		left join lateral (
-			select jsonb_agg(l.target_key order by l.target_key) as keys
-			from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by'
+			select jsonb_agg(l.to_id order by l.to_id) as keys
+			from stated_links l where l.from_kind = 'issue' and l.from_id = i.key and l.kind = 'needs' and l.to_kind = 'issue'
 		) links on true
 		left join lateral (
 			select jsonb_agg(m.component_id order by m.component_id) as ids

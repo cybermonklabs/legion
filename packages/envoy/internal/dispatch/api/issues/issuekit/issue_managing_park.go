@@ -94,8 +94,8 @@ func markParkUnchanged(payload *model.IssueEventPayload) {
 func RequireRunnableChild(ctx context.Context, q core.Queryer, key string) error {
 	var blocked bool
 	err := q.QueryRow(ctx, `select exists (
-		select from issue_links l join issues i on i.key = l.target_key
-		where l.issue_key = $1 and l.kind = 'blocked_by' and i.status <> 'done'
+		select from stated_links l join issues i on i.key = l.to_id
+		where l.from_kind = 'issue' and l.from_id = $1 and l.kind = 'needs' and l.to_kind = 'issue' and i.status <> 'done'
 	)`, key).Scan(&blocked)
 	if err != nil {
 		return fmt.Errorf("read the open dependencies of %s: %w", key, err)

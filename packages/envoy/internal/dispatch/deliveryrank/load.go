@@ -278,11 +278,11 @@ func readClosure(ctx context.Context, tx pgx.Tx, candidates []string, readable R
 	var closure []string
 	if err := tx.QueryRow(ctx, `
 		with recursive `+readableProjects+`, unfinished_links as not materialized (
-			select l.issue_key, l.target_key
-			from issue_links l
-			join issues i on i.key = l.issue_key and i.status <> 'done'
+			select l.from_id as issue_key, l.to_id as target_key
+			from stated_links l
+			join issues i on i.key = l.from_id and i.status <> 'done'
 			join readable_projects p on p.key = i.project_key
-			where l.kind = 'blocked_by'
+			where l.from_kind = 'issue' and l.kind = 'needs' and l.to_kind = 'issue'
 		), unmet_candidates(key) as (
 			select unnest(issue_unmet_blockers((select jsonb_object_agg(t.key, `+
 		store.IssueBlockerFact("t", "t_delivery", "null::text")+`)
@@ -322,12 +322,12 @@ var rankInputs = `
 		join readable_projects p on p.key = i.project_key
 	),
 	blockers as materialized (
-		select l.issue_key, issue_unmet_blockers(jsonb_object_agg(l.target_key, ` +
-	store.IssueBlockerFact("t", "t_delivery", "l.issue_key") + `)) as unmet
-		from subjects s join issue_links l on l.issue_key = s.key and l.kind = 'blocked_by'
-		join issues t on t.key = l.target_key` + store.IssueBlockerDecisionJoin("t", `array(select asked.target_key from issue_links asked
-			where asked.kind = 'blocked_by' and asked.issue_key in (select key from subjects))`) + `
-		group by l.issue_key
+		select l.from_id as issue_key, issue_unmet_blockers(jsonb_object_agg(l.to_id, ` +
+	store.IssueBlockerFact("t", "t_delivery", "l.from_id") + `)) as unmet
+		from subjects s join stated_links l on l.from_kind = 'issue' and l.from_id = s.key and l.kind = 'needs' and l.to_kind = 'issue'
+		join issues t on t.key = l.to_id` + store.IssueBlockerDecisionJoin("t", `array(select asked.to_id from stated_links asked
+			where asked.from_kind = 'issue' and asked.from_id in (select key from subjects) and asked.kind = 'needs' and asked.to_kind = 'issue')`) + `
+		group by l.from_id
 	)
 	select s.key, s.project_key, s.private, s.project_seq, s.project_revision, s.rank, s.created_at,
 	       s.last_seq, s.revision, case when s.status <> 'done' then coalesce(blockers.unmet, '{}') else '{}' end,

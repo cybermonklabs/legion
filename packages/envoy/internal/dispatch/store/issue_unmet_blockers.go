@@ -106,13 +106,13 @@ func IssueBlockerDecisionJoin(target, targets string) string {
 
 // IssueUnmetBlockersOf is the SQL text[] of the unmet blockers of the issue keyed by key: the
 // issue's blocked_by targets and the fact of each, passed to issue_unmet_blockers (migration
-// 20261225132501), which holds the rule. It names issue_links and issues in the statement itself,
+// 20261225132501), which holds the rule. It names stated_links and issues in the statement itself,
 // so a read at a past time reads the shadows of both (asof.Bind).
 func IssueUnmetBlockersOf(key string) string {
-	return `issue_unmet_blockers((select jsonb_object_agg(unmet_link.target_key, ` +
+	return `issue_unmet_blockers((select jsonb_object_agg(unmet_link.to_id, ` +
 		IssueBlockerFact("unmet_target", "unmet_target_delivery", key) + `)
-		from issue_links unmet_link join issues unmet_target on unmet_target.key = unmet_link.target_key` +
-		IssueBlockerDecisionJoin("unmet_target", `array(select unmet_among.target_key from issue_links unmet_among
-			where unmet_among.issue_key = `+key+` and unmet_among.kind = 'blocked_by')`) + `
-		where unmet_link.issue_key = ` + key + ` and unmet_link.kind = 'blocked_by'))`
+		from stated_links unmet_link join issues unmet_target on unmet_target.key = unmet_link.to_id` +
+		IssueBlockerDecisionJoin("unmet_target", `array(select unmet_among.to_id from stated_links unmet_among
+			where unmet_among.from_kind = 'issue' and unmet_among.from_id = `+key+` and unmet_among.kind = 'needs' and unmet_among.to_kind = 'issue')`) + `
+		where unmet_link.from_kind = 'issue' and unmet_link.from_id = ` + key + ` and unmet_link.kind = 'needs' and unmet_link.to_kind = 'issue'))`
 }

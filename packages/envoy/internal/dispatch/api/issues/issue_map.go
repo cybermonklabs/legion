@@ -160,8 +160,8 @@ func (s *Server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 		}
 		return rows.Err()
 	})
-	second.Queue(`select issue_key, target_key from issue_links
-		where kind = 'blocked_by' and issue_key = any($1::text[])`, walked).Query(func(rows pgx.Rows) error {
+	second.Queue(`select from_id, to_id from stated_links
+		where from_kind = 'issue' and from_id = any($1::text[]) and kind = 'needs' and to_kind = 'issue'`, walked).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var link issueMapLink
 			if err := rows.Scan(&link.Waiter, &link.Target); err != nil {

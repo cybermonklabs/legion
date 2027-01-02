@@ -90,7 +90,7 @@ func joinedFinalizationBlockers(ctx context.Context, tx pgx.Tx, finalized []mode
 		where landed.issue_key = changed.issue and landed.repo = changed.repository and landed.number = changed.number
 		  and h.base_ref = changed.base and h.issue_key <> landed.issue_key
 		  and landed.head_sha = changed.head and landed.merge_commit_sha = changed.merge
-		  and exists (select from issue_links l where l.kind = 'blocked_by' and l.target_key = h.issue_key)
+		  and exists (select from stated_links l where l.to_kind = 'issue' and l.to_id = h.issue_key and l.kind = 'needs' and l.from_kind = 'issue')
 		order by h.issue_key`, merges)
 	if err != nil {
 		return nil, err

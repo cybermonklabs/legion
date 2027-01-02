@@ -97,9 +97,9 @@ func IssueEligibilityNotices(ctx context.Context, db store.Queryer, blockers []s
 		return nil, nil
 	}
 	rows, err := db.Query(ctx, `
-		select distinct l.issue_key from issue_links l join issues dependent on dependent.key = l.issue_key
-		where l.kind = 'blocked_by' and l.target_key = any($1) and dependent.status <> 'done'
-		order by l.issue_key`, blockers)
+		select distinct l.from_id from stated_links l join issues dependent on dependent.key = l.from_id
+		where l.to_kind = 'issue' and l.to_id = any($1) and l.kind = 'needs' and l.from_kind = 'issue' and dependent.status <> 'done'
+		order by l.from_id`, blockers)
 	if err != nil {
 		return nil, fmt.Errorf("read the issues blocked by %v: %w", blockers, err)
 	}

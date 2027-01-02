@@ -301,7 +301,8 @@ func (w *seedWriter) writeLinks(ctx context.Context) error {
 		switch link.Kind {
 		case LinkBlocks:
 			if _, err := w.tx.Exec(ctx, `
-				insert into issue_links (issue_key, kind, target_key, created_at) values ($1, 'blocked_by', $2, $3)
+				insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+				values ('issue', $1, 'needs', 'issue', $2, $3, '{"kind":"system","id":"going-eval"}', 0)
 			`, link.To, link.From, at); err != nil {
 				return fmt.Errorf("%s blocking %s: %w", link.From, link.To, err)
 			}

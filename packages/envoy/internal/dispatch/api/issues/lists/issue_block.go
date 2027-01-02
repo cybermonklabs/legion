@@ -55,8 +55,8 @@ var issueFactReads = [issueFactCount]issueFactRead{
 		from: `listed k join artifacts a on a.is_primary and a.issue_key = k.key`,
 	},
 	issueFactBlocker: {
-		places: `k.place`, first: `l.target_key`, order: ` order by k.place, l.target_key`,
-		from: `listed k join issue_links l on l.kind = 'blocked_by' and l.issue_key = k.key`,
+		places: `k.place`, first: `l.to_id`, order: ` order by k.place, l.to_id`,
+		from: `listed k join stated_links l on l.from_kind = 'issue' and l.from_id = k.key and l.kind = 'needs' and l.to_kind = 'issue'`,
 	},
 	issueFactOpenAsk: {
 		places: `k.place`,

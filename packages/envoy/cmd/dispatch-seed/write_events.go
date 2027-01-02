@@ -260,8 +260,8 @@ func (r *seedRun) planIssueUpdates(events []eventRow) map[int]issueUpdate {
 
 var updatedIssueQuery = `with recursive subjects as (select key from issues), ` + refs.IssueRepoTerms + `
 	select i.key, i.project_key, i.number, i.title, i.priority, i.rank, i.labels, i.parent_key,
-	       coalesce((select array_agg(l.target_key order by l.target_key) from issue_links l
-	                 where l.issue_key = i.key and l.kind = 'blocked_by'), '{}'),
+	       coalesce((select array_agg(l.to_id order by l.to_id) from stated_links l
+	                 where l.from_kind = 'issue' and l.from_id = i.key and l.kind = 'needs' and l.to_kind = 'issue'), '{}'),
 	       i.assignee, i.route, i.created_by, i.created_at, i.closed_at,
 	       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and a.is_primary), ''),
 	       ` + refs.IssueRepoColumns + `

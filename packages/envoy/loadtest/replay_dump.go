@@ -146,7 +146,7 @@ func logicalDump(ctx context.Context, conn *pgx.Conn, w *bufio.Writer) (int, err
 		ClaimedAt               *string
 	}
 	rows, err := conn.Query(ctx, `select i.key, i.title, i.status, i.priority, i.labels, i.parent_key, i.route, i.assignee,
-		coalesce((select json_agg(l.target_key order by l.target_key) from public.issue_links l where l.issue_key = i.key and l.kind = 'blocked_by'), '[]'),
+		coalesce((select json_agg(l.to_id order by l.to_id) from public.stated_links l where l.from_kind = 'issue' and l.from_id = i.key and l.kind = 'needs' and l.to_kind = 'issue'), '[]'),
 		i.claimed_by, i.created_by, i.claimed_at::text
 		from public.issues i order by i.project_key, i.number`)
 	if err != nil {

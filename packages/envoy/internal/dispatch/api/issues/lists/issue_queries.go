@@ -279,10 +279,10 @@ func issueSummaryJoins(values ListingValues, progress, moved string) string {
 }
 
 var issueSubjectsJoins = `left join (
-		select l.issue_key, array_agg(l.target_key order by l.target_key) as keys
-		from issue_links l
-		where l.kind = 'blocked_by' and l.issue_key in (select key from subjects)
-		group by l.issue_key
+		select l.from_id as issue_key, array_agg(l.to_id order by l.to_id) as keys
+		from stated_links l
+		where l.from_kind = 'issue' and l.from_id in (select key from subjects) and l.kind = 'needs' and l.to_kind = 'issue'
+		group by l.from_id
 	) blockers on blockers.issue_key = i.key
 	` + issueSummaryPrimaryArtifactJoin + `
 	left join lateral (

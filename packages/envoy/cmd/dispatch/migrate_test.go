@@ -291,6 +291,7 @@ func TestMigrateExitsNonZeroWhenTheOutsideAnchorCountCannotBeRead(t *testing.T) 
 type releasePassFixture struct{ name, change, table, verb, when, missing string }
 
 var releasePassFixtures = []releasePassFixture{
+	{"stated-links-copy", `delete from release_pass_receipts where pass like 'stated-links-copy/%'`, "release_pass_receipts", "insert", "new.pass like 'stated-links-copy/%'", "pass stated-links-copy"},
 	{"moved-post-writers-copy", `delete from release_pass_receipts where pass = 'moved-post-writers-copy'`, "release_pass_receipts", "insert", "new.pass = 'moved-post-writers-copy'", "pass moved-post-writers-copy"},
 	{"workflow-step-order-fill", `update workflow_step_fill set done = false`, "workflow_step_fill", "update", "new.done", "pass workflow-step-order-fill"},
 	{"workflow-task-attempt-keys-fill", `update workflow_task_attempt_keys_fill set done = false`, "workflow_task_attempt_keys_fill", "update", "new.done", "pass workflow-task-attempt-keys-fill"},

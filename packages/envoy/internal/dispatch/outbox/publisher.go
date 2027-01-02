@@ -1803,9 +1803,10 @@ func readTaskDependentIssues(ctx context.Context, db store.Queryer, sources, own
 		), affected(source, issue_key) as (
 			select source, issue_key from ancestry where issue_key <> source
 			union
-			select a.source, l.issue_key from ancestry a
+			select a.source, l.from_id from ancestry a
 			cross join lateral (
-				select issue_key from issue_links where target_key = a.issue_key and kind = 'blocked_by'
+				select from_id from stated_links
+				where to_kind = 'issue' and to_id = a.issue_key and kind = 'needs' and from_kind = 'issue'
 				offset 0
 			) l
 			union

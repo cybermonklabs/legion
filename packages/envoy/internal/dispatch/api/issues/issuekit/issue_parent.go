@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -346,28 +348,27 @@ func waitsOfParent(child, parent string) [2]waitPath {
 	}
 }
 
-func writeBlockedBy(ctx context.Context, tx pgx.Tx, holder treelocks.Holder, issue, project string, caller core.ProjectTie, waits core.IssueWaitsInput, removed []string) error {
-	targets := waits.Targets
+func writeBlockedBy(ctx context.Context, tx pgx.Tx, holder treelocks.Holder, issue, project string, caller core.ProjectTie, waits core.IssueWaitsInput, removed []string, who model.Actor, at time.Time) (graphstore.StatedChange, error) {
 	if err := RefuseBlockedByTargets(ctx, tx, issue, project, caller, waits); err != nil {
-		return err
+		return graphstore.StatedChange{}, err
 	}
-	if err := AssertBlockersLeaveNoWaitPath(ctx, tx, holder, issue, targets); err != nil {
-		return err
+	if err := AssertBlockersLeaveNoWaitPath(ctx, tx, holder, issue, waits.Targets); err != nil {
+		return graphstore.StatedChange{}, err
 	}
-	if err := core.RemoveBlockers(ctx, tx, issue, removed); err != nil {
-		return err
+	return writeNeeds(ctx, tx, issue, waits.Targets, removed, who, at)
+}
+
+func writeNeeds(ctx context.Context, tx pgx.Tx, issue string, added, ended []string, who model.Actor, at time.Time) (graphstore.StatedChange, error) {
+	if len(added)+len(ended) == 0 {
+		return graphstore.StatedChange{}, nil
 	}
-	if len(targets) == 0 {
-		return nil
+	lock, err := store.HoldOwner(ctx, tx, store.IssueOwner(issue))
+	if err != nil {
+		return graphstore.StatedChange{}, err
 	}
-	_, err := tx.Exec(ctx, `
-		insert into issue_links (issue_key, kind, target_key)
-		select $1, 'blocked_by', wanted.target_key from unnest($2::text[]) as wanted(target_key)
-		where not exists (
-			select 1 from issue_links held
-			where held.issue_key = $1 and held.kind = 'blocked_by' and held.target_key = wanted.target_key)
-	`, issue, targets)
-	return err
+	return graphstore.WriteStated(ctx, tx, lock, graphstore.StatedWrite{
+		Link: graphstore.StatedNeeds, Issue: issue, Add: added, End: ended, Who: who, At: at,
+	})
 }
 
 func RefuseBlockedByTargets(ctx context.Context, q core.Queryer, issue, project string, caller core.ProjectTie, waits core.IssueWaitsInput) error {
@@ -442,22 +443,12 @@ func mergeNeeds(seen, adds, removes []string) (core.IssueNeedsChange, error) {
 	return change, nil
 }
 
-func writeNeedsChange(ctx context.Context, tx pgx.Tx, holder treelocks.Holder, issue, project string, caller core.ProjectTie, adds core.IssueWaitsInput, change core.IssueNeedsChange) error {
+func writeNeedsChange(ctx context.Context, tx pgx.Tx, holder treelocks.Holder, issue, project string, caller core.ProjectTie, adds core.IssueWaitsInput, change core.IssueNeedsChange, who model.Actor, at time.Time) (graphstore.StatedChange, error) {
 	if err := RefuseBlockedByTargets(ctx, tx, issue, project, caller, adds); err != nil {
-		return err
+		return graphstore.StatedChange{}, err
 	}
 	if err := AssertBlockersLeaveNoWaitPath(ctx, tx, holder, issue, change.Added); err != nil {
-		return err
+		return graphstore.StatedChange{}, err
 	}
-	if err := core.RemoveBlockers(ctx, tx, issue, change.Removed); err != nil {
-		return err
-	}
-	if len(change.Added) == 0 {
-		return nil
-	}
-	_, err := tx.Exec(ctx, `
-		insert into issue_links (issue_key, kind, target_key)
-		select $1, 'blocked_by', target_key from unnest($2::text[]) as target_key
-	`, issue, change.Added)
-	return err
+	return writeNeeds(ctx, tx, issue, change.Added, change.Removed, who, at)
 }

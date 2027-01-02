@@ -146,7 +146,8 @@ func StatusWriteLocksDependencies(prior string, open bool, status string) bool {
 // that reopens beside it then reads the blocker after this write, or gets its notice.
 func IssuesWaitingOn(ctx context.Context, q store.Queryer, blockers []string) ([]string, error) {
 	rows, err := q.Query(ctx, `
-		select distinct issue_key from issue_links where kind = 'blocked_by' and target_key = any($1) order by issue_key
+		select distinct from_id from stated_links
+		where to_kind = 'issue' and to_id = any($1) and kind = 'needs' and from_kind = 'issue' order by from_id
 	`, blockers)
 	if err != nil {
 		return nil, fmt.Errorf("read the issues that wait on %v: %w", blockers, err)
@@ -504,6 +505,7 @@ type issueWritePrepared struct {
 
 type issueWriteRows struct {
 	p0Role     string
+	needs      graphstore.StatedChange
 	gateEvents []*model.Event
 }
 
@@ -1180,12 +1182,12 @@ func (w *issueWrite) writeRows(ctx context.Context) (*IssueWriteResult, error) {
 		}
 	}
 	if read.Waits.Provided {
-		if err := writeBlockedBy(ctx, tx, w.locks.trees, key, before.Project, call.Writer.CallerProject, read.Targets, w.decided.blockersMoved.Removed); err != nil {
+		if w.rows.needs, err = writeBlockedBy(ctx, tx, w.locks.trees, key, before.Project, call.Writer.CallerProject, read.Targets, w.decided.blockersMoved.Removed, actor, w.server.Clock().Now().UTC()); err != nil {
 			return nil, err
 		}
 	}
 	if w.decided.needsChange != nil {
-		if err := writeNeedsChange(ctx, tx, w.locks.trees, key, before.Project, call.Writer.CallerProject, read.Targets, *w.decided.needsChange); err != nil {
+		if w.rows.needs, err = writeNeedsChange(ctx, tx, w.locks.trees, key, before.Project, call.Writer.CallerProject, read.Targets, *w.decided.needsChange, actor, w.server.Clock().Now().UTC()); err != nil {
 			return nil, err
 		}
 	}
@@ -1451,6 +1453,7 @@ func (w *issueWrite) queueChange(ctx context.Context) (*IssueWriteResult, error)
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueCaused(b, issueNode, graphstore.LatestEvent)
+		graphstore.QueueStatedEvent(b, w.rows.needs)
 		return nil
 	}); err != nil {
 		return nil, err

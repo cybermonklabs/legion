@@ -44,7 +44,7 @@ func CheckIssueAdmission(ctx context.Context, q core.Queryer, call core.IssueWri
 // ReadAdmissionBlockerKeys answers the keys of the issues key is blocked by, the issues whose
 // owner locks a checked admission write takes beside its own before CheckIssueAdmission reads them.
 func ReadAdmissionBlockerKeys(ctx context.Context, q core.Queryer, key string) ([]string, error) {
-	rows, err := q.Query(ctx, `select target_key from issue_links where issue_key = $1 and kind = 'blocked_by' order by target_key`, key)
+	rows, err := q.Query(ctx, `select to_id from stated_links where from_kind = 'issue' and from_id = $1 and kind = 'needs' and to_kind = 'issue' order by to_id`, key)
 	if err != nil {
 		return nil, err
 	}

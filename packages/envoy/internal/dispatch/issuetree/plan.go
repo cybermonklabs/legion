@@ -24,8 +24,8 @@ var planIssues = `with recursive held(key,title,status,parent,path,visible,close
 	from held h join issues i on i.parent_key=h.key where not i.key=any(h.path)
 )
 select h.key,h.title,h.status,h.parent,h.closed,
-       array(select l.target_key from issue_links l join held target on target.key=l.target_key and target.visible
-             where l.issue_key=h.key and l.kind='blocked_by' order by l.target_key)
+       array(select l.to_id from stated_links l join held target on target.key=l.to_id and target.visible
+             where l.from_kind='issue' and l.from_id=h.key and l.kind='needs' and l.to_kind='issue' order by l.to_id)
 from held h where h.visible order by h.rank collate "C"`
 
 var planDocuments = `select distinct on(a.issue_key) a.id::text,v.number,b.version

@@ -24,7 +24,7 @@ type HandoffV2ForTest = handoffV2
 
 var IssueBlocksStatementAtCutForTest = issueBlocksStatementAtCut
 
-var IssueBlocksStatementForTest = issueBlocksSelect(`issue_links where target_key = $1 and kind = 'blocked_by'`)
+var IssueBlocksStatementForTest = issueBlocksSelect(`stated_links where to_kind = 'issue' and to_id = $1 and kind = 'needs' and from_kind = 'issue'`)
 
 var IssueChildrenStatementAtCutForTest = issueChildrenStatementAtCut
 

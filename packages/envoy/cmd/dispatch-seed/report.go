@@ -32,7 +32,7 @@ func (r *seedRun) buildTermStatistics(ctx context.Context) error {
 }
 
 var reportTables = []string{
-	"projects", "issues", "issue_links", "issue_components",
+	"projects", "issues", "stated_links", "issue_components",
 	"issue_component_members", "priority_nodes", "priority_tuples",
 	"architecture_snapshots", "components", "component_depends",
 	"artifacts", "artifact_versions", "document_blocks", "document_block_texts",
@@ -234,7 +234,7 @@ func (r *seedRun) distributionReadings(deliveries string) []reading {
 		{"children per parent", `select 'max=' || ` + orNone(`max(children)`) + ` || ' issues with children=' || count(*)
 			from (select parent_key, count(*) as children from issues where parent_key is not null group by parent_key) p`},
 		{"issues with 3 or more blockers", `select count(*)::text from (
-			select issue_key from issue_links where kind = 'blocked_by' group by issue_key having count(*) >= 3) b`},
+			select from_id from stated_links where from_kind = 'issue' and kind = 'needs' group by from_id having count(*) >= 3) b`},
 		{"documents with 28 versions", `select count(*)::text from (
 			select artifact_id from artifact_versions group by artifact_id having count(*) = 28) v`},
 		{"versions per document", `select 'min=' || ` + orNone(`min(versions)`) + ` || ' max=' || ` + orNone(`max(versions)`) +
@@ -399,7 +399,7 @@ func (r *seedRun) reportSubjects(ctx context.Context) error {
 	var children, blockers int
 	if err := r.database.Pool.QueryRow(ctx, `
 		select (select count(*) from issues where parent_key = $1),
-		       (select count(*) from issue_links where issue_key = $1 and kind = 'blocked_by')
+		       (select count(*) from stated_links where from_kind = 'issue' and from_id = $1 and kind = 'needs')
 	`, hub.Key).Scan(&children, &blockers); err != nil {
 		return err
 	}

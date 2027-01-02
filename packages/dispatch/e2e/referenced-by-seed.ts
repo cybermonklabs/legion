@@ -244,8 +244,9 @@ export async function seedReferencedBy(): Promise<ReferencedBySeed> {
   await createMessage(citing.key, { body: `The citing issue's message reads ${reference} last.` });
 
   await sql(
-    `update issue_links set created_at = (select created_at from issues where key = ${sqlLiteral(second.key)})
-     where issue_key = ${sqlLiteral(waiting.key)} and kind = 'blocked_by' and target_key = ${sqlLiteral(issue.key)}`,
+    `update stated_links set at = (select created_at from issues where key = ${sqlLiteral(second.key)})
+     where from_kind = 'issue' and from_id = ${sqlLiteral(waiting.key)} and kind = 'needs'
+       and to_kind = 'issue' and to_id = ${sqlLiteral(issue.key)}`,
     `update artifacts set created_at = (select created_at - interval '1 millisecond' from issues where key = ${sqlLiteral(child.key)})
      where id = ${sqlLiteral(attached.artifact.id)}::uuid`,
     `update projects set owner = 'alice', visibility = 'private' where key = ${sqlLiteral(PRIVATE_PROJECT)}`,

@@ -191,7 +191,7 @@ func (g *DependencyGraph) load(ctx context.Context, keys []string) error {
 	rows, err := g.q.Query(ctx, `
 		select i.key, coalesce(i.parent_key, ''),
 		       array(select child.key from issues child where child.parent_key = i.key order by child.key),
-		       array(select l.target_key from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by' order by l.target_key)
+		       array(select l.to_id from stated_links l where l.from_kind = 'issue' and l.from_id = i.key and l.kind = 'needs' and l.to_kind = 'issue' order by l.to_id)
 		from issues i where i.key = any($1)`, unread)
 	if err != nil {
 		return err

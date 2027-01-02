@@ -15,6 +15,7 @@ import (
 )
 
 const (
+	PassStatedLinksCopy             = "stated-links-copy"
 	PassMovedPostWritersCopy        = "moved-post-writers-copy"
 	PassWorkflowStepOrderFill       = "workflow-step-order-fill"
 	PassWorkflowTaskAttemptKeysFill = "workflow-task-attempt-keys-fill"
@@ -25,6 +26,18 @@ const (
 )
 
 var embeddedMigrations = sync.OnceValues(store.EmbeddedVersions)
+
+// StatedLinksCopyReceipt names the receipt of PassStatedLinksCopy for one kind of link, so that a build that copies one more
+// kind runs the pass for that kind alone.
+func StatedLinksCopyReceipt(link string) string { return PassStatedLinksCopy + "/" + link }
+
+func statedLinksCopyReceipts() []string {
+	receipts := store.CopiedLinks()
+	for index, link := range receipts {
+		receipts[index] = StatedLinksCopyReceipt(link)
+	}
+	return receipts
+}
 
 // Build identifies the executable and dashboard and the passes their settings require.
 type Build struct {
@@ -132,6 +145,10 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 		args               []any
 		skip               bool
 	}{
+		{name: PassStatedLinksCopy, table: "release_pass_receipts",
+			query: `select not exists (select from unnest($1::text[]) receipt
+				where not exists (select from public.release_pass_receipts where pass = receipt and build = $2))`,
+			args: []any{statedLinksCopyReceipts(), build.ReleaseBuild}},
 		// The pass that met a time limit leaves its row open and no receipt. Nothing that the server does needs what is left.
 		{name: PassMovedPostWritersCopy, table: "release_pass_receipts",
 			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)

@@ -591,9 +591,10 @@ var backlinkArms = map[string][]backlinkArm{
 		// issues_parent_key, partial on parent_key is not null.
 		{kind: "child_of", from: `issues i`, alias: "i", where: `i.parent_key is not null`, toID: `i.parent_key`,
 			fromKind: "issue", fromID: `i.key`},
-		// issue_links_target (target_key, kind).
-		{kind: "blocked_by", from: `issue_links l`, alias: "l", where: `l.kind = 'blocked_by'`, toID: `l.target_key`,
-			fromKind: "issue", fromID: `l.issue_key`},
+		// stated_links_in (to_kind, to_id, kind).
+		{kind: "blocked_by", from: `stated_links l`, alias: "l",
+			where: `l.to_kind = 'issue' and l.kind = 'needs' and l.from_kind = 'issue'`, toID: `l.to_id`,
+			fromKind: "issue", fromID: `l.from_id`},
 		// artifacts_issue_key, partial on issue_key is not null.
 		{kind: "attached_to", from: `artifacts a`, alias: "a", where: `a.issue_key is not null`, toID: `a.issue_key`,
 			fromKind: "artifact", fromID: `a.ref_key`},

@@ -270,9 +270,9 @@ func issueSummaryColumnsV2Of(values ListingValues) string {
 
 func pageBlockerTerms(issueKeyIn, targetColumns string) string {
 	return `page_links as materialized (
-		select l.issue_key, l.target_key
-		from issue_links l
-		where l.kind = 'blocked_by' and ` + issueKeyIn + `
+		select l.from_id as issue_key, l.to_id as target_key
+		from stated_links l
+		where l.from_kind = 'issue' and l.kind = 'needs' and l.to_kind = 'issue' and ` + issueKeyIn + `
 	), page_targets as materialized (
 		select t.key, t.status, t.parent_key,
 		       t_delivery.integrations, t_delivery.qualified, t_delivery.owed, t_delivery.close_disposition` + targetColumns + `
@@ -285,7 +285,7 @@ var issueKeyedSummaryJoins = issueKeyedSummaryJoinsReading(issueProgressLateralV
 
 func issueKeyedSummaryJoinsReading(progress, revisions string) string {
 	return `left join (
-		with ` + pageBlockerTerms(`l.issue_key = any(array(select key from subjects))`, `, `+issueSeenV2("$19")("t")+` as seen`) + `, unmet_links as materialized (
+		with ` + pageBlockerTerms(`l.from_id = any(array(select key from subjects))`, `, `+issueSeenV2("$19")("t")+` as seen`) + `, unmet_links as materialized (
 			select u.link
 			from unnest(issue_unmet_blockers((
 				select jsonb_object_agg(pl.issue_key || ' ' || pl.target_key, ` + store.IssueBlockerFact("pt", "pt", "pl.issue_key") + `)

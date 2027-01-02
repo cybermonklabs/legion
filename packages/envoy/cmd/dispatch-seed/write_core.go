@@ -165,12 +165,12 @@ func (r *seedRun) writeIssueLinks(ctx context.Context) error {
 		rows := make([][]any, 0, to-from)
 		for _, link := range links[from:to] {
 			rows = append(rows, []any{
-				r.plan.issues[link[0]].Key, "blocked_by", r.plan.issues[link[1]].Key,
-				r.plan.issues[link[0]].CreatedAt,
+				graphstore.KindIssue, r.plan.issues[link[0]].Key, graphstore.LinkNeeds.String(), graphstore.KindIssue, r.plan.issues[link[1]].Key,
+				r.plan.issues[link[0]].CreatedAt, seedActor, graphstore.NoEvent,
 			})
 		}
-		_, err := tx.CopyFrom(ctx, pgx.Identifier{"issue_links"},
-			[]string{"issue_key", "kind", "target_key", "created_at"}, pgx.CopyFromRows(rows))
+		_, err := tx.CopyFrom(ctx, pgx.Identifier{"graph_tuples"},
+			[]string{"from_kind", "from_id", "kind", "to_kind", "to_id", "at", "who", "source_event"}, pgx.CopyFromRows(rows))
 		return err
 	})
 }

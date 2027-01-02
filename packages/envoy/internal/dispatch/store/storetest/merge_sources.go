@@ -252,7 +252,7 @@ func SeedUnrelatedMerges(t testing.TB, pool *store.Pool, count int) {
 	}); err != nil {
 		t.Fatalf("store %d unrelated merges: %v", count, err)
 	}
-	if err := testdb.ExecSetupMaintenance(t.Context(), pool, `analyze issues, issue_links, pull_request_heads`); err != nil {
+	if err := testdb.ExecSetupMaintenance(t.Context(), pool, `analyze issues, issue_links, stated_links, pull_request_heads`); err != nil {
 		t.Fatal(err)
 	}
 }

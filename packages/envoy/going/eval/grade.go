@@ -182,8 +182,8 @@ func (s *Store) readIssues(ctx context.Context, q Querier) error {
 	rows, err := q.Query(ctx, `
 		select i.key, i.project_key, i.title, i.status, i.priority, i.labels, coalesce(i.parent_key, ''),
 		  coalesce(i.assignee, ''), coalesce(i.route, ''), coalesce(i.claimed_by->>'id', ''),
-		  coalesce((select array_agg(l.target_key order by l.target_key) from issue_links l
-		            where l.issue_key = i.key and l.kind = 'blocked_by'), '{}')
+		  coalesce((select array_agg(l.to_id order by l.to_id) from stated_links l
+		            where l.from_kind = 'issue' and l.from_id = i.key and l.kind = 'needs' and l.to_kind = 'issue'), '{}')
 		from issues i
 	`)
 	if err != nil {

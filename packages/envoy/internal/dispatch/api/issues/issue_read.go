@@ -378,12 +378,12 @@ func issueRowReadForm(ctx context.Context, key string, progress bool) (issuekit.
 
 var issueBlocksStatementAtCut = issueBlocksSelect(issuekit.IssueCandidates(asof.IssuesNamingBlocker(`$1`)) + `
 		cross join lateral (
-			select l.issue_key from issue_links l
-			where l.issue_key = candidate.candidate_key and l.target_key = $1 and l.kind = 'blocked_by' offset 0
+			select l.from_id from stated_links l
+			where l.from_kind = 'issue' and l.from_id = candidate.candidate_key and l.kind = 'needs' and l.to_kind = 'issue' and l.to_id = $1 offset 0
 		) l`)
 
 var issueBlocksAndPlanNeedsStatement = `
-	select (` + issueBlocksSelect(`issue_links where target_key = ($1::text[])[1] and kind = 'blocked_by'`) + `),
+	select (` + issueBlocksSelect(`stated_links where to_kind = 'issue' and to_id = ($1::text[])[1] and kind = 'needs' and from_kind = 'issue'`) + `),
 	       case when $2::boolean then ` + issuePlanNeedEdgesJSON(workflowstore.QualifiedNeedsOfStatement) + ` else '[]'::jsonb end,
 	       ` + issuePlanNeedEdgesJSON(workflowstore.QualifiedNeedsIntoStatement)
 
@@ -394,7 +394,7 @@ func issuePlanNeedEdgesJSON(statement string) string {
 
 func issueBlocksSelect(from string) string {
 	return `
-		select coalesce(array_agg(issue_key order by issue_key), '{}')
+		select coalesce(array_agg(from_id order by from_id), '{}')
 		from ` + from + `
 	`
 }
@@ -477,15 +477,15 @@ func issueChildrenSelect(children, step, answers, answered string) string {
 		       ` + issuekit.IssueClaimColumns + `
 		from ` + answers + `
 		left join lateral (
-			select array_agg(l.target_key order by l.target_key) as keys,
+			select array_agg(l.to_id order by l.to_id) as keys,
 			       coalesce(json_agg(json_build_object('key', b.key, 'title', b.title, 'status', b.status)
 			                         order by b.key) filter (where b.key is not null), '[]') as details
-			from issue_links l
+			from stated_links l
 			left join lateral (
 				select b.key, b.title, b.status from issues b
-				where b.key = l.target_key offset 0
+				where b.key = l.to_id offset 0
 			) b on true
-			where l.issue_key = i.key and l.kind = 'blocked_by'
+			where l.from_kind = 'issue' and l.from_id = i.key and l.kind = 'needs' and l.to_kind = 'issue'
 		) blockers on true
 		` + answered + `order by i.key
 	`

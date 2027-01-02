@@ -203,7 +203,7 @@ func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (
 		                  and e.payload->'close'->>'disposition' = $2
 		           from events e where e.issue_key = i.key and e.type = 'issue.closed'
 		           order by e.seq desc limit 1), false) end,
-		       array(select l.target_key from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by' order by l.target_key),
+		       array(select l.to_id from stated_links l where l.from_kind = 'issue' and l.from_id = i.key and l.kind = 'needs' and l.to_kind = 'issue' order by l.to_id),
 		       coalesce(v.id, ''), coalesce(v.version, 0)
 		from issues i
 		join projects p on p.key = i.project_key
