@@ -25,10 +25,7 @@ const ANSWERING = "[data-ask-answering]";
 
 function answeringBody(element: Element | null): Element | null {
   if (element === null) return null;
-  if (element.matches("[data-ask-card]")) {
-    const body = element.querySelector(ANSWERING);
-    return body?.closest("[data-ask-card]") === element ? body : null;
-  }
+  if (element.matches("[data-ask-card]")) return inOwnCard(element, ANSWERING);
   return element.closest(ANSWERING) ?? element.querySelector(ANSWERING);
 }
 

@@ -521,6 +521,16 @@ test("what the page lays out as a block is a block, whatever element draws it", 
   ]);
 });
 
+test("the question of a decision in its document keeps its marks, and its reference posts as the reference", () => {
+  expect(
+    markdownOf(
+      '<section><div data-proof-block-content=""><p>The <strong>ledger</strong> moves first, and <code>renew</code> waits on <span class="dispatch-reference-text" style="display: none">dispatch://CORE-2</span><a class="dispatch-reference" data-dispatch-href="dispatch://CORE-2" href="/issues/CORE-2">CORE-2</a>.</p></div><div><strong>Ship</strong></div></section>',
+      undefined,
+      false
+    )
+  ).toEqual(["The **ledger** moves first, and `renew` waits on dispatch://CORE-2.", "Ship"]);
+});
+
 test("text that keeps its own line breaks reads one block a line", () => {
   expect(
     markdownOf('<p style="white-space: pre-wrap">first line\nsecond *line*\n\nthird</p>')

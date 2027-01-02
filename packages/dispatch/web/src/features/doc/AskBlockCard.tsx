@@ -1,10 +1,11 @@
 import type { Ask } from "@legion/contracts";
-import { memo, type ReactNode, useLayoutEffect, useMemo, useState } from "react";
+import { memo, type ReactNode, useMemo, useState } from "react";
 import { textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { AskCompletionCard } from "../ask-body/AskCompletionCard";
 import { BlockQuestionSlot } from "../ask-body/block-question";
 import { BlockInstructionsSlot } from "../ask-body/RewriteInstructionsBox";
 import type { DocumentOwner } from "../refs/routes";
+import { useAskBlockQuestion } from "./ask-block-question";
 import { AskBlockFrame, AskBlockRecord } from "./TextAskBlockCard";
 import { type AskBlockHost, askBlockFacts, type ServedAsk } from "./typed-block-drawing";
 
@@ -35,53 +36,10 @@ export const AskBlockCard = memo(function AskBlockCard({
   served,
 }: AskBlockCardProps): ReactNode {
   const facts = useMemo(() => askBlockFacts(host.node, served), [host.node, served]);
-  const editorQuestion = useMemo(() => {
-    const paragraphs = host.node.children.filter((child) => child.type.name === "paragraph");
-    const document = host.node.type.schema.topNodeType.create(null, paragraphs);
-    const text = document.textBetween(0, document.content.size, " ", (leaf) =>
-      leaf.type.name === "hardbreak" ? "\n" : ""
-    );
-    return {
-      blockId: facts.blockId,
-      document,
-      multiple: facts.multiple,
-      options: facts.options,
-      text,
-      witness: host.witness,
-    };
-  }, [facts.blockId, facts.multiple, facts.options, host.node, host.witness]);
   const malformed = facts.malformedReason !== undefined;
   const hosted = !malformed && !readOnly && ask !== undefined && hostedCard !== undefined;
   const [instructionsSlot, setInstructionsSlot] = useState<HTMLDivElement | null>(null);
-  const [questionSlot, setQuestionSlot] = useState<HTMLElement | null>(null);
-  useLayoutEffect(() => {
-    const text = host.header.parentElement?.querySelector<HTMLElement>(
-      ":scope > [data-proof-block-content]"
-    );
-    if (!hosted || text == null) return undefined;
-    const slot = document.createElement("div");
-    slot.setAttribute("contenteditable", "false");
-    slot.setAttribute("data-dispatch-ask-question", "");
-    slot.className = text.className;
-    const paragraph = getComputedStyle(text.querySelector(":scope > p") ?? text);
-    const later = text.querySelector(":scope > p + p");
-    for (const [name, value] of [
-      ["--block-text-size", paragraph.fontSize],
-      ["--block-text-leading", paragraph.lineHeight],
-      ["--block-text-weight", paragraph.fontWeight],
-      ["--block-text-tracking", paragraph.letterSpacing],
-      ["--block-text-gap", paragraph.marginBottom],
-      ["--block-text-gap-before", later === null ? "0px" : getComputedStyle(later).marginTop],
-    ] as const) {
-      slot.style.setProperty(name, value);
-    }
-    text.before(slot);
-    setQuestionSlot(slot);
-    return () => {
-      slot.remove();
-      setQuestionSlot(null);
-    };
-  }, [host.header, hosted]);
+  const question = useAskBlockQuestion(host, facts, hosted);
   const resolvedRow =
     !malformed && rowResolution && facts.state === "resolved" && ask?.state === "resolved"
       ? ask
@@ -102,7 +60,7 @@ export const AskBlockCard = memo(function AskBlockCard({
         </p>
       ) : hosted ? (
         <BlockInstructionsSlot.Provider value={instructionsSlot}>
-          <BlockQuestionSlot.Provider value={{ editorQuestion, slot: questionSlot }}>
+          <BlockQuestionSlot.Provider value={question ?? null}>
             {hostedCard(ask)}
           </BlockQuestionSlot.Provider>
         </BlockInstructionsSlot.Provider>

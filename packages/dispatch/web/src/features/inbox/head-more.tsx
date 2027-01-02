@@ -55,7 +55,6 @@ export function AskMoreMenu({
   label,
   namesQuestion,
   onNextChange,
-  onShowInDocument,
   onSkipToAnswer,
   openPage,
   reference,
@@ -70,7 +69,6 @@ export function AskMoreMenu({
   label: string;
   namesQuestion: boolean;
   onNextChange?: () => void;
-  onShowInDocument?: () => void;
   onSkipToAnswer?: () => void;
   openPage: string | undefined;
   reference: DispatchReferenceRoute | undefined;
@@ -124,13 +122,10 @@ export function AskMoreMenu({
     onSkipToAnswer && {
       label: "Skip to the answer",
       onPress: () => {
-        const answer = answerControlNear(box.current, askId);
         onSkipToAnswer();
-        answer?.scrollIntoView({ block: "center" });
-        answer?.focus({ preventScroll: true });
+        answerControlNear(box.current, askId)?.focus({ preventScroll: true });
       },
     },
-    onShowInDocument && { label: "Show in the document", onPress: onShowInDocument },
     onNextChange && { label: "Next change", onPress: onNextChange },
     openPage === undefined
       ? undefined

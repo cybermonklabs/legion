@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  In the Inbox, a decision written in a document shows once, at its place in that document, with its options there to pick. Before, the question stood in the card and again in the document. When the document cannot be read, the card shows the question with the reason and a Retry.
+time: 2026-12-30T07:54:48Z
+custom:
+  Issue: INFRA-6758

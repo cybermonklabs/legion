@@ -48,14 +48,13 @@ import {
   requestAwaitsDecision,
   useRequestDocuments,
 } from "./ApprovalRequestReview";
-import { AskCard, type AskCardHead } from "./AskCard";
+import { AskCard, type AskCardHead, type AskCardProps } from "./AskCard";
 import { AskCardHeadFrame } from "./AskCardHeadFrame";
 import { isDecisionAsk } from "./ask-decision";
-import { useBlockQuestionHeld } from "./block-question";
 import { AnsweredPane } from "./DonePane";
 import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
 import { askPagePath, type InboxListRow, rowApprovalGate, rowId } from "./list-row";
-import { DocumentLoading, DocumentPane, PaneFrame, useSettledOnDocument } from "./PaneDocument";
+import { DocumentPane, PaneFrame, useSettledOnDocument } from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
 import { ApprovalLines, waitingRequestLead } from "./ReadingPaneHead";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
@@ -131,13 +130,26 @@ function ApprovalFoot({
   );
 }
 
-function questionCard({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
+function questionCard({
+  ask,
+  decisionDocument,
+  documentFailure,
+  onAnswered,
+  onSkipToAnswer,
+  viewer,
+}: PaneFlowProps &
+  Pick<AskCardProps, "decisionDocument" | "documentFailure"> & {
+    onSkipToAnswer?: () => void;
+  }): ReactNode {
+  const head = columnHead({ ask, viewer });
   return (
     <AskCard
       approvalState={<ApprovalLines gate={rowApprovalGate({ ask, kind: "ask" })} />}
       ask={ask}
+      decisionDocument={decisionDocument}
+      documentFailure={documentFailure}
       headFrame={AskCardHeadFrame}
-      head={columnHead({ ask, viewer })}
+      head={{ ...head, actions: { ...head.actions, onSkipToAnswer } }}
       initialThread={{ ask, ...ask.thread }}
       key={ask.id}
       onAnswered={onAnswered}
@@ -687,45 +699,25 @@ function DecisionBody({
   onAnswered,
   viewer,
 }: PaneFlowProps & { artifactId: string; blockId: string }): ReactNode {
-  const wordingHeld = useBlockQuestionHeld(ask);
-  const loadingName = ask.approval?.name ?? ask.document?.name ?? "the document";
   return (
     <DocumentPane
       anchoredThread={undefined}
-      around={(document, at) => {
-        const head = columnHead({ ask, viewer });
-        const drawn = at.ready && at.showsDocument && !wordingHeld;
-        return (
-          <AskCard
-            approvalState={<ApprovalLines gate={rowApprovalGate({ ask, kind: "ask" })} />}
-            ask={ask}
-            documentLoading={!at.ready || wordingHeld}
-            documentPanel={
-              at.ready && wordingHeld ? <DocumentLoading name={loadingName} /> : document
-            }
-            headFrame={AskCardHeadFrame}
-            head={{
-              ...head,
-              actions: {
-                ...head.actions,
-                onShowInDocument: drawn ? at.skipToBlock : undefined,
-                onSkipToAnswer: drawn ? at.releasePlacement : undefined,
-              },
-            }}
-            initialThread={{ ask, ...ask.thread }}
-            key={ask.id}
-            onAnswered={onAnswered}
-            variant="full"
-          />
-        );
-      }}
+      around={(document, at) =>
+        questionCard({
+          ask,
+          decisionDocument: { drawn: document, slots: at.slots },
+          onAnswered,
+          onSkipToAnswer: at.slots === undefined ? undefined : at.skipToBlock,
+          viewer,
+        })
+      }
       artifactId={artifactId}
       blockId={blockId}
-      fallback={questionCard({ ask, onAnswered, viewer })}
-      hostedBlockId={blockId}
+      fallback={(failure) => questionCard({ ask, documentFailure: failure, onAnswered, viewer })}
+      hosted
       issueKey={ask.issue_key}
       item={ask.id}
-      loadingName={loadingName}
+      loadingName={ask.approval?.name ?? ask.document?.name ?? "the document"}
       onAskAnswered={onAnswered}
     />
   );

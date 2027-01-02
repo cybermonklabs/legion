@@ -859,7 +859,7 @@ test("in today's comments margin an agent's decision keeps each word of its head
 });
 
 // SLOW(>=2s): seed an approval and a pictured ask block, then open them in the reading pane.
-test("the reading pane keeps its approval view, and a decision's block in its document draws the question and no button", async ({
+test("the reading pane keeps its approval view, and a decision's block in its document draws the byline, the question and the options, with the answer's box and buttons in the foot", async ({
   page,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
@@ -882,22 +882,24 @@ test("the reading pane keeps its approval view, and a decision's block in its do
   }
   await selectRow(page, data.records.block);
   const frame = block(pane);
+  const card = ask(pane, data.records.block);
+  await expect(card).toHaveAttribute("data-ask-card", data.records.block);
   await expect(frame.getByText(ASK_TODAY.blockQuestion, { exact: true })).toBeVisible();
   await expect(
-    frame.getByRole("button"),
-    "the decision's block in its document draws no button"
-  ).toHaveCount(0);
+    card.getByText(ASK_TODAY.blockQuestion, { exact: true }),
+    "the question, drawn once"
+  ).toHaveCount(1);
+  await expect(frame.getByRole("radio").first()).toBeVisible();
+  await expect(frame.locator(ANSWER), "a box in the block").toHaveCount(0);
+  const foot = card.locator("[data-held-foot]");
+  await expect(foot.locator(ANSWER)).toBeVisible();
+  await expect(button(foot, "Decline to answer")).toBeVisible();
+  await expect(button(frame, "Decline to answer"), "an answer button in the block").toHaveCount(0);
   const urgency = pane.locator("[data-ask-card-head] [data-ask-head-urgency]");
   await expect(urgency).toHaveAttribute("data-ask-urgency", "high");
   await expect(urgency).toHaveText("High");
-  await expect(frame.getByText(ASK_TODAY.blockQuestion, { exact: true })).toHaveCount(1);
-  await expect(frame.locator(BODY)).toHaveCount(0);
-  const card = ask(pane, data.records.block);
-  await expect(card).toHaveAttribute("data-ask-card", data.records.block);
-  const words = card.locator("[data-ask-card-words]").first();
-  await expect(words.getByText(ASK_TODAY.blockQuestion, { exact: true })).toHaveCount(1);
-  await expect(words.getByText(KIND)).toHaveCount(0);
-  const byline = card.locator(`${BODY} [data-ask-byline]`).first();
+  await expect(frame.locator(BODY)).toHaveCount(1);
+  const byline = frame.locator("[data-ask-byline]").first();
   await expect(byline.getByText(KIND)).toHaveCount(0);
   await expect(byline.getByText(data.plannerName, { exact: true }).first()).toBeVisible();
   await expect(byline.locator("time").first()).toHaveAttribute("datetime", /.+/);

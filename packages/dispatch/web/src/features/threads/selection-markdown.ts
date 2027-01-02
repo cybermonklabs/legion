@@ -1,6 +1,8 @@
+import { REFERENCE_TITLE_CLASS } from "@legion/proof-editor/reference-titles";
+
 import { escapeLineStart, escapeMarkdownText } from "../../lib/markdown-text";
 
-const MARKDOWN_CLASS = "dispatch-markdown";
+const MARKDOWN_SELECTOR = ".dispatch-markdown, [data-proof-block-content]";
 
 const BLOCK_TAGS: Record<string, true> = {
   ADDRESS: true,
@@ -302,7 +304,11 @@ export function readSelectionMarkdown(range: Range, root: Node) {
   const link = (anchor: Element, ctx: Context): void => {
     const authored = anchor.getAttribute("data-dispatch-authored-link");
     const chip = authored === null ? null : anchor.querySelector(".dispatch-reference");
-    const reference = anchor.getAttribute("data-dispatch-ref");
+    const reference =
+      anchor.getAttribute("data-dispatch-ref") ??
+      (anchor.classList.contains(REFERENCE_TITLE_CLASS)
+        ? anchor.getAttribute("data-dispatch-href")
+        : null);
     const linked = anchor.matches(LINKED_PICTURE) ? anchor : anchor.querySelector(LINKED_PICTURE);
     if (
       reference !== null &&
@@ -425,7 +431,7 @@ export function readSelectionMarkdown(range: Range, root: Node) {
     if (unseen(node, computed)) return;
     const tag = node.tagName.toUpperCase();
     const keepsLines = ctx.keepsLines || (computed?.whiteSpace ?? "").startsWith("pre");
-    const markdown = ctx.markdown || node.classList.contains(MARKDOWN_CLASS);
+    const markdown = ctx.markdown || node.matches(MARKDOWN_SELECTOR);
     const inner: Context =
       keepsLines === ctx.keepsLines && markdown === ctx.markdown
         ? ctx
@@ -448,7 +454,7 @@ export function readSelectionMarkdown(range: Range, root: Node) {
   const within = root instanceof Element ? root : root.parentElement;
   walk(root, {
     keepsLines: false,
-    markdown: within?.closest(`.${MARKDOWN_CLASS}, .ProseMirror`) != null,
+    markdown: within?.closest(`${MARKDOWN_SELECTOR}, .ProseMirror`) != null,
     prefix: "",
   });
   writer.flush();
