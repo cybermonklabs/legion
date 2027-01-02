@@ -154,7 +154,7 @@ func movedFromHook(route core.ApiRoute) humaserve.StampedOperation {
 	route.Query, route.Body = shape.Params, routing.RequestBody{Optional: shape.OptionalRequest}
 	switch {
 	case shape.OpaqueRequest != "":
-		route.Body.Kind, route.Body.Opaque = routing.BodyBytes, shape.OpaqueRequest
+		route.Body.Kind, route.Body.Optional = routing.BodyBytes, true
 	case shape.Multipart:
 		route.Body.Kind, route.Body.Type = routing.BodyUpload, shape.Request
 	case shape.Request != nil:
@@ -162,5 +162,10 @@ func movedFromHook(route core.ApiRoute) humaserve.StampedOperation {
 	}
 	moved := movedFrom(route)
 	moved.Facts.Policy.TestHook = true
+	if shape.OpaqueRequest != "" {
+		moved.Facts.Huma.RequestBody = &huma.RequestBody{Description: shape.OpaqueRequest, Content: map[string]*huma.MediaType{
+			"application/json": {Schema: &huma.Schema{Type: huma.TypeObject, AdditionalProperties: &huma.Schema{}}},
+		}}
+	}
 	return moved
 }
