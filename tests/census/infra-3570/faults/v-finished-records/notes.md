@@ -41,6 +41,7 @@ The reader's live feed goes quiet (no frame reaches the page) just before the gr
 ## Map changes
 
 - Four new rows: the treatment and controls 7, 8 and 9 on `//packages/dispatch:e2e_full_shard_1054`.
+- The two rows of `//packages/dispatch:e2e_full_shard_1070` take the `[chromium] ` prefix. The shard's junit reporter names every case with its Playwright project, and xml_cases matches the exact name: a build-cluster run of that shard at check-cases e8f2f3f342d3 lists both cases as `[chromium] <title>` (pass) and never as the bare title.
 
 ## Finds
 
