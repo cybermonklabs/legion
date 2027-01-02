@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // Lookups is a read-only view bound to the authenticated person by the caller.
@@ -248,7 +249,7 @@ func issueUpdateBody(args goingtools.Arguments, issue *issueSnapshot) (goingtool
 			links = slices.Clone(issue.ExternalLinks)
 			for _, address := range addresses {
 				if !slices.ContainsFunc(links, func(link externalLink) bool { return link.URL == address }) {
-					links = append(links, externalLink{URL: address})
+					links = append(links, externalLink(model.ExternalLinkAt(address)))
 				}
 			}
 			// The route replaces the full link list. Do not overwrite a change

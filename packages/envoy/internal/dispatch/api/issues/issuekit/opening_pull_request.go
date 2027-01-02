@@ -29,17 +29,15 @@ type issueCreationExternal struct {
 }
 
 func (external issueCreationExternal) opening() (repository, number string, explicitPull bool) {
-	if external.link.Kind == "github_issue" || external.link.Kind == "github_pr" {
-		repository, number, _ = strings.Cut(external.reference, "#")
-	}
-	return repository, number, external.link.Kind == "github_pr"
+	repository, number, _ = strings.Cut(external.reference, "#")
+	return repository, number, external.link.Kind == model.ExternalLinkPullRequest
 }
 
 func parseIssueCreationExternal(raw string) (issueCreationExternal, error) {
 	if repo, number, ok := openingPullURLParts(raw); ok {
 		return issueCreationExternal{
 			reference: repo + "#" + number,
-			link:      model.ExternalLink{URL: "https://github.com/" + repo + "/pull/" + number, Kind: "github_pr"},
+			link:      model.ExternalLinkAt("https://github.com/" + repo + "/pull/" + number),
 		}, nil
 	}
 	repo, number, err := ExternalRef(raw)
@@ -48,7 +46,7 @@ func parseIssueCreationExternal(raw string) (issueCreationExternal, error) {
 	}
 	return issueCreationExternal{
 		reference: repo + "#" + number,
-		link:      model.ExternalLink{URL: externalURL(repo, number), Kind: "github_issue"},
+		link:      model.ExternalLinkAt(externalURL(repo, number)),
 	}, nil
 }
 

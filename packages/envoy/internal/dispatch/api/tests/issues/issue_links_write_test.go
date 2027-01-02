@@ -45,8 +45,8 @@ func TestAPatchWritesOnlyTheLinksThatChange(t *testing.T) {
 		{"the first links", []model.ExternalLink{link(1), link(2), link(3)}, []model.ExternalLink{link(1), link(2), link(3)}, map[string]int64{"INSERT": 3}},
 		{"one more, in another order", []model.ExternalLink{link(4), link(3), link(1), link(2)}, []model.ExternalLink{link(1), link(2), link(3), link(4)}, map[string]int64{"INSERT": 1}},
 		{"the same again", []model.ExternalLink{link(1), link(2), link(3), link(4)}, []model.ExternalLink{link(1), link(2), link(3), link(4)}, map[string]int64{}},
-		{"another kind of one", []model.ExternalLink{link(1), note, link(3), link(4)}, []model.ExternalLink{link(1), note, link(3), link(4)}, map[string]int64{"INSERT": 1, "DELETE": 1}},
-		{"one for another", []model.ExternalLink{link(1), note, link(3), link(5)}, []model.ExternalLink{link(1), note, link(3), link(5)}, map[string]int64{"INSERT": 1, "DELETE": 1}},
+		{"another kind of one", []model.ExternalLink{link(1), note, link(3), link(4)}, []model.ExternalLink{link(1), link(2), link(3), link(4)}, map[string]int64{}},
+		{"one for another", []model.ExternalLink{link(1), note, link(3), link(5)}, []model.ExternalLink{link(1), link(2), link(3), link(5)}, map[string]int64{"INSERT": 1, "DELETE": 1}},
 		{"none", []model.ExternalLink{}, []model.ExternalLink{}, map[string]int64{"DELETE": 4}},
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"external_links": step.links}, "alice")

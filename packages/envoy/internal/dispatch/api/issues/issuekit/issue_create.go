@@ -484,8 +484,8 @@ func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input
 	}
 	if input.External != "" {
 		if _, err := tx.Exec(ctx, `
-			insert into issue_external_links (issue_key, url, kind) values ($1, $2, $3)
-		`, key, external.link.URL, external.link.Kind); err != nil {
+			insert into issue_external_links (issue_key, url) values ($1, $2)
+		`, key, external.link.URL); err != nil {
 			if !IsUniqueViolation(err) {
 				return CreatedIssue{}, valueLockRefusal(err)
 			}
