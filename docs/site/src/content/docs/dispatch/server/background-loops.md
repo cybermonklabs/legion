@@ -195,7 +195,8 @@ The marker can be recovered even if the database commits after the holder loses 
 A retained copy of a stopped event reports the stored recovery data before acknowledging, whether a terminal marker or a stopped primary row holds it.
 A replay can repeat the terminal log.
 The delivery claim also prevents a repeat of an already committed effect.
-If a terminal marker lands beside work whose effect already committed, the retry worker clears the associated retry rows when it sees the applied delivery claim.
+When an owed row comes due, the retry worker clears it and its marker if the effect already committed.
+The delivery reconcile checks all markers against applied authority receipts and clears the matching markers before it prunes their expired receipts.
 A repository-scoped holder only retries saved events whose subjects match its configured repository.
 
 The 30-attempt budget includes an inline failure once either retry record commits.

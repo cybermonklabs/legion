@@ -124,12 +124,22 @@ func appliedInTx(ctx context.Context, db windowDB, effect string, write func(q d
 	return tx.Commit(ctx)
 }
 
+// PruneAppliedDeliveries clears a retry marker before retiring the authority receipt that
+// proves the stopped event already applied. It takes the locks in the order used by intake.
 func PruneAppliedDeliveries(ctx context.Context, pool *store.Pool, before time.Time) (int64, error) {
 	receiptBefore := before.Add(AppliedDeliveriesKept - contracts.GitHubCIReceiptTTL)
 	var pruned int64
-	err := pool.QueryRow(ctx, `with removed as (
+	err := pool.QueryRow(ctx, `with cleared_markers as (
+			delete from delivery_authority_retry_attempts m where exists (
+				select from applied_deliveries a where a.delivery_id = m.delivery_guid and a.effect = $3
+			) returning m.delivery_guid
+		), removed as (
 			delete from applied_deliveries a where a.applied_at < $1 and not exists (
 				select 1 from delivery_owed_envelopes o where o.delivery_guid = a.delivery_id
+			) and (
+				a.effect <> $3
+				or not exists (select from delivery_authority_retry_attempts m where m.delivery_guid = a.delivery_id)
+				or exists (select from cleared_markers m where m.delivery_guid = a.delivery_id)
 			) returning a.delivery_id, a.effect
 		), preserve as (
 			update ci_receipt_debts d set answered_through = d.raw_seq from removed a
@@ -142,6 +152,6 @@ func PruneAppliedDeliveries(ctx context.Context, pool *store.Pool, before time.T
 					(u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid) =
 					(d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch, d.delivery_guid))
 		)
-		select count(*) from removed`, before, receiptBefore).Scan(&pruned)
+		select count(*) from removed`, before, receiptBefore, effectGitHubAuthority).Scan(&pruned)
 	return pruned, err
 }

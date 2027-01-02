@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The worker image's test PostgreSQL allows 1191 connections. Eight Dispatch processes can use
+  146 connections each, with 20 for the test suite and three reserved for superusers.
+time: 2027-01-02T14:35:18Z
+custom:
+  Issue: INFRA-3663

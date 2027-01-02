@@ -241,7 +241,8 @@ Both histograms clamp a negative duration to zero, so clock skew can hide or inf
 Its label `part` names the part: `envelope`, `pull_request`, `push`, `checks`, `deploy_run`, `merge_window`, `merge_group` or `authority`.
 Its label `outcome` says what became of the part: `kept` (the database holds what the repeated work needs), `gave_up` (never applied) or `too_old` (kept until it was too old, and never applied).
 [The rule of the GitHub intake](/legion/dispatch/server/background-loops/#the-github-intake) decides between `kept` and `gave_up`.
-Each `gave_up` is a lost fact, and an ERROR line `dispatch delivery: gave up a part of a GitHub event` names its event and its error.
+A `gave_up` reports an unapplied part, and an ERROR line `dispatch delivery: gave up a part of a GitHub event` names the event and its error.
+A replay of a stopped access event can count and log the same delivery again.
 Each `too_old` is a lost fact too, and the ERROR line `dispatch delivery: owed envelope expired with its work still owed` names it.
 
 ### Comments indexed again after a new document version

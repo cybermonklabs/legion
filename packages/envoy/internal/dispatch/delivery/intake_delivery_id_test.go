@@ -250,6 +250,51 @@ func TestTheAppliedDeliveriesOlderThanSevenDaysArePruned(t *testing.T) {
 	}
 }
 
+func TestPruningAppliedDeliveriesClearsOnlyMarkersWithAnAuthorityReceipt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	before := time.Now().Add(-AppliedDeliveriesKept)
+	envelope := authorityTestEnvelope(t, "expired-authority", "privatized")
+	if _, err := pool.Exec(ctx, `
+		with receipts as (
+			insert into applied_deliveries (delivery_id, effect, applied_at) values
+				('expired-authority', $1, $3),
+				('recent-authority', $1, $4),
+				('owed-authority', $1, $3),
+				('other-effect', $2, $3)
+		), owed as (
+			insert into delivery_owed_envelopes (delivery_guid, subject, payload, kind, action)
+			values ('owed-authority', $5, $6, 'repository', 'privatized')
+		)
+		insert into delivery_authority_retry_attempts (delivery_guid, attempts, terminal, subject, payload, issued_at, last_error)
+		select id, 30, true, $5, $6, $7, 'the retry save was refused'
+		from (values ('expired-authority'), ('recent-authority'), ('owed-authority'), ('other-effect'), ('unresolved')) as markers(id)`,
+		effectGitHubAuthority, effectRun, before.Add(-time.Hour), before.Add(time.Hour),
+		envelope.Topic, envelope.Payload, envelope.IssuedAt); err != nil {
+		t.Fatal(err)
+	}
+	if pruned, err := PruneAppliedDeliveries(ctx, pool, before); err != nil || pruned != 2 {
+		t.Fatalf("prune removed %d receipts, want the expired authority and other-effect receipts: %v", pruned, err)
+	}
+	markers, err := pool.Query(ctx, `select delivery_guid from delivery_authority_retry_attempts order by delivery_guid`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left, err := pgx.CollectRows(markers, pgx.RowTo[string]); err != nil || !slices.Equal(left, []string{"other-effect", "unresolved"}) {
+		t.Fatalf("remaining markers = %v, %v; want the different effect and the unresolved event", left, err)
+	}
+	receipts, err := pool.Query(ctx, `select delivery_id from applied_deliveries order by delivery_id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left, err := pgx.CollectRows(receipts, pgx.RowTo[string]); err != nil || !slices.Equal(left, []string{"owed-authority", "recent-authority"}) {
+		t.Fatalf("remaining receipts = %v, %v; want the owed and recent authority receipts", left, err)
+	}
+	if got := count(t, ctx, pool, `select count(*) from delivery_owed_envelopes where delivery_guid = 'owed-authority'`); got != 1 {
+		t.Fatalf("pruning left %d owed envelopes, want one", got)
+	}
+}
+
 func TestCIReceiptPruneKeepsOnlyReplayableOrUnresolvedDebt(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
