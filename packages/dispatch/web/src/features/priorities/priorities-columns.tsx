@@ -81,7 +81,7 @@ function OrderCell({ item }: { item: PriorityItem }) {
       <span className="-ml-1 flex not-any-pointer-coarse:-my-1 xl:any-pointer-coarse:ml-0">
         <IconButton
           aria-expanded={open}
-          icon={open ? "chevron-down" : "chevron-right"}
+          icon={open ? "triangle-down" : "triangle-right"}
           label={`${open ? "Close" : "Open"} ${item.order} ${item.priority.title}`}
           onClick={() => actions.onOpen(item)}
         />

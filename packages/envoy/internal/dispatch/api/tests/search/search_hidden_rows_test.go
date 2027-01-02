@@ -732,9 +732,7 @@ func (w *hiddenTwinWorld) searchAnswer(t *testing.T, target, login string, shape
 			t.Errorf("%s: %s as %s answered degraded %q, want a full answer with its meaning list", w.side, target, login, degraded)
 		}
 		if w.meaning != hiddenRowsArmsOff {
-			if ran := oneSearchRecord(t, w.database, "id = $1::uuid", apitest.SearchIDOf(t, what, response)).Shape; !strings.HasSuffix(ran, searchkit.SearchShapeVectorsForTest) {
-				t.Errorf("%s ran the shape %q, want one ending in %s: its vector arms did not run", what, ran, searchkit.SearchShapeVectorsForTest)
-			}
+			requireVectorArms(t, target, oneSearchRecord(t, w.database, "id = $1::uuid", apitest.SearchIDOf(t, what, response)).Shape, true)
 		}
 	}
 	switch shape {

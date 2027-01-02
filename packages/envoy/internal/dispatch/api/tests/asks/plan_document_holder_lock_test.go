@@ -334,7 +334,7 @@ func TestAPlanUploadFollowsTheHolderThatItFindsAfterItsWait(t *testing.T) {
 			change.make(t, rig, holder, attempt, held)
 			commitHeld(t, held)
 			response := testwait.Receive(t, "the upload to answer once the holder's issue is free", answered)
-			if refusal := apitest.DecodeBody[apitest.ApiErrorBody](t, response); response.Code != change.status || refusal.Code != change.code {
+			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); response.Code != change.status || refusal.Code != change.code {
 				t.Errorf("the upload got %d %+v, want %d %s", response.Code, refusal, change.status, change.code)
 			}
 			if after := apitest.UploadedVersionCount(t, rig.Database, rig.plan.ID); after != before {

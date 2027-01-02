@@ -127,7 +127,7 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 	}
 	issue := apitest.CreateInteractionIssue(t, handler, "LKC", "Lens kind catalogue", "A paragraph a lens stands on.\n")
 	lensesBefore, _ := stored()
-	refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses", map[string]any{
+	refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/lenses", map[string]any{
 		"on": "dispatch://" + issue.Key + "/spec", "kind": unknown,
 	}, "alice")
 	t.Logf("a lens of the kind %s: status=%d body=%s", unknown, refused.Code, refused.Body.String())
@@ -137,8 +137,8 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 	}
 	if refused.Code != http.StatusBadRequest {
 		t.Errorf("a lens of the kind %s answers status=%d body=%s, want 400 INVALID_POINTER", unknown, refused.Code, refused.Body.String())
-	} else if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); refusal.Code != apicode.InvalidPointer.V1Name() || !strings.Contains(refusal.Error, unknown) {
-		t.Errorf("a lens of the kind %s is refused %+v, want %s naming the kind", unknown, refusal, apicode.InvalidPointer.V1Name())
+	} else if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); refusal.Code != apicode.InvalidPointer.Name() || !strings.Contains(refusal.Error, unknown) {
+		t.Errorf("a lens of the kind %s is refused %+v, want %s naming the kind", unknown, refusal, apicode.InvalidPointer.Name())
 	}
 
 	if versionAfter := storeSchemaVersion(t, ctx, database); versionAfter != versionBefore {

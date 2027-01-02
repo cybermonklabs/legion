@@ -565,8 +565,8 @@ test("on a phone an issue and its question that wait on a long address keep to t
   expect(drawn, "the turn line keeps inside the screen").toBeLessThan(screen);
 });
 
-// SLOW(>=2s): one project's Finished page at three layouts, each over two gaps with the list of projects held.
-test("after a gap the Finished page names its project by the key in its address until the list of projects answers, with the sidebar shown, with it hidden and on a phone", async ({
+// SLOW(>=2s): one project's view Done at three layouts, each over two gaps with the list of projects held.
+test("after a gap the view Done names its project by the key in its address until the list of projects answers, with the sidebar shown, with it hidden and on a phone", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
@@ -574,8 +574,7 @@ test("after a gap the Finished page names its project by the key in its address 
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   try {
-    let now = Date.now();
-    await page.clock.setFixedTime(now);
+    await page.clock.install();
     const gap = await watchLiveGap(page);
     let held: Promise<void> | undefined;
     let withProject = true;
@@ -606,11 +605,17 @@ test("after a gap the Finished page names its project by the key in its address 
       };
     };
     const heading = page.getByRole("heading", { level: 1, name: /^(NAMED|Named project)$/u });
+    const doneTab = page.getByRole("tab", { name: /^Done/u });
     const place = () =>
       heading.evaluate((one) => {
         const { height, top } = one.getBoundingClientRect();
         return { height, top };
       });
+    const asTimePasses = (shown: (timeout: number) => Promise<void>, otherwise: string) =>
+      expect(async () => {
+        await page.clock.fastForward(5_000);
+        await shown(2_000);
+      }, otherwise).toPass({ timeout: 15_000 });
     for (const [where, size, hidden] of [
       ["with the sidebar shown", { height: 800, width: 1280 }, false],
       ["with the sidebar hidden", { height: 800, width: 1280 }, true],
@@ -618,46 +623,49 @@ test("after a gap the Finished page names its project by the key in its address 
     ] as const) {
       withProject = true;
       await page.setViewportSize(size);
-      await page.goto("/projects/NAMED/finished");
-      await expect(page.getByRole("table", { name: "Finished issues" })).toBeVisible();
+      await page.goto("/projects/NAMED/issues?view=done");
+      await expect(page.getByText("This project has no done issues.")).toBeVisible();
       if (hidden) await page.getByRole("button", { name: "Hide sidebar" }).click();
-      await expect(async () => {
-        now += 5_000;
-        await page.clock.setFixedTime(now);
-        await expect(heading).toHaveText("Named project", { timeout: 2_000 });
-      }, `${where} the heading does not name the project`).toPass({ timeout: 15_000 });
+      await asTimePasses(
+        (timeout) => expect(heading).toHaveText("Named project", { timeout }),
+        `${where} the heading does not name the project`
+      );
       await expect(page).toHaveTitle("NAMED · Named project · Dispatch");
-      await heading.focus();
+      await doneTab.focus();
       const before = await place();
       for (const answer of ["with", "without"] as const) {
         const release = hold();
-        now += 5_000;
-        await page.clock.setFixedTime(now);
+        await page.clock.fastForward(5_000);
+        const starts = gap.starts().length;
         await gap.open();
         await expect(
           heading,
           `${where} the heading does not show the key while the list of projects is read again`
         ).toHaveText("NAMED");
         await expect(page).toHaveTitle("NAMED · Dispatch");
-        await expect(heading, `${where} the heading lost the focus`).toBeFocused();
+        await expect(doneTab, `${where} the tab Done lost the focus`).toBeFocused();
         expect(await place(), `${where} the heading moved or changed its height`).toEqual(before);
+        await expect
+          .poll(() => gap.starts().length, `${where} the page does not connect again`)
+          .toBeGreaterThan(starts);
         withProject = answer === "with";
-        now += 5_000;
-        await page.clock.setFixedTime(now);
         release();
         if (answer === "with") {
-          await expect(
-            heading,
+          await asTimePasses(
+            (timeout) => expect(heading).toHaveText("Named project", { timeout }),
             `${where} the name does not come back when the list answers with the project`
-          ).toHaveText("Named project", { timeout: 15_000 });
+          );
           await expect(page).toHaveTitle("NAMED · Named project · Dispatch");
-          await expect(heading).toBeFocused();
+          await expect(doneTab).toBeFocused();
           expect(await place()).toEqual(before);
         } else {
-          await expect(
-            page.getByRole("heading", { name: "Page not found" }),
+          await asTimePasses(
+            (timeout) =>
+              expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible({
+                timeout,
+              }),
             `${where} the page is not found when the list answers without the project`
-          ).toBeVisible({ timeout: 15_000 });
+          );
         }
       }
     }

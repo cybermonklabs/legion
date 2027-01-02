@@ -101,6 +101,12 @@ func (r *landedCreateRig) pullNow(t *testing.T) *bus.SessionPull {
 
 func (r *landedCreateRig) takeHeld(t *testing.T, pull *bus.SessionPull) {
 	t.Helper()
+	r.takeUnanswered(t, pull)
+	r.leavesRequest(t)
+}
+
+func (r *landedCreateRig) takeUnanswered(t *testing.T, pull *bus.SessionPull) {
+	t.Helper()
 	if _, err := pull.Next(testwait.Context(t)); err != nil {
 		t.Fatalf("take a message with no answer: %v", err)
 	}
@@ -109,7 +115,6 @@ func (r *landedCreateRig) takeHeld(t *testing.T, pull *bus.SessionPull) {
 		info := r.info(t)
 		return fmt.Sprintf("%d messages, %d requests", info.NumAckPending, info.NumWaiting), info.NumAckPending == 1 && info.NumWaiting == 0
 	})
-	r.leavesRequest(t)
 }
 
 func (r *landedCreateRig) leavesRequest(t *testing.T) {

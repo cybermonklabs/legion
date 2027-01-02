@@ -83,7 +83,7 @@ func MessagePartiesSQL(idExpr string) string {
 func postPartiesSQL(kind, table, answers, addressed, idExpr string) string {
 	post := `post.` + answers + ` as answers, post.author, ` + addressed + ` as addressed`
 	return `(select case when coalesce(cardinality(post_node.parties), 0) = 0
-				or not (select public.dispatch_privacy_active())
+				or not (select public.dispatch_privacy_active() or ` + store.MayHideSQL + `)
 			then post_node.parties
 			else post_node.parties || array(
 				with recursive above as (
@@ -111,7 +111,7 @@ func postPartiesSQL(kind, table, answers, addressed, idExpr string) string {
 // the id of the conversation's first message. The agent that wrote it reads that message, and stands here without the exemption.
 func ConversationPartiesSQL(rootIDExpr string) string {
 	return `(select case when coalesce(cardinality(root_node.parties), 0) = 0
-				or not (select public.dispatch_privacy_active())
+				or not (select public.dispatch_privacy_active() or ` + store.MayHideSQL + `)
 			then root_node.parties
 			else root_node.parties || array(
 				select distinct stands.party from messages began
@@ -129,8 +129,8 @@ func writingSession(actor string) string {
 }
 
 // DirectMessageClause passes the direct message idExpr by those whom its reader has to be allowed to see: the parties of its
-// conversation and, while a project is private, the session that wrote it and the one that wrote the conversation's first
-// message. The stored parties name the author and the target of the first message, and an agent that works for a person writes
+// conversation and, while a project is private or a person may be limited, the session that wrote it and the one that wrote the
+// conversation's first message. The stored parties name the author and the target of the first message, and an agent that works for a person writes
 // as that person, so they do not name its session.
 //
 // Two sessions need not see the others then, and stand there as "reader:session:<id>" too: the one that the conversation is
@@ -141,7 +141,7 @@ func DirectMessageClause(idExpr, viewerParam string) string {
 }
 
 func partiesClause(parties, viewerParam string) string {
-	return `(select ` + PartyClause("stated.parties", viewerParam) + ` from (select ` + parties + ` as parties offset 0) stated)`
+	return `(` + EveryRowSeen(viewerParam) + ` or (select ` + PartyClause("stated.parties", viewerParam) + ` from (select ` + parties + ` as parties offset 0) stated))`
 }
 
 // DirectPostPartiesSQL is the parties of the post of a direct conversation with the id of idExpr, which is kept as a message or as a
@@ -208,7 +208,7 @@ func ResultClause(resultExpr, viewerParam string) string {
 // StoreNodeClause passes a node the graph store holds alone, the graph_nodes row at alias: by the project where the row
 // names one, else by its conversation's party rule where it names parties. Null and empty parties alike name none (a
 // scope write can store either). A node of neither passes for every reader, except a question that was asked of the command
-// bar: it can hold a private project's words, and nobody can tell from its row. So once a project is private, it passes
+// bar: it can hold a hidden project's words, and nobody can tell from its row. So unless the reader sees every row, it passes
 // a person at their own sign-in and the session that asked it, unless that session's list names a project that it doesn't
 // see (MissesListedProjectClause), and no other agent or token of the person. The caller of the clause holds such a
 // question to its author.
@@ -223,7 +223,7 @@ func StoreNodeClause(alias, viewerParam string) string {
 // private. A run that a person started names their login as its maker, and a session can carry the same name, so the
 // maker's kind counts too.
 func unplacedQuestionClause(alias, viewerParam string) string {
-	return `(` + viewerParam + `::jsonb->>'private' = 'false' or ` + ViewerFlag(viewerParam, "all") + ` or ` + ViewerFlag(viewerParam, "own_sign_in") + `
+	return `(` + viewerParam + `::jsonb->>'private' = 'false' and ` + ViewerFlag(viewerParam, "open") + ` or ` + ViewerFlag(viewerParam, "all") + ` or ` + ViewerFlag(viewerParam, "own_sign_in") + `
 			or ` + alias + `.made_by->>'kind' = 'session' and ` + alias + `.made_by->>'id' = ` + viewerParam + `::jsonb->>'session'
 				and not ` + MissesListedProjectClause(viewerParam) + `)`
 }

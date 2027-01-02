@@ -263,9 +263,7 @@ func inRepositoryBranchWrite(ctx context.Context, pool *store.Pool, broker *even
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	for _, event := range written {
-		broker.Publish(event)
-	}
+	broker.Publish(written...)
 	return nil
 }
 

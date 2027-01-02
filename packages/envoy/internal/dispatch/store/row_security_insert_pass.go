@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -50,10 +52,6 @@ func beforeInsertPass(classes RowSecurityList) RowSecurityList {
 	return classes
 }
 
-func (t RowSecurityTable) passesAtInsert(changed RowSecurityParent) bool {
-	return changed.Late || !t.NarrowInsert
-}
-
 // insertTriggerSQL is the trigger by which an insert of a NarrowInsert table passes its keys on, and empty where no edge
 // needs it. A Late child can be there whatever the new row holds.
 func insertTriggerSQL(parent string, steps []propagationStep) string {
@@ -89,7 +87,7 @@ func insertPassSQL(classes RowSecurityList) (string, error) {
 
 // RowSecurityInsertPassSQL renders the propagations of insertPassTables, whose inserts look for no earlier row.
 func RowSecurityInsertPassSQL() (string, error) {
-	sql, err := insertPassSQL(contentNewestRegistry())
+	sql, err := insertPassSQL(contentBeforeDirectPosts())
 	return triggersAtOnce(insertPassHead + sql), err
 }
 

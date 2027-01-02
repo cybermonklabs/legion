@@ -81,56 +81,22 @@ var callerKindMounts = map[string]string{
 }
 
 var callerWholeMounts = []string{
-	// Another full member of the deployment is no owner of the project.
-	"PUT /api/v2/projects/{key}/access",
-	"PUT /api/v2/projects/{key}/access/persons/{email}",
-	"DELETE /api/v2/projects/{key}/access/persons/{email}",
 	// A full member who does not see the private project is told that it does not exist.
 	"PUT /api/v1/projects/{key}/default-repository",
-	"PUT /api/v1/projects/{key}/legion/daemon",
-	"PUT /api/v2/projects/{key}/legion/daemon",
-	"DELETE /api/v1/projects/{key}/legion/daemon",
-	"DELETE /api/v2/projects/{key}/legion/daemon",
-	// Another full member of the deployment did not turn the check-in on.
-	"DELETE /api/v2/issues/{key}/check-in",
 	// A credential that holds no scope, and a session's own token, are held to what the request names.
 	"GET /api/v1/agents/{session_id}/answers",
-	"GET /api/v2/agents/{session_id}/answers",
-	"PATCH /api/v2/me/marks",
-	"POST /api/v2/going-runs",
-	// They admit the session that the request names, on its own token, and no other caller.
-	"GET /api/internal/agents/{session_id}/task",
-	"POST /api/v1/agents/{session_id}/artifacts",
-	"POST /api/v2/agents/{session_id}/artifacts",
-	"PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report",
-	"POST /api/v2/issues/{key}/check-in/reminders",
-	"GET /api/v2/issues/{key}/runs/{run}/launches/{number}",
-	"PUT /api/v2/issues/{key}/runs/{run}/reports",
-	"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement",
-	// It admits a token that reports results, and no other caller.
-	"POST /api/v1/projects/{key}/results",
-	"POST /api/v2/projects/{key}/spec-check-results",
 	// The project's daemon sees the item only after the item's session has proven the project with its
 	// own token.
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}",
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}",
 	"POST /api/v1/messages/{id}/deliveries/{attempt}/accept",
-	"PUT /api/v2/messages/{id}/deliveries/{attempt}/state",
-	"POST /api/v2/messages/{id}/replies",
 	// A person who is no administrator approves.
-	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep",
 	"POST /api/v1/artifacts/{id}/reviews",
-	"POST /api/v2/artifacts/{id}/reviews",
 	"POST /api/v1/artifacts/{id}/versions/{number}/reviews",
-	"PUT /api/v2/issues/{key}/decisions/{block_id}/state",
-	// On an issue, the rule asks besides whether the caller reads the project.
-	"DELETE /api/v2/issues/{key}/subscribers/{session_id}",
-	// Their handlers judge the caller by what the request names (callerValueChecks).
+	// Its handler judges the caller by what the request names (callerValueChecks).
 	"POST /api/v1/issues/{key}/nodes/{id}/settle",
-	"PUT /api/v2/credential-requests/{id}/state",
 	// The approve-only gate reads the kind of an ask that its token sees.
 	"POST /api/v1/asks/{id}/answer",
-	"PUT /api/v2/asks/{id}/state",
 	// A token with a cut searches only what the index held at the cut.
 	"GET /api/v1/search",
 	"GET /api/v1/search/results",
@@ -150,19 +116,19 @@ func (mount callerMount) kind() string {
 
 func (mount callerMount) chosen() bool { return callerKindMounts[mount.kind()] == mount.Name() }
 
-func callerKindProblems(chosen map[string]string, mounts []callerMount, final []string) []string {
+func callerKindProblems(chosen map[string]string, mounts []callerMount, going []string) []string {
 	byKind := map[string][]callerMount{}
 	for _, mount := range mounts {
 		byKind[mount.kind()] = append(byKind[mount.kind()], mount)
 	}
 	rank := func(mount callerMount) int {
 		switch {
-		case slices.Contains(final, mount.Name()):
-			return 0
-		case strings.HasPrefix(mount.pattern, "/api/v2"):
+		case !strings.HasPrefix(mount.pattern, "/api/v2"):
+			return 2
+		case slices.Contains(going, mount.Name()):
 			return 1
 		}
-		return 2
+		return 0
 	}
 	var problems []string
 	for _, kind := range slices.Sorted(maps.Keys(byKind)) {
@@ -246,7 +212,7 @@ func (run *callerRun) tellsTheRule(t *testing.T, w *callerWorld, mount callerMou
 			break
 		}
 		w.showProjects(t, built.target.projects, asked.public)
-		callers := slices.DeleteFunc(slices.Clone(capturedCallers), func(kind capturedCaller) bool {
+		callers := slices.DeleteFunc(slices.Clone(capturedCallers()), func(kind capturedCaller) bool {
 			return kind.only != nil && !slices.Contains(kind.only, mount.Name()) || kind.sentTo(callerServer{public: asked.public}, mount) != asked.sent
 		})
 		answers := map[string]string{}

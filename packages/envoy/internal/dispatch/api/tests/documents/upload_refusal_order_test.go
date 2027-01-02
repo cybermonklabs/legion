@@ -80,8 +80,8 @@ func TestUploadRefusalsNameOnlyARemedyTheRouteTakes(t *testing.T) {
 		return map[string]any{"name": "notes.md", "content": "# Notes\n\nA second text.\n"}
 	}
 	code, refusal, raw := post(secondText())
-	if code != http.StatusBadRequest || refusal.Code != "PRECONDITION_REQUIRED" {
-		t.Fatalf("content over notes.md naming no token: status=%d body=%s, want 400 PRECONDITION_REQUIRED", code, raw)
+	if code != http.StatusPreconditionRequired || refusal.Code != "PRECONDITION_REQUIRED" {
+		t.Fatalf("content over notes.md naming no token: status=%d body=%s, want 428 PRECONDITION_REQUIRED", code, raw)
 	}
 	if read := apitest.ReadDocumentPrecondition(t, handler, notes); read.Token != first.Token {
 		t.Fatalf("a refused write moved notes.md from %s to %s", first.Token, read.Token)

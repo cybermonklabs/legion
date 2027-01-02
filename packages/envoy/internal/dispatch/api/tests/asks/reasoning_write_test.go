@@ -39,7 +39,7 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 
 	actorsOf := func(t *testing.T, header, value, session string) (proving, recorded model.Actor) {
 		t.Helper()
-		request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses", nil)
+		request := httptest.NewRequest(http.MethodPost, "/api/v2/issues/"+issue.Key+"/lenses", nil)
 		request.Header.Set(header, value)
 		proving, human, err := api.ServerOptionalActorForTest(served, request)
 		if err != nil {

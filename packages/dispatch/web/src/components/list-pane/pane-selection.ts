@@ -12,6 +12,7 @@ import { useHistoryEntry } from "../../lib/page-address";
 import { focusLost, scrollToNearest } from "../focus-place";
 import type { LandingTarget } from "../SelectionBar";
 import { useKeepStart } from "./keep-start";
+import { keptRowAmong } from "./kept-rows";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { type KeepBegun, type ListRow, type PlacedRow, useSelectionPlace } from "./selection-place";
 
@@ -513,7 +514,11 @@ export function usePaneSelection<Row extends ListRow>({
       if (pressed !== undefined && next === pressed) selectedByHandOff.current = pressed;
       return;
     }
-    select(top === undefined ? undefined : idOf(top.row), "column-default");
+    const kept =
+      historyEntry.navigationType === "POP"
+        ? keptRowAmong(historyEntry.key, (id) => shown(visible, id, idOf))
+        : undefined;
+    select(kept ?? (top === undefined ? undefined : idOf(top.row)), "column-default");
     revealNext.current = false;
   };
 

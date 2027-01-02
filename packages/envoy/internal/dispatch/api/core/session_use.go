@@ -74,7 +74,8 @@ func (s *Server) ActThroughSession(r *http.Request, session string) error {
 }
 
 // ReadThroughSession records a read that names session as a use of it: only where a personal token
-// makes the read, and only where session is not known to act for another person.
+// makes the read, and only where session is not known to act for another person and is no Legion
+// daemon's.
 //
 // A read that leaves something out while session has no record gives wholeUnrecorded, which tells
 // whether it is whole all the same. It is asked once the record failed. Where it says no, or fails,
@@ -107,8 +108,8 @@ func HoldsPersonalToken(caller model.Actor) bool {
 	return caller.Credential != nil && caller.Credential.TokenID != ""
 }
 
-// RefusesAnotherPerson is whether err is the refusal of a session that acts for another person, and
-// no failure to read its owner.
+// RefusesAnotherPerson is whether err is the refusal of a session that acts for another person or is
+// a Legion daemon's, and no failure to read its owner.
 func RefusesAnotherPerson(err error) bool {
 	var refused *apicode.Refused
 	return errors.As(err, &refused) && refused.Code == apicode.ActorSessionMismatch

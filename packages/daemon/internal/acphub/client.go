@@ -158,7 +158,7 @@ func (h *Hub) hello() acp.InitializeResponse {
 				Requests: []string{legionacp.KeyActingFor, legionacp.KeyAccess},
 				Update:   []string{legionacp.KeyLine, legionacp.KeyAt, legionacp.KeyTurn, legionacp.KeyActingFor},
 				Methods:  []string{legionacp.MethodAttach, legionacp.MethodSessionHistory, legionacp.MethodSteering},
-				Prompt:   []string{legionacp.KeyDeliveryID}, NewSession: []string{}, LoadSession: []string{}, Notifications: []string{},
+				Prompt:   []string{legionacp.KeyDeliveryID, legionacp.KeyMessageKey}, NewSession: []string{}, LoadSession: []string{}, Notifications: []string{},
 			}),
 		},
 		Meta: metaOf(legionacp.SteeringKey, legionacp.SteeringSupported{Supported: true}),
@@ -287,7 +287,8 @@ func (c *client) written(asked request) (Message, *acp.RequestError) {
 	var params legionacp.SteeringParams
 	var message Message
 	err := json.Unmarshal(asked.Params, &params)
-	err = cmp.Or(err, text(params.Meta, legionacp.KeyDeliveryID, &message.ID), text(params.Meta, legionacp.KeyActingFor, &message.Actor))
+	err = cmp.Or(err, text(params.Meta, legionacp.KeyDeliveryID, &message.ID), text(params.Meta, legionacp.KeyActingFor, &message.Actor),
+		text(params.Meta, legionacp.KeyMessageKey, &message.Key))
 	if err == nil && (message.ID == "" || len(params.Prompt) == 0) {
 		err = errors.New("a message has a prompt and " + legionacp.KeyDeliveryID)
 	}

@@ -14,7 +14,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -112,7 +113,7 @@ func (walk *lossTour) visit(t *testing.T, step testserver.TourStep, losses []pro
 	if !told {
 		t.Fatalf("%s: the auth service knows nothing of the step's own token", step.NameMethod())
 	}
-	if own.ProjectScope != ciphertoken.ProjectScopeNamed && own.ProjectScope != ciphertoken.ProjectScopePerson {
+	if own.ProjectScope != cipheroauth.ProjectScopeNamed && own.ProjectScope != cipheroauth.ProjectScopePerson {
 		return
 	}
 	token := func(request testserver.TourRequest) (*testserver.BrokerCaller, ciphertoken.Introspection) {
@@ -121,7 +122,7 @@ func (walk *lossTour) visit(t *testing.T, step testserver.TourStep, losses []pro
 	}
 	loss := projectLoss{listed: []string{veiledProject}, lost: []string{veiledProject}}
 	after := send(token, loss.after)
-	if route.Method == http.MethodGet || !slices.Contains(strings.Fields(own.Scope), ciphertoken.ScopeLegionStatus) {
+	if route.Method == http.MethodGet || !slices.Contains(strings.Fields(own.Scope), cipheroauth.ScopeLegionStatus) {
 		walk.compare(t, step, route, "the step's own token", send(token, loss.before), after)
 		return
 	}

@@ -252,7 +252,7 @@ func (d *onePlaceDocument) settle(t *testing.T) {
 
 func (d *onePlaceDocument) state(t *testing.T) string {
 	t.Helper()
-	tree, err := persistedProofTree(t, d.service.store, d.artifactID).JSON()
+	tree, err := wholeTree(persistedProofTree(t, d.service.store, d.artifactID))
 	if err != nil {
 		t.Fatalf("encode the stored document: %v", err)
 	}
@@ -322,7 +322,7 @@ func (d *onePlaceDocument) requireRefusedAccept(t *testing.T, actor model.Actor)
 	t.Helper()
 	document := func() (tree *pmdoc.Node, encoded string) {
 		tree = liveTree(t, d.service, d.artifactID)
-		raw, err := tree.JSON()
+		raw, err := pmdoc.EncodeTokenJSON(tree, nil)
 		if err != nil {
 			t.Fatalf("encode the document: %v", err)
 		}

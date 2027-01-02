@@ -6,13 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -25,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
-
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -34,12 +35,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
-	"slices"
-	"unicode"
 )
 
 type ListingText struct {
@@ -159,7 +156,7 @@ func listingQueryAtCut(filters, projectFilter, childSeen, order string, paramete
 	)`, order, param(), param())
 	}
 	reads := listingReadsAtCut
-	return `with recursive ` + reads.filterTerms + `, ` + listingChangedTermAtCut(cut, projectFilter, `$4::timestamptz is not null`) + `, ` + issuePriorityFilterTermsAtCut(rows, cut, projectFilter) + `, matched as (
+	return `with recursive ` + reads.filterTerms + `, ` + listingChangedTermAtCut(cut, projectFilter, `$4::timestamptz is not null`, listingClosedAskedAtCut) + `, ` + issuePriorityFilterTermsAtCut(rows, cut, projectFilter) + `, matched as (
 		select i.key, i.status, i.rank, i.created_at
 		from ` + rows + ` i
 		` + filters + `
@@ -269,7 +266,9 @@ var issueAdvancesFilterTermsStored = `advances_originating as (
 
 const listingChangedAtCut = "changed_issues"
 
-func listingChangedTermAtCut(cut, projectFilter, updatedAsked string) string {
+const listingClosedAskedAtCut = `($9::timestamptz is not null or $10::timestamptz is not null)`
+
+func listingChangedTermAtCut(cut, projectFilter, updatedAsked, closedAsked string) string {
 	const byPriority = `(cardinality($7::smallint[]) > 0 or $8::boolean)`
 	return listingChangedAtCut + ` as materialized (
 		select i.key, i.project_key, i.status, i.rank, i.created_at,
@@ -278,7 +277,7 @@ func listingChangedTermAtCut(cut, projectFilter, updatedAsked string) string {
 		       case when ` + byPriority + ` or $3 <> '' then i.parent_key end as parent_key,
 		       case when ` + updatedAsked + ` then i.updated_at end as updated_at,
 		       case when $6::boolean then i.closed_at is null end as open,
-		       case when $9::timestamptz is not null or $10::timestamptz is not null then i.closed_at end as closed_at
+		       case when ` + closedAsked + ` then i.closed_at end as closed_at
 		from issues i
 		where ` + asof.IssuesChangedAfter("i", cut) + ` and ` + projectFilter + `
 	)`
@@ -1162,6 +1161,7 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 		return IssueRead{}, pgx.ErrNoRows
 	}
 	read.Issue.ExternalLinks = links
+	core.WithholdPriorities(ctx, &read.Issue.Advances, &read.Issue.AdvancesRevision)
 	read.ReferencedByCount = issueCounts[read.Issue.Key]
 	projection := core.IssueKeyProjection{
 		Lists:    []*[]string{&read.Issue.BlockedBy, &read.Issue.Needs, &read.Issue.UnmetBlockers, &read.Blocks},
@@ -1602,6 +1602,18 @@ func ParseAdvancesFilter(values []string) (ids []string, none, some bool, err er
 	}
 	slices.Sort(ids)
 	return slices.Compact(ids), none, some, nil
+}
+
+// AdvancesFilterWithoutPriorities is an advances filter for a reader to whom no issue names a priority: one for issues
+// without a priority lets every issue through, and any other matches none. ParseAdvancesFilter refuses a blank value, so
+// the blank id stands for no priority.
+func AdvancesFilterWithoutPriorities(ids []string, none, some, own bool) ([]string, bool, bool) {
+	switch {
+	case len(ids) == 0 && !none && !some, none && !own:
+		return []string{}, false, false
+	default:
+		return []string{""}, false, false
+	}
 }
 
 func LabelFoldMap(labels []string) (from, to string) {

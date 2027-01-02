@@ -40,7 +40,6 @@ func ReadRetiredDocumentRefusal(ctx context.Context, q core.Queryer, artifact mo
 	})
 }
 
-// RefuseRetiredUnderOwnerLock is RetiredDocumentRefusal's answer for artifact, named name by a
 func RefuseRetiredUnderOwnerLock(ctx context.Context, tx pgx.Tx, artifact model.Artifact, name string) error {
 	var retired bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from artifact_retirements r where r.artifact_id = $1)`, artifact.ID).Scan(&retired); err != nil {
@@ -70,7 +69,7 @@ func createRoleNameRefusal(name, slug, role string) error {
 		name, slug, role)
 }
 
-// The places that refuse an upload ask it before they compare kinds (RefuseUploadBeforeItsObject,
+// A caller asks for this refusal before it compares kinds: only this one says how to send the text as Markdown.
 func FileUnderRoleNameRefusal(target core.ArtifactTarget, kind, name string, found *model.Artifact, minted string) error {
 	if target.IssueKey == nil || kind == "doc" {
 		return nil

@@ -1,12 +1,11 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { Actor, Comment, IssueAskRow, IssueDetails, MessageRead } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-
 import { nextFrame } from "../../__tests__/frames";
 import { api } from "../../api/client";
-import type { Actor, Comment, IssueAskRow, IssueDetails, MessageRead } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { FOOT_BOX_ATTRIBUTE, FOOT_BOX_TEST_ID } from "./identity-block";
 import { framesByHand } from "./outline-fixtures";

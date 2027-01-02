@@ -238,7 +238,8 @@ func readRoleTries(
 	var tried pgtype.Timestamptz
 	err = tx.QueryRow(ctx, `
 		select case when not coalesce(r.first_try_unknown, $3) then coalesce(r.first_tried_at, now()) end, coalesce(r.last_try_reason, ''),
-		       coalesce(r.last_try_reason = $4, false) or r.open_try_at is not null and r.open_try_at is distinct from $5::timestamptz
+		       coalesce(r.first_try_unknown, $3) or coalesce(r.last_try_reason = $4, false) or
+		       r.open_try_at is not null and r.open_try_at is distinct from $5::timestamptz
 		from `+roleRowSQL, eventID, role, firstTryUnknown, rolesend.MaybeStored, openedAt).Scan(&tried, &reason, &doubt)
 	return tried.Time, doubt, reason, err
 }

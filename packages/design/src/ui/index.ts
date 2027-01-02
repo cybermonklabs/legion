@@ -98,7 +98,6 @@ export { IconButton, type IconButtonProps } from "./IconButton";
 export { InlineTextarea, type InlineTextareaProps } from "./InlineTextarea";
 export { ICON_NAMES, type IconName } from "./icons";
 export { Kbd } from "./Kbd";
-export { KindGlyph, type KindGlyphName } from "./KindGlyph";
 export {
   Listbox,
   ListboxAction,
@@ -163,6 +162,7 @@ export {
   type PopoverTriggerProps,
 } from "./Popover";
 export { PreviewCard, type PreviewCardProps } from "./PreviewCard";
+export { holdPageModal } from "./page-modal";
 export {
   scrollPanelToShow,
   scrollToShow,

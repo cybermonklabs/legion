@@ -828,6 +828,43 @@ export const PREPARED_UPLOAD_GLUE = {
   refusal: namedRefusal("prepared-upload glue"),
 } as const satisfies Glue;
 
+export const UPLOAD_RECOVERY_GLUE = {
+  reads: "api/core",
+  placed: "internal/dispatch/api/skill_scenarios_upload_recovery.go",
+  declarations: { UploadArtifactFor: declaredFunction("Server.UploadArtifactFor") },
+  forms: {
+    withRecovery: {
+      source: "dispatch-blocks-api-with-upload-recovery.go",
+      declares: {
+        UploadArtifactFor:
+          /^func \(\w+ \*Server\) UploadArtifactFor\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ ArtifactTarget, \w+ RecoveryHandle\[UploadRecovery\]\)/,
+      },
+    },
+    withoutRecovery: {
+      source: "dispatch-blocks-api-without-upload-recovery.go",
+      declares: {
+        UploadArtifactFor:
+          /^func \(\w+ \*Server\) UploadArtifactFor\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ ArtifactTarget\)/,
+      },
+    },
+    kitsWithRecovery: {
+      source: "dispatch-blocks-api-kits-with-upload-recovery.go",
+      declares: {
+        UploadArtifactFor:
+          /^func \(\w+ \*Server\) UploadArtifactFor\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ core\.ArtifactTarget, \w+ core\.RecoveryHandle\[core\.UploadRecovery\]\)/,
+      },
+    },
+    kitsWithoutRecovery: {
+      source: "dispatch-blocks-api-kits-without-upload-recovery.go",
+      declares: {
+        UploadArtifactFor:
+          /^func \(\w+ \*Server\) UploadArtifactFor\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ core\.ArtifactTarget\)/,
+      },
+    },
+  },
+  refusal: namedRefusal("upload-recovery glue"),
+} as const satisfies Glue;
+
 export const BLOCK_ID_GLUE = {
   reads: "pmdoc",
   placed: "internal/dispatch/pmdoc/skill_scenarios_block_ids.go",
@@ -931,6 +968,7 @@ type AskRouteGlue = SourceOf<typeof ASK_ROUTE_GLUE>;
 type DocumentTextGlue = SourceOf<typeof DOCUMENT_TEXT_GLUE>;
 type AdmittedCallerGlue = SourceOf<typeof ADMITTED_CALLER_GLUE>;
 type PreparedUploadGlue = SourceOf<typeof PREPARED_UPLOAD_GLUE>;
+type UploadRecoveryGlue = SourceOf<typeof UPLOAD_RECOVERY_GLUE>;
 type BlockIdGlue = SourceOf<typeof BLOCK_ID_GLUE>;
 type ForkCopyGlue = SourceOf<typeof FORK_COPY_GLUE>;
 type CoverageGlue = SourceOf<typeof COVERAGE_GLUE>;
@@ -1023,6 +1061,14 @@ export function preparedUploadGlue(
   return formSource(PREPARED_UPLOAD_GLUE, module, commit, api);
 }
 
+export function uploadRecoveryGlue(
+  module: string,
+  commit: string,
+  api: readonly GoCode[] = [...goSources(coreApiPackage(module)), ...kitSources(module)]
+): UploadRecoveryGlue {
+  return formSource(UPLOAD_RECOVERY_GLUE, module, commit, api);
+}
+
 export function blockIdGlue(
   module: string,
   commit: string,
@@ -1065,6 +1111,7 @@ const CHOSEN_GLUES: readonly Glue[] = [
   DOCUMENT_TEXT_GLUE,
   ADMITTED_CALLER_GLUE,
   PREPARED_UPLOAD_GLUE,
+  UPLOAD_RECOVERY_GLUE,
   BLOCK_ID_GLUE,
   FORK_COPY_GLUE,
   COVERAGE_GLUE,
@@ -1089,6 +1136,7 @@ export type ParserBuildForms = {
   documentTextGlue: DocumentTextGlue;
   admittedCallerGlue: AdmittedCallerGlue | null;
   preparedUploadGlue: PreparedUploadGlue | null;
+  uploadRecoveryGlue: UploadRecoveryGlue | null;
   blockIdGlue: BlockIdGlue;
   forkCopyGlue: ForkCopyGlue;
   coverageGlue: CoverageGlue;
@@ -1143,6 +1191,7 @@ export function selectParserBuild(module: string, commit: string): ParserBuildSe
           : documentTextGlue(module, commit, api),
       admittedCallerGlue: split ? null : admittedCallerGlue(module, commit, api),
       preparedUploadGlue: split ? null : preparedUploadGlue(module, commit, api),
+      uploadRecoveryGlue: split ? uploadRecoveryGlue(module, commit, api) : null,
       blockIdGlue: blockIdGlue(module, commit, code.pmdoc),
       forkCopyGlue: forkCopyGlue(module, commit, code.pmdoc),
       coverageGlue: coverageGlue(module, commit, code.docs),
@@ -1205,6 +1254,9 @@ export function parserOverlay(
     ...(forms.preparedUploadGlue === null
       ? []
       : [placed(PREPARED_UPLOAD_GLUE.placed, forms.preparedUploadGlue)]),
+    ...(forms.uploadRecoveryGlue === null
+      ? []
+      : [placed(UPLOAD_RECOVERY_GLUE.placed, forms.uploadRecoveryGlue)]),
     placed(BLOCK_ID_GLUE.placed, forms.blockIdGlue),
     placed(FORK_COPY_GLUE.placed, forms.forkCopyGlue),
     placed(COVERAGE_GLUE.placed, forms.coverageGlue),

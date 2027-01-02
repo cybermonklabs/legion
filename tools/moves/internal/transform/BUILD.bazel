@@ -21,6 +21,7 @@ go_library(
         "goextract.go",
         "goextract_analyze.go",
         "goextract_rewrite.go",
+        "goprogram.go",
         "modulemerge.go",
         "patch.go",
         "rename.go",

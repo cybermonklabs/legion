@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"sort"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -362,7 +361,9 @@ func TestAReplacementThatLeavesNothingButEmptyParagraphsIsRefused(t *testing.T) 
 
 func TestAnEditOfAnOpenDocumentWeighsTheWholeOfIt(t *testing.T) {
 	t.Parallel()
-	const units = 32_000
+	// A paragraph of n backticks makes n elements more than a paragraph of one word, since each is always written with a
+	// backslash.
+	const backtick = "\\`"
 	for _, test := range []struct {
 		name  string
 		stale bool
@@ -376,7 +377,7 @@ func TestAnEditOfAnOpenDocumentWeighsTheWholeOfIt(t *testing.T) {
 			service, artifactID := newTestServiceTo(t, logger)
 			service.settle = time.Hour
 			holdRoomsResident(t, service)
-			seedServiceText(t, service, artifactID, strings.Repeat(")_", units)+"\n\nfoo <div>x</div> bar\n\n"+numberedLines(10)+"Middle.\n\n"+numberedLines(10))
+			seedServiceText(t, service, artifactID, "foo <div>x</div> bar\n\n"+numberedLines(10)+"Middle.\n\n"+numberedLines(10))
 			peer := newRoomPeer(t, service, artifactID, 7, model.Actor{Kind: "user", ID: "bob"}, nil)
 			var excused int
 			if test.stale {
@@ -387,20 +388,17 @@ func TestAnEditOfAnOpenDocumentWeighsTheWholeOfIt(t *testing.T) {
 				_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: find, With: with}}, editingSession, nil)
 				return err
 			}
-			if err := replace("Middle.", "Middle, changed."); err != nil {
+			if err := replace("Middle.", "Changed."); err != nil {
 				t.Fatal(err)
 			}
-			before := roomMarkdown(t, service, artifactID)
-			with := func(units int) pmdoc.DocumentSize {
-				return pmdoc.MeasureDocument(strings.Replace(before, "Middle, changed.", strings.Repeat(")_", units), 1))
-			}
-			past := sort.Search(units, func(units int) bool { return with(units).TooHeavy() })
-			want := fmt.Sprintf("make %d elements, past the %d one document may hold (it made %d)", with(past).Elements, pmdoc.MaxDocumentElements, pmdoc.MeasureDocument(before).Elements)
+			before := pmdoc.MeasureDocument(roomMarkdown(t, service, artifactID)).Elements
+			past := pmdoc.MaxDocumentElements - before + 1
+			want := fmt.Sprintf("make %d elements, past the %d one document may hold (it made %d)", pmdoc.MaxDocumentElements+1, pmdoc.MaxDocumentElements, before)
 
-			if err := replace("Middle, changed.", strings.Repeat(")_", past)); !errors.Is(err, ErrDocumentTooLarge) || !strings.Contains(err.Error(), want) {
+			if err := replace("Changed.", strings.Repeat(backtick, past)); !errors.Is(err, ErrDocumentTooLarge) || !strings.Contains(err.Error(), want) {
 				t.Errorf("an edit past the limit = %v, want it refused: %s", err, want)
 			}
-			if err := replace("Middle, changed.", strings.Repeat(")_", past-1)); err != nil {
+			if err := replace("Changed.", strings.Repeat(backtick, past-1)); err != nil {
 				t.Errorf("an edit up to the limit = %v, want it taken", err)
 			}
 			if got := strings.Count(logs.Lines(excusedBlockMessage), excusedBlockMessage); got != 2*excused {

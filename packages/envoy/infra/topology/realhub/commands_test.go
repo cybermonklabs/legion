@@ -46,7 +46,7 @@ func madeLines() []string {
 	for slice := range 8 {
 		made = append(made, fmt.Sprintf("made consumer fanout-rows-%d on stream KV_envoy_fanout", slice))
 	}
-	made = append(made, "made stream KV_envoy_fanout_liveness")
+	made = append(made, "made stream KV_envoy_fanout_liveness", "made stream ENVOY_MAILBOXES", "made consumer catchup-old-mail on stream ENVOY_MAILBOXES")
 	for slice := range 8 {
 		made = append(made, fmt.Sprintf("made consumer fanout-log-%d on stream ENVOY_NOTIFICATIONS", slice),
 			fmt.Sprintf("made consumer fanout-oldlog-%d on stream ENVOY_NOTIFICATIONS", slice))
@@ -317,6 +317,14 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
 			require.Equal(t, 7*time.Second, got.MaxAge, "age")
 			require.EqualValues(t, 1<<20, got.MaxBytes, "byte limit")
+		}},
+		{"ENVOY_MAILBOXES", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"notifications.envoy.mailbox.session.>"}, got.Subjects, "subjects")
+			require.NotEmpty(t, got.Metadata[bus.StreamIDMetadataKey], "identity")
+			require.Equal(t, nats.DiscardNew, got.Discard, "discard policy")
+			require.Equal(t, 72*time.Hour, got.MaxAge, "age")
+			require.EqualValues(t, 20_000_000_000, got.MaxBytes, "byte limit")
+			require.Equal(t, &nats.RePublish{Source: "notifications.envoy.mailbox.session.>", Destination: "envoy.live.session.>"}, got.RePublish, "republish")
 		}},
 	}
 	reader := h.open(t, service("jsread"))

@@ -428,6 +428,7 @@ type Client struct {
 	heard                      heardErrors
 	deniedPublishes            map[string][]publishViolation
 	readDenials                []publishViolation
+	notificationInboxes        map[notificationInboxKey]context.CancelCauseFunc
 	bucketGrantMu              sync.Mutex
 	bucketRefusalLogged        map[bucketRequestKey]struct{}
 	hasBucketRefusalLog        atomic.Bool
@@ -1853,12 +1854,12 @@ func (c *Client) onAsyncError(nc *nats.Conn, err error) {
 	if c.observer != nil {
 		c.observer.refused(nc, refusal.subject, err.Error())
 	}
-	for _, hook := range c.markRefused(nc, refusal) {
+	for _, hook := range c.markRefused(nc, refusal, err) {
 		hook()
 	}
 }
 
-func (c *Client) markRefused(nc *nats.Conn, refusal subscriptionRefusalText) (hooks []func()) {
+func (c *Client) markRefused(nc *nats.Conn, refusal subscriptionRefusalText, err error) (hooks []func()) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if nc != c.Conn {
@@ -1866,6 +1867,9 @@ func (c *Client) markRefused(nc *nats.Conn, refusal subscriptionRefusalText) (ho
 	}
 	for _, held := range c.queueSubscriptions {
 		held.refused(refusal)
+	}
+	if cancel := c.notificationInboxes[notificationInboxKey{conn: nc, inbox: refusal.subject}]; cancel != nil && refusal.queue == "" {
+		cancel(err)
 	}
 	c.subscriptionsMu.Lock()
 	defer c.subscriptionsMu.Unlock()

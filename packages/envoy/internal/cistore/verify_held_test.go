@@ -657,14 +657,14 @@ func newBucketRig(t *testing.T) *bucketRig {
 func (r *bucketRig) holdAcrossRecreate(t *testing.T, during func()) {
 	t.Helper()
 	attempts := 0
-	r.writer.store.casHook = func(string) {
+	r.writer.store.testHooks.casHook = func(string) {
 		attempts++
 		if attempts == 1 {
 			during()
 		}
 	}
 	changed, err := r.writer.MarkHeld(context.Background(), verifyHead, r.stale.Revision, r.stale.Stream)
-	r.writer.store.casHook = nil
+	r.writer.store.testHooks.casHook = nil
 	if err != nil || !changed || attempts != 2 {
 		t.Fatalf("the in-flight hold of the old bucket's request %d: changed %v, %v, in %d attempts; want it landed on the new record at its second attempt", r.stale.Revision, changed, err, attempts)
 	}

@@ -5,7 +5,6 @@ package api
 import (
 	"context"
 	apicontext "context"
-	"encoding/json"
 	"net/http"
 	apihttp "net/http"
 	"time"
@@ -149,7 +148,7 @@ var ServerRefuseKeyedForTest = (*server).RefuseKeyed
 
 var ServerRefuseOwnerlessCommentAfterDecoderForTest = (*server).refuseOwnerlessCommentAfterDecoder
 
-var ServerRefuseStatusChangeKeyForTest = func(s *server, arg0 apihttp.ResponseWriter, arg1 *apihttp.Request, arg2 error, arg3 json.RawMessage) {
+var ServerRefuseStatusChangeKeyForTest = func(s *server, arg0 apihttp.ResponseWriter, arg1 *apihttp.Request, arg2 error, arg3 *apicore.StatusChangeRecovery) {
 	(&apiissues.Server{Server: s.Server}).RefuseStatusChangeKey(arg0, arg1, arg2, arg3)
 }
 
@@ -195,10 +194,6 @@ func ServerSignInRequiredFuncForTest(v *server) func(r *http.Request) (string, b
 
 var ServerSocketCheckRefusalForTest = func(s *server, arg0 *apihttp.Request, arg1 error) error {
 	return (&apiaccess.Server{Server: s.Server}).SocketCheckRefusal(arg0, arg1)
-}
-
-var ServerStatusChangeKeyedRouteForTest = func(s *server) apicore.KeyedRoute {
-	return (&apiissues.Server{Server: s.Server}).StatusChangeKeyedRoute()
 }
 
 func ServerTestHooksForTest(v *server) **core.TestHookFanout { return &v.Hooks.Fanout }

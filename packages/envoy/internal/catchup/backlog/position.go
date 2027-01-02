@@ -87,8 +87,8 @@ func (m *Mail[T]) Work(now time.Time) (work Work[T]) {
 	}
 	room := Batch
 	if m.most != 0 {
-		m.makesRoom(Batch)
-		if room = min(room, m.most-m.held); room <= 0 {
+		m.makesRoom(Batch * m.average)
+		if room = min(room, (m.most-m.held)/m.average); room <= 0 {
 			return work
 		}
 	}
@@ -100,7 +100,7 @@ func (m *Mail[T]) Work(now time.Time) (work Work[T]) {
 	work.Count = int(min(uint64(room), work.Until-work.From+1))
 	room = 2 * Batch
 	if m.most != 0 {
-		room = min(room, m.most-m.held)
+		room = min(room, (m.most-m.held)/m.average)
 	}
 	work.Reach = m.wantedTo(way, next, work.From+uint64(room)-1)
 	return work

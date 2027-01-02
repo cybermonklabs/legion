@@ -44,9 +44,10 @@ import {
 } from "../inbox/outstanding-answers";
 import { invalidateOwnerReads } from "../inbox/owner-reads";
 import { useQuestionLabel } from "../inbox/question-label";
-import { type AskSubmitGuard, useAskSubmitGuard } from "../inbox/second-press";
 import { useDialog } from "../shell/useDialog";
 import { doubtedNote, type WriteFailure, writeFailure } from "../writes/keyed-write";
+import { ReadWaitLine, useReadWait } from "../writes/read-hold";
+import { type AskSubmitGuard, useAskSubmitGuard } from "../writes/second-press";
 import { ASK_DECLINE_WORDS } from "./ask-body-words";
 import { type AskPalette, authored, type TextMarks } from "./ask-text";
 import { declineSubject, type HeldDecline, useDeclineOut, useHeldDecline } from "./decline-write";
@@ -99,6 +100,7 @@ function DeclineAct({
   look,
   marks,
   onPress,
+  onRefusedPress,
   palette,
   pending,
   refused,
@@ -107,6 +109,7 @@ function DeclineAct({
   look: keyof typeof PAGE_ACTS;
   marks: TextMarks | undefined;
   onPress: () => void;
+  onRefusedPress?: () => void;
   palette: AskPalette;
   pending: boolean;
   refused?: string;
@@ -118,6 +121,7 @@ function DeclineAct({
           armHeldClick(event);
           onPress();
         }}
+        onClickCapture={refused === undefined ? undefined : onRefusedPress}
         pending={pending}
         {...refusedFor(refused)}
         variant={look}
@@ -150,6 +154,7 @@ function DeclineDialog({
   onSubmit,
   palette,
   project,
+  readWait,
   refused,
   saving,
 }: {
@@ -162,6 +167,7 @@ function DeclineDialog({
   onSubmit: (note: string) => void;
   palette: AskPalette;
   project?: string;
+  readWait: string | null;
   saving: boolean;
 }): ReactNode {
   const tones = TONES[palette];
@@ -178,6 +184,7 @@ function DeclineDialog({
     open: true,
   });
   const left = DISPATCH_EVENT_BODY_MAX - note.length;
+  const stop = left < 0 ? NOTE_TOO_LONG : (readWait ?? undefined);
   const send = () => {
     if (!held && left >= 0) onSubmit(note.trim());
   };
@@ -250,13 +257,15 @@ function DeclineDialog({
               look="primary"
               marks={marks}
               onPress={send}
+              onRefusedPress={send}
               palette={palette}
               pending={held}
-              refused={left < 0 ? NOTE_TOO_LONG : undefined}
+              refused={stop}
             >
               {held ? ASK_DECLINE_WORDS.declining : ASK_DECLINE_WORDS.decline}
             </DeclineAct>
           </div>
+          <ReadWaitLine mark={marks?.pageChrome} />
         </div>
       </div>
     </>
@@ -342,6 +351,7 @@ function DeclineView({
   write,
 }: DeclineDrawn & { write: OutstandingAnswerWrite<DeclinePress> }): ReactNode {
   const question = useQuestionLabel(ask);
+  const readWait = useReadWait();
   const held = useHeldDecline(ask.id);
   const out = useDeclineOut(ask.id);
   const [retried, setRetried] = useState<HeldDecline | undefined>(undefined);
@@ -395,6 +405,7 @@ function DeclineView({
           }
           palette={palette}
           project={ask.anchor_artifact?.project}
+          readWait={readWait}
           refused={refused}
           saving={saving}
         />

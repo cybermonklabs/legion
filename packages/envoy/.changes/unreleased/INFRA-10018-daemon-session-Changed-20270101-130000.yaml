@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A personal token can no longer name a Legion daemon's session, `legion-daemon:<PROJECT>`, as the session that acts. Each such name gets 403 `ACTOR_SESSION_MISMATCH`, whether or not the project or its daemon exists. The daemon's own credential names its session as before.
+time: 2027-01-01T13:00:00Z
+custom:
+  Issue: INFRA-10018

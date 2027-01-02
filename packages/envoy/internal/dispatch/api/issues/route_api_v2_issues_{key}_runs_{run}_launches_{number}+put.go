@@ -30,11 +30,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query: runLaunchBindingQuery{},
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: report.Binding{}}, BodyLimit: taskTextBodyLimit, Shape: core.RouteShape{Status: http.StatusOK, Response: report.Confirmation{}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue, NoRequestKey: true, NoCommand: "program-only:run-launch",
-		Refusals: core.SelectedPlanRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.IssueClosedRefusal,
-			legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal, runReportNoSessionRefusal, legionkit.RunReportMissingRefusal, legionkit.RunReportConflictRefusal,
-			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
-			{Condition: apicode.RunReportPullUnproved, Code: apicode.RunReportPullIdentityUnavailable},
-			core.DocumentNewerContentRefusal, core.DocumentOutsideSchemaRefusal}...),
-		RefusalForm: routing.RefusalProblem,
+		Refusals: core.StoredVersionRefusals(core.SelectedPlanRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.IssueClosedRefusal,
+			legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal, core.RunReportNoSessionRefusal, legionkit.RunReportMissingRefusal, legionkit.RunReportConflictRefusal,
+			core.ProjectNotCoveredRefusal,
+			{Condition: apicode.RunReportPullUnproved, Code: apicode.RunReportPullIdentityUnavailable}}...)...),
 	}
 })

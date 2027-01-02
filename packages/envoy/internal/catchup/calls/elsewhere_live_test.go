@@ -3,10 +3,12 @@
 package calls
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -56,6 +58,35 @@ func TestAPageThatAnotherReplicaCanFillIsSaid(t *testing.T) {
 	s.tellsNothing(session)
 }
 
+func TestACallHasTimeLeftForItsPageOnceItsReadingEnds(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session = "ses_a"
+	s.signIn(session, ownTopic)
+	s.losesAtTheLeader(session)
+	ctx, cancel := context.WithTimeout(s.context(), 3*time.Second)
+	defer cancel()
+	_, err := s.mailOf(ctx, s.replica, session, nil)
+	require.NoError(t, err)
+	ends, _ := ctx.Deadline()
+	require.False(t, s.until.IsZero())
+	require.False(t, s.until.After(ends.Add(-closesWithin)), "the last question for old mail may last until %s, and the call until %s", s.until, ends)
+}
+
+func TestALostNumberIsNotedAlsoOnceTheReadingHasEnded(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const reader, replaced = "ses_a", "ses_b"
+	s.signIn(reader, ownTopic)
+	s.replaces(reader, replaced)
+	lost, _, _ := s.losesAtTheLeader(replaced)
+	s.beforeRun = func() { s.advance(readsFor + time.Second) }
+	require.NotZero(t, s.mail(reader, nil).RetryAfterMs)
+	asked := s.numbersIn(replaced).MustAsk
+	require.Len(t, asked, 1, "no later call would begin to count the ten minutes")
+	require.Equal(t, lost, asked[0].Seq)
+}
+
 func TestWhatTheSessionHasNotConfirmedKeepsNoOldMailBack(t *testing.T) {
 	r := startRig(t)
 	s := stock(r)
@@ -94,7 +125,7 @@ func TestACopyToGiveAgainThatAnotherReplicaReadsIsHandedOn(t *testing.T) {
 	s.holds(session, nil)
 	s.saves(session, s.mail(session, nil))
 	for _, place := range []native.SessionPlace{late, woken} {
-		s.serversSay(place.Seq, single{s.entryAt(place.Seq), chains.Here})
+		s.serversSay(place.Seq, chains.Single{Entry: s.entryAt(place.Seq), Found: chains.Here})
 		require.NoError(t, s.js.DeleteMsg(native.MailboxStream, place.Seq))
 	}
 	comes := func(seq uint64) {
@@ -155,7 +186,7 @@ func TestACopyToGiveAgainIsPassedOnlyWhereNoServerCanReadIt(t *testing.T) {
 	s.readsElsewhere(false)
 	require.False(t, Gives(s.mail(session, nil)), "a server is silent")
 	waits()
-	s.serversSay(broken, single{whole, chains.Here})
+	s.serversSay(broken, chains.Single{Entry: whole, Found: chains.Here})
 	page = s.mail(session, nil)
 	require.Len(t, page.GivenAgain, 1)
 	require.Equal(t, broken, page.GivenAgain[0].Seq)
@@ -163,7 +194,7 @@ func TestACopyToGiveAgainIsPassedOnlyWhereNoServerCanReadIt(t *testing.T) {
 	require.Nil(t, s.numbersIn(session).GivenAgain)
 
 	givesAgain()
-	s.serversSay(broken, single{found: chains.Unread})
+	s.serversSay(broken, chains.Single{Found: chains.Unread})
 	s.tellsNothing(session)
 	require.Nil(t, s.numbersIn(session).GivenAgain)
 }

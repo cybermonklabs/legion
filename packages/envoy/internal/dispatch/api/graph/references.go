@@ -293,7 +293,7 @@ func (s *Server) readQuestionMapWithTag(
 	if !ok {
 		return displaymodel.ReferenceQuestions{}, nil, false
 	}
-	scope, mapMeta, err := s.readSourceQuestionMap(r.Context(), caller.Recorded(), kind, id)
+	scope, mapMeta, err := s.readSourceQuestionMap(r.Context(), caller, kind, id)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return displaymodel.ReferenceQuestions{}, nil, false
@@ -316,7 +316,8 @@ func (s *Server) answerQuestionMap(kind, id string, scope refs.ScopeMeta, found 
 	return displaymodel.ReferenceQuestions{Document: scope.Document, Questions: found.Sorted()}, nil
 }
 
-func (s *Server) readSourceQuestionMap(ctx context.Context, who model.Actor, kind, id string) (refs.ScopeMeta, refs.QuestionMapMeta, error) {
+func (s *Server) readSourceQuestionMap(ctx context.Context, caller model.Actor, kind, id string) (refs.ScopeMeta, refs.QuestionMapMeta, error) {
+	who := caller.Recorded()
 	var (
 		scope   refs.ScopeMeta
 		mapMeta refs.QuestionMapMeta
@@ -328,16 +329,14 @@ func (s *Server) readSourceQuestionMap(ctx context.Context, who model.Actor, kin
 			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, nil
 		}
 		scope.Document = parsed.String()
-		mapMeta, err = refs.QuestionMap(ctx, s.Deps.Store.Pool, who, scope.Document, s.QuestionBlocksCache)
+		s.QuestionMapHooks.RunBeforeDocument()
+		var viewer model.Viewer
+		mapMeta, viewer, err = refs.QuestionMapSeen(ctx, s.Deps.Store.Pool, caller, scope.Document, s.QuestionBlocksCache)
 		if err != nil {
 			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 		}
 		if !mapMeta.HasPendingCopies() {
-			if mapMeta.ProjectKey == "" {
-				return scope, mapMeta, nil
-			}
-			viewer, err := s.RequestViewer(ctx)
-			if err != nil {
+			if _, viewer, err = core.WithSnapshotViewer(ctx, viewer); err != nil {
 				return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 			}
 			scope, mapMeta = mapMeta.HeldTo(viewer, kind, scope)

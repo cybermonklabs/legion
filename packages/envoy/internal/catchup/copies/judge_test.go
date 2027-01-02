@@ -414,6 +414,40 @@ func TestDirectMailGoesOutWhileTheListCannotBeRead(t *testing.T) {
 	}
 }
 
+func TestOnlyTheSessionThatDirectMailNamesSeesMoreOfItsSenderThanTheID(t *testing.T) {
+	t.Parallel()
+	const ofOwn, ofReplaced = "subagent~c2VzX2M~child", "subagent~c2VzX2E~child"
+	sender := map[string]any{"session_id": "ses_x", "title": "a title", "roles": []string{"legion-priv-priv-7-implementer"}}
+	for name, c := range map[string]struct {
+		mailbox, subject string
+		byID             bool
+	}{
+		"own name":                        {own, ownName, false},
+		"own subagent":                    {own, contracts.LegacyAgentSubject(ofOwn), false},
+		"role":                            {own, contracts.RoleTopicPrefix + "lead-reviewer", false},
+		"role, before the handover":       {replaced, contracts.RoleTopicPrefix + "lead-reviewer", false},
+		"team, before the handover":       {replaced, teamLane, false},
+		"replaced session":                {replaced, contracts.LegacyAgentSubject(replaced), true},
+		"replaced session, by project":    {replaced, contracts.AgentSubject("ACME", replaced), true},
+		"subagent of a replaced session":  {replaced, contracts.LegacyAgentSubject(ofReplaced), true},
+		"notice for the replaced session": {replaced, native.NoticePrefix + "_." + replaced, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			entry := entryOf(native.SessionMailCopyKindMessage, bodyOf(c.subject, encoded(t, map[string]any{
+				"topic": c.subject, "source": "agent", "payload": "a text", "sender": sender,
+			})))
+			entry.Session = c.mailbox
+			want := inFull(entry)
+			if c.byID {
+				want.Body = strings.Replace(want.Body, encoded(t, sender), `{"session_id":"ses_x"}`, 1)
+				require.NotEqual(t, entry.Body.Body, want.Body)
+			}
+			require.Equal(t, Judged{"copy", want}, Judge(ofFullMember(viewer("ACME")), entry))
+		})
+	}
+}
+
 func TestACopyOfAClosedTopicIsWithheld(t *testing.T) {
 	t.Parallel()
 	event := issueEvent(t, "INFRA", "issue.updated", `{}`)

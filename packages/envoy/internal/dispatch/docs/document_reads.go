@@ -160,7 +160,7 @@ func (s *Service) loadTree(ctx context.Context, artifactID string) (*pmdoc.Node,
 		if !blamesDocument(err) {
 			return nil, nil, err
 		}
-		s.failRoom(artifactID, err)
+		s.failRoomOf(store.RoomAttemptFrom(ctx), artifactID, err)
 		return nil, nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 	}
 	if len(loaded.Update) == 0 && len(loaded.guarded) == 0 {
@@ -168,7 +168,7 @@ func (s *Service) loadTree(ctx context.Context, artifactID string) (*pmdoc.Node,
 	}
 	doc := newDocumentCopy()
 	if err := decodeStoredState(doc, loaded.Update); err != nil {
-		s.failRoom(artifactID, fmt.Errorf("decode live document: %w", err))
+		s.failRoomOf(store.RoomAttemptFrom(ctx), artifactID, fmt.Errorf("decode live document: %w", err))
 		return nil, nil, fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
 	}
 	if err := joinGuardedPart(doc, loaded.guarded); err != nil {

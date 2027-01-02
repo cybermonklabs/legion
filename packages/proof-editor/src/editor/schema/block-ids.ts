@@ -1,4 +1,6 @@
 // Dispatch's first load reads this file, so it takes only types from ProseMirror.
+
+import { uuidV4 } from "@legion/contracts/ids";
 import type {
   DOMOutputSpec,
   NodeType,
@@ -7,7 +9,6 @@ import type {
 } from "@milkdown/kit/prose/model";
 import type { NodeSchema } from "@milkdown/kit/transformer";
 import { withDomAttributes } from "./dom-attributes";
-import { uuidV4 } from "./uuid";
 
 export const BLOCK_ID_ATTR = "blockId";
 export const BLOCK_ID_DOM_ATTR = "data-block-id";

@@ -472,7 +472,7 @@ func (s *Store) swapSearchIndex(ctx context.Context, conn *pgx.Conn, locking pgm
 func (s *Store) dropSearchIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking, name string) error {
 	started := time.Now()
 	slog.Info(searchIndexDroppingLine, "index", name)
-	if err := locking.ExecIndexDrop(ctx, conn, pgmigrate.IndexDrop{Name: "search index " + name, Index: name}, nil); err != nil {
+	if err := locking.ExecIndexDrop(ctx, conn, pgmigrate.IndexDrop{Name: "search index " + name, Index: name}); err != nil {
 		return backgroundGiveWay(err)
 	}
 	slog.Info(searchIndexDroppedLine, "index", name, "took", time.Since(started).String())

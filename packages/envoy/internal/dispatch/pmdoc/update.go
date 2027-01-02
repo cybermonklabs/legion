@@ -692,14 +692,8 @@ func computeChildEqualityFactor(element *crdt.YXmlElement, node *Node, unchanged
 }
 
 func updateYText(txn *crdt.Transaction, ytext *crdt.YXmlText, want []*Node) error {
-	operations, err := yTextDeltaInTransaction(ytext)
-	if err != nil {
+	if _, err := yTextDeltaInTransaction(ytext); err != nil {
 		return err
-	}
-	for _, operation := range operations {
-		if _, ok := operation.Insert.(string); !ok {
-			return fmt.Errorf("%w: unsupported Yjs text embed %T", ErrSchema, operation.Insert)
-		}
 	}
 
 	size := 0

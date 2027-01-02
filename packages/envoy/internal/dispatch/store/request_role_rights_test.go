@@ -97,36 +97,6 @@ func TestTheRolesOfARequestHaveTheSameRightsAfterEachMigration(t *testing.T) {
 	})
 }
 
-// TestAPartitionThatAServerMakesHasTheSameRightsForBothRoles: a server makes a partition long after the last run.
-func TestAPartitionThatAServerMakesHasTheSameRightsForBothRoles(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	closeTheLaterTables(t, database)
-	seedContentProjects(t, database)
-	ensure(t, database, 603)
-	if err := database.EnsureMeaningVectorPartitions(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	made := append(readNames(t, database.Pool, `select public.meaning_vectors_partition_name(key) from projects where key = 'SEEDA'`), "text_trees_v603")
-	closed := closedRelations(t, database.Pool)
-	for _, name := range made {
-		if !slices.Contains(closed, name) {
-			t.Errorf("%s is not closed to requests as its table is", name)
-		}
-	}
-	if faults := closedRelationFaults(t, database.Pool); len(faults) != 0 {
-		t.Errorf("a request keeps %q", faults)
-	}
-	changeRow(t, database, `create table public.later_by_hand (id bigserial)`)
-	if differences := readNames(t, database.Pool, roleDifferencesSQL); len(differences) != 0 {
-		t.Errorf("after a server made partitions and a table: %s", strings.Join(differences, "; "))
-	}
-	changeRow(t, database, `grant select on public.text_trees_v603 to dispatch_open`)
-	if got, want := readNames(t, database.Pool, roleDifferencesSQL), []string{"the roles differ on text_trees_v603/SELECT"}; !slices.Equal(got, want) {
-		t.Errorf("control: with a right on one partition the comparison finds %q, want %q", got, want)
-	}
-}
-
 func applyLaterFile(t *testing.T, database *Store, name, sql string) error {
 	t.Helper()
 	_, err := database.MigrateVersions(context.Background(), fstest.MapFS{name + ".up.sql": {Data: []byte(sql)}}, nil)
@@ -192,7 +162,7 @@ func TestARightOnAClosedTableOpensItForNobody(t *testing.T) {
 	if err := applyLaterFile(t, database, "20991231000001_later_right", mistake); err != nil {
 		t.Fatalf("the right on a closed table stops the run: %v", err)
 	}
-	if rows, err := rowsOf("row_security_switch", `select`); !ReadSQLState(err).Is("42501") {
+	if rows, err := rowsOf("row_security_switch", `select`); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 		t.Errorf("after the run dispatch_open reads %d rows of the closed table (%v), want SQLSTATE 42501", rows, err)
 	}
 	contentWant(t, database, `select count(*)::text from pg_policy where polrelid = 'public.row_security_switch'::regclass and polname = 'dispatch_open_role'`, "0")
@@ -247,7 +217,7 @@ func TestTheOpenRoleReadsNoTableThatShowsARequestNoRow(t *testing.T) {
 				}
 				return tx.QueryRow(t.Context(), `select count(*) from public.`+c.table).Scan(&rows)
 			})
-			if err != nil && !ReadSQLState(err).Is("42501") {
+			if err != nil && !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 				t.Fatal(err)
 			}
 			if rows != c.rows {

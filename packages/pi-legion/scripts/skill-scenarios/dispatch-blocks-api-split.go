@@ -49,10 +49,6 @@ func skillScenariosRequest(r *http.Request, human bool) *http.Request {
 	return core.AdmitCaller(r, core.ResolvedCaller{Human: human})
 }
 
-func skillScenariosUploadArtifactFor(w http.ResponseWriter, r *http.Request) {
-	skillScenariosServer().UploadArtifactFor(w, r, core.ArtifactTarget{})
-}
-
 func skillScenariosReadUpload(w http.ResponseWriter, r *http.Request, _ bool) (*SkillScenariosUpload, string) {
 	input, ok := core.SkillScenariosReadUploadInput(w, r)
 	if !ok {

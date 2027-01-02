@@ -92,7 +92,7 @@ func TestRecordRevisionsResumeWithTheRecordsWrittenWhileTheWatchWasAway(t *testi
 	client := bustest.Client(t, url)
 	revisions := NewRecordRevisions(client, clock.Real())
 	resumed := make(chan uint64, 1)
-	revisions.watching = func(from uint64) {
+	revisions.testHooks.watching = func(from uint64) {
 		if from == 0 {
 			return
 		}
@@ -190,9 +190,9 @@ func TestRecordRevisionsResumePastNoRecordAnEarlyEndOfScanMarkerLeftUnread(t *te
 			var endsMu sync.Mutex
 			var ends []error
 			revisions := NewRecordRevisions(client, timers)
-			revisions.watching = func(uint64) { attempts.Add(1) }
-			revisions.attaching = func() { attachments.Add(1) }
-			revisions.ended = func(err error) {
+			revisions.testHooks.watching = func(uint64) { attempts.Add(1) }
+			revisions.testHooks.attaching = func() { attachments.Add(1) }
+			revisions.testHooks.ended = func(err error) {
 				endsMu.Lock()
 				defer endsMu.Unlock()
 				ends = append(ends, err)
@@ -365,7 +365,7 @@ func TestRecordRevisionsAnswerNoRecordPurgedWhileTheWatchWasAway(t *testing.T) {
 			client := bustest.Client(t, url)
 			revisions := NewRecordRevisions(client, clock.Real())
 			resumed := make(chan struct{}, 1)
-			revisions.watching = func(from uint64) {
+			revisions.testHooks.watching = func(from uint64) {
 				if from == 0 {
 					return
 				}
@@ -495,7 +495,7 @@ func TestRecordRevisionsReadEveryRecordAgainOnceTheStreamWentBack(t *testing.T) 
 
 			revisions := NewRecordRevisions(bustest.Client(t, uri), clock.Real())
 			starts := make(chan uint64, 1)
-			revisions.watching = func(from uint64) { starts <- from }
+			revisions.testHooks.watching = func(from uint64) { starts <- from }
 			heldBy := func() map[string]uint64 {
 				revisions.mu.Lock()
 				defer revisions.mu.Unlock()

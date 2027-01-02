@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -503,6 +504,47 @@ func TestQueueTakeCancellation(t *testing.T) {
 	}
 }
 
+func TestAnSQSReceiveGivenUpByItsClientTakesNothingOnceTheClockMoves(t *testing.T) {
+	var offset atomic.Int64
+	base := time.Now()
+	store := &sqsFixture{
+		queues:  map[string][]*sqsFixtureMessage{sqsAddress + "work": {{message: sqsReceived{Body: "content"}, visibleAt: base.Add(time.Minute)}}},
+		now:     func() time.Time { return base.Add(time.Duration(offset.Load())) },
+		fixture: &Fixture{},
+		givenUp: make(map[string]bool),
+	}
+	late := make(chan *http.Request, 1)
+	client := sqsClient{store: store, RoundTripper: roundTrip(func(req *http.Request) (*http.Response, error) {
+		late <- req.WithContext(context.WithoutCancel(req.Context()))
+		return nil, context.Canceled
+	})}
+	receive := func() *http.Request {
+		req := httptest.NewRequest(http.MethodPost, sqsAddress, strings.NewReader(`{"QueueUrl":"`+sqsAddress+`work","MaxNumberOfMessages":1}`))
+		req.Header.Set("X-Amz-Target", "AmazonSQS.ReceiveMessage")
+		return req
+	}
+	if _, err := client.RoundTrip(receive()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the receive ended with %v, want it given up", err)
+	}
+	offset.Store(int64(time.Hour))
+	for _, c := range []struct {
+		name string
+		req  *http.Request
+		want int
+	}{{"given up", <-late, 0}, {"open", receive(), 1}} {
+		answer := httptest.NewRecorder()
+		store.ServeHTTP(answer, c.req)
+		var got struct{ Messages []sqsReceived }
+		if err := json.NewDecoder(answer.Body).Decode(&got); err != nil || len(got.Messages) != c.want {
+			t.Fatalf("the %s receive answered %d messages, %v; want %d", c.name, len(got.Messages), err, c.want)
+		}
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
 func TestSQSTakeLetsTheLongPollAnswer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		answered := false
@@ -768,8 +810,8 @@ func assertMessage(t *testing.T, got, want delivery.Message) {
 func visibilityFixture(t *testing.T, c transportCase, now func() time.Time) *Fixture {
 	t.Helper()
 	if c.name == "SQS" {
-		// Get the server's answer before advancing the lease clock. A poll abandoned
-		// by the client can otherwise take the message after the clock moves.
+		// An empty answer shows that the server looked. A poll that reaches its
+		// deadline may never have arrived.
 		return newSQS(t, now, nil, false)
 	}
 	return c.start(t, now, nil)

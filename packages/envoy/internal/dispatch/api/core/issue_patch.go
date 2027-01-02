@@ -56,28 +56,30 @@ type IssueAdmissionRecovery struct {
 }
 
 type IssueWriteCall struct {
-	Writer         IssueWriter         `json:"-" dispatch:"private"`
-	Key            string              `json:"-" dispatch:"private"`
-	Fields         UpdateIssueInput    `json:"-" dispatch:"private"`
-	Gates          []IssueDesignGate   `json:"-" dispatch:"private"`
-	GatesOpen      *GatesOpen          `json:"-" dispatch:"private"`
-	CloseRead      *CloseCheckRead     `json:"-" dispatch:"private"`
-	CloseRetry     *CloseLockRetry     `json:"-" dispatch:"private"`
-	Outliving      context.Context     `json:"-" dispatch:"private"`
-	AdviceRoute    string              `json:"-" dispatch:"private"`
-	Comment        *IssueComment       `json:"-" dispatch:"private"`
-	Step           *IssueWriteCallStep `json:"-" dispatch:"private"`
-	OutageEnd      *OutageEndWrite     `json:"-" dispatch:"private"`
-	Close          *IssueCloseRequest  `json:"-" dispatch:"private"`
-	WriteID        string              `json:"-" dispatch:"private"`
-	RankVisibility []byte              `json:"-" dispatch:"private"`
-	FirstRead      *FirstIssueRead     `json:"-" dispatch:"private"`
+	Writer         IssueWriter                            `json:"-" dispatch:"private"`
+	Key            string                                 `json:"-" dispatch:"private"`
+	Fields         UpdateIssueInput                       `json:"-" dispatch:"private"`
+	Gates          []IssueDesignGate                      `json:"-" dispatch:"private"`
+	GatesOpen      *GatesOpen                             `json:"-" dispatch:"private"`
+	CloseRead      *CloseCheckRead                        `json:"-" dispatch:"private"`
+	CloseRetry     *CloseLockRetry                        `json:"-" dispatch:"private"`
+	Outliving      context.Context                        `json:"-" dispatch:"private"`
+	AdviceRoute    string                                 `json:"-" dispatch:"private"`
+	Comment        *IssueComment                          `json:"-" dispatch:"private"`
+	Step           *IssueWriteCallStep                    `json:"-" dispatch:"private"`
+	OutageEnd      *OutageEndWrite                        `json:"-" dispatch:"private"`
+	Close          *IssueCloseRequest                     `json:"-" dispatch:"private"`
+	WriteID        string                                 `json:"-" dispatch:"private"`
+	RankVisibility []byte                                 `json:"-" dispatch:"private"`
+	Admission      RecoveryHandle[IssueAdmissionRecovery] `json:"-" dispatch:"private"`
+	FirstRead      *FirstIssueRead                        `json:"-" dispatch:"private"`
 }
 
 type IssueWriteCallStep struct {
 	Named  string                                                                 `json:"-" dispatch:"private"`
 	Fence  *IssueWriteFence                                                       `json:"-" dispatch:"private"`
 	Claim  *RequestKeyClaim                                                       `json:"-" dispatch:"private"`
+	Point  StatusChangePoint                                                      `json:"-" dispatch:"private"`
 	Leaves func(ctx context.Context, q Queryer, before model.Issue) (bool, error) `json:"-" dispatch:"private"`
 	Moved  func(before model.Issue) StatusChangeMove                              `json:"-" dispatch:"private"`
 }
@@ -114,6 +116,7 @@ type IssueWriteRead struct {
 	Waits                         IssueWaitsInput  `json:"-" dispatch:"private"`
 	BlockerAdds, BlockerRemoves   []string         `json:"-" dispatch:"private"`
 	Advances                      []string         `json:"-" dispatch:"private"`
+	AdvancesProvided              bool             `json:"-" dispatch:"private"`
 	Status                        string           `json:"-" dispatch:"private"`
 	Labels, LabelsAdd             []string         `json:"-" dispatch:"private"`
 	Priority                      *int             `json:"-" dispatch:"private"`
@@ -149,14 +152,10 @@ func (read IssueWriteRead) WritesGraph(input UpdateIssueInput) bool {
 	return read.Waits.Provided || read.ChangesBlockers || read.ParentProvided || read.PriorityProvided || input.RefuseOpenForeignChildren
 }
 
-func (read IssueWriteRead) SetsTreeFields(input UpdateIssueInput) bool {
-	return input.Advances != nil || read.ComponentsProvided || read.RepoProvided
+func (read IssueWriteRead) SetsTreeFields() bool {
+	return read.AdvancesProvided || read.ComponentsProvided || read.RepoProvided
 }
 
 func (read IssueWriteRead) DropsLegion(input UpdateIssueInput) bool {
 	return input.Labels != nil && !CarriesLegion(read.Labels)
-}
-
-func (read IssueWriteRead) MayLockTrees(input UpdateIssueInput) bool {
-	return read.WritesGraph(input) || input.Status != nil || read.DropsLegion(input) || read.SetsTreeFields(input) || input.CheckAdmission
 }

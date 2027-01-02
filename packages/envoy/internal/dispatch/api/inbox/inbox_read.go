@@ -214,12 +214,12 @@ func (s *Server) markInboxReadUnder(
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	marked, events, err := s.markInboxReadThreads(r, actor, *readThrough, scope)
+	marked, events, committed, err := s.markInboxReadThreads(r, actor, *readThrough, scope)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.Publish(r.Context(), events...)
+	s.PublishAt(r.Context(), committed, events...)
 	routing.WriteJSON(w, http.StatusOK, inboxReadResponse{Marked: marked})
 }
 
@@ -279,7 +279,7 @@ func (s *Server) markInboxReadUnder(
 // owner second waits there holding neither the row nor the project. A shared lock there would
 // cross, two share locks conflicting with nothing: this press would hold the row while it waited
 // for the project and that route would hold the project while it waited for the row, a cycle
-// Postgres breaks with a 40P01 that the caller reads as a 500.
+// Postgres breaks with a 40P01 that costs one of the two another run.
 //
 // Rows before project here rather than project before rows, because the projects this
 // transaction locks are the projects of the rows its update moved, which it learns from that
@@ -413,32 +413,32 @@ func (s *Server) markInboxReadUnder(
 // its changed_by_run under that event (graphstore.QueueCaused).
 func (s *Server) markInboxReadThreads(
 	r *http.Request, actor model.Actor, readThrough string, scope inboxReadScope,
-) (int, []model.Event, error) {
+) (int, []model.Event, time.Time, error) {
 	ctx := r.Context()
 	credential, err := s.RequestCredentialArgument(r)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, time.Time{}, err
 	}
 	scope.credential = credential
 	login := model.CanonicalLogin(actor.ID)
 	tx, err := s.Begin(ctx)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, time.Time{}, err
 	}
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, s.boundInboxStatements()); err != nil {
-		return 0, nil, fmt.Errorf("bound the mark-all's statements: %w", err)
+		return 0, nil, time.Time{}, fmt.Errorf("bound the mark-all's statements: %w", err)
 	}
 	if err := core.LockPersonMarks(ctx, tx, login, core.MarksBesideTheInbox); err != nil {
-		return 0, nil, err
+		return 0, nil, time.Time{}, err
 	}
 	read, err := readInboxReadThreads(ctx, tx, actor, login,
 		inboxReadReplyThreads, inboxReadAgentThreads, readThrough, scope)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, time.Time{}, err
 	}
 	if err := lockInboxReadOwners(ctx, tx, read, store.LockOwnersShared); err != nil {
-		return 0, nil, err
+		return 0, nil, time.Time{}, err
 	}
 
 	events := []model.Event{}
@@ -446,7 +446,7 @@ func (s *Server) markInboxReadThreads(
 	if len(read.threads) > 0 {
 		projects, err := writeInboxThreadMarks(ctx, tx, login, read.threads, inboxReadMarkThreads, []any{readThrough})
 		if err != nil {
-			return 0, nil, fmt.Errorf("mark the inbox's threads read: %w", err)
+			return 0, nil, time.Time{}, fmt.Errorf("mark the inbox's threads read: %w", err)
 		}
 		marked += projects.marked
 		for _, project := range projects.keys {
@@ -458,7 +458,7 @@ func (s *Server) markInboxReadThreads(
 	if len(read.replies) > 0 {
 		sessions, roots, err := s.markInboxReadAgentReplies(ctx, tx, login, read)
 		if err != nil {
-			return 0, nil, err
+			return 0, nil, time.Time{}, err
 		}
 		marked += roots
 		for _, session := range sessions {
@@ -470,25 +470,26 @@ func (s *Server) markInboxReadThreads(
 
 func (s *Server) commitInboxMarks(
 	ctx context.Context, tx pgx.Tx, changed int, events []model.Event,
-) (int, []model.Event, error) {
+) (int, []model.Event, time.Time, error) {
 	if len(events) == 0 {
-		return 0, nil, tx.Rollback(ctx)
+		return 0, nil, time.Time{}, tx.Rollback(ctx)
 	}
 	if err := s.Deps.Events.LockOwners(ctx, tx, events...); err != nil {
-		return 0, nil, fmt.Errorf("lock the changed threads' projects: %w", err)
+		return 0, nil, time.Time{}, fmt.Errorf("lock the changed threads' projects: %w", err)
 	}
 	appended := make([]model.Event, 0, len(events))
 	for _, event := range events {
 		written, err := s.AppendEvent(ctx, tx, event)
 		if err != nil {
-			return 0, nil, err
+			return 0, nil, time.Time{}, err
 		}
 		appended = append(appended, written)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return 0, nil, err
+		return 0, nil, time.Time{}, err
 	}
-	return changed, appended, nil
+	committed := s.Deps.Events.CommitReturned()
+	return changed, appended, committed, nil
 }
 
 func readInboxReadThreads(

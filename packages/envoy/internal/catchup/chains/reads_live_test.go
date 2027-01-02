@@ -74,7 +74,7 @@ func TestAPageReadsAtMostEightAtOnce(t *testing.T) {
 	}
 
 	relay.Arm(copied)
-	requireRun(t, walk(time.Now().Add(time.Second-walkFor)), nil, Waits, ForCopy)
+	requireRun(t, walk(time.Now().Add(time.Second-walkFor)), nil, Waits, ForTime)
 	require.Equal(t, 8, relay.Sent(), "while no answer comes")
 
 	relay.Arm(0)

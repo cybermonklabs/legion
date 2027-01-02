@@ -33,9 +33,13 @@ type boundMergerFixture struct {
 	work, review, merger, binding string
 	workBinding                   string
 	mergerWorker                  testserver.TourCaller
+	checks                        []string
 	publish                       func(state, reason, conclusion string)
 	publishHead                   func(head, state, reason, conclusion string)
+	publishStates                 func(head string, states map[string]ciState)
 }
+
+type ciState struct{ state, reason, conclusion string }
 
 // newBoundMergerFixture launches a generated merger on the pull request of passing, reviewed work
 // whose required check "CI / Startup" passed at the merged head, as CheckDelivery's live witness
@@ -52,14 +56,14 @@ func newBoundMergerFixtureAt(t *testing.T, launchHead, base string) boundMergerF
 	return m
 }
 
-func takeUnconfirmedMergerAt(t *testing.T, launchHead, base string) boundMergerFixture {
+func takeUnconfirmedMergerAt(t *testing.T, launchHead, base string, tasks ...map[string]any) boundMergerFixture {
 	t.Helper()
-	return takeUnconfirmedMergerForPlanAt(t, launchHead, base, false)
+	return takeUnconfirmedMergerForPlanAt(t, launchHead, base, false, tasks...)
 }
 
-func takeUnconfirmedMergerForPlanAt(t *testing.T, launchHead, base string, named bool) boundMergerFixture {
+func takeUnconfirmedMergerForPlanAt(t *testing.T, launchHead, base string, named bool, tasks ...map[string]any) boundMergerFixture {
 	t.Helper()
-	m := reviewedWorkForPlanAt(t, launchHead, base, named)
+	m := reviewedWorkForPlanAt(t, nil, launchHead, base, named, tasks...)
 	ready := generatedRoleSlots(m.Workflow(t), "work", "review")
 	at := slices.IndexFunc(ready, func(slot workflowstore.TaskSlot) bool { return slot.Role == "merger" && slot.Ready })
 	if at < 0 {
@@ -78,12 +82,17 @@ func takeUnconfirmedMergerForPlanAt(t *testing.T, launchHead, base string, named
 	return m
 }
 
-func reviewedWorkAt(t *testing.T, launchHead, base string) boundMergerFixture {
+func reviewedWorkAt(t *testing.T, launchHead, base string, tasks ...map[string]any) boundMergerFixture {
 	t.Helper()
-	return reviewedWorkForPlanAt(t, launchHead, base, false)
+	return reviewedWorkOn(t, nil, launchHead, base, tasks...)
 }
 
-func reviewedWorkForPlanAt(t *testing.T, launchHead, base string, named bool) boundMergerFixture {
+func reviewedWorkOn(t *testing.T, more []string, launchHead, base string, tasks ...map[string]any) boundMergerFixture {
+	t.Helper()
+	return reviewedWorkForPlanAt(t, more, launchHead, base, false, tasks...)
+}
+
+func reviewedWorkForPlanAt(t *testing.T, more []string, launchHead, base string, named bool, tasks ...map[string]any) boundMergerFixture {
 	t.Helper()
 	workTask := map[string]any{"id": "work", "role": "implementer", "merges": true}
 	reviewTask := map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}}
@@ -94,14 +103,14 @@ func reviewedWorkForPlanAt(t *testing.T, launchHead, base string, named bool) bo
 		apitest.WantStatus(t, "select a default plan with a named merge task",
 			f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, map[string]any{
 				"source": "default", "generation": 1, "merge_mode": "explicit",
-				"tasks": []map[string]any{workTask, reviewTask,
-					{"id": "merge", "role": "merger", "merge_of": "work", "needs": []string{"review"}}},
+				"tasks": append([]map[string]any{workTask, reviewTask,
+					{"id": "merge", "role": "merger", "merge_of": "work", "needs": []string{"review"}}}, tasks...),
 			}), http.StatusOK)
 	} else {
-		f = testserver.NewTaskSettlementFixture(t, workTask, reviewTask)
+		f = testserver.NewTaskSettlementFixture(t, append([]map[string]any{workTask, reviewTask}, tasks...)...)
 	}
 	testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), apitest.SettlementRepo)
-	m := checkedSettlement(t, f)
+	m := checkedSettlement(t, f, more...)
 	m.work = f.Take(t, "work", f.Team)
 	implementer := f.Worker(t, "session-return-implementer")
 	m.workBinding = f.ConfirmAt(t, m.work, implementer, apitest.TaskWorkflowHead)
@@ -126,26 +135,44 @@ func reviewedWorkForPlanAt(t *testing.T, launchHead, base string, named bool) bo
 	return m
 }
 
-func checkedSettlement(t *testing.T, f testserver.TaskSettlementFixture) boundMergerFixture {
+func checkedSettlement(t *testing.T, f testserver.TaskSettlementFixture, more ...string) boundMergerFixture {
 	t.Helper()
 	apitest.SeedExec(t, f.Database, "record the fixture pull's applicability and attribution", `
 		update pull_request_heads set attribution_complete = true, head_ref = 'checked'
 		where repo = $1 and number = $2 and issue_key = $3`, apitest.SettlementRepo, apitest.SettlementPull, f.Issue.Key)
 	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
-	verification := testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "verification.md",
-		apitest.CheckStatesBlock("startup", apitest.CiCheckOrdinary+` ci_check="CI / Startup" branches="checked"`, "Check the startup banner."))
-	m := boundMergerFixture{TaskSettlementFixture: f}
+	blocks := apitest.CheckStatesBlock("startup", apitest.CiCheckOrdinary+` ci_check="CI / Startup" branches="checked"`, "Check the startup banner.")
+	for _, check := range more {
+		blocks += "\n" + apitest.CheckStatesBlock(check, apitest.CiCheckOrdinary+` ci_check="CI / `+check+`" branches="checked"`, "Check "+check+".")
+	}
+	verification := testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "verification.md", blocks)
+	m := boundMergerFixture{TaskSettlementFixture: f, checks: append([]string{"startup"}, more...)}
 	m.publish = func(state, reason, conclusion string) {
 		m.publishHead(apitest.TaskWorkflowHead, state, reason, conclusion)
 	}
 	m.publishHead = func(head, state, reason, conclusion string) {
 		t.Helper()
+		states := make(map[string]ciState, len(m.checks))
+		for _, check := range m.checks {
+			states[check] = ciState{state, reason, conclusion}
+		}
+		m.publishStates(head, states)
+	}
+	m.publishStates = func(head string, states map[string]ciState) {
+		t.Helper()
+		var checks []string
+		var at []delivery.CheckStateAtForTest
+		for _, check := range m.checks {
+			if s, ok := states[check]; ok {
+				checks = append(checks, check)
+				at = append(at, *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: check, Version: 1, State: s.state, Reason: s.reason, CiCase: s.conclusion}))
+			}
+		}
 		set := *delivery.NewHeadStatesForTest(delivery.HeadStatesFieldsForTest{
 			Repo: apitest.SettlementRepo, Head: head, VerificationVersion: 1,
-			PullRequests: []int{apitest.SettlementPull}, Checks: []string{"startup"},
-			States: []delivery.CheckStateAtForTest{*delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "startup", Version: 1, State: state, Reason: reason, CiCase: conclusion})},
+			PullRequests: []int{apitest.SettlementPull}, Checks: checks, States: at,
 			PullChecks: []workflowstore.PullCheckScope{{
-				Repository: apitest.SettlementRepo, Number: apitest.SettlementPull, Branch: "checked", Checks: []string{"startup"},
+				Repository: apitest.SettlementRepo, Number: apitest.SettlementPull, Branch: "checked", Checks: checks,
 			}},
 		})
 		if _, err := delivery.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0,

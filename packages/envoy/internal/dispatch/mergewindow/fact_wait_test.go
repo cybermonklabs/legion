@@ -983,8 +983,8 @@ func TestARequiredCheckWaitsForAFact(t *testing.T) {
 // #1's success and #2's failure, "Held by #1". #1 holds #2 and #2 has the merge-window:held label.
 // #1 is then pushed with its GitHub facts unread. Until that fact has been missing for
 // GitHubReadBound, #2's check run and its label stay as they are; at the bound the check says Not
-// judged and the label goes. R1 of INFRA-7964's spec makes merge-bot and merge-window no condition
-// of readiness, so #2's own failed merge-window check does not make it unready.
+// judged and the label goes. Readiness counts no merge-window run of Dispatch's own App, so #2's own
+// failed merge-window check does not make it unready.
 //
 // Fails where readiness counts a pull request's own merge-window run: #2 is then not ready, it gets
 // no wait for its peer's read, and its label goes at once.

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/tail.go b/packages/envoy/internal/fanout/slice/tail.go
+--- a/packages/envoy/internal/fanout/slice/tail.go
++++ b/packages/envoy/internal/fanout/slice/tail.go
+@@ -119,7 +119,7 @@
+ 		c.entries.judgedMissing(c.ctx, seq, mail.damaged)
+ 		return
+ 	}
+-	if seq <= c.compared {
++	if seq <= c.compared || c.signed {
+ 		c.takeFound(s, mail.entry)
+ 		return
+ 	}

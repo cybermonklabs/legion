@@ -313,7 +313,7 @@ func (s *Server) sendRewriteSideQuestion(ctx, waiting context.Context, run AskRe
 			return model.Message{}, err
 		}
 		input.RecordWith, input.Committed = run.Rewriting.QueueQuestion, stored
-		message, _, err := conversationkit.Of(s.Server).CreateStoredMessage(ctx, "", nil, input, delivery, false, conversationkit.ReviewerActor)
+		message, _, err := conversationkit.Of(s.Server).CreateStoredMessage(ctx, "", nil, input, delivery, false, conversationkit.ReviewerActor, nil)
 		return message, err
 	})
 	switch {
@@ -444,7 +444,7 @@ func (s *Server) writeRunRewrite(ctx context.Context, run AskRewriteRun, rewrite
 	case err != nil:
 		return AskRewriteWrite{}, "", err
 	}
-	s.Publish(ctx, rewritten.Events...)
+	s.PublishAt(ctx, rewritten.CommittedAt, rewritten.Events...)
 	previous := rewritten.Previous
 	original := rewritten.Original
 	texts := texttrees.AskWrittenTexts(nil, rewritten.Ask.Question, rewritten.Ask.Options)
@@ -499,10 +499,10 @@ func (s *Server) AskRewriteRefusal(err error) string {
 }
 
 func (s *Server) failAskRewrite(ctx context.Context, run AskRewriteRun, reason string) {
-	events, err := conversationkit.Of(s.Server).AskUses().FailRun(ctx, run.Run, reason, conversationkit.ReviewerActor)
+	events, committed, err := conversationkit.Of(s.Server).AskUses().FailRun(ctx, run.Run, reason, conversationkit.ReviewerActor)
 	if err != nil {
 		slog.Warn("dispatch: record a failed rewrite", append([]any{"ask", run.AskID, "reason", reason}, apirefusal.LogFields(err)...)...)
 		return
 	}
-	s.Publish(ctx, events...)
+	s.PublishAt(ctx, committed, events...)
 }

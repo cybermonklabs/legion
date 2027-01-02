@@ -1,3 +1,4 @@
+import type { Actor, DisplayTree } from "@legion/contracts";
 import {
   createContext,
   type ReactNode,
@@ -10,7 +11,6 @@ import {
   useRef,
   useState,
 } from "react";
-import type { Actor, DisplayTree } from "../../api/types";
 import { type AgentText, actorLabelText } from "./AgentName";
 import { plainHeadlineText, type ReferenceNaming, useMarkdownHeadline } from "./markdown-engine";
 import { type CitedPost, citedPostName, citesPost } from "./post-citation";

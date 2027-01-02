@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/pgdsn"
@@ -58,7 +57,6 @@ func stampSearchWrites(config *pgx.ConnConfig) {
 			onNotice(conn, notice)
 		}
 	}
-	config.Tracer = multitracer.New(config.Tracer, searchWriteStamps{})
 }
 
 func noteQueuedSearchItem(conn *pgconn.PgConn, notice *pgconn.Notice) {

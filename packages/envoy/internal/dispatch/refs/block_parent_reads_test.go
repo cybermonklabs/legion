@@ -94,31 +94,59 @@ func TestAnEditReadsNoParentOfABlockItLeavesInPlace(t *testing.T) {
 		"mover joins block " + document.address("right"),
 		"added joins artifact " + document.refKey,
 	}
-	edit := func(t *testing.T) (tuplesRead float64) {
+	edit := func(t *testing.T) []recordedStatement {
 		t.Helper()
-		parents, statements := document.planEdit(t, 2, after, stored)
+		parents, statements := document.planEdit(t, 3, after, stored)
 		if !slices.Equal(parents, wantParents) {
 			t.Errorf("the edit states the parents %q, want %q", parents, wantParents)
 		}
-		for _, statement := range statements {
-			plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement.sql, []string{"set local enable_seqscan = off"}, statement.args...)
-			for _, scan := range explaintest.ScanReads(t, plan) {
-				if scan.Relation == "graph_tuples" {
-					tuplesRead += scan.RowsRead
-				}
-			}
-		}
-		return tuplesRead
+		return statements
 	}
 
-	if read := edit(t); read > few {
+	read := 0.0
+	for _, statement := range edit(t) {
+		plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement.sql, []string{"set local enable_seqscan = off"}, statement.args...)
+		for _, scan := range explaintest.ScanReads(t, plan) {
+			if scan.Relation == "graph_tuples" {
+				read += scan.RowsRead
+			}
+		}
+	}
+	if read > few {
 		t.Errorf("an edit of 3 of the document's %d blocks reads %g tuples, want at most %d", len(after.blocks), read, few)
 	}
-	if _, err := database.Pool.Exec(ctx, `update document_block_versions set version = null where artifact_id = $1::uuid`, document.artifact); err != nil {
-		t.Fatalf("owe the document its index: %v", err)
-	}
-	if read := edit(t); read < paragraphs {
-		t.Errorf("an edit of a document that is owed its index reads %g tuples, want the parent of each of its %d paragraphs", read, paragraphs)
+	for _, owed := range []struct{ by, sql, restore string }{
+		{
+			"a row without a version",
+			`update document_block_versions set version = null where artifact_id = $1::uuid`,
+			`update document_block_versions set version = 1 where artifact_id = $1::uuid`,
+		},
+		{
+			"a mark",
+			`update document_block_versions set store_owed_at = now() where artifact_id = $1::uuid`,
+			`update document_block_versions set store_owed_at = null where artifact_id = $1::uuid`,
+		},
+		{
+			"a later version that was indexed without its row",
+			`insert into document_indexed_versions (artifact_id, version) values ($1::uuid, 2)`,
+			`delete from document_indexed_versions where artifact_id = $1::uuid and version = 2`,
+		},
+	} {
+		if _, err := database.Pool.Exec(ctx, owed.sql, document.artifact); err != nil {
+			t.Fatalf("owe the document its index by %s: %v", owed.by, err)
+		}
+		lookedUp := 0
+		for _, statement := range edit(t) {
+			if strings.Contains(statement.sql, "as block (id, parent, ask)") {
+				lookedUp += len(statement.args[0].([]string))
+			}
+		}
+		if lookedUp != len(after.blocks) {
+			t.Errorf("an edit of a document that is owed its index by %s looks up the parents of %d blocks, want each of its %d", owed.by, lookedUp, len(after.blocks))
+		}
+		if _, err := database.Pool.Exec(ctx, owed.restore, document.artifact); err != nil {
+			t.Fatalf("take back %s: %v", owed.by, err)
+		}
 	}
 }
 

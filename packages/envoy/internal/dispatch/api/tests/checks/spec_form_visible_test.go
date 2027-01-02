@@ -4,6 +4,7 @@ package checks_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -429,6 +430,35 @@ func TestAnApprovedVersionThatDispatchCannotReadStopsNoOtherJudgment(t *testing.
 	message, _ := refusal["error"].(string)
 	if !strings.Contains(message, `statement reach-owner in spec.md version 1: it names a person: "Dispatch Admin".`) || !strings.Contains(message, "\n"+line) {
 		t.Errorf("the refusal's words are %q, want the person finding and the line %q", message, line)
+	}
+}
+
+func TestTheV2ApprovalRequestAnswersTheSpecFormTheOldOneAnswers(t *testing.T) {
+	t.Parallel()
+	tree := testserver.NewSpecFormTree(t, testserver.TestServerOptions{SpecRoots: "ACME-1", DocumentClock: clocktest.New(time.Now())})
+	covered := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "A clean spec", "# Spec\n\n"+apitest.FormRequirement("clean", "Dispatch shows each record."))
+	outside := apitest.CreateFormIssue(t, tree.Handler, tree.Outside, "A spec of other work", "# Spec\n\n"+apitest.FormRequirement("other", "Dispatch keeps each record."))
+	formOf := func(version, document string, status int) (string, bool) {
+		t.Helper()
+		path := "/api/" + version + "/artifacts/" + document + "/approval-requests"
+		response := apitest.SessionRequest(t, tree.Handler, http.MethodPost, path, map[string]any{"actor": apitest.SessionActor()})
+		if response.Code != status {
+			t.Fatalf("POST %s: %d %s, want %d", path, response.Code, response.Body.String(), status)
+		}
+		form, held := apitest.DecodeBody[map[string]json.RawMessage](t, response)["spec_form"]
+		return string(form), held
+	}
+	opened, held := formOf("v2", covered.PrimaryArtifactID, http.StatusCreated)
+	if !held || !strings.Contains(opened, `"root":"ACME-1"`) || !strings.Contains(opened, `"statement":1`) {
+		t.Fatalf("the request that opens the ask on /api/v2 answers the spec_form %s, want the form under ACME-1 with one statement", opened)
+	}
+	for _, version := range []string{"v1", "v2"} {
+		if again, held := formOf(version, covered.PrimaryArtifactID, http.StatusOK); !held || again != opened {
+			t.Errorf("the request again on /api/%s answers the spec_form %s, want %s", version, again, opened)
+		}
+	}
+	if form, held := formOf("v2", outside.PrimaryArtifactID, http.StatusCreated); held {
+		t.Errorf("the request for a document under no root answers the spec_form %s, want no member", form)
 	}
 }
 

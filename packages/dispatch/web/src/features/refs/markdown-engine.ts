@@ -1,3 +1,4 @@
+import type { DisplayTree } from "@legion/contracts";
 import {
   HARD_BREAK_PIECE,
   referenceReading,
@@ -17,8 +18,6 @@ import type {
 import { documentFromJSON } from "@legion/proof-editor/document-json";
 import type { RawHtml, SoftBreaks } from "@legion/proof-editor/headless";
 import { useLayoutEffect, useState } from "react";
-
-import type { DisplayTree } from "../../api/types";
 import { compiledBlockSchema } from "../doc/schema";
 import { renderAskBlockShell, renderTypedBlock } from "../doc/typed-block-drawing";
 import { isTimestampProse, readAgentTimestamps, type TimestampMatch } from "./agent-timestamps";

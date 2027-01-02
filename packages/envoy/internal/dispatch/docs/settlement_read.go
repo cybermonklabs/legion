@@ -36,7 +36,7 @@ func (st *settlement) readLocked(ctx context.Context) (settleStep, settleOutcome
 		}
 		return settleDone, st.stoppedShort(fmt.Errorf("lock document cursor: %w", err))
 	}
-	s.settleSeams.afterLock(room)
+	s.serviceSeams.runAfterSettleLock(room)
 	if err := st.cursor.resolved(ctx); err != nil {
 		return settleDone, st.stoppedShort(err)
 	}

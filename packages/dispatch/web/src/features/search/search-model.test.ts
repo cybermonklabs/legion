@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { SearchOwner, SearchResult } from "../../api/types";
+import type { SearchOwner, SearchResult } from "@legion/contracts/dispatch-api-v2";
 import {
   firstHighlightTerm,
   groupResults,

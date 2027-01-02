@@ -1,11 +1,6 @@
 import { utf8Bytes } from "./dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
-import {
-  DIGEST_HEX_LENGTH,
-  GO_SPACE_CLASS,
-  isDigestHex,
-  isWellFormedText,
-} from "./envoy-native-text";
+import { DIGEST_HEX_LENGTH, isDigestHex, isWellFormedText } from "./envoy-native-text";
 import { isLegionProjectToken, legionProjectToken } from "./legion-roles";
 import {
   GITHUB_TOPIC_PREFIX,
@@ -17,6 +12,7 @@ import {
   NO_PROJECT,
   PRIVATE_PREFIX,
   SUBJECT_MAX_BYTES,
+  SUBJECT_SEGMENT_REPLACED,
   sanitizeSubjectSegment,
 } from "./subject";
 
@@ -194,7 +190,7 @@ export const ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES = Math.min(
 export const ENVOY_ROLE_MAX_BYTES =
   SUBJECT_MAX_BYTES - `${ENVOY_ROLE_MAILBOX_PREFIX}${NO_PROJECT}.`.length;
 
-const SUBJECT_TOKEN_PATTERN = new RegExp(`^[^.*>\\p{Cc}\\p{Cs}${GO_SPACE_CLASS}]+$`, "u");
+const SUBJECT_TOKEN_PATTERN = new RegExp(`^[^\\p{Cs}${SUBJECT_SEGMENT_REPLACED.join("")}]+$`, "u");
 
 export function isSubjectToken(token: string): boolean {
   return SUBJECT_TOKEN_PATTERN.test(token);

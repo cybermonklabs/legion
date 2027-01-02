@@ -1,0 +1,389 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+const topicBeforeTheMove = "notifications.slack.C0BEFORE"
+
+func (r *moveRecords) putReturned(t *testing.T, sessionID, log string, start uint64, change func(*native.TransferStart)) {
+	t.Helper()
+	r.put(t, sessionID, func(record *native.Transfer) {
+		moveEnded(native.SideLegacy, false)(record)
+		record.To, record.Log, record.Change.Place = native.SideLegacy, log, 2
+		record.Change.Start = &native.TransferStart{Seq: start, Source: native.StartSourceNewSide, Log: log, Topics: []string{otherTopic}}
+		change(record.Change.Start)
+	})
+}
+
+func (rig *relayRig) storedLetters(t *testing.T) (letters []contracts.Envelope) {
+	t.Helper()
+	stored, err := readStoredFrom(testwait.Context(t), rig.harness.client, ">", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, message := range stored {
+		var item contracts.Envelope
+		if json.Unmarshal(message.Data, &item) == nil && strings.HasPrefix(item.PayloadSummary, "Envoy changed how your session") {
+			letters = append(letters, item)
+		}
+	}
+	return letters
+}
+
+func (rig *relayRig) storedReady(t *testing.T, project string) (reports []listenerwire.DeliveryReady) {
+	t.Helper()
+	stored, err := readStoredFrom(testwait.Context(t), rig.harness.client, contracts.LegionWakeSubject(project), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, message := range stored {
+		var item contracts.Envelope
+		if err := json.Unmarshal(message.Data, &item); err != nil || item.Source != "envoy" {
+			t.Fatalf("the project's wake lane holds %s, %v; want an envelope of envoy", message.Data, err)
+		}
+		report, err := listenerwire.DecodeDeliveryReady(item.Payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reports = append(reports, report)
+	}
+	return reports
+}
+
+func newReturnRig(t *testing.T, sessionID string) (*relayRig, *moveRecords) {
+	t.Helper()
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	rig.serve(openKnownSessionsOn(t, rig.harness.client.Conn, time.Now))
+	agents, err := legionagents.Open(t.Context(), rig.harness.client.Conn, legionagents.WithReplicas(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agents.Put(testwait.Context(t), legionagents.Entry{
+		SessionID: sessionID, LegionProject: "infra", Issue: "INFRA-1", Role: "implementer", RoleToken: "legion-infra-infra-1-implementer",
+		Title: "an agent that went back", Harness: "omp", StartedAt: "2026-12-09T00:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rig.relays.cfg.handoff = &legionHandoff{agents: newLegionAgentRegistry(agents)}
+	records := followMoves(t, rig.sessionConsumerRig)
+	rig.relays.setOwned(endlessTerm())
+	return rig, records
+}
+
+func (r *moveRecords) leave(t *testing.T, rig *relayRig, sessionID string) {
+	t.Helper()
+	r.put(t, sessionID, moveDeletes)
+	r.delivery.askSide(testwait.Context(t), sessionID, nil)
+	r.delivery.handedOver.work.Wait()
+	rig.requireNoConsumer(t, sessionID)
+}
+
+func TestASessionThatComesBackGoesOnWhereItsRecordSays(t *testing.T) {
+	t.Parallel()
+	const session = "ses_comes_back"
+	rig, records := newReturnRig(t, session)
+	standIn := startSessionStandIn(t, rig.url, session, answerDone)
+	rig.subscribe(t, consumerRegistration(session, "epoch-1", topicBeforeTheMove))
+	records.leave(t, rig, session)
+
+	_, start := rig.storeEvent(t, contracts.LegacyAgentSubject(session))
+	first, _ := rig.storeEvent(t, otherTopic)
+	rig.storeEvent(t, topicBeforeTheMove)
+	unread := time.Date(2026, 3, 2, 9, 0, 0, 0, time.UTC)
+	records.putReturned(t, session, rig.streamID(t), start, func(s *native.TransferStart) { s.Back = &native.TransferBack{UnreadSince: unread} })
+	answer := rig.subscribe(t, consumerRegistration(session, "epoch-2"))
+	if answer.Delivery == nil || answer.Delivery.ConsumerStart != start+1 {
+		t.Fatalf("answer %s, want the consumer after %d, where the record starts", answer.raw, start)
+	}
+	standIn.noneBefore(t, first)
+	row, _, err := rig.deps.registry.RefreshAtLeader(testwait.Context(t), session)
+	if want := []string{contracts.LegacyAgentSubject(session), otherTopic}; err != nil || !slices.Equal(row.Topics, want) || row.Stay != 2 {
+		t.Fatalf("the row is %+v, %v; want the topics %v of the stay 2", row, err, want)
+	}
+
+	waitFor(t, "the letter about the return", func() bool { return len(rig.storedLetters(t)) == 1 })
+	reports := rig.storedReady(t, "infra")
+	if len(reports) != 1 || reports[0].Session != session || reports[0].Path != listenerwire.DeliveryReadyPathOld || reports[0].MissingSince == nil || *reports[0].MissingSince != unread.UnixMilli() {
+		t.Fatalf("the project's wake lane holds the reports %+v, want one of %s on the old path with mail missing since %s", reports, session, unread)
+	}
+}
+
+// The session's record still promises the start that it was told before it left. Each registration and each restart of
+// its relay after the return could go back there.
+func TestAPromiseFromBeforeASessionLeftBringsNoFinishedMailBack(t *testing.T) {
+	t.Parallel()
+	const session = "ses_promised_before_it_left"
+	rig, records := newReturnRig(t, session)
+	var open atomic.Uint64
+	standIn := startSessionStandIn(t, rig.url, session, func(frame relayedFrame) []string {
+		if frame.seq == open.Load() {
+			return []string{bus.RelayReplyReceived}
+		}
+		return answerDone(frame)
+	})
+	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+	entry := rig.entry(t, session)
+	entry.ConsumerCreatedAt = time.Time{}
+	entry.MarkConsumerUnconfirmed()
+	if err := rig.harness.sessions.Put(session, entry); err != nil {
+		t.Fatal(err)
+	}
+	records.leave(t, rig, session)
+
+	_, start := rig.storeEvent(t, contracts.LegacyAgentSubject(session))
+	if promised := rig.entry(t, session).PromisedStart(); promised == 0 || promised > start {
+		t.Fatalf("control: the record of %s promises the start %d, want one up to %d", session, promised, start)
+	}
+	records.putReturned(t, session, rig.streamID(t), start, func(*native.TransferStart) {})
+	finished, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(session))
+	registers := func(epoch string) {
+		t.Helper()
+		if answer := rig.subscribe(t, consumerRegistration(session, epoch)); answer.Delivery == nil || answer.Delivery.ConsumerStart < start+1 {
+			t.Errorf("answer %s, want no start up to %d, where the session's stay begins", answer.raw, start)
+		}
+	}
+	registers("epoch-2")
+	standIn.next(t, finished)
+	awaitAcked(t, rig.consumers, session, seq)
+	made := rig.created(t, session)
+	for range 2 {
+		registers("epoch-2")
+		rig.requireSameConsumer(t, session, made)
+	}
+
+	unfinished, seq := rig.storeEvent(t, otherTopic)
+	open.Store(seq)
+	standIn.next(t, unfinished)
+	registers("epoch-3")
+	standIn.next(t, unfinished)
+	made = rig.created(t, session)
+	registers("epoch-3")
+	rig.requireSameConsumer(t, session, made)
+	rig.noneThroughMarker(t, standIn, session)
+}
+
+func TestAPromiseCountsOnlyInTheStayThatItWasMadeIn(t *testing.T) {
+	t.Parallel()
+	for name, stay := range map[string]uint64{"before the session left": 0, "after its return": 2} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const session = "ses_promised_in_a_stay"
+			rig := newSessionConsumerRig(t)
+			records := followMoves(t, rig)
+			records.delivery.returned.ctx = nil
+			start := rig.store(t, contracts.LegacyAgentSubject("ses_another"))
+			promised, want := rig.store(t, contracts.LegacyAgentSubject(session)), rig.store(t, contracts.LegacyAgentSubject(session))
+			records.putReturned(t, session, rig.streamID(t), start, func(*native.TransferStart) {})
+			records.delivery.askSide(testwait.Context(t), session, nil)
+			rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+			makeLater := rig.anotherConsumerAt(t, session, want)
+			if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, fixedConsumerName(t, session)); err != nil {
+				t.Fatal(err)
+			}
+			makeLater()
+			entry := rig.entry(t, session)
+			if entry.ConsumerStart != promised || entry.ConsumerStay != 2 {
+				t.Fatalf("control: the record of %s names the start %d of the stay %d, want %d of 2", session, entry.ConsumerStart, entry.ConsumerStay, promised)
+			}
+			entry.ConsumerCreatedAt, entry.ConsumerStay = time.Time{}, stay
+			entry.MarkConsumerUnconfirmed()
+			if err := rig.harness.sessions.Put(session, entry); err != nil {
+				t.Fatal(err)
+			}
+			if stay != 0 {
+				want = promised
+			}
+			rig.subscribe(t, consumerRegistration(session, "epoch-2"))
+			if got := rig.startSeq(t, session); got != want {
+				t.Fatalf("the consumer of %s starts at %d, want %d", session, got, want)
+			}
+		})
+	}
+}
+
+func TestAReturnDuringAnUnansweredCreateIsToldNoPlaceBeforeIt(t *testing.T) {
+	t.Parallel()
+	c := startCutOffCreate(t, "ses_back_during_its_create", false, nil)
+	records := followMoves(t, c.sessionConsumerRig)
+	records.delivery.returned.ctx = nil
+	records.putReturned(t, c.sessionID, c.streamID, c.asked, func(*native.TransferStart) {})
+	records.delivery.askSide(testwait.Context(t), c.sessionID, nil)
+
+	again := c.subscribe(t, consumerResumeRegistration(c.sessionID, "epoch-2", c.streamID, c.asked-1))
+	requireLateCreateAnswer(t, again, c.sessionID, c.streamID, c.asked+1)
+	if promised := c.entry(t, c.sessionID).PromisedStart(); promised != c.asked+1 {
+		t.Fatalf("the record of %s promises the start %d, want %d, where the session's stay begins", c.sessionID, promised, c.asked+1)
+	}
+}
+
+func TestATopicThatIsEndedBeforeTheListenerTakesAReturnOverStaysOut(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		left         bool
+		method, path string
+		body         string
+	}{
+		"by the session":                        {true, http.MethodPost, "/v1/interests/unsubscribe", `{"session_id":"ses_ends_a_topic","topics":["` + otherTopic + `"]}`},
+		"by the session, before the first look": {false, http.MethodPost, "/v1/interests/unsubscribe", `{"session_id":"ses_ends_a_topic","topics":["` + otherTopic + `"]}`},
+		"with all others":                       {true, http.MethodDelete, "/v1/interests/ses_ends_a_topic", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const session = "ses_ends_a_topic"
+			rig, records := newReturnRig(t, session)
+			records.delivery.returned.ctx = nil
+			ends := func(body string) *httptest.ResponseRecorder {
+				answer := httptest.NewRecorder()
+				rig.mux.ServeHTTP(answer, httptest.NewRequest(c.method, c.path, strings.NewReader(body)))
+				return answer
+			}
+			if c.left {
+				rig.subscribe(t, consumerRegistration(session, "epoch-1", topicBeforeTheMove))
+				records.leave(t, rig, session)
+				if c.body != "" {
+					if answer := ends(c.body); answer.Code != http.StatusOK {
+						t.Fatalf("while the other path serves the session, a topic's end was answered %d %s; want %d", answer.Code, answer.Body, http.StatusOK)
+					}
+				}
+			}
+			records.putReturned(t, session, rig.streamID(t), rig.store(t, otherTopic), func(*native.TransferStart) {})
+			if c.left {
+				records.reads.fail.Store(true)
+				if answer := ends(c.body); answer.Code != http.StatusServiceUnavailable || !strings.Contains(answer.Body.String(), listenerwire.CodeBusUnanswered) {
+					t.Fatalf("while nothing says whether the session came back, the topic's end was answered %d %s; want %d %s", answer.Code, answer.Body, http.StatusServiceUnavailable, listenerwire.CodeBusUnanswered)
+				}
+				if answer := ends(strings.ReplaceAll(c.body, session, "ses_stayed")); c.body != "" && answer.Code != http.StatusOK {
+					t.Fatalf("meanwhile the topic's end of a session that never left was answered %d %s", answer.Code, answer.Body)
+				}
+				records.reads.fail.Store(false)
+			}
+			if answer := ends(c.body); answer.Code != http.StatusOK && answer.Code != http.StatusNoContent {
+				t.Fatalf("the topic's end was answered %d %s", answer.Code, answer.Body)
+			}
+			rig.subscribe(t, consumerRegistration(session, "epoch-2"))
+			row, _, err := rig.deps.registry.RefreshAtLeader(testwait.Context(t), session)
+			if want := []string{contracts.LegacyAgentSubject(session)}; err != nil || !slices.Equal(row.Topics, want) || row.Stay != 2 {
+				t.Fatalf("after the session's registration the row is %+v, %v; want the topics %v of the stay 2", row, err, want)
+			}
+		})
+	}
+}
+
+func TestTopicsThatASessionEndedStayOutWhileNothingSaysThatItHadThem(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_ended_all"
+	rig, records := newReturnRig(t, sessionID)
+	records.delivery.returned.ctx = nil
+	records.putReturned(t, sessionID, rig.streamID(t), rig.store(t, otherTopic), func(*native.TransferStart) {})
+	records.delivery.askSide(testwait.Context(t), sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	if _, err := rig.relays.finishReturnOnce(testwait.Context(t), sessionID); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rows.Delete(sessionID); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the listener to see that the row is gone", func() bool { return !tookReturn(rig.deps, sessionID, 2) })
+
+	known := rig.deps.known
+	rig.deps.known = new(session.KnownSessions)
+	if err := records.delivery.takeReturn(testwait.Context(t), rig.deps, sessionID, 2); !errors.Is(err, session.ErrKnownSessionsUnavailable) {
+		t.Fatalf("while the known-session records cannot be read the topics are taken over with %v, want %v", err, session.ErrKnownSessionsUnavailable)
+	}
+	rig.deps.known = known
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
+	row, _, err := rig.deps.registry.RefreshAtLeader(testwait.Context(t), sessionID)
+	if want := []string{contracts.LegacyAgentSubject(sessionID)}; err != nil || !slices.Equal(row.Topics, want) || row.Stay != 2 {
+		t.Fatalf("the row is %+v, %v; want the topics %v of the stay 2", row, err, want)
+	}
+}
+
+func TestAProjectThatCannotBeReadHoldsNoLetterBack(t *testing.T) {
+	t.Parallel()
+	const session, key = "ses_project_unread", "session.ses_project_unread"
+	rig, records := newReturnRig(t, session)
+	records.delivery.returned.ctx = nil
+	agents, err := rig.harness.client.JS().KeyValue(bus.LegionAgentBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole, err := agents.Get(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agents.Put(key, []byte("{")); err != nil {
+		t.Fatal(err)
+	}
+	records.putReturned(t, session, rig.streamID(t), rig.store(t, otherTopic), func(s *native.TransferStart) {
+		s.Lost = []native.TransferLoss{{Since: time.Date(2026, 3, 2, 8, 0, 0, 0, time.UTC)}}
+	})
+	records.delivery.askSide(testwait.Context(t), session, nil)
+	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+
+	if _, err := rig.relays.finishReturnOnce(testwait.Context(t), session); err == nil {
+		t.Fatal("the listener finished with a session whose project it could not read, want an error so that it tries again")
+	}
+	if letters, reports := len(rig.storedLetters(t)), len(rig.storedReady(t, "infra")); letters != 1 || reports != 0 {
+		t.Fatalf("with an unreadable entry %d letters and %d reports are stored, want 1 and 0", letters, reports)
+	}
+	if _, err := agents.Put(key, whole.Value()); err != nil {
+		t.Fatal(err)
+	}
+	opened := rig.relays.cfg.handoff.agents
+	rig.relays.cfg.handoff.agents = newLegionAgentRegistry(nil)
+	if waits, err := rig.relays.finishReturnOnce(testwait.Context(t), session); !waits || err != nil {
+		t.Fatalf("while the registry of agents is not open the listener waits %t, %v; want it to try again", waits, err)
+	}
+	rig.relays.cfg.handoff.agents = opened
+	if waits, err := rig.relays.finishReturnOnce(testwait.Context(t), session); waits || err != nil {
+		t.Fatalf("with the entry back the listener waits %t, %v; want it done", waits, err)
+	}
+	if letters, reports := len(rig.storedLetters(t)), len(rig.storedReady(t, "infra")); letters != 1 || reports != 1 {
+		t.Fatalf("with the entry back %d letters and %d reports are stored, want one of each", letters, reports)
+	}
+}
+
+func TestTheLetterAboutAReturnFitsWithTheLongestNames(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 3, 2, 8, 0, 0, 0, time.UTC)
+	names := slices.Repeat([]string{strings.Repeat("ü", 128)}, 20)
+	letter, tells := letterOfReturn("ses_long", native.TransferChange{Side: native.SideLegacy, Start: &native.TransferStart{
+		Reason: native.FloorUnknownUnreadable, Lost: []native.TransferLoss{{Since: at, OpenStart: true}},
+		Back: &native.TransferBack{
+			UnreadSince: at, WentTo: &native.TransferWentTo{SessionID: names[0], Since: at},
+			Left: &native.TransferLeft{Known: true, Messages: 7, OldestAt: at, Sessions: names, MoreSessions: 1, Senders: names, MoreSenders: true, Subagents: names, MoreSubagents: 1},
+		},
+	}}, at, at)
+	letter.EventID, letter.DedupeKey = "0123456789abcdef0123456789abcdef", bus.PublishDedupePrefix+"0123456789abcdef0123456789abcdef"
+	if err := deadLetterRefusal("ses_long", letter); !tells || err != nil {
+		t.Fatalf("the letter tells %t and is refused: %v", tells, err)
+	}
+	if _, tells := letterOfReturn("ses_long", native.TransferChange{Side: native.SideLegacy, Start: &native.TransferStart{}}, time.Time{}, at); tells {
+		t.Fatal("a return that leaves nothing to tell has a letter")
+	}
+	unnamed := native.TransferChange{Side: native.SideLegacy, Start: &native.TransferStart{Back: &native.TransferBack{Left: &native.TransferLeft{Known: true, MoreSubagents: 1}}}}
+	if letter, tells := letterOfReturn("ses_long", unnamed, time.Time{}, at); !tells || !strings.Contains(letter.Payload, "subagents") {
+		t.Fatalf("mail of a subagent that the record only counts tells %t: %q; want a line about it", tells, letter.Payload)
+	}
+}

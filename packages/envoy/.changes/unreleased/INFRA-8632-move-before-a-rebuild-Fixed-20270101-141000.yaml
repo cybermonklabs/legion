@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A session that moved to Envoy's read service hears of a gap where fan-out's record of the log's losses
+  was rebuilt after the move. The rebuilt record does not say whether the log had lost its end before. The
+  service took the start of the move as right, so the session could miss messages without a word.
+  No deployment runs the service yet.
+time: 2027-01-01T14:10:00Z
+custom:
+  Issue: INFRA-8632

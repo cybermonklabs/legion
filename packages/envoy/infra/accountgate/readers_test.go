@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 
-	"github.com/sjawhar/envoy/infra/accountgate"
 	"github.com/sjawhar/envoy/infra/internal/accountgatetest"
 	command "github.com/sjawhar/envoy/infra/topology"
 	"github.com/sjawhar/envoy/natsproof"
@@ -16,7 +15,7 @@ import (
 )
 
 func (s *stack) makesStores(hash, list string) {
-	s.stores = &accountgate.StoresJob{Namespace: accountgatetest.Namespace, Name: "example-stores", Image: accountgatetest.StoresImage, Hash: hash}
+	s.stores = accountgatetest.StoresJob(hash)
 	s.StoresList = list
 }
 
@@ -31,7 +30,7 @@ func TestAccountGateReadersOfAStoreToComeFailTheDeploy(t *testing.T) {
 	s.AddReader("example-reader-of-project-7", "example-later.machine-9")
 	s.makesStores("first", before)
 	s.requireCompared(text)
-	s.storesJob("first", batchv1.JobComplete)
+	s.MakeStores(s.stores, batchv1.JobComplete)
 	s.requireNothing(text)
 
 	for store, list := range map[string]string{
@@ -94,6 +93,7 @@ func TestAccountGateReadersNeedTheListOfTheStores(t *testing.T) {
 		{`{"stores": [{"name": "EXAMPLE_KEPT"}]}`, older},
 		{`{"stores": [{"name": "EXAMPLE_KEPT", "subjects": null}]}`, older},
 		{`{"stores": [{"name": "EXAMPLE_KEPT", "subjects": ["example-kept.>"]}, {"name": "EXAMPLE_READ"}]}`, older},
+		{`{"stores": [{"subjects": ["example-kept.>"]}]}`, older},
 		{`{"stores": []}`, none},
 		{`{"stores": [{"name": "EXAMPLE_KEPT", "subjects"`, none},
 		{"", none},

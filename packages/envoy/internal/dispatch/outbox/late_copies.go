@@ -191,7 +191,7 @@ func (l *lateCopies) nameSessions(ctx context.Context, kept map[lateCopyKey]late
 			from unnest($2::bigint[], $3::text[], $4::text[], $5::bigint[], $6::boolean[]) as named(id, addressee, reason, place, follows_thread)
 		) r
 		join events e on e.id = r.id
-		where `+model.PersonWordsSQL("e")), model.RecipientKindSession, listed, sessions, reasons, places, follows); err != nil {
+		where `+model.PersonWordsSQL("e")+` or public.event_comment_id(e.type, e.payload) is not null`), model.RecipientKindSession, listed, sessions, reasons, places, follows); err != nil {
 		return nil, err
 	}
 	if len(delivered) != 0 {

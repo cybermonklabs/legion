@@ -224,9 +224,6 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		return
 	}
 	changesGraph := len(blockers) > 0 || parentKey != ""
-	if changesGraph {
-		MarkDependencyWrite(r.Context())
-	}
 	markdown := input.SeededSpec()
 	var tx pgx.Tx
 	var trees *treelocks.Trees
@@ -625,10 +622,10 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	// closer that indexes its ask blocks and repairs block ids; queue it now that the
 	// transaction is durable.
 	s.Deps.Docs.ScheduleSettlement(artifactID)
-	s.Publish(r.Context(), *event)
-	s.Publish(r.Context(), core.AppendedEvents(orders...)...)
+	s.PublishAt(r.Context(), ledger.CommittedAt(), *event)
+	s.PublishAt(r.Context(), ledger.CommittedAt(), core.AppendedEvents(orders...)...)
 	if outageComment != nil {
-		s.Publish(r.Context(), *outageComment)
+		s.PublishAt(r.Context(), ledger.CommittedAt(), *outageComment)
 	}
 	if outage != nil {
 		routing.WriteJSON(w, http.StatusOK, core.LegionOutageRecord{Project: input.Project, Item: outage.Item, Issue: key})

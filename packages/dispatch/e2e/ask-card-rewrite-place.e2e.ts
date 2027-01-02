@@ -358,7 +358,7 @@ function movesInto(
     const px = to - from;
     const canFollowHeight = measure === "height" || measure === "answer" || measure === "options";
     const step =
-      measureTransition && canFollowHeight && after.heightMotion !== undefined
+      px !== 0 && measureTransition && canFollowHeight && after.heightMotion !== undefined
         ? movementWithHeightTransition(px, after.heightMotion)
         : px;
     return [{ at, measure, px: Math.round(step * 10) / 10 }];
@@ -824,6 +824,13 @@ test("the placement check distinguishes jumps from easing across a gap", () => {
   );
   expect(() => expectNoJump(cancelled, 500, still)).toThrow(/largest movement/);
   expect(() => expectNoJump(transition, 500, still)).not.toThrow();
+
+  const stationaryAnswer = transition.map((sample) => ({ ...sample, answer: 600 }));
+  const jumpedAnswer = stationaryAnswer.map((sample, index) =>
+    index < 200 ? sample : { ...sample, answer: 633 }
+  );
+  expect(() => expectNoJump(jumpedAnswer, 500, still)).toThrow(/largest movement.*answer/);
+  expect(() => expectNoJump(stationaryAnswer, 500, still)).not.toThrow();
 });
 
 const PLAIN_BACKGROUND = PARAGRAPHS[0];

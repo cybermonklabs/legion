@@ -25,18 +25,8 @@ func PullRequestHeadLockArg(repo string, number int) string {
 	return fmt.Sprintf("%s#%d", strings.ToLower(repo), number)
 }
 
-// PullRequestHeadsLock locks one repository's distinct pull request heads in key order.
-const PullRequestHeadsLock = `select pg_advisory_xact_lock(key)
-	from (select distinct ` + PullRequestHeadLockKey + ` as key
-		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
-
 // SessionOwnerLock is the namespace for changes to a person's session ownership.
 const SessionOwnerLock = "dispatch-session-owner"
-
-// SessionOwnersLock locks distinct session owners in login order before access changes.
-const SessionOwnersLock = `select count(pg_advisory_xact_lock(hashtext('` + SessionOwnerLock + `'), hashtext(lost.login)))
-	from (select distinct tied.login from unnest($1::text[]) as tied (login)
-		order by tied.login offset 0) as lost`
 
 type lockSQLToken struct {
 	kind pgmigrate.TokenKind

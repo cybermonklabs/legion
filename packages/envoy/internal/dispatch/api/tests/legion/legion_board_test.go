@@ -944,14 +944,14 @@ func TestALegionCardReadsAWorkerInATurnFromItsInTurn(t *testing.T) {
 		}
 	}
 	for key, want := range map[string]bool{working: true, between: false} {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/legion", nil, "alice")
+		body := apitest.LegionIssueBody(t, handler, key)
 		var answer struct {
 			State struct {
 				Roles []legion.RoleClaim `json:"roles"`
 			} `json:"state"`
 		}
-		if err := json.Unmarshal(response.Body.Bytes(), &answer); response.Code != http.StatusOK || err != nil {
-			t.Fatalf("GET /api/v1/issues/%s/legion: status=%d body=%s (%v), want 200", key, response.Code, response.Body.String(), err)
+		if err := json.Unmarshal(body, &answer); err != nil {
+			t.Fatalf("decode %s's Legion state: %v: %s", key, err, body)
 		}
 		if roles := answer.State.Roles; len(roles) != 1 || roles[0] != (legion.RoleClaim{Role: "implementer", State: "running", InTurn: want}) {
 			t.Errorf("%s's read answers the roles %+v, want the implementer running, in a turn %t", key, roles, want)

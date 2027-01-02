@@ -25,7 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"An ask has one rewrite. A PUT while a run of the ask runs joins it: it starts none (started false) and answers that " +
 			"run's rewrite, whose instructions may be another request's or none. A PUT after the run ended starts a new run, whose " +
 			"rewrite takes the place of the one before. A repeat with the Idempotency-Key of an earlier PUT answers as that PUT " +
-			"did and starts no run. Each request is recorded rewrite_requested.\n\n" +
+			"did and starts no run. Each request is recorded rewrite_requested once, but one answered 503 WRITE_CONFLICT is not.\n\n" +
 			"The rewrite reads Dispatch's record and is applied, or fails, once its side question, where one goes, is stored or known not to go, or once the run's bound has passed. Where the session that asked the " +
 			"question is live and its host advertises btw, Dispatch also sends it one side question, as a message on its own " +
 			"conversation, unless a run before still waits for the answer to one, which this run then waits for; an answer within " +

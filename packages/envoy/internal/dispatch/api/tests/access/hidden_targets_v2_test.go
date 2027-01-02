@@ -16,7 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -216,7 +216,7 @@ func (tour *hiddenTour) agent(name, person string, scope string, projects []stri
 
 func (tour *hiddenTour) stepsOwn(name, person string, as testserver.TourCaller, change func(string) string) (testserver.TourCaller, bool) {
 	answer, told := tour.BrokerAnswer(as.Token)
-	actsForItsProject := answer.ProjectScope == ciphertoken.ProjectScopeResults || strings.Contains(answer.Scope, ciphertoken.ScopeLegionStatus)
+	actsForItsProject := answer.ProjectScope == cipheroauth.ProjectScopeResults || strings.Contains(answer.Scope, cipheroauth.ScopeLegionStatus)
 	if !told || as.Broker == nil || actsForItsProject {
 		return testserver.TourCaller{}, false
 	}
@@ -231,13 +231,13 @@ func (tour *hiddenTour) stepsOwn(name, person string, as testserver.TourCaller, 
 
 func (tour *hiddenTour) outsiders(as testserver.TourCaller, twin absentTwin, ownSessionPath bool) []hiddenTourCaller {
 	person, limited := testserver.TourPerson(apitest.UnlistedPerson), testserver.TourPerson(apitest.AccessRestricted)
-	other := tour.agent("other", apitest.UnlistedPerson, ciphertoken.ProjectScopeNamed, []string{tour.open}, tour.session)
-	agent := tour.agent("agent", apitest.UnlistedPerson, ciphertoken.ProjectScopePerson, nil, tour.session)
+	other := tour.agent("other", apitest.UnlistedPerson, cipheroauth.ProjectScopeNamed, []string{tour.open}, tour.session)
+	agent := tour.agent("agent", apitest.UnlistedPerson, cipheroauth.ProjectScopePerson, nil, tour.session)
 	otherAbsent, agentAbsent := other, agent
 	if ownSessionPath {
 		missingSession := twin.of(tour.session)
-		otherAbsent = tour.agent("other-absent", apitest.UnlistedPerson, ciphertoken.ProjectScopeNamed, []string{tour.open}, missingSession)
-		agentAbsent = tour.agent("agent-absent", apitest.UnlistedPerson, ciphertoken.ProjectScopePerson, nil, missingSession)
+		otherAbsent = tour.agent("other-absent", apitest.UnlistedPerson, cipheroauth.ProjectScopeNamed, []string{tour.open}, missingSession)
+		agentAbsent = tour.agent("agent-absent", apitest.UnlistedPerson, cipheroauth.ProjectScopePerson, nil, missingSession)
 	}
 	var absent []string
 	for _, key := range tour.keys {
@@ -248,8 +248,8 @@ func (tour *hiddenTour) outsiders(as testserver.TourCaller, twin absentTwin, own
 		{name: "a limited member", hidden: limited, absent: limited, signedIn: true},
 		{name: "a token that names another project", hidden: other, absent: otherAbsent},
 		{name: "a token that names the project", itsKey: true,
-			hidden: tour.agent("names", apitest.UnlistedPerson, ciphertoken.ProjectScopeNamed, tour.keys, tour.session),
-			absent: tour.agent("names-absent", apitest.UnlistedPerson, ciphertoken.ProjectScopeNamed, absent, twin.of(tour.session))},
+			hidden: tour.agent("names", apitest.UnlistedPerson, cipheroauth.ProjectScopeNamed, tour.keys, tour.session),
+			absent: tour.agent("names-absent", apitest.UnlistedPerson, cipheroauth.ProjectScopeNamed, absent, twin.of(tour.session))},
 		{name: "an agent of the person", hidden: agent, absent: agentAbsent},
 	}
 	if own, held := tour.stepsOwn("own", apitest.UnlistedPerson, as, func(text string) string { return text }); held {
@@ -303,7 +303,7 @@ func (tour *hiddenTour) tellsAReaderOfIt(t *testing.T, step testserver.TourStep,
 	tour.BrokerSays(daemon, testserver.LiveDaemonTokenOf(tour.broker.Jkt, tour.keys[0]))
 	requests := []testserver.TourRequest{withoutActor(request), request, request, request}
 	requests[0].As = testserver.TourPerson("alice")
-	requests[2].As = tour.agent("member", "alice", ciphertoken.ProjectScopePerson, tour.keys, tour.session)
+	requests[2].As = tour.agent("member", "alice", cipheroauth.ProjectScopePerson, tour.keys, tour.session)
 	requests[3].As = testserver.TourCaller{Token: daemon, Broker: tour.broker}
 	if answer, told := tour.BrokerAnswer(request.As.Token); told && request.As.Broker != nil {
 		answer.Person, answer.Projects = "alice", tour.keys
@@ -352,6 +352,8 @@ var tellsNoReader = []string{
 	"GET /api/v2/search-records: the newest page below a position",
 	"PUT /api/v2/projects/{key}/privacy-state/acks/{store}",
 }
+
+var sendsNothing = []string{}
 
 var refusesEveryDaemon = []string{
 	"GET /api/v2/access/projects/{key}/repositories",
@@ -562,7 +564,7 @@ func compareHiddenTargets(t *testing.T, walk string) {
 			twin, sent := absentTwin{}, sentWords(t, request)
 			unsent := twin.of(sent) == sent || len(tour.keys) == 0
 			if listed := slices.Contains(sendsNothing, step.NameMethod()); unsent && !listed {
-				t.Errorf("the walk sends nothing for this step, since its request names no row of a project that it makes: give it one, or list it in sendsNothing: %s", sent)
+				t.Errorf("the walk sends nothing for this step, since its request names no row of a project that it makes: give it one, or list it in sendsNothing, in the file of the route's subject, module_<subject>_test.go: %s", sent)
 			} else if listed && !unsent {
 				t.Error("sendsNothing lists this step, and the walk sends its request: take it off the list")
 			}

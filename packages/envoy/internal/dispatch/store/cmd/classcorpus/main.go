@@ -2,9 +2,9 @@
 // (testdata/classof_sent.tsv.zst). Its input is a census: *.txt files under a directory, one
 // statement a line, each a JSON string.
 //
-// label writes a corpus from a census. It refuses a census that holds a text on which store.ClassOf
-// and libpg_query disagree, and names each one. diff names each text of a census that a corpus
-// lacks.
+// label writes a corpus from a census. It refuses a census that holds a text on which the store's
+// reader (sqlclass.Inspect) and libpg_query disagree, and names each one. diff names each text of a
+// census that a corpus lacks.
 //
 // Many texts of a census differ in a constant alone or repeat one clause, so a corpus holds a text
 // only for the runs of tokens that no shorter text in it has. Neither command asks for a record of
@@ -32,6 +32,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass"
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlparse"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -156,8 +157,12 @@ func (c covered) add(sql string) (added bool) {
 	return added
 }
 
+func classOf(sql string) store.Class {
+	return sqlclass.Inspect(sql, store.MigrationFunctionClass).SentClass()
+}
+
 func needsNoRecord(sql string) bool {
-	if store.ClassOf(sql) != store.Write {
+	if classOf(sql) != store.Write {
 		return false
 	}
 	utility, err := sqlparse.Utility(sql)
@@ -175,7 +180,7 @@ func label(texts []string, path string, stdout, stderr io.Writer) error {
 	records := [][]string{{"text", "class"}}
 	disagreements, unrecorded := 0, 0
 	for _, text := range texts {
-		class := store.ClassOf(text)
+		class := classOf(text)
 		if parsed, err := sqlparse.ClassOf(text, store.MigrationFunctionClass); class != parsed {
 			disagreements++
 			fmt.Fprintf(stdout, "store.ClassOf=%s libpg_query=%s (%v): %q\n", class, parsed, err, text)

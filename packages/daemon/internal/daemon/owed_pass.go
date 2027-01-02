@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	clocks "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -39,6 +40,7 @@ type owedPassTimer struct {
 	paidBy     string
 	floor      time.Duration
 	last       admit.PassReport
+	pacedBegan time.Time
 	ended      time.Time
 	cycle      []time.Time
 	sum        time.Duration
@@ -65,9 +67,14 @@ func (o *owedPassTimer) Passed(report admit.PassReport) {
 	if o.failedOn > 0 && o.paidBy == "" && report.Paid >= o.failedOn {
 		o.paidBy = owedPassPayer(report)
 	}
-	o.count(report.Began, now.Add(-took), took)
+	if !report.DeferredMembers {
+		o.count(report.Began, now.Add(-took), took)
+		if !report.Began.Before(o.pacedBegan) {
+			o.pacedBegan, o.ended = report.Began, now
+		}
+	}
 	if !report.Began.Before(o.last.Began) {
-		o.last, o.ended = report, now
+		o.last = report
 	}
 	o.mu.Unlock()
 	o.wake()
@@ -311,7 +318,7 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 						}
 						wait := owedPassBackoffCap
 						if !capped {
-							wait = owedPassBackoff(after.rest, failures)
+							wait = bootprobe.Retry{Initial: after.rest, Max: owedPassBackoffCap}.Delay(failures - 1)
 						}
 						if wait >= owedPassBackoffCap && !capped {
 							capped = true
@@ -352,14 +359,3 @@ const (
 	owedPassCappedLine    = "admission: the owed pass keeps failing; it tries again at its longest wait until a try applies"
 	owedPassRecoveredLine = "admission: the owed admission work applied after the owed pass failed"
 )
-
-func owedPassBackoff(rest time.Duration, failures int) time.Duration {
-	wait := rest
-	for range failures - 1 {
-		if wait >= owedPassBackoffCap {
-			break
-		}
-		wait *= 2
-	}
-	return min(wait, owedPassBackoffCap)
-}

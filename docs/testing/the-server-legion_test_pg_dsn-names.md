@@ -13,8 +13,7 @@ Under Bazel (`TEST_SRCDIR` is set) or on GitHub Actions (`GITHUB_ACTIONS=true`),
 The broker contract tests also fail if `BROKER_TEST_DATABASE_URL` is unset in either environment.
 Otherwise a missing server could make the test pass without running, and Bazel could cache that result.
 
-In a Legion pod with a test database, `LEGION_TEST_PG_DSN` names the pod's own PostgreSQL 18 with `pgvector` 0.8.7 and `pg_textsearch` 1.5.1
-([A test database in the pod](../kubernetes/a-test-database-in-the-pod.md#a-test-database-in-the-pod)).
+In a Legion pod with a test database, `LEGION_TEST_PG_DSN` names the pod's own PostgreSQL 18 with `pgvector` 0.8.7 and `pg_textsearch` 1.5.1.
 The launcher preloads `pg_textsearch` and installs both extensions in `template1`, so new test databases already have them.
 
 A server of another major is not the same test: it can plan a statement another way.

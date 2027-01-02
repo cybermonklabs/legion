@@ -41,13 +41,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			OpaqueContentTypes: []string{"*/*", "text/markdown"},
 		},
 		IDs: documentkit.V2DocumentIDs(),
-		Refusals: []apicode.Refusal{
+		Refusals: core.StoredVersionRefusals([]apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal, documentkit.VersionMissingRefusal, FileStoreDownRefusal,
-			core.DocumentNewerContentRefusal, core.DocumentOutsideSchemaRefusal,
 			{Condition: apicode.FileBytesMissing, Code: apicode.FileMissing},
 			{Condition: apicode.FileStoreNotConfigured, Code: apicode.FileStoreUnconfigured},
-		},
-		RefusalForm: routing.RefusalProblem,
-		Deadline:    artifactVersionReadBound,
+		}...),
+		Deadline: artifactVersionReadBound,
 	}
 })

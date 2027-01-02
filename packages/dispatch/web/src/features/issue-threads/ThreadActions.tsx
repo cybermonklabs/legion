@@ -39,6 +39,7 @@ import {
   useCommentActionQueue,
 } from "../margin/useCommentActionQueue";
 import { commentQuery } from "../refs/reference-target";
+import { useCardReadHold } from "../writes/read-hold";
 import { DISCARD_LABEL } from "../writes/write-words";
 import { MESSAGE_WORDS } from "./message-words";
 import { NewMessageThread } from "./NewMessageThread";
@@ -95,7 +96,11 @@ export function ConversationPin({
   readonly kind: ConversationPinKind;
   readonly onMenuPress?: (() => void) | undefined;
 }): ReactNode {
-  const [pinned, toggle] = usePin(issueKey, conversationItemId(kind, id));
+  const [pinned, togglePin] = usePin(issueKey, conversationItemId(kind, id));
+  const readHeld = useCardReadHold();
+  const toggle = () => {
+    if (!readHeld()) togglePin();
+  };
   if (onMenuPress === undefined) return <CardPin onPin={toggle} pinned={pinned} />;
   return (
     // biome-ignore lint/plugin/native-control: a row of the card head's More menu, drawn as its other rows are; the design MenuItem stands only in the design Menu

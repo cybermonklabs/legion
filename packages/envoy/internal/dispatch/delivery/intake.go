@@ -171,7 +171,7 @@ const pushSourceTimeout = 5 * time.Second
 // end before it returns. It binds the durable whether or not delivery settings are saved: a pull
 // request's head row (recordPullRequestHead) and a push of a branch (eventApply.push) read no
 // setting, and a deployment with none still compares its check results with pull request heads
-// (api/results_ci.go, NewestPullRequestHead). Only the delivery timeline's own work reads the
+// (NewestPullRequestHead). Only the delivery timeline's own work reads the
 // settings (routeWithinHold). It binds nothing before the settings cache's first read has answered
 // (SettingsCache.Read), whatever that read found: until then the cache holds nil, and a deployment
 // with settings would route a merge, a workflow run and the event freshness by no settings and drop
@@ -192,12 +192,13 @@ const pushSourceTimeout = 5 * time.Second
 // is lost.
 //
 // The PR-checks workflow path is live-reachable only for a fork-originated pull request: Envoy's
-// own webhook normalizer (contracts.GithubEnvelopes, untouched by this package) drops a
-// workflow_run envelope whose pull_requests array is non-empty, which GitHub populates for a
-// same-repo PR's run but reports empty for a cross-fork one. For the common same-repo case those
-// runs never arrive here at all; the five-minute reconcile is the only path that ever records
-// them. Routed rather than ignored because it is the only live-update path for the fork case,
-// which does reach it.
+// own webhook normalizer (contracts.GithubEnvelopes, untouched by this package) publishes a
+// workflow_run whose pull_requests array is non-empty only on its named-only pr_workflow subject,
+// which this intake neither names nor decodes. GitHub populates that array for a same-repo PR's
+// run but reports it empty for a cross-fork one. For the common same-repo case those runs never
+// arrive here at all; the five-minute reconcile is the only path that ever records them. Routed
+// rather than ignored because it is the only live-update path for the fork case, which does reach
+// it.
 //
 // While it holds the durable's hold it also runs the CI record watch (heldRecordWatch), which each
 // take-over starts and which stops with the hold or with ctx, and the marking each take-over starts
@@ -680,10 +681,10 @@ func (at commitHead) proves(list githubapp.CommitList) bool {
 // whose pull requests GitHub names as the same pull request attribute it twice, and the second
 // attribution takes the first's answer, whether it read the list or failed, rather than paging
 // the pull request's commits again: one read fetches each key from GitHub once. A results read
-// attributes side by side in its speculative reads (api/results_comparison.go,
-// comparisonReader.prefetchCommitPulls), so a caller of a key whose read is under way waits for
-// that read's answer, and its merge-time refresh reads through the same memo (api/results_merge.go,
-// refreshMerge; Attributor.RefreshPullRequestHead, Attributor.ReadPullRequestHead). The reader
+// attributes side by side in its speculative reads (checkkit's
+// ComparisonReader.prefetchCommitPulls), so a caller of a key whose read is under way waits for
+// that read's answer, and its merge-time refresh reads through the same memo (checkkit's
+// Server.refreshMerge; Attributor.RefreshPullRequestHead, Attributor.ReadPullRequestHead). The reader
 // makes one and drops it with its request, so no answer reaches another request (ReadCommitPulls).
 // Nil holds nothing and reads every time, which every other caller of the attribution passes: the
 // record-time read-through, the reconcile and the intakes. An intake reads no commit list for a

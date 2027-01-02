@@ -187,11 +187,22 @@ func relistIssueUpdated(project, key string, labels []string, id, seq int64, sta
 	return relistEvent{id: id, seq: seq, raw: raw}
 }
 
+func relistCommented(project, key string, id, seq int64) relistEvent {
+	raw, err := json.Marshal(map[string]any{"id": id, "issue_key": key, "project": project, "seq": seq, "type": "comment.created", "notify": true,
+		"actor": map[string]any{"kind": "user", "id": "a-person"}, "created_at": time.Date(2026, 12, 30, 12, 0, int(seq), 0, time.UTC),
+		"payload": map[string]any{"id": fmt.Sprintf("comment-%d", seq), "issue_key": key, "body": "Noted."}})
+	if err != nil {
+		panic(err)
+	}
+	return relistEvent{id: id, seq: seq, raw: raw}
+}
+
 type relistDaemonRig struct {
 	st          *store.Store
 	board       *relistBoard
 	logs        *syncBuffer
 	root, moved string
+	deadline    time.Time
 }
 
 func newRelistDaemonRig(t *testing.T) relistDaemonRig {
@@ -300,16 +311,21 @@ end $$`,
 	o.readRetry = &bootprobe.Retry{Initial: 500 * time.Millisecond, Max: 2 * time.Second}
 	logs := &syncBuffer{}
 	startDaemonLogging(t, cfg, o, jsonLogger(logs))
-	return relistDaemonRig{st: st, board: board, logs: logs, root: root, moved: moved.Key}
+	return relistDaemonRig{st: st, board: board, logs: logs, root: root, moved: moved.Key, deadline: time.Now().Add(relistCaseBudget)}
 }
+
+const relistCaseBudget = 45 * time.Second
 
 func (r relistDaemonRig) await(t *testing.T, what string, within time.Duration, holds func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(within)
+	if r.deadline.Before(deadline) {
+		deadline = r.deadline
+	}
 	for !holds() {
 		if time.Now().After(deadline) {
 			r.state(t)
-			t.Fatalf("%s: not within %s\nlog:\n%s", what, within, r.logs.String())
+			t.Fatalf("%s: not within %s, or the case's %s after the daemon started\nlog:\n%s", what, within, relistCaseBudget, r.logs.String())
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -363,9 +379,9 @@ func (r relistDaemonRig) state(t *testing.T) {
 }
 
 // TestADroppedRetainedListingIsListedAgainAndAppliesThroughTheDaemon: the test database refuses the move of a done root
-// under a live root until admission drops its retained listing; then it refuses nothing. 3 s after the drop
-// (the daemon's 5 min, shortened) the daemon reads the issue again, the listing is queued again and the next owed pass
-// applies the move. Before INFRA-9179's relist the dropped listing waited for the next listing of its issue.
+// under a live root until admission drops its retained listing; then it refuses nothing. 3 s after the drop (the
+// daemon's 5 min, shortened) the daemon reads the issue again, the listing is queued again and the next owed pass
+// applies the move.
 func TestADroppedRetainedListingIsListedAgainAndAppliesThroughTheDaemon(t *testing.T) {
 	t.Parallel()
 	r := newRelistDaemonRig(t)
@@ -496,6 +512,66 @@ func TestAnUnlabelledChildIsAdmittedAgainAfterARelistWhoseReadFails(t *testing.T
 	if got.TodoMoveSeq != 4 || got.ReadmittedSeq != 4 || got.LastDispatchSeq != 4 {
 		t.Fatalf("%s after the readmission: move %d, re-admitted at %d, cursor %d; want the move at 4 taken", r.moved, got.TodoMoveSeq, got.ReadmittedSeq,
 			got.LastDispatchSeq)
+	}
+	r.board.mu.Lock()
+	defer r.board.mu.Unlock()
+	if listed != 0 {
+		t.Fatalf("the daemon listed the project %d times after the relist; want the child admitted again by its own read", listed)
+	}
+}
+
+// TestAnUnlabelledChildWhoseWorkflowMovesOnDuringTheRelistIsReadAgain: the child of the test above, whose retained
+// listing admission drops. The relist 3 s after the drop reads the issue at 4, and a person comments on the child at 5
+// before the relist reads its workflow, so the workflow is newer than the issue read. No listing of the project follows,
+// and the issue worker hands admission no such child, so admission owes its own read of the issue: the paced read retry
+// (30 s, shortened to 500 ms here) reads it at 5, and the owed pass admits the child again on the move at 4.
+func TestAnUnlabelledChildWhoseWorkflowMovesOnDuringTheRelistIsReadAgain(t *testing.T) {
+	t.Parallel()
+	r := newRelistChildRig(t)
+	var listed, issueReads, readsAtComment int
+	var served, servedAtComment int64
+	var commented bool
+	r.board.mu.Lock()
+	r.board.refuse = func(req *http.Request) bool {
+		if r.lines(t, retainedRelistMsg) == 0 {
+			return false
+		}
+		switch path := req.URL.Path; {
+		case path == "/api/v2/issues" || path == "/api/v1/issues":
+			listed++
+		case path == "/api/v2/issues/"+r.moved || path == "/api/v1/issues/"+r.moved:
+			issueReads++
+			served = r.board.row(r.moved)["last_seq"].(int64)
+		case !commented && path == "/api/v2/issues/"+r.moved+"/workflow":
+			commented, readsAtComment, servedAtComment = true, issueReads, served
+			r.board.row(r.moved)["last_seq"] = int64(5)
+			r.board.events[r.moved] = append(r.board.events[r.moved], relistCommented(r.board.project, r.moved, 9205, 5))
+		}
+		return false
+	}
+	r.board.mu.Unlock()
+	r.await(t, "the drop of the retained listing at the sixth failure", 20*time.Second, func() bool { return r.lines(t, relistListingDroppedMsg) == 1 })
+	r.refuseNoMore(t)
+	r.await(t, "the comment on the child before the relist reads its workflow", 20*time.Second, func() bool {
+		r.board.mu.Lock()
+		defer r.board.mu.Unlock()
+		return commented
+	})
+	r.board.mu.Lock()
+	reads, seq := readsAtComment, servedAtComment
+	r.board.mu.Unlock()
+	if reads == 0 || seq != 4 {
+		t.Fatalf("before the relist read the workflow of %s it read the issue %d times, the last at revision %d; want a read at 4: the case's premise",
+			r.moved, reads, seq)
+	}
+	r.await(t, "the child admitted again after the comment", 20*time.Second, func() bool {
+		got := readIssue(t, r.st.Pool(), r.moved)
+		return got != nil && got.Generation == 3 && got.Status == "todo"
+	})
+	r.state(t)
+	if got := readIssue(t, r.st.Pool(), r.moved); got.TodoMoveSeq != 4 || got.ReadmittedSeq != 4 || got.LastDispatchSeq != 5 {
+		t.Fatalf("%s after the readmission: move %d, re-admitted at %d, cursor %d; want the move at 4 taken at the comment's 5", r.moved,
+			got.TodoMoveSeq, got.ReadmittedSeq, got.LastDispatchSeq)
 	}
 	r.board.mu.Lock()
 	defer r.board.mu.Unlock()

@@ -33,6 +33,11 @@ func TestACodeLanguageReadsBackFromItsMarkdownAsWritten(t *testing.T) {
 			t.Errorf("the canonical Markdown of code in %q reads its language back as %#v (%v), want %#v", language, got, err, want)
 		}
 	}
+	for _, language := range []string{" go", "go\t", "~a`b"} {
+		if got, err := readBack(language); err == nil && got == Some(language) {
+			t.Errorf("the canonical Markdown of code in %q reads its language back as written, want another", language)
+		}
+	}
 }
 
 func TestWriteBackKeepsCarriageReturnsInLinksAndImages(t *testing.T) {

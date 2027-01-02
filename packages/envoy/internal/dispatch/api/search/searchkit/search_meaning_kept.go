@@ -140,7 +140,7 @@ func (a meaningItemArm) keptStatement(filters meaningFilters) meaningItemStateme
 ),
 ` + k.name + `_kept as materialized (
   select v.id as meaning_id, v.owner_id as meaning_owner, v.project_key as meaning_project, v.meaning_distance
-    from ` + vectors + ` v` + k.reads + meaningVectorSourceRead(k.kind, "$11", "") + `, q
+    from ` + vectors + ` v` + k.reads + meaningVectorSourceRead(k.kind, "$11") + `, q
    where ` + k.live(searchParam(a.seen)) + `
      and ` + k.readable + k.filters(a.window) + `
    order by v.meaning_distance

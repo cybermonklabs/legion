@@ -235,7 +235,12 @@ type Claims struct {
 	Registration string `json:"session_registration,omitempty"`
 	// LegionOwner is legion-<project token> for a session whose name a project's Legion daemon
 	// holds, as the token's trade read it from that daemon's exchange entry, and "" for every other
-	// (Authority).
+	// (Authority). The broker writes it when it mints the token, from the exchange entry of whoever
+	// holds the name, which must fix the session legion-daemon:<its own project>: the account that
+	// registered the pod's session, the machine that registered the pane's, or the daemon that asks
+	// for a registered session's token. The project comes from that entry and never from the
+	// request, so a session that any other account or machine registered carries none.
+	// Introspection answers it inside authority alone.
 	LegionOwner string `json:"legion_owner,omitempty"`
 }
 

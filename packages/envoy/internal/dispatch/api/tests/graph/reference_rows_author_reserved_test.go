@@ -23,7 +23,7 @@ func TestReferencedByPagesAndCountLeaveOutALensAndAConstraintTheirAuthorReserved
 	t.Parallel()
 	handler, database, deps, reference := referenceRowsParentFixture(t, testserver.TestServerOptions{})
 	testserver.SeedMember(t, database, deps, "bob", "full", "")
-	under := "/api/v1/issues/" + strings.TrimPrefix(reference, "dispatch://")
+	issue := strings.TrimPrefix(reference, "dispatch://")
 
 	type standing struct{ row, visibility string }
 	var standings []standing
@@ -34,12 +34,14 @@ func TestReferencedByPagesAndCountLeaveOutALensAndAConstraintTheirAuthorReserved
 			lens["visibility"], constraint["visibility"] = visibility, visibility
 		}
 		for _, write := range []struct {
-			kind, route string
-			body        map[string]any
-		}{{graphstore.KindLens, "/lenses", lens}, {graphstore.KindConstraint, "/constraints", constraint}} {
-			target := under + write.route
-			what := "POST " + target + ", alice's " + visibility + " " + write.kind + " of the issue"
-			response := apitest.WantStatus(t, what, apitest.DispatchRequest(t, handler, http.MethodPost, target, write.body, "alice"), http.StatusCreated)
+			kind, target string
+			body         map[string]any
+		}{
+			{graphstore.KindLens, apitest.NodeRoutes{}.Lenses(issue), lens},
+			{graphstore.KindConstraint, "/api/v1/issues/" + issue + "/constraints", constraint},
+		} {
+			what := "POST " + write.target + ", alice's " + visibility + " " + write.kind + " of the issue"
+			response := apitest.WantStatus(t, what, apitest.DispatchRequest(t, handler, http.MethodPost, write.target, write.body, "alice"), http.StatusCreated)
 			written := apitest.DecodeBody[struct {
 				ID         string `json:"id"`
 				Visibility string `json:"visibility"`

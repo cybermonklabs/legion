@@ -1,0 +1,3 @@
+ACTOR_KIND run report caller proves no session
+DECISION_BLOCK_IN_BODY decision block in a body
+RUN_REPORT_INPUT run report input invalid

@@ -98,7 +98,7 @@ func TestTheStoredPullsOfACommitLetTheWritesGoFirstForOneTime(t *testing.T) {
 		readHeadOf(t, ctx, pool, "acme/widgets", 21, "open", "LINK-2"),
 	}}
 	storetest.RequireOneTimeToGiveWay(t, &store.Store{Pool: pool}, store.IssueOwner("LINK-1"), store.IssueOwner("LINK-2"), func(ctx context.Context) error {
-		written, err := StoreCommitPulls(ctx, pool, events.NewBroker(), pulls)
+		written, err := StoreCommitPulls(ctx, pool, events.NewBroker(), pulls, StoredCommitPulls{})
 		if err == nil && written != len(pulls.Heads) {
 			err = fmt.Errorf("%d heads were stored, want %d", written, len(pulls.Heads))
 		}

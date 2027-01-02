@@ -1,5 +1,5 @@
-// Package sqlparse reads a SQL statement through libpg_query, PostgreSQL's own parser: the tests of
-// store.ClassOf hold its answer to this one. No server code imports it, since compiling
+// Package sqlparse reads a SQL statement through libpg_query, PostgreSQL's own parser: the store's tests
+// hold the answer of sqlclass.Inspect to this one. No server code imports it, since compiling
 // libpg_query's WebAssembly module costs a process CPU time and memory.
 package sqlparse
 

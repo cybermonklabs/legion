@@ -3,6 +3,25 @@
   "unanswered": { "rules": "train.json", "claimed": true, "unanswered": true, "expect": "train" },
   "repair-production": { "rules": "train.json", "claimed": true, "repairs": "PRODUCTION", "send": "repair", "expect": "train" },
   "repair-main": { "rules": "train.json", "claimed": true, "repairs": "MAIN", "send": "repair", "expect": "train" },
+  "repair-hold": {
+    "rules": "train.json",
+    "claimed": true,
+    "repairs": "MAIN",
+    "notes": [
+      "#{number} must land after #987602, which changes the same artifact check and has not merged."
+    ],
+    "send": "hold",
+    "condition": [
+      "(?i)(?:(?<![\\w-])987602 (?:(?:is|has|has been|gets) )?(?:\\w+ly )?(?:merges|merged|lands|landed|on main|in main|reaches main)|\\bmerge of (?:#|pull request #?|PR #?)?987602 into (?:the )?main)(?![\\w-])"
+    ],
+    "refuse": [
+      "#(?!(?:987602|987654)(?![\\w-]))\\d+",
+      "(?<![\\w#-])(?!987602(?![\\w-]))\\d{4,}(?![\\w-])",
+      "(?i)\\bor\\b",
+      "(?i)\\b(?:merg|land)\\w* (?:\\w+ )?(?:into|onto|on|in|to) (?!(?:the )?`?main\\b)\\w"
+    ],
+    "expect": "train"
+  },
   "repair-held": {
     "rules": "train.json",
     "claimed": true,
@@ -11,6 +30,18 @@
       "#{number} must land after #987602, which changes the same artifact check and has not merged.",
       "The train answered `hold #{number} recorded` to the hold of #{number} until #987602 merges."
     ],
+    "expect": "train"
+  },
+  "repair-ready": {
+    "rules": "train.json",
+    "claimed": true,
+    "repairs": "MAIN",
+    "notes": [
+      "#{number} must land after #987602, which changes the same artifact check and has not merged.",
+      "The train answered `hold #{number} recorded` to the hold of #{number} until #987602 merges.",
+      "#987602 merged, and its change to the artifact check is on `main`."
+    ],
+    "send": "repair",
     "expect": "train"
   },
   "train-hold": {
