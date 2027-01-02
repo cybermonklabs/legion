@@ -15,6 +15,7 @@ import {
   createIssue,
   createProject,
   e2eAgentToken,
+  getIssueEvents,
   requestApproval,
   retryCommentDelivery,
   userHeaders,
@@ -722,23 +723,9 @@ async function deleteThenUndo(page: Page, row: Locator): Promise<void> {
   await page.keyboard.press("Control+z");
 }
 
-interface PostEvent {
-  readonly type: string;
-  readonly payload: {
-    readonly body?: string;
-    readonly mentions?: readonly { readonly target: string }[];
-  };
-}
-
-const WORDS_EVENTS = ["comment.created", "comment.edited"];
-
 async function postEvents(key: string): Promise<readonly object[]> {
-  const response = await fetch(new URL(`/api/v2/issues/${key}/events?limit=50`, baseUrl), {
-    headers: await userHeaders("alice"),
-  });
-  expect(response.status, `the issue's events: ${await response.clone().text()}`).toBe(200);
-  return ((await response.json()) as { readonly items: readonly PostEvent[] }).items
-    .filter((each) => WORDS_EVENTS.includes(each.type))
+  return (await getIssueEvents(key, { limit: 50 }))
+    .filter((each) => each.type === "comment.created" || each.type === "comment.edited")
     .map(({ payload, type }) => ({
       body: payload.body,
       told: (payload.mentions ?? []).map((mention) => mention.target),

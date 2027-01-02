@@ -290,17 +290,20 @@ async function judgedRule(number: number): Promise<string> {
   );
 }
 
-async function attributionMoves(key: string): Promise<string[]> {
-  const events = (await asSession("GET", issuePath(key, "/events?limit=200"))) as {
-    type: string;
-    payload: { number: number; from: string | null; to: string | null; source: string };
-  }[];
-  return events
+async function attributionPayloads(key: string): Promise<IssuePullRequestAttributionEventPayload[]> {
+  const page = (await asSession(
+    "GET",
+    `/api/v2/issues/${encodeURIComponent(key)}/events?limit=200`
+  )) as { items: { type: string; payload: IssuePullRequestAttributionEventPayload }[] };
+  return page.items
     .filter((event) => event.type === "issue.pull_request_attribution_changed")
-    .map(
-      (event) =>
-        `#${event.payload.number} ${event.payload.from ?? "nobody"} → ${event.payload.to ?? "nobody"} by ${event.payload.source}`
-    );
+    .map((event) => event.payload);
+}
+
+async function attributionMoves(key: string): Promise<string[]> {
+  return (await attributionPayloads(key)).map(
+    ({ number, from, to, source }) => `#${number} ${from ?? "nobody"} → ${to ?? "nobody"} by ${source}`
+  );
 }
 
 async function awaitAttributionMoves(key: string, want: number): Promise<string[]> {
@@ -1345,16 +1348,7 @@ async function movePayloads(
   key: string,
   number: number
 ): Promise<IssuePullRequestAttributionEventPayload[]> {
-  const events = (await asSession("GET", issuePath(key, "/events?limit=200"))) as {
-    type: string;
-    payload: IssuePullRequestAttributionEventPayload;
-  }[];
-  const moves = events
-    .filter(
-      (event) =>
-        event.type === "issue.pull_request_attribution_changed" && event.payload.number === number
-    )
-    .map((event) => event.payload);
+  const moves = (await attributionPayloads(key)).filter((payload) => payload.number === number);
   note(`${key} #${number} event payloads ${JSON.stringify(moves)}`);
   return moves;
 }

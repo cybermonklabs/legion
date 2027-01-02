@@ -15,6 +15,7 @@ import {
   e2eAgentToken,
   editAsk,
   editComment,
+  getIssueEvents,
   userHeaders,
 } from "./api";
 import { openBearerContext } from "./bearer-browser";
@@ -1599,23 +1600,11 @@ async function postAtTop(key: string, body: string): Promise<string> {
   return `comment/${written.id}`;
 }
 
-interface IssueEvent {
-  readonly type: string;
-  readonly payload: { readonly id?: string; readonly reply_to?: string | null };
-}
-
-async function commentEvent(key: string, id: string): Promise<IssueEvent | undefined> {
-  const response = await fetch(
-    new URL(`/api/v2/issues/${key}/events?sort=-seq&limit=50`, baseUrl),
-    {
-      headers: await userHeaders("alice"),
-    }
-  );
-  expect(response.status, `the issue's events: ${await response.clone().text()}`).toBe(200);
-  const page: { readonly items: readonly IssueEvent[] } = await response.json();
-  return page.items.find(
-    (each) => each.type === "comment.created" && `comment/${each.payload.id}` === id
-  );
+async function commentEvent(key: string, id: string) {
+  const events = await getIssueEvents(key, { limit: 50, sort: "-seq" });
+  return events
+    .filter((each) => each.type === "comment.created")
+    .find((each) => `comment/${each.payload.id}` === id);
 }
 
 // SLOW(>=2s): a seeded issue, two replies stored through the page, their reads, and a reload.

@@ -6,7 +6,7 @@ It never starts a daemon, Dispatch, or any agent of its own, and it writes nothi
 every admission, push, pull request and Dispatch write the acceptance checklist names is the operator's and the agents' own.
 
 **Every judgment reads a structured source**:
-the daemon's state JSON (`GET /legion/v1/state`), Dispatch's own JSON API (`GET /api/v1/issues/<key>` and `/events` — the same routes the dashboard reads, never `dispatch read`'s human prose, which truncates and has no stable grammar to parse), GitHub's API (`gh api … --jq`), and `kubectl get`/`logs`/`exec` as the operator, with `exec` run as the role itself (below), never as the bare pod shell, which carries none of a role's variables.
+the daemon's state JSON (`GET /legion/v1/state`), Dispatch's own JSON API (`GET /api/v1/issues/<key>` and `GET /api/v2/issues/<key>/events`, never `dispatch read`'s human prose, which truncates and has no stable grammar to parse), GitHub's API (`gh api … --jq`), and `kubectl get`/`logs`/`exec` as the operator, with `exec` run as the role itself (below), never as the bare pod shell, which carries none of a role's variables.
 The one exception is a daemon note, a comment (or a message from a daemon before comments), whose exact format the daemon itself produces:
 those are matched as the complete literal sentence, with the run's own repository names substituted in, from a session actor named `legion-daemon:<PROJECT>` and carrying the daemon's outbox marker, never a loose substring over any author's posts.
 Dispatch takes a bearer session's actor id from the request body, so that id is the post's claimed author:
