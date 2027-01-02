@@ -46,7 +46,7 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 		return rig.Serve(apitest.BrokerRequest(t, method, path, body, "Bearer "+personal, ""))
 	}
 
-	edits := "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/edits"
+	edits := "/api/v2/artifacts/" + issue.PrimaryArtifactID + "/edits"
 	insert := func(blockIDs ...string) map[string]any {
 		var markdown strings.Builder
 		for _, id := range blockIDs {
