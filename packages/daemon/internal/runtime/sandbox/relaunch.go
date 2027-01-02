@@ -2261,11 +2261,11 @@ func (r *Runtime) awaitNewPod(ctx context.Context, s *sandbox, old map[types.UID
 		if err != nil && fault.Kubernetes(fault.KubePodGet, err).Class != fault.Gone {
 			return false, err
 		}
-		if err != nil || held.UID != pod.UID || held.DeletionTimestamp != nil {
+		if err != nil || !ownedBy(held, s.UID) || held.UID != pod.UID || held.DeletionTimestamp != nil {
 			old[pod.UID] = true
 			return false, nil
 		}
-		found = pod
+		found = held
 		return true, nil
 	})
 	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {

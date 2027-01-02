@@ -110,6 +110,14 @@ func (r *Runtime) replaceByEviction(ctx context.Context, s *sandbox, old *corev1
 	if pod != nil && pod.UID != old.UID {
 		return nil, nil, errPodNotTheTarget
 	}
+	latest, err := r.pinnedIssueSandbox(ctx, current)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !sameJudgedSandbox(current, latest) {
+		return nil, nil, runtime.ErrTaskPodHeld
+	}
+	current = latest
 	annotations := maps.Clone(current.Annotations)
 	if annotations == nil {
 		annotations = map[string]string{}
@@ -137,13 +145,23 @@ func (r *Runtime) replaceByEviction(ctx context.Context, s *sandbox, old *corev1
 		return nil, nil, fmt.Errorf("the answer for pod %s has no UID", old.Name)
 	}
 	if !hasReplacementKey(next, key) {
-		_, err := r.patch(ctx, published,
-			jsonPatchOp{Op: "test", Path: "/metadata/resourceVersion", Value: published.ResourceVersion},
+		latest, err := r.pinnedIssueSandbox(ctx, published)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !sameJudgedSandbox(published, latest) {
+			return nil, nil, errPodNotTheTarget
+		}
+		_, err = r.patch(ctx, latest,
+			jsonPatchOp{Op: "test", Path: "/metadata/resourceVersion", Value: latest.ResourceVersion},
 			jsonPatchOp{Op: "add", Path: "/spec/podTemplate", Value: current.Spec.PodTemplate})
 		if err != nil {
 			return nil, nil, fmt.Errorf("restore the previous template after pod %s won the replacement: %w", next.UID, err)
 		}
 		return nil, nil, errPodNotTheTarget
+	}
+	if l.spec.Claim == "" && !l.spec.KeepIssueVolume && (r.supersededDisk(published, *l) != "" || volumeReset(published, next) != "") {
+		return published, next, nil
 	}
 	if err := r.writeRoleBundles(ctx, published, l, bundles); err != nil {
 		return nil, nil, err

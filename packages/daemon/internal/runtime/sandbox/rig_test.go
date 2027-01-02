@@ -1360,7 +1360,8 @@ func (g *rig) trackerChanges() <-chan struct{} {
 	for _, watched := range []struct {
 		tracker k8stesting.ObjectTracker
 		gvr     schema.GroupVersionResource
-	}{{g.dyn.Tracker(), sandboxGVR}, {g.kube.Tracker(), podsGVR}, {g.kube.Tracker(), servicesGVR}} {
+	}{{g.dyn.Tracker(), sandboxGVR}, {g.kube.Tracker(), podsGVR}, {g.kube.Tracker(), servicesGVR},
+		{g.kube.Tracker(), corev1.SchemeGroupVersion.WithResource("secrets")}} {
 		w, err := watched.tracker.Watch(watched.gvr, testNamespace)
 		if err != nil {
 			g.t.Fatal(err)
@@ -1431,6 +1432,17 @@ func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services
 			}
 		case s.mode() == modeSuspended && pod == nil:
 			settled = g.reportSuspended(s, items.GetResourceVersion()) && settled
+		case owned && pod.Status.Reason == "WaitingForProvision" && !g.waitingForProvision(pod):
+			g.update(pod, func(p *corev1.Pod) {
+				p.Status.Reason = ""
+				if g.autoStart.Load() {
+					p.Spec.NodeName = "ip-192-0-2-7"
+					p.Status = runningStatusOf(p.Spec)
+				}
+			})
+			for _, token := range g.wantedRolesOf(s.Name) {
+				g.connect(token)
+			}
 		case s.mode() == modeRunning && pod == nil && !hold && g.stillMode(s, modeRunning):
 			if g.beforePodCreate != nil {
 				g.beforePodCreate(s)
@@ -1526,6 +1538,21 @@ var servicesGVR = corev1.SchemeGroupVersion.WithResource("services")
 
 var podsGVR = corev1.SchemeGroupVersion.WithResource("pods")
 
+func (g *rig) waitingForProvision(pod *corev1.Pod) bool {
+	for _, v := range pod.Spec.Volumes {
+		if v.Name != provisionVolume || v.Secret == nil {
+			continue
+		}
+		for _, item := range v.Secret.Items {
+			if item.Path == "replacement" {
+				boot := g.secret(v.Secret.SecretName)
+				return boot == nil || len(boot.Data[item.Key]) == 0
+			}
+		}
+	}
+	return false
+}
+
 func (g *rig) createPod(s *sandbox) {
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
@@ -1536,6 +1563,11 @@ func (g *rig) createPod(s *sandbox) {
 		},
 		Spec:   s.Spec.PodTemplate.Spec,
 		Status: corev1.PodStatus{Phase: corev1.PodPending},
+	}
+	if g.waitingForProvision(pod) {
+		pod.Status.Reason = "WaitingForProvision"
+		_ = g.kube.Tracker().Add(pod)
+		return
 	}
 	if g.autoStart.Load() {
 		pod.Spec.NodeName = "ip-192-0-2-7"
@@ -1807,7 +1839,8 @@ func (g *rig) launcher(token claim.Token) {
 	}
 	g.wanted[token] = true
 	g.commandsMu.Unlock()
-	if launcherSessionOf(g, token) != nil || g.pod(g.r.sandboxOf(token)) == nil {
+	pod := g.pod(g.r.sandboxOf(token))
+	if launcherSessionOf(g, token) != nil || pod == nil || g.waitingForProvision(pod) {
 		return
 	}
 	g.connect(token)

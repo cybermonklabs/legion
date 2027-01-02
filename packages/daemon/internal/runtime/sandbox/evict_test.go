@@ -153,6 +153,11 @@ func TestAnAcceptedEvictionLeavesTheSuccessorBeforeSuspension(t *testing.T) {
 				g.sandbox(loc.Sandbox.Name).mode() != modeRunning || !racing && len(podAndSandboxWrites(g, loc.Sandbox.Name)) != 1 {
 				t.Fatalf("the successor changed after eviction of %s, writes %v", loc.Sandbox.PodUID, g.writes())
 			}
+			for _, write := range g.writes() {
+				if write.resource == "secrets" {
+					t.Fatalf("the old request changed %s after the successor won", write.name)
+				}
+			}
 			if got := commandsOf(g.sent(workerToken)); got != "start 1" {
 				t.Fatalf("commands across the replacement = %s, want only the original start", got)
 			}
