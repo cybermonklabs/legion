@@ -1569,7 +1569,7 @@ func TestAnAfterReadDecidesAMessageByReceiptsThatNameNoTarget(t *testing.T) {
 	f.send()
 	cursor, floor := f.position(t), time.Now().Add(-7*24*time.Hour)
 	for _, written := range messages {
-		f.exec(`update message_deliveries set state = 'failed', error = 'The host refused the frame.' where message_id = $1`, written.ID)
+		f.exec(`update comment_deliveries set state = 'failed', error = 'The host refused the frame.' where comment_id = $1`, written.ID)
 		f.event(written.owner, "message.delivery", reader, model.MessageDeliveryEventPayload{
 			MessageID: written.ID, Attempt: 1, Delivery: "steer", SessionID: answersReader,
 			State: model.DeliveryStateFailed, Error: "The host refused the frame.",
@@ -1640,7 +1640,7 @@ func TestAReceiptTurnsACommentIntoAMessageForAReaderOfNoTargetedComments(t *test
 		t.Fatal("before the receipt the reader's list holds the post as a message too")
 	}
 	cursor := f.position(t)
-	f.exec(`update message_deliveries set state = 'sent' where message_id = $1`, message.ID)
+	f.exec(`update comment_deliveries set state = 'sent' where comment_id = $1`, message.ID)
 	f.event(message.owner, "message.delivery", relay, model.MessageDeliveryEventPayload{
 		MessageID: message.ID, Attempt: 1, Delivery: "steer", SessionID: answersReader, State: model.DeliveryStateSent,
 	}, time.Now())

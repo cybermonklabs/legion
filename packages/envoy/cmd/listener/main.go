@@ -969,6 +969,7 @@ func main() {
 	server := newHTTPServer(mux, storeRequestWaitOr(10*time.Second))
 	fatal := make(chan error, 2)
 	serve := func(listener net.Listener) {
+		// arch: receives id=frontdoor-listener at="Envoy listener" from="Other outside services" via="HTTP and WebSocket through a load balancer or Tailscale TCP forwarding, or TCP with a PROXY header" crosses="forwarded listener API, webhook, and relay requests" direction="two-way" when="targetGroupArn or tailnet"
 		if err := server.Serve(listener); err != http.ErrServerClosed {
 			fatal <- err
 		}
@@ -981,6 +982,7 @@ func main() {
 		logger.Info("envoy-listener PROXY listening", slog.String("addr", proxyListener.Addr().String()))
 	}
 
+	// arch: sends id=listener-broker-nats-admission in="Envoy listener" to="Secrets broker" via="NATS (authorization callout)" crosses="Listener service credentials and the broker's access decision" direction="two-way" when="NATS_SERVICE_TOKEN_FILE or NATS_SERVICE_GOOGLE_AUDIENCE"
 	client := connectListener(cfg, edge, instance, logger, start)
 	startingClient.Store(&startingListener{client: client, consumerNames: cfg.ConsumerNames})
 	starting := context.Background()
@@ -1300,13 +1302,6 @@ func main() {
 	start.exit = reports.leave
 	passesCtx, stopPasses := context.WithCancel(context.Background())
 	pushesCtx, stopPushes := context.WithCancel(context.Background())
-	wakeStorage := wakeStore{sharedOnly: cfg.HostListener}
-	var wakes *wakeReporter
-	if edge == nil {
-		wakes = newWakeReporter(reports, client)
-		wakes.store = wakeStorage
-	}
-
 	var handoff *legionHandoff
 	if edge == nil {
 		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger}
@@ -1360,7 +1355,7 @@ func main() {
 
 		fanoutUnresponsiveSkips: fanoutUnresponsiveSkips,
 		wakesWithoutProject:     wakesWithoutProject,
-		wakeStore:               wakeStorage,
+		wakesSharedOnly:         cfg.HostListener,
 
 		unplaceableRetryWindow: unplaceableRetryWindow,
 		consumerHold:           consumerCopyHold,
@@ -1374,6 +1369,10 @@ func main() {
 		handoffGiveUpWindow:    legionHandoffWindow(),
 		now:                    time.Now,
 		consumerGrant:          &consumerGrantAnswer{},
+	}
+	var wakes *wakeReporter
+	if edge == nil {
+		wakes = newWakeReporter(reports, client, deliveryConfig.wakeStore())
 	}
 	deliveryConfig = wireRoleForwarder(deliveryConfig)
 	roleForwards := deliveryConfig.roleForwards
@@ -1414,7 +1413,7 @@ func main() {
 	serveSessionMoves(met, delivery.paths)
 	deliveryConfig.consumerGrant.set(delivery.holdsConsumerGrant)
 	deliveryConfig.consumerGrant.setRefused(delivery.grantRefused)
-	if !cfg.HostListener {
+	if edge == nil && !cfg.HostListener {
 		recordFreedRoles(registry, deliveryConfig)
 	}
 	relays.restartWait = func() time.Duration { return relayRestartWait(podLease.Load()) }

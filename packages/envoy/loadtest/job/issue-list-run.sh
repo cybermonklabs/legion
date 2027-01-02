@@ -953,7 +953,8 @@ fetch_commit() {
 export_base() {
   rm -rf -- "$1"
   mkdir -p -- "$1"
-  git -C "$src" archive "$base_commit" packages/envoy | tar -x -C "$1" || fail "could not export packages/envoy at $base_commit"
+  mapfile -t trees < <(git -C "$src" ls-tree --name-only "$base_commit" packages/envoy dispatch)
+  git -C "$src" archive "$base_commit" "${trees[@]}" | tar -x -C "$1" || fail "could not export packages/envoy at $base_commit"
 }
 
 

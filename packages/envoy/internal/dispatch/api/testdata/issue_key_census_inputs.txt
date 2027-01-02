@@ -8,6 +8,7 @@ packages/envoy/dispatchwire/legion
 packages/envoy/dispatchwire/posts
 packages/envoy/dispatchwire/projects
 packages/envoy/dispatchwire/report
+packages/envoy/internal/cipher/oauthwire
 packages/envoy/internal/cipher/wire
 packages/envoy/internal/dispatch/asks/routes
 packages/envoy/internal/dispatch/displaymodel

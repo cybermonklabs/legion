@@ -36,6 +36,7 @@ go_test(
             "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
             "role-service/" + leg,
         ],
+        command_case = True,
         data = [
             "//tests/models:role_service_model_reads",
             "//tools/models/cmd/models",

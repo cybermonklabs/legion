@@ -8,6 +8,7 @@ export const GONE_ANSWERS = {
   "/api/v1/projects/{key}/legion/daemon": "NOT_FOUND",
   "/api/v2/artifacts/{id}": "ARTIFACT_NOT_FOUND",
   "/api/v2/artifacts/{id}/subscribers/{session_id}": null,
+  "/api/v2/asks/{id}/followers/{session_id}": "FOLLOWER_NOT_FOUND",
   "/api/v2/comments/{id}": null,
   "/api/v2/credential-grants/{id}": null,
   "/api/v2/issues/{key}/subscribers/{session_id}": null,

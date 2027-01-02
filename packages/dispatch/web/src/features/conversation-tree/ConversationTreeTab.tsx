@@ -62,13 +62,16 @@ import { keptRows, sameLists, servedRowsOf, useSameItems, useSteadyHands } from 
 import { IN_ANSWER } from "./TreeAnswer";
 import { TreeBlankLine } from "./TreeBlankLine";
 import { TreeCrumbs } from "./TreeCrumbs";
+import { DecidedProvider } from "./TreeDecided";
 import { TreeFoot } from "./TreeFoot";
 import { type LineHands, TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
 import { TreeRefreshLine } from "./TreeRefreshLine";
 import { READING_PAPER, type RowAct, type RowHands, rowDomId, TreeRowItem } from "./TreeRow";
 import { withAnswered } from "./tree-answered";
+import { useRowCopy } from "./tree-copy";
 import { useReaderFirst, useTreeAfterAsks } from "./tree-first-paint";
+import { LinesNowProvider } from "./tree-line-now";
 import {
   drawnItems,
   editedRow,
@@ -98,6 +101,7 @@ import {
 } from "./tree-lines";
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { useTreePoint } from "./tree-point";
+import { rowReference } from "./tree-reference";
 import { askAgain, commentAgain } from "./tree-remake";
 import { roomToScroll } from "./tree-room";
 import { keepStanding } from "./tree-standing";
@@ -109,6 +113,7 @@ import { treeReadError } from "./useConversationTree";
 import { type NodePlace, type Opening, openingBefore, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
+import { rowWordsOf } from "./views/tree-views";
 
 const TAP_TWICE = "(max-width: 79.99rem)";
 const TOUCH_FIRST = "(pointer: coarse)";
@@ -170,6 +175,7 @@ function ReadersTree({
     treeNow,
   });
   const lines = useClosedIssueLines(issueKey, keptLines, isClosed, read);
+  const { lineOf: lineNow } = lines.store;
   const { drop, holdDatePicker, leave: leaveLine, reopen: reopenLine, write: writeLine } = lines;
   const forget = useCallback((key: string) => drop([key]), [drop]);
   const [cameBack, setCameBack] = useState<string | null>(null);
@@ -219,6 +225,7 @@ function ReadersTree({
   standing.current = nodes;
   const readTree = useMemo(() => assembleTree(nodes), [nodes]);
   const tree = useMemo(() => withAnswered(readTree, lines.answered), [lines.answered, readTree]);
+  const decided = useMemo(() => ({ hrefOf: (id: string) => `#${rowDomId(id)}`, tree }), [tree]);
   treeNow.current = tree;
   const threadMarks = useMemo(() => treeThreadMarks(tree), [tree]);
   const [selected, setSelected] = useState<string | null>(null);
@@ -226,6 +233,7 @@ function ReadersTree({
   const [answering, setAnswering] = useState<string | null>(null);
   const [zoom, setZoom] = useState<string | null>(null);
   const [menuRow, setMenuRow] = useState<string | null>(null);
+  const { copy: copyRow, failed: copyFailed, said: copySaid } = useRowCopy(issueKey, asks);
   const liveNow = useRef(lines.live);
   liveNow.current = lines.live;
   const editingRow = lines.live === null ? undefined : rowOfLineKey(lines.live);
@@ -270,7 +278,9 @@ function ReadersTree({
   );
   unsavedNow.current = (row) => {
     const line = rowEdits.get(row);
-    return line !== undefined && unsavedRows.has(row) ? wordsOf(line) : undefined;
+    return line !== undefined && unsavedRows.has(row)
+      ? wordsOf(lineNow(line.key) ?? line)
+      : undefined;
   };
   const askedBack = useMemo(() => new Set(asks?.filter(isAskedBack).map((ask) => ask.id)), [asks]);
   const entries = useMemo(
@@ -615,7 +625,7 @@ function ReadersTree({
   typesIn.current = (row) => {
     const { key } = row;
     if (!untyped.current.delete(key)) return;
-    const line = lineOf.get(key) ?? row;
+    const line = lineNow(key) ?? row;
     const out = line.edit;
     const now = out === undefined && !unsaved(line) ? undefined : openings.current.get(key);
     const before = now === undefined && out !== undefined ? [openingBefore(out)] : now;
@@ -829,16 +839,7 @@ function ReadersTree({
   const moveNow = useRef(moveRow);
   moveNow.current = moveRow;
 
-  const rowWords = useMemo<ReadonlyMap<string, string>>(() => {
-    const words = new Map<string, string>();
-    for (const id of tree.order) {
-      const row = tree.rows.get(id);
-      if (row?.address === undefined) continue;
-      if (row.kind !== "requirement" && row.kind !== "check") continue;
-      words.set(row.address, firstLineIn(tree, row, REF_PICKER_TEXT_MAX));
-    }
-    return words;
-  }, [tree]);
+  const rowWords = useMemo(() => rowWordsOf(tree, REF_PICKER_TEXT_MAX), [tree]);
 
   const pickRows = useMemo<readonly RefPickerRow[]>(
     () =>
@@ -990,6 +991,11 @@ function ReadersTree({
           zoomTo(id);
           return;
         }
+        if (act === "copy") {
+          select(id, false);
+          copyRow(row);
+          return;
+        }
         if (act === "edit") {
           startEdit(row);
           return;
@@ -1025,6 +1031,7 @@ function ReadersTree({
     }),
     [
       acts,
+      copyRow,
       deleteRow,
       focusRowSoon,
       holdDatePicker,
@@ -1041,8 +1048,8 @@ function ReadersTree({
   );
   const hands = useSteadyHands(handsNow);
 
-  const linesNow = useRef({ itemOf, kindsAt, lineOf, lines, shown, zoom });
-  linesNow.current = { itemOf, kindsAt, lineOf, lines, shown, zoom };
+  const linesNow = useRef({ itemOf, kindsAt, lines, shown, zoom });
+  linesNow.current = { itemOf, kindsAt, lines, shown, zoom };
 
   const lineHands = useMemo<LineHands>(() => {
     const previousOf = (key: string): string | undefined => {
@@ -1067,8 +1074,8 @@ function ReadersTree({
     return {
       keyDown: (key: string, event: KeyboardEvent<HTMLTextAreaElement>) => {
         if (event.defaultPrevented || event.nativeEvent.isComposing) return;
-        const { itemOf: items, kindsAt: kinds, lineOf: byKey, lines: held } = linesNow.current;
-        const line = byKey.get(key);
+        const { itemOf: items, kindsAt: kinds, lines: held } = linesNow.current;
+        const line = held.store.lineOf(key);
         const item = items.get(key);
         if (line === undefined || item === undefined) return;
         const typed = line.stored === undefined ? kindsTyped(line.text, reachable(key)) : [];
@@ -1181,7 +1188,7 @@ function ReadersTree({
     },
     next: () => {
       if (editingRow === undefined) return;
-      const draft = rowEdits.get(editingRow)?.text ?? tree.rows.get(editingRow)?.text ?? "";
+      const draft = lineNow(rowLineKey(editingRow))?.text ?? tree.rows.get(editingRow)?.text ?? "";
       if (draft.trim() === "") return;
       const item = itemOf.get(editingRow);
       leaveRow(editingRow);
@@ -1204,6 +1211,7 @@ function ReadersTree({
     },
     maySettle,
     mayWrite,
+    openMenu: setMenuRow,
     openUnder,
     select,
     selected,
@@ -1374,10 +1382,13 @@ function ReadersTree({
       });
     }
     items.push({ act: "zoom", keys: ".", words: TREE_WORDS.menu.zoom });
+    if (rowReference(row, issueKey, asks) !== undefined) {
+      items.push({ act: "copy", words: TREE_WORDS.menu.copy });
+    }
     return items;
   };
   const map = <TreeMap current={current} entries={entries} onPick={pick} />;
-  return (
+  const outline = (
     <NoTooltips>
       <TreeRowWordsHeld words={rowWords}>
         <TreeTitlesProvider titles={titles}>
@@ -1485,6 +1496,9 @@ function ReadersTree({
                             mayWrite={mayWrite}
                             near={near}
                             note={edit?.failed ?? acts.notes.get(item.id)}
+                            copyNote={
+                              copyFailed === item.id ? TREE_WORDS.notes.copyFailed : undefined
+                            }
                             parentNode={parentNode}
                             pending={
                               acts.pending.has(item.id) ||
@@ -1508,10 +1522,18 @@ function ReadersTree({
                 </div>
               </div>
             </div>
+            <span className="sr-only" data-tree-copied="" role="status">
+              {copySaid}
+            </span>
           </div>
         </TreeTitlesProvider>
       </TreeRowWordsHeld>
     </NoTooltips>
+  );
+  return (
+    <LinesNowProvider value={lines.store}>
+      <DecidedProvider value={decided}>{outline}</DecidedProvider>
+    </LinesNowProvider>
   );
 }
 

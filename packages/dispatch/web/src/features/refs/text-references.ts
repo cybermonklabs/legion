@@ -1,10 +1,15 @@
 import type { Actor, GraphEdge } from "@legion/contracts";
+import {
+  codeRanges,
+  isInCode,
+  leadingMarkLength,
+  type TextExtent,
+} from "@legion/contracts/code-ranges";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { referenceSpans } from "@legion/contracts/reference-spans";
 import { stepCharacters } from "@legion/contracts/text-cut";
 import { dispatchOrigins } from "../../api/origins";
 import { routeItem } from "./block-reference";
-import { codeRanges, isInCode, leadingMarkLength, type TextExtent } from "./code-ranges";
 import { issueKeyPattern } from "./page-routes";
 import {
   buildDispatchReference,

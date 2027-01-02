@@ -33,10 +33,13 @@ func PostAgentMessageKeyed(t *testing.T, handler http.Handler, sessionID string,
 
 func CommitKeyedDelivery(t *testing.T, database *store.Store, messageID, delivery string) {
 	t.Helper()
+	SeedExec(t, database, "the post's mention of its session", `
+		insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ($1, 'session:s1', $2, 's1')
+	`, messageID, delivery)
 	var claimed time.Time
 	if err := database.Pool.QueryRow(context.Background(), `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, requested_by)
-		values ($1, 1, $2, '', 'pending', now(), '{"kind":"user","id":"alice"}')
+		insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at, requested_by, queues_unknown_session)
+		values ($1, 'session:s1', 1, $2, 'pending', now(), '{"kind":"user","id":"alice"}', true)
 		returning claimed_at
 	`, messageID, delivery).Scan(&claimed); err != nil {
 		t.Fatalf("commit the first attempt of %s: %v", messageID, err)

@@ -96,7 +96,7 @@ func TestV34LegacyHandoffWorksAgainstNewDispatchLive(t *testing.T) {
 
 	var listed stepRecordsRead
 	r.await("new Dispatch to project the completed implementation and its next testing run", time.Minute, func() bool {
-		r.dispatch.user(http.MethodGet, "/api/v1/issues/"+r.key+"/steps", nil, http.StatusOK, &listed)
+		r.dispatch.user(http.MethodGet, stepTasksPath(r.key), nil, http.StatusOK, &listed)
 		var completed bool
 		var tests int
 		for _, step := range listed.records() {
@@ -166,7 +166,7 @@ func legacyImplementationBefore(r *lateCompletionLive) map[string]bool {
 	started := make(map[string]bool)
 	r.await("new Dispatch to project the released implementer's open run", time.Minute, func() bool {
 		clear(started)
-		r.dispatch.user(http.MethodGet, "/api/v1/issues/"+r.key+"/steps", nil, http.StatusOK, &listed)
+		r.dispatch.user(http.MethodGet, stepTasksPath(r.key), nil, http.StatusOK, &listed)
 		open := 0
 		for _, step := range listed.records() {
 			if step.Kind != "step" || step.StartedAt == nil {

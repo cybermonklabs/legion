@@ -175,7 +175,7 @@ func TestABlockAddressWithAnotherSlashFollowsItsComment(t *testing.T) {
 	const comment = "97000000-0000-4000-8000-000000000003"
 	plant(t, database, "comments", map[string]any{"id": comment, "issue_key": "ALPHA-1", "author": map[string]any{"kind": "user", "id": "carol"}})
 	changeRow(t, database, `insert into graph_tuples (seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		values (970000001, 'person', 'carol', 'links', 'comment_block', $1, now(), '{"kind":"user","id":"carol"}', 0)`, "comment/"+comment+"/tail#block")
+		values (970000001, 'person', 'carol', 'invented_links', 'comment_block', $1, now(), '{"kind":"user","id":"carol"}', 0)`, "comment/"+comment+"/tail#block")
 	want := func(target string) {
 		t.Helper()
 		requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from graph_tuples t where seq = 970000001`),

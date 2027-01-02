@@ -208,7 +208,7 @@ func TestAListCountsFromItsPlaceInTheLog(t *testing.T) {
 			for i := range 6 {
 				l.Seqs, l.Sent, l.Blocked = append(l.Seqs, uint64(110+10*i), uint64(111+10*i)), append(l.Sent, at(uint64(110+10*i)).Sub(began).Nanoseconds()), append(l.Blocked, 0)
 			}
-			judged, _ := Judge(w, l, run, stored, nil, Terms{StoresOnly: true})
+			judged, _ := Judge(w, l, run, stored, nil, Terms{})
 			judged.Lists.LatestSeconds = math.Round(10*judged.Lists.LatestSeconds) / 10
 			if judged.Lists != c.lists || !slices.Equal(judged.missed(), c.missed) {
 				t.Errorf("the lists are %+v and missed is %q; want %+v and %q", judged.Lists, judged.missed(), c.lists, c.missed)

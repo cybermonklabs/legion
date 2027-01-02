@@ -1,10 +1,16 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
+import { buildIssuePath } from "../web/src/features/refs/page-routes";
+
 /** A tab of the issue page's one row that holds the conversation or a document drawn from it. */
 export type IssueView = "Conversation" | "Spec" | "Verification" | "Decisions" | "Plan";
 
 export function issueTabList(page: Page): Locator {
   return page.getByRole("tablist", { exact: true, name: "Issue detail" });
+}
+
+export function threadsAt(key: string, record?: string): string {
+  return `${buildIssuePath({ key, kind: "threads", record })}?threads=1`;
 }
 
 export function viewTab(page: Page, view: IssueView): Locator {

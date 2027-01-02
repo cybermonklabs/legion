@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/program"
@@ -75,9 +76,8 @@ func TestBothSpellingsOfGooglesIssuerAreOneIssuer(t *testing.T) {
 
 func TestTheLongestNameIsASessionIDThatTheLoginTakes(t *testing.T) {
 	t.Parallel()
-	const longestTheLoginTakes = 200
 	name := named(t, firstCluster, "system:serviceaccount:"+strings.Repeat("n", 63)+":"+strings.Repeat("a", 253))
-	require.LessOrEqual(t, len(name), longestTheLoginTakes)
+	require.LessOrEqual(t, len(name), exchange.MaxSessionBytes)
 	_, err := native.SessionServiceSubject(native.HeartbeatVerb, name, strings.Repeat("a", 64))
 	require.NoError(t, err)
 }
@@ -90,6 +90,8 @@ func TestAnAccountOfSeveralProgramsIsRefused(t *testing.T) {
 		{google, "example-project@appspot.gserviceaccount.com"},
 		{google, "123456789012@cloudservices.gserviceaccount.com"},
 		{google, "123456789012@cloudbuild.gserviceaccount.com"},
+		{google, "service-123456789012@gcp-sa-pubsub.iam.gserviceaccount.com"},
+		{google, "service-123456789012@compute-system.iam.gserviceaccount.com"},
 	} {
 		name, err := program.Name(row[0], row[1])
 		require.ErrorIs(t, err, program.ErrSharedAccount, row[1])

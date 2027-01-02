@@ -168,15 +168,16 @@ func TestARoleQuestionDoesNotShowAHolderFromAnotherPrivateProject(t *testing.T) 
 		want   native.LeaseResult
 	}{
 		{passSession(passSender, "INFRA"), native.LeaseResultNoLease},
+		{passSession(passHolder, "INFRA"), native.LeaseResultLease},
 		{passDaemon("INFRA"), native.LeaseResultLease},
 		{passDispatch(), native.LeaseResultLease},
 	} {
 		answer := askRoleQuestion(t, rig.service, native.RolePassRead{Role: passRole, Project: "INFRA", Caller: row.caller})
 		if answer.Result != row.want || answer.Result == native.LeaseResultNoLease && (answer.Holder != nil || answer.HolderEpoch != 0) {
-			t.Fatalf("%s's visibility answered %+v, want %s", row.caller.Kind, answer, row.want)
+			t.Fatalf("%s %s's visibility answered %+v, want %s", row.caller.Kind, row.caller.Session, answer, row.want)
 		}
 		if answer.Holder != nil && answeredTime(answer.Holder.LastSeen) != answeredTime(&entry.UpdatedAt) {
-			t.Errorf("%s was answered last_seen %s, want %d", row.caller.Kind, answeredTime(answer.Holder.LastSeen), entry.UpdatedAt)
+			t.Errorf("%s %s was answered last_seen %s, want %d", row.caller.Kind, row.caller.Session, answeredTime(answer.Holder.LastSeen), entry.UpdatedAt)
 		}
 	}
 }

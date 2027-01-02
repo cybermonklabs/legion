@@ -37,7 +37,7 @@ go_test(
     glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 2,  # keep
+    shards = 3,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "git",
@@ -104,7 +104,6 @@ go_test(
 
 test_parts(
     capped_parts = [
-        "alone_test",
         "cut_bounds_test",
     ],
     long_parts = [

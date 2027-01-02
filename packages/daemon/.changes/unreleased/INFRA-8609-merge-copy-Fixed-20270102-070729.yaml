@@ -1,0 +1,12 @@
+kind: Fixed
+body: >-
+  A merger or a retro whose task places it in the issue's working copy and names a pull request and
+  its head now works in a copy of its own, which opens at that head, and its brief gives the command
+  that moves the copy to the head of each later task. The implementer pushes that head from a copy of
+  its own, and the issue's working copy stays on the default branch, so a retro found none of the
+  delivered work there and sent no report, and a merger's base merge would have started from the
+  default branch. A live merger or retro keeps its process and its conversation at its next task,
+  also for another pull request, and so does one that runs in the issue's working copy from before.
+time: 2027-01-02T07:07:29Z
+custom:
+  Issue: INFRA-8609

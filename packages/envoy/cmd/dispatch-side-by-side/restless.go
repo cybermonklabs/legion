@@ -10,8 +10,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/comparison"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 )
 
 const restlessFor = 10 * time.Second
@@ -19,8 +22,31 @@ const restlessFor = 10 * time.Second
 type stoppedWorld struct {
 	Request int      `json:"request"`
 	Never   []string `json:"never"`
+	Refused []string `json:"refused,omitempty"`
 	Unsent  int      `json:"unsent"`
 	unsent  map[string]bool
+}
+
+func (stopped stoppedWorld) why() string {
+	var does []string
+	if len(stopped.Never) > 0 {
+		does = append(does, "after which the "+strings.Join(stopped.Never, " and the ")+" never settled")
+	}
+	if len(stopped.Refused) > 0 {
+		does = append(does, "where the store of the "+strings.Join(stopped.Refused, " and that of the ")+" refused a write of its Setup")
+	}
+	return strings.Join(does, " and ")
+}
+
+func refusalOf(err error) string {
+	state := sqlstate.Read(err)
+	if !state.IntegrityConstraintViolation() && !state.DataException() && !state.Is(pgerrcode.RaiseException) {
+		return ""
+	}
+	if detail := state.PgError().Detail; detail != "" {
+		return err.Error() + ": " + detail
+	}
+	return err.Error()
 }
 
 func (r *runner) settle(ctx context.Context, s *sideServers, done *served) (string, error) {
@@ -74,16 +100,23 @@ func rowsByTable(written []comparison.Change) string {
 	return strings.Join(tables, ", ")
 }
 
-func unsettledAt(at, unsent int, sides [2]served) (*stoppedWorld, comparison.Difference) {
+func stoppedAt(at, unsent int, sides [2]served) (*stoppedWorld, comparison.Difference) {
 	stopped := &stoppedWorld{Request: at, Unsent: unsent, unsent: map[string]bool{}}
 	found := comparison.Difference{Request: at, Where: "settle", Base: "settled", Head: "settled"}
+	if sides[comparison.Base].refused != "" || sides[comparison.Head].refused != "" {
+		found.Where, found.Base, found.Head = "Setup", "written", "written"
+	}
 	for which, does := range []*string{comparison.Base: &found.Base, comparison.Head: &found.Head} {
-		if sides[which].unsettled != "" {
-			*does = sides[which].unsettled
+		switch side := sides[which]; {
+		case side.refused != "":
+			*does = side.refused
+			stopped.Refused = append(stopped.Refused, comparison.Side(which).String())
+		case side.unsettled != "":
+			*does = side.unsettled
 			stopped.Never = append(stopped.Never, comparison.Side(which).String())
 		}
 	}
-	if len(stopped.Never) == 0 {
+	if len(stopped.Never)+len(stopped.Refused) == 0 {
 		return nil, found
 	}
 	return stopped, found

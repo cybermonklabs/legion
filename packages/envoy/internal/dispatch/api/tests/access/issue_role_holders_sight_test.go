@@ -26,6 +26,7 @@ func TestAnIssuesRoleHoldersLeaveOutAnAgentThatTheReaderDoesNotSee(t *testing.T)
 	type holders struct{ Holders []holder }
 	type legion struct {
 		Role       string
+		RoleToken  string `json:"role_token"`
 		ReplacedBy string `json:"replaced_by"`
 	}
 	type agent struct {
@@ -41,15 +42,19 @@ func TestAnIssuesRoleHoldersLeaveOutAnAgentThatTheReaderDoesNotSee(t *testing.T)
 		}
 	}
 	hidden := f.HiddenSession
+	byName, place := testserver.ClaimTokenOf(f.Seen.Issue, "architect"), testserver.ClaimTokenOf(f.Seen.Issue, "place-3")
 	for _, published := range []struct {
 		name            string
 		set             []legionkit.IssueRoleHolderSetEntryForTest
 		each, one       map[string][]holder
 		heldAndReplaced map[string][]string
+		address         map[string]string
 	}{
 		{
 			name: "both hold one role",
-			set:  []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: first}, {Role: "architect", Session: hidden}, {Role: "tester", Session: tester}},
+			set: []legionkit.IssueRoleHolderSetEntryForTest{
+				{Role: "architect", Session: first, Claim: byName}, {Role: "architect", Session: hidden, Claim: place}, {Role: "tester", Session: tester},
+			},
 			each: map[string][]holder{
 				apitest.SightOutsider: {{"architect", first}, {"tester", tester}},
 				apitest.SightControl:  {{"architect", first}, {"architect", hidden}, {"tester", tester}},
@@ -62,10 +67,11 @@ func TestAnIssuesRoleHoldersLeaveOutAnAgentThatTheReaderDoesNotSee(t *testing.T)
 				apitest.SightOutsider: {first + " architect", tester + " tester"},
 				apitest.SightControl:  {first + " architect", hidden + " architect", tester + " tester"},
 			},
+			address: map[string]string{apitest.SightOutsider: byName, apitest.SightControl: place},
 		},
 		{
 			name: "the hidden agent holds it alone",
-			set:  []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: hidden}, {Role: "tester", Session: tester}},
+			set:  []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: hidden, Claim: place}, {Role: "tester", Session: tester}},
 			each: map[string][]holder{
 				apitest.SightOutsider: {{"tester", tester}},
 				apitest.SightControl:  {{"architect", hidden}, {"tester", tester}},
@@ -78,6 +84,7 @@ func TestAnIssuesRoleHoldersLeaveOutAnAgentThatTheReaderDoesNotSee(t *testing.T)
 				apitest.SightOutsider: {first + " architect", tester + " tester"},
 				apitest.SightControl:  {first + " architect, then " + hidden, hidden + " architect", tester + " tester"},
 			},
+			address: map[string]string{apitest.SightOutsider: byName, apitest.SightControl: place},
 		},
 	} {
 		testserver.PublishRoleHolderSessionSet(t, f.Rig.Handler, f.Seen.Issue, []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: first}})
@@ -109,6 +116,9 @@ func TestAnIssuesRoleHoldersLeaveOutAnAgentThatTheReaderDoesNotSee(t *testing.T)
 							continue
 						}
 						held := agent.SessionID + " " + agent.Legion.Role
+						if agent.Legion.Role == "architect" && agent.Legion.RoleToken != published.address[login] {
+							t.Errorf("%s gives %s the address %s of architect, want %s", path, agent.SessionID, agent.Legion.RoleToken, published.address[login])
+						}
 						if agent.Legion.ReplacedBy != "" {
 							held += ", then " + agent.Legion.ReplacedBy
 						}

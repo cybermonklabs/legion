@@ -1407,7 +1407,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const paths = getPaths(traffic);
   const issue = `/api/v1/issues/${data.key}`;
   const api = "/api/v1";
-  const referenceReads = `${api}/reference-reads`;
+  const referenceReads = "/api/v2/reference-reads";
   const specArtifact = `${api}/artifacts/${data.specArtifactId}`;
   const specDocument = `/api/v2/artifacts/${data.specArtifactId}`;
   const picture = versionPath({ id: data.pictureId });
@@ -1488,14 +1488,13 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     ) {
       return true;
     }
-    // An owner's unread set, which the issue's own surfaces read, and Done's first read of the
-    // threads the reader dismissed (`dismissedThreadsQuery`).
-    if (sent.pathname === `${api}/me/replies`) {
+    // An owner's unread set, which the issue's own surfaces read.
+    if (sent.pathname === `${api}/me/replies`) return sent.searchParams.get("issue") === data.key;
+    // Done's first read of the threads the reader dismissed (`dismissedThreadsQuery`).
+    if (done && sent.pathname === "/api/v2/me/threads") {
       return (
-        sent.searchParams.get("issue") === data.key ||
-        (done &&
-          sent.searchParams.get("kind") === "reply,agent" &&
-          sent.searchParams.get("state") === "dismissed")
+        sent.searchParams.getAll("kind").join(",") === "reply,agent" &&
+        sent.searchParams.get("state") === "dismissed"
       );
     }
     if (inbox) {
@@ -1512,7 +1511,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     }
     if (done) {
       return (
-        sent.pathname === `${api}/me/answers` ||
+        sent.pathname === "/api/v2/me/answers" ||
         sent.pathname === `${api}/me/agreements` ||
         askReads.has(path) ||
         path === issueRead ||
@@ -1772,7 +1771,7 @@ async function collectInventory(page: Page, data: AskTodaySeed): Promise<Invento
   await measure("Conversation");
 
   await page.goto(DONE);
-  const answers = (await listMyAnswers()).rows ?? [];
+  const answers = (await listMyAnswers()).items ?? [];
   for (const [part, id] of all) {
     const count = answers.filter((answer) => answer.ask_id === id).length;
     if (count === 0) continue;

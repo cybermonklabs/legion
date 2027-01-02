@@ -41,6 +41,40 @@ mb_check_checkout() {
 # bazel starts Bazel's server with the heap that main's CI gives the full CI graph: the 1 GiB heap
 # of the workspace's .bazelrc runs out of memory in the plan's cquery.
 bazel() { command bazel --host_jvm_args=-Xmx4g "$@"; }
+
+mb_remote_execution() {
+	local host dir
+	if [[ ! $MB_REMOTE_EXECUTOR =~ ^grpcs://([A-Za-z0-9.-]+):[0-9]+$ ]]; then
+		echo "merge-bot: the remote executor $MB_REMOTE_EXECUTOR is not grpcs://<host>:<port>" >&2
+		exit 2
+	fi
+	host=${BASH_REMATCH[1]}
+	if [[ -z ${MB_REMOTE_INSTANCE_NAME:-} || -z ${MB_REMOTE_AUDIENCE:-} || -z ${MB_REMOTE_CA:-} || -z ${MB_REMOTE_EXEC_IMAGE:-} ]]; then
+		echo 'merge-bot: remote execution needs its instance name, audience, certificate authority and container image' >&2
+		exit 2
+	fi
+	dir=$(mktemp -d "$RUNNER_TEMP/mb-remote.XXXXXX")
+	printf '%s\n' "$MB_REMOTE_CA" >"$dir/ca.pem"
+	{
+		printf '#!/usr/bin/env bash\nset -euo pipefail\naudience=%q\n' "$MB_REMOTE_AUDIENCE"
+		cat <<'HELPER'
+[[ ${1-} == get ]]
+cat >/dev/null
+token=$(curl -fsS --max-time 10 --noproxy '*' -H 'Metadata-Flavor: Google' --get \
+	--data-urlencode "audience=$audience" --data-urlencode format=full \
+	http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity)
+[[ -n $token ]]
+# printf is a builtin, so the token reaches jq on its input and is on no command line.
+printf '%s' "$token" | jq -cRs '{headers: {Authorization: ["Bearer " + .]}}'
+HELPER
+	} >"$dir/credential-helper"
+	chmod 700 "$dir/credential-helper"
+	bazel_args+=(--config=remote "--remote_executor=$MB_REMOTE_EXECUTOR" "--remote_cache=$MB_REMOTE_EXECUTOR"
+		"--remote_instance_name=$MB_REMOTE_INSTANCE_NAME" "--tls_certificate=$dir/ca.pem"
+		"--credential_helper=$host=$dir/credential-helper"
+		"--remote_default_exec_properties=container-image=$MB_REMOTE_EXEC_IMAGE" --remote_cache_compression)
+}
+
 mb_check_checkout
 read -r -a options <<<"$MB_BAZEL_OPTIONS"
 bazel_args=("${options[@]}")
@@ -58,11 +92,8 @@ else
 	printf '{}\n' >"$out/base-files.json"
 	base_metadata=("--build_metadata=BASE_SHA=$MB_BASE")
 fi
-if [[ -n ${MB_REMOTE_CACHE:-} ]]; then
-	bazel_args+=("--remote_cache=$MB_REMOTE_CACHE" --remote_accept_cached=true --remote_upload_local_results=true)
-	if [[ -n ${MB_CACHE_CREDENTIAL_HELPER:-} ]]; then
-		bazel_args+=("--credential_helper=$MB_CACHE_CREDENTIAL_HELPER")
-	fi
+if [[ -n ${MB_REMOTE_EXECUTOR:-} ]]; then
+	mb_remote_execution
 fi
 bazel query --output=label_kind '//...' >"$out/label-kinds.every"
 bazel query --output=streamed_jsonproto 'attr(tags, "\bmanual\b", //...)' |

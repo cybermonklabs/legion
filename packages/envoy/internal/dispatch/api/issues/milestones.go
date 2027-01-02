@@ -27,12 +27,13 @@ import (
 var milestoneIDForm = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
 const milestoneNameLimit = 200
+const milestoneStatusNoteLimit = 200
 
 const milestonePatchText = " milestones writes a part of the issue and goes alone in the body with actor at most. " +
 	"It is an object keyed by milestone id, with the changed fields or null to remove a milestone. " +
 	"All items are written together, or none is. A new milestone needs a name of at most 200 characters. " +
 	"Order defaults to zero and tasks, issues and waits default to empty lists. Done true records the server time and done false clears it. " +
-	"While Legion holds the plan, only its architect may write name, order, tasks, issues, waits_for, expected_at or done, or remove a milestone. " +
+	"While Legion holds the plan, only its architect may write name, order, tasks, issues, waits_for, expected_at, status or done, or remove a milestone. " +
 	"Each task must be in the plan. Member issue keys are ordered, can name visible issues in any tree, and cannot name the milestone's issue. " +
 	"A task or member issue belongs to at most one milestone of this issue. An unseen or missing issue gets the same refusal. " +
 	"Replacing a member or wait list keeps entries the caller cannot read. waits_for replaces the milestone and visible issue waits, and the visible ask waits when an asks list is supplied. " +
@@ -40,6 +41,9 @@ const milestonePatchText = " milestones writes a part of the issue and goes alon
 	"An ask can belong to any issue the caller can read. A missing or unreadable ask gets the same refusal. An answered or withdrawn ask fulfills its wait and stays in the list. " +
 	"expected_at gives the writer's expected delivery time in RFC 3339 form. The server records who set it, when they set it, and the first expected delivery time. Null clears the estimate. " +
 	"The expected_at year in UTC must be between 0001 and 9999. " +
+	"status can be not_started, under_way or blocked on an open milestone. Blocked requires a nonblank status_note of at most 200 characters. " +
+	"To set a status on a completed milestone, give done false to reopen it in the same write. Done true with a non-null status is refused. " +
+	"Null clears the explicit status and reason so readers can derive status from tasks and member issues. Marking a milestone done also clears them. " +
 	"Whoever may set the issue's due date can set a milestone's due_date (YYYY-MM-DD) or clear it with null. A due date alone cannot create a milestone. " +
 	"The answer holds the issue, the milestone list, and milestones_change, keyed by the ids sent. " +
 	"Each change gives the record as written or removed, created for a write, and any tasks or visible member issues it dropped. " +
@@ -55,6 +59,8 @@ type MilestoneInput struct {
 	Issues     *[]string            `json:"issues,omitempty" nullable:"false"`
 	WaitsFor   *MilestoneWaitsInput `json:"waits_for,omitempty" nullable:"false"`
 	ExpectedAt json.RawMessage      `json:"expected_at,omitempty"`
+	Status     json.RawMessage      `json:"status,omitempty"`
+	StatusNote json.RawMessage      `json:"status_note,omitempty"`
 }
 
 // ValidateJSONBody refuses fields a milestone write does not take.
@@ -121,24 +127,24 @@ func (s *Server) keptMilestonesSeen(ctx context.Context, stored []byte) ([]byte,
 	if err != nil {
 		return nil, err
 	}
-	if !core.ViewerHidesRows(ctx) {
-		return stored, nil
-	}
+	hideRows := core.ViewerHidesRows(ctx)
 	changed := false
-	sees := core.ReferenceSeen(ctx)
-	for _, member := range []string{"milestones", "milestones_change"} {
-		projected, hidden, err := contracts.RedactDispatchActors(members[member], "", sees, func(string) bool { return true })
-		if err != nil {
-			return nil, err
+	if hideRows {
+		sees := core.ReferenceSeen(ctx)
+		for _, member := range []string{"milestones", "milestones_change"} {
+			projected, hidden, err := contracts.RedactDispatchActors(members[member], "", sees, func(string) bool { return true })
+			if err != nil {
+				return nil, err
+			}
+			members[member] = projected
+			changed = changed || hidden
 		}
-		members[member] = projected
-		changed = changed || hidden
 	}
-	linksHidden, err := projectKeptMilestoneLinks(ctx, s.Deps.Store.Pool, members)
+	rowsChanged, err := projectKeptMilestoneRows(ctx, s.Deps.Store.Pool, members, hideRows)
 	if err != nil {
 		return nil, err
 	}
-	if !changed && !linksHidden {
+	if !changed && !rowsChanged {
 		return stored, nil
 	}
 	return contracts.EncodeInStoredOrder(stored, members)
@@ -368,6 +374,7 @@ func (s *Server) commitMilestones(ctx context.Context, issue string, writer core
 		}
 		var answer MilestoneWritten
 		var expectedChange *model.MilestoneExpectedChange
+		var statusChange *model.MilestoneStatusChange
 		if input != nil {
 			created := prior == nil
 			answer.Created = &created
@@ -384,8 +391,15 @@ func (s *Server) commitMilestones(ctx context.Context, issue string, writer core
 			if err != nil {
 				return result, err
 			}
-		} else if remove && record.ExpectedAt != nil {
-			expectedChange = &model.MilestoneExpectedChange{Before: record.ExpectedAt}
+			statusChange, err = input.applyStatus(&record, writer.Actor, now)
+			if err != nil {
+				return result, err
+			}
+		} else if remove {
+			if record.ExpectedAt != nil {
+				expectedChange = &model.MilestoneExpectedChange{Before: record.ExpectedAt}
+			}
+			statusChange = (workflowstore.Milestone{}).StatusChangeFrom(prior)
 		}
 		if !remove {
 			record.WaitsFor.Milestones = waitGraph[id]
@@ -397,7 +411,9 @@ func (s *Server) commitMilestones(ctx context.Context, issue string, writer core
 		}
 		if changed {
 			event, err := s.AppendEvent(ctx, tx, model.MilestoneRecorded.New(model.Event{}, writer.Actor,
-				model.MilestoneRecordedEventPayload{Issue: issue, ID: id, Removed: remove, ExpectedChange: expectedChange}))
+				model.MilestoneRecordedEventPayload{
+					Issue: issue, ID: id, Removed: remove, ExpectedChange: expectedChange, StatusChange: statusChange,
+				}))
 			if err != nil {
 				return result, err
 			}
@@ -477,6 +493,9 @@ func (input *MilestoneInput) planChange() string {
 	if input.ExpectedAt != nil {
 		fields = append(fields, "expected_at")
 	}
+	if input.Status != nil {
+		fields = append(fields, "status")
+	}
 	if input.Done != nil && *input.Done {
 		fields = append(fields, "done")
 	}
@@ -554,6 +573,43 @@ func (input *MilestoneInput) applyExpectedTime(record *workflowstore.Milestone, 
 	return &model.MilestoneExpectedChange{Before: before, After: record.ExpectedAt}, nil
 }
 
+func (input *MilestoneInput) applyStatus(record *workflowstore.Milestone, writer model.Actor, now time.Time) (*model.MilestoneStatusChange, error) {
+	var status, note *string
+	if input.Status != nil {
+		if err := json.Unmarshal(input.Status, &status); err != nil ||
+			(status != nil && *status != "not_started" && *status != "under_way" && *status != "blocked") {
+			return nil, core.Errorf(apicode.MilestoneInput, "status must be not_started, under_way, blocked, or null to clear it")
+		}
+	}
+	done := input.Done != nil && *input.Done
+	if status != nil && record.DoneAt != nil {
+		return nil, core.Errorf(apicode.MilestoneInput, "cannot set status on a done milestone. Give done: false to reopen it in the same write")
+	}
+	if status != nil && *status == "blocked" {
+		if input.StatusNote == nil || json.Unmarshal(input.StatusNote, &note) != nil || note == nil ||
+			strings.TrimSpace(*note) == "" || strings.ContainsRune(*note, 0) || utf8.RuneCountInString(*note) > milestoneStatusNoteLimit {
+			return nil, core.Errorf(apicode.MilestoneInput, "blocked requires a non-blank status_note of at most %d characters", milestoneStatusNoteLimit)
+		}
+	} else if input.StatusNote != nil {
+		return nil, core.Errorf(apicode.MilestoneInput, "status_note is only allowed when setting the milestone to blocked")
+	}
+	if !done && input.Status == nil {
+		return nil, nil
+	}
+	before := *record
+	record.Status, record.StatusNote = status, note
+	change := record.StatusChangeFrom(&before)
+	if change == nil {
+		return nil, nil
+	}
+	if status == nil {
+		record.StatusSetAt, record.StatusSetBy = nil, nil
+	} else {
+		record.StatusSetAt, record.StatusSetBy = &now, &writer
+	}
+	return change, nil
+}
+
 func milestoneMembers(ctx context.Context, records []workflowstore.Milestone, tasks []string, summaries milestoneSummaries) []MilestoneRead {
 	members := make([]MilestoneRead, 0, len(records))
 	for _, record := range records {
@@ -571,6 +627,10 @@ func visibleMilestone(ctx context.Context, held workflowstore.Milestone, tasks [
 	if held.ExpectedSetBy != nil {
 		visible := core.VisibleActor(ctx, "", *held.ExpectedSetBy)
 		held.ExpectedSetBy = &visible
+	}
+	if held.StatusSetBy != nil {
+		visible := core.VisibleActor(ctx, "", *held.StatusSetBy)
+		held.StatusSetBy = &visible
 	}
 	visibleIssues := visibleMilestoneIssues(held.Issues, summaries.issues)
 	visibleWaits := visibleMilestoneIssues(held.WaitsFor.Issues, summaries.issues)

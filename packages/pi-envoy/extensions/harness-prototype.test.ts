@@ -11,9 +11,13 @@ import { type Arrival, createListenerModel } from "@legion/envoy-client/test/lis
 import { envoyPluginInterface } from "@legion/pi-shared/interface";
 import { hasUpdateAnswered, markUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { recordEnvoySession, resolveEnvoySession } from "../src/envoy-session";
+import {
+  recordEnvoySession,
+  resetEnvoySessionsForTests,
+  resolveEnvoySession,
+} from "../src/envoy-session";
 import type { EnvoyModule } from "../test/envoy-module";
-import { useExtensionHarness, useListenerRetryDelay } from "../test/extension-harness";
+import { rowShutdown, useExtensionHarness, useListenerRetryDelay } from "../test/extension-harness";
 import { standInFetch } from "../test/listener-stand-in";
 import {
   act,
@@ -108,6 +112,36 @@ describe("the process seam", () => {
       },
       two: untouched,
       outside: untouched,
+    });
+  });
+
+  test("a session recorded outside every process between the ends of two process scopes stays recorded, with the one resolver it opened, once the row has ended both", () => {
+    const globals = globalThis as unknown as Record<symbol, unknown>;
+    const resolverKey = Symbol.for("legion.pi-envoy.envoy-session.main-thread");
+    let resolver: unknown;
+    useSimProcesses(createListenerModel(), entry, { seed: 14 }).scheduler.uninstall();
+    rowShutdown(() => {
+      recordEnvoySession({
+        previousKey: undefined,
+        sessionFile: "/sessions/outside.jsonl",
+        sessionID: "ses_outside",
+        hostRoster: () => [],
+        owner: {},
+      });
+      resolver = globals[resolverKey];
+    });
+    useSimProcesses(createListenerModel(), entry, { seed: 15 }).scheduler.uninstall();
+    rowShutdown(async () => {
+      try {
+        expect({
+          child: await resolveEnvoySession("/sessions/outside/child.jsonl", "ses_child"),
+          opened: resolver !== undefined,
+          kept: globals[resolverKey] === resolver,
+          routed: Object.getOwnPropertyDescriptor(globalThis, resolverKey)?.get !== undefined,
+        }).toEqual({ child: "ses_outside", opened: true, kept: true, routed: false });
+      } finally {
+        resetEnvoySessionsForTests();
+      }
     });
   });
 

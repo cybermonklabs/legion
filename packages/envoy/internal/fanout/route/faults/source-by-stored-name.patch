@@ -2,11 +2,11 @@ diff --git a/packages/envoy/internal/fanout/route/apply.go b/packages/envoy/inte
 --- a/packages/envoy/internal/fanout/route/apply.go
 +++ b/packages/envoy/internal/fanout/route/apply.go
 @@ -86,7 +86,7 @@
- 		return nil, ForgedPrivateName
- 	}
  	if s.checkSources && m.First != "" && msg.load() == nil {
--		if reason := sourceRefusal(msg.form.Source(), first); reason != "" {
-+		if reason := sourceRefusal(msg.form.Source(), m.Subject); reason != "" {
+ 		source := msg.form.Source()
+ 		envoysOwn := reachesNobody && source == native.CopyPublisherEnvoy
+-		if reason := sourceRefusal(source, first); reason != "" && !envoysOwn {
++		if reason := sourceRefusal(source, m.Subject); reason != "" && !envoysOwn {
  			return nil, reason
  		}
  	}

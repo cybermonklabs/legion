@@ -5,12 +5,14 @@
 # must fail: TestARefusalByTheListStoresNothing/a_stored_path_that_is_about_to_count_as_none
 --- a/packages/envoy/internal/cipher/natscallout/stored_path.go
 +++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
-@@ -35,14 +35,14 @@
+@@ -42,16 +42,16 @@
  }
  
  func onStoredPath(ctx context.Context, deps Deps, valid answerDeadline, decision Decision) (Decision, error) {
 -	if told := pathTold(valid.answer); deps.LetsIn != nil && !slices.Contains(deps.LetsIn, told) {
--		return Decision{}, pathNotHere(valid.answer.Session, told)
+-		if err := storedHere(ctx, deps, valid.answer, told); err != nil {
+-			return Decision{}, err
+-		}
 -	}
  	var admission sessionpath.Admission
  	if deps.Paths != nil {
@@ -19,7 +21,9 @@
  			return Decision{}, err
 +		}
 +		if told := pathTold(valid.answer); deps.LetsIn != nil && !slices.Contains(deps.LetsIn, told) {
-+			return Decision{}, pathNotHere(valid.answer.Session, told)
++			if err := storedHere(ctx, deps, valid.answer, told); err != nil {
++				return Decision{}, err
++			}
  		}
+ 		decision.Path = admission.Path
  		if decision.Grant, err = pathGrant(deps, valid, admission, decision.Account, decision.Grant); err != nil {
- 			return Decision{}, err

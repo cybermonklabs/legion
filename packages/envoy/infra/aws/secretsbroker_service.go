@@ -634,6 +634,7 @@ func (b *brokerBuild) newBackup() error {
 			container(dump, brokerPostgresImage, brokerDumpHead+bundle+brokerDumpTail, append(slices.Clone(signIn),
 				environment("PGDATABASE", brokerDatabaseName), environment("PGSSLMODE", "verify-full"), environment("PGSSLROOTCERT", rdsCABundleFile)),
 				false, token, false),
+			// arch: sends id=broker-storage-postgres-backup in="Other outside services" to="Cloud Storage" via="Amazon S3 API over HTTPS" crosses="Scheduled PostgreSQL dumps of the secrets broker database"
 			container(upload, awsCliImage, brokerUploadScript, []core.Object{
 				environment("AGENT_SECRETS_BACKUP_BUCKET", bucket), environment("AGENT_SECRETS_BACKUP_PREFIX", brokerBackupKeyPrefix),
 				environment("AGENT_SECRETS_BACKUP_METRIC_NAMESPACE", s.backupMetricNamespace), environment("AGENT_SECRETS_ENV", s.environment),

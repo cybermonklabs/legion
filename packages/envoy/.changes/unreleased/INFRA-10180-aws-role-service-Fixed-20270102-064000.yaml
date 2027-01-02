@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The role service on AWS (`aws:RoleService`) starts once its first token is there.
+  Before, it started beside the container that asks for the token, and its first sign-in at the hub was refused.
+time: 2027-01-02T06:40:00Z
+custom:
+  Issue: INFRA-10180
