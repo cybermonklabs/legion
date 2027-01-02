@@ -4,8 +4,8 @@ import { QueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import { agentRow, replyRow } from "../threads/replies-fixture";
 import { answerEntry } from "./done-fixture";
-import { listRowItemQuery } from "./Inbox";
 import { issueAsk } from "./inbox-fixture";
+import { listRowItemQuery } from "./inbox-list-pane";
 
 function inboxRowQuery(row: Parameters<typeof listRowItemQuery>[0]) {
   return listRowItemQuery(row, undefined);

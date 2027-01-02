@@ -1,6 +1,11 @@
 kind: Added
 body: |-
-  A person in a program that joined an agent of the launcher can run a shell command in the agent's directory, which the agent reads of in its next turn.
+  A program that joined an agent of the launcher can do four more things to that agent.
+  It can run a shell command in the agent's directory, which the agent reads of in its next turn.
+  It can change a setting, such as the model, and all who joined see the change. Plan mode is refused.
+  It can ask a side question in a copy of the conversation that can only read and that nobody else sees.
+  It can take a message back: the turn stops, and that message and all after it leave the conversation, for the model too. Files stay as they are.
+  For this the worker image changes one answer of `@agentclientprotocol/claude-agent-acp`, which offers that only to one other client.
 time: 2026-12-31T01:06:06Z
 custom:
     Issue: INFRA-8609

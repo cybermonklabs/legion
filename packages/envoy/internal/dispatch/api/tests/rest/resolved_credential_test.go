@@ -329,6 +329,34 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 	})
 }
 
+// TestACallersGateReadsTheActorThatTheHandlerGets: the gate of a caller's rule reads the body's actor as
+// the handler does. Where Huma reads the request, that is the member of the exact name, and where the
+// decoder does, the last one of the name in any letter case.
+func TestACallersGateReadsTheActorThatTheHandlerGets(t *testing.T) {
+	t.Parallel()
+	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Logger: slog.New(slog.DiscardHandler)}})
+	const body = `{"actor":{"kind":"session","id":"s-other"},"Actor":{"kind":"session","id":"s-path"}}`
+	for _, humaReads := range []bool{true, false} {
+		route := core.ApiRouteForTest{
+			Method: http.MethodPost, Pattern: "/api/v2/agents/{session_id}/walks", HumaReads: humaReads,
+			Caller: core.CallerRuleForTest{Kind: core.CallerNamedSessionForTest},
+		}
+		request := httptest.NewRequest(http.MethodPost, "/api/v2/agents/s-path/walks", nil)
+		request.SetPathValue("session_id", "s-path")
+		request = request.WithContext(context.WithValue(request.Context(), core.AdmittedCallerKeyForTest{}, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{
+			Actor: model.Actor{Kind: "service", ID: "shared-agent"},
+		})))
+		request = requestkit.WithDecodedV2ForTest(request, core.NewV2RequestForTest(core.V2RequestFieldsForTest{BodyRead: true, Raw: []byte(body)}))
+		passed := false
+		response := httptest.NewRecorder()
+		api.ServerGateCallerRuleLateForTest(served, route, func(http.ResponseWriter, *http.Request) { passed = true })(response, request)
+		if passed == humaReads {
+			t.Errorf("read by Huma %t: the gate of the session s-path passed the body %s: %t, answering %d %s, want it to judge the actor that the handler gets",
+				humaReads, body, passed, response.Code, response.Body)
+		}
+	}
+}
+
 // TestAServerWithNoDatabaseRefusesWithoutReading: where a server holds no store, or a store with no
 // pool, the rules that read through Database() answer each refusal that rests on the request alone,
 // refuse with 503 DATABASE_UNAVAILABLE where they must read, and pass what needs no read.

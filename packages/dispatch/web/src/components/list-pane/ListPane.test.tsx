@@ -8,7 +8,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { DispatchQueryClient } from "../../api/query-client";
-import { InboxAskWrites } from "../../features/inbox/Inbox";
+import { InboxAskWrites } from "../../features/inbox/InboxAskWrites";
 import { inboxRowOf } from "../../features/inbox/list-row";
 import {
   handoffTitle,

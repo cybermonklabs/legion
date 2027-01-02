@@ -33,20 +33,37 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 	if err != nil {
 		t.Fatalf("merge the unfoldable log: %v", err)
 	}
-	// Each fixture's history and the reading it must give are built once, by the same oracle code,
-	// before either mode runs: they depend on the fixtures alone. Each mode stores its own copy of the
-	// history, and every store, load and check of a load stays inside the mode.
-	histories := make([]foldedFixture, len(fixtures))
-	for index, fixture := range fixtures {
-		history := documentHistory(t, fixture.update, fixtures[(index+1)%len(fixtures)].update)
-		histories[index] = foldedFixture{name: fixture.Name, history: history, want: readMerged(t, history)}
-	}
 	database := storetest.Open(t)
 	rooms, err := database.Pool.Rooms()
 	if err != nil {
 		t.Fatalf("open the rooms pool: %v", err)
 	}
 	ctx := context.Background()
+	stored := func(t *testing.T, versioned *PgVersioned, rows [][]byte) string {
+		t.Helper()
+		artifactID := createDocument(t, database, "history")
+		updates := make([]BrowserUpdate, len(rows))
+		for index, row := range rows {
+			updates[index] = BrowserUpdate{Update: row, ContentChanged: true}
+		}
+		if _, err := versioned.AppendUpdatesWithCredit(ctx, artifactID, updates); err != nil {
+			t.Fatalf("store the history: %v", err)
+		}
+		return artifactID
+	}
+	// The modes differ only in how a load folds the stored rows, and a load reads them in a read-only
+	// transaction. So each fixture's history is stored once, and both modes read the same rows.
+	storing := NewPgVersioned(database)
+	histories := make([]foldedFixture, len(fixtures))
+	for index, fixture := range fixtures {
+		history := documentHistory(t, fixture.update, fixtures[(index+1)%len(fixtures)].update)
+		handed := cloneHistory(history)
+		artifactID := stored(t, storing, handed)
+		if changed := changedUpdate(handed, history); changed >= 0 {
+			t.Fatalf("%s: storing the history changed update %d of the %d handed in", fixture.Name, changed, len(history))
+		}
+		histories[index] = foldedFixture{name: fixture.Name, artifactID: artifactID, rows: len(history), want: readMerged(t, history)}
+	}
 	for _, mode := range []struct {
 		name  string
 		limit int64
@@ -67,17 +84,14 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 				}
 				held = held[:0]
 			}
-			stored := func(t *testing.T, rows [][]byte) string {
-				t.Helper()
-				artifactID := createDocument(t, database, "history")
-				appendUpdates(t, versioned, artifactID, rows...)
-				return artifactID
-			}
-			load := func(t *testing.T, artifactID string) []byte {
+			load := func(t *testing.T, artifactID string, rows int) []byte {
 				t.Helper()
 				loaded, err := versioned.Load(ctx, artifactID)
 				if err != nil {
 					t.Fatalf("load: %v", err)
+				}
+				if loaded.Version != persistence.Version(rows) {
+					t.Fatalf("the load read version %d, want one for each of the %d stored updates", loaded.Version, rows)
 				}
 				requireFoldHeld(t, "the load")
 				return loaded.Update
@@ -94,32 +108,27 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 
 			t.Run("one row", func(t *testing.T) {
 				row := fixtures[0].update
-				artifactID := stored(t, [][]byte{row})
-				if got := load(t, artifactID); !bytes.Equal(got, row) {
+				artifactID := stored(t, versioned, [][]byte{row})
+				if got := load(t, artifactID, 1); !bytes.Equal(got, row) {
 					t.Fatalf("the load returned %d bytes, want the %d-byte row as stored", len(got), len(row))
 				}
 				requireReadsAs(t, "the cold read", coldRead(t, artifactID), readMerged(t, [][]byte{row}))
 			})
 			t.Run("many rows", func(t *testing.T) {
 				for _, built := range histories {
-					history := cloneHistory(built.history)
-					artifactID := stored(t, history)
-					requireReadsAs(t, built.name+": the load", load(t, artifactID), built.want)
-					requireReadsAs(t, built.name+": the cold read", coldRead(t, artifactID), built.want)
-					if changed := changedUpdate(history, built.history); changed >= 0 {
-						t.Fatalf("%s: storing and loading the history changed update %d of the %d handed in", built.name, changed, len(history))
-					}
+					requireReadsAs(t, built.name+": the load", load(t, built.artifactID, built.rows), built.want)
+					requireReadsAs(t, built.name+": the cold read", coldRead(t, built.artifactID), built.want)
 				}
 			})
 			t.Run("parked items", func(t *testing.T) {
-				artifactID := stored(t, parked)
-				requireParkedArrive(t, "the load", load(t, artifactID), lost, gone)
+				artifactID := stored(t, versioned, parked)
+				requireParkedArrive(t, "the load", load(t, artifactID, len(parked)), lost, gone)
 				requireParkedArrive(t, "the cold read", coldRead(t, artifactID), lost, gone)
 			})
 			t.Run("a log the fold cannot apply", func(t *testing.T) {
 				shrinkPendingItems(t, nil, versioned)
-				artifactID := stored(t, unfoldable)
-				if got := load(t, artifactID); !bytes.Equal(got, unfoldableMerged) {
+				artifactID := stored(t, versioned, unfoldable)
+				if got := load(t, artifactID, len(unfoldable)); !bytes.Equal(got, unfoldableMerged) {
 					t.Fatalf("the load returned %d bytes, want the %d-byte merge of its stored updates", len(got), len(unfoldableMerged))
 				}
 				if _, err := versioned.LoadDocument(ctx, artifactID); !errors.Is(err, ErrDocumentUnloadable) {
@@ -133,9 +142,10 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 
 // foldedFixture is one fixture's stored history and the reading the merged history gives.
 type foldedFixture struct {
-	name    string
-	history [][]byte
-	want    documentReading
+	name       string
+	artifactID string
+	rows       int
+	want       documentReading
 }
 
 func cloneHistory(history [][]byte) [][]byte {

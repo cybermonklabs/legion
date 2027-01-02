@@ -441,7 +441,8 @@ An index that is built while it has the option keeps every part of its build as 
 
 Each process reads every few seconds how many segments each index has. With `DISPATCH_SEARCH_INDEX_JOINS=steps` it steps on an index only where one of its levels has eight or more: a search waits while a step publishes its join, and a join of fewer segments is not worth that wait.
 Segments of more than 512 MB are then not joined with each other: each makes a search up to about 1.5 ms slower, and a build of the index anew makes one segment of them (without the option).
-The step after a join first gives the old pages back, and searches and saves of that index wait for each 16 MB of them. With `steps`, where the join made a segment of more than 64 MB, it therefore runs in many short steps of a second each, and of five seconds for one in 32, or for one in eight where the joined segments had at most 64 MB each (`searchIndexCompaction.step`). Until they have ended, a step is taken only where eight of the smallest segments stand, because a short step cannot end a larger join.
+The step after a join first gives the old pages back, and searches and saves of that index wait for each 16 MB of them. With `steps`, where the join made a segment of more than 64 MB, it therefore runs in many short steps of a second each, and of five seconds for every eighth of the first 32 and for every 32nd after them (`searchIndexCompaction.step`). Until they have ended, a step is taken only where eight of the smallest segments stand, because a short step cannot end a larger join.
+A process takes no step where another one has joined segments since it counted them: it would not know of the old pages of that join, and would give them back at once. It counts again at its next poll.
 After pg_textsearch has said that an index has none to join, the process asks it again only once those counts have changed or ten minutes have passed, because on a large index the answer is slow.
 
 One step runs at a time over all the indexes and all the processes, under the lease `search-index-compaction`, which each step takes for its own transaction.
@@ -677,6 +678,7 @@ It gives `AcquireJudged` and `ReadSnapshot` of the system pool to the server's o
 It sends each statement in one batch with its viewer, so it opens in `pgx`'s default query mode alone.
 A statement whose arguments name an execution mode or a result format costs two more round trips there, because pgx puts neither in a batch.
 A transaction sends its viewer in the message of its begin, behind the settings of `BeginSet`, which may set none of the transaction's modes there.
+The viewer's statement takes the snapshot of a repeatable-read transaction, so a lock that the transaction reads under goes in front of it: `Pool.BeginLocked` has the tables' owner take the lock there, under an owner rule that the route declares.
 A repeatable-read transaction resolves its viewer inside its own snapshot (`WithTransactionViewerSource`), because grants read before it could admit a reader who had lost the access by then; so `ReadSnapshot` sends its first batch there in a round trip of its own.
 Without that source it opens only under a fixed viewer (`WithViewer`).
 
@@ -1021,7 +1023,7 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
    - Every server runs a release that notes which projects a run of the command bar read, and keeps back a run without that note.
      An older server gives its author such a run for 7 days, also after they lost a project that it read.
 
-   - Every message server (the listener) runs a release that asks Dispatch's stored privacy answer whether anything is hidden.
+   - Every message server (the listener) runs a release that judges each copy by its field `protected_projects`, the entry that starts with `login:` included.
      An older one knows only the list of private projects, which says nothing of a limited person or of a project that is being made private.
 
    - Every server runs a release that asks `dispatch_session_recorded` whether an agent ever used Dispatch, and no image rollback goes back past it.
@@ -1068,6 +1070,7 @@ The retirement's session carries `dispatch-index-build`, so a migration that nee
 Retirement takes a marked build's index out of the set that can be owed (`Store.OwableIndexes`, [Background index builds](background-index-builds.md)), and so does a newest baseline that covers its migration.
 `store.RetiredIndexes` lists, beside `embeddings_cosine`, four indexes of marked builds that migrations of the newest baseline drop: `issues_in_flight`, `delivery_run_jobs_failed`, `embeddings_window_embedded` and `embeddings_window_unembedded`.
 So the background job builds none of them again.
+It also names the index of each marked build whose table a later migration drops (`indexesOfDroppedTables`): of such an index only its row in `index_build_declarations` is left, which `store.RetireIndexes` deletes.
 It lists four indexes of the older search upkeep too, which no landed migration drops: `embeddings_pending`, `embeddings_window_unembedded_since` (built by `20261124011835`), `embeddings_window_embedded_since` (`20261124011836`) and `embeddings_dead_model` (`20261204071105`).
 `store.RetireIndexes` leaves these four in place, because the coverage report reads two of them until the database has switched; `store.RetireSearchUpkeep` drops them ([Removing the older search upkeep](#removing-the-older-search-upkeep)).
 It also lists the narrow Inbox indexes `user_threads_unread` and `user_threads_dismissed`, which no marked build makes: each names its covering replacement, and the retirement drops it only once that replacement matches its definition and is valid, ready and live ([Retire the narrow Inbox indexes](#retire-the-narrow-inbox-indexes)).
@@ -1605,28 +1608,28 @@ A step of the search index compaction gets such an id only as it publishes its j
 A claim waits for a session of the other login under such a name as for any other session of that login.
 Give such a name to no session that writes vectors.
 
-To run the first fill:
+### The fill of `meaning_vectors`
 
-1. Read `select done, paused, pause_before, requires_backup, backup_ref, kind, id from meaning_vectors_fill;`.
-   Migration `20270101053000` pauses each fill that is not done.
-   A pause with `kind` at `comment_block` and `id` and `pause_before` empty is the planned stop of step 5; any other is the migration's or somebody's.
+The fill copies each vector that stood in `embeddings` before `meaning_vectors` did; a vector written since has its copy from the write.
+It needs no command: a `worker` process begins it once the migrations have run, goes on from the last batch after a restart, and builds the graphs of each public project once the fill is done.
+Until it is done, a search by meaning of the present walks the indexes of `embeddings`, whatever `DISPATCH_MEANING_VECTOR_ARMS` says.
+A fill that is done stays done, and a database without vectors has nothing to copy.
 
-2. Take a backup after the deployment, and note its identifier and time.
+The fill and the graphs take about 5 KB of disk for each vector, and the write-ahead log grows with the copies.
+So before the first start of a release with this table on a database that holds many vectors, read `select count(*) from embeddings where embedding is not null;` and have that much free.
+A batch holds 200 vectors, and after each one the worker waits three times as long as the batch took, and longer where the batches would write more than 2 MiB of log a second (`DISPATCH_MEANING_FILL_DUTY`, `DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND`).
 
-3. Record the backup and start the fill in one statement: `update meaning_vectors_fill set backup_ref = '<backup identifier and time>', paused = false;`.
-   The table refuses an unpause when it requires a backup and no backup is recorded.
+To watch it, read `select done, paused, kind, id, progress_at from meaning_vectors_fill;` and the `worker` processes' log lines that hold `meaning vector fill`.
+To stop the fill and the graph builds, for instance while storage is short, run `update meaning_vectors_fill set paused = true;`, and `paused = false` to go on.
+A sent concurrent index build runs on, and can still fail.
+A pause does not stop the partition and owner-repair passes.
+Two more columns can hold the fill back, and once the migrations have run nothing sets them: where `pause_before` names a kind, the fill pauses itself once before that kind and empties the column, and while `requires_backup` is true and `backup_ref` is empty, the table refuses `paused = false`.
 
-4. Watch the `worker` processes' log lines that hold `meaning vector fill`, replication lag and free storage.
-   To pause the paced fill and the graph builds, run `update meaning_vectors_fill set paused = true;`.
-   A sent concurrent index build runs on, and can still fail.
-   Set `paused = false` to resume.
-   A pause does not stop the partition and owner-repair passes.
+The fill takes the kinds in the order of `meaning_vectors_fill_order()`.
+A kind counts as copied from the batch that leaves it (`meaning_vectors_kind_filled`), and every later save writes its own copy.
+A copy can still be missing while a project's table stands apart or its owner waits for a repair, so a read of `item_vector` must take the vector of a text without a copy from `embeddings`.
 
-5. The fill takes the kinds in the order of `meaning_vectors_fill_order()`: the parts of asks, the issues and the messages first.
-   Before the kind that `pause_before` names, which the migration set to `comment_block`, it pauses itself once and empties that column.
-   From there the fill has passed every vector of the three kinds (`meaning_vectors_kind_filled`), and every later save writes its own copy.
-   A copy can still be missing while a project's table stands apart or its owner waits for a repair, so a read of `item_vector` must take the vector of a text without a copy from `embeddings`.
-   To copy the comments and the documents, and then to build the graphs, run `update meaning_vectors_fill set paused = false;`.
+### A copy written beside its source
 
 Once a partition's graphs exist, a vector copied by a write of its source also inserts into its kind's graph inside that statement, holding the source row's locks until commit.
 The queue uses `embedqueue.commitChunkRows` because a 96-row statement took 26.5 s on the loaded random-vector fixture, whose graph was built at `m = 48`, versus 0.85 s for three rows, and without a graph the whole batch in such chunks took only 0.18 s longer than one statement; the production-count prototype measured about 59 ms per vector.
@@ -1777,7 +1780,7 @@ It counts a column of each table it joins (`rowsCounted`), so that PostgreSQL dr
 
 A search reads each large slice in a statement of its own, because one statement over every partition would have one plan, which the planner can turn into a sort of every row.
 Keep `force_custom_plan` on these statements and name their projects as values: a generic plan locks every partition, so a rebuild of a graph that the search does not walk would wait for it.
-PostgreSQL prunes no partition by a value it takes from a row, nor by an `or` of two `= any` tests, so the candidate statement and the own-window probe (`meaningVectorArmFinds`) name the projects in one array beside the join's own project test, which looks redundant and is not.
+PostgreSQL prunes no partition by a value it takes from a row, nor by an `or` of two `= any` tests, so the candidate statement names the projects in one array beside the join's own project test, which looks redundant and is not.
 Near-duplicate vectors can end a walk before its limit whatever its settings, so a short walk does not show that a slice holds no more rows.
 Test whether a rebuild swapped the graph both in the walk's statement and after it: a test in an earlier statement can still see the old graph once after a swap, and only the later one sees a swap that came once the walk was planned.
 Keep the `+ 0` on the distance in the exact read of `embeddings` at a past time, because the planner can answer an order by the bare distance from the kind's graph, which is an approximate walk.

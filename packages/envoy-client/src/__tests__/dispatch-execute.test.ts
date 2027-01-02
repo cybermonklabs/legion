@@ -8111,7 +8111,7 @@ describe("executeDispatchTool", () => {
 
   test("dispatch_request_approval reads a 2xx without its approval as a landing", async () => {
     const { approval: _approval, ...answer } = routeAnswer(
-      "POST /api/v1/artifacts/{id}/approval-requests",
+      "POST /api/v2/artifacts/{id}/approval-requests",
       { ask: null, artifact_id: "artifact-42", version: 3 },
       201
     ) as Record<string, unknown>;
@@ -8137,7 +8137,7 @@ describe("executeDispatchTool", () => {
       if (target.pathname === "/api/v2/artifacts/artifact-42") {
         return response({ blocks: [{ id: "p-1", type: "paragraph", from: 0, to: 12 }] });
       }
-      if (target.pathname === "/api/v1/artifacts/artifact-42/approval-requests") {
+      if (target.pathname === "/api/v2/artifacts/artifact-42/approval-requests") {
         return answering(answer)(url, init);
       }
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -12406,12 +12406,12 @@ describe("executeDispatchTool", () => {
       if (target.pathname === "/api/v2/artifacts/artifact-42") {
         return response({ blocks: [{ id: "p-1", type: "paragraph", from: 0, to: 12 }] });
       }
-      if (target.pathname === "/api/v1/artifacts/artifact-42/approval-requests") {
+      if (target.pathname === "/api/v2/artifacts/artifact-42/approval-requests") {
         const body = JSON.parse(String(init?.body)) as { summary: string };
         posts.push({ path: target.pathname, body });
         return response(
           routeAnswer(
-            "POST /api/v1/artifacts/{id}/approval-requests",
+            "POST /api/v2/artifacts/{id}/approval-requests",
             {
               ask: {
                 id: "ask-9",
@@ -12488,10 +12488,10 @@ describe("executeDispatchTool", () => {
         if (target.pathname === "/api/v2/artifacts/artifact-42") {
           return response({ blocks: [{ id: "p-1", type: "paragraph", from: 0, to: 12 }] });
         }
-        if (target.pathname === "/api/v1/artifacts/artifact-42/approval-requests") {
+        if (target.pathname === "/api/v2/artifacts/artifact-42/approval-requests") {
           return response(
             routeAnswer(
-              "POST /api/v1/artifacts/{id}/approval-requests",
+              "POST /api/v2/artifacts/{id}/approval-requests",
               {
                 ask: {
                   id: "ask-9",
@@ -12583,10 +12583,10 @@ describe("executeDispatchTool", () => {
       if (target.pathname === "/api/v2/artifacts/artifact-42") {
         return response({ blocks: [] });
       }
-      if (target.pathname === "/api/v1/artifacts/artifact-42/approval-requests") {
+      if (target.pathname === "/api/v2/artifacts/artifact-42/approval-requests") {
         return response(
           routeAnswer(
-            "POST /api/v1/artifacts/{id}/approval-requests",
+            "POST /api/v2/artifacts/{id}/approval-requests",
             {
               ask: {
                 id: "ask-8",
@@ -12646,7 +12646,7 @@ describe("executeDispatchTool", () => {
           open_asks: [],
         });
       }
-      if (target.pathname === "/api/v1/artifacts/artifact-42/approval-requests") {
+      if (target.pathname === "/api/v2/artifacts/artifact-42/approval-requests") {
         return response({
           ask: null,
           artifact_id: "artifact-42",
@@ -12739,11 +12739,11 @@ describe("executeDispatchTool", () => {
           });
         }
         if (target.pathname === "/api/v1/issues/DSP-42/asks") return response(asks);
-        if (target.pathname === "/api/v1/artifacts/artifact-42/approval-requests") {
+        if (target.pathname === "/api/v2/artifacts/artifact-42/approval-requests") {
           posts.push(target.pathname);
           return response(
             routeAnswer(
-              "POST /api/v1/artifacts/{id}/approval-requests",
+              "POST /api/v2/artifacts/{id}/approval-requests",
               {
                 ask: {
                   id: "ask-9",
@@ -12843,7 +12843,7 @@ describe("executeDispatchTool", () => {
       );
 
       expect((await outcome).text).toStartWith("Approval requested for spec.md");
-      expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
     });
 
     test("refuses over an open ask the latest version records answered, where the live text answers asks", async () => {
@@ -12903,7 +12903,7 @@ describe("executeDispatchTool", () => {
         ]
       );
       expect((await answered.outcome).text).toStartWith("Approval requested for spec.md");
-      expect(answered.posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(answered.posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
     });
 
     test("a copy stored open whose source is answered sends the request, where the live text answers asks", async () => {
@@ -12926,7 +12926,7 @@ describe("executeDispatchTool", () => {
         ]
       );
       expect((await outcome).text).toStartWith("Approval requested for spec.md");
-      expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
     });
 
     // If this test fails because it is brittle, delete it.
@@ -12944,7 +12944,7 @@ describe("executeDispatchTool", () => {
       };
       const copyLine = (state?: string) =>
         `:::ask{#b-1 urgency="med" multiple="false"${state === undefined ? "" : ` state="${state}"`} copied_from="${source.copied_from}" copied_from_document="${source.copied_from_document}"}\nQuestion of b-1?\n:::`;
-      const sent = ["/api/v1/artifacts/artifact-42/approval-requests"];
+      const sent = ["/api/v2/artifacts/artifact-42/approval-requests"];
       const readsAsks = (run: { readonly textReads: readonly (string | null)[] }) => {
         if (run.textReads.some((header) => header !== "1")) {
           throw new Error(
@@ -13201,7 +13201,7 @@ describe("executeDispatchTool", () => {
             version: 2,
           });
         }
-        if (target.pathname === "/api/v1/artifacts/artifact-notes/approval-requests") {
+        if (target.pathname === "/api/v2/artifacts/artifact-notes/approval-requests") {
           posts.push(target.pathname);
           return response({}, 201);
         }
@@ -13287,7 +13287,7 @@ describe("executeDispatchTool", () => {
       );
 
       expect((await outcome).text).toStartWith("Approval requested for spec.md");
-      expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
     });
 
     test("requests approval once the named version holds every block answered or resolved", async () => {
@@ -13298,7 +13298,7 @@ describe("executeDispatchTool", () => {
       );
 
       expect((await outcome).text).toStartWith("Approval requested for spec.md");
-      expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
     });
 
     const quotedOpening = (written: string, block: string, state: string) =>
@@ -13330,7 +13330,7 @@ describe("executeDispatchTool", () => {
       );
 
       expect((await outcome).text).toStartWith("Approval requested for spec.md");
-      expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
     });
 
     test("a copy whose source was answered after it settled refuses nothing once settlement has shown the answer", async () => {
@@ -13344,7 +13344,7 @@ describe("executeDispatchTool", () => {
 
       expect((await outcome).text).toStartWith("Approval requested for spec.md");
       expect(requests.filter((path) => path.startsWith("/api/v1/asks/"))).toEqual([]);
-      expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
     });
 
     const liveText = "/api/v1/artifacts/artifact-42/text";
@@ -13359,7 +13359,7 @@ describe("executeDispatchTool", () => {
       );
 
       expect((await outcome).text).toStartWith("Approval requested for spec.md");
-      expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
       expect(requests).not.toContain(liveText);
     });
 
@@ -13395,7 +13395,7 @@ describe("executeDispatchTool", () => {
 
       expect((await outcome).text).toStartWith("Approval requested for spec.md");
       expect(requests.filter((path) => path === liveText)).toHaveLength(1);
-      expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
     });
 
     // If this test fails because it is brittle, delete it.
@@ -13441,7 +13441,7 @@ describe("executeDispatchTool", () => {
 
       expect((await outcome).text).toStartWith("Approval requested for spec.md");
       expect(requests.filter((path) => path === liveText)).toHaveLength(1);
-      expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
     });
 
     // If this test fails because it is brittle, delete it.
@@ -13482,7 +13482,7 @@ describe("executeDispatchTool", () => {
       );
 
       expect((await outcome).text).toStartWith("Approval requested for spec.md");
-      expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
     });
 
     // If this test fails because it is brittle, delete it.
@@ -22919,15 +22919,17 @@ describe("executeDispatchTool", () => {
       }
     );
 
-    test("a rest page of an issue that does not exist is the server's refusal, with no command to repeat", async () => {
-      await expect(
-        readIssue(
-          { [pagePath]: response({ code: "ISSUE_NOT_FOUND", error: "issue not found" }, 404) },
-          [],
-          { references: "in" }
-        )
-      ).rejects.toMatchObject({ code: "ISSUE_NOT_FOUND", message: "issue not found" });
-    });
+    test.each([
+      ["ISSUE_NOT_FOUND", 404, "issue not found"],
+      ["UNAUTHORIZED", 401, "the token is revoked"],
+    ] as const)(
+      "a rest page refused %s is the server's refusal, with no command to repeat",
+      async (code, status, error) => {
+        await expect(
+          readIssue({ [pagePath]: response({ code, error }, status) }, [], { references: "in" })
+        ).rejects.toMatchObject({ code, message: error });
+      }
+    );
 
     test("a refused rest page prints the exact refusal and retry command", async () => {
       const { result, requests } = await readIssue(

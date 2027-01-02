@@ -1,5 +1,6 @@
 import type {
   Artifact,
+  ArtifactVersionBlob,
   ArtifactVersionContent,
   AskThread,
   AskThreadPage,
@@ -91,7 +92,11 @@ const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
       case "asks":
         return markedAskRows(answer, post);
       default:
-        return renamedVersionRead(answer as ArtifactVersionContent, post, queryKey);
+        return renamedVersionRead(
+          answer as ArtifactVersionContent | ArtifactVersionBlob,
+          post,
+          queryKey
+        );
     }
   }),
   "artifact-ref": ofKind("comment", (answer, post) => withRenamedVersion(answer as Artifact, post)),

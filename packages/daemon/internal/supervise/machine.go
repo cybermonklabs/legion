@@ -424,6 +424,7 @@ type Deps struct {
 	Secrets                 Enroller
 	Registrar               Registrar
 	Registered              func(ctx context.Context, c Claim)
+	TaskWorkerKeyReady      func(claim.Token)
 	RoleCommits             plan.RoleCommits
 	DeliveryWaits           func(c Claim, reviews bool, source string) error
 	DeliveryHoldEnds        func(c Claim, source string)
@@ -1228,7 +1229,8 @@ func (m *Machine) AdoptTaskProcess(ctx context.Context, generation uint64, loc r
 	m.claim.Locator, m.claim.State = &loc, StateLaunching
 	m.claim.BootRelaunchOwed = false
 	if TaskProcessAdoption(ctx) != nil {
-		if err := m.putClaim(ctx); err != nil {
+		method := m.claimWriteMethod()
+		if err := m.writeFailed(method, m.putClaim(ctx)); err != nil {
 			m.claim = before
 			return err
 		}
@@ -2037,6 +2039,19 @@ func (m *Machine) Published() Claim {
 	return m.view.Load().Claim
 }
 
+// TaskWorkerKey returns proof only for the exact live process and conversation the caller read.
+func (m *Machine) TaskWorkerKey(seen Claim) string {
+	v := m.view.Load()
+	c := v.Claim
+	if m.evicted.Load() || v.Stopping || c.ProcessGone || !c.ProcessEndedAt().IsZero() ||
+		c.Token != seen.Token || c.Session != seen.Session || c.Generation != seen.Generation ||
+		c.Locator == nil || seen.Locator == nil || c.Locator.Incarnation != seen.Locator.Incarnation ||
+		!v.workerKeyExpires.After(m.deps.Clock.Now()) {
+		return ""
+	}
+	return v.workerKey
+}
+
 func (m *Machine) SignOffLaunchOwed() bool {
 	p := m.view.Load()
 	c := p.Claim
@@ -2134,6 +2149,9 @@ func (m *Machine) publish() {
 		view.registration, view.watching = RegistrationWatch{Claim: m.claim.Token, Incarnation: m.claim.Locator.Incarnation,
 			Deadline: a.due, LaunchFailureLimit: m.deps.Limits.LaunchFailures}, true
 	}
+	if r := m.claimedPodRegistration(); r != nil {
+		view.workerKey, view.workerKeyExpires = r.thumbprint, r.expires
+	}
 	m.view.Store(view)
 }
 
@@ -2145,6 +2163,9 @@ func (m *Machine) pacedWake() *wake {
 }
 
 type publishedView struct {
+	workerKey        string
+	workerKeyExpires time.Time
+
 	ClaimView
 	place        *wakepace.Place
 	until        time.Time
@@ -2187,13 +2208,23 @@ func (m *Machine) unlock() {
 	m.endPodPark()
 	m.endPodLoad()
 	m.endLoggedWake()
+	var tellKeyReady func(claim.Token)
+	token := m.claim.Token
 	if m.rereadOwed == "" {
 		m.publish()
+		if r := m.claimedPodRegistration(); r != nil && r.wakeTask &&
+			(m.claim.State == StateReady || m.claim.State == StateIdle) && m.TaskWorkerKey(m.claim) != "" {
+			r.wakeTask = false
+			tellKeyReady = m.deps.TaskWorkerKeyReady
+		}
 	}
 	m.decide(nil)
 	m.section = ""
 	callback := m.quiescentLocked()
 	m.unlockAndWakePodRound()
+	if tellKeyReady != nil {
+		tellKeyReady(token)
+	}
 	if callback != nil {
 		callback(m)
 	}
@@ -3293,6 +3324,7 @@ func (m *Machine) wantPodRound() {
 
 func (m *Machine) rowWritten(state ClaimState) {
 	m.rowState = state
+	m.confirmPodRegistration()
 	if m.podRoundWakeOwed {
 		m.podRoundWakeOwed = false
 		m.podRoundWakeDue = true

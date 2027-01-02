@@ -1,7 +1,7 @@
 import { stuckSide, uncoveredSpan } from "@legion/design/ui";
 import { type RefObject, useLayoutEffect, useRef } from "react";
 
-import { moveTheBox, whereTheReaderIs } from "../features/doc/readers-place";
+import { moveTheBox, placeInView, whereTheReaderIs } from "../features/doc/readers-place";
 import { firstFocusableIn } from "./focus-place";
 
 const EDGE = 8;
@@ -45,6 +45,10 @@ export function moveAnchor(anchor: HTMLElement, by: number): void {
     }
     if (position === "fixed" || position === "sticky") return;
   }
+}
+
+export function bringAnchorIntoSight(anchor: HTMLElement | null): void {
+  if (anchor !== null) placeInView(anchor, { block: "nearest" });
 }
 
 export function useRoomToOpen(

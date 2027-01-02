@@ -2259,7 +2259,7 @@ test("beside the list h on the card head's issue link or its closed More puts th
     });
 
     await user.click(more);
-    const page = within(head).getByRole("menuitem", { name: "Open page" });
+    const page = screen.getByRole("menuitem", { name: "Open page" });
     act(() => page.focus());
     await user.keyboard("h");
     expect(page).toHaveFocus();

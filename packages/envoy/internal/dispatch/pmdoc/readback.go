@@ -43,7 +43,7 @@ func (r WrittenReadBack) AsStored(stored *RenderedDocument) (WrittenReadBack, Te
 	if written == nil || written.Markdown == stored.Markdown {
 		return r, r.reading
 	}
-	return r, written.ReadChanges(stored.Tree, stored.Markdown, stored.Layout, written.RunsTo(stored.Tree), nil)
+	return r, written.ReadChanges(stored, written.RunsTo(stored.Tree), nil)
 }
 
 // Rendering is the rendering that r read back. It is nil in what AsStored answers.

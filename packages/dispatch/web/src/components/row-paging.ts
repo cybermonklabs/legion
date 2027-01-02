@@ -7,13 +7,13 @@ import {
   type QueryKey,
 } from "@tanstack/react-query";
 
-import { continuingRead, pageFailure } from "../api/continued-read";
+import { continuingRead, type PageFailure, pageFailure } from "../api/continued-read";
 import { lastReadContext } from "../api/query-client";
 import { promote } from "../api/read-purpose";
 
 export type PagingQuery = "idle" | "fetching" | "paused";
 
-export type PagingOutcome = "landed" | "failed" | "refused" | "skipped";
+export type PagingOutcome = "landed" | PageFailure | "skipped";
 
 export interface PagingState {
   readonly of: string | undefined;
@@ -26,7 +26,7 @@ export interface PagingState {
   readonly inFlight: string | undefined;
   readonly inFlightId: number | undefined;
   readonly inFlightByPress: boolean;
-  readonly refused: false | "failed" | "refused";
+  readonly refused: false | PageFailure;
   readonly pressed: string | undefined;
   readonly waiting: boolean;
 }
@@ -173,7 +173,7 @@ export function pagingStep(state: PagingState, event: PagingEvent): PagingStep {
   };
 }
 
-export type PagingShown = "more" | "loading" | "failed" | "refused" | "end";
+export type PagingShown = "more" | "loading" | PageFailure | "end";
 
 export function pagingShown(state: PagingState): PagingShown {
   if (state.inFlight !== undefined) return "loading";

@@ -305,7 +305,7 @@ test("a search says that nothing matches once the read of the agents' names has 
   const answer = Promise.withResolvers<void>();
   answerDoneReads({ issues: [doneIssue(1, { created_by: agentOf(1) })] });
   answerRequests(
-    http.get("/api/v1/agents/states", async () => {
+    http.get("/api/v2/agents/states", async () => {
       await answer.promise;
       return Response.json({ code: "INVALID_QUERY", error: "no names" }, { status: 400 });
     })
