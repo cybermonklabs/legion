@@ -58,7 +58,8 @@ function goodAnswer({ repo, ref, auth }) {
   return answered(repo, ref, commit);
 }
 
-// A loopback service: /healthz, /v1/status (recording each call's Authorization header) and /v1/query by answer().
+// A loopback service: /healthz, /v1/status (recording each call's Authorization header; repository details only for
+// the pod's token, in the service's shape) and /v1/query by answer().
 async function fakeService(answer) {
   const statusAuth = [];
   const server = http.createServer((req, res) => {
@@ -79,9 +80,33 @@ async function fakeService(answer) {
         return send(200, {
           ...base,
           repositories: [
-            { repo: LEGION, commits: [HEADS.legion], defaultBranchCommit: HEADS.legion },
+            {
+              repo: LEGION,
+              repositoryId: 1146927990,
+              commits: [HEADS.legion],
+              defaultBranchCommit: HEADS.legion,
+            },
+            {
+              repo: AI,
+              repositoryId: 1418087578,
+              commits: [HEADS.ai],
+              defaultBranchCommit: HEADS.ai,
+            },
           ],
-          preparing: [],
+          preparing: [
+            {
+              repositoryId: 1146927990,
+              commit: HEADS.pr,
+              state: "job",
+              since: "2027-01-02T00:00:00.000Z",
+            },
+            {
+              repositoryId: 1418087578,
+              commit: HEADS.other,
+              state: "job",
+              since: "2027-01-02T00:00:00.000Z",
+            },
+          ],
         });
       }
       if (req.url === "/v1/query" && req.method === "POST") {
@@ -191,6 +216,27 @@ describe("issue-pod-check.sh, whole, against a loopback fake service", {
     assert.ok(
       r.verdict.arms.every((a) => a.verdict === "PASS"),
       show(r)
+    );
+  });
+
+  // H01: the service shows repository details on GET /v1/status only to a token that may clone the repository.
+  test("GET /v1/status carries the pod's own token, which no output holds, and the status rows show legion's part", async () => {
+    const r = await check(goodAnswer);
+    assert.equal(r.status, 0, show(r));
+    assert.ok(r.statusAuth.length >= 2, show(r));
+    assert.deepEqual(
+      [...new Set(r.statusAuth)],
+      [`Bearer ${TOKEN}`],
+      "a /v1/status request went without the pod's own token"
+    );
+    const output = `${r.stdout}\n${r.stderr}`;
+    assert.ok(!output.includes(TOKEN.slice(4)), "the output holds the token");
+    const status = r.rows.filter((row) => row.check === "status" && !row.error).at(-1);
+    assert.deepEqual(status?.legionReady, [HEADS.legion], show(r));
+    assert.deepEqual(
+      status?.legionPreparing,
+      [HEADS.pr],
+      "legion's preparing commit is not shown, or another's is"
     );
   });
 

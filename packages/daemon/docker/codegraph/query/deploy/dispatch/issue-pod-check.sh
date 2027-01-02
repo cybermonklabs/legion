@@ -5,7 +5,9 @@
 #   - c-r35: cybermonklabs/legion at the default branch, at branch infra-6812/hs-test-branch and at PR 22443;
 #   - c-r18-hosted: theorem-labs/agent-infra with this pod's own GitHub credential, then with no credential.
 # It prints JSON lines. It prints no token, and of agent-infra only HTTP status, state, commits, exit status, and
-# SHA-256 digests and byte counts (never a path, symbol or source; its query is a public legion term).
+# SHA-256 digests and byte counts (never a path, symbol or source; its query is a public legion term). It reads
+# GET /v1/status with this pod's own token (git credential fill), as the service shows a repository only to a token
+# that may clone it.
 # Its last line is the verdict, {"check":"verdict","verdict":...} with each arm's verdict and reason: PASS (exit 0) only
 # when every arm passed; FAIL (exit 1) when a call got an HTTP status its arm does not allow (a 200 with no credential,
 # a 403 with this pod's own) or an answer of another commit than the exact ref's head; else INCONCLUSIVE (exit 3) when
@@ -136,7 +138,7 @@ JS
 
 cat > "$work/harness.ts" <<'TS'
 import { createHash } from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { unlinkSync } from 'node:fs';
 import { join } from 'node:path';
@@ -202,16 +204,31 @@ async function call(label: string, repo: string, ref: string, args: Record<strin
   return row;
 }
 
+// The pod's own GitHub token, read as the tool reads it (git credential fill), for GET /v1/status: the service shows a
+// repository there only to a token that may clone it. Read once, before the no-credential arm; kept in memory alone.
+function ownToken(): string | undefined {
+  try {
+    const out = execFileSync('git', ['credential', 'fill'], {
+      input: `protocol=https\nhost=github.com\npath=${LEGION}.git\n\n`, encoding: 'utf8', timeout: 10000,
+      stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' },
+    });
+    return /^password=(.+)$/m.exec(out)?.[1];
+  } catch { return undefined; }
+}
+const statusToken = ownToken();
+
 // The service's code, as /v1/status gives it (any field named code*, or a top-level 40-hex string), and the legion
-// part of the status; printed only when it changes. Each call row carries the code seen just before it.
+// part of the status (shown only with the pod's token: bearer says whether it was sent); printed only when it
+// changes. Each call row carries the code seen just before it.
 let serviceCode: any = null, lastStatus = '';
 async function status() {
   try {
-    const d: any = await (await rawFetch(`${url}/v1/status`, { signal: AbortSignal.timeout(10000) })).json();
+    const headers: Record<string, string> = statusToken ? { authorization: `Bearer ${statusToken}` } : {};
+    const d: any = await (await rawFetch(`${url}/v1/status`, { headers, signal: AbortSignal.timeout(10000) })).json();
     serviceCode = Object.fromEntries(Object.entries(d).filter(([k, v]) => /^code/i.test(k) || (typeof v === 'string' && /^[0-9a-f]{40}$/.test(v))));
     const mine = (d.repositories ?? []).find((r: any) => r.repo === `github.com/${LEGION}`);
-    const prep = (d.preparing ?? []).filter((p: any) => String(p.repo ?? '').endsWith(LEGION)).map((p: any) => p.commit ?? null);
-    const snap = JSON.stringify({ serviceCode, statusKeys: Object.keys(d), legionReady: mine?.commits ?? null, legionDefaultBranchCommit: mine?.defaultBranchCommit ?? null, legionPreparing: prep });
+    const prep = (d.preparing ?? []).filter((p: any) => mine && p.repositoryId === mine.repositoryId).map((p: any) => p.commit ?? null);
+    const snap = JSON.stringify({ serviceCode, bearer: !!statusToken, statusKeys: Object.keys(d), legionReady: mine?.commits ?? null, legionDefaultBranchCommit: mine?.defaultBranchCommit ?? null, legionPreparing: prep });
     if (snap !== lastStatus) { lastStatus = snap; emit({ check: 'status', at: now(), ...JSON.parse(snap) }); }
   } catch (e) { serviceCode = { error: e instanceof Error ? e.message : 'error' }; emit({ check: 'status', at: now(), error: serviceCode.error }); lastStatus = ''; }
 }
