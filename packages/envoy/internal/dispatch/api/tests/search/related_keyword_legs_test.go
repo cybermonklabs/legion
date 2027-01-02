@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
@@ -91,7 +92,7 @@ func TestTheRelatedChecksKeywordMatchReadsAStatusCommentAsItsReaderReadsIt(t *te
 	}
 	match := func(word string) searchkit.RelatedMatches {
 		t.Helper()
-		matches, err := searchkit.RelatedMatchKeywordsForTest(t.Context(), rig.Database.Pool, apitest.BrokerTestProject, viewer, terms(word))
+		matches, err := searchkit.RelatedMatchKeywordsForTest(t.Context(), rig.Database.Pool, apitest.BrokerTestProject, viewer, terms(word), nil)
 		if err != nil {
 			t.Fatalf("match %q: %v", word, err)
 		}
@@ -108,7 +109,7 @@ func TestTheRelatedChecksKeywordMatchReadsAStatusCommentAsItsReaderReadsIt(t *te
 	if unexcluded == searchkit.RelatedKeywordMatchesQueryForTest {
 		t.Fatal("the match holds no exclusion of a status comment's stored words to remove")
 	}
-	rows, err := rig.Database.Pool.Query(t.Context(), unexcluded, searchkit.RelatedMatchArgumentsForTest(apitest.BrokerTestProject, viewer, terms(privateWord))...)
+	rows, err := rig.Database.Pool.Query(t.Context(), unexcluded, searchkit.RelatedMatchArgumentsForTest(apitest.BrokerTestProject, viewer, terms(privateWord), nil)...)
 	if err != nil {
 		t.Fatalf("match %q with the exclusion removed: %v", privateWord, err)
 	}
@@ -132,6 +133,62 @@ func TestTheRelatedChecksKeywordMatchReadsAStatusCommentAsItsReaderReadsIt(t *te
 	}
 	if !offered(control) {
 		t.Errorf("with the exclusion removed the match of %q does not offer the status comment %s: the fixture does not reach the exclusion", privateWord, comment)
+	}
+}
+
+// TestTheRelatedChecksKeywordMatchGoesPastWhatItsReaderMayNotOpen: a match that the reader may not
+// open takes no place from one below it, however many there are. Three comments hold one of the two
+// words. Above them, by both words, stand more comments than the check takes of a kind
+// (contracts.SearchKindDepth) twice: those of an issue of PRIV whose rows of the index still name BRK,
+// and deleted ones whose rows still stand. The match gives the reader of BRK the three, as it does
+// when the index no longer has the others. A match that cuts each kind before it tests the rows gives
+// none of them.
+func TestTheRelatedChecksKeywordMatchGoesPastWhatItsReaderMayNotOpen(t *testing.T) {
+	t.Parallel()
+	const many = contracts.SearchKindDepth + 20
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	comment := func(issue, body string, count int) {
+		t.Helper()
+		apitest.SeedExec(t, rig.Database, "comments of "+issue, `
+			insert into comments (issue_key, author, body)
+			select $1, '{"kind":"user","id":"alice"}', $2 || n from generate_series(1, $3::int) n`, issue, body, count)
+	}
+	open := rig.Issue(t, apitest.BrokerTestProject, "Harbour lantern rota", nil)
+	comment(open, "The zorblax was counted ", 3)
+	deleted := rig.Issue(t, apitest.BrokerTestProject, "Lantern wicks", nil)
+	comment(deleted, "The zorblax needs a quillfrond ", many)
+	private := rig.Issue(t, apitest.PrivateTestProject, "Lantern glass", nil)
+	comment(private, "The zorblax needs a quillfrond ", many)
+	rig.MakePrivate(t)
+	apitest.DrainSearchItems(t, t.Context(), rig.Database)
+	apitest.SeedExec(t, rig.Database, "the deleted comments", `update comments set deleted_at = now(), deleted_by = author, body = '' where issue_key = $1`, deleted)
+	apitest.SeedExec(t, rig.Database, "the rows of the private issue, which still name the open project", `
+		update search_items set project_key = $2 where kind = 'comment' and issue_key = $1`, private, apitest.BrokerTestProject)
+	hidden := []string{deleted, private}
+	if rows := apitest.CountRows(t, rig.Database, `select count(*) from search_items where kind = 'comment' and project_key = $1 and issue_key = any($2)`, apitest.BrokerTestProject, hidden); rows != 2*many {
+		t.Fatalf("the index holds %d rows that the reader may not open, want %d", rows, 2*many)
+	}
+	var want []string
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select array_agg(id::text order by id::text) from comments where issue_key = $1`, open).Scan(&want); err != nil {
+		t.Fatal(err)
+	}
+
+	viewer := model.Viewer{Open: true, AnyPrivate: true, Sees: []string{apitest.BrokerTestProject}}
+	picked := searchkit.RelatedTerms{TSQuery: "'zorblax' | 'quillfrond'", Terms: []searchkit.RelatedTermForTest{{Lexeme: "zorblax", IDF: 1}, {Lexeme: "quillfrond", IDF: 2}}}
+	found := func() []string {
+		t.Helper()
+		matches, err := searchkit.RelatedMatchKeywordsForTest(t.Context(), rig.Database.Pool, apitest.BrokerTestProject, viewer, picked, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.Sorted(slices.Values(*searchkit.RelatedMatchesIdsForTest(&matches)))
+	}
+	if got := found(); !slices.Equal(got, want) {
+		t.Errorf("below %d matches that the reader may not open the match gives %v, want %v", 2*many, got, want)
+	}
+	apitest.SeedExec(t, rig.Database, "the index without them", `delete from search_items where kind = 'comment' and issue_key = any($1)`, hidden)
+	if got := found(); !slices.Equal(got, want) {
+		t.Errorf("with the index rid of them the match gives %v, want %v", got, want)
 	}
 }
 

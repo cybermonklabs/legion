@@ -49,7 +49,7 @@ func TestTheKeywordMatchProbesTheWordIndexOnEveryRun(t *testing.T) {
 		explaining := apitest.ExplainedStore(t, ctx, database, plans.Notice, settings...)
 		ran := make([]json.RawMessage, 0, runs)
 		for run := 1; run <= runs; run++ {
-			found, err := searchkit.RelatedMatchKeywordsForTest(ctx, explaining.Pool, apitest.NearCopyPlanProject, apitest.EveryProjectViewer, picked)
+			found, err := searchkit.RelatedMatchKeywordsForTest(ctx, explaining.Pool, apitest.NearCopyPlanProject, apitest.EveryProjectViewer, picked, nil)
 			if err != nil {
 				t.Fatalf("run %d of the match: %v", run, err)
 			}

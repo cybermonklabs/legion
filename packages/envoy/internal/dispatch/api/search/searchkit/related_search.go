@@ -43,7 +43,7 @@ func (s *Server) relatedKeywordSearch(
 	case len(picked.Terms) == 0:
 		return displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: suggestionSearchDepth}, nil
 	}
-	matches, err := relatedMatchKeywords(ctx, tx, project, viewer, picked)
+	matches, err := relatedMatchKeywords(ctx, tx, project, viewer, picked, excluded)
 	pick.found(matches, err)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
@@ -64,13 +64,13 @@ func (m RelatedMatches) arguments() []any {
 }
 
 func relatedMatchKeywords(
-	ctx context.Context, q core.Queryer, project string, viewer model.Viewer, picked RelatedTerms,
+	ctx context.Context, q core.Queryer, project string, viewer model.Viewer, picked RelatedTerms, excluded []string,
 ) (RelatedMatches, error) {
 	if err := requireSearchViewer(viewer); err != nil {
 		return RelatedMatches{}, err
 	}
 	rows, err := q.Query(ctx, relatedKeywordMatchesQuery,
-		append([]any{pgx.QueryExecModeCacheDescribe}, relatedMatchArguments(project, viewer, picked)...)...)
+		append([]any{pgx.QueryExecModeCacheDescribe}, relatedMatchArguments(project, viewer, picked, excluded)...)...)
 	if err != nil {
 		return RelatedMatches{}, err
 	}
@@ -94,13 +94,13 @@ func relatedMatchKeywords(
 	return matches, nil
 }
 
-func relatedMatchArguments(project string, viewer model.Viewer, picked RelatedTerms) []any {
+func relatedMatchArguments(project string, viewer model.Viewer, picked RelatedTerms, excluded []string) []any {
 	lexemes := make([]string, len(picked.Terms))
 	weights := make([]float64, len(picked.Terms))
 	for index, term := range picked.Terms {
 		lexemes[index], weights[index] = term.Lexeme, term.IDF
 	}
-	return []any{picked.TSQuery, project, lexemes, weights, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer)}
+	return []any{picked.TSQuery, project, lexemes, weights, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer), append([]string{}, excluded...)}
 }
 
 func (s *Server) relatedMeaningSearch(
@@ -123,7 +123,7 @@ func (s *Server) relatedMeaningSearch(
 	case len(matches.ids) > 0 && !bytes.Equal(matches.viewer, access.VisibilityArgument(viewer)):
 		// A status comment matches by the lines its reader sees, so a match made for another view of
 		// the projects can rest on a line that is hidden now.
-		if matches, err = relatedMatchKeywords(ctx, tx, project, viewer, picked); err != nil {
+		if matches, err = relatedMatchKeywords(ctx, tx, project, viewer, picked, excluded); err != nil {
 			return displaymodel.SearchResponse{}, model.Viewer{}, err
 		}
 	}
