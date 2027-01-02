@@ -3300,15 +3300,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				payload = started
 			}
 		}
-		if found && ranOutRootStart(machine.Claim(), payload) {
-			// A tree root architect whose claim ended with a failure budget spent starts again only when a person or
-			// the controller brings it back: a person's re-admission of its root, which this start carries, or an
-			// asked retry (`legion claims retry`, the controller's agent retry), which reaches the claim's machine
-			// without a row. Any other start would retry the claim on a new budget, and its next end would ask the
-			// person a second question (workflow's askRootRanOut). The start launches nothing, and it does nothing a
-			// launch needs first: it waits for no pod and reopens no tree for a retro.
-			return r.finishRanOutRootStart(ctx, row, issue.Key, payload, token, machine.Claim())
-		}
 		if finished, err := r.startOnAnotherAgentsSession(ctx, row, issue, payload, machine, found); err != nil || finished {
 			return err
 		}
@@ -3473,11 +3464,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if payload.RuleResume {
 				r.log.Info("outbox boot rule-resume finished: its claim spent the launch budget", "row", row.ID, "issue", issue.Key, "role", payload.Role)
 				return nil
-			}
-			if ranOutRootStart(current, payload) {
-				// The claim ran out after the check above: the steps between it and this read run without the
-				// machine's lock, and a launch they let through can end the claim.
-				return r.finishRanOutRootStart(ctx, row, issue.Key, payload, token, current)
 			}
 			again := startRetry(token, payload, work, row.ID)
 			again.OneAttemptLeft = payload.CheckLook > 0
