@@ -5573,6 +5573,75 @@ test("an id the issue holds none of, as ?comment= under Spec, draws Comment not 
   }
 });
 
+test("Comment not found under a tab keeps the issue's name in the browser's title, and is a heading below the issue's own", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  const getComment = spyOn(api, "getComment").mockRejectedValue(
+    new ApiError(404, { code: "NOT_FOUND", error: "gone" })
+  );
+  const view = renderIssuePage(`/issues/CORE-1/spec?comment=${GONE_ID}`);
+  const named = `CORE-1 · ${issue.title} · Dispatch`;
+  try {
+    await findView("Spec");
+    await within(viewPanel("Spec")).findByRole("heading", {
+      level: 2,
+      name: "Comment not found",
+    });
+    expect(document.title, "the gone comment took the issue's title").toBe(named);
+    await user.click(screen.getByRole("tab", { name: "Decisions" }));
+    await screen.findByRole("tab", { name: "Decisions", selected: true });
+    expect(screen.queryByRole("heading", { name: "Comment not found" })).toBeNull();
+    expect(document.title).toBe(named);
+  } finally {
+    view.unmount();
+    getComment.mockRestore();
+    restore();
+  }
+});
+
+test("a comment whose read the service refuses leaves the document of its address drawn, and says so under a tab that draws no document", async () => {
+  const restore = stubIssuePage(issue);
+  const getInbox = answerThreadsTab();
+  const getComment = spyOn(api, "getComment").mockRejectedValue(
+    new ApiError(503, { code: "UNAVAILABLE", error: "no answer" })
+  );
+  try {
+    for (const [tab, name, says] of [
+      ["spec", "Spec", false],
+      ["decisions", "Decisions", true],
+    ] as const) {
+      getComment.mockClear();
+      const view = renderIssuePage(`/issues/CORE-1/${tab}?comment=${IDS.post}`);
+      try {
+        await findView(name);
+        await waitFor(() => expect(getComment).toHaveBeenCalled());
+        await act(
+          async () =>
+            void (await Promise.allSettled(getComment.mock.results.map(({ value }) => value)))
+        );
+        await afterFrameAndTasks();
+        if (says) {
+          await within(viewPanel(name)).findByRole("heading", {
+            level: 2,
+            name: "Couldn't load this comment",
+          });
+        } else {
+          expect(
+            screen.queryByText(/^Couldn't load this comment/u),
+            `${name} gave its place to the failed read`
+          ).toBeNull();
+        }
+      } finally {
+        view.unmount();
+      }
+    }
+  } finally {
+    getComment.mockRestore();
+    getInbox.mockRestore();
+    restore();
+  }
+});
+
 test("a tab put back where the reader left it is the page's own move", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);

@@ -61,7 +61,7 @@ import { usePageReadsPending } from "../refs/reference-reads-together";
 import { standsFailed } from "../refs/reference-target";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import { type KeyBinding, takesPageKeys, useKeymap, useKeymapScope } from "../shell/keymap";
-import { NotFoundPage } from "../shell/NotFoundPage";
+import { NotFoundPage, NotFoundView } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { VerificationTab } from "../verification/VerificationTab";
@@ -137,30 +137,36 @@ const itemNoun: Record<ItemRoute["kind"], string> = {
 
 function ItemLandingFailure({
   landing,
+  place,
   route,
 }: {
   landing: Extract<ItemLanding, { kind: "missing" | "unavailable" }>;
+  place: "page" | "tab";
   route: ItemRoute;
 }): ReactNode {
   const noun = itemNoun[route.kind];
   if (landing.kind === "missing") {
-    return (
-      <NotFoundPage
-        backLabel={`Back to ${route.key}`}
-        backTo={`/issues/${route.key}`}
-        detail={`That link doesn't name ${route.kind === "ask" ? "an" : "a"} ${noun.toLowerCase()} on ${route.key} — it may have been deleted.`}
-        title={`${noun} not found`}
-      />
+    const words = {
+      backLabel: `Back to ${route.key}`,
+      backTo: `/issues/${route.key}`,
+      detail: `That link doesn't name ${route.kind === "ask" ? "an" : "a"} ${noun.toLowerCase()} on ${route.key} — it may have been deleted.`,
+      title: `${noun} not found`,
+    };
+    return place === "page" ? (
+      <NotFoundPage {...words} />
+    ) : (
+      <NotFoundView {...words} heading="h2" />
     );
   }
+  const Heading = place === "page" ? "h1" : "h2";
   return (
     <section>
-      <h1
+      <Heading
         className={`text-xl font-semibold ${textPrimaryOnCanvas}`}
         {...{ elementtiming: PAGE_ERROR }}
       >
         Couldn&apos;t load this {noun.toLowerCase()}
-      </h1>
+      </Heading>
       <div className="mt-2">
         <QueryError
           message={`Couldn't load this ${noun.toLowerCase()}.`}
@@ -619,10 +625,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     queried !== undefined && queriedSettles
       ? queriedLanding(route, queried, landing, itemTab, issue.data)
       : undefined;
+  const drawsDocument = activeTab === "spec" || drawn.artifacts !== undefined;
   const queriedAbsent =
     queried !== undefined &&
     queriedSettles &&
-    (landing?.kind === "missing" || landing?.kind === "unavailable")
+    (landing?.kind === "missing" || (landing?.kind === "unavailable" && !drawsDocument))
       ? landing
       : undefined;
   if (
@@ -645,7 +652,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     return <ItemMatchList candidates={landing.candidates} route={route} />;
   }
   if (isItemRoute(route) && (landing?.kind === "missing" || landing?.kind === "unavailable")) {
-    return <ItemLandingFailure landing={landing} route={route} />;
+    return <ItemLandingFailure landing={landing} place="page" route={route} />;
   }
 
   const spec = drawn.spec;
@@ -734,7 +741,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             key="absent"
             shown
           >
-            <ItemLandingFailure landing={queriedAbsent} route={queried} />
+            <ItemLandingFailure landing={queriedAbsent} place="tab" route={queried} />
           </KeptPanel>
         </section>
         {foot}
