@@ -84,6 +84,18 @@ func (g *CiGate) noteAbsent(check string, ciOK bool) {
 	g.CiOKAbsent[check] = ciOK && (!seen || prior)
 }
 
+func (s *Server) readCIServing(ctx context.Context) (bool, time.Time, error) {
+	if !s.Deps.StagedCI {
+		return true, time.Time{}, nil
+	}
+	var event bool
+	var started time.Time
+	if err := s.Deps.Store.Pool.QueryRow(ctx, `select clock_timestamp(), `+cievents.ServingSelect).Scan(&started, &event); err != nil {
+		return false, time.Time{}, fmt.Errorf("read the CI serving mode: %w", err)
+	}
+	return event, started, nil
+}
+
 func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, issueKey string, checks []displaymodel.CheckBlock, gate *CiGate) (map[string]map[CiHeadKey]*model.CheckCI, error) {
 	var proved []provedCI
 	for index := range checks {
@@ -164,7 +176,7 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 			}
 		}
 	}
-	event, err := s.Deps.EventCIServing(ctx, s.Deps.Store.Pool)
+	event, receiptReadStarted, err := s.readCIServing(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +188,8 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 	switch {
 	case len(heads) == 0:
 	case event:
-		atHeads, err = s.readCIRecordAt(ctx, reader, issueKey, heads, asked, gate)
+		receiptReadStarted = mergebot.WindowReceiptReadStart(ctx, receiptReadStarted)
+		atHeads, err = s.readCIRecordAt(cievents.WithReceiptReadStart(ctx, receiptReadStarted), reader, issueKey, heads, asked, gate)
 	case gate != nil:
 		atHeads, err = s.readCIRecordsAt(ctx, reader, issueKey, heads, asked, gate, bridgeSubjects)
 		gate.ListenerHeads = len(heads)

@@ -62,7 +62,9 @@ A newer status that comes after the gap proves it, by a delivery or by a repair 
 A failed answer, one with no status of the context, a marker, the same status delivered again and an older one prove nothing.
 
 The intake runs the copy, receipt and repair consumers each under a hold and a position of its own, and only one Dispatch process holds each hold at a time.
-The hub's topology declares `dispatch-ci` on `ENVOY_CI_COPIES` and `dispatch-ci-receipts` on `ENVOY_CI_RECEIPTS` (`topology.Declared`), and the intake only binds them: it refuses one that is missing or whose filter is not its stream's whole subject space.
+The hub's topology declares `dispatch-ci` on `ENVOY_CI_COPIES` and `dispatch-ci-receipts` on `ENVOY_CI_RECEIPTS` (`topology.Declared`).
+Each dedicated consumer covers its stream's whole subject space.
+The receipt consumer delivers all retained receipts and redelivers each receipt until explicitly acknowledged.
 The intake creates `dispatch-ci-notifications` on `ENVOY_NOTIFICATIONS` when it is missing, filtered to the repair subjects, and never deletes or changes any of the three on takeover.
 Both dedicated streams keep a message after it is acknowledged until their age limit expires it, 12 hours on `ENVOY_CI_COPIES` and 72 hours on `ENVOY_CI_RECEIPTS`; at their size limit they refuse new messages and drop none they hold, and neither allows the delete of one message.
 Where `ENVOY_NOTIFICATIONS` runs under interest retention, deleting a consumer can remove unread messages that no other consumer needs.
@@ -78,6 +80,7 @@ While it asks again, the intake keeps its hold, because no other process knows o
 Where the stream did lose messages, the intake moves its position to before the stream's first message and then creates the consumer there, unless the stored position is no longer the one it decided on.
 An ERROR line names the old position and the new start.
 A changed creation time of `dispatch-ci` records a gap because copies could have left while it was absent; a re-created `dispatch-ci-notifications` records none, though answers that were fetched and not yet applied are skipped.
+When `dispatch-ci-receipts` is replaced, its checkpoint starts at the replacement consumer's acknowledgment floor.
 
 The intake checks for gaps at each bind and after each fetch.
 It compares the stored age of the oldest uncommitted CI message against the stream's maximum age, then advances that stored time to the oldest message still pending, or the server's time when the consumer is quiet.

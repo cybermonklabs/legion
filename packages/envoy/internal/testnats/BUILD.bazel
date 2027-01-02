@@ -29,6 +29,7 @@ go_library(
         "hooks.go",
         "hub_release.go",
         "image.go",
+        "jetstream_requests.go",
         "leader_reads.go",
         "leaderless_member.go",
         "legacykeys.go",

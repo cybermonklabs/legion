@@ -235,6 +235,13 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cie
 		return nil, nil
 	}
 	recorded, err := evidence.Read(ctx, head.Repo, head.Sha)
+	// A pending receipt may belong to another repository. Applying it might never
+	// owe this issue another settlement, so keep a retry for this read.
+	if err == nil && slices.ContainsFunc(recorded.Missing, func(gap cievents.Gap) bool {
+		return gap.Reason == cievents.GapCIReceiptsUnprocessed
+	}) {
+		err = errors.New("Dispatch has not processed every CI receipt stored at the broker")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read the CI record of %s at %s: %w", read.subject, head.Sha, err)
 	}

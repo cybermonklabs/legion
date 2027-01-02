@@ -516,6 +516,7 @@ _LIVE_TESTS = {
     ],
     "results_rules_captured_heads_event_test": ["TestResultsRulesReadTheCapturedHeadsInEventMode"],
     "results_rules_captured_heads_test": ["TestResultsRulesReadTheCapturedHeads"],
+    "results_rules_captured_reruns_event_test": ["TestResultsRulesReadCapturedRerunsAndSkippedJobsInEventMode"],
     "results_rules_ci_app_event_test": ["TestResultsRulesCountOnlyTheCIAppsRunInEventMode"],
     "results_rules_ci_app_test": ["TestResultsRulesCountOnlyTheCIAppsRun"],
     "results_rules_control_test": [
@@ -526,6 +527,10 @@ _LIVE_TESTS = {
     "results_rules_cost_test": ["TestResultsRulesCostNoRequestAndOneStatement"],
     "results_rules_import_event_test": ["TestResultsRulesImportTheMapInEventMode"],
     "results_rules_import_test": ["TestResultsRulesImportTheMap"],
+    "results_rules_incomplete_workflow_event_test": ["TestResultsRulesReadIncompleteWorkflowSuitesInEventMode"],
+    "results_rules_job_selection_event_test": ["TestResultsRulesSelectJobsAndAppsInEventMode"],
+    "results_rules_late_deliveries_event_test": ["TestResultsRulesReadLateAndMissingDeliveriesInEventMode"],
+    "results_rules_late_workflow_attempts_event_test": ["TestResultsRulesReadLateWorkflowAttemptsInEventMode"],
     "results_rules_renamed_job_event_test": ["TestResultsRulesResolveARenamedJobThroughTheMapInEventMode"],
     "results_rules_renamed_job_test": ["TestResultsRulesResolveARenamedJobThroughTheMap"],
     "results_rules_repository_test": [
@@ -537,6 +542,7 @@ _LIVE_TESTS = {
         "TestResultsRulesReadWholeAHeadWhoseRecordLacksASuite",
         "TestResultsRulesRepairAMarkedAliasOfARunningHead",
     ],
+    "results_rules_workflow_selection_event_test": ["TestResultsRulesSelectWorkflowsAndJobsInEventMode"],
     "served_addresses_test": ["TestServedAddressesLive"],
     "trusted_proxy_test": ["TestTrustedProxyLive"],
 }

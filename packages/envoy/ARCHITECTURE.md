@@ -2718,6 +2718,9 @@ The six share one module, which pins their dependency versions, and one image; t
   Under steady deliveries no fetch may be empty for hours, and until the gap is closed its statuses go unread and the next loss widens it.
   The update compares `gap_to` in its own `where`: it waits for the intake's lock on the row, and a loss that the intake records meanwhile must keep the gap open.
   The copy must be later than `gap_to`, not as late, because a stream that went back within its epoch gives the gap and the intake's position one time.
+  Before it reports a whole head, the event-fed results reader waits for the intake to commit a receipt checkpoint.
+  The intake proves that checkpoint with two observations of the same receipt-stream leader term.
+  When receipts are still at the broker, their heads are unknown to Dispatch, so it leaves the head incomplete until it can check the database for that head's unapplied deliveries.
   A completed job failure can reach the daemon before the suite settles, including a whole-suite job a check's map names.
   `check.state_changed` carries that failure as evidence without making it the check's verdict.
   A plan, step or role-holder change can change whether an absent-job result counts.

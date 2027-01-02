@@ -182,7 +182,7 @@ func (startup *startupState) configureRuntime() {
 		Lifetime:       ctx,
 		RewriteDefine:  rewriteDefine,
 		AskCompare:     askCompare,
-		GitHubFacts:    githubfacts.Store{DB: database.Pool},
+		GitHubFacts:    githubfacts.Store{DB: database.Pool, CI: cievents.NewServingReader(database.Pool, &startup.receiptCoverage)},
 	}
 	startup.meaningVectorResidency = searchkit.NewMeaningVectorResidency()
 	searchkit.RegisterMeaningGraphMisses(met, startup.meaningVectorResidency)

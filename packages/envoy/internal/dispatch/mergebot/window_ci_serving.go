@@ -3,6 +3,10 @@ package mergebot
 import (
 	"context"
 	"strings"
+	"sync"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 )
 
 type windowCIServingKey struct{}
@@ -16,6 +20,39 @@ func withWindowCIServing(ctx context.Context, event bool) context.Context {
 func WindowCIServingOf(ctx context.Context) (event, ok bool) {
 	event, ok = ctx.Value(windowCIServingKey{}).(bool)
 	return event, ok
+}
+
+type windowReceiptReadStartKey struct{}
+
+type windowReceiptReadStart struct {
+	once  sync.Once
+	start time.Time
+}
+
+// WindowReceiptReadStart uses the first database clock reading for the results
+// read of one merge-bot judgement. Each issue still reads its own checked
+// snapshot. Outside that judgement, a results read keeps its own start.
+func WindowReceiptReadStart(ctx context.Context, started time.Time) time.Time {
+	read, _ := ctx.Value(windowReceiptReadStartKey{}).(*windowReceiptReadStart)
+	if read == nil || started.IsZero() {
+		return started
+	}
+	read.once.Do(func() { read.start = started })
+	return read.start
+}
+
+// withJudgementReceiptReads makes the results reads under ctx of one judgement in the event
+// serving mode share one receipt read start (WindowReceiptReadStart) and one bound on the wait for
+// receipt coverage (cievents.WithSharedReceiptWait). The judgement then waits for receipt coverage
+// at most once: a read after the bound takes one look at the latest fetch and does not wait again.
+// A judgement in the legacy serving mode reads no receipts, and ctx stays as it is. Give each
+// judgement its own context: a start kept past its judgement lets a later read accept older
+// receipt coverage.
+func withJudgementReceiptReads(ctx context.Context, event bool) context.Context {
+	if !event {
+		return ctx
+	}
+	return cievents.WithSharedReceiptWait(context.WithValue(ctx, windowReceiptReadStartKey{}, &windowReceiptReadStart{}))
 }
 
 type windowCheckFailuresKey struct{}

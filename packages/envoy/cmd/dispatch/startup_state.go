@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -92,6 +93,7 @@ type startupState struct {
 	roleSender       rolesend.Sender
 
 	database, requests        *store.Store
+	receiptCoverage           cievents.ReceiptCoverageWake
 	mergeWindow               []string
 	attributor                *delivery.Attributor
 	webDistDir                string

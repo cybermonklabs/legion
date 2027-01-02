@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/natsconn"
@@ -25,6 +26,7 @@ type CIMessage struct {
 	ConsumerSeq  uint64
 	Published    time.Time
 	NumDelivered uint64
+	NumPending   uint64
 	msg          *nats.Msg
 }
 
@@ -46,6 +48,13 @@ type CIConsumerState struct {
 	DeliveredStreamSeq uint64
 	Created            int64
 	Config             nats.ConsumerConfig
+}
+
+// IsReceiptConsumer reports whether the durable delivers all retained receipts until explicitly acknowledged.
+func (s CIConsumerState) IsReceiptConsumer() bool {
+	return s.Exists && s.Created > 0 && s.Config.AckPolicy == nats.AckExplicitPolicy &&
+		s.Config.DeliverPolicy == nats.DeliverAllPolicy && s.Config.MaxDeliver == -1 &&
+		s.Config.FilterSubject == cievidence.ReceiptsSubjects && len(s.Config.FilterSubjects) == 0
 }
 
 func (c *Client) CIConsumerInfo(ctx context.Context, durable string) (CIConsumerState, error) {
@@ -110,20 +119,25 @@ func (c *Client) FetchCI(ctx context.Context, durable string, max int, wait time
 }
 
 func (c *Client) FetchCIFrom(ctx context.Context, stream, durable string, max int, wait time.Duration) ([]CIMessage, error) {
+	messages, _, err := c.FetchCIWithEmptyReply(ctx, stream, durable, max, wait)
+	return messages, err
+}
+
+// FetchCIWithEmptyReply also reports an explicit reply that ended an empty pull.
+func (c *Client) FetchCIWithEmptyReply(ctx context.Context, stream, durable string, max int, wait time.Duration) ([]CIMessage, bool, error) {
 	conn := c.ConnectedConn()
 	if conn == nil {
-		return nil, errCINotConnected
+		return nil, false, errCINotConnected
 	}
 	messages := make([]CIMessage, 0, max)
-	_, err := PullOwn(ctx, conn, cmp.Or(c.pullClock, clock.Real()), c.ownDeliveries(stream, durable), max, wait, func(msg *nats.Msg, meta *nats.MsgMetadata) {
+	_, empty, err := pullOwn(ctx, conn, cmp.Or(c.pullClock, clock.Real()), c.ownDeliveries(stream, durable), max, wait, func(msg *nats.Msg, meta *nats.MsgMetadata) {
 		messages = append(messages, CIMessage{
 			Subject: msg.Subject, Data: msg.Data, Header: msg.Header,
 			StreamSeq: meta.Sequence.Stream, ConsumerSeq: meta.Sequence.Consumer, Published: meta.Timestamp,
-			NumDelivered: meta.NumDelivered,
-			msg:          msg,
+			NumDelivered: meta.NumDelivered, NumPending: meta.NumPending, msg: msg,
 		})
 	})
-	return messages, err
+	return messages, empty, err
 }
 
 // PullOwn sends one pull for up to most messages of own's consumer, which the server answers within
@@ -139,8 +153,13 @@ func (c *Client) FetchCIFrom(ctx context.Context, stream, durable string, max in
 // waits out the consumer's acknowledgement wait. A pull for one message has no no_wait: with that the
 // server refuses it at once while other pulls wait for more messages than the consumer has pending.
 func PullOwn(ctx context.Context, conn *nats.Conn, clk clock.Clock, own *natsconn.OwnDeliveries, most int, wait time.Duration, take func(*nats.Msg, *nats.MsgMetadata)) (over bool, err error) {
+	over, _, err = pullOwn(ctx, conn, clk, own, most, wait, take)
+	return over, err
+}
+
+func pullOwn(ctx context.Context, conn *nats.Conn, clk clock.Clock, own *natsconn.OwnDeliveries, most int, wait time.Duration, take func(*nats.Msg, *nats.MsgMetadata)) (over, explicitEmpty bool, err error) {
 	if err := ctx.Err(); err != nil {
-		return false, err
+		return false, false, err
 	}
 	if deadline, ok := ctx.Deadline(); ok {
 		left := time.Until(deadline)
@@ -151,7 +170,7 @@ func PullOwn(ctx context.Context, conn *nats.Conn, clk clock.Clock, own *natscon
 	replies := make(chan *nats.Msg, most+pullReplyRoom)
 	sub, err := conn.ChanSubscribe(inbox, replies)
 	if err != nil {
-		return false, fmt.Errorf("bus: subscribe the inbox of a pull of %s on %s: %w", consumer, stream, err)
+		return false, false, fmt.Errorf("bus: subscribe the inbox of a pull of %s on %s: %w", consumer, stream, err)
 	}
 	defer func() { _ = sub.Unsubscribe() }()
 	closed := conn.StatusChanged(nats.CLOSED)
@@ -162,10 +181,10 @@ func PullOwn(ctx context.Context, conn *nats.Conn, clk clock.Clock, own *natscon
 		NoWait  bool  `json:"no_wait,omitempty"`
 	}{Batch: most, Expires: wait.Nanoseconds(), NoWait: most > 1})
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	if err := conn.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+stream+"."+consumer, inbox, request); err != nil {
-		return false, fmt.Errorf("bus: send a pull of %s on %s: %w", consumer, stream, err)
+		return false, false, fmt.Errorf("bus: send a pull of %s on %s: %w", consumer, stream, err)
 	}
 	bounded, cancel := clk.WithTimeout(ctx, wait+pullMargin)
 	defer cancel()
@@ -174,20 +193,21 @@ func PullOwn(ctx context.Context, conn *nats.Conn, clk clock.Clock, own *natscon
 		select {
 		case msg = <-replies:
 		case <-closed:
-			return false, nats.ErrConnectionClosed
+			return false, false, nats.ErrConnectionClosed
 		case <-bounded.Done():
-			return false, ctx.Err()
+			return false, false, ctx.Err()
 		}
 		if status, description := pullStatus(msg); status != "" && len(msg.Data) == 0 {
 			switch status {
 			case pullStatusHeartbeat:
 				continue
 			case "404", pullStatusExpired:
-				return true, nil
+				empty := taken == 0 && (description == "No Messages" || description == "Request Timeout")
+				return true, empty, nil
 			case pullStatusNoResponders:
-				return false, nats.ErrNoResponders
+				return false, false, nats.ErrNoResponders
 			default:
-				return false, fmt.Errorf("bus: the server refused a pull of %s on %s: %s %s", consumer, stream, status, description)
+				return false, false, fmt.Errorf("bus: the server refused a pull of %s on %s: %s %s", consumer, stream, status, description)
 			}
 		}
 		if meta, delivered := own.Of(msg); delivered {
@@ -195,7 +215,7 @@ func PullOwn(ctx context.Context, conn *nats.Conn, clk clock.Clock, own *natscon
 			taken++
 		}
 	}
-	return true, nil
+	return true, false, nil
 }
 
 // NotificationPull reads an ephemeral consumer on the connection that created it.

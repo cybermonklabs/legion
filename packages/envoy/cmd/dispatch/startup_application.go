@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -35,6 +36,7 @@ func (startup *startupState) buildAppContext() bool {
 		built.CheckStatesCurrentHeadExpiry = !ciPollingAvailable
 	}
 	built.ParentStatusRule = parentStatusRule
+	built.CIEvidence = cievents.NewServingReader(database.Pool, &startup.receiptCoverage)
 	built.StagedCI = true
 	processIDTestHook(startup, &built)
 	recipientDeps := startup.roleHolderDeps(database)
@@ -47,6 +49,8 @@ func (startup *startupState) buildAppContext() bool {
 			return database.Pool.Dedicated(ctx, store.ListenerApplicationPrefix+startup.documentService.ProcessID())
 		},
 	}
+	listenerHub.Handle(cievents.ReceiptCoverageChannel, startup.receiptCoverage.Observe)
+	listenerHub.OnConnected(startup.receiptCoverage.Notify)
 	built.Notices = listenerHub
 	startup.listenerHub = listenerHub
 	appCtx, err := routes.BuildAppContext(appContextOptions(boot, built))

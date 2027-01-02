@@ -273,6 +273,18 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		appNotInstalled(w, r, name, suspended)
 		return
 	}
+	useStored := facts != nil && read.stored != nil && r.Header.Get(SourceHeader) != SourceGitHub
+	fixedHead := read.group == runsGroup || read.group == checksGroup && (len(group) == 40 || len(group) == 64)
+	if prepare, ok := facts.(interface {
+		PrepareHead(context.Context) (Facts, error)
+	}); useStored && fixedHead && ok {
+		var err error
+		facts, err = prepare.PrepareHead(r.Context())
+		if err != nil {
+			storedCIUnavailable(w, r, target, err)
+			return
+		}
+	}
 	token, grants, err := client.RepositoryTokenGrants(r.Context(), owner, repo)
 	if limited, ok := githubapp.AsRateLimit(err); ok {
 		rateLimited(w, r, target, limited)
@@ -296,10 +308,12 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		apirefusal.Write(w, r, refusalform.V1, apicode.GitHubUpstream, "GitHub installation token could not be minted")
 		return
 	}
-	if facts != nil && read.stored != nil && r.Header.Get(SourceHeader) != SourceGitHub &&
-		!slices.ContainsFunc(read.permissions, func(permission string) bool { return !grants.Reads(permission) }) {
+	if useStored && !slices.ContainsFunc(read.permissions, func(permission string) bool { return !grants.Reads(permission) }) {
 		body, ok, err := read.stored(r.Context(), facts, storedTarget{repository: name, group: group, path: path, rawQuery: r.URL.RawQuery})
 		switch {
+		case errors.Is(err, ErrStoredCIUnavailable):
+			storedCIUnavailable(w, r, target, err)
+			return
 		case err != nil:
 			if !accesslog.ClosedByClient(w, err) {
 				slog.Warn("dispatch: GitHub proxy could not read the stored facts, so it reads GitHub",
@@ -425,6 +439,14 @@ func answeredFailure(w http.ResponseWriter, r *http.Request, target string, answ
 		return true
 	}
 	return false
+}
+
+func storedCIUnavailable(w http.ResponseWriter, r *http.Request, path string, err error) {
+	if err != ErrStoredCIUnavailable && !accesslog.ClosedByClient(w, err) {
+		slog.Warn("dispatch: GitHub proxy could not verify CI receipt coverage",
+			append([]any{"path", path}, apirefusal.LogFields(err)...)...)
+	}
+	apirefusal.Write(w, r, apirefusal.V1, apicode.GitHubStorageUnavailable, ErrStoredCIUnavailable.Error())
 }
 
 func refusePath(w http.ResponseWriter, r *http.Request) {

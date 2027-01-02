@@ -540,7 +540,7 @@ func TestStepFGrowingUnprovablePrefixPagesOnce(t *testing.T) {
 	defer client.Close()
 	for _, lost := range r.lost[:3] {
 		r.purge(lost + 1)
-		if err := intake.watch(t.Context()); err != nil {
+		if _, err := intake.watch(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		var ranges, last int64

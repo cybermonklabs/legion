@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -23,6 +24,9 @@ import (
 // Store reads the facts from DB, on every call: no answer outlives the write of the event after it.
 type Store struct {
 	DB store.Queryer
+	CI cievents.StoreReader
+
+	servingCI func(context.Context) (bool, error)
 }
 
 var _ githubapi.Facts = Store{}
@@ -64,6 +68,25 @@ func (s Store) PullRequest(ctx context.Context, repository string, number int) (
 	return pull, true, nil
 }
 
+// PrepareHead checks receipt coverage before the proxy makes any GitHub request. It leaves the
+// repository's stored head unread until the proxy validates the installation's permissions.
+func (s Store) PrepareHead(ctx context.Context) (githubapi.Facts, error) {
+	serving, modeErr := cievents.Serving(ctx, s.DB)
+	s.servingCI = func(context.Context) (bool, error) { return serving, modeErr }
+	if modeErr != nil || !serving {
+		return s, nil
+	}
+	reader, covered, err := s.CI.AtReceiptBoundary(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", githubapi.ErrStoredCIUnavailable, err)
+	}
+	if !covered {
+		return nil, githubapi.ErrStoredCIUnavailable
+	}
+	s.CI = reader
+	return s, nil
+}
+
 // Head is the CI record's head of repository at sha as the results routes read it
 // (cievents.Head.Checks), listed as GitHub lists a commit's check runs by default (filter=latest):
 // each check run the record holds, by id, but for a GitHub Actions suite re-run past attempt 1 only
@@ -81,14 +104,26 @@ func (s Store) Head(ctx context.Context, repository, sha string) (githubapi.Head
 	if !commitid.Valid(sha) {
 		return githubapi.Head{}, false, nil
 	}
-	serving, err := cievents.Serving(ctx, s.DB)
+	readMode := s.servingCI
+	if readMode == nil {
+		readMode = func(ctx context.Context) (bool, error) { return cievents.Serving(ctx, s.DB) }
+	}
+	serving, err := readMode(ctx)
 	if err != nil {
 		return githubapi.Head{}, false, fmt.Errorf("githubfacts: read whether the CI record serves: %w", err)
 	}
 	if !serving {
 		return githubapi.Head{}, false, nil
 	}
-	record, err := cievents.Read(ctx, s.DB, repository, sha)
+	record, err := s.CI.Read(ctx, repository, sha)
+	if errors.Is(err, cievents.ErrReceiptCoverage) {
+		return githubapi.Head{}, false, fmt.Errorf("%w: %w", githubapi.ErrStoredCIUnavailable, err)
+	}
+	if slices.ContainsFunc(record.Missing, func(gap cievents.Gap) bool {
+		return gap.Reason == cievents.GapCIReceiptsUnprocessed
+	}) {
+		return githubapi.Head{}, false, githubapi.ErrStoredCIUnavailable
+	}
 	if err != nil {
 		return githubapi.Head{}, false, err
 	}

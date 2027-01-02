@@ -233,9 +233,31 @@ func TestACIPullDeliversEachMessageWithItsMetadataAndItsAcknowledgementMovesTheF
 		}
 		return state, state.NumPending == 0 && state.NumAckPending == 0 && state.AckFloorStreamSeq == seqs[2] && state.DeliveredStreamSeq == seqs[2]
 	})
-	empty, err := client.FetchCI(rowWait(t), ciPullTestDurable, 10, 200*time.Millisecond)
-	if err != nil || len(empty) != 0 {
-		t.Fatalf("a pull of a durable with nothing pending = %d messages, %v; want none and no error", len(empty), err)
+	empty, ended, err := client.FetchCIWithEmptyReply(rowWait(t), Stream, ciPullTestDurable, 10, 200*time.Millisecond)
+	if err != nil || len(empty) != 0 || !ended {
+		t.Fatalf("empty pull: messages=%d, explicit empty reply=%t, error=%v", len(empty), ended, err)
+	}
+}
+
+func TestACIAcknowledgmentMakesOnePublishWithoutAReply(t *testing.T) {
+	t.Parallel()
+	client := ciPullClient(t, true)
+	seq := publishCIRuns(t, client, 1)[0]
+	ctx := rowWait(t)
+	msgs, err := client.FetchCI(ctx, ciPullTestDurable, 1, testwait.UntilGiveUp(t))
+	if err != nil || len(msgs) != 1 || msgs[0].StreamSeq != seq || msgs[0].NumPending != 0 {
+		t.Fatalf("fetch receipt at sequence %d: %+v, %v", seq, msgs, err)
+	}
+	take := testnats.WatchJetStreamRequests(t, testnats.URL(t))
+	if err := msgs[0].Ack(); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Connection().FlushWithContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requests := take()
+	if len(requests) != 1 || requests[0].Data != "+ACK" || requests[0].Reply != "" {
+		t.Fatalf("CI acknowledgement wire traffic=%+v, want one +ACK without a reply", requests)
 	}
 }
 

@@ -81,7 +81,8 @@ func startRulesServerEvent(t *testing.T) *rulesServerEvent {
 	logOutputOnFailureEvent(t, "envoy-dispatch", process)
 	process.waitHealthy(t)
 	cieventstest.ServeForTest(t, database.Pool)
-	listener := startRulesListenerFromEvent(t, natsURL, "", "results-rules")
+	listener := startRulesListenerFromEvent(t, database.Pool, natsURL, "", "results-rules")
+	listener.awaitCIReceiptCoverage(t)
 	publisher, err := envoybustest.Connect([]string{natsURL}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
@@ -465,20 +466,27 @@ func TestResultsRulesResolveARenamedJobThroughTheMapInEventMode(t *testing.T) {
 	server.serveHead(t, rulesRepoEvent, unitHead, 34, rulesCheckRunEvent(3401, unitJob, "success", rulesActionsAppEvent, rulesActionsAppSlugEvent))
 	server.serveHead(t, rulesRepoEvent, failHead, 35, rulesCheckRunEvent(3501, unitJob, "failure", rulesActionsAppEvent, rulesActionsAppSlugEvent))
 
+	passing := rulesCheckStateEvent{Answer: "yes", CICase: "success", Roles: []string{"ci"}}
+	failing := rulesCheckStateEvent{Answer: "no", Reason: "fail", CICase: "failure"}
+	absent := rulesCheckStateEvent{Answer: "no", Reason: "no_result", CICase: "absent"}
+	requireSettled := func(t *testing.T, head string, want rulesCheckStateEvent) {
+		t.Helper()
+		server.requireStoredStates(t, rulesStateWantEvent{Issue: key, Repo: rulesRepoEvent, Head: head, Check: "c-test", Want: want})
+	}
+
 	t.Run("dispatch results --at the old head reads the old job's run there before the map, as the stored state does", func(t *testing.T) {
 		requireCIEvent(t, server.results(t, key, "c-test", oldHead), "pass", "success", oldHead, "ci-run:3101")
-		server.requireStoredAsRead(t, key, rulesRepoEvent, oldHead, "c-test")
+		requireSettled(t, oldHead, passing)
 	})
 
 	t.Run("dispatch results --at the new head reads the renamed job's check absent while the map names no new job, as the stored state does", func(t *testing.T) {
 		requireCIEvent(t, server.results(t, key, "c-test", newHead), "no_result", "absent", newHead, "")
-		server.requireStoredAsRead(t, key, rulesRepoEvent, newHead, "c-test")
+		requireSettled(t, newHead, absent)
 	})
 
 	t.Run("dispatch results --at the head whose one run of a new name failed reads the check absent while the map names no new job, as the stored state does", func(t *testing.T) {
 		requireCIEvent(t, server.results(t, key, "c-test", failHead), "no_result", "absent", failHead, "")
-		server.requireStoredStates(t, rulesStateWantEvent{Issue: key, Repo: rulesRepoEvent, Head: failHead, Check: "c-test",
-			Want: rulesCheckStateEvent{Answer: "no", Reason: "no_result", CICase: "absent"}})
+		requireSettled(t, failHead, absent)
 	})
 
 	for number, head := range map[int]string{31: oldHead, 32: newHead, 33: bare, 34: unitHead, 35: failHead} {
@@ -499,7 +507,7 @@ func TestResultsRulesResolveARenamedJobThroughTheMapInEventMode(t *testing.T) {
 		check := server.results(t, key, "c-test", failHead)
 		requireCIEvent(t, check, "fail", "failure", failHead, "ci-run:3501")
 		requireDerivedEvent(t, check, "ci-run:3501", "fail", rulesActionsAppSlugEvent)
-		server.requireStoredAsRead(t, key, rulesRepoEvent, failHead, "c-test")
+		requireSettled(t, failHead, failing)
 	})
 
 	t.Run("dispatch results --at the new head reads the renamed job's check a pass through the map, and the stored state moves to it with no new CI", func(t *testing.T) {
@@ -509,12 +517,12 @@ func TestResultsRulesResolveARenamedJobThroughTheMapInEventMode(t *testing.T) {
 		if check.CI != nil && check.CI.Run != oldJob {
 			t.Errorf("check c-test's ci names the run %q, want the old job %q", check.CI.Run, oldJob)
 		}
-		server.requireStoredAsRead(t, key, rulesRepoEvent, newHead, "c-test")
+		requireSettled(t, newHead, passing)
 	})
 
 	t.Run("dispatch results --at the old head reads the old job's run there after the map, not the mapped runs' fail, as the stored state does", func(t *testing.T) {
 		requireCIEvent(t, server.results(t, key, "c-test", oldHead), "pass", "success", oldHead, "ci-run:3101")
-		server.requireStoredAsRead(t, key, rulesRepoEvent, oldHead, "c-test")
+		requireSettled(t, oldHead, passing)
 	})
 
 	t.Run("dispatch results --at the new head reads the check a fail once a re-run of one mapped job fails, as the stored state does", func(t *testing.T) {
@@ -530,21 +538,21 @@ func TestResultsRulesResolveARenamedJobThroughTheMapInEventMode(t *testing.T) {
 		check := server.results(t, key, "c-test", newHead)
 		requireCIEvent(t, check, "fail", "failure", newHead, "ci-run:3201+3203")
 		requireDerivedEvent(t, check, "ci-run:3201+3203", "fail", rulesActionsAppSlugEvent)
-		server.requireStoredAsRead(t, key, rulesRepoEvent, newHead, "c-test")
+		requireSettled(t, newHead, failing)
 	})
 
 	t.Run("dispatch results --at a head where only go / unit has a run reads the check absent, naming go / race, as the stored state does", func(t *testing.T) {
 		check := server.results(t, key, "c-test", unitHead)
 		requireCIEvent(t, check, "no_result", "absent", unitHead, "")
 		requireDetailEvent(t, check, raceJob)
-		server.requireStoredAsRead(t, key, rulesRepoEvent, unitHead, "c-test")
+		requireSettled(t, unitHead, absent)
 	})
 
 	t.Run("dispatch results --at a head with no run of either mapped name reads the check absent, naming both, as the stored state does", func(t *testing.T) {
 		check := server.results(t, key, "c-test", bare)
 		requireCIEvent(t, check, "no_result", "absent", bare, "")
 		requireDetailEvent(t, check, unitJob, raceJob)
-		server.requireStoredAsRead(t, key, rulesRepoEvent, bare, "c-test")
+		requireSettled(t, bare, absent)
 	})
 
 	t.Run("GitHub was asked nothing for CI: dispatch results and the check states settler read Dispatch's record alone", func(t *testing.T) {

@@ -347,6 +347,55 @@ func TestMergeBotViewReadsAgainOnceARecordItsReadFoldedIsWritten(t *testing.T) {
 	})
 }
 
+// A pass of the merge window asks the bot about each pull request it may rank, at most eight at a
+// time, so ten pull requests take two waves. In the event serving mode the results reads of every
+// wave share one receipt read start (View.PassReads), so the pass waits for receipt coverage once
+// and not once for each wave. In the legacy serving mode the reads read no receipts, and each read
+// keeps its own start.
+//
+// Fails where the pass gives its reads no shared start: each wave then waits again.
+func TestMergeBotViewPassSharesOneReceiptReadStart(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	const pulls = 10
+	for _, event := range []bool{true, false} {
+		t.Run(fmt.Sprintf("event=%t", event), func(t *testing.T) {
+			t.Parallel()
+			w, _ := takesWindow(t)
+			for n := 2; n <= pulls; n++ {
+				issue := fmt.Sprintf("ACME-%d", n)
+				head := w.h.Commit(w.h.Origin.SHA("main"), fmt.Sprintf("#%d edits its own file", n), map[string]string{fmt.Sprintf("f%d.txt", n): "f\n"})
+				w.h.Issue(issue, "ACME", 2, fmt.Sprintf("M%02d", n))
+				w.h.OpenLinked(n, issue, head, fmt.Sprintf("b%d", n), "main")
+				w.h.GitHub.Edit(n, func(p *mergewindowtest.Pull) { p.Mergeable = "MERGEABLE" })
+				w.h.Approve(n, head)
+				w.h.Settle(n, head)
+			}
+			w.h.Reconcile()
+			load := w.h.Evaluator.Load
+			w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+				s, err := load(ctx, repo, now)
+				s.EventCIEvidence = event
+				return s, err
+			}
+			var starts mergebot.ReceiptReadStarts
+			w.bot.Results = func(ctx context.Context, _, _, _, _ string, _ int) (mergebot.IssueResults, error) {
+				starts.Read(ctx)
+				return acceptedIssueResults(), nil
+			}
+			w.h.Pass()
+			want := pulls
+			if event {
+				want = 1
+			}
+			if reads, distinct := starts.Counted(); reads != pulls || distinct != want {
+				t.Fatalf("a pass over %d pull requests read results %d times with %d receipt read starts; want %d reads and %d starts",
+					pulls, reads, distinct, pulls, want)
+			}
+		})
+	}
+}
+
 // A view whose CI record watch has not attached completes no pass, though it has learned no record
 // a read folded yet: the first read of #1 cannot tell which records it would fold, so the pass
 // waits for the watch and retries. A view given records reads each snapshot as the legacy serving

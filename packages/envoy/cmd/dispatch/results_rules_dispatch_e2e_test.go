@@ -155,16 +155,57 @@ type rulesStateWantEvent struct {
 	Want                     rulesCheckStateEvent
 }
 
+func (s *rulesServerEvent) makeCheckStateRetriesDue(ctx context.Context, issues []string) ([]string, error) {
+	rows, err := s.database.Pool.Query(ctx, `with made_due as (
+		update check_states_owed set due_at = now()
+		where issue_key = any($1) and failures > 0 and due_at > now()
+		returning issue_key
+	), wake as (
+		select pg_notify('dispatch_check_states_owed', '') where exists (select 1 from made_due)
+	)
+	select distinct issue_key from made_due cross join wake order by issue_key`, issues)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+func (s *rulesServerEvent) checkStateRetryWake(t *testing.T) func(...string) {
+	t.Helper()
+	covered := false
+	ctx := testwait.Context(t)
+	return func(issues ...string) {
+		if len(issues) == 0 {
+			return
+		}
+		if !covered {
+			s.listener.awaitPublishedReceiptCoverage(t)
+			covered = true
+		}
+		woken, err := s.makeCheckStateRetriesDue(ctx, issues)
+		if err != nil && ctx.Err() == nil {
+			t.Fatalf("make check-state retries due: %v", err)
+		}
+		if len(woken) != 0 {
+			t.Logf("made existing check-state retries due for %v", woken)
+		}
+	}
+}
+
 func (s *rulesServerEvent) requireStoredStates(t *testing.T, wants ...rulesStateWantEvent) {
 	t.Helper()
+	wake := s.checkStateRetryWake(t)
 	unmet := testwait.Until(t, "the check states settler to store each state the test wants", func() ([]string, bool) {
 		var unmet []string
+		var retryIssues []string
 		for _, want := range wants {
 			stored, found := s.storedState(t, want.Issue, want.Repo, want.Head, want.Check)
 			if !found || !stored.equal(want.Want) {
 				unmet = append(unmet, fmt.Sprintf("%s of %s at %s: stored %+v (found %t), want %+v", want.Check, want.Issue, want.Head, stored, found, want.Want))
+				retryIssues = append(retryIssues, want.Issue)
 			}
 		}
+		wake(retryIssues...)
 		return unmet, len(unmet) == 0
 	})
 	for _, line := range unmet {
@@ -211,7 +252,8 @@ func (s *rulesServerEvent) results(t *testing.T, issue, id, at string) rulesChec
 	if at != "" {
 		args = append(args, "--at", at)
 	}
-	run := s.dispatch(t, args...)
+	var run rulesCLIRunEvent
+	s.listener.observeResults(t, func() { run = s.dispatch(t, args...) })
 	if run.code != 0 {
 		t.Fatalf("dispatch %s exited %d:\n%s", strings.Join(args, " "), run.code, run.said())
 	}

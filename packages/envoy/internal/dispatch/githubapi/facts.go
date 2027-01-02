@@ -3,6 +3,7 @@ package githubapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"strconv"
 	"strings"
@@ -15,6 +16,9 @@ import (
 // GitHub, and asks Facts on every request, so the first request after an event's write answers
 // what the event wrote. A read Facts cannot answer goes to GitHub, conditional on the ETag the
 // cache keeps (responseCache).
+
+// ErrStoredCIUnavailable means the proxy must wait for the CI record to be readable.
+var ErrStoredCIUnavailable = errors.New("stored CI evidence is unavailable")
 
 // Facts is what Dispatch stores from GitHub's events, read for the proxy (githubfacts.Store).
 // Each method answers false where the store holds no answer it can stand behind, and the proxy

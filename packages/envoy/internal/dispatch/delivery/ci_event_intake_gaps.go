@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,6 +40,8 @@ type ciStreamReading struct {
 	handBackLost      bool
 	answer            bus.NotificationStreamState
 	oldEnd, wentBack  bool
+	sameLeader        bool
+	newIdentity       bool
 }
 
 type ciPosition struct {
@@ -143,6 +146,7 @@ func ciPositionStart(reading ciStreamReading) uint64 {
 }
 
 var errCIDurableGone = errors.New("the durable is no longer on the hub")
+var errCIReceiptConsumer = errors.New("the CI receipt durable must deliver all retained receipts with explicit acknowledgments and unlimited redelivery")
 
 func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, read func(context.Context, ciPosition) (ciStreamReading, error),
 	now time.Time) (ciGapFinding, []ciGap, error) {
@@ -166,6 +170,11 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 	watchLoss := positionKey == bus.DispatchCICopiesPosition
 	if !watchLoss {
 		finding.gaps = nil
+	}
+	if positionKey == cievidence.ReceiptsDurable && stored.stored && !finding.recreated &&
+		stored.consumerCreated != reading.consumerCreated {
+		finding.recreated = true
+		finding.position = findCIGaps(ciPosition{}, reading, now).position
 	}
 	ackAdvance := !watchLoss && reading.ackFloor > finding.position.lastAppliedSeq
 	if ackAdvance {
@@ -231,7 +240,10 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 			last_applied_published_at = case when $8 or $9 then $7 else last_applied_published_at end,
 			fetched_published_at = case when $8 then $7 else fetched_published_at end,
 			oldest_open_published_at = case when $8 then null else oldest_open_published_at end,
-			last_commit_at = case when $8 or $9 then $7 else last_commit_at end
+			last_commit_at = case when $8 or $9 then $7 else last_commit_at end,
+			covered_through_seq = case when $8 then 0 else covered_through_seq end,
+			covered_at = case when $8 then null else covered_at end,
+			last_receipt_fetch_at = case when $8 then null else last_receipt_fetch_at end
 			where durable = $1 and worker = 0`,
 			positionKey, finding.position.epoch, int64(finding.position.fetchedSeq), int64(finding.position.lastAppliedSeq),
 			finding.position.consumerCreated, finding.position.behindSince, finding.position.lastAppliedPublishedAt, finding.recreated,

@@ -101,7 +101,7 @@ func renderContract() []byte {
 		WorkflowRunsQuery:  workflowRunsQuery.String(),
 		WorkflowRunsCommit: workflowRunsCommit,
 		WorkflowRunsChecks: verdicts(runsGroup, contractQueries),
-		ErrorCodes:         []string{apicode.MethodNotAllowed.ServerName(), apicode.GitHubPathRefused.ServerName(), apicode.GitHubAppNotInstalled.ServerName(), apicode.GitHubTokenUnavailable.ServerName(), apicode.GitHubUpstream.ServerName(), apicode.GitHubRateLimited.ServerName()},
+		ErrorCodes:         []string{apicode.MethodNotAllowed.ServerName(), apicode.GitHubPathRefused.ServerName(), apicode.GitHubAppNotInstalled.ServerName(), apicode.GitHubTokenUnavailable.ServerName(), apicode.GitHubUpstream.ServerName(), apicode.GitHubRateLimited.ServerName(), apicode.GitHubStorageUnavailable.ServerName()},
 		CheckRuns:          fieldsOf(reflect.TypeFor[checkRuns]()),
 		WorkflowRuns:       fieldsOf(reflect.TypeFor[workflowRuns]()),
 	}

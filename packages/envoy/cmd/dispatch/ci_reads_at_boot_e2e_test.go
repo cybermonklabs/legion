@@ -118,7 +118,7 @@ func bootReadsMainStep(t *testing.T) {
 	if !s.base.After(s.activatedAt.Add(5 * time.Minute)) {
 		t.Fatalf("the run's GitHub times count from %s, not more than 5 minutes after the activation stored at %s", s.base, s.activatedAt)
 	}
-	s.listener = startRulesListenerFromEvent(t, s.natsURL, "", "boot-reads")
+	s.listener = startRulesListenerFromEvent(t, s.database.Pool, s.natsURL, "", "boot-reads")
 	s.deliverConflictingR2()
 	s.awaitLoops(first, true)
 	s.gap(first)

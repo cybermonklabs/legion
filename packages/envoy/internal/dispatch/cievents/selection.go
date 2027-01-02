@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -25,19 +26,47 @@ type HeadsReader interface {
 	ReadHeads(ctx context.Context, refs []HeadRef) ([]Head, error)
 }
 
+// ErrReceiptCoverage means Dispatch could not read the broker's CI receipt coverage.
+var ErrReceiptCoverage = errors.New("CI receipt coverage could not be read")
+
 // StoreReader is the HeadsReader of the record in a database.
 type StoreReader struct {
-	Queryer store.Queryer
+	Queryer         store.Queryer
+	receiptBoundary func(context.Context) (receiptCheckpoint, error)
+}
+
+// AtReceiptBoundary waits for one receipt coverage result and uses it for this request's head reads.
+func (r StoreReader) AtReceiptBoundary(ctx context.Context) (StoreReader, bool, error) {
+	if r.receiptBoundary == nil {
+		return r, true, nil
+	}
+	checkpoint, err := r.receiptBoundary(ctx)
+	r.receiptBoundary = func(context.Context) (receiptCheckpoint, error) { return checkpoint, err }
+	return r, checkpoint.epoch > 0 && err == nil, err
 }
 
 // Read is the record of repo at sha in r's database (Read).
 func (r StoreReader) Read(ctx context.Context, repo, sha string) (Head, error) {
-	return Read(ctx, r.Queryer, repo, sha)
+	heads, err := r.ReadHeads(ctx, []HeadRef{{Repo: repo, SHA: sha}})
+	if err != nil {
+		return Head{}, err
+	}
+	return heads[0], nil
 }
 
-// ReadHeads is the record of each of refs in r's database (ReadHeads).
+// ReadHeads reads the record of each ref in one snapshot after checking receipt coverage.
 func (r StoreReader) ReadHeads(ctx context.Context, refs []HeadRef) ([]Head, error) {
-	return ReadHeads(ctx, r.Queryer, refs)
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	if r.receiptBoundary == nil {
+		return ReadHeads(ctx, r.Queryer, refs)
+	}
+	checkpoint, err := r.receiptBoundary(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrReceiptCoverage, err)
+	}
+	return readHeadsAtReceiptBoundary(ctx, r.Queryer, refs, checkpoint)
 }
 
 // Checks is h as the check selection reads it (SelectionInput): a commit status proves no check,
@@ -253,6 +282,8 @@ func (g Gap) words() string {
 		return "the CI lane is suspended, so Dispatch's CI record is not known to hold every delivery"
 	case GapHeadBeforeActivation:
 		return "the head held a fact made before the CI lane's latest activation, so a delivery of it may have been lost, and no backfill read since has covered it"
+	case GapCIReceiptsUnprocessed:
+		return "Dispatch has not processed every CI receipt stored at the broker"
 	}
 	if g.SuiteID == 0 && g.Name != "" {
 		switch g.Reason {

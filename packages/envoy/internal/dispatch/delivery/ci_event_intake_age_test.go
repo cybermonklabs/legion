@@ -163,7 +163,7 @@ func TestAMessageAppliedBeforeItsMaxAgePassesIsNoGap(t *testing.T) {
 				})), nil)
 			check := func(now, oldest time.Time, firstSeq, lastSeq uint64, consumer bus.CIConsumerState) {
 				t.Helper()
-				if err := intake.recordPosition(t.Context(), func(context.Context, ciPosition) (ciStreamReading, bus.CIConsumerState, error) {
+				if _, err := intake.recordPosition(t.Context(), func(context.Context, ciPosition) (ciStreamReading, bus.CIConsumerState, error) {
 					return ciStreamReading{epoch: 1, firstSeq: firstSeq, lastSeq: lastSeq, consumerCreated: 7, metadataOnly: true,
 						now: now, ruleNow: now.Add(20 * time.Second), maxAge: time.Hour, oldest: oldest, oldestFound: !oldest.IsZero()}, consumer, nil
 				}); err != nil {
@@ -237,7 +237,7 @@ func TestACheckForgetsAHandBackThatComesNoMoreWhileANewerMessageWaits(t *testing
 			intake := newCIIntake(newCIIntakeTuning(), nil, pool, nil, cievents.NewRegistry(), nil)
 			check := func(now time.Time, firstSeq, lastSeq uint64, created int64, ackPending int) {
 				t.Helper()
-				if err := intake.recordPosition(t.Context(), func(context.Context, ciPosition) (ciStreamReading, bus.CIConsumerState, error) {
+				if _, err := intake.recordPosition(t.Context(), func(context.Context, ciPosition) (ciStreamReading, bus.CIConsumerState, error) {
 					return ciStreamReading{epoch: 1, firstSeq: firstSeq, lastSeq: lastSeq, consumerCreated: created, metadataOnly: true, now: now, maxAge: time.Hour},
 						bus.CIConsumerState{NumAckPending: ackPending}, nil
 				}); err != nil {

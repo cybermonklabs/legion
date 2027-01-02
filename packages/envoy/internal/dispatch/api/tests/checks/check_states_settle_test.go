@@ -4,6 +4,7 @@ package checks_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -13,20 +14,26 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -500,6 +507,179 @@ func TestJoinedSettlementRetriesAStaleReadWithBackoff(t *testing.T) {
 		if len(left) != 1 || left[0].Id == marks[0] || left[0].Failures != failures+1 || (left[0].DueIn > 0) != round.later {
 			t.Fatalf("stale retry round %d left %+v, want one new mark with %d failures and due later=%t", failures, left, failures+1, round.later)
 		}
+	}
+}
+
+type receiptCoverageQueryer struct {
+	*store.Pool
+	samples int
+	started time.Time
+}
+
+func (q *receiptCoverageQueryer) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if sql == "select clock_timestamp()" {
+		q.samples++
+		return q.Pool.QueryRow(ctx, `select $1::timestamptz`, q.started)
+	}
+	return q.Pool.QueryRow(ctx, sql, args...)
+}
+
+func TestTheSettlerRetriesWhileAnotherRepositoryHasAPendingCIReceipt(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesWithCI)
+	ctx, pool := t.Context(), rig.Database.Pool
+	_, url := testnats.Start(t)
+	take := testnats.WatchJetStreamRequests(t, url)
+	client := envoybustest.TestClient(t, url, envoybustest.Answered(t, envoybustest.WithEnvironment(testnats.SeedOnly("")))...)
+	js, err := client.Connection().JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
+		t.Fatal(err)
+	}
+	receipts, err := client.CIStreamInfo(ctx, cievidence.ReceiptsStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumer, err := client.CIConsumerInfoOn(ctx, cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
+	if err != nil || !consumer.Exists {
+		t.Fatalf("receipt consumer: %+v, %v", consumer, err)
+	}
+	if requests := take(); !slices.ContainsFunc(requests, func(request testnats.JetStreamRequest) bool {
+		return request.Subject == "$JS.API.CONSUMER.INFO."+cievidence.ReceiptsStream+"."+cievidence.ReceiptsDurable
+	}) {
+		t.Fatalf("wire control missed the receipt durable info request: %v", requests)
+	}
+	noHub := func() {
+		t.Helper()
+		if requests := take(); len(requests) != 0 {
+			t.Errorf("settlement sent %d hub requests, main sends zero: %v", len(requests), requests)
+		}
+	}
+	coverage := &receiptCoverageQueryer{Pool: pool, started: testserver.DatabaseNow(t, pool)}
+	rig.Exec(t, `insert into ci_event_positions
+		(durable, worker, stream_epoch, consumer_created, last_applied_seq, last_applied_published_at, last_commit_at, covered_at, last_receipt_fetch_at)
+		values ($1, 0, $2, $3, 0, now(), now(), clock_timestamp(), clock_timestamp())`, cievidence.ReceiptsDurable, receipts.Epoch, consumer.Created)
+	reader := cievents.NewServingReader(coverage, nil)
+	(*delivery.CheckStatesSettlerEvidenceForTest(rig.Settler)) = reader
+	rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success", apitest.CiRunCompletedAt)
+	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
+	rig.Ci.Webhook(apitest.CiJobRepository, eachHeadH3, apitest.CheckStatesJob, 902, "completed", "success", apitest.CiRunCompletedAt)
+	rig.Exec(t, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, 70, $2, now())`,
+		apitest.CiJobRepository, eachHeadH3)
+	before := testserver.SettleOwed(t, rig)
+	noHub()
+	wantCISuccess(t, "repository A's current head before a receipt is pending", apitest.EventsOfCheck(before, "k3", apitest.EachHeadH1), apitest.EachHeadH1)
+	wantCISuccess(t, "repository A's former head before a receipt is pending", apitest.EventsOfCheck(before, "k3", eachHeadH3), eachHeadH3)
+	if coverage.samples != 1 {
+		t.Errorf("settling repository A sampled receipt coverage %d times for its two heads, want 1", coverage.samples)
+	}
+
+	body := map[string]any{
+		"repository": map[string]any{"full_name": "acme/other"},
+		"sha":        eachHeadH2, "context": "build", "state": "success",
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := contracts.GithubEnvelopeInput{
+		Event: "status", Delivery: "other-repository-settler-receipt", Body: body, EventID: "other-repository-settler-event",
+	}
+	ciCopy, ok := contracts.GithubCICopy(input, raw)
+	if !ok {
+		t.Fatal("the status of repository B produced no CI copy")
+	}
+	ciCopy.Topic = contracts.GitHubCICopyReferenceStreamSubject(ciCopy.Topic)
+	publish := func(item contracts.Envelope, stream string) uint64 {
+		t.Helper()
+		data, err := json.Marshal(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ack, err := js.Publish(item.Topic, data)
+		if err != nil || ack.Stream != stream || ack.Sequence == 0 {
+			t.Fatalf("store %s for repository B: ack=%+v, err=%v", stream, ack, err)
+		}
+		return ack.Sequence
+	}
+	copies, err := client.CIStreamInfo(ctx, cievidence.CopiesStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := contracts.GitHubCIReceiptForCopy(input, publish(ciCopy, cievidence.CopiesStream), copies.Epoch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiptSeq := publish(contracts.GitHubCIReceiptForDispatch(ciCopy, receipt), cievidence.ReceiptsStream)
+	coverage.started = testserver.DatabaseNow(t, pool)
+	rig.Exec(t, `update ci_event_positions set last_receipt_fetch_at = clock_timestamp()
+		where durable = $1 and worker = 0`, cievidence.ReceiptsDurable)
+	take()
+	head, err := reader.Read(ctx, apitest.CiJobRepository, apitest.EachHeadH1)
+	if err != nil || !head.Known || len(head.Missing) != 1 || head.Missing[0].Reason != cievents.GapCIReceiptsUnprocessed {
+		t.Fatalf("repository A with repository B's pending receipt: known=%t, gaps=%+v, err=%v", head.Known, head.Missing, err)
+	}
+
+	rig.Owe(t, rig.Issue)
+	began := testserver.DatabaseNow(t, pool)
+	if events := testserver.SettleOwed(t, rig); len(events) != 0 {
+		t.Errorf("settling repository A published events while repository B's receipt was pending: %+v", events)
+	}
+	noHub()
+	var state string
+	if err := pool.QueryRow(ctx, `select state from check_states
+		where issue_key = $1 and repo = $2 and head_sha = $3 and check_block_id = 'k3'`,
+		rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1).Scan(&state); err != nil || state != "yes" {
+		t.Errorf("repository A's published check is %q (%v), want its earlier pass", state, err)
+	}
+	retry := apitest.MarksHeld(t, rig.Database, rig.Issue)
+	apitest.WantRetryDuring(t, retry, began, testserver.DatabaseNow(t, pool), (*core.CheckStatesScheduleRetryForTest(delivery.CheckStatesSettlerScheduleForTest(rig.Settler))))
+
+	sub, err := js.PullSubscribe(cievidence.ReceiptsSubjects, "", natsgo.Bind(cievidence.ReceiptsStream, cievidence.ReceiptsDurable))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+	deliveries, err := sub.Fetch(1, natsgo.Context(ctx))
+	if err != nil || len(deliveries) != 1 {
+		t.Fatalf("fetch repository B's receipt: deliveries=%d, err=%v", len(deliveries), err)
+	}
+	delivery := deliveries[0]
+	position, err := delivery.Metadata()
+	if err != nil || position.Stream != cievidence.ReceiptsStream || position.Sequence.Stream != receiptSeq {
+		t.Fatalf("repository B receipt position: %+v, err=%v", position, err)
+	}
+	cieventstest.Apply(t, pool, cievents.Raw{
+		Subject: delivery.Subject, Data: delivery.Data, Stream: position.Stream,
+		StreamEpoch: receipts.Epoch, StreamSeq: receiptSeq, PublishedAt: position.Timestamp,
+	})
+	coverage.started = testserver.DatabaseNow(t, pool)
+	rig.Exec(t, `update ci_event_positions set last_applied_seq = $1, covered_through_seq = $1,
+		covered_at = clock_timestamp(), last_receipt_fetch_at = clock_timestamp()
+		where durable = $2 and worker = 0`, int64(receiptSeq), cievidence.ReceiptsDurable)
+	if err := delivery.AckSync(); err != nil {
+		t.Fatal(err)
+	}
+	take()
+	head, err = reader.Read(ctx, apitest.CiJobRepository, apitest.EachHeadH1)
+	if err != nil || !head.Whole() {
+		t.Fatalf("repository A after applying B's receipt: known=%t, gaps=%+v, err=%v", head.Known, head.Missing, err)
+	}
+	if marks := apitest.MarksHeld(t, rig.Database, rig.Issue); !slices.Equal(markIDs(marks), markIDs(retry)) {
+		t.Fatalf("applying B's receipt left A's marks %+v, want only the original retry %+v", marks, retry)
+	}
+
+	rig.Exec(t, `update check_states_owed set due_at = now() where id = $1`, retry[0].Id)
+	coverage.samples = 0
+	apitest.WantEvents(t, "repository A's retry after B's receipt was processed", testserver.SettleOwed(t, rig))
+	noHub()
+	if coverage.samples != 1 {
+		t.Errorf("retrying repository A sampled receipt coverage %d times for its two heads, want 1", coverage.samples)
+	}
+	if left := apitest.MarksOf(t, rig.Database, rig.Issue); left != 0 {
+		t.Errorf("repository A's completed retry left %d marks, want none", left)
 	}
 }
 

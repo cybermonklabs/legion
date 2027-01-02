@@ -30,6 +30,7 @@ type NotificationStreamState struct {
 	Bytes, MaxBytes     int64
 	Replicas            int
 	FromLeader          bool
+	Leader              StreamLeader
 }
 
 func StreamEpoch(created time.Time) int64 { return created.UnixMicro() }
@@ -124,8 +125,9 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 		return NotificationStreamState{}, err
 	}
 	var response struct {
-		Created time.Time `json:"created"`
-		Now     time.Time `json:"ts"`
+		Created time.Time              `json:"created"`
+		Now     time.Time              `json:"ts"`
+		Cluster *jetstream.ClusterInfo `json:"cluster"`
 		Config  struct {
 			Name     string        `json:"name"`
 			MaxAge   time.Duration `json:"max_age"`
@@ -139,8 +141,7 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 			LastTime  time.Time `json:"last_ts"`
 			Bytes     int64     `json:"bytes"`
 		} `json:"state"`
-		Cluster *jetstream.ClusterInfo `json:"cluster"`
-		Error   *jetstream.APIError    `json:"error"`
+		Error *jetstream.APIError `json:"error"`
 	}
 	if err := json.Unmarshal(reply.Data, &response); err != nil {
 		return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, err)
@@ -155,12 +156,20 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 	if err := RefuseOtherStream(stream, response.Config.Name); err != nil {
 		return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, err)
 	}
+	var leader StreamLeader
+	fromLeader := answeredByLeader(response.Cluster, response.Config.Replicas) == nil
+	if fromLeader {
+		leader.Name = response.Cluster.Leader
+		if response.Cluster.LeaderSince != nil {
+			leader.Since = *response.Cluster.LeaderSince
+		}
+	}
 	return NotificationStreamState{
 		FirstSeq: response.State.FirstSeq, LastSeq: response.State.LastSeq,
 		FirstTime: response.State.FirstTime, LastTime: response.State.LastTime,
 		Epoch: StreamEpoch(response.Created), Now: response.Now, MaxAge: response.Config.MaxAge,
 		Bytes: response.State.Bytes, MaxBytes: response.Config.MaxBytes,
-		Replicas: response.Config.Replicas, FromLeader: answeredByLeader(response.Cluster, response.Config.Replicas) == nil,
+		Replicas: response.Config.Replicas, FromLeader: fromLeader, Leader: leader,
 	}, nil
 }
 

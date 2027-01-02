@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -583,33 +584,59 @@ type receiptCoverage struct {
 	coveredAt    time.Time
 }
 
+type receiptCheckpoint struct {
+	epoch, consumerCreated, seq int64
+	covered                     bool
+	coveredAt                   time.Time
+}
+
+func (c receiptCheckpoint) reached(ctx context.Context, q store.Queryer) (bool, error) {
+	if c.epoch == 0 {
+		return c.covered, nil
+	}
+	var reached bool
+	err := q.QueryRow(ctx, `select exists (select 1 from ci_event_positions
+		where durable=$1 and worker=0 and stream_epoch=$2 and consumer_created=$3 and last_applied_seq >= $4)`,
+		cievidence.ReceiptsDurable, c.epoch, c.consumerCreated, c.seq).Scan(&reached)
+	return reached, err
+}
+
 func (s *RepairStep) readReceiptCoverage(ctx context.Context) (receiptCoverage, error) {
-	b := s.Publisher.Bus
+	return readReceiptCoverage(ctx, s.Pool, s.Publisher.Bus)
+}
+
+func readReceiptCoverage(ctx context.Context, q store.Queryer, b *bus.Client) (receiptCoverage, error) {
+	r, checkpoint, sampledAt, err := sampleReceiptCoverage(ctx, b)
+	if err != nil {
+		return r, err
+	}
+	r.caughtUp, err = checkpoint.reached(ctx, q)
+	if r.caughtUp {
+		r.coveredAt = sampledAt
+	}
+	return r, err
+}
+
+func sampleReceiptCoverage(ctx context.Context, b *bus.Client) (receiptCoverage, receiptCheckpoint, time.Time, error) {
 	before, err := b.CIStreamInfo(ctx, cievidence.ReceiptsStream)
 	if err != nil {
-		return receiptCoverage{}, err
+		return receiptCoverage{}, receiptCheckpoint{}, time.Time{}, err
 	}
 	consumer, err := b.CIConsumerInfoOn(ctx, cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
 	if err != nil {
-		return receiptCoverage{}, err
+		return receiptCoverage{}, receiptCheckpoint{}, time.Time{}, err
 	}
 	after, err := b.CIStreamInfo(ctx, cievidence.ReceiptsStream)
 	if err != nil {
-		return receiptCoverage{}, err
+		return receiptCoverage{}, receiptCheckpoint{}, time.Time{}, err
 	}
 	r := receiptCoverage{stream: after, epochChanged: before.Epoch != after.Epoch}
-	if r.epochChanged || after.Epoch <= 0 || before.LastSeq > math.MaxInt64 || after.LastSeq < before.LastSeq || !consumer.Exists ||
-		consumer.Created <= 0 || consumer.Config.FilterSubject != cievidence.ReceiptsSubjects ||
-		len(consumer.Config.FilterSubjects) != 0 || consumer.AckFloorStreamSeq < before.LastSeq {
-		return r, nil
+	if r.epochChanged || !before.Leader.Is(after.Leader) || after.Epoch <= 0 ||
+		before.LastSeq > math.MaxInt64 || after.LastSeq < before.LastSeq ||
+		!consumer.IsReceiptConsumer() || consumer.AckFloorStreamSeq < before.LastSeq {
+		return r, receiptCheckpoint{}, time.Time{}, nil
 	}
-	err = s.Pool.QueryRow(ctx, `select exists (select 1 from ci_event_positions
-		where durable=$1 and worker=0 and stream_epoch=$2 and consumer_created=$3 and last_applied_seq >= $4)`,
-		cievidence.ReceiptsDurable, after.Epoch, consumer.Created, int64(before.LastSeq)).Scan(&r.caughtUp)
-	if r.caughtUp {
-		r.coveredAt = before.Now
-	}
-	return r, err
+	return r, receiptCheckpoint{epoch: after.Epoch, consumerCreated: consumer.Created, seq: int64(before.LastSeq)}, before.Now, nil
 }
 
 func (s *RepairStep) dedicatedReceiptsReady(ctx context.Context, c lossCursor, r receiptCoverage) (bool, error) {

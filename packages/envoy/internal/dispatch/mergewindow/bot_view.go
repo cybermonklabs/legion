@@ -14,6 +14,9 @@ type HeadRef struct {
 
 type BotView interface {
 	Facts(ctx context.Context, s Snapshot) (*BotFacts, error)
+	// PassReads is the context of the WouldTake calls of one pass over s. The bot uses it to share
+	// what it reads once for each judgement among all the pull requests of the pass.
+	PassReads(ctx context.Context, s Snapshot) context.Context
 	WouldTake(ctx context.Context, s Snapshot, pr PullRequest, base string) BotTake
 }
 
@@ -87,6 +90,7 @@ func (e *Evaluator) botTakes(ctx context.Context, s Snapshot, w *window) map[int
 	if len(asked) == 0 {
 		return nil
 	}
+	ctx = e.Bot.PassReads(ctx, s)
 	answers := make([]BotTake, len(asked))
 	slots := make(chan struct{}, takesAtOnce)
 	var wg sync.WaitGroup

@@ -113,6 +113,38 @@ func TestMergeBotLandingReadsGrowWithTheGroupNotItsSquare(t *testing.T) {
 	}
 }
 
+// A landing step reads the readiness of each member it has left before it merges one. In the
+// event serving mode these reads share one receipt read start, so the step waits for receipt
+// coverage once and not once for each member. In the legacy serving mode the reads read no
+// receipts, and each read keeps its own start.
+//
+// Fails where the step gives its reads no shared start: each member then waits again.
+func TestMergeBotLandingStepSharesOneReceiptReadStart(t *testing.T) {
+	for _, event := range []bool{true, false} {
+		t.Run(fmt.Sprintf("event=%t", event), func(t *testing.T) {
+			r, g, _ := newIssueLandingRig(t, landingReadMembers)
+			r.readiness.Snapshot.EventCIEvidence = event
+			var starts mergebot.ReceiptReadStarts
+			r.b.Results = func(ctx context.Context, _, _, _, _ string, _ int) (mergebot.IssueResults, error) {
+				starts.Read(ctx)
+				return acceptedIssueResults(), nil
+			}
+			r.step(t)
+			if got := len(g.merges()); got != 1 {
+				t.Fatalf("the first step merged %d units; want 1: staging=%+v calls=%v logs=%s", got, r.first(t), g.calls, r.logs.String())
+			}
+			want := landingReadMembers
+			if event {
+				want = 1
+			}
+			if reads, distinct := starts.Counted(); reads != landingReadMembers || distinct != want {
+				t.Fatalf("the first landing step of %d members read results %d times with %d receipt read starts; want %d reads and %d starts",
+					landingReadMembers, reads, distinct, landingReadMembers, want)
+			}
+		})
+	}
+}
+
 func TestMergeBotRechecksEachMemberBeforeItsOwnMerge(t *testing.T) {
 	for _, source := range []string{"issue_result", "own_ci", "group_target"} {
 		t.Run(source, func(t *testing.T) {

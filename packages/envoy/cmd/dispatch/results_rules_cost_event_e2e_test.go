@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/consumernames"
@@ -121,6 +122,8 @@ const (
 	costStepFixtureEvent      = "the fixture"
 	costStepImportEvent       = "the architecture source save and first sync"
 	costStepSettleEvent       = "the listener's webhooks and the settles they cause"
+	costStepFirstReadsEvent   = "the first batch of marked results reads"
+	costStepLaterReadsEvent   = "the batch of marked results reads after the late deliveries"
 	costStepProvedEvent       = "the marked read of the issue whose checks CI proves at four heads"
 	costStepNoneEvent         = "the marked read of the issue whose check CI proves nothing"
 	costStepFallbackEvent     = "the marked read with a loaded matching fallback supersession marker"
@@ -285,20 +288,24 @@ func (b *costBuildEvent) run(t *testing.T) {
 	})
 	b.steps.during(costStepSettleEvent, func() { b.deliver(t) })
 	b.loadDocuments(t)
-	b.read(t, costStepProvedEvent, b.proved, "")
-	b.read(t, costStepNoneEvent, b.none, "")
-	b.read(t, costStepProvedAtEvent, b.proved, costReadAtEvent.commit())
-	b.read(t, costStepNoneAtEvent, b.none, costRecordedCommitEvent)
-	b.read(t, costStepFallbackEvent, b.fallback, "")
-	b.read(t, costStepUnmarkedOneEvent, b.unmarked[0], "")
-	b.read(t, costStepUnmarkedManyEvent, b.unmarked[1], "")
-	b.read(t, costStepSettingEvent, b.setting, "")
-	b.read(t, costStepFifthFirstEvent, b.fifth, "")
-	b.read(t, costStepSixthFirstEvent, b.sixth, "")
+	b.readBatch(t, costStepFirstReadsEvent,
+		costReadSpecEvent{costStepProvedEvent, b.proved, ""},
+		costReadSpecEvent{costStepNoneEvent, b.none, ""},
+		costReadSpecEvent{costStepProvedAtEvent, b.proved, costReadAtEvent.commit()},
+		costReadSpecEvent{costStepNoneAtEvent, b.none, costRecordedCommitEvent},
+		costReadSpecEvent{costStepFallbackEvent, b.fallback, ""},
+		costReadSpecEvent{costStepUnmarkedOneEvent, b.unmarked[0], ""},
+		costReadSpecEvent{costStepUnmarkedManyEvent, b.unmarked[1], ""},
+		costReadSpecEvent{costStepSettingEvent, b.setting, ""},
+		costReadSpecEvent{costStepFifthFirstEvent, b.fifth, ""},
+		costReadSpecEvent{costStepSixthFirstEvent, b.sixth, ""},
+	)
 	b.steps.during(costStepFifthDelivered, func() { b.deliverFifth(t) })
 	b.steps.during(costStepSixthDelivered, func() { b.deliverSixth(t) })
-	b.read(t, costStepFifthSecondEvent, b.fifth, "")
-	b.read(t, costStepSixthSecondEvent, b.sixth, "")
+	b.readBatch(t, costStepLaterReadsEvent,
+		costReadSpecEvent{costStepFifthSecondEvent, b.fifth, ""},
+		costReadSpecEvent{costStepSixthSecondEvent, b.sixth, ""},
+	)
 	b.server.github.setMain(costCommitMovedEvent, costChecksFileEvent)
 	b.steps.during(costStepMovedEvent, func() { b.server.sync(t, costProjectEvent, costCommitMovedEvent) })
 	for _, name := range rulesBackgroundLeasesEvent {
@@ -406,22 +413,23 @@ func (b *costBuildEvent) deliver(t *testing.T) {
 	t.Helper()
 	listener := b.server.listener
 	for _, head := range costProvedHeadsEvent {
-		listener.postWholeHead(t, rulesRepoEvent, head.commit(), head.number, head.checkRuns(), head.workflowRuns()...)
+		listener.sendWholeHead(t, rulesRepoEvent, head.commit(), head.number, head.checkRuns(), head.workflowRuns()...)
 	}
 	fifth := costFifthEvent
-	listener.postCheckRuns(t, rulesRepoEvent, fifth.commit(), fifth.number, fifth.checkRuns()...)
-	listener.postWorkflowRuns(t, rulesRepoEvent, fifth.commit(), fifth.number, fifth.otherWorkflowRun())
+	listener.sendCheckRuns(t, rulesRepoEvent, fifth.commit(), fifth.number, fifth.checkRuns()...)
+	listener.sendWorkflowRuns(t, rulesRepoEvent, fifth.commit(), fifth.number, fifth.otherWorkflowRun())
 	for _, suite := range rulesSuitesOf(fifth.checkRuns()) {
-		listener.postCheckSuite(t, rulesRepoEvent, fifth.commit(), fifth.number, suite)
+		listener.sendCheckSuite(t, rulesRepoEvent, fifth.commit(), fifth.number, suite)
 	}
 	for _, at := range costSettingHeadsEvent {
-		listener.postWholeHead(t, rulesRepoEvent, at.commit(), at.number, at.runsOf(at.namedSuite()), at.namedWorkflowRun())
+		listener.sendWholeHead(t, rulesRepoEvent, at.commit(), at.number, at.runsOf(at.namedSuite()), at.namedWorkflowRun())
 	}
-	listener.postWholeHead(t, rulesRepoEvent, costFallbackEvent.commit(), costFallbackEvent.number,
+	listener.sendWholeHead(t, rulesRepoEvent, costFallbackEvent.commit(), costFallbackEvent.number,
 		costFallbackEvent.checkRuns(), costFallbackEvent.workflowRuns()...)
 	for _, head := range costUnmarkedEvent {
-		listener.postWholeHead(t, rulesRepoEvent, head.commit(), head.number, head.checkRuns(), head.workflowRuns()...)
+		listener.sendWholeHead(t, rulesRepoEvent, head.commit(), head.number, head.checkRuns(), head.workflowRuns()...)
 	}
+	listener.awaitCIApplied(t)
 	for _, head := range costProvedHeadsEvent {
 		_, stored := head.verdict()
 		b.requireStored(t, b.proved, head, "c-build", stored, head.named)
@@ -446,13 +454,18 @@ func (b *costBuildEvent) deliverSixth(t *testing.T) {
 
 func (b *costBuildEvent) requireStored(t *testing.T, issue string, head costHeadEvent, check, state, ciCase string) {
 	t.Helper()
+	wake := b.server.checkStateRetryWake(t)
 	testwait.Until(t, fmt.Sprintf("the stored state of %s of %s at %s to read %s (%s)", check, issue, head.commit(), state, ciCase), func() (string, bool) {
 		var stored, storedCase string
 		err := b.server.database.Pool.QueryRow(testwait.Context(t), `
 			select state, ci_case from check_states
 			where issue_key = $1 and repo = $2 and head_sha = $3 and check_block_id = $4`,
 			issue, rulesRepoEvent, head.commit(), check).Scan(&stored, &storedCase)
-		return fmt.Sprintf("%s (%s), %v", stored, storedCase, err), err == nil && stored == state && storedCase == ciCase
+		ready := err == nil && stored == state && storedCase == ciCase
+		if !ready {
+			wake(issue)
+		}
+		return fmt.Sprintf("%s (%s), %v", stored, storedCase, err), ready
 	})
 }
 
@@ -463,30 +476,50 @@ func (b *costBuildEvent) loadDocuments(t *testing.T) {
 	}
 }
 
-func (b *costBuildEvent) read(t *testing.T, step, issue, at string) {
+type costReadSpecEvent struct {
+	step, issue, at string
+}
+
+func (b *costBuildEvent) readBatch(t *testing.T, batch string, specs ...costReadSpecEvent) {
 	t.Helper()
-	userAgent := fmt.Sprintf("results-rules-cost/%d", len(b.reads))
-	header := asUser(fmt.Sprintf("caller-not-seen-before-%d", len(b.reads)))
-	header.Set("User-Agent", userAgent)
-	target := "/api/v1/issues/" + issue + "/results"
-	if at != "" {
-		target += "?at=" + at
+	type response struct {
+		answer httpAnswer
+		err    error
 	}
+	answers := make([]response, len(specs))
+	first := len(b.reads)
 	before := len(b.server.process.Output.String())
-	var answer httpAnswer
-	b.steps.during(step, func() {
-		answer = b.server.process.send(t, http.MethodGet, target, "", header)
+	b.steps.during(batch, func() {
+		b.server.listener.observeResults(t, func() {
+			var reads sync.WaitGroup
+			for index, spec := range specs {
+				reads.Go(func() {
+					header := asUser(fmt.Sprintf("caller-not-seen-before-%d", first+index))
+					header.Set("User-Agent", fmt.Sprintf("results-rules-cost/%d", first+index))
+					target := "/api/v1/issues/" + spec.issue + "/results"
+					if spec.at != "" {
+						target += "?at=" + spec.at
+					}
+					answers[index].answer, answers[index].err = b.server.process.trySend(http.MethodGet, target, "", header)
+				})
+			}
+			reads.Wait()
+		})
 	})
-	if answer.status != http.StatusOK {
-		t.Fatalf("%s answered %s", step, answer)
+	for index, spec := range specs {
+		got := answers[index]
+		if got.err != nil || got.answer.status != http.StatusOK {
+			t.Fatalf("%s answered %s: %v", spec.step, got.answer, got.err)
+		}
+		userAgent := fmt.Sprintf("results-rules-cost/%d", first+index)
+		line := (&e2eServer{process: b.server.process}).requestLineOf(t, userAgent)
+		calls, err := strconv.Atoi(line["db_calls"])
+		if err != nil {
+			t.Fatalf("the request line of %s holds db_calls %q: %v", spec.step, line["db_calls"], err)
+		}
+		logged := b.server.process.Output.String()[before:]
+		b.reads[spec.step] = costReadEvent{issue: spec.issue, body: string(got.answer.body), logged: logged, calls: calls}
 	}
-	line := (&e2eServer{process: b.server.process}).requestLineOf(t, userAgent)
-	calls, err := strconv.Atoi(line["db_calls"])
-	if err != nil {
-		t.Fatalf("the request line of %s holds db_calls %q: %v", step, line["db_calls"], err)
-	}
-	logged := b.server.process.Output.String()[before:]
-	b.reads[step] = costReadEvent{issue: issue, body: string(answer.body), logged: logged, calls: calls}
 }
 
 func (b *costBuildEvent) requireRan(t *testing.T) {
@@ -593,6 +626,11 @@ func TestResultsRulesCostNoRequestAndOneStatementInEventMode(t *testing.T) {
 	t.Run("during each marked read the loopback GitHub answers nothing, for CI or anything else", func(t *testing.T) {
 		head.requireRan(t)
 		for _, step := range costHeadReads {
+			if _, ok := head.reads[step]; !ok {
+				t.Errorf("%s: missing marked read", step)
+			}
+		}
+		for _, step := range []string{costStepFirstReadsEvent, costStepLaterReadsEvent} {
 			if requests := head.steps.of(step); len(requests) != 0 {
 				t.Errorf("%s: the loopback GitHub answered %v, want nothing", step, requests)
 			}

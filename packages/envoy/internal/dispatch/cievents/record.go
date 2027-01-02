@@ -77,6 +77,8 @@ const (
 	// activation (ci_lane_covers) clears it.
 	GapHeadBeforeActivation = "head_before_activation"
 	GapCICopyNotApplied     = "ci_copy_not_applied"
+	// GapCIReceiptsUnprocessed means some broker receipts cannot yet be attributed to a head.
+	GapCIReceiptsUnprocessed = "ci_receipts_unprocessed"
 )
 
 // Gap is one entry of Head.Missing: what keeps the names it touches from reading as passed.
@@ -367,24 +369,28 @@ type snapshots interface {
 // snapshot is ReadHeads' own. A caller's transaction must be REPEATABLE READ or SERIALIZABLE: in any other, each statement has a
 // snapshot of its own, and ReadHeads refuses to answer. ReadEvidence answers there.
 func ReadHeads(ctx context.Context, q store.Queryer, refs []HeadRef) ([]Head, error) {
+	return readHeadsAtReceiptBoundary(ctx, q, refs, receiptCheckpoint{covered: true})
+}
+
+func readHeadsAtReceiptBoundary(ctx context.Context, q store.Queryer, refs []HeadRef, checkpoint receiptCheckpoint) ([]Head, error) {
 	if len(refs) == 0 {
 		return nil, nil
 	}
 	pool, opens := q.(snapshots)
 	if !opens {
-		return readHeads(ctx, q, refs)
+		return readHeads(ctx, q, refs, checkpoint)
 	}
 	var heads []Head
 	err := pool.InSnapshot(ctx, func(tx pgx.Tx) (err error) {
-		heads, err = readHeads(ctx, tx, refs)
+		heads, err = readHeads(ctx, tx, refs, checkpoint)
 		return err
 	})
 	return heads, err
 }
 
-func readHeads(ctx context.Context, q store.Queryer, refs []HeadRef) ([]Head, error) {
+func readHeads(ctx context.Context, q store.Queryer, refs []HeadRef, checkpoint receiptCheckpoint) ([]Head, error) {
 	asked := askHeads(refs)
-	lanes, err := lanesOf(ctx, q, asked)
+	lanes, err := lanesAtReceiptBoundary(ctx, q, asked, checkpoint)
 	if err != nil {
 		return nil, fmt.Errorf("cievents: read the lane's state at %s: %w", asked, err)
 	}
@@ -427,6 +433,9 @@ func readHeads(ctx context.Context, q store.Queryer, refs []HeadRef) ([]Head, er
 	heads := make([]Head, len(records))
 	for i := range records {
 		heads[i] = records[i].finish()
+		if !lanes[i].receiptsCaughtUp {
+			heads[i].Missing = append(heads[i].Missing, Gap{Reason: GapCIReceiptsUnprocessed})
+		}
 	}
 	return heads, nil
 }
