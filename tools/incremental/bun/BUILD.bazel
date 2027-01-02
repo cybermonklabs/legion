@@ -1,0 +1,44 @@
+load("//bazel/bun:defs.bzl", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+_PLUGIN = glob(
+    [
+        "*.ts",
+        "proof/*.ts",
+    ],
+    exclude = ["*.test.ts"],
+) + [
+    "package.json",
+    "tsconfig.json",
+]
+
+_INSTALL = [
+    "@incremental_bun_checkout//:members.txt",
+    "@incremental_bun_checkout//:store",
+]
+
+_INSTALL_ENV = {"PLUGIN_INSTALL_MEMBERS": "$(rlocationpath @incremental_bun_checkout//:members.txt)"}
+
+_LINK_INSTALL = """
+store=$(readlink -e "$TEST_SRCDIR/${PLUGIN_INSTALL_MEMBERS%/*}/store/.root")
+ln -s "${store%/*}/node_modules" tools/incremental/bun/node_modules
+"""
+
+# bun-test-plugin.test.ts needs `incremental-engine`, which Bazel doesn't build yet.
+bun_test(
+    name = "bun_test",
+    size = "small",
+    srcs = ["what-counts.test.ts"],
+    before = _LINK_INSTALL,
+    bun_args = ["./what-counts.test.ts"],
+    data = _PLUGIN + _INSTALL,
+    env = _INSTALL_ENV,
+    install = False,
+)
+
+exports_files(
+    ["package.json"],
+    visibility = ["//visibility:public"],
+)
+
+all_files()

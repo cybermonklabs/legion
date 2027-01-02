@@ -310,6 +310,12 @@ bun_install(
     package_json = "//packages/daemon:docker/codegraph/package.json",
 )
 
+bun_install(
+    name = "incremental_bun_deps",
+    bun = "@bun//:bun",
+    package_json = "//tools/incremental/bun:package.json",
+)
+
 include("//bazel:archives.MODULE.bazel")
 
 wget_deb = use_repo_rule("//bazel/clickhouse:wget.bzl", "wget_deb")
@@ -369,6 +375,11 @@ bun_checkout(
 bun_checkout(
     name = "codegraph_cli_checkout",
     install = "@codegraph_cli_deps//:package.json",
+)
+
+bun_checkout(
+    name = "incremental_bun_checkout",
+    install = "@incremental_bun_deps//:package.json",
 )
 
 proof_sdk_fetch_repository = use_repo_rule("//bazel/bun:proof_sdk_offline.bzl", "proof_sdk_fetch_repository")
