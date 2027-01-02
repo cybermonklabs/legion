@@ -24,7 +24,6 @@ import { useNearCards } from "../../lib/near-cards";
 import { whatScrollsAt } from "../../lib/readers-place";
 import { mayChangeAnswer } from "../ask-body/answer-change";
 import { askOptionForKey } from "../inbox/option-digits";
-import { CONTENTS_BESIDE } from "../issue-page/frame-places";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { KEY_REPORTS } from "../issue-page/page-structure";
 import { REF_PICKER_TEXT_MAX, type RefPickerRow } from "../refs/ref-picker";
@@ -48,6 +47,7 @@ import {
   waitsOnOthers,
   wroteBy,
 } from "./assemble";
+import { CONTENTS_BY_THE_FRAME, CONTENTS_BY_THE_TAB } from "./contents-places";
 import { type ConversationNode, conversationTreeKey, nodeAddress } from "./conversation-wire";
 import { useKeepTreePlace } from "./keep-tree-place";
 import { rowLineKey } from "./kept-lines";
@@ -114,6 +114,7 @@ import { keepStanding } from "./tree-standing";
 import { treeThreadMarks } from "./tree-thread-read";
 import { useToldRow } from "./tree-told";
 import { type TreeTurn, useTurnLanding } from "./tree-turn";
+import { type TreeLoading, TreeWaits } from "./tree-waits";
 import { TREE_WORDS } from "./tree-words";
 import { crumbTrail, crumbWords, zoomedItems } from "./tree-zoom";
 import { useClosedIssueLines } from "./useClosedIssueLines";
@@ -124,7 +125,6 @@ import { useTreeLines } from "./useTreeLines";
 import { rowWordsOf } from "./views/tree-views";
 
 const TAP_TWICE = "(max-width: 79.99rem)";
-const TOUCH_FIRST = "(pointer: coarse)";
 
 function scrollerOf(element: HTMLElement): HTMLElement | null {
   const box = whatScrollsAt(element);
@@ -140,21 +140,13 @@ interface TreeTabProps {
   readonly target?: string | null;
   readonly turn?: TreeTurn;
   readonly contentsInSheet?: boolean;
+  readonly Loading?: TreeLoading;
 }
-
-const CONTENTS_BY_THE_FRAME = {
-  above: "@min-[57.5rem]/tab:hidden max-[1024px]:hidden!",
-  beside: CONTENTS_BESIDE,
-};
-const CONTENTS_BY_THE_TAB = {
-  above: "@min-[600px]/tab:hidden",
-  beside:
-    "w-[240px] @min-[600px]/tab:block @min-[1000px]/tab:w-[320px] @min-[1600px]/tab:w-[400px]",
-};
 
 export default function ConversationTreeTab(props: TreeTabProps): ReactNode {
   const reader = useQuery(whoAmIQuery()).data?.login;
-  return reader === undefined ? null : <ReadersTree key={reader} {...props} reader={reader} />;
+  if (reader === undefined) return <TreeWaits Loading={props.Loading} />;
+  return <ReadersTree key={reader} {...props} reader={reader} />;
 }
 
 function ReadersTree({
@@ -165,6 +157,7 @@ function ReadersTree({
   turn,
   contentsInSheet = false,
   reader,
+  Loading,
 }: TreeTabProps & { readonly reader: string }): ReactNode {
   const read = useTreeAfterAsks(issueKey, visible);
   const { landingIn, waits: turnWaits } = useTurnLanding(issueKey, turn);
@@ -543,7 +536,7 @@ function ReadersTree({
     setOnOthersAtOpening(onOthers);
     if (tree.rows.size === 0 && lines.lines.length === 0 && mayWrite) {
       stopWatching.current();
-      if (!window.matchMedia(TOUCH_FIRST).matches) lines.open({ after: null, parent: null });
+      if (first.opensLine() && !readerMoved.current) lines.open({ after: null, parent: null });
       return;
     }
     const id =
@@ -1526,7 +1519,7 @@ function ReadersTree({
       />
     );
   }
-  if (read.loading) return null;
+  if (read.loading) return <TreeWaits Loading={Loading} />;
   const tabStop = selected !== null && itemOf.has(selected) ? selected : shown[0];
   const mapped = new Set(entries.map((entry) => entry.id));
   let current = items === drawn || zoom === null ? here : zoom;

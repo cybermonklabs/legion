@@ -3,9 +3,8 @@ import type { ReactNode } from "react";
 
 import { pagePaneBg } from "../../theme/classes";
 import { pageLineBorder } from "../../theme/shell-classes";
-import type { IssueLoadingProps } from "../issue/issue-frame";
 import { useComingDockWidth } from "./dock-width";
-import { CONTENTS_BESIDE, PAGE_INSET } from "./frame-places";
+import { CONTENTS_BESIDE, type IssueLoadingProps, PAGE_INSET } from "./frame-places";
 import { useFrameShown, useLoadingHold } from "./issue-loading";
 
 const HEAD_INSET = "px-3 min-[761px]:px-6";
@@ -21,7 +20,7 @@ const ROWS = [
 ] as const;
 
 export function IssuePageFrame({ contents, part }: IssueLoadingProps): ReactNode {
-  const shown = useLoadingHold();
+  const shown = useLoadingHold(part !== "tab");
   return (
     <PaletteScope name="page">
       <div
@@ -32,6 +31,10 @@ export function IssuePageFrame({ contents, part }: IssueLoadingProps): ReactNode
           <HeadBars />
         ) : part === "body" ? (
           <BodyBars contents={contents} />
+        ) : part === "tab" ? (
+          <div className="@container/tab" data-testid="issue-loading-tab">
+            <BarsUnderTabs contents={contents} />
+          </div>
         ) : (
           <WholeBars contents={contents} />
         )}
@@ -112,27 +115,33 @@ function BodyBars({ contents }: { readonly contents: boolean }): ReactNode {
         </div>
         <Skeleton className="ml-auto hidden w-12 shrink-0 min-[1025px]:block" />
       </div>
-      <div className="flex min-w-0 items-stretch">
-        {contents ? (
-          <div
-            className={`hidden shrink-0 border-r p-3 ${CONTENTS_BESIDE} ${pageLineBorder} ${pagePaneBg}`}
-            data-testid="issue-loading-contents"
-          >
-            {ENTRIES.map((width) => (
-              <div className="flex h-8 items-center" key={width}>
-                <Skeleton className={width} />
-              </div>
-            ))}
-          </div>
-        ) : null}
-        <div className="min-w-0 flex-1 pt-3">
-          {ROWS.map(([title, words]) => (
-            <div className="flex flex-col gap-2 pb-4 pl-6" key={`${title} ${words}`}>
-              <Skeleton className={title} />
-              <Skeleton className={words} />
+      <BarsUnderTabs contents={contents} />
+    </div>
+  );
+}
+
+function BarsUnderTabs({ contents }: { readonly contents: boolean }): ReactNode {
+  return (
+    <div className="flex min-w-0 items-stretch">
+      {contents ? (
+        <div
+          className={`hidden shrink-0 border-r p-3 ${CONTENTS_BESIDE} ${pageLineBorder} ${pagePaneBg}`}
+          data-testid="issue-loading-contents"
+        >
+          {ENTRIES.map((width) => (
+            <div className="flex h-8 items-center" key={width}>
+              <Skeleton className={width} />
             </div>
           ))}
         </div>
+      ) : null}
+      <div className="min-w-0 flex-1 pt-3">
+        {ROWS.map(([title, words]) => (
+          <div className="flex flex-col gap-2 pb-4 pl-6" key={`${title} ${words}`}>
+            <Skeleton className={title} />
+            <Skeleton className={words} />
+          </div>
+        ))}
       </div>
     </div>
   );

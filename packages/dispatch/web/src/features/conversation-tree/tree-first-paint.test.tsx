@@ -26,6 +26,7 @@ import {
   treeNode,
   withShortWait,
 } from "./tree-fixtures";
+import type { TreeLoading } from "./tree-waits";
 import { TREE_WORDS } from "./tree-words";
 
 beforeAll(async () => {
@@ -49,6 +50,7 @@ interface Reads {
   asks: number;
   tree: number;
   asksHeld: Promise<void>;
+  treeHeld: Promise<void>;
   refuseAsks: boolean;
   waitingOnAgent: boolean;
   person?: string;
@@ -61,6 +63,7 @@ function reads(nodes: ConversationNode[] = sampleNodes()): Reads {
     nodes,
     refuseAsks: false,
     tree: 0,
+    treeHeld: Promise.resolve(),
     waitingOnAgent: false,
   };
 }
@@ -100,7 +103,12 @@ afterEach(async () => {
   onlineManager.setOnline(true);
 });
 
-function openTab(given: Reads, client: QueryClient, target: string | null = null): Tab {
+function openTab(
+  given: Reads,
+  client: QueryClient,
+  target: string | null = null,
+  Loading?: TreeLoading
+): Tab {
   answerRequests(
     ...READ_MARK_ANSWERS,
     http.get("/api/v1/issues/:key/asks", async () => {
@@ -127,6 +135,7 @@ function openTab(given: Reads, client: QueryClient, target: string | null = null
   const get = spyOn(api, "get").mockImplementation((async (path: string) => {
     if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
     given.tree += 1;
+    await given.treeHeld;
     return conversationPage(given.nodes);
   }) as never);
   restores.push(() => get.mockRestore());
@@ -140,7 +149,7 @@ function openTab(given: Reads, client: QueryClient, target: string | null = null
   const tab = (at: string | null) => (
     <QueryClientProvider client={client}>
       <KeymapProvider>
-        <ConversationTreeTab isClosed={false} issueKey={KEY} target={at} />
+        <ConversationTreeTab Loading={Loading} isClosed={false} issueKey={KEY} target={at} />
       </KeymapProvider>
     </QueryClientProvider>
   );
@@ -182,6 +191,25 @@ test("a tree that holds a question is first drawn when the questions' read answe
     expect(tab.firstQ2(), "the first paint drew the question without its options").toContain(
       Q2_OPTION
     );
+  });
+});
+
+test("a tree that waits for its questions' read draws what the page gives it to wait with, until the tree is drawn", async () => {
+  await withoutTheWait(async () => {
+    const given = reads();
+    const asks = Promise.withResolvers<void>();
+    given.asksHeld = asks.promise;
+    const tab = openTab(given, treeClient(), null, ({ part }) => (
+      <p data-testid="tree-waits">{part}</p>
+    ));
+    const waits = () => tab.box.querySelector('[data-testid="tree-waits"]')?.textContent === "tab";
+    expect(waits(), "the tree's place stood empty before its read went out").toBe(true);
+    await waitFor(() => expect(given.tree).toBe(1), SEEN);
+    await rest(100);
+    expect(waits(), "the tree's place stood empty while it waited").toBe(true);
+    await act(async () => asks.resolve());
+    await waitFor(() => expect(tab.drawn()).toBe(true), SEEN);
+    expect(waits(), "the frame stayed beside the drawn tree").toBe(false);
   });
 });
 
@@ -383,6 +411,25 @@ test("the tree's first focus goes to the current row when the page itself put th
     const tab = await drawAfter(null, () => place.focus());
     expect(document.activeElement).toBe(tab.row(Q2));
   });
+});
+
+test("an empty tree opens no first line with the caret over the control the reader moved to while its read was out", async () => {
+  const given = reads([]);
+  const held = Promise.withResolvers<void>();
+  given.treeHeld = held.promise;
+  const tab = openTab(given, treeClient());
+  await waitFor(() => expect(given.tree).toBe(1), SEEN);
+  const control = pageControl('<button type="button">Close</button>', "button");
+  act(() => {
+    pressKey(control, "M");
+    control.focus();
+  });
+  await act(async () => held.resolve());
+  await rest(300);
+  expect(document.activeElement, "the empty tree's first line took the reader's focus").toBe(
+    control
+  );
+  expect(tab.box.querySelector("textarea"), "the empty tree opened a first line").toBeNull();
 });
 
 test("an address leaves the reader in the text field that took the focus while the tree waited", async () => {

@@ -18,6 +18,7 @@ import { flushSync } from "react-dom";
 
 import { borderTransparent } from "../theme/shell-classes";
 import { countRoomOf } from "./count-room";
+import { useKeptCounts } from "./kept-counts";
 import { usePanelNesting } from "./panel-nesting";
 import { OFF_THE_ROW, type TabDefinition, Tabs, TabWords } from "./Tabs";
 import { MENU_BUTTON } from "./tab-in-reach";
@@ -54,6 +55,7 @@ export function FittingTabs<Id extends string>({
   const inRow = asMenu || fits < FEWEST_IN_A_ROW ? 0 : fits;
   const under = tabs.slice(inRow);
   const offRow = new Set(under.map((tab) => tab.id));
+  const kept = useKeptCounts(tabs, subject);
   useFocusStaysOnTheRow(row);
   return (
     <Tabs
@@ -73,6 +75,7 @@ export function FittingTabs<Id extends string>({
         active={under.find((tab) => tab.id === activeTab)}
         alone={inRow === 0}
         ariaLabel={ariaLabel}
+        kept={kept[activeTab]}
         onSelect={(tab) => {
           onBeforeTabChange?.(activeTab);
           onSelect(tab);
@@ -88,12 +91,14 @@ function TabsMenu<Id extends string>({
   active,
   alone,
   ariaLabel,
+  kept,
   onSelect,
   tabs,
 }: {
   readonly active: TabDefinition<Id> | undefined;
   readonly alone: boolean;
   readonly ariaLabel: string;
+  readonly kept: string | undefined;
   readonly onSelect: (tab: Id) => void;
   readonly tabs: readonly TabDefinition<Id>[];
 }): ReactNode {
@@ -125,7 +130,7 @@ function TabsMenu<Id extends string>({
           variant={alone ? "secondary" : "ghost"}
         >
           <span className={active === undefined ? "" : "font-semibold"} data-tabs-menu-words="">
-            {active === undefined ? "More" : <TabWords tab={active} />}
+            {active === undefined ? "More" : <TabWords kept={kept} tab={active} />}
           </span>
           <Icon name="chevron-down" />
         </MenuTrigger>

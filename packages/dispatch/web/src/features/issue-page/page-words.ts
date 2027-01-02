@@ -264,6 +264,9 @@ export const PROGRESS_NOUNS = joinWords("PROGRESS_NOUNS", {
 export const STATE_LINES = joinWords("STATE_LINES", {
   advances_at_cap: `An issue advances at most ${MAX_ISSUE_ADVANCES} priorities.`,
   closed: "This issue is closed.",
+  route_claim_copy: "The agent that holds the claim gets its own copy.",
+  route_goes_to_spec:
+    "With no route and no claim, a comment goes to the agents that wrote the spec.",
   other_change_saving: "Another change to this issue is being saved.",
   github_unreadable: "Details are unavailable for this repository.",
   asks_unreadable: "Could not load the questions.",
@@ -272,6 +275,8 @@ export const STATE_LINES = joinWords("STATE_LINES", {
   comments_not_refreshed: "Could not refresh the comments. Showing what was last loaded.",
   plan_unreadable: "Could not load the plan.",
   verification_unreadable: "Could not load the verification document.",
+  architecture_sources_unreadable: "Could not load the project's architecture sources.",
+  components_no_source: "The project has no architecture source.",
 } as const);
 
 export const ANSWER_LINES = joinWords("ANSWER_LINES", {
@@ -289,6 +294,7 @@ export const ANSWER_LINES = joinWords("ANSWER_LINES", {
   pin_event_loading: "Loading this event…",
   pin_event_withheld: "You can no longer see this event.",
   references_loading: "Loading references…",
+  loading_review: "Loading review…",
   references_unreadable: "Could not load the references.",
   change_interrupted: notSentText(DECISION_ACT_WORDS.stopped.change),
   saving_close: "Closing…",
@@ -358,8 +364,10 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   control_name_to: "to",
   count_of: "of",
   count_done: "done",
+  count_them: "Count them",
   close: "Close",
   close_issue: "Close issue",
+  components_add_source: "Add one in Settings",
   components_inherited_from: "inherited from",
   components_none: "None",
   components_not_attached: "Not attached",
@@ -429,6 +437,8 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   resolve: "Resolve",
   retry: "Retry",
   repository_inherited: "inherited or the project's default",
+  repository_from: "from",
+  repository_from_project: "from the project",
   save_blocked_by: "Save what it waits on",
   save_parent: "Save parent",
   save_route: "Save route",

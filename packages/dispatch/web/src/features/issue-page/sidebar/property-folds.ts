@@ -18,10 +18,12 @@ export const PROPERTY_GROUPS = [
 export type { PropertyGroupName };
 
 const GROUP_OF_ROW: Readonly<Record<DetailsRow, PropertyGroupName>> = {
+  advances: "where",
   assignee: "people",
   "blocked-by": "where",
   claim: "people",
   collaborators: "people",
+  components: "code",
   "due-date": "where",
   labels: "labels",
   parent: "where",

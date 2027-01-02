@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  On the one issue page, the Verification view draws each statement of the issue's spec that a
+  check serves, with its words linked to the statement in Spec, and under it the issue's own
+  checks and the checks of the issues below it (children and further down) that serve it. Each
+  check of an issue below is marked with its issue's key, and each statement counts its checks. A
+  check that serves two statements stands under both. Checks that serve no statement of the issue
+  stay in the issue's own list and in each child's group.
+time: 2027-01-02T13:17:25Z
+custom:
+  Issue: INFRA-4066

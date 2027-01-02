@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  On the one issue page, each post of a thread opened in Threads has a Reply control. A press makes
+  the box at the foot of the thread answer that post. A second press on the same Reply, or Escape in
+  the box, makes the box answer the first post of the thread again. The Inbox and the Threads tab
+  of today's page do not show this control.
+time: 2027-01-02T12:38:19Z
+custom:
+  Issue: INFRA-1253

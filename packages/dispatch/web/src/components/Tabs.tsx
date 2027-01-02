@@ -8,7 +8,7 @@ import {
 import { type ReactNode, type RefObject, useRef } from "react";
 
 import { ROOMS_GIVEN_UP } from "./count-room";
-import { useKeptWords } from "./kept-room";
+import { useKeptCounts } from "./kept-counts";
 import { TabCount } from "./TabCount";
 
 export interface TabDefinition<Id extends string> {
@@ -49,12 +49,7 @@ export function TabRow<Id extends string>({
   tabProps,
   tabs,
 }: TabRowProps<Id>): ReactNode {
-  const counts = useKeptWords(
-    Object.fromEntries(
-      tabs.flatMap((tab) => (tab.count === undefined ? [] : [[tab.id, String(tab.count)]]))
-    ),
-    subject
-  );
+  const counts = useKeptCounts(tabs, subject);
 
   const margin = compact ? "md:any-pointer-coarse:mb-2" : "mb-3";
   const noneInRow = offRow?.size === tabs.length;
