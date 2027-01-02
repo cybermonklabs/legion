@@ -134,6 +134,10 @@ func seedListedWrite(t *testing.T, ctx context.Context, links int, others otherD
 			t.Fatalf("keep %s from being analyzed on its own: %v", table, err)
 		}
 	}
+	if _, err := write.database.Pool.Exec(ctx, `alter table refs disable trigger text_links_follow_insert,
+		disable trigger text_links_follow_update, disable trigger text_links_follow_delete`); err != nil {
+		t.Fatalf("keep the links of refs out of text_links: %v", err)
+	}
 	if err := pgx.BeginFunc(ctx, write.database.Pool, func(tx pgx.Tx) error {
 		createReferenceProject(t, tx, "CORE")
 		createReferenceIssue(t, tx, "CORE-1", "CORE")
@@ -145,7 +149,6 @@ func seedListedWrite(t *testing.T, ctx context.Context, links int, others otherD
 		}
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`
 			set local session_replication_role = replica;
-			alter table refs disable trigger text_links_follow_insert, disable trigger text_links_follow_update, disable trigger text_links_follow_delete;
 			create temporary table source on commit drop as
 				select md5('other document ' || d)::uuid::text as id, n from generate_series(1, %[4]d) d, unnest(array[%[5]s]) n
 				union all
