@@ -127,22 +127,8 @@ func (f *Forward) advanceActivity(s *forwardState, rows []ForwardPush, cursor st
 	if s.Pages == 0 {
 		s.FirstRows, s.FirstHasNext = len(rows), cursor != ""
 	}
-	if cursor != "" && slices.Contains(s.Cursors, cursor) {
+	if cursor != "" && slices.Contains(s.Cursors, cursor) || !distinctOrderedForwardRows(slices.Concat(s.Activity, rows), f.scope.Cutoff) {
 		return false
-	}
-	seen := make(map[string]bool, len(s.Activity)+len(rows))
-	for _, row := range s.Activity {
-		seen[row.ID] = true
-	}
-	last := f.scope.Cutoff
-	if len(s.Activity) > 0 {
-		last = s.Activity[len(s.Activity)-1].At
-	}
-	for _, row := range rows {
-		if seen[row.ID] || row.At.After(last) {
-			return false
-		}
-		seen[row.ID], last = true, row.At
 	}
 	s.Activity = append(s.Activity, rows...)
 	s.Pages++
@@ -150,22 +136,42 @@ func (f *Forward) advanceActivity(s *forwardState, rows []ForwardPush, cursor st
 	if cursor != "" {
 		s.Cursors = append(s.Cursors, cursor)
 	}
+	last := f.scope.Cutoff
+	if len(s.Activity) > 0 {
+		last = s.Activity[len(s.Activity)-1].At
+	}
 	if cursor != "" && !last.Before(f.scope.Boundary.At) {
 		return s.Pages < forwardMaxPages
 	}
 	boundary := slices.IndexFunc(s.Activity, func(push ForwardPush) bool { return sameForwardPush(push, f.scope.Boundary) })
-	if boundary < 0 {
-		return false
-	}
-	for i := range boundary {
-		if s.Activity[i].Before != s.Activity[i+1].After {
-			return false
-		}
-	}
-	if !orderedForwardTimes(s.Activity, f.scope.Boundary.At) {
+	if boundary < 0 || !chainedForwardRows(s.Activity[:boundary+1]) || !orderedForwardTimes(s.Activity, f.scope.Boundary.At) {
 		return false
 	}
 	s.Covered = true
+	return true
+}
+
+// distinctOrderedForwardRows reports whether rows, a ref's activity newest first, name no activity
+// ID twice and hold no row newer than the row above it, nor a first row newer than newest.
+func distinctOrderedForwardRows(rows []ForwardPush, newest time.Time) bool {
+	seen := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		if seen[row.ID] || row.At.After(newest) {
+			return false
+		}
+		seen[row.ID], newest = true, row.At
+	}
+	return true
+}
+
+// chainedForwardRows reports whether rows, a ref's activity newest first, are one history of the
+// ref: each row's before is the after of the row below it.
+func chainedForwardRows(rows []ForwardPush) bool {
+	for i := 1; i < len(rows); i++ {
+		if rows[i-1].Before != rows[i].After {
+			return false
+		}
+	}
 	return true
 }
 
@@ -173,6 +179,10 @@ func sameForwardPush(a, b ForwardPush) bool {
 	return a.ID == b.ID && a.Before == b.Before && a.After == b.After && a.Type == b.Type && a.At.Equal(b.At)
 }
 
+// orderedForwardTimes reports whether the rows of each timestamp of rows, a ref's activity newest
+// first, down to the oldest timestamp not before floor, chain, are at most 32, and allow no other
+// order (uniqueForwardTrail): GitHub gives no order within a timestamp, so the rows must be the only
+// order in which those transitions can follow each other.
 func orderedForwardTimes(rows []ForwardPush, floor time.Time) bool {
 	for start := 0; start < len(rows) && !rows[start].At.Before(floor); {
 		end := start + 1
@@ -190,6 +200,9 @@ func orderedForwardTimes(rows []ForwardPush, floor time.Time) bool {
 	return true
 }
 
+// uniqueForwardTrail reports whether newestFirst, the chained transitions of one timestamp, can
+// follow each other in this order alone: no transition listed above another from the same commit
+// could have been taken first.
 func uniqueForwardTrail(newestFirst []ForwardPush) bool {
 	for oldest := len(newestFirst) - 1; oldest > 0; oldest-- {
 		for alternative := range oldest {
@@ -290,13 +303,19 @@ func (f *Forward) activityWindow(s *forwardState, activityID string) (ForwardPus
 	return ForwardPush{}, time.Time{}, false
 }
 
-// placeRun names the one scoped push that a run on head, created at created, belongs to: the push
-// produced head, and the run was created no earlier than the push and no later than the next push,
-// or the cutoff for the newest. It answers "" when no push or more than one push fits.
+// placeRun names the one scoped push that a run on head, created at created, belongs to
+// (placeForwardRun), with the cutoff as the end of the newest push's window.
 func (f *Forward) placeRun(s *forwardState, head string, created time.Time) string {
+	return placeForwardRun(f.scopedActivity(s), head, created, f.scope.Cutoff)
+}
+
+// placeForwardRun names the one push of rows, a ref's activity newest first, that a run on head,
+// created at created, belongs to: the push produced head, and the run was created no earlier than
+// the push and no later than the push above it, or than end for the newest. It answers "" when no
+// push or more than one push fits.
+func placeForwardRun(rows []ForwardPush, head string, created, end time.Time) string {
 	activity := ""
-	end := f.scope.Cutoff
-	for _, push := range f.scopedActivity(s) {
+	for _, push := range rows {
 		if head == push.After && !created.After(end) && !created.Before(push.At) {
 			if activity != "" {
 				return ""

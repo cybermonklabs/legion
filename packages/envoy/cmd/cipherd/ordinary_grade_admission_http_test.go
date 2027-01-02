@@ -32,14 +32,16 @@ import (
 // adapter, from the configured installer's sessions and from other sessions: 400 for a malformed
 // request, 403 for a refusal, and 503 for evidence the broker could not read. Only a session that
 // acts for a configured installer admits: the installer's pod, whose account BROKER_POD_OPERATORS
-// maps to the installer, and the installer's own session. The writer, a pod that acts for another
-// person, a pod of an account that no setting maps, a pod of the installer's account that acts for
-// no person or for another, a pod whose enrollment records the installer but whose account no
-// setting maps any more, and a machine's session, as an experiment pod's is, are refused before
-// any GitHub read, whatever GitHub would confirm, and store nothing. The same sessions are refused
-// a retire request, so this test pins the real allow-list of both routes. Only the writer retires
-// a real admission. The GitHub fixture answers only the activity, caller file, workflow, rate and
-// token requests: any other read fails the request. Every name and address here is invented.
+// maps to the installer, and the installer's own session. A dedicated launch outside the shared
+// repository is admitted though its branch creation names an actor whose ID does not decode: only
+// a shared launch reads the actor. The writer, a pod that acts for another person, a pod of an
+// account that no setting maps, a pod of the installer's account that acts for no person or for
+// another, a pod whose enrollment records the installer but whose account no setting maps any
+// more, and a machine's session, as an experiment pod's is, are refused before any GitHub read,
+// whatever GitHub would confirm, and store nothing. The same sessions are refused a retire
+// request, so this test pins the real allow-list of both routes. Only the writer retires a real
+// admission. The GitHub fixture answers only the activity, caller file, workflow, rate and token
+// requests: any other read fails the request. Every name and address here is invented.
 func TestOrdinaryGradeAdmissionStatusesOverHTTP(t *testing.T) {
 	t.Parallel()
 	const (
@@ -109,6 +111,7 @@ func TestOrdinaryGradeAdmissionStatusesOverHTTP(t *testing.T) {
 		"refs/heads/ownerless":    {"id": 940, "activity_type": "branch_creation", "before": zero},
 		"refs/heads/reassigned":   {"id": 950, "activity_type": "branch_creation", "before": zero},
 		"refs/heads/unmapped":     {"id": 960, "activity_type": "branch_creation", "before": zero},
+		"refs/heads/odd-actor":    {"id": 970, "activity_type": "branch_creation", "before": zero, "actor": map[string]any{"id": "42"}},
 	}
 	var providerCalls atomic.Int64
 	// mintStatus, when set, is GitHub's status for the installation token request.
@@ -158,8 +161,12 @@ func TestOrdinaryGradeAdmissionStatusesOverHTTP(t *testing.T) {
 				status, answer = http.StatusBadGateway, map[string]any{"message": "fixture outage"}
 				break
 			}
-			answer = []any{map[string]any{"id": row["id"], "ref": ref, "before": row["before"], "after": after,
-				"activity_type": row["activity_type"], "timestamp": pushedAt}}
+			listed := map[string]any{"id": row["id"], "ref": ref, "before": row["before"], "after": after,
+				"activity_type": row["activity_type"], "timestamp": pushedAt}
+			if actor, ok := row["actor"]; ok {
+				listed["actor"] = actor
+			}
+			answer = []any{listed}
 		case "GET /repos/example/grades/contents/.github/workflows/caller.yml":
 			if r.URL.Query().Get("ref") != after {
 				return nil, fmt.Errorf("caller read at another revision: %s", r.URL.RawQuery)
@@ -298,6 +305,9 @@ func TestOrdinaryGradeAdmissionStatusesOverHTTP(t *testing.T) {
 	if ownSession.status != http.StatusOK || ownSession.admission == "" {
 		t.Errorf("dedicated launch from the installer's own session = %+v, want 200 with an admission", ownSession)
 	}
+	if oddActor := post(installerPod, request(ordinarygrade.InstallDedicatedLaunch, 16, "refs/heads/odd-actor", 970)); oddActor.status != http.StatusOK || oddActor.admission == "" {
+		t.Errorf("dedicated launch whose branch creation names an actor that does not decode = %+v, want 200 with an admission", oddActor)
+	}
 	// Each stored admission records the operator it acted for, and the read scope takes it.
 	sources := ordinaryGradeSources{settings: cfg.OrdinaryGrades}
 	for _, tc := range []struct {
@@ -380,8 +390,8 @@ func TestOrdinaryGradeAdmissionStatusesOverHTTP(t *testing.T) {
 		http.StatusServiceUnavailable, "install_unverified")
 	workflowMissing.Store(false)
 	var stored int
-	if err := st.Pool.QueryRow(ctx, `select count(*) from ordinary_grade_installs`).Scan(&stored); err != nil || stored != 2 {
-		t.Errorf("stored admissions = %d, %v; want the installer pod's launch and the installer's own session's", stored, err)
+	if err := st.Pool.QueryRow(ctx, `select count(*) from ordinary_grade_installs`).Scan(&stored); err != nil || stored != 3 {
+		t.Errorf("stored admissions = %d, %v; want the installer pod's two launches and the installer's own session's", stored, err)
 	}
 	// A retire request takes the same configured-installer check as an admission, and this is the
 	// test that pins its real allow-list. The writer, a pod that acts for another person, a pod of

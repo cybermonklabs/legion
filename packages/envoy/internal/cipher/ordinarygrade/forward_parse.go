@@ -158,6 +158,28 @@ func nextForwardLink(header http.Header) (string, bool) {
 	return next, true
 }
 
+// ActivityNextCursor reads the Link field of a page of a ref's activity with the forward path's
+// parser, which takes GitHub's form of the field alone: link-values `<target>; rel="…"`, with
+// next, prev, first or last as the relation type, each at most once. It answers the `after`
+// cursor of the next link, or "" when the page links no next page. Its second answer is false
+// when the field is in another form, or when the next link's target holds no single, nonempty
+// `after` cursor.
+func ActivityNextCursor(header http.Header) (string, bool) {
+	link, ok := nextForwardLink(header)
+	if !ok || link == "" {
+		return "", ok
+	}
+	target, err := url.Parse(link)
+	if err != nil {
+		return "", false
+	}
+	cursor := target.Query()["after"]
+	if len(cursor) != 1 || cursor[0] == "" {
+		return "", false
+	}
+	return cursor[0], true
+}
+
 func (f *Forward) linkQuery(link, route string) (url.Values, bool) {
 	target, ok := strings.CutPrefix(link, githubAPI)
 	if !ok {

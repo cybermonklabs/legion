@@ -153,12 +153,21 @@ func ordinaryGradeRepositoryPath(repository string) (string, bool) {
 }
 
 // ReadInstallEvent finds the request's activity ID in the newest activity of the request's ref,
-// at most three pages of 100, each a read under a lease of the durable budget (get). It fills the
-// event from GitHub's answer, its actor's account ID included, 0 where GitHub names no actor, and
-// keeps every row it read, through the end of the page that holds the event, with whether GitHub
-// links an older page. It reads with the token installToken minted for the request's repository
-// ID, after GitHub named that ID's repository as the request does. An answer it cannot decode is
-// unknown.
+// at most three pages of 100, each a read under a lease of the durable budget (get), through each
+// page's next cursor (ordinarygrade.ActivityNextCursor, the forward path's parser of the Link
+// field). It fills the event from GitHub's answer and, for a shared launch alone, its actor's
+// account ID, 0 where GitHub names no actor. It keeps every row it read, with the ref and type
+// GitHub names for each, through the end of the page that holds the event, and whether the last
+// page it read links an older page. For a shared launch, it reads on while the last row it read is
+// not older than the event and the page links an older one, within the three pages, so that the
+// run's placement sees every row of the event's timestamp. It reads with the token installToken
+// minted for the request's repository ID, after GitHub named that ID's repository as the request
+// does. An answer it cannot decode is unknown. For a shared launch, so is a page whose Link field
+// the parser cannot read or whose next link holds no cursor: the run's placement depends on
+// whether GitHub lists older rows, and, like a body that does not decode, such a page is an answer
+// the broker cannot read, not a fact GitHub reports against the request, so the route answers 503
+// and the installer may ask again. For the other modes such a page ends the reading, as a page
+// with no next link does.
 func (s ordinaryGradeSources) ReadInstallEvent(ctx context.Context, req ordinarygrade.InstallRequest) (ordinarygrade.InstallEvent, error) {
 	repository, ok := ordinaryGradeRepositoryPath(req.Repository)
 	if !ok {
@@ -168,8 +177,10 @@ func (s ordinaryGradeSources) ReadInstallEvent(ctx context.Context, req ordinary
 	if err != nil {
 		return ordinarygrade.InstallEvent{}, err
 	}
+	shared := req.Mode == ordinarygrade.InstallSharedLaunch
 	query := url.Values{"ref": {req.Ref}, "per_page": {"100"}}
-	var activity []ordinarygrade.InstallPush
+	var event ordinarygrade.InstallEvent
+	found := false
 	for range ordinaryGradeActivityPages {
 		answer, err := s.get(ctx, req, repository+"/activity?"+query.Encode(), token)
 		if err != nil {
@@ -187,20 +198,18 @@ func (s ordinaryGradeSources) ReadInstallEvent(ctx context.Context, req ordinary
 		if jsonv2.Unmarshal(answer.body, &rows) != nil {
 			return ordinarygrade.InstallEvent{}, ordinarygrade.UnknownEvidence("decode GitHub's activity", nil)
 		}
-		for _, row := range rows {
-			activity = append(activity, ordinarygrade.InstallPush{EventID: row.ID, Before: row.Before, After: row.After, Timestamp: row.Timestamp})
+		next, readable := ordinarygrade.ActivityNextCursor(answer.header)
+		if shared && !readable {
+			return ordinarygrade.InstallEvent{}, ordinarygrade.UnknownEvidence("read the next link of GitHub's activity", nil)
 		}
-		next := ordinaryGradeNextCursor(answer.header)
 		for _, row := range rows {
-			if row.ID != req.Push.EventID {
+			push := ordinarygrade.InstallPush{EventID: row.ID, Before: row.Before, After: row.After, Timestamp: row.Timestamp}
+			event.Activity = append(event.Activity, ordinarygrade.InstallActivity{Ref: row.Ref, Type: row.Type, InstallPush: push})
+			if found || row.ID != req.Push.EventID {
 				continue
 			}
-			event := ordinarygrade.InstallEvent{
-				Ref: row.Ref, Type: row.Type,
-				Push:     ordinarygrade.InstallPush{EventID: row.ID, Before: row.Before, After: row.After, Timestamp: row.Timestamp},
-				Activity: activity, More: ordinaryGradeLinksNext(answer.header),
-			}
-			if req.Mode == ordinarygrade.InstallSharedLaunch && len(row.Actor) > 0 {
+			found, event.Ref, event.Type, event.Push = true, row.Ref, row.Type, push
+			if shared && len(row.Actor) > 0 {
 				var actor *struct {
 					ID int64 `json:"id"`
 				}
@@ -211,45 +220,20 @@ func (s ordinaryGradeSources) ReadInstallEvent(ctx context.Context, req ordinary
 					event.ActorID = actor.ID
 				}
 			}
+		}
+		event.More = next != ""
+		if found && (!shared || !event.More || event.Activity[len(event.Activity)-1].At().Before(event.Push.At())) {
 			return event, nil
 		}
-		if next == "" {
+		if !event.More {
 			break
 		}
 		query.Set("after", next)
 	}
+	if found {
+		return event, nil
+	}
 	return ordinarygrade.InstallEvent{}, ordinarygrade.ErrInstallUnverified
-}
-
-// ordinaryGradeNextCursor is the after cursor of the answer's rel="next" link, or "".
-func ordinaryGradeNextCursor(header http.Header) string {
-	for _, value := range header.Values("Link") {
-		for link := range strings.SplitSeq(value, ",") {
-			target, params, ok := strings.Cut(strings.TrimSpace(link), ";")
-			if !ok || !strings.Contains(params, `rel="next"`) {
-				continue
-			}
-			u, err := url.Parse(strings.Trim(strings.TrimSpace(target), "<>"))
-			if err != nil {
-				return ""
-			}
-			return u.Query().Get("after")
-		}
-	}
-	return ""
-}
-
-// ordinaryGradeLinksNext reports whether the answer has a rel="next" link, whether or not
-// ordinaryGradeNextCursor can read a cursor from it.
-func ordinaryGradeLinksNext(header http.Header) bool {
-	for _, value := range header.Values("Link") {
-		for link := range strings.SplitSeq(value, ",") {
-			if _, params, ok := strings.Cut(strings.TrimSpace(link), ";"); ok && strings.Contains(params, `rel="next"`) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // ReadInstallCaller reads the caller file at the pushed revision and the ID of the workflow at

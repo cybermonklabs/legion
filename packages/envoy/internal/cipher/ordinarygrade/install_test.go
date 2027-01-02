@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -118,8 +119,9 @@ func installTestFixture(mode InstallMode) (*InstallEngine, *installTestSources, 
 		req.OperationID = "operation-1"
 	}
 	s := &installTestSources{
-		want:   req,
-		event:  InstallEvent{Ref: req.Ref, Push: req.Push, Type: eventType, ActorID: eventActor, Activity: []InstallPush{req.Push}},
+		want: req,
+		event: InstallEvent{Ref: req.Ref, Push: req.Push, Type: eventType, ActorID: eventActor,
+			Activity: []InstallActivity{{Ref: req.Ref, Type: eventType, InstallPush: req.Push}}},
 		caller: InstallCaller{Path: req.CallerPath, Blob: req.CallerBlob, WorkflowID: 25},
 		run: InstallRun{ID: 26, Attempt: 1, RepositoryID: 21, HeadRepositoryID: 21, WorkflowID: 25, Event: "push",
 			HeadBranch: "runs/example-run/progress", HeadSHA: req.Push.After, Created: installTestAt(5)},
@@ -138,9 +140,19 @@ func installTestAt(seconds int) string {
 	return time.Date(2025, time.January, 15, 1, 59, seconds, 0, time.UTC).Format(time.RFC3339)
 }
 
-// installTestRow is a row of the fixture ref's activity, seconds after the fixture's push.
-func installTestRow(id int64, before, after string, seconds int) InstallPush {
-	return InstallPush{EventID: id, Before: before, After: after, Timestamp: installTestAt(seconds)}
+// installTestRow is a row of the shared fixture's progress ref's activity, seconds after the
+// fixture's push, of the type its transition has: a branch creation from all zeros, a branch
+// deletion to all zeros, and a push otherwise.
+func installTestRow(id int64, before, after string, seconds int) InstallActivity {
+	kind, zero := "push", strings.Repeat("0", 40)
+	switch {
+	case before == zero:
+		kind = "branch_creation"
+	case after == zero:
+		kind = "branch_deletion"
+	}
+	return InstallActivity{Ref: "refs/heads/runs/example-run/progress", Type: kind,
+		InstallPush: InstallPush{EventID: id, Before: before, After: after, Timestamp: installTestAt(seconds)}}
 }
 
 // The refusals that every mode shares: GitHub's push or caller differs from the request.
@@ -273,41 +285,71 @@ func TestInstallSharedLaunchRequiresEachGitHubFact(t *testing.T) {
 // The ref's activity that GitHub lists after the run read must place the run at the branch
 // creation alone: GitHub created the run no earlier than the creation and no later than the ref's
 // next activity, and no other push of the commit could hold it. A run of an earlier push of the
-// commit, or of a later creation after the branch was deleted, is refused, and so is a run that an
-// older push GitHub did not list could hold.
+// commit, or of a later creation after the branch was deleted, is refused. The rows must first
+// pass the forward path's checks of one history of the ref: each row is of the ref, has a
+// positive activity ID, a known type that its transition has, commits of 40 hexadecimal digits
+// and a time, no activity ID repeats, no row is newer than the row above it, each row's before is
+// the after of the row below it, and the rows of one timestamp allow no other order. When GitHub
+// links older rows, a row older than the creation must be listed, or the rows of the creation's
+// timestamp may go on where the broker did not read.
 func TestInstallSharedLaunchPlacesItsRunAtTheBranchCreation(t *testing.T) {
 	t.Parallel()
 	zero, head, other := strings.Repeat("0", 40), strings.Repeat("b", 40), strings.Repeat("4", 40)
 	creation := installTestRow(22, zero, head, 0)
+	below := installTestRow(21, other, zero, -30)
+	sibling := installTestRow(23, head, other, 30)
+	sibling.Ref = "refs/heads/runs/example-run/sibling"
+	untimed := installTestRow(21, other, zero, 0)
+	untimed.Timestamp = "not a time"
+	unknown := installTestRow(23, head, other, 30)
+	unknown.Type = "tag_push"
+	misnamed := installTestRow(23, head, other, 30)
+	misnamed.Type = "branch_creation"
 	for _, tc := range []struct {
 		name     string
-		activity []InstallPush
+		activity []InstallActivity
 		more     bool
 		created  string
 		change   func(*InstallEvent)
 		admitted bool
 	}{
-		{"the creation alone", []InstallPush{creation}, false, installTestAt(5), nil, true},
-		{"a run created in the creation's second", []InstallPush{creation}, false, installTestAt(0), nil, true},
-		{"a later push after GitHub created the run", []InstallPush{installTestRow(23, head, other, 30), creation}, false, installTestAt(5), nil, true},
-		{"older activity that GitHub lists, with the run created later", []InstallPush{creation}, true, installTestAt(5), nil, true},
-		{"a run created before the creation", []InstallPush{creation}, false, installTestAt(-1), nil, false},
+		{"the creation alone", []InstallActivity{creation}, false, installTestAt(5), nil, true},
+		{"a run created in the creation's second", []InstallActivity{creation}, false, installTestAt(0), nil, true},
+		{"a later push after GitHub created the run", []InstallActivity{installTestRow(23, head, other, 30), creation}, false, installTestAt(5), nil, true},
+		{"older activity that GitHub links, below a listed row older than the creation",
+			[]InstallActivity{creation, below}, true, installTestAt(5), nil, true},
+		{"a run created in the creation's second, above a listed row older than the creation, while GitHub links older activity",
+			[]InstallActivity{creation, below}, true, installTestAt(0), nil, true},
+		{"older activity that GitHub links, with no listed row older than the creation",
+			[]InstallActivity{creation}, true, installTestAt(5), nil, false},
+		{"a later push in the creation's second, in the one order its transitions allow",
+			[]InstallActivity{installTestRow(23, head, other, 0), creation}, false, installTestAt(0), nil, true},
+		{"a run created before the creation", []InstallActivity{creation}, false, installTestAt(-1), nil, false},
 		{"a run of an earlier push of the commit, before the branch was deleted",
-			[]InstallPush{creation, installTestRow(21, head, zero, -30), installTestRow(20, other, head, -60)}, false, installTestAt(-59), nil, false},
+			[]InstallActivity{creation, installTestRow(21, head, zero, -30), installTestRow(20, other, head, -60)}, false, installTestAt(-59), nil, false},
 		{"a run of a later creation at the commit, after the branch was deleted",
-			[]InstallPush{installTestRow(24, zero, head, 10), installTestRow(23, head, zero, 8), creation}, false, installTestAt(12), nil, false},
-		{"another push of the commit in the creation's second",
-			[]InstallPush{installTestRow(23, other, head, 0), creation}, false, installTestAt(0), nil, false},
-		{"a run created after the ref's next activity", []InstallPush{installTestRow(23, head, other, 3), creation}, false, installTestAt(5), nil, false},
-		{"a run that an older push GitHub did not list could hold", []InstallPush{creation}, true, installTestAt(0), nil, false},
-		{"activity out of time order", []InstallPush{creation, installTestRow(21, other, zero, 10)}, false, installTestAt(5), nil, false},
+			[]InstallActivity{installTestRow(24, zero, head, 10), installTestRow(23, head, zero, 8), creation}, false, installTestAt(12), nil, false},
+		{"a force push back to the commit in the second GitHub created the run",
+			[]InstallActivity{installTestRow(24, other, head, 10), installTestRow(23, head, other, 10), creation}, false, installTestAt(10), nil, false},
+		{"a run created after the ref's next activity", []InstallActivity{installTestRow(23, head, other, 3), creation}, false, installTestAt(5), nil, false},
+		{"a run that an older push GitHub did not list could hold", []InstallActivity{creation}, true, installTestAt(0), nil, false},
+		{"activity out of time order", []InstallActivity{creation, installTestRow(21, other, zero, 10)}, false, installTestAt(5), nil, false},
 		{"two creations and a deletion of the commit in one second",
-			[]InstallPush{creation, installTestRow(21, head, zero, 0), installTestRow(20, zero, head, 0)}, false, installTestAt(1), nil, false},
-		{"a gap in the listed history", []InstallPush{installTestRow(23, other, other, 30), creation}, false, installTestAt(5), nil, false},
-		{"a run time that does not parse", []InstallPush{creation}, false, "", nil, false},
-		{"no branch creation in the later activity", []InstallPush{creation}, false, installTestAt(5), func(e *InstallEvent) { *e = InstallEvent{} }, false},
-		{"another account in the later activity", []InstallPush{creation}, false, installTestAt(5), func(e *InstallEvent) { e.ActorID = installTestOtherActor }, false},
-		{"a push, not the branch creation, in the later activity", []InstallPush{creation}, false, installTestAt(5), func(e *InstallEvent) { e.Type = "push" }, false},
+			[]InstallActivity{creation, installTestRow(21, head, zero, 0), installTestRow(20, zero, head, 0)}, false, installTestAt(1), nil, false},
+		{"a gap in the listed history", []InstallActivity{installTestRow(23, other, other, 30), creation}, false, installTestAt(5), nil, false},
+		{"a second row with the creation's activity ID", []InstallActivity{installTestRow(22, head, other, 30), creation}, false, installTestAt(5), nil, false},
+		{"a row of another ref", []InstallActivity{sibling, creation}, false, installTestAt(5), nil, false},
+		{"a row whose time does not parse", []InstallActivity{creation, untimed}, false, installTestAt(5), nil, false},
+		{"a row of an unknown activity type", []InstallActivity{unknown, creation}, false, installTestAt(5), nil, false},
+		{"a row of a type its transition does not have", []InstallActivity{misnamed, creation}, false, installTestAt(5), nil, false},
+		{"a row whose commit is not 40 hexadecimal digits",
+			[]InstallActivity{installTestRow(23, head, "c0ffee", 30), creation}, false, installTestAt(5), nil, false},
+		{"a row whose activity ID is not positive", []InstallActivity{installTestRow(0, head, other, 30), creation}, false, installTestAt(5), nil, false},
+		{"no rows", nil, false, installTestAt(5), nil, false},
+		{"a run time that does not parse", []InstallActivity{creation}, false, "", nil, false},
+		{"no branch creation in the later activity", []InstallActivity{creation}, false, installTestAt(5), func(e *InstallEvent) { *e = InstallEvent{} }, false},
+		{"another account in the later activity", []InstallActivity{creation}, false, installTestAt(5), func(e *InstallEvent) { e.ActorID = installTestOtherActor }, false},
+		{"a push, not the branch creation, in the later activity", []InstallActivity{creation}, false, installTestAt(5), func(e *InstallEvent) { e.Type = "push" }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			engine, s, actor, req := installTestFixture(InstallSharedLaunch)
@@ -597,6 +639,44 @@ func TestDecodeInstallRequestClosesJSONShape(t *testing.T) {
 		t.Run("shared launch/"+name, func(t *testing.T) {
 			if _, err := DecodeInstallRequest(strings.NewReader(invalid)); !errors.Is(err, ErrInvalidInstallRequest) {
 				t.Fatalf("invalid shared launch accepted or returned unexpected error %v", err)
+			}
+		})
+	}
+}
+
+// The install reader takes an activity page's next cursor from the forward path's parser of the
+// Link field: GitHub's form, with the next link among others, gives its after cursor, and no Link
+// field or no next link gives none. A rel that is not quoted, a relation type named twice, two
+// Link fields, a next link with no after cursor or with two, and text that is no link cannot be
+// read.
+func TestActivityNextCursorReadsGitHubsLinkForm(t *testing.T) {
+	t.Parallel()
+	const page = "https://api.github.com/repositories/42/activity?ref=refs%2Fheads%2Fmain&per_page=100"
+	for _, tc := range []struct {
+		name   string
+		fields []string
+		cursor string
+		ok     bool
+	}{
+		{"no Link field", nil, "", true},
+		{"GitHub's form", []string{`<` + page + `&after=Y3Vyc29y>; rel="next", <` + page + `&before=b2xk>; rel="prev"`}, "Y3Vyc29y", true},
+		{"the next link after the others", []string{`<` + page + `>; rel="first", <` + page + `&after=abc>; rel="next"`}, "abc", true},
+		{"no next link", []string{`<` + page + `&before=b2xk>; rel="prev", <` + page + `>; rel="first"`}, "", true},
+		{"a rel that is not quoted", []string{`<` + page + `&after=abc>; rel=next`}, "", false},
+		{"a relation type named twice", []string{`<` + page + `&after=abc>; rel="next", <` + page + `&after=def>; rel="next"`}, "", false},
+		{"two Link fields", []string{`<` + page + `&before=b2xk>; rel="prev"`, `<` + page + `&after=abc>; rel="next"`}, "", false},
+		{"a next link without a cursor", []string{`<` + page + `>; rel="next"`}, "", false},
+		{"a next link with two cursors", []string{`<` + page + `&after=abc&after=def>; rel="next"`}, "", false},
+		{"text that is no link", []string{`next`}, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			header := make(http.Header)
+			for _, field := range tc.fields {
+				header.Add("Link", field)
+			}
+			if cursor, ok := ActivityNextCursor(header); cursor != tc.cursor || ok != tc.ok {
+				t.Errorf("next cursor of %q = %q, %v; want %q, %v", tc.fields, cursor, ok, tc.cursor, tc.ok)
 			}
 		})
 	}

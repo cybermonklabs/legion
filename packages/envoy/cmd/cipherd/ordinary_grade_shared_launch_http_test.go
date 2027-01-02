@@ -36,15 +36,19 @@ import (
 // the caller's run of that push, created in its second or after it. An activity that names another
 // account or none, a run attempt that GitHub answers 404, or reports with another ID, attempt,
 // source repository or commit, or created before the push, a run that a later creation of the
-// branch at the same commit holds, or a run created in the push's second while GitHub links older
-// activity, with a cursor it can follow or not, is 403, and a run read that fails is 503. A row's
-// actor is read for the branch creation alone, and a later run attempt is read at its own address.
-// A broker whose configuration names no
-// launcher account refuses every shared launch before any GitHub read. The installer's retry from
-// a fresh session returns the stored admission with its first actor. A stored shared admission is
-// read only while the configuration names its account, and a dedicated launch in the shared
-// repository is not read. The retire request of a shared admission names its creation commit: the
-// push before it is all zeros and names no admission. Every name and address here is invented.
+// branch at the same commit holds, a row of another ref, an activity ID that two pages list, and a
+// branch creation that is the last row of the three pages the broker reads while GitHub links an
+// older page, is 403. A run read that fails is 503, and so is a next link that holds no cursor or
+// whose rel is not quoted, as GitHub quotes it. The adapter follows GitHub's next link to the page
+// that holds the branch creation, and when the branch creation ends its page, it reads the next
+// page too, so a run created in the creation's second is placed. A row's actor is read for the
+// branch creation alone, and a later run attempt is read at its own address. A broker whose
+// configuration names no launcher account refuses every shared launch before any GitHub read. The
+// installer's retry from a fresh session returns the stored admission with its first actor. A
+// stored shared admission is read only while the configuration names its account, and a dedicated
+// launch in the shared repository is not read. The retire request of a shared admission names its
+// creation commit: the push before it is all zeros and names no admission. Every name and address
+// here is invented.
 func TestOrdinaryGradeSharedLaunchOverHTTP(t *testing.T) {
 	t.Parallel()
 	const (
@@ -131,14 +135,51 @@ func TestOrdinaryGradeSharedLaunchOverHTTP(t *testing.T) {
 			{"id": 9710, "before": creation, "after": zero, "activity_type": "branch_deletion", "timestamp": at(8)},
 		}},
 		"shared-instant":    {launcher, 712, http.StatusOK, map[string]any{"created_at": at(0)}, nil},
-		"shared-paged":      {launcher, 713, http.StatusOK, map[string]any{"created_at": at(0)}, nil},
+		"shared-page-end":   {launcher, 713, http.StatusOK, map[string]any{"created_at": at(0)}, nil},
 		"shared-run-repo":   {launcher, 714, http.StatusOK, map[string]any{"repository": map[string]any{"id": 43}}, nil},
 		"shared-cursorless": {launcher, 715, http.StatusOK, map[string]any{"created_at": at(0)}, nil},
 		"shared-odd-actor": {launcher, 716, http.StatusOK, nil, []map[string]any{
 			{"id": 9716, "before": creation, "after": strings.Repeat("c", 40), "activity_type": "push", "timestamp": at(30),
 				"actor": map[string]any{"id": "42", "login": "example-other[bot]", "type": "Bot"}},
 		}},
-		"shared-retry2": {launcher, 717, http.StatusOK, nil, nil},
+		"shared-retry2":   {launcher, 717, http.StatusOK, nil, nil},
+		"shared-unquoted": {launcher, 718, http.StatusOK, nil, nil},
+		"shared-twice":    {launcher, 719, http.StatusOK, nil, nil},
+		"shared-other-ref": {launcher, 720, http.StatusOK, nil, []map[string]any{
+			{"id": 9720, "ref": "refs/heads/runs/shared-other/progress", "before": creation, "after": strings.Repeat("c", 40),
+				"activity_type": "push", "timestamp": at(30)},
+		}},
+		"shared-next-page": {launcher, 721, http.StatusOK, nil, nil},
+		"shared-pages-out": {launcher, 722, http.StatusOK, nil, nil},
+	}
+	type activityPage struct {
+		rows     []map[string]any
+		creation bool
+		link     string
+	}
+	next := func(page int) string {
+		return fmt.Sprintf(`<https://api.github.com/repositories/42/activity?ref=x&after=page-%d>; rel="next"`, page)
+	}
+	push := func(id int64, before, after string, seconds int) map[string]any {
+		return map[string]any{"id": id, "before": before, "after": after, "activity_type": "push", "timestamp": at(seconds)}
+	}
+	pages := map[string][]activityPage{
+		"shared-next-page": {{rows: []map[string]any{push(9821, creation, strings.Repeat("c", 40), 30)}, link: next(1)}, {creation: true}},
+		"shared-unquoted": {{rows: []map[string]any{push(9818, creation, strings.Repeat("c", 40), 30)},
+			link: `<https://api.github.com/repositories/42/activity?ref=x&after=page-1>; rel=next`}, {creation: true}},
+		"shared-cursorless": {{creation: true, link: `<https://api.github.com/repositories/42/activity?ref=x>; rel="next"`}},
+		"shared-page-end": {{creation: true, link: next(1)}, {rows: []map[string]any{
+			{"id": 9813, "before": strings.Repeat("e", 40), "after": zero, "activity_type": "branch_deletion", "timestamp": at(-30)},
+		}}},
+		"shared-pages-out": {
+			{rows: []map[string]any{push(9823, strings.Repeat("c", 40), strings.Repeat("e", 40), 30)}, link: next(1)},
+			{rows: []map[string]any{push(9822, creation, strings.Repeat("c", 40), 20)}, link: next(2)},
+			{creation: true, link: next(3)},
+		},
+		"shared-twice": {
+			{rows: []map[string]any{push(9719, strings.Repeat("c", 40), strings.Repeat("e", 40), 40)}, link: next(1)},
+			{rows: []map[string]any{push(9719, creation, strings.Repeat("c", 40), 30)}, creation: true},
+		},
 	}
 	experiments := make(map[string]string, len(cases))
 	for experiment := range cases {
@@ -202,10 +243,20 @@ func TestOrdinaryGradeSharedLaunchOverHTTP(t *testing.T) {
 				"limit": 15000, "remaining": 9000, "reset": seen.Add(30 * time.Minute).Unix(),
 			}}}
 		case "GET /repos/example/grades/activity":
-			ref := r.URL.Query().Get("ref")
+			ref, cursor := r.URL.Query().Get("ref"), r.URL.Query().Get("after")
 			experiment, ok := experiments[ref]
 			if !ok {
 				return nil, fmt.Errorf("activity read for an unexpected ref %q", ref)
+			}
+			listed := func(newer map[string]any) map[string]any {
+				newer = maps.Clone(newer)
+				if _, ok := newer["ref"]; !ok {
+					newer["ref"] = ref
+				}
+				if _, ok := newer["actor"]; !ok {
+					newer["actor"] = map[string]any{"id": launcher + 2, "login": "example-other[bot]", "type": "Bot"}
+				}
+				return newer
 			}
 			row := map[string]any{"id": event(experiment), "ref": ref, "before": zero, "after": creation,
 				"activity_type": "branch_creation", "timestamp": pushedAt, "actor": nil}
@@ -213,21 +264,35 @@ func TestOrdinaryGradeSharedLaunchOverHTTP(t *testing.T) {
 				row["actor"] = map[string]any{"id": actor, "login": "example-launcher[bot]", "type": "Bot"}
 			}
 			var rows []any
-			for _, newer := range cases[experiment].newer {
-				newer = maps.Clone(newer)
-				newer["ref"] = ref
-				if _, ok := newer["actor"]; !ok {
-					newer["actor"] = map[string]any{"id": launcher + 2, "login": "example-other[bot]", "type": "Bot"}
+			if paged, ok := pages[experiment]; ok {
+				index := 0
+				if cursor != "" {
+					number, found := strings.CutPrefix(cursor, "page-")
+					parsed, err := strconv.Atoi(number)
+					if !found || err != nil || parsed < 1 || parsed >= len(paged) {
+						return nil, fmt.Errorf("activity read of %s at an unexpected cursor %q", experiment, cursor)
+					}
+					index = parsed
 				}
-				rows = append(rows, newer)
+				for _, newer := range paged[index].rows {
+					rows = append(rows, listed(newer))
+				}
+				if paged[index].creation {
+					rows = append(rows, row)
+				}
+				if paged[index].link != "" {
+					header.Set("Link", paged[index].link)
+				}
+				answer = rows
+				break
+			}
+			if cursor != "" {
+				return nil, fmt.Errorf("activity read of %s at an unexpected cursor %q", experiment, cursor)
+			}
+			for _, newer := range cases[experiment].newer {
+				rows = append(rows, listed(newer))
 			}
 			answer = append(rows, row)
-			switch experiment {
-			case "shared-paged":
-				header.Set("Link", `<https://api.github.com/repositories/42/activity?ref=x&after=older>; rel="next"`)
-			case "shared-cursorless":
-				header.Set("Link", `<https://api.github.com/repositories/42/activity?ref=x>; rel="next"`)
-			}
 		case "GET /repos/example/grades/contents/.github/workflows/caller.yml":
 			if r.URL.Query().Get("ref") != creation {
 				return nil, fmt.Errorf("caller read at another revision: %s", r.URL.RawQuery)
@@ -374,9 +439,12 @@ func TestOrdinaryGradeSharedLaunchOverHTTP(t *testing.T) {
 		{"shared-run-fork", 10, http.StatusForbidden},
 		{"shared-run-early", 11, http.StatusForbidden},
 		{"shared-recreated", 12, http.StatusForbidden},
-		{"shared-paged", 13, http.StatusForbidden},
 		{"shared-run-repo", 15, http.StatusForbidden},
-		{"shared-cursorless", 16, http.StatusForbidden},
+		{"shared-cursorless", 16, http.StatusServiceUnavailable},
+		{"shared-unquoted", 19, http.StatusServiceUnavailable},
+		{"shared-twice", 20, http.StatusForbidden},
+		{"shared-other-ref", 21, http.StatusForbidden},
+		{"shared-pages-out", 23, http.StatusForbidden},
 	} {
 		if status, code, _ := post(pods, tc.experiment, tc.uuid); status != tc.status || code != "install_unverified" {
 			t.Errorf("shared launch %s = %d %q, want %d install_unverified", tc.experiment, status, code, tc.status)
@@ -391,6 +459,12 @@ func TestOrdinaryGradeSharedLaunchOverHTTP(t *testing.T) {
 	if status, code, second := post(pods, "shared-retry2", 18); status != http.StatusOK || second == "" {
 		t.Errorf("shared launch naming the run's second attempt = %d %q, want 200 with an admission", status, code)
 	}
+	if status, code, nextPage := post(pods, "shared-next-page", 22); status != http.StatusOK || nextPage == "" {
+		t.Errorf("shared launch whose branch creation is on the page GitHub's next link leads to = %d %q, want 200 with an admission", status, code)
+	}
+	if status, code, pageEnd := post(pods, "shared-page-end", 13); status != http.StatusOK || pageEnd == "" {
+		t.Errorf("shared launch whose branch creation ends its page, with an older row on the next page and the run created in the creation's second = %d %q, want 200 with an admission", status, code)
+	}
 	_, unconfigured := serve(load(""))
 	calls := providerCalls.Load()
 	if status, code, _ := post(unconfigured, "shared-unconfigure", 7); status != http.StatusForbidden || code != "install_unverified" {
@@ -400,8 +474,8 @@ func TestOrdinaryGradeSharedLaunchOverHTTP(t *testing.T) {
 		t.Errorf("the refused shared launch made %d GitHub requests, want none", providerCalls.Load()-calls)
 	}
 	var count int
-	if err := st.Pool.QueryRow(ctx, `select count(*) from ordinary_grade_installs`).Scan(&count); err != nil || count != 4 {
-		t.Errorf("stored admissions = %d, %v; want the four admitted shared launches alone", count, err)
+	if err := st.Pool.QueryRow(ctx, `select count(*) from ordinary_grade_installs`).Scan(&count); err != nil || count != 6 {
+		t.Errorf("stored admissions = %d, %v; want the six admitted shared launches alone", count, err)
 	}
 
 	retireRequest := installs + "/retire-request"

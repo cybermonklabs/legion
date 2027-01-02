@@ -3,6 +3,7 @@ package ordinarygrade
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -28,14 +29,25 @@ type InstallPolicy struct {
 // the request does; that mint is the binding of the request's repository name to its ID. ActorID
 // is the account ID that GitHub names as the activity's actor, 0 where it names none. Activity is
 // every row of the ref's activity that GitHub listed, newest first, from the newest through the
-// last row of the page that holds the push, and More reports that GitHub lists older rows.
+// last row of the page that holds the push, each with the ref and type GitHub names for it, and
+// More reports that GitHub links older rows. For a shared launch, the reader also keeps the rows
+// of each later page while the last row it read is not older than the push, within the pages it
+// reads, so that every row of the push's timestamp is listed unless More is true.
 type InstallEvent struct {
 	Ref      string
 	Push     InstallPush
 	Type     string
 	ActorID  int64
-	Activity []InstallPush
+	Activity []InstallActivity
 	More     bool
+}
+
+// InstallActivity is one row of a ref's activity as GitHub lists it: the ref and activity type
+// GitHub names for the row, and its push.
+type InstallActivity struct {
+	Ref  string
+	Type string
+	InstallPush
 }
 
 // InstallCaller is the caller workflow file that GitHub reports at the pushed revision, and the
@@ -210,34 +222,33 @@ func validRun(run InstallRun, req InstallRequest, caller InstallCaller) bool {
 		run.HeadSHA == req.Push.After
 }
 
-// placedRun reports whether GitHub's activity for the ref places a run of head, which GitHub
-// created at created, at the event's push and at no other. As the forward path places a run
-// (Forward.placeRun), a push holds a run of the commit it produced that GitHub created no earlier
-// than the push and no later than the ref's next activity. So a run of an earlier push of the same
-// commit, or of a later one after the branch was deleted and created again, is not placed, and
-// neither is a run that an older push GitHub did not list could hold. The rows must be one history
-// of the ref, newest first: each row's before is the after of the row below it, and each row is
-// strictly older than the row above it, since GitHub gives no order within a second. Rows that are
-// not, or a time that does not parse, place nothing.
+// placedRun reports whether the ref's activity that GitHub listed places a run of head, which
+// GitHub created at created, at the event's push and at no other. The rows must first pass the
+// forward path's checks of one history of the ref: each row is of the event's ref, has a positive
+// activity ID and is a row a forward takes (validForwardPush: a known activity type, a time,
+// commits of 40 hexadecimal digits, all zeros before a branch creation alone and after a branch
+// deletion alone); no two rows share an activity ID and no row is newer than the row above it
+// (distinctOrderedForwardRows); each row's before is the after of the row below it
+// (chainedForwardRows); and the rows of each timestamp allow no other order (orderedForwardTimes),
+// since GitHub gives no order within a timestamp. When GitHub links older rows, the oldest listed
+// row must be older than the event, so that every row of the event's timestamp and the row below
+// them are listed. The run is then placed as the forward path places one (placeForwardRun): a push
+// holds a run of the commit it produced that GitHub created no earlier than the push and no later
+// than the ref's next activity, and the newest push holds a later run. Exactly one push must hold
+// it, and that push must be the event. So a run of an earlier push of the same commit, or of a
+// later one after the branch was deleted and created again, is not placed.
 func placedRun(event InstallEvent, head string, created time.Time) bool {
-	if !forwardTime(created) {
-		return false
-	}
-	var end time.Time
-	var before string
-	placed := false
-	for i, push := range event.Activity {
-		at := push.At()
-		if !forwardTime(at) || i > 0 && (!at.Before(end) || push.After != before) {
+	rows := make([]ForwardPush, 0, len(event.Activity))
+	for _, row := range event.Activity {
+		push := ForwardPush{ID: strconv.FormatInt(row.EventID, 10), Before: row.Before, After: row.After, Type: row.Type, At: row.At()}
+		if row.Ref != event.Ref || row.EventID <= 0 || !validForwardPush(push) {
 			return false
 		}
-		if push.After == head && !created.Before(at) && (end.IsZero() || !created.After(end)) {
-			if placed || push.EventID != event.Push.EventID {
-				return false
-			}
-			placed = true
-		}
-		end, before = at, push.Before
+		rows = append(rows, push)
 	}
-	return placed && (!event.More || created.After(end))
+	if len(rows) == 0 || !distinctOrderedForwardRows(rows, rows[0].At) || !chainedForwardRows(rows) ||
+		!orderedForwardTimes(rows, time.Time{}) || event.More && !rows[len(rows)-1].At.Before(event.Push.At()) {
+		return false
+	}
+	return placeForwardRun(rows, head, created, created) == strconv.FormatInt(event.Push.EventID, 10)
 }

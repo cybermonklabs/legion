@@ -15,8 +15,9 @@
 -- migrated table while none is stored. A shared launch is stored only by a broker of this release
 -- whose configuration names the shared launcher's account. Once one is stored, a broker of the
 -- release before this one fails every read that meets it, the roster of every run included, since
--- it takes the row for an invalid one. Before such a rollback, stop shared launches and delete each
--- shared_launch row with the rows that refer to it, as the broker operator guide says.
+-- it takes the row for an invalid one. Before such a rollback, stop shared launches, then, in one
+-- transaction, lock each shared_launch row and delete it with the rows that refer to it, as the
+-- broker operator guide says.
 -- squawk-ignore ban-drop-constraint
 alter table ordinary_grade_installs drop constraint ordinary_grade_installs_check;
 alter table ordinary_grade_installs add constraint ordinary_grade_installs_mode_event
