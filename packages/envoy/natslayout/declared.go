@@ -105,7 +105,6 @@ func stores() []store {
 	bucket(native.TransfersBucket, StoreAccount, noCalls)
 	bucket(native.FanoutBucket, StoreAccount, noCalls)
 	bucket(topology.FanoutLivenessBucket, StoreAccount, noCalls)
-	rows = append(rows, store{topology.ControllerFeedReceiptsStream, StoreAccount, noCalls})
 	deliveries, bodies, _ := intakeStores()
 	rows = append(rows, store{deliveries, StoreAccount, noCalls}, store{bodies, StoreAccount, noCalls})
 	for _, stream := range catchupStores() {
@@ -285,10 +284,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 		for _, read := range natsgrant.TransferReads() {
 			b.service(holder(kvStream+native.TransfersBucket), ClientsAccount, read, Response{})
 		}
-		b.service(holder(topology.ControllerFeedReceiptsStream), ClientsAccount, jsAPI+"STREAM.MSG.GET."+topology.ControllerFeedReceiptsStream, readResponse)
 	}
-	b.service(holder(topology.KeptNoticesStream), ClientsAccount, topology.MarkedExpirySubject, Response{})
-	b.service(holder(topology.ControllerFeedReceiptsStream), ClientsAccount, topology.ControllerFeedReceiptSubjects, Response{Type: ResponseSingleton})
 	for _, family := range clientsFamilies() {
 		b.service(holder(bus.Stream), ClientsAccount, family, Response{})
 	}
