@@ -151,8 +151,7 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		jobFields := roleLogFields(t, p, roleJobsLog)
 		gotJobs := strings.Split(jobFields["jobs"], ", ")
 		slices.Sort(gotJobs)
-		// No process of this test sets DISPATCH_VERIFICATION, so none may start the verification writer.
-		if want := rolesBootJobs(setting.set, false); !slices.Equal(gotJobs, want) {
+		if want := rolesBootJobs(setting.set); !slices.Equal(gotJobs, want) {
 			t.Errorf("DISPATCH_ROLES=%q jobs %q, want %q", setting.value, gotJobs, want)
 		}
 		id := roleProcessID(t, p)
@@ -207,11 +206,7 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 	}
 }
 
-// rolesBootJobs is the jobs a process of the role set starts at boot with the settings of
-// TestEachRoleBootsAloneOnItsOwnPoolsAndCallers. verificationWriter is whether DISPATCH_VERIFICATION
-// is on with an entry of DISPATCH_VERIFICATION_REPOS: the writer then starts in a process whose set
-// runs a worker, and otherwise in none.
-func rolesBootJobs(set roles.Set, verificationWriter bool) []string {
+func rolesBootJobs(set roles.Set) []string {
 	var want []string
 	for id, job := range jobs {
 		switch jobID(id) {
@@ -219,12 +214,8 @@ func rolesBootJobs(set roles.Set, verificationWriter bool) []string {
 			jobGitHubSnippetEvictions, jobGitHubReadsCopy, jobWebhookRedelivery,
 			jobCIReconcile, jobCIVerify, jobMergeStateReads, jobMergeWindowReconcile, jobMergeWindow, jobMergeBot,
 			jobMergeGroupCancel, jobDeliveryIntakes, jobLegionIntake, jobCIIntake, jobPrivateProjects, jobSearchIndexBuild,
-			jobEventStoreMigrations, jobPushSender, jobEmbedderKeepWarm, jobMeaningVectorPrewarm:
+			jobEventStoreMigrations, jobPushSender, jobEmbedderKeepWarm, jobMeaningVectorPrewarm, jobVerificationWriter:
 			continue
-		case jobVerificationWriter:
-			if !verificationWriter {
-				continue
-			}
 		}
 		if set&job.roles != 0 {
 			want = append(want, job.name)
