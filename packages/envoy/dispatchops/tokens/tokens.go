@@ -93,6 +93,30 @@ var Change = routing.Declare(Operations, routing.Operation[ChangeInput, Answer]{
 	},
 })
 
+var Revoke = routing.Declare(Operations, routing.Operation[RevokeInput, RevokeAnswer]{
+	Huma: huma.Operation{
+		Method:        http.MethodDelete,
+		Path:          "/tokens/{id}",
+		DefaultStatus: http.StatusNoContent,
+		Description: "Revoke a personal agent token. The caller's own needs the person and approve scopes. Anybody's needs an " +
+			"administrator (DISPATCH_ADMINS) as well, at a browser or with a credential that lists no project and is no " +
+			"approve-only token. It fails authentication with 401 TOKEN_REVOKED from then on, and stays in its owner's list " +
+			"with its revoked_at and, as its revoked_by, the person who revoked it. 204, a token revoked already included, " +
+			"which keeps its first revoke. 404 AGENT_TOKEN_NOT_FOUND, in the same words, for an id that is no token and for " +
+			"one that this caller may not revoke, such as an own token that GET leaves out of this request's list.",
+	},
+	Policy: routing.Policy{
+		Kind:        routing.KindItem,
+		Caller:      routing.Caller{Kind: routing.CallerPersonApprove},
+		Sight:       routing.SightOwn,
+		Scope:       routing.ScopeSession,
+		ApproveOnly: true,
+		IDs:         &routing.IDRoute{Reason: "a personal token id"},
+		OwnerRules:  []ownerrule.Rule{ownerrule.ManagesPersonalTokens, ownerrule.RevokesAnyPersonalToken},
+		Refusals:    []apicode.Refusal{{Condition: apicode.AgentTokenMissing, Code: apicode.AgentTokenNotFound}},
+	},
+})
+
 var (
 	scopeNotHeld    = apicode.Refusal{Condition: apicode.TokenScopeNotHeld, Code: apicode.OAuthScopeRequired}
 	projectsMissing = apicode.Refusal{Condition: apicode.TokenProjectsMissing, Code: apicode.ProjectsRequired}
@@ -115,6 +139,13 @@ type ChangeInput struct {
 	ID   string `path:"id"`
 	Body TokenChange
 }
+
+type RevokeInput struct {
+	routing.Chain
+	ID string `path:"id"`
+}
+
+type RevokeAnswer struct{}
 
 type CreateAnswer struct{ Body CreatedToken }
 
