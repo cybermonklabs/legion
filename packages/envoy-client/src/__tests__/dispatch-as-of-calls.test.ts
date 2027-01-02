@@ -5,9 +5,8 @@ import {
   DISPATCH_AS_OF_HEADER,
   DISPATCH_AS_OF_NOT_SERVED,
   DISPATCH_INVALID_AS_OF,
-  type PostHistoryRead,
 } from "@legion/contracts";
-import type { AgentStateRow } from "@legion/contracts/dispatch-api-v2";
+import type { AgentStateRow, PostCorrectionsV2 } from "@legion/contracts/dispatch-api-v2";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { asksForLegion, partsAskedIn } from "../../test/issue-answers";
@@ -138,7 +137,7 @@ const ISSUE_COMMENTS = [
 const PROJECT_COMMENT = comment(DOCUMENT_COMMENT, { issue_key: null, artifact_id: RUNBOOK });
 const COMMENTS = [...ISSUE_COMMENTS, PROJECT_COMMENT];
 
-const MESSAGE_READ = { message: { ...messageBody(), id: MESSAGE }, replies: [] };
+const MESSAGE_ROW = { ...messageBody(), id: MESSAGE };
 
 const EVENTS = [
   { type: "issue.created", payload: { status: "todo" } },
@@ -182,17 +181,21 @@ const HOLDER_AGENT: AgentStateRow = {
   title: "Implementer",
 };
 
-const HISTORY = {
+const CORRECTIONS = {
   deleted_at: null,
   deleted_by: null,
-  entries: [
+  limit: 200,
+  offset: 0,
+  total: 1,
+  items: [
     {
+      id: 1,
       body: "The words before the edit.",
       edited_by: { kind: "session", id: HOLDER },
       edited_at: AT,
     },
   ],
-} satisfies PostHistoryRead;
+} satisfies PostCorrectionsV2;
 
 const SPEC_TABLE = "| Mode |\n| --- |\n| native |";
 const SPEC_MARKDOWN = `# Spec\n\nThe workspace opens natively.\n\n${SPEC_TABLE}\n`;
@@ -326,7 +329,7 @@ const TABLE: readonly TableRow[] = [
   { routes: ["GET /api/v1/artifacts/{id}/events"], kind: "answers" },
   { routes: ["GET /api/v1/events/log"], kind: "answers" },
   {
-    routes: ["GET /api/v1/issues/{key}/comments"],
+    routes: ["GET /api/v2/issues/{key}/comments"],
     kind: "answers",
     calledBy: [
       "read: an issue's comment by an id prefix",
@@ -337,7 +340,7 @@ const TABLE: readonly TableRow[] = [
     ],
   },
   {
-    routes: ["GET /api/v1/artifacts/{id}/comments"],
+    routes: ["GET /api/v2/artifacts/{id}/comments"],
     kind: "answers",
     calledBy: [
       "read: a project document's comment by an id prefix",
@@ -345,7 +348,7 @@ const TABLE: readonly TableRow[] = [
     ],
   },
   {
-    routes: ["GET /api/v1/comments/{id}"],
+    routes: ["GET /api/v2/comments/{id}"],
     kind: "answers",
     calledBy: [
       "read: an issue a session claims and routes",
@@ -362,17 +365,17 @@ const TABLE: readonly TableRow[] = [
     ],
   },
   {
-    routes: ["GET /api/v1/issues/{key}/messages"],
+    routes: ["GET /api/v2/issues/{key}/messages"],
     kind: "answers",
     calledBy: ["read: --history of a message by an id prefix"],
   },
   {
-    routes: ["GET /api/v1/comments/{id}/history"],
+    routes: ["GET /api/v2/comments/{id}/corrections"],
     kind: "answers",
     calledBy: ["read: --history of a comment"],
   },
   {
-    routes: ["GET /api/v1/messages/{id}/history"],
+    routes: ["GET /api/v2/messages/{id}/corrections"],
     kind: "answers",
     calledBy: [
       "read: --history of a message by its whole id",
@@ -380,19 +383,13 @@ const TABLE: readonly TableRow[] = [
     ],
   },
   {
-    routes: ["GET /api/v1/issues/{key}/messages/{id}"],
+    routes: ["GET /api/v2/messages/{id}"],
     kind: "answers",
     calledBy: [
       "read: an issue a session claims and routes",
       "read: an issue named owner/repo#n",
       "read: an issue's log, with bodies its events cut",
       "read: an issue's message",
-    ],
-  },
-  {
-    routes: ["GET /api/v1/messages/{id}"],
-    kind: "answers",
-    calledBy: [
       "read: --message",
       "read: --history of a message by its whole id",
       "read: --history of a message by an id prefix",
@@ -767,23 +764,29 @@ function answerFor(
       const limit = Number(query.get("limit") ?? 200);
       return Response.json(EVENTS.filter((event) => event.seq > after).slice(0, limit));
     }
-    case "GET /api/v1/issues/{key}/comments":
-      return Response.json(ISSUE_COMMENTS);
-    case "GET /api/v1/artifacts/{id}/comments":
-      return Response.json(id === RUNBOOK ? [PROJECT_COMMENT] : []);
-    case "GET /api/v1/comments/{id}": {
-      const found = COMMENTS.find((candidate) => candidate.id === id);
-      return answer(found === undefined ? undefined : { comment: found, replies: [] });
+    case "GET /api/v2/issues/{key}/comments":
+      return Response.json({
+        items: ISSUE_COMMENTS,
+        total: ISSUE_COMMENTS.length,
+        limit: 200,
+        offset: 0,
+      });
+    case "GET /api/v2/artifacts/{id}/comments": {
+      const items = id === RUNBOOK ? [PROJECT_COMMENT] : [];
+      return Response.json({ items, total: items.length, limit: 200, offset: 0 });
     }
-    case "GET /api/v1/comments/{id}/history":
-      return answer(COMMENTS.some((candidate) => candidate.id === id) ? HISTORY : undefined);
-    case "GET /api/v1/issues/{key}/messages":
-      return Response.json([MESSAGE_READ]);
-    case "GET /api/v1/issues/{key}/messages/{id}":
-    case "GET /api/v1/messages/{id}":
-      return answer(id === MESSAGE ? MESSAGE_READ : undefined);
-    case "GET /api/v1/messages/{id}/history":
-      return answer(id === MESSAGE ? HISTORY : undefined);
+    case "GET /api/v2/comments/{id}": {
+      const found = COMMENTS.find((candidate) => candidate.id === id);
+      return answer(found === undefined ? undefined : { ...found, replies: [] });
+    }
+    case "GET /api/v2/comments/{id}/corrections":
+      return answer(COMMENTS.some((candidate) => candidate.id === id) ? CORRECTIONS : undefined);
+    case "GET /api/v2/issues/{key}/messages":
+      return Response.json({ items: [MESSAGE_ROW], total: 1, limit: 200, offset: 0 });
+    case "GET /api/v2/messages/{id}":
+      return answer(id === MESSAGE ? { ...MESSAGE_ROW, replies: [] } : undefined);
+    case "GET /api/v2/messages/{id}/corrections":
+      return answer(id === MESSAGE ? CORRECTIONS : undefined);
     case "GET /api/v1/issues/{key}/asks":
       return Response.json([ISSUE_ASK]);
     case "GET /api/v1/artifacts/{id}/asks":

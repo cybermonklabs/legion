@@ -442,8 +442,8 @@ const server = Bun.serve({
     if (pathname === "/api/v1/artifacts/doc-5/text") {
       return Response.json({ markdown: storedCode, version: 1, token: "sha256:code" });
     }
-    if (pathname === "/api/v1/issues/DSP-5/comments") {
-      return Response.json([]);
+    if (pathname === "/api/v2/issues/DSP-5/comments") {
+      return Response.json({ items: [], total: 0, limit: 200, offset: 0 });
     }
     if (pathname === "/api/v2/issues/DSP-1/asks" && request.method === "POST") {
       return Response.json({
@@ -487,7 +487,7 @@ const server = Bun.serve({
         { status: 201 }
       );
     }
-    if (pathname === "/api/v1/issues/DSP-1/comments" && request.method === "POST") {
+    if (pathname === "/api/v2/issues/DSP-1/comments" && request.method === "POST") {
       const refusal = bodyRefusal(body.body as string);
       if (refusal !== undefined) return Response.json(refusal, { status: 400 });
       return Response.json({
@@ -575,18 +575,16 @@ const server = Bun.serve({
     if (pathname === "/api/v1/artifacts/pic-1/versions/1") {
       return new Response(PNG, { headers: { "Content-Type": "image/png" } });
     }
-    if (pathname === `/api/v1/messages/${LONG_THREAD}`) {
+    if (pathname === `/api/v2/messages/${LONG_THREAD}`) {
       return Response.json({
-        message: {
-          id: LONG_THREAD,
-          issue_key: null,
-          author: human,
-          body: "![shot.png](dispatch://agent/ses-pic/artifact/shot-png@v1)",
-          target: null,
-          in_reply_to: null,
-          deliveries: [],
-          created_at: "2026-10-08T00:00:00Z",
-        },
+        id: LONG_THREAD,
+        issue_key: null,
+        author: human,
+        body: "![shot.png](dispatch://agent/ses-pic/artifact/shot-png@v1)",
+        target: null,
+        in_reply_to: null,
+        deliveries: [],
+        created_at: "2026-10-08T00:00:00Z",
         replies: [
           {
             id: "22222222-2222-4222-8222-222222222222",
@@ -817,7 +815,7 @@ async function commentPostedAsRead(file: string, body: string): Promise<void> {
     expect(requests, path).toEqual([]);
     const call = await run(argv, omp, "", reader);
     expect(call.code, call.stdout).toBe(0);
-    const posted = requests.find((request) => request.path === "/api/v1/issues/DSP-1/comments");
+    const posted = requests.find((request) => request.path === "/api/v2/issues/DSP-1/comments");
     expect(posted?.body, path).toMatchObject({ body });
   }
 }
@@ -1079,10 +1077,10 @@ describe("the dispatch CLI", () => {
       try {
         const commentId = "55555555-5555-4555-8555-555555555555";
         const artifactId = "66666666-6666-4666-8666-666666666666";
-        const slowPath =
+        const slow =
           command === "resolve-comment"
-            ? `/api/v1/comments/${commentId}/resolve`
-            : "/api/v2/issues/DSP-1/messages";
+            ? `PUT /api/v2/comments/${commentId}/state`
+            : "POST /api/v2/issues/DSP-1/messages";
         const keys: string[] = [];
         const following: string[] = [];
         let firstWriteAt: number | undefined;
@@ -1091,7 +1089,7 @@ describe("the dispatch CLI", () => {
           init?.signal?.throwIfAborted();
           const request = new Request(input, init);
           const path = new URL(request.url).pathname;
-          if (request.method === "POST" && path === slowPath) {
+          if (`${request.method} ${path}` === slow) {
             firstWriteAt ??= performance.now();
             keys.push(request.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "");
             if (performance.now() - firstWriteAt < 70_000) return keyInFlight();
@@ -1696,7 +1694,7 @@ describe("the dispatch CLI", () => {
 
     expect(code).toBe(1);
     expect(stdout.trim()).toBe(printedBlockCapRefusal(1, DISPATCH_BLOCK_UNITS + 1));
-    const posted = requests.find((request) => request.path === "/api/v1/issues/DSP-1/comments");
+    const posted = requests.find((request) => request.path === "/api/v2/issues/DSP-1/comments");
     expect(posted?.body).toMatchObject({ body });
   });
 
@@ -1754,7 +1752,7 @@ describe("the dispatch CLI", () => {
 
     const posted = requests.filter((request) => request.method === "POST");
     expect(posted.map((request) => request.path)).toEqual([
-      "/api/v1/issues/DSP-1/comments",
+      "/api/v2/issues/DSP-1/comments",
       "/api/v2/issues/DSP-1/messages",
     ]);
     for (const request of posted) {
@@ -2920,7 +2918,7 @@ describe("the dispatch CLI", () => {
     },
     {
       argv: ["comment", "--issue", "DSP-1", "--body", "This call's body"],
-      route: "POST /api/v1/issues/DSP-1/comments",
+      route: "POST /api/v2/issues/DSP-1/comments",
       other: {
         id: "0bbbbbbb-0000-4000-8000-000000000007",
         issue_key: "DSP-1",

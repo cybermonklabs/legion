@@ -30,7 +30,8 @@ describe("consumer delivery", () => {
         dispatch: (url) =>
           url.pathname.includes("/messages/")
             ? response({
-                message: { body: "Can this ship?", id: "11111111-1111-4111-8111-111111111111" },
+                body: "Can this ship?",
+                id: "11111111-1111-4111-8111-111111111111",
                 replies: [],
               })
             : undefined,
@@ -82,7 +83,8 @@ describe("consumer delivery", () => {
               await move.fire?.();
             }
             return response({
-              message: { body: "Can this ship?", id: "11111111-1111-4111-8111-111111111111" },
+              body: "Can this ship?",
+              id: "11111111-1111-4111-8111-111111111111",
               replies: [],
             });
           },
@@ -601,15 +603,17 @@ describe("consumer delivery", () => {
       inRow(async () => {
         const reads: string[] = [];
         const card = await cardForCutComment("cut-comment-read", (path) => {
-          if (path !== `/api/v1/comments/${CUT_COMMENT}`) return undefined;
+          if (path !== `/api/v2/comments/${CUT_COMMENT}`) return undefined;
           reads.push(path);
           return response({
-            comment: { id: CUT_COMMENT, issue_key: "INFRA-370", body: WHOLE },
+            id: CUT_COMMENT,
+            issue_key: "INFRA-370",
+            body: WHOLE,
             replies: [],
           });
         });
 
-        expect(reads).toEqual([`/api/v1/comments/${CUT_COMMENT}`]);
+        expect(reads).toEqual([`/api/v2/comments/${CUT_COMMENT}`]);
         expect(card).toContain(`body: ${JSON.stringify(WHOLE)}`);
         expect(card).not.toContain("first part only");
       })
@@ -619,7 +623,7 @@ describe("consumer delivery", () => {
       "keeps the part it carried, and the note, when that read fails",
       inRow(async () => {
         const card = await cardForCutComment("cut-comment-read-fails", (path) =>
-          path === `/api/v1/comments/${CUT_COMMENT}`
+          path === `/api/v2/comments/${CUT_COMMENT}`
             ? new Response(JSON.stringify({ code: "INTERNAL", error: "down" }), { status: 500 })
             : undefined
         );
@@ -627,7 +631,7 @@ describe("consumer delivery", () => {
         expect(card).toContain(CARRIED);
         expect(card).not.toContain("The second paragraph");
         expect(card).toContain(
-          `the body is its first part only; read it whole with GET /api/v1/comments/${CUT_COMMENT}`
+          `the body is its first part only; read it whole with GET /api/v2/comments/${CUT_COMMENT}`
         );
       })
     );
@@ -639,17 +643,19 @@ describe("consumer delivery", () => {
         const card = await cardForCutComment(
           "omitted-comment-read",
           (path) => {
-            if (path !== `/api/v1/comments/${CUT_COMMENT}`) return undefined;
+            if (path !== `/api/v2/comments/${CUT_COMMENT}`) return undefined;
             reads.push(path);
             return response({
-              comment: { id: CUT_COMMENT, issue_key: "INFRA-370", body: WHOLE },
+              id: CUT_COMMENT,
+              issue_key: "INFRA-370",
+              body: WHOLE,
               replies: [],
             });
           },
           true
         );
 
-        expect(reads).toEqual([`/api/v1/comments/${CUT_COMMENT}`]);
+        expect(reads).toEqual([`/api/v2/comments/${CUT_COMMENT}`]);
         expect(card).toContain(`body: ${JSON.stringify(WHOLE)}`);
         expect(card).not.toContain("too large for the bus");
         expect(card).toContain(`left_out: ${LEFT_OUT}`);
@@ -662,7 +668,7 @@ describe("consumer delivery", () => {
         const card = await cardForCutComment(
           "omitted-comment-read-fails",
           (path) =>
-            path === `/api/v1/comments/${CUT_COMMENT}`
+            path === `/api/v2/comments/${CUT_COMMENT}`
               ? new Response(JSON.stringify({ code: "INTERNAL", error: "down" }), { status: 500 })
               : undefined,
           true
@@ -670,7 +676,7 @@ describe("consumer delivery", () => {
 
         expect(card).not.toContain("The second paragraph");
         expect(card).toContain(
-          `this event carries no body: it was too large for the bus; read it whole with GET /api/v1/comments/${CUT_COMMENT}`
+          `this event carries no body: it was too large for the bus; read it whole with GET /api/v2/comments/${CUT_COMMENT}`
         );
         expect(card).toContain(`left_out: ${LEFT_OUT}`);
       })
@@ -680,15 +686,13 @@ describe("consumer delivery", () => {
       "is prompted with the deleted line for a comment deleted since",
       inRow(async () => {
         const card = await cardForCutComment("cut-comment-deleted", (path) =>
-          path === `/api/v1/comments/${CUT_COMMENT}`
+          path === `/api/v2/comments/${CUT_COMMENT}`
             ? response({
-                comment: {
-                  id: CUT_COMMENT,
-                  issue_key: "INFRA-370",
-                  body: "",
-                  deleted_at: "2026-11-03T00:00:00Z",
-                  deleted_by: { kind: "user", id: "alice" },
-                },
+                id: CUT_COMMENT,
+                issue_key: "INFRA-370",
+                body: "",
+                deleted_at: "2026-11-03T00:00:00Z",
+                deleted_by: { kind: "user", id: "alice" },
                 replies: [],
               })
             : undefined
@@ -707,14 +711,12 @@ describe("consumer delivery", () => {
       "is prompted with the words an edit wrote and the edited mark for a comment edited since",
       inRow(async () => {
         const card = await cardForCutComment("cut-comment-edited", (path) =>
-          path === `/api/v1/comments/${CUT_COMMENT}`
+          path === `/api/v2/comments/${CUT_COMMENT}`
             ? response({
-                comment: {
-                  id: CUT_COMMENT,
-                  issue_key: "INFRA-370",
-                  body: "The paragraph as edited.\n\nAnd a second one.",
-                  edited_at: "2026-11-03T00:00:00Z",
-                },
+                id: CUT_COMMENT,
+                issue_key: "INFRA-370",
+                body: "The paragraph as edited.\n\nAnd a second one.",
+                edited_at: "2026-11-03T00:00:00Z",
                 replies: [],
               })
             : undefined

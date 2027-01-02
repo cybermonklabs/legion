@@ -162,7 +162,7 @@ const systemComment = {
   author: { kind: "system", id: "parent-status-rule" },
   body: "Dispatch removed this issue from ACME-2, because alice's status change of ACME-2 passed `unlink_children`. Dispatch keeps a parent's status in line with its children's: a closed issue has no open issue below it.",
   anchor: null,
-  state: "open",
+  resolved: false,
   reply_to: null,
   created_at: AT,
   updated_at: AT,
@@ -236,8 +236,8 @@ const server = Bun.serve({
           onlyAsked(details(issue), ["artifacts", "children", "open_asks"], searchParams)
         );
       }
-      if (pathname === `/api/v1/comments/${COMMENT_ID}`) {
-        return Response.json({ comment: systemComment, replies: [] });
+      if (pathname === `/api/v2/comments/${COMMENT_ID}`) {
+        return Response.json({ ...systemComment, replies: [] });
       }
       if (pathname === "/api/v2/references") {
         return Response.json({ node: { kind: "comment", id: COMMENT_ID }, items: [], total: 0 });

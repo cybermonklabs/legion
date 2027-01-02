@@ -155,7 +155,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
       `/api/v1/agents/${controller}/messages`,
       { body: words, delivery: "steer" }
     );
-    threadPath = `/api/v1/messages/${sent.id}`;
+    threadPath = `/api/v2/messages/${sent.id}`;
     const frame = await session.until(
       "Dispatch's stored delivery",
       () => listener.held(controller)[0]

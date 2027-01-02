@@ -189,8 +189,8 @@ describe("a typed line belongs to the attempt that Dispatch gave the session", (
       (dispatch: RecordedDispatch) => {
         const answer = dispatch.answer.bind(dispatch);
         const withoutAttempts = async (answered: Response | Promise<Response>) => {
-          const { message } = (await (await answered).json()) as { readonly message: object };
-          return Response.json({ message: { ...message, deliveries: [] }, replies: [] });
+          const message = (await (await answered).json()) as object;
+          return Response.json({ ...message, deliveries: [] });
         };
         dispatch.answer = (url, init) => {
           const answered = answer(url, init);

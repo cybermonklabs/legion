@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import type { CommentRead } from "@legion/contracts";
+import type { CommentReadV2 } from "@legion/contracts/dispatch-api-v2";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import {
@@ -82,12 +82,10 @@ describe.skipIf(!dispatchStackEnabled)(
 
       const id = await comment(issue.key, "Over to you.", TARGET);
 
-      const read = await asPerson<CommentRead>("GET", `/api/v1/comments/${id}`);
-      const attempts = (read.comment.deliveries ?? []).filter(
-        (attempt) => attempt.target === TARGET
-      );
+      const read = await asPerson<CommentReadV2>("GET", `/api/v2/comments/${id}`);
+      const attempts = (read.deliveries ?? []).filter((attempt) => attempt.target === TARGET);
       console.log(`comment ${id} delivery attempts for ${TARGET}: ${JSON.stringify(attempts)}`);
-      expect(read.comment.mentions?.map((mention) => mention.target)).toEqual([TARGET]);
+      expect(read.mentions?.map((mention) => mention.target)).toEqual([TARGET]);
       expect(attempts).toHaveLength(1);
       expect(attempts[0]).toMatchObject({ comment_id: id, target: TARGET, attempt: 1 });
     }, 120_000);
@@ -99,7 +97,7 @@ describe.skipIf(!dispatchStackEnabled)(
       const run = await runAs(SESSION, "comment", ["--reply-to", root, "--body", "main."]);
 
       expect(run.code, run.stdout + run.stderr).toBe(0);
-      const { replies } = await asPerson<CommentRead>("GET", `/api/v1/comments/${root}`);
+      const { replies } = await asPerson<CommentReadV2>("GET", `/api/v2/comments/${root}`);
       expect(replies).toMatchObject([
         {
           issue_key: issue.key,
@@ -140,7 +138,7 @@ describe.skipIf(!dispatchStackEnabled)(
         expect.stringMatching(/^1 INVALID_COMMENT: .*\bb9\b/),
         expect.stringMatching(/^1 NOT_FOUND: /),
       ]);
-      const { replies } = await asPerson<CommentRead>("GET", `/api/v1/comments/${root}`);
+      const { replies } = await asPerson<CommentReadV2>("GET", `/api/v2/comments/${root}`);
       expect(replies).toMatchObject([
         {
           artifact_id: artifact.id,
@@ -185,7 +183,9 @@ describe.skipIf(!dispatchStackEnabled)(
         expect(refused.code, refused.stdout).toBe(1);
         expect(refused.stdout).toContain(`this Dispatch holds no comment ${message}`);
       }
-      expect(await asPerson<unknown[]>("GET", `/api/v1/issues/${issue.key}/comments`)).toEqual([]);
+      expect(
+        await asPerson<unknown>("GET", `/api/v2/issues/${issue.key}/comments`)
+      ).toMatchObject({ items: [], total: 0 });
     });
   }
 );

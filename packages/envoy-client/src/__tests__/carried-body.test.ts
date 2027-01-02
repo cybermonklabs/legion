@@ -44,11 +44,11 @@ function dispatch(
     const url = new URL(input instanceof Request ? input.url : input.toString());
     requests.push(url.pathname);
     if (fail) return json({ code: "INTERNAL", error: "down" }, 500);
-    if (url.pathname === `/api/v1/comments/${COMMENT_ID}`) {
-      return json({ comment: { ...comment, ...stored }, replies: [] });
+    if (url.pathname === `/api/v2/comments/${COMMENT_ID}`) {
+      return json({ ...comment, ...stored, replies: [] });
     }
-    if (url.pathname === `/api/v1/issues/DSP-1/messages/${MESSAGE_ID}`) {
-      return json({ message: { ...message, ...storedMessage }, replies: [] });
+    if (url.pathname === `/api/v2/messages/${MESSAGE_ID}`) {
+      return json({ ...message, ...storedMessage, replies: [] });
     }
     return json({ code: "NOT_FOUND", error: "not found" }, 404);
   };
@@ -150,7 +150,7 @@ describe("pictures of a body an event carried only in part", () => {
 
     expect(texts).toEqual([{ text: STORED_BODY, at: cutEvent.created_at }]);
     expect(pictureAddresses(texts[0]?.text ?? "")).toEqual([PICTURE]);
-    expect(requests).toEqual([`/api/v1/comments/${COMMENT_ID}`]);
+    expect(requests).toEqual([`/api/v2/comments/${COMMENT_ID}`]);
   });
 
   test("a body that rode whole is not read again", async () => {
@@ -186,7 +186,7 @@ describe("renderInbound and a body an event did not carry whole", () => {
     const whole = renderInbound(envelopeOf(cutEvent), SESSION, undefined, body);
 
     expect(body).toEqual({ body: STORED_BODY });
-    expect(requests).toEqual([`/api/v1/comments/${COMMENT_ID}`]);
+    expect(requests).toEqual([`/api/v2/comments/${COMMENT_ID}`]);
     expect(whole.content).toContain(`body: ${JSON.stringify(STORED_BODY)}`);
     expect(whole.content).not.toContain("first part only");
     expect(whole.cutItem).toBeUndefined();
@@ -199,13 +199,13 @@ describe("renderInbound and a body an event did not carry whole", () => {
     const omitted = renderInbound(envelopeOf(omittedEvent), SESSION);
     expect(omitted.cutItem).toEqual(ITEM);
     expect(omitted.content).toContain(
-      `this event carries no body: it was too large for the bus; read it whole with GET /api/v1/comments/${COMMENT_ID}`
+      `this event carries no body: it was too large for the bus; read it whole with GET /api/v2/comments/${COMMENT_ID}`
     );
 
     const body = await wholeCarriedBody(client, ITEM, SESSION);
     const whole = renderInbound(envelopeOf(omittedEvent), SESSION, undefined, body);
 
-    expect(requests).toEqual([`/api/v1/comments/${COMMENT_ID}`]);
+    expect(requests).toEqual([`/api/v2/comments/${COMMENT_ID}`]);
     expect(whole.content).toContain(`body: ${JSON.stringify(STORED_BODY)}`);
     expect(whole.content).not.toContain("too large for the bus");
     expect(whole.cutItem).toBeUndefined();
@@ -219,7 +219,7 @@ describe("renderInbound and a body an event did not carry whole", () => {
     const kept = renderInbound(envelopeOf(cutEvent), SESSION, undefined, undefined);
     expect(kept.content).toContain(`body: ${CARRIED_BODY}`);
     expect(kept.content).toContain(
-      `the body is its first part only; read it whole with GET /api/v1/comments/${COMMENT_ID}`
+      `the body is its first part only; read it whole with GET /api/v2/comments/${COMMENT_ID}`
     );
 
     const rode = renderInbound(envelopeOf(wholeEvent), SESSION);
@@ -234,7 +234,10 @@ describe("renderInbound and a body an event did not carry whole", () => {
       const url = new URL(input instanceof Request ? input.url : input.toString());
       requests.push(`${url.pathname}${url.search}`);
       return json({
-        comment: { ...comment, issue_key: null, direct_session_id: SESSION, body: STORED_BODY },
+        ...comment,
+        issue_key: null,
+        direct_session_id: SESSION,
+        body: STORED_BODY,
         replies: [],
       });
     };
@@ -247,7 +250,7 @@ describe("renderInbound and a body an event did not carry whole", () => {
     );
 
     expect(body).toEqual({ body: STORED_BODY });
-    expect(requests).toEqual([`/api/v1/comments/${COMMENT_ID}?session=${SESSION}`]);
+    expect(requests).toEqual([`/api/v2/comments/${COMMENT_ID}?session=${SESSION}`]);
   });
 
   test("an item deleted since the event has an empty body and the deleted line as its note", async () => {
@@ -292,7 +295,7 @@ describe("renderInbound and a body an event did not carry whole", () => {
 
     const body = await wholeCarriedBody(client, ITEM, SESSION);
     expect(body).toEqual(marked);
-    expect(requests).toEqual([`/api/v1/comments/${COMMENT_ID}`]);
+    expect(requests).toEqual([`/api/v2/comments/${COMMENT_ID}`]);
     const whole = renderInbound(envelopeOf(cutEvent), SESSION, undefined, body);
     expect(whole.content).toContain(`body: ${JSON.stringify(STORED_BODY)}`);
     expect(readInboundCard(whole.content)?.bodyNote).toBe("edited 2026-09-10T00:00:00Z");
@@ -376,11 +379,11 @@ describe("renderInbound and a body an event did not carry whole", () => {
     const cut = "2026-09-09T12:00:00Z";
     const { body: _left, ...edited } = { ...comment, edited_at: "2026-09-09T06:00:00Z" };
     const fetchImpl = async (_input: RequestInfo | URL): Promise<Response> =>
-      new Response(JSON.stringify({ comment: edited, replies: [] }), {
+      new Response(JSON.stringify({ ...edited, replies: [] }), {
         headers: {
           "Content-Type": "application/json",
           [DISPATCH_AS_OF_HEADER]: "2026-09-09T12:00:00.000000Z",
-          [DISPATCH_AS_OF_ABSENT_HEADER]: "/comment/body",
+          [DISPATCH_AS_OF_ABSENT_HEADER]: "/body",
         },
       });
     const client = new DispatchClient(SERVER, bearerCredential("token"), fetchImpl as typeof fetch);
@@ -414,7 +417,7 @@ describe("renderWithWholeBody", () => {
     );
 
     expect(bounds).toEqual([WHOLE_BODY_TIMEOUT_MS]);
-    expect(requests).toEqual([`/api/v1/comments/${COMMENT_ID}`]);
+    expect(requests).toEqual([`/api/v2/comments/${COMMENT_ID}`]);
     expect(whole.content).toContain(`body: ${JSON.stringify(STORED_BODY)}`);
     expect(readInboundCard(whole.content)?.bodyNote).toBe("edited 2026-09-10T00:00:00Z");
   });

@@ -812,7 +812,7 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
       const standIn = directReplyStandIn(() => "unavailable");
       const session = await boot("controller-refusal", standIn, {
         dispatch: (url, init) =>
-          url.pathname === `/api/v1/comments/${DIRECT_POST}`
+          url.pathname === `/api/v2/comments/${DIRECT_POST}`
             ? Response.json(
                 { code: "COMMENT_NOT_FOUND", error: "no such comment" },
                 { status: 404 }

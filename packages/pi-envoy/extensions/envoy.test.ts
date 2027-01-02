@@ -507,33 +507,31 @@ function storedMessage(
 ): unknown {
   const person = { id: "alice", kind: "user" };
   return {
-    message: {
-      author: person,
-      body,
-      broadcast_id: null,
-      created_at: "2026-09-30T00:00:00Z",
-      deleted_at: null,
-      deleted_by: null,
-      deliveries: [
-        {
-          ...storedAttempt(1, "steer", id),
-          ...(isTaken && {
-            accepted_as: "user_turn",
-            accepted_at: "2026-09-30T00:00:00Z",
-            state: "sent",
-          }),
-          ...(failure !== undefined && { state: "failed", error: failure }),
-          reply_id: isAnswered ? "77777777-7777-4777-8777-777777777777" : null,
-          session_id: sessionID,
-        },
-      ],
-      edited_at: null,
-      id,
-      in_reply_to: null,
-      issue_key: null,
-      reply_block: null,
-      target: `session:${sessionID}`,
-    },
+    author: person,
+    body,
+    broadcast_id: null,
+    created_at: "2026-09-30T00:00:00Z",
+    deleted_at: null,
+    deleted_by: null,
+    deliveries: [
+      {
+        ...storedAttempt(1, "steer", id),
+        ...(isTaken && {
+          accepted_as: "user_turn",
+          accepted_at: "2026-09-30T00:00:00Z",
+          state: "sent",
+        }),
+        ...(failure !== undefined && { state: "failed", error: failure }),
+        reply_id: isAnswered ? "77777777-7777-4777-8777-777777777777" : null,
+        session_id: sessionID,
+      },
+    ],
+    edited_at: null,
+    id,
+    in_reply_to: null,
+    issue_key: null,
+    reply_block: null,
+    target: `session:${sessionID}`,
     replies: [],
   };
 }
@@ -607,7 +605,7 @@ async function bootDirectSession(
   const replyWaiters: { readonly count: number; readonly resolve: () => void }[] = [];
   globalThis.fetch = standInFetch(async (input, init) => {
     const url = new URL(input.toString());
-    if (url.pathname.startsWith("/api/v1/messages/")) {
+    if (/^\/api\/v[12]\/messages\//.test(url.pathname)) {
       const authorization = new Headers(init?.headers).get("Authorization");
       if ((init?.method ?? "GET") === "POST" && url.pathname.endsWith("/accept")) {
         const messageID = url.pathname.split("/").at(-4) ?? "";
@@ -664,8 +662,11 @@ async function bootDirectSession(
     }
     const answered = await options.dispatch?.(url, init);
     if (answered !== undefined) return answered;
-    if ((init?.method ?? "GET") === "GET" && url.pathname.startsWith("/api/v1/comments/")) {
-      return Response.json({ code: "NOT_FOUND", error: "comment not found" }, { status: 404 });
+    if ((init?.method ?? "GET") === "GET" && url.pathname.startsWith("/api/v2/comments/")) {
+      return Response.json(
+        { code: "COMMENT_NOT_FOUND", error: "no comment has that id" },
+        { status: 404 }
+      );
     }
     return responseWithRegistration(input, init, {});
   });
@@ -1849,8 +1850,8 @@ describe("the live view's stop", () => {
         cwd,
         accept: (count) => ({ accepted: true, ...(count === 101 && { body: shell }) }),
         dispatch: (url) =>
-          url.pathname === `/api/v1/messages/${shellID}`
-            ? Response.json({ message: { id: shellID, body: shell }, replies: [] })
+          url.pathname === `/api/v2/messages/${shellID}`
+            ? Response.json({ id: shellID, issue_key: null, body: shell, replies: [] })
             : undefined,
         idle: () => false,
       }
@@ -1920,8 +1921,8 @@ describe("the live view's stop", () => {
           ...host,
           accept: () => ({ accepted: true, body: storedBody }),
           dispatch: (url) =>
-            url.pathname === `/api/v1/messages/${refused}`
-              ? Response.json({ message: { id: refused, body: storedBody }, replies: [] })
+            url.pathname === `/api/v2/messages/${refused}`
+              ? Response.json({ id: refused, issue_key: null, body: storedBody, replies: [] })
               : undefined,
           idle: () => false,
         });
@@ -1948,7 +1949,7 @@ describe("the live view's stop", () => {
       expect(attemptsIn(fixture.entries)).toHaveLength(100);
       await settled("the pre-accept refusal of the shell-looking model input", replied(1));
       expect(posts).toEqual([
-        `GET /api/v1/messages/${refused}`,
+        `GET /api/v2/messages/${refused}`,
         `POST /api/v1/messages/${refused}/reply`,
       ]);
       expect(replies).toEqual([
@@ -4371,14 +4372,15 @@ describe("envoy OMP extension", () => {
         },
         dispatch: async (url) => {
           const openAsks = url.pathname === "/api/v1/asks/open";
-          const wholeBody = url.pathname === `/api/v1/messages/${DIRECT_MESSAGE_ID}`;
+          const wholeBody = url.pathname === `/api/v2/messages/${DIRECT_MESSAGE_ID}`;
           if (!heldRead && (queued ? openAsks : wholeBody)) {
             heldRead = true;
             reading.resolve();
             await releaseRead.promise;
           }
           if (openAsks) return noOpenAsks(host);
-          if (wholeBody) return response({ message: { body, id: DIRECT_MESSAGE_ID }, replies: [] });
+          if (wholeBody)
+            return response({ body, id: DIRECT_MESSAGE_ID, issue_key: null, replies: [] });
           return undefined;
         },
         hostSessionID: () => host,
@@ -4506,10 +4508,10 @@ describe("envoy OMP extension", () => {
     const { agent, context, fixture, replies } = await bootDirectSession(slug, {
       dispatch: async (url) => {
         if (url.pathname === "/api/v1/asks/open") return noOpenAsks(host);
-        if (url.pathname !== `/api/v1/messages/${DIRECT_MESSAGE_ID}`) return undefined;
+        if (url.pathname !== `/api/v2/messages/${DIRECT_MESSAGE_ID}`) return undefined;
         reading.resolve();
         await releaseRead.promise;
-        return response({ message: { body, id: DIRECT_MESSAGE_ID }, replies: [] });
+        return response({ body, id: DIRECT_MESSAGE_ID, issue_key: null, replies: [] });
       },
       hostSessionID: () => host,
       idle: () => true,
@@ -10639,23 +10641,21 @@ describe("envoy OMP extension", () => {
     const editedAt = "2026-09-30T01:00:00Z";
     const { agent, delivered, fixture } = await bootDirectSession("controller-edited-request", {
       dispatch: (url) =>
-        url.pathname === `/api/v1/comments/${DIRECT_MESSAGE_ID}`
+        url.pathname === `/api/v2/comments/${DIRECT_MESSAGE_ID}`
           ? response({
-              comment: {
-                id: DIRECT_MESSAGE_ID,
-                body: "Raise ACME-7 to P0.",
-                author: { id: "alice", kind: "user" },
-                edited_at: editedAt,
-                deleted_at: null,
-                deliveries: [
-                  {
-                    attempt: 1,
-                    delivery: "aside",
-                    session_id: "ses_delivery",
-                    target: "session:ses_delivery",
-                  },
-                ],
-              },
+              id: DIRECT_MESSAGE_ID,
+              body: "Raise ACME-7 to P0.",
+              author: { id: "alice", kind: "user" },
+              edited_at: editedAt,
+              deleted_at: null,
+              deliveries: [
+                {
+                  attempt: 1,
+                  delivery: "aside",
+                  session_id: "ses_delivery",
+                  target: "session:ses_delivery",
+                },
+              ],
               replies: [],
             })
           : undefined,
@@ -17966,10 +17966,10 @@ describe("envoy OMP extension", () => {
           storedBefore: { body: DIRECT_MESSAGE_BODY, isTaken: false },
           dispatch: (url) => {
             if (url.pathname.endsWith("/state")) return Response.json(superseded, { status: 409 });
-            if (url.pathname !== `/api/v1/comments/${DIRECT_MESSAGE_ID}`) return undefined;
+            if (url.pathname !== `/api/v2/comments/${DIRECT_MESSAGE_ID}`) return undefined;
             const deliveries = [1, 2].map((attempt) => storedAttempt(attempt, "steer"));
             const comment = { id: DIRECT_MESSAGE_ID, body: DIRECT_MESSAGE_BODY, deliveries };
-            return Response.json({ comment, replies: [] });
+            return Response.json({ ...comment, replies: [] });
           },
         });
 
@@ -18122,7 +18122,7 @@ describe("envoy OMP extension", () => {
         expect(fixture.deliveries.map((delivery) => delivery.customType)).toEqual([
           "envoy-message",
         ]);
-        expect(posts).toEqual([`GET /api/v1/messages/${DIRECT_MESSAGE_ID}`]);
+        expect(posts).toEqual([`GET /api/v2/messages/${DIRECT_MESSAGE_ID}`]);
         expect(recordedWhenDelivered).toEqual([1]);
       });
     }
@@ -18704,7 +18704,9 @@ describe("envoy OMP extension", () => {
         "read whole",
         () =>
           response({
-            message: { body: "Where is the dashboard, and who owns it?", id: DIRECT_MESSAGE_ID },
+            body: "Where is the dashboard, and who owns it?",
+            id: DIRECT_MESSAGE_ID,
+            issue_key: null,
             replies: [],
           }),
         [{ text: "Where is the dashboard, and who owns it?", type: "text" }],
@@ -18713,11 +18715,10 @@ describe("envoy OMP extension", () => {
         "read whole after an edit",
         () =>
           response({
-            message: {
-              body: "Where is the dashboard, and who owns it?",
-              edited_at: "2026-09-30T01:00:00Z",
-              id: DIRECT_MESSAGE_ID,
-            },
+            body: "Where is the dashboard, and who owns it?",
+            edited_at: "2026-09-30T01:00:00Z",
+            id: DIRECT_MESSAGE_ID,
+            issue_key: null,
             replies: [],
           }),
         [
@@ -18731,7 +18732,7 @@ describe("envoy OMP extension", () => {
         [
           { text: "Where is the", type: "text" },
           {
-            text: `body_note: the body is its first part only; read it whole with GET /api/v1/messages/${DIRECT_MESSAGE_ID}`,
+            text: `body_note: the body is its first part only; read it whole with GET /api/v2/messages/${DIRECT_MESSAGE_ID}`,
             type: "text",
           },
         ],
@@ -18744,7 +18745,7 @@ describe("envoy OMP extension", () => {
             body: "Where is the",
             bodyTruncated: true,
           }),
-          (url) => (url.pathname === `/api/v1/messages/${DIRECT_MESSAGE_ID}` ? answer() : undefined)
+          (url) => (url.pathname === `/api/v2/messages/${DIRECT_MESSAGE_ID}` ? answer() : undefined)
         );
 
         expect(cardFrames().at(-1)?.message).toMatchObject({
@@ -20177,12 +20178,14 @@ describe("envoy OMP extension", () => {
             {
               accept: () => ({ code: "ACCEPT_FAILED", status: 409 }),
               dispatch: async (url) => {
-                if (url.pathname !== `/api/v1/messages/${DIRECT_MESSAGE_ID}`) return undefined;
+                if (url.pathname !== `/api/v2/messages/${DIRECT_MESSAGE_ID}`) return undefined;
                 reads.push(url.searchParams.get("session"));
                 await move.fire?.();
                 switched = true;
                 return response({
-                  message: { body: "!touch ran", id: DIRECT_MESSAGE_ID },
+                  body: "!touch ran",
+                  id: DIRECT_MESSAGE_ID,
+                  issue_key: null,
                   replies: [],
                 });
               },
@@ -20688,10 +20691,12 @@ describe("envoy OMP extension", () => {
             targetedDispatchEnvelope("steer", key, { bodyTruncated: true }),
           key: "carded-issue-message-left-before-accept",
           name: "an issue message",
-          read: "/api/v1/issues/CORE-1/messages/11111111-1111-4111-8111-111111111111",
+          read: "/api/v2/messages/11111111-1111-4111-8111-111111111111",
           whole: (body: string) =>
             response({
-              message: { body, id: "11111111-1111-4111-8111-111111111111" },
+              body,
+              id: "11111111-1111-4111-8111-111111111111",
+              issue_key: "CORE-1",
               replies: [],
             }),
         },
@@ -20699,10 +20704,11 @@ describe("envoy OMP extension", () => {
           envelope: (key: string) => targetedCommentEnvelope("steer", key, { bodyTruncated: true }),
           key: "carded-comment-left-before-accept",
           name: "a comment mention",
-          read: "/api/v1/comments/22222222-2222-4222-8222-222222222222",
+          read: "/api/v2/comments/22222222-2222-4222-8222-222222222222",
           whole: (body: string) =>
             response({
-              comment: { body, id: "22222222-2222-4222-8222-222222222222" },
+              body,
+              id: "22222222-2222-4222-8222-222222222222",
               replies: [],
             }),
         },
@@ -20714,9 +20720,9 @@ describe("envoy OMP extension", () => {
             }),
           key: "carded-broadcast-left-before-accept",
           name: "a broadcast copy",
-          read: `/api/v1/messages/${DIRECT_MESSAGE_ID}`,
+          read: `/api/v2/messages/${DIRECT_MESSAGE_ID}`,
           whole: (body: string) =>
-            response({ message: { body, id: DIRECT_MESSAGE_ID }, replies: [] }),
+            response({ body, id: DIRECT_MESSAGE_ID, issue_key: null, replies: [] }),
         },
       ]) {
         test(`takes nothing for ${carded.name} whose session the host left before the accept, and shows it once that session is open`, async () => {
@@ -20732,7 +20738,9 @@ describe("envoy OMP extension", () => {
               carded.key,
               {
                 dispatch: async (url) => {
-                  if (!url.pathname.startsWith("/api/v1/")) return undefined;
+                  if (!/^\/api\/(?:v1|v2\/(?:comments|messages))\//.test(url.pathname)) {
+                    return undefined;
+                  }
                   reads.push(url.pathname);
                   if (url.pathname !== carded.read) return undefined;
                   if (!moved) {
@@ -20982,13 +20990,15 @@ describe("envoy OMP extension", () => {
           "btw-left-before-side-turn",
           {
             dispatch: async (url) => {
-              if (url.pathname !== `/api/v1/messages/${DIRECT_MESSAGE_ID}`) return undefined;
+              if (url.pathname !== `/api/v2/messages/${DIRECT_MESSAGE_ID}`) return undefined;
               if (!moved) {
                 moved = true;
                 await move.fire?.();
               }
               return response({
-                message: { body: "Can this ship?", id: DIRECT_MESSAGE_ID },
+                body: "Can this ship?",
+                id: DIRECT_MESSAGE_ID,
+                issue_key: null,
                 replies: [],
               });
             },
@@ -21071,9 +21081,11 @@ describe("envoy OMP extension", () => {
         try {
           const { agent, fixture, replied, replies } = await bootDirectSession("btw-whole-moved", {
             dispatch: async (url, init) => {
-              if (url.pathname === `/api/v1/messages/${DIRECT_MESSAGE_ID}`) {
+              if (url.pathname === `/api/v2/messages/${DIRECT_MESSAGE_ID}`) {
                 return response({
-                  message: { body: "Can this ship?", id: DIRECT_MESSAGE_ID },
+                  body: "Can this ship?",
+                  id: DIRECT_MESSAGE_ID,
+                  issue_key: null,
                   replies: [],
                 });
               }

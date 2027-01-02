@@ -51,14 +51,13 @@ const ANSWERS_ROUTES = [
   "/api/v1/issues/{key}/events",
   "/api/v1/artifacts/{id}/events",
   "/api/v1/events/log",
-  "/api/v1/issues/{key}/comments",
-  "/api/v1/artifacts/{id}/comments",
-  "/api/v1/comments/{id}",
-  "/api/v1/issues/{key}/messages",
-  "/api/v1/comments/{id}/history",
-  "/api/v1/messages/{id}/history",
-  "/api/v1/issues/{key}/messages/{id}",
-  "/api/v1/messages/{id}",
+  "/api/v2/issues/{key}/comments",
+  "/api/v2/artifacts/{id}/comments",
+  "/api/v2/comments/{id}",
+  "/api/v2/issues/{key}/messages",
+  "/api/v2/comments/{id}/corrections",
+  "/api/v2/messages/{id}/corrections",
+  "/api/v2/messages/{id}",
   "/api/v1/issues/{key}/asks",
   "/api/v1/artifacts/{id}/asks",
   "/api/v1/asks/{id}",
@@ -253,7 +252,7 @@ function commentRead(when: When): Answered {
   };
   return {
     body: {
-      comment: presentOnly(
+      ...presentOnly(
         { ...commentBody(), id: COMMENT, body: "The words before the long edit." },
         when,
         ["body"]
@@ -268,7 +267,7 @@ function commentRead(when: When): Answered {
         },
       ],
     },
-    absent: ["/comment/body", "/replies/*/reply_block/removed", "/replies/*/reply_block/text"],
+    absent: ["/body", "/replies/*/reply_block/removed", "/replies/*/reply_block/text"],
   };
 }
 
@@ -647,9 +646,9 @@ function answerFor(
       const after = Number(query.get("after") ?? 0);
       return { body: EVENTS.filter((event) => event.seq > after) };
     }
-    case "GET /api/v1/issues/{key}/comments":
-      return { body: [] };
-    case "GET /api/v1/comments/{id}":
+    case "GET /api/v2/issues/{key}/comments":
+      return { body: { items: [], total: 0, limit: 200, offset: 0 } };
+    case "GET /api/v2/comments/{id}":
       return params["id"] === COMMENT ? commentRead(when) : undefined;
     case "GET /api/v1/asks/{id}":
       return params["id"] === ASK ? askRead(when) : undefined;

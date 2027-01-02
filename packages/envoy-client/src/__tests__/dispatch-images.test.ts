@@ -363,8 +363,8 @@ describe("sending pictures", () => {
   test("a reply to a direct message uploads its pictures to this session's own conversation", async () => {
     const message = "6f1f4bb8-8d3c-4a35-9a0e-3b9e7c1d2f40";
     const server = dispatch((pathname, init) => {
-      if (pathname === `/api/v1/messages/${message}`) {
-        return json({ message: { id: message, deliveries: [] }, replies: [] });
+      if (pathname === `/api/v2/messages/${message}`) {
+        return json({ id: message, deliveries: [], replies: [] });
       }
       if (pathname !== `/api/v1/messages/${message}/reply`) return undefined;
       const body = JSON.parse(String(init.body)) as { body: string };
@@ -389,8 +389,8 @@ describe("sending pictures", () => {
   test("a bare --reply-to to a direct post uploads its pictures to this session's own conversation", async () => {
     const post = "6f1f4bb8-8d3c-4a35-9a0e-3b9e7c1d2f40";
     const server = dispatch((pathname, init) => {
-      if (pathname === `/api/v1/comments/${post}`) {
-        return json({ comment: { id: post, issue_key: null, artifact_id: null }, replies: [] });
+      if (pathname === `/api/v2/comments/${post}`) {
+        return json({ id: post, issue_key: null, artifact_id: null, replies: [] });
       }
       if (pathname !== `/api/v1/comments/${post}/direct-replies`) return undefined;
       const body = JSON.parse(String(init.body)) as { body: string };
@@ -414,8 +414,8 @@ describe("sending pictures", () => {
   test("a bare --reply-to to an issue's comment uploads its picture to that issue", async () => {
     const comment = "6f1f4bb8-8d3c-4a35-9a0e-3b9e7c1d2f41";
     const server = dispatch((pathname) =>
-      pathname === `/api/v1/comments/${comment}`
-        ? json({ comment: { id: comment, issue_key: "DSP-42", artifact_id: null }, replies: [] })
+      pathname === `/api/v2/comments/${comment}`
+        ? json({ id: comment, issue_key: "DSP-42", artifact_id: null, replies: [] })
         : undefined
     );
 
@@ -836,7 +836,7 @@ describe("reading pictures", () => {
       created_at: at(index),
     });
     return {
-      message: entry(0),
+      ...entry(0),
       replies: pictures.slice(1).map((_, index) => entry(index + 1)),
     };
   }
@@ -850,7 +850,7 @@ describe("reading pictures", () => {
     const bytes = Object.fromEntries(artifacts.map((artifact) => [artifact.id, png(16)]));
     const thread = conversation([["p0-png", "p1-png"], ...slugs.slice(2).map((slug) => [slug])]);
     const server = pictureServer(artifacts, bytes, (pathname) =>
-      pathname === `/api/v1/messages/${conversationId}` ? json(thread) : undefined
+      pathname === `/api/v2/messages/${conversationId}` ? json(thread) : undefined
     );
 
     const result = await run("dispatch_read", { message: conversationId }, server.fetchImpl);
@@ -879,7 +879,7 @@ describe("reading pictures", () => {
     const bytes = { a: png(3_600_000), b: png(3_600_000), c: png(3_600_000) };
     const thread = conversation([["e-svg"], ["d-png"], ["c-png"], ["b-png"], ["a-png"]]);
     const server = pictureServer(artifacts, bytes, (pathname) =>
-      pathname === `/api/v1/messages/${conversationId}` ? json(thread) : undefined
+      pathname === `/api/v2/messages/${conversationId}` ? json(thread) : undefined
     );
 
     const result = await run("dispatch_read", { message: conversationId }, server.fetchImpl);
@@ -905,7 +905,7 @@ describe("reading pictures", () => {
   test("dispatch_read with no pictures has no Pictures section and no images", async () => {
     const thread = conversation([[]]);
     const server = pictureServer([], {}, (pathname) =>
-      pathname === `/api/v1/messages/${conversationId}` ? json(thread) : undefined
+      pathname === `/api/v2/messages/${conversationId}` ? json(thread) : undefined
     );
     const result = await run("dispatch_read", { message: conversationId }, server.fetchImpl);
     expect(result.images).toBeUndefined();
@@ -919,16 +919,14 @@ describe("reading pictures", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const { pathname } = new URL(String(url));
       requests.push(pathname);
-      if (pathname === `/api/v1/comments/${comment}`) {
+      if (pathname === `/api/v2/comments/${comment}`) {
         return json({
-          comment: {
-            id: comment,
-            issue_key: "DSP-42",
-            author: { kind: "user", id: "sami" },
-            body: "The second try:\n\n![chart.png](dispatch://DSP-42/artifact/chart-png@v2)",
-            anchor: null,
-            created_at: "2026-10-04T10:00:00Z",
-          },
+          id: comment,
+          issue_key: "DSP-42",
+          author: { kind: "user", id: "sami" },
+          body: "The second try:\n\n![chart.png](dispatch://DSP-42/artifact/chart-png@v2)",
+          anchor: null,
+          created_at: "2026-10-04T10:00:00Z",
           replies: [],
         });
       }
@@ -980,9 +978,9 @@ describe("reading pictures", () => {
     });
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const { pathname } = new URL(String(url));
-      if (pathname === `/api/v1/comments/${id(0)}`) {
+      if (pathname === `/api/v2/comments/${id(0)}`) {
         return json({
-          comment: post(0, { edited_at: "2026-10-04T10:09:00Z" }),
+          ...post(0, { edited_at: "2026-10-04T10:09:00Z" }),
           replies: [1, 2, 3, 4, 5, 6, 7, 8].map((n) => post(n)),
         });
       }
@@ -1145,11 +1143,11 @@ describe("reading pictures", () => {
         });
       }
       if (pathname === "/api/v1/issues/DSP-41/events") return json(events);
-      if (pathname === `/api/v1/comments/${id(3)}`) {
-        return json({ comment: { ...deleted(3), anchor: null }, replies: [] });
+      if (pathname === `/api/v2/comments/${id(3)}`) {
+        return json({ ...deleted(3), anchor: null, replies: [] });
       }
-      if (pathname === `/api/v1/issues/DSP-41/messages/${id(4)}`) {
-        return json({ message: deleted(4), replies: [] });
+      if (pathname === `/api/v2/messages/${id(4)}`) {
+        return json({ ...deleted(4), replies: [] });
       }
       const slug = pathname.match(/^\/api\/v1\/issues\/DSP-41\/artifacts\/([a-z-]+-png)$/)?.[1];
       if (slug !== undefined) {
@@ -1184,8 +1182,8 @@ describe("reading pictures", () => {
       `- image 2: ${address("kept-comment")} (kept-comment.png, image/png, 16 bytes)`,
     ]);
     expect(result.images).toHaveLength(2);
-    expect(requests).toContain(`/api/v1/comments/${id(3)}`);
-    expect(requests).toContain(`/api/v1/issues/DSP-41/messages/${id(4)}`);
+    expect(requests).toContain(`/api/v2/comments/${id(3)}`);
+    expect(requests).toContain(`/api/v2/messages/${id(4)}`);
     expect(requests.filter((pathname) => pathname.includes("/artifacts")).sort()).toEqual([
       "/api/v1/artifacts/kept-comment-png/versions/1",
       "/api/v1/artifacts/kept-message-png/versions/1",
@@ -1313,7 +1311,7 @@ describe("reading pictures", () => {
       const artifacts = [0, 1, 2].map((n) => image(`pic-${n}`, `p${n}.png`, 16));
       const bytes = Object.fromEntries(artifacts.map((artifact) => [artifact.id, png(16)]));
       const server = pictureServer(artifacts, bytes, (pathname) =>
-        pathname === `/api/v1/messages/${conversationId}`
+        pathname === `/api/v2/messages/${conversationId}`
           ? json(conversation([["p0-png"], ["p1-png"], ["p2-png"]]))
           : undefined
       );
@@ -1346,7 +1344,7 @@ describe("reading pictures", () => {
         [image("pic-1", "shot.png", 16)],
         { "pic-1": bytes },
         (pathname) =>
-          pathname === `/api/v1/messages/${conversationId}`
+          pathname === `/api/v2/messages/${conversationId}`
             ? json(conversation([["shot-png"]]))
             : undefined
       );
@@ -1378,7 +1376,7 @@ describe("reading pictures", () => {
         [image("pic-1", "shot.png", 16)],
         { "pic-1": png(16) },
         (pathname) =>
-          pathname === `/api/v1/messages/${conversationId}`
+          pathname === `/api/v2/messages/${conversationId}`
             ? json(conversation([["shot-png"]]))
             : undefined
       );

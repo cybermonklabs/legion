@@ -3879,7 +3879,7 @@ test("rebuild answers the real dispatch CLI's reads of a planning case from its 
   const reads = await readRows(run);
   expect(reads.filter((read) => !read.captured)).toEqual([]);
   expect(reads.map((read) => read.path)).toContain(
-    `/api/v1/comments/6b1f0a52-3c4d-4e5f-8a6b-7c8d9e0f1a2b?${atTheCut}`
+    `/api/v2/comments/6b1f0a52-3c4d-4e5f-8a6b-7c8d9e0f1a2b?${atTheCut}`
   );
   const [issueRead, specRead, notesRead, , , designRead, , , plansRead] = runs;
   expect(issueRead?.stdout).toContain("Documents:\n- spec-md (spec.md, doc)\n- notes-txt");
@@ -4218,9 +4218,9 @@ test("rebuild answers and keeps a planning case's comments and issue update", as
   );
   const writes = await writeRows(run);
   expect(writes.map(({ method, path, answered }) => [method, path, answered])).toEqual([
-    ["POST", "/api/v1/issues/DEMO-21/comments", true],
-    ["POST", "/api/v1/issues/DEMO-21/comments", true],
-    ["POST", "/api/v1/issues/DEMO-21/comments", true],
+    ["POST", "/api/v2/issues/DEMO-21/comments", true],
+    ["POST", "/api/v2/issues/DEMO-21/comments", true],
+    ["POST", "/api/v2/issues/DEMO-21/comments", true],
     ["PATCH", "/api/v2/issues/DEMO-21", true],
   ]);
   expect(JSON.parse(writes[1]?.body ?? "")).toMatchObject({
@@ -4366,7 +4366,7 @@ test("rebuild answers each write 403 in a planning case whose writes are not ans
   expect(writes.map(({ method, path }) => [method, path])).toEqual([
     ["POST", "/api/v2/issues"],
     ["POST", "/api/v2/issues/DEMO-21/artifacts"],
-    ["POST", "/api/v1/issues/DEMO-21/comments"],
+    ["POST", "/api/v2/issues/DEMO-21/comments"],
     ["PATCH", "/api/v2/issues/DEMO-21"],
   ]);
   expect(writes.map((row) => Object.keys(row).sort())).toEqual(

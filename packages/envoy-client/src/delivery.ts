@@ -451,7 +451,7 @@ export function bodyWasCut(payload: unknown): boolean {
 }
 
 function wholeItemRoute(item: CarriedItem): string {
-  return `GET /api/v1/${item.resource === "comment" ? "comments" : "messages"}/${item.id}`;
+  return `GET /api/v2/${item.resource === "comment" ? "comments" : "messages"}/${item.id}`;
 }
 
 function carriedBodyNote(event: DispatchEvent): string | undefined {

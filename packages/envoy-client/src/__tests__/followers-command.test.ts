@@ -15,7 +15,7 @@ const config = {
 const COMMENT = "3f0c8a52-6d1e-4b7a-9c2d-4e8f1a6b7c90";
 const PREFIX = "3f0c8a52";
 
-const THREAD_FOLLOWERS = `/api/v1/comments/${COMMENT}/followers`;
+const THREAD_FOLLOWERS = `/api/v2/comments/${COMMENT}/followers`;
 const ISSUE_SUBSCRIBERS = "/api/v2/issues/LEG-1/subscribers";
 
 const writer: CommentThreadFollower = {
@@ -42,14 +42,15 @@ const subscriber: Subscriber = {
   removable: true,
 };
 
-const page = (items: readonly Subscriber[]) => ({
+const page = (items: readonly object[]) => ({
   items,
   total: items.length,
   limit: 200,
   offset: 0,
 });
 
-const commentRead = { comment: { id: COMMENT, issue_key: "LEG-1" }, replies: [] };
+const comment = { id: COMMENT, issue_key: "LEG-1" };
+const commentRead = { ...comment, replies: [] };
 
 function runFollowers(
   dispatch: FakeDispatchFetch,
@@ -147,25 +148,25 @@ describe("dispatch followers --comment", () => {
 
   // If this test fails because it is brittle, delete it.
   test.each([
-    ["a bare prefix", PREFIX, [`GET /api/v1/comments/${PREFIX}`]],
+    ["a bare prefix", PREFIX, [`GET /api/v2/comments/${PREFIX}`]],
     [
       "a reference",
       `dispatch://LEG-1/comment/${PREFIX}`,
-      ["GET /api/v1/issues/LEG-1/comments", `GET /api/v1/comments/${COMMENT}`],
+      ["GET /api/v2/issues/LEG-1/comments", `GET /api/v2/comments/${COMMENT}`],
     ],
   ] as const)(
     "names the thread by %s, and reads its followers under the whole id",
-    async (_named, comment, reads) => {
+    async (_named, named, reads) => {
       const dispatch = fakeDispatchFetch({
         routes: {
-          [`/api/v1/comments/${PREFIX}`]: commentRead,
-          [`/api/v1/comments/${COMMENT}`]: commentRead,
-          "/api/v1/issues/LEG-1/comments": [commentRead.comment],
+          [`/api/v2/comments/${PREFIX}`]: commentRead,
+          [`/api/v2/comments/${COMMENT}`]: commentRead,
+          "/api/v2/issues/LEG-1/comments": page([comment]),
           [THREAD_FOLLOWERS]: { followers: [writer] },
         },
       });
 
-      const result = await runFollowers(dispatch, { comment });
+      const result = await runFollowers(dispatch, { comment: named });
 
       expect(requests(dispatch)).toEqual([...reads, `GET ${THREAD_FOLLOWERS}`]);
       expect(result.text).toBe(

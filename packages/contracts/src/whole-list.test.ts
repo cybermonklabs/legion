@@ -38,6 +38,19 @@ test("a list longer than two pages is read to its end, each page from the last r
   expect(offsets).toEqual([0, WHOLE_LIST_PAGE - 1, 2 * WHOLE_LIST_PAGE - 2]);
 });
 
+test.each([
+  [1, 1],
+  [WHOLE_LIST_PAGE, 1],
+  [WHOLE_LIST_PAGE + 1, 2],
+  [2 * WHOLE_LIST_PAGE - 1, 2],
+  [2 * WHOLE_LIST_PAGE, 3],
+])("a list of %d rows is read whole in %d requests", async (count, requests) => {
+  const { offsets, readPage } = served(named(0, count));
+
+  expect(await everyRow(readPage, idOf, KEPT_CHANGING)).toEqual(named(0, count));
+  expect(offsets).toHaveLength(requests);
+});
+
 test("an empty list, answered as null items, is one read", async () => {
   let reads = 0;
   const readPage = async () => {

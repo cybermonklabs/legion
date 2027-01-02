@@ -2326,7 +2326,7 @@ describe("renderInbound dispatch events", () => {
           '    reply: ""',
           "    state: open",
           "    waiting_on: agent",
-          `  body_note: "this event carries no body: it was too large for the bus; read it whole with GET /api/v1/comments/${targetedCommentID}"`,
+          `  body_note: "this event carries no body: it was too large for the bus; read it whole with GET /api/v2/comments/${targetedCommentID}"`,
         ].join("\n")
       );
     });
@@ -4496,7 +4496,7 @@ describe("a body an event carried only in part", () => {
     expect(rendered.delivery?.bodyTruncated).toBe(true);
     const decoded = decode(rendered.content) as { envoy: Record<string, unknown> };
     expect(decoded.envoy["body_note"]).toBe(
-      `the body is its first part only; read it whole with GET /api/v1/comments/${targetedCommentID}`
+      `the body is its first part only; read it whole with GET /api/v2/comments/${targetedCommentID}`
     );
   });
 
@@ -4511,7 +4511,7 @@ describe("a body an event carried only in part", () => {
         mentions: [],
       }),
       id: targetedCommentDeliveryID,
-      read: `GET /api/v1/comments/${targetedCommentID}`,
+      read: `GET /api/v2/comments/${targetedCommentID}`,
     },
     {
       name: "a message",
@@ -4527,7 +4527,7 @@ describe("a body an event carried only in part", () => {
         return JSON.stringify(frame);
       })(),
       id: targetedMessageID,
-      read: `GET /api/v1/messages/${targetedMessageID}`,
+      read: `GET /api/v2/messages/${targetedMessageID}`,
     },
   ])(
     "a delivery of $name whose payload was left out names the read of its body",

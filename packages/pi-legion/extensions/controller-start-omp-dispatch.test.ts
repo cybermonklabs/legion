@@ -209,7 +209,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
     agentTurn.reply("Read the agent's message.");
     await settles("the agent message's turn to settle");
     const stored = JSON.stringify(
-      await live.asPerson<unknown>("GET", `/api/v1/messages/${agentMessage.id}`)
+      await live.asPerson<unknown>("GET", `/api/v2/messages/${agentMessage.id}`)
     );
     expect(stored).not.toContain("The message was not sent");
 
@@ -226,7 +226,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
     expect(conversation(sideTurn.request)).toContain(sideWords);
     sideTurn.reply(sideReply);
     await session.until("the side turn's reply to reach Dispatch", async () => {
-      const read = await live.asPerson<unknown>("GET", `/api/v1/messages/${side.id}`);
+      const read = await live.asPerson<unknown>("GET", `/api/v2/messages/${side.id}`);
       return JSON.stringify(read).includes(sideReply) || undefined;
     });
 
@@ -242,7 +242,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
     expect(conversation(commentTurn.request)).toContain(commentWords);
     commentTurn.reply(commentReply);
     await session.until("the comment reply to reach Dispatch", async () => {
-      const read = await live.asPerson<unknown>("GET", `/api/v1/comments/${comment.id}`);
+      const read = await live.asPerson<unknown>("GET", `/api/v2/comments/${comment.id}`);
       return JSON.stringify(read).includes(commentReply) || undefined;
     });
   },

@@ -114,18 +114,16 @@ const ANSWERS: Readonly<Record<string, (body: string) => Response>> = {
     Response.json(
       routeAnswer("POST /api/v2/artifacts/{id}/edits", { applied: 1, version: { number: 2 } })
     ),
-  [`GET /api/v1/messages/${PICTURED}`]: () =>
+  [`GET /api/v2/messages/${PICTURED}`]: () =>
     Response.json({
-      message: {
-        id: PICTURED,
-        issue_key: null,
-        author: { kind: "human", id: "h" },
-        body: "![shot.png](dispatch://agent/ses-pic/artifact/shot-png@v1)",
-        target: null,
-        in_reply_to: null,
-        deliveries: [],
-        created_at: "2026-12-01T00:00:00Z",
-      },
+      id: PICTURED,
+      issue_key: null,
+      author: { kind: "human", id: "h" },
+      body: "![shot.png](dispatch://agent/ses-pic/artifact/shot-png@v1)",
+      target: null,
+      in_reply_to: null,
+      deliveries: [],
+      created_at: "2026-12-01T00:00:00Z",
       replies: [],
     }),
   "GET /api/v1/agents/ses-pic/artifacts/shot-png": () =>

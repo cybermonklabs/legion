@@ -191,6 +191,25 @@ function asIssueReadV2(exchange: Exchange, url: URL): Exchange {
   };
 }
 
+const COMMENT_LIST = /^\/api\/v2(\/issues\/[^/]+\/comments)$/;
+
+function asCommentPageV2(exchange: Exchange, url: URL): Exchange {
+  const comments = jsonBody<readonly unknown[]>(exchange);
+  const limit = Number(url.searchParams.get("limit"));
+  const offset = Number(url.searchParams.get("offset"));
+  const page = {
+    items: comments.slice(offset, offset + limit),
+    total: comments.length,
+    limit,
+    offset,
+  };
+  return {
+    ...exchange,
+    route: `${url.pathname}${url.search}`,
+    body_base64: Buffer.from(JSON.stringify(page)).toString("base64"),
+  };
+}
+
 interface RecordedIssue {
   readonly artifacts: readonly { readonly versions?: unknown }[];
   readonly approval_gate?: unknown;
@@ -254,6 +273,13 @@ export function replay(
       query.delete("include");
       query.delete("exclude");
       return asIssueReadV2(lookup(method, `/api/v1${issueRead}?${query}`), url);
+    }
+    const commentList = COMMENT_LIST.exec(url.pathname)?.[1];
+    if (commentList !== undefined && !recorded.has(routeKey(method, route))) {
+      const query = new URLSearchParams(url.searchParams);
+      query.delete("limit");
+      query.delete("offset");
+      return asCommentPageV2(lookup(method, `/api/v1${commentList}?${query}`), url);
     }
     const key = routeKey(method, route);
     const exchange = recorded.get(key);

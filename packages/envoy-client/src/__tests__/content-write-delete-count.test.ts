@@ -126,7 +126,8 @@ function dispatch(
             { id: "doc-spec", slug: "spec", name: "spec.md", kind: "doc", primary: true },
           ],
         });
-      case "GET /api/v1/issues/DSP-42/comments":
+      case "GET /api/v2/issues/DSP-42/comments":
+        return json({ items: [], total: 0, limit: 200, offset: 0 });
       case "GET /api/v1/issues/DSP-42/asks":
         return json([]);
       case "GET /api/v1/issues/DSP-42/artifacts":

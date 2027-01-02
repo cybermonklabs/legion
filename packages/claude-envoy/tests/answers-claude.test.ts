@@ -1673,12 +1673,12 @@ describe("over NATS", () => {
     setup.standin.reference = {
       ...setup.routes,
       respond: async (request) => {
-        if (new URL(request.url).pathname !== `/api/v1/messages/${send.id}`) {
+        if (new URL(request.url).pathname !== `/api/v2/messages/${send.id}`) {
           return await respond(request)
         }
         const accepted = { attempt: 1, session_id: setup.session, state: "sent" }
         const deliveries = [{ ...accepted, accepted_at: new Date().toISOString() }]
-        return Response.json({ message: { id: send.id, body: send.body, deliveries } })
+        return Response.json({ id: send.id, body: send.body, deliveries, replies: [] })
       },
     }
     setup.routes.register(send)

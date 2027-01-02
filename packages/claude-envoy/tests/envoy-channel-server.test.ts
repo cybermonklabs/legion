@@ -260,7 +260,7 @@ it("a cut comment's card keeps the part its frame carried and the note, and a de
   expect(cut).toContain("type: comment.created")
   expect(cut).toContain("body: The first paragraph.")
   expect(cut).toContain(
-    "the body is its first part only; read it whole with GET /api/v1/comments/22222222-2222-4222-8222-222222222222",
+    "the body is its first part only; read it whole with GET /api/v2/comments/22222222-2222-4222-8222-222222222222",
   )
   expect(deleted).toContain("type: comment.deleted")
   expect(deleted).toContain('deleted_at: "2026-11-03T00:00:00Z"')
@@ -465,11 +465,17 @@ async function paneSendHarness(
             delivery: "steer",
           })
         }
-        const readId = /^\/api\/v1\/messages\/([^/]+)$/.exec(path)?.[1]
+        const readId = /^\/api\/v2\/messages\/([^/]+)$/.exec(path)?.[1]
         if (request.method === "GET" && readId !== undefined) {
           const accepted_at = "2026-12-28T00:00:00Z"
           const delivery = { attempt: 1, session_id: "ses_claude", state: "sent", accepted_at }
-          return Response.json({ message: { id: readId, body: "", deliveries: [delivery] } })
+          return Response.json({
+            id: readId,
+            issue_key: null,
+            body: "",
+            deliveries: [delivery],
+            replies: [],
+          })
         }
         const messageId = /^\/api\/v1\/messages\/([^/]+)\/deliveries\/1\/accept$/.exec(path)?.[1]
         if (request.method !== "POST" || messageId === undefined) {
@@ -1487,24 +1493,22 @@ function storedMessages(id: string, stored: string | undefined, editedAt: string
   const fetchImpl = async (input: string | URL | Request): Promise<Response> => {
     const url = new URL(input instanceof Request ? input.url : input.toString())
     reads.push(url.pathname)
-    if (stored === undefined || url.pathname !== `/api/v1/messages/${id}`) {
+    if (stored === undefined || url.pathname !== `/api/v2/messages/${id}`) {
       return Response.json({ code: "INTERNAL", error: "down" }, { status: 500 })
     }
     return Response.json({
-      message: {
-        author: { id: "alice", kind: "user" },
-        body: stored,
-        broadcast_id: null,
-        created_at: "2026-09-30T00:00:00Z",
-        deleted_at: null,
-        deleted_by: null,
-        deliveries: [],
-        edited_at: editedAt,
-        id,
-        in_reply_to: null,
-        issue_key: null,
-        reply_block: null,
-      },
+      author: { id: "alice", kind: "user" },
+      body: stored,
+      broadcast_id: null,
+      created_at: "2026-09-30T00:00:00Z",
+      deleted_at: null,
+      deleted_by: null,
+      deliveries: [],
+      edited_at: editedAt,
+      id,
+      in_reply_to: null,
+      issue_key: null,
+      reply_block: null,
       replies: [],
     })
   }
@@ -1594,7 +1598,7 @@ for (const host of ["Claude Code", "Codex"] as const) {
 }
 
 const WHOLE = "The whole stored body, past the cut."
-const CUT_NOTE = `body_note: the body is its first part only; read it whole with GET /api/v1/messages/${FIRST_SEND}`
+const CUT_NOTE = `body_note: the body is its first part only; read it whole with GET /api/v2/messages/${FIRST_SEND}`
 const EDITED_AT = "2026-09-30T01:00:00Z"
 
 const CUT_READS = [
@@ -1616,7 +1620,7 @@ it.each(CUT_READS)("a cut card %s names its message", async (_, stored, editedAt
   const raw = messageFrame(FIRST_SEND, "The whole", { id: "alice", kind: "user" }, null, true)
 
   expect(await delivery.enqueue({ subject: directSubject, raw }, openDelivery)).toBe(true)
-  expect(dispatch.reads).toEqual([`/api/v1/messages/${FIRST_SEND}`])
+  expect(dispatch.reads).toEqual([`/api/v2/messages/${FIRST_SEND}`])
   const [card] = notifier.notifications
   expect(card?.dispatchMessageId).toBe(FIRST_SEND)
   const read = agentStreamCard(card?.content ?? "")
@@ -1644,7 +1648,7 @@ it.each(CUT_READS)(
     const raw = messageFrame(FIRST_SEND, "The whole", { id: "alice", kind: "user" }, null, true)
 
     expect(await delivery.enqueue({ subject: directSubject, raw }, openDelivery)).toBe(true)
-    expect(dispatch.reads).toEqual([`/api/v1/messages/${FIRST_SEND}`])
+    expect(dispatch.reads).toEqual([`/api/v2/messages/${FIRST_SEND}`])
     const [card] = inbox
     expect(card?.cardDispatchMessageId).toBe(FIRST_SEND)
     const read = agentStreamCard(card?.content ?? "")

@@ -103,8 +103,8 @@ test("dispatch read of an issue's children asks for them and prints them", async
 test("dispatch read of the comments of an issue that does not exist is refused", async () => {
   const dispatch = fakeDispatchFetch({
     handler: ({ url }) =>
-      url.pathname === "/api/v1/issues/ACME-9/comments"
-        ? Response.json([])
+      url.pathname === "/api/v2/issues/ACME-9/comments"
+        ? Response.json({ items: [], total: 0, limit: 200, offset: 0 })
         : refusal(404, "ISSUE_NOT_FOUND", "no issue ACME-9"),
   });
 
@@ -112,7 +112,7 @@ test("dispatch read of the comments of an issue that does not exist is refused",
     run(dispatch, "dispatch_read", { ref: "dispatch://ACME-9/comments" })
   ).rejects.toThrow("no issue ACME-9");
   expect([...dispatch.paths].sort()).toEqual([
-    "/api/v1/issues/ACME-9/comments",
+    "/api/v2/issues/ACME-9/comments?limit=200&offset=0",
     `${LIST}/ACME-9?exclude=artifacts`,
   ]);
 });

@@ -591,7 +591,7 @@ test("a stamped card of a cut body is tagged with the cut words, its note a part
       { text: "Envoy message from alice:", type: "text" },
       { text: "Ship the", type: "text" },
       {
-        text: "body_note: the body is its first part only; read it whole with GET /api/v1/messages/55555555-5555-4555-8555-555555555555",
+        text: "body_note: the body is its first part only; read it whole with GET /api/v2/messages/55555555-5555-4555-8555-555555555555",
         type: "text",
       },
     ],
@@ -615,7 +615,7 @@ test("a stamped card's row carries its delivered message whole", () => {
       delivered: {
         body: "Ship the",
         notes: [
-          "body_note: the body is its first part only; read it whole with GET /api/v1/messages/55555555-5555-4555-8555-555555555555",
+          "body_note: the body is its first part only; read it whole with GET /api/v2/messages/55555555-5555-4555-8555-555555555555",
         ],
         sender: "alice",
       },
@@ -647,7 +647,7 @@ test("a stamped card's row whose identity records an event sender is that event 
   expect(read?.content).toEqual([
     { text: "Ship the", type: "text" },
     {
-      text: "body_note: the body is its first part only; read it whole with GET /api/v1/messages/55555555-5555-4555-8555-555555555555",
+      text: "body_note: the body is its first part only; read it whole with GET /api/v2/messages/55555555-5555-4555-8555-555555555555",
       type: "text",
     },
   ])
