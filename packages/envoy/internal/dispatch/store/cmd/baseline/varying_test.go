@@ -104,7 +104,7 @@ func TestAFrozenTransactionIdSeedFailsItsAssertion(t *testing.T) {
 	commit := repo.commit(set)
 	repo.setMain(commit)
 	ctx := context.Background()
-	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 1, version: cutVersion, lists: shipped})
+	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{noWait: true, server: server, repo: repo.dir, from: commit, release: commit, cut: 1, version: cutVersion, lists: shipped})
 	if err != nil {
 		t.Fatalf("cut: %v", err)
 	}
@@ -122,9 +122,9 @@ func TestAFrozenTransactionIdSeedFailsItsAssertion(t *testing.T) {
 		kind   varyingKind
 		read   string
 	}{
-		{column{Schema: "public", Table: "fill_t", Column: "migration_xid"}, varyingKind{&transactionID, written}, "select migration_xid::text from fill_t where id = 1"},
-		{column{Schema: "public", Table: "stamped_t", Column: "at"}, varyingKind{&transactionTime, written}, "select at::text from stamped_t where id = 1"},
-		{column{Schema: "public", Table: "clocked_t", Column: "at"}, varyingKind{&clockTime, written}, "select at::text from clocked_t where id = 1"},
+		{column{Schema: "public", Table: "fill_t", Column: "migration_xid"}, varyingKind{kind: &transactionID, versions: written}, "select migration_xid::text from fill_t where id = 1"},
+		{column{Schema: "public", Table: "stamped_t", Column: "at"}, varyingKind{kind: &transactionTime, versions: written}, "select at::text from stamped_t where id = 1"},
+		{column{Schema: "public", Table: "clocked_t", Column: "at"}, varyingKind{kind: &clockTime, versions: written}, "select at::text from clocked_t where id = 1"},
 	}
 	load := func(t *testing.T, text string) testdb.Scratch {
 		t.Helper()
@@ -136,7 +136,7 @@ func TestAFrozenTransactionIdSeedFailsItsAssertion(t *testing.T) {
 	}
 	loaded := load(t, text)
 	for _, cell := range cells {
-		findings, err := checkKind(ctx, loaded.URL(), "the loaded baseline", cell.column, cell.kind, keys)
+		findings, err := checkKind(ctx, loaded.URL(), "the loaded baseline", atTheCheck, cell.column, cell.kind, keys)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -159,7 +159,7 @@ func TestAFrozenTransactionIdSeedFailsItsAssertion(t *testing.T) {
 		} {
 			t.Run(cell.column.String()+" "+variant.name, func(t *testing.T) {
 				t.Parallel()
-				findings, err := checkKind(ctx, load(t, variant.text).URL(), "the frozen baseline", cell.column, cell.kind, keys)
+				findings, err := checkKind(ctx, load(t, variant.text).URL(), "the frozen baseline", atTheCheck, cell.column, cell.kind, keys)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -168,6 +168,71 @@ func TestAFrozenTransactionIdSeedFailsItsAssertion(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestAClockTimeLiesInTheRunOfAFileThatWroteIt(t *testing.T) {
+	t.Parallel()
+	server := testServer(t)
+	ctx := context.Background()
+	set := crafted{
+		"0001_table.up.sql":  "create table clocked_t (id integer primary key, v integer not null default 0, at timestamptz not null default clock_timestamp());\n",
+		"0002_rows.up.sql":   "do $$ begin insert into public.clocked_t (id) values (1), (2); end $$;\n",
+		"0003_update.up.sql": "update clocked_t set v = 1 where id = 2;\n",
+		"0004_stamp.up.sql": "create function clocked_t_stamp() returns trigger language plpgsql as $$ begin new.at := clock_timestamp(); return new; end $$;\n" +
+			"create trigger clocked_t_stamped before update on clocked_t for each row execute function clocked_t_stamp();\n",
+		"0005_later.up.sql": "update clocked_t set v = 1 where id = 1;\n",
+		"0006_last.up.sql":  "select 1;\n",
+	}
+	replay := migrated(t, server, set)
+	conn, err := testdb.Connect(ctx, urlFlag, replay.URL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	at := column{Schema: "public", Table: "clocked_t", Column: "at"}
+	rows := []key{keyOf("1"), keyOf("2")}
+	found, _, problems := kindsOf(set.load(t), map[column][]key{at: rows})
+	if k := found[at]; len(problems) > 0 || k.kind != &clockTime || !slices.Equal(k.versions, []int{1, 2}) {
+		t.Fatalf("the column is written by the versions %v, with the problems %v; want the file that gives its default and the one that inserts", k.versions, problems)
+	}
+	check := func(t *testing.T, databaseURL, end string) []finding {
+		t.Helper()
+		findings, err := checkKind(ctx, databaseURL, "the replay", end, at, found[at], rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return findings
+	}
+	if findings := check(t, replay.URL(), atTheCheck); len(findings) > 0 {
+		t.Errorf("the clock of a file whose row a later one changed, or of the trigger of a later file, fails its assertion:%s", findingsOf(findings))
+	}
+	for _, row := range []struct{ name, change, end string }{
+		{"an offset that ends in the run of a file between its own and the last", "alter table clocked_t disable trigger clocked_t_stamped; update schema_migrations set applied_at = applied_at + interval '1 hour' where version > 3; update clocked_t set at = at + interval '30 minutes' where id = 2", "clock_timestamp() + interval '2 hours'"},
+		{"an offset that ends after the replay", "alter table clocked_t disable trigger clocked_t_stamped; update schema_migrations set applied_at = applied_at - interval '1 hour'; update clocked_t set at = at - interval '1 hour'; delete from schema_migrations where version > 1; update clocked_t set at = at + interval '30 minutes' where id = 2",
+			"(select applied_at + interval '1 minute' from schema_migrations where version = 1)"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			changed := copyOf(t, server, migrated(t, server, set).Name)
+			execOn(t, changed.URL(), row.change)
+			if findings := check(t, changed.URL(), row.end); !hasFinding(findings, "assertion", "clocked_t.at in the replay", string(keyOf("2"))) {
+				t.Errorf("the clock with an offset passes its assertion:%s", findingsOf(findings))
+			}
+		})
+	}
+}
+
+func TestTheCutNamesEachRoundingThatTheNewestBaselineLacks(t *testing.T) {
+	t.Parallel()
+	const older, covered, added = "0002_baseline.up.sql", "0001_covered.up.sql", "0003_added.up.sql"
+	hour := "select date_trunc('hour', now());\n"
+	files := crafted{covered: hour}
+	set := files.with(crafted{
+		older: baselineOver(t, files, covered),
+		added: "select date_trunc('second', now()), DATE_TRUNC( 'minute', now());\nselect 1;\n" + hour + "select date_bin (interval '1 day', now(), '2000-01-01');\nselect update_date_trunc('day');\n",
+	})
+	if got := roundingsIn(set.load(t)); !slices.Equal(got, []string{added + ":3", added + ":4"}) {
+		t.Errorf("the cut names the roundings %q; want those of lines 3 and 4 of %s", got, added)
 	}
 }
 
@@ -199,7 +264,7 @@ func TestTheBaselineRepeatsADatabaseGuard(t *testing.T) {
 	repo.setMain(commit)
 	ctx := context.Background()
 	declared := []guard{{file: "0001_guarded.up.sql", statements: []string{"create function bytea_refuse()", "select bytea_refuse()", "drop function bytea_refuse()"}}}
-	inputs := cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 1, version: cutVersion, lists: declarations{guards: declared}}
+	inputs := cutInputs{noWait: true, server: server, repo: repo.dir, from: commit, release: commit, cut: 1, version: cutVersion, lists: declarations{guards: declared}}
 	text, err := cutBaseline(ctx, &testLog{t: t}, inputs)
 	if err != nil {
 		t.Fatalf("cut: %v", err)

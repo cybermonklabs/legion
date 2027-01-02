@@ -268,7 +268,7 @@ func recipientOrderCommittedCopy(t *testing.T, reason string) {
 	run.facts["assertions_reached"] = true
 }
 
-func TestTheHeadPublisherOrdersPreviousEventsWithRecipientsAtCommitUnset(t *testing.T) {
+func TestTheHeadPublisherOrdersPreviousEventsWithRecipientsAtCommitOff(t *testing.T) {
 	t.Parallel()
 	builds := recipientOrderBuilds(t)
 	run := newRecipientOrderRun(t, builds)
@@ -278,8 +278,9 @@ func TestTheHeadPublisherOrdersPreviousEventsWithRecipientsAtCommitUnset(t *test
 	run.process("head-holder", holder)
 	recipientOrderSetting(t, holder, "")
 	recipientOrderPublisher(t, builds.database, holder)
-	writer := builds.startPrevious(t, map[string]string{"DISPATCH_ROLES": "api"})
+	writer := builds.startPrevious(t, map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_RECIPIENTS_AT_COMMIT": "off"})
 	run.process("previous-writer", writer)
+	recipientOrderSetting(t, writer, "off")
 	const session = "recipient-order-old-writes"
 	project := uniqueProjectKey(t, "ROO")
 	writer.createProject(t, project, "Previous writes under the new holder")
@@ -308,7 +309,7 @@ func TestTheHeadPublisherOrdersPreviousEventsWithRecipientsAtCommitUnset(t *test
 	run.requireUnmarked(builds.database, control.ID, first.ID, second.ID)
 	run.requireNoCommitRows(builds.database, control.ID, first.ID, second.ID)
 	run.facts["earlier_event"], run.facts["later_event"] = first, second
-	run.facts["recipients_at_commit"] = "unset"
+	run.facts["recipients_at_commit"] = "off"
 	holder.signal(t, syscall.SIGCONT)
 	waitForEveryEventPublished(t, builds.database)
 	stop(t, holder, writer)

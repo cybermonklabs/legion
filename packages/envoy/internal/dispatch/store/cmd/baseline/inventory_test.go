@@ -171,7 +171,7 @@ func TestTheInventoryJudgesARecordedTable(t *testing.T) {
 			"inventory crafted: NOT ELIGIBLE\n",
 		}, nil, ""},
 		{"every version recorded, in a set without the covered files", recorded, exitDone, []string{
-			"inventory crafted: 2 rows have no file in this set, and baseline 0004_baseline.up.sql names each as it is recorded\n",
+			"inventory crafted: 2 rows have no file in this set, and none records another text than baseline 0004_baseline.up.sql names\n",
 			"inventory crafted: eligible\n",
 		}, []string{"has no file in this set; the next run leaves its row"}, withoutCovered},
 		{"a checksum that the baseline does not name, in a set without the file", strings.Replace(recorded, b.Checksum, foreign, 1), exitDone, []string{

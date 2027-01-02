@@ -94,7 +94,7 @@ func TestTheCutReadsThePinnedSourcesAppliedTexts(t *testing.T) {
 	}
 
 	for i, commit := range []string{first, second} {
-		text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: first, cut: 1, version: cutVersion})
+		text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{noWait: true, server: server, repo: repo.dir, from: commit, release: first, cut: 1, version: cutVersion})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -165,7 +165,7 @@ func TestTheUpgradeRunsTheSourcesRunnerForAFileThatTheHeadLacks(t *testing.T) {
 	release := repo.commit(both.without(second))
 	source := repo.commit(both)
 	repo.setMain(source)
-	text, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: source, release: release, cut: 2, version: cutVersion})
+	text, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{noWait: true, server: server, repo: repo.dir, from: source, release: release, cut: 2, version: cutVersion})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,6 +218,7 @@ func TestAnOlderCheckpointProvesUnderALaterHeadAndRefusesWrongPinnedAppliedText(
 	repo.setMain(sourceCommit)
 
 	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{
+		noWait: true,
 		server: server, repo: repo.dir, from: sourceCommit, release: release, cut: 1, version: cutVersion,
 	})
 	if err != nil {
@@ -280,7 +281,7 @@ func TestALaterCutKeepsAnOlderBaselinesRecords(t *testing.T) {
 	repo := newScratchRepo(t)
 	first := repo.commit(crafted{seed: original})
 	repo.setMain(first)
-	older, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: first, release: first, cut: 1, version: olderVersion})
+	older, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{noWait: true, server: server, repo: repo.dir, from: first, release: first, cut: 1, version: olderVersion})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +296,7 @@ func TestALaterCutKeepsAnOlderBaselinesRecords(t *testing.T) {
 	}
 	second := repo.commit(set)
 	repo.setMain(second)
-	newer, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: second, release: first, cut: laterCut, version: cutVersion})
+	newer, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{noWait: true, server: server, repo: repo.dir, from: second, release: first, cut: laterCut, version: cutVersion})
 	if err != nil {
 		t.Fatalf("the cut over an older baseline one of whose files was edited: %v", err)
 	}
