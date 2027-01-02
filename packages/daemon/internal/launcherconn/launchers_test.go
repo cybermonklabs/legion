@@ -37,6 +37,43 @@ func TestLauncherWithoutInitialStateIsUncertain(t *testing.T) {
 	}
 }
 
+func TestAPodIsClosedToLaunchersOnlyWhileNoneOfItsLaunchersHasSpoken(t *testing.T) {
+	t.Parallel()
+	launchers := testLaunchers()
+	connects := func(pod string) *Session {
+		return launchers.Accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: pod, LauncherID: "launcher"})
+	}
+	silent := func(s *Session) bool { return !s.ToldState() }
+	present := connects("pod")
+	close(present.ready)
+	if _, refused := launchers.Refuse("pod", silent); refused || connects("pod") == nil {
+		t.Fatal("the pod of a launcher that told its state was closed")
+	}
+
+	writing := launchers.Sessions()[0]
+	writing.mu.Lock()
+	closed := make(chan func(), 1)
+	go func() {
+		allow, _ := launchers.Refuse("pod", silent)
+		closed <- allow
+	}()
+	allow := testwait.Receive(t, "the pod to be closed while a write to its launcher hangs", closed)
+	writing.mu.Unlock()
+	if allow == nil {
+		t.Fatal("a launcher that told nothing kept the pod open")
+	}
+	if connects("pod") != nil {
+		t.Error("a closed pod took a launcher")
+	}
+	if connects("other-pod") == nil {
+		t.Error("another pod was closed too")
+	}
+	allow()
+	if connects("pod") == nil {
+		t.Error("the pod stayed closed after its end was called off")
+	}
+}
+
 func TestPreparedStartReadsTheExactLaunchersLaterConnection(t *testing.T) {
 	t.Parallel()
 	const generation = 3

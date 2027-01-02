@@ -12,6 +12,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
@@ -74,15 +75,16 @@ func (g *rig) freeze(name, uid string) {
 // neverAnswered shows a pod whose container has run for age and was not ready once.
 func (g *rig) neverAnswered(name string, age time.Duration) {
 	g.t.Helper()
+	started := g.now.Load().Add(-age)
 	g.update(g.pod(name), func(p *corev1.Pod) {
 		frozenNow(p)
-		started := g.now.Load().Add(-age)
 		containerStatus(p, runtime.IssuePodContainer).State.Running.StartedAt = metav1.NewTime(started)
 		p.Status.Conditions = readyConditions(corev1.ConditionFalse, started, corev1.ConditionFalse, started)
 	})
 	g.eventually("the pod store to hold a pod that never answered", func() bool {
 		pod := g.r.storedPod(name)
-		return unanswered(pod) && !g.r.frozen(pod)
+		return unanswered(pod) && !g.r.frozen(pod) &&
+			containerStatus(pod, runtime.IssuePodContainer).State.Running.StartedAt.Time.Equal(started)
 	})
 }
 
@@ -284,7 +286,7 @@ func TestAPodIsEndedOnlyForAnUnresponsiveLauncherInARunningSandbox(t *testing.T)
 			g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, sandboxUID, tc.mode, labels), pod},
 				withoutController(), withPodFailures(told))
 
-			if err := g.r.endPodThatIs(g.ctx, g.r.frozen, loc); err != nil {
+			if _, err := g.r.endPodThatIs(g.ctx, g.r.frozen, loc); err != nil {
 				t.Fatal(err)
 			}
 			if got := g.endedAsFrozen(name); got != tc.ends {
@@ -334,11 +336,11 @@ func (g *rig) asksBriefly() {
 	g.r.answerWait, g.r.lastAnswerWait = 50*time.Millisecond, 50*time.Millisecond
 }
 
-func (g *rig) questionEnds(pod string) {
+func (g *rig) questionEnds(sandbox, pod string) {
 	g.t.Helper()
 	g.eventually("the question to the launchers of the pod to end", func() bool {
 		_, asks := g.r.asking.Load(pod)
-		return !asks
+		return !asks && !g.r.turnHeld(sandbox)
 	})
 }
 
@@ -461,7 +463,7 @@ func TestALookEndsAPodThatNeverAnsweredKubernetesOnlyIfItsLaunchersAreSilentToTh
 			}
 
 			if !tc.ends {
-				g.questionEnds(recorded)
+				g.questionEnds(name, recorded)
 				if mode := g.sandbox(name).mode(); mode != modeRunning || len(told) != 0 {
 					t.Errorf("the Sandbox is %s after %d pod failures, want the pod to stay", mode, len(told))
 				}
@@ -482,6 +484,158 @@ func TestALookEndsAPodThatNeverAnsweredKubernetesOnlyIfItsLaunchersAreSilentToTh
 				t.Errorf("the daemon was told again: %+v, want one word of one pod", <-told)
 			}
 		})
+	}
+}
+
+func neverReadyPodOfAStart(t *testing.T, options ...rigOption) (*rig, runtime.Locator) {
+	t.Helper()
+	g := newRig(t, nil, append([]rigOption{withMeasuredBootTimeout(frozenTestBoot), withPodFailures(make(chan runtime.PodFailure, silentEndTries))}, options...)...)
+	loc := g.spawn(workerSpec(t))
+	for _, s := range g.r.launchers.Sessions() {
+		s.Close()
+	}
+	g.neverAnswered(loc.Sandbox.Name, frozenTestBoot)
+	g.asksBriefly()
+	return g, loc
+}
+
+func TestTheEndOfASilentPodAndANewLauncherExcludeEachOther(t *testing.T) {
+	t.Parallel()
+	reset := errors.New("read tcp 10.0.0.1:443: connection reset by peer")
+	for _, tc := range []struct {
+		name     string
+		answers  []error
+		lands    bool
+		thaws    bool
+		requests int32
+		ended    bool
+	}{
+		{name: "the API server takes the end", requests: 1, ended: true},
+		{name: "the API server refuses the end", answers: []error{capturedAnswer(t, "forbidden").statusError(t)}, requests: 1},
+		{name: "the answer to an end that landed is lost", answers: []error{reset}, lands: true, requests: 1, ended: true},
+		{name: "the request for the end is lost", answers: []error{reset}, requests: 2, ended: true},
+		{name: "the API server gives up on the end once", answers: []error{apierrors.NewTimeoutError("etcd did not answer", 1)}, requests: 2, ended: true},
+		{name: "the request for the end is lost and the pod becomes ready", answers: []error{reset}, thaws: true, requests: 1},
+		{name: "each request for the end is lost", answers: slices.Repeat([]error{reset}, silentEndTries), requests: silentEndTries},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var requests, taken atomic.Int32
+			var g *rig
+			var loc runtime.Locator
+			dials := func() bool {
+				handler, _, _ := g.r.LauncherResolver()(rigLauncherHello(g, loc.Sandbox.Name, loc.Sandbox.PodUID, claim.RoleTester))
+				return handler != nil
+			}
+			g, loc = neverReadyPodOfAStart(t, func(rig *rig, _ *Options) {
+				rig.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+					patch := a.(k8stesting.PatchAction)
+					if !modePatched(t, string(patch.GetPatch()), modeSuspended) {
+						return false, nil, nil
+					}
+					if dials() {
+						taken.Add(1)
+					}
+					n := int(requests.Add(1))
+					if n > len(tc.answers) {
+						return false, nil, nil
+					}
+					if tc.lands {
+						if _, _, err := k8stesting.ObjectReaction(rig.dyn.Tracker())(a); err != nil {
+							t.Error(err)
+						}
+					}
+					if tc.thaws {
+						rig.answers(patch.GetName())
+					}
+					return true, nil, tc.answers[n-1]
+				})
+			})
+
+			ended := g.r.endIfSilent(g.ctx, loc)
+
+			if ended != tc.ended || g.endedAsFrozen(loc.Sandbox.Name) != tc.ended || requests.Load() != tc.requests {
+				t.Errorf("the daemon says ended %t and the pod ended %t after %d requests, want %t after %d", ended, g.endedAsFrozen(loc.Sandbox.Name), requests.Load(), tc.ended, tc.requests)
+			}
+			if taken.Load() != 0 {
+				t.Error("the daemon took a launcher while it ended its pod")
+			}
+			if connected := dials(); connected == tc.ended {
+				t.Errorf("the daemon took the next launcher of the pod: %t, want %t", connected, !tc.ended)
+			}
+		})
+	}
+}
+
+func TestALauncherThatConnectsInTheLastQuestionAndDoesNotTellItsStateKeepsItsPodForOneMoreQuestion(t *testing.T) {
+	t.Parallel()
+	g, loc := neverReadyPodOfAStart(t)
+	g.r.lastAnswerWait = time.Second
+	begun := make(chan bool, 1)
+	go func() { begun <- g.r.endIfSilent(g.ctx, loc) }()
+	g.eventually("the last question", func() bool { return g.r.turnHeld(loc.Sandbox.Name) })
+	if g.r.launchers.Accept(otherToken, launcherIssue(otherToken), time.Time{}, shimwire.LauncherHello{LauncherID: "mute", PodUID: loc.Sandbox.PodUID}) == nil {
+		t.Fatal("the daemon refused a launcher before the end")
+	}
+	if testwait.Receive(t, "the end of the question", begun) || g.endedAsFrozen(loc.Sandbox.Name) {
+		t.Fatal("the daemon ended the pod of a launcher that had connected a moment ago")
+	}
+	g.asksBriefly()
+	if !g.r.endIfSilent(g.ctx, loc) || !g.endedAsFrozen(loc.Sandbox.Name) {
+		t.Error("a launcher that never told its state keeps a frozen pod")
+	}
+}
+
+func TestNoPodEndsForASilenceInWhichTheDaemonLostItsViewAndRefusedLaunchers(t *testing.T) {
+	t.Parallel()
+	lost := errors.New("the API server refuses the watch")
+	feeds := map[string]func(*rig) *feed{
+		"Sandboxes": func(g *rig) *feed { return &g.r.sandboxFeed },
+		"pods":      func(g *rig) *feed { return &g.r.podFeed },
+	}
+	for name, of := range feeds {
+		for _, tc := range []struct {
+			when         string
+			before, back bool
+		}{
+			{when: "before the first question", before: true},
+			{when: "in the last question"},
+			{when: "in the last question, and it is back before its end", back: true},
+		} {
+			t.Run(name+" "+tc.when, func(t *testing.T) {
+				t.Parallel()
+				g, loc := neverReadyPodOfAStart(t)
+				hello := rigLauncherHello(g, loc.Sandbox.Name, loc.Sandbox.PodUID, claim.RoleTester)
+				view, begun := of(g), make(chan bool, 1)
+				breaks := func() {
+					view.record(lost, g.r.now())
+					if handler, _, _ := g.r.LauncherResolver()(hello); handler != nil {
+						t.Error("the daemon took a launcher without its view")
+					}
+				}
+				if tc.before {
+					breaks()
+				} else {
+					g.r.lastAnswerWait = time.Second
+				}
+				go func() { begun <- g.r.endIfSilent(g.ctx, loc) }()
+				if !tc.before {
+					g.eventually("the last question", func() bool { return g.r.turnHeld(loc.Sandbox.Name) })
+					breaks()
+				}
+				if tc.back {
+					view.record(nil, g.r.now())
+				}
+				if testwait.Receive(t, "the end of the question", begun) || g.endedAsFrozen(loc.Sandbox.Name) {
+					t.Fatal("the daemon ended the pod of a launcher that it refused")
+				}
+				view.record(nil, g.r.now())
+				g.asksBriefly()
+				if !g.r.endIfSilent(g.ctx, loc) || !g.endedAsFrozen(loc.Sandbox.Name) {
+					t.Error("the silent pod did not end once the view was back")
+				}
+			})
+		}
 	}
 }
 
@@ -754,7 +908,7 @@ func TestASearchEndsAPodThatNeverAnsweredInTheTimeOfAStart(t *testing.T) {
 				})
 				return
 			}
-			g.questionEnds(loc.Sandbox.PodUID)
+			g.questionEnds(name, loc.Sandbox.PodUID)
 			if mode := g.sandbox(name).mode(); mode != modeRunning {
 				t.Errorf("the Sandbox is %s, want the pod to stay", mode)
 			}

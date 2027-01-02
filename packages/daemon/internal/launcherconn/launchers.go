@@ -34,6 +34,7 @@ const AgentNewTries = 6
 type Launchers struct {
 	mu       sync.Mutex
 	sessions map[claim.Token]*Session
+	refused  map[string]bool
 	opened   uint64
 
 	Reported  func(token claim.Token)
@@ -82,9 +83,10 @@ type launcherReply struct {
 }
 
 func New(agentRuns AgentRuns, podReport func(session *Session, report shimwire.Frame), log *slog.Logger) *Launchers {
-	return &Launchers{sessions: map[claim.Token]*Session{}, AgentRuns: agentRuns, podReport: podReport, log: log}
+	return &Launchers{sessions: map[claim.Token]*Session{}, refused: map[string]bool{}, AgentRuns: agentRuns, podReport: podReport, log: log}
 }
 
+// Accept makes the launcher of hello the current one of token. It returns nil for a pod that Refuse closed.
 func (d *Launchers) Accept(token claim.Token, issue string, keptSince time.Time, hello shimwire.LauncherHello) *Session {
 	s := &Session{owner: d, Token: token, Issue: issue, KeptSince: keptSince, id: hello.LauncherID, PodUID: hello.PodUID,
 		connectionID: rand.Text(), ready: make(chan struct{}), waiters: map[string]chan launcherReply{},
@@ -95,6 +97,10 @@ func (d *Launchers) Accept(token claim.Token, issue string, keptSince time.Time,
 		orders: hello.Orders}
 	s.LeakCheckInstalled.Store(hello.LeakCheckInstalled)
 	d.mu.Lock()
+	if d.refused[hello.PodUID] {
+		d.mu.Unlock()
+		return nil
+	}
 	d.opened++
 	s.sequence = d.opened
 	old := d.sessions[token]
@@ -376,6 +382,36 @@ func (s *Session) Ready() bool {
 	default:
 		return false
 	}
+}
+
+// ToldState says whether the launcher told its state on this connection. Unlike Ready it takes no lock, because a
+// write to a launcher that does not read holds the lock of its session.
+func (s *Session) ToldState() bool {
+	select {
+	case <-s.ready:
+		return true
+	default:
+		return false
+	}
+}
+
+// Refuse closes the pod to every further launcher until allow runs. Where a launcher of the pod is connected
+// that is not silent, it changes nothing and returns false. It holds the lock that every connection takes, so
+// silent must not wait.
+func (d *Launchers) Refuse(podUID string, silent func(*Session) bool) (allow func(), refused bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, session := range d.sessions {
+		if session.PodUID == podUID && !silent(session) {
+			return nil, false
+		}
+	}
+	d.refused[podUID] = true
+	return func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		delete(d.refused, podUID)
+	}, true
 }
 
 // ReadyInPod is every launcher of the pod that is connected and has told its state.

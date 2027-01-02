@@ -11,7 +11,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -162,19 +164,21 @@ func (r *Runtime) endIf(ctx context.Context, lost func(*corev1.Pod) bool, loc ru
 	}
 	go func() {
 		defer release()
-		r.endOrWarn(context.WithoutCancel(ctx), lost, loc)
+		_, _ = r.endOrWarn(context.WithoutCancel(ctx), lost, loc)
 	}()
 }
 
-func (r *Runtime) endOrWarn(ctx context.Context, lost func(*corev1.Pod) bool, loc runtime.Locator) {
+func (r *Runtime) endOrWarn(ctx context.Context, lost func(*corev1.Pod) bool, loc runtime.Locator) (ended bool, err error) {
 	if r.releaseHolds("end a pod whose launcher does not answer") != nil {
-		return
+		return false, nil
 	}
 	ctx, cancel := call(ctx)
 	defer cancel()
-	if err := r.endPodThatIs(ctx, lost, loc); err != nil {
+	ended, err = r.endPodThatIs(ctx, lost, loc)
+	if err != nil {
 		r.log.Warn("sandbox runtime: end a pod whose launcher does not answer", "sandbox", loc.Sandbox.Name, "pod", loc.Sandbox.PodUID, "error", err)
 	}
+	return ended, err
 }
 
 func (r *Runtime) endSilentPod(ctx context.Context, loc runtime.Locator) {
@@ -188,18 +192,50 @@ func (r *Runtime) endSilentPod(ctx context.Context, loc runtime.Locator) {
 	}()
 }
 
-func (r *Runtime) endIfSilent(ctx context.Context, loc runtime.Locator) {
-	if !r.silent(ctx, loc.Sandbox.PodUID, r.answerWait) {
-		return
+func (r *Runtime) endIfSilent(ctx context.Context, loc runtime.Locator) (ended bool) {
+	uid, viewStood := loc.Sandbox.PodUID, r.watchView()
+	if _, silent := r.silent(ctx, uid, r.answerWait); !silent || !viewStood() {
+		return false
 	}
 	release, err := r.lockPod(ctx, loc.Sandbox.Name)
 	if err != nil {
-		return
+		return false
 	}
 	defer release()
 	pod := r.storedPod(loc.Sandbox.Name)
-	if r.neverReady(pod) && string(pod.UID) == loc.Sandbox.PodUID && r.silent(ctx, loc.Sandbox.PodUID, r.lastAnswerWait) {
-		r.endOrWarn(ctx, r.lost, loc)
+	if !r.neverReady(pod) || string(pod.UID) != uid {
+		return false
+	}
+	quiet, silent := r.silent(ctx, uid, r.lastAnswerWait)
+	if !silent {
+		return false
+	}
+	allow, refused := r.launchers.Refuse(uid, quiet)
+	if !refused {
+		return false
+	}
+	if viewStood() {
+		ended, err = r.endOrWarn(ctx, r.lost, loc)
+		for tries := 1; err != nil && !refusedForGood(err) && tries < silentEndTries && backoff.Sleep(ctx, backoff.Wait(r.busyBackoff, tries)) == nil; tries++ {
+			ended, err = r.endOrWarn(ctx, r.lost, loc)
+		}
+	}
+	if !ended {
+		allow()
+	}
+	return ended
+}
+
+func (r *Runtime) watchView() (stood func() bool) {
+	read := func() (failures int, stands bool) {
+		sandboxes, sandboxesStand := r.sandboxFeed.state()
+		pods, podsStand := r.podFeed.state()
+		return sandboxes + pods, sandboxesStand && podsStand
+	}
+	before, stands := read()
+	return func() bool {
+		now, _ := read()
+		return stands && now == before
 	}
 }
 
@@ -209,19 +245,27 @@ func (r *Runtime) askAfterFailedStart(ctx context.Context, sandbox string, cause
 		return cause
 	}
 	loc := runtime.Locator{Sandbox: &runtime.SandboxLocator{Name: sandbox, PodUID: string(pod.UID)}}
-	r.endIfSilent(ctx, loc)
-	ctx, cancel := call(ctx)
-	defer cancel()
-	if s, err := r.readSandbox(ctx, sandbox); err == nil && frozenPod(s, loc) {
+	ended := r.endIfSilent(ctx, loc)
+	if !ended {
+		ctx, cancel := call(ctx)
+		defer cancel()
+		s, err := r.readSandbox(ctx, sandbox)
+		ended = err == nil && frozenPod(s, loc)
+	}
+	if ended {
 		return fmt.Errorf("%w: %w", runtime.ErrPodFailed, cause)
 	}
 	return cause
 }
 
-func (r *Runtime) silent(ctx context.Context, podUID string, wait time.Duration) bool {
+func (r *Runtime) silent(ctx context.Context, podUID string, wait time.Duration) (quiet func(*launcherconn.Session) bool, silent bool) {
 	waiting, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
+	present := r.launchers.Sessions()
 	asked := r.launchers.ReadyInPod(podUID)
+	quiet = func(s *launcherconn.Session) bool {
+		return slices.Contains(asked, s) || slices.Contains(present, s) && !s.ToldState()
+	}
 	heard := make(chan struct{}, len(asked)+1)
 	for _, session := range asked {
 		go func() {
@@ -241,11 +285,11 @@ func (r *Runtime) silent(ctx context.Context, podUID string, wait time.Duration)
 	}()
 	select {
 	case <-heard:
-		return false
+		return nil, false
 	case <-r.launchersClosed:
-		return false
+		return nil, false
 	case <-waiting.Done():
-		return len(heard) == 0 && ctx.Err() == nil
+		return quiet, len(heard) == 0 && ctx.Err() == nil
 	}
 }
 
@@ -287,23 +331,27 @@ func (r *Runtime) endAfterFailedStart(ctx context.Context, loc runtime.Locator, 
 	}
 	ctx, cancel := call(context.WithoutCancel(ctx))
 	defer cancel()
-	return r.endPodThatIs(ctx, r.frozen, loc)
+	_, err := r.endPodThatIs(ctx, r.frozen, loc)
+	return err
 }
 
-func (r *Runtime) endPodThatIs(ctx context.Context, lost func(*corev1.Pod) bool, loc runtime.Locator) error {
-	if !lost(r.storedPod(loc.Sandbox.Name)) {
-		return nil
-	}
+func (r *Runtime) endPodThatIs(ctx context.Context, lost func(*corev1.Pod) bool, loc runtime.Locator) (ended bool, err error) {
 	s, err := r.readSandbox(ctx, loc.Sandbox.Name)
-	if err != nil || s == nil || s.mode() == modeSuspended {
-		return err
+	if err != nil || s == nil {
+		return false, err
+	}
+	if s.mode() == modeSuspended {
+		return endAskedFor(s, loc), nil
+	}
+	if !lost(r.storedPod(loc.Sandbox.Name)) {
+		return false, nil
 	}
 	pod, err := r.apiPod(ctx, s.Name)
 	if err != nil || !ownedBy(pod, s.UID) || string(pod.UID) != loc.Sandbox.PodUID || !lost(pod) {
-		return err
+		return false, err
 	}
 	_, err = r.endFrozenPod(ctx, s, pod)
-	return err
+	return err == nil, err
 }
 
 // endAskedFor says that the daemon recorded the end of the pod of loc and suspended its Sandbox over it.
