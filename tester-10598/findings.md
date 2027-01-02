@@ -22,3 +22,21 @@ b. Let the cut give `atTheCheck` in place of `endOfFirst`. Every test passes. Th
 c. In `left.go`, do not compare the types of a function (`ofAnyTypes || true`). Every test passes, because no function of the test has a second one with its name. The break gives a line that is not true.
 
 Runs: 20270102T110845Z-7b9197f78171-a132, 20270102T112319Z-7b9197f78171-4071, 20270102T112428Z-7b9197f78171-55b4. `job/mutate.py` and `job/next.py` hold each break.
+d. In `left.go`, leave out sequences (`'f', 'S'` to `'f'`). Every test passes, because no declared `REVOKE` of the tests names a sequence.
+e. `c-no-silent-loss` asks that `baseline_test` takes "a clock value with an offset, the same one in the last file" through a whole cut. `cut_test.go` line 243 has only the one in the last file. A set that shows both repairs is in `zz_next_test.go` (`TestZZNextFile`): an offset of 1.5 s, and a next file that runs for 4 s. The head stops (run 20270102T112536Z-7b9197f78171-6b30). The command of #21983 proves it in silence (run 20270102T112536Z-77da914969b8-8c71).
+
+## 4. A REVOKE on two types or two schemas, of which one is left, prints no line (requirement 2)
+
+The set is the one of the check, with types or schemas in place of functions, and the `REVOKE` in `dumpedBlocks`. The cut ends with exit 0, and no line names the one that is left. Two functions in the same set give the line. Requirement 2 says that the command prints each object that the `REVOKE` names and that still exists. The spec's exceptions are only an object with another name or another schema. The package comment adds a type, a schema, a function with an argument whose type has another name, and a `REVOKE` on all objects of a schema, and no approved text holds these.
+
+Command: `TestZZTypesAndSchemas` in `zz_next_test.go` (run 20270102T112536Z-7b9197f78171-6b30).
+
+## 5. Two more kinds of set that lost nothing now stop (requirement 1)
+
+`now()` in a `timestamp` column without a zone, and `timestamptz '2026-01-01 00:00+00'` in such a column, stop the cut with exit 2. The command of #21983 proves both, and the baseline carries the rows. Requirement 1 lists four kinds and not these. No migration of `main` outside the newest baseline has such a column.
+
+Runs: 20270102T111127Z-7b9197f78171-eb88 (head), 20270102T111127Z-77da914969b8-5968 (the command of #21983).
+
+## 6. A flaky test, from Full CI of the head (not of this change)
+
+`TestAnAgentFailureOfABusyIssueIsToldToTryAgain` failed at `issue_role_failures_test.go:191`. Its wait limit of 200 ms also holds for the write after `hold.Release()`, so a busy runner answers 429. This pull request does not change that file.
