@@ -1569,7 +1569,9 @@
 #       with the load of the hour that begins at HH:00Z on --mix's day: its --headroom-mix F-HH=FILE has --mix's
 #       week, and that hour. --headroom-edit-documents F-HH=FILE gives that step the edited documents of its own
 #       hour; without it the step takes those of --edit-documents. Such a step runs after the prewarm steps, and
-#       not at all where one of them was cut.
+#       not at all where one of them was cut. A headroom step does not run where the runner holds the file
+#       /work/steps/leave-out-headroom-F as it would start; the file's text is the reason, and shape.json's
+#       left_out_steps gives {step, skip_reason}.
 #       The measured step also records what one of Dispatch's database sessions takes of the instance's
 #       memory, and only looks: loadgen connection-memory-states counts Dispatch's sessions by pool once,
 #       as the drain starts, and connection-memory-states.json holds that count, the drain until the

@@ -412,6 +412,7 @@ The shape results list each route's mix rate, given rate, offered rate, offered 
 The replay arguments may name `--mix-items FILE`, the items that production read in the measured hour.
 The campaign records the file's SHA-256, and a run's Job carries it in a Secret of its own, so it is not counted with the run's other files.
 The headroom steps of the measured hour take it, and a step of another hour runs without it.
+A headroom step is left out where the run's runner holds `/work/steps/leave-out-headroom-F` as the step would start: write the reason into that file. `shape.json` lists it in `left_out_steps`, and the campaign's result names it with its reason.
 The replay arguments may name `--search-profile FILE`; the campaign pins its SHA-256 and `run-job` carries the file into every runner.
 Search plans and reports identify its version, observation interval, population and exclusions, retain the named day's route rates and recorded search scopes, and disclose that the newer text profile models what the replayed day does not record.
 The copy supplies the words, document frequencies and real issue keys; missing classes and project-size groups are reported with their shares and stay unsent by default.
