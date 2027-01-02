@@ -119,14 +119,13 @@ function FedThread(): ReactNode {
 
 function openPage(page: ReactNode, before?: (client: QueryClient) => void): QueryClient {
   answerRequests(
-    http.get("/api/v1/agents/known", ({ request }) =>
-      Response.json({
-        sessions: new URL(request.url).searchParams
-          .getAll("id")
-          .filter((id) => id === MARLIN.session)
-          .map((id) => ({ session_id: id, title: MARLIN.title })),
-      })
-    )
+    http.get("/api/v2/known-sessions", ({ request }) => {
+      const items = new URL(request.url).searchParams
+        .getAll("id")
+        .filter((id) => id === MARLIN.session)
+        .map((id) => ({ session_id: id, title: MARLIN.title }));
+      return Response.json({ items, limit: 100, offset: 0, total: items.length });
+    })
   );
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },

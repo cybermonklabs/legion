@@ -1142,11 +1142,11 @@ test("a mention's delivery line links its session only once the delivery found i
       }),
     ],
   });
-  const known = stubKnownSessions(async (sessions) => ({
-    sessions: sessions
+  const known = stubKnownSessions(async (sessions) =>
+    sessions
       .filter((session) => session === "recorded")
-      .map((session) => ({ session_id: session, title: null })),
-  }));
+      .map((session) => ({ session_id: session, title: null }))
+  );
   const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
   try {
     const list = await screen.findByRole("list", { name: "Mention deliveries" });
@@ -1185,11 +1185,11 @@ test("a delivery line links a session Dispatch has a record of while the agent l
     ],
   });
   answerRegistry(new Error("the listener is down"));
-  const known = stubKnownSessions(async (sessions) => ({
-    sessions: sessions
+  const known = stubKnownSessions(async (sessions) =>
+    sessions
       .filter((session) => session === "recorded")
-      .map((session) => ({ session_id: session, title: null })),
-  }));
+      .map((session) => ({ session_id: session, title: null }))
+  );
   const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
   try {
     const list = await screen.findByRole("list", { name: "Mention deliveries" });

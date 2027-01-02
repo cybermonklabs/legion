@@ -3737,7 +3737,7 @@
         "project issues table: 20 title writes 250 ms apart send at most 7 project reads and the last title shows within 2 s": 9.68,
         "replies: a reply in a thread alice wrote in moves her Inbox count, and one in a thread she never wrote in reads nothing": 3.56,
         "sidebar: an issue event while the sidebar's first reads are in flight discards none of them": 1.93,
-        "status writes' control: a read of /api/v1/agents/states that a move sets off counts against the move, and the row fails": 6.63,
+        "status writes' control: a read of /api/v2/agents/states that a move sets off counts against the move, and the row fails": 6.63,
         "status writes' control: a read of /api/v1/credential-requests that a move sets off counts against the move, and the row fails": 7.43,
         "status writes: moving and closing a cited issue each send no more reads than renaming it, and a newly cited issue's summary is read once": 10.56
       },
