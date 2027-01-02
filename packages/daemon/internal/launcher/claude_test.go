@@ -2165,8 +2165,9 @@ func TestAStartWithAClaimAndSlashAsItsConfigDirectoryFailsToRestoreItsFiles(t *t
 	if got.OK {
 		c.stopSaving(1)
 	}
-	if got.OK || !strings.Contains(got.Error, "/ is the filesystem root, and no path a caller acts on") || strings.Contains(got.Error, "CLAUDE_CONFIG_DIR is /") {
-		t.Errorf("a start with a claim and CLAUDE_CONFIG_DIR=/ = %#v, want the refusal of rolefile when it restores its files, as on main, not the refusal of a start without a claim", got)
+	want := fmt.Sprintf("keep Claude Code session %s: restore /envoy-host-records-%s.ndjson: / is the filesystem root, and no path a caller acts on", claudeSession, claudeSession)
+	if got.OK || got.Error != want {
+		t.Errorf("a start with a claim and CLAUDE_CONFIG_DIR=/ = %#v, want the error %q, as on main", got, want)
 	}
 }
 
