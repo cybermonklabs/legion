@@ -24,7 +24,9 @@ type behind struct {
 	left   int
 	turn   uint64
 
-	from     uint64
+	search   *ownSearch
+	waiting  *ownWaiting
+	removals []*openCopy
 	compared bool
 	asks     bool
 	told     bool
@@ -328,6 +330,9 @@ func (c *core) leaveToMark(s *session) {
 			c.giveBack(o.owed)
 		}
 		o.work, o.owed = nil, nil
+		if o.copy.Kind == native.SessionMailCopyKindProjectRemoved && o.m.Seq <= s.behind.mark.ListLogSeq {
+			s.behind.removals = append(s.behind.removals, o)
+		}
 	}
 	s.open, s.gapFirst = own, len(untold) > 0 || s.gapFirst && s.sent != nil && s.sent.own
 	for _, o := range untold {
@@ -357,11 +362,7 @@ func (c *core) tellMarked(s *session) {
 	s.behind.turn = s.turn
 	s.behind.told = true
 	if c.d.Marked != nil {
-		mark := s.behind.mark
-		if s.behind.from > mark.LogSeq {
-			mark = c.markMoved(s, mark, s.behind.from)
-		}
-		c.d.Marked(s.name, mark, s.behind.turn)
+		c.d.Marked(s.name, s.behind.mark, s.behind.turn)
 	}
 }
 
@@ -396,6 +397,9 @@ func (c *core) owed(name string, turn uint64, m route.Message, copies []route.Co
 		done(ErrOwedAgain)
 		return
 	}
+	if m.Seq > s.behind.mark.ListLogSeq {
+		c.giveRemovals(s)
+	}
 	given := bySession(m, copies)[name]
 	if len(copies) == 0 {
 		given = c.noCopy(s, m)
@@ -418,7 +422,9 @@ func (c *core) caughtUp(name string, turn, through uint64) (joined bool, read ui
 	case through < c.applied, c.applied < min(s.behind.mark.ListLogSeq, c.bound(s.behind.mark.ListLogID)):
 		return false, c.applied, nil
 	}
+	c.giveRemovals(s)
 	s.behind.joined = true
+	c.send(s)
 	c.endServed(s)
 	return true, c.applied, nil
 }
@@ -446,8 +452,12 @@ func (c *core) rewriteMark(name string, mark native.FanoutBehind, done func(erro
 		done(err)
 		return
 	}
+	b := s.behind
 	c.changeMark(s, func(stands native.FanoutBehind) native.FanoutBehind {
 		mark.OwesSince = stands.OwesSince
+		if b.waiting != nil && stands.NewSession != nil {
+			mark.NewSession = b.waiting.left(*stands.NewSession, mark.LogSeq)
+		}
 		return mark
 	}, func(err error) {
 		if err == nil && s.behind != nil {
@@ -503,6 +513,7 @@ func (c *core) endServed(s *session) {
 
 func (c *core) markEnded(s *session) {
 	s.behind = nil
+	c.r.own.waits(s.name, nil)
 	c.noneCanLand(s)
 	c.r.count.marksEnded.Add(1)
 	if cause := s.again; cause != "" {

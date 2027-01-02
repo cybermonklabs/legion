@@ -119,7 +119,11 @@ Only `from_change` says that a start was taken, so a later list of the same stay
 If the log does not know the identity in `from`, the start is the log's first message, after the gap `before_first_copy`.
 
 For a new session the slice counts the direct mail that waits, by five names, and keeps the counts in the mark.
-The first list counts from the first of these messages.
+The first list counts from the first of these messages, but only for the mail on those names.
+Its topics count from its own number.
+`OwnMail` finds these messages at the log's leader, for the comparison that follows and for the pass.
+The leader holds up every write to the log while it searches, and it goes through each block between two messages of a name.
+So it is asked for a name's newest message, or for its first, wherever the count says which one that is, and the pass reads what the comparison found.
 Before the pass hears of the mark, the slice looks at what still stands of the counted mail.
 If some has ended, `before_first_copy` goes before the first copy; above 1,000 waiting messages, a higher first number of the log is enough for that.
 A new owner makes the same comparison from the counts in the mark.
@@ -127,7 +131,7 @@ A session for which nothing waits gets no mark.
 
 A subagent's message that is read before its parent's first list is only noted in the row, with its number and time.
 That list then gives `subagent_mail_before_list` before the first copy.
-The list counts from the first direct message that waited, so the subagent's messages above that one are copied with it, and those below it are not.
+The subagent's messages from before the list are told and not copied, also where direct mail waited for the same list.
 This gap and its row name no log number, so it hides no direct mail that waited longer.
 
 ## The two places

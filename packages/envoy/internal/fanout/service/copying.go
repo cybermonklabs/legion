@@ -163,7 +163,9 @@ type passSlice interface {
 }
 
 func (p passMail) Judge(asked route.Judgement) visible.Verdict {
+	p.of.mu.Lock()
 	p.judged[asked.Session] = p.of.of.on.Load()
+	p.of.mu.Unlock()
 	return p.Visibility.Judge(asked)
 }
 
@@ -297,7 +299,7 @@ func (s *copier) copy(claim func(context.Context) (state.Owner, error)) error {
 		StoredAt: func(ctx context.Context, seq uint64) (time.Time, error) {
 			return logread.StoredAt(ctx, c.log, bus.Stream, seq)
 		},
-		Lists: records.Decoder{}, Visible: owed, Routing: c.routing, History: history, Slice: owed,
+		Lists: records.Decoder{}, Visible: owed, Routing: c.routing, History: history, Own: runner.OwnMail(), Slice: owed,
 		RightsReadable: func() bool { return c.private().State == visible.ListWhole }, Lost: runner.Lost,
 	})
 	s.begin(runner, p)

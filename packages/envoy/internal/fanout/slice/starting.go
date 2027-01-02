@@ -3,36 +3,34 @@ package slice
 import (
 	"cmp"
 	"context"
-	"errors"
 	"log/slog"
 	"slices"
 	"time"
 
-	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
-
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/fanout/logread"
 	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-const (
-	countedMail  = 1000
-	countTimeout = time.Minute
-)
+const countTimeout = time.Minute
 
 type starting struct {
 	list   StoredList
 	work   *logWork
+	search *ownSearch
 	asked  bool
 	marked bool
 	noted  bool
 }
 
 func (st *starting) moved() bool { return st.list.Origin.From.LogID != "" }
+
+// isFirstList says whether an entry is the first list of a session that had none, which a session writes also when it
+// comes back after its last list has ended by age.
+func (c *core) isFirstList(list StoredList) bool {
+	return !look.FirstRowAt(nil, c.logID, list.asEntry(), 0).Lost
+}
 
 func (c *core) listRead(s *session, list StoredList, m route.Message, work *logWork) {
 	c.answering.resolve(s.name)
@@ -42,10 +40,9 @@ func (c *core) listRead(s *session, list StoredList, m route.Message, work *logW
 	c.oweSubagentGap(s, list, m, work)
 	st := &starting{list: list, work: work}
 	change := list.Entry.Change
+	known := st.moved() && s.row.FromChange == change
 	switch {
-	case st.moved() && s.row.FromChange == change:
-		return
-	case !st.moved() && look.FirstRowAt(nil, c.logID, list.asEntry(), 0).Lost:
+	case known && s.row.FromListLogSeq == list.Entry.Seq, (known || !st.moved()) && !c.isFirstList(list):
 		return
 	case slices.ContainsFunc(s.starts, func(before *starting) bool { return before.list.Entry.Change == change }):
 		return
@@ -99,8 +96,10 @@ func (c *core) takeStart(s *session) {
 	switch {
 	case st.moved() && s.row.FromChange != entry.Change:
 		c.askMove(s, st)
-	case st.moved() || c.servedIn(s, entry.Change) || b != nil && b.mark.ListWriteID == entry.WriteID && b.mark.Reason == native.FanoutBehindMailWaited:
+	case b != nil && b.mark.ListWriteID == entry.WriteID && b.mark.Reason == native.FanoutBehindMailWaited:
 		c.endStart(s)
+	case b != nil && b.mark.Change == entry.Change && b.mark.ListLogSeq < entry.Seq:
+		c.markStart(s, st, min(b.mark.LogSeq, entry.Seq), nil)
 	default:
 		c.askWaiting(s, st)
 	}
@@ -191,7 +190,7 @@ func (c *core) markStart(s *session, st *starting, from uint64, counts *native.F
 			s.lists[i].from = from
 		}
 	}
-	marked := &behind{mark: mark}
+	marked := &behind{mark: mark, search: st.search}
 	if s.behind != nil {
 		marked.turn = s.behind.turn
 	}
@@ -221,9 +220,6 @@ func (c *core) startWaits(s *session) bool {
 		return true
 	}
 	b.compared = true
-	if c.servedIn(s, b.mark.Change) {
-		return false
-	}
 	c.compareWaiting(s, b)
 	return true
 }
@@ -238,16 +234,28 @@ func (c *core) noteStart(s *session, st *starting) {
 	c.send(s)
 }
 
-func (c *core) gapAtStart(s *session, gap native.FanoutGap) {
-	list, ok := s.listAt(max(c.applied, s.behind.mark.ListLogSeq))
-	if !ok {
-		return
+// giveRemovals queues the words of the projects that the session's first list removed, behind the mail from before that
+// list: no pass reads the list again, and a word that came first would say that everything below the list is served.
+func (c *core) giveRemovals(s *session) {
+	b := s.behind
+	for _, o := range b.removals {
+		o.owed = &owing{of: b, left: 1, done: func(error) {}}
+		b.left++
+		s.open = append(s.open, o)
 	}
-	o := c.ownGap(s, list, gap, route.Message{LogID: c.logID, Seq: s.behind.mark.LogSeq}, nil)
+	b.removals = nil
+}
+
+func (c *core) gapAtStart(s *session, gap native.FanoutGap, told func()) {
+	var o *openCopy
+	if list, ok := s.listAt(max(c.applied, s.behind.mark.ListLogSeq)); ok {
+		o = c.ownGap(s, list, gap, route.Message{LogID: c.logID, Seq: s.behind.mark.LogSeq}, nil)
+	}
 	if o == nil {
+		told()
 		return
 	}
-	o.byID = true
+	o.byID, o.answered = true, told
 	at := 0
 	if s.sent != nil {
 		at = 1
@@ -277,114 +285,64 @@ func (c *core) endStart(s *session) {
 	c.send(s)
 }
 
-func directNames(session string) [native.FanoutNewSessionNames][]string {
-	return [...][]string{
-		{contracts.LegacyAgentSubject(session), contracts.AgentSubject("*", session)},
-		{native.DispatchAgentPrefix + "*." + session},
-		{native.NoticePrefix + "*." + session},
-		{native.GithubMergeStatePrefix + session + ".>"},
-		{native.BrokerWakePrefix + session},
-	}
-}
-
+// askWaiting counts the mail on the session's own names and marks the session behind at once, from the log's first
+// number on. The search for that mail can take minutes, and the slice's place would wait for it at the list.
 func (c *core) askWaiting(s *session, st *starting) {
+	has := c.settled(s, st.list.Entry.Change)
 	c.workers.Add(1)
 	go func() {
 		defer c.workers.Done()
 		ctx, cancel := context.WithTimeout(c.ctx, countTimeout)
 		defer cancel()
-		counts, from, err := countWaiting(ctx, c.d.Log, s.name, st.list.Entry.Seq)
+		search := newOwnSearch(c.d.Log, s.name)
+		counts, err := search.count(ctx)
+		waits := false
+		if err == nil {
+			waits, err = search.anyAbove(ctx, has)
+		}
 		c.r.holds.mailCounted(s.name)
 		c.r.queue.put(func() {
 			switch {
 			case err != nil:
 				c.askAgain(s, st, err)
-			case from == 0:
+			case !waits:
 				c.endStart(s)
 			default:
-				c.markStart(s, st, from, &counts)
+				st.search = search
+				c.markStart(s, st, min(counts.LogFirst, st.list.Entry.Seq), &counts)
 			}
 		})
 	}()
 }
 
-func countWaiting(ctx context.Context, js jetstream.JetStream, session string, list uint64) (counts native.FanoutNewSession, from uint64, err error) {
-	stream, err := js.Stream(ctx, bus.Stream)
-	if err != nil {
-		return counts, 0, err
+// settled is the log number up to which the session has its mail of the stay change, as its row says.
+func (c *core) settled(s *session, change uint64) uint64 {
+	if !c.servedIn(s, change) {
+		return 0
 	}
-	for i, filters := range directNames(session) {
-		name := &counts.Counts[i]
-		for _, filter := range filters {
-			answer, err := stream.Info(ctx, jetstream.WithSubjectFilter(filter))
-			if err != nil {
-				return counts, 0, err
-			}
-			log, err := logread.InfoOf(answer, bus.Stream)
-			if err != nil {
-				return counts, 0, err
-			}
-			for _, waiting := range answer.State.Subjects {
-				name.Count += waiting
-			}
-			if name.LastSeq == 0 {
-				name.LastSeq = log.Last
-			}
-			name.LastSeq = min(name.LastSeq, log.Last)
-			if counts.LogFirst == 0 {
-				counts.LogFirst = log.First
-			}
-		}
-	}
-	from = list
-	waits := false
-	for i, filters := range directNames(session) {
-		if counts.Counts[i].Count == 0 {
-			continue
-		}
-		for _, filter := range filters {
-			first, err := nextOn(ctx, look.NewStreamLeader(js, bus.Stream), filter, 1)
-			if err != nil {
-				return counts, 0, err
-			}
-			if first != 0 && first < list {
-				from, waits = min(from, first), true
-			}
-		}
-	}
-	log, err := storeOf(ctx, js, bus.Stream)
-	if err != nil {
-		return counts, 0, err
-	}
-	if !waits && log.first <= counts.LogFirst {
-		return counts, 0, nil
-	}
-	return counts, from, nil
-}
-
-func nextOn(ctx context.Context, log *look.StreamLeader, filter string, from uint64) (uint64, error) {
-	next, err := log.Next(ctx, filter, from)
-	if errors.Is(err, nats.ErrMsgNotFound) {
-		return 0, nil
-	}
-	return next, err
+	return s.row.LogSeq
 }
 
 func (c *core) compareWaiting(s *session, b *behind) {
-	mark := b.mark
+	if b.search == nil {
+		b.search = newOwnSearch(c.d.Log, s.name)
+	}
+	mark, search := b.mark, b.search
 	c.workers.Add(1)
 	go func() {
 		defer c.workers.Done()
-		ctx, cancel := context.WithTimeout(c.ctx, countTimeout)
-		defer cancel()
 		c.r.holds.compareDue(s.name)
-		lost, first, err := lostWaiting(ctx, c.d.Log, s.name, mark)
+		found, err := search.run(c.ctx, mark.LogSeq, *mark.NewSession)
+		var log storeInfo
+		if err == nil {
+			log, err = storeOf(c.ctx, c.d.Log, bus.Stream)
+		}
 		c.r.queue.put(func() {
 			switch {
 			case s.behind != b:
 				return
 			case err != nil:
-				slog.WarnContext(c.ctx, "fanout: a new session's waiting mail cannot be compared yet", "slice", c.cfg.Slice, "session", s.name, "error", err)
+				slog.WarnContext(c.ctx, "fanout: a new session's waiting mail cannot be searched for yet", "slice", c.cfg.Slice, "session", s.name, "error", err)
 				b.compared = false
 				c.later(func() {
 					if s.behind == b && !b.compared {
@@ -392,41 +350,48 @@ func (c *core) compareWaiting(s *session, b *behind) {
 					}
 				})
 				return
-			case lost:
-				b.from = first
-				c.gapAtStart(s, native.FanoutGap{Reason: native.FanoutGapBeforeFirstCopy, LastLostLogSeq: first - 1, Since: look.NewJudge().RowLostSince(c.now())})
 			}
+			b.search = nil
+			c.waitingFound(s, mark, found, log.first)
 			c.tellMarked(s)
 			c.send(s)
 		})
 	}()
 }
 
-func lostWaiting(ctx context.Context, js jetstream.JetStream, session string, mark native.FanoutBehind) (lost bool, first uint64, err error) {
-	var total uint64
-	for _, name := range mark.NewSession.Counts {
-		total += name.Count
+// waitingFound compares what the search found with the mark's counts, and then has the mark count what the session is
+// still owed from before its list. A message that it has already and that ended in the meantime is none that it misses.
+func (c *core) waitingFound(s *session, mark native.FanoutBehind, found [native.FanoutNewSessionNames][]uint64, first uint64) {
+	has, lost := c.settled(s, mark.Change), false
+	waiting := &ownWaiting{list: mark.ListLogSeq}
+	all := []uint64{}
+	for i, numbers := range found {
+		lost = lost || uint64(len(numbers)) < mark.NewSession.Counts[i].Count
+		waiting.of[i] = slices.DeleteFunc(numbers, func(seq uint64) bool { return seq <= has || seq >= waiting.list })
+		all = append(all, waiting.of[i]...)
 	}
-	for i, filters := range directNames(session) {
-		name := mark.NewSession.Counts[i]
-		if total > countedMail || name.Count == 0 {
-			continue
-		}
-		var stand uint64
-		for _, filter := range filters {
-			for seq := mark.LogSeq; ; stand++ {
-				next, err := nextOn(ctx, look.NewStreamLeader(js, bus.Stream), filter, seq)
-				if err != nil {
-					return false, 0, err
-				}
-				if next == 0 || next > name.LastSeq {
-					break
-				}
-				seq = next + 1
+	slices.Sort(all)
+	c.r.own.waits(s.name, all)
+	s.behind.waiting = waiting
+	lower := func() {
+		c.changeMark(s, func(stands native.FanoutBehind) native.FanoutBehind {
+			if stands.NewSession == nil {
+				return stands
 			}
-		}
-		lost = lost || stand < name.Count
+			if len(all) > 0 && stands.LogSeq < all[0] {
+				stands.LogSeq, stands.LogAt, stands.ListCountFrom = all[0], 0, all[0]
+			}
+			stands.NewSession = waiting.left(*stands.NewSession, stands.LogSeq)
+			return stands
+		}, func(error) {})
 	}
-	log, err := storeOf(ctx, js, bus.Stream)
-	return lost || total > countedMail && log.first > mark.NewSession.LogFirst, log.first, err
+	switch {
+	case !lost, mark.LogSeq < first && first <= has+1:
+		lower()
+	case c.servedIn(s, mark.Change):
+		c.ask(s, s.behind.owedSince(), first-1, lower)
+	default:
+		gap := native.FanoutGap{Reason: native.FanoutGapBeforeFirstCopy, LastLostLogSeq: first - 1, Since: look.NewJudge().RowLostSince(c.now())}
+		c.gapAtStart(s, gap, lower)
+	}
 }
