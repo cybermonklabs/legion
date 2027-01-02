@@ -82,7 +82,7 @@ test("words that match nothing are offered as a new issue, and pressing the row 
   const bar = openBar();
   const createIssue = spyOn(api, "createIssue");
   const uploadArtifact = spyOn(api, "uploadArtifact");
-  const createMessage = spyOn(api, "createMessage");
+  const createComment = spyOn(api, "createComment");
 
   try {
     await pressFile(bar);
@@ -91,9 +91,9 @@ test("words that match nothing are offered as a new issue, and pressing the row 
     expect(started[0]?.body).toMatchObject({ kind: "new_issue", line: "file", words });
     expect(createIssue).not.toHaveBeenCalled();
     expect(uploadArtifact).not.toHaveBeenCalled();
-    expect(createMessage).not.toHaveBeenCalled();
+    expect(createComment).not.toHaveBeenCalled();
   } finally {
-    for (const spy of [createIssue, uploadArtifact, createMessage]) spy.mockRestore();
+    for (const spy of [createIssue, uploadArtifact, createComment]) spy.mockRestore();
     bar.restore();
   }
 });
