@@ -139,6 +139,18 @@ export function lossWords(session: string, losses: readonly Loss[], reader: GapR
   return words.join(" ");
 }
 
+export function leftBehindWords(
+  session: string,
+  sessionId: string,
+  missing: MissingSince
+): string {
+  const start = missing === "not-known" ? undefined : missing;
+  if (session !== sessionId) return inheritedMissing(session, start);
+  if (start === undefined) return `Messages to this session may be missing. ${LOOK_UP}`;
+  const reader = { sessionId, topics: [], replacesOthers: false };
+  return lossWords(session, [{ start, followsSlept: false }], reader);
+}
+
 export function gapWords(gap: SessionMailPageGap, sessionId: string): string {
   const { kind, session, since, to } = gap;
   switch (kind) {

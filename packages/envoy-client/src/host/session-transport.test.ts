@@ -12,7 +12,7 @@ import type { NatsToken } from "../nats-credential";
 import { createNativeRegistry, type NativeRegistry } from "./native-registry";
 import type { RecordRuntime } from "./record-runtime";
 import type { Binding } from "./records";
-import type { NativeSessionPayload } from "./records-native";
+import { type NativeSessionPayload, PATH_LOSS, replacedChain } from "./records-native";
 import { BINDING, T0 } from "./records-test-fixtures";
 import type { SessionGiven, SessionMailOpening } from "./session-mail";
 import {
@@ -123,6 +123,7 @@ class Desk {
   readonly transport: SessionTransport;
   relay: RelayStart | undefined;
   path = "native";
+  place: number | null = null;
   holder = HOLDER;
   readonly epoch = 7n;
   saysHolder: () => RoleHolder = () => ({
@@ -240,7 +241,7 @@ class Desk {
 
   #trade(): NatsToken {
     this.#tokens += 1;
-    this.#held = pathToken(`token-${this.#tokens}`, this.path);
+    this.#held = pathToken(`token-${this.#tokens}`, this.path, "", this.place);
     return this.#held;
   }
 }
@@ -1373,5 +1374,153 @@ describe("one list of topics for both paths", () => {
       `report ${REMOVED.eventId}`,
     ]);
     await desk.transport.close();
+  });
+});
+
+describe("a session whose way back to the relay no move has led", () => {
+  const MISSING = "may be missing";
+  const told = ({ read }: World): readonly string[] =>
+    read.filter((text) => text.includes(MISSING));
+  const startsOn = async (
+    world: World,
+    path: "native" | "legacy",
+    place: number | null = null
+  ): Promise<Desk> => {
+    const desk = new Desk(world);
+    desk.path = path;
+    desk.place = place;
+    await desk.start();
+    return desk;
+  };
+  const wasOnNative = async (): Promise<World> => {
+    const world = new World();
+    await (await startsOn(world, "native")).transport.close();
+    return world;
+  };
+  const earlier = { session: "old", path: "native", connectedAt: T0, listConfirmedAt: T0 } as const;
+
+  test.each([
+    { number: "the number 0", place: 0, now: 1, atTheNextZero: 1 },
+    { number: "the number 1", place: 1, now: 0, atTheNextZero: 0 },
+    { number: "no number", place: null, now: 0, atTheNextZero: 1 },
+  ])("reads $now times at $number that messages may be missing, and $atTheNextZero times after a start with 0", async ({
+    place,
+    now,
+    atTheNextZero,
+  }) => {
+    const world = await wasOnNative();
+    await (await startsOn(world, "legacy", place)).transport.close();
+    expect(told(world)).toHaveLength(now);
+    await (await startsOn(world, "legacy", 0)).transport.close();
+    expect(told(world)).toHaveLength(atTheNextZero);
+  });
+
+  test("reads it in a running program too, and once more after the next stay on native", async () => {
+    const desk = await startsOn(new World(), "native", 0);
+    await desk.moveTo("legacy");
+    expect(told(desk.world)).toEqual([
+      expect.stringMatching(/^.*Messages to this session since .+ Look up in Dispatch/),
+    ]);
+    await desk.moveTo("legacy");
+    expect(told(desk.world)).toHaveLength(1);
+    await desk.moveTo("native");
+    await desk.moveTo("legacy");
+    expect(told(desk.world)).toHaveLength(2);
+    await desk.transport.close();
+  });
+
+  test.each([
+    { stood: "native", to: "legacy", place: 0, lines: 1 },
+    { stood: "native", to: "legacy", place: 1, lines: 1 },
+    { stood: "native", to: "legacy", place: 2, lines: 0 },
+    { stood: "native", to: "legacy", place: 3, lines: 0 },
+    { stood: "relay", to: "native", place: 1, lines: 1 },
+    { stood: "relay", to: "native", place: 3, lines: 0 },
+    { stood: "relay", to: "legacy", place: 1, lines: 0 },
+    { stood: "relay", to: "legacy", place: 0, lines: 0 },
+    { stood: "native", to: "native", place: 1, lines: 0 },
+  ] as const)("reads $lines times that messages may be missing, where it stood on $stood with the number 2 and $to comes with $place", async ({
+    stood,
+    to,
+    place,
+    lines,
+  }) => {
+    const world = await wasOnNative();
+    world.seed(named({ pathAnswer: { path: stood, place: 2 } }));
+    await (await startsOn(world, to, place)).transport.close();
+    expect((await world.view()).native.pathAnswer).toEqual({
+      path: to === "native" ? "native" : "relay",
+      place,
+    });
+    await (await startsOn(world, to, place)).transport.close();
+    expect(told(world)).toHaveLength(lines);
+  });
+
+  test("reads it without a time on native with a lower number, where it only ever stood on the relay", async () => {
+    const world = new World();
+    await (await startsOn(world, "legacy", 2)).transport.close();
+    expect(told(world)).toEqual([]);
+    await (await startsOn(world, "native", 1)).transport.close();
+    expect(told(world)).toEqual([
+      expect.stringContaining("Messages to this session may be missing. Look up in Dispatch"),
+    ]);
+  });
+
+  test.each([0, null])("hears nothing at the next start on the relay, and hears of the next loss after native has opened with the number %p", async (place) => {
+    const world = await wasOnNative();
+    for (const [path, number, lines] of [
+      ["legacy", 0, 1],
+      ["legacy", 0, 1],
+      ["native", place, 1],
+      ["legacy", 0, 2],
+    ] as const) {
+      await (await startsOn(world, path, number)).transport.close();
+      expect(told(world)).toHaveLength(lines);
+    }
+  });
+
+  test("reads it once the number comes, where the relay stands already", async () => {
+    const world = await wasOnNative();
+    const desk = await startsOn(world, "legacy");
+    expect(told(world)).toEqual([]);
+    desk.place = 0;
+    await desk.moveTo("legacy");
+    expect(told(world)).toHaveLength(1);
+    await desk.transport.close();
+  });
+
+  test.each([
+    { row: "on native", entry: earlier, lines: 1 },
+    { row: "on native once", entry: { ...earlier, path: "relay" }, lines: 1 },
+    { row: "on no known path", entry: { ...earlier, path: "relay", connectedAt: "not-known" }, lines: 1 },
+    { row: "only on the relay", entry: { session: "old", path: "relay" }, lines: 0 },
+    { row: "on native, and its mail came here", entry: { ...earlier, answer: { answer: "taken" } }, lines: 0 },
+    { row: "on native, and its agent was told", entry: { ...earlier, lossTold: true }, lines: 0 },
+  ] as const)("reads $lines times of the mail of a session that it replaced and that was $row", async ({
+    entry,
+    lines,
+  }) => {
+    const world = new World(named({ replaces: [entry] }));
+    await (await startsOn(world, "legacy", 0)).transport.close();
+    const words = expect.stringContaining("Messages to session old, which this one replaced, may be");
+    expect(told(world)).toEqual(Array(lines).fill(words));
+  });
+
+  test("reads it without a time where its record was lost and names none", async () => {
+    const world = new World(named({ recordLostAt: T0 }));
+    await (await startsOn(world, "legacy", 0)).transport.close();
+    expect(told(world)).toEqual([
+      expect.stringContaining("Messages to this session may be missing. Look up in Dispatch"),
+    ]);
+  });
+
+  test("leaves the word to the session that replaces it, where it ends before the line shows", async () => {
+    const world = await wasOnNative();
+    expect(replacedChain(await world.view(), "relay")[0]?.lossTold).toBeUndefined();
+    world.seed(named({ pathAnswer: { path: "relay", place: 0 }, notices: [{ id: `${PATH_LOSS}a`, text: MISSING }] }));
+    expect(replacedChain(await world.view(), "relay")[0]?.lossTold).toBeUndefined();
+    await (await startsOn(world, "legacy", 0)).transport.close();
+    expect(told(world)).toHaveLength(1);
+    expect(replacedChain(await world.view(), "relay")[0]?.lossTold).toBe(true);
   });
 });

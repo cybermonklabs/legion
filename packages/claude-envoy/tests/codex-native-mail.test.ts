@@ -11,6 +11,7 @@ import {
   cardTo,
   give,
   LAST,
+  moveToRelay,
   NATIVE,
   NATIVE_ROW_MS,
   runNext,
@@ -45,6 +46,52 @@ test("a thread whose record file is gone hears that once", async () => {
   journal.append(turnStarted)
   expect(await run.postToolUse()).toContain("messages that it handled was lost")
   expect(run.queuedRuns()).toBe(1)
+})
+
+test.each([
+  { first: "native", then: [["legacy", 0]], lines: 1 },
+  { first: "native", then: [["legacy", 1]], lines: 1 },
+  { first: "native", then: [["legacy", 3]], lines: 0 },
+  { first: "native", then: [["legacy", null]], lines: 0 },
+  { first: "native", then: [["legacy", 3], ["native", 1]], lines: 1 },
+  { first: "native", then: [["legacy", 3], ["legacy", 0]], lines: 0 },
+  { first: "native", then: [["native", 1]], lines: 0 },
+  { first: "legacy", then: [["native", 1]], lines: 1 },
+] as const)("a thread that stood on $first with the number 2, and that starts again with $then, reads $lines times that messages may be missing", async ({
+  first,
+  then,
+  lines,
+}) => {
+  const run = open(THREAD, { signsIn: true })
+  const journal = run.rollout({ made: 1 })
+  const starts = async (path: "native" | "legacy", place: number | null): Promise<void> => {
+    await run.start(journal, { native: { path, place } })
+    await run.until("the path to open", async () => {
+      await run.native.look()
+      return path === "native" ? run.native.hasOpened(THREAD) : run.subscribed()
+    })
+  }
+  await starts(first, 2)
+  for (const [path, place] of then) {
+    await run.kill()
+    await starts(path, place)
+  }
+  await run.until("the line to reach Codex", () => run.waiting() >= lines)
+  expect(run.waiting()).toBe(lines)
+  if (lines === 0) return
+  journal.append(turnStarted)
+  expect(await run.postToolUse()).toContain("may be missing")
+})
+
+test("a running thread that Envoy puts back on the relay with the number 0 reads that messages may be missing", async () => {
+  const run = open(THREAD, { signsIn: true })
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal, { native: NATIVE })
+  await run.until("the native path to open", () => run.native.hasOpened(THREAD))
+  await moveToRelay(run, 0)
+  await run.until("the line to reach Codex", () => run.waiting() > 0)
+  journal.append(turnStarted)
+  expect(await run.postToolUse()).toContain("may be missing")
 })
 
 test("a fork whose source showed a message with its marks hears of no lost record", async () => {

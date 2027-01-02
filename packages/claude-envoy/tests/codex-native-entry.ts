@@ -18,6 +18,7 @@ const STEP_MS = 20
 
 export interface NativeSettings {
   readonly path: "native" | "legacy"
+  readonly place?: number | null
 }
 
 export interface LibrarySeen {
@@ -48,7 +49,7 @@ const service = new WatchedService(clock)
 const requests: NativeSeen["requests"][number][] = []
 const libraries: StandInLibrary[] = []
 const tokens = new Map<string, NatsToken>()
-let { path } = settings
+let { path, place = null } = settings
 let trades = 0
 let answersToThird: readonly string[] = []
 let released = Promise.withResolvers<void>()
@@ -95,8 +96,13 @@ const calls = {
   wholeList: async (session: string) => await libraryOf(session).options.host.wholeList(),
   takeOff: (session: string, topic: string): Promise<void> =>
     libraryOf(session).save({ takenOff: [{ topic, reason: "not_allowed" }] }),
-  async moveTo(session: string, next: NativeSettings["path"]): Promise<void> {
+  async moveTo(
+    session: string,
+    next: NativeSettings["path"],
+    nextPlace: number | null = null,
+  ): Promise<void> {
     path = next
+    place = nextPlace
     tokens.clear()
     if (next === "legacy") await libraryOf(session).signIn()
   },
@@ -164,7 +170,7 @@ const build: NativeBuild = {
         const held = tokens.get(session)
         if (held !== undefined) return held
         trades += 1
-        const token = { ...pathToken(`token-${trades}`, path), session }
+        const token = { ...pathToken(`token-${trades}`, path, "", place), session }
         tokens.set(session, token)
         return token
       },

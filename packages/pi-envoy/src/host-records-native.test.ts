@@ -2461,3 +2461,52 @@ describe("a session on the native path whose messages envoy-agent brought before
     })
   );
 });
+
+describe("a session whose way back to the relay no move has led", () => {
+  const LOST = "Messages to this session";
+
+  test.each([
+    { first: "native", then: [["legacy", 0]], lines: 1 },
+    { first: "native", then: [["legacy", 1]], lines: 1 },
+    { first: "native", then: [["legacy", 3]], lines: 0 },
+    { first: "native", then: [["legacy", null]], lines: 0 },
+    { first: "native", then: [["legacy", 3], ["native", 1]], lines: 1 },
+    { first: "native", then: [["legacy", 3], ["legacy", 0]], lines: 0 },
+    { first: "native", then: [["native", 1]], lines: 0 },
+    { first: "legacy", then: [["native", 1]], lines: 1 },
+  ] as const)("reads $lines times that messages may be missing, where it stood on $first with the number 2 and starts again with $then", async ({
+    first,
+    then,
+    lines,
+  }) => {
+    await inRow(async () => {
+      const on = (path: "native" | "legacy", place: number | null): StandInEnvoy => {
+        const envoy = new StandInEnvoy(path);
+        envoy.place = place;
+        return envoy;
+      };
+      let { host } = await start("path-loss", on(first, 2));
+      for (const [path, place] of then)
+        ({ host } = await startAgain("path-loss-again", host, on(path, place)));
+      await until(
+        "the word about the lost mail",
+        rowProbe(() => host.shown(LOST).length >= lines)
+      );
+      await settle();
+      expect(host.shown(LOST)).toHaveLength(lines);
+    })();
+  });
+
+  test(
+    "reads it in a running program too",
+    inRow(async () => {
+      const { host, envoy } = await start("path-loss-running");
+      envoy.place = 0;
+      await envoy.moveToRelay();
+      await until(
+        "the word about the lost mail",
+        rowProbe(() => host.shown(LOST).length > 0)
+      );
+    })
+  );
+});

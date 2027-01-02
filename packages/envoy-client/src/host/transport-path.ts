@@ -144,6 +144,7 @@ export interface TransportPathOptions<Context> {
   readonly startRelay: (input: TransportFactoryInput<Context>) => Promise<TransportConnection>;
   readonly startNative: (input: TransportFactoryInput<Context>) => Promise<TransportConnection>;
   readonly tell: (notice: PathNotice) => void;
+  readonly onPath?: ((path: TransportPath, place: number | null) => void) | undefined;
   readonly onError: (error: unknown) => void;
   readonly random?: () => number;
 }
@@ -435,8 +436,16 @@ export function createTransportPath<Context>(
     }
   }
 
-  function take(answer: NatsToken, path: TransportPath): boolean {
+  function keep(answer: NatsToken): void {
+    if (newest === answer) return;
     newest = answer;
+    const { path, pathPlace } = answer.token;
+    if (path === "native" || path === "legacy")
+      options.onPath?.(path === "native" ? "native" : "relay", pathPlace);
+  }
+
+  function take(answer: NatsToken, path: TransportPath): boolean {
+    keep(answer);
     const isSelected = selects(answer, path);
     if (isSelected) clearRetry();
     else void settle();
@@ -608,7 +617,7 @@ export function createTransportPath<Context>(
   async function ask(): Promise<void> {
     if (options.broker !== undefined) {
       try {
-        newest = await newAnswer(options.broker, life.signal, true);
+        keep(await newAnswer(options.broker, life.signal, true));
       } catch (error) {
         failed(error);
         return;

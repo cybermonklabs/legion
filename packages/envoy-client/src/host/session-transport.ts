@@ -19,6 +19,7 @@ import {
   type ReplacedSession,
   replacedChain,
 } from "./records-native";
+import { newPathAnswer } from "./path-loss";
 import { openSavedCards, type SavedCards } from "./saved-cards";
 import type {
   Ended,
@@ -383,6 +384,19 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     if (chain.length > 0) await setup.save({ replaces: chain });
     if (isWhole) named.resolve();
   };
+  let lastAnswer: Promise<void> = Promise.resolve();
+  const onPath = (path: TransportPath, place: number | null): void => {
+    lastAnswer = lastAnswer
+      .then(async () => {
+        const answer = newPathAnswer(await setup.view(), path, place);
+        if (answer === undefined) return;
+        await setup.save(answer);
+        if (answer.notices === undefined) return;
+        open?.mail.showOwed();
+        savedCards?.showLosses();
+      })
+      .catch((error: unknown) => warn("the sign-in's number was not saved", error));
+  };
   const refuseAfterLeaving = (): void => {
     if (hasLeft) throw new LoggableError("another session has taken the place of this one");
   };
@@ -534,6 +548,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
               throw error;
             });
           cards.show();
+          cards.showLosses();
           return {
             ...relay,
             async close() {
@@ -544,6 +559,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
         },
         startNative,
         tell: outage.tellPath,
+        onPath,
         onError: (error) => warn("the session's path to Envoy failed", error),
       });
       if (takeOrder !== undefined) controller.onOrder(takeOrder);
