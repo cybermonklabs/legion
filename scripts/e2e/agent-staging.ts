@@ -2691,7 +2691,11 @@ async function selfTest() {
       );
     same("a commit on the disk", await search(sha, [checkout]), "held");
     same("a commit that is gone", await search("0".repeat(40), [checkout]), "absent");
-    same("a disk without a repository", await search(sha, [join(checkout, "one/none")]), "not read");
+    same(
+      "a disk without a repository",
+      await search(sha, [join(checkout, "one/none")]),
+      "not read"
+    );
     const object = join(checkout, "one/two/.git/objects", sha.slice(0, 2), sha.slice(2));
     rmSync(object);
     writeFileSync(object, "no object");
@@ -2752,7 +2756,11 @@ async function selfTest() {
       happens();
       const said = JSON.parse(await new Response(watch.stdout).text());
       await target.exited;
-      same(`after the ${step}`, [said.write, target.signalCode], [`${watchedDisk} ${want}`, "SIGKILL"]);
+      same(
+        `after the ${step}`,
+        [said.write, target.signalCode],
+        [`${watchedDisk} ${want}`, "SIGKILL"]
+      );
       same(`soon after the ${step}`, performance.now() - ended < 1000, true);
     }
   } finally {
