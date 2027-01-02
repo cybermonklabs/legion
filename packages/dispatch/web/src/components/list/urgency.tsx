@@ -12,7 +12,7 @@ import {
   pageInkText,
   pageQuietText,
   surfaceBg,
-  textMutedOnSurfaceMuted,
+  textMutedOnSurface,
 } from "../../theme/shell-classes";
 import { useTooltips } from "../tooltips";
 import { askUrgency, URGENCY_LABELS } from "./urgency-words";
@@ -31,8 +31,8 @@ const PAGE_URGENCY_NOTCH_TEXT: Record<AskUrgency, string> = {
 const ROW_TONES: Record<AskUrgency, string> = {
   blocking: dsRedText,
   high: textPrimaryOnSurface,
-  low: textMutedOnSurfaceMuted,
-  med: textMutedOnSurfaceMuted,
+  low: textMutedOnSurface,
+  med: textMutedOnSurface,
 };
 
 export function UrgencyBadge({ urgency }: { urgency: AskUrgency | null }): ReactNode {
