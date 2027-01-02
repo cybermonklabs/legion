@@ -482,8 +482,19 @@ proceed; in a half that holds others, a waiting member leaves the half, as a mem
 ready does. A half that matches nothing in the latest group, such as one whose members the group
 leaves out as `waits_for_layer`, stays pending, and the bot goes on to the next half or the group.
 Fresh head-read failures also leave the half pending while the latest group's ready members can
-be considered. A half whose heads are proven changed or closed is retired under version-fenced
-publication locks.
+be considered. A half with a member whose checks the window has not read at its head stays
+pending the same way: the latest group records that member with the window evidence
+`checks_unread`, or leaves it out on `fact_not_read: checks` where the window did not judge it,
+and no part of the half starts and no member of it leaves until the window reads
+those checks. Such a half holds no staging and no other pull request: the bot passes over it and
+stages the latest group, whose ready members include the half's. So the 30-minute bound on the
+wait for unread checks at a run's conclusion and at a landing does not apply to it. A half whose
+heads are proven changed or closed is retired under version-fenced publication locks. The bot
+consumes a half, emptied or the same as the latest result, only while the group it read at the
+step's start is still the repository's latest group; after the window records a new group, the
+half stays pending for the next step, which reads that group. The consumption holds the
+repository's judgement mark shared until it commits, and recording a group locks that mark, so
+no newer group is recorded between the consumption's read of the latest group and its commit.
 
 The latest staging that ended on a result stands for its members at its base, so the bot does
 not stage the same members at that base again. A pending half with the same members and heads as
@@ -495,9 +506,10 @@ tested apart, so once its wait ends the group can be staged again at the same ba
 When the bot consumes a half, each member that the half's selection or a fresh read of its head
 left out leaves the split with a `not_ready` departure. The bot tells the member's issue. The
 departure is no exclusion. The bot writes it in the same transaction as the consume: the start of
-the half's staging, the consume of a half emptied by eligibility, or the retirement of an obsolete
-half. A half that stays pending records nothing. One case is the fallback to the latest group's
-members after unreadable heads. Its members are judged again when the half is consumed.
+the half's staging, the consume of a half emptied by eligibility or of a half whose members it
+tested last, or the retirement of an obsolete half. A half that stays pending records nothing.
+One case is the fallback to the latest group's members after unreadable heads. Its members are
+judged again when the half is consumed.
 
 The departure's test names the cause. It is one of these:
 
@@ -673,10 +685,12 @@ start another merge. The staging report keeps the original records for historica
 
 Before judging a concluded non-incomplete run, [notReadyAtConclusion](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_readiness.go)
 uses the bot's latest judged window evaluation. If this process has no judged evaluation yet,
-or the window's recorded input has moved past that evaluation, the verdict waits; the stall
-bounds still apply. Outside-cancel recovery runs before this read and can restart the same
-staging without waiting for a judgement. A failed read of that input is not ready. Once the evaluation matches it, a failed read of a member's
-issue facts, or a fact that is read and fails, is not ready.
+or the window's recorded input has moved past that evaluation, the verdict waits. The stall
+bounds still apply, except to a staging that already waits for the window at that conclusion,
+as the stall budget below says. Outside-cancel recovery runs before this read and can restart the
+same staging without waiting for a judgement. A failed read of that input is not ready. Once the
+evaluation matches it, a failed read of a member's issue facts, or a fact that is read and fails,
+is not ready, except for a member whose checks the window has not read, as below.
 
 A moved head keeps the staging's existing run-verdict rule: the landing rereads each head before
 its merge. In stage mode, where GitHub's queue may still take and land members, a member queued at
@@ -684,10 +698,30 @@ its staged head, or absent from the window's read because it merged, keeps the r
 same way. In drain and land mode, a member absent from the window's read is not ready.
 Every other still-current staged head needs an admission and GitHub readiness at that head, and
 to land, a read at that base too. Linked issue acceptance and `before_merge` results are reread using the
-member's own base. If only conflict-worker answers are missing, or only another pull request's
-facts are missing within the window's read bound, the bot keeps the same staging and completed
-run for the next judgment. It starts no replacement and merges no member on the pending judgment.
-The peer-read bound does not apply to conflict-worker answers.
+member's own base. If only conflict-worker answers are missing, only another pull request's
+facts are missing within the window's read bound, or GitHub's checks at a member's staged head
+are unread, as after a loss of CI messages, the bot keeps the same staging and completed run for
+the next judgment. It starts no replacement, splits nothing, sends no member back and merges no
+member on the pending judgment. The peer-read bound does not apply to conflict-worker answers or
+to unread checks. The wait for unread checks has its own bound of
+**30 minutes** from the end of the staging's run (its first persisted completion observation).
+Past it, each member whose checks the window still has not read leaves as `not_ready` on
+`fact_not_read: checks`, with no failure and no cooldown, and the others go on as for any member
+read not ready; the member rejoins a group once the window reads its checks. The wait exists to
+save a finished run: after 30 minutes it has cost the others as much as a new run without that
+member, and the window proves a head again in 10 to 15 minutes as a rule. Before it waits on
+unread checks, the bot reads the member's issue: a design gate that is not open, an acceptance
+that has not passed, or a `before_merge` check that has not passed and does not rest on CI ends
+its wait at once, since no read of the checks can make it ready. It ends the wait so also where
+the read of another check of the issue failed: the gate names the checks whose read failed, and
+the bot judges the answer without them. A check that rests on CI can
+read as failed or unread for the same lost CI messages, an answer for a head that the issue's
+gate has not stored yet is no answer for this head, and an issue the bot cannot read is no
+failure, so the member waits for those with its checks. Past the bound the bot does not read the
+issue: the member leaves on its unread checks, so an issue read that does not end cannot hold it
+past the bound. The bot does not wait either for a
+member that the window holds at its head for a ready pull request of higher rank. A required
+check that the window read and found missing or failed is not ready.
 A known hold, base conflict, or other readiness failure ends the entire staging `not_ready`
 regardless of unit count, without splitting it or assigning failure blame.
 Each member read not ready leaves with a `not_ready` departure naming the staging's run and the
@@ -770,6 +804,23 @@ started ends as lost at its test limit (below). Set `DISPATCH_MERGE_BOT_NEW_STAG
 `build` only after every replica runs this release: a replica of the release before writes no
 stamp of a good read (`build_read_at`), so a build that only it reads can end as stalled.
 
+While the run waits at its conclusion for a fact the window still owes, such as a member's
+unread checks, the bot records the wait on the push (`waited_at`, at the first step of the wait
+and then at most every 3 minutes, `StagingWaitMark`), and the verdict budget counts from the
+later of the completion and that record. The record never moves back: a write whose transaction
+began before a stored record keeps the stored one. A staging whose push holds a recorded wait
+also keeps waiting, and recording, while the bot holds no evaluation of the window's current
+input: the window has not published it, for example while GitHub refuses its Checks-write
+token, so the bot can judge no readiness. So no part of a wait for the window counts toward the
+stall budget; the wait for unread checks ends instead at its own 30-minute bound from the run's
+completion, at the first step past it that judges readiness (see "Failure, retry and
+cause-finding"). A read of the
+run that fails after the wait still has the budget less the time since the
+last record (under 3 minutes plus one step) before the staging stalls, and reads that fail for
+30 minutes after the last recorded wait end the staging `stalled`. A staging that has
+recorded no wait keeps the 30-minute budget from its completion while the window publishes no
+evaluation.
+
 A staging tested on the build service has one more stall, [buildStallReason](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_errors.go).
 Each pass of any bot whose read of the push's build gives no error stamps the push with the
 database time (`merge_bot_staging_pushes.build_read_at`); the store keeps a stamp less than a
@@ -846,11 +897,11 @@ it runs, and a suspended Job that the bot did not delete can still run later, as
 the deadline only while the Job runs.
 
 The stalled writer compares the evaluated [StagingProgress](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_progress.go):
-SHA, push number, run, send time, completion time, the last good read of its build, and the number
-of the push's stored lost works and whether it holds a stored timeout. Another process's progress,
-a recovery, a timeout or a good read it stored included, prevents a stale stall result. Other
-transitions compare their expected phase. A lost conditional build write requests a fresh state
-read instead of ending the old snapshot stalled.
+SHA, push number, run, send time, completion time, latest recorded wait, the last good read of its
+build, and the number of the push's stored lost works and whether it holds a stored timeout.
+Another process's progress, a recovery, a timeout, a wait or a good read it stored included,
+prevents a stale stall result. Other transitions compare their expected phase. A lost conditional
+build write requests a fresh state read instead of ending the old snapshot stalled.
 
 ## Holds and cooldowns
 
@@ -941,9 +992,19 @@ each unit not merged yet it:
    first merge. Before each success post and merge request, it verifies that the stored head,
    base, GitHub readiness, issue claim, results, acceptance, design gate and CI records still
    match. GitHub refuses the squash if the tested head moves.
-   If only conflict-worker answers are missing, or only another pull request's facts are missing
-   within the read bound, the passed staging stays intact for the next judgment. The bot posts
-   no success and starts no merge for that unit while it waits.
+   If only conflict-worker answers are missing, only another pull request's facts are missing
+   within the read bound, or GitHub's checks at a member's tested head are unread, the passed
+   staging stays intact for the next judgment. The bot posts no success, starts no merge for that
+   unit and records no failure while it waits. Checks read at an older head are unread, not a
+   moved head. The wait for unread checks has the bound it has at the run's conclusion:
+   **30 minutes** from the end of the staging's run (for a Build Service staging, which stores no
+   completion on its push, the pass the bot recorded). Past it, each member whose checks the
+   window still has not read stops the landing as a member read not ready on
+   `fact_not_read: checks` (see "Stops and the `merge-bot` failure"); its departure is no
+   exclusion and gives no cooldown, and the other members are staged again without it. While the
+   bot waits on a member's unread checks, it ends the wait at once on an issue fact read and
+   failed, or on the window's hold of that member, as at the conclusion, and an issue read that
+   fails or stays unread waits with the checks.
 3. Reads the default branch's head. Before the group's first merge it must be the staging's base,
    or a commit that holds the same tree; before each later merge, the commit the group's last
    merge made.
@@ -1081,6 +1142,9 @@ The bot records the reason, waits while GitHub still runs a stack merge of the l
 and discards the staging. Members that merged stay merged, and the next staging builds on the
 default branch as it is. Where a member's own change stopped it (a moved, closed or merged head,
 another base, or a member no longer ready), that member leaves with a `not_ready` departure.
+Before each unit the step reads the remaining members in order and stops reading at the first
+that is not ready. Each later member whose checks the window still has not read past the 30-minute
+bound, which needs no read, leaves beside it, in the one write that stops the landing.
 Each failure names why the pull request did not merge, and says that it waits to be tested again
 in a later group, before which no success stands on its head. The check run is public, so the
 reason names the member and the fact, such as `member #N issue facts are unreadable`, and not the

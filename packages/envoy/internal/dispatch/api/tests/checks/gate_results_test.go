@@ -884,8 +884,11 @@ func TestTheGatesAnswerRestsOnCIWhereAnotherRepositoryAtTheCommitPassed(t *testi
 		t.Fatalf("precondition: the gate's read of %s holds ci %+v and results %+v; want no CI answer at #70's head and the derived result of acme/gadgets", block, check.CI, check.Results)
 	}
 	got, err := r.gate.ResultsAt(t.Context(), r.issue, apitest.HeadCommit, r.repo, r.base, 70)
-	if err != nil || !got.Read || !got.DependsOnCI {
+	if err != nil || !got.Read || !got.DependsOnCI() {
 		t.Fatalf("the gate at #70's head: %+v (%v); want read, resting on CI", got, err)
+	}
+	if !slices.Equal(got.RestOnCI, []string{block}) {
+		t.Fatalf("the gate at #70's head names %v as the checks that rest on CI; want [%s]", got.RestOnCI, block)
 	}
 }
 

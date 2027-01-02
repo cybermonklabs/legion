@@ -1111,7 +1111,7 @@ func TestMergeBotViewAsksGitHubForTheOwnCIOnceWhileItReadsTheResultsAgain(t *tes
 		Modes: mergebot.Modes{ownCIRepo: mergebot.ModePrint}, OwnCI: ownCIReads(t, w).OwnCI,
 		Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
 			resultsReads++
-			return mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true, DependsOnCI: true, Failing: failing}, nil
+			return mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true, RestOnCI: []string{"c-build"}, Failing: failing}, nil
 		}}}
 	pass := func(what, revision string, take, unread bool, wantResults, wantRuns int) {
 		t.Helper()
@@ -1176,7 +1176,11 @@ func TestMergeBotViewKeepsNoTakeThatRestsOnCIStoppedAtItsLimit(t *testing.T) {
 					return fact
 				},
 				Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
-					return mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true, DependsOnCI: event}, nil
+					results := mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true}
+					if event {
+						results.RestOnCI = []string{"c-build"}
+					}
+					return results, nil
 				}}
 			setFact := func(f mergebot.OwnCI) {
 				mu.Lock()

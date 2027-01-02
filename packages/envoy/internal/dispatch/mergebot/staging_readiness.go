@@ -31,7 +31,17 @@ func (b *Bot) evaluatedDepartureIssue(repo string, member Member, head string) s
 	return member.Rank.IssueKey
 }
 
-func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (notReady []StagingLeft, ready, judged, pending bool) {
+func (b *Bot) recordWaitAtConclusion(ctx context.Context, s Staging, push StagingPush, dbNow time.Time) {
+	if !push.WaitedAt.IsZero() && dbNow.Sub(stagingVerdictClock(push)) < StagingWaitMark {
+		return
+	}
+	if _, err := b.Stagings.RecordStagingWait(ctx, s.Repo, s.ID, push.N, push.Run); err != nil {
+		b.log().WarnContext(ctx, "dispatch: merge bot: could not record a staging's wait for the merge window",
+			"repo", s.Repo, "staging", s.ID, "push", push.N, "run", push.Run, "error", err)
+	}
+}
+
+func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64, dbNow time.Time) (notReady []StagingLeft, ready, judged, pending bool) {
 	seen, found := b.latest[s.Repo]
 	if !found || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() ||
 		seen.evaluation.InputFingerprint == "" || !seen.readinessCurrent() {
@@ -72,9 +82,9 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 		if b.Modes.Of(s.Repo) == ModeStage && pr.Queued && pr.QueueHead == member.Head {
 			continue
 		}
-		r, _, err := b.readStagedMember(ctx, s, &seen, pr, member, bases[pr.BaseRef])
+		r, _, err := b.readStagedMember(ctx, s, &seen, pr, member, bases[pr.BaseRef], dbNow)
 		switch {
-		case err == errPeerReadPending:
+		case errors.Is(err, errPeerReadPending):
 			wait = true
 		case err == errNoWindowAdmission:
 			leaves(err.Error(), []int{})
@@ -123,14 +133,37 @@ func memberAdmission(e mergewindow.Evaluation, number int, head string) (mergewi
 
 var errNoWindowAdmission = errors.New("no merge window admission at this head")
 
-func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evaluated, pr mergewindow.PullRequest, member Member, base string) (Readiness, []GroupTargetCheck, error) {
+func checksUnread(pr mergewindow.PullRequest, s mergewindow.Snapshot, base string) bool {
+	r := readyBeforeIssue(pr, nil, s.DefaultBranch, base, s.Producer.DispatchApp)
+	return r.Reason == LeftOutFactNotRead && r.Fact == LeftOutFactChecks
+}
+
+func windowHolds(e mergewindow.Evaluation, member Member) bool {
+	admission, found := memberAdmission(e, member.Number, member.Head)
+	return found && admission.Kind == mergewindow.Held
+}
+
+func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evaluated, pr mergewindow.PullRequest, member Member, base string, now time.Time) (Readiness, []GroupTargetCheck, error) {
+	s := &seen.snapshot
+	if checksUnread(pr, *s, base) && !windowHolds(seen.evaluation, member) {
+		if checksUnreadWaitOver(staging, now) {
+			return notRead(LeftOutFactChecks), nil, nil
+		}
+		results, err := b.readIssueResults(ctx, staging.Repo, s.EventCIEvidence, pr, member.Head, base, staging.Tester)
+		if err != nil {
+			b.log().WarnContext(ctx, "dispatch: merge bot: read the issue of a member whose checks the merge window has not read",
+				"repo", staging.Repo, "number", member.Number, "head", member.Head, "error", err)
+		} else if r, failed := failedIssueFact(pr.Rank.HasIssue, results); failed {
+			return r, nil, nil
+		}
+		return Readiness{}, nil, errPeerReadPending
+	}
 	admission, found := memberAdmission(seen.evaluation, member.Number, member.Head)
 	peerPending := (!found || admission.Kind == mergewindow.NotJudged) && windowReadPending(seen.evaluation, member, b.now)
 	var gate *mergewindow.Admission
 	if found && !peerPending {
 		gate = &admission
 	}
-	s := &seen.snapshot
 	if r := readyBeforeIssue(pr, gate, s.DefaultBranch, base, s.Producer.DispatchApp); !r.Ready {
 		return r, nil, nil
 	}
@@ -146,6 +179,25 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 		return Readiness{}, nil, errPeerReadPending
 	}
 	return r, results.GroupTargets, nil
+}
+
+func failedIssueFact(claimed bool, results IssueResults) (Readiness, bool) {
+	if !results.Read && len(results.ReadFailed) > 0 {
+		results.Read = true
+		results.Failing = slices.DeleteFunc(slices.Clone(results.Failing), func(check string) bool { return slices.Contains(results.ReadFailed, check) })
+	}
+	r := issueReadiness(claimed, results)
+	switch r.Reason {
+	case LeftOutDesignGateNotOpen:
+		return r, true
+	case LeftOutIssueAcceptanceNotPassed:
+		return r, results.StaleHead == nil
+	case LeftOutIssueResultsNotPassed:
+		return r, results.StaleHead == nil && slices.ContainsFunc(results.Failing, func(check string) bool {
+			return !slices.Contains(results.NoBranchNoResult, check) && !slices.Contains(results.RestOnCI, check)
+		})
+	}
+	return r, false
 }
 
 func windowReadPending(e mergewindow.Evaluation, member Member, now func() time.Time) bool {
@@ -169,14 +221,9 @@ func (b *Bot) readIssue(ctx context.Context, repo string, event bool, pr mergewi
 }
 
 func (b *Bot) readIssueForTester(ctx context.Context, repo string, event bool, pr mergewindow.PullRequest, head, base, tester string, kept *OwnCI) (IssueResults, error) {
-	results, err := b.readIssueResults(ctx, repo, event, pr, head, base)
+	results, err := b.readIssueResults(ctx, repo, event, pr, head, base, tester)
 	if err != nil {
 		return results, err
-	}
-	if tester == TesterBuild && len(results.GroupTargets) > 0 {
-		results.Failing = slices.DeleteFunc(slices.Clone(results.Failing), func(id string) bool {
-			return slices.ContainsFunc(results.GroupTargets, func(check GroupTargetCheck) bool { return check.ID == id })
-		})
 	}
 	results.CI = b.ownCIFor(ctx, repo, pr, head, results, kept)
 	return results, nil
@@ -197,7 +244,7 @@ func (b *Bot) readOwnCI(ctx context.Context, repo string, pr mergewindow.PullReq
 	return new(b.OwnCI(githubrate.WithCaller(ctx, GitHubCaller), repo, pr.Number, head, pr.BaseRef))
 }
 
-func (b *Bot) readIssueResults(ctx context.Context, repo string, event bool, pr mergewindow.PullRequest, head, base string) (IssueResults, error) {
+func (b *Bot) readIssueResults(ctx context.Context, repo string, event bool, pr mergewindow.PullRequest, head, base, tester string) (IssueResults, error) {
 	if !pr.Rank.HasIssue {
 		return IssueResults{Read: true}, nil
 	}
@@ -219,7 +266,10 @@ func (b *Bot) readIssueResults(ctx context.Context, repo string, event bool, pr 
 		ctx = WithWindowCheckFailures(ctx, repo, head, pr.FailedChecks)
 	}
 	results, err := b.Results(ctx, pr.Rank.IssueKey, head, repo, base, pr.Number)
-	if err == nil && (results.StaleHead != nil || len(results.UnreadableCIRepo) > 0) {
+	if err != nil {
+		return results, err
+	}
+	if results.StaleHead != nil || len(results.UnreadableCIRepo) > 0 {
 		attrs := []any{"repo", repo, "number", pr.Number, "issue", pr.Rank.IssueKey, "head", head}
 		if results.StaleHead != nil {
 			attrs = append(attrs, "stored_head", results.StaleHead.Stored, "asked_head", results.StaleHead.Asked)
@@ -229,7 +279,12 @@ func (b *Bot) readIssueResults(ctx context.Context, repo string, event bool, pr 
 		}
 		b.log().Warn("dispatch: merge bot: the issue's results fail checks no result can pass", attrs...)
 	}
-	return results, err
+	if tester == TesterBuild && len(results.GroupTargets) > 0 {
+		results.Failing = slices.DeleteFunc(slices.Clone(results.Failing), func(id string) bool {
+			return slices.ContainsFunc(results.GroupTargets, func(check GroupTargetCheck) bool { return check.ID == id })
+		})
+	}
+	return results, nil
 }
 
 func (b *Bot) designGateReady(ctx context.Context, issue, repo string, number int, headBranch string) (bool, error) {

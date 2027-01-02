@@ -25,7 +25,8 @@ func CheckProducer() mergewindow.AdmissionProducer {
 
 type IssueResults struct {
 	Read               bool
-	DependsOnCI        bool
+	ReadFailed         []string
+	RestOnCI           []string
 	AcceptanceRequired bool
 	AcceptancePassed   bool
 	Failing            []string
@@ -44,6 +45,11 @@ type IssueResults struct {
 	// the FailingName of one item. Both are empty when no task-form decision was made.
 	MissingEvidence []workflowstore.MissingEvidence
 	EvidenceHead    string
+}
+
+// DependsOnCI is whether a before_merge check of the answer rests on CI (RestOnCI).
+func (r IssueResults) DependsOnCI() bool {
+	return len(r.RestOnCI) > 0
 }
 
 type StaleHead struct {

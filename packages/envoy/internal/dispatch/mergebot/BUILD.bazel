@@ -127,6 +127,7 @@ go_test(
         "cause_review_faults_test.go",
         "cause_test.go",
         "check_producers_test.go",
+        "ci_held_test.go",
         "database_guard_test.go",
         "departure_attempt_test.go",
         "departure_authority_test.go",

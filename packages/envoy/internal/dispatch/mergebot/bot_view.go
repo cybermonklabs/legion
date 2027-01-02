@@ -362,7 +362,7 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 		}
 	}
 	if cached && take.Unread == "" && len(results.RecordUndecided) == 0 && !restsOnCIStoppedAtLimit(results) {
-		if records == nil && results.DependsOnCI {
+		if records == nil && results.DependsOnCI() {
 			v.Takes.keep(key, takeAnswer{digest: digest, reread: true, ownCI: cmp.Or(results.CI, ownCI)})
 		} else if version, unchanged := settled(results.RecordKeys); unchanged {
 			v.Takes.keep(key, takeAnswer{digest: digest, take: take, records: results.RecordKeys, version: version})

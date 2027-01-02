@@ -9,10 +9,10 @@ import (
 
 func TestStalledEndingRejectsProgressBeyondItsSnapshot(t *testing.T) {
 	t.Parallel()
-	for _, phase := range []string{"control_unchanged", "build", "send", "completion", "control_completed", "lost_work", "timeout"} {
+	for _, phase := range []string{"control_unchanged", "build", "send", "completion", "control_completed", "lost_work", "timeout", "wait"} {
 		t.Run(phase, func(t *testing.T) {
 			s, _, st := stagingFixture(t)
-			completed := phase == "control_completed" || phase == "lost_work" || phase == "timeout"
+			completed := phase == "control_completed" || phase == "lost_work" || phase == "timeout" || phase == "wait"
 			if phase == "send" || phase == "completion" || completed {
 				if ok, err := s.RecordStagingBuild(t.Context(), st.Repo, st.ID, "sha", "tree", []string{"c1", "sha"}); err != nil || !ok {
 					t.Fatal(ok, err)
@@ -57,6 +57,10 @@ func TestStalledEndingRejectsProgressBeyondItsSnapshot(t *testing.T) {
 				}
 			case "timeout":
 				if ok, err := s.RecordStagingTimeout(t.Context(), st.Repo, st.ID, 1, 101, []string{"slow test"}); err != nil || !ok {
+					t.Fatal(ok, err)
+				}
+			case "wait":
+				if ok, err := s.RecordStagingWait(t.Context(), st.Repo, st.ID, 1, 101); err != nil || !ok {
 					t.Fatal(ok, err)
 				}
 			}

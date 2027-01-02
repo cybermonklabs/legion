@@ -19,6 +19,39 @@ const StagingRunWait = 6 * time.Hour
 // limit.
 const UnendedRunWork = "workflow (no result within its limit)"
 
+// StagingWaitMark is how often, at most, the bot records a wait at a completed run's conclusion for
+// a fact the merge window still owes (StagingStore.RecordStagingWait). The run's verdict budget
+// counts from the latest such record, so after the wait a failed read still has StagingStallAfter
+// less this mark and one staging step before the staging stalls.
+const StagingWaitMark = StagingStallAfter / 10
+
+func stagingVerdictClock(push StagingPush) time.Time {
+	if push.WaitedAt.After(push.CompletedAt) {
+		return push.WaitedAt
+	}
+	return push.CompletedAt
+}
+
+// StagingChecksUnreadBound is how long the bot waits for the merge window to read a staged
+// member's checks at its head, from the end of the staging's run, at the run's conclusion and at
+// its landing alike. Past it each member whose checks the window still has not read leaves as not
+// ready, with no failure and no cooldown, and the others go on. The wait exists to save a finished
+// run, and after 30 minutes it has cost the others as much as a new run without that member; the
+// window proves a head again in 10 to 15 minutes as a rule.
+const StagingChecksUnreadBound = 30 * time.Minute
+
+func stagingRunEnd(s Staging) time.Time {
+	if n := len(s.Pushes); n > 0 && !s.Pushes[n-1].CompletedAt.IsZero() {
+		return s.Pushes[n-1].CompletedAt
+	}
+	return s.TestedAt
+}
+
+func checksUnreadWaitOver(s Staging, now time.Time) bool {
+	end := stagingRunEnd(s)
+	return end.IsZero() || now.Sub(end) >= StagingChecksUnreadBound
+}
+
 func stagingPushPosition(pushes []StagingPush) (int, int64) {
 	if len(pushes) == 0 {
 		return 0, 0
@@ -47,8 +80,8 @@ func stagingStallReason(s Staging, now time.Time) string {
 	if s.Tester != TesterBuild && !push.SentAt.IsZero() && push.Run == 0 && now.Sub(push.SentAt) >= StagingStallAfter {
 		return "the staging push's run was not found within 30 minutes of its send"
 	}
-	if !push.CompletedAt.IsZero() && now.Sub(push.CompletedAt) >= StagingStallAfter {
-		return "the completed staging run had no verdict within 30 minutes of its completion observation"
+	if !push.CompletedAt.IsZero() && now.Sub(stagingVerdictClock(push)) >= StagingStallAfter {
+		return "the completed staging run had no verdict within 30 minutes of its completion observation or its last wait for the merge window"
 	}
 	return ""
 }

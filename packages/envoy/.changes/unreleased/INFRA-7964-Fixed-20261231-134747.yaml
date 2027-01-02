@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  When the merge window has not read a staged member's checks at its head, as after lost CI
+  messages, the merge bot keeps the staging and its completed run for up to 30 minutes from the
+  end of the run, at the run's conclusion and at its landing. It sent the member back at once.
+  Past the 30 minutes each such member leaves with no failure and no cooldown, and the others go
+  on. A member whose issue holds a failed fact that does not rest on CI, or that the window holds
+  for a pull request of higher rank, leaves at once.
+  A wait for the window does not count toward the staging's stall budget. A pending half that
+  waits for a member's unread checks holds no staging, and a half that selects the members the bot
+  tested last at the same base is consumed. A half is consumed only while the group the bot read is
+  the latest one, and no newer group is recorded until the consumption commits. A recorded wait
+  never moves back to an earlier time. Past the 30 minutes the bot does not read the member's
+  issue.
+time: 2026-12-31T13:47:47Z
+custom:
+  Issue: INFRA-7964

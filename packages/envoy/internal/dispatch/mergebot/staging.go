@@ -188,7 +188,7 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if selected.CoolingDown {
 			return nil
 		}
-		_, err := b.Stagings.ConsumeStagingHalf(ctx, repo, split.ID, half, openDrops(drops))
+		_, err := b.Stagings.ConsumeStagingHalf(ctx, repo, split.ID, half, openDrops(drops), group.ID)
 		return err
 	}
 	for range StagingTransitionsPerStep {
@@ -603,8 +603,9 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		state = RunRed
 	}
 	if !push.CompletedAt.IsZero() && state != RunIncomplete {
-		notReady, ready, judged, pending := b.notReadyAtConclusion(ctx, s, push.Run)
-		if pending {
+		notReady, ready, judged, pending := b.notReadyAtConclusion(ctx, s, push.Run, dbNow)
+		if pending || !judged && !push.WaitedAt.IsZero() {
+			b.recordWaitAtConclusion(ctx, s, push, dbNow)
 			return false, errPeerReadPending
 		}
 		if !judged {

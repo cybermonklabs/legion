@@ -55,6 +55,7 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 			if kind == "recovers" || kind == "ready_control" {
 				failed = false
 			}
+			heldChecks := pr.GitHubReadiness.HeadChecks
 			switch kind {
 			case "unreadable_results":
 				failed, readErr = false, true
@@ -74,8 +75,16 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 			r.g.jobs[100] = greenStagingJobs()
 			r.step(t)
 			st := r.first(t)
+			if kind == "unreadable_checks" {
+				if st.Verdict != "" || !st.EndedAt.IsZero() || len(st.Pushes) != 1 || len(departures(t, r, st.ID)) != 0 {
+					t.Fatalf("checks unread at the conclusion ended the staging or sent a member back: %+v; %s", st, r.logs.String())
+				}
+				pr.GitHubReadiness.HeadChecks = heldChecks
+				r.step(t)
+				st = r.first(t)
+			}
 			want := mergebot.StagingNotReady
-			if kind == "ready_control" || kind == "recovers" {
+			if kind == "ready_control" || kind == "recovers" || kind == "unreadable_checks" {
 				want = mergebot.StagingPassed
 			}
 			if st.Verdict != want {
@@ -86,7 +95,7 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 					t.Fatalf("staging departure reason = %q; want check_not_passed: pr-title", got)
 				}
 			}
-			if (kind == "ready_control" || kind == "recovers" || kind == "still_not_ready" || kind == "unreadable_results" || kind == "unread_results") && reads == 0 {
+			if (kind == "ready_control" || kind == "recovers" || kind == "still_not_ready" || kind == "unreadable_results" || kind == "unread_results" || kind == "unreadable_checks") && reads == 0 {
 				t.Fatal("the conclusion reused old readiness without a fresh issue-result read")
 			}
 		})

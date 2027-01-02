@@ -58,12 +58,19 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		return false, "", err
 	}
 	targets := make([]memberGroupTargets, 0, len(rest))
-	var unready Member
-	var unreadyNamed []int
+	var unready []landingRefusal
 	var readinessErr error
 	for _, m := range rest {
 		pr := prs[m.Number]
-		checks, named, err := l.b.landingMemberReady(ctx, l.s, seen, m, pr, bases[pr.BaseRef])
+		if len(unready) > 0 {
+			if checksUnreadPastBound(l.s, seen, m, pr, bases[pr.BaseRef], l.now) {
+				checksFact, _ := readinessFact(notRead(LeftOutFactChecks))
+				fact, cause := unreadyFact(m, unreadyf("member #%d is not ready: %s", m.Number, checksFact))
+				unready = append(unready, landingRefusal{member: m, named: []int{}, fact: fact, cause: cause})
+			}
+			continue
+		}
+		checks, named, err := l.b.landingMemberReady(ctx, l.s, seen, m, pr, bases[pr.BaseRef], l.now)
 		if errors.Is(err, errPeerReadPending) {
 			readinessErr = errPeerReadPending
 			continue
@@ -75,12 +82,13 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 			continue
 		}
 		if err != nil {
-			unready, unreadyNamed, readinessErr = m, named, err
-			break
+			fact, cause := unreadyFact(m, err)
+			unready = append(unready, landingRefusal{member: m, named: named, fact: fact, cause: cause})
+			continue
 		}
 		targets = append(targets, memberGroupTargets{member: m, checks: checks})
 	}
-	if errors.Is(readinessErr, errPeerReadPending) {
+	if len(unready) == 0 && errors.Is(readinessErr, errPeerReadPending) {
 		return false, "", nil
 	}
 	head, err := l.reads.BranchHead(ctx, l.s.Repo, seen.snapshot.DefaultBranch)
@@ -104,12 +112,11 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	if err != nil || input != seen.evaluation.InputFingerprint {
 		return false, "", err
 	}
-	if errors.Is(readinessErr, errLandingWaits) {
+	if len(unready) == 0 && errors.Is(readinessErr, errLandingWaits) {
 		return false, "", nil
 	}
-	if readinessErr != nil {
-		fact, cause := unreadyFact(unready, readinessErr)
-		return false, "", l.failFor(ctx, unready, prs[unready.Number].Head, fact, cause, unreadyNamed)
+	if len(unready) > 0 {
+		return false, "", l.failForAll(ctx, unready, prs)
 	}
 	if l.s.Tester == TesterBuild {
 		ok, err := l.bindGroupTargets(ctx, targets, first)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
@@ -40,22 +41,22 @@ func unreadyFact(m Member, err error) (string, error) {
 	return fmt.Sprintf("member #%d is not ready", m.Number), err
 }
 
-func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated, member Member, pr mergewindow.PullRequest, base string) (checks []GroupTargetCheck, named []int, err error) {
+func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated, member Member, pr mergewindow.PullRequest, base string, now time.Time) (checks []GroupTargetCheck, named []int, err error) {
 	if pr.Number == 0 {
 		return nil, []int{}, unreadyf("member #%d is absent from the latest window read", member.Number)
 	}
 	if pr.Head != member.Head {
 		return nil, []int{}, unreadyf("member #%d head changed", member.Number)
 	}
-	r, checks, err := b.readStagedMember(ctx, s, &seen, pr, member, base)
+	r, checks, err := b.readStagedMember(ctx, s, &seen, pr, member, base, now)
 	switch {
-	case err == errPeerReadPending:
+	case errors.Is(err, errPeerReadPending):
 		return nil, nil, err
 	case err == errNoWindowAdmission:
 		return nil, []int{}, unreadyf("member #%d has no current window admission", member.Number)
 	case err != nil:
 		return nil, nil, &memberUnready{fact: fmt.Sprintf("member #%d issue facts are unreadable", member.Number), cause: err}
-	case !r.Ready && r.Reason == LeftOutFactNotRead && r.Fact != LeftOutFactIssueResults:
+	case !r.Ready && r.Reason == LeftOutFactNotRead && r.Fact != LeftOutFactIssueResults && r.Fact != LeftOutFactChecks:
 		fact, others := readinessFact(r)
 		return nil, others, fmt.Errorf("member #%d: %s: %w", member.Number, fact, errLandingWaits)
 	case !r.Ready:
@@ -63,6 +64,11 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 		return nil, others, unreadyf("member #%d is not ready: %s", member.Number, fact)
 	}
 	return checks, nil, nil
+}
+
+func checksUnreadPastBound(s Staging, seen evaluated, member Member, pr mergewindow.PullRequest, base string, now time.Time) bool {
+	return pr.Number != 0 && pr.Head == member.Head && checksUnread(pr, seen.snapshot, base) &&
+		!windowHolds(seen.evaluation, member) && checksUnreadWaitOver(s, now)
 }
 
 func (l *landing) captureLandingGuard(ctx context.Context, seen *evaluated, rest []Member, prs map[int]mergewindow.PullRequest) (func(context.Context) error, error) {

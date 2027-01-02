@@ -140,7 +140,7 @@ func (s *Store) nextHalfPage(ctx context.Context, repo string, inspect mergebot.
 				cursor = next
 				continue
 			}
-			changed, err := s.ConsumeStagingHalf(ctx, repo, p.id, p.numbers, mergebot.OpenStagingDrops(selected.Drops, facts))
+			changed, err := s.ConsumeStagingHalf(ctx, repo, p.id, p.numbers, mergebot.OpenStagingDrops(selected.Drops, facts), group.ID)
 			if err != nil {
 				return mergebot.Staging{}, nil, false, err
 			}
@@ -176,12 +176,29 @@ func (s *Store) nextHalfPage(ctx context.Context, repo string, inspect mergebot.
 	return mergebot.Staging{}, nil, false, nil
 }
 
-func (s *Store) ConsumeStagingHalf(ctx context.Context, repo string, id uuid.UUID, half []int, drops []mergebot.StagingDrop) (bool, error) {
+func (s *Store) ConsumeStagingHalf(ctx context.Context, repo string, id uuid.UUID, half []int, drops []mergebot.StagingDrop, group uuid.UUID) (bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	var marked bool
+	err = tx.QueryRow(ctx, `select true from merge_bot_marks where repo=$1 and kind='judgement' for share`, repo).Scan(&marked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var latest uuid.UUID
+	err = tx.QueryRow(ctx, `select id from merge_bot_groups where repo=$1
+		order by judgement desc,pass_at desc,id desc limit 1`, repo).Scan(&latest)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && latest != group {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
 	tag, err := tx.Exec(ctx, `with chosen as (
  select h.ordinality::int as n from merge_bot_stagings parent
  cross join lateral jsonb_array_elements(case when jsonb_typeof(parent.halves)='array' then parent.halves else '[]'::jsonb end) with ordinality h(members,ordinality)

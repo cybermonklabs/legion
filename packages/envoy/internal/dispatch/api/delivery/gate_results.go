@@ -471,7 +471,9 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 		if check.When != docs.CheckWhenBeforeMerge || !slices.Contains(applicable, check.BlockID) {
 			continue
 		}
-		results.DependsOnCI = results.DependsOnCI || restsOnCI(check)
+		if restsOnCI(check) {
+			results.RestOnCI = append(results.RestOnCI, check.BlockID)
+		}
 		if !known {
 			results.Failing = append(results.Failing, check.BlockID)
 			continue
@@ -491,6 +493,7 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 		answer, reason := check.PassStands.Answer, check.PassStands.Reason
 		if answer == model.PassStandsUnknown && reason == model.PassStandsReasonReadFailed {
 			results.Read = false
+			results.ReadFailed = append(results.ReadFailed, check.BlockID)
 			unread = append(unread, GateUnread{Check: check.BlockID, Block: check})
 		}
 		if answer == model.PassStandsUnknown && reason == checkkit.PassStandsReasonRecordUndecided {

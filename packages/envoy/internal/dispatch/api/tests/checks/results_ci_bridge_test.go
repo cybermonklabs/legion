@@ -401,13 +401,13 @@ func TestGateFallbackKeepsGapsDistinctFromReadErrors(t *testing.T) {
 			t.Fatalf("record fallback: %d %s", response.Code, response.Body.String())
 		}
 		got, err := r.gate.ResultsAt(t.Context(), r.issue, apitest.HeadCommit, r.repo, r.base, 70)
-		if err != nil || !got.Read || len(got.Failing) != 0 || len(got.RecordUndecided) != 0 || !got.DependsOnCI {
+		if err != nil || !got.Read || len(got.Failing) != 0 || len(got.RecordUndecided) != 0 || !got.DependsOnCI() || len(got.ReadFailed) != 0 {
 			t.Fatalf("verified absence at the gate: %+v (%v); want read and passing, resting on CI", got, err)
 		}
 		failed, _, _ := r.counted(errors.New("the database did not answer"))
 		if got, err := failed.gate.ResultsAt(t.Context(), r.issue, apitest.HeadCommit, r.repo, r.base, 70); err != nil || got.Read ||
-			!slices.Equal(got.Failing, []string{block}) || len(got.RecordUndecided) != 0 {
-			t.Errorf("hard read error with fallback: %+v (%v); want Read=false, failing [%s], not record_undecided", got, err, block)
+			!slices.Equal(got.Failing, []string{block}) || !slices.Equal(got.ReadFailed, []string{block}) || len(got.RecordUndecided) != 0 {
+			t.Errorf("hard read error with fallback: %+v (%v); want Read=false, failing [%s] on its failed read, not record_undecided", got, err, block)
 		}
 		later := apitest.CiTime(t, apitest.CiRunCompletedAt).Add(time.Hour)
 		r.github.record.ActionsRun(repo, apitest.HeadCommit, job, 22, 202, "completed", "success", later.Format(time.RFC3339), later.Add(time.Minute).Format(time.RFC3339))
@@ -456,8 +456,8 @@ func TestGateFallbackKeepsGapsDistinctFromReadErrors(t *testing.T) {
 		}
 		f.Set(cirecord.State{}, false, errors.New("listener read interrupted"))
 		if got, err := gate.ResultsAt(t.Context(), issue.Key, apitest.HeadCommit, repo, "main", 70); err != nil || got.Read ||
-			!slices.Equal(got.Failing, []string{block}) || len(got.RecordUndecided) != 0 {
-			t.Errorf("hard listener read error with fallback: %+v (%v); want Read=false, failing [%s], not record_undecided", got, err, block)
+			!slices.Equal(got.Failing, []string{block}) || !slices.Equal(got.ReadFailed, []string{block}) || len(got.RecordUndecided) != 0 {
+			t.Errorf("hard listener read error with fallback: %+v (%v); want Read=false, failing [%s] on its failed read, not record_undecided", got, err, block)
 		}
 		pending := settledBridgeFixture("")
 		pending.Checks = map[string]cirecord.Check{job: {
