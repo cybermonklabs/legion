@@ -24,6 +24,17 @@ export function writesMark(kind: MarkKind, id?: string): (request: Request) => b
   return (request) => markIn(request, kind, id) !== undefined;
 }
 
+/** The ids of the marks of one kind that the page writes, in the order of its requests. */
+export function watchMarks(page: Page, kind: MarkKind): readonly string[] {
+  const ids: string[] = [];
+  page.on("request", (request) => {
+    for (const item of marksWritten(request)?.items ?? []) {
+      if (item.kind === kind) ids.push(item.id);
+    }
+  });
+  return ids;
+}
+
 export function writtenIds(request: Request): string[] {
   return (marksWritten(request)?.items ?? []).map(({ id }) => id);
 }

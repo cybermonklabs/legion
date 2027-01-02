@@ -1,8 +1,12 @@
-import type { InboxThreadKind } from "@legion/contracts";
+import type {
+  InboxThreadKind,
+  InboxThreadType,
+  MarkInboxReadPriority,
+  MyReplyRow,
+} from "@legion/contracts";
 import { INBOX_THREAD_KINDS, INBOX_THREAD_TYPES } from "@legion/contracts/dispatch-api-constants";
-import type { InboxThreadFilters } from "@legion/contracts/dispatch-api-v2";
 
-import type { InboxThreadType, MarkInboxReadPriority, MyReplyRow } from "../../api/types";
+import type { InboxThreadFilters } from "@legion/contracts/dispatch-api-v2";
 import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
 import {
   INBOX_PRIORITY_VALUES,
@@ -59,6 +63,7 @@ function scopeTypes(filters: InboxFilters): InboxThreadType[] | undefined {
 type ThreadRowValues = readonly string[] | "any";
 
 const THREAD_ROW_VALUES: Record<InboxFilterField, Record<InboxThreadKind, ThreadRowValues>> = {
+  label: { agent: [], reply: "any" },
   priority: { agent: [NO_FILTER_VALUE], reply: "any" },
   project: { agent: [NO_FILTER_VALUE], reply: "any" },
   type: { agent: [inboxFilterType("agent")], reply: INBOX_TYPE_VALUES },

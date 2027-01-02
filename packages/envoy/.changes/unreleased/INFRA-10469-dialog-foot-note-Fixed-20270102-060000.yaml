@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Correction of an earlier note: the notice "A new version is available" stays clear of a dialog in the
+  middle or at the top of the page, not of every dialog. A drawer or a sheet at an edge of the page, and a
+  thread or a picture that fills the screen, still lie under the notice.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-10469

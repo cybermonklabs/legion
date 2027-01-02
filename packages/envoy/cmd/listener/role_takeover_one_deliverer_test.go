@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -271,7 +270,7 @@ func TestTheRelaySaysItCopiedARoleMessageOnlyWhereItStoredTheCopy(t *testing.T) 
 				}
 			}
 			before := len(storedEnvelopes(t, harness.client, bus.KeptRoleSubject(role)))
-			relays := &sessionRelays{cfg: cfg, logger: cfg.logger}
+			relays := &sessionRelays{cfg: cfg, logger: cfg.logger, term: endlessTerm()}
 			msg := bus.SessionMessage{Subject: contracts.LegacyAgentSubject(reader), Data: marshalListenerEnvelope(t, item),
 				StreamSeq: seq, Delivered: 1, StoredAt: time.Now(), SessionAcker: &failingAcker{}}
 			taken := relays.takeOverCheckedFrame(ctx, reader, "stream-1", msg, checkedStoredFrame(t, msg.Subject, msg.Data), nil)
@@ -760,22 +759,17 @@ func newRelayBench(b *testing.B) *relayBench {
 	if err := sessions.WaitForCacheReady(ready); err != nil {
 		b.Fatalf("wait for the session registry's cache: %v", err)
 	}
-	dedupeCache := dedupe.New[bus.MsgKey](10 * time.Minute)
-	attemptCache := dedupe.New[bus.MsgKey](5 * time.Minute)
-	b.Cleanup(dedupeCache.Stop)
-	b.Cleanup(attemptCache.Stop)
 	met := metrics.New()
 	logger := logging.NewWithWriter("relay-bench", io.Discard)
 	held := newHeldBounds()
 	cfg := wireRoleForwarder(listenerDeliveryHandlerConfig{
 		client:              client,
-		forwardRole:         startRoleForward(client, held),
+		forwardRole:         startRoleForward(client, held, servesEachRole),
 		registry:            registry,
 		sessions:            sessions,
 		machineID:           "test-machine",
 		clock:               held,
-		dedupeCache:         dedupeCache,
-		attemptCache:        attemptCache,
+		ledger:              testDeliveryLedger(b, client.Conn, "test-machine", "boot-bench"),
 		logger:              logger,
 		messagesReceived:    met.NewCounter("bench_messages_received", "bench"),
 		messagesDelivered:   met.NewCounter("bench_messages_delivered", "bench"),

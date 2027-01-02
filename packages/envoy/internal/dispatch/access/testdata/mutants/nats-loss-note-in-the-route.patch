@@ -5,13 +5,12 @@
 # must fail: TestProjectOwnerCommandGivesTheProject
 --- a/packages/envoy/internal/dispatch/access/store.go
 +++ b/packages/envoy/internal/dispatch/access/store.go
-@@ -284,9 +284,6 @@
+@@ -280,7 +280,7 @@
+ 		return model.ProjectAccess{}, model.Event{}, err
  	}
  	if previous != "" {
- 		if err := accessrule.RecordReachedProjects(ctx, tx, []string{key}, []string{previous}); err != nil {
--			return model.ProjectAccess{}, model.Event{}, err
--		}
--		if err := noteLostProject(ctx, tx, key, []string{previous}); err != nil {
+-		if err := loseProjects(ctx, tx, []string{key}, []string{previous}); err != nil {
++		if err := loseProjects(ctx, tx, []string{key}, nil); err != nil {
  			return model.ProjectAccess{}, model.Event{}, err
  		}
  	}

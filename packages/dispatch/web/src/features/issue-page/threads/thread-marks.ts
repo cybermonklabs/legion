@@ -1,5 +1,6 @@
+import type { MyRepliesResponse } from "@legion/contracts";
 import type { EventPages } from "../../../api/event-feed";
-import type { MyRepliesResponse, UserState } from "../../../api/types";
+import type { UserState } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { stateForIssue } from "../../issue/pins";
 import { EVENTS_PAGE, writtenEntry } from "../../issue-threads/thread-events";

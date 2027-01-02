@@ -44,7 +44,7 @@ func (f *SightFixture) hiddenIDs() (issues, ids []string) {
 
 func SightReadHeaders(route core.ApiRouteForTest) []map[string]string {
 	trees := map[string]string{texttrees.Header: "1"}
-	if !strings.HasSuffix(route.Pattern, "/text") {
+	if !route.VariesOnAsks {
 		return []map[string]string{trees}
 	}
 	return []map[string]string{trees, {texttrees.Header: "1", "Dispatch-Asks": "1"}}
@@ -220,20 +220,21 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 			handoff = f.HiddenHandoff
 		}
 		return []string{"ids=" + handoff}
-	case strings.HasSuffix(pattern, "/agents/known"), strings.HasSuffix(pattern, "/known-sessions"):
-		session := "session-of-nobody"
+	case strings.HasSuffix(pattern, "/agents/known"), strings.HasSuffix(pattern, "/known-sessions"), pattern == "/api/v2/agents":
+		session, key := "session-of-nobody", "id="
 		if of.Key == apitest.SightHidden {
 			session = f.HiddenSession
 		}
-		return []string{"id=" + session}
+		if pattern == "/api/v2/agents" {
+			key = "ids="
+		}
+		return []string{key + session}
 	case strings.HasSuffix(pattern, "/projects/{key}/results"), strings.HasSuffix(pattern, "/spec-check-run-reads"),
 		strings.HasSuffix(pattern, "/spec-check-results") && route.Method == http.MethodGet:
 		return []string{"commit=" + apitest.HeadCommit}
-	case strings.HasSuffix(pattern, "/projects/{key}/related"):
-		return []string{url.Values{"title": {sightProjectNames[of.Key] + " work"}, "text": {"A passage."}}.Encode()}
 	case strings.HasSuffix(pattern, "/legion/observations"), strings.HasSuffix(pattern, "/search-records"):
 		return []string{window}
-	case strings.HasSuffix(pattern, "/search"), strings.HasSuffix(pattern, "/search/results"), strings.HasSuffix(pattern, "/search/coverage"):
+	case strings.HasSuffix(pattern, "/search"), strings.HasSuffix(pattern, "/search/results"):
 		return []string{url.Values{"q": {sightProjectNames[of.Key]}}.Encode()}
 	case strings.HasSuffix(pattern, "/repositories/{owner}/{repo}/snippet"):
 		return []string{url.Values{"blob": {apitest.SightSnippetCommit + "/" + apitest.SightSnippetPath}, "from": {"1"}}.Encode()}
@@ -253,10 +254,15 @@ func (f *SightFixture) serveWith(route core.ApiRouteForTest, call apitest.SightC
 	var request *http.Request
 	key := ""
 	if route.Method == http.MethodGet {
-		request = httptest.NewRequest(route.Method, call.Target, nil)
+		request = httptest.NewRequest(route.Method, f.At(route, call.Target, nil).Target, nil)
 	} else {
 		key = uuid.NewString()
-		request = httptest.NewRequest(route.Method, call.Target, strings.NewReader(RouteProbeBody(route)))
+		method, target, body := route.Method, call.Target, RouteProbeBody(route)
+		if route.Ref.Entry {
+			asked := f.At(route, call.Target, RouteProbeBodyValue(route))
+			method, target, body = asked.Method, asked.Target, apitest.AsJSON(f.t, asked.Body)
+		}
+		request = httptest.NewRequest(method, target, strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
 		request.Header.Set("Prefer", core.RecipientPreference)

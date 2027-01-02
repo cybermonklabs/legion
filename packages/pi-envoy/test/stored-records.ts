@@ -54,6 +54,14 @@ export const positionsIn = (
   entries: readonly unknown[]
 ): readonly Readonly<Record<string, unknown>>[] => payloadsIn(entries, "relay-position");
 
+export const nativeNewsIn = (
+  entries: readonly unknown[]
+): readonly HostRecordPayloads["native-session"][] => payloadsIn(entries, "native-session");
+
+export const handOversIn = (
+  entries: readonly unknown[]
+): readonly HostRecordPayloads["hand-over"][] => payloadsIn(entries, "hand-over");
+
 const recordsIn = (entries: readonly unknown[]) =>
   entries.flatMap((entry) => (hostRecordsFromEntry(entry) ?? []) as readonly HostRecord[]);
 
@@ -63,8 +71,14 @@ export const followChangesIn = (entries: readonly unknown[]): readonly unknown[]
 export const removalsIn = (entries: readonly unknown[]): readonly HostRecordPayloads["removal"][] =>
   payloadsIn(entries, "removal");
 
+const savedIn = (entries: readonly unknown[]) =>
+  savedFollows({ records: recordsIn(entries).map((record) => ({ raw: "", record })) });
+
 export const followsIn = (entries: readonly unknown[]): LedgerState | undefined =>
-  savedFollows({ records: recordsIn(entries).map((record) => ({ raw: "", record })) }).state;
+  savedIn(entries).state;
+
+export const lastAskIn = (entries: readonly unknown[], topic: string): number | undefined =>
+  savedIn(entries).lastAskAt.get(topic);
 
 export function recordEntry<Kind extends HostRecordKind>(
   session: string,

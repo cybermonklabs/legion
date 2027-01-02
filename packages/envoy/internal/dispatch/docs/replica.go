@@ -27,16 +27,18 @@ type roomRendering struct {
 	instance  *roomInstance
 	sizeHolds *heldSizes
 
-	rendering *layoutRendering
-	fragment  *crdt.YXmlFragment
-	blocks    []roomBlock
-	asks      map[string]struct{}
-	seq       uint64
-	lastTaken takenRendering
-	scratch   noteScratch
-	notes     commitNotes
-	resident  residentRendering
-	verdict   atomic.Uint64
+	rendering  *layoutRendering
+	fragment   *crdt.YXmlFragment
+	blocks     []roomBlock
+	chargeKept func(kept int64)
+	asks       map[string]struct{}
+	seq        uint64
+	lastTaken  takenRendering
+	scratch    noteScratch
+	notes      commitNotes
+	followers  []*commitFollower
+	resident   residentRendering
+	verdict    atomic.Uint64
 
 	paths  *renderPathCounts
 	hooks  *commitHooks
@@ -116,6 +118,7 @@ type renderPathCounts struct {
 	noteRendered       atomic.Uint64
 	noteIncremental    atomic.Uint64
 	noteUntouched      atomic.Uint64
+	noteBlockReads     atomic.Uint64
 	beforeFromRoom     atomic.Uint64
 	beforeFromWrite    atomic.Uint64
 	beforeRendered     atomic.Uint64
@@ -290,6 +293,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 	switch {
 	case stale:
 	case taken && published.rendering.madeUnder(served):
+		r.scratch.hold(published.tree, len(blocks))
 		if r.rereadAsks(view, blocks) {
 			r.paths.noteReused.Add(1)
 			r.take(note, before, published.rendering, view, blocks, inFragment)
@@ -323,6 +327,7 @@ func (r *roomRendering) moveGeneration() {
 	cache.mu.Lock()
 	cache.generation++
 	cache.entry, cache.rendering, cache.flight = nil, nil, nil
+	r.chargeKeptLocked()
 	cache.mu.Unlock()
 }
 
@@ -429,6 +434,12 @@ func blockIDOf(view *crdt.ApplyView, node crdt.SharedType) string {
 	return id
 }
 
+func (s *noteScratch) hold(tree *pmdoc.Node, blocks int) {
+	if tree != nil && len(tree.Children) == blocks {
+		s.nodes = append(s.nodes[:0], tree.Children...)
+	}
+}
+
 func (r *roomRendering) readBlock(view *crdt.ApplyView, blocks []roomBlock, index int) (*pmdoc.Node, error) {
 	nodes := &r.scratch.nodes
 	if len(*nodes) != len(blocks) {
@@ -441,6 +452,7 @@ func (r *roomRendering) readBlock(view *crdt.ApplyView, blocks []roomBlock, inde
 	if !ok {
 		return nil, pmdoc.ErrSchema
 	}
+	r.paths.noteBlockReads.Add(1)
 	tree, err := pmdoc.ReadBlockForRenderingInView(view, element)
 	if err != nil {
 		return nil, err
@@ -505,6 +517,7 @@ func (r *roomRendering) rereadAsks(view *crdt.ApplyView, blocks []roomBlock) boo
 }
 
 type takenPublish struct {
+	tree      *pmdoc.Node
 	rendering *layoutRendering
 	mark      forkReadMark
 }
@@ -530,7 +543,7 @@ func (r *roomRendering) publishedOn(txn *crdt.Transaction, view *crdt.ApplyView)
 	if !maps.Equal(view.StateVector(), rendering.forkVector) {
 		return takenPublish{}, false
 	}
-	return takenPublish{rendering: rendered, mark: mark}, true
+	return takenPublish{tree: rendering.tree, rendering: rendered, mark: mark}, true
 }
 
 func (r *roomRendering) take(note *commitNote, before, rendering *layoutRendering, view *crdt.ApplyView, touched []roomBlock, inFragment bool) {
@@ -639,12 +652,25 @@ func (r *roomRendering) finish(blocks []roomBlock, replaced bool) {
 		clear(old)
 		r.scratch.spare = old[:0]
 	}
-	if r.rendering == nil {
-		return
-	}
 	r.resident.mu.Lock()
-	r.resident.rendering = r.rendering
-	r.resident.mu.Unlock()
+	defer r.resident.mu.Unlock()
+	if r.rendering != nil {
+		r.resident.rendering = r.rendering
+	}
+	r.resident.blocks = len(r.blocks)
+	r.chargeKeptLocked()
+}
+
+func (r *roomRendering) chargeKeptLocked() {
+	cache := &r.resident
+	kept := int64(cache.blocks) * roomHeapPerBlock
+	if cache.entry != nil {
+		kept += cache.entry.weight - int64(len(cache.entry.markdown))
+	}
+	if kept != cache.charged {
+		cache.charged = kept
+		r.chargeKept(kept)
+	}
 }
 
 type drainedOutcome struct {
@@ -711,6 +737,9 @@ func (r *roomRendering) takeEntries(entries []crdt.LoggedUpdate, split uint64) (
 			r.delivered = seq
 		}
 		r.hooks.classDelivered(r.room, r.cursor, seq, entry, note)
+		for _, follower := range r.followers {
+			follower.take(entry, seq, note != nil)
+		}
 		if r.classify != nil && (seq != 0 || len(entry.Parked) > 0) {
 			settled, credited, made := r.classify(entry, seq, contentChanged, asks)
 			target := &through
@@ -733,9 +762,10 @@ type pointRead struct {
 	rendering *layoutRendering
 }
 
-func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog, loaded *layoutRendering, blocks []roomBlock, renderErr error, schema pmdoc.Schema) *roomRendering {
+func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog, load *residentLoad, loaded *layoutRendering, blocks []roomBlock, renderErr error, schema pmdoc.Schema) *roomRendering {
 	fragment := live.GetXmlFragment(fragmentName)
 	rendering := &roomRendering{room: room, log: log, fragment: fragment, paths: &s.renderPaths, hooks: &s.commitHooks, logger: s.logger}
+	rendering.chargeKept = func(kept int64) { s.chargeKept(load, kept) }
 	rendering.rendering, rendering.resident.rendering = loaded, loaded
 	switch {
 	case loaded != nil:
@@ -746,7 +776,7 @@ func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog
 	if blocks == nil {
 		live.View(func(view *crdt.ApplyView) { blocks = appendChildBlocks(nil, view, fragment) })
 	}
-	rendering.blocks = blocks
+	rendering.finish(blocks, true)
 	if loaded != nil {
 		rendering.asks = askUnion(blocks)
 	}

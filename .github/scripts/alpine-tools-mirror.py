@@ -24,7 +24,6 @@ LOCK = SCRIPT_DIR.parent.parent / 'bazel/tools/alpine-tools.lock.json'
 MIRROR_INPUTS = (
     'bazel/tools/alpine-tools.lock.json',
     'bazel/tools/alpine_tools.bzl',
-    'bazel/tools/prepush_strace.bzl',
     '.github/ci-tools.yaml',
     '.github/scripts/ci-tools.sh',
     'bazel/ci_tools.bzl',

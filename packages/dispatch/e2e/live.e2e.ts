@@ -302,7 +302,7 @@ test("live: new events on the open issue appear in Conversation and mark it read
   const page = await alice.newPage();
   await page.clock.install();
   await page.goto(`/issues/${issue.key}/conversation`);
-  await expectView(page, "All");
+  await expectView(page, "Conversation");
 
   await createMessage(issue.key, { body: "Live message from bob" }, bob);
 

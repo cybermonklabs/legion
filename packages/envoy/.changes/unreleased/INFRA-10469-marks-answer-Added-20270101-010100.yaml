@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  `PATCH /api/v2/me/marks` takes items of the kind `answer` with `agreed`, which marks or takes off the caller's agreement with an answer in one write with their other marks, and `GET /api/v2/me/marks` lists those agreements among the caller's marks. An agent neither replaces nor takes off an agreement that the person made in the browser: it stays, `updated` does not count it, and the answer names it in `kept`.
+  `PATCH /api/v2/me/marks` takes items of the kind `answer` with `agreed`, which marks or takes off the caller's agreement with an answer in one write with their other marks, and `GET /api/v2/me/marks` lists those agreements among the caller's marks, each with `current`, which says whether the ask still holds the answer that the caller agreed with. The `answer` of the ask is the one that it holds now, while `change` in `GET /api/v1/me/agreements` is the first one that replaced the agreed one, and `kind=answer` with `ids` of the ask's answers takes the place of `ask`. An agent neither replaces nor takes off an agreement that the person made in the browser: it stays, `updated` does not count it, and the answer names it in `kept`.
 time: 2027-01-01T01:01:00Z
 custom:
   Issue: INFRA-10469

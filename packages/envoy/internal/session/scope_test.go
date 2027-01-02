@@ -42,6 +42,8 @@ func TestAKnownRowKeepsEveryFieldOfItsRecord(t *testing.T) {
 				field.Set(reflect.ValueOf(&pendingRegistrationMove{PriorPrincipal: "service:example", Principal: "person:ada@example.com", SandboxUID: "example-sandbox"}))
 			case reflect.TypeFor[*KnownExpiry]():
 				field.Set(reflect.ValueOf(&KnownExpiry{StreamID: "stream", Owed: []ExpiryCandidate{{Sequence: 3}}}))
+			case reflect.TypeFor[*KnownReturn]():
+				field.Set(reflect.ValueOf(&KnownReturn{Stay: 2, Ready: true}))
 			default:
 				t.Fatalf("KnownSession.%s has unexpected pointer type %s", value.Type().Field(i).Name, field.Type())
 			}
@@ -911,7 +913,7 @@ func TestAKnownRecordsScopeStandsOnlyUnderThePrincipalItWasRecordedUnder(t *test
 	}
 	if err := known.ReconcileTopicsWithin(testwait.Context(t), registered, SessionEntry{}, false, func(context.Context) ([]string, bool, error) {
 		return []string{"notifications.team.changed"}, true, nil
-	}, nil); err != nil {
+	}, nil, nil); err != nil {
 		t.Fatalf("record the interest change: %v", err)
 	}
 	if !recorded(registered, "the interest change's record") || !slices.Equal(storedProjects(t, known, registered), []string{"INFRA"}) {
@@ -1180,7 +1182,7 @@ func TestAKnownScopeIsRecordedOnlyByTheWriteThatStampedIt(t *testing.T) {
 	clock.Advance(time.Second)
 	if err := known.ReconcileTopicsWithin(testwait.Context(t), sessionID, registrationNaming("PUB"), true, func(context.Context) ([]string, bool, error) {
 		return []string{"notifications.team.changed"}, true, nil
-	}, nil); err != nil {
+	}, nil, nil); err != nil {
 		t.Fatalf("record the interest change: %v", err)
 	}
 	requireScope("an interest change", read("the interest change's record"), []string{"PUB"})

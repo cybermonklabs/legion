@@ -1,8 +1,22 @@
 package agentsession
 
+import "slices"
+
 // Step applies one event to the state and answers the next state and the effects, in the order the
 // driver carries them out.
 func Step(s State, e Event) (State, []Effect) {
+	return step(s, e, false)
+}
+
+// StepOwned applies Step to a state whose Calls slice is not shared with any other
+// state or reader. It can update those calls in place and reuse capacity for new calls.
+func StepOwned(s *State, e Event) []Effect {
+	next, effects := step(*s, e, true)
+	*s = next
+	return effects
+}
+
+func step(s State, e Event, reuseCalls bool) (State, []Effect) {
 	if s.Lost {
 		return s, nil
 	}
@@ -18,11 +32,11 @@ func Step(s State, e Event) (State, []Effect) {
 	case ContextFull:
 		return contextFull(s, e.Method)
 	case CompactFailed:
-		return compactFailed(s)
+		return compactFailed(s, e)
 	case ToolStarted:
-		return toolStarted(advance(s, e.Seq), e), nil
+		return toolStarted(advance(s, e.Seq), e, reuseCalls), nil
 	case ToolResult:
-		return toolResult(advance(s, e.Seq), e)
+		return toolResult(advance(s, e.Seq), e, reuseCalls)
 	case LimitReached:
 		return limitReached(s, e.Turn)
 	}
@@ -37,9 +51,9 @@ func Step(s State, e Event) (State, []Effect) {
 	case TurnStarted:
 		return turnStarted(s, e)
 	case Reply:
-		return reply(s, e)
+		return reply(s, e, reuseCalls)
 	case ToolPlanned:
-		return toolPlanned(s, e)
+		return toolPlanned(s, e, reuseCalls)
 	case CancelRequested:
 		return cancelRequested(s)
 	case CloseRequested:
@@ -154,7 +168,7 @@ func callModel(s State) (State, []Effect) {
 }
 
 func endWaits(s State, code TurnCode) bool {
-	return code == CodeCostLimit || s.Session == SessionClosing
+	return code == CodeCostLimit || code == CodeStepLimit || s.Session == SessionClosing
 }
 
 func settleInputs(s State, code TurnCode) State {
@@ -178,13 +192,33 @@ func endTurnBy(s State, code TurnCode, by CallID) (State, []Effect) {
 	return s, []Effect{EndTurn{Code: code, Inputs: concatInts(s.Started, s.Taken), EndedBy: by}}
 }
 
-func reply(s State, e Reply) (State, []Effect) {
+func reply(s State, e Reply, reuseCalls bool) (State, []Effect) {
 	if s.Phase != Running || !s.Calling || e.Turn != s.Turn || e.Step != s.Step {
 		return s, nil
 	}
 	s.Calling = false
-	s.Taken = concatInts(s.Taken, s.Joined)
+	if e.Fault == FaultStepLimit {
+		return endTurn(s, CodeStepLimit)
+	}
+	seen := 0
+	if e.Answered() && e.RequestSeq > 0 {
+		for seen < len(s.Waiting) && s.Waiting[seen] <= e.RequestSeq {
+			seen++
+		}
+	}
+	if seen > 0 {
+		s.Taken = slices.Concat(s.Taken, s.Joined, s.Waiting[:seen])
+		s.Waiting = s.Waiting[seen:]
+		if len(s.Waiting) == 0 {
+			s.Waiting = nil
+		}
+	} else {
+		s.Taken = concatInts(s.Taken, s.Joined)
+	}
 	s.Joined = nil
+	if e.Answered() {
+		s.Shown = max(s.Shown, e.RequestSeq)
+	}
 	if e.Fault != FaultNone {
 		return endTurn(s, e.Fault.Code())
 	}
@@ -193,7 +227,7 @@ func reply(s State, e Reply) (State, []Effect) {
 		if known(calls, tc.ID) {
 			continue
 		}
-		calls = appendCall(calls, Call{ID: tc.ID, Placement: tc.Placement, Turn: s.Turn, Status: Planning, Opened: e.Seq})
+		calls = appendCall(calls, reuseCalls, Call{ID: tc.ID, Placement: tc.Placement, Turn: s.Turn, Status: Planning, Opened: e.Seq})
 		plans = append(plans, PlanTool{Call: tc.ID, Placement: tc.Placement})
 	}
 	if plans != nil {
@@ -206,12 +240,12 @@ func reply(s State, e Reply) (State, []Effect) {
 	return endTurn(s, CodeDone)
 }
 
-func toolPlanned(s State, e ToolPlanned) (State, []Effect) {
+func toolPlanned(s State, e ToolPlanned, reuseCalls bool) (State, []Effect) {
 	if !hasStatus(s.Calls, e.Call, Planning) {
 		return s, nil
 	}
 	run := s.Cancel == CancelNone && mayRun(s.Calls, e.Call)
-	s.Calls = mapCalls(s.Calls, func(c Call) Call {
+	s.Calls = mapCalls(s.Calls, reuseCalls, func(c Call) Call {
 		if c.ID == e.Call && c.Status == Planning {
 			c.Status = Planned
 			c.EndsTurn = e.EndsTurn
@@ -224,12 +258,12 @@ func toolPlanned(s State, e ToolPlanned) (State, []Effect) {
 	return s, nil
 }
 
-func toolStarted(s State, e ToolStarted) State {
+func toolStarted(s State, e ToolStarted, reuseCalls bool) State {
 	if !known(s.Calls, e.Call) {
-		s.Calls = appendCall(s.Calls, tombstone(s, e.Call, e.Seq))
+		s.Calls = appendCall(s.Calls, reuseCalls, tombstone(s, e.Call, e.Seq))
 		return s
 	}
-	s.Calls = mapCalls(s.Calls, func(c Call) Call {
+	s.Calls = mapCalls(s.Calls, reuseCalls, func(c Call) Call {
 		if c.ID == e.Call && (c.Status == Planning || c.Status == Planned) {
 			c.Status = Started
 		}
@@ -238,18 +272,19 @@ func toolStarted(s State, e ToolStarted) State {
 	return s
 }
 
-func toolResult(s State, e ToolResult) (State, []Effect) {
+func toolResult(s State, e ToolResult, reuseCalls bool) (State, []Effect) {
 	if !known(s.Calls, e.Call) {
-		s.Calls = appendCall(s.Calls, tombstone(s, e.Call, e.Seq))
+		s.Calls = appendCall(s.Calls, reuseCalls, tombstone(s, e.Call, e.Seq))
 		return s, nil
 	}
 	if !hasOpen(s.Calls, e.Call) {
 		return s, nil
 	}
-	s.Calls = mapCalls(s.Calls, func(c Call) Call {
+	s.Calls = mapCalls(s.Calls, reuseCalls, func(c Call) Call {
 		if c.ID == e.Call && c.Status != Done {
 			c.Status = Done
 			c.Closed = e.Seq
+			c.EndsTurn = c.EndsTurn && e.Status == ResultOK
 		}
 		return c
 	})
@@ -351,7 +386,7 @@ func limitReached(s State, turn int64) (State, []Effect) {
 }
 
 func closeUnstarted(calls []Call, seq int64) []Call {
-	return mapCalls(calls, func(c Call) Call {
+	return mapCalls(calls, false, func(c Call) Call {
 		if c.Status == Planning || c.Status == Planned {
 			c.Status = Done
 			c.Closed = seq
@@ -418,11 +453,15 @@ func sessionEnded(s State) (State, []Effect) {
 	return s, []Effect{PublishChildEnd{Parent: s.Parent}}
 }
 
-func compactFailed(s State) (State, []Effect) {
+func compactFailed(s State, e CompactFailed) (State, []Effect) {
 	s.Compacting = false
 	s.Method = ""
 	s.CoversTo = 0
-	return stopTurn(s, CodeContextOverflow)
+	code := CodeContextOverflow
+	if e.HistoryRefused {
+		code = CodeHistoryRefused
+	}
+	return stopTurn(s, code)
 }
 
 func contextFull(s State, method string) (State, []Effect) {
@@ -430,7 +469,7 @@ func contextFull(s State, method string) (State, []Effect) {
 		return s, nil
 	}
 	b := boundary(s)
-	if b <= s.Floor || b > s.Seq || !validBoundary(s.Calls, b) {
+	if b <= s.Floor || b > s.Seq || b > s.Shown || !validBoundary(s.Calls, b) {
 		return s, []Effect{CompactSkipped{Reason: ReasonNothingToCompact}}
 	}
 	s.Compacting = true
@@ -470,7 +509,7 @@ func unanswered(s State) int64 {
 }
 
 func boundary(s State) int64 {
-	b := s.Seq
+	b := min(s.Seq, s.Shown)
 	if q := unanswered(s); q > 0 && q-1 < b {
 		b = q - 1
 	}
@@ -520,7 +559,7 @@ func recovered(s State, e Recovered) (State, []Effect) {
 		calls = nil
 	}
 	q := unanswered(s)
-	keep := s.Compacting && s.Floor < s.CoversTo && s.CoversTo <= s.Seq &&
+	keep := s.Compacting && s.Floor < s.CoversTo && s.CoversTo <= s.Seq && s.CoversTo <= s.Shown &&
 		(q == 0 || s.CoversTo < q) && validBoundary(s.Calls, s.CoversTo)
 	s.Calls = calls
 	var effects []Effect
@@ -618,21 +657,24 @@ func containsID(ids []CallID, id CallID) bool {
 	return false
 }
 
-func mapCalls(calls []Call, f func(Call) Call) []Call {
-	if calls == nil {
-		return nil
+func mapCalls(calls []Call, reuse bool, f func(Call) Call) []Call {
+	out := calls
+	if !reuse && calls != nil {
+		out = make([]Call, len(calls))
 	}
-	out := make([]Call, len(calls))
 	for i, c := range calls {
 		out[i] = f(c)
 	}
 	return out
 }
 
-func appendCall(calls []Call, c Call) []Call {
-	out := make([]Call, len(calls), len(calls)+1)
-	copy(out, calls)
-	return append(out, c)
+func appendCall(calls []Call, reuse bool, c Call) []Call {
+	if !reuse {
+		out := make([]Call, len(calls), len(calls)+1)
+		copy(out, calls)
+		calls = out
+	}
+	return append(calls, c)
 }
 
 func appendInt(xs []int64, x int64) []int64 {

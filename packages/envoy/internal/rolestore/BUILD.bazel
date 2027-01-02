@@ -23,10 +23,12 @@ go_library(
         "leader.go",
         "notices.go",
         "open.go",
+        "other_stores.go",
         "presence.go",
         "projects.go",
         "read_group.go",
         "seen.go",
+        "send_bytes.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/rolestore",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -38,6 +40,7 @@ go_library(
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/roleservice",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/presence",
         "//packages/envoy/rolelease",
         "//packages/envoy/topology",
@@ -55,12 +58,14 @@ go_test(
         "export_test.go",
         "faults_test.go",
         "groups_test.go",
+        "other_stores_test.go",
         "read_group_test.go",
         "records_test.go",
         "rig_test.go",
         "seen_test.go",
         "split_test.go",
         "spoiled_test.go",
+        "unreadable_lease_test.go",
     ],
     args = [
         "-test.skip",
@@ -68,12 +73,14 @@ go_test(
     ],  # keep
     deadline = 60,  # keep
     embed = [":rolestore"],
+    shards = 1,  # keep
     shared_inner = True,  # keep
     deps = [
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/kvwatch/kvwatchtest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/roles",
@@ -87,6 +94,7 @@ go_test(
         "//packages/envoy/rolelease",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 

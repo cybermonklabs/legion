@@ -73,19 +73,42 @@ func (rig seenRig) projectTokens(t *testing.T, project string) []projectToken {
 
 func (rig seenRig) forgetMarks(t *testing.T) {
 	t.Helper()
-	for _, table := range []string{"user_agent_thread_dismissed", "user_ask_snooze", "user_document_reads", "user_issue_state", "user_agent_reply_read", "answer_agreements"} {
+	for _, table := range []string{"user_agent_thread_dismissed", "user_ask_snooze", "user_document_reads", "user_issue_state", "user_agent_reply_read", "agreements"} {
 		apitest.SeedExec(t, rig.database, "forget the reader's marks", `delete from `+table+` where login = $1`, seenReader)
 	}
 	apitest.SeedExec(t, rig.database, "forget the reader's threads", `update user_threads set read_through = '2000-01-01', dismissed_at = null where login = $1`, seenReader)
 }
 
-// TestATokenOfOneProjectWritesNoMarkInAnotherThatItDoesNotReach names things of another project with each token that
-// names one. A token that is bound to its project acts for no person, so it writes no mark at all. One that lists its
-// project acts for its person, and its list closes no public project to it, as on every other write: a write of the
-// issue itself stands beside the marks to hold the two to one rule. It reaches no private project that it does not list,
-// and none at all beside its list where its person is a limited member, though that person reads the other project.
+// TestATokenOfOneProjectMarksAPublicOneThatItDoesNotList, like the two tests after it, names things of another project with
+// each token that names one. A token that is bound to its project acts for no person, so it writes no mark at all. One that
+// lists its project acts for its person, and its list closes no public project to it, as on every other write: a write of the
+// issue itself stands beside the marks to hold the two to one rule.
+func TestATokenOfOneProjectMarksAPublicOneThatItDoesNotList(t *testing.T) {
+	t.Parallel()
+	requireMarksInAnotherProject(t, true, func(seenRig) {})
+}
+
+// TestATokenOfOneProjectWritesNoMarkInAnotherThatItDoesNotReach holds each token out of a private project that it does not
+// list, though its person is on the project's list.
 func TestATokenOfOneProjectWritesNoMarkInAnotherThatItDoesNotReach(t *testing.T) {
 	t.Parallel()
+	requireMarksInAnotherProject(t, false, func(rig seenRig) { rig.makePrivate(t) })
+}
+
+// TestATokenOfALimitedMemberWritesNoMarkBesideItsProject holds each token to its list where its person is a limited member,
+// though that person reads the other project.
+func TestATokenOfALimitedMemberWritesNoMarkBesideItsProject(t *testing.T) {
+	t.Parallel()
+	requireMarksInAnotherProject(t, false, func(rig seenRig) {
+		rig.makePrivate(t)
+		for _, project := range []string{countsPublicProject, countsPrivateProject} {
+			testserver.SeedMember(t, rig.database, rig.deps, seenReader, "restricted", project)
+		}
+	})
+}
+
+func requireMarksInAnotherProject(t *testing.T, reaches bool, arrange func(rig seenRig)) {
+	t.Helper()
 	rig := newSeenRig(t)
 	targets, other := rig.markTargets(t), rig.issue(t, countsPrivateProject)
 	question := apitest.CreateAnswerListAsk(t, rig.handler, other, "When do we light it?")
@@ -123,38 +146,36 @@ func TestATokenOfOneProjectWritesNoMarkInAnotherThatItDoesNotReach(t *testing.T)
 		return token.send(http.MethodPut, "/api/v1/asks/"+question.ID+"/agreement", map[string]any{"answer_event_id": answer, "agreed": true})
 	}})
 	tokens := rig.projectTokens(t, countsPublicProject)
-	require := func(state string, reaches bool) {
-		t.Helper()
-		for _, token := range tokens {
-			named := map[string]any{"title": "A title by " + token.name + ", " + state}
-			if token.actor != nil {
-				named["actor"] = token.actor
+	arrange(rig)
+	rig.forgetMarks(t)
+	for _, token := range tokens {
+		named := map[string]any{"title": "A title by " + token.name}
+		if token.actor != nil {
+			named["actor"] = token.actor
+		}
+		title := token.send(http.MethodPatch, "/api/v2/issues/"+other, named)
+		if token.acts && (title.Code == http.StatusOK) != reaches {
+			t.Errorf("%s: a new title of the issue answers %d %s, want it taken: %t", token.name, title.Code, title.Body.String(), reaches)
+		}
+		if title.Code == http.StatusOK {
+			rig.forgetMarks(t)
+		}
+		before := rig.storedMarks(t)
+		for _, asked := range requests {
+			got := asked.send(token)
+			wrote := !maps.Equal(rig.storedMarks(t), before)
+			if want := token.acts && reaches; wrote != want {
+				t.Errorf("%s: %s answers %d %s, written: %t, want %t", token.name, asked.name, got.Code, got.Body.String(), wrote, want)
 			}
-			title := token.send(http.MethodPatch, "/api/v2/issues/"+other, named)
-			if token.acts && (title.Code == http.StatusOK) != reaches {
-				t.Errorf("%s, %s: a new title of the issue answers %d %s, want it taken: %t", state, token.name, title.Code, title.Body.String(), reaches)
+			if !token.acts && got.Code != http.StatusForbidden {
+				t.Errorf("%s: %s answers %d %s, want 403", token.name, asked.name, got.Code, got.Body.String())
 			}
-			for _, asked := range requests {
+			if wrote {
 				rig.forgetMarks(t)
-				before := rig.storedMarks(t)
-				got := asked.send(token)
-				wrote := !maps.Equal(rig.storedMarks(t), before)
-				if want := token.acts && reaches; wrote != want {
-					t.Errorf("%s, %s: %s answers %d %s, written: %t, want %t", state, token.name, asked.name, got.Code, got.Body.String(), wrote, want)
-				}
-				if !token.acts && got.Code != http.StatusForbidden {
-					t.Errorf("%s, %s: %s answers %d %s, want 403", state, token.name, asked.name, got.Code, got.Body.String())
-				}
+				before = rig.storedMarks(t)
 			}
 		}
 	}
-	require("the other project is public", true)
-	rig.makePrivate(t)
-	require("the other project is private and the person is on its list", false)
-	for _, project := range []string{countsPublicProject, countsPrivateProject} {
-		testserver.SeedMember(t, rig.database, rig.deps, seenReader, "restricted", project)
-	}
-	require("the person is a limited member of both", false)
 }
 
 // TestATokenOfOneProjectListsNoMarkOnAThingOfAnotherThatItDoesNotReach names a thing of another project in the
@@ -164,7 +185,7 @@ func TestATokenOfOneProjectListsNoMarkOnAThingOfAnotherThatItDoesNotReach(t *tes
 	t.Parallel()
 	rig := newSeenRig(t)
 	targets, items := rig.markTargets(t), []map[string]any{}
-	targets["answer"] = seenMarkTarget{"answer", rig.answer(t, countsPrivateProject), "999999999", map[string]any{"agreed": true}}
+	targets["answer"] = seenMarkTarget{"answer", rig.answerIn(t, countsPrivateProject), "999999999", map[string]any{"agreed": true}}
 	targets["agent"] = seenMarkTarget{"agent", seenSessions[countsPrivateProject], "session-nobody-recorded", map[string]any{"pinned": true}}
 	for name, target := range targets {
 		if name != "thread of a question" {

@@ -1,6 +1,5 @@
+import type { Message } from "@legion/contracts";
 import { DELIVERY_ACCEPT_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
-
-import type { Message } from "../../api/types";
 
 export function acceptWindowEnd(
   source: Pick<Message, "created_at" | "deliveries">

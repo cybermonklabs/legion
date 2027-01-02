@@ -158,11 +158,11 @@ func requireKeywordsForTheBudget(t *testing.T, what string, answer displaymodel.
 		t.Errorf("%s: the search answered %d hits degraded %q, want its keyword hits marked %q",
 			what, len(answer.Results), answer.Degraded, contracts.SearchDegradedEmbedderUnavailable)
 	}
-	if record.Shape != searchkit.SearchShapeKeywordDegradedForTest || core.DerefForTest(record.FallbackReason) != searchkit.SearchFallbackEmbedTimeoutForTest || record.Embedder != nil {
+	if record.Shape != searchkit.SearchShapeKeywordDegradedForTest || core.DerefForTest(record.FallbackReason) != searchkit.SearchFallbackEmbedTimeout || record.Embedder != nil {
 		t.Errorf("%s: the record's shape is %q, fallback %q and vector set %v, want %q, %q and none",
-			what, record.Shape, core.DerefForTest(record.FallbackReason), record.Embedder, searchkit.SearchShapeKeywordDegradedForTest, searchkit.SearchFallbackEmbedTimeoutForTest)
+			what, record.Shape, core.DerefForTest(record.FallbackReason), record.Embedder, searchkit.SearchShapeKeywordDegradedForTest, searchkit.SearchFallbackEmbedTimeout)
 	}
-	if at := slices.Index(searchStepNames(record.Steps), searchkit.SearchStepEmbedWaitForTest); at < 0 || record.Steps[at].Outcome != core.SearchOutcomeTimedOutForTest {
+	if at := slices.Index(searchStepNames(record.Steps), searchkit.SearchStepEmbedWait); at < 0 || record.Steps[at].Outcome != core.SearchOutcomeTimedOut {
 		t.Errorf("%s: the record's steps are %+v, want an embed_wait step that timed out", what, record.Steps)
 	}
 }
@@ -336,11 +336,11 @@ func TestAnAnswerRunsSearchWaitsForItsEmbeddingPastTheBudget(t *testing.T) {
 	began = f.start(t, delay, func() {
 		searching <- goroutinetest.ID()
 		response, err := api.ServerRunSearchForTest(f.served, ctx, searchorigin.ForAnswerRun(asking), searchkit.SearchParameters{
-			Text: "sextant", Limit: searchkit.SearchDefaultLimitForTest, Who: alice, Viewer: viewer, WaitForMeaning: true,
+			Text: "sextant", Limit: searchkit.SearchDefaultLimit, Who: alice, Viewer: viewer, WaitForMeaning: true,
 		})
 		searched <- answerRunSearch{response, err}
 	})
-	testwait.Receive(t, "the answer run's capped count to answer while its embedding runs", reads.counted)
+	testwait.Receive(t, "the answer run's BM25 read to answer while its embedding runs", reads.answered)
 	f.clock.Set(began.Add(searchkit.SearchEmbedBudgetForTest))
 	apitest.AwaitParked(t, "the answer run's search", <-searching, "select", "(*QueryEmbedding).collect", func() string {
 		if len(searched) > 0 {
@@ -356,7 +356,7 @@ func TestAnAnswerRunsSearchWaitsForItsEmbeddingPastTheBudget(t *testing.T) {
 	api.ServerDetachedForTest(f.served).Wait()
 	run := oneSearchRecord(t, f.database, "source = $1", searchorigin.AnswererSource)
 	requireByMeaning(t, "an answer run's search whose embedding answers after 1.5 s", got.response, run)
-	if at := slices.Index(searchStepNames(run.Steps), searchkit.SearchStepEmbedWaitForTest); at < 0 || run.Steps[at].Outcome != core.SearchOutcomeOKForTest {
+	if at := slices.Index(searchStepNames(run.Steps), searchkit.SearchStepEmbedWait); at < 0 || run.Steps[at].Outcome != core.SearchOutcomeOK {
 		t.Errorf("the answer run's record's steps are %+v, want an embed_wait step that ended ok", run.Steps)
 	}
 }

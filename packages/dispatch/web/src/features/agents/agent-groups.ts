@@ -1,4 +1,5 @@
-import type { Agent, UserAgentStates } from "../../api/types";
+import type { Agent } from "@legion/contracts";
+import type { UserAgentStates } from "../../api/types";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import type { NeedsYouBySession } from "./ask-tally";
 import { orderAgents } from "./logic/agent-order";
@@ -58,10 +59,6 @@ export function groupAgents(
     grouped[group] = orderAgents(grouped[group], pinned, needsYou);
   }
   return grouped;
-}
-
-export function everyGroupOpen(): Record<AgentGroup, boolean> {
-  return { active: true, idle: true, "needs-you": true, quiet: true };
 }
 
 export const GROUP_FILTER_LABELS: ReadonlyMap<string, string> = new Map(

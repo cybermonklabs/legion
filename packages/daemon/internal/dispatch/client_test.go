@@ -26,11 +26,63 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const dispatchToken = "dispatch-test-token"
+
+func TestTaskTakeMarksEveryReturnAndKeepsItsBody(t *testing.T) {
+	const path = "/api/v2/issues/LEGION-208/tasks/default%2Fwork/take"
+	input := TaskTake{TeamRun: "d4fadf1f-93d1-42ba-ae2b-e3d77b14beb7",
+		RequestID: "4639ffd5-d7d4-4a0f-864d-136ef2fc4c3c", ReadinessRevision: 7}
+	returned := input
+	returned.Retry = &report.TaskRetry{Attempt: "da744dc4-98bb-43b1-88a5-ae2606370011",
+		Receipt: "c912b226-20db-4b03-80ec-b3d43de485bb"}
+	for _, tc := range []struct {
+		name, uri string
+		body      TaskTake
+	}{
+		{"ordinary take", path, input},
+		{"return on a rolled-back receiver", path + "?return=true", returned},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests := make(chan struct{}, 3)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests <- struct{}{}
+				if r.Method != http.MethodPost || r.URL.RequestURI() != tc.uri {
+					t.Errorf("%s %s, want POST %s", r.Method, r.URL.RequestURI(), tc.uri)
+				}
+				var body TaskTake
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !reflect.DeepEqual(body, tc.body) {
+					t.Errorf("sent %+v (%v), want %+v", body, err, tc.body)
+				}
+				if tc.body.Retry != nil {
+					writeJSONStatus(t, w, http.StatusBadRequest, json.RawMessage(`{"code":"QUERY_KEY_UNKNOWN","error":"this route does not declare the query key \"return\"","key":"return","declared":[]}`))
+					return
+				}
+				writeJSON(t, w, json.RawMessage(`{"task":"default/work","attempt":"da744dc4-98bb-43b1-88a5-ae2606370011","team_run":"d4fadf1f-93d1-42ba-ae2b-e3d77b14beb7"}`))
+			}))
+			defer server.Close()
+			client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+			grant, err := client.TakeTask(t.Context(), "LEGION-208", "default/work", tc.body)
+			if tc.body.Retry == nil {
+				if err != nil || grant.Attempt == "" {
+					t.Fatalf("ordinary Take returned %+v (%v)", grant, err)
+				}
+			} else {
+				var refusal *Error
+				if !errors.As(err, &refusal) || refusal.Status != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" || grant.Attempt != "" {
+					t.Fatalf("older Dispatch returned %+v (%v), want the query refusal and no grant", grant, err)
+				}
+			}
+			if sent := len(requests); sent != 1 {
+				t.Fatalf("sent %d requests, want exactly one with no unmarked retry", sent)
+			}
+		})
+	}
+}
 
 func TestConfirmTaskLaunchRequiresMarkedReportBinding(t *testing.T) {
 	const launchPath = "/api/v2/issues/LEGION-208/runs/da744dc4-98bb-43b1-88a5-ae2606370011/launches/1"
@@ -677,6 +729,84 @@ func TestTheRoutersNoRouteAnswerReadsTheSameInEitherForm(t *testing.T) {
 	}
 }
 
+func TestTheProjectReadKeepsTheCodeAndTheTextOfAProblem(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#project_not_found",`+
+			`"title":"Not Found","status":404,"detail":"project not found","code":"PROJECT_NOT_FOUND","error":"project not found"}`)
+	}))
+	defer server.Close()
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+
+	err := client.CheckProjectRead(t.Context(), "ACME")
+	var refusal *Error
+	if !errors.As(err, &refusal) || refusal.Status != http.StatusNotFound ||
+		refusal.Code != ProjectNotFound || refusal.Message != "project not found" {
+		t.Fatalf("the read of a project answered as a problem = %v, want 404 %s: project not found", err, ProjectNotFound)
+	}
+}
+
+// A report in the workflow snapshot names the time Dispatch received it only from a Dispatch that
+// sends received_at: the snapshot of an older Dispatch has no such key, and the daemon reads the time
+// as absent, never as a zero time. A receipt without the time, such as the daemon builds for an
+// import, encodes no received_at key, so a Dispatch that predates the key reads no new field.
+func TestAReportsReceiptTimeIsAbsentInTheSnapshotOfAnOlderDispatch(t *testing.T) {
+	t.Parallel()
+	received := time.Date(2026, 12, 31, 23, 50, 1, 123456000, time.UTC)
+	const older = `{"id":"7f1c1d52-5a0e-4f4e-9d41-0b6e2d1c3a10","issue":"ACME-1","run":"2b0c6f0e-8f57-4a39-a3b1-5c4c0e9d7f21",` +
+		`"launch":1,"session":"session-tester","status":"accepted","summary":"Test recorded","body":"{}","commit":"abc1234"}`
+	for _, tc := range []struct {
+		name   string
+		report string
+		want   *time.Time
+	}{
+		{name: "an older Dispatch", report: older},
+		{name: "a Dispatch that sends received_at", report: strings.TrimSuffix(older, "}") +
+			`,"received_at":"` + received.Format(time.RFC3339Nano) + `"}`, want: &received},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/ACME-1/workflow" {
+					t.Errorf("the daemon called %s %s, want GET /api/v2/issues/ACME-1/workflow", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				writeJSON(t, w, json.RawMessage(`{"issue":"ACME-1","project":"ACME","revision":3,"open":true,`+
+					`"attempts":[{"id":"2b0c6f0e-8f57-4a39-a3b1-5c4c0e9d7f21","task":"test","current":true,"report":`+tc.report+`}]}`))
+			}))
+			defer server.Close()
+			client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+
+			snapshot, err := client.WorkflowSnapshot(t.Context(), "ACME-1")
+			if err != nil {
+				t.Fatalf("the daemon reads the workflow snapshot: %v", err)
+			}
+			if len(snapshot.Attempts) != 1 || snapshot.Attempts[0].Report == nil || snapshot.Attempts[0].Report.ID != "7f1c1d52-5a0e-4f4e-9d41-0b6e2d1c3a10" {
+				t.Fatalf("the daemon reads the attempts %+v, want the one attempt with its report", snapshot.Attempts)
+			}
+			got := snapshot.Attempts[0].Report.ReceivedAt
+			switch {
+			case tc.want == nil && got != nil:
+				t.Fatalf("the daemon reads received_at %s from a report with none, want it absent", got.Format(time.RFC3339Nano))
+			case tc.want != nil && (got == nil || !got.Equal(*tc.want)):
+				t.Fatalf("the daemon reads received_at %v, want %s", got, tc.want.Format(time.RFC3339Nano))
+			}
+		})
+	}
+
+	encoded := mustJSON(t, report.Receipt{ID: "7f1c1d52-5a0e-4f4e-9d41-0b6e2d1c3a10", Issue: "ACME-1", Status: report.Accepted})
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(encoded), &keys); err != nil {
+		t.Fatal(err)
+	}
+	if value, present := keys["received_at"]; present {
+		t.Fatalf("a receipt without its receipt time encodes received_at %s, want no such key: %s", value, encoded)
+	}
+}
+
 func TestTheClientNamesItself(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -922,6 +1052,34 @@ func TestSetStatusAtSendsDaemonActorAndAnswersTheWrittenIssue(t *testing.T) {
 	if written.Key != "LEGION-4" || written.Status != "in_progress" || written.LastSeq != 12 || written.Parent == nil || *written.Parent != "LEGION-1" ||
 		!written.HandedOver || written.ResolvedRepo != "acme/widgets" || len(written.BlockedBy) != 1 || written.Claim != nil || written.ClaimUnread {
 		t.Fatalf("written issue = %#v, want LEGION-4 as the PATCH answered it, at sequence 12", written)
+	}
+}
+
+func TestAnIssuesAnswerSaysWhatTheIssueNeedsUnderEitherName(t *testing.T) {
+	for _, tc := range []struct {
+		answer string
+		want   []string
+	}{
+		{`{"needs":["ACME-2"]}`, []string{"ACME-2"}},
+		{`{"needs":["ACME-2"],"blocked_by":["ACME-2"]}`, []string{"ACME-2"}},
+		{`{"needs":[],"blocked_by":["ACME-3"]}`, []string{}},
+		{`{"blocked_by":["ACME-3"]}`, []string{"ACME-3"}},
+		{`{"blocked_by":[]}`, []string{}},
+		{`{}`, nil},
+	} {
+		var row issueSummaryResponse
+		var issue issueResponse
+		var tree TreeIssue
+		for _, into := range []any{&row, &issue, &tree} {
+			if err := json.Unmarshal([]byte(tc.answer), into); err != nil {
+				t.Fatalf("read %s: %v", tc.answer, err)
+			}
+		}
+		for reader, got := range map[string][]string{"a list's row": row.summary().BlockedBy, "an issue": issue.issue().BlockedBy, "a tree's issue": tree.NeededIssues()} {
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("%s read from %s needs %#v, want %#v", reader, tc.answer, got, tc.want)
+			}
+		}
 	}
 }
 
@@ -1195,6 +1353,7 @@ func TestDocumentVersionReadsTheMarkdownOfOneVersion(t *testing.T) {
 
 func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *testing.T) {
 	const content = "# The full list\n\n```\nabc first commit\n```\n"
+	const key = "legion-LEGION-outbox-61-document"
 	answers := []func(w http.ResponseWriter){
 		func(w http.ResponseWriter) {
 			writeJSONStatus(t, w, http.StatusCreated, map[string]any{
@@ -1208,6 +1367,9 @@ func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *t
 		func(w http.ResponseWriter) {
 			writeJSONStatus(t, w, http.StatusRequestEntityTooLarge, map[string]string{"code": "CAP_EXCEEDED", "error": "a markdown document is at most 1 MiB"})
 		},
+		func(w http.ResponseWriter) {
+			writeJSONStatus(t, w, http.StatusCreated, map[string]any{"artifact": map[string]any{"slug": "rescue-pod-9d3f0c7a"}})
+		},
 	}
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1217,6 +1379,12 @@ func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *t
 		assertBearer(t, r)
 		if got := r.Header.Get("Content-Type"); got != "application/json" {
 			t.Fatalf("Content-Type = %q, want application/json, the upload Dispatch reads as a markdown document", got)
+		}
+		if got := r.Header.Get(IdempotencyKeyHeader); got != key {
+			t.Fatalf("%s = %q, want %q", IdempotencyKeyHeader, got, key)
+		}
+		if requests < len(answers)-1 {
+			w.Header().Set(IdempotencyKeyHeader, key)
 		}
 		var body map[string]json.RawMessage
 		decodeJSON(t, r, &body)
@@ -1251,16 +1419,19 @@ func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *t
 	defer server.Close()
 
 	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
-	slug, err := client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content)
+	slug, err := client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content, key)
 	if err != nil || slug != "rescue-pod-9d3f0c7a" {
 		t.Fatalf("upload = %q, %v; want the slug Dispatch filed the document under", slug, err)
 	}
-	if slug, err := client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content); err == nil {
+	if slug, err := client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content, key); err == nil {
 		t.Fatalf("an answer with no artifact gave slug %q, want an error", slug)
 	}
-	_, err = client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content)
+	_, err = client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content, key)
 	if refusal, permanent := PermanentRefusal(err); !permanent || refusal.Code != "CAP_EXCEEDED" {
 		t.Fatalf("a refused upload = %v, want Dispatch's permanent CAP_EXCEEDED refusal", err)
+	}
+	if slug, err := client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content, key); slug != "" || VerdictOf(err) != Unsettled {
+		t.Fatalf("a 201 that names no key gave slug %q, %v; want an error that leaves the upload unsettled", slug, err)
 	}
 }
 
@@ -1503,7 +1674,7 @@ func TestClientBoundsEveryCall(t *testing.T) {
 	defer server.Close()
 
 	var requestDeadline, sentAt time.Time
-	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	transport := roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 		requestDeadline, _ = request.Context().Deadline()
 		sentAt = time.Now()
 		return http.DefaultTransport.RoundTrip(request)
@@ -2177,7 +2348,7 @@ func clientWrites() []clientWrite {
 		{
 			method: "UploadArtifact", route: "POST /api/v2/issues/OTHER-7/artifacts",
 			call: func(ctx context.Context, client *HTTPClient) error {
-				_, err := client.UploadArtifact(ctx, "OTHER-7", "rescue-pod-9d3f0c7a", "# The full list\n")
+				_, err := client.UploadArtifact(ctx, "OTHER-7", "rescue-pod-9d3f0c7a", "# The full list\n", "legion-OTHER-outbox-61-document")
 				return err
 			},
 			body:   `{"name":"rescue-pod-9d3f0c7a","content":"# The full list\n","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,

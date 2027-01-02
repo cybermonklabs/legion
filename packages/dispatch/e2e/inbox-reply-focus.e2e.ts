@@ -76,6 +76,15 @@ async function inboxReadAfter(page: Page, after: Promise<unknown>): Promise<void
   await response?.finished();
 }
 
+async function untilThreadRead(page: Page): Promise<void> {
+  const pane = inboxPane(page);
+  await expect(pane.getByRole("textbox", { name: "Reply" })).toBeVisible();
+  await expect(
+    pane.locator("[data-reply-box-before-read]"),
+    "the thread's first read landed, so its Send takes a press"
+  ).toHaveCount(0);
+}
+
 async function openColumnOf(page: Page, listed: readonly string[], thread: string): Promise<void> {
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/");
@@ -86,7 +95,7 @@ async function openColumnOf(page: Page, listed: readonly string[], thread: strin
   await selectWithKeys(page, replyRowId(thread));
   await page.keyboard.press("l");
   await expect(paneScroller(page)).toBeFocused();
-  await expect(inboxPane(page).getByRole("textbox", { name: "Reply" })).toBeVisible();
+  await untilThreadRead(page);
 }
 
 async function holdReply(
@@ -404,6 +413,7 @@ test("another tab dismissing the Inbox's one thread open in the phone reading vi
     const view = readingViewOf(page, replyRowId(thread));
     const pane = inboxPane(page);
     const box = pane.getByRole("textbox", { name: "Reply" });
+    await untilThreadRead(page);
     await box.fill(REPLY);
     const send = pane.getByRole("button", { name: /^(Send|Sending…)$/ });
     await tabWalk(page, 40)(send, "Tab reaches the reply box's Send");
@@ -476,7 +486,7 @@ test("after a step to the next thread and a pick back, another tab dismissing a 
     await expect(paneScroller(page)).toBeFocused();
     const pane = inboxPane(page);
     const box = pane.getByRole("textbox", { name: "Reply" });
-    await expect(box).toBeVisible();
+    await untilThreadRead(page);
     const tab = tabWalk(page, 40);
     await tab(box, "Tab reaches the reply box");
     await page.keyboard.type(REPLY);

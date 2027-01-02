@@ -1,6 +1,6 @@
+import type { Actor } from "@legion/contracts";
+import type { CreatedAgentToken } from "@legion/contracts/dispatch-api-v2";
 import { expect } from "@playwright/test";
-
-import type { Actor, CreatedAgentToken } from "../web/src/api/types";
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
   answerAsk,

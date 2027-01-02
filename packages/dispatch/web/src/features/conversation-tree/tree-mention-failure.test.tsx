@@ -24,7 +24,7 @@ import {
   type ConversationPage,
   conversationTreeKey,
 } from "./conversation-wire";
-import { conversationPage, KEY, treeNode } from "./tree-fixtures";
+import { conversationPage, KEY, READ_MARK_ANSWERS, treeNode } from "./tree-fixtures";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -83,6 +83,7 @@ async function withTree(given: Server, body: (tree: DrawnTree) => Promise<void>)
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   answerRequests(
+    ...READ_MARK_ANSWERS,
     http.get("/api/v1/issues/:key/asks", () => Response.json([])),
     http.get("/api/v1/agents/known", ({ request }) =>
       Response.json({

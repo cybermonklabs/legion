@@ -498,6 +498,132 @@ for (const verdict of ["Approve", "Request changes"] as const) {
   });
 }
 
+function approvedRead(page: Page, artifactId: string): Promise<unknown> {
+  const pathname = `/api/v1/artifacts/${artifactId}`;
+  return page.waitForResponse(async (response) => {
+    if (response.request().method() !== "GET") return false;
+    if (new URL(response.url()).pathname !== pathname) return false;
+    const body: { approval?: { state?: string } } | null = await response.json().catch(() => null);
+    return body?.approval?.state === "approved";
+  });
+}
+
+async function pressBeforeApprovedRead(
+  control: Locator,
+  {
+    askId,
+    documentId,
+    held,
+    stays,
+  }: {
+    askId: string;
+    documentId: string;
+    held: "list read" | "write's answer";
+    stays: Locator;
+  }
+) {
+  const page = control.page();
+  const pressed = await captureControl(control, "before the write");
+  const gate = Promise.withResolvers<void>();
+  const handled: Promise<void>[] = [];
+  const url =
+    held === "list read"
+      ? /\/api\/v2\/me\/inbox(?:\?|$)/
+      : new RegExp(`/api/v1/asks/${askId}/answer$`);
+  const hold = (route: Route) => {
+    const request = route.request();
+    const holds =
+      held === "list read"
+        ? request.method() === "GET" && inboxRead(new URL(request.url()))
+        : request.method() === "POST";
+    if (!holds) return route.fallback();
+    const answered = held === "list read" ? undefined : route.fetch();
+    const done = (async () => {
+      const response = await answered;
+      await gate.promise;
+      await (response === undefined ? route.fallback() : route.fulfill({ response }));
+    })();
+    handled.push(done);
+    return done;
+  };
+  await page.route(url, hold);
+  await untilRoutesSeeRequests(page);
+  const approved = approvedRead(page, documentId);
+  try {
+    await pressed.focus();
+    await expect(control).toBeFocused();
+    await page.keyboard.press("Enter");
+    await approved;
+    await expect.poll(() => handled.length, { message: `the ${held} is held` }).toBeGreaterThan(0);
+    await afterPress(page);
+    await expect(stays, `the approval stays while its ${held} is held`).toHaveCount(1);
+    await expectRetainedFocus(pressed, `once its document reads approved before the ${held}`);
+  } finally {
+    gate.resolve();
+    await Promise.all(handled);
+    await page.unroute(url, hold);
+  }
+}
+
+for (const held of ["list read", "write's answer"] as const) {
+  // SLOW(>=2s): an approval and a question seeded, the drawer opened over the Agents page, and the approval's write answered or its list read held until a read of its document says approved.
+  test(`Approve pressed from the keyboard on an approval in the Inbox drawer at 1440 px keeps the focus on Answer when a read of its document says approved before the ${held}, then hands it to the next card's Select box`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await seedProject();
+    const next = await seedAsk("Replay mirror", "Which mirror?");
+    const issue = await createIssue({ project: "CORE", spec: "The plan.", title: "Design gate" });
+    const documentId = issue.primary_artifact_id;
+    const { ask } = withOpenedAsk(await requestApproval(documentId, {}, asSession()));
+    await page.goto("/agents");
+    await peekTrigger(page).click();
+    const card = drawer(page).locator(`[data-inbox-row="${ask.id}"]`);
+    await expect(card, "the approval's card in the drawer").toBeVisible();
+    await card.getByRole("radio", { name: /^Approve/ }).check();
+    await pressBeforeApprovedRead(card.getByRole("button", { exact: true, name: "Answer" }), {
+      askId: ask.id,
+      documentId,
+      held,
+      stays: card,
+    });
+    await expect(card, "the approval leaves the drawer").toHaveCount(0);
+    await expectHandoff(
+      drawer(page)
+        .locator(`[data-inbox-row="${next.ask.id}"]`)
+        .getByRole("checkbox", { name: `Select ${next.issue.key}: Which mirror?` }),
+      "the next card's Select box"
+    );
+    await expect(drawer(page), "the drawer stays open").toBeVisible();
+  });
+}
+
+// SLOW(>=2s): an approval and a question seeded, and the approval's write answered but held until a read of its document says approved.
+test(`Approve pressed from the keyboard in an approval's head at ${SPLIT_WIDTH} px keeps the focus on Approve when a read of its document says approved before the write's answer, then hands it to the next item's reading pane`, async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
+  await seedProject();
+  const next = await seedAsk("Replay mirror", "Which mirror?");
+  const issue = await createIssue({ project: "CORE", spec: "The plan.", title: "Design gate" });
+  const documentId = issue.primary_artifact_id;
+  const { ask } = withOpenedAsk(await requestApproval(documentId, {}, asSession()));
+  await page.goto("/");
+  const head = await askControls(page, ask.id);
+  const approve = head
+    .getByRole("button", { exact: true, name: "Approve" })
+    .and(head.locator("[data-approval-request-approve]"));
+  await expect(approve).toBeVisible();
+  await expect(approve).not.toHaveAttribute("aria-disabled", "true");
+  await pressBeforeApprovedRead(approve, {
+    askId: ask.id,
+    documentId,
+    held: "write's answer",
+    stays: inboxRow(page, ask.id),
+  });
+  await expectInboxLanding(page, ask.id, next.ask.id, SPLIT_WIDTH);
+});
+
 async function expectInboxLanding(
   page: Page,
   askId: string,

@@ -3,7 +3,8 @@ import type { QueryClient } from "@tanstack/react-query";
 import { myAgreementsKey } from "../../api/queries";
 import { NEWER_ANSWER } from "../writes/conflicts";
 import { type Shape, shape } from "../writes/tab-storage";
-import { defineWriteKind, ofKind, type WriteKind, writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
+import { defineWriteKind, ofKind, type WriteKind } from "../writes/write-kind";
 
 export interface AgreePress {
   readonly agreed: boolean;

@@ -12,7 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -75,6 +75,13 @@ func meTourSteps() []TourStep {
 		}
 	}
 	thread := func(t *testing.T, tour *RouteTour) string { return tour.Comment(t, tour.Issue(t)) }
+	unreadThread := func(t *testing.T, tour *RouteTour) string {
+		issue := tour.Issue(t)
+		root := tour.Comment(t, issue)
+		apitest.OutsidePerson("bob").Must(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+			map[string]any{"body": "A toured reply.", "reply_to": root}, http.StatusCreated)
+		return root
+	}
 	ask := func(t *testing.T, tour *RouteTour) string { return tour.Ask(t, tour.Issue(t)) }
 	answer := func(t *testing.T, tour *RouteTour) string {
 		asked := apitest.CreateAnswerListAsk(t, tour.Handler, tour.Issue(t).Key, "Which way does the tour go?")
@@ -113,7 +120,7 @@ func meTourSteps() []TourStep {
 			Method: http.MethodDelete, Pattern: "/me/push-subscriptions/{id}", Status: http.StatusNoContent,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				registered := apitest.PushTestRequest(t, tour.Handler, http.MethodPost, apitest.PushSubscriptionsPath, "alice", apitest.TestServerURL, apitest.PushTestBody(apitest.PushTestEndpoint, "Phone"))
-				apitest.RequirePushAnswer(t, registered, http.StatusOK, "")
+				apitest.WantStatus(t, "push response", registered, http.StatusOK)
 				return TourRequest{Path: map[string]string{"id": apitest.PushTestEndpointID}, As: alice}
 			},
 			Missing: []TourMissing{{Param: "id", Value: strings.Repeat("A", 43), Code: apicode.PushSubscriptionNotFound}},
@@ -155,14 +162,6 @@ func meTourSteps() []TourStep {
 			},
 		},
 		{
-			Method: http.MethodPost, Pattern: "/me/capability-checks", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				return TourRequest{Body: map[string]any{
-					"command": "dispatch_issue_update", "targets": map[string]string{"issue": tour.Issue(t).Key}, "policy": map[string]any{"title": "Renamed by the tour"},
-				}, As: alice}
-			},
-		},
-		{
 			Method: http.MethodGet, Pattern: "/me/marks", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				tour.pinIssue(t)
@@ -178,7 +177,8 @@ func meTourSteps() []TourStep {
 		{
 			Method: http.MethodGet, Pattern: "/me/marks", Name: "the default state of an answer", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				return TourRequest{Query: url.Values{"kind": {"answer"}, "ids": {answer(t, tour)}}, As: alice}
+				id := answer(t, tour)
+				return TourRequest{Query: url.Values{"kind": {"answer"}, "ids": {id}}, As: alice, AnswerID: id}
 			},
 		},
 		{
@@ -203,33 +203,38 @@ func meTourSteps() []TourStep {
 		{
 			Method: http.MethodPatch, Pattern: "/me/marks", Name: "the agreement with an answer", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				return TourRequest{Body: map[string]any{"items": []map[string]any{{"kind": "answer", "id": answer(t, tour), "agreed": true}}}, As: alice}
+				id := answer(t, tour)
+				return TourRequest{Body: map[string]any{"items": []map[string]any{{"kind": "answer", "id": id, "agreed": true}}}, As: alice, AnswerID: id}
 			},
 		},
 		{
 			Method: http.MethodPatch, Pattern: "/me/marks", Name: "one type of thread read", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				thread(t, tour)
+				unreadThread(t, tour)
 				return TourRequest{Query: url.Values{"type": {"comment"}}, Body: map[string]any{"set": map[string]any{"read_through": now()}}, As: alice}
 			},
 		},
 		{
 			Method: http.MethodPatch, Pattern: "/me/marks", Name: "the narrowing read", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				thread(t, tour)
+				unreadThread(t, tour)
 				return TourRequest{Body: map[string]any{"filter": map[string]any{"kind": []string{"reply"}}, "set": map[string]any{"read_through": now()}}, As: alice}
 			},
 		},
 		{
 			Method: http.MethodPatch, Pattern: "/me/marks", Name: "the narrowing dismissed", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				thread(t, tour)
+				unreadThread(t, tour)
 				return TourRequest{Body: map[string]any{"set": map[string]any{"dismissed_through": now()}}, As: alice}
 			},
 		},
 		{
 			Method: http.MethodPatch, Pattern: "/me/marks", Name: "the narrowing put back", Status: http.StatusOK,
-			Setup: func(*testing.T, *RouteTour) TourRequest {
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				root := unreadThread(t, tour)
+				dismissed := apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v2/me/marks/thread/"+root,
+					map[string]any{"dismissed": true, "version": tour.ThreadVersion(t, root)}, "alice")
+				apitest.WantStatus(t, "dismiss the thread", dismissed, http.StatusOK)
 				return TourRequest{Body: map[string]any{"filter": map[string]any{}, "set": map[string]any{"dismissed": false}}, As: alice}
 			},
 		},
@@ -361,7 +366,7 @@ func credentialTourSteps() []TourStep {
 			Method: http.MethodGet, Pattern: "/machine-logins", Status: http.StatusOK,
 			Setup: func(_ *testing.T, tour *RouteTour) TourRequest {
 				tour.Secrets.Answer(http.MethodGet, "/v1/launcher-credentials", http.StatusOK,
-					wire.LauncherCredentialsResponse{Credentials: apitest.TourMachineLogins("alice")})
+					cipherwire.LauncherCredentialsResponse{Credentials: apitest.TourMachineLogins("alice")})
 				return TourRequest{As: alice}
 			},
 		},

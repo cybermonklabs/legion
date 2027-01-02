@@ -107,6 +107,11 @@ func (s *Server) markTargetsNamed(r *http.Request, kind string, named []string) 
 		}
 	}
 	for _, id := range named {
+		if kind == "agent" {
+			if _, err := model.ParseRoute("session:" + id); err != nil {
+				continue
+			}
+		}
 		target := markTargetID(kind, id)
 		if event, isEvent := answerEventID(id); isEvent {
 			if answer, found := answers[event]; found {
@@ -123,7 +128,7 @@ func (s *Server) markTargetsNamed(r *http.Request, kind string, named []string) 
 }
 
 func (s *Server) marksOfTargets(ctx context.Context, actor model.Actor, kind string, targets namedMarkTargets, has []string) ([]MarkV2, error) {
-	marks, _, err := s.MarksPage(ctx, actor, kind, targets.ids, has, len(targets.ids), 0)
+	marks, _, err := s.marksPage(ctx, actor, kind, targets.ids, has, len(targets.ids), 0)
 	if err != nil {
 		return nil, err
 	}

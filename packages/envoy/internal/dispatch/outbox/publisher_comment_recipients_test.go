@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -404,6 +405,9 @@ func breakDocumentCredits(t *testing.T, database *store.Store, artifactID string
 		`drop trigger if exists artifact_versions_authors_shape on artifact_versions`); err != nil {
 		t.Fatalf("drop the shape guard of artifact_versions.authors: %v", err)
 	}
+	if _, err := database.Pool.Exec(context.Background(), `drop index if exists `+recipients.SessionListsIndex); err != nil {
+		t.Fatalf("drop the index of session lists, whose read takes any JSON: %v", err)
+	}
 	if _, err := database.Pool.Exec(context.Background(),
 		`update artifact_versions set authors = '"not a list"'::jsonb where artifact_id = $1`, artifactID); err != nil {
 		t.Fatalf("break the credits of document %s: %v", artifactID, err)
@@ -421,7 +425,7 @@ func readEventRow(t *testing.T, database *store.Store, eventID int64) eventRow {
 	t.Helper()
 	var row eventRow
 	if err := database.Pool.QueryRow(context.Background(), `
-		select published_destinations, attempt_count, next_attempt_at, published_at from events where id = $1
+		select published_destinations, attempt_count, next_attempt_at, published_at from event_delivery where id = $1
 	`, eventID).Scan(&row.destinations, &row.attempts, &row.nextAttempt, &row.publishedAt); err != nil {
 		t.Fatalf("read event %d: %v", eventID, err)
 	}
@@ -441,10 +445,8 @@ func TestAFailedRecipientQueryBacksOffOnlyTheEventsThatNeededItAfterTheirOwnerTo
 	sami := model.Actor{Kind: "user", ID: "sami"}
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	writer := model.Actor{Kind: "session", ID: "session-writer"}
-	commentTopic := "notifications.dispatch.issue.T-1.comment.created"
-	messageTopic := "notifications.dispatch.issue.T-1.message.created"
-	projectCommentTopic := contracts.DispatchIssueSubject("TT", "T-1", "comment.created")
-	projectMessageTopic := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
+	commentTopic := "notifications.dispatch.issue.TT.T-1.comment.created"
+	messageTopic := "notifications.dispatch.issue.TT.T-1.message.created"
 	for _, tc := range []struct {
 		name         string
 		route        *string
@@ -459,8 +461,8 @@ func TestAFailedRecipientQueryBacksOffOnlyTheEventsThatNeededItAfterTheirOwnerTo
 				comment := seedThreadComment(t, database, "T-1", "", sami, nil)
 				return appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: comment}), spec
 			},
-			wantComment:  []string{commentTopic, projectCommentTopic},
-			wantMessages: []string{messageTopic, projectMessageTopic},
+			wantComment:  []string{commentTopic},
+			wantMessages: []string{messageTopic},
 		},
 		{
 			name:  "a reply's thread sessions, on a routed claimed issue",
@@ -472,8 +474,8 @@ func TestAFailedRecipientQueryBacksOffOnlyTheEventsThatNeededItAfterTheirOwnerTo
 				reply := seedThreadComment(t, database, "T-1", "", sami, &root)
 				return appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: reply, ReplyTo: &root}), spec
 			},
-			wantComment:  []string{commentTopic, projectCommentTopic, roleTopic, contracts.LegacyAgentSubject("session-claimant")},
-			wantMessages: []string{messageTopic, projectMessageTopic, roleTopic, contracts.LegacyAgentSubject("session-claimant")},
+			wantComment:  []string{commentTopic, roleTopic, contracts.LegacyAgentSubject("session-claimant")},
+			wantMessages: []string{messageTopic, roleTopic, contracts.LegacyAgentSubject("session-claimant")},
 		},
 		{
 			name: "a reply's thread sessions, on an issue nobody routes or claims, after its spec's writers",
@@ -484,8 +486,8 @@ func TestAFailedRecipientQueryBacksOffOnlyTheEventsThatNeededItAfterTheirOwnerTo
 				reply := seedThreadComment(t, database, "T-1", "", sami, &root)
 				return appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: reply, ReplyTo: &root}), notes
 			},
-			wantComment:  []string{commentTopic, projectCommentTopic, contracts.LegacyAgentSubject("session-primary")},
-			wantMessages: []string{messageTopic, projectMessageTopic},
+			wantComment:  []string{commentTopic, contracts.LegacyAgentSubject("session-primary")},
+			wantMessages: []string{messageTopic},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -537,7 +539,7 @@ func TestAReplyToAnIDThatIsNoUUIDReachesNoThreadSessionAndPublishes(t *testing.T
 		t.Fatalf("scan batch: %v", err)
 	}
 	got := readEventRow(t, database, replied.ID)
-	want := []string{"notifications.dispatch.issue.T-1.comment.created", "notifications.dispatch.issue.TT.T-1.comment.created", roleTopic, contracts.LegacyAgentSubject(claimant.ID)}
+	want := []string{"notifications.dispatch.issue.TT.T-1.comment.created", roleTopic, contracts.LegacyAgentSubject(claimant.ID)}
 	if got.publishedAt == nil || got.attempts != 0 || got.nextAttempt != nil || !slices.Equal(got.destinations, want) {
 		t.Fatalf("the reply to a non-uuid id has published_at %v, attempt_count %d, next_attempt_at %v and published_destinations %v, want it published to %v with no attempt counted",
 			got.publishedAt, got.attempts, got.nextAttempt, got.destinations, want)
@@ -562,7 +564,7 @@ func makeDue(t *testing.T, database *store.Store, events ...model.Event) {
 		ids = append(ids, event.ID)
 	}
 	if _, err := database.Pool.Exec(context.Background(),
-		`update events set next_attempt_at = now() where id = any($1) and next_attempt_at is not null`, ids); err != nil {
+		`update event_delivery_state set next_attempt_at = now() where id = any($1) and next_attempt_at is not null`, ids); err != nil {
 		t.Fatalf("make events %v due: %v", ids, err)
 	}
 }
@@ -720,11 +722,11 @@ func TestABrokenCreditListBacksOffItsEventAndHoldsOnlyItsOwnersLaterSessionCopie
 		t.Fatalf("the comment on the broken document has published_at %v, attempt_count %d and next_attempt_at %v, want it backed off",
 			failed.publishedAt, failed.attempts, failed.nextAttempt)
 	}
-	if want := []string{"notifications.dispatch.issue.T-1.comment.created", "notifications.dispatch.issue.TT.T-1.comment.created", contracts.LegacyAgentSubject(claimant.ID)}; !slices.Equal(failed.destinations, want) {
+	if want := []string{"notifications.dispatch.issue.TT.T-1.comment.created", contracts.LegacyAgentSubject(claimant.ID)}; !slices.Equal(failed.destinations, want) {
 		t.Fatalf("the comment on the broken document recorded published_destinations %v, want %v", failed.destinations, want)
 	}
 	held := readEventRow(t, database, resolved.ID)
-	if want := []string{"notifications.dispatch.issue.T-1.comment.resolved", "notifications.dispatch.issue.TT.T-1.comment.resolved", contracts.LegacyAgentSubject(claimant.ID)}; !slices.Equal(held.destinations, want) {
+	if want := []string{"notifications.dispatch.issue.TT.T-1.comment.resolved", contracts.LegacyAgentSubject(claimant.ID)}; !slices.Equal(held.destinations, want) {
 		t.Fatalf("the issue's later event recorded published_destinations %v, want %v: its owner topic and the claimant the failed event listed", held.destinations, want)
 	}
 	if held.publishedAt != nil || held.attempts != 0 || held.nextAttempt == nil || held.nextAttempt.After(*failed.nextAttempt) {
@@ -744,7 +746,7 @@ func TestABrokenCreditListBacksOffItsEventAndHoldsOnlyItsOwnersLaterSessionCopie
 		}
 	}
 	row := readEventRow(t, database, anchored.ID)
-	if want := []string{"notifications.dispatch.issue.T-2.comment.created", "notifications.dispatch.issue.TT.T-2.comment.created", contracts.LegacyAgentSubject(credited.ID)}; row.publishedAt == nil || row.attempts != 0 || !slices.Equal(row.destinations, want) {
+	if want := []string{"notifications.dispatch.issue.TT.T-2.comment.created", contracts.LegacyAgentSubject(credited.ID)}; row.publishedAt == nil || row.attempts != 0 || !slices.Equal(row.destinations, want) {
 		t.Fatalf("the other issue's comment on a healthy document has published_at %v, attempt_count %d and published_destinations %v, want it published to %v",
 			row.publishedAt, row.attempts, row.destinations, want)
 	}
@@ -776,7 +778,7 @@ func TestABrokenRowOfAnEventThatIsNotDueFailsNoOtherOwnersRecipientRead(t *testi
 		t.Fatalf("the reply on the broken thread has attempt_count %d after its batch, want 1", row.attempts)
 	}
 	if _, err := database.Pool.Exec(context.Background(),
-		`update events set next_attempt_at = now() + interval '1 hour' where id = $1`, broken.ID); err != nil {
+		`update event_delivery_state set next_attempt_at = now() + interval '1 hour' where id = $1`, broken.ID); err != nil {
 		t.Fatalf("move the broken reply's back-off out: %v", err)
 	}
 	message := appendIssueMessage(t, database, broker)
@@ -805,7 +807,7 @@ func TestABrokenRowOfAnEventThatIsNotDueFailsNoOtherOwnersRecipientRead(t *testi
 func waitOut(t *testing.T, database *store.Store, event model.Event, reached ...string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
-		update events set next_attempt_at = now() + interval '1 hour', attempt_count = 1, published_destinations = $2
+		update event_delivery_state set next_attempt_at = now() + interval '1 hour', attempt_count = 1, published_destinations = $2
 		where id = $1
 	`, event.ID, reached); err != nil {
 		t.Fatalf("back event %d off: %v", event.ID, err)
@@ -819,7 +821,7 @@ func TestAnEventBehindAnotherThatIsNotDueIsHeldOnlyOnTheKeysTheOtherCouldStillOw
 	unreached := model.Actor{Kind: "session", ID: "session-unreached"}
 	stalled := model.Actor{Kind: "session", ID: "session-stalled"}
 	twinOfRefused := model.Actor{Kind: "session", ID: "victim"}
-	topic := "notifications.dispatch.issue.T-1.comment.created"
+	topic := "notifications.dispatch.issue.TT.T-1.comment.created"
 	reply := func(t *testing.T, database *store.Store, broker *events.Broker, on string, author model.Actor, members ...model.Actor) model.Event {
 		t.Helper()
 		root := seedThreadComment(t, database, "T-1", on, author, nil)
@@ -842,21 +844,21 @@ func TestAnEventBehindAnotherThatIsNotDueIsHeldOnlyOnTheKeysTheOtherCouldStillOw
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) (model.Event, model.Event) {
 				spec := seedDocument(t, database, new("T-1"), "spec", reached, []model.Actor{reached})
 				earlier := reply(t, database, broker, spec, reached)
-				waitOut(t, database, earlier, topic, "notifications.dispatch.issue.TT.T-1.comment.created", contracts.LegacyAgentSubject(reached.ID))
+				waitOut(t, database, earlier, topic, contracts.LegacyAgentSubject(reached.ID))
 				later := reply(t, database, broker, "", reached, unreached)
 				breakDocumentCredits(t, database, spec)
 				return earlier, later
 			},
-			want: []string{topic, "notifications.dispatch.issue.TT.T-1.comment.created", contracts.LegacyAgentSubject(reached.ID)},
+			want: []string{topic, contracts.LegacyAgentSubject(reached.ID)},
 		},
 		{
 			name: "the earlier event's recipient read fails after it refused a session address the stack refuses",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) (model.Event, model.Event) {
 				spec := seedDocument(t, database, new("T-1"), "spec", reached, []model.Actor{reached})
 				earlier := reply(t, database, broker, spec, reached)
-				waitOut(t, database, earlier, topic, "notifications.dispatch.issue.TT.T-1.comment.created", contracts.LegacyAgentSubject(reached.ID))
+				waitOut(t, database, earlier, topic, contracts.LegacyAgentSubject(reached.ID))
 				if _, err := database.Pool.Exec(context.Background(), `
-					update events set refused_destinations = jsonb_build_object($2::text, $3::text) where id = $1
+					update event_delivery_state set refused_destinations = jsonb_build_object($2::text, $3::text) where id = $1
 				`, earlier.ID, contracts.LegacyAgentSubject("TT."+twinOfRefused.ID), invalidDirectSubject); err != nil {
 					t.Fatalf("record the earlier event's refusal: %v", err)
 				}
@@ -864,26 +866,26 @@ func TestAnEventBehindAnotherThatIsNotDueIsHeldOnlyOnTheKeysTheOtherCouldStillOw
 				breakDocumentCredits(t, database, spec)
 				return earlier, later
 			},
-			want: []string{topic, "notifications.dispatch.issue.TT.T-1.comment.created", contracts.LegacyAgentSubject(reached.ID)},
+			want: []string{topic, contracts.LegacyAgentSubject(reached.ID)},
 		},
 		{
 			name: "the earlier event's reads answer and its send to one session failed",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) (model.Event, model.Event) {
 				earlier := reply(t, database, broker, "", reached, stalled)
-				waitOut(t, database, earlier, topic, "notifications.dispatch.issue.TT.T-1.comment.created", contracts.LegacyAgentSubject(reached.ID))
+				waitOut(t, database, earlier, topic, contracts.LegacyAgentSubject(reached.ID))
 				return earlier, reply(t, database, broker, "", reached, unreached, stalled)
 			},
-			want: []string{topic, "notifications.dispatch.issue.TT.T-1.comment.created", contracts.LegacyAgentSubject(reached.ID), contracts.LegacyAgentSubject(unreached.ID)},
+			want: []string{topic, contracts.LegacyAgentSubject(reached.ID), contracts.LegacyAgentSubject(unreached.ID)},
 		},
 		{
 			name:  "the earlier event's reads answer and its role route is pending",
 			route: new("role:reviewer"),
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) (model.Event, model.Event) {
 				earlier := reply(t, database, broker, "", reached)
-				waitOut(t, database, earlier, topic, "notifications.dispatch.issue.TT.T-1.comment.created", contracts.LegacyAgentSubject(reached.ID))
+				waitOut(t, database, earlier, topic, contracts.LegacyAgentSubject(reached.ID))
 				return earlier, reply(t, database, broker, "", reached, unreached)
 			},
-			want: []string{topic, "notifications.dispatch.issue.TT.T-1.comment.created", contracts.LegacyAgentSubject(reached.ID), contracts.LegacyAgentSubject(unreached.ID)},
+			want: []string{topic, contracts.LegacyAgentSubject(reached.ID), contracts.LegacyAgentSubject(unreached.ID)},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -905,9 +907,8 @@ func TestAnEventBehindAnotherThatIsNotDueIsHeldOnlyOnTheKeysTheOtherCouldStillOw
 					sent = append(sent, item.Topic)
 				}
 			}
-			wantSent := append(slices.Delete(slices.Clone(tc.want), 1, 2), tc.want[1])
-			if !slices.Equal(sent, wantSent) {
-				t.Fatalf("the later event was sent to %v, want %v", sent, wantSent)
+			if !slices.Equal(sent, tc.want) {
+				t.Fatalf("the later event was sent to %v, want %v", sent, tc.want)
 			}
 			got := readEventRow(t, database, later.ID)
 			if !slices.Equal(got.destinations, tc.want) {
@@ -935,7 +936,7 @@ func TestAnEarlierEventsReachedRoleRouteDoesNotNameTheRolesCurrentHolder(t *test
 	root := seedThreadComment(t, database, "T-1", spec, sami, nil)
 	reply := seedThreadComment(t, database, "T-1", "", sami, &root)
 	earlier := appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: reply, ReplyTo: &root})
-	waitOut(t, database, earlier, "notifications.dispatch.issue.T-1.comment.created", "notifications.dispatch.issue.TT.T-1.comment.created", roleTopic)
+	waitOut(t, database, earlier, "notifications.dispatch.issue.TT.T-1.comment.created", roleTopic)
 	later := appendIssueMessage(t, database, broker)
 	unmark(t, database, earlier.ID)
 	unmark(t, database, later.ID)
@@ -947,7 +948,7 @@ func TestAnEarlierEventsReachedRoleRouteDoesNotNameTheRolesCurrentHolder(t *test
 	if _, err := scanBatch(context.Background(), deps, unfenced{}, holding(t, deps).instance); err != nil {
 		t.Fatalf("scan batch: %v", err)
 	}
-	want := []string{"notifications.dispatch.issue.T-1.message.created", "notifications.dispatch.issue.TT.T-1.message.created"}
+	want := []string{"notifications.dispatch.issue.TT.T-1.message.created"}
 	var sent []string
 	for _, item := range publisher.all() {
 		if item.SourceEventID == fmt.Sprint(later.ID) {
@@ -1023,8 +1024,8 @@ func TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed(t *testing.T) 
 		replied := appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: reply, ReplyTo: &root})
 		unmark(t, database, replied.ID)
 		if _, err := database.Pool.Exec(context.Background(),
-			`update events set published_destinations = array['notifications.dispatch.issue.T-1.comment.created', 'notifications.dispatch.issue.TT.T-1.comment.created'] where id = $1`, replied.ID); err != nil {
-			t.Fatalf("record both of the reply's owner subjects reached: %v", err)
+			`update event_delivery_state set published_destinations = array['notifications.dispatch.issue.TT.T-1.comment.created'] where id = $1`, replied.ID); err != nil {
+			t.Fatalf("record the reply's owner subject reached: %v", err)
 		}
 
 		deps := Deps{Store: database, Publisher: &recordingPublisher{}}
@@ -1048,18 +1049,19 @@ func TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed(t *testing.T) 
 		spec := seedSpec(t, database, "T-1", writer, []model.Actor{writer})
 		comment := seedThreadComment(t, database, "T-1", "", sami, nil)
 		commented := appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: comment})
-		message := appendIssueMessage(t, database, broker)
-		unmark(t, database, commented.ID)
-		unmark(t, database, message.ID)
+		released := []model.Event{commented, appendIssueMessage(t, database, broker), appendIssueMessage(t, database, broker)}
+		for _, event := range released {
+			unmark(t, database, event.ID)
+		}
 		breakDocumentCredits(t, database, spec)
 
 		publisher := &heldPublisher{}
 		stop := scanOn(t, database, outboxOn(database, publisher, broker))
 		publisher.waitFor(t, "the comment sent in the topic family's batch", func() bool {
 			batches := publisher.batched()
-			return len(batches) == 1 && slices.Contains(batches[0], "notifications.dispatch.issue.T-1.comment.created")
+			return len(batches) == 1 && slices.Contains(batches[0], "notifications.dispatch.issue.TT.T-1.comment.created")
 		})
 		stop()
-		assertReleased(t, database, commented, message)
+		assertReleased(t, database, released...)
 	})
 }

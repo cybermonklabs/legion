@@ -244,3 +244,33 @@ func TestTheMarksListGivesEachOf201PinsAndReadMarksOnce(t *testing.T) {
 		t.Errorf("a page of %d marks answers %d %s, want 400: %d is the largest", limit+1, over.Code, over.Body.String(), limit)
 	}
 }
+
+// TestTheMarksListLeavesOutAnIDOfTheWrongForm names, of each kind, an id that is empty and ids in no form of the kind, alone and
+// before the id of something that the reader reads.
+func TestTheMarksListLeavesOutAnIDOfTheWrongForm(t *testing.T) {
+	t.Parallel()
+	rig := newSeenRig(t)
+	issue := rig.issue(t, countsPublicProject)
+	answer := rig.answerIn(t, countsPublicProject)
+	for kind, ids := range map[string]struct {
+		good  string
+		wrong []string
+	}{
+		"issue":    {issue, []string{"", "no issue", issue + "/1"}},
+		"agent":    {"s-nobody-knows", []string{"", "bad/id", "bad id", "session:s1", "s1\n"}},
+		"artifact": {rig.document(t, countsPublicProject), []string{"", "no-id"}},
+		"thread":   {rig.comments(t, "/api/v1/issues/"+issue+"/comments", "lamp", map[string]any{}), []string{"", "no-id"}},
+		"message":  {rig.direct(t, countsPublicProject), []string{"", "no-id"}},
+		"ask":      {apitest.CreateAnswerListAsk(t, rig.handler, issue, "Who lights it?").ID, []string{"", "no-id"}},
+		"answer":   {answer, []string{"", "no-number", "0" + answer, "-" + answer, "0"}},
+	} {
+		for _, wrong := range ids.wrong {
+			if page, body := rig.marksList(t, url.Values{"kind": {kind}, "ids": {wrong}}); len(page.Items) != 0 || page.Total != 0 {
+				t.Errorf("the %s marks of the id %q are %s, want none", kind, wrong, body)
+			}
+			if page, body := rig.marksList(t, url.Values{"kind": {kind}, "ids": {wrong + "," + ids.good}}); !slices.Equal(markIDs(t, page.Items), []string{ids.good}) || page.Total != 1 {
+				t.Errorf("the %s marks of the ids %q and %s are %s, want the one of %s", kind, wrong, ids.good, body, ids.good)
+			}
+		}
+	}
+}

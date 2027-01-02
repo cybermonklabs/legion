@@ -1,4 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { ArchitectureSource, Issue, IssueComponents, IssueDetails } from "@legion/contracts";
 import type { MarkUpdatesV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   hashKey,
@@ -11,24 +12,16 @@ import { act, type RenderResult, renderHook, waitFor, within } from "@testing-li
 import userEvent from "@testing-library/user-event";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { realClock, settle } from "../../__tests__/fake-clock";
+import { lateEndings } from "../../__tests__/late-endings";
 import { pickNamed } from "../../__tests__/list-picks";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { answerArtifactReviews, answerIssuePatches } from "../../__tests__/send-answers";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { landIssueWrite } from "../../api/issue-cache";
 import { userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  ArchitectureSource,
-  Issue,
-  IssueComponents,
-  IssueDetails,
-  UserIssueState,
-  UserState,
-} from "../../api/types";
+import type { UserIssueState, UserState } from "../../api/types";
 import { withoutEllipsis } from "../../components/tooltips";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl, assigneeControlName } from "../issue/AssigneeControl";
@@ -41,7 +34,7 @@ import { issue as marginIssue } from "../margin/margin-fixture";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { narrowIssue } from "./issue-fixtures";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import {
@@ -101,7 +94,7 @@ test("a status picked behind a title write is the status both callers read, and 
   try {
     await submitTitle();
 
-    act(() => hook.result.current.first.pickStatus("in_progress"));
+    act(() => hook.result.current.first.requestStatus("in_progress"));
     const { first, second } = hook.result.current;
     expect(first.pendingStatus).toBe("in_progress");
     expect(second.pendingStatus).toBe("in_progress");
@@ -128,7 +121,7 @@ test("a status picked behind a refused title write leaves the refusal shown and 
 
   try {
     await submitTitle();
-    act(() => hook.result.current.first.pickStatus("in_progress"));
+    act(() => hook.result.current.first.requestStatus("in_progress"));
     await act(settle);
     expect(statusWrites()).toBe(0);
 
@@ -152,7 +145,7 @@ test("a status pick is kept in the write store when the page that made it goes",
 
   try {
     await submitTitle();
-    act(() => hook.result.current.first.pickStatus("in_progress"));
+    act(() => hook.result.current.first.requestStatus("in_progress"));
     await act(settle);
     expect(
       writesOf(client)
@@ -174,36 +167,40 @@ test("a status pick is kept in the write store when the page that made it goes",
   }
 });
 
-test("a parent save the reader stopped says it may have been saved, not that it failed", async () => {
-  const client = new QueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  });
-  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  const wrapper = ({ children }: { children: ReactNode }) =>
-    createElement(QueryClientProvider, { client }, children);
-  const patchIssue = answerIssuePatches().mockRejectedValue(
-    new NetworkError(`/api/v1/issues/${issue.key}`, new TypeError("Failed to fetch"))
-  );
-  jest.useFakeTimers();
-  const hook = renderHook(() => useIssueHeaderWrites(issue, state), { wrapper });
-  try {
-    act(() => {
-      hook.result.current.drafts.writeParent("CORE-9");
-      hook.result.current.drafts.requestParentSubmit();
+test.each(lateEndings)(
+  "a parent save %s says it may have been saved, not that it failed",
+  async (_ending, { end, stopped }) => {
+    const client = new QueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     });
-    await stopTheLateWrite(client);
-    expect(hook.result.current.parentSaveFailed).toBe(true);
-    expect(hook.result.current.parentError).toBe(
-      stoppedWriteNote("the new parent", "saved", {
-        anew: "Saving it again sends it as a new write.",
-      })
+    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children);
+    const patchIssue = answerIssuePatches().mockRejectedValue(
+      new NetworkError(`/api/v1/issues/${issue.key}`, new TypeError("Failed to fetch"))
     );
-  } finally {
-    realClock();
-    hook.unmount();
-    patchIssue.mockRestore();
+    jest.useFakeTimers();
+    const hook = renderHook(() => useIssueHeaderWrites(issue, state), { wrapper });
+    try {
+      act(() => {
+        hook.result.current.drafts.writeParent("CORE-9");
+        hook.result.current.drafts.requestParentSubmit();
+      });
+      await end(client, patchIssue);
+      expect(hook.result.current.parentSaveFailed).toBe(true);
+      expect(hook.result.current.parentError).toBe(
+        stoppedWriteNote("the new parent", "saved", {
+          anew: "Saving it again sends it as a new write.",
+          stopped,
+        })
+      );
+    } finally {
+      realClock();
+      hook.unmount();
+      patchIssue.mockRestore();
+    }
   }
-});
+);
 
 test("issueUpdateLabel names each field by the page's word", () => {
   expect(issueUpdateLabel("CORE-1", { parent: "CORE-9" })).toBe("Parent of CORE-1 saved");
@@ -453,7 +450,7 @@ test("two callers of useIssueHeaderWrites read the status either one is saving",
     expect(hook.result.current.second.pendingStatus).toBeUndefined();
     expect(hook.result.current.second.statusSaving).toBe(false);
 
-    act(() => hook.result.current.first.pickStatus("in_progress"));
+    act(() => hook.result.current.first.requestStatus("in_progress"));
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
     expect(patchIssue.mock.calls[0]?.[1]).toEqual({ status: "in_progress" });
     await act(settle);

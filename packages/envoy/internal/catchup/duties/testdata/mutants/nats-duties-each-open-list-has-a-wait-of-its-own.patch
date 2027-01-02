@@ -3,13 +3,13 @@
 # must fail: TestAPassWaitsOnceForAllListsThatAreBeingWritten
 --- a/packages/envoy/internal/catchup/duties/renewal.go
 +++ b/packages/envoy/internal/catchup/duties/renewal.go
-@@ -132,6 +132,9 @@
+@@ -146,6 +146,9 @@
  			_, replaced := slices.BinarySearch(replacing, sessions[i])
- 			var took bool
- 			took, errs[i] = renewOne(ctx, c, k, seen, store, sessions[i], replaced)
+ 			var got lists.Outcome
+ 			got, errs[i] = renewOne(ctx, c, k, seen, store, sessions[i], replaced)
 +			if errors.Is(errs[i], lists.ErrBeingWritten) && c.Sleep(ctx, lists.WriterHas) == nil {
-+				took, errs[i] = renewOne(ctx, c, k, seen, store, sessions[i], replaced)
++				got, errs[i] = renewOne(ctx, c, k, seen, store, sessions[i], replaced)
 +			}
  			reached[i] = ctx.Err() == nil
- 			log.tried(took, errs[i])
+ 			log.tried(got.LogTook, errs[i])
  		})

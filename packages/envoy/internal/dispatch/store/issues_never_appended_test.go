@@ -9,11 +9,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const issuesNeverAppendedVersion = 20261224163837
-
 // TestIssuesNeverAppendedHoldEveryIssueAtLastSeqZeroThroughEachWrite holds issues_never_appended
-// to the keys of the issues whose last_seq is 0, after the migration's fill over issues at 0 and
-// above, and after each write kind: an insert at 0 and one above it, the first append of an issue
+// to the keys of the issues whose last_seq is 0, after a copy of issues at 0 and above, and
+// after each write kind: an insert at 0 and one above it, the first append of an issue
 // at 0, a later append, a write that sets last_seq back to 0, several appends in one statement, a
 // delete at 0 and above it, then, under session_replication_role = replica, an insert, a change of
 // key at 0 and above it and a write back to 0, and a truncate. An append from one value above 0 to another leaves the table's row versions as they
@@ -21,7 +19,7 @@ const issuesNeverAppendedVersion = 20261224163837
 func TestIssuesNeverAppendedHoldEveryIssueAtLastSeqZeroThroughEachWrite(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openMigratedTestStore(t, migrationBefore(t, issuesNeverAppendedVersion))
+	store := openTestStore(t)
 	exec := func(statement string, args ...any) {
 		t.Helper()
 		if _, err := store.Pool.Exec(ctx, statement, args...); err != nil {
@@ -35,9 +33,6 @@ func TestIssuesNeverAppendedHoldEveryIssueAtLastSeqZeroThroughEachWrite(t *testi
 	}
 	if _, err := store.Pool.CopyFrom(ctx, pgx.Identifier{"issues"}, []string{"key", "project_key", "number", "title", "status", "created_by", "rank", "last_seq"}, pgx.CopyFromRows(rows)); err != nil {
 		t.Fatalf("copy the issues: %v", err)
-	}
-	if err := store.migrate(ctx, migrationsThrough(t, issuesNeverAppendedVersion)); err != nil {
-		t.Fatalf("apply %d: %v", issuesNeverAppendedVersion, err)
 	}
 
 	exact := func(after string, want ...string) {
@@ -56,7 +51,7 @@ func TestIssuesNeverAppendedHoldEveryIssueAtLastSeqZeroThroughEachWrite(t *testi
 			t.Fatalf("after %s, issues_never_appended holds %v, want %v", after, held, want)
 		}
 	}
-	exact("the migration's fill", "NEVR-2", "NEVR-4", "NEVR-6")
+	exact("a copy of several issues", "NEVR-2", "NEVR-4", "NEVR-6")
 
 	rowVersion := func(key string) string {
 		t.Helper()
@@ -98,25 +93,12 @@ func TestIssuesNeverAppendedHoldEveryIssueAtLastSeqZeroThroughEachWrite(t *testi
 		exact(write.name, write.want...)
 	}
 
-	tx, err := store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, statement := range []string{
-		`set local session_replication_role = replica`,
+	withoutTriggers(t, ctx, store,
 		`insert into issues (key, project_key, number, title, status, created_by, rank)
 			values ('MOVE-3', 'MOVE', 3, 'Replica write', 'todo', '{"kind":"user","id":"alice"}', '0000009')`,
 		`update issues set key = 'MOVE-1', project_key = 'MOVE', number = 1 where key = 'NEVR-4'`,
 		`update issues set key = 'MOVE-2', project_key = 'MOVE', number = 2 where key = 'NEVR-3'`,
-		`update issues set last_seq = 0 where key = 'NEVR-1'`,
-	} {
-		if _, err := tx.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
+		`update issues set last_seq = 0 where key = 'NEVR-1'`)
 	exact("an insert at 0, a change of key at 0 and above it and a write back to 0 under session_replication_role = replica, which no foreign key checks", "MOVE-1", "MOVE-3", "NEVR-1")
 
 	exec(`truncate table issues cascade`)

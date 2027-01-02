@@ -10,10 +10,9 @@ const MaxDepth = 32
 var maxDepthSQL = strconv.Itoa(MaxDepth)
 
 const (
-	// HowExplicit is a session whose recorded follow of the thread names it
-	// (comment_thread_follows.follows, the PUT of /api/v1/comments/{id}/followers/{session_id}),
-	// whether or not it also wrote there, the thread's document credits it or the issue's spec
-	// credits it.
+	// HowExplicit is a session that follows the thread by its own link (ThreadFollows, the PUT of
+	// /api/v1/comments/{id}/followers/{session_id}), whether or not it also wrote there, the
+	// thread's document credits it or the issue's spec credits it.
 	HowExplicit = "explicit"
 	// HowWriter is a session that wrote a comment in the thread and recorded no follow of it.
 	HowWriter = "writer"
@@ -26,30 +25,111 @@ const (
 	HowSpec = "spec"
 )
 
+// SessionListsIndex is the index by which DocumentCreditsSQL visits each list of sessions that a
+// document's versions name once (migration 20270101173000). A table over the store's bound gets it
+// from a background job after the release serves, and without it each step of the walk reads every
+// version left, so the walk runs only once the catalog reads the index valid. Its first key is
+// uuid_send(artifact_id) and the walk names a document by that alone, since no other index has it:
+// named by artifact_id, the walk could take the index by document and number instead, and did where
+// most documents have one version. A role that the row policies hold reads every version too: under a
+// policy Postgres takes only leakproof functions as an index condition, and uuid_send is not one, so
+// each step of the walk would read the whole table.
+const SessionListsIndex = "artifact_versions_session_lists"
+
+const (
+	versionSessions     = `jsonb_path_query_array(v.authors, '$[*] ? (@.kind == "session").id')`
+	versionSessionsHash = `md5((` + versionSessions + `)::text)::uuid`
+	nextSessionList     = `select ` + versionSessionsHash + ` as hash, v.number, ` + versionSessions + ` as sessions
+			from artifact_versions v
+			where uuid_send(v.artifact_id) = `
+	firstByHash = `
+			order by ` + versionSessionsHash + `, v.number
+			limit 1`
+)
+
 // DocumentCreditsSQL is the body of a CTE that lists, for each row of a relation
-// documents(key, artifact_id) in scope, every actor that document credits: the one that created it
+// documents(key, artifact_id) in scope, every session that document credits: the one that created it
 // (artifacts.created_by) and every one a version lists (artifact_versions.authors). Each row has
-// the key, the author's actor JSON and a rank: the creator first, then the versions in number
-// order, and each version's authors in its list's order. An artifact that is not a document
-// credits no one. A version's authors are a JSON array, or JSON null where a writer encoded a nil
-// list, which every Go reader of the column decodes as no authors; the CTE reads null the same way
-// rather than failing on jsonb_array_elements' refusal of a scalar.
+// the key, the session's id and a rank: the creator first, then the versions in number order, and
+// each version's sessions in its list's order. An artifact that is not a document credits no one.
+// A person has no Envoy topic, so people are left out, and so is a session credit with no id.
+//
+// Thousands of versions can name the same few sessions, so lists visits each different list once,
+// at the first version that has it, by SessionListsIndex. Until that index stands, and under the row
+// policies, the last arm reads every version. A version's authors are a JSON array, or JSON null where a writer encoded a
+// nil list, which every Go reader of the column decodes as no authors; that arm reads null the same
+// way rather than failing on jsonb_array_elements' refusal of a scalar.
 const DocumentCreditsSQL = `
-	select d.key, a.created_by as author, array[1, 0, 0]::bigint[] as rank
+	with recursive index_stands as (
+		select exists (
+			select from pg_catalog.pg_index
+			where indexrelid = to_regclass('public.` + SessionListsIndex + `') and indisvalid
+		) and not pg_catalog.row_security_active('public.artifact_versions') as valid
+	),
+	lists as (
+		select d.key, a.id as artifact_id, list.hash, list.number, list.sessions
+		from documents d
+		join artifacts a on a.id = d.artifact_id and a.kind = 'doc'
+		cross join lateral (
+			` + nextSessionList + `uuid_send(a.id)` + firstByHash + `
+		) list
+		where (select valid from index_stands)
+		union all
+		select l.key, l.artifact_id, list.hash, list.number, list.sessions
+		from lists l
+		cross join lateral (
+			` + nextSessionList + `uuid_send(l.artifact_id) and ` + versionSessionsHash + ` > l.hash` + firstByHash + `
+		) list
+	)
+	select d.key, a.created_by->>'id' as session_id, array[1, 0, 0]::bigint[] as rank
 	from documents d
 	join artifacts a on a.id = d.artifact_id and a.kind = 'doc'
+	where a.created_by->>'kind' = 'session' and a.created_by->>'id' <> ''
 	union all
-	select d.key, credit.author, array[1, v.number, credit.position]::bigint[]
+	select l.key, credit.session_id, array[1, l.number, credit.position]::bigint[]
+	from lists l
+	cross join lateral jsonb_array_elements_text(l.sessions) with ordinality as credit(session_id, position)
+	where credit.session_id <> ''
+	union all
+	select d.key, credit.author->>'id', array[1, v.number, credit.position]::bigint[]
 	from documents d
 	join artifacts a on a.id = d.artifact_id and a.kind = 'doc'
 	join artifact_versions v on v.artifact_id = a.id
 	cross join lateral jsonb_array_elements(nullif(v.authors, 'null'::jsonb))
 		with ordinality as credit(author, position)
+	where not (select valid from index_stands)
+		and credit.author->>'kind' = 'session' and credit.author->>'id' <> ''
 `
 
-// SessionCreditSQL keeps the credits that name a session by its id. A person has no Envoy topic,
-// so people are left out, and so is a session credit with no id, which has no topic either.
-const SessionCreditSQL = `author->>'kind' = 'session' and coalesce(author->>'id', '') <> ''`
+// ThreadFollows reads the sessions that follow the thread of the root comment root (a text
+// expression of its id) or left it: each row is a session's id (session_id), whether it follows
+// (follows) and since when (since). That is the session's newest followed_by link from the
+// comment, and a leave is such a link taken back, which a read of the links that stand
+// (graphstore.CurrentOut) leaves out. A session that only wrote in the thread has no link.
+// Without the offset, the planner can use a caller's condition on the session and read every link
+// to that session instead of the few links from the comment.
+func ThreadFollows(root string) string {
+	return `select distinct on (link.to_id) link.to_id as session_id, link.asserted as follows, link.at as since
+		from graph_tuples link
+		where link.from_kind = 'comment' and link.from_id = ` + root + `
+		  and link.kind = 'followed_by' and link.to_kind = 'session'
+		order by link.to_id, link.seq desc offset 0`
+}
+
+// threadUp is the CTE up: each comment of comments (a uuid[] expression), as key, with itself and
+// the comments above it in its thread, to MaxDepth.
+func threadUp(comments string) string {
+	return `up as (
+		select c.id as key, c.id, c.reply_to, c.anchor, c.artifact_id, 0 as depth
+		from comments c
+		where c.id = any(` + comments + `)
+		union
+		select u.key, c.id, c.reply_to, c.anchor, c.artifact_id, u.depth + 1
+		from up u
+		join comments c on c.id = u.reply_to
+		where u.depth < ` + maxDepthSQL + `
+	)`
+}
 
 // Recipients reads the sessions a person's reply under each comment of comments (a uuid[]
 // expression) reaches by the comment's thread, to MaxDepth. Each row is the comment's id,
@@ -71,21 +151,12 @@ const SessionCreditSQL = `author->>'kind' = 'session' and coalesce(author->>'id'
 // array[1, ...], and the group's min(rank) decides, so a session that is both comes out a writer.
 // A Postgres array is 1-indexed, so that first element is (min(rank))[1].
 //
-// A session that left the thread is still read here: Leaves reads who left. People are left out
-// (SessionCreditSQL), and so is a comment that has no row.
+// A session that left the thread is still read here: Leaves reads who left. People are left out,
+// and so is a comment that has no row.
 func Recipients(comments string) string {
 	return `
 	with recursive
-	up as (
-		select c.id as key, c.id, c.reply_to, c.anchor, c.artifact_id, 0 as depth
-		from comments c
-		where c.id = any(` + comments + `)
-		union
-		select u.key, c.id, c.reply_to, c.anchor, c.artifact_id, u.depth + 1
-		from up u
-		join comments c on c.id = u.reply_to
-		where u.depth < ` + maxDepthSQL + `
-	),
+	` + threadUp(comments) + `,
 	roots as (
 		select key, id, coalesce((anchor->>'artifact_id')::uuid, artifact_id) as artifact_id
 		from up
@@ -111,23 +182,24 @@ func Recipients(comments string) string {
 		` + DocumentCreditsSQL + `
 	),
 	credited as (
-		select m.key, c.author,
+		select m.key, c.author->>'id' as session_id,
 			array[0, row_number() over (partition by m.key order by c.reply_to is null desc, c.created_at, c.id), 0]::bigint[] as rank
 		from members m
 		join comments c on c.id = m.id
+		where c.author->>'kind' = 'session' and c.author->>'id' <> ''
 		union all
-		select key, author, rank from credits
+		select key, session_id, rank from credits
 	),
 	found as (
-		select key, author->>'id' as session_id, min(rank) as rank
+		select key, session_id, min(rank) as rank
 		from credited
-		where ` + SessionCreditSQL + `
-		group by key, author->>'id'
+		group by key, session_id
 	),
 	followed as (
 		select r.key, f.session_id, f.since
 		from roots r
-		join comment_thread_follows f on f.comment_id = r.id and f.follows
+		cross join lateral (` + ThreadFollows("r.id::text") + `) f
+		where f.follows
 	)
 	select coalesce(found.key, followed.key)::text,
 		coalesce(found.session_id, followed.session_id),
@@ -145,7 +217,7 @@ func Recipients(comments string) string {
 // Leaves reads, for each comment of comments (a uuid[] expression), the sessions whose leave of
 // its thread stands, to MaxDepth; each row is the comment's id and a session's id. The
 // walk up (up) finds each comment's thread root, as Recipients' does, and a leave is a session's
-// choice recorded on that root (comment_thread_follows, the DELETE of
+// link from that root (ThreadFollows, the DELETE of
 // /api/v1/comments/{id}/followers/{session_id}) that no comment of the session in the thread, read
 // down from the root to the same depth, is later than: such a comment rejoins the thread, as a
 // reply to an ask follows the ask. The walk down (below) and the read of its comments (written)
@@ -158,21 +230,12 @@ func Recipients(comments string) string {
 func Leaves(comments string) string {
 	return `
 	with recursive
-	up as (
-		select c.id as key, c.id, c.reply_to, 0 as depth
-		from comments c
-		where c.id = any(` + comments + `)
-		union
-		select u.key, c.id, c.reply_to, u.depth + 1
-		from up u
-		join comments c on c.id = u.reply_to
-		where u.depth < ` + maxDepthSQL + `
-	),
+	` + threadUp(comments) + `,
 	left_thread as (
 		select u.key, u.id as root, f.session_id, f.since
 		from up u
-		join comment_thread_follows f on f.comment_id = u.id and not f.follows
-		where u.reply_to is null
+		cross join lateral (` + ThreadFollows("u.id::text") + `) f
+		where u.reply_to is null and not f.follows
 	),
 	below as (
 		select l.root, l.root as id, 0 as depth
@@ -205,10 +268,11 @@ func Leaves(comments string) string {
 // person has no Envoy topic.
 const IssueSessionClaimantSQL = `coalesce(case when i.claimed_by ->> 'kind' = 'session' then i.claimed_by ->> 'id' end, '')`
 
-// ReachesSpecCredits reports whether a person's comment on an issue reaches the sessions the
-// issue's primary document credits (PrimaryDocumentAuthors), given the issue's route and its
-// session claimant (IssueSessionClaimantSQL): only where the issue has neither, since the holder
-// of either hears the comment in their place.
+// ReachesSpecCredits reports whether a person's comment on an issue, or a question that names
+// nobody to answer it, reaches the sessions the issue's primary document credits
+// (PrimaryDocumentAuthors), given the issue's route and its session claimant
+// (IssueSessionClaimantSQL): only where the issue has neither, since the holder of either hears it
+// in their place.
 func ReachesSpecCredits(route *string, claimant string) bool {
 	return claimant == "" && (route == nil || *route == "")
 }
@@ -216,7 +280,7 @@ func ReachesSpecCredits(route *string, claimant string) bool {
 // PrimaryDocumentAuthors reads the sessions the primary document (the spec) of each issue of
 // issues (a text[] expression of issue keys) credits (DocumentCreditsSQL). Each row is the issue's
 // key and a session's id: the document's creator first, then each version's authors, each once.
-// People, and session credits with no id, are left out (SessionCreditSQL). The documents are the
+// People, and session credits with no id, are left out. The documents are the
 // issues' primary artifacts (artifacts.is_primary, one per issue at most), so an issue with no
 // primary document has no row.
 func PrimaryDocumentAuthors(issues string) string {
@@ -227,10 +291,9 @@ func PrimaryDocumentAuthors(issues string) string {
 		where issue_key = any(` + issues + `) and is_primary
 	),
 	credited as (` + DocumentCreditsSQL + `)
-	select key, author->>'id'
+	select key, session_id
 	from credited
-	where ` + SessionCreditSQL + `
-	group by key, author->>'id'
+	group by key, session_id
 	order by key, min(rank)
 `
 }
@@ -238,7 +301,7 @@ func PrimaryDocumentAuthors(issues string) string {
 // DocumentSessionAuthors reads the sessions each document of artifacts (a uuid[] expression)
 // credits (DocumentCreditsSQL): each row is the document's id and a session's id, the creator
 // first, then each version's authors, each once. People, and session credits with no id, are left
-// out (SessionCreditSQL); an artifact that is not a document has no row.
+// out; an artifact that is not a document has no row.
 func DocumentSessionAuthors(artifacts string) string {
 	return `
 	with documents as (
@@ -246,10 +309,9 @@ func DocumentSessionAuthors(artifacts string) string {
 		from unnest(` + artifacts + `) as id
 	),
 	credited as (` + DocumentCreditsSQL + `)
-	select key::text, author->>'id'
+	select key::text, session_id
 	from credited
-	where ` + SessionCreditSQL + `
-	group by key, author->>'id'
+	group by key, session_id
 	order by key, min(rank)
 `
 }

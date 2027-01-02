@@ -27,6 +27,7 @@ go_test(
         "agentruns_test.go",
         "agents_test.go",
         "launchers_test.go",
+        "oldlauncher_test.go",
         "staterefusal_test.go",
     ],
     embed = [":launcherconn"],

@@ -55,7 +55,17 @@ stay on the page.
 
 A pin does not take a row out of its group. It orders that group's own rows: pinned first.
 
-Below the four groups, **Replied, no longer connected** holds the sessions that answered you and
+To group the list by machine instead, choose **View**, then **Machine**. Each heading is then a
+machine: its name opens that machine's page, and beside it, or below it on a phone, stand the two
+counts of the whole machine, `3 sessions · 2 in a pane`, and how many of its agents need you. A
+long name is cut with `…`; the machine's page shows it whole. Every machine is closed
+when the page loads, so the list starts short. Choose the counts to open a machine and choose
+them again to close it; its agents stand in the order of the four groups. A search or a filter
+opens each machine with a match, hides the others and says how many of its agents match, while
+the two counts stay those of the whole machine. The page's address keeps this choice, so
+`/agents?by=machine` is a link to it.
+
+Below the list, **Replied, no longer connected** holds the sessions that answered you and
 have since disconnected.
 
 ### Filters
@@ -512,6 +522,11 @@ If a different row holds focus, it keeps focus.
 - **Not run** means a stop removed a queued message before the session ran it. The message keeps
   that mark when anyone opens the conversation again. **Send again** sends its text as a new
   message in the current **Send as** mode.
+
+- While a session holds messages that it received and has not given to its agent, a line above the conversation says how many: `2 messages held: the session's record cannot be saved`.
+  The session's plugin reports the count and the reason.
+  The line goes once the session holds none.
+  It offers no retry, since the session gives the messages to its agent itself when it can save its record again.
 
 - A message that waits for a stopped session reads **Queued**: the session gets it if it runs again within 72 hours.
   The line shows only once the live session list has been read and does not hold the session, and only until 72 hours after Dispatch tried to deliver the message.

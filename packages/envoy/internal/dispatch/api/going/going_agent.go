@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 
 	"bytes"
+	"cmp"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -267,7 +268,7 @@ func (a *AgentListener) claim(ctx context.Context, request agentwire.ClaimReques
 	if request.Instance == "" {
 		return agentwire.ClaimAnswer{}, GoingAgentRefusal(apicode.AgentBadRequest, "a claim names its instance")
 	}
-	wait := time.NewTimer(goingClaimWait)
+	wait := cmp.Or(a.S.Deps.GoingClaimClock, clock.Real()).NewTimer(goingClaimWait)
 	defer wait.Stop()
 	for {
 		woken, done := a.S.GoingRunEvents.Wait("")
@@ -286,7 +287,7 @@ func (a *AgentListener) claim(ctx context.Context, request agentwire.ClaimReques
 		select {
 		case <-woken:
 			done()
-		case <-wait.C:
+		case <-wait.C():
 			done()
 			return agentwire.ClaimAnswer{}, nil
 		case <-ctx.Done():
@@ -460,7 +461,11 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 			return agentwire.StepAnswer{}, Of(a.S).GoingWorkerError(agentwire.CallStep, req.Run, err)
 		}
 		step.PrepareFrames = func(ctx context.Context, tx pgx.Tx, frames []goingrun.Frame) error {
-			return goingKeepLinkWords(ctx, tx, req.Run, caller.Actor, viewer, frames)
+			linked, err := goingKeepLinkWords(ctx, tx, req.Run, caller.Actor, viewer, frames)
+			if err != nil {
+				return err
+			}
+			return goingrun.NoteSources(ctx, tx, req.Run, req.LeaseToken, caller.Actor, viewer, linked)
 		}
 	}
 	seq, err := goingrun.Step(ctx, a.S.Deps.Store.Pool, req.Run, req.LeaseToken, step)

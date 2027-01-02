@@ -11,6 +11,7 @@ import (
 const MaxTornParts = 500
 
 // TornPart is a textblock in which words of a row stood when its record was written, and those words.
+// BlockID is "" where the textblock had no id, or none that the database can store.
 // The record of words in more than MaxTornParts blocks is one TornPart without a block and without words, which no text is.
 type TornPart struct {
 	BlockID string `json:"block_id"`
@@ -18,6 +19,7 @@ type TornPart struct {
 }
 
 type tornWords struct {
+	others   otherRows
 	recorded []TornPart
 	gone     []TornPart
 	texts    []string
@@ -47,8 +49,8 @@ func (t *tornWords) wordsIn(block string) string {
 	return unspaced(t.recorded[at].Words)
 }
 
-func (f *PlaceFinder) tornWordsOf(row PlaceRow, parts []markedPart) (*tornWords, error) {
-	torn := &tornWords{}
+func (f *PlaceFinder) tornWordsOf(row PlaceRow, parts []markedPart, others otherRows) (*tornWords, error) {
+	torn := &tornWords{others: others}
 	if row.TornParts == "" {
 		return torn, nil
 	}
@@ -79,7 +81,9 @@ func (f *PlaceFinder) tornWordsOf(row PlaceRow, parts []markedPart) (*tornWords,
 func (t *tornWords) read(parts []markedPart) {
 	t.texts, t.own = make([]string, len(parts)), make([]bool, len(parts))
 	for index, part := range parts {
-		t.texts[index] = unspaced(part.text)
+		if !t.others.hold(part) {
+			t.texts[index] = unspaced(part.text)
+		}
 	}
 }
 
@@ -112,12 +116,12 @@ func (t *tornWords) take(words, standing string) bool {
 			}
 		}
 	}
-	left, taken := words, false
-	if standing != "" {
+	left, taken, cut := words, false, standing != "" && strings.Contains(words, standing)
+	if cut {
 		left = strings.Replace(words, standing, cutOut, 1)
 	}
 	for index, text := range t.texts {
-		if text != "" && text != words && !t.own[index] && strings.Contains(left, text) && !strings.Contains(standing, text) {
+		if text != "" && text != words && !t.own[index] && strings.Contains(left, text) && (cut || !strings.Contains(standing, text)) {
 			left, taken, t.own[index] = strings.Replace(left, text, cutOut, 1), true, true
 		}
 	}

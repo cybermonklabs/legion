@@ -2,7 +2,6 @@ package legion
 
 import (
 	"context"
-
 	"errors"
 	"fmt"
 	"net/http"
@@ -16,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type projectControllerState struct {
@@ -73,7 +72,7 @@ func (s *Server) getProjectController(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	core.WriteJSON(w, http.StatusOK, state.ProjectControllerRecord)
+	routing.WriteJSON(w, http.StatusOK, state.ProjectControllerRecord)
 }
 
 func (s *Server) putProjectController(w http.ResponseWriter, r *http.Request) {
@@ -113,18 +112,15 @@ func (s *Server) putProjectController(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, stored)
+	routing.WriteJSON(w, http.StatusOK, stored)
 }
 
 func (s *Server) storeProjectController(ctx context.Context, key string, writer core.IssueWriter, session, statusSession *string, revision *int64) (legionwire.ProjectControllerRecord, error) {
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginProjectWrite(ctx, key)
 	if err != nil {
 		return legionwire.ProjectControllerRecord{}, err
 	}
 	defer tx.Rollback(ctx)
-	if err := store.LockOwner(ctx, tx, store.ProjectOwner(key)); err != nil {
-		return legionwire.ProjectControllerRecord{}, err
-	}
 	before, err := readProjectController(ctx, tx, key)
 	if err != nil {
 		return legionwire.ProjectControllerRecord{}, err

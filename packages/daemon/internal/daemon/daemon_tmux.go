@@ -209,7 +209,7 @@ func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.
 		opts.ProvisionTask = p.provisionTask
 		if tokens != nil {
 			opts.GitHubBundles, opts.GH = appauth.GitHubBundles(tokens, served, cfg.RepositoryRenames, installed, left, roleApps, log), reads.tools["gh"]
-			opts.ControllerCredential = appauth.ControllerCredential(tokens, served, cfg.RepositoryRenames, installed, left, log)
+			opts.ControllerCredential = p.launchReads.ControllerCredential(tokens, served, cfg.RepositoryRenames, installed, left, log)
 			opts.ClaimRepository = claimRepository(st.ClaimIssue, repository)
 			opts.ClaimRole = st.ClaimRole
 		}
@@ -250,6 +250,7 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 		DaemonURL:               cfg.DaemonURL,
 		EnvoyURL:                cfg.EnvoyURL,
 		NatsURLs:                cfg.NatsURLs,
+		NativeNatsURLs:          cfg.NativeNatsURLs,
 		DispatchURL:             cfg.DispatchURL,
 		DispatchTokenFile:       dispatchTokenFile,
 		DispatchTokenBroker:     cfg.DispatchTokenBroker,

@@ -209,6 +209,9 @@ func TestBlockIndexIndexesAnOwedDocument(t *testing.T) {
 	spec := createOwedDocument(t, database, service, "CORE-1", "", "spec", shipItSpec, "")
 	settle(t, database, spec)
 	written := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	if _, err := database.Pool.Exec(ctx, `update artifact_versions set created_at = $2 where artifact_id = $1`, spec, written.Add(-time.Hour)); err != nil {
+		t.Fatalf("date the version before its reference: %v", err)
+	}
 	if _, err := database.Pool.Exec(ctx, `
 		insert into refs (from_kind, from_id, to_kind, to_id, created_at, source_seq) values ('artifact', $1, 'issue', 'CORE-2', $2, 7)
 	`, spec, written); err != nil {

@@ -1,5 +1,10 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import type { AgentInterruptResponse, AgentStreamFrame } from "@legion/contracts";
+import type {
+  Agent,
+  AgentInterruptResponse,
+  AgentStreamFrame,
+  MessageRead,
+} from "@legion/contracts";
 import { Dialog, DialogPopup } from "@legion/design/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
@@ -26,7 +31,7 @@ import { answerAgentStates, answerRoute } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import { userAgentStateQuery } from "../../api/queries";
-import type { Agent, MessageRead, UserAgentStates } from "../../api/types";
+import type { UserAgentStates } from "../../api/types";
 import { AgentWorkspaceNavigation, WorkspaceLink } from "../refs/WorkspaceLink";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { focusPageMain } from "../shell/roving";
@@ -1018,7 +1023,7 @@ describe("a subagent's transcript in the workspace", () => {
     const child = await oneView();
     await userEvent.click(await within(child).findByText("The relay passes pages through."));
     let closed = false;
-    render(
+    const help = render(
       <KeymapProvider>
         <MemoryRouter>
           <ShortcutHelp
@@ -1037,6 +1042,7 @@ describe("a subagent's transcript in the workspace", () => {
     });
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(closed).toBe(true));
+    help.unmount();
     expect(childOf(PLANNER)).not.toBeNull();
   });
 

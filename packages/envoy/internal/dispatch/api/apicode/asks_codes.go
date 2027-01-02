@@ -64,11 +64,11 @@ var (
 )
 
 var (
-	RewriteNoModel = both("REWRITE_NO_MODEL", http.StatusServiceUnavailable, "This deployment sets no model group for Rewrite and Define, so it does not rewrite a question.")
+	RewriteNoModel = v2Only("REWRITE_NO_MODEL", http.StatusServiceUnavailable, "This deployment sets no model group for Rewrite and Define, so it does not rewrite a question.")
 )
 
 var (
-	RewriteInstructionsTooLong = both("REWRITE_INSTRUCTIONS_TOO_LONG", http.StatusBadRequest, "The instructions of a Rewrite hold more characters than their limit, so no rewrite starts.")
+	RewriteInstructionsTooLong = v2Only("REWRITE_INSTRUCTIONS_TOO_LONG", http.StatusBadRequest, "The instructions of a Rewrite hold more characters than their limit, so no rewrite starts.")
 )
 
 var (
@@ -80,9 +80,8 @@ var (
 )
 
 var (
-	AnswerNotFound = declare(Code{name: "ANSWER_NOT_FOUND", status: http.StatusNotFound, v1Name: "ANSWER_NOT_FOUND", v1Status: http.StatusConflict, meaning: "No answer the caller can see has the id the request names."})
+	AnswerNotFound = restatused("ANSWER_NOT_FOUND", http.StatusConflict, http.StatusNotFound, "The ask holds no answer the caller can see under the id the request names.")
 	// AnswerNotCurrent refuses a mark on an answer the ask no longer holds: a person agrees with
 	// the answer that stands, and a changed answer is the mark of their disagreement.
-	AnswerNotCurrent = both("ANSWER_NOT_CURRENT", http.StatusConflict,
-		"The ask no longer holds the answer that the request agrees with, and only the answer that it holds now takes a mark.")
+	AnswerNotCurrent = v1Only("ANSWER_NOT_CURRENT", http.StatusConflict)
 )

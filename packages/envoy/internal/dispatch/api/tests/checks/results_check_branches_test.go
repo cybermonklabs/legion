@@ -530,7 +530,9 @@ func TestCheckBranchesSchemaServesNamesAndRefusesInvalidValues(t *testing.T) {
 		{"Acme/Widgets.GIT:main", `invalid repository-qualified branch "Acme/Widgets.GIT:main"`},
 	} {
 		w := apitest.UploadVerification(t, rig.Handler, rig.Issue, apitest.CiCheckBlock("part", `branches="`+row.value+`"`))
-		apitest.ExpectRefusal(t, fmt.Sprintf("write branches %q", row.value), w, http.StatusBadRequest, "INVALID_CHECK_BRANCHES", row.message)
+		t.Run(fmt.Sprintf("write branches %q", row.value), func(t *testing.T) {
+			apitest.RequireRefused(t, w, http.StatusBadRequest, "INVALID_CHECK_BRANCHES", row.message)
+		})
 	}
 }
 

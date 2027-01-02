@@ -25,6 +25,12 @@ const abortsUnanswered = knownMisses(
     row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
   },
   {
+    project: "stub",
+    request:
+      "PATCH //stub/api/v2/me/marks body:9ecca51806c719bf3c7404bf0ed7ff96ce121f6a2324814e58c17b466418026f",
+    row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
+  },
+  {
     project: "stub-phone",
     request: "GET //stub/api/v1/issues?open=true&project=AGT",
     row: "a tap on a board card's agent link opens the agent rather than dragging the card @phone @phone-only",

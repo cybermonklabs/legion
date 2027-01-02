@@ -157,7 +157,7 @@ async function openIssuePage(
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([]),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "listProjects").mockResolvedValue([]),
   ];
   answerRequests(
@@ -212,6 +212,7 @@ async function listed(): Promise<void> {
 async function leaveTheIssueAndComeBack(user: UserEvent, ownerRedirect = false): Promise<void> {
   await user.click(
     screen.getByRole("button", {
+      hidden: true,
       name: ownerRedirect ? "Follow the wrong-owner link" : "Open the other issue",
     })
   );
@@ -230,7 +231,7 @@ async function leaveTheIssueAndComeBack(user: UserEvent, ownerRedirect = false):
   } else {
     await screen.findByText("No conversations yet.");
   }
-  await user.click(screen.getByRole("button", { name: "Back to the first issue" }));
+  await user.click(screen.getByRole("button", { hidden: true, name: "Back to the first issue" }));
   await listed();
 }
 
@@ -269,7 +270,7 @@ async function sendAfterOwnerRedirect(
 }
 
 async function openAnotherTabAndComeBack(user: UserEvent): Promise<void> {
-  await user.click(screen.getByRole("button", { name: "Open the Activity tab" }));
+  await user.click(screen.getByRole("button", { hidden: true, name: "Open the Activity tab" }));
   await waitFor(() =>
     expect(document.getElementById("issue-conversation-panel")?.hidden).toBe(true)
   );

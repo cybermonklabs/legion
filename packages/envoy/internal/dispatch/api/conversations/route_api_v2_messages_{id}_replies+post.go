@@ -9,12 +9,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/messages/{id}/replies", Caller: core.CallerRule{Kind: core.CallerBearerForAPI, Refusal: apicode.ReplyForbidden}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI, SendsOnLaterPost: true,
+		Method: http.MethodPost, Pattern: "/messages/{id}/replies", Caller: routing.Caller{Kind: routing.CallerBearer, Refusal: apicode.ReplyForbidden}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath, SendsOnLaterPost: true,
 		Description: "The targeted session's answer to one delivery attempt of a message, " +
 			"under a bearer credential: the session names itself in actor, and the attempt must be " +
 			"its own; a cookie caller, an attempt that is not its own and a body naming neither or both of body and " +
@@ -42,20 +43,20 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"attempt of 1 or more the message does not have; an attempt below 1 is 403 " +
 			"REPLY_FORBIDDEN. " + laterPostDescription + " " + core.ReplyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
 		Handler:  (&Server{Server: s}).replyMessageV2,
-		Resource: "replies", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Resource: "replies", Kind: routing.KindCollection, Key: "{id}",
 		Query: MessageRepliesV2Query{},
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: MessageReplyInput{}},
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: MessageReplyInput{}},
 		Shape: core.RouteShape{
 			Status: http.StatusCreated, Response: ReplyRead{},
-			Also: []core.RouteAnswer{
+			Also: []routing.StatusBody{
 				{Status: http.StatusOK, Body: ReplyRead{}},
 				{Status: http.StatusOK, Body: model.MessageDelivery{}},
 				{Status: http.StatusAccepted, Body: definitionAnswerRead{}},
 			},
 		},
-		Delegation: core.DelegationMessageReplyForAPI,
-		Scope:      core.ScopeSessionForAPI,
-		IDs:        &core.IdRoute{Kind: "message", NotFound: apicode.MessageNotFound, OrDefinition: true},
+		Delegation: routing.DelegationMessageReply,
+		Scope:      routing.ScopeSession,
+		IDs:        &routing.IDRoute{Kind: "message", NotFound: apicode.MessageNotFound, OrDefinition: true},
 		Reread: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
 			(&Server{Server: s}).rereadMessageReply(arg0, arg1, arg2, arg3, arg4)
 		},

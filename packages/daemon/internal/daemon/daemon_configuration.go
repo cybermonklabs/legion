@@ -70,6 +70,8 @@ type overrides struct {
 	appCalls                *appCallBounds
 	refreshClock            legionclock.Clock
 	owedRest                time.Duration
+	retainedRelistAfter     time.Duration
+	readRetry               *bootprobe.Retry
 	owedPasses              func(*owedPassTimer)
 	gate                    func(ctx context.Context) error
 	probe                   func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error)
@@ -105,6 +107,8 @@ type overrides struct {
 	beforeStartRecord       func(ctx context.Context, row record.OutboxRow)
 	beforeStartCut          func(ctx context.Context, request supervise.RequestEnd)
 	beforeProcessStart      func(ctx context.Context, c supervise.Claim)
+	beforeTaskSnapshot      func(context.Context, string)
+	taskQueue               func(*taskIssueQueue)
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
 	failOutboxFinish        func(record.OutboxRow) error
@@ -117,6 +121,7 @@ type overrides struct {
 	beforeDecision          func(claim.Token, supervise.Event)
 	experimentSource        func(uint64) (uint64, error)
 	totalsRead              func(agents []claim.Token, reads workflow.FactReads)
+	modelTotalsJoined       func(claim.Token)
 	totalsClock             supervise.Clock
 	beforeKeepFinal         func(stream.FinalTotals)
 	finalsWaitBegan         func(agents []claim.Token)
@@ -146,6 +151,7 @@ type plan struct {
 	repositories            *repositories
 	installed               *appauth.Installed
 	left                    *appauth.LeftOut
+	launchReads             *appauth.LaunchReads
 	stepStands              func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
 	recordStartFailure      func(context.Context, claim.Token, supervise.StartObligation, uint64, string) (bool, error)
 	waitHolds               func(context.Context, supervise.Claim, supervise.Delivery) (bool, error)
@@ -156,7 +162,7 @@ type plan struct {
 	rootHears               func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
 	rootTask                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error)
 	designNews              func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
-	agentProgramRole        func(claim.Role) bool
+	agentProgramOf          func(claim.Role) string
 	taskText                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	reportTaskText          func(context.Context, supervise.Claim, supervise.Delivery) string
 	retireBoundReports      func(context.Context, supervise.Claim) (supervise.ReportRetirement, error)
@@ -168,6 +174,7 @@ type plan struct {
 	exitAwaits              func(ctx context.Context, c supervise.Claim) (bool, error)
 	cacheRepositories       func() []ghrepo.Repository
 	memoryGuardKills        *memoryGuardKills
+	podFailures             *podFailures
 	agentRuns               *taskwayRuns
 	taskEnds                *taskEnds
 	agentRegistry           *taskway.Registry
@@ -177,7 +184,7 @@ type plan struct {
 	launchMarks             *launchMarks
 	pauseFlag               *pauseFlag
 	taskConfirmed           func(context.Context, supervise.Claim)
-	taskStartDue            func(supervise.Claim)
+	taskStartDue            func(supervise.Claim, func())
 	launchStarted           func(c supervise.Claim) bool
 	workerEvent             func(context.Context, workerevent.Event) error
 	workerEventsWith        func(context.Context, []workerevent.Event, func(context.Context) error) error
@@ -234,6 +241,7 @@ type plan struct {
 	beforeServingLatched    func(ctx context.Context)
 	checkLaunch             func(context.Context, supervise.Claim) error
 	checkProcessStart       func(context.Context, supervise.Claim) error
+	podTriesStopped         func(context.Context, supervise.Claim) error
 	orderProcessStart       runtime.OrderProcessStart
 	codexIssues             *codexIssuePolicy
 	release                 *projectRelease
@@ -331,7 +339,8 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 	}
 	p := &plan{
 		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(),
-		project: reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, nats: reads.nats, callerRecords: reads.callerRecords, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
+		launchReads: appauth.NewLaunchReads(clock.Now, log),
+		project:     reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, nats: reads.nats, callerRecords: reads.callerRecords, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
 		commandPrompts: commandComposer,
 		tools:          reads.tmux.tools, clock: clock, podStartClock: podStartClock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, keeperTicks: o.keeperTicks, claimIndexRetry: claimIndexRetry, stopBudget: stop, stopBegan: o.stopBegan,

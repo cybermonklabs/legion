@@ -10,14 +10,16 @@
 import { expect, type Page } from "@playwright/test";
 
 import type { Body, Result } from "../web/src/api/paths";
-import { inboxList, inboxPane, selectedRow } from "./inbox-pane";
+import { answers, type Endpoint, UnmodelledRequest } from "./fake/endpoint";
+import { issueEndpoints } from "./fake/endpoints/issues";
+import { shellEndpoints } from "./fake/endpoints/shell";
+import { threadEndpoints } from "./fake/endpoints/threads";
+import { replacing } from "./fake/hidden";
+import { agentSession, askThread, person, project } from "./fake/world";
+import { inboxList, inboxPane, openFootConversation, selectedRow } from "./inbox-pane";
 import { holdReadMarks, replyRowId, sessionActor, THREAD_SESSION } from "./inbox-threads";
 import { MARKS, writesMark } from "./mark-requests";
-import { answers, type Endpoint, UnmodelledRequest } from "./stub/fixtures/endpoint";
-import { shellEndpoints } from "./stub/fixtures/endpoints/shell";
-import { threadEndpoints } from "./stub/fixtures/endpoints/threads";
 import { fixtured } from "./stub/fixtures/fixtured";
-import { agentSession, askThread, person, project } from "./stub/fixtures/world";
 import { FOLD_ORDERS, foldParts, REPLIES, setThreadOrder, verticalOrder } from "./threads-order";
 
 const ASK_ID = "019a2c01-0000-7000-8000-000000000001";
@@ -127,11 +129,12 @@ async function openTarget(page: Page) {
   );
   await expect(firstThread).toHaveCount(0);
   await expect(targetThread).toBeVisible();
+  await openFootConversation(pane.locator("[data-held-foot]"));
   return targetThread;
 }
 
-const endpoints = [...shellEndpoints, ...threadEndpoints];
-const askTest = fixtured([...endpoints, readMarks], () => readThrough(4));
+const endpoints = [...shellEndpoints, ...threadEndpoints, ...issueEndpoints];
+const askTest = fixtured(replacing(endpoints, readMarks), () => readThrough(4));
 const unreadAskTest = fixtured(endpoints, () => readThrough(2));
 
 askTest("an ask's thread folds and places its box by the chosen order", async ({ page }) => {

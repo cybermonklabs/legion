@@ -1,8 +1,15 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type {
+  Ask,
+  Comment,
+  GraphReferences,
+  InboxRow,
+  MyRepliesResponse,
+  MyReplyRow,
+} from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -15,14 +22,6 @@ import {
 } from "../../__tests__/send-answers";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
-import type {
-  Ask,
-  Comment,
-  GraphReferences,
-  InboxRow,
-  MyRepliesResponse,
-  MyReplyRow,
-} from "../../api/types";
 import { composerNameOf } from "../conversation/composer-names";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

@@ -1,11 +1,11 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import type { Artifact, ArtifactBlock, IssueDetails, IssueSteps } from "@legion/contracts";
 import type { ConnectionCallbacks } from "@legion/proof-editor/transport";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
-
 import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -13,7 +13,6 @@ import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
 import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
 import { artifactBlocksQuery } from "../../api/queries";
-import type { Artifact, ArtifactBlock, IssueDetails, IssueSteps } from "../../api/types";
 import { type ConversationNode, conversationTreeKey } from "../conversation-tree/conversation-wire";
 import { conversationPage, KEY, treeNode } from "../conversation-tree/tree-fixtures";
 import {
@@ -138,14 +137,14 @@ beforeEach(() => {
   window.localStorage.removeItem("dispatch.conversation.page:alice");
   issue = ISSUE;
   blocks = [];
-  readBlocks = async () => Response.json(blocks);
+  readBlocks = async () => Response.json({ blocks });
   names = async () => undefined;
   tree = async () => viewNodes();
   treeReads = 0;
   answerIssuePageReads((id) => ISSUE.artifacts?.find((artifact) => artifact.id === id));
   answerRequests(
-    http.get("/api/v1/artifacts/:id/blocks", ({ params }) =>
-      params.id === PLAN.id ? readBlocks() : Response.json([])
+    http.get("/api/v2/artifacts/:id", ({ params }) =>
+      params.id === PLAN.id ? readBlocks() : Response.json({ blocks: [] })
     ),
     http.get("/api/v1/reference-targets", async ({ request }) => {
       const refused = await names();
@@ -180,7 +179,7 @@ beforeEach(() => {
       [KEY]: { pinned_items: [], last_read_seq: 0, pinned: false, seq: 0 },
     }),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([]),
@@ -361,9 +360,9 @@ test("no other view of the issue reads the plan's blocks, names or runs for it",
   blocks = [planStep("t1", [requirement(VIEW_IDS.r1)])];
   let planReads = 0;
   answerRequests(
-    http.get("/api/v1/artifacts/:id/blocks", ({ params }) => {
+    http.get("/api/v2/artifacts/:id", ({ params }) => {
       if (params.id === PLAN.id) planReads += 1;
-      return Response.json(params.id === PLAN.id ? blocks : []);
+      return Response.json({ blocks: params.id === PLAN.id ? blocks : [] });
     })
   );
   const page = openPlan(`/issues/${KEY}/spec`);
@@ -531,7 +530,7 @@ test("where the plan's blocks, the steps' names or the tree cannot be read, the 
     ["the tree", () => (tree = refused)],
   ];
   for (const [name, refuse] of cases) {
-    readBlocks = async () => Response.json(blocks);
+    readBlocks = async () => Response.json({ blocks });
     names = async () => undefined;
     tree = async () => viewNodes();
     refuse();
@@ -563,7 +562,7 @@ test("a later read of the plan's blocks that fails takes the steps away with the
   expect(within(written).queryAllByTestId("plan-task").length).toBe(0);
 
   blocks = [planStep("t2", [requirement(VIEW_IDS.r3)])];
-  readBlocks = async () => Response.json(blocks);
+  readBlocks = async () => Response.json({ blocks });
   await readAgain();
   await waitFor(() => expect(part()?.textContent).toContain(STEP_WORDS.t2));
   await afterFrameAndTasks();
@@ -583,7 +582,7 @@ test("a later read of the plan's blocks that fails takes the steps away with the
 test("a page that goes offline before the tree is read shows the written plan alone", async () => {
   readBlocks = async () => {
     onlineManager.setOnline(false);
-    return Response.json([planStep("t1", [requirement(VIEW_IDS.r1)])]);
+    return Response.json({ blocks: [planStep("t1", [requirement(VIEW_IDS.r1)])] });
   };
   try {
     const written = await planWords(openPlan());
@@ -661,7 +660,9 @@ test("an address that names a step scrolls to its runs once the written plan is 
   const into = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
     this: Element
   ) {
-    if (this instanceof HTMLDetailsElement) landed.push(this.closest("[hidden]") === null);
+    if (this.querySelector(":scope > div > button[aria-expanded]") !== null) {
+      landed.push(this.closest("[hidden]") === null);
+    }
   });
   try {
     await planWords(openPlan(`/issues/${KEY}/plan?task=t1`));

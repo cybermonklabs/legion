@@ -181,7 +181,7 @@ func checkInterruptRoundTrip(t *testing.T, source *agentstream.NATS, sub *natsgo
 	}
 	replied := make(chan result, 1)
 	go func() {
-		answer, err := source.Interrupt(ctx, ctx, sessionID, turnID)
+		answer, err := source.Interrupt(ctx, ctx, sessionID, turnID, "person:ana@example.com")
 		replied <- result{answer, err}
 	}()
 	request, err := sub.NextMsgWithContext(ctx)
@@ -218,7 +218,7 @@ func TestAnInterruptNobodyAnswersIsNoResponderOrNoAnswer(t *testing.T) {
 	t.Cleanup(hold.Release)
 	source := agentstream.NewNATS(dispatch)
 	ctx := testwait.Context(t)
-	if reply, err := source.Interrupt(ctx, ctx, "ses_nobody", "turn-1"); reply != nil || !errors.Is(err, agentstream.ErrNoResponder) {
+	if reply, err := source.Interrupt(ctx, ctx, "ses_nobody", "turn-1", "person:ana@example.com"); reply != nil || !errors.Is(err, agentstream.ErrNoResponder) {
 		t.Fatalf("Interrupt without a subscriber = %q, %v, want no responder", reply, err)
 	}
 	fake := clocktest.New(time.Now())
@@ -226,7 +226,7 @@ func TestAnInterruptNobodyAnswersIsNoResponderOrNoAnswer(t *testing.T) {
 	defer cancel()
 	result := make(chan error, 1)
 	go func() {
-		_, err := source.Interrupt(silentCtx, silentCtx, sessionID, "turn-1")
+		_, err := source.Interrupt(silentCtx, silentCtx, sessionID, "turn-1", "person:ana@example.com")
 		result <- err
 	}()
 	if _, err := silent.NextMsgWithContext(ctx); err != nil {
@@ -334,7 +334,7 @@ func TestANATSSourceSignalsEachLossOfItsConnection(t *testing.T) {
 	}
 	t.Cleanup(conn.Close)
 	source := agentstream.NewNATS(conn)
-	lost := source.Disconnected()
+	lost := source.Disconnected("")
 	select {
 	case <-lost:
 		t.Fatal("the loss signal closed while the connection was up")
@@ -343,7 +343,7 @@ func TestANATSSourceSignalsEachLossOfItsConnection(t *testing.T) {
 
 	proxy.Cut()
 	testwait.Receive(t, "the loss signal to close once the connection was cut", lost)
-	fresh := source.Disconnected()
+	fresh := source.Disconnected("")
 	select {
 	case <-fresh:
 		t.Fatal("the loss signal handed out after the loss is closed, want a fresh one the loss leaves open")
@@ -351,11 +351,11 @@ func TestANATSSourceSignalsEachLossOfItsConnection(t *testing.T) {
 	}
 
 	direct := testnats.Connect(t, url)
-	closing := agentstream.NewNATS(direct).Disconnected()
+	closing := agentstream.NewNATS(direct).Disconnected("")
 	direct.Close()
 	testwait.Receive(t, "the loss signal to close once the connection closed while it was up", closing)
 	select {
-	case <-agentstream.NewNATS(direct).Disconnected():
+	case <-agentstream.NewNATS(direct).Disconnected(""):
 	default:
 		t.Fatal("the loss signal of a source over a closed connection is open, want it closed: the connection has no life left")
 	}

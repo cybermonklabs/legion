@@ -55,11 +55,6 @@ export type {
   BlockPin,
   BlockSchema,
   BlockTypeSchema,
-  BroadcastCreated,
-  BroadcastExclusion,
-  BroadcastRead,
-  BroadcastRecipient,
-  BroadcastSummary,
   ChangedReference,
   CheckBasis,
   CheckBlock,
@@ -76,7 +71,6 @@ export type {
   CommentWithTrees,
   CreateAgentMessageInput,
   CreateArtifactInput,
-  CreateBroadcastInput,
   CreateCommentInput,
   CreatedProject,
   CreateIssueInput,
@@ -90,39 +84,13 @@ export type {
   DecisionLink,
   DecisionResponse,
   DeliveryCapability,
-  DeliveryDailyPoint,
-  DeliveryDeployFlagCounts,
-  DeliveryDeployJobTiming,
-  DeliveryFailingJob,
-  DeliveryFlagCounts,
-  DeliveryJobTiming,
-  DeliveryKpiStatus,
-  DeliveryLeadTimeCell,
-  DeliveryLeadTimeDay,
-  DeliveryLeadTimeTiming,
   DeliveryLiveBody,
-  DeliveryLiveCounts,
   DeliveryLiveDelta,
-  DeliveryLiveFreshness,
-  DeliveryLiveList,
-  DeliveryLiveMap,
   DeliveryLiveResume,
   DeliveryLiveRevChanges,
   DeliveryLiveRevs,
   DeliveryLiveSnapshot,
   DeliveryLiveView,
-  DeliveryPR,
-  DeliveryRun,
-  DeliveryRunJob,
-  DeliveryRunProduction,
-  DeliverySessionGroup,
-  DeliverySpread,
-  DeliveryTargets,
-  DeliveryTimelineWithMeasures,
-  DeliveryTiming,
-  DeliveryTimingCell,
-  DeliveryTimingDay,
-  DeliveryUnownedIssue,
   DispatchEvent,
   DispatchScope,
   DispatchTokenScope,
@@ -182,8 +150,6 @@ export type {
   ItemBlock,
   ItemBlocks,
   KnownSession,
-  LauncherCredentialResp,
-  LauncherCredentialsResponse,
   LegionIssueResponse,
   LegionIssueState,
   LegionIssueWaitingOn,
@@ -218,8 +184,6 @@ export type {
   NewIssueSettings,
   OpenAskOwner,
   ParentStatusConflictIssue,
-  PersonSignInResp,
-  PersonSignInsResponse,
   ProgressCount,
   Project,
   RecordResponse,
@@ -269,16 +233,25 @@ export type {
   ArchitectureTreeSource,
   ArtifactV2,
   AskRewriteAnswer,
+  BroadcastCreated,
+  BroadcastExclusion,
+  BroadcastRead,
+  BroadcastRecipient,
+  BroadcastSummary,
+  CreateBroadcastV2Input,
   CreatedAgentToken,
   CreatePriorityInput,
-  DeliverySettings,
-  DeliverySettingsInput,
+  DefineInput,
+  Definition,
+  DefinitionAgent,
+  LauncherCredentialResp,
   Member,
   PageOfArtifactV2,
   PageOfPersonNode,
   PatchPriorityInput,
   PersonNode,
   PinnedItemV2,
+  PersonSignInResp,
   PrioritiesV2,
   Priority,
   PriorityAct,
@@ -293,32 +266,13 @@ export type {
   Suggestions,
   WriteSuggestion,
 } from "@legion/contracts/dispatch-api-v2";
-
-import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
-import type { MarkV2, SignedInUserV2 } from "@legion/contracts/dispatch-api-v2";
-
-export type DispatchUser = Pick<SignedInUserV2, "login">;
-
-export type UserIssueState = Required<
-  Pick<MarkV2, "last_read_seq" | "pinned" | "pinned_items" | "seq">
->;
-
-export type UserState = Readonly<Record<string, UserIssueState>>;
-
-export type UserAgentState = Pick<
-  MarkV2,
-  "cleared_before" | "pinned_at" | "read_through" | "unread_replies"
->;
-
-export type UserAgentStates = Readonly<Record<string, UserAgentState>>;
-
-export interface ProjectDefaultAssignee {
-  readonly assignee: string;
-  readonly project: string;
-}
-
-export type IssueCollaboratorLegionAgent = IssueCollaboratorAgent & {
-  readonly legion: IssueCollaboratorLegion;
-};
-
-export type { DefineInput, Definition, DefinitionAgent } from "@legion/contracts/dispatch-api-v2";
+export type {
+  DispatchUser,
+  IssueCollaboratorLegionAgent,
+  ProjectDefaultAssignee,
+  ShownArtifact,
+  UserAgentState,
+  UserAgentStates,
+  UserIssueState,
+  UserState,
+} from "./read-shapes";

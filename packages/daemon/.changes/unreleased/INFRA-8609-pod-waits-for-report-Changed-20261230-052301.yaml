@@ -3,8 +3,9 @@ body: |-
     A planned replacement of a pod waits until each saved report on its disk has its answer, since the
     report is lost with the disk. The launcher sends such a report also when no agent runs. The start of
     a role that must replace the living pod waits in the same way. When nobody knows if a report is on
-    the disk, the pod waits five minutes. They start anew each time the launchers have told their
-    reports.
+    the disk, a due pod update waits as long as the pod's container runs, since its launcher may
+    connect again, and then for five minutes. The start of a role waits for five minutes in all. The
+    time starts anew when the launchers have told their reports.
 time: 2026-12-30T05:23:01Z
 custom:
     Issue: INFRA-8609

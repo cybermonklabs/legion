@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/text/BUILD.bazel b/packages/envoy/internal/dispatch/text/BUILD.bazel
+index 1c12b34ca17db69599b3a888c8727a9061306bf2..767686ea42611296e4a3b054f078a826c5ba6d3b 100644
+--- a/packages/envoy/internal/dispatch/text/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/text/BUILD.bazel
+@@ -21,6 +21,9 @@ go_library(
+         "party_escape.go",
+         "reference_images.go",
+         "refs.go",
++        "refs_address.go",
++        "refs_extract.go",
++        "refs_page.go",
+         "storable_text.go",
+         "table_rows.go",
+         "testhooks.go",

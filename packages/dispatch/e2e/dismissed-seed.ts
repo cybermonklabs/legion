@@ -1,7 +1,6 @@
+import type { MyRepliesResponse } from "@legion/contracts";
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 import type { Request, Response } from "@playwright/test";
-
-import type { MyRepliesResponse } from "../web/src/api/types";
 import { dismissThreadsOn, listMyReplies } from "./api";
 import { agentRowId, replyRowId, seedBulkReplyThreads } from "./inbox-threads";
 

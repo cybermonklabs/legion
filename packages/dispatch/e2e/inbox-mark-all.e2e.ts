@@ -123,12 +123,12 @@ test("one click marks six hundred and twenty-one threads read, leaves every row 
 
     await page.setViewportSize({ height: 900, width: 1024 });
     await page.goto("/agents");
-    await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
+    await expect(page.getByRole("heading", { exact: true, name: "Agents" })).toBeVisible();
     await expect(compactInboxLink(page)).toHaveText(`Inbox ${ASKS}`);
     await page.setViewportSize({ height: 720, width: 1280 });
 
     await page.goto("/agents");
-    await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
+    await expect(page.getByRole("heading", { exact: true, name: "Agents" })).toBeVisible();
     await expect(agentRow(page, THREAD_SESSION.session_id)).toHaveCount(1);
     await expect(page.getByRole("button", { name: /^New repl/ })).toHaveCount(0);
 
@@ -160,7 +160,7 @@ test("the drawer's Mark all read clears the same counts and keeps its rows @phon
   try {
     const page = await alice.newPage();
     await page.goto("/agents");
-    await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
+    await expect(page.getByRole("heading", { exact: true, name: "Agents" })).toBeVisible();
     await expectInboxCount(page, ASKS + REPLY_THREADS + AGENT_THREADS);
     await page.locator("body").focus();
     await page.keyboard.press("i");

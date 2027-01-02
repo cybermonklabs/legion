@@ -1,7 +1,6 @@
 import type { MarkUpdatesV2 } from "@legion/contracts/dispatch-api-v2";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
-
 import { agentStateRequest, apiErrorCodeIn } from "../../api/client";
 import { userAgentStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
@@ -11,7 +10,7 @@ import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import { registryTitlesNow } from "../refs/agent-registry";
 import { resolveAgent } from "../refs/SessionName";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { defineWriteKind, plainWrite } from "../writes/write-store";
+import { defineWriteKind, plainWrite } from "../writes/write-kind";
 
 interface PinPress {
   readonly pinned: boolean;

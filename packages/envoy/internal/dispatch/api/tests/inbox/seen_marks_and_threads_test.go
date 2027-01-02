@@ -123,7 +123,7 @@ func (rig seenRig) issue(t *testing.T, project string) string {
 		map[string]any{"project": project, "title": "The " + seenWords[project] + " checklist", "force": true}, "alice")).Key
 }
 
-func (rig seenRig) answer(t *testing.T, project string) string {
+func (rig seenRig) answerIn(t *testing.T, project string) string {
 	t.Helper()
 	ask := apitest.CreateAnswerListAsk(t, rig.handler, rig.issue(t, project), "When do we light the "+seenWords[project]+"?")
 	apitest.AnswerPartAsk(t, rig.handler, ask, "alice", nil, "At noon.")
@@ -132,7 +132,11 @@ func (rig seenRig) answer(t *testing.T, project string) string {
 
 func (rig seenRig) document(t *testing.T, project string) string {
 	t.Helper()
-	return testserver.CreateProjectDocument(t, rig.handler, project, "The "+seenWords[project]+" runbook", "# Runbook\n\nStep one.\n").ID
+	name := "The " + seenWords[project] + " runbook"
+	if standing := apitest.ArtifactIDNamed(t, rig.handler, "/api/v1/projects/"+project+"/artifacts", name); standing != "" {
+		return standing
+	}
+	return testserver.CreateProjectDocument(t, rig.handler, project, name, "# Runbook\n\nStep one.\n").ID
 }
 
 func (rig seenRig) comments(t *testing.T, path, word string, thread map[string]any) string {
@@ -465,13 +469,29 @@ func seenMark(kind, id string, fields map[string]any) map[string]any {
 	return item
 }
 
-// TestTheMarksListLeavesOutEveryKindOfMarkOnWhatItsCallerCannotRead holds GET /api/v2/me/marks to the
+// TestTheMarksListHoldsEveryKindOfMarkOnWhatItsCallerReads holds GET /api/v2/me/marks to the
 // marks on what the caller reads now, in its items and its total: of each kind, of all kinds, and by id, at once and
 // in each page.
+func TestTheMarksListHoldsEveryKindOfMarkOnWhatItsCallerReads(t *testing.T) {
+	t.Parallel()
+	rig, require := newMarksListRig(t)
+	require(rig, "while the reader reads both projects", countsPublicProject, countsPrivateProject)
+}
+
+// TestTheMarksListLeavesOutEveryKindOfMarkOnWhatItsCallerCannotRead holds the same reads to the marks that are left
+// where the caller reads one project.
 // An agent mark names only the session the caller marked, so it stays for the person, and not for
 // their agent.
 func TestTheMarksListLeavesOutEveryKindOfMarkOnWhatItsCallerCannotRead(t *testing.T) {
 	t.Parallel()
+	rig, require := newMarksListRig(t)
+	require(rig.agent(t), "their agent for "+countsPublicProject, countsPublicProject)
+	rig.revoke(t)
+	require(rig, "after the reader lost "+countsPrivateProject, countsPublicProject)
+}
+
+func newMarksListRig(t *testing.T) (seenRig, func(rig seenRig, when string, projects ...string)) {
+	t.Helper()
 	rig := newSeenRig(t)
 	marked := map[string]map[string]string{"issue": {}, "artifact": {}, "thread": {}, "message": {}, "ask": {}, "agent": {}}
 	for project, session := range seenSessions {
@@ -496,12 +516,12 @@ func TestTheMarksListLeavesOutEveryKindOfMarkOnWhatItsCallerCannotRead(t *testin
 	}
 	marked["answer"] = map[string]string{}
 	for project := range seenSessions {
-		marked["answer"][project] = rig.answer(t, project)
+		marked["answer"][project] = rig.answerIn(t, project)
 		apitest.RequireTaken(t, "agree with the answer of "+project, rig.send(t, http.MethodPatch, "/api/v2/me/marks",
 			map[string]any{"items": []map[string]any{seenMark("answer", marked["answer"][project], map[string]any{"agreed": true})}}), http.StatusOK)
 	}
 	rig.makePrivate(t)
-	require := func(rig seenRig, when string, projects ...string) {
+	return rig, func(rig seenRig, when string, projects ...string) {
 		t.Helper()
 		list := func(query string) ([]string, int) {
 			t.Helper()
@@ -563,10 +583,6 @@ func TestTheMarksListLeavesOutEveryKindOfMarkOnWhatItsCallerCannotRead(t *testin
 		read("has=pinned", pinned, 1, 2, 3, 5)
 		read(url.Values{"ids": {strings.Join(everyID, ",")}, "has": {"pinned"}}.Encode(), pinned, 1, 2, 3, 5)
 	}
-	require(rig, "while the reader reads both projects", countsPublicProject, countsPrivateProject)
-	require(rig.agent(t), "their agent for "+countsPublicProject, countsPublicProject)
-	rig.revoke(t)
-	require(rig, "after the reader lost "+countsPrivateProject, countsPublicProject)
 }
 
 func TestTheMarksListUnderHasLeavesOutAPrivateProject(t *testing.T) {
@@ -681,7 +697,7 @@ func TestAnAgentMarkCountsNoReplyItsCallerCannotRead(t *testing.T) {
 
 var seenMarkTables = []string{
 	"user_threads", "user_agent_thread_dismissed", "user_ask_snooze", "user_document_reads", "user_issue_state", "user_agent_state",
-	"user_agent_read", "user_agent_reply_read", "user_agent_pin", "answer_agreements",
+	"user_agent_read", "user_agent_reply_read", "user_agent_pin", "agreements",
 }
 
 func (rig seenRig) storedMarks(t *testing.T) map[string]string {
@@ -740,7 +756,7 @@ func TestMarksAnswerAHiddenTargetAsAMissingOneAndWriteNothing(t *testing.T) {
 	t.Parallel()
 	rig := newSeenRig(t)
 	public, targets := rig.issue(t, countsPublicProject), rig.markTargets(t)
-	answer := rig.answer(t, countsPrivateProject)
+	answer := rig.answerIn(t, countsPrivateProject)
 	rig.makePrivate(t)
 	reader, agent := rig, rig.agent(t)
 	readable := seenMark("issue", public, map[string]any{"pinned": true})
@@ -859,7 +875,7 @@ func newRepeatedMarks(t *testing.T) *repeatedMarks {
 	rig := newSeenRig(t)
 	targets, reply := rig.markTargets(t), rig.replyTo(t, rig.direct(t, countsPrivateProject))
 	public, stale := rig.issue(t, countsPublicProject), rig.issue(t, countsPrivateProject)
-	answer := seenMarkTarget{"answer", rig.answer(t, countsPrivateProject), "999999999", map[string]any{"agreed": true}}
+	answer := seenMarkTarget{"answer", rig.answerIn(t, countsPrivateProject), "999999999", map[string]any{"agreed": true}}
 	deleted := testserver.CreateIssueDocument(t, rig.handler, stale, "Plan", "# Plan\n\nStep one.\n").ID
 	apitest.MarkDeleted(t, rig.database, deleted, 1)
 	version, sequence := map[string]any{"read_version": 1}, map[string]any{"pinned": true, "seq": 1}

@@ -83,6 +83,17 @@ func TestPaneVariableRefusalNamesWhyAndNeverTheValue(t *testing.T) {
 	}
 }
 
+func TestPaneEnvironmentCannotSetTheGeneratedRetrospectiveMarker(t *testing.T) {
+	const value = "configured-marker-must-not-appear"
+	reason := runtime.PaneVariableRefusal("LEGION_GENERATED_RETRO", value)
+	if reason == "" {
+		t.Fatal("the generated retrospective marker is not reserved")
+	}
+	if strings.Contains(reason, value) {
+		t.Errorf("the refusal %q exposes the configured value", reason)
+	}
+}
+
 func TestPaneVariableRefusalCoversTheSandboxRuntimesSessionNames(t *testing.T) {
 	names := []string{ompsessions.StorageVariable, ompsessions.DSNFileVariable, ompsessions.DSNFileName, ompdirs.ConfigRootVariable}
 	for _, v := range podsafety.Variables() {

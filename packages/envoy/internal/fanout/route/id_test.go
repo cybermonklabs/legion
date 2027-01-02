@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/copyform"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -43,38 +45,25 @@ func isLowerHex64(id string) bool {
 	return true
 }
 
-const (
-	idSubject = "notifications.team.alpha"
-	idSender  = "ses_sender"
-)
-
-func idMessage(logID string, seq uint64, data []byte, msgID string) Message {
-	m := Message{LogID: logID, Seq: seq, StoredAt: start.UnixNano(), Subject: idSubject, Header: map[string][]string{}, Data: data}
-	if msgID != "" {
-		m.Header["Nats-Msg-Id"] = []string{msgID}
-	}
-	return m
-}
-
-func stated() []byte {
-	return envelope(idSubject, "sender", map[string]string{"session_id": idSender})
-}
-
-func idOf(t *testing.T, m Message, eventID string) string {
+func idOf(t *testing.T, m Message) string {
 	t.Helper()
-	id, _, err := messageID(m, eventID)
-	if err != nil {
-		t.Fatalf("messageID(%s at %d): %v", m.Subject, m.Seq, err)
+	frame, refusal := copyrules.ReadStoredFrame(m.Subject, m.Data)
+	if refusal != "" {
+		t.Fatalf("the message on %s at %d is refused: %s", m.Subject, m.Seq, refusal)
 	}
-	return id
+	form, err := copyform.Read(copyform.Message{LogID: m.LogID, Seq: m.Seq, StoredAt: m.StoredAt, Header: m.Header, Frame: frame}, m.First)
+	if err != nil {
+		t.Fatalf("copyform.Read(%s at %d): %v", m.Subject, m.Seq, err)
+	}
+	return form.ID()
 }
 
 func writtenUnder(tag string, texts ...string) string {
-	w := newIDWriter(tag)
+	w := copyform.NewIDWriter(tag)
 	for _, text := range texts {
-		w.text(text)
+		w.Text(text)
 	}
-	return w.sum()
+	return w.Sum()
 }
 
 func twoCopiesOfOneMessage(t *testing.T) (string, string) {
@@ -116,9 +105,9 @@ func removedWord(t *testing.T, logID string, shift uint64, later time.Duration) 
 
 func TestMessageIDs(t *testing.T) {
 	t.Parallel()
-	data := envelope(idSubject)
 	gap := native.FanoutGap{Reason: native.FanoutGapListChainBroken, Since: 1798000000000}
 	lost := native.FanoutGap{Reason: native.FanoutGapListChainBroken, LastLostLogSeq: 500, Since: 1798000000000}
+	missing := native.FanoutGap{Reason: native.FanoutGapCopyMissing, LogSeq: 500, LogTime: 1798000000000000001, Since: 1798000000000}
 	with := func(g native.FanoutGap, change func(*native.FanoutGap)) native.FanoutGap {
 		change(&g)
 		return g
@@ -128,21 +117,6 @@ func TestMessageIDs(t *testing.T) {
 		a, b func(t *testing.T) string
 		same bool
 	}{
-		{"a native message takes its publication digest",
-			func(t *testing.T) string { return idOf(t, idMessage("log-a", 5, stated(), "msg-1"), "evt-1") },
-			func(t *testing.T) string {
-				digest, err := native.ComputePublicationDigest(idSender, native.MsgIDPublicationID("msg-1"), idSubject)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return digest.String()
-			}, true},
-		{"a Nats-Msg-Id with no stated sender takes the message rule over the subject and event id",
-			func(t *testing.T) string { return idOf(t, idMessage("log-a", 5, data, "msg-1"), "evt-1") },
-			func(*testing.T) string { return refID("envoy-message-id-v1", idSubject, "evt-1") }, true},
-		{"a stated sender with no Nats-Msg-Id takes the message rule",
-			func(t *testing.T) string { return idOf(t, idMessage("log-a", 5, stated(), ""), "evt-1") },
-			func(*testing.T) string { return refID("envoy-message-id-v1", idSubject, "evt-1") }, true},
 		{"a gap",
 			func(*testing.T) string { return gapID("ses_a", gap, "log-a", 3) },
 			func(*testing.T) string {
@@ -152,6 +126,11 @@ func TestMessageIDs(t *testing.T) {
 			func(*testing.T) string { return gapID("ses_a", lost, "log-a", 3) },
 			func(*testing.T) string {
 				return refID("envoy-marker-id-v1", "gap", "ses_a", "list_chain_broken", uint64(1798000000000), "log-a", uint64(3), uint64(500))
+			}, true},
+		{"a gap of one missing copy",
+			func(*testing.T) string { return gapID("ses_a", missing, "log-a", 3) },
+			func(*testing.T) string {
+				return refID("envoy-marker-id-v1", "gap", "ses_a", "copy_missing", uint64(1798000000000), "log-a", uint64(3), uint64(500), uint64(1798000000000000001))
 			}, true},
 		{"route's gap where a list's chain broke",
 			func(t *testing.T) string { return brokenChainGap(t).MessageID },
@@ -174,33 +153,12 @@ func TestMessageIDs(t *testing.T) {
 			func(t *testing.T) string { a, _ := twoCopiesOfOneMessage(t); return a },
 			func(t *testing.T) string { _, b := twoCopiesOfOneMessage(t); return b }, true},
 
-		{"a native message after a restore of the log",
-			func(t *testing.T) string { return idOf(t, idMessage("log-a", 5, stated(), "msg-1"), "evt-1") },
-			func(t *testing.T) string { return idOf(t, idMessage("log-b", 9, stated(), "msg-1"), "evt-1") }, true},
-		{"a message with an event id after a restore of the log",
-			func(t *testing.T) string { return idOf(t, idMessage("log-a", 5, data, ""), "evt-1") },
-			func(t *testing.T) string { return idOf(t, idMessage("log-b", 9, data, ""), "evt-1") }, true},
-		{"a stated sender with no Nats-Msg-Id after a restore of the log",
-			func(t *testing.T) string { return idOf(t, idMessage("log-a", 5, stated(), ""), "evt-1") },
-			func(t *testing.T) string { return idOf(t, idMessage("log-b", 9, stated(), ""), "evt-1") }, true},
-
-		{"a text moved across the subject's end gives another id",
-			func(t *testing.T) string {
-				m := idMessage("log-a", 5, data, "")
-				m.Subject = "notifications.team.ab"
-				return idOf(t, m, "c")
-			},
-			func(t *testing.T) string {
-				m := idMessage("log-a", 5, data, "")
-				m.Subject = "notifications.team.a"
-				return idOf(t, m, "bc")
-			}, false},
 		{"a text moved across the session's end gives another word's id",
 			func(*testing.T) string { return projectRemovedID("ses_a", "BC", "write-7") },
 			func(*testing.T) string { return projectRemovedID("ses_aB", "C", "write-7") }, false},
 
 		{"the message rule and the marker rule give two ids for equal fields",
-			func(*testing.T) string { return writtenUnder(messageIDTag, "gap", "ses_a") },
+			func(*testing.T) string { return writtenUnder("envoy-message-id-v1", "gap", "ses_a") },
 			func(*testing.T) string { return writtenUnder(markerIDTag, "gap", "ses_a") }, false},
 		{"a project_removed word and a gap give two ids for equal inputs",
 			func(*testing.T) string { return projectRemovedID("ses_a", "ACME", "log-a") },
@@ -216,6 +174,16 @@ func TestMessageIDs(t *testing.T) {
 			func(*testing.T) string { return gapID("ses_a", gap, "log-a", 3) },
 			func(*testing.T) string {
 				return gapID("ses_a", with(gap, func(g *native.FanoutGap) { g.Reason = native.FanoutGapBeforeFirstCopy }), "log-a", 3)
+			}, false},
+		{"two missing copies",
+			func(*testing.T) string { return gapID("ses_a", missing, "log-a", 3) },
+			func(*testing.T) string {
+				return gapID("ses_a", with(missing, func(g *native.FanoutGap) { g.LogSeq++ }), "log-a", 3)
+			}, false},
+		{"one missing number that the log stored at two times",
+			func(*testing.T) string { return gapID("ses_a", missing, "log-a", 3) },
+			func(*testing.T) string {
+				return gapID("ses_a", with(missing, func(g *native.FanoutGap) { g.LogTime++ }), "log-a", 3)
 			}, false},
 		{"two since values",
 			func(*testing.T) string { return gapID("ses_a", gap, "log-a", 3) },

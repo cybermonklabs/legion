@@ -11,14 +11,13 @@ import {
   stallServer,
 } from "./disk-stall";
 import { connectedDot, documentEditor, holdFirstRequest } from "./editor";
+import { MARKS_URL, writesMark } from "./mark-requests";
 import { sql } from "./psql";
 import { resetDatabase } from "./reset";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
 const stallDir = diskStallDir();
-
-const readMarkPath = /\/api\/v1\/me\/documents\/[^/]+\/read$/u;
 
 async function statementsInFlight(): Promise<number> {
   return Number(
@@ -36,7 +35,7 @@ async function readMarksWaitingOnTheDisk(): Promise<number> {
          AND state = 'active'
          AND ((wait_event_type = 'IO' AND wait_event = 'WalSync')
            OR (wait_event_type = 'LWLock' AND wait_event = 'WALWrite'))
-         AND position('insert into user_document_reads' in query) > 0`
+         AND query = 'commit'`
     )
   );
 }
@@ -71,23 +70,20 @@ test("a read marker whose page closed while the database's disk did not answer h
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const isReadMark = (method: string, url: string): boolean =>
-      method === "PUT" && readMarkPath.test(new URL(url).pathname);
-    const firstMark = page.waitForResponse((response) =>
-      isReadMark(response.request().method(), response.url())
-    );
+    const isReadMark = writesMark("artifact");
+    const firstMark = page.waitForResponse((response) => isReadMark(response.request()));
     await page.goto(`/issues/${issue.key}/spec`);
     await expect(documentEditor(page)).toContainText("Read while the disk is silent.");
     expect((await firstMark).status()).toBe(200);
 
-    const mark = await holdFirstRequest(page, readMarkPath, { method: "PUT" });
+    const mark = await holdFirstRequest(page, MARKS_URL, { takes: isReadMark });
     let arrived = false;
     void mark.held.then(() => {
       arrived = true;
     });
     let answer: number | undefined;
     void page
-      .waitForResponse((response) => isReadMark(response.request().method(), response.url()))
+      .waitForResponse((response) => isReadMark(response.request()))
       .then((response) => {
         answer = response.status();
       })
@@ -97,7 +93,6 @@ test("a read marker whose page closed while the database's disk did not answer h
     await expect(connectedDot(page)).toHaveText("connected");
     await expect.poll(() => arrived, { message: "the page sent its second read mark" }).toBe(true);
     const held = await mark.held;
-    expect(held.request().method(), "the request held is the read mark").toBe("PUT");
     let quiet = 0;
     await expect
       .poll(

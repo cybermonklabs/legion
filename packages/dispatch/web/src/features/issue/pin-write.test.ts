@@ -1,13 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
 import type { MarkUpdatesV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
-
 import { settle } from "../../__tests__/fake-clock";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { PinnedItemV2, UserIssueState, UserState } from "../../api/types";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { writePin } from "./pin-write";
 
 function ask(id: string): PinnedItemV2 {

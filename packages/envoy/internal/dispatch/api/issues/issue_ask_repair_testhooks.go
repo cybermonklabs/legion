@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type askRepairHookAnswer struct {
@@ -27,5 +28,5 @@ func (s *Server) repairIssueAsksHook(w http.ResponseWriter, r *http.Request) {
 	if opened == nil {
 		opened = []string{}
 	}
-	core.WriteJSON(w, http.StatusOK, askRepairHookAnswer{Opened: opened})
+	routing.WriteJSON(w, http.StatusOK, askRepairHookAnswer{Opened: opened})
 }

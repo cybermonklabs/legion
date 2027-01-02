@@ -1,19 +1,19 @@
+import type { MyReplyRow } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+import { Button } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext } from "react";
-
 import { api } from "../../api/client";
 import { myRepliesKey, userAgentStateQuery } from "../../api/queries";
-import type { MyReplyRow } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";
-import { linkHoverText, linkText } from "../../theme/shell-classes";
 import type { ThreadHeadProps } from "../threads/ThreadHead";
 import { writeFailure } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { ASK_CARD_FRAME } from "./AskCard";
+import { CheckInMark } from "./check-ins/CheckInMark";
 import { rowApprovalGate } from "./list-row";
 import { ApprovalLines } from "./ReadingPaneHead";
 import { RowsLeftContext } from "./rows-left";
@@ -51,13 +51,15 @@ function ThreadCardControls({ thread }: { thread: MyReplyRow }): ReactNode {
     <>
       <div className="mt-2 flex flex-wrap items-center gap-4 text-sm">
         {left ? null : (
-          <button
-            className={`min-h-11 font-medium refused:cursor-not-allowed refused:opacity-50 ${linkText} ${linkHoverText}`}
-            {...heldPress(markRead.isPending, () => markRead.mutate(thread))}
-            type="button"
-          >
-            {markRead.isPending ? "Marking read…" : "Mark read"}
-          </button>
+          <span className="inline-flex xl:any-pointer-coarse:my-3">
+            <Button
+              onClick={heldPress(markRead.isPending, () => markRead.mutate(thread)).onClick}
+              pending={markRead.isPending}
+              variant="link"
+            >
+              {markRead.isPending ? "Marking read…" : "Mark read"}
+            </Button>
+          </span>
         )}
       </div>
       {failure === undefined ? null : (
@@ -88,6 +90,7 @@ export function ThreadRowCard({
       <div className="px-4 pt-3 pb-4 max-md:px-3">
         <div className="flex min-w-0 items-baseline gap-2">
           <ThreadTitle className="min-w-0 grow truncate text-sm" thread={thread} />
+          <CheckInMark checkIn={thread.check_in} />
           <span className={`shrink-0 text-xs ${textMutedOnCanvas}`}>
             <Timestamp at={thread.reply.created_at} />
           </span>

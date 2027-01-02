@@ -1,14 +1,14 @@
 import { createContext, type ReactNode, useContext } from "react";
 
-import type { Actor, DisplayTree } from "../../../api/types";
-import { Timestamp } from "../../../components/list/age";
+import type { DisplayTree } from "../../../api/types";
+import { isPlainClick } from "../../../lib/plain-click";
 import { plainHeadlineText, useMarkdownHeadline } from "../../refs/markdown-engine";
 import { WHOLE_TEXT } from "../../refs/task-comments";
 import type { TextSource } from "../../refs/text-references";
 import type { StepTaskRows } from "../../steps/steps-model";
 import { type AssembledTree, firstLineIn, isProposalKind, type TreeRow } from "../assemble";
+import { ChosenLabels } from "../ChosenLabels";
 import { BULLET, rowDomId, TreeRowMarkdown } from "../TreeRow";
-import { NodeActor } from "../tree-names";
 import { type PlanEntry, type PlanStep, stands } from "./tree-views";
 import { VIEW_WORDS } from "./view-words";
 
@@ -82,15 +82,7 @@ export function PressLink({
       className={className}
       href={href}
       onClick={(event) => {
-        if (
-          event.button !== 0 ||
-          event.metaKey ||
-          event.ctrlKey ||
-          event.shiftKey ||
-          event.altKey
-        ) {
-          return;
-        }
+        if (!isPlainClick(event.nativeEvent)) return;
         event.preventDefault();
         onPress();
       }}
@@ -273,25 +265,6 @@ export function Words({
   );
 }
 
-function Who({ actor }: { readonly actor: Actor }): ReactNode {
-  return (
-    <NodeActor actor={actor} className={actor.kind === "user" ? "font-semibold" : undefined} />
-  );
-}
-
-export function Byline({ row }: { readonly row: TreeRow }): ReactNode {
-  if (row.by === undefined && row.at === null) return null;
-  return (
-    <div className="mt-1 text-xs text-page-quiet">
-      <OpenLink className={INLINE_LINK} id={row.id}>
-        {row.by === undefined ? null : <Who actor={row.by} />}
-        {row.by !== undefined && row.at !== null ? " · " : null}
-        {row.at === null ? null : <Timestamp at={row.at} />}
-      </OpenLink>
-    </div>
-  );
-}
-
 export function WaitMark({ row }: { readonly row: TreeRow }): ReactNode {
   const { maySettle } = useView();
   if (row.state !== "proposed") return null;
@@ -320,15 +293,11 @@ export function SaidWords({
   readonly quiet?: boolean;
   readonly size?: keyof typeof WORD_SIZE;
 }): ReactNode {
-  const line =
-    size === "body"
-      ? "border-l-2 border-page-person pl-2.5"
-      : "border-l-2 border-page-person pl-2 @min-[960px]/view:pl-2.5";
   return (
-    <div className={row.person ? line : ""}>
+    <div>
       {row.chosen.length === 0 ? null : (
         <div className={`${WORD_SIZE[size]} font-semibold text-page-decision`} data-view-chosen="">
-          {row.chosen.join(", ")}
+          <ChosenLabels row={row} />
         </div>
       )}
       <Words

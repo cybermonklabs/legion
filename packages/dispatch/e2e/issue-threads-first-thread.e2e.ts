@@ -17,6 +17,7 @@ import {
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { watchMarks } from "./mark-requests";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -409,13 +410,7 @@ for (const under of PAGES) {
         const user = await asUser(browser, "alice");
         const page = await user.newPage();
         try {
-          const marks: string[] = [];
-          page.on("request", (request) => {
-            const mark = /\/api\/v1\/me\/threads\/([^/]+)\/read$/.exec(
-              new URL(request.url()).pathname
-            );
-            if (request.method() === "PUT" && mark?.[1] !== undefined) marks.push(mark[1]);
-          });
+          const marks = watchMarks(page, "thread");
           await holdReadMarks(page);
           await page.setViewportSize({ height: 900, width: 1440 });
           await page.goto(surface.address(seeded));
@@ -452,13 +447,7 @@ for (const under of PAGES) {
       const user = await asUser(browser, "alice");
       const page = await user.newPage();
       try {
-        const marks: string[] = [];
-        page.on("request", (request) => {
-          const mark = /\/api\/v1\/me\/threads\/([^/]+)\/read$/.exec(
-            new URL(request.url()).pathname
-          );
-          if (request.method() === "PUT" && mark?.[1] !== undefined) marks.push(mark[1]);
-        });
+        const marks = watchMarks(page, "thread");
         await holdReadMarks(page);
         await page.setViewportSize({ height: 900, width: 1440 });
         await page.goto(surface.address(seeded));
@@ -488,13 +477,7 @@ for (const under of PAGES) {
       const page = await user.newPage();
       const front = await user.newPage();
       try {
-        const marks: string[] = [];
-        page.on("request", (request) => {
-          const mark = /\/api\/v1\/me\/threads\/([^/]+)\/read$/.exec(
-            new URL(request.url()).pathname
-          );
-          if (request.method() === "PUT" && mark?.[1] !== undefined) marks.push(mark[1]);
-        });
+        const marks = watchMarks(page, "thread");
         await holdReadMarks(page);
         await page.setViewportSize({ height: 900, width: 1440 });
         await front.bringToFront();

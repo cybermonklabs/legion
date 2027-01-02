@@ -5,7 +5,8 @@ import userEvent from "@testing-library/user-event";
 import { keptWrites } from "./__tests__/kept-sends-harness";
 import { ApiError, api } from "./api/client";
 import { aliceWrite, renderApp } from "./app-sign-out-fixture";
-import { plainWrite, writesOf } from "./features/writes/write-store";
+import { writesOf } from "./features/writes/useWrites";
+import { plainWrite } from "./features/writes/write-kind";
 
 test("a lapsed tab's sign-in page says which writes leaving it drops, beside them and on its link: a machine login code's lookup, and an upload whose file the tab could not store", async () => {
   const user = userEvent.setup();

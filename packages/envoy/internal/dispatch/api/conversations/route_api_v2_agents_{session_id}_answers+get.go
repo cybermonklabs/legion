@@ -5,15 +5,17 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var sessionAnswersWindowRefusal = apicode.Refusal{Condition: apicode.SessionAnswersWindowInvalid, Code: apicode.InvalidQuery}
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/agents/{session_id}/answers", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
-		Read:  s.DeclaredRead("GET /api/v1/agents/{session_id}/answers"),
+		Method: http.MethodGet, Pattern: "/agents/{session_id}/answers", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
+		Read:  core.AnswersAtACut(s.DeclaredRead("GET /api/v1/agents/{session_id}/answers"), sessionAnswersAtACut("from")),
 		Description: "What people wrote that Dispatch addressed to one session, newest first by at, then by id: " +
 			"each ask's current answer (replaced when it changed an earlier answer), each comment at its current body " +
 			"(edited_at when edited; a resolved comment stays), each message at its current body (edited_at when " +
@@ -36,14 +38,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"INVALID_SESSION_ID; a session Dispatch holds nothing for answers an empty page. " +
 			"This route returns full pages and takes no after cursor. " + sessionAnswersReadAccess,
 		Handler:  (&Server{Server: s}).listSessionAnswersV2,
-		Resource: "answers", Kind: core.KindCollection, TimeFields: []string{"at"},
+		Resource: "answers", Kind: routing.KindCollection, TimeFields: []string{"at"},
 		Query: sessionAnswersV2Query{},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: sessionAnswersV2{},
 			NoETag: "This read has no conditional read, since the server would run the same query for a 304, " +
-				"and its window's from defaults to 72 hours before the clock " +
+				"and its window's from defaults to 72 hours before the time of the read, the clock's or the cut " +
 				"(sessionAnswersWindow, listSessionAnswersV2).",
 		},
-		Refusals: core.ListRefusals(core.SessionIDMalformedRefusal, core.ActingSessionMismatchRefusal, sessionAnswersWindowRefusal),
+		AbsentFields: asof.SessionAnswersFields(),
+		Refusals:     core.ListRefusals(core.SessionIDMalformedRefusal, core.ActingSessionMismatchRefusal, sessionAnswersWindowRefusal),
 	}
 })

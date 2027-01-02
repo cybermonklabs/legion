@@ -87,9 +87,10 @@ func (s *Server) RecordGoingRequest(ctx context.Context, author model.Actor, pro
 var goingRequestHeld = `id = $1::uuid::text and not ` + graphstore.RunRowGoneSQL("$1::uuid")
 
 // ReadGoingRequest reads question id for a caller whom GoingRunIsTheCallers then holds to the author. Once a project is
-// private, it leaves out a question of a project that the caller does not see, and one that another personal token of
-// the same author asked, or that no row says which one did. It also leaves out a question of no project from a caller
-// whose list names a project that they do not see, since the answer can hold that project's words.
+// private, and always for a limited member, it leaves out a question of a project that the caller does not see, and one
+// that another personal token of the same author asked, or that no row says which one did. It also leaves out a question
+// of no project from a caller whose list names a project that they do not see, since the answer can hold that project's
+// words.
 func (s *Server) ReadGoingRequest(ctx context.Context, id string, caller model.Actor) (GoingRequest, error) {
 	defer core.AuthTimeOf(ctx).Span()()
 	credential, err := access.CredentialArgument(caller)
@@ -99,7 +100,7 @@ func (s *Server) ReadGoingRequest(ctx context.Context, id string, caller model.A
 	return scanGoingRequest(s.Deps.Store.Pool.QueryRow(ctx, `
 		with reading as materialized (select `+access.ResolveArgumentSQL("$2")+` as viewer)
 		select `+goingRequestColumns+` from going_request_facts, reading where `+goingRequestHeld+`
-			and (not `+access.ViewerFlag("reading.viewer", "private")+` or (($3::text is null
+			and (`+access.SeesEveryRowClause("reading.viewer")+` or (($3::text is null
 				or exists (select 1 from going_requests asked where asked.id = $1::uuid and asked.asked_by = $3))
 				and not `+access.ProjectKeyHiddenClause("going_request_facts.project", "reading.viewer")+`
 				and not (going_request_facts.project = '' and `+access.MissesListedProjectClause("reading.viewer")+`)))
@@ -212,8 +213,6 @@ func beginGoingFrame(ctx context.Context, pool goingFrameStore, requestID string
 
 var errGoingRunNodeHeld = errors.New("the run's interaction node is held by another transaction")
 
-const goingRunNodeTaken = graphstore.NodeRowLockSQL + ` skip locked`
-
 func lockGoingRun(ctx context.Context, tx pgx.Tx, requestID string) error {
 	locked, err := graphstore.LockInteraction(ctx, tx, requestID)
 	if err != nil || locked {
@@ -226,7 +225,7 @@ func lockGoingRun(ctx context.Context, tx pgx.Tx, requestID string) error {
 	if !written.Held {
 		return errGoingRunGone
 	}
-	taken, err := tx.Exec(ctx, goingRunNodeTaken, graphstore.KindInteraction, requestID)
+	taken, err := tx.Exec(ctx, graphstore.TryNodeRowLockSQL, graphstore.KindInteraction, requestID)
 	if err != nil {
 		return fmt.Errorf("lock the interaction node of run %s: %w", requestID, err)
 	}

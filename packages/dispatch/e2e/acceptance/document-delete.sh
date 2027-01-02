@@ -242,9 +242,18 @@ owner_path() {
 }
 
 upload() {
-  local text ref_key
+  local text ref_key held token=""
   if [[ $# -ge 3 ]]; then
-    text="$(jq -cn --arg n "$2" --arg c "$3" --argjson w "$(writer)" '{name: $n, content: $c, actor: $w}')"
+    get "$(owner_path "$1")/artifacts"
+    want_status 200 "$row" "read the documents of ${1#*:}"
+    held="$(jq -r --arg n "$2" '[.[] | select(.name == $n) | .id][0] // ""' "$work/body")"
+    if [[ -n "$held" ]]; then
+      get "/api/v1/artifacts/$held/text"
+      want_status 200 "$row" "read the token of $2 in ${1#*:}"
+      token="$(jq -er '.token' "$work/body")" || fail "$row" "read the token of $2 in ${1#*:}" "no token: $(body)"
+    fi
+    text="$(jq -cn --arg n "$2" --arg c "$3" --arg t "$token" --argjson w "$(writer)" \
+      '{name: $n, content: $c, actor: $w} + (if $t == "" then {} else {precondition: {document: $t}} end)')"
   else
     text="$(jq -cn --arg n "$2" --argjson w "$(writer)" '{name: $n, actor: $w}')"
   fi
@@ -862,6 +871,25 @@ route_marked() {
   deleted_answer "$label"
 }
 
+route_item() {
+  local label="$1" id="$2"
+  shift 2
+  if [[ "$walking" == live ]]; then
+    route "$label" "$@"
+  else
+    each item_marked "$label" "$id" "$@"
+  fi
+}
+item_marked() {
+  local label="$1" id="$2"
+  shift 2
+  request "$@"
+  want_status 410 "$row" "$label answers 410"
+  expect "$row" "$label answers 410 ARTIFACT_DELETED with the kind and the id alone" \
+    "$(jq -cn --arg e "the artifact with the id $id was deleted" '["ARTIFACT_DELETED", $e, false, false]')" \
+    '[.code, .error, has("deleted_at"), has("deleted_by")]'
+}
+
 live_answer() {
   local code
   code="$(jq -r '.code? // ""' "$work/body" 2>/dev/null)"
@@ -950,7 +978,7 @@ walk() {
 }
 
 walk_reaching() {
-  local key="$1" id="$2" slug="$3" block="$4" ask="$5" suggestion="$6" lens="$7" anchored_ask="$8" w ref block_ref node version
+  local key="$1" id="$2" slug="$3" block="$4" ask="$5" suggestion="$6" lens="$7" anchored_ask="$8" w ref block_ref node
   w="$(writer)"
   ref="dispatch://$key/artifact/$slug"
   block_ref="$ref#b-${block//_/%5F}"
@@ -965,15 +993,17 @@ walk_reaching() {
       '{body: "A comment the walk anchors.", anchor: {artifact: $s, quote: "which the review reads"}, actor: $w}')"
   route "PATCH /api/v1/asks/{id} of its block ask" agent PATCH "/api/v1/asks/$ask" \
     "$(jq -cn --argjson w "$w" '{question: "Which store keeps the walk'"'"'s records, reworded?", actor: $w}')"
+  route "PUT /api/v2/asks/{id}/rewrite of its block ask" person PUT "/api/v2/asks/$ask/rewrite" \
+    '{"instructions": "Make it shorter."}'
+  route "PUT /api/v2/asks/{id}/rewrite of an issue ask anchored to the document" person PUT \
+    "/api/v2/asks/$anchored_ask/rewrite" '{"instructions": "Make it shorter."}'
   route "POST /api/v2/asks/{id}/rewrites of its block ask" person POST "/api/v2/asks/$ask/rewrites"
   route "POST /api/v2/asks/{id}/rewrites of an issue ask anchored to the document" person POST \
     "/api/v2/asks/$anchored_ask/rewrites"
-  for version in v1 v2; do
-    route "POST /api/$version/asks/{id}/instructed-rewrites of its block ask" person POST \
-      "/api/$version/asks/$ask/instructed-rewrites" '{"instructions": "Make it shorter."}'
-    route "POST /api/$version/asks/{id}/instructed-rewrites of an issue ask anchored to the document" person POST \
-      "/api/$version/asks/$anchored_ask/instructed-rewrites" '{"instructions": "Make it shorter."}'
-  done
+  route "POST /api/v2/asks/{id}/instructed-rewrites of its block ask" person POST \
+    "/api/v2/asks/$ask/instructed-rewrites" '{"instructions": "Make it shorter."}'
+  route "POST /api/v2/asks/{id}/instructed-rewrites of an issue ask anchored to the document" person POST \
+    "/api/v2/asks/$anchored_ask/instructed-rewrites" '{"instructions": "Make it shorter."}'
   route "POST /api/v2/definitions of its words" person POST "/api/v2/definitions" \
     "$(jq -cn --arg d "$id" '{document: $d, words: ["design"]}')"
   route "POST /api/v2/definitions of its block ask" person POST "/api/v2/definitions" \
@@ -982,15 +1012,13 @@ walk_reaching() {
   route "PUT /api/v1/me/documents/{id}/read" person PUT "/api/v1/me/documents/$id/read" '{"version": 1}'
   route "GET /api/v2/me/marks/artifact/{id}" person GET "/api/v2/me/marks/artifact/$id"
   route "PATCH /api/v2/me/marks/artifact/{id}" person PATCH "/api/v2/me/marks/artifact/$id" '{"read_version": 1}'
-  route "PATCH /api/v2/me/marks naming it" person PATCH "/api/v2/me/marks" \
+  route_item "PATCH /api/v2/me/marks naming it" "$id" person PATCH "/api/v2/me/marks" \
     "$(jq -cn --arg i "$id" '{items: [{kind: "artifact", id: $i, read_version: 1}]}')"
   route "GET /api/v1/references/questions?kind=artifact" agent GET "/api/v1/references/questions?kind=artifact&id=$id"
   route "GET /api/v1/references?to={block}" agent GET "/api/v1/references?to=$(q "$block_ref")"
   route "GET /api/v1/references?to={block}@v2" agent GET "/api/v1/references?to=$(q "$block_ref@v2")"
   route "GET /api/v2/references?to={block}" agent GET "/api/v2/references?to=$(q "$block_ref")"
   route "GET /api/v2/references?to={block}@v2" agent GET "/api/v2/references?to=$(q "$block_ref@v2")"
-  route "POST /api/v1/issues/{key}/lenses on the document" agent POST "/api/v1/issues/$key/lenses" \
-    "$(jq -cn --arg o "$ref" --argjson w "$w" '{on: $o, kind: "trade-off", actor: $w}')"
   route "POST /api/v2/issues/{key}/lenses on the document" agent POST "/api/v2/issues/$key/lenses" \
     "$(jq -cn --arg o "$ref" --argjson w "$w" '{on: $o, kind: "trade-off", actor: $w}')"
   route "POST /api/v1/issues/{key}/nodes/{id}/findings under its lens" agent POST \
@@ -1026,7 +1054,7 @@ suggest() {
 }
 
 premortem() {
-  send POST "/api/v1/issues/$1/lenses" "$(jq -cn --arg o "dispatch://$1/artifact/$2" --argjson w "$(writer)" \
+  send POST "/api/v2/issues/$1/lenses" "$(jq -cn --arg o "dispatch://$1/artifact/$2" --argjson w "$(writer)" \
     '{on: $o, kind: "pre-mortem", actor: $w}')"
   want_status 201 "$row" "invoke a pre-mortem on $2"
   lens="$(jq -er '.address' "$work/body")" || fail "$row" "invoke a pre-mortem on $2" "no address: $(body)"

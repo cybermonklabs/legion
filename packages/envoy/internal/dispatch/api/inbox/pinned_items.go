@@ -52,10 +52,10 @@ func eachPinOnce(items []pinnedItemV2) []pinnedItemV2 {
 func pinnedItemsRefusal(items []pinnedItemV2) error {
 	for index, item := range items {
 		if !slices.Contains(pinnedItemKinds, item.Kind) {
-			return core.Errorf(apicode.InvalidKind, "pinned_items[%d].kind must be one of %s", index, strings.Join(pinnedItemKinds, ", "))
+			return core.Errorf(apicode.InvalidInput, "pinned_items[%d].kind must be one of %s", index, strings.Join(pinnedItemKinds, ", "))
 		}
 		if item.ID == "" {
-			return core.Errorf(apicode.InvalidState, "pinned_items[%d].id is required: the id of the pinned %s", index, item.Kind)
+			return core.Errorf(apicode.InvalidInput, "pinned_items[%d].id is required: the id of the pinned %s", index, item.Kind)
 		}
 	}
 	return nil
@@ -72,6 +72,9 @@ func storedPins(ctx context.Context, q core.Queryer, held []string, items []pinn
 		}
 	}
 	items = eachPinOnce(items)
+	if slices.Equal(items, pinnedItemsOf(held)) {
+		return held, nil
+	}
 	var unheld []string
 	for _, item := range items {
 		if item.Kind == "comment" && storedAs[item] == nil {

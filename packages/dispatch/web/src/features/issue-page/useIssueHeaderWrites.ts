@@ -1,6 +1,16 @@
+import type { Issue, IssueDetails } from "@legion/contracts";
 import type { MarkUpdatesV2 } from "@legion/contracts/dispatch-api-v2";
-import { useQueryClient } from "@tanstack/react-query";
-
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  createContext,
+  createElement,
+  memo,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   api,
   apiErrorCodeIn,
@@ -12,7 +22,7 @@ import { landIssueWrite, mergeIssue } from "../../api/issue-cache";
 import { useKeyedMutationState } from "../../api/pending-writes";
 import { userStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type { Issue, IssueDetails, UserIssueState, UserState } from "../../api/types";
+import type { UserIssueState, UserState } from "../../api/types";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   type IssueStatusMove,
@@ -20,17 +30,49 @@ import {
 } from "../issue/parent-status/useIssueStatusMove";
 import { stateForIssue, withIssueState } from "../issue/pins";
 import { type IssueDrafts, type IssueUpdateInput, useIssueDrafts } from "../issue/useIssueDrafts";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote } from "../writes/keyed-write";
 import {
   type KeyedPress,
   type KeyedWriteOptions,
   type KeyedWriteResult,
   useKeyedWrite,
 } from "../writes/useKeyedWrite";
+import { writesOf } from "../writes/useWrites";
+import type { RowWrite } from "./details-error";
 import { CONTROL_LABELS, issueStatusWord } from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";
 
 const titleRefusals = new Set(["CAP_EXCEEDED", "ISSUE_CLOSED"]);
+
+const ISSUE_OUT_OF_REACH: ReadonlySet<string> = new Set([
+  "ISSUE_NOT_FOUND",
+  "PROJECT_NOT_FOUND",
+  "PROJECT_SCOPE",
+]);
+
+export type DraftField = "parent" | "route" | "title";
+
+const DRAFT_FIELDS: readonly DraftField[] = ["title", "route", "parent"];
+
+export type FieldWrite = RowWrite<IssueFieldsSave>;
+
+const NO_FIELD_WRITE: FieldWrite = {
+  error: null,
+  isError: false,
+  isPending: false,
+  submittedAt: 0,
+  variables: undefined,
+};
+
+type FieldEnds = Readonly<Partial<Record<DraftField, FieldWrite>>>;
+
+function withoutFields(ends: FieldEnds, input: IssueUpdateInput): FieldEnds {
+  const dropped = DRAFT_FIELDS.filter((field) => input[field] !== undefined && field in ends);
+  if (dropped.length === 0) return ends;
+  return Object.fromEntries(
+    Object.entries(ends).filter(([field]) => !dropped.includes(field as DraftField))
+  );
+}
 
 export function statusPickOnly(input: IssueUpdateInput | undefined): boolean {
   return input !== undefined && Object.keys(input).length === 1 && input.status !== undefined;
@@ -61,12 +103,13 @@ export interface IssueHeaderWrites {
   readonly releaseClaim: KeyedWriteResult<Issue, string, unknown>;
   readonly pendingStatus: string | undefined;
   readonly statusSaving: boolean;
-  readonly pickStatus: (next: string) => void;
   readonly requestStatus: (next: string) => void;
+  readonly statusWrite: KeyedWriteResult<Issue, IssueFieldsSave, unknown>;
   readonly statusMove: Pick<IssueStatusMove, "question" | "refusal">;
   readonly parentSaveFailed: boolean;
   readonly parentError: string;
   readonly titleRefusal: string | null;
+  readonly fieldWrites: Readonly<Record<DraftField, FieldWrite>>;
 }
 
 export interface IssueFieldsSave {
@@ -116,16 +159,36 @@ export function useIssueHeaderWrites(
     },
   };
   const statusMove = useIssueStatusMove(issue);
+  const [fieldEnds, setFieldEnds] = useState<FieldEnds>({});
+  const shownWrite = useRef<FieldWrite>(NO_FIELD_WRITE);
   const updateIssue = useKeyedWrite({
     ...fieldWrite,
     inline: ({ input }) => !statusPickOnly(input),
     onError: (error, { input, issueKey }) => {
       statusMove.onError(error, issueKey, input);
     },
-    onSettled: (_data, error) => {
+    onSettled: (_data, error, save) => {
+      const ended = DRAFT_FIELDS.filter((field) => save.input[field] !== undefined);
+      if (error !== null && ended.length > 0) {
+        const { method, repeatActsAgain, submittedAt } = shownWrite.current;
+        const end: FieldWrite = {
+          error,
+          isError: true,
+          isPending: false,
+          method,
+          repeatActsAgain,
+          submittedAt,
+          variables: save,
+        };
+        setFieldEnds((ends) => ({
+          ...ends,
+          ...Object.fromEntries(ended.map((field) => [field, end])),
+        }));
+      }
       drafts.onIssueSettled(error);
     },
   });
+  shownWrite.current = updateIssue;
   const statusWrite = useKeyedWrite({
     ...fieldWrite,
     inline: false,
@@ -133,6 +196,36 @@ export function useIssueHeaderWrites(
       statusMove.onError(error, issueKey, input);
     },
   });
+  const statusOwns = statusWrite.owns;
+  useEffect(() => {
+    const writes = writesOf(queryClient);
+    const target = `issue:${issue.key}`;
+    const waiting = () =>
+      writes
+        .rows()
+        .filter(
+          (write) =>
+            write.status === "queued" &&
+            !write.sent &&
+            write.target === target &&
+            statusOwns(write.pressedKey)
+        );
+    let left = false;
+    const stop = writes.onOutcome((outcome) => {
+      if (
+        outcome.kind === "refused" &&
+        outcome.write.target === target &&
+        apiErrorCodeIn(outcome.refusal, ISSUE_OUT_OF_REACH)
+      ) {
+        for (const write of waiting()) writes.discard(write.id);
+      }
+      if (left && waiting().length === 0) stop();
+    });
+    return () => {
+      left = true;
+      if (waiting().length === 0) stop();
+    };
+  }, [issue.key, queryClient, statusOwns]);
   const labels = useKeyedWrite({
     label: ({ issueKey }: IssueLabelsSave) => `Labels of ${issueKey}`,
     target: ({ issueKey }) => `issue:${issueKey}`,
@@ -141,11 +234,18 @@ export function useIssueHeaderWrites(
       landIssueWrite(queryClient, issueKey, next);
     },
   });
-  const drafts = useIssueDrafts(issue, {
-    mutate: (input) => updateIssue.mutate({ input, issueKey: issue.key }),
-    retry: updateIssue.retry,
-    variables: updateIssue.variables?.input,
-  });
+  const drafts = useIssueDrafts(
+    issue,
+    {
+      mutate: (input) => {
+        setFieldEnds((ends) => withoutFields(ends, input));
+        updateIssue.mutate({ input, issueKey: issue.key });
+      },
+      retry: updateIssue.retry,
+      variables: updateIssue.variables?.input,
+    },
+    { sendQueuedAfterFailure: true }
+  );
   const pinGuard = useSubmitGuard();
   const pin = useKeyedWrite({
     holds: () => ({ keys: [userStateQuery().queryKey] }),
@@ -186,43 +286,86 @@ export function useIssueHeaderWrites(
       return press?.variables.input.status;
     },
   });
-  const pickStatus = (next: string) => {
+  const requestStatus = (next: string) => {
     statusMove.move(next, () =>
       statusWrite.mutate({ input: { status: next }, issueKey: issue.key })
     );
   };
-  const requestStatus = (next: string) => {
-    statusMove.move(next, () => drafts.requestStatusSubmit(next));
-  };
   const pendingStatus =
     statusMove.pending ?? pendingStatuses.filter((status) => status !== undefined).at(-1);
   const statusSaving = pendingStatus !== undefined;
+  const newestInput = updateIssue.variables?.input;
+  const fieldWriteOf = (field: DraftField): FieldWrite =>
+    fieldEnds[field] ?? (newestInput?.[field] === undefined ? NO_FIELD_WRITE : updateIssue);
+  const fieldWrites = {
+    parent: fieldWriteOf("parent"),
+    route: fieldWriteOf("route"),
+    title: fieldWriteOf("title"),
+  };
   return {
     drafts,
+    fieldWrites,
     labels,
     parentError:
-      updateIssue.error instanceof SendStoppedError
-        ? stoppedWriteNote("the new parent", "saved", {
-            anew: "Saving it again sends it as a new write.",
-          })
-        : apiErrorMessage(updateIssue.error, "Could not save parent."),
-    parentSaveFailed: updateIssue.isError && updateIssue.variables?.input.parent !== undefined,
+      doubtedNote(
+        fieldWrites.parent.error,
+        "the new parent",
+        "saved",
+        "Saving it again sends it as a new write."
+      ) ?? apiErrorMessage(fieldWrites.parent.error, "Could not save parent."),
+    parentSaveFailed: fieldWrites.parent.isError,
     pendingStatus,
-    pickStatus,
     pin,
     pinGuard,
     releaseClaim,
     requestStatus,
     statusMove,
+    statusWrite,
     statusSaving,
     togglePin: () =>
       pinGuard.guard(() => pin.mutate({ issueKey: issue.key, pinned: !state.pinned })),
     titleRefusal:
-      updateIssue.isError &&
-      updateIssue.variables?.input.title !== undefined &&
-      apiErrorCodeIn(updateIssue.error, titleRefusals)
-        ? updateIssue.error.message
+      fieldWrites.title.isError && apiErrorCodeIn(fieldWrites.title.error, titleRefusals)
+        ? fieldWrites.title.error.message
         : null,
     updateIssue,
   };
+}
+
+const IssueWritesContext = createContext<IssueHeaderWrites | null>(null);
+
+const IssueWritesChildren = createContext<ReactNode>(null);
+
+export function IssueWritesProvider({
+  children,
+  issue,
+}: {
+  readonly children: ReactNode;
+  readonly issue: IssueDetails;
+}): ReactNode {
+  return createElement(
+    IssueWritesChildren.Provider,
+    { value: children },
+    createElement(IssueWritesHost, { issue })
+  );
+}
+
+const IssueWritesHost = memo(function IssueWritesHost({
+  issue,
+}: {
+  readonly issue: IssueDetails;
+}): ReactNode {
+  const state = useQuery({ ...userStateQuery(), enabled: false }).data;
+  const writes = useIssueHeaderWrites(issue, stateForIssue(state, issue.key));
+  return createElement(IssueWritesContext.Provider, { value: writes }, createElement(HeldChildren));
+});
+
+function HeldChildren(): ReactNode {
+  return useContext(IssueWritesChildren);
+}
+
+export function useIssueWrites(): IssueHeaderWrites {
+  const writes = useContext(IssueWritesContext);
+  if (writes === null) throw new Error("useIssueWrites needs an IssueWritesProvider above it");
+  return writes;
 }

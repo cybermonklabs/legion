@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -104,11 +105,6 @@ func (attestation Attestation) Record() model.AttestationRecord {
 	return record
 }
 
-// AttestationID keeps the escaped block identities before the optional pull request.
-func AttestationID(issue string, generation int64, task, attester string, place int, taskBlockID, attesterBlockID string, pull *StepPullRequest) string {
-	return attestationID(issue, generation, task, attester, place, taskBlockID, attesterBlockID, attestationPull(pull))
-}
-
 func attestationID(issue string, generation int64, task, attester string, place int, taskBlockID, attesterBlockID string, pull *StepPullRequest) string {
 	id := fmt.Sprintf("%s/%d/%s/%s/%d", issue, generation, task, attester, place)
 	if taskBlockID != "" || attesterBlockID != "" {
@@ -155,7 +151,7 @@ func PutAttestation(ctx context.Context, tx pgx.Tx, write AttestationWrite, acto
 	}); err != nil {
 		return Attestation{}, err
 	}
-	key := AttestationID(write.Issue, write.Generation, write.Task, write.Attester, write.Place, write.TaskBlockID, write.AttesterBlockID, nil)
+	key := attestationID(write.Issue, write.Generation, write.Task, write.Attester, write.Place, write.TaskBlockID, write.AttesterBlockID, nil)
 	read, err := readAttestations(ctx, tx, write.Issue, &id, &key)
 	if err != nil {
 		return Attestation{}, err
@@ -445,31 +441,10 @@ func attestationPull(pull *StepPullRequest) *StepPullRequest {
 	return &StepPullRequest{Repo: strings.ToLower(pull.Repo), Number: pull.Number}
 }
 
-// attestationAttributes is the node row's attributes as an attestation reads them.
-type attestationAttributes struct {
-	Issue           string `json:"issue"`
-	Project         string `json:"project"`
-	Generation      int64  `json:"generation"`
-	Task            string `json:"task"`
-	Attester        string `json:"attester"`
-	TaskBlockID     string `json:"task_block_id"`
-	AttesterBlockID string `json:"attester_block_id"`
-	Place           int    `json:"place"`
-	Repo            string `json:"repo"`
-	PullRequest     int    `json:"pull_request"`
-	Run             string `json:"run"`
-	Entry           int64  `json:"entry"`
-	Attempt         int64  `json:"attempt"`
-	SourceHead      string `json:"source_head"`
-	ReadHead        string `json:"read_head"`
-	Verdict         string `json:"verdict"`
-	Report          string `json:"report"`
-}
-
 // attestationFrom reads one node row's attributes as the attestation they hold, writer and at being
 // the who and the at of its newest value tuple.
 func attestationFrom(id string, attributes, writer []byte, at time.Time) (Attestation, error) {
-	var held attestationAttributes
+	var held graphstore.AttestationAttributes
 	if err := json.Unmarshal(attributes, &held); err != nil {
 		return Attestation{}, fmt.Errorf("decode the attributes of attestation %s: %w", id, err)
 	}

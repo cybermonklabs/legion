@@ -1,7 +1,9 @@
 import { readFileSync, writeFileSync } from "node:fs";
+import type { MarkUpdatesV2 } from "@legion/contracts/dispatch-api-v2";
 import type { Page, TestInfo, WebSocketRoute } from "@playwright/test";
 
-import { answerTo, type LiveClientFrame } from "./stub/live-frames";
+import { answerTo, type LiveClientFrame } from "./fake/live";
+import { routeMarkWrites, writesMark } from "./mark-requests";
 import { recordingPath } from "./stub/recordings";
 import { stubRecording } from "./stub/selection";
 
@@ -130,14 +132,7 @@ export async function routeLayoutSockets(page: Page, testInfo: TestInfo): Promis
 
 export async function answerIssueReadMarks(page: Page): Promise<void> {
   if (stubRecording()) return;
-  await page.route(/\/api\/v1\/me\/issues\/[^/]+\/state$/, async (route) => {
-    if (route.request().method() !== "PUT") {
-      await route.fallback();
-      return;
-    }
-    const wrote = (route.request().postDataJSON() ?? {}) as Record<string, unknown>;
-    await route.fulfill({
-      json: { dismissed: [], last_read_seq: 0, pinned: false, seq: 0, ...wrote },
-    });
-  });
+  await routeMarkWrites(page, writesMark("issue"), (route) =>
+    route.fulfill({ json: { updated: 1 } satisfies MarkUpdatesV2 })
+  );
 }

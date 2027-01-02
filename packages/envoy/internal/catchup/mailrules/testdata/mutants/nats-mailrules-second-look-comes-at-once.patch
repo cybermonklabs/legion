@@ -1,0 +1,14 @@
+# nats-mailrules-second-look-comes-at-once: two looks within the same seconds count, so both can meet the same former leader of the store.
+# package: ./internal/catchup/mailrules/
+# must fail: TestANameLeavesOnlyAtTheSecondLook/the_second_look_after_59999_ms
+--- a/packages/envoy/internal/catchup/mailrules/leaving.go
++++ b/packages/envoy/internal/catchup/mailrules/leaving.go
+@@ -31,7 +31,7 @@
+ // In look a finished name is true, and one that isn't finished is false and leaves the group. A name that the look hasn't judged is missing and stays in it.
+ // A name that is found finished while a group waits for its second look comes into the next one.
+ func LeaveUnfinished(unfinished []string, group *Leaving, look map[string]bool, now int64) UnfinishedNames {
+-	due := group != nil && now-group.Since >= leavingAfterMS
++	due := group != nil && now >= group.Since
+ 	names := make([]string, 0, len(unfinished))
+ 	var held, found []int
+ 	for place, name := range unfinished {

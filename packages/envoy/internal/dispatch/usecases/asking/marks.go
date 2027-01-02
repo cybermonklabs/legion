@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/agreements"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -88,7 +89,7 @@ func (a *Asks) Agree(ctx context.Context, askID string, answerEvent int64, agree
 		return Agreement{}, apicode.Refuse(apicode.AnswerNotCurrent,
 			"the answer event %d records is no longer the answer of ask %s: a mark endorses the answer the ask holds now", answerEvent, askID)
 	}
-	agreement, err := agree(ctx, tx, asks.Agreement{AskID: askID, AnswerEvent: answerEvent, AnsweredAt: marked.At}, agreed, who)
+	agreement, err := agree(ctx, tx, agreements.Answer{AskID: askID, EventID: answerEvent, At: marked.At}, agreed, who)
 	if err != nil {
 		return Agreement{}, err
 	}
@@ -105,38 +106,34 @@ func (a *Asks) AgreeIn(ctx context.Context, tx store.Tx, answer asks.NamedAnswer
 	case marked.Answer == nil:
 		return Agreement{}, asks.ErrNone
 	case !asks.AnswerStands(marked.Ask, marked.Answer.At):
-		return Agreement{}, apicode.Refuse(apicode.AnswerNotCurrent,
+		return Agreement{}, apicode.Refuse(apicode.AskAnswerChanged,
 			"%d is no longer the answer that its ask holds: agree with the answer that the ask holds now", answer.Named)
 	}
-	return agree(ctx, tx, asks.Agreement{AskID: answer.AskID, AnswerEvent: answer.Event, AnsweredAt: marked.At}, agreed, who)
+	return agree(ctx, tx, agreements.Answer{AskID: answer.AskID, EventID: answer.Event, At: marked.At}, agreed, who)
 }
 
-func agree(ctx context.Context, tx store.Tx, mark asks.Agreement, agreed bool, who model.Actor) (Agreement, error) {
-	mark.Login = model.CanonicalLogin(who.ID)
-	if act := who.Act; act != nil {
-		mark.TokenID, mark.TokenName, mark.Session = named(act.TokenID), named(act.TokenName), named(act.Session)
-	}
+func agree(ctx context.Context, tx store.Tx, answer agreements.Answer, agreed bool, who model.Actor) (Agreement, error) {
+	login, maker := model.CanonicalLogin(who.ID), agreements.MakerOf(who)
 	agreement := Agreement{Agreed: agreed}
 	if agreed {
-		stored, err := asks.Agree(ctx, tx, mark)
+		stored, changed, err := agreements.Agree(ctx, tx, login, answer, maker)
 		if err != nil {
 			return Agreement{}, err
 		}
-		agreement.At, agreement.Token, agreement.Changed = &stored.At, stored.Token(), stored.Changed
-		agreement.Kept = !stored.Changed && agreement.Token == nil && (mark.TokenID != nil || mark.Session != nil)
+		tokenName := ""
+		if stored.TokenID != nil {
+			tokenName = who.Act.TokenName
+		}
+		agreement.At, agreement.Changed = &stored.At, changed
+		agreement.Token = asks.ThroughToken(agreements.Maker{TokenID: stored.TokenID, Session: stored.Session}, tokenName)
+		agreement.Kept = !changed && agreement.Token == nil && (maker.TokenID != nil || maker.Session != nil)
 		return agreement, nil
 	}
-	var err error
-	if agreement.At, agreement.Changed, err = asks.WithdrawAgreement(ctx, tx, mark); err != nil {
+	removed, kept, err := agreements.TakeBack(ctx, tx, login, answer, maker)
+	if err != nil {
 		return Agreement{}, err
 	}
-	agreement.Agreed, agreement.Kept = agreement.At != nil, agreement.At != nil
+	agreement.At, agreement.Changed = kept, len(removed) > 0
+	agreement.Agreed, agreement.Kept = kept != nil, kept != nil
 	return agreement, nil
-}
-
-func named(id string) *string {
-	if id == "" {
-		return nil
-	}
-	return &id
 }

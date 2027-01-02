@@ -1,3 +1,4 @@
+import type { MyRepliesResponse, MyReplyRow } from "@legion/contracts";
 import {
   INBOX_DISMISS_ROW_PREFIXES,
   inboxThreadRow,
@@ -10,8 +11,8 @@ import type {
 } from "@legion/contracts/dispatch-api-v2";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-
 import { dismissalsLeft, inboxMarksRequest, markItemsRequest } from "../../api/client";
+import { withUnreadTaken } from "../../api/inbox-one-read";
 import {
   dismissedThreadsQuery,
   inboxThreadsQuery,
@@ -19,16 +20,14 @@ import {
   myRepliesKey,
   userAgentStateQuery,
 } from "../../api/queries";
-import type { MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { inboxThreadsWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { InboxShow } from "../refs/routes";
 import type { KeptNote } from "../writes/KeptWriteNotice";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote, endedWithoutVerdict } from "../writes/keyed-write";
 import { type KeptEnding, keptNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import type { InboxFilters } from "./grouping";
 import { type InboxListRow, rowId } from "./list-row";
-import { withUnreadTaken } from "./one-read";
 import { inboxWriteScope, inWriteScope } from "./write-scope";
 
 export interface InboxDismissRow {
@@ -132,18 +131,20 @@ function dismissalOf(count: number | undefined, restore: boolean): string {
     : `the dismissal of ${threadsOf(count)}`;
 }
 
-export function dismissStoppedText(
+function dismissDoubt(
   count: number | undefined,
   restore: boolean,
-  stopped: SendStoppedError
-): string {
+  refusal: Error
+): string | undefined {
   const them = count === 1 ? "it" : "them";
-  return stoppedWriteNote(dismissalOf(count, restore), DISMISS_MADE, {
-    anew: restore
+  return doubtedNote(
+    refusal,
+    dismissalOf(count, restore),
+    DISMISS_MADE,
+    restore
       ? `Moving ${them} back again sends a new write.`
-      : `Dismissing ${them} again sends a new write.`,
-    stopped,
-  });
+      : `Dismissing ${them} again sends a new write.`
+  );
 }
 
 interface KeptDismissBody {
@@ -240,6 +241,10 @@ export function useInboxDismiss({
   const inboxKey = inboxThreadsQuery().queryKey;
   const dismissedKey = dismissedThreadsQuery().queryKey;
   const countKey = myInboxCountQuery().queryKey;
+  const readAgain = () => {
+    void queryClient.invalidateQueries({ queryKey: myRepliesKey });
+    void queryClient.invalidateQueries({ queryKey: userAgentStateQuery().queryKey });
+  };
 
   const live = (rows: readonly string[], out: boolean) => {
     setPending((current) => {
@@ -269,10 +274,10 @@ export function useInboxDismiss({
       const restoring = input.restore === true;
       if ("rows" in input && count < input.rows.length) readAgain();
       setRefusal(
-        error instanceof SendStoppedError
-          ? dismissStoppedText(left?.length, restoring, error)
-          : dismissRefusalText(count, restoring, error.message)
+        dismissDoubt(left?.length, restoring, error) ??
+          dismissRefusalText(count, restoring, error.message)
       );
+      if (endedWithoutVerdict(error)) readAgain();
       if (rollback === undefined) return;
       const unwritten = (dropped: readonly DroppedRow[]) =>
         left === undefined

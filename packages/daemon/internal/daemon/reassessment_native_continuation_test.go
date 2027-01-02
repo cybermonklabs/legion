@@ -111,7 +111,14 @@ func exerciseRetainedNativeReassessment(t *testing.T, r *ownerStepsRig, client *
 	}
 	r.rt.ScriptProbeOf(tester.token, fake.ProbeResult{Kind: runtime.Gone})
 	tester.closeConn()
-	tester.waitState(supervise.StateFailed)
+	testwait.WithinPolling(t, r.stepWait(), 20*time.Millisecond, "the native tester to be served and read back as exhausted", func() bool {
+		return claimHeldIn(r.d.claim(tester.token), supervise.StateExhausted, func() supervise.ClaimState {
+			return readClaim().State
+		})
+	})
+	if stored := storedClaimState(t, r.st.Pool(), tester.token); stored != supervise.StateFailed {
+		t.Fatalf("the exhausted native tester has raw stored state %s, want failed", stored)
+	}
 	checks.awaitProcessed("task-launch-failed", start.BindingID)
 	failed := readClaim()
 	if failed.Pending == nil || failed.Pending.TaskLaunch == nil || *failed.Pending.TaskLaunch != *started.Pending.TaskLaunch ||

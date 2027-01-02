@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import type { Message } from "@legion/contracts";
 import type { AgentMarkV2Input } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
@@ -7,8 +8,8 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerAgentStates, type MarksAnswered } from "../../__tests__/send-answers";
 import { ApiError, agentStateRequest, api } from "../../api/client";
 import { userAgentStateQuery } from "../../api/queries";
-import type { Message, UserAgentStates } from "../../api/types";
-import { writesOf } from "../writes/write-store";
+import type { UserAgentStates } from "../../api/types";
+import { writesOf } from "../writes/useWrites";
 import { useMarkShownRepliesRead } from "./unread";
 
 const SESSION = "planner-session";

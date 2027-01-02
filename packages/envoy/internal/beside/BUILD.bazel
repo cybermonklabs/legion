@@ -3,7 +3,9 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "beside",
     srcs = [
+        "asked.go",
         "conversation.go",
+        "local.go",
         "mail.go",
         "names.go",
         "pictures.go",
@@ -14,11 +16,14 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/acpclient",
+        "//packages/envoy/acprelay",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/id",
+        "//packages/envoy/internal/refusal",
         "//packages/envoy/legionacp",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
@@ -29,9 +34,12 @@ go_test(
     size = "small",
     srcs = [
         "conversation_test.go",
+        "giveback_test.go",
         "hub_test.go",
+        "local_test.go",
         "mail_test.go",
         "program_test.go",
+        "viewers_test.go",
     ],
     args = ["-test.parallel=12"],  # keep: the tests spend most of their time waiting
     data = [
@@ -51,6 +59,7 @@ go_test(
     race = "on",  # keep: the launcher's and the listener's goroutines share one list of messages
     deps = [
         "//packages/envoy/acpclient",
+        "//packages/envoy/acprelay",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
@@ -60,6 +69,9 @@ go_test(
         "//packages/envoy/legionacp",
         "//packages/envoy/listenerservertest",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
+        "//packages/envoy/roundtrip",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_stretchr_testify//require",

@@ -1,0 +1,5 @@
+kind: Fixed
+body: Mark generated retrospective launches so Oh My Pi can load their skill without changing skill selection for an authored review role named `retro`.
+time: 2027-01-01T22:05:40Z
+custom:
+  Issue: generated-retro-skill

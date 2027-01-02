@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/fanouttest/harness.go b/packages/envoy/internal/fanout/fanouttest/harness.go
 --- a/packages/envoy/internal/fanout/fanouttest/harness.go
 +++ b/packages/envoy/internal/fanout/fanouttest/harness.go
-@@ -479,7 +479,6 @@
+@@ -477,7 +477,6 @@
  		if seq <= passed+s.cfg.lookAhead {
  			return nil
  		}

@@ -6,6 +6,8 @@ import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { SKILL_SOURCES } from "@legion/pi-shared/role-skills"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
+import { withPathsServer } from "./channel-paths-server"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const packageRoot = resolve(import.meta.dir, "..")
@@ -104,6 +106,19 @@ test("bin/dispatch started by a relative path from the plugin's directory runs u
     usage: true,
   })
 }, 30_000)
+
+test.each([
+  { path: "native", other: "relay" },
+  { path: "relay", other: "native" },
+] as const)("the built channel server dials the $path server as its token says", async (row) => {
+  useRowGuard(30_000)
+  const entry = join(copy, "dist", "envoy-channel.js")
+  const answer = { envoy_path: row.path === "native" ? "native" : "legacy" }
+  await withPathsServer({ entry, answer, hasNativeServer: true }, async (session) => {
+    await session.untilServed("the dial", () => session[row.path].connects.length > 0)
+    expect(session[row.other].connects).toEqual([])
+  })
+})
 
 test("--out refuses a directory inside the repository and creates nothing", async () => {
   const inside = join(packageRoot, `build-out-${randomUUID()}`)

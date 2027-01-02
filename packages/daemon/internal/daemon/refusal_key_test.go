@@ -63,6 +63,7 @@ var (
 		body: `{"error":"envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to \"notifications.agent.ses_denied\": nats: permissions violation"}`}
 	refusedMessage  = listenerAnswer{name: "400 a field it requires", status: http.StatusBadRequest, body: listenerFieldRequired, refusal: true}
 	refusedTooLarge = listenerAnswer{name: "413 past the max payload", status: http.StatusRequestEntityTooLarge, body: listenerTooLarge, refusal: true}
+	answeredEnded   = listenerAnswer{name: "410 ended unread", status: http.StatusGone, body: listenerEndedUnread}
 	answeredBusDown = listenerAnswer{name: "503", status: http.StatusServiceUnavailable, body: listenerBusDown}
 	answeredMaybe   = listenerAnswer{name: "503 maybe_stored", status: http.StatusServiceUnavailable,
 		body: `{"code":"maybe_stored","error":"envoy: an earlier attempt of this message is still being stored: nats: duplicate message id is in process"}`}
@@ -1039,7 +1040,10 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 // at once, meets the refusal recorded under it, and goes out under the next count, which the holder
 // already took, so the holder takes the message once. A notice whose first attempt the holder took,
 // its answer lost before the daemon read it, goes out again under that same key, which the role
-// service answers delivered, so the holder takes the message once.
+// service answers delivered, so the holder takes the message once. A notice whose saved first
+// publication lacks a field it needs, or holds a payload that is not JSON, is held as it is, and keeps
+// no later notice to its architect behind it (noticeFailsForItself); once repaired it goes out under
+// its saved key.
 func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1303,20 +1307,19 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 					t.Errorf("the incomplete saved publication sent HTTP keys %v; want only the original legacy attempt %s", keys, key)
 				}
 				wantIncompleteSavedPublicationHeld(t, runner, row, saved, gap, publishedBefore)
-				laterWaits := func() {
-					t.Helper()
-					runRowAt(t, runner, later.ID, 5*time.Minute)
-					if keys := publishedKeys(listener); !slices.Equal(keys, []string{key}) {
-						t.Errorf("the later due notice sent HTTP keys %v while earlier row %d was pending; want only %s", keys, copied, key)
-					}
-					var lastError string
-					if err := runner.pool.QueryRow(ctx, `select last_error from outbox where id = $1`, later.ID).Scan(&lastError); err != nil ||
-						!strings.Contains(lastError, fmt.Sprintf("waits behind its row %d", copied)) {
-						t.Fatalf("later physical row %d's durable last_error is %q (%v); want it queued behind row %d", later.ID, lastError, err, copied)
-					}
+				runRowAt(t, runner, later.ID, 5*time.Minute)
+				sent := listener.publishes()
+				if keys := publishedKeys(listener); !slices.Equal(keys, []string{key, laterKey}) ||
+					sent[1].Message != "pull-request-missing on LEGION-2" || sent[1].Payload == nil {
+					t.Fatalf("HTTP publications while earlier row %d holds its incomplete saved publication are %+v; want the original attempt, then the later notice under %s: a notice that fails for what it holds keeps no notice behind it",
+						copied, sent, laterKey)
 				}
-				laterWaits()
-				wantIncompleteSavedPublicationHeld(t, runner, row, saved, gap, publishedBefore)
+				requireSameJSONB(t, runner.pool, []byte(*sent[1].Payload),
+					[]byte(`{"kind":"pull-request-missing","role":"architect","reason":"the later notice's instructions"}`))
+				if _, kept := outboxRowOf(t, runner.pool, later.ID); kept {
+					t.Fatalf("later physical row %d is still queued after its publication", later.ID)
+				}
+				wantIncompleteSavedPublicationHeld(t, runner, row, saved, gap, publishedBefore+1)
 				complete, err := json.Marshal(first)
 				if err != nil {
 					t.Fatal(err)
@@ -1326,23 +1329,13 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 					copied, gap.field, string(complete)); err != nil {
 					t.Fatal(err)
 				}
-				laterWaits()
 				runRowAt(t, runner, copied, 0)
-				sent := listener.publishes()
-				if len(sent) != 2 || sent[1].DedupeKey != key || sent[1].Message != first.Message || sent[1].Payload == nil {
-					t.Fatalf("the repaired earlier copy's HTTP publications are %+v; want its saved key %s and summary %q before the later notice",
+				sent = listener.publishes()
+				if len(sent) != 3 || sent[2].DedupeKey != key || sent[2].Message != first.Message || sent[2].Payload == nil {
+					t.Fatalf("HTTP publications after the field-only repair are %+v; want the original attempt, the later notice, then the repaired earlier copy under its saved key %s and summary %q",
 						sent, key, first.Message)
 				}
-				requireSameJSONB(t, runner.pool, []byte(*sent[1].Payload), []byte(first.Payload))
-				runRowAt(t, runner, later.ID, 5*time.Minute)
-				sent = listener.publishes()
-				if keys := publishedKeys(listener); !slices.Equal(keys, []string{key, key, laterKey}) ||
-					sent[2].Message != "pull-request-missing on LEGION-2" || sent[2].Payload == nil {
-					t.Fatalf("HTTP publications after the field-only repair are %+v; want the original attempt, repaired earlier copy, then later notice under %s",
-						sent, laterKey)
-				}
-				requireSameJSONB(t, runner.pool, []byte(*sent[2].Payload),
-					[]byte(`{"kind":"pull-request-missing","role":"architect","reason":"the later notice's instructions"}`))
+				requireSameJSONB(t, runner.pool, []byte(*sent[2].Payload), []byte(first.Payload))
 				for _, id := range []int64{copied, later.ID} {
 					if _, kept := outboxRowOf(t, runner.pool, id); kept {
 						t.Errorf("physical row %d is still queued after both notices delivered", id)
@@ -1380,13 +1373,12 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 		runner.settle(ctx, row, executed)
 		wantIncompleteSavedPublicationHeld(t, runner, row, saved, gap, 0)
 		runRowAt(t, runner, later.ID, 5*time.Minute)
-		if keys := publishedKeys(listener); !slices.Equal(keys, []string{key}) {
-			t.Fatalf("the later due notice sent HTTP keys %v while incomplete terminal-eligible row %d was pending; want only %s", keys, copied, key)
+		if keys := publishedKeys(listener); !slices.Equal(keys, []string{key, laterKey}) {
+			t.Fatalf("while incomplete terminal-eligible row %d is held, HTTP keys are %v; want %s, then the later notice %s: a notice that fails for what it holds keeps no notice behind it",
+				copied, keys, key, laterKey)
 		}
-		var laterErr string
-		if err := runner.pool.QueryRow(ctx, `select last_error from outbox where id = $1`, later.ID).Scan(&laterErr); err != nil ||
-			!strings.Contains(laterErr, fmt.Sprintf("waits behind its row %d", copied)) {
-			t.Fatalf("later physical row %d's durable last_error is %q (%v); want it queued behind row %d", later.ID, laterErr, err, copied)
+		if _, kept := outboxRowOf(t, runner.pool, later.ID); kept {
+			t.Fatalf("later physical row %d stayed queued after its publication while earlier row %d is held", later.ID, copied)
 		}
 		encoded, err := json.Marshal(first.Message)
 		if err != nil {
@@ -1400,15 +1392,8 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 		if _, kept := outboxRowOf(t, runner.pool, copied); kept {
 			t.Fatal("the complete saved publication stayed queued after its architect stopped its task")
 		}
-		if keys := publishedKeys(listener); !slices.Equal(keys, []string{key}) {
-			t.Fatalf("the incomplete or self-stopped notice sent HTTP keys %v, want only the original attempt %s", keys, key)
-		}
-		runRowAt(t, runner, later.ID, 5*time.Minute)
 		if keys := publishedKeys(listener); !slices.Equal(keys, []string{key, laterKey}) {
-			t.Fatalf("after repairing and finishing row %d, HTTP keys are %v; want %s then later notice %s", copied, keys, key, laterKey)
-		}
-		if _, kept := outboxRowOf(t, runner.pool, later.ID); kept {
-			t.Fatalf("later physical row %d stayed queued after earlier row %d finished", later.ID, copied)
+			t.Fatalf("the repaired self-stopped notice left HTTP keys %v, want only the original attempt %s and the later notice %s", keys, key, laterKey)
 		}
 	})
 	t.Run("an incomplete saved publication before an out-of-round update ask", func(t *testing.T) {

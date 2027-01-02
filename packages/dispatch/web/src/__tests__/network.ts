@@ -6,6 +6,7 @@ import { XMLHttpRequestInterceptor } from "@mswjs/interceptors/XMLHttpRequest/we
 import { http, type RequestHandler } from "msw";
 import { defineNetwork, InterceptorSource } from "msw/experimental";
 import { ApiError, api, type MyInboxRead } from "../api/client";
+import { rowLabelsOf } from "../api/inbox-one-read";
 import type { ReadMember } from "../features/refs/reference-reads-together";
 import { prioritiesAnswer } from "./priorities-answer";
 import { TEST_ORIGIN } from "./register-dom";
@@ -61,8 +62,21 @@ const shellHandlers: RequestHandler[] = [
   http.get("/api/v1/projects/:key/asks/waiting-count", () => Response.json({ count: 0 })),
   http.get("/api/v1/me/asks/by-session", () => Response.json({ sessions: [] })),
   http.get("/api/v2/me/marks", () => Response.json({ items: [], limit: 200, offset: 0, total: 0 })),
+  http.get("/api/v2/issues/:key", ({ request, params }) => {
+    const url = new URL(request.url);
+    const include = url.searchParams.getAll("include");
+    if (url.searchParams.get("exclude") !== "artifacts") return;
+    const readsCheckIn = include.includes("check_in");
+    const readsReminders = include.includes("check_in_reminders");
+    if (!readsCheckIn && !readsReminders) return;
+    return Response.json({
+      key: params.key,
+      ...(readsCheckIn ? { check_in: null } : {}),
+      ...(readsReminders ? { check_in_reminders: [] } : {}),
+    });
+  }),
   http.get(
-    "/api/v2/asks/:id/rewrites/stream",
+    "/api/v2/asks/:id/rewrite",
     () =>
       new Response("event: end\ndata: {}\n\n", { headers: { "Content-Type": "text/event-stream" } })
   ),
@@ -203,6 +217,10 @@ function sendReads(reads: readonly string[]) {
 
 api.getReferenceReads = sendReads;
 
+export function asInboxAnswers<Row extends object>(rows: readonly Row[]): Row[] {
+  return rows.map((row) => ({ ...row, labels: [...(rowLabelsOf(row) ?? [])] }));
+}
+
 export async function answerMyInbox(
   query: Parameters<typeof api.getMyInbox>[0] = {},
   asksWaiting = 0
@@ -230,6 +248,7 @@ export async function answerMyInbox(
         ask: ask as unknown as MeInboxEntry["ask"],
         at: ask.created_at,
         kind: "ask",
+        labels: [...(rowLabelsOf(ask) ?? [])],
         type: ask.kind === "approval" ? "approval" : ask.block_id == null ? "question" : "decision",
       })
     ),
@@ -237,6 +256,7 @@ export async function answerMyInbox(
       (thread): MeInboxEntry => ({
         at: threads.as_of,
         kind: "thread",
+        labels: [...(rowLabelsOf(thread) ?? [])],
         thread: thread as unknown as MeInboxEntry["thread"],
         type: "thread",
       })

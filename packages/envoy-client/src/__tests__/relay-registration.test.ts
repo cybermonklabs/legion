@@ -10,11 +10,7 @@ import { startRelaySocketStandIn } from "../../test/relay-socket-stand-in";
 import { consumerDelivery, projectRefusal } from "../../test/subscribe-answer";
 import { brokerCredential } from "../broker-credential";
 import { createConsumerDelivery } from "../consumer-delivery";
-import {
-  type InboundUnavailable,
-  inboundRestoredNoticeText,
-  inboundUnavailable,
-} from "../inbound-outage";
+import { type InboundUnavailable, inboundUnavailable } from "../inbound-outage";
 import {
   NoRelaySubjectError,
   type RegisteringRelay,
@@ -205,7 +201,6 @@ describe("one registration", () => {
     refuse = false;
     await register();
     expect(told).toEqual(["no_grant", "restored", "no_grant", "restored"]);
-    expect(inboundRestoredNoticeText("refused")).toContain("Envoy inbound restored");
   });
 
   test("any other refusal is a refusal as before: nothing dropped, nothing sent again", async () => {
@@ -500,7 +495,6 @@ describe("one registration", () => {
         noRelay: (_error, relayMissing) => reported.push(["noRelay", relayMissing]),
         refused: () => reported.push(["refused"]),
         accepted: () => reported.push(["accepted"]),
-        sessionChanged: () => reported.push(["sessionChanged"]),
       },
       send: (topics) => {
         sent.push(topics);

@@ -157,6 +157,7 @@ const REFUSED_EVERY_TIME: ReadonlySet<string> = new Set([
   "ASK_EDITED",
   "ASK_NOT_DECLINABLE",
   "CAP_EXCEEDED",
+  "CHECK_IN_NOT_OWNER",
   "INVALID_ANSWER",
   "INVALID_ASK_BLOCK",
   "INVALID_INPUT",
@@ -164,6 +165,9 @@ const REFUSED_EVERY_TIME: ReadonlySet<string> = new Set([
   "INVALID_OP",
   "NOT_ANSWERER",
   "PROJECTS_REQUIRED",
+  "REQUEST_TOO_LARGE",
+  // Dispatch has no model for Rewrite: its configuration's answer, never a model busy for a moment.
+  "REWRITE_NO_MODEL",
   "SNOOZE_INPUT",
   "SPEC_FORM",
   "TOKEN_PROJECTS_INPUT",
@@ -200,6 +204,10 @@ export function retryCanHelp(refusal: unknown): boolean {
     isConflict(refusal) ||
     apiErrorCodeIn(refusal, REFUSED_EVERY_TIME)
   );
+}
+
+export function unseenOf(ending: Error): Unseen | undefined {
+  return unseenBefore.get(ending);
 }
 
 export function unseenUnderANewKey(ending: unknown): Unseen | undefined {
@@ -256,15 +264,19 @@ interface PressedAgain {
 export type StoppedControl =
   | PressedAgain
   | (PressedAgain & { readonly again: string })
-  | { readonly anew: string; readonly stopped?: Error };
+  | { readonly anew: string | undefined; readonly stopped: Error };
 
 function sentences(...said: readonly (string | undefined)[]): string {
   return said.filter((each) => each !== undefined).join(" ");
 }
 
-function doubtNote(what: string, made: string, stopped: Error | undefined): string {
+function openText(what: string, made: string, ending: Error): string {
+  return ending instanceof SendInterruptedError ? notSentText(what) : notConfirmedText(what, made);
+}
+
+function doubtNote(what: string, made: string, stopped: Error): string {
   return sentences(
-    stopped instanceof SendInterruptedError ? notSentText(what) : notConfirmedText(what, made),
+    openText(what, made, stopped),
     stopped instanceof ApiError ? lastAnswerText(stopped.message) : undefined
   );
 }
@@ -280,19 +292,21 @@ export function stoppedWriteNote(what: string, made: string, control: StoppedCon
   );
 }
 
-export function doubtAfterReason(
+export function doubtedNote(
+  refusal: unknown,
   what: string,
   made: string,
-  method: WriteMethod,
-  refusal: Error
-): string {
-  return stoppedWriteNote(what, made, { anew: pressRetryNote(method, refusal, made) });
+  anew: string | undefined
+): string | undefined {
+  return refusal instanceof Error && endedWithoutVerdict(refusal)
+    ? stoppedWriteNote(what, made, { anew, stopped: refusal })
+    : undefined;
 }
 
 function decidedNote(refusal: unknown, what: string, made: string, next: string): string {
-  if (!endedWithoutVerdict(refusal)) return next;
-  const interrupted = refusal instanceof SendInterruptedError ? { stopped: refusal } : {};
-  return stoppedWriteNote(what, made, { ...interrupted, anew: next });
+  return refusal instanceof Error && endedWithoutVerdict(refusal)
+    ? sentences(openText(what, made, refusal), next)
+    : next;
 }
 
 export interface EndedWrite {
@@ -304,12 +318,18 @@ export interface EndedWrite {
 export function stoppedNote(
   { error, method, repeatActsAgain }: EndedWrite,
   what: string,
-  made: string
+  made: string,
+  again?: string
 ): string | undefined {
   if (!(error instanceof Error) || !endedWithoutVerdict(error)) return undefined;
   return method === undefined || !retryCanHelp(error)
     ? doubtNote(what, made, error)
-    : stoppedWriteNote(what, made, { method, repeatActsAgain, stopped: error });
+    : stoppedWriteNote(what, made, {
+        ...(again === undefined ? {} : { again }),
+        method,
+        repeatActsAgain,
+        stopped: error,
+      });
 }
 
 export interface WriteFailure {
@@ -387,6 +407,7 @@ function retryAfter(
   if (
     !(error instanceof ApiError) ||
     (error.status === 503 && error.code === ISSUE_CHECKS_UNREADABLE) ||
+    REFUSED_EVERY_TIME.has(error.code ?? "") ||
     !retriesUnderKey(error.status, error.code)
   ) {
     return undefined;
@@ -457,8 +478,10 @@ function requestWords({ ifMatch, method, path }: WriteRequest): string {
   return ifMatch === undefined ? `${method} ${path}` : `${method} ${path} If-Match ${ifMatch}`;
 }
 
+export type Attempt<T> = (bounds: WriteBounds) => Promise<T>;
+
 export async function writeUnderKey<T>(
-  attempt: (bounds: WriteBounds) => Promise<T>,
+  attempt: Attempt<T>,
   key: string,
   options: KeyedWriteOptions
 ): Promise<T | null> {

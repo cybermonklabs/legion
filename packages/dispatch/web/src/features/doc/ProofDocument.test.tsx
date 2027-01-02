@@ -3,6 +3,7 @@ import { type EditorView, type ProseMirrorNode, Schema, Y } from "@legion/proof-
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
+import { Link } from "react-router-dom";
 
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { settle } from "../../__tests__/fake-clock";
@@ -334,7 +335,7 @@ test("a read of the document asked before a version is named does not take the v
   const user = userEvent.setup();
   const queryClient = createQueryClient();
   const before = Promise.withResolvers<Artifact>();
-  const getArtifact = spyOn(api, "getArtifact")
+  const getArtifact = spyOn(api, "getArtifactWithVersions")
     .mockResolvedValueOnce(artifact)
     .mockReturnValueOnce(before.promise);
   const named: Version = {
@@ -641,7 +642,7 @@ test("the margin's wait for this browser's edits is answered by a report taken a
         stored: true,
       })
     );
-    await waiting;
+    await act(() => waiting);
     expect(answered).toBe(true);
 
     act(() =>
@@ -652,7 +653,7 @@ test("the margin's wait for this browser's edits is answered by a report taken a
         stored: true,
       })
     );
-    await bridge.whenSent(0);
+    await act(() => bridge.whenSent(0));
   } finally {
     view.unmount();
   }
@@ -943,8 +944,8 @@ test("a selection-bar action opens the margin composer for the mark and settles 
   const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
   const openCompose = () => {
     const compose = margin.current?.composes.get(artifact.id);
-    if (compose?.open === undefined) throw new Error("expected an open compose");
-    return { ...compose.open, seq: compose.seq };
+    if (compose?.open?.anchor === undefined) throw new Error("expected an open anchored compose");
+    return { anchor: compose.open.anchor, kind: compose.open.kind, seq: compose.seq };
   };
   const sendOpenCompose = () => {
     const { anchor, kind } = openCompose();
@@ -1127,7 +1128,9 @@ test("a closed document's Comment opens a quote composer with no mark, which pos
       anchor: { artifact: artifact.id, occurrence: 1, quote: "brown" },
       kind: "comment",
     });
-    expect(compose?.open?.anchor.mark_id).toBeUndefined();
+    const cancelledAnchor = compose?.open?.anchor;
+    if (cancelledAnchor === undefined) throw new Error("expected an open anchored compose");
+    expect(cancelledAnchor.mark_id).toBeUndefined();
     act(() => margin.current?.cancelCompose(artifact.id, compose?.seq ?? -1));
     await expect(cancelled).rejects.toThrow("composer closed");
     expect(removed).toEqual([]);
@@ -1650,6 +1653,33 @@ test("ProofDocument focuses nothing for a short block id two blocks of the docum
   }
 });
 
+test("a link that names the whole block brings a document opened by the short one back to it", async () => {
+  const originalHash = window.location.hash;
+  window.history.replaceState(null, "", `#b-${SHORT_BLOCK}`);
+  const { editors, sync, view } = renderProofDocument({
+    fake: runtimeWithBlocks([WHOLE_BLOCK]),
+    wrapPage: (page) => (
+      <>
+        {page}
+        <Link to={`#b-${WHOLE_BLOCK}`}>Source document</Link>
+      </>
+    ),
+  });
+
+  try {
+    await sync();
+    await waitFor(() => expect(editors[0]?.focusedBlocks).toEqual([WHOLE_BLOCK]));
+    const link = within(view.container).getByRole("link", { name: "Source document" });
+    await userEvent.click(link);
+    expect(editors[0]?.focusedBlocks).toEqual([WHOLE_BLOCK, WHOLE_BLOCK]);
+    await userEvent.click(link);
+    expect(editors[0]?.focusedBlocks).toEqual([WHOLE_BLOCK, WHOLE_BLOCK, WHOLE_BLOCK]);
+  } finally {
+    window.history.replaceState(null, "", originalHash || "/");
+    view.unmount();
+  }
+});
+
 test("a hash change on the page already open focuses the block it names, whole and short", async () => {
   const originalHash = window.location.hash;
   window.history.replaceState(null, "", "/");
@@ -1660,6 +1690,7 @@ test("a hash change on the page already open focuses the block it names, whole a
   const follow = async (fragment: string) => {
     await act(async () => {
       window.history.replaceState(null, "", fragment);
+      window.dispatchEvent(new PopStateEvent("popstate"));
       window.dispatchEvent(new Event("hashchange"));
     });
   };

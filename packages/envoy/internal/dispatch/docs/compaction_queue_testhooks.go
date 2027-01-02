@@ -32,6 +32,15 @@ func (p *pauseState) stepEnded() {
 	p.idle = nil
 }
 
+// SchedulesCompaction reports whether this service's compaction queue runs: it does unless
+// ShutCompactionQueueForTest shut it or the service has shut down.
+func (s *Service) SchedulesCompaction() bool {
+	q := s.compactions
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return !q.shut
+}
+
 func (q *compactionQueue) pause(ctx context.Context) (resume func()) {
 	q.mu.Lock()
 	q.paused = true

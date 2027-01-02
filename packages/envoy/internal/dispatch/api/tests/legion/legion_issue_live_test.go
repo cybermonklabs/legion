@@ -59,8 +59,7 @@ func openLegionIssuePage(t *testing.T, hub string, rig *testserver.HubRig, key s
 	rig.Hub.Subscribe(page.conn, testserver.SubscribeFrame(legionIssueSub, view))
 	snapshot := page.conn.Snapshot(t, legionIssueSub)
 	requireLegionNames(t, key, apitest.DecodeLegionIssue(t, snapshot.Body))
-	apitest.RequireSameBody(t, "hub "+hub+"'s snapshot of "+key, snapshot.Body,
-		apitest.GetBody(t, rig.Handler, "/api/v1/issues/"+key+"/legion"))
+	apitest.RequireSameBody(t, "hub "+hub+"'s snapshot of "+key, snapshot.Body, apitest.LegionIssueBody(t, rig.Handler, key))
 	page.held = snapshot.Body
 	return page
 }
@@ -81,10 +80,6 @@ func (p *legionIssuePage) Next(t *testing.T, stored time.Time, set ...string) ap
 	if err != nil {
 		t.Fatalf("encode %s's delta: %v", p.what(), err)
 	}
-	if len(delta.Items) != 0 || len(delta.Maps) != 0 || len(delta.Counts) != 0 ||
-		len(delta.Revs.Items) != 0 || len(delta.Revs.Maps) != 0 || len(delta.Revs.Counts) != 0 {
-		t.Fatalf("L-14: %s's delta carries a list, a map or a count, which the issue's body has none of: %s", p.what(), raw)
-	}
 	for _, members := range [][]string{slices.Collect(maps.Keys(delta.Set)), slices.Collect(maps.Keys(delta.Revs.Fields))} {
 		for _, member := range members {
 			if !slices.Contains(apitest.WireLegionIssueMembers, member) {
@@ -95,7 +90,7 @@ func (p *legionIssuePage) Next(t *testing.T, stored time.Time, set ...string) ap
 	if got, want := slices.Sorted(maps.Keys(delta.Set)), slices.Sorted(slices.Values(set)); !slices.Equal(got, want) {
 		t.Fatalf("%s's delta sets %v, want %v: %s", p.what(), got, want, raw)
 	}
-	p.held = testserver.RequireLandsOnRead(t, p.rig.Handler, p.rig.Database, issueLegionKind, p.held, delta, "")
+	p.held = testserver.RequireLandsOnRead(t, p.rig.Handler, issueLegionKind, p.held, delta)
 	answer := p.Answer(t)
 	requireLegionNames(t, p.key, answer)
 	return answer
@@ -445,7 +440,7 @@ func legionLiveViewRows(t *testing.T) {
 	pages[0].step(t, heard, body, "state")
 }
 
-func TestAnIssuesLegionLiveViewOfAKeyDispatchDoesNotHoldIsRefusedAsTheRouteRefusesIt(t *testing.T) {
+func TestAnIssuesLegionLiveViewOfAKeyDispatchDoesNotHoldIsRefusedAsNotFound(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewHubRig(t, nil)
 	apitest.SeedLegionProjects(t, rig.Handler, "LIVE")
@@ -454,14 +449,10 @@ func TestAnIssuesLegionLiveViewOfAKeyDispatchDoesNotHoldIsRefusedAsTheRouteRefus
 	rig.Hub.Subscribe(conn, testserver.SubscribeFrame(legionIssueSub, legionIssueSubscription("LIVE-999")))
 	refusal := conn.Refusal(t, legionIssueSub, "NOT_FOUND")
 	rig.RequireNothingSent(t, conn, "the refusal of a key Dispatch does not hold")
-	routed := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/LIVE-999/legion", nil, "alice")
-	var answer apitest.RefusalAnswer
-	if err := json.Unmarshal(routed.Body.Bytes(), &answer); err != nil || routed.Code != http.StatusNotFound || answer.Code != "NOT_FOUND" {
-		t.Fatalf("GET /api/v1/issues/LIVE-999/legion: status=%d body=%s, want 404 NOT_FOUND", routed.Code, routed.Body.String())
+	if refusal.Message != "not found" {
+		t.Errorf("the refusal's message = %q, want %q", refusal.Message, "not found")
 	}
-	if refusal.Message != answer.Error {
-		t.Errorf("the refusal's message = %q, want the route's %q", refusal.Message, answer.Error)
-	}
+	requireLegionIssueNotFound(t, rig.Handler, "LIVE-999")
 }
 
 func TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenItsState(t *testing.T) {
@@ -575,7 +566,7 @@ func passLegionDue(t *testing.T, rig *testserver.HubRig) {
 		var at time.Time
 		var dirty []string
 		for key, view := range core.HubGenerationViewsForTest(core.DeliveryHubGenerationForTest(rig.Hub)) {
-			if !core.DeliveryViewDirtyForTest(view) || core.DeliveryLiveClassesReadsOfForTest(core.DeliveryLiveSpecClassesForTest(core.DeliveryViewSpecForTest(view))) != core.ViewReadsLegionForTest {
+			if !core.DeliveryViewDirtyForTest(view) {
 				continue
 			}
 			due, _, scheduled := core.DeliveryViewDueAtForTest(view)

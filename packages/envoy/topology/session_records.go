@@ -28,7 +28,6 @@ func SessionRecords() Store {
 	stream.AllowMsgTTL = false
 	return Store{
 		Stream: &stream,
-		Owner:  "dispatch://INFRA-8632",
 		Source: "dispatch://INFRA-7052/comment/84fee414-6c11-4c39-8ca3-ca68b7c45b53",
 	}
 }

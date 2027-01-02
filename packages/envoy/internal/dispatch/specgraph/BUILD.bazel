@@ -7,7 +7,6 @@ go_library(
     srcs = [
         "approved.go",
         "changes.go",
-        "checkout.go",
         "checkstate.go",
         "citations.go",
         "codenames.go",
@@ -42,6 +41,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/architecture/notes",
+        "//packages/envoy/internal/dispatch/text",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@com_github_santhosh_tekuri_jsonschema_v6//kind",
         "@in_gopkg_yaml_v3//:yaml_v3",
@@ -102,6 +102,7 @@ go_test(
         "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/specgraph/specgraphtest",
+        "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/testwait",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@in_gopkg_yaml_v3//:yaml_v3",

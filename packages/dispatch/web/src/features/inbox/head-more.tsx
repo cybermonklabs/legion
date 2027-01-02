@@ -16,7 +16,7 @@ import type { DispatchReferenceRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { roveFocus } from "../shell/roving";
 import { type AssignFacts, HeadAssign } from "./AssignToMe";
-import { HeadActsContext } from "./head-acts";
+import { HeadActsContext, HeadMenuSectionContext } from "./head-acts";
 
 const ITEMS = '[role="menuitem"], [role="menuitemcheckbox"]';
 
@@ -60,6 +60,7 @@ export function AskMoreMenu({
   reference,
   refusalIn,
   reviews,
+  sectionOf,
   sessionAuthor,
 }: {
   acts?: { readonly className: string; readonly of: string } | undefined;
@@ -74,6 +75,7 @@ export function AskMoreMenu({
   reference: DispatchReferenceRoute | undefined;
   refusalIn?: HTMLElement | null;
   reviews?: { readonly artifactId: string; readonly issueKey: string | null } | undefined;
+  sectionOf?: string | undefined;
   sessionAuthor: { id: string; title?: string; tmux?: string } | undefined;
 }): ReactNode {
   const [open, setOpen] = useState(false);
@@ -85,12 +87,21 @@ export function AskMoreMenu({
   const [failureHost, setFailureHost] = useState<HTMLSpanElement | null>(null);
   const tooltips = useTooltips();
   const headActs = useContext(HeadActsContext);
+  const menuSection = useContext(HeadMenuSectionContext);
   const shutAndHandOn = (to: HTMLElement | undefined) => {
     setOpen(false);
     (to ?? trigger.current)?.focus({ preventScroll: true });
   };
+  const closeMenu = () => {
+    const menu = panel.current;
+    if (menu !== null && (!menu.hidden || menu.contains(menu.ownerDocument.activeElement))) {
+      shutAndHandOn(undefined);
+    }
+  };
+  const section = sectionOf === undefined ? null : menuSection(sectionOf, closeMenu);
   const empty =
     (acts === undefined || headActs(acts.of) === null) &&
+    section === null &&
     assign === undefined &&
     onNextChange === undefined &&
     onShowInDocument === undefined &&
@@ -154,7 +165,7 @@ export function AskMoreMenu({
       {/* biome-ignore lint/plugin/native-control: the head's own More menu, walked by its own walkMenuItems; the design Menu is a Base UI popup with its own focus and layer, so it cannot hold these rows unchanged */}
       <span
         aria-label={name}
-        // biome-ignore lint/plugin/literal-style: pageMenu now only dresses the shared popover (#16649), so this plain menu hangs itself from the trigger and keeps main's page-menu layer (z-30), under main's dialogs at z-40 and z-50 as its sibling notes do
+        // biome-ignore lint/plugin/literal-style: pageMenu now only dresses the shared popover (#16649), so this plain menu hangs itself from the trigger and keeps main's page-menu layer (z-30), under the issue's Details and Contents at z-40 and z-50 as its sibling notes do
         className={`${pageMenu} absolute top-full right-0 z-30 mt-1 flex flex-col gap-1 border text-sm ${pagePaperBg} ${pageInkText}`}
         data-anchored-panel=""
         data-ask-more-menu=""
@@ -179,6 +190,11 @@ export function AskMoreMenu({
         {acts === undefined ? null : (
           <span className={`flex flex-col empty:hidden ${acts.className}`}>
             {headActs(acts.of, () => shutAndHandOn(undefined))}
+          </span>
+        )}
+        {!open || section === null ? null : (
+          <span className="flex flex-col empty:hidden" data-head-menu-section="">
+            {section}
           </span>
         )}
         {onSkipToAnswer === undefined ? null : (
@@ -295,7 +311,7 @@ export function AskMoreMenu({
       </span>
       <span
         aria-label="Reference copy status"
-        // biome-ignore lint/plugin/literal-style: the head's lasting notes keep the card's menu layer (z-30, as the More menu above); main's dialogs (DeclineControl, ComposeDialog, ShortcutHelp) stand at z-40 and z-50, so --layer-popup (400) would draw this note over them
+        // biome-ignore lint/plugin/literal-style: the head's lasting notes keep the card's menu layer (z-30, as the More menu above); the issue's Details and Contents still open at z-40 and z-50, so --layer-popup (400) would draw this note over them
         className={`absolute top-full right-0 z-30 mt-1 rounded-md border px-2 py-1 text-xs whitespace-nowrap empty:hidden ${pageHairBorder} ${pagePaperBg}`}
         data-ask-copy-status=""
         ref={setStatusHost}
@@ -305,10 +321,8 @@ export function AskMoreMenu({
         <ReviewsDialog
           artifactId={reviews.artifactId}
           issueKey={reviews.issueKey}
-          onClose={() => {
-            setReviewsOpen(false);
-            trigger.current?.focus();
-          }}
+          onClose={() => setReviewsOpen(false)}
+          restoreFocusTo={() => trigger.current}
         />
       )}
     </span>

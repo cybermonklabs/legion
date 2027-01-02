@@ -7,13 +7,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/projects/{key}/artifacts",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightPathForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightPath,
 	Description: "List a project's documents." +
 		"\n\n" +
 		"List the project's non-primary artifacts. Use ?unlinked=true to restrict the list to artifacts with " +
@@ -23,7 +24,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: s}).listProjectArtifacts(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/projects/{key}/artifacts"),
-	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: "At a cut the route lists the documents that the project held then, each with its name, its versions and its approval at the cut. " + AsOfRemovedDocumentNotListed},
+	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: "At a cut the route lists the documents that the project held then, each with its name, its versions and its approval at the cut. " + AsOfRemovedDocumentNotListed},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: []documentkit.ArtifactRead{}, Params: apiaccess.ProjectArtifactsQuery{},
 	},

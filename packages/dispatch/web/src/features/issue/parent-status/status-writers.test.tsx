@@ -1,4 +1,13 @@
 import { describe, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type {
+  Issue,
+  IssueChild,
+  IssueCoverage,
+  IssueDetails,
+  IssueSummary,
+  StatusChangeAnswer,
+  UpdateIssueInput,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -13,7 +22,6 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { answerBoardReads, installBoardViewport } from "../../../__tests__/board-reads";
 import { realClock, tick } from "../../../__tests__/fake-clock";
 import { pressHeld } from "../../../__tests__/held-press";
@@ -23,20 +31,11 @@ import { answerRequests } from "../../../__tests__/network";
 import { decisionsAndReadMarkHandlers } from "../../../__tests__/proof-document";
 import { answerIssuePatches } from "../../../__tests__/send-answers";
 import { api, type WriteBounds } from "../../../api/client";
-import type {
-  Issue,
-  IssueChild,
-  IssueCoverage,
-  IssueDetails,
-  IssueSummary,
-  StatusChangeAnswer,
-  UpdateIssueInput,
-  UserIssueState,
-} from "../../../api/types";
+import type { UserIssueState } from "../../../api/types";
+import { issueStatuses } from "../../../lib/issue-status";
 import { HeaderSlot } from "../../issue-page/slots/header";
-import { issueStatuses } from "../../project/board-model";
+import { IssueWritesProvider } from "../../issue-page/useIssueHeaderWrites";
 import { IssueBoard } from "../../project/IssueBoard";
-import { IssuesTable } from "../../project/IssuesTable";
 import { parseIssuePath } from "../../refs/page-routes";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../../shell/keymap";
@@ -169,7 +168,7 @@ function Header({ shown }: { shown: IssueDetails }): ReactNode {
 
 function renderHeader(shown: IssueDetails) {
   const reads = [
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "listProjects").mockResolvedValue([]),
     spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
   ];
@@ -221,7 +220,9 @@ function renderOutlineHeader(shown: IssueDetails) {
       <QueryClientProvider client={signedIn()}>
         <KeymapProvider>
           <IssueScope />
-          <HeaderSlot issue={shown} route={route} />
+          <IssueWritesProvider issue={shown}>
+            <HeaderSlot issue={shown} route={route} />
+          </IssueWritesProvider>
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
@@ -315,46 +316,6 @@ async function dropInColumn(article: HTMLElement, status: string): Promise<void>
   });
 }
 
-function renderTable(list: IssueSummary[], search = "") {
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue(list);
-  const reads = [
-    listIssues,
-    spyOn(api, "getMyState").mockResolvedValue({}),
-    spyOn(api, "listAgents").mockResolvedValue([]),
-    spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
-  ];
-  const create = spyOn(api, "createIssue").mockImplementation(() => new Promise<Issue>(() => {}));
-  const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
-  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
-    configurable: true,
-    get() {
-      return this.dataset.testid === "issues-table-scroll" ? 600 : (height?.get?.call(this) ?? 0);
-    },
-  });
-  const client = signedIn();
-  const view = render(
-    <MemoryRouter initialEntries={[`/projects/CORE/issues${search}`]}>
-      <QueryClientProvider client={client}>
-        <KeymapProvider>
-          <IssuesTable listing={{ project: "CORE" }} />
-        </KeymapProvider>
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  return {
-    client,
-    create,
-    listIssues,
-    cleanup: () => {
-      view.unmount();
-      for (const read of [...reads, create]) read.mockRestore();
-      if (height) Object.defineProperty(HTMLElement.prototype, "clientHeight", height);
-      else Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
-      localStorage.clear();
-    },
-  };
-}
-
 describe("every close of the page sends the rule's dry run first", () => {
   test("the header's Close", async () => {
     const writes = answerWrites();
@@ -401,8 +362,7 @@ describe("every close of the page sends the rule's dry run first", () => {
     const user = userEvent.setup();
     const cleanup = renderOutlineHeader(issue);
     try {
-      await user.click(await screen.findByRole("button", { name: "Issue actions" }));
-      await user.click(screen.getByRole("menuitem", { name: "Close issue" }));
+      await user.click(await screen.findByRole("button", { name: "Close issue" }));
       await expectDryRunFirst(writes, "CORE-1", "done");
     } finally {
       cleanup();
@@ -470,39 +430,6 @@ describe("every close of the page sends the rule's dry run first", () => {
       cleanup();
     }
   });
-
-  test("the issues table's Move to epic, to an epic closed since it was picked", async () => {
-    const writes = answerWrites();
-    const user = userEvent.setup();
-    const moving = card({ key: "CORE-3", parent: null });
-    const { cleanup, client, listIssues } = renderTable([
-      moving,
-      card({ key: "CORE-9", labels: ["epic"], status: "backlog", title: "Platform" }),
-    ]);
-    try {
-      await user.click(await screen.findByRole("checkbox", { name: "Select CORE-3" }));
-      const trigger = screen.getByRole("button", { name: pickNamed("Move to epic") });
-      await pick(user, "Move to epic", "Platform");
-      listIssues.mockResolvedValue([
-        moving,
-        card({
-          closed_at: "2026-09-10T00:00:00Z",
-          key: "CORE-9",
-          labels: ["epic"],
-          status: "done",
-          title: "Platform",
-        }),
-      ]);
-      await act(() => client.invalidateQueries({ queryKey: ["issues"] }));
-      await user.click(trigger);
-      await waitFor(() => expect(screen.queryByRole("option", { name: "Platform" })).toBeNull());
-      await user.keyboard("{Escape}");
-      await user.click(screen.getByRole("button", { name: "Move" }));
-      await expectDryRunFirst(writes, "CORE-9", "in_progress");
-    } finally {
-      cleanup();
-    }
-  });
 });
 
 describe("every other status write of the page sends its write with no dry run", () => {
@@ -548,8 +475,8 @@ describe("every other status write of the page sends its write with no dry run",
     const user = userEvent.setup();
     const cleanup = renderOutlineHeader(issue);
     try {
-      await screen.findByRole("combobox", { name: "Status" });
-      await pickIn(user, () => screen.getByRole("combobox", { name: "Status" }), "Backlog");
+      await screen.findByRole("combobox", { name: /^Status / });
+      await pickIn(user, () => screen.getByRole("combobox", { name: /^Status / }), "Backlog");
       await expectWriteWithNoDryRun(writes, "CORE-1", "backlog");
     } finally {
       cleanup();
@@ -561,8 +488,7 @@ describe("every other status write of the page sends its write with no dry run",
     const user = userEvent.setup();
     const cleanup = renderOutlineHeader(closedChild);
     try {
-      await user.click(await screen.findByRole("button", { name: "Issue actions" }));
-      await user.click(screen.getByRole("menuitem", { name: "Reopen into Backlog" }));
+      await user.click(await screen.findByRole("button", { name: "Reopen into Backlog" }));
       await expectWriteWithNoDryRun(writes, "CORE-1", "backlog");
     } finally {
       cleanup();
@@ -591,68 +517,6 @@ describe("every other status write of the page sends its write with no dry run",
       act(() => article.focus());
       await user.keyboard("{Shift>}H{/Shift}");
       await expectWriteWithNoDryRun(writes, "CORE-1", "backlog");
-    } finally {
-      cleanup();
-    }
-  });
-
-  test("the issues table's New epic, over an issue in progress", async () => {
-    const writes = answerWrites();
-    const user = userEvent.setup();
-    const { cleanup, create } = renderTable([card({ key: "CORE-3", parent: null })]);
-    try {
-      await user.click(await screen.findByRole("checkbox", { name: "Select CORE-3" }));
-      await user.click(screen.getByRole("button", { name: "New epic from these" }));
-      const naming = await screen.findByRole("dialog", { name: "Name the new epic" });
-      await user.type(within(naming).getByRole("textbox", { name: "Name" }), "Platform");
-      await user.click(within(naming).getByRole("button", { name: "Create epic" }));
-      await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
-      expect(screen.queryByRole("dialog")).toBeNull();
-      expect(writes.statusChanges).not.toHaveBeenCalled();
-    } finally {
-      cleanup();
-    }
-  });
-
-  test("the issues table's Move to epic, of an issue in progress to an epic on the backlog", async () => {
-    const writes = answerWrites();
-    const user = userEvent.setup();
-    const { cleanup } = renderTable([
-      card({ key: "CORE-3", parent: null }),
-      card({ key: "CORE-9", labels: ["epic"], status: "backlog", title: "Platform" }),
-    ]);
-    try {
-      await user.click(await screen.findByRole("checkbox", { name: "Select CORE-3" }));
-      await pick(user, "Move to epic", "Platform");
-      await user.click(screen.getByRole("button", { name: "Move" }));
-      await waitFor(() => expect(writes.patches).toHaveBeenCalledTimes(1));
-      expect(writes.patches.mock.calls[0]?.slice(0, 2)).toEqual(["CORE-3", { parent: "CORE-9" }]);
-      expect(writes.statusChanges).not.toHaveBeenCalled();
-    } finally {
-      cleanup();
-    }
-  });
-
-  test("the issues table's Merge, of an epic holding an issue in progress into an epic on the backlog", async () => {
-    const writes = answerWrites();
-    const user = userEvent.setup();
-    const { cleanup } = renderTable(
-      [
-        card({ key: "CORE-1", labels: ["epic"], title: "Source" }),
-        card({ key: "CORE-2", labels: ["epic"], status: "backlog", title: "Target" }),
-        card({ key: "CORE-3", parent: "CORE-1" }),
-      ],
-      "?group=epic"
-    );
-    try {
-      const heading = (await screen.findByRole("link", { name: "CORE-1 · Source" })).closest("tr");
-      if (heading === null) throw new Error("The source epic has no heading row");
-      await user.click(within(heading).getByRole("button", { name: "Epic actions" }));
-      await pick(user, "Merge into another epic", "Target");
-      await user.click(screen.getByRole("button", { name: "Merge…" }));
-      await screen.findByRole("dialog", { name: "Merge this epic?" });
-      expect(writes.statusChanges).not.toHaveBeenCalled();
-      expect(writes.patches).not.toHaveBeenCalled();
     } finally {
       cleanup();
     }

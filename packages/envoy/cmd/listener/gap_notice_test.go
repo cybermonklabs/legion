@@ -269,7 +269,7 @@ func TestAFloorBelowTheFirstSequenceIsAFrameGap(t *testing.T) {
 	}
 	requireFrameGap(t, frame, true)
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
-	requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
+	awaitCounts(t, rig.met, outcomeCounts{gapSeries: 1})
 }
 
 // A purge of the stream's start stores each consumer's floor at the stream's first sequence less
@@ -608,7 +608,7 @@ func TestTheEdgeRepositoryGapIsAGapNotice(t *testing.T) {
 		t.Fatalf("the marker frame carries Envoy-Gap-Reason %q, want %s", reason, bus.RelayGapRepositoryWithheld.Name())
 	}
 	awaitCounts(t, met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
-	requireCounts(t, met, outcomeCounts{gapSeries: 1})
+	awaitCounts(t, met, outcomeCounts{gapSeries: 1})
 }
 
 // (i) A stale pass. The relay loop's pass that the binding's gain makes reads the session's earlier
@@ -684,7 +684,7 @@ func TestAPassThatRejectsTheAnswersEntryRetiresItsMark(t *testing.T) {
 	rig.register(t, sessionID)
 	requireFrameGap(t, standIn.receive(t, 1)[0], true)
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
-	requireCounts(t, rig.met, outcomeCounts{gapSeries: 2})
+	awaitCounts(t, rig.met, outcomeCounts{gapSeries: 2})
 }
 
 // (iii) A gain that read another holder. A 200 that told a gap while the listener did not hold the
@@ -712,7 +712,7 @@ func TestAGainThatReadAnotherHolderEndsAnEarlierAnswersPairing(t *testing.T) {
 	rig.relays.setOwned(endlessTerm())
 	requireFrameGap(t, standIn.receive(t, 1)[0], true)
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
-	requireCounts(t, rig.met, outcomeCounts{gapSeries: 2})
+	awaitCounts(t, rig.met, outcomeCounts{gapSeries: 2})
 	if mark := gapMarkOf(rig, sessionID); mark != gapNone {
 		t.Fatalf("after the frame the mark of %s is %q, want none", sessionID, mark)
 	}
@@ -852,6 +852,22 @@ func TestAProbeTellsARepositoryMarkItHasNotCarriedOnce(t *testing.T) {
 		requireCounts(t, rig.met, outcomeCounts{gapSeries: told + 1})
 		rig.awaitMarkCleared(t)
 	})
+}
+
+// The relay of a session that is gone hands its frames over after the listener has dropped what it owed the
+// session, so a frame that carried a lost topic's gap owes nothing then. Control: owe the gap by the frame
+// alone.
+func TestASessionThatIsGoneIsOwedNoLostTopicsGap(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_gap_topic_gone"
+	notices, frame := &gapNotices{}, &relayFrame{}
+	notices.oweTopicGap(sessionID)
+	notices.topicGapGoesWith(sessionID, frame)
+	notices.notWanted(sessionID, relayCancelSessionGone, 1)
+	notices.topicGapLeaves(sessionID, frame, false)
+	if len(notices.sessions) != 0 {
+		t.Errorf("the listener still holds %+v for the session that is gone", notices.sessions)
+	}
 }
 
 // A probe's resend of a frame the session had leaves the pairing of an answered registration gap

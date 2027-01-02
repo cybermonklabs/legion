@@ -3,12 +3,10 @@ import type { Page } from "@playwright/test";
 import { createDecoder, readVarUint } from "lib0/decoding";
 
 import { SYNC_STEP_2, SYNC_UPDATE, syncMessage } from "./document-frames";
-import type { SeededReadMarks } from "./review-routes";
+import { MARKS } from "./mark-requests";
+import type { SeededReadMarks } from "./review-kit";
 
 const WRITE_METHODS: Record<string, true> = { DELETE: true, PATCH: true, POST: true, PUT: true };
-
-const AGENT_READ_MARK = /^\/api\/v1\/me\/agents\/([^/]+)\/state$/u;
-const DOCUMENT_READ_MARK = /^\/api\/v1\/me\/documents\/([^/]+)\/read$/u;
 
 export interface CorpusWrites {
   readonly stopped: string[];
@@ -34,27 +32,33 @@ function isSeededReadMark(
   body: unknown,
   seeded: SeededReadMarks
 ): boolean {
-  const fields = plainObject(body);
-  if (method !== "PUT" || fields === undefined) return false;
-  const keys = Object.keys(fields);
-  const agent = AGENT_READ_MARK.exec(path);
-  if (agent !== null) {
-    const session = decodeURIComponent(agent[1] ?? "");
-    const marked = Object.hasOwn(seeded.agents, session) ? seeded.agents[session] : undefined;
+  const written = plainObject(body);
+  if (method !== "PATCH" || path !== MARKS || written === undefined) return false;
+  const { items, ...others } = written;
+  return (
+    Object.keys(others).length === 0 &&
+    Array.isArray(items) &&
+    items.length > 0 &&
+    items.every((item) => isSeededItem(item, seeded))
+  );
+}
+
+function isSeededItem(item: unknown, seeded: SeededReadMarks): boolean {
+  const { id, kind, ...fields } = plainObject(item) ?? {};
+  if (typeof id !== "string" || Object.keys(fields).length !== 1) return false;
+  if (kind === "agent") {
+    const marked = Object.hasOwn(seeded.agents, id) ? seeded.agents[id] : undefined;
     const replies = stringList(fields.read_replies);
     return (
       marked !== undefined &&
-      keys.length === 1 &&
       replies !== undefined &&
       replies.length > 0 &&
-      replies.every((id) => marked.includes(id))
+      replies.every((reply) => marked.includes(reply))
     );
   }
-  const document = DOCUMENT_READ_MARK.exec(path);
-  if (document !== null) {
-    const id = decodeURIComponent(document[1] ?? "");
+  if (kind === "artifact") {
     const version = Object.hasOwn(seeded.documents, id) ? seeded.documents[id] : undefined;
-    return version !== undefined && keys.length === 1 && fields.version === version;
+    return version !== undefined && fields.read_version === version;
   }
   return false;
 }

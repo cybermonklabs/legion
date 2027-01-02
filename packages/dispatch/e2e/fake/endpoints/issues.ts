@@ -1,0 +1,491 @@
+import type { ArtifactWithTrees, IssueAskRow, IssueSummary } from "@legion/contracts";
+import { ISSUE_STATUSES, isIssueStatus } from "@legion/contracts/dispatch-tools-constants";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { frontmatterFromMarkdown } from "mdast-util-frontmatter";
+import { gfmTaskListItemFromMarkdown } from "mdast-util-gfm-task-list-item";
+import { frontmatter } from "micromark-extension-frontmatter";
+import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
+
+import type { Result } from "../../../web/src/api/paths";
+import { compareTimestamps } from "../../../web/src/lib/timestamps";
+import {
+  type Answer,
+  type Ask,
+  answers,
+  type Endpoint,
+  getEndpoint,
+  named,
+  onlyFields,
+  refusal,
+  singleQuery,
+  UnmodelledQuery,
+  UnmodelledRequest,
+} from "../endpoint";
+import {
+  appendIssueEvent,
+  changeIssueState,
+  heldIssue,
+  type IssueState,
+  issueCreatedAt,
+  scenarioIssue,
+  signedIn,
+  stateOf,
+} from "../issue-state";
+import { issueMarksOf } from "../mark-state";
+import { type AskThread, type Issue, issuesOf, type World } from "../world";
+import { issueTabReads } from "./issue-tabs";
+import { issueThreadReads } from "./issue-threads";
+import { markWrites, myMarks } from "./marks";
+import { issueAskRow, repliesOf } from "./threads";
+
+const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+
+function byText(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function specOf(world: World, issue: Issue) {
+  if (issue.spec === undefined) return undefined;
+  const createdBy = signedIn(world);
+  const created = issueCreatedAt(world, issue.key);
+  const version = {
+    authors: [createdBy],
+    created_at: created,
+    named: false,
+    number: 1,
+    size: Buffer.byteLength(issue.spec.text),
+    summary: null,
+  };
+  return {
+    approval: { carries_version: null, latest_version: version.number, state: "draft" },
+    created_at: created,
+    created_by: createdBy,
+    id: issue.spec.id,
+    issue_key: issue.key,
+    kind: "doc",
+    name: "spec.md",
+    primary: true,
+    project: issue.project,
+    ref_key: `${issue.key}/spec`,
+    session_id: null,
+    slug: "spec",
+    version_count: 1,
+    versions: [version],
+  } satisfies ArtifactWithTrees;
+}
+
+function listedSpec(spec: ReturnType<typeof specOf>, latest: boolean) {
+  if (spec === undefined) return [];
+  if (latest) return [spec];
+  const { version_count: _count, ...withAllVersions } = spec;
+  return [withAllVersions];
+}
+
+function tasksOf(text: string | undefined): { done: number; total: number } | null {
+  if (text === undefined || !/\[[ xX\t]\]/u.test(text)) return null;
+  type Node = { type: string; checked?: boolean | null; children?: readonly Node[] };
+  const root = fromMarkdown(text, {
+    extensions: [frontmatter(["yaml"]), gfmTaskListItem()],
+    mdastExtensions: [frontmatterFromMarkdown(["yaml"]), gfmTaskListItemFromMarkdown()],
+  });
+  const nodes: Node[] = [root];
+  let total = 0;
+  let done = 0;
+  for (let node = nodes.pop(); node !== undefined; node = nodes.pop()) {
+    if (node.type === "listItem" && typeof node.checked === "boolean" && node.children?.length) {
+      total += 1;
+      if (node.checked) done += 1;
+    }
+    for (const child of node.children ?? []) nodes.push(child);
+  }
+  return total === 0 ? null : { done, total };
+}
+
+const unrouted = { route_holder: null, route_status: null, route_status_reason: null } as const;
+
+type SharedFields = Omit<IssueSummary, "open_asks" | "progress" | keyof typeof unrouted>;
+
+function sharedFields(world: World, issue: Issue, state: IssueState) {
+  return {
+    advances: [],
+    advances_revision: 0,
+    assignee: world.signedInAs.login,
+    blocked_by: [],
+    claim: null,
+    closed_at: state.closedAt,
+    components: { ids: [], inherited_from: null, mode: "inherit", reason: null, unknown: [] },
+    created_at: issueCreatedAt(world, issue.key),
+    created_by: signedIn(world),
+    due_date: null,
+    key: issue.key,
+    labels: [],
+    last_seq: state.lastSeq,
+    needs: [],
+    parent: null,
+    primary_artifact_id: issue.spec?.id ?? "",
+    priority: null,
+    priority_from: null,
+    rank: "W",
+    rank_revision: 0,
+    repo: null,
+    resolved_priority: null,
+    resolved_repo: null,
+    route: null,
+    status: state.status,
+    title: issue.title,
+    updated_at: state.updatedAt,
+  } satisfies SharedFields;
+}
+
+function patchAnswer(world: World, issue: Issue, state: IssueState) {
+  return {
+    ...sharedFields(world, issue, state),
+    decisions_artifact_id: "",
+    external_links: [],
+    number: Number(issue.key.slice(issue.key.lastIndexOf("-") + 1)),
+    plan_artifact_id: "",
+    project: issue.project,
+    verification_artifact_id: "",
+  } satisfies Result<"/api/v1/issues/{key}", "patch">;
+}
+
+function progressOf(issue: Issue) {
+  return { children: null, tasks: tasksOf(issue.spec?.text) };
+}
+
+function oldestFirst(left: IssueAskRow, right: IssueAskRow): number {
+  return compareTimestamps(left.created_at, right.created_at) || byText(left.id, right.id);
+}
+
+function threadsOf(world: World, key: string): AskThread[] {
+  return world.threads
+    .filter((thread) => thread.issue.key === key)
+    .sort((left, right) => compareTimestamps(left.at, right.at) || byText(left.id, right.id));
+}
+
+function openAsksOf(world: World, key: string): IssueAskRow[] {
+  return threadsOf(world, key)
+    .map((thread) => issueAskRow(thread, world))
+    .filter((row) => row.state === "open");
+}
+
+function statusPlace(status: string): number {
+  return (ISSUE_STATUSES as readonly string[]).indexOf(status);
+}
+
+export function pinnedIssues(world: World): IssueSummary[] {
+  return [...issueMarksOf(world)]
+    .filter(([, mark]) => mark.pinned)
+    .map(([key]): IssueSummary => {
+      const issue = heldIssue(world, key);
+      return {
+        ...sharedFields(world, issue, stateOf(world, issue)),
+        ...unrouted,
+        open_asks: openAsksOf(world, key).length,
+        progress: progressOf(issue),
+      };
+    })
+    .sort(
+      (left, right) =>
+        statusPlace(left.status) - statusPlace(right.status) ||
+        compareTimestamps(left.created_at, right.created_at) ||
+        byText(left.key, right.key)
+    );
+}
+
+const issueReadOptions = [
+  ["referenced_by_count", "none"],
+  ["artifacts", "documents"],
+  ["versions", "latest"],
+] as const;
+
+const issueRead: Endpoint = {
+  answer: (world, ask) => {
+    for (const [name, expected] of issueReadOptions) {
+      const values = ask.query.getAll(name);
+      if (values.length > 1 || (values.length === 1 && values[0] !== expected)) {
+        return refusal("INVALID_QUERY", `${name} must be given once, as ${expected}`, 400);
+      }
+    }
+    const documentsOnly = ask.query.has("artifacts");
+    const latest = ask.query.has("versions");
+    if (!ask.query.has("referenced_by_count") || documentsOnly !== latest) {
+      throw new UnmodelledQuery(
+        "expected referenced_by_count=none alone or with artifacts=documents and versions=latest"
+      );
+    }
+    const issue = heldIssue(world, named(issueRead, ask).key);
+    const state = stateOf(world, issue);
+    const spec = specOf(world, issue);
+    const artifacts = listedSpec(spec, latest);
+    const comments = world.threads
+      .filter((thread) => thread.issue.key === issue.key)
+      .reduce((count, thread) => count + repliesOf(world, thread).length, 0);
+    return answers({
+      ...patchAnswer(world, issue, state),
+      approval_gate:
+        spec === undefined
+          ? [{ approval: null, artifact_id: null }]
+          : [{ approval: spec.approval, artifact_id: spec.id }],
+      ...(documentsOnly ? { artifact_count: artifacts.length } : {}),
+      artifacts,
+      blocks: [],
+      children: [],
+      ...(comments > 0 ? { comment_count: comments } : {}),
+      conversation_nodes: state.conversationNodes,
+      design_gates: [],
+      holder_state: null,
+      last_seen: null,
+      open_asks: openAsksOf(world, issue.key),
+      plan_needed_by: [],
+      plan_needs: [],
+      progress: progressOf(issue),
+      referenced_by_count: null,
+      ...unrouted,
+      takeable_at: null,
+    } satisfies Result<"/api/v1/issues/{key}", "get">);
+  },
+  method: "GET",
+  path: "/api/v1/issues/{key}",
+  queries: issueReadOptions.map(([name]) => name),
+};
+
+const issueCheckIn: Endpoint = getEndpoint(
+  "/api/v2/issues/{key}",
+  (world, ask) => {
+    if (singleQuery(ask, "include") !== "check_in" || singleQuery(ask, "exclude") !== "artifacts") {
+      throw new UnmodelledQuery("expected include=check_in and exclude=artifacts");
+    }
+    const issue = heldIssue(world, named(issueCheckIn, ask).key);
+    return { ...patchAnswer(world, issue, stateOf(world, issue)), check_in: null };
+  },
+  ["include", "exclude"]
+);
+
+const issueArtifacts: Endpoint = {
+  answer: (world, ask) => {
+    const includeDeleted = ask.query.getAll("include_deleted");
+    const [include] = includeDeleted;
+    if (
+      includeDeleted.length > 1 ||
+      (include !== undefined && include !== "true" && include !== "false")
+    ) {
+      return refusal("INVALID_QUERY", "include_deleted must be true or false", 400);
+    }
+    const versions = ask.query.getAll("versions");
+    if (versions.length > 1 || (versions.length === 1 && versions[0] !== "latest")) {
+      return refusal("INVALID_QUERY", "versions must be given once, as latest", 400);
+    }
+    const issue = heldIssue(world, named(issueArtifacts, ask).key);
+    const artifacts: Result<"/api/v1/issues/{key}/artifacts", "get"> = listedSpec(
+      specOf(world, issue),
+      versions.length === 1
+    );
+    return answers(artifacts);
+  },
+  method: "GET",
+  path: "/api/v1/issues/{key}/artifacts",
+  queries: ["include_deleted", "versions"],
+};
+
+const issueReferenceCounts: Endpoint = {
+  answer: (world, ask) => {
+    const versions = ask.query.getAll("versions");
+    const [version] = versions;
+    if (versions.length > 1) {
+      return refusal("INVALID_QUERY", "versions must be given once, as all or latest", 400);
+    }
+    if (version !== undefined && version !== "" && version !== "all" && version !== "latest") {
+      return refusal("INVALID_QUERY", "versions must be all or latest", 400);
+    }
+    const counts = ask.query.getAll("counts");
+    if (counts.length === 0) throw new UnmodelledQuery("expected counts=only");
+    if (
+      counts.length !== 1 ||
+      counts[0] !== "only" ||
+      ["direction", "limit", "offset"].some((name) => ask.query.has(name))
+    ) {
+      return refusal(
+        "INVALID_QUERY",
+        "counts must be only and cannot be combined with direction, limit or offset",
+        400
+      );
+    }
+    heldIssue(world, named(issueReferenceCounts, ask).key);
+    const totals: Result<"/api/v1/issues/{key}/references", "get"> = {
+      referenced_by_count: 0,
+      references_count: 0,
+      truncated: false,
+    };
+    return answers(totals);
+  },
+  method: "GET",
+  path: "/api/v1/issues/{key}/references",
+  queries: ["counts", "direction", "limit", "offset", "versions"],
+};
+
+function jsonObject(ask: Ask): Record<string, unknown> {
+  let input: unknown;
+  try {
+    input = JSON.parse(ask.body?.toString("utf8") ?? "");
+  } catch {
+    throw new UnmodelledRequest("expected a JSON body");
+  }
+  if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    throw new UnmodelledRequest("expected a JSON object");
+  }
+  return Object.fromEntries(Object.entries(input));
+}
+
+function writeStatus(world: World, ask: Ask): Answer {
+  const input = jsonObject(ask);
+  onlyFields(input, ["status"], "issue");
+  if (typeof input.status !== "string") throw new UnmodelledRequest("expected status as a string");
+  const next = input.status.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+  if (next === "") return refusal("INVALID_ISSUE", "status must not be blank", 400);
+  if (!isIssueStatus(next)) {
+    return refusal("INVALID_STATUS", "status is not in the Legion lifecycle", 400);
+  }
+  const issue = heldIssue(world, named(issueStatusWrite, ask).key);
+  const before = stateOf(world, issue);
+  const wasClosed = before.status === "done";
+  if (wasClosed && next === "done") return refusal("ISSUE_CLOSED", "issue is closed", 409);
+  const closing = next === "done";
+  const asks =
+    closing === wasClosed
+      ? []
+      : threadsOf(world, issue.key).filter((thread) => thread.answer === null);
+  const at = new Date().toISOString();
+  const after = changeIssueState(world, issue.key, { status: next }, at, asks.length + 1);
+  const written = patchAnswer(world, issue, after);
+  const actor = signedIn(world);
+  const event = {
+    actor,
+    artifact_id: null,
+    created_at: at,
+    issue_key: issue.key,
+    notify: true,
+    project: issue.project,
+  };
+  for (const [index, thread] of asks.entries()) {
+    appendIssueEvent(world, {
+      ...event,
+      payload: issueAskRow(thread, world),
+      seq: before.lastSeq + index + 1,
+      type: closing ? "ask.resolved" : "ask.opened",
+    });
+  }
+  const changed = [
+    ...(before.status === next ? [] : ["status"]),
+    ...(closing === wasClosed ? [] : ["closed_at"]),
+  ];
+  appendIssueEvent(world, {
+    ...event,
+    payload: {
+      ...written,
+      changed,
+      ...(closing
+        ? { close: { actor, disposition: "ordinary", request_id: null }, closed_by_person: true }
+        : {}),
+    },
+    seq: after.lastSeq,
+    type: closing ? "issue.closed" : "issue.updated",
+  });
+  return answers(written);
+}
+
+const issueStatusWrite: Endpoint = {
+  answer: writeStatus,
+  method: "PATCH",
+  path: "/api/v1/issues/{key}",
+};
+
+const ASK_STATES = ["all", "answered", "open"];
+
+export function issueAsksRead(
+  asksOf: (world: World, key: string) => readonly IssueAskRow[] | undefined
+): Endpoint {
+  const endpoint: Endpoint = {
+    answer: (world, ask) => {
+      const state = ask.query.get("state") || "all";
+      if (!ASK_STATES.includes(state)) {
+        return refusal("INVALID_ASK_STATE", "state must be all, open, or answered", 400);
+      }
+      const documents = ask.query.getAll("document");
+      const [document] = documents;
+      if (documents.length > 1 || (document !== undefined && !CANONICAL_UUID.test(document))) {
+        return refusal(
+          "INVALID_QUERY",
+          "document must be one full document ID without thread pagination",
+          400
+        );
+      }
+      const issueOpen = ask.query.getAll("include_issue_open");
+      const withOpen = issueOpen.length > 0;
+      if (
+        withOpen &&
+        (issueOpen.length !== 1 ||
+          issueOpen[0] !== "1" ||
+          document === undefined ||
+          state !== "all")
+      ) {
+        return refusal(
+          "INVALID_QUERY",
+          "include_issue_open=1 requires document and state=all",
+          400
+        );
+      }
+      const key = named(endpoint, ask).key ?? "";
+      const rows = asksOf(world, key);
+      if (rows === undefined) throw new UnmodelledRequest("issue absent from the fixture");
+      const held =
+        document === undefined ||
+        issuesOf(world).find((issue) => issue.key === key)?.spec?.id === document;
+      return answers(
+        [...rows]
+          .filter(
+            (row) =>
+              document === undefined ||
+              (held && (row.artifact_id === document || (withOpen && row.state === "open")))
+          )
+          .filter((row) => state === "all" || row.state === state)
+          .sort(oldestFirst) satisfies Result<"/api/v1/issues/{key}/asks", "get">
+      );
+    },
+    method: "GET",
+    path: "/api/v1/issues/{key}/asks",
+    queries: ["document", "include_issue_open", "state"],
+  };
+  return endpoint;
+}
+
+const threadAsks = issueAsksRead((world, key) =>
+  scenarioIssue(world, key) === undefined
+    ? undefined
+    : world.threads
+        .filter((thread) => thread.issue.key === key)
+        .map((thread) => issueAskRow(thread, world))
+);
+
+const issueSubscribers: Endpoint = getEndpoint(
+  "/api/v2/issues/{key}/subscribers",
+  (world, ask) => {
+    heldIssue(world, named(issueSubscribers, ask).key);
+    return { items: [], limit: 200, offset: 0, total: 0 };
+  },
+  ["limit", "offset", "sort"]
+);
+
+export const issueEndpoints: readonly Endpoint[] = [
+  issueRead,
+  issueCheckIn,
+  issueArtifacts,
+  issueReferenceCounts,
+  issueStatusWrite,
+  myMarks,
+  markWrites,
+  threadAsks,
+  issueSubscribers,
+  ...issueThreadReads,
+  ...issueTabReads(specOf),
+];

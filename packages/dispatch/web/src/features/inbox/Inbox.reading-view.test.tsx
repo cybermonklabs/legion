@@ -1,10 +1,11 @@
 import { afterEach, beforeAll, describe, expect, type Mock, spyOn, test } from "bun:test";
+import type { InboxRow, Issue, MyRepliesResponse, MyReplyRow } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps the motion hold's bare pointermove over the hidden list and its pointerleave, which user-event has no form for: its hover sends a fixed mouse sequence to a row, which the list's hand would hold.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
 import { disarm } from "../../__tests__/armed-press";
+import { backdropOf } from "../../__tests__/dialog-backdrop";
 import { jump, onFakeClock } from "../../__tests__/fake-clock";
 import { elementPaint, elementTimingObserver, spyOnRum } from "../../__tests__/first-screen-timing";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -22,13 +23,15 @@ import {
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { inboxQuery, myRepliesKey } from "../../api/queries";
-import type { InboxRow, Issue, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { armHandOff, holdHandOff, pressArmed, pressMadeIn } from "../../components/focus-place";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { firstVisibleTarget } from "../../lib/browser-timing-draws";
-import type * as BrowserTimings from "../../lib/browser-timings";
-import * as browserTimings from "../../lib/browser-timings";
-import { FIRST_SCREEN_TARGETS } from "../../lib/browser-timings";
+import {
+  FIRST_SCREEN_TARGETS,
+  identifyBrowserUser,
+  observeBrowserTimings,
+  startBrowserVisit,
+} from "../../lib/browser-timings";
 import type { rumMark } from "../../lib/rum";
 import { PRESS_LIMIT_MS, TIMING_MARK } from "../../lib/timing-contract";
 import { focusVisibleRing } from "../../theme/shell-classes";
@@ -539,9 +542,7 @@ test("Decline to answer returns focus to its opener after a backdrop click in th
     await user.keyboard("{Enter}");
     await user.click(await screen.findByRole("menuitem", { name: "Decline to answer" }));
     const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
-    const backdrop = dialog.parentElement?.previousElementSibling;
-    if (!(backdrop instanceof HTMLElement)) throw new Error("no dialog backdrop");
-    await user.click(backdrop);
+    await user.click(backdropOf(dialog));
 
     expect(dialog).not.toBeInTheDocument();
     expect(opener).toHaveFocus();
@@ -585,7 +586,7 @@ test.each([PHONE_LAYOUT_WIDTH, 1280])(
     const getInbox = spyOn(api, "getInbox").mockResolvedValue([only]);
     const getAsk = mockAskReads([only]);
     const getIssue = mockIssueReads();
-    const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
+    const getArtifactWithVersions = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
       approval: { carries_version: null, latest_version: 4, state: "awaiting" },
       created_at: only.created_at,
       created_by: { id: "alice", kind: "user" },
@@ -658,7 +659,7 @@ test.each([PHONE_LAYOUT_WIDTH, 1280])(
       unmount();
       viewport.restore();
       answerAsk.mockRestore();
-      getArtifact.mockRestore();
+      getArtifactWithVersions.mockRestore();
       getVersion.mockRestore();
       getAsk.mockRestore();
       getInbox.mockRestore();
@@ -2915,7 +2916,12 @@ test("below the split width clearing the agent filter beside the column keeps a 
 
     act(() => width.setWidth(1440));
     await screen.findByTestId("inbox-pane");
-    await user.click(screen.getByRole("button", { name: /^Remove Asks from .+ filter$/ }));
+    await user.click(screen.getByRole("button", { name: /^Filter · \d+$/ }));
+    await user.click(
+      within(screen.getByRole("dialog", { name: "Filter" })).getByRole("button", {
+        name: /^Remove Asks from .+ filter$/,
+      })
+    );
     await waitFor(() => expect(params().get("agent")).toBeNull());
     expect(params().get("item")).toBe("ask-a");
 
@@ -3326,16 +3332,11 @@ interface FirstScreenLoad {
 }
 
 async function onFirstScreenOfLoad<T>(
-  key: string,
   route: string,
   ready: (queryClient: QueryClient) => Promise<T>,
   timed: (loaded: T, load: FirstScreenLoad) => Promise<void>,
   { asksReadBefore }: { readonly asksReadBefore?: readonly InboxRow[] } = {}
 ): Promise<void> {
-  const timings: typeof BrowserTimings = await import(`../../lib/browser-timings.ts?${key}`);
-  const hold = spyOn(browserTimings, "holdFirstScreenWithoutContent").mockImplementation(
-    timings.holdFirstScreenWithoutContent
-  );
   const rum = spyOnRum("navigation");
   const elementTiming = elementTimingObserver();
   const originalURL = location.href;
@@ -3344,8 +3345,8 @@ async function onFirstScreenOfLoad<T>(
     const loaded = await ready(queryClient);
     await onFakeClock(async () => {
       try {
-        elementTiming.observe("/", timings.observeBrowserTimings);
-        timings.startBrowserVisit("/", "/", "inbox", undefined);
+        elementTiming.observe("/", observeBrowserTimings);
+        startBrowserVisit("/", "/", "inbox", undefined);
 
         await timed(loaded, {
           mark: rum.mark,
@@ -3355,12 +3356,11 @@ async function onFirstScreenOfLoad<T>(
           queryClient,
         });
       } finally {
-        timings.identifyBrowserUser(undefined);
+        identifyBrowserUser(undefined);
       }
     });
   } finally {
     unmount();
-    hold.mockRestore();
     elementTiming.restore();
     history.replaceState(null, "", originalURL);
     rum.mockRestore();
@@ -3368,13 +3368,11 @@ async function onFirstScreenOfLoad<T>(
 }
 
 async function timesFirstScreenOfLoad(
-  key: string,
   route: string,
   drawn: () => Promise<{ painted: Element; target: Element }>,
   options: { readonly asksReadBefore?: readonly InboxRow[] } = {}
 ): Promise<void> {
   await onFirstScreenOfLoad(
-    key,
     route,
     drawn,
     async ({ painted, target }, { mark, paint }) => {
@@ -3407,22 +3405,18 @@ test.each([
     const restoreViewport = width === 390 ? phoneViewport() : () => {};
     const restoreReads = serveOpenedRows();
     try {
-      await timesFirstScreenOfLoad(
-        `reading-view-${width}-${row}-${pointer}`,
-        `/?item=${OPENED[row].item}`,
-        async () => {
-          const view = await screen.findByTestId("inbox-reading-view");
-          const text = await waitFor(() => {
-            const owner = view.querySelector<HTMLElement>("[data-inbox-reading-title]");
-            if (owner === null) throw new Error("the view has drawn no owner");
-            return within(owner).getByText(OPENED[row].owner);
-          });
-          const target = row === "a document's ask" ? text.closest("a") : text;
-          const painted = pointer === "coarse" ? text : target;
-          if (target === null || painted === null) throw new Error("the owner has no link");
-          return { painted, target };
-        }
-      );
+      await timesFirstScreenOfLoad(`/?item=${OPENED[row].item}`, async () => {
+        const view = await screen.findByTestId("inbox-reading-view");
+        const text = await waitFor(() => {
+          const owner = view.querySelector<HTMLElement>("[data-inbox-reading-title]");
+          if (owner === null) throw new Error("the view has drawn no owner");
+          return within(owner).getByText(OPENED[row].owner);
+        });
+        const target = row === "a document's ask" ? text.closest("a") : text;
+        const painted = pointer === "coarse" ? text : target;
+        if (target === null || painted === null) throw new Error("the owner has no link");
+        return { painted, target };
+      });
     } finally {
       restoreReads();
       restoreViewport();
@@ -3459,7 +3453,6 @@ test.each([
     mocks.getCredentialPending.mockResolvedValue({ pending: [secretRequest()] });
     try {
       await timesFirstScreenOfLoad(
-        `credential-requests-${width}-${threads}`,
         "/",
         async () => {
           if (threads === "refused") await screen.findByText("Could not load your replies.");
@@ -3507,7 +3500,6 @@ test.each([
     }
     try {
       await onFirstScreenOfLoad(
-        `failure-only-${failure}`,
         "/",
         async () => {
           await screen.findByText(text);
@@ -3577,7 +3569,6 @@ test.each(["a list row", "an empty state", "an open reading pane"] as const)(
     });
     try {
       await timesFirstScreenOfLoad(
-        `credential-beside-${content}`,
         {
           "a list row": "/",
           "an empty state": "/",
@@ -3636,7 +3627,6 @@ test("credential content supplies no target beside a held row", async () => {
   mocks.getCredentialPending.mockResolvedValue({ pending: [secretRequest()] });
   try {
     await onFirstScreenOfLoad(
-      "credential-beside-a held row",
       "/?assignee=everyone",
       async (queryClient) => {
         await screen.findByText("Credential requests");
@@ -3781,7 +3771,7 @@ describe.each([...NEXT_HOLDS])("two columns, the next item holding %s", (holds) 
         const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
         const getAsk = mockAskReads([first, second]);
         const getIssue = mockIssueReads();
-        const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
+        const getArtifactWithVersions = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
           approval: { carries_version: null, latest_version: 4, state: "awaiting" },
           created_at: first.created_at,
           created_by: { id: "alice", kind: "user" },
@@ -3872,7 +3862,7 @@ describe.each([...NEXT_HOLDS])("two columns, the next item holding %s", (holds) 
           setAnswerPick(second.id, { held: false, other: false, selected: [] });
           setAnswerDraft(second.id, "");
           answerAsk.mockRestore();
-          getArtifact.mockRestore();
+          getArtifactWithVersions.mockRestore();
           getVersion.mockRestore();
           getAsk.mockRestore();
           getInbox.mockRestore();

@@ -1,7 +1,8 @@
+import type { MyRepliesResponse, MyReplyRow } from "@legion/contracts";
 import type { MarkUpdatesV2, MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
 import { useQueryClient } from "@tanstack/react-query";
-
 import { inboxMarksRequest } from "../../api/client";
+import { withUnreadTaken } from "../../api/inbox-one-read";
 import {
   inboxThreadsQuery,
   myInboxCountQuery,
@@ -9,21 +10,24 @@ import {
   userAgentStateQuery,
 } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type { MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { inboxThreadsWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote, endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
 import type { InboxFilters } from "./grouping";
 import { type InboxListRow, rowId } from "./list-row";
-import { withUnreadTaken } from "./one-read";
 import { type InboxWriteScope, inboxWriteScope, inWriteScope, sameWriteScope } from "./write-scope";
 
 export const MARK_ALL_REFUSED_TEXT = "Nothing was marked read.";
 
-export const MARK_ALL_STOPPED_TEXT = stoppedWriteNote("the read mark", "saved", {
-  anew: "The Inbox is read again from Dispatch, and Mark all read sends a new mark for any thread still unread.",
-});
+function markAllDoubt(refusal: unknown): string | undefined {
+  return doubtedNote(
+    refusal,
+    "the read mark",
+    "saved",
+    "The Inbox is read again from Dispatch, and Mark all read sends a new mark for any thread still unread."
+  );
+}
 
 export type MarkAllReadBody = InboxWriteScope & { readonly read_through: string };
 
@@ -64,9 +68,10 @@ interface MarkAllRollback {
 }
 
 export interface MarkAllRead {
+  readonly doubt: string | undefined;
   readonly markAll: () => void;
-  readonly failure: "refused" | "stopped" | undefined;
   readonly offered: boolean;
+  readonly refused: boolean;
 }
 
 export function useMarkAllRead({
@@ -96,7 +101,7 @@ export function useMarkAllRead({
     inline: true,
     label: () => "Inbox marked read",
     onError: (error, _input, rollback) => {
-      if (error instanceof SendStoppedError) {
+      if (endedWithoutVerdict(error)) {
         readAgain();
         return;
       }
@@ -130,11 +135,14 @@ export function useMarkAllRead({
   });
   const failed = useRefusalOfSubject(write, (input) => sameWriteScope(input, scope));
 
+  const doubt = failed ? markAllDoubt(write.error) : undefined;
+
   return {
-    failure: failed ? (write.error instanceof SendStoppedError ? "stopped" : "refused") : undefined,
+    doubt,
     markAll: () => {
       if (body !== undefined) write.mutate(body);
     },
     offered,
+    refused: failed && doubt === undefined,
   };
 }

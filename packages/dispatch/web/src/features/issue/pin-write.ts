@@ -1,10 +1,12 @@
 import type { QueryClient } from "@tanstack/react-query";
-
-import { ApiError, api, issueStateOf, type WriteBounds } from "../../api/client";
+import { api, ApiError, issueStateOf, type WriteBounds } from "../../api/client";
 import { holdBackReads, replaceQueryData } from "../../api/query-client";
 import type { PinnedItemV2, UserIssueState, UserState } from "../../api/types";
 import { type Shape, shape } from "../writes/tab-storage";
-import { defineWriteKind, isLive, ofKind, type Writes, writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
+import { defineWriteKind, ofKind } from "../writes/write-kind";
+import { isLive } from "../writes/write-rows";
+import type { Writes } from "../writes/write-store";
 import { isPinned, pinnedItemOf, stateForIssue, withIssueState } from "./pins";
 
 export type PinStateOperation = { readonly id: string; readonly op: "pin" | "unpin" };
