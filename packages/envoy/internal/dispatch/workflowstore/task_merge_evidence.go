@@ -759,7 +759,7 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 			if err != nil {
 				return MergeEvidence{}, err
 			}
-			accepted = accepted && pass
+			accepted = accepted && pass && checkedCommit(a) == head
 			continue
 		}
 		if !slices.ContainsFunc(task.Attests, func(name string) bool { return w.contributionNamed(contributors, name) }) {
