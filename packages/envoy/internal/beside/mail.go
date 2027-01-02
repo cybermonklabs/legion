@@ -44,6 +44,7 @@ type MailConfig struct {
 	Unfollowed func(topics []string)
 	EveryEvent bool
 	Log        *slog.Logger
+	handled    *handled
 }
 
 // Mail takes the messages that Envoy's listener sends to the agent's session, and confirms each one
@@ -122,6 +123,9 @@ type delivery struct {
 	replies  []string
 	envelope listenerwire.Envelope
 	event    dispatchEvent
+	role     string
+	inherits bool
+	done     func(error)
 }
 
 func NewMail(cfg MailConfig) *Mail {
@@ -129,6 +133,7 @@ func NewMail(cfg MailConfig) *Mail {
 		cfg.Log = slog.New(slog.DiscardHandler)
 	}
 	m := &Mail{cfg: cfg, person: make(chan struct{}), open: map[string]*delivery{}, gaps: map[string]bool{}, names: openNames(cfg.Names, cfg.Log)}
+	m.names.durable = cfg.handled != nil
 	close(m.person)
 	m.Reconnected()
 	return m
@@ -203,33 +208,65 @@ func (m *Mail) take(d *delivery, data []byte) {
 		m.put(d, Message{ID: d.key, Blocks: textBlocks(fmt.Sprintf("Envoy sent a message that cannot be read (%v). It says:\n\n%s", err, data))})
 		return
 	}
-	e := d.envelope
-	if e.Source == sourceDispatch {
-		d.event = readDispatchEvent(e.Payload)
-		if !m.cfg.EveryEvent && d.event.notFor(m.cfg.Session, d.topic) {
+	if !m.wants(d) {
+		m.close(d)
+		return
+	}
+	id, _ := m.idOf(d)
+	if m.cfg.handled != nil {
+		if _, is := m.cfg.handled.answer(id); is {
 			m.close(d)
 			return
 		}
-		if d.event.Type == "subscription.removed" && d.event.Payload.SessionID == m.cfg.Session {
-			m.cfg.Unfollowed(d.event.Payload.Topics)
-		}
-		if d.event.personsMessage() {
-			m.fromPerson(d)
-			return
-		}
 	}
-	message := Message{ID: m.names.id(e, firstOf(e.EventID, d.key)), Blocks: textBlocks(cardText(e, d.topic)), Quiet: d.event.Type == "subscription.removed"}
+	m.unfollows(d)
+	if d.event.personsMessage() {
+		m.fromPerson(d)
+		return
+	}
+	m.put(d, m.message(d, id))
+}
+
+func (m *Mail) wants(d *delivery) bool {
+	if d.envelope.Source != sourceDispatch {
+		return true
+	}
+	d.event = readDispatchEvent(d.envelope.Payload)
+	return m.cfg.EveryEvent || !d.event.notFor(m.cfg.Session, d.topic)
+}
+
+func (m *Mail) unfollows(d *delivery) {
+	if d.event.Type == "subscription.removed" && d.event.Payload.SessionID == m.cfg.Session {
+		m.cfg.Unfollowed(d.event.Payload.Topics)
+	}
+}
+
+func (m *Mail) idOf(d *delivery) (string, error) {
+	if d.event.personsMessage() {
+		return d.event.version(), nil
+	}
+	return m.names.id(d.envelope, firstOf(d.envelope.EventID, d.key))
+}
+
+func (m *Mail) message(d *delivery, id string) Message {
+	e := d.envelope
+	message := Message{ID: id, Blocks: textBlocks(cardText(e, d.topic)), Quiet: d.event.Type == "subscription.removed"}
 	switch {
+	case d.event.personsMessage():
+		if d.event.byPersonFor(m.cfg.Session, d.inherits || handedOver(e)) {
+			message.Writer = "person:" + d.event.Payload.Author.ID
+			message.Blocks = append(textBlocks(d.event.text()), m.cfg.Pictures(d.event.Payload.Body)...)
+		}
 	case strings.HasPrefix(e.SourceSession, contracts.LegionDaemonSessionPrefix):
 		message.Writer = legionacp.ActorLegion
 	case e.SourceSession != "":
 		message.Writer = "agent:" + e.SourceSession
 	}
-	m.put(d, message)
+	return message
 }
 
 func (m *Mail) put(d *delivery, message Message) {
-	message.Key, message.Role = d.envelope.DedupeKey, roleOf(d.envelope)
+	message.Key, message.Role = d.envelope.DedupeKey, firstOf(d.role, roleOf(d.envelope))
 	m.received(d, message)
 	m.cfg.Put(message, func(refused string) {
 		m.settled(message.ID, refused)
@@ -237,19 +274,41 @@ func (m *Mail) put(d *delivery, message Message) {
 			if fromAgent(e) {
 				go func() {
 					if m.cfg.Refused(e, refused) {
-						m.mu.Lock()
-						defer m.mu.Unlock()
-						m.close(d)
+						m.finish(d, message.ID)
 					}
 				}()
 				return
 			}
 			m.cfg.Log.Warn("a message is given up, and its sender is no agent that could be told", "message", message.ID, "topic", d.topic, "reason", refused)
 		}
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		m.close(d)
+		if m.cfg.handled == nil {
+			m.finish(d, message.ID)
+			return
+		}
+		go m.finish(d, message.ID)
 	})
+}
+
+func (m *Mail) finish(d *delivery, id string) {
+	var err error
+	if m.cfg.handled != nil {
+		if err = m.cfg.handled.add(id, false); err != nil {
+			m.cfg.Log.Error("that the conversation has a message is not on the disk", "message", id, "error", err)
+		}
+	}
+	if d.done != nil {
+		d.done(err)
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.close(d)
+}
+
+func (m *Mail) withdrawn(id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.forget(id)
 }
 
 func roleOf(e listenerwire.Envelope) string {
@@ -298,11 +357,7 @@ func (m *Mail) fromPerson(d *delivery) {
 	m.person = handed
 	go func() {
 		defer close(handed)
-		message := Message{ID: d.event.version(), Blocks: textBlocks(cardText(d.envelope, d.topic))}
-		if d.event.byPersonFor(m.cfg.Session, handedOver(d.envelope)) {
-			message.Writer = "person:" + d.event.Payload.Author.ID
-			message.Blocks = append(textBlocks(d.event.text()), m.cfg.Pictures(d.event.Payload.Body)...)
-		}
+		message := m.message(d, d.event.version())
 		<-before
 		m.mu.Lock()
 		defer m.mu.Unlock()
