@@ -2,6 +2,7 @@ package activity
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -12,6 +13,17 @@ const ReasonNoAgentData = "no_agent_data"
 // ReasonPrivateProject is the reason of every agent figure of a private project's chart: the
 // store's view gives the hours of public projects alone.
 const ReasonPrivateProject = "private_project"
+
+// ReasonHoursMissing is the reason of the agent figures of an issue with no hour row in the hours
+// the store gave while some hours of the chart are missing (HoursPage.MissingHours): its agents may
+// have worked in those hours.
+const ReasonHoursMissing = "hours_missing"
+
+// ErrHoursTooLarge is what a HoursStore's error wraps when the store refuses a read because its
+// answer would pass the limit on result rows or bytes. The chart reads that window again in
+// halves, down to one hour, and an hour the store refuses alone is missing from the answer
+// (HoursPage.MissingHours).
+var ErrHoursTooLarge = errors.New("activity: the store refused the read of hour rows for its size")
 
 // HoursNowSpan is how far back from the chart's cut the agents at work now are counted: every hour
 // that touches the last HoursNowSpan before the cut.
@@ -27,21 +39,29 @@ var WorkStates = []string{"model", "tool_work", "unknown_tool_kind", "unknown_as
 // hour that holds the window's start to the hour that holds the cut, the earlier of the window's
 // end and the request's clock. Count is the number of those hours. NowFrom is the start of the
 // span whose agents count as at work now. Through is the newest time the store wrote a row the
-// answer used, or null when it used none. Scope holds the figures of the whole scope.
+// answer used, or null when it used none. MissingHours holds the start of each hour of the chart
+// that the store did not give (ErrHoursTooLarge even alone, or past the chart's limit on reads),
+// and is empty when every figure is null beside store_refused. A missing hour is null in every
+// Agents list; Now is null when a missing hour touches its span, and LastWorkAt when a missing hour
+// comes after it; the other figures count only the hours the store gave. A page draws a gap at a
+// missing hour, never a 0, and says beside each other figure how many hours it leaves out. Scope
+// holds the figures of the whole scope.
 type HoursPage struct {
-	HourMs    int64       `json:"hour_ms"`
-	FirstHour time.Time   `json:"first_hour"`
-	Count     int         `json:"count"`
-	NowFrom   time.Time   `json:"now_from"`
-	Through   *time.Time  `json:"through"`
-	Scope     HoursTotals `json:"scope"`
+	HourMs       int64       `json:"hour_ms"`
+	FirstHour    time.Time   `json:"first_hour"`
+	Count        int         `json:"count"`
+	NowFrom      time.Time   `json:"now_from"`
+	Through      *time.Time  `json:"through"`
+	MissingHours []time.Time `json:"missing_hours" nullable:"false"`
+	Scope        HoursTotals `json:"scope"`
 }
 
 // HoursTotals are the agent figures of the whole scope, each session counted once also when it
 // works on two issues of the scope, with the agent hours of each role for the time card. Every
-// figure is null beside Unknown when the store gives none.
+// figure is null beside Unknown when the store gives none. An hour of HoursPage.MissingHours is
+// null in Agents.
 type HoursTotals struct {
-	Agents           []float64   `json:"agents"`
+	Agents           []*float64  `json:"agents"`
 	Peak             *float64    `json:"peak"`
 	AgentHours       *float64    `json:"agent_hours"`
 	LastWorkAt       *time.Time  `json:"last_work_at"`
@@ -54,10 +74,11 @@ type HoursTotals struct {
 // each hour of the chart, rounded to two decimals, the largest of them, the agent hours of the
 // chart's hours, the end of the last hour with work (at most the cut), the agents at work now, and
 // the events the row's strip draws. An issue with no hour row in the store has each agent figure
-// null beside Unknown; an issue with hour rows has a known 0 in an hour without work. Marks come
-// from Dispatch's own records and are there also when Unknown is set.
+// null beside Unknown; an issue with hour rows has a known 0 in an hour without work, and null in
+// an hour of HoursPage.MissingHours. Marks come from Dispatch's own records and are there also when
+// Unknown is set.
 type HoursRow struct {
-	Agents     []float64   `json:"agents"`
+	Agents     []*float64  `json:"agents"`
 	Peak       *float64    `json:"peak"`
 	AgentHours *float64    `json:"agent_hours"`
 	LastWorkAt *time.Time  `json:"last_work_at"`
@@ -105,7 +126,8 @@ type HoursMark struct {
 // HoursStore reads the store's hour rows of the span sessions of issues. ProjectHours answers, for
 // scope's project, each hour row of a session tied to an issue of that project whose hour starts in
 // [the hour that holds window.From, window.To), once for each issue it is tied to. It reads only the
-// issues that had agents, so a reader picks the scope's issues from its answer.
+// issues that had agents, so a reader picks the scope's issues from its answer. Its error wraps
+// ErrHoursTooLarge when the store refuses the read for its size.
 type HoursStore interface {
 	ProjectHours(ctx context.Context, scope Scope, window Window) ([]IssueHour, error)
 }
