@@ -1,16 +1,7 @@
 import { IS_MAC, isStrictPrefix, type KeyCombo, keyTokens, parseChord, sameCombo } from "./keymap";
 import { KEYMAP_CATALOGUE, LINK_COPY_KEY, LINK_COPY_LABEL } from "./keymap-catalogue";
-import type { CatalogueEntry, KeySurface } from "./keymap-entry";
+import type { CatalogueEntry, KeyNotice, KeySurface, KeyVerdict } from "./keymap-entry";
 import { PAGE_KEYS, type PageKey } from "./keymap-table-keys";
-
-export interface KeyNotice {
-  readonly action: string;
-  readonly place: string;
-}
-
-export type KeyVerdict =
-  | { readonly kind: "accepted"; readonly notices: readonly KeyNotice[] }
-  | { readonly kind: "refused"; readonly message: string; readonly other?: string };
 
 export type RefusalCatalogue = Readonly<Record<string, CatalogueEntry>>;
 

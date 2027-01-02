@@ -11,7 +11,7 @@ import {
   NO_PERSON_KEYS,
   type PersonKeys,
 } from "../../hooks/keymap-catalogue";
-import { readPersonKeys, storedWithActionKeys } from "../../hooks/keymap-keys";
+import { readPersonKeys, storedWithCheckedKeys } from "../../hooks/keymap-keys";
 import { KeyboardShortcutsSection } from "./KeyboardShortcutsSection";
 
 function Person({
@@ -31,8 +31,11 @@ function Person({
   return (
     <KeymapPersonContext
       value={{
-        change: (action, keys) =>
-          keep(readPersonKeys(storedWithActionKeys(JSON.stringify(personKeys), action, keys))),
+        change: (action, keysOf) => {
+          const saved = storedWithCheckedKeys(JSON.stringify(personKeys), action, keysOf);
+          if (saved.stored !== undefined) keep(readPersonKeys(saved.stored));
+          return saved.verdict;
+        },
         login: "alice",
         personKeys,
         resetAll: () => keep(NO_PERSON_KEYS),

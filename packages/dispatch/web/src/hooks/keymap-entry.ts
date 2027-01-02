@@ -46,3 +46,12 @@ export interface CatalogueEntry {
 export type ScopeEntry = Omit<CatalogueEntry, "scope" | "id">;
 
 export type ScopeTable = Readonly<Record<string, ScopeEntry>>;
+
+export interface KeyNotice {
+  readonly action: string;
+  readonly place: string;
+}
+
+export type KeyVerdict =
+  | { readonly kind: "accepted"; readonly notices: readonly KeyNotice[] }
+  | { readonly kind: "refused"; readonly message: string; readonly other?: string };

@@ -13,6 +13,7 @@ import {
   NO_PERSON_KEYS,
   type PersonKeys,
 } from "./keymap-catalogue";
+import type { KeyVerdict } from "./keymap-entry";
 
 export type KeymapScope = CatalogueScope | "dialog";
 
@@ -723,19 +724,23 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
 
 export const appKeymap = createKeymap({ strict: import.meta.env?.DEV === true });
 
+export type KeysOf = (held: readonly string[]) => readonly string[] | undefined;
+
 export interface KeymapPerson {
-  readonly change: (action: KeymapActionId, keys: readonly string[] | undefined) => void;
+  readonly change: (action: KeymapActionId, keysOf: KeysOf) => KeyVerdict;
   readonly login: string | undefined;
   readonly personKeys: PersonKeys;
   readonly resetAll: () => void;
 }
 
-export const KeymapPersonContext = createContext<KeymapPerson>({
-  change: () => undefined,
+export const NO_KEYMAP_PERSON: KeymapPerson = {
+  change: () => ({ kind: "refused", message: "Sign in to change your keys." }),
   login: undefined,
   personKeys: NO_PERSON_KEYS,
   resetAll: () => undefined,
-});
+};
+
+export const KeymapPersonContext = createContext<KeymapPerson>(NO_KEYMAP_PERSON);
 
 export function useActionKeys(action: KeymapActionId): readonly string[] {
   return keysOfAction(action, useContext(KeymapPersonContext).personKeys);

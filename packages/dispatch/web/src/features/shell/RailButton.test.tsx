@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { KeymapPersonContext } from "../../hooks/keymap";
+import { KeymapPersonContext, NO_KEYMAP_PERSON } from "../../hooks/keymap";
 import { RailButton } from "./RailButton";
 
 test("RailButton announces its keys without permanent keycaps and opens its action", async () => {
@@ -26,12 +26,7 @@ test("RailButton announces its keys without permanent keycaps and opens its acti
 test("RailButton announces the keys a person gave its action, and none once they took every key from it", () => {
   const rail = (keys: readonly string[]) => (
     <KeymapPersonContext
-      value={{
-        change: () => {},
-        login: "alice",
-        personKeys: { "global.create": keys },
-        resetAll: () => {},
-      }}
+      value={{ ...NO_KEYMAP_PERSON, login: "alice", personKeys: { "global.create": keys } }}
     >
       <RailButton action="global.create" icon="plus" label="New issue" onOpen={() => {}} />
     </KeymapPersonContext>

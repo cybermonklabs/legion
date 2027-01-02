@@ -4,23 +4,16 @@ import {
   DIALOG_SCOPE,
   type KeymapPerson,
   KeymapPersonContext,
+  NO_KEYMAP_PERSON,
   useKeymapScope,
 } from "../hooks/keymap";
-import { NO_PERSON_KEYS } from "../hooks/keymap-catalogue";
 import { useInnermostModal } from "../hooks/useInnermostModal";
 import { ChordIndicator } from "./ChordIndicator";
-
-const NO_PERSON: KeymapPerson = {
-  change: () => undefined,
-  login: undefined,
-  personKeys: NO_PERSON_KEYS,
-  resetAll: () => undefined,
-};
 
 export function KeymapProvider({
   children,
   first,
-  person = NO_PERSON,
+  person = NO_KEYMAP_PERSON,
 }: {
   children: ReactNode;
   first?: (event: KeyboardEvent) => boolean;

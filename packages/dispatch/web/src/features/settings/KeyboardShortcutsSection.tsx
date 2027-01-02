@@ -119,8 +119,6 @@ export function KeyboardShortcutsSection(): ReactNode {
   const [refusedReset, setRefusedReset] = useState<RefusedReset>();
   const [openGroups, setOpenGroups] = useState<ReadonlySet<KeymapScope>>(() => new Set());
   const recordingRef = useRef<Recording | undefined>(undefined);
-  const personKeysRef = useRef(personKeys);
-  personKeysRef.current = personKeys;
   const timer = useRef<number | undefined>(undefined);
   const addButtons = useRef(new Map<KeymapActionId, HTMLButtonElement>());
   const keyButtons = useRef(new Map<string, HTMLButtonElement>());
@@ -186,19 +184,17 @@ export function KeyboardShortcutsSection(): ReactNode {
   const finish = (key: string) => {
     const current = recordingRef.current;
     if (current === undefined || login === undefined) return;
-    const keys = personKeysRef.current[current.action] ?? catalogueEntry(current.action).keys;
-    const next =
+    const verdict = changeKeys(current.action, (held) =>
       current.replacing === undefined
-        ? [...keys, key]
-        : keys.map((held, index) => (index === current.replacing ? key : held));
-    const verdict = refusalOf(current.action, next, personKeysRef.current);
+        ? [...held, key]
+        : held.map((other, index) => (index === current.replacing ? key : other))
+    );
     if (verdict.kind === "refused") {
       record({ ...current, first: undefined, refusal: verdict.message });
       return;
     }
     record(undefined);
     if (current.replacing !== undefined) replaced.current = `${current.action} ${key}`;
-    changeKeys(current.action, next);
   };
 
   const leave = () => {
@@ -232,26 +228,25 @@ export function KeyboardShortcutsSection(): ReactNode {
     finish(`${current.first} ${press}`);
   };
 
-  const change = (action: KeymapActionId, keys: readonly string[] | undefined) => {
+  const remove = (action: KeymapActionId, key: string) => {
     if (login === undefined) return;
     cancel();
-    changeKeys(action, keys);
+    changeKeys(action, (held) => held.filter((other) => other !== key));
     addButtons.current.get(action)?.focus();
   };
 
   const reset = (action: KeymapActionId) => {
     if (login === undefined) return;
-    const current = personKeysRef.current;
-    const verdict = refusalOf(action, catalogueEntry(action).keys, current);
+    cancel();
+    const verdict = changeKeys(action, () => undefined);
     if (verdict.kind === "accepted") {
-      change(action, undefined);
+      addButtons.current.get(action)?.focus();
       return;
     }
-    cancel();
     setRefusedReset({
       action,
       message: `Reset is refused: ${verdict.message}${verdict.other === undefined ? "" : " Change that action's keys first."}`,
-      personKeys: current,
+      personKeys,
     });
   };
 
@@ -413,12 +408,7 @@ export function KeyboardShortcutsSection(): ReactNode {
                                 {changing === undefined ? (
                                   <Button
                                     aria-label={`Remove ${spoken(key)}`}
-                                    onClick={() =>
-                                      change(
-                                        action,
-                                        keys.filter((_, other) => other !== index)
-                                      )
-                                    }
+                                    onClick={() => remove(action, key)}
                                     type="button"
                                     variant="ghost"
                                   >

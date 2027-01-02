@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 
-import { appKeymap, KeymapPersonContext, useKeymap } from "./keymap";
+import { appKeymap, KeymapPersonContext, NO_KEYMAP_PERSON, useKeymap } from "./keymap";
 import type { PersonKeys } from "./keymap-catalogue";
 
 function press(key: string, init: KeyboardEventInit = {}): void {
@@ -36,9 +36,7 @@ test("a catalogue action takes the keys a person gave it, and its default key no
       ]),
     {
       wrapper: ({ children }: { children: ReactNode }) => (
-        <KeymapPersonContext
-          value={{ change: () => {}, login: "alice", personKeys, resetAll: () => {} }}
-        >
+        <KeymapPersonContext value={{ ...NO_KEYMAP_PERSON, login: "alice", personKeys }}>
           {children}
         </KeymapPersonContext>
       ),

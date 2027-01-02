@@ -3,7 +3,7 @@ import { act, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { api } from "../../api/client";
-import { appKeymap } from "../../hooks/keymap";
+import { appKeymap, NO_KEYMAP_PERSON } from "../../hooks/keymap";
 import type { PersonKeys } from "../../hooks/keymap-catalogue";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { installInboxApiMocks, mockAskReads } from "./inbox-fixture";
@@ -36,7 +36,7 @@ function openInboxWith(personKeys: PersonKeys) {
   ];
   const { restore } = movableReadingPaneWidth(1440);
   const { unmount } = renderInbox("/", {
-    person: { change: () => {}, login: "alice", personKeys, resetAll: () => {} },
+    person: { ...NO_KEYMAP_PERSON, login: "alice", personKeys },
   });
   return {
     leave: () => {

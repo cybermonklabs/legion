@@ -1,6 +1,6 @@
 import { useCallback, useMemo } from "react";
 
-import { isKeyText, type KeymapPerson } from "./keymap";
+import { isKeyText, type KeymapPerson, type KeysOf } from "./keymap";
 import {
   catalogueEntry,
   isKeymapAction,
@@ -9,6 +9,8 @@ import {
   NO_PERSON_KEYS,
   type PersonKeys,
 } from "./keymap-catalogue";
+import type { KeyVerdict } from "./keymap-entry";
+import { refusalOf } from "./keymap-refusal";
 import { userPreferenceStorageKey, useUserPreference } from "./userPreference";
 
 export function readPersonKeys(stored: string | null): PersonKeys {
@@ -57,6 +59,26 @@ export function storedWithActionKeys(
   return JSON.stringify(isDefault ? others : { ...others, [action]: [...keys] });
 }
 
+const ADDS_NO_KEY: KeyVerdict = { kind: "accepted", notices: [] };
+
+export function storedWithCheckedKeys(
+  stored: string | null,
+  action: KeymapActionId,
+  keysOf: KeysOf
+): { readonly stored: string | undefined; readonly verdict: KeyVerdict } {
+  const kept = readPersonKeys(stored);
+  const held = kept[action] ?? catalogueEntry(action).keys;
+  const next = keysOf(held);
+  const keys = next ?? catalogueEntry(action).keys;
+  const verdict = keys.every((key) => held.includes(key))
+    ? ADDS_NO_KEY
+    : refusalOf(action, keys, kept);
+  return {
+    stored: verdict.kind === "accepted" ? storedWithActionKeys(stored, action, next) : undefined,
+    verdict,
+  };
+}
+
 const NO_STORED_KEYS = "{}";
 const keptText = (stored: string | null) => stored;
 const storedText = (text: string | null) => text ?? NO_STORED_KEYS;
@@ -65,12 +87,14 @@ export function usePersonKeys(login: string | undefined): KeymapPerson {
   const [stored, setStored] = useUserPreference("shell.keymap", keptText, storedText);
   const personKeys = useMemo(() => readPersonKeys(stored), [stored]);
   const change = useCallback(
-    (action: KeymapActionId, keys: readonly string[] | undefined) => {
+    (action: KeymapActionId, keysOf: KeysOf) => {
       const now =
         login === undefined
           ? stored
           : window.localStorage.getItem(userPreferenceStorageKey(login, "shell.keymap"));
-      setStored(storedWithActionKeys(now, action, keys));
+      const saved = storedWithCheckedKeys(now, action, keysOf);
+      if (saved.stored !== undefined) setStored(saved.stored);
+      return saved.verdict;
     },
     [login, setStored, stored]
   );

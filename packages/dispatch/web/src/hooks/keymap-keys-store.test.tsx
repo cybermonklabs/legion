@@ -22,10 +22,10 @@ function Tab(): ReactNode {
   const person = usePersonKeys("alice");
   return (
     <>
-      <button onClick={() => person.change("global.create", ["n"])} type="button">
+      <button onClick={() => person.change("global.create", () => ["n"])} type="button">
         Change Create issue
       </button>
-      <button onClick={() => person.change("global.help", undefined)} type="button">
+      <button onClick={() => person.change("global.help", () => undefined)} type="button">
         Reset Keyboard shortcuts
       </button>
       <button onClick={person.resetAll} type="button">
