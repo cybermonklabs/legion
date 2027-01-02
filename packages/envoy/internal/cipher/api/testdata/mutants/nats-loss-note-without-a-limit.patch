@@ -10,5 +10,5 @@
 -		{http.MethodPost, "/v1/access-losses", bounded(wire.LossesDeadline, accountAuth(relaysDecisions, (*server).tellLosses))},
 +		{http.MethodPost, "/v1/access-losses", accountAuth(relaysDecisions, (*server).tellLosses)},
  		// Give a session that runs on a machine of a person's own a token of the Envoy hub, as Dispatch
- 		// asks for it once the session has shown Dispatch an agent token of that person. The route is off,
- 		// and answers each request 409 NATIVE_PATH_REQUIRED, until BROKER_AGENT_TOKEN_SESSIONS is true. The
+ 		// asks for it once the session has shown Dispatch an agent token of that person. Until
+ 		// BROKER_AGENT_TOKEN_SESSIONS is true the route gives no token: it refuses a body that it cannot read

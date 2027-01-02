@@ -5975,9 +5975,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The transaction that takes the access away at Dispatch writes a row for the loss beside it (`access_losses`), so no loss commits without one.
   A worker of Dispatch (`internal/dispatch/access/lossnotes`) tells the broker of each row and deletes it only once the broker has said yes, so none is lost while the broker is away.
   The broker ends the tokens and the stored grants that the loss names.
-  A session on a person's own machine has its token of the hub for an agent token (`POST /v1/session-tokens`, `oauth.Provider.IssueSessionToken`), which Dispatch asks the broker for once `BROKER_AGENT_TOKEN_SESSIONS` is on.
-  The loss of that agent token ends the token, and its count in `access_counts` stays above 0, so nothing is given for it again.
-  What gives a session's name to somebody (that token, a pod's or a pane's registration, an enrollment) takes turns with the others by one lock for each name (`oauthstore.Store.LockSessionName`), since each of them looks for the others in tables that it does not write.
   A release that commits more than five seconds after the start of its check is checked again first (`requests.CheckLife`), and a request through the airlock that leaves more than four seconds after its own (`lastLookAfter`).
   It also turns each kept answer that shows the lost project (`project_standing`), and the one that there is no such project, into one that hides it, so nobody sees the project by it while Dispatch is away.
   An answer that shows a project, or that there is no such project, is stored only while the losses of the person and of the project are as many as before the question, so one that a loss overtook does not show the project again.
@@ -5996,6 +5993,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A person who becomes a limited member also ends the tokens of machines that are held for them (`oauthwire.Claims.HeldFor`), but one who loses a project does not, since a machine has its projects by the operator's entry.
   It knows a loss by its id, so one that is told again ends nothing.
   It keeps each for 40 days, since a Dispatch that is restored from a backup has forgotten it.
+
+- A session on a person's own machine has its token of the hub for an agent token (`POST /v1/session-tokens`, `oauth.Provider.IssueSessionToken`), which Dispatch asks the broker for once `BROKER_AGENT_TOKEN_SESSIONS` is on.
+  The loss of that agent token ends the token, and its count in `access_counts` stays above 0, so nothing is given for it again.
+  What gives a session's name to somebody (that token, a pod's or a pane's registration, an enrollment) takes turns with the others by one lock for each name (`oauthstore.Store.LockSessionName`), since each of them looks for the others in tables that it does not write.
 
 - The secrets broker counts the losses of each person and of each project (`internal/cipher/accesscount`), so that no answer of Dispatch from before a loss gives a token after it.
   A trade reads the counts of the people and the projects that it asks Dispatch about.

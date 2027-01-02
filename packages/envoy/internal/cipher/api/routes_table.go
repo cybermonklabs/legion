@@ -842,8 +842,9 @@ func routes() []apiRoute {
 		// (wire.LossesDeadline), less than the 20 Dispatch waits.
 		{http.MethodPost, "/v1/access-losses", bounded(wire.LossesDeadline, accountAuth(relaysDecisions, (*server).tellLosses))},
 		// Give a session that runs on a machine of a person's own a token of the Envoy hub, as Dispatch
-		// asks for it once the session has shown Dispatch an agent token of that person. The route is off,
-		// and answers each request 409 NATIVE_PATH_REQUIRED, until BROKER_AGENT_TOKEN_SESSIONS is true. The
+		// asks for it once the session has shown Dispatch an agent token of that person. Until
+		// BROKER_AGENT_TOKEN_SESSIONS is true the route gives no token: it refuses a body that it cannot read
+		// and a person whom Dispatch holds as ever, and every other request 409 NATIVE_PATH_REQUIRED. The
 		// broker takes the person, the projects and the agent token's id on Dispatch's word. The session's
 		// key it takes only from the session's own DPoP proof, which Dispatch passes on and which is good
 		// once. The proof is for the session's request to Dispatch: its htm is POST, the path of its htu is

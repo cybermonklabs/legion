@@ -656,10 +656,10 @@ type Config struct {
 	HoldRequiresDeadline bool
 	// BROKER_AGENT_TOKEN_SESSIONS: true lets POST /v1/session-tokens give a session on a machine of a
 	// person's own a token of the hub, for an agent token of that person's that Dispatch has checked. Unset
-	// or false, the route refuses each request 409 NATIVE_PATH_REQUIRED. The operator's guide says what has
-	// to hold before it is true. It needs BROKER_PROJECT_ACCESS_URL: true without it, the start is refused,
-	// since the broker could not ask what the person may see. Anything strconv.ParseBool does not read is
-	// refused.
+	// or false, the route gives no token: a request with a body that it can read, for a person whom Dispatch
+	// does not hold, gets 409 NATIVE_PATH_REQUIRED. The operator's guide says what has to hold before it is
+	// true. It needs BROKER_PROJECT_ACCESS_URL: true without it, the start is refused, since the broker could
+	// not ask what the person may see. Anything strconv.ParseBool does not read is refused.
 	AgentTokenSessions bool
 	// BROKER_AZURE_TOKEN_FILE: the path of the broker pod's projected ServiceAccount token, which
 	// the one secret BROKER_AZURE_LOGIN_SECRET names releases, and no other azure-login secret,

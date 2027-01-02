@@ -495,25 +495,32 @@ either: its connections stay until their logins end, 10 minutes at most.
 **Tokens for sessions on a person's own machine** are off until `BROKER_AGENT_TOKEN_SESSIONS=true`.
 With it, Dispatch can ask at `POST /v1/session-tokens` for a token of the hub for a session that has shown Dispatch an agent token of its person.
 The token opens the hub and nothing else, is bound to the session's own key, and is good for an hour at most and never longer than the agent token.
-Off, which is the default, the route answers each request `409 NATIVE_PATH_REQUIRED`, as on a stack that does not offer the native path, and spends no proof.
+Off, which is the default, the route gives no token and spends no proof.
+It still answers 400 to a body that it cannot read and 403 for a person whom Dispatch holds, or 503 while it cannot find that out.
+Every other request gets `409 NATIVE_PATH_REQUIRED`, as on a stack that does not offer the native path.
 
 Before you turn it on, see that each of these holds:
 
-- Dispatch tells the broker of each agent token that ends, as a loss with `agent_token` at `POST /v1/access-losses`.
-  The setting also needs `BROKER_PROJECT_ACCESS_URL`, without which the broker refuses to start.
-- The refusal of an ended agent token lasts over a restart of the broker, since it stands in the broker's database.
-  A restored database knows only the ends from before its backup, so for an hour after a restore a token from before it can be good again.
-- The broker cuts the open connections of an ended agent token, on every server: `BROKER_NATS_SERVER_NAMES` names all of them, and `BROKER_NATIVE_NATS_SERVER_NAMES` those of a second set.
-  They then end within 10 seconds.
+- Dispatch keeps a session's name for the person who used it first, whoever asks for it, also after the broker's own record of the name has expired.
+  So another person gets no token for that name, and none of the messages that wait for it.
+- Every broker of the stack runs this release before Dispatch tells it of an agent token that ends.
+  An older broker refuses such a loss, and every other loss in the same request with it.
+- Dispatch tells the broker of each agent token that ends, as a loss with `agent_token` at `POST /v1/access-losses`, and the losses arrive: `envoy_dispatch_access_loss_oldest_seconds` at Dispatch goes back to 0 after one.
+- The broker gives no new token for an agent token that has ended, also after a restart, since the end stands in its database.
+  A restored database does not know the ends since its backup, but `envoy-broker after-restore` ends every token in it: see [After a restore of the broker's database](#after-a-restore-of-the-brokers-database).
+- The open connections of an agent token that is revoked close within 10 seconds on every server that takes connections: `BROKER_NATS_SERVER_NAMES` names all of them, and `BROKER_NATIVE_NATS_SERVER_NAMES` those of a second set.
   On a server that the broker does not ask, a connection stays until its login ends, 15 minutes at most.
-- Every broker on the stack's database refuses such a token for everything but the hub, so that it opens no secret.
-  This release does, and an older one does not start on the database once this release has migrated it.
-  So wait until the last older broker has stopped.
+- No broker that serves the stack, and none that you could go back to, opens a secret with such a token.
 
 To turn it on, set it on every broker of the stack and start each again.
+The broker refuses to start with it where `BROKER_PROJECT_ACCESS_URL` is not set.
 The start logs `tokens for sessions with an agent token state=on`.
 To turn it off, unset it and start each again: no session gets a new token, and those that were given run out within an hour.
 To end them at once, revoke their agent tokens in Dispatch.
+
+Do not go back to an older release while such tokens are good: turn the setting off on every broker first, and wait an hour.
+An older broker starts on the migrated database, but it refuses the loss of an agent token.
+So the tokens that were given for an agent token stay good after it is revoked, for an hour at most.
 
 **To end one pod, or the tokens of a Google service account or an AWS role**, the operator's entry of
 `BROKER_NATS_SERVICES` sends `POST /v1/nats/ends` with its platform token and a `reason`:
