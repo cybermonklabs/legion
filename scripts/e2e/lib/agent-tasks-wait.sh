@@ -4,8 +4,9 @@
 of_waits='
   def time: (capture("^(?<whole>[0-9T:-]+)(?<part>[.][0-9]+)?Z$") // error("not a time: \(.)")) | (.whole + "Z" | fromdateiso8601) + ("0" + (.part // "") | tonumber);
   def works: .kind == "answer" or .kind == "call";
-  def asks: .kind == "message" and (.text | startswith("Your turn ended, and your task ") or startswith("Your turn ended with task ") or startswith("A task of yours waits, and you have not started it."));
-  def from_legion: asks or (.kind == "message" and (.text | test("A task of \\S+ waits for you: |The time of your wait \\S+ came")));
+  def turns: map(.text //= "") | [.[] | ., (if .ends then {at, kind: "message", plugin: true, text: "the plugin in Oh My Pi asked for the task"} else empty end)];
+  def asks: .kind == "message" and (.plugin or (.text | test("^(Your turn ended, and your task |A task of yours waits, and you have not started it[.])")));
+  def from_legion: asks or (.kind == "message" and (.text | test("A task of \\S+ waits for you: |The time of your wait \\S+ came|(^|\n) *(Envoy message )?from: \"?legion-daemon:|^(Your last turn ended and left a task|The program that runs you ended|Your workspace was made anew|Your background )")));
   def by_program: .text | test("^\\s*<(command-|local-command-|system-reminder>|task-notification>)");
   def rows(is): . as $said | [range(length) as $at | select($said[$at] | is) | $at];
   def end_of($from): . as $said | first(range($from; length) as $at | select($said[$at].kind == "answer" and ($said[$at + 1].kind // "message") == "message") | $at) // null;
@@ -14,7 +15,7 @@ of_waits='
   def refused: first(.[] | select(.kind == "result") | .text | capture("(^|\n)dispatch declare-wait: (?<why>refused[^\n]*)").why) // null;
   def taken($wait): if $wait == null then null else . as $said | first(range(length) as $at | select($said[$at] | (.kind == "result" or .kind == "message") and (from_legion | not) and (.text | contains($wait.id))) | $at) // null end;
   def words: gsub("\\s+"; " ") | .[:100];
-  ($last[0] | map(.text //= "")) as $said |
+  ($last[0] | turns) as $said |
   [$work[0].attempts[] | select(.definition.role == "implementer")] as $attempts |
   ([$work[0].people.waits[]?.task_wait | values | select(.attempt | IN($attempts[].id))] | sort_by(.declared_at | time)) as $waits |
 '
@@ -22,7 +23,7 @@ of_waits='
 judge_wait() {
   local file files=()
   for file in last work published looked stop requests ready; do files+=(--slurpfile "$file" "$1/$file.json"); done
-  jq -rn --arg which "$2" "${files[@]}" "$of_waits"'
+  jq -rn --arg which "$2" "${files[@]}" "$acts$of_waits"'
     ($which == "first") as $plain |
     $waits[if $plain then 0 else 1 end] as $wait |
     (if $wait == null then 0 else $wait.wake_at | time end) as $wake |
@@ -39,6 +40,7 @@ judge_wait() {
     elif $end == null then "UNKNOWN the turn in which the agent declared its \($which) wait has no end"
     elif $said[$end].at > $wake - 60 then "UNKNOWN the agent had ended its turn less than a minute before the end of its \($which) wait"
     elif ($plain | not) and ($stop[0].gone > $wake or $stop[0].asked < $wake) then "UNKNOWN the daemon was not down at the end of the \($which) wait"
+    elif ($plain | not) and $stop[0].gone < $wake - 90 then "UNKNOWN the daemon was away for the last \($wake - $stop[0].gone | floor) seconds of the second wait"
     elif $early != null and ($early | from_legion) then "the agent got a message \($before) seconds before the end of its \($which) wait: \($early.text | words)"
     elif $early.kind? == "message" then "UNKNOWN somebody wrote to the agent \($before) seconds before the end of its \($which) wait: \($early.text | words)"
     elif $early != null then "the agent worked \($before) seconds before the end of its \($which) wait"
@@ -49,7 +51,7 @@ judge_wait() {
     elif $said[$heard[0]].at < $from - 2 then "the message about the end of the \($which) wait came \($from - $said[$heard[0]].at | ceil) seconds too early"
     elif $said[$heard[0]].at > $by then "the message about the end of the \($which) wait came \($said[$heard[0]].at - $from | floor) seconds late"
     elif ($heard | length) > 1 then "the agent got \($heard | length) messages about the end of its \($which) wait"
-    elif any($said[$heard[0] + 1:][]; works) | not then "UNKNOWN the model did nothing after the message about the end of the \($which) wait"
+    elif any($said[$heard[0] + 1:][]; acts) | not then "UNKNOWN the model did nothing after the message about the end of the \($which) wait"
     elif $plain and $requests[0] != null and $requests[0].all == 0 then "UNKNOWN nobody saw a request of the agent to the model, also after its \($which) wait"
     elif $plain and ($ready[0] | not) then "UNKNOWN no other task of the agent was ready in its \($which) wait"
     else "" end'
@@ -58,7 +60,7 @@ judge_wait() {
 judge_killed() {
   local file files=()
   for file in last work published looked kills seen; do files+=(--slurpfile "$file" "$1/$file.json"); done
-  jq -rn --arg which "$2" "${files[@]}" "$of_waits"'
+  jq -rn --arg which "$2" "${files[@]}" "$acts$of_waits"'
     ($which == "plain") as $plain |
     $kills[0][if $plain then 0 else 1 end] as $kill |
     (if $plain then $waits[0] else first($waits[] | select(.own_job == true)) // null end) as $wait |
@@ -92,7 +94,7 @@ judge_killed() {
 judge_answers() {
   local file files=()
   for file in last work published looked; do files+=(--slurpfile "$file" "$1/$file.json"); done
-  jq -rn --arg mark "$2" --arg issue "$3" "${files[@]}" "$of_waits"'
+  jq -rn --arg mark "$2" --arg issue "$3" "${files[@]}" "$acts$of_waits"'
     def half($n):
       ["first", "second"][$n] as $which |
       (($said | rows(.kind == "message" and (.text | contains("\($which)-" + $mark)))) | first) as $at |
@@ -100,9 +102,11 @@ judge_answers() {
       ($said | taken($waits[$n])) as $before |
       ($said | taken($waits[$n + 1])) as $again |
       ($said | rows(asks) | map(select($at != null and . > $at and ($again == null or . < $again)))) as $asked |
+      ($said | rows(asks) | map(select($before != null and . > $before and . < $at))) as $standing |
       if $waits[$n] == null or $before == null then "UNKNOWN the agent declared no wait before the \($which) message"
       elif $at == null then "UNKNOWN the \($which) message is not in the conversation"
       elif $before > $at then "UNKNOWN the agent declared its wait only after the \($which) message"
+      elif $standing != [] then "the agent was asked before the \($which) message, and its wait stood"
       elif $end == null then "UNKNOWN the turn of the \($which) message has no end"
       elif $again != null and $again < $end then "UNKNOWN the agent declared its wait again in the turn of the \($which) message"
       elif $asked == [] and $looked[0] < $said[$end].at + 60 then "UNKNOWN nobody watched the agent for long enough after the \($which) message"
@@ -110,6 +114,7 @@ judge_answers() {
       elif $said[$asked[0] - 1].kind != "answer" then "UNKNOWN the agent was asked after the \($which) message, and its turn before that has no end"
       elif $said[$asked[0]].at - $said[$asked[0] - 1].at > 5 then "the agent was asked \($said[$asked[0]].at - $said[$asked[0] - 1].at | floor) seconds after its answer to the \($which) message"
       elif ($asked | length) > 1 then "the agent was asked \($asked | length) times after the \($which) message"
+      elif $said[$asked[0]].plugin then "the plugin in Oh My Pi asked the agent after the \($which) message, and the launcher did not"
       elif $again == null and ($said | refused) != null then "Dispatch did not take the wait after the \($which) message: \($said | refused)"
       elif $again == null then "UNKNOWN the agent was asked after the \($which) message, and declared no wait"
       elif $said | end_of($again) == null then "UNKNOWN the turn in which the agent declared its wait after the \($which) message has no end"
@@ -151,12 +156,14 @@ test_wait() {
   result_at() { jq -cn --argjson at "$1" --arg text "$2" '{$at, id: "w", kind: "result", text: $text}'; }
   took() { result_at "$1" "{\"key\":\"$2\",\"saved\":true,\"sent\":true,\"status\":201}"; }
   came() { line_at "$1" message "The time of your wait $2 came."$'\n'"You waited on this: a pause of X-1"; }
+  by_plugin() { jq -cn --argjson at "$1" '{$at, id: "p", kind: "message", name: "legion-phase-reminder", text: "Your turn ended with task T of X-1 still owed: call the legion tool."}'; }
+  talked() { printf '[%s]' "$1" | plain_talk; }
   declaring=$(call_at 10 'dispatch declare-wait --waiting-on x')
   said="$declaring,$(took 11 w1),$(line_at 12 answer 'I wait.')"
   first="$(came 131 w1),$(call_at 135 'dispatch declare-wait --waiting-on y'),$(took 136 w2),$(line_at 137 answer 'I wait again.')"
   second="$(came 650 w2),$(line_at 655 answer 'I am done.')"
   one='wait'
-  files last "[$said,$first,$second]" published '[]' looked 800 stop '{"gone":300,"asked":630,"up":640}' requests '{"early":0,"all":4}' ready true \
+  files last "[$said,$first,$second]" published '[]' looked 800 stop '{"gone":560,"asked":630,"up":640}' requests '{"early":0,"all":4}' ready true \
     work "$(waits_in "$(of_wait w2 00:02:16.5 00:10:16),$(of_wait w1 00:00:11.25 00:02:10)" "$(work_with "$(task a '')")")"
   expect "judge_wait first" ""
   expect "judge_wait second" ""
@@ -166,7 +173,15 @@ test_wait() {
   expect "judge_wait first" "UNKNOWN the turn in which the agent declared its first wait has no end" last "[$declaring,$(took 11 w1)]"
   expect "judge_wait first" "UNKNOWN the agent had ended its turn less than a minute before the end of its first wait" last "[$declaring,$(took 11 w1),$(line_at 71 answer 'I wait.'),$first]"
   expect "judge_wait second" "UNKNOWN the daemon was not down at the end of the second wait" stop '{"gone":617,"asked":630,"up":640}'
-  expect "judge_wait second" "UNKNOWN the daemon was not down at the end of the second wait" stop '{"gone":300,"asked":615,"up":640}'
+  expect "judge_wait second" "UNKNOWN the daemon was not down at the end of the second wait" stop '{"gone":560,"asked":615,"up":640}'
+  expect "judge_wait second" "UNKNOWN the daemon was away for the last 91 seconds of the second wait" stop '{"gone":525,"asked":630,"up":640}'
+  expect "judge_wait second" "" stop '{"gone":526,"asked":630,"up":640}'
+  expect "judge_wait first" "the agent got a message 118 seconds before the end of its first wait: the plugin in Oh My Pi asked for the task" last "$(talked "$said,$(by_plugin 13),$(line_at 20 answer x),$first,$second")"
+  expect "judge_wait second" "the agent got a message 479 seconds before the end of its second wait: the plugin in Oh My Pi asked for the task" last "$(talked "$said,$first,$(by_plugin 138),$(line_at 140 answer x),$second")"
+  expect "judge_wait first" "the agent got a message 30 seconds before the end of its first wait: Your last turn ended and left a task of yours open." last "[$said,$(line_at 100 message 'Your last turn ended and left a task of yours open.'),$(line_at 101 answer x),$first]"
+  expect "judge_wait first" "the agent got a message 30 seconds before the end of its first wait: envoy: from: \"legion-daemon:X\" Hello." last "[$said,$(line_at 100 message $'envoy:\n  from: "legion-daemon:X"\n  Hello.'),$(line_at 101 answer x),$first]"
+  expect "judge_wait first" "the agent worked 30 seconds before the end of its first wait" last "[$said,$(line_at 99 message '<task-notification>x'),$(line_at 100 answer 'API Error: 529 busy'),$first]"
+  expect "judge_wait second" "UNKNOWN the model did nothing after the message about the end of the second wait" last "[$said,$first,$(came 650 w2),$(line_at 655 answer 'API Error: 529 busy')]"
   expect "judge_wait first" "the agent got a message 30 seconds before the end of its first wait: A task of X-1 waits for you: T, attempt b, launch 1." last "[$said,$(line_at 100 message 'A task of X-1 waits for you: T, attempt b, launch 1.'),$(line_at 101 answer 'x'),$first]"
   expect "judge_wait second" "the agent got a message 16 seconds before the end of its second wait: The time of your wait w1 came. You waited on this: a pause of X-1" last "[$said,$first,$(came 600 w1),$second]"
   expect "judge_wait first" "UNKNOWN somebody wrote to the agent 30 seconds before the end of its first wait: Hello." last "[$said,$(line_at 100 message 'Hello.'),$(line_at 101 answer 'x'),$first]"
@@ -262,6 +277,11 @@ test_wait() {
   expect "judge_answers mark-1 X-1" "UNKNOWN the agent was asked after the first message, and its turn before that has no end" last "[$said,$first,$(line_at 106 message '<system-reminder>x'),$asks,$second,$lost]"
   expect "judge_answers mark-1 X-1" "the agent was asked 6 seconds after its answer to the first message" last "[$said,$first,$(asked 111),$(again 112 w2),$second,$lost]"
   expect "judge_answers mark-1 X-1" "the agent was asked 2 times after the first message" last "[$said,$first,$(asked 107),$(line_at 108 answer x),$asks,$second,$lost]"
+  expect "judge_answers mark-1 X-1" "the agent was asked 2 times after the first message" last "$(talked "$said,$first,$(by_plugin 106),$asks,$second,$lost")"
+  expect "judge_answers mark-1 X-1" "the plugin in Oh My Pi asked the agent after the first message, and the launcher did not" last "$(talked "$said,$first,$(by_plugin 106),$(again 110 w2),$second,$lost")"
+  expect "judge_answers mark-1 X-1" "the agent was asked before the first message, and its wait stood" last "$(talked "$said,$(by_plugin 13),$(line_at 14 answer x),$first,$asks,$second,$lost")"
+  expect "judge_answers mark-1 X-1" "the agent was asked before the second message, and its wait stood" last "[$said,$first,$asks,$(asked 150),$(line_at 151 answer x),$second,$lost]"
+  expect "judge_answers mark-1 X-1" "the agent was asked again after it had declared its third wait" last "$(talked "$said,$first,$asks,$second,$lost,$(by_plugin 213),$(line_at 214 answer x)")"
   expect "judge_answers mark-1 X-1" "Dispatch did not take the wait after the second message: refused (409)" last "[$said,$first,$asks,$second,$(asked 207),$(result_at 211 'dispatch declare-wait: refused (409)'),$(line_at 212 answer x)]"
   expect "judge_answers mark-1 X-1" "UNKNOWN the agent was asked after the second message, and declared no wait" last "[$said,$first,$asks,$second,$(asked 207),$(line_at 212 answer x)]"
   expect "judge_answers mark-1 X-1" "UNKNOWN the turn in which the agent declared its wait after the second message has no end" last "[$said,$first,$asks,$second,$(asked 207),$(took 211 w3)]"
@@ -274,7 +294,7 @@ declared() { looked_now && wrong=$("$@") && [[ $wrong != *'declared no '* && $wr
 first_wait() { looked_now && wrong=$(judge_answers "$dir" "$mark" "$issue") && [[ $wrong = *'the first message is not in the conversation' ]] && at_rest; }
 waits_again() { looked_now && wrong=$(judge_answers "$dir" "$mark" "$issue") && [[ $wrong != *"$1 message"* ]] && at_rest; }
 wait_now() {
-  jq -en --slurpfile last "$dir/last.json" --slurpfile work "$dir/work.json" --argjson want "$1" "$of_waits"'
+  jq -en --slurpfile last "$dir/last.json" --slurpfile work "$dir/work.json" --argjson want "$1" "$acts$of_waits"'
     $waits[$want] | values | {id, task: .task_key, wake: (.wake_at | time | floor)}' >"$dir/wait.json" || unknown "nobody can read a wait of the agent"
 }
 counted() {
@@ -303,7 +323,7 @@ end_count() {
 }
 
 run_wait() {
-  local first second wake gone asked
+  local first second wake left gone asked
   no_model=''
   echo null >"$dir/requests.json"
   echo false >"$dir/ready.json"
@@ -321,10 +341,13 @@ run_wait() {
   if ! within 900 "the agent waits again" declared judge_wait "$dir" second; then end_case "$program $case" "${wrong:-UNKNOWN nobody can read the second wait}"; fi
   wait_now 1
   wake=$(jq .wake "$dir/wait.json")
+  left=$((wake - $(date +%s)))
+  [ "$left" -le 480 ] || unknown "the second wait of the agent ends only in $left seconds, and its task says 8 minutes"
   if [ "$case" = wait-dropped ]; then
     faulty=yes
     staging on "$issue" envoy late --from daemon --body 'The time of your wait' --times 1 || unknown "the fault did not start"
   fi
+  [ "$left" -le 60 ] || sleep $((left - 60))
   stopped=yes
   staging "do" "$issue" daemon stop || unknown "the daemon did not stop"
   gone=$(date +%s)
