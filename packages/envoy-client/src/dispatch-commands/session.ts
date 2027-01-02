@@ -46,7 +46,7 @@ export async function answersCommand(
 }
 
 function whoamiPerson(identity: MeV2): string | null {
-  return identity.person?.toLowerCase() ?? null;
+  return identity.kind === "agent" ? identity.person : (identity.person?.toLowerCase() ?? null);
 }
 
 export async function whoamiCommand(context: SessionContext): Promise<DispatchToolResult> {

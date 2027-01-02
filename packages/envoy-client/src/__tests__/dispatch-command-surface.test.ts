@@ -149,7 +149,7 @@ function answerFor(
     case "GET /api/v1/search":
       return response(fakeSearchResponse([]));
     case "GET /api/v2/me":
-      return response({ ...WHOAMI_NO_CUT, session: SESSION, scopes: null });
+      return response({ ...WHOAMI_NO_CUT, session: SESSION });
     case "GET /api/v2/agents/states":
       return page();
     case "POST /api/v2/deploys":

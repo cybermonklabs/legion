@@ -10,6 +10,7 @@ import {
   DISPATCH_ASKS_HEADER,
   DISPATCH_DOCUMENT_RETIRED_HEADER,
   DISPATCH_DOCUMENT_RETIRED_VALUE,
+  DISPATCH_SCOPES,
   type GraphEdge,
   type GraphEdgeKind,
   type GraphNode,
@@ -6256,10 +6257,11 @@ describe("executeDispatchTool", () => {
   });
 
   test("dispatch_whoami names a person's own sign-in by the lower case of their login", async () => {
-    const result = await readsWhoami({ kind: "user", person: "Ada@Example.com", scopes: [] });
+    const scopes = [...DISPATCH_SCOPES];
+    const result = await readsWhoami({ kind: "user", person: "Ada@Example.com", scopes });
 
     expect(result.text).toBe(
-      "Session session-1 acts for ada@example.com: issues you create without an assignee are assigned to ada@example.com. Its credential holds no scope."
+      "Session session-1 acts for ada@example.com: issues you create without an assignee are assigned to ada@example.com. Its credential holds the scopes person, approve, p0, settings, issue-create."
     );
     expect(result.details).toEqual({
       session: "session-1",
@@ -6267,8 +6269,16 @@ describe("executeDispatchTool", () => {
       service: null,
       project: null,
       project_scope: null,
-      scopes: [],
+      scopes,
     });
+  });
+
+  test("dispatch_whoami names an agent's person as the server writes it", async () => {
+    const person = "\u212aate@example.com";
+    const result = await readsWhoami({ person });
+
+    expect(result.text).toContain(`acts for ${person}: `);
+    expect(result.details).toMatchObject({ owner: person });
   });
 
   test("dispatch_whoami reports a null owner under the shared token", async () => {

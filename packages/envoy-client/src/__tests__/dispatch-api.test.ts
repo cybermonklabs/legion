@@ -80,6 +80,8 @@ function stubDispatch(
           return Response.json({ routes: ["GET /api/v1/issues"] });
         case "/api/v2/me":
           return Response.json(ME);
+        case "/api/v2/search-results":
+          return Response.json({ items: [], total: 0, limit: 50, offset: 0 });
         case "/api/v2/no-such-issue":
           return Response.json(
             { title: "Not Found", status: 404, code: "ISSUE_NOT_FOUND", error: "issue not found" },
@@ -989,9 +991,12 @@ describe("the calls it refuses", () => {
       expect(refused.stdout).toContain("percent-encode it");
       expect(server.sent).toHaveLength(0);
 
-      const taken = await dispatch(["api", "--path", `/api/v2/me?q=a${character}b`], env);
+      const taken = await dispatch(
+        ["api", "--path", `/api/v2/search-results?q=a${character}b`],
+        env
+      );
       expect(taken.code, taken.stdout).toBe(0);
-      expect(server.sent.map((sent) => sent.url.pathname)).toEqual(["/api/v2/me"]);
+      expect(server.sent.map((sent) => sent.url.pathname)).toEqual(["/api/v2/search-results"]);
       expect(server.sent[0]?.url.search).toBe(`?q=a${QUERY_WRITTEN[character] ?? character}b`);
     }
   );

@@ -21,7 +21,11 @@ export type DispatchSetting =
       readonly field: string;
       readonly readOnlyReason: string;
     })
-  | (WritableSetting & { readonly shape: "source"; readonly field: string })
+  | (WritableSetting & {
+      readonly shape: "source";
+      readonly list: "sources";
+      readonly field: string;
+    })
   | (WritableSetting & {
       readonly shape: "boolean";
       readonly field: string;

@@ -3998,7 +3998,7 @@
       ],
       "outcome": "result",
       "text": [
-        "Session session-1 acts for person@example.com: issues you create without an assignee are assigned to person@example.com."
+        "Session session-1 acts for person@example.com: issues you create without an assignee are assigned to person@example.com. Its credential holds the scope person."
       ]
     }
   ]
