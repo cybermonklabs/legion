@@ -15,7 +15,8 @@ import (
 // rows, with the operations and schemas of part in it. A document that part adds no operation to
 // keeps its bytes. It refuses an operation that both parts state, and a schema that both hold with
 // a difference a client reads, but for one at a place that places lists (a schema's name and the
-// JSON pointer in it); a schema that both hold is written once, from part.
+// JSON pointer in it). A schema that both hold is written once: as the rows have it where no client reads a
+// difference, so a part that moves to operations leaves it as it stands in the document, and else from part.
 //
 // The server adds write_recipients to what a write answers, so a type that a write of one part and a
 // read of the other answer has that member in one part alone. The document states it for both, as
@@ -70,10 +71,11 @@ func Join(rendered []byte, part Part, places []string) ([]byte, error) {
 			if inRows == inPart {
 				before, after = held.value, stated
 			}
-			for _, difference := range unlisted(name, before, after, places) {
+			differences := routing.ClientShapeDiff(before, after)
+			for _, difference := range unlisted(name, differences, places) {
 				refused = append(refused, fmt.Sprintf("both parts hold the schema %s, and they differ at %s", name, difference))
 			}
-			if inRows && !inPart {
+			if inRows && !inPart || inRows == inPart && len(differences) == 0 {
 				continue
 			}
 		}
@@ -115,14 +117,14 @@ func withoutRecipients(schema json.RawMessage) (rest json.RawMessage, had bool) 
 	return rest, true
 }
 
-func unlisted(name string, a, b []byte, places []string) []string {
-	var differences []string
-	for _, difference := range routing.ClientShapeDiff(a, b) {
+func unlisted(name string, differences, places []string) []string {
+	var left []string
+	for _, difference := range differences {
 		if pointer, _, _ := strings.Cut(difference, ":"); !slices.Contains(places, name+pointer) {
-			differences = append(differences, name+difference)
+			left = append(left, name+difference)
 		}
 	}
-	return differences
+	return left
 }
 
 type object struct {
