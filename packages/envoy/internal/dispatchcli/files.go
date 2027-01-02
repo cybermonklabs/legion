@@ -110,9 +110,9 @@ func (x *commandExec) ReadFile(flag, path string, limit int64) ([]byte, error) {
 	body, err := fileReader{stdin: x.stdio.Stdin}.readFile(flag, path, limit)
 	if err == nil && x.compoundWrite() {
 		if x.fileInput == nil {
-			x.fileInput = make(map[string][]byte)
+			x.fileInput = make(map[string][][]byte)
 		}
-		x.fileInput[flag] = bytes.Clone(body)
+		x.fileInput[flag] = append(x.fileInput[flag], bytes.Clone(body))
 	}
 	return body, err
 }

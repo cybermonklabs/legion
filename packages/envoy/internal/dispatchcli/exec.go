@@ -44,7 +44,7 @@ type commandExec struct {
 	invocation    *dispatchclient.Invocation
 	key           string
 	calls         map[string]int
-	fileInput     map[string][]byte
+	fileInput     map[string][][]byte
 	records       []stepRecord
 	writes        []clikit.Step
 	notices       []string
@@ -235,9 +235,9 @@ func (x *commandExec) inputDigest() (string, error) {
 		}
 	})
 	input := struct {
-		Operands []string          `json:"operands"`
-		Flags    map[string]string `json:"flags"`
-		Files    map[string][]byte `json:"files"`
+		Operands []string            `json:"operands"`
+		Flags    map[string]string   `json:"flags"`
+		Files    map[string][][]byte `json:"files"`
 	}{Operands: x.args, Flags: setFlags, Files: x.fileInput}
 	return dispatchclient.Digest(strings.TrimSpace(x.cmd.CommandPath()), input)
 }
