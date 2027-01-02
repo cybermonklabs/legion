@@ -50,6 +50,7 @@ var (
 )
 
 var firstCommitDifferences = map[string]firstCommitDifference{
+	"POST /api/internal/access/logins":                                                 {Tables: []string{"agent_sessions"}, Reason: recordsAUse},
 	"POST /api/v2/projects/{key}/architecture-syncs":                                   recordsAFailedSync,
 	"POST /api/v2/projects/{key}/architecture-syncs: every source":                     recordsAFailedSync,
 	"POST /api/v2/projects/{key}/architecture-syncs: one source that GitHub grants":    storesASyncedTree,
