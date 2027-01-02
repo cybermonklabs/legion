@@ -3,7 +3,7 @@ def load(f):
     d={}
     for l in open(f):
         p=[x.strip() for x in l.rstrip('\n').split(' | ')]
-        if not p[0].startswith('X '): continue
+        if p[0][1:2]!=' ': continue
         d[p[0][2:]]=p[1:]
     return d
 def short(p):

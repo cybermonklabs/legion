@@ -12,3 +12,12 @@
 - The same commit with `!record.VerificationParked(*current)` added to the condition of `readmitGeneration` (`r-f6-try.txt`, through `go5.sh`): no row fails. 85 rows differ, all of a root with no parent. In the plain history (the park, then a person's `todo`) the root resumes in its own run in 7 of 7 orders: no stop, the flow run open, the check closed as not run, which is what `workflow/verification_park_effects_test.go` asks for.
 - Seen, and no fault of the repair: after the resume, an edit of the issue while it still shows `todo` starts a new run (7 of 7 orders). A root with a parent does that already on the control.
 - Seen, and not realistic: a stop from above that is older than the park and arrives after the `todo` holds a root with no parent (2 rows). Such a root has nobody above it.
+
+## The commit: `ab87639348fe`, then `5156c804590c` (only its test file differs)
+
+- `r-f6-ab87.txt` (434), `r-f7-ab87.txt` (688), `r-f8-ab87.txt` (224, the daemon's own `todo`): no row fails or gets stuck. Without the repair: `r-f6-base.txt` (on `128badb6702f`) 73 rows fail, `r-f7-base.txt` (on `d98b87ef1923`) 69.
+- An edit after the resume starts nothing: 78 of 78 rows (X and Y). Before, a root with a parent got a new run there.
+- The one new run that is lost: the controller's `todo` on a root at `verifying` that nobody parked, then an edit (`Tc E`, 6 rows). Read by its event, that `todo` starts nothing on both sides; the later edit started the run by accident.
+- Rare, and the same on the base for a root with a parent: the controller's park, a close by hand, a `todo`, all read late. The root resumes its old run (`Pc close T`, 12 of 14 rows).
+- `python3 -I diffrows.py <new> <control>` lists the rows that differ. Rows: `rv2_seventh.go.txt` (test Y), `rv2_eighth.go.txt` (test Z).
+- Verdict to the architect, 2 January: approve. The text of the pull request must lose its sentence on `icebox` until that way out is measured.

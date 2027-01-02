@@ -15,7 +15,7 @@ cd ../..
 grep -E 'RESULT|^ *--- FAIL|panic|_test.go:[0-9]+:' out.txt | cut -c1-1100
 X
 } > "run-$name.sh"
-"$LEGION_REMOTE_TEST" --ref "$commit" --cpus 8 --mem 24Gi --shm 4Gi --sh "$(cat "run-$name.sh")" > "run-$name.log" 2>&1
+"$LEGION_REMOTE_TEST" --ref "$commit" --cpus ${CPUS:-8} --mem ${MEM:-24Gi} --shm 4Gi --sh "$(cat "run-$name.sh")" > "run-$name.log" 2>&1
 echo "exit $?"
 L=$(grep -oE '/legion/scratch/tmp/legion-remote-test-[^ ]+\.log' "run-$name.log" | head -1)
 echo "log $L"
