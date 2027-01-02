@@ -837,8 +837,15 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		class.unmeasuredCredit = class.credit
 	} else {
 		class.roomCredit = s.unchangedCredit(room, logged.Origin, &instance.hold)
-		if class.roomCredit != nil && (wroteTextOrBlock(logged.Update) || sharesRow && wrote) {
+		switch {
+		case class.roomCredit == nil:
+		case wroteTextOrBlock(logged.Update):
 			class.unmeasuredCredit = class.roomCredit
+		case sharesRow && wrote:
+			class.unmeasuredCredit = s.unchangedCredit(room, logged.Origin, &instance.hold)
+			if len(logged.Parked) == 0 {
+				class.guardedCredit = class.unmeasuredCredit
+			}
 		}
 	}
 	if !published && !remote {

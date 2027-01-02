@@ -98,6 +98,7 @@ type documentUpdateClass struct {
 	othersMeasured int64
 
 	unmeasuredCredit *UpdateCredit
+	guardedCredit    *UpdateCredit
 }
 
 func (c *documentUpdateClass) charged() int { return len(c.content()) + int(c.owed) }

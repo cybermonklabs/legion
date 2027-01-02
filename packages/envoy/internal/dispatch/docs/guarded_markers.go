@@ -761,6 +761,9 @@ func cutRefusedGuards(ctx context.Context, q store.Queryer, room string, updates
 				return nil, fmt.Errorf("cut a refused part before storing a guarded update: %w", err)
 			}
 			update.guarded = withoutRanges(update.guarded, update.refused)
+			if len(update.guarded) == 0 && update.Credit == update.guardedCredit {
+				update.Credit = nil
+			}
 			if update.instance == nil {
 				content, err := crdt.ContentIDsFromUpdateV1(update.Update)
 				if err != nil {

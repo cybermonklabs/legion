@@ -46,6 +46,7 @@ type BrowserUpdate struct {
 
 	othersMeasured   int64
 	unmeasuredCredit *UpdateCredit
+	guardedCredit    *UpdateCredit
 }
 
 func (u BrowserUpdate) waits() []guardedRange {
