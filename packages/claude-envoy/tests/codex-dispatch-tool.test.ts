@@ -765,7 +765,7 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
         const key = request.headers.get("Idempotency-Key")
         const writeInit =
           key === null ? { status: 201 } : { headers: { "Idempotency-Key": key }, status: 201 }
-        if (request.method === "POST" && pathname === "/api/v1/issues/DSP-1/comments") {
+        if (request.method === "POST" && pathname === "/api/v2/issues/DSP-1/comments") {
           return Response.json(
             {
               advice: {
@@ -950,7 +950,7 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
 
     expect([...new Set(brokerTrades.map((trade) => trade.session))]).toEqual([CALLING_THREAD])
     const commentPost = dispatchRequests.find(
-      (req) => req.method === "POST" && req.path === "/api/v1/issues/DSP-1/comments",
+      (req) => req.method === "POST" && req.path === "/api/v2/issues/DSP-1/comments",
     )
     expect(commentPost?.sessionFromToken).toBe(CALLING_THREAD)
     expect(commentPost?.body).toMatchObject({
@@ -1251,7 +1251,7 @@ CODEX_THREAD_ID=${OTHER_THREAD} ${JSON.stringify(process.execPath)} ${JSON.strin
       CALLING_THREAD,
     ])
     const commentPost = dispatchRequests.find(
-      (req) => req.method === "POST" && req.path === "/api/v1/issues/DSP-1/comments",
+      (req) => req.method === "POST" && req.path === "/api/v2/issues/DSP-1/comments",
     )
     expect(commentPost?.body).toMatchObject({ actor: { id: CALLING_THREAD, kind: "session" } })
   })
@@ -1942,7 +1942,7 @@ describe("the dispatch child's PATH finds no program of its checkout", () => {
       fetch(request) {
         const pathname = new URL(request.url).pathname
         requests.push({ method: request.method, path: pathname })
-        if (request.method === "POST" && pathname === "/api/v1/issues/DSP-1/comments") {
+        if (request.method === "POST" && pathname === "/api/v2/issues/DSP-1/comments") {
           const key = request.headers.get("Idempotency-Key")
           return Response.json(
             {
@@ -2006,7 +2006,7 @@ describe("the dispatch child's PATH finds no program of its checkout", () => {
     expect(existsSync(systemRan) ? await readFile(systemRan, "utf8") : "").toBe(
       `${systemTmux} display-message -p -t %1 #S:#I.#P #{pane_id}\n`,
     )
-    expect(requests).toContainEqual({ method: "POST", path: "/api/v1/issues/DSP-1/comments" })
+    expect(requests).toContainEqual({ method: "POST", path: "/api/v2/issues/DSP-1/comments" })
     expect({ isError: result.isError, stderr: server?.stderr() }).toMatchObject({ isError: false })
     expect(result.text).toContain("[exit 0]")
   })

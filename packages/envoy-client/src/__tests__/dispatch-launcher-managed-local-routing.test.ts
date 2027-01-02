@@ -97,7 +97,7 @@ describe("managed command routing", () => {
             downloads++;
             return new Response(png, { headers: { "Content-Type": "image/png" } });
           }
-          if (path === "/api/v1/issues/DSP-1/comments" && request.method === "POST")
+          if (path === "/api/v2/issues/DSP-1/comments" && request.method === "POST")
             return Response.json(
               {
                 id: "comment-1",

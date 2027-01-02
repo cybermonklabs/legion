@@ -171,10 +171,7 @@ export function dispatchAnswered(error: unknown, status: number): error is Dispa
   return error instanceof DispatchServiceError && error.fromDispatch && error.status === status;
 }
 
-const OLDER_COMMENT_EDIT_ACTOR = 'invalid JSON body: json: unknown field "actor"';
-
 export async function throughPostCorrections<T>(
-  tool: string,
   url: string,
   call: Promise<T>,
   id?: string
@@ -182,19 +179,13 @@ export async function throughPostCorrections<T>(
   try {
     return await call;
   } catch (error) {
-    const commentEditIsAge =
-      tool === "dispatch_edit_comment" &&
-      ((dispatchAnswered(error, 403) && error.code === "OAUTH_SCOPE_REQUIRED") ||
-        (dispatchAnswered(error, 400) &&
-          error.code === "INVALID_JSON" &&
-          error.message === OLDER_COMMENT_EDIT_ACTOR));
-    if (!(error instanceof DispatchNoRouteError) && !commentEditIsAge) {
+    if (!(error instanceof DispatchNoRouteError)) {
       throw id === undefined ? error : refuseMissingComment(error, id);
     }
     throw new Error(
-      `This Dispatch (${url}) predates post corrections: it has no route by which an agent edits ` +
-        "or deletes a post or reads the bodies one replaced. Until it is deployed with this " +
-        "release's server, leave the post as it is."
+      `This Dispatch (${url}) is older than this dispatch command: it has no route by which the ` +
+        "command edits or deletes a post or reads the bodies one replaced. Until it is deployed " +
+        "with this release's server, leave the post as it is."
     );
   }
 }

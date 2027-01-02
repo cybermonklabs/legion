@@ -363,6 +363,34 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
       ops: [{ op: "replace", find: "Runbook", with: "Guide" }],
       actor,
     });
+  const commentId = "11111111-2222-4333-8444-555555555555";
+  const comment = (dispatch: DispatchClient) =>
+    dispatch.comment("DSP-1", { body: "It shipped.", actor });
+  const accept = (dispatch: DispatchClient) => dispatch.acceptSuggestion(commentId, actor);
+  const editComment = (id: string) => (dispatch: DispatchClient) =>
+    dispatch.editComment(id, { body: "It ships at noon.", actor });
+  const issueComments = {
+    "a comment": comment,
+    "a suggestion": (dispatch: DispatchClient) =>
+      dispatch.suggest("DSP-1", { replace_with: "It ships at noon.", actor }),
+  };
+  const commentChanges = {
+    "a resolve of a comment": (dispatch: DispatchClient) =>
+      dispatch.resolveComment(commentId, actor),
+    "a reopen of a comment": (dispatch: DispatchClient) => dispatch.reopenComment(commentId, actor),
+    "an accept of a suggestion": accept,
+    "a reject of a suggestion": (dispatch: DispatchClient) =>
+      dispatch.rejectSuggestion(commentId, actor),
+    "an edit of a comment": editComment(commentId),
+    "a delete of a comment": (dispatch: DispatchClient) => dispatch.deleteComment(commentId, actor),
+  };
+  const commentWrites = {
+    ...commentChanges,
+    "a follow of a thread": (dispatch: DispatchClient) =>
+      dispatch.followCommentThread(commentId, "session-1", actor),
+    "an unfollow of a thread": (dispatch: DispatchClient) =>
+      dispatch.unfollowCommentThread(commentId, "session-1", actor),
+  };
   const refusals: (readonly [
     string,
     (dispatch: DispatchClient) => Promise<unknown>,
@@ -413,6 +441,72 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
       [404, "ISSUE_NOT_FOUND", "issue not found"],
       "ISSUE_NOT_FOUND: issue not found",
     ],
+    ...Object.entries(issueComments).flatMap(([name, call]) => [
+      [
+        `${name} on no issue`,
+        call,
+        [404, "ISSUE_NOT_FOUND", "no issue DSP-1"],
+        "NOT_FOUND: not found",
+      ] as const,
+      [
+        `${name} on an issue that is not there, whose words stay`,
+        call,
+        [404, "ISSUE_NOT_FOUND", "issue not found"],
+        "ISSUE_NOT_FOUND: issue not found",
+      ] as const,
+    ]),
+    ...Object.entries(commentWrites).flatMap(([name, call]) => [
+      [
+        `${name} that is not there`,
+        call,
+        [404, "COMMENT_NOT_FOUND", `no comment has the id ${commentId}`],
+        "NOT_FOUND: not found",
+      ] as const,
+      [
+        `${name} that is not there, whose words stay`,
+        call,
+        [404, "COMMENT_NOT_FOUND", "comment not found"],
+        "NOT_FOUND: comment not found",
+      ] as const,
+    ]),
+    [
+      "an edit of a comment by a prefix that starts no id",
+      editComment("11111111"),
+      [404, "COMMENT_NOT_FOUND", 'no comment whose id starts with "11111111"'],
+      'NOT_FOUND: no comment whose id starts with "11111111"',
+    ],
+    [
+      "an edit of a comment by a prefix without the hyphens of a uuid",
+      editComment("abcdef123"),
+      [404, "COMMENT_NOT_FOUND", "no comment has the id abcdef123"],
+      "COMMENT_ID_INPUT: comment id must be a whole uuid or a unique prefix of 8 characters or more",
+    ],
+    [
+      "an edit of a deleted comment, whose words are the same",
+      editComment(commentId),
+      [409, "POST_DELETED", "this comment is deleted"],
+      "POST_DELETED: this comment is deleted",
+    ],
+    ...Object.entries({ ...issueComments, ...commentChanges }).flatMap(([name, call]) => [
+      [
+        `${name} in a plan whose role another session holds`,
+        call,
+        [403, "RUN_REPORT_FORBIDDEN", "another session holds the role"],
+        "ROLE_HOLDER_FORBIDDEN: another session holds the role",
+      ] as const,
+      [
+        `${name} in a plan that moved`,
+        call,
+        [409, "RUN_REPORT_CONFLICT", "the plan moved"],
+        "STATE_STALE: the plan moved",
+      ] as const,
+      [
+        `${name} that makes the document too large`,
+        call,
+        [413, "REQUEST_TOO_LARGE", "document too large to store"],
+        "CAP_EXCEEDED: document too large to store",
+      ] as const,
+    ]),
     [
       "a round trip of text",
       (dispatch) => dispatch.markdownRoundTrip("# Notes\n"),
@@ -486,6 +580,34 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
       "PATCH /api/v2/artifacts/runbook-3",
       [409, "RUN_REPORT_CONFLICT", "the plan moved"],
       "STATE_STALE: the plan moved",
+    ],
+    [
+      "a comment on no issue",
+      comment,
+      "POST /api/v2/issues/DSP-1/comments",
+      [404, "ISSUE_NOT_FOUND", "no issue DSP-1"],
+      "NOT_FOUND: not found",
+    ],
+    [
+      "an accept of a suggestion that is not there, whose words stay",
+      accept,
+      `PUT /api/v2/comments/${commentId}/state`,
+      [404, "COMMENT_NOT_FOUND", "comment not found"],
+      "NOT_FOUND: comment not found",
+    ],
+    [
+      "a delete of a comment that is not there",
+      commentWrites["a delete of a comment"],
+      `DELETE /api/v2/comments/${commentId}`,
+      [404, "COMMENT_NOT_FOUND", `no comment has the id ${commentId}`],
+      "NOT_FOUND: not found",
+    ],
+    [
+      "an unfollow of a thread that is not there",
+      commentWrites["an unfollow of a thread"],
+      `DELETE /api/v2/comments/${commentId}/followers/session-1`,
+      [404, "COMMENT_NOT_FOUND", `no comment has the id ${commentId}`],
+      "NOT_FOUND: not found",
     ],
   ] as const)(
     "so is the refusal of a retry after an answer that was lost, which keeps its path and its key: %s",
