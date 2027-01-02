@@ -309,7 +309,7 @@ func (w *Writer) drainIssues(ctx context.Context, lease *pgxpool.Conn) (bool, er
 	if err := w.settleMarks(ctx, lease, works); err != nil {
 		return false, err
 	}
-	return len(marks) == marksPerRound, nil
+	return false, nil
 }
 
 // headPlan is one head's run: the deciding pull requests and the issues whose marks it serves.
