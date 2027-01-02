@@ -148,7 +148,7 @@ export async function startHub(own: HubSettings) {
   async function serve() {
     await stores("log");
     await topology();
-    await stores(hasMailboxes ? "roles-to-service" : "roles-to-listener");
+    await stores(way === "mailbox" ? "roles-to-service" : "roles-to-listener");
     const { version, git_commit } = await buildOf(clients[0]);
     const build = { Version: version, GitCommit: git_commit };
     const shared = { PATH: process.env.PATH ?? "", HOME: keys, TMPDIR: directory };
