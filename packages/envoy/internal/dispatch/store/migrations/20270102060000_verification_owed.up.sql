@@ -57,7 +57,13 @@ create table verification_decisions (
     legion_pr boolean not null,
     counted jsonb not null,
     missing jsonb not null,
-    decided_at timestamptz not null default now()
+    decided_at timestamptz not null default now(),
+    -- The route reads counted and missing as JSON arrays of items, and a decision passes when
+    -- nothing is missing. A stored decision is never changed, so a row that broke either rule would
+    -- answer every read of its revision wrongly or not at all.
+    constraint verification_decisions_counted_array check (jsonb_typeof(counted) = 'array'),
+    constraint verification_decisions_missing_array check (jsonb_typeof(missing) = 'array'),
+    constraint verification_decisions_pass_when_nothing_missing check (pass = (missing = '[]'::jsonb))
 );
 create index verification_decisions_pull_head_issue on verification_decisions (lower(repo), number, head_sha, issue_key, revision desc);
 create index verification_decisions_pull on verification_decisions (lower(repo), number, revision desc);

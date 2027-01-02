@@ -326,7 +326,8 @@ func TestTheStoredDecisionsAreAppendOnly(t *testing.T) {
 		t.Helper()
 		var revision int64
 		if err := r.db.Pool.QueryRow(t.Context(), `insert into verification_decisions (repo, number, head_sha, issue_key, pass, legion_pr, counted, missing)
-			values ('acme/widgets', 10, $1, 'OWE-1', $2, false, '[]', '[]') returning revision`, owedHeadA, pass).Scan(&revision); err != nil {
+			values ('acme/widgets', 10, $1, 'OWE-1', $2, false, '[]',
+				case when $2 then '[]' else '[{"kind":"check","detail":"k1 reads no"}]' end::jsonb) returning revision`, owedHeadA, pass).Scan(&revision); err != nil {
 			t.Fatal(err)
 		}
 		return revision
@@ -353,5 +354,41 @@ func TestTheStoredDecisionsAreAppendOnly(t *testing.T) {
 	}
 	if second := storeDecision(true); second <= first {
 		t.Fatalf("the changed decision has revision %d, want one above %d", second, first)
+	}
+}
+
+// TestAStoredDecisionHoldsArraysAndPassesWhenNothingIsMissing: counted and missing of a stored
+// decision are JSON arrays, as the route reads them, and it passes exactly where missing is empty.
+// Each refused row breaks one rule alone, and the refusal names that rule's constraint.
+func TestAStoredDecisionHoldsArraysAndPassesWhenNothingIsMissing(t *testing.T) {
+	r := newOwedRig(t)
+	const insert = `insert into verification_decisions (repo, number, head_sha, issue_key, pass, legion_pr, counted, missing)
+		values ('acme/widgets', 10, $1, 'OWE-1', $2, false, $3::text::jsonb, $4::text::jsonb)`
+	const item = `[{"kind":"check","detail":"k1 reads no"}]`
+	for _, c := range []struct {
+		pass             bool
+		counted, missing string
+		constraint       string
+	}{
+		{false, `null`, item, "verification_decisions_counted_array"},
+		{false, `{}`, item, "verification_decisions_counted_array"},
+		{false, `[]`, `null`, "verification_decisions_missing_array"},
+		{false, `[]`, `"none"`, "verification_decisions_missing_array"},
+		{true, `[]`, item, "verification_decisions_pass_when_nothing_missing"},
+		{false, `[]`, `[]`, "verification_decisions_pass_when_nothing_missing"},
+	} {
+		_, err := r.db.Pool.Exec(t.Context(), insert, owedHeadA, c.pass, c.counted, c.missing)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.CheckViolation || pgErr.ConstraintName != c.constraint {
+			t.Errorf("pass %t, counted %s, missing %s: %v, want a refusal by %s (%s)", c.pass, c.counted, c.missing, err, c.constraint, pgerrcode.CheckViolation)
+		}
+	}
+	for _, c := range []struct {
+		pass    bool
+		missing string
+	}{{false, item}, {true, `[]`}} {
+		if _, err := r.db.Pool.Exec(t.Context(), insert, owedHeadA, c.pass, `[]`, c.missing); err != nil {
+			t.Errorf("pass %t, missing %s: %v, want the decision stored", c.pass, c.missing, err)
+		}
 	}
 }

@@ -1,11 +1,11 @@
 package verification
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -243,23 +243,8 @@ func (w *Writer) nextDue(ctx context.Context, q store.Queryer) (time.Time, error
 	return *next, nil
 }
 
-// round decides one round of due marks. more is true where the round read a full round, so more
-// may be due.
-func (w *Writer) round(ctx context.Context, lease *pgxpool.Conn) (more bool, err error) {
-	return w.drainIssues(ctx, lease)
-}
-
-// owedMark is one row of verification_owed as a round read it: its identity and generation name
-// the version of the mark the round serves.
-type owedMark struct {
-	id       int64
-	gen      int64
-	issue    string
-	failures int
-}
-
-// issueWork is the mark of one issue a round read, and whether every head it serves was published
-// in full.
+// issueWork is the mark of one issue a round read, as verification_owed held it (its identity and
+// generation name the version of the mark the round serves), and how the round served it.
 type issueWork struct {
 	issue    string
 	id, gen  int64
@@ -269,10 +254,10 @@ type issueWork struct {
 	again    bool
 }
 
-// drainIssues serves one round of due marks. It holds no lock on a mark while it decides and
-// posts: an input write during the round moves the mark's generation, and settleMarks leaves a
-// mark whose generation moved.
-func (w *Writer) drainIssues(ctx context.Context, lease *pgxpool.Conn) (bool, error) {
+// round serves one round of due marks. more is true where the round read a full round, so more may
+// be due. It holds no lock on a mark while it decides and posts: an input write during the round
+// moves the mark's generation, and settleMarks leaves a mark whose generation moved.
+func (w *Writer) round(ctx context.Context, lease *pgxpool.Conn) (more bool, err error) {
 	if len(w.Repos) == 0 {
 		return false, nil
 	}
@@ -283,22 +268,19 @@ func (w *Writer) drainIssues(ctx context.Context, lease *pgxpool.Conn) (bool, er
 	if err != nil {
 		return false, fmt.Errorf("read the owed marks: %w", err)
 	}
-	marks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (owedMark, error) {
-		var m owedMark
-		return m, row.Scan(&m.id, &m.gen, &m.issue, &m.failures)
+	works, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*issueWork, error) {
+		work := &issueWork{}
+		return work, row.Scan(&work.id, &work.gen, &work.issue, &work.failures)
 	})
 	if err != nil {
 		return false, fmt.Errorf("read the owed marks: %w", err)
 	}
-	if len(marks) == 0 {
+	if len(works) == 0 {
 		return false, nil
 	}
-	works := make([]*issueWork, 0, len(marks))
-	byIssue := make(map[string]*issueWork, len(marks))
-	for _, m := range marks {
-		work := &issueWork{issue: m.issue, id: m.id, gen: m.gen, failures: m.failures}
-		byIssue[m.issue] = work
-		works = append(works, work)
+	byIssue := make(map[string]*issueWork, len(works))
+	for _, work := range works {
+		byIssue[work.issue] = work
 	}
 	plans, err := w.planHeads(ctx, lease, works)
 	if err != nil {
@@ -312,7 +294,7 @@ func (w *Writer) drainIssues(ctx context.Context, lease *pgxpool.Conn) (bool, er
 	if err := w.settleMarks(ctx, lease, works); err != nil {
 		return false, err
 	}
-	return len(marks) == marksPerRound, nil
+	return len(works) == marksPerRound, nil
 }
 
 // headPlan is one head's run: the deciding pull requests and the issues whose marks it serves.
@@ -416,26 +398,26 @@ func (w *Writer) planHead(ctx context.Context, q store.Queryer, key openHead) (*
 	if err != nil {
 		return nil, err
 	}
+	deciding := decidingPulls(pulls)
 	plan := &headPlan{repo: key.repo, head: key.head, stable: true}
-	for _, pull := range decidingPulls(pulls) {
+	for _, pull := range deciding {
 		decided := DecidedPR{Repo: key.repo, Number: pull.number, Private: pull.private}
 		if pull.issue != nil {
 			decided.Issue = *pull.issue
-			pr := PR{Repo: key.repo, Number: pull.number, Head: key.head, HeadRef: pull.headRef}
-			if decided.Decision, err = Decide(ctx, w.Reader, decided.Issue, pr); err != nil {
+			if decided.Decision, err = Decide(ctx, w.Reader, decided.Issue, key.pr(pull)); err != nil {
 				return nil, fmt.Errorf("decide %s#%d for %s: %w", key.repo, pull.number, decided.Issue, err)
 			}
 		}
 		plan.prs = append(plan.prs, decided)
 	}
-	for _, decided := range plan.prs {
+	for i, pull := range deciding {
+		decided := plan.prs[i]
 		if decided.Issue == "" {
 			continue
 		}
-		pr := PR{Repo: key.repo, Number: decided.Number, Head: key.head, HeadRef: headRefOf(pulls, decided.Number)}
-		again, err := Decide(ctx, w.Reader, decided.Issue, pr)
+		again, err := Decide(ctx, w.Reader, decided.Issue, key.pr(pull))
 		if err != nil {
-			return nil, fmt.Errorf("decide %s#%d for %s again: %w", key.repo, decided.Number, decided.Issue, err)
+			return nil, fmt.Errorf("decide %s#%d for %s again: %w", key.repo, pull.number, decided.Issue, err)
 		}
 		if !sameDecision(decided.Decision, again) {
 			plan.stable = false
@@ -444,13 +426,9 @@ func (w *Writer) planHead(ctx context.Context, q store.Queryer, key openHead) (*
 	return plan, nil
 }
 
-func headRefOf(pulls []openPull, number int) string {
-	for _, pull := range pulls {
-		if pull.number == number {
-			return pull.headRef
-		}
-	}
-	return ""
+// pr is pull, open at head h, as Decide names it.
+func (h openHead) pr(pull openPull) PR {
+	return PR{Repo: h.repo, Number: pull.number, Head: h.head, HeadRef: pull.headRef}
 }
 
 // decidingPulls is the pull requests of pulls, the open ones at one head, that decide there. Where
@@ -473,7 +451,7 @@ func decidingPulls(pulls []openPull) []openPull {
 func sameDecision(a, b Decision) bool {
 	left, errA := json.Marshal(a)
 	right, errB := json.Marshal(b)
-	return errA == nil && errB == nil && reflect.DeepEqual(left, right)
+	return errA == nil && errB == nil && bytes.Equal(left, right)
 }
 
 // storeDecision stores decided where it differs from the newest stored decision of its repository,
@@ -564,14 +542,14 @@ func sameDeciders(deciding []openPull, prs []DecidedPR) bool {
 // publishRepo stores the decisions of repo's stable heads, hands the publisher each head whose
 // run differs from the one it posted last, and then logs each planned head's run that the journal
 // holds as posted and the writer has not logged (logPosted).
-func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo string, plans map[openHead]*headPlan, works map[string]*issueWork) error {
+func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo string, plans map[openHead]*headPlan, byIssue map[string]*issueWork) error {
 	var planned, posts []headPost
 	var served []*headPlan
 	for _, key := range sortedHeads(plans, repo) {
 		plan := plans[key]
 		if !plan.stable {
 			for _, issue := range plan.issues {
-				works[issue].failed = true
+				byIssue[issue].failed = true
 			}
 			w.log().Info("dispatch: verification: the evidence changed between two reads; the head waits for a stable read",
 				"repository", repo, "head", plan.head)
@@ -601,12 +579,12 @@ func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo stri
 		if err != nil {
 			return err
 		}
-		planned = append(planned, headPost{HeadPost: post, PRs: pullRevisions(plan.prs)})
-		if unchanged {
-			continue
+		head := headPost{HeadPost: post, PRs: pullRevisions(plan.prs)}
+		planned = append(planned, head)
+		if !unchanged {
+			posts = append(posts, head)
+			served = append(served, plan)
 		}
-		posts = append(posts, planned[len(planned)-1])
-		served = append(served, plan)
 	}
 	out, err := w.publish(ctx, lease, repo, posts)
 	if err != nil || !out.Complete || !out.RetryAt.IsZero() {
@@ -615,9 +593,10 @@ func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo stri
 		}
 		for _, plan := range served {
 			for _, issue := range plan.issues {
-				works[issue].failed = true
-				if out.RetryAt.After(works[issue].retryAt) {
-					works[issue].retryAt = out.RetryAt
+				work := byIssue[issue]
+				work.failed = true
+				if out.RetryAt.After(work.retryAt) {
+					work.retryAt = out.RetryAt
 				}
 			}
 		}
@@ -625,13 +604,13 @@ func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo stri
 	if out.Superseded > 0 {
 		for _, plan := range served {
 			for _, issue := range plan.issues {
-				works[issue].again = true
+				byIssue[issue].again = true
 			}
 		}
 	}
 	for _, head := range w.logPosted(ctx, lease, repo, planned) {
 		for _, issue := range plans[openHead{repo: repo, head: head}].issues {
-			works[issue].failed = true
+			byIssue[issue].failed = true
 		}
 	}
 	return nil
