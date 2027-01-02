@@ -1,6 +1,7 @@
 package cievents
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,88 +24,135 @@ import (
 
 const receiptNeed = "11"
 
-func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
-	var applied Applied
+type receiptKey struct {
+	repo, headSHA, kind string
+	objectID            int64
+	context             string
+	attempt             int32
+	streamEpoch         int64
+	delivery            string
+}
+
+func receiptKeyOf(msg Message) (receiptKey, bool) {
 	r := msg.Receipt
 	attempt := int32(0)
 	switch r.Kind {
 	case contracts.GithubCheckRun, contracts.GithubCheckSuite, contracts.GithubStatusKind:
 		if r.Attempt != 0 {
-			return applied, nil
+			return receiptKey{}, false
 		}
 	case contracts.GithubWorkflowJob:
 	case contracts.GithubWorkflowRun:
 		if r.Attempt == 0 || r.Attempt > math.MaxInt32 {
-			return applied, nil
+			return receiptKey{}, false
 		}
 		attempt = int32(r.Attempt)
 	default:
-		return applied, nil
+		return receiptKey{}, false
 	}
 	if r.ObjectID > math.MaxInt64 || r.Repository.ID > math.MaxInt64 || r.Attempt > math.MaxInt32 ||
 		msg.StreamSeq > math.MaxInt64 || r.RawSequence > math.MaxInt64 {
+		return receiptKey{}, false
+	}
+	return receiptKey{repo: strings.ToLower(r.Repository.FullName), headSHA: r.HeadSHA, kind: r.Kind, objectID: int64(r.ObjectID),
+		context: r.Context, attempt: attempt, streamEpoch: r.RawEpoch, delivery: r.DeliveryGUID}, true
+}
+
+func rawStreamOf(msg Message) string { return cmp.Or(msg.Receipt.RawStream, bus.Stream) }
+
+func (k receiptKey) lock(rawStream string) string {
+	return receiptLockKey(rawStream, k.streamEpoch, lanerepair.Object{Kind: k.kind, Repo: k.repo, HeadSHA: k.headSHA, ID: k.objectID,
+		Attempt: int(k.attempt), Name: k.context})
+}
+
+func lockPartedReceipts(ctx context.Context, tx pgx.Tx, batch []decoded) error {
+	var locks []string
+	last, parted := -1, false
+	for at, d := range batch {
+		if d.err != nil || d.msg.Receipt == nil {
+			continue
+		}
+		parted = parted || last >= 0 && last != at-1
+		last = at
+		if key, counts := receiptKeyOf(d.msg); counts {
+			locks = append(locks, key.lock(rawStreamOf(d.msg)))
+		}
+	}
+	if !parted || len(locks) == 0 {
+		return nil
+	}
+	if _, err := advisorystore.LockCILosses(locks).Exec(ctx, tx); err != nil {
+		return fmt.Errorf("cievents: lock the objects of the batch's receipts: %w", err)
+	}
+	return nil
+}
+
+const storeReceipts = `insert into ci_receipt_debts
+	(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq,
+		received_at, claimed_through, answered_through, receipt_seq, raw_stream, claimed_at, lease_through, answer_after)
+	select r.repo, r.repository_id, r.head_sha, r.kind, r.object_id, r.context, r.attempt, r.delivery_guid, r.stream_epoch, r.raw_seq,
+		r.received_at, coalesce(claim.claimed_through, 0), held.answered, r.receipt_seq, r.raw_stream, claim.claimed_at,
+		claim.lease_through, claim.answer_after
+	from unnest($1::text[], $2::bigint[], $3::text[], $4::text[], $5::bigint[], $6::text[], $7::integer[], $8::text[], $9::bigint[],
+		$10::bigint[], $11::timestamptz[], $12::bigint[], $13::text[]) as r (repo, repository_id, head_sha, kind, object_id, context,
+		attempt, delivery_guid, stream_epoch, raw_seq, received_at, receipt_seq, raw_stream)
+	cross join lateral (
+		select coalesce(max(d.answered_through), 0) as answered,
+			exists (select 1 from applied_deliveries a where a.delivery_id = r.delivery_guid and a.effect = 'ci_' || r.kind
+				and not exists (select 1 from ci_event_held h where h.delivery_id = a.delivery_id and h.effect = a.effect)) as applied
+		from ci_receipt_debts d where d.repo = r.repo and d.head_sha = r.head_sha and d.kind = r.kind and d.object_id = r.object_id
+			and d.context = r.context and d.attempt = r.attempt and d.stream_epoch = r.stream_epoch and d.raw_stream = r.raw_stream
+	) held
+	left join lateral (
+		select d.claimed_through, d.claimed_at, d.lease_through, d.answer_after
+		from ci_receipt_debts d where d.repo = r.repo and d.head_sha = r.head_sha and d.kind = r.kind and d.object_id = r.object_id
+			and d.context = r.context and d.attempt = r.attempt and d.stream_epoch = r.stream_epoch and d.raw_stream = r.raw_stream
+		order by d.claimed_through desc, d.claimed_at asc nulls first
+		limit 1
+	) claim on true
+	where not held.applied
+	on conflict do nothing
+	returning repo, head_sha, kind, object_id, context, attempt, stream_epoch, delivery_guid`
+
+func applyReceipts(ctx context.Context, tx pgx.Tx, msgs []Message) ([]Applied, error) {
+	applied := make([]Applied, len(msgs))
+	first := map[receiptKey]int{}
+	var repos, heads, kinds, names, deliveries, rawStreams, locks []string
+	var repositories, objects, epochs, rawSeqs, receiptSeqs []int64
+	var attempts []int32
+	var received []time.Time
+	for i, msg := range msgs {
+		key, counts := receiptKeyOf(msg)
+		if _, copied := first[key]; !counts || copied {
+			continue
+		}
+		first[key] = i
+		r, rawStream := msg.Receipt, rawStreamOf(msg)
+		repos, heads, kinds, names = append(repos, key.repo), append(heads, key.headSHA), append(kinds, key.kind), append(names, key.context)
+		deliveries, rawStreams = append(deliveries, key.delivery), append(rawStreams, rawStream)
+		repositories, objects = append(repositories, int64(r.Repository.ID)), append(objects, key.objectID)
+		epochs, rawSeqs = append(epochs, key.streamEpoch), append(rawSeqs, int64(r.RawSequence))
+		receiptSeqs, attempts = append(receiptSeqs, int64(msg.StreamSeq)), append(attempts, key.attempt)
+		received = append(received, msg.PublishedAt)
+		locks = append(locks, key.lock(rawStream))
+	}
+	if len(first) == 0 {
 		return applied, nil
 	}
-	rawStream := r.RawStream
-	if rawStream == "" {
-		rawStream = bus.Stream
+	if _, err := advisorystore.LockCILosses(locks).Exec(ctx, tx); err != nil {
+		return applied, err
 	}
-	var claimed int64
-	err := tx.QueryRow(ctx, `insert into ci_receipt_debts
-		(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq,
-			received_at, claimed_through, answered_through, receipt_seq, raw_stream, claimed_at, lease_through, answer_after)
-		select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, held.claimed, held.answered, $12, $13, held.claimed_at,
-			held.lease_through, held.answer_after
-		from (
-			select coalesce(max(c.claimed_through), 0) as claimed, max(c.claimed_at) as claimed_at,
-				max(c.lease_through) as lease_through, max(c.answer_after) as answer_after,
-				coalesce((select max(answered_through) from ci_receipt_debts where repo = $1 and head_sha = $3
-					and kind = $4 and object_id = $5 and context = $6 and attempt = $7 and stream_epoch = $9
-					and raw_stream = $13), 0) as answered
-			from (
-				select claimed_through, claimed_at, lease_through, answer_after
-				from ci_receipt_debts where repo = $1 and head_sha = $3 and kind = $4 and object_id = $5
-					and context = $6 and attempt = $7 and stream_epoch = $9 and raw_stream = $13
-				order by claimed_through desc, claimed_at asc nulls first
-				limit 1
-			) c
-		) held
-		where not exists (
-			select 1 from applied_deliveries a where a.delivery_id = $8 and a.effect = 'ci_' || $4
-				and not exists (select 1 from ci_event_held h where h.delivery_id = a.delivery_id and h.effect = a.effect))
-		on conflict do nothing
-		returning claimed_through`,
-		strings.ToLower(r.Repository.FullName), int64(r.Repository.ID), r.HeadSHA, r.Kind, int64(r.ObjectID),
-		r.Context, attempt, r.DeliveryGUID, r.RawEpoch, int64(r.RawSequence), msg.PublishedAt, int64(msg.StreamSeq), rawStream).Scan(&claimed)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return applied, nil
-	}
+	rows, err := tx.Query(ctx, storeReceipts, repos, repositories, heads, kinds, objects, names, attempts, deliveries, epochs,
+		rawSeqs, received, receiptSeqs, rawStreams)
 	if err != nil {
 		return applied, err
 	}
-	applied = Applied{Repo: strings.ToLower(r.Repository.FullName), SHA: r.HeadSHA, Changed: true}
-	if claimed == 0 {
-		return applied, nil
-	}
-	object := lanerepair.Object{Kind: r.Kind, Repo: strings.ToLower(r.Repository.FullName), HeadSHA: r.HeadSHA,
-		ID: int64(r.ObjectID), Attempt: int(attempt), Name: r.Context}
-	if err := lockReceiptObject(ctx, tx, receiptLockKey(rawStream, r.RawEpoch, object)); err != nil {
-		return applied, err
-	}
-	_, err = tx.Exec(ctx, `update ci_receipt_debts n set (claimed_through, claimed_at, lease_through, answer_after) = (
-			select coalesce(max(c.claimed_through), 0), max(c.claimed_at), max(c.lease_through), max(c.answer_after) from (
-				select o.claimed_through, o.claimed_at, o.lease_through, o.answer_after
-				from ci_receipt_debts o where o.repo = n.repo and o.head_sha = n.head_sha and o.kind = n.kind
-					and o.object_id = n.object_id and o.context = n.context and o.attempt = n.attempt
-					and o.stream_epoch = n.stream_epoch and o.raw_stream = n.raw_stream
-					and (o.delivery_guid, o.raw_seq) <> (n.delivery_guid, n.raw_seq)
-				order by o.claimed_through desc, o.claimed_at asc nulls first
-				limit 1
-			) c)
-		where n.repo = $1 and n.head_sha = $2 and n.kind = $3 and n.object_id = $4 and n.context = $5 and n.attempt = $6
-			and n.stream_epoch = $7 and n.raw_stream = $8 and n.delivery_guid = $9 and n.raw_seq = $10`,
-		object.Repo, r.HeadSHA, r.Kind, int64(r.ObjectID), r.Context, attempt, r.RawEpoch, rawStream, r.DeliveryGUID,
-		int64(r.RawSequence))
+	var key receiptKey
+	_, err = pgx.ForEachRow(rows, []any{&key.repo, &key.headSHA, &key.kind, &key.objectID, &key.context, &key.attempt, &key.streamEpoch,
+		&key.delivery}, func() error {
+		applied[first[key]] = Applied{Repo: key.repo, SHA: key.headSHA, Changed: true}
+		return nil
+	})
 	return applied, err
 }
 
@@ -133,32 +181,40 @@ func applyReceiptGaps(records []headRecord) {
 }
 
 func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applied) error {
-	r := msg.Repair
-	if r == nil || !r.IsRead() || r.Status != http.StatusOK || r.Phase == contracts.RepairPhaseToken || r.TooLarge ||
-		r.BoundaryEpoch <= 0 || r.Boundary > math.MaxInt64 || len(r.Body) == 0 {
+	i, answer := receiptAnswer(msg, applied)
+	if answer == nil {
 		return nil
 	}
-	legacy := r.BoundaryEpoch == msg.StreamEpoch && r.Boundary < msg.StreamSeq
-	dedicated := r.Need == receiptNeed
-	if !legacy && !dedicated {
-		return nil
-	}
-	i := slices.IndexFunc(applied, func(a Applied) bool { return strings.EqualFold(a.Repo, r.Repo) && a.SHA == r.HeadSHA })
-	if i < 0 || !receiptAnswerMatches(r.Kind, r.ObjectID, r.Attempt, r.ObjectName, r.HeadSHA, r.Body) {
-		return nil
-	}
-	tag, err := tx.Exec(ctx, `update ci_receipt_debts set answered_through = greatest(answered_through, $8)
-		where repo = lower($1) and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
-			and stream_epoch = $7 and answered_through < $8 and raw_seq <= $8
-			and ((raw_stream = $9 and $10) or
-				(raw_stream = $11 and $12 and exists (select 1 from ci_event_positions
-					where durable = $13 and worker = 0 and stream_epoch = $7)))`,
-		r.Repo, r.HeadSHA, r.Kind, r.ObjectID, r.ObjectName, r.Attempt, r.BoundaryEpoch, int64(r.Boundary),
-		bus.Stream, legacy, cievidence.CopiesStream, dedicated, copyPositionKey(cievidence.CopiesStream))
+	tag, err := tx.Exec(ctx, answer.sql, answer.args...)
 	if err == nil && tag.RowsAffected() > 0 {
 		applied[i].Changed = true
 	}
 	return err
+}
+
+func receiptAnswer(msg Message, applied []Applied) (int, *write) {
+	r := msg.Repair
+	if r == nil || !r.IsRead() || r.Status != http.StatusOK || r.Phase == contracts.RepairPhaseToken || r.TooLarge ||
+		r.BoundaryEpoch <= 0 || r.Boundary > math.MaxInt64 || len(r.Body) == 0 {
+		return 0, nil
+	}
+	legacy := r.BoundaryEpoch == msg.StreamEpoch && r.Boundary < msg.StreamSeq
+	dedicated := r.Need == receiptNeed
+	if !legacy && !dedicated {
+		return 0, nil
+	}
+	i := slices.IndexFunc(applied, func(a Applied) bool { return strings.EqualFold(a.Repo, r.Repo) && a.SHA == r.HeadSHA })
+	if i < 0 || !receiptAnswerMatches(r.Kind, r.ObjectID, r.Attempt, r.ObjectName, r.HeadSHA, r.Body) {
+		return 0, nil
+	}
+	return i, &write{sql: `update ci_receipt_debts set answered_through = greatest(answered_through, $8)
+		where repo = lower($1) and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
+			and stream_epoch = $7 and answered_through < $8 and raw_seq <= $8
+			and ((raw_stream = $9 and $10) or
+				(raw_stream = $11 and $12 and exists (select 1 from ci_event_positions
+					where durable = $13 and worker = 0 and stream_epoch = $7)))`, args: []any{
+		r.Repo, r.HeadSHA, r.Kind, r.ObjectID, r.ObjectName, r.Attempt, r.BoundaryEpoch, int64(r.Boundary),
+		bus.Stream, legacy, cievidence.CopiesStream, dedicated, copyPositionKey(cievidence.CopiesStream)}}
 }
 
 func receiptAnswerMatches(kind string, id int64, attempt int, name, sha string, body json.RawMessage) bool {
@@ -484,11 +540,6 @@ func (s *RepairStep) lockReceiptObjects(ctx context.Context, tx pgx.Tx, epoch in
 		keys[i] = receiptLockKey(s.Publisher.CopyStream(), epoch, o)
 	}
 	_, err := advisorystore.LockCILosses(keys).Exec(ctx, tx)
-	return err
-}
-
-func lockReceiptObject(ctx context.Context, tx pgx.Tx, receipt string) error {
-	_, err := advisorystore.LockCILoss(receipt).Exec(ctx, tx)
 	return err
 }
 

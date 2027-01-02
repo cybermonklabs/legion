@@ -226,7 +226,7 @@ func TestTheResolveSaysUnavailableWhileTheTargetsAgentCannotBeRead(t *testing.T)
 	}
 	unreadEntry := func(t *testing.T, rig *endpointsRig) {
 		conn := testnats.Connect(t, rig.url)
-		agents, err := legionagents.Open(t.Context(), conn, legionagents.WithReplicas(1))
+		agents, err := legionagents.Open(t.Context(), conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
 		if err != nil {
 			t.Fatalf("open the legion agent registry: %v", err)
 		}
