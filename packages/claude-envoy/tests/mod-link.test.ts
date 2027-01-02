@@ -21,6 +21,7 @@ import { createStoreHold } from "@legion/envoy-client/host/record-delivery"
 import { settledInRealTime, turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait"
 import {
+  MOD_ANSWER_MS,
   MOD_HEALTH_MARKER,
   MOD_INSTANCE_HEADER,
   MOD_NUMBER_HEADER,
@@ -1375,7 +1376,7 @@ test("the test's held clock, moved past a store's wait, leaves that wait to real
 test("the test's held clock, once it follows real time, reads it in whole milliseconds at every call and ends each wait and look at its time", async () => {
   let real = 0.5
   let tick = (): void => undefined
-  const { clock, follows, passes, timers } = heldClock({
+  const { clock, follows, passes, timers, waiting } = heldClock({
     holdsLooks: true,
     monotonic: () => real,
     ticks: (each) => {
@@ -1384,7 +1385,7 @@ test("the test's held clock, once it follows real time, reads it in whole millis
     },
   })
   passes(A_MINUTE_MS)
-  const held = Date.now()
+  const heldAt = Date.now()
   let ended: string[] = []
   const ends = (what: string) => (): void => {
     ended.push(what)
@@ -1392,23 +1393,26 @@ test("the test's held clock, once it follows real time, reads it in whole millis
   void clock.sleep(A_SECOND_MS).then(ends("a held wait"))
   void clock.sleep(MOD_APART_READ_MS).then(ends("a short sleep made before the switch"))
   follows()
-  const switched = Date.now() - held
+  const switched = Date.now() - heldAt
   void clock.sleep(A_SECOND_MS / 10).then(ends("a short sleep"))
+  void clock.sleep(MOD_ANSWER_MS).then(ends("an answer limit"))
   timers.setTimeout(ends("a link look"), MOD_APART_READ_MS)
   await turn()
+  const held = waiting()
   const reads: number[] = []
   const steps = [ended]
-  for (const at of [99.75, 100.25, 249.75, 250.25, 999.75, 1000.25]) {
+  for (const at of [99.75, 100.25, 249.75, 250.25, 999.75, 1000.25, 9999.75, 10000.25]) {
     ended = []
     real = at
-    reads.push(Date.now() - held)
+    reads.push(Date.now() - heldAt)
     tick()
     await turn()
     steps.push(ended.toSorted())
   }
-  expect({ switched, reads, steps }).toEqual({
+  expect({ switched, held, reads, steps }).toEqual({
     switched: 0,
-    reads: [99, 100, 249, 250, 999, 1000],
+    held: 4,
+    reads: [99, 100, 249, 250, 999, 1000, 9999, 10000],
     steps: [
       [],
       [],
@@ -1417,6 +1421,8 @@ test("the test's held clock, once it follows real time, reads it in whole millis
       ["a link look", "a short sleep made before the switch"],
       [],
       ["a held wait"],
+      [],
+      ["an answer limit"],
     ],
   })
 })

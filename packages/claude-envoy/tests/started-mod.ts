@@ -188,7 +188,7 @@ export function heldClock({
   }
   const clock: EngineInterface["clock"] = {
     sleep(ms, { signal } = {}) {
-      if (!limitsAnswers && isAnswerLimit(ms)) return neverOver()
+      if (!limitsAnswers && offset === undefined && isAnswerLimit(ms)) return neverOver()
       const { promise, resolve, reject } = Promise.withResolvers<void>()
       const due = current() + ms
       const holds = (): void => {
@@ -342,6 +342,7 @@ interface ModRig extends Pick<ModLinkOptions, "attribute" | "timers" | "warn"> {
   readonly beside?: { readonly directory: string; readonly server: StartedModLink }
   readonly killed?: AbortSignal
   readonly holdMs?: number
+  readonly readsHandoff?: boolean
   readonly sessionId?: () => string
   readonly version?: string
   readonly append?: (
@@ -367,6 +368,7 @@ export async function startMod({
   beside,
   killed,
   holdMs = MOD_POLL_HOLD_MS,
+  readsHandoff = true,
   clock = startClock(),
 }: ModRig = {}) {
   const directory = beside?.directory ?? (await modSocketScratch("mod-switch-"))
@@ -378,11 +380,14 @@ export async function startMod({
   const events: ModEvent[] = []
   const handoffFile = join(directory, beside === undefined ? "session-id" : "session-id-beside")
   await writeSessionHandoff(handoffFile, STARTED_SESSION)
-  const startServer = async (serves = sessionId(), file = handoffFile): Promise<StartedModLink> => {
+  const startServer = async (
+    serves = sessionId(),
+    file = readsHandoff ? handoffFile : undefined,
+  ): Promise<StartedModLink> => {
     const started = await startModLink({
       sessionId: serves,
       env: { XDG_RUNTIME_DIR: directory, [MOD_POLL_HOLD_VARIABLE]: String(holdMs) },
-      handoffFile: file,
+      ...(file === undefined ? {} : { handoffFile: file }),
       ...(attribute === undefined ? {} : { attribute }),
       ...(timers === undefined ? {} : { timers }),
       ...(warn === undefined ? {} : { warn }),

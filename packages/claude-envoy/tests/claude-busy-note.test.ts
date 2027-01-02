@@ -1810,6 +1810,7 @@ test.each([
       version,
       clock,
       timers,
+      readsHandoff: false,
       killed: killed.signal,
       append: kills,
       async submit({ text }, { enters }) {
