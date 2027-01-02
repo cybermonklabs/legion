@@ -1169,6 +1169,13 @@ func (r verdictRow) legacyGiveWay() bool {
 	return r.conclusion == "success" && strings.HasPrefix(r.title, legacyGiveWayPrefix)
 }
 
+// gaveWay is whether the posted run is a give-way (gaveWayPrefix). A head waits for facts only in a
+// pass that does not give way, so the give-way no longer says why the window does not judge it, and
+// the fact wait does not keep the run (planPosts).
+func (r verdictRow) gaveWay() bool {
+	return r.conclusion == unreadConclusion && strings.HasPrefix(r.title, gaveWayPrefix)
+}
+
 type change struct {
 	verdict  HeadVerdict
 	summary  string
@@ -1317,7 +1324,7 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 			v.Title = fmt.Sprintf("%s#%d waits for its place in the merge queue", notJudgedPrefix, n)
 			v.Summary = settlementNotice + "The previous check passed while the window could not judge this commit. The current queue place has not been confirmed."
 		}
-		if len(v.waitsFor) > 0 && !legacy {
+		if len(v.waitsFor) > 0 && !legacy && !row.gaveWay() {
 			waiting++
 			continue
 		}

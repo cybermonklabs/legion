@@ -289,11 +289,11 @@ func TestRepositoryReadGapPublishesActionRequiredUntilRecovery(t *testing.T) {
 }
 
 // A head that gave way while GitHub was not read, and after the next complete read waits for one
-// missing fact, shows that wait in place of its give-way run: the give-way names a read date the
-// complete read made false. The wait's run is a check write like any other, so the check-write
-// budget holds it back until a slot frees. On 2027-01-02 theorem-labs/agent-infra kept "Could not
-// judge: GitHub not read since 2026-12-07T23:36:13Z" on 457 waiting heads for up to 13 minutes
-// after a complete read.
+// missing fact, shows that wait in place of its give-way run: the give-way no longer says why the
+// window does not judge the head. The wait's run is a check write like any other, so the
+// check-write budget holds it back until a slot frees. On 2027-01-02 theorem-labs/agent-infra kept
+// "Could not judge: GitHub not read since 2026-12-07T23:36:13Z" on 220 waiting heads for up to 13
+// minutes after a complete read.
 //
 // Fails where a head that waits for facts keeps whatever run is posted: the give-way stays, and
 // the pass with the budget spent asks to run again only at the fact's bound.

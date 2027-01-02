@@ -261,7 +261,7 @@ A queue cap alone does not make a pull request wait whose queue move waits for a
 When the last queue read names a pull request whose move still awaits a read, the cap counts it as settled for the stack above it only if its head has a confirmed `success` and no unresolved check write.
 GitHub answers the queue in pages, so a queue that moves between two of them can be read torn: an order that disagrees with GitHub's positions counts as unread.
 
-While each fact that a head's verdict lacks has been missing for less than 15 minutes (`mergewindow.GitHubReadBound`), a pass writes nothing to that head's `merge-window` check run: a posted run stays, and a head with none gets none.
+While each fact that a head's verdict lacks has been missing for less than 15 minutes (`mergewindow.GitHubReadBound`), a pass writes nothing to that head's `merge-window` check run: a posted run stays, except a give-way, and a head with none gets none.
 A posted `Not judged` means a fact it names stayed unread for 15 minutes.
 The time counts for each fact, not for each head: a head whose facts go missing one after another can keep its check run for longer than 15 minutes.
 It stands in the repository's pass row (`merge_window_passes.missing_facts`), because replicas take the passes in turn, and a pass that cannot read the merge bot's facts, or the repository, leaves the times of the other facts as they are.
@@ -272,6 +272,7 @@ That is so where the hold is the same for each value that the missing facts coul
 A missing fact of the holder can still end such a hold, as it can end one whose verdict names no missing fact.
 Any other hold waits with the missing facts.
 A posted nonpassing result stays in that time too, with its old title, so it can name a fact that was read since or a holder that merged.
+A give-way (`Could not judge: GitHub not read since ...`) does not stay: a head waits for facts only in a pass that does not give way, so the give-way no longer says why the window does not judge the head, and the pass writes the head's verdict over it as it would without the wait, within the check-write budget; where both are `action_required` that write is a patch of the title and summary, and creates no run.
 The wait is the same where a ruleset requires the window's check (`merge-window`, or `Legion merge order`), so for up to 15 minutes GitHub could merge on a success that the wait leaves standing; the merge bot judges from the window's verdict and not from the posted run, so it takes and merges no pull request on a check kept so.
 The label, the decision journal and what the merge bot takes keep their own rules, so the label can differ from the check run in that time.
 The `waits_for` field of a `dispatch: merge window: computed the check-run plan` line names the facts a head waits for.
