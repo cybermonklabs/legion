@@ -2,7 +2,8 @@
 
 A Go test can read a file that only Bazel builds, such as a bun bundle that the test's target names in `env` as `$(rlocationpath <label>)`.
 Resolve it with `testcheckout.BazelBuilt(t, name, rel)` (`//packages/envoy/testcheckout`), where `name` is the variable and `rel` is the file inside the runfiles entry that the variable names, or empty when the variable names the file itself.
-Call it first in the test, before the test starts a server or waits for one.
+Call it first in the test or subtest that reads the file, before it starts a server or waits for one.
+Where only some subtests read the file, call it in those subtests, so that the others still run outside Bazel.
 
 Outside Bazel, where `TEST_SRCDIR` is unset, the test skips.
 The reason names the variable and says to run the target with `--bazel`: `"$LEGION_REMOTE_TEST" --ref <commit> --bazel <label>`.
