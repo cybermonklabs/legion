@@ -1,41 +1,30 @@
-export const STUCK_COLUMNS = [
-  "Item",
-  "Waiting on",
-  "Wait started",
-  "Last movement",
-  "Next actor",
-] as const;
-
-export const STUCK_NOT_KNOWN = "Issues with stuck work: not known";
-
-export const STUCK_EMPTY = "No issue of this scope has stuck work in this window.";
-
-export const STUCK_EMPTY_NOT_KNOWN = "No issue is listed, and the count is not known.";
+export const NOTHING_STUCK = "Nothing is stuck.";
 
 export const STUCK_LOADING = "Loading stuck work…";
 
 export const STUCK_READ_FAILED = "Could not load the stuck work.";
 
-export const MOVEMENT_SUMMARY = "What counts as movement";
+export const WHAT_IS_MISSING = "What is missing";
 
-export const WAIT_STARTED_NOT_KNOWN = "The wait start is not known";
+export function heldWords(ms: number): string {
+  const minutes = Math.max(0, Math.round(ms / 60_000));
+  if (minutes < 60) return `${minutes} m`;
+  const hours = Math.round(minutes / 60);
+  return hours < 48 ? `${hours} h` : `${Math.round(hours / 24)} d`;
+}
 
 export function hoursWords(ms: number): string {
   const hours = ms / 3_600_000;
-  const shown = Number.isInteger(hours) ? String(hours) : hours.toFixed(1);
-  return `${shown} ${hours === 1 ? "hour" : "hours"}`;
+  return `${Number.isInteger(hours) ? hours : hours.toFixed(1)} h`;
 }
 
-export function countWords(issues: number, lines: number): string {
-  return `${issues} ${issues === 1 ? "issue" : "issues"} with stuck work, ${lines} stuck ${
-    lines === 1 ? "line" : "lines"
-  }`;
+export function countWords(n: number, complete: boolean): string {
+  return complete ? String(n) : `${n}+`;
 }
 
-export function pullName(repo: string, number: number): string {
-  return `${repo} #${number}`;
-}
-
-export function creditedTo(issues: readonly string[]): string {
-  return `Credited to ${issues.join(", ")}`;
+export function clockWords(at: string): string {
+  const time = new Date(at);
+  return Number.isNaN(time.getTime())
+    ? at
+    : `${String(time.getHours()).padStart(2, "0")}:${String(time.getMinutes()).padStart(2, "0")}`;
 }

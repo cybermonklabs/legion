@@ -28,7 +28,7 @@ export function ActivityScopePicker({
   const chosen = scope.root !== "" && !titles.has(scope.root) ? [scope.root] : [];
   const options = open && issues.isPending ? [] : ["", ...chosen, ...titles.keys()];
   return (
-    <div className="flex flex-wrap items-end gap-3">
+    <div className="flex w-full flex-nowrap items-end gap-2">
       <ProjectSelect
         error={projects.isError ? "Could not load the projects." : null}
         label="Project"

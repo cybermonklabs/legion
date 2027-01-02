@@ -1,142 +1,89 @@
 import { useQuery } from "@tanstack/react-query";
-import {
-  type ColumnDef,
-  getCoreRowModel,
-  getFilteredRowModel,
-  getGroupedRowModel,
-  getPaginationRowModel,
-  type OnChangeFn,
-  type PaginationState,
-  useReactTable,
-} from "@tanstack/react-table";
 import type { ReactNode } from "react";
-import type { RowNoun } from "../../components/DataTable";
-import { EmptyState } from "../../components/EmptyState";
+
 import { LoadingLine } from "../../components/LoadingLine";
-import { exactTimeLabel } from "../../components/list/age";
-import { Pager, type PagerOptions } from "../../components/Pager";
 import { QueryError } from "../../components/QueryError";
-import { useTableAddress } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { ActivityShell } from "../activity-shell/ActivityShell";
 import { type ActivityScope, useActivityScope } from "../activity-shell/activity-address";
-import { claimOf } from "../activity-shell/activity-claims";
-import { ClaimNote } from "../activity-shell/ClaimNote";
-import { StuckTable } from "./StuckTable";
+import { StuckList } from "./StuckList";
 import type { ActivityStuckAnswer, StuckFacts } from "./stuck-answer";
-import { TELEMETRY_CONFIGURED } from "./stuck-answer";
-import { type StuckLineRow, stuckLines } from "./stuck-lines";
-import { STUCK_PAGE_SIZES, STUCK_TABLE, type StuckPaging, stuckQuery } from "./stuck-read";
+import { groupWeight, stuckGroups } from "./stuck-groups";
+import { stuckQuery } from "./stuck-read";
 import {
+  clockWords,
   countWords,
   hoursWords,
-  MOVEMENT_SUMMARY,
-  STUCK_EMPTY,
-  STUCK_EMPTY_NOT_KNOWN,
+  NOTHING_STUCK,
   STUCK_LOADING,
-  STUCK_NOT_KNOWN,
   STUCK_READ_FAILED,
+  WHAT_IS_MISSING,
 } from "./stuck-words";
 
-const PAGER: PagerOptions = {
-  pageSizes: [...STUCK_PAGE_SIZES],
-  testId: "activity-stuck-pager",
-  total: false,
-};
-
-const NOUN: RowNoun = {
-  group: { many: "groups", one: "group" },
-  line: { many: "issues", one: "issue" },
-  many: "issues",
-  one: "issue",
-};
-
-const PAGER_COLUMNS: ColumnDef<{ readonly key: string }>[] = [{ accessorKey: "key", id: "key" }];
-
-function countOfPage(answer: ActivityStuckAnswer, paging: StuckPaging): number {
-  if (answer.total !== null) return answer.total;
-  const read = paging.page * paging.pageSize + answer.items.length;
-  return answer.items.length < paging.pageSize ? read : read + paging.pageSize;
-}
-
-function StuckPager({
-  answer,
-  onPaginate,
-  paging,
-}: {
-  readonly answer: ActivityStuckAnswer;
-  readonly onPaginate: OnChangeFn<PaginationState>;
-  readonly paging: StuckPaging;
-}): ReactNode {
-  const table = useReactTable({
-    columns: PAGER_COLUMNS,
-    data: answer.items.map(({ key }) => ({ key })),
-    getCoreRowModel: getCoreRowModel(),
-    getFilteredRowModel: getFilteredRowModel(),
-    getGroupedRowModel: getGroupedRowModel(),
-    getPaginationRowModel: getPaginationRowModel(),
-    getRowId: (row) => row.key,
-    manualFiltering: true,
-    manualPagination: true,
-    onPaginationChange: onPaginate,
-    rowCount: countOfPage(answer, paging),
-    state: { pagination: { pageIndex: paging.page, pageSize: paging.pageSize } },
-  });
-  return <Pager {...PAGER} noun={NOUN} table={table} />;
-}
-
-function MovementRule({ facts }: { readonly facts: StuckFacts }): ReactNode {
-  return (
-    <details className={`rounded-lg border px-3 py-2 ${borderDefault}`}>
-      <summary className="min-h-11 cursor-pointer py-2 text-sm">{MOVEMENT_SUMMARY}</summary>
-      <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>
-        An issue moves on: {facts.movement.issues}
-      </p>
-      <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>
-        A pull request moves on: {facts.movement.pulls}
-      </p>
-    </details>
+function missingOf(answer: ActivityStuckAnswer): string[] {
+  return [...(answer.stuck?.notes ?? []), answer.total_unknown?.detail ?? ""].filter(
+    (note) => note !== ""
   );
 }
 
-function StuckWorkFacts({ answer }: { readonly answer: ActivityStuckAnswer }): ReactNode {
+function CountLine({ answer }: { readonly answer: ActivityStuckAnswer }): ReactNode {
   const facts = answer.stuck ?? null;
-  const count = claimOf(answer.total, answer.total_unknown);
-  const telemetry = answer.telemetry;
+  if (facts === null) return null;
+  const { agents_at_work, finished, issues, merged, pulls } = facts.counts;
+  const missing = missingOf(answer);
   return (
-    <section
-      aria-label="Stuck work facts"
-      className={`mb-4 grid gap-2 border-b pb-4 text-sm ${borderDefault}`}
+    <p
+      className={`flex flex-wrap items-center gap-x-2 text-xs md:text-sm ${textSecondaryOnCanvas}`}
     >
-      {facts === null ? null : (
-        <p className={textSecondaryOnCanvas}>
-          As of <time dateTime={facts.as_of}>{exactTimeLabel(new Date(facts.as_of))}</time>. Listed
-          when no record moved it for at least {hoursWords(facts.inactivity_ms)} before that time.
-        </p>
+      <span>
+        {issues} issues, {finished} finished today
+      </span>
+      <span aria-hidden="true">·</span>
+      <span>
+        {pulls} open pull requests, {merged} merged today
+      </span>
+      <span aria-hidden="true">·</span>
+      <span>{agents_at_work} agents at work</span>
+      {missing.length === 0 ? null : (
+        <details className="inline">
+          <summary
+            aria-label={WHAT_IS_MISSING}
+            className={`inline cursor-pointer text-xs ${textMutedOnCanvas}`}
+          >
+            ?
+          </summary>
+          <span className={`ml-2 text-xs ${textMutedOnCanvas}`}>{missing.join(" · ")}</span>
+        </details>
       )}
-      <p className="font-semibold">
-        <ClaimNote claim={count} notKnown={STUCK_NOT_KNOWN}>
-          {(total) => countWords(total, facts?.lines ?? 0)}
-        </ClaimNote>
-      </p>
-      {(facts?.notes ?? []).map((note) => (
-        <p className={textMutedOnCanvas} key={note}>
-          {note}
-        </p>
-      ))}
-      {telemetry.state === TELEMETRY_CONFIGURED || telemetry.note === null ? null : (
-        <p className={textMutedOnCanvas}>{telemetry.note}</p>
-      )}
-      {facts === null ? null : <MovementRule facts={facts} />}
-    </section>
+    </p>
+  );
+}
+
+function StuckHead({
+  answer,
+  facts,
+}: {
+  readonly answer: ActivityStuckAnswer;
+  readonly facts: StuckFacts;
+}): ReactNode {
+  return (
+    <div className={`flex flex-wrap items-baseline gap-x-3 border-b pb-2 ${borderDefault}`}>
+      <h1 className="text-xl font-semibold">
+        {countWords(facts.lines, answer.total !== null)} stuck
+      </h1>
+      <span className={`text-sm ${textMutedOnCanvas}`}>
+        nothing moved for {hoursWords(facts.inactivity_ms)}
+      </span>
+      <span className={`ml-auto text-sm ${textMutedOnCanvas}`}>
+        Data from {clockWords(facts.as_of)}
+      </span>
+    </div>
   );
 }
 
 function StuckWork({ scope }: { readonly scope: ActivityScope }): ReactNode {
-  const { setPagination, view } = useTableAddress(STUCK_TABLE);
-  const paging: StuckPaging = { page: view.page, pageSize: view.pageSize };
-  const read = useQuery(stuckQuery(scope, paging));
+  const read = useQuery(stuckQuery(scope));
   if (read.isPending) return <LoadingLine>{STUCK_LOADING}</LoadingLine>;
   if (read.isError) {
     return (
@@ -149,22 +96,17 @@ function StuckWork({ scope }: { readonly scope: ActivityScope }): ReactNode {
     );
   }
   const answer = read.data;
-  const lines: readonly StuckLineRow[] = stuckLines(answer.items);
-  const count = claimOf(answer.total, answer.total_unknown);
+  const facts = answer.stuck ?? null;
+  const groups = stuckGroups(answer.items);
+  const held = groups.reduce((count, group) => count + groupWeight(group), 0);
   return (
     <>
-      <StuckWorkFacts answer={answer} />
-      {lines.length === 0 || answer.stuck == null ? (
-        <EmptyState
-          label="Stuck work empty state"
-          message={count.known === null ? STUCK_EMPTY_NOT_KNOWN : STUCK_EMPTY}
-        />
-      ) : (
-        <StuckTable asOf={answer.stuck.as_of} rows={lines} />
-      )}
-      <div className="mt-3">
-        <StuckPager answer={answer} onPaginate={setPagination} paging={paging} />
+      {facts === null ? null : <StuckHead answer={answer} facts={facts} />}
+      <div className="mt-2">
+        <CountLine answer={answer} />
       </div>
+      {held === 0 ? <p className="mt-6 text-sm">{NOTHING_STUCK}</p> : null}
+      {facts === null ? null : <StuckList asOf={facts.as_of} groups={groups} />}
     </>
   );
 }

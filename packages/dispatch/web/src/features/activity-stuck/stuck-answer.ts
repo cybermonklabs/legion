@@ -11,6 +11,14 @@ export interface ActivityQuery {
   readonly to: string;
 }
 
+export interface StuckCounts {
+  readonly agents_at_work: number;
+  readonly finished: number;
+  readonly issues: number;
+  readonly merged: number;
+  readonly pulls: number;
+}
+
 export interface StuckWait {
   readonly ask: string | null;
   readonly issue: string | null;
@@ -35,6 +43,7 @@ export interface StuckActor {
 }
 
 export interface StuckLine {
+  readonly blocked_by: string | null;
   readonly last_moved_at: string;
   readonly last_moved_by: string;
   readonly last_moved_reason: string | null;
@@ -58,9 +67,9 @@ export interface StuckRow {
 
 export interface StuckFacts {
   readonly as_of: string;
+  readonly counts: StuckCounts;
   readonly inactivity_ms: number;
   readonly lines: number;
-  readonly movement: { readonly issues: string; readonly pulls: string };
   readonly notes: readonly string[];
 }
 
@@ -91,10 +100,6 @@ export interface ActivityStuckAnswer {
 export const ACTIVITY_ROUTE = "/api/v2/activity";
 
 export const TELEMETRY_CONFIGURED = "configured";
-
-export const WAIT_CHECK = "check";
-
-export const ACTOR_NONE = "none";
 
 declare module "@legion/contracts/dispatch-api-v2" {
   interface paths {

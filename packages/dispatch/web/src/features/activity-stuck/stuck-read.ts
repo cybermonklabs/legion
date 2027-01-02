@@ -1,30 +1,17 @@
 import { queryOptions } from "@tanstack/react-query";
 
 import { api } from "../../api/client";
-import { tableAddressGrammar } from "../../lib/page-address";
 import type { ActivityScope } from "../activity-shell/activity-address";
 import { ACTIVITY_ROUTE, type ActivityQuery } from "./stuck-answer";
 
-export const STUCK_PAGE_SIZE = 50;
+export const STUCK_LIMIT = 200;
 
-export const STUCK_PAGE_SIZES = [25, 50, 100] as const;
-
-export const STUCK_TABLE = tableAddressGrammar({
-  pageSize: STUCK_PAGE_SIZE,
-  pageSizes: [...STUCK_PAGE_SIZES],
-});
-
-export interface StuckPaging {
-  readonly page: number;
-  readonly pageSize: number;
-}
-
-export function stuckActivityQuery(scope: ActivityScope, paging: StuckPaging): ActivityQuery {
+export function stuckActivityQuery(scope: ActivityScope, offset = 0): ActivityQuery {
   return {
     by: "issue",
     from: scope.window.from,
-    limit: paging.pageSize,
-    offset: paging.page * paging.pageSize,
+    limit: STUCK_LIMIT,
+    offset,
     project: scope.project,
     state: "stuck",
     ...(scope.root === "" ? {} : { root: scope.root }),
@@ -32,8 +19,8 @@ export function stuckActivityQuery(scope: ActivityScope, paging: StuckPaging): A
   };
 }
 
-export function stuckQuery(scope: ActivityScope, paging: StuckPaging) {
-  const query = stuckActivityQuery(scope, paging);
+export function stuckQuery(scope: ActivityScope, offset = 0) {
+  const query = stuckActivityQuery(scope, offset);
   return queryOptions({
     enabled: scope.project !== "",
     queryFn: ({ signal }) => api.get(ACTIVITY_ROUTE, {}, query, { signal }),
@@ -44,7 +31,6 @@ export function stuckQuery(scope: ActivityScope, paging: StuckPaging) {
       query.root ?? "",
       query.from,
       query.to,
-      query.limit,
       query.offset,
     ] as const,
   });

@@ -83,12 +83,14 @@ test("with a project the shell draws the view, and with none it asks for a proje
 
 test("the scope control shows the chosen issue tree and keeps the exact window of the address", async () => {
   answerScopeReads();
-  mountShell(ADDRESS);
+  const view = mountShell(ADDRESS);
   expect(await screen.findByLabelText("Project")).toBeTruthy();
   expect(screen.getAllByText("INFRA-9398").length).toBeGreaterThan(0);
-  const window = screen.getByText(/^Window/);
-  expect(window.textContent).toContain("1/1/27");
-  expect(window.textContent).toContain("1/2/27");
+  const times = [...view.container.querySelectorAll("time")].map((at) =>
+    at.getAttribute("datetime")
+  );
+  expect(times).toContain("2027-01-01T05:00:00.000Z");
+  expect(times).toContain("2027-01-02T05:00:00.000Z");
 });
 
 test("clearing the narrowed scope keeps the project and the window", async () => {
