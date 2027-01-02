@@ -36,8 +36,6 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/acprelay",
-        "//packages/envoy/ciphercontrol",
-        "//packages/envoy/cipherfake",
         "//packages/envoy/cipheroauth",
         "//packages/envoy/ciphertoken",
         "//packages/envoy/ciphertoken/ciphertokentest",
