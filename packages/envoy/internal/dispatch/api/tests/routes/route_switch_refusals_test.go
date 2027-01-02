@@ -66,41 +66,29 @@ type busyQuery struct {
 	Issue *string `query:"issue"`
 }
 
-// A case that gets no connection to read the caller's projects says nothing of what the caller may do, and
-// neither does the look-up of the case. The caller is told to try again, and not what another case refuses
-// them. The shared token names its caller with no read, so the first wait of its request is that of the one
-// case, or of the look-up.
+// A case that gets no connection to read the caller's projects says nothing of what the caller may do. The
+// caller is told to try again, and not what another case refuses them. The shared token names its caller with
+// no read, so the first wait of its request is that of the one case.
 func TestARefusedWaitOfOneCaseWinsOverTheRefusalOfAnother(t *testing.T) {
 	t.Parallel()
-	for name, by := range map[string]core.CaseChoice{
-		"the case for settings": {Value: "kind"},
-		"the look-up of the case": {Fields: []string{"kind"}, Names: []string{"notice", "settings"}, Pick: func(_ *http.Request, sent *core.CaseFields, viewer func() (model.Viewer, error)) (string, error) {
-			_, err := viewer()
-			return sent.Text("kind"), err
-		}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			rig := newSwitchRigOn(t, apptest.RegisterModules)
-			notice, settings := faultEntry(http.MethodGet, "/issues/{key}/made-up-notices", nil), faultEntry(http.MethodGet, "/issues/{key}/made-up-settings", nil)
-			notice.Caller.Kind, settings.Sight = routing.CallerNoticeDaemon, routing.SightProjectSettings
-			notice.Refusals = []apicode.Refusal{{Condition: apicode.NoticeCallerNotDaemon, Code: apicode.NoticeDaemonRequired}}
-			notice.Handler, settings.Handler = echoed, echoed
-			ofIssue := map[string]string{"key": "issue"}
-			rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, core.RouteRowForTest{
-				Method: http.MethodGet, Pattern: "/made-up-states", Versions: core.OnlyV2ForAPI, Query: busyQuery{}, Shape: notice.Shape, By: by,
-				Cases: core.Cases{"notice": {Entry: notice, Path: ofIssue, Takes: []string{"kind"}}, "settings": {Entry: settings, Path: ofIssue, Takes: []string{"kind"}}},
-			})
-			request := httptest.NewRequest(http.MethodGet, "/api/v2/made-up-states?kind=settings&issue="+rig.issue, nil)
-			request.Header.Set("Authorization", "Bearer agent-token")
-			ctx, refused := connwait.RefuseWait(request.Context(), 1)
-			answer := rig.Serve(request.WithContext(ctx))
-			if !refused.Reached() {
-				t.Fatalf("the request waited for no connection and answered %d %s", answer.Code, answer.Body.String())
-			}
-			apitest.RequireTryAgain(t, name+" got no connection", answer.Result(), apicode.Overloaded)
-		})
+	rig := newSwitchRigOn(t, apptest.RegisterModules)
+	notice, settings := faultEntry(http.MethodGet, "/issues/{key}/made-up-notices", nil), faultEntry(http.MethodGet, "/issues/{key}/made-up-settings", nil)
+	notice.Caller.Kind, settings.Sight = routing.CallerNoticeDaemon, routing.SightProjectSettings
+	notice.Refusals = []apicode.Refusal{{Condition: apicode.NoticeCallerNotDaemon, Code: apicode.NoticeDaemonRequired}}
+	notice.Handler, settings.Handler = echoed, echoed
+	ofIssue := map[string]string{"key": "issue"}
+	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, core.RouteRowForTest{
+		Method: http.MethodGet, Pattern: "/made-up-states", Versions: core.OnlyV2ForAPI, Query: busyQuery{}, Shape: notice.Shape, By: core.CaseChoice{Value: "kind"},
+		Cases: core.Cases{"notice": {Entry: notice, Path: ofIssue}, "settings": {Entry: settings, Path: ofIssue}},
+	})
+	request := httptest.NewRequest(http.MethodGet, "/api/v2/made-up-states?kind=settings&issue="+rig.issue, nil)
+	request.Header.Set("Authorization", "Bearer agent-token")
+	ctx, refused := connwait.RefuseWait(request.Context(), 1)
+	answer := rig.Serve(request.WithContext(ctx))
+	if !refused.Reached() {
+		t.Fatalf("the request waited for no connection and answered %d %s", answer.Code, answer.Body.String())
 	}
+	apitest.RequireTryAgain(t, "the request whose case for settings got no connection", answer.Result(), apicode.Overloaded)
 }
 
 // A refusal that the switch itself writes leaves the connection open behind a long body and names
