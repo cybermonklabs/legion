@@ -896,7 +896,7 @@ const documentSearchOwed = `
 
 func assertNoOwedWork(t *testing.T, database *store.Store, staleCounts string) {
 	t.Helper()
-	var blocks, grammar, items, excerpts, documentSearchRows, stale, staleDocuments, search int
+	var blocks, grammar, items, excerpts, documentSearchRows, stale, staleDocuments, search, words int
 	if err := database.Pool.QueryRow(context.Background(), owedWorkCounts).
 		Scan(&blocks, &grammar, &items, &excerpts); err != nil {
 		t.Fatalf("count the owed work: %v", err)
@@ -909,6 +909,9 @@ func assertNoOwedWork(t *testing.T, database *store.Store, staleCounts string) {
 	}
 	if err := database.Pool.QueryRow(context.Background(), searchItemsOwed).Scan(&search); err != nil {
 		t.Fatalf("count the items owed a search table row: %v", err)
+	}
+	if err := database.Pool.QueryRow(context.Background(), searchWordChangesOpen).Scan(&words); err != nil {
+		t.Fatalf("count the open changes of the search word counts: %v", err)
 	}
 	waiting, err := database.VersionsWithoutWords(context.Background())
 	if err != nil {
@@ -927,6 +930,7 @@ func assertNoOwedWork(t *testing.T, database *store.Store, staleCounts string) {
 		{"mentions whose excerpt is older than their document's latest version and would be owed again", stale},
 		{"documents holding a mention whose excerpt freshness is behind their latest version", staleDocuments},
 		{"items owed a search table row", search},
+		{"open changes of the search word counts", words},
 	} {
 		if count.value != 0 {
 			t.Errorf("%s: %d, want 0", count.label, count.value)

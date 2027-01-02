@@ -131,9 +131,13 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 		r.progress("search items queue rows", done, total, started)
 		if !batch.More {
 			fmt.Fprintf(r.out, "  search items queue rows %d in %s\n", done, time.Since(started).Round(time.Millisecond))
-			return nil
+			break
 		}
 	}
+	if err := r.database.ApplySearchWordChanges(ctx); err != nil {
+		return fmt.Errorf("add the changes of the search word counts to their totals: %w", err)
+	}
+	return nil
 }
 
 const taskProgressOwedSettled = `
@@ -172,10 +176,12 @@ const staleExcerptCounts = `
 
 const searchItemsOwed = `select count(*) from search_items_queue`
 
+const searchWordChangesOpen = `select count(*) from search_word_changes`
+
 const taskProgressOwedIssues = `select count(distinct issue_key) from task_progress_owed`
 
 func (r *seedRun) checkNoOwedWork(ctx context.Context) error {
-	var blocks, grammar, items, excerpts, stale, staleDocuments, search, tasks int
+	var blocks, grammar, items, excerpts, stale, staleDocuments, search, words, tasks int
 	if err := r.database.Pool.QueryRow(ctx, owedWorkCounts).Scan(&blocks, &grammar, &items, &excerpts); err != nil {
 		return fmt.Errorf("count the owed work: %w", err)
 	}
@@ -185,12 +191,15 @@ func (r *seedRun) checkNoOwedWork(ctx context.Context) error {
 	if err := r.database.Pool.QueryRow(ctx, searchItemsOwed).Scan(&search); err != nil {
 		return fmt.Errorf("count the items owed a search table row: %w", err)
 	}
+	if err := r.database.Pool.QueryRow(ctx, searchWordChangesOpen).Scan(&words); err != nil {
+		return fmt.Errorf("count the open changes of the search word counts: %w", err)
+	}
 	if err := r.database.Pool.QueryRow(ctx, taskProgressOwedIssues).Scan(&tasks); err != nil {
 		return fmt.Errorf("count the issues owed their task count: %w", err)
 	}
-	if blocks|grammar|items|excerpts|stale|staleDocuments|search|tasks != 0 {
-		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d mentions holding an excerpt older than their document's latest version that would be owed again, %d documents holding a mention whose excerpt freshness is behind their latest version, %d items owed a search table row and %d issues owed their task count",
-			blocks, grammar, items, excerpts, stale, staleDocuments, search, tasks)
+	if blocks|grammar|items|excerpts|stale|staleDocuments|search|words|tasks != 0 {
+		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d mentions holding an excerpt older than their document's latest version that would be owed again, %d documents holding a mention whose excerpt freshness is behind their latest version, %d items owed a search table row, %d open changes of the search word counts and %d issues owed their task count",
+			blocks, grammar, items, excerpts, stale, staleDocuments, search, words, tasks)
 	}
 	return nil
 }
