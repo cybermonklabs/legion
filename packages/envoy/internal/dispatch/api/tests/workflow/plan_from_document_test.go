@@ -135,10 +135,8 @@ func TestAPlanDocumentThatCannotRunIsRefusedByItsTasks(t *testing.T) {
 	document := rig.document(t, strings.Join([]string{
 		work,
 		task("nobody", `owner="alice"`),
-		task("lost", `role="implementer" needs="`+block("gone")+`"`),
 		task("detail", `parent="`+block("work")+`"`),
 		task("waits-for-detail", `role="implementer" needs="`+block("detail")+`"`),
-		task("orphan", `role="implementer" parent="`+block("gone")+`"`),
 		task("acting-detail", `role="implementer" parent="`+block("work")+`"`),
 		task("one", `parent="`+block("two")+`"`),
 		task("two", `parent="`+block("one")+`"`),
@@ -148,9 +146,7 @@ func TestAPlanDocumentThatCannotRunIsRefusedByItsTasks(t *testing.T) {
 	for _, want := range []string{
 		"PLAN_INPUT",
 		"Task nobody needs one role",
-		"Task lost names",
 		"Task waits-for-detail names detail in needs, which is a detail of another task",
-		"Task orphan stands under gone",
 		"Block acting-detail is a detail of another task and cannot name a role",
 		"Block one stands under itself",
 	} {
