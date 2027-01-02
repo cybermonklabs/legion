@@ -250,19 +250,23 @@ const ASK: InboxRow = {
   },
 };
 
-function drawnAsk(withinIssue: string | undefined, onMark?: () => void): HTMLElement {
+function drawnAsk(
+  withinIssue: string | undefined,
+  onMark?: () => void,
+  ask: InboxRow = ASK
+): HTMLElement {
   return drawn(
     <InboxAskWrites>
       <ul>
         <AskShortRow
           age="2h"
-          ask={ASK}
+          ask={ask}
           group="threads"
           onMark={onMark}
           onSelect={() => {}}
           ordinal={undefined}
           phone={false}
-          row={{ ask: ASK, kind: "ask" }}
+          row={{ ask, kind: "ask" }}
           section="human"
           selected={false}
           viewer="alice"
@@ -292,6 +296,35 @@ test("an ask's row without the issue, or within another one, keeps the issue, it
     expect(context?.querySelector('[data-inbox-priority="P1"]')).not.toBeNull();
     expect(context?.querySelector('[data-inbox-urgency="high"]')).not.toBeNull();
     expect(context?.querySelector("[data-inbox-approval]")).not.toBeNull();
+    cleanup();
+  }
+});
+
+test("an ask's row says all the words of its approval mark in the Inbox and in an issue, and only the Inbox has them as a tooltip", () => {
+  const words = "Verification · Approved v1 · changed since";
+  const gated: InboxRow = {
+    ...ASK,
+    approval_gate: [
+      {
+        approval: { carries_version: null, latest_version: 1, state: "approved", version: 1 },
+        artifact_id: "artifact-1",
+        step: "spec",
+      },
+      {
+        approval: { carries_version: null, latest_version: 2, state: "stale", version: 1 },
+        artifact_id: "artifact-2",
+        step: "criteria",
+      },
+    ],
+  };
+  for (const [withinIssue, tooltip] of [
+    [undefined, words],
+    ["CORE-1", null],
+    ["CORE-2", null],
+  ] as const) {
+    const mark = drawnAsk(withinIssue, undefined, gated).querySelector("[data-inbox-approval]");
+    expect(mark?.textContent, `the words within ${withinIssue}`).toBe(words);
+    expect(mark?.getAttribute("title"), `the tooltip within ${withinIssue}`).toBe(tooltip);
     cleanup();
   }
 });
