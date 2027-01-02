@@ -136,7 +136,7 @@ func tildesThatOpenAPair(text []byte, previous rune) map[int]bool {
 			end++
 		}
 		after, _ := utf8.DecodeRune(text[end:])
-		opens, closes := flanks(previous, after)
+		opens, closes := editorRules.flanks(previous, after)
 		if closes {
 			for _, opener := range waiting[end-start] {
 				for at := opener; at < opener+end-start; at++ {

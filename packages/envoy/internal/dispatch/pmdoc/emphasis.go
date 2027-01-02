@@ -32,9 +32,24 @@ type delimiterRules uint8
 
 const (
 	editorRules delimiterRules = iota
+	letterMarkRules
 	storedRules
 	flankingRules
 )
+
+func (r delimiterRules) readsAsEditor() bool {
+	return r == editorRules || r == letterMarkRules
+}
+
+func (r delimiterRules) neutral(char rune) bool {
+	return flankingNeutral(char) && (r == editorRules || char != byteOrderMark)
+}
+
+func (r delimiterRules) flanks(before, after rune) (canOpen, canClose bool) {
+	canOpen = !util.IsSpaceRune(after) && (!util.IsPunctRune(after) || r.neutral(before))
+	canClose = !util.IsSpaceRune(before) && (!util.IsPunctRune(before) || r.neutral(after))
+	return canOpen, canClose
+}
 
 type emphasisParser struct {
 	rules delimiterRules
@@ -60,8 +75,8 @@ func (p emphasisParser) Parse(_ ast.Node, block text.Reader, pc parser.Context) 
 	if length < len(line) {
 		after = util.ToRune(line, length)
 	}
-	beforeIsNeutral, afterIsNeutral := flankingNeutral(before), flankingNeutral(after)
-	canOpen, canClose := flanks(before, after)
+	beforeIsNeutral, afterIsNeutral := p.rules.neutral(before), p.rules.neutral(after)
+	canOpen, canClose := p.rules.flanks(before, after)
 	if p.rules != flankingRules {
 		flankingOpen, flankingClose := underscoreRule(char, canOpen, canClose, beforeIsNeutral, afterIsNeutral)
 		canOpen = canOpen || after == '*' || after == '_'
@@ -70,7 +85,7 @@ func (p emphasisParser) Parse(_ ast.Node, block text.Reader, pc parser.Context) 
 			pc.Set(flankingDivergenceKey, true)
 		}
 	}
-	if p.rules == editorRules {
+	if p.rules.readsAsEditor() {
 		canOpen = canOpen || after == '~'
 		canClose = canClose || before == '~'
 	}
@@ -85,12 +100,6 @@ func (p emphasisParser) Parse(_ ast.Node, block text.Reader, pc parser.Context) 
 	block.Advance(node.OriginalLength)
 	delimiters.push(node, p.rules)
 	return node
-}
-
-func flanks(before, after rune) (canOpen, canClose bool) {
-	canOpen = !util.IsSpaceRune(after) && (!util.IsPunctRune(after) || flankingNeutral(before))
-	canClose = !util.IsSpaceRune(before) && (!util.IsPunctRune(before) || flankingNeutral(after))
-	return canOpen, canClose
 }
 
 func underscoreRule(char byte, canOpen, canClose, beforeIsNeutral, afterIsNeutral bool) (bool, bool) {
@@ -116,7 +125,7 @@ func (tildeParser) Trigger() []byte {
 func (p tildeParser) Parse(parent ast.Node, block text.Reader, pc parser.Context) ast.Node {
 	before := block.PrecendingCharacter()
 	line, segment := block.PeekLine()
-	if before == '~' && (p.rules != editorRules || !escapedTilde(parent, block.Source(), segment.Start-1)) {
+	if before == '~' && (!p.rules.readsAsEditor() || !escapedTilde(parent, block.Source(), segment.Start-1)) {
 		return nil
 	}
 	node := parser.ScanDelimiter(line, before, 1, tildeDelimiters{rules: p.rules})
@@ -131,7 +140,7 @@ func (p tildeParser) Parse(parent ast.Node, block text.Reader, pc parser.Context
 	if node.OriginalLength < len(line) {
 		after = util.ToRune(line, node.OriginalLength)
 	}
-	node.CanOpen, node.CanClose = flanks(before, after)
+	node.CanOpen, node.CanClose = p.rules.flanks(before, after)
 	node.Segment = segment.WithStop(segment.Start + node.OriginalLength)
 	block.Advance(node.OriginalLength)
 	delimitersOf(pc).push(node, p.rules)
@@ -153,7 +162,7 @@ func (tildeDelimiters) IsDelimiter(b byte) bool {
 }
 
 func (t tildeDelimiters) CanOpenCloser(opener, closer *parser.Delimiter) bool {
-	return opener.Char == closer.Char && (t.rules != editorRules || opener.Length == closer.Length)
+	return opener.Char == closer.Char && (!t.rules.readsAsEditor() || opener.Length == closer.Length)
 }
 
 func (tildeDelimiters) OnMatch(int) ast.Node {

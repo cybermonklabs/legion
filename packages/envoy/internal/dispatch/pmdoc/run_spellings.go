@@ -27,6 +27,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 	if firstReads == 0 {
 		segments = newRunSegments(nodes, prefix)
 	}
+	var editorAlone *runSpelling
 	readsByBytes := map[[sha256.Size]byte]int{sha256.Sum256(r.b.Bytes()[from:]): firstReads}
 	keepsDeeper := func(spellings []runSpelling) bool {
 		reads := make([]int, len(spellings))
@@ -57,7 +58,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 			}
 			reads[index] = count
 		}
-		for under := readBackReaderCount - 1; under > firstReads; under-- {
+		for under := readBackReaderCount - 1; under > max(firstReads, readBackByEditorAlone); under-- {
 			for index, spelling := range spellings {
 				if reads[index] >= under {
 					r.b.Truncate(from)
@@ -66,16 +67,23 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 				}
 			}
 		}
+		if index := slices.Index(reads, readBackByEditorAlone); index >= 0 && editorAlone == nil {
+			editorAlone = &spellings[index]
+		}
 		return false
 	}
 	spellings := runSpellings(needs)
-	if keepsDeeper(spellings) || firstReads == 0 && (keepsDeeper(lastResorts(needs, spellings)) || keepsDeeper(finalResorts(needs, nestsMarks(nodes)))) {
+	if keepsDeeper(spellings) || firstReads <= readBackByEditorAlone && (keepsDeeper(lastResorts(needs, spellings)) || keepsDeeper(finalResorts(needs, nestsMarks(nodes)))) {
 		return
 	}
 	if firstReads == 0 && segments != nil && r.spellBySegment(segments, from, context, labels, signature, readsByBytes) {
 		return
 	}
 	r.b.Truncate(from)
+	if firstReads == 0 && editorAlone != nil {
+		r.writeInlineRun(nodes, prefix, context, *editorAlone)
+		return
+	}
 	if firstReads == 0 && (needs.colons || needs.dots) && (needs.held == delimitersTildes || escapesNearAddress(written)) {
 		r.writeBesideAddresses(nodes, prefix, context)
 		return
@@ -122,7 +130,10 @@ func splitsCodeFence(nodes []*Node) bool {
 	return false
 }
 
-const readBackReaderCount = 3
+const (
+	readBackByEditorAlone = 1
+	readBackReaderCount   = 4
+)
 
 type runSpelling struct {
 	escapes                               delimiterEscapes
@@ -538,14 +549,19 @@ func readsBackUnder(written []byte, prefix string, labels, signature []string) i
 	if !reads {
 		return 0
 	}
+	if strings.ContainsRune(source, byteOrderMark) {
+		if reads, diverged = readsBack(letterMarkMarkdown); !reads {
+			return readBackByEditorAlone
+		}
+	}
 	if strings.Contains(source, "~") {
 		if reads, diverged = readsBack(storedMarkdown); !reads {
-			return 1
+			return 2
 		}
 	}
 	if diverged {
 		if reads, _ = readsBack(flankingMarkdown); !reads {
-			return 2
+			return 3
 		}
 	}
 	return readBackReaderCount
@@ -569,10 +585,10 @@ func letterBesideDelimiter(nodes []*Node) bool {
 		if node.Type != "text" {
 			continue
 		}
-		if index > 0 && closesOrOpensDelimiterBeside(nodes[index-1], node) && codedOutsideMark(firstRune(node.Text)) {
+		if index > 0 && closesOrOpensDelimiterBeside(nodes[index-1], node) && !letterMarkRules.neutral(firstRune(node.Text)) {
 			return true
 		}
-		if index+1 < len(nodes) && closesOrOpensDelimiterBeside(nodes[index+1], node) && codedOutsideMark(lastRune(node.Text)) &&
+		if index+1 < len(nodes) && closesOrOpensDelimiterBeside(nodes[index+1], node) && !letterMarkRules.neutral(lastRune(node.Text)) &&
 			(flankingNeutral(firstRune(nodes[index+1].Text)) || HasMark(nodes[index+1], "link") || HasMark(nodes[index+1], "inlineCode")) {
 			return true
 		}
@@ -607,10 +623,6 @@ func flankingNeutral(char rune) bool {
 }
 
 const byteOrderMark = '\ufeff'
-
-func codedOutsideMark(char rune) bool {
-	return char == byteOrderMark || !flankingNeutral(char)
-}
 
 func firstRune(text string) rune {
 	char, _ := utf8.DecodeRuneInString(text)
