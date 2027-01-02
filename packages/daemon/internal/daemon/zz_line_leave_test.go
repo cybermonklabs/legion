@@ -76,6 +76,7 @@ func TestLineLeave(t *testing.T) {
 		{name: "retroopen", stands: "retroopen", plan: owner},
 		{name: "reopened", stands: "reopened", plan: owner},
 		{name: "retrolive", stands: "retrolive", plan: owner},
+		{name: "retromerged", stands: "retromerged", plan: owner},
 		{name: "retroqueued", stands: "retroqueued", plan: owner},
 		{name: "retrostopped", stands: "retrostopped", plan: owner},
 		{name: "retronosource", stands: "retronosource", forget: "implementer", plan: owner},
@@ -383,7 +384,7 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 			}
 		}
 		switch stands {
-		case "retroopen", "retrostopped", "retronosource":
+		case "retroopen", "retrostopped", "retronosource", "retromerged":
 			idle(claim.RoleImplementer)
 		case "retrolive":
 			r.worker(claim.RoleImplementer).take()
@@ -406,6 +407,11 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 		}
 		if stands == "retrolive" {
 			last = r.worker(claim.RoleImplementer)
+		}
+		if stands == "retromerged" {
+			mergeAs(r, heads[len(heads)-1], lineMergeCommit)
+			time.Sleep(5 * time.Second)
+			fmt.Printf("OLD %s after its merge the issue stands in %s\n", name, r.d.state().Issues[r.key].Phase)
 		}
 		if stands == "retrostopped" {
 			stopTask(t, r, r.worker(claim.RoleArchitect), "a")
