@@ -335,6 +335,29 @@ func TestHeldProjectsDoNotHoldUpTheOrderOfAnother(t *testing.T) {
 	}
 }
 
+func TestTwelveHeldProjectsTakeTurns(t *testing.T) {
+	t.Parallel()
+	rig := newOrderRig(t)
+	var owners []store.Owner
+	for n := range 12 {
+		project := "HELD" + string(rune('A'+n))
+		rig.save(t, rig.todo(t, project, "m")[0], "in_progress")
+		owners = append(owners, store.ProjectOwner(project))
+	}
+	storetest.HoldInTurn(t, rig.database, owners[:11]...)
+	release := storetest.HoldInTurn(t, rig.database, owners[11])
+	rig.save(t, rig.todo(t, "FREE", "m")[0], "in_progress")
+	started := time.Now()
+	wake := runPublisher(t, rig.publisher)
+	wake <- struct{}{}
+	rig.arrives(t, "FREE")
+	t.Logf("FREE came after %s", time.Since(started))
+	release()
+	released := time.Now()
+	rig.arrives(t, "HELDL")
+	t.Logf("HELDL came %s after it was free", time.Since(released))
+}
+
 func runPublisher(t *testing.T, publisher *api.ServerForTest) chan<- struct{} {
 	t.Helper()
 	wake := make(chan struct{}, 1)
