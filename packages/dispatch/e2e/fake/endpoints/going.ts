@@ -43,7 +43,7 @@ import type { Issue, World } from "../world";
 type ShortGoingEvent = GoingTextEvent | GoingItemEvent | GoingEndEvent;
 type Level = GoingRunWithPlan["level"];
 type Mode = GoingRunWithPlan["mode"];
-type RunLine = "ask" | "do";
+type RunLine = "ask" | "do" | "file";
 
 const STEP_MS = 250;
 const KEPT_MS = 7 * 24 * 3_600_000;
@@ -53,6 +53,8 @@ const ISSUE_KEY = /\b[A-Za-z][A-Za-z0-9]{1,9}-[1-9][0-9]*\b/gu;
 const ASKS = /\?\s*$|^(what|which|who|why|how|when|where|is|are|does|do|can|did)\b/iu;
 const CHANGES =
   /^(raise|lower|set|move|close|assign|mark|rename|label|add|make|change|give|put|reopen)\b/iu;
+const FILES = /^file\b/iu;
+const DUPLICATE = /\bduplicate of ([A-Za-z][A-Za-z0-9]{1,9}-[1-9][0-9]*)\b/iu;
 
 interface CallData {
   readonly call: number;
@@ -73,7 +75,7 @@ type Written =
   | { readonly name: "row"; readonly data: { readonly row: number } }
   | {
       readonly name: "end";
-      readonly data: { readonly reason: string; readonly state: "done" | "stopped" };
+      readonly data: { readonly reason: string; readonly state: "done" | "stopped" | "failed" };
     };
 
 type Frame = Written & { readonly sequence: number; readonly at: number };
@@ -173,6 +175,7 @@ function namedBy(world: World, words: string, context: GoingRunContext | null): 
 
 function lineOf(words: string): GoingLine["line"] {
   const said = words.trim();
+  if (FILES.test(said)) return "file";
   if (CHANGES.test(said)) return "do";
   return ASKS.test(said) ? "ask" : "search";
 }
@@ -285,6 +288,69 @@ function doFrames(issues: readonly Issue[], priority: number, start: number): Fr
   ]);
 }
 
+function fileRow(world: World, words: string, context: GoingRunContext | null): GoingPlanRow {
+  const project = context?.project || (issuesOf(world)[0]?.project ?? "CORE");
+  const title = words.trim().replace(FILES, "").trim();
+  const duplicate = DUPLICATE.exec(words)?.[1]?.toUpperCase();
+  const row: Omit<GoingPlanRow, "state" | "undoable"> = {
+    after: { title },
+    arguments: {},
+    before: {},
+    class: "create_plain",
+    fields: ["title"],
+    item: project,
+    needs: [],
+    row: 0,
+    says: `File “${title}” as a new issue in ${project}`,
+    tool: "dispatch_create_issue",
+  };
+  if (duplicate !== undefined) {
+    return {
+      ...row,
+      reason: `possible duplicate of ${duplicate}`,
+      state: "failed",
+      undoable: false,
+    };
+  }
+  const taken = issuesOf(world)
+    .filter((issue) => issue.project === project)
+    .map(({ key }) => Number(key.slice(key.lastIndexOf("-") + 1)));
+  return {
+    ...row,
+    created: `${project}-${Math.max(0, ...taken) + 1}`,
+    state: "approved",
+    undoable: true,
+  };
+}
+
+function fileFrames(row: GoingPlanRow, start: number): Frame[] {
+  const made = row.state !== "failed";
+  const landing: Written[] = made ? [{ data: { row: row.row }, name: "row" }] : [];
+  return framesOf(start, [
+    { data: { call: 1, label: `Filing in ${row.item}`, state: "running", step: 1 }, name: "call" },
+    { data: { call: 1, label: `Filed in ${row.item}`, state: "done", step: 1 }, name: "call" },
+    { data: { plan: 1 }, name: "plan" },
+    ...landing,
+    {
+      data: { reason: made ? "" : (row.reason ?? ""), state: made ? "done" : "failed" },
+      name: "end",
+    },
+  ]);
+}
+
+function filePlan(row: GoingPlanRow, run: string, mode: Mode): GoingPlan {
+  return {
+    mode,
+    plan: 1,
+    rows: [row],
+    run,
+    state: row.state === "failed" ? "done" : "approved",
+    summary: row.says ?? "",
+    titles: {},
+    version: "v1",
+  };
+}
+
 function stringsIn(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((one) => typeof one === "string") : [];
 }
@@ -329,33 +395,45 @@ function startRun(world: World, going: Going, start: RunStart): HeldRun {
   const id = randomUUID();
   const issues = namedBy(world, start.words, start.context);
   const priority = priorityIn(start.words);
+  const filed = start.line === "file" ? fileRow(world, start.words, start.context) : undefined;
   const run: HeldRun = {
     context: start.context,
     continues: start.continues?.id ?? null,
     conversation: start.continues?.conversation ?? randomUUID(),
     created: start.created,
     frames:
-      start.line === "ask"
-        ? askFrames(world, start.words, start.created)
-        : doFrames(issues, priority, start.created),
+      filed !== undefined
+        ? fileFrames(filed, start.created)
+        : start.line === "ask"
+          ? askFrames(world, start.words, start.created)
+          : doFrames(issues, priority, start.created),
     id,
-    issues: start.line === "ask" ? [] : issues.map(({ key }) => key),
+    issues:
+      filed !== undefined
+        ? filed.created === undefined
+          ? []
+          : [filed.created]
+        : start.line === "ask"
+          ? []
+          : issues.map(({ key }) => key),
     level: start.level,
     line: start.line,
     mode: start.mode,
     plan:
-      start.line === "ask"
-        ? undefined
-        : {
-            mode: start.mode,
-            plan: 1,
-            rows: planRows(issues, priority),
-            run: id,
-            state: "waiting",
-            summary: `Set ${issues.length === 1 ? "one issue" : `${issues.length} issues`} to P${priority}.`,
-            titles: Object.fromEntries(issues.map(({ key, title }) => [key, title])),
-            version: "v1",
-          },
+      filed !== undefined
+        ? filePlan(filed, id, start.mode)
+        : start.line === "ask"
+          ? undefined
+          : {
+              mode: start.mode,
+              plan: 1,
+              rows: planRows(issues, priority),
+              run: id,
+              state: "waiting",
+              summary: `Set ${issues.length === 1 ? "one issue" : `${issues.length} issues`} to P${priority}.`,
+              titles: Object.fromEntries(issues.map(({ key, title }) => [key, title])),
+              version: "v1",
+            },
     reversals: undefined,
     stopReason: null,
     words: start.words,
@@ -725,7 +803,12 @@ export function goingEndpoints(history: readonly PastQuestion[] = []): Endpoint[
           continues: going.runs.get(textIn(body, "continues") ?? ""),
           created: Date.now(),
           level: level === "fast" || level === "deep" ? level : "standard",
-          line: said === "do" || (said === undefined && lineOf(words) === "do") ? "do" : "ask",
+          line:
+            said === "file"
+              ? "file"
+              : said === "do" || (said === undefined && lineOf(words) === "do")
+                ? "do"
+                : "ask",
           mode: mode === "auto_review" ? mode : going.mode,
           words,
         });
