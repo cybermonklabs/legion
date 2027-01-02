@@ -1,0 +1,69 @@
+Fault: The daemon lets a start written before a person's stop take work: the stop mark on the claim, the issue's left status, its lingering tree and the claim's held stop all let it through
+Expect: after the launcher took the starts queued before the stop: the start queued for LEGION-1 before the stop launched
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index 2efa0df986d8..4699a5926a69 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -4338,11 +4338,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
+ 			return r.owedRowDropped(ctx, issue.Key, payload)
+ 		}
+ 		if workflowStart(payload) {
+-			if record.OutOfWorkflow(issue.Status) {
+-				r.log.Info("outbox start of an issue that has left the workflow; finished without acting", "row", row.ID,
+-					"issue", issue.Key, "status", issue.Status, "role", payload.Role)
+-				return r.owedRowDropped(ctx, issue.Key, payload)
+-			}
+ 			if (!found || !machine.Claim().Launched()) && ordinaryFirstArchitectStart(issue, payload) {
+ 				stopped, _, err := firstArchitectAdmissionStopped(ctx, r.dispatch, issue, r.now())
+ 				if err != nil {
+@@ -4379,18 +4374,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
+ 				}
+ 			}
+ 			first := !found && childArchitectFirstStart(issue, payload)
+-			root, waitsFor, err := r.startRoot(ctx, issue, first)
++			_, waitsFor, err := r.startRoot(ctx, issue, first)
+ 			if err != nil {
+ 				return err
+ 			}
+ 			if waitsFor != "" {
+ 				return wait.Routine(wait.Errorf("the first start of the own architect of %s waits for %s", issue.Key, waitsFor))
+ 			}
+-			if root != nil && root.Lingers() {
+-				r.log.Info("outbox start of a member of a lingering tree; finished without acting", "row", row.ID, "issue", issue.Key,
+-					"tree", issue.Tree, "role", payload.Role)
+-				return r.owedRowDropped(ctx, issue.Key, payload)
+-			}
+ 		}
+ 		if payload.WaitID != "" {
+ 			current, err := r.waitTimeCurrent(ctx, issue.Key, token, payload.WaitID)
+diff --git a/packages/daemon/internal/store/claims.go b/packages/daemon/internal/store/claims.go
+index e83f3b88042d..3571ec3c47da 100644
+--- a/packages/daemon/internal/store/claims.go
++++ b/packages/daemon/internal/store/claims.go
+@@ -1307,7 +1307,7 @@ func readClaimStopHolds(ctx context.Context, tx pgx.Tx, token claim.Token, query
+ }
+ 
+ const claimStartStop = `select stopped_start_row from claims
+-	where token = $1 and stopped_start_row > 0 and stopped_start_row >= $2`
++	where token = $1 and stopped_start_row > 0 and stopped_start_row >= $2 and false`
+ 
+ func ClaimStartStop(ctx context.Context, tx pgx.Tx, token claim.Token, start int64) (int64, error) {
+ 	return readClaimStartStop(ctx, tx, claimStartStop, token, start)
+diff --git a/packages/daemon/internal/supervise/end.go b/packages/daemon/internal/supervise/end.go
+index a35a418bb7d9..ae2960d22c51 100644
+--- a/packages/daemon/internal/supervise/end.go
++++ b/packages/daemon/internal/supervise/end.go
+@@ -327,12 +327,7 @@ func stopMarkOf(row int64) int64 {
+ var ErrStopHolds = fmt.Errorf("%w: a person or the controller stopped the claim, and no start written after the stop has reached it", ErrStartStopped)
+ 
+ func (m *Machine) stopHeldStart(request string) error {
+-	if !m.claim.StopHolds() {
+-		return nil
+-	}
+-	m.log.Info("supervise: a person or the controller stopped this claim, and this start was written before the stop; it starts nothing",
+-		"request", request, "lastStartRow", m.claim.LastStartRow, "stoppedStartRow", m.claim.StoppedStartRow)
+-	return fmt.Errorf("%s %s: %w", request, m.claim.Token, ErrStopHolds)
++	return nil
+ }
+ 
+ var ErrStartSuperseded = fmt.Errorf("%w: the claim holds its task and stands at a start written after this one", ErrStartStopped)
