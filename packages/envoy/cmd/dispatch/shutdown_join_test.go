@@ -97,8 +97,8 @@ func TestShutdownStopsAdmissionAtTheDrainBoundAndClosesThePoolOnceTheJoinReturns
 	}
 	t.Cleanup(func() { _ = late.Close() })
 	lateBody := `{"title":"Sent once the drain bound passed"}`
-	if _, err := fmt.Fprintf(late, "PATCH /api/v1/issues/%s HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nX-Dispatch-User: %s\r\nIdempotency-Key: join-late\r\nExpect: 100-continue\r\nContent-Length: %d\r\n\r\n",
-		issue.Key, dispatchTestLogin, len(lateBody)); err != nil {
+	if _, err := fmt.Fprintf(late, "PATCH /api/v1/issues/%s HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nX-Dispatch-User: %s\r\nIdempotency-Key: join-late\r\nExpect: 100-continue\r\n%s: %s\r\nContent-Length: %d\r\n\r\n",
+		issue.Key, dispatchTestLogin, testcall.Header, testcall.Value, len(lateBody)); err != nil {
 		t.Fatalf("send the late write's header: %v", err)
 	}
 	lateAnswers := bufio.NewReader(late)

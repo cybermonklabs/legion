@@ -16,11 +16,9 @@ import {
 import { AskApprovalDocumentSchema } from "./dispatch-api-documents";
 import { IssueRoleHolderRecordSchema } from "./dispatch-api-issues";
 import { ReplyBlockSchema } from "./dispatch-api-refs";
-import { AgentInterruptNoAnswerResponseSchema } from "./dispatch-api-sessions";
 
 const OWNED_SCHEMAS = {
   ActorOrigin: ActorOriginSchema,
-  AgentInterruptNoAnswerResponse: AgentInterruptNoAnswerResponseSchema,
   Anchor: AnchorSchema,
   AskAnchorArtifact: AskAnchorArtifactSchema,
   AskApprovalDocument: AskApprovalDocumentSchema,

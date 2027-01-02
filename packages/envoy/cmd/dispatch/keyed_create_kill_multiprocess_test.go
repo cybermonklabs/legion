@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptrace"
 	"reflect"
@@ -248,7 +249,7 @@ func (run *createKillRun) park(t *testing.T, header http.Header) *createProofCal
 	if err != nil {
 		t.Fatalf("build the traced create request: %v", err)
 	}
-	request.Header = header.Clone()
+	maps.Copy(request.Header, header)
 	request.Header.Set("Content-Type", "application/json")
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DisableKeepAlives = true

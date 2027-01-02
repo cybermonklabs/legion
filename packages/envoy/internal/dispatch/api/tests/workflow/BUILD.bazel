@@ -76,6 +76,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
+        "//packages/envoy/internal/dispatch/testcall",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/metrics",

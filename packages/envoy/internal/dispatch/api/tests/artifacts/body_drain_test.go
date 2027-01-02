@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -273,7 +274,7 @@ func TestAnEarlyAnswerToAnUploadReachesAClientThatSendsItsWholeBodyFirst(t *test
 			if err != nil {
 				t.Fatal(err)
 			}
-			request.Header = header.Clone()
+			maps.Copy(request.Header, header)
 			response, err := served.Client().Do(request)
 			if err != nil {
 				t.Fatalf("post the upload: %v", err)

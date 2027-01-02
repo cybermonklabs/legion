@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -709,7 +710,7 @@ func (p *memoryServer) trySendWithin(ctx context.Context, method, path, contentT
 	if err != nil {
 		return response{}, fmt.Errorf("build %s %s: %w", method, path, err)
 	}
-	request.Header = header
+	maps.Copy(request.Header, header)
 	if contentType != "" {
 		request.Header.Set("Content-Type", contentType)
 	}

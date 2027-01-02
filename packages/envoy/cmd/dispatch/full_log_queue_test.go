@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -97,7 +98,7 @@ func TestAFullLogQueueHoldsNoRequest(t *testing.T) {
 		if err != nil {
 			return 0, err
 		}
-		request.Header = asUser(dispatchTestLogin)
+		maps.Copy(request.Header, asUser(dispatchTestLogin))
 		request.Header.Set("Content-Type", "application/json")
 		response, err := server.Client().Do(request)
 		if err != nil {

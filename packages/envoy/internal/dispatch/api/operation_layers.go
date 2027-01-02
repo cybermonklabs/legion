@@ -46,9 +46,12 @@ func (s *server) withKeyedHooks(route core.ApiRoute) core.ApiRoute {
 }
 
 // OperationNeeds is the hooks that the layers of an operation read, by its policy. facts are as the
-// operation's module declares them, and every operation is served at /api/v2.
+// operation's module declares them.
 func OperationNeeds(facts routing.OperationFacts) routing.HookNeeds {
-	route, _ := humaserve.RouteAt(facts, core.ApiV2)
+	route, served := humaserve.RouteAt(facts, core.ApiV2)
+	if !served {
+		route, _ = humaserve.RouteAt(facts, core.ApiV1)
+	}
 	return humaserve.NeedsOf(route, usecases.HoldsHiddenDocuments(route))
 }
 

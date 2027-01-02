@@ -144,7 +144,7 @@ func askDuringRepairBoot(t *testing.T, process *dispatchProcess) *repairBootAske
 		if err != nil {
 			t.Fatalf("build GET %s: %v", path, err)
 		}
-		request.Header = asUser(dispatchTestLogin)
+		maps.Copy(request.Header, asUser(dispatchTestLogin))
 		asker.running.Go(func() {
 			for ctx.Err() == nil {
 				asker.ask(ctx, request, path)

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -374,8 +375,8 @@ func sendBinaryHalfCloseRequest(t *testing.T, process *dispatchProcess, method, 
 		}
 	}
 	request := bufio.NewWriter(conn)
-	fmt.Fprintf(request, "%s %s HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nUser-Agent: %s\r\n",
-		method, path, host, len(body), userAgent)
+	fmt.Fprintf(request, "%s %s HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nUser-Agent: %s\r\n%s: %s\r\n",
+		method, path, host, len(body), userAgent, testcall.Header, testcall.Value)
 	if err := headers.Write(request); err != nil {
 		t.Fatalf("write headers for %s %s: %v", method, path, err)
 	}

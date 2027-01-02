@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -501,11 +502,11 @@ func TestAnAnswerThatMeetsABaseProcessReachesReleaseOne(t *testing.T) {
 	answer := releaseOneSessionAnswer(s, "S answers through the balancer.", 1)
 	var answers []httpAnswer
 	for try := range 4 {
-		request, err := http.NewRequest(http.MethodPost, "http://"+balancer.addr+"/api/v1/comments/"+post+"/direct-replies", strings.NewReader(jsonBody(t, answer)))
+		request, err := testcall.NewRequest(http.MethodPost, "http://"+balancer.addr+"/api/v1/comments/"+post+"/direct-replies", strings.NewReader(jsonBody(t, answer)))
 		if err != nil {
 			t.Fatal(err)
 		}
-		request.Header = agentBearer()
+		maps.Copy(request.Header, agentBearer())
 		request.Header.Set("Content-Type", "application/json")
 		response, err := client.Do(request)
 		if err != nil {
