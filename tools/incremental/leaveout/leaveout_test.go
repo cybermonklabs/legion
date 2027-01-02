@@ -187,7 +187,6 @@ func TestWithNoKnownTargetTheReportSaysSo(t *testing.T) {
 	}
 }
 
-// parts decides as decide does, with runs in part allowed.
 func parts(list []string, targets map[string]target, recorded records) *decision {
 	return decideIn(list, targets, recorded, true)
 }

@@ -22,7 +22,7 @@ import (
 )
 
 // target is what a test target runs. Built stands for how Bazel builds and starts it, without the code that the records of its tests cover.
-// Unknown says why nobody can tell what it runs. Whole says why wrapper.sh would run all its tests even where records hold for some.
+// Unknown says why nobody can tell what it runs.
 type target struct {
 	Tests   []string `json:"tests"`
 	Built   string   `json:"built"`
@@ -90,8 +90,7 @@ type verdict struct {
 	label string
 	tests []string
 	// why is empty for a target that is left out.
-	why string
-	// held are the tests that a target which runs in part leaves out.
+	why  string
 	held []string
 }
 
@@ -103,8 +102,6 @@ type decision struct {
 	recorded records
 }
 
-// lists gives the tests that each target which runs in part leaves out, a line for each: the label, the name of the test in its program, and why,
-// with a tab between them.
 func (d *decision) lists() string {
 	var b strings.Builder
 	for _, v := range d.part {
@@ -130,7 +127,6 @@ func decide(list []string, targets map[string]target, recorded records) *decisio
 	return decideIn(list, targets, recorded, false)
 }
 
-// decideIn decides as decide does. With parts, a target that only some of its tests keep in the list runs in part: it leaves out the others.
 func decideIn(list []string, targets map[string]target, recorded records, parts bool) *decision {
 	d := &decision{recorded: recorded}
 	for _, line := range list {
@@ -172,8 +168,6 @@ func manyTargets(line string) bool {
 	return strings.HasPrefix(line, "-") || strings.Contains(line, "...") || strings.Contains(line, "*") || name == "all" || name == "all-targets"
 }
 
-// whyItRuns says why a target cannot be left out, or nothing. Where only some of its tests keep it in, held are those of the others that can be
-// left out: a test whose program has no other test of its name, since a run can leave out tests only by their names.
 func whyItRuns(label string, of target, recorded records) (why string, held []string) {
 	was, known := recorded.Built[label]
 	switch {
@@ -211,7 +205,7 @@ func whyItRuns(label string, of target, recorded records) (why string, held []st
 	return fmt.Sprintf("no record holds of %s and of %d more of its %d tests", missing[0], len(missing)-1, len(of.Tests)), held
 }
 
-// report says for a person what was left out and by which record, what such a record cannot show, and why each other target or test runs.
+// report says for a person what was left out and by which record, what such a record cannot show, and why each other target runs.
 func (d *decision) report() string {
 	var b strings.Builder
 	say := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
@@ -239,7 +233,6 @@ func (d *decision) report() string {
 		say("The file of how Bazel built and started each target that it saw pass cannot be read, so it counts as empty: %s", d.recorded.Unread)
 	}
 	gaps, unknown := map[string]bool{}, map[string]bool{}
-	// gap says what the record of a left-out test cannot show, after its name.
 	gap := func(test string) string {
 		h := d.recorded.Tests[test]
 		switch {
@@ -295,7 +288,6 @@ type files struct {
 }
 
 func run(f files) error {
-	// Until all was read and decided, no target runs in part.
 	if f.parts != "" {
 		if err := replace(f.parts, ""); err != nil {
 			return err

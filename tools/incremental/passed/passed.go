@@ -114,7 +114,6 @@ func later(a, b seen) seen {
 }
 
 // note gives the new file: each target that this run tested has what the run saw, a way only where it passed, and every other one keeps what it had.
-// So does a target that passed in part: its pass shows nothing of the tests that it left out.
 func note(was map[string]seen, ended map[string]string, targets map[string]target, inPart map[string]bool, began int64) map[string]seen {
 	now := maps.Clone(was)
 	if now == nil {
@@ -165,7 +164,6 @@ func run(eventsFile string, targetsFiles []string, builtFile string) error {
 	return runIn(eventsFile, targetsFiles, builtFile, "")
 }
 
-// runIn notes a run in which the targets that the file lists (what leaveout wrote with -parts) ran in part.
 func runIn(eventsFile string, targetsFiles []string, builtFile, listsFile string) error {
 	events, err := os.Open(eventsFile)
 	if err != nil {

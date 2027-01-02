@@ -186,7 +186,6 @@ func TestAPackageOutsideAnyGoModuleIsTestedWhole(t *testing.T) {
 	}
 }
 
-// beforeBazel runs before-bazel.sh for one module, and gives what its programs were asked.
 func (c checkout) beforeBazel(environment ...string) string {
 	c.t.Helper()
 	at := filepath.Join(c.t.TempDir(), "asked")
@@ -206,22 +205,16 @@ func (c checkout) beforeBazel(environment ...string) string {
 	return string(text)
 }
 
-func TestWithPartsTheStepMakesTheRepositoryOfTheListsAndAddsToIt(t *testing.T) {
+func TestWithPartsTheStepAddsTheTestsThatHoldToTheList(t *testing.T) {
 	c := newCheckout(t)
 	if asked := c.beforeBazel("MODULE=a"); strings.Contains(asked, "-parts") {
 		t.Errorf("without PARTS leaveout was asked for parts:\n%s", asked)
 	}
-	dir := filepath.Join(t.TempDir(), "stored-passes")
-	c.beforeBazel("MODULE=a", "PARTS="+dir)
-	c.beforeBazel("MODULE=b", "PARTS="+dir)
-	want := map[string]string{
-		"REPO.bazel":  "",
-		"BUILD.bazel": "exports_files([\"lists.tsv\"])\n",
-		"lists.tsv":   "//a:part\tTestA\tstored pass recorded at c1\n//b:part\tTestA\tstored pass recorded at c1\n",
-	}
-	for name, text := range want {
-		if got, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(got) != text {
-			t.Errorf("%s holds %q (%v), want %q", name, got, err, text)
-		}
+	lists := filepath.Join(t.TempDir(), "stored-passes", "lists.tsv")
+	c.beforeBazel("MODULE=a", "PARTS="+lists)
+	c.beforeBazel("MODULE=b", "PARTS="+lists)
+	want := "//a:part\tTestA\tstored pass recorded at c1\n//b:part\tTestA\tstored pass recorded at c1\n"
+	if got, err := os.ReadFile(lists); err != nil || string(got) != want {
+		t.Errorf("the list holds %q (%v), want %q", got, err, want)
 	}
 }

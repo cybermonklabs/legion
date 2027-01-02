@@ -176,12 +176,6 @@ elif [ -n "$shards" ]; then
   echo "wrapper.sh: shard $shard of $shards: $(wc -l < "$GO_TEST_SHARD_TESTS") of the $(wc -l < "$GO_TEST_DECLARED_TESTS") tests $inner declares" >&2
 fi
 
-# Stored passes: <package>/<name>_stored_passes.tsv in the runfiles names the tests that a stored pass
-# still holds for (bazel/go/stored_passes.bzl), one a line, with why after a tab. They are left out by
-# one -test.skip '^(...)$', merged with the target's own, and each is said with why in the log and in
-# left-out-tests.tsv of the undeclared outputs. Only their names are checked here: each must be a test
-# that the inner declares, or no test runs. Where the target chooses its tests in another way, it runs
-# whole. Where nothing is left but left-out tests, the inner does not start.
 stored_target=${LEGION_CASE_CAP_TARGET:-} stored_file='' stored_whole=''
 case $stored_target in
   //*:*)

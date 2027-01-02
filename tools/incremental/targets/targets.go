@@ -92,11 +92,8 @@ func targetOf(a *steps.Answer, environment string, settings []string, tests map[
 	return t
 }
 
-// names is the form of -test.skip that wrapper.sh can add names to.
 var names = regexp.MustCompile(`^\^\([A-Za-z0-9_]+(\|[A-Za-z0-9_]+)*\)\$$`)
 
-// whole says why wrapper.sh runs every test of a target in spite of stored passes, as it says it in its log, or nothing where it can leave out
-// tests. It leaves none out where something else chooses or reads the tests that run.
 func whole(starts []string) string {
 	skips, skip := 0, ""
 	for i := 0; i < len(starts); i++ {
