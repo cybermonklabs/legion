@@ -489,14 +489,12 @@ func searchAsOfDocumentsThen(cut, columns, issue, issueOfChanged, filters string
   union all
 ` + columns + `
     from q cross join document_search d
-    join public.artifacts changed on changed.id = d.artifact_id
-    join projects p on p.key = changed.project_key
+    join artifacts a on a.id = d.artifact_id
     cross join lateral (select n.number, n.created_at, ` + versions.SearchOf("n") + ` as search from artifact_versions n
-                         where n.artifact_id = changed.id and ` + versions.IsDocument("n") + `
-                         order by n.number desc limit 1) v
-    cross join lateral (select x.* from artifacts x where x.id = changed.id and v.search @@ q.tsq offset 0) a` + issueOfChanged + `
-   where changed.kind = 'doc' and ` + asof.DocumentMayStand("changed", cut) + `
-     and not exists (select 1 from artifact_deletions ad where ad.artifact_id = changed.id and ad.deleted_at is not null)
+                         where n.artifact_id = a.id and ` + versions.IsDocument("n") + `
+                         order by n.number desc limit 1) v` + issueOfChanged + `
+    join projects p on p.key = a.project_key
+   where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
      and d.created_at > ` + cut + ` and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") + filters + `
   union all
 ` + columns + `
