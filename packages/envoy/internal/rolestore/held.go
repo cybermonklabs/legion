@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"time"
 
 	"golang.org/x/sync/errgroup"
 
@@ -15,7 +16,12 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-const readsAtOnce = 16
+const (
+	readsAtOnce = 16
+	// readWholeEvery is how long the copy can name a former holder. All waits leaderTry/2 for a whole read and then
+	// is an error, so a read of all leases has to end well within that.
+	readWholeEvery = time.Minute
+)
 
 var errBehind = errors.New("the copy of the leases is not whole now")
 
@@ -33,11 +39,11 @@ type lease struct {
 	revision uint64
 }
 
-func follow(ctx context.Context, leases *Bucket, seen *Seen, logger *slog.Logger) (*heldLeases, error) {
+func follow(ctx context.Context, leases *Bucket, seen *Seen, logger *slog.Logger, options ...kvwatch.Option) (*heldLeases, error) {
 	h := &heldLeases{bucket: leases, seen: seen, leases: kvwatch.NewCopy(kvwatch.Rows[lease]{
 		Decode: func(entry kvwatch.Entry) (lease, bool, error) { return lease{entry.Value, entry.Revision}, true, nil },
 	})}
-	h.watcher = kvwatch.New("role leases", leases.kv, h, kvwatch.WithLogger(logger))
+	h.watcher = kvwatch.New("role leases", leases.kv, h, append([]kvwatch.Option{kvwatch.WithLogger(logger), kvwatch.WithScheduledRead(readWholeEvery)}, options...)...)
 	return h, h.watcher.Rewatch(ctx, leases.conn)
 }
 
@@ -51,11 +57,13 @@ func (h *heldLeases) end() {
 // call. The watch hears of no deletion, so a key that the leader does not list counts as gone. A watch that
 // ended, or that follows nothing, on a connection that still works is started again, and the next call has its
 // copy. A server that cannot open a block sends the watch nothing of the leases in it, so a lease that the leader
-// lists and the watch did not bring is read by itself, also where the copy still has an older one. The watch does
-// not say who wrote a value or a removal, so each new one is read once by itself, which also repairs it, and so is a
-// lease that this process has seen and that is not listed. A role whose lease is spoiled, or older than the one that
-// was seen, or that the leader lists and cannot read, has a value that nobody can decode, so that it does not hide
-// the others. After any other error the next call reads only what this one could not.
+// lists and the watch did not bring is read by itself, also where the copy still has an older one. Only a whole read
+// tells of such an older one: a watch that was down goes on after the gap and is silent about it, so the role can
+// have its former holder here until the next whole read. The watch does not say who wrote a value or a removal, so
+// each new one is read once by itself, which also repairs it, and so is a lease that this process has seen and that
+// is not listed. A role whose lease is spoiled, or older than the one that was seen, or that the leader lists and
+// cannot read, has a value that nobody can decode, so that it does not hide the others. After any other error the
+// next call reads only what this one could not.
 func (h *heldLeases) All(ctx context.Context) (map[string][]byte, error) {
 	if h.watcher.Err() != nil || h.watcher.NeedsRead() {
 		if err := h.watcher.Rewatch(ctx, h.bucket.conn); err != nil {
