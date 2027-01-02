@@ -26,7 +26,6 @@ import (
 	pgparser "github.com/wasilibs/go-pgquery/parser"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/statements/kindstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -375,6 +374,11 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"events_person_words_with_declines",
 		"events_post_text_changes",
 		"comment_deliveries_session",
+		"comment_deliveries_send_due",
+		"comment_deliveries_send_event",
+		"comment_deliveries_send_key",
+		"comment_deliveries_send_target",
+		"comment_deliveries_queued_no_session",
 		"message_deliveries_session_taken",
 		"delivery_intents_attempt",
 		"delivery_intents_dedupe_id",

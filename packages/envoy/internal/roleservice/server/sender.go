@@ -55,6 +55,11 @@ func (o Own) Send(ctx context.Context, caller Caller, request native.RoleSendReq
 	case err != nil:
 		return native.RoleSendAnswer{}, err
 	}
+	if !engine.Stands() && answer.Result != rolelease.SendUnavailable {
+		answer = rolelease.SendAnswer{
+			Result: rolelease.SendUnavailable, Reason: native.RoleUnavailableMaybeStored, RetryAfterMs: native.RoleUnavailableRetryMS,
+		}
+	}
 	reason := answer.Reason
 	switch {
 	case reason == native.RoleUnavailableMaybeStored:

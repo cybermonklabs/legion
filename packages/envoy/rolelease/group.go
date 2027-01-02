@@ -11,6 +11,8 @@ type Side string
 const (
 	SideListener Side = "listener"
 	SideService  Side = "service"
+	// SideMoving stands in the record of a group that moves, and in no note.
+	SideMoving Side = "moving"
 )
 
 func (s Side) known() bool { return s == SideListener || s == SideService }
@@ -28,6 +30,16 @@ type GroupNote struct {
 	Number     uint64
 	Place      Place
 	AtLeader   bool
+}
+
+// NoteOf is the note of a record that names side, without a place. from is the side that a group in SideMoving leaves.
+// Whoever reads a record asks it, since with two rules both sides could serve a role.
+func NoteOf(side, from Side, startedAt time.Time, number uint64) GroupNote {
+	note := GroupNote{Side: side, Unfinished: !startedAt.IsZero(), Number: number}
+	if side == SideMoving {
+		note.Side, note.Stopped = from, true
+	}
+	return note
 }
 
 func (n GroupNote) servedAs(other GroupNote) bool {

@@ -132,15 +132,15 @@ func newSidesRigOver(t *testing.T, cluster *testnats.Cluster, small, rest roles.
 
 func (r *sidesRig) startService(t *testing.T) {
 	t.Helper()
-	dial := func(inbox string) func() (*natsgo.Conn, error) {
-		return func() (*natsgo.Conn, error) {
+	dial := func(inbox string) func(context.Context) (*natsgo.Conn, error) {
+		return func(context.Context) (*natsgo.Conn, error) {
 			return natsgo.Connect(r.url, natsgo.CustomInboxPrefix(inbox), natsgo.NoReconnect())
 		}
 	}
 	r.stop = runRoleService(t, r.serviceLogs, dial(natsgrant.RoleServiceInbox), dial(natsgrant.RoleStorageInbox))
 }
 
-func runRoleService(t *testing.T, logs *logtest.Buffer, calls, stores func() (*natsgo.Conn, error)) (end func()) {
+func runRoleService(t *testing.T, logs *logtest.Buffer, calls, stores func(context.Context) (*natsgo.Conn, error)) (end func()) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

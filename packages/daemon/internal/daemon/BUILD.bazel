@@ -27,6 +27,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/agenthistory",
+        "//packages/daemon/internal/agentrun/journal",
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",

@@ -92,6 +92,7 @@ func TestTheFollowersOfAQuestionLeaveOutASessionThatTheReaderMayNotSee(t *testin
 		both     bool
 		openOnly bool
 	}{
+		{path: "/api/v1/asks/" + ask + "/followers"},
 		{path: "/api/v1/asks/" + ask},
 		{path: "/api/v2/asks/" + ask + "?include=thread"},
 		{path: "/api/v1/issues/" + f.Issue + "/asks?thread=1", both: true},

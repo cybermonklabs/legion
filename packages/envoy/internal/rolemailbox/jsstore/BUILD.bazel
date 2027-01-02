@@ -16,7 +16,6 @@ go_library(
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
-        "@org_golang_x_sync//errgroup",
     ],
 )
 
@@ -24,6 +23,7 @@ go_test(
     name = "jsstore_test",
     size = "small",  # keep
     srcs = [
+        "cutoff_test.go",
         "jsstore_test.go",
         "split_test.go",
     ],
@@ -48,6 +48,7 @@ go_test(
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 

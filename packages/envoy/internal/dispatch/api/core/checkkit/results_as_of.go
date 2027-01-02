@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"net/http"
+
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -14,19 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
-
-// RefuseCommitAtCut answers a read of an issue's checks at a past time that names a commit in at with its refusal, and says
-// whether it did.
-func RefuseCommitAtCut(w http.ResponseWriter, r *http.Request) bool {
-	return core.RefuseAtCut(w, r, apiform.RefuseAtCut(r, "at",
-		"a read of the results at a past time compares no result with a commit, because where a commit stands is a GitHub read now"))
-}
 
 type checkWordsAtTheCut struct {
 	version int
@@ -57,6 +49,26 @@ func (s *Server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifac
 	maps.Copy(words.texts, checkTextsOfTree(tree))
 	maps.Copy(words.texts, texts)
 	return checks, words, nil
+}
+
+func (w *checkWordsAtTheCut) hasOrdinaryResult(ctx context.Context, q store.Queryer, check *displaymodel.CheckBlock) (bool, error) {
+	if w == nil || w.version <= 0 || w.texts[check.BlockID] == "" {
+		return HasOrdinaryResult(check.Results), nil
+	}
+	text := w.texts[check.BlockID]
+	key := checkWordsKey{check.ArtifactID, check.BlockID, w.version}
+	if w.memo.checks == nil {
+		w.memo.checks = make(map[checkWordsKey]checkWordsHistory)
+	}
+	w.memo.checks[key] = checkWordsHistory{current: []string{text}, stored: true, moved: make(map[checkWordStamp]bool)}
+	words := displaymodel.CheckBlock{
+		ArtifactID: check.ArtifactID, BlockID: check.BlockID, Version: w.version, SHA256: refs.BlockTextSum(text),
+		Results: slices.Clone(check.Results),
+	}
+	if err := w.memo.Annotate(ctx, q, &words); err != nil {
+		return false, err
+	}
+	return HasOrdinaryResult(words.Results), nil
 }
 
 func (w *checkWordsAtTheCut) hasOrdinaryResult(ctx context.Context, q store.Queryer, check *displaymodel.CheckBlock) (bool, error) {
