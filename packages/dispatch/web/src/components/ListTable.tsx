@@ -59,6 +59,7 @@ export interface ListTableOptions<Row> {
   readonly matches: (row: Row, search: string) => boolean;
   readonly one: string;
   readonly pageKeys?: boolean;
+  readonly pageScrolls?: boolean;
 }
 
 export interface ListTableKind<Row> {
@@ -74,6 +75,7 @@ export interface ListTableKind<Row> {
   readonly names: DataTableNames;
   readonly noun: RowNoun;
   readonly pageKeys: boolean;
+  readonly pageScrolls: boolean;
   readonly pager: PagerOptions;
   readonly phoneHidden: VisibilityState;
 }
@@ -90,6 +92,7 @@ export function listTable<Row>({
   matches,
   one,
   pageKeys = true,
+  pageScrolls = false,
 }: ListTableOptions<Row>): ListTableKind<Row> {
   const byId = columnsById<Row>(columns);
   const mark = `data-${one.replaceAll(" ", "-")}`;
@@ -124,6 +127,7 @@ export function listTable<Row>({
       one,
     },
     pageKeys,
+    pageScrolls,
     pager: {
       allRows,
       pageSizes: address.pageSizes ?? PAGE_SIZES,
@@ -294,8 +298,20 @@ export function NameCell({
   );
 }
 
-export function FactCell({ children }: { readonly children: ReactNode }): ReactNode {
-  return <span className={`block break-words ${textSecondaryOnCanvas}`}>{children}</span>;
+export function FactCell({
+  children,
+  numeric = false,
+}: {
+  readonly children: ReactNode;
+  readonly numeric?: boolean;
+}): ReactNode {
+  return (
+    <span
+      className={`block break-words ${numeric ? "text-right tabular-nums" : ""} ${textSecondaryOnCanvas}`}
+    >
+      {children}
+    </span>
+  );
 }
 
 export interface ListTableRead {
@@ -391,6 +407,7 @@ export function ListTable<Row>({
         onOpenFilterChange={setOpenFilter}
         openFilter={openFilter}
         pager={kind.pager}
+        pageScrolls={kind.pageScrolls}
         scrollTestId={`${kind.id}-table-scroll`}
         size="compact"
         trailingWidth={trailing}
@@ -419,7 +436,11 @@ export function ListTable<Row>({
                   [names.rowAttribute]: row.id,
                 }}
               >
-                {drawnActs === undefined ? undefined : (drawnActs(row.original) ?? null)}
+                {drawnActs === undefined ? undefined : (
+                  <div className="flex justify-end not-any-pointer-coarse:-my-1">
+                    {drawnActs(row.original)}
+                  </div>
+                )}
               </DataTableRow>
             </RowPlaceContext.Provider>
           )
