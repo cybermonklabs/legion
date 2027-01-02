@@ -357,7 +357,7 @@ accounts {
       {"accounts": ["CLIENTS", "CATCHUP_STORE", "ROLE", "TOPOLOGY", "FANOUT"], "service": "$JS.API.STREAM.INFO.KV_envoy_presence"}
       {"accounts": ["CLIENTS", "CATCHUP_STORE", "ROLE", "FANOUT"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_presence"}
       {"accounts": ["CLIENTS"], "response_type": "stream", "service": "$JS.API.DIRECT.GET.KV_envoy_presence"}
-      {"accounts": ["CLIENTS", "CATCHUP_STORE", "MOVETOOL"], "service": "$JS.API.STREAM.INFO.KV_envoy_transfers"}
+      {"accounts": ["CLIENTS", "CATCHUP_STORE", "TOPOLOGY", "MOVETOOL"], "service": "$JS.API.STREAM.INFO.KV_envoy_transfers"}
       {"accounts": ["CLIENTS", "CATCHUP_STORE", "MOVETOOL"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_transfers"}
       {"accounts": ["CLIENTS", "TOPOLOGY"], "service": "$JS.API.STREAM.INFO.KV_envoy_listener"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.DIRECT.GET.KV_envoy_listener.>"}
@@ -400,6 +400,8 @@ accounts {
       {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.UPDATE.KV_envoy_webhook_handled"}
       {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.CREATE.KV_envoy_presence"}
       {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.UPDATE.KV_envoy_presence"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.CREATE.KV_envoy_transfers"}
+      {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.UPDATE.KV_envoy_transfers"}
       {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.CREATE.KV_envoy_session_records"}
       {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.UPDATE.KV_envoy_session_records"}
       {"accounts": ["TOPOLOGY"], "service": "$JS.API.STREAM.CREATE.ENVOY_CI_COPIES"}
@@ -895,6 +897,9 @@ accounts {
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_presence"}, "share": true}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.CREATE.KV_envoy_presence"}, "share": true}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.UPDATE.KV_envoy_presence"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_transfers"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.CREATE.KV_envoy_transfers"}, "share": true}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.UPDATE.KV_envoy_transfers"}, "share": true}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_session_records"}, "share": true}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.CREATE.KV_envoy_session_records"}, "share": true}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.UPDATE.KV_envoy_session_records"}, "share": true}
