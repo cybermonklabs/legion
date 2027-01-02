@@ -73,8 +73,6 @@ type taskContainer struct {
 	} `json:"healthCheck"`
 }
 
-// setupTask is one task definition of a component and what ECS, IAM and Secrets Manager add to it. Its first
-// container is the program.
 type setupTask struct {
 	name       string
 	role       string
@@ -86,7 +84,6 @@ type setupTask struct {
 	kept       map[string]bool
 }
 
-// constructed is the children of one component, whose roles have the ARNs that IAM would give them.
 func constructed(t *testing.T, typ, name string, args any) map[string]pulumitest.Registration {
 	t.Helper()
 	m := newMocks()
@@ -119,7 +116,6 @@ func constructed(t *testing.T, typ, name string, args any) map[string]pulumitest
 	return childrenOf(t, m)
 }
 
-// taskOf reads the task definition called definition, without its tailnet container: this network has no tailnet.
 func taskOf(t *testing.T, children map[string]pulumitest.Registration, definition string, hosts ...string) *setupTask {
 	t.Helper()
 	child, ok := children[definition]
@@ -188,7 +184,6 @@ func newSetupRig(t *testing.T) *setupRig {
 	return r
 }
 
-// certificate writes a server certificate for hosts, and its key, into a new directory.
 func (r *setupRig) certificate(t *testing.T, hosts ...string) (dir string) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -223,7 +218,6 @@ func docker(t *testing.T, args ...string) string {
 	return out
 }
 
-// file writes content where every user of a container may read it, and answers its path.
 func (r *setupRig) file(t *testing.T, name, content string) string {
 	t.Helper()
 	path := filepath.Join(r.dir, name)
@@ -233,8 +227,6 @@ func (r *setupRig) file(t *testing.T, name, content string) string {
 
 func (r *setupRig) name(task, container string) string { return r.run + "-" + task + "-" + container }
 
-// start runs each container of task. ECS gives a container its role's credentials over its network; here they are an
-// access key that the stand-in for STS knows the role by.
 func (r *setupRig) start(t *testing.T, task *setupTask) {
 	t.Helper()
 	roots := r.file(t, "roots.pem", r.rootPEM)
@@ -303,7 +295,6 @@ func (r *setupRig) accessKey(t *testing.T, role string) string {
 	return key
 }
 
-// remove takes the task's containers away, and the volumes that ECS keeps for the life of a task alone.
 func (r *setupRig) remove(t *testing.T, task *setupTask) {
 	t.Helper()
 	mounted := map[string]bool{}
@@ -347,7 +338,6 @@ func (r *setupRig) keepLog(name string) {
 	_, _ = io.WriteString(file, log+"\n")
 }
 
-// keepLogs writes what each container that still stands has logged, for the evidence of the run.
 func (r *setupRig) keepLogs() {
 	for _, name := range r.started {
 		r.keepLog(name)
@@ -374,7 +364,6 @@ func tail(text string) string {
 	return strings.Join(lines[max(0, len(lines)-30):], "\n")
 }
 
-// healthy waits until the program passes the health check that its component gives it.
 func (r *setupRig) healthy(t *testing.T, task *setupTask) {
 	t.Helper()
 	name := r.name(task.name, task.containers[0].Name)
@@ -394,7 +383,6 @@ func (r *setupRig) healthy(t *testing.T, task *setupTask) {
 	})
 }
 
-// job runs task until its program ends well, and takes it away.
 func (r *setupRig) job(t *testing.T, task *setupTask) string {
 	t.Helper()
 	r.start(t, task)
@@ -422,8 +410,6 @@ chmod 600 /tls/key.pem
 exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tls/cert.pem -c ssl_key_file=/tls/key.pem -c max_connections=300
 `
 
-// startPostgres runs one server in the place of both Aurora clusters, with the roles that RDS gives a cluster. RDS checks
-// the token of a user with rds_iam; this server lets such a user in over TLS without looking at it.
 func (r *setupRig) startPostgres(t *testing.T, masterPassword string, masters map[string]string, hosts ...string) {
 	t.Helper()
 	statements := []string{
@@ -466,7 +452,6 @@ func (r *setupRig) sql(t *testing.T, database, statement string) string {
 	return docker(t, "exec", r.name("aurora", "postgres"), "psql", "--username", "postgres", "--dbname", database, "--set", "ON_ERROR_STOP=1", "--tuples-only", "--no-align", "--command", statement)
 }
 
-// startSTS runs the stand-in for AWS STS, which is the issuer of the account's tokens too. It knows roles.
 func (r *setupRig) startSTS(t *testing.T, name, host string, roles ...string) {
 	t.Helper()
 	binary := filepath.Join(r.dir, "fakests")
@@ -489,7 +474,6 @@ func (r *setupRig) startSTS(t *testing.T, name, host string, roles ...string) {
 
 var mintedToken = regexp.MustCompile(`<WebIdentityToken>([^<]+)</WebIdentityToken>`)
 
-// token is what STS gives role for audience, for the test's own logins.
 func (r *setupRig) token(t *testing.T, issuer, role, audience string) string {
 	t.Helper()
 	form := url.Values{"Action": {"GetWebIdentityToken"}, "Version": {"2011-06-15"}, "Audience.member.1": {audience}, "SigningAlgorithm": {"RS256"}, "DurationSeconds": {"3600"}}
@@ -500,7 +484,6 @@ func (r *setupRig) token(t *testing.T, issuer, role, audience string) string {
 	return found[1]
 }
 
-// dial signs in at the hub as user with token, as a program of the test's own.
 func (r *setupRig) dial(t *testing.T, member *setupTask, user, token, inbox string) (*nats.Conn, error) {
 	t.Helper()
 	conn, err := nats.Connect("nats://"+r.address(t, r.name(member.name, member.containers[0].Name))+":4222",

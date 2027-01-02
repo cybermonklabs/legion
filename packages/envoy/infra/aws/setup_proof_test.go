@@ -72,7 +72,6 @@ func seedOf(t *testing.T, pair nkeys.KeyPair) string {
 	return string(seed)
 }
 
-// awsSetup is the tasks of one setup: each comes from the component that a stack would use.
 type awsSetup struct {
 	keys                              setupKeys
 	hub                               []*setupTask
@@ -233,7 +232,6 @@ func (s *awsSetup) constructListener(t *testing.T, name, machine string, webhook
 
 var embeddedRDSRoots = regexp.MustCompile(`(?s)-----BEGIN CERTIFICATE-----.*-----END CERTIFICATE-----`)
 
-// startDatabases runs PostgreSQL and each component's own job that makes its database's users there.
 func (s *awsSetup) startDatabases(t *testing.T, r *setupRig) {
 	t.Helper()
 	master := randomText(t)
@@ -261,8 +259,6 @@ func (s *awsSetup) startDatabases(t *testing.T, r *setupRig) {
 	r.job(t, s.dispatchDatabase)
 }
 
-// startAuthService gives aws:SecretsBroker's task the settings of the NATS auth service, which the component has no
-// input for.
 func (s *awsSetup) startAuthService(t *testing.T, r *setupRig) {
 	t.Helper()
 	var entries []string
@@ -291,7 +287,6 @@ func (s *awsSetup) startHub(t *testing.T, r *setupRig) {
 	}
 }
 
-// operatorJetStream is the operator's login at the hub, by a role of their own.
 func (s *awsSetup) operatorJetStream(t *testing.T, r *setupRig) nats.JetStreamContext {
 	t.Helper()
 	conn, err := r.dial(t, s.hub[0], natscred.ServiceUser, r.token(t, "aws", s.operator, setupAudience), natsgrant.OperatorInbox)
@@ -301,7 +296,6 @@ func (s *awsSetup) operatorJetStream(t *testing.T, r *setupRig) nats.JetStreamCo
 	return js
 }
 
-// closeTheLog gives the log the two settings that the listener makes it without.
 func (s *awsSetup) closeTheLog(t *testing.T, r *setupRig) {
 	t.Helper()
 	js := s.operatorJetStream(t, r)
@@ -313,7 +307,6 @@ func (s *awsSetup) closeTheLog(t *testing.T, r *setupRig) {
 	require.NoError(t, err)
 }
 
-// provisionRoles makes the stores of the role service, which no component makes.
 func (s *awsSetup) provisionRoles(t *testing.T, r *setupRig) {
 	t.Helper()
 	conn, err := nats.Connect("nats://"+r.address(t, r.name(s.hub[0].name, "nats"))+":4222", nats.CustomInboxPrefix("_INBOX_PROVISION"),
@@ -378,7 +371,6 @@ func (s *awsSetup) startPrograms(t *testing.T, r *setupRig) {
 	}
 }
 
-// refusesEveryOtherLogin asks the hub for a login as the role service, with one thing wrong each time.
 func (s *awsSetup) refusesEveryOtherLogin(t *testing.T, r *setupRig, roles []string) {
 	t.Helper()
 	r.startSTS(t, "other", "sts.other.example.internal", roles...)
@@ -399,8 +391,6 @@ func (s *awsSetup) refusesEveryOtherLogin(t *testing.T, r *setupRig, roles []str
 	}
 }
 
-// keepsAMessageOverNewContainers takes each container of the setup away while a message waits for its role, and makes
-// all of them again: what ECS, EFS and Aurora keep is all that is left.
 func (s *awsSetup) keepsAMessageOverNewContainers(t *testing.T, r *setupRig) {
 	t.Helper()
 	role := "example-waiting"
@@ -423,7 +413,6 @@ func (s *awsSetup) keepsAMessageOverNewContainers(t *testing.T, r *setupRig) {
 	require.Equal(t, 2, s.waiting(t, r))
 }
 
-// waiting is how many role messages the hub keeps for a holder that has not come.
 func (s *awsSetup) waiting(t *testing.T, r *setupRig) int {
 	t.Helper()
 	info, err := s.operatorJetStream(t, r).StreamInfo(native.RoleMailboxStream)
@@ -431,7 +420,6 @@ func (s *awsSetup) waiting(t *testing.T, r *setupRig) int {
 	return int(info.State.Msgs)
 }
 
-// sendAsDispatch sends a comment to role through the role service, with Dispatch's own login, and answers its outcome.
 func (s *awsSetup) sendAsDispatch(t *testing.T, r *setupRig, role string) string {
 	t.Helper()
 	conn, err := r.dial(t, s.hub[0], natscred.ServiceUser, r.token(t, "aws", s.dispatch.role, setupAudience), natsgrant.DispatchOutboxInbox("dispatch"))
@@ -470,7 +458,6 @@ type hubLogin struct {
 	User string `json:"authorized_user"`
 }
 
-// signsEachProgramInAsItsRole reads from the servers who is connected from each task's address.
 func (s *awsSetup) signsEachProgramInAsItsRole(t *testing.T, r *setupRig) {
 	t.Helper()
 	logins := map[string][]string{}
