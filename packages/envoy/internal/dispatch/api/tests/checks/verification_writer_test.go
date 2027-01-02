@@ -4,6 +4,7 @@ package checks_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -367,6 +368,12 @@ func TestTheWriterRequiresAManualResultAtARealMergeOfMain(t *testing.T) {
 	if run, _ := w.run(parent); run.Conclusion != "success" {
 		t.Fatalf("at the first parent, #70's run is %+v; want success", run)
 	}
+	reader := w.writer.Reader
+	parentChecks, err := reader.Checks(t.Context(), r.issue, verification.PR{Repo: r.repo, Number: 70, Head: parent, HeadRef: "feature"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.writer.Reader = parentCheckFault{Reader: reader, merge: merge, parentChecks: parentChecks}
 	r.push(t, 70, "feature", parent, merge)
 	recordAssigneeGateAcceptanceOf(t, r, 70, merge)
 	w.pass()
@@ -384,6 +391,19 @@ func TestTheWriterRequiresAManualResultAtARealMergeOfMain(t *testing.T) {
 		answer.Counted[0].ID != "k1" || answer.Counted[0].Commit != merge || answer.Counted[0].Carried != nil {
 		t.Fatalf("stored decision at the merge = %+v; want success with the manual result counted at %s", answer, merge)
 	}
+}
+
+type parentCheckFault struct {
+	verification.Reader
+	merge        string
+	parentChecks []verification.Check
+}
+
+func (r parentCheckFault) Checks(ctx context.Context, issue string, pr verification.PR) ([]verification.Check, error) {
+	if pr.Head == r.merge {
+		return r.parentChecks, nil
+	}
+	return r.Reader.Checks(ctx, issue, pr)
 }
 
 // postedRunLine is the writer's log line of one post.
