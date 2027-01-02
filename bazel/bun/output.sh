@@ -14,7 +14,12 @@ ws=$work/ws
 mkdir -p "$ws" "$work/home" "$work/tmp" "$work/bin" "$output"
 tar -c -h -T "$files" -f - | tar -x -C "$ws" -f -
 
-bash "$publisher" publish "$install" "$ws"
+publish=(bash "$publisher" publish "$install" "$ws")
+if [ "${BUN_OUTPUT_INSTALL_TIMEOUT:-0}" -ne 0 ]; then
+  timeout --verbose --signal=KILL "$BUN_OUTPUT_INSTALL_TIMEOUT" "${publish[@]}"
+else
+  "${publish[@]}"
+fi
 
 for name in bun bunx node; do ln -s "$bun" "$work/bin/$name"; done
 for tool in ${BUN_OUTPUT_TOOLS:-}; do ln -s "$(readlink -f "$tool")" "$work/bin/${tool##*/}"; done

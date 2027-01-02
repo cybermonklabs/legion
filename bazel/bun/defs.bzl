@@ -593,6 +593,7 @@ def _bun_output_impl(ctx):
         ),
         outputs = [output],
         env = {
+            "BUN_OUTPUT_INSTALL_TIMEOUT": str(ctx.attr.install_timeout),
             "BUN_OUTPUT_TOOLS": " ".join([file.path for file in ctx.files.tools]),
             "PATH": "/usr/bin:/bin",
         },
@@ -612,6 +613,9 @@ bun_output = rule(
         "command": attr.string_list(
             mandatory = True,
             doc = "The command, run from the copy's root; the output directory is its last argument.",
+        ),
+        "install_timeout": attr.int(
+            doc = "Maximum seconds to publish the dependency archive. Zero uses no deadline.",
         ),
         "tools": attr.label_list(
             allow_files = True,

@@ -7,6 +7,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -308,19 +309,14 @@ _STAGE_DIRS = [
 # Only these root-level files are copied into the staging tree.
 _ROOT_ALLOW = frozenset({"package.json", "bun.lock", ".bun-version"})
 
-# ---- Module-level target-private staging ----
-# Built once per module load, reused by every test class in the same process.
-# Each Bazel test target is a separate Python process and builds its own
-# staging inside TEST_TMPDIR.  When multiple test classes run in one process
-# (e.g. via ``python3 -m unittest``), _ensure_stage builds additional
-# baselines incrementally without rebuilding the working copy.
+# Each test process owns its staging tree and the baseline map it mutates.
 
 _stage = {"tmpdir": None, "work": None, "baselines": {}}
 
 # Eight disjoint groups whose union is every family.  Each mutation and
 # identity test is split into A-H targets so that every family is
-# checked for every mutation while each target packs exactly one
-# baseline and runs exactly one decision.
+# checked for every mutation while each target reads one baseline
+# and runs one decision.
 _ALL_FAMILY_NAMES = frozenset(f[0] for f in FAMILIES)
 _GROUPS = {
     "A": frozenset({"pi_envoy"}),
@@ -463,31 +459,37 @@ def _pack_family(work, tmpdir_path, pkg_dir, pre_build, dest):
     repository.url, runs the production prebuild, and packs with bun pm
     pack.  The staged work tree is not modified.
     """
-    version = "0.0.1"
     rel_pkg = str(pkg_dir.relative_to(work))
     isolated = Path(tmpdir_path) / f"isolated-{pkg_dir.name}"
     if isolated.exists():
         shutil.rmtree(isolated)
     isolated.mkdir()
-    staging = Path(tmpdir_path) / f"staging-{pkg_dir.name}"
-    staging.mkdir(exist_ok=True)
-
     _copy_tree(work, isolated)
 
     # Install workspace dependencies so symlinks resolve within the isolated
     # tree.  Uses the declared bun_checkout archive when available (hermetic,
     # no network), falling back to bun install for local development.
     _install_dependencies(isolated)
+    staging = Path(tmpdir_path) / f"staging-{pkg_dir.name}"
+    _pack_installed_family(isolated, rel_pkg, pre_build, staging, dest)
+
+
+def _repository_url(work):
+    result = subprocess.run(
+        ["bash", str(work / ".github/scripts/repo-paths.sh"), "repository_url"],
+        capture_output=True, text=True, cwd=str(work), check=True)
+    return result.stdout.strip()
+
+
+def _pack_installed_family(isolated, rel_pkg, pre_build, staging, dest):
+    version = "0.0.1"
+    staging.mkdir(exist_ok=True)
 
     iso_pkg = isolated / rel_pkg
     manifest = iso_pkg / "package.json"
 
     # Stamp version and repository.url, matching decision script lines 139-142.
-    url_result = subprocess.run(
-        ["bash", str(isolated / ".github/scripts/repo-paths.sh"),
-         "repository_url"],
-        capture_output=True, text=True, cwd=str(isolated), check=True)
-    url = url_result.stdout.strip()
+    url = _repository_url(isolated)
     stamp_result = subprocess.run(
         ["jq", "--arg", "v", version, "--arg", "u", url,
          ".version = $v | .repository.url = $u"],
@@ -520,20 +522,30 @@ def _pack_family(work, tmpdir_path, pkg_dir, pre_build, dest):
         capture_output=True, text=True, cwd=str(pack_from), timeout=120)
     if result.returncode != 0:
         raise RuntimeError(f"bun pm pack failed in {pack_from}: {result.stderr}")
+    return url
+
+
+def _build_baseline(family, dest):
+    _, pkg_dir, _, pre_build = next(entry for entry in FAMILIES if entry[0] == family)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        work = _stage_working_copy(tmpdir)
+        workspaces = json.loads((work / "package.json").read_text()).get("workspaces", [])
+        for workspace in ["", *workspaces]:
+            modules = Path(workspace) / "node_modules"
+            installed = CHECKOUT / modules
+            if installed.exists():
+                subprocess.run(
+                    ["cp", "-a", "--reflink=auto", "--", str(installed), str(work / modules)],
+                    check=True)
+        url = _pack_installed_family(work, pkg_dir, pre_build, Path(tmpdir) / "staging", dest)
+        (dest / "repository-url").write_text(url + "\n")
 
 
 def _ensure_stage(stage_families=None):
     """Build target-private staging inside TEST_TMPDIR.
 
-    On the first call, creates the working copy and builds baselines for
-    the requested families.  On subsequent calls (when multiple test
-    classes share one Python process), builds any additional families
-    that were not yet staged.
-
-    Args:
-        stage_families: set of family names to build baselines for.
-            None means all families.  An empty set builds the working
-            copy only (no baselines).
+    Bazel supplies shared packs. Build a private baseline for direct
+    unittest runs or when the runtime repository URL differs.
     """
     if _stage["tmpdir"] is None:
         _stage["tmpdir"] = tempfile.TemporaryDirectory()
@@ -550,15 +562,23 @@ def _ensure_stage(stage_families=None):
         needed = [f for f in FAMILIES if f[0] in stage_families]
     baselines = _stage["baselines"]
     base = Path(tmpdir_path) / "baselines"
-    for family, pkg_dir, npm_name, pre_build in needed:
+    declared = os.environ.get("RELEASE_PACK_BASELINES")
+    if declared is not None:
+        runfiles = Path(os.environ["TEST_SRCDIR"])
+        fixtures = {Path(path).name: runfiles / path for path in declared.split()}
+        repository_url = _repository_url(work) if needed else None
+    for family, pkg_dir, _, pre_build in needed:
         if family in baselines:
             continue
-        dest = base / family
-        dest.mkdir(exist_ok=True)
-        full_pkg = work / pkg_dir
-        _pack_family(work, tmpdir_path, full_pkg, pre_build, dest)
+        fixture = fixtures[f"release_pack_baseline_{family}"] if declared is not None else None
+        if fixture is not None and (fixture / "repository-url").read_text().strip() == repository_url:
+            dest = fixture
+        else:
+            dest = base / family
+            dest.mkdir(exist_ok=True)
+            _pack_family(work, tmpdir_path, work / pkg_dir, pre_build, dest)
         tarballs = list(dest.glob("*.tgz"))
-        assert tarballs, f"no tarball for {family}"
+        assert len(tarballs) == 1, f"expected one tarball for {family}, got {tarballs}"
         baselines[family] = tarballs[0]
 
 
@@ -736,8 +756,7 @@ def _verify_skills_in_tarball(test_case, work, family, tgz_path,
 # ---- Test classes ----
 # Each Bazel target runs one class in its own process.  Mutation and
 # identity tests are split into A-H groups of one family each so that
-# every family is checked for every mutation while each target packs
-# exactly one baseline and runs exactly one decision.
+# every family is checked for every mutation.
 
 
 def _preflight_baselines(test_case, stage_families):
@@ -821,8 +840,7 @@ class _MutationTestBase:
 
     Each subclass sets MUTATION_INDEX and STAGE_FAMILIES.  Every
     mutation is split into A-H Bazel targets whose STAGE_FAMILIES
-    are drawn from _GROUPS, ensuring every family is checked while
-    each target packs exactly one baseline.
+    are drawn from _GROUPS, ensuring every family is checked.
     """
 
     MUTATION_INDEX = None
@@ -1320,4 +1338,7 @@ class PackContentControlTest(unittest.TestCase):
             _stage["baselines"] = saved
 
 if __name__ == "__main__":
-    unittest.main()
+    if len(sys.argv) == 4 and sys.argv[1] == "--build-baseline":
+        _build_baseline(sys.argv[2], Path(sys.argv[3]))
+    else:
+        unittest.main()
