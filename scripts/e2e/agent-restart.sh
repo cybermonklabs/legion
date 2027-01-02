@@ -49,8 +49,7 @@
 # The person's own dispatch login sends the message, as in agent-stop.sh.
 #
 # Exit 0: the case holds. Exit 1: it does not. Exit 2: UNKNOWN, the run did not show the case. Exit 3: the project
-# cannot show the run, or any run of the case. On pods, each case but save-failure needs the role of the run in the
-# acp_roles of the project.
+# cannot show the run, or any run of the case.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -1548,10 +1547,6 @@ runner create --case "agent-restart-$program-$what" --spec-file "$spec" || unkno
 issue=$(jq -er .issue "$dir/manifest.json") || unknown "the issue was not made"
 if [ -n "$on_staging" ]; then
   take setting
-  if ! jq -e --arg role "$role" '.acp_roles | index($role) != null' "$dir/setting.json" >/dev/null; then
-    printf 'skipped %s %s: acp_roles of the project has no %s\n' "$program" "$what" "$role" >&2
-    exit 3
-  fi
   if [[ $case =~ ^(frozen-pod|hung-call)$ ]] && jq -e '.role_service == true' "$dir/setting.json" >/dev/null; then
     unknown "$program $what: role_service is true, so the daemon sends its notices over NATS, where nobody sees them"
   fi

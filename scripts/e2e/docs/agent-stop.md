@@ -9,7 +9,6 @@
   It takes a process for one of the issue's when its environment names the issue and a role, and one that it saw once until that process has ended.
   A process that hides its environment before the script sees it for the first time is not seen.
   It answers UNKNOWN, with exit 2, when a file does not grow before the stop, when it does not see the processes that write, or when it can no longer list them or follow the files and the pod is not gone.
-  As a control with tmux, let the second agent be one of a role that `acp_roles` does not name: its job outlives the stop, and the script fails.
 
 - `agent-stop.sh --issue KEY --turn FILE --job FILE [--pod NAME --namespace NAME --context NAME]`
 

@@ -29,7 +29,6 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts read ISSUE daemon-pods|pods|claims
   agent-staging.ts read ISSUE records CLAIM
   agent-staging.ts read ISSUE commit SHA
-  agent-staging.ts project roles [set [ROLE...] [--lose ISSUE]|immovable ROLE...]
   agent-staging.ts --self-test
 
 scripts/e2e/docs/agent-staging.md says what each word does and what it prints.`;
@@ -42,7 +41,6 @@ const mostKept = 20_000;
 const nobody = "NOBODY-1";
 const stateDir = "/legion/scratch/state";
 const repositories = ["/legion/repos", "/legion/workspaces"];
-const configDir = "/etc/legion-config";
 const configKey = "legion.yaml";
 const turnWait = 60_000;
 const savedRoute =
@@ -555,7 +553,7 @@ async function run(
   return out;
 }
 
-async function kubectlWith(input: string | undefined, ...args: string[]): Promise<string> {
+async function kubectl(...args: string[]): Promise<string> {
   const context = process.env.AGENT_STAGING_CONTEXT;
   if (targetMode() === "scratch" && !context?.startsWith("kind-"))
     throw new Error(
@@ -563,10 +561,7 @@ async function kubectlWith(input: string | undefined, ...args: string[]): Promis
     );
   const cluster = context ? ["--context", context] : ["--kubeconfig", "/dev/null"];
   const namespace = ["--namespace", required("AGENT_STAGING_NAMESPACE")];
-  return run(["kubectl", ...cluster, ...namespace, ...args], undefined, input);
-}
-function kubectl(...args: string[]): Promise<string> {
-  return kubectlWith(undefined, ...args);
+  return run(["kubectl", ...cluster, ...namespace, ...args]);
 }
 
 type PodItem = {
@@ -1580,111 +1575,12 @@ async function logOf(issue: string): Promise<unknown[]> {
   return linesIn(log.filter((line) => names(issue, line) || (pod && line.includes(pod.uid))));
 }
 
-const rolesLine = "taskway: the launcher runs the program of these roles";
-function rolesRead(log: Record<string, unknown>[]): unknown {
-  const from = log.findIndex(
-    ({ msg, stage }) => msg === "legion workflow boot stage" && stage === "config"
-  );
-  const to = log.findIndex(({ msg }, at) => at > from && msg === "legion daemon started");
-  if (from < 0 || to < 0) return null;
-  const named = log.slice(from, to).find(({ msg }) => `${msg}`.startsWith(rolesLine));
-  return named?.roles ?? [];
-}
 async function daemonNow() {
   const pods = await podsWith(selectorOf(await deploymentOfDaemon()));
   const [pod, ...others] = pods.filter(({ live }) => live);
   if (!pod) throw new Error("the project has no daemon now");
   if (others.length > 0) throw new Error("the project has more than one daemon now");
-  const log = (await kubectl("logs", pod.name, "--limit-bytes=4000000")).split("\n");
-  return { start: `${pod.uid}/${pod.starts}`, roles: rolesRead(linesIn(log)) };
-}
-
-type ConfigMap = {
-  metadata: {
-    name: string;
-    managedFields?: {
-      manager: string;
-      operation: string;
-      fieldsV1?: Record<string, Record<string, unknown>>;
-    }[];
-  };
-  data: Record<string, string>;
-};
-async function configOfDaemon(): Promise<ConfigMap> {
-  const pod = (await deploymentOfDaemon()).spec.template?.spec;
-  const mount = pod?.containers
-    .flatMap(({ volumeMounts }) => volumeMounts ?? [])
-    .find(({ mountPath }) => mountPath === configDir);
-  const name = pod?.volumes?.find((volume) => volume.name === mount?.name)?.configMap?.name;
-  if (!name) throw new Error(`the daemon mounts no ConfigMap at ${configDir}`);
-  const shown = ["--output", "json", "--show-managed-fields"];
-  return JSON.parse(await kubectl("get", "configmap", name, ...shown));
-}
-
-type Config = { acp_roles?: string[] | null; worker_backends?: Record<string, string> };
-function rolesIn(text: string): string[] {
-  return (Bun.YAML.parse(text) as Config).acp_roles ?? [];
-}
-
-function immovable(text: string, roles: string[]): string[] {
-  const { worker_backends: programs = {} } = Bun.YAML.parse(text) as Config;
-  return roles.filter((role) => !["claude", "omp"].includes(programs[role] ?? "omp"));
-}
-
-const ownLine = " # agent-staging";
-function withRoles(text: string, roles: string[]): string {
-  const other = immovable(text, roles);
-  if (other.length > 0)
-    throw new Error(
-      `the launcher cannot run the program of ${other.join(", ")}, so it cannot move`
-    );
-  const line = `acp_roles: [${roles.join(", ")}]`;
-  const [there] = /^acp_roles:.*\n/m.exec(text) ?? [];
-  const added = there === undefined || there.endsWith(`${ownLine}\n`);
-  const own = roles.length > 0 ? `${line}${ownLine}\n` : "";
-  const next =
-    there === undefined ? text + own : text.replace(there, () => (added ? own : `${line}\n`));
-  if (JSON.stringify(rolesIn(next)) !== JSON.stringify(roles))
-    throw new Error(`acp_roles cannot be written into ${configKey}`);
-  return next;
-}
-
-function changed(map: ConfigMap, roles: string[]): { manager: string; map: ConfigMap } {
-  const { managedFields = [], ...metadata } = map.metadata;
-  const [manager, ...others] = managedFields
-    .filter((each) => each.operation === "Apply" && each.fieldsV1?.["f:data"]?.[`f:${configKey}`])
-    .map((each) => each.manager);
-  if (!manager || others.length > 0)
-    throw new Error(`${metadata.name} has no single owner that applies ${configKey}`);
-  const data = { ...map.data, [configKey]: withRoles(map.data[configKey], roles) };
-  return { manager, map: { ...map, metadata, data } };
-}
-
-async function loseTasks(issue: string, database: string) {
-  const sql = new Bun.SQL(database, { max: 1 });
-  try {
-    const [row] = await sql`select public.agent_report_lose_task(${issue}) as lost`;
-    if (!(Number(row?.lost) > 0)) throw new Error(`${issue} has no open launch that can be lost`);
-  } finally {
-    await sql.close();
-  }
-}
-
-async function setRoles(roles: string[], lose?: string) {
-  const database = lose && readFileSync(required("AGENT_STAGING_DATABASE"), "utf8").trim();
-  if (database === "") throw new Error("AGENT_STAGING_DATABASE names an empty file");
-  const { manager, map } = changed(await configOfDaemon(), roles);
-  const how = ["--server-side", "--force-conflicts", "--field-manager", manager];
-  await kubectlWith(JSON.stringify(map), "apply", ...how, "--filename", "-");
-  if ((await configOfDaemon()).data[configKey] !== map.data[configKey])
-    throw new Error(`${map.metadata.name} does not have what was written`);
-  if (!lose || !database) return turnDaemon("restart");
-  try {
-    await turnDaemon("stop");
-    await loseTasks(lose, database);
-  } finally {
-    await turnDaemon("start");
-  }
+  return { start: `${pod.uid}/${pod.starts}` };
 }
 
 async function readOf(issue: string, what: string, role: string): Promise<unknown> {
@@ -1877,24 +1773,10 @@ async function call(argv: string[]): Promise<unknown> {
       body: option,
       times: option,
       instead: option,
-      lose: option,
     },
   });
   const [verb, issue, ...words] = positionals;
   if (!issue) throw new Error(usage);
-  if (verb === "project") {
-    const [order, ...roles] = words;
-    const orders = [undefined, "set", "immovable"];
-    if (issue !== "roles" || !orders.includes(order)) throw new Error(usage);
-    if (values.lose !== undefined) {
-      if (order !== "set") throw new Error(usage);
-      ofThisRun(values.lose);
-    }
-    await ask({ verb: "about", issue: nobody });
-    if (order === "set") return setRoles(roles, values.lose);
-    const text = (await configOfDaemon()).data[configKey];
-    return order === "immovable" ? immovable(text, roles) : rolesIn(text);
-  }
   ofThisRun(issue);
   switch (verb) {
     case "on":
@@ -2617,12 +2499,12 @@ async function selfTest() {
   same(
     "the settings without what opens something",
     withoutSecrets({
-      acp_roles: ["tester"],
+      worker_backends: { tester: "claude" },
       postgres_dsn: "postgres://a:b@c",
       nats_urls: ["nats://a:b@c"],
       stores: [{ url: "http://a:b@c", limit: 3 }],
     }),
-    { acp_roles: ["tester"], stores: [{ limit: 3 }] }
+    { worker_backends: { tester: "claude" }, stores: [{ limit: 3 }] }
   );
 
   const saved = (kind: string, key: string, launch: number, second: string, body: unknown) =>
@@ -3014,48 +2896,6 @@ async function selfTest() {
   for (const [path] of disk)
     refused(`the records without ${path}`, () => recordsIn(disk.filter(([one]) => one !== path)));
 
-  const boot = { msg: "legion workflow boot stage", stage: "config" };
-  const booted = { msg: "legion daemon started" };
-  const moved = { msg: `${rolesLine}, which read`, roles: ["implementer"] };
-  same(
-    "the roles that the daemon read",
-    [[boot, moved, booted], [boot, booted], [boot, moved], [moved, booted], []].map(rolesRead),
-    [["implementer"], [], null, null, null]
-  );
-
-  const programs = "worker_backends:\n  implementer: claude\n  architect: codex\n  planner: omp\n";
-  const given = `a: 1\nacp_roles: [implementer]\n${programs}`;
-  const taken = withRoles(given, []);
-  same("a line that is changed", taken, `a: 1\nacp_roles: []\n${programs}`);
-  same("and put back", withRoles(taken, ["implementer"]), given);
-  const own = withRoles(programs, ["implementer"]);
-  same("a line that is added", own, `${programs}acp_roles: [implementer]${ownLine}\n`);
-  same("and taken out", withRoles(own, []), programs);
-  same("no line and no roles", withRoles(programs, []), programs);
-  refused("a role on Codex", () => withRoles(given, ["architect"]));
-  const asked = ["architect", "implementer", "planner", "tester"];
-  same("the roles that cannot move", immovable(given, asked), ["architect"]);
-  same("no program is named", immovable("a: 1\n", asked), []);
-  const commented = given.replace("]", "] # by hand");
-  same("a comment is lost", withRoles(withRoles(commented, []), ["implementer"]), given);
-  refused("a list on more lines", () => withRoles(`acp_roles:\n  - implementer\n${programs}`, []));
-
-  const field = (manager: string, operation: string, key = configKey) => ({
-    manager,
-    operation,
-    fieldsV1: { "f:data": { [`f:${key}`]: {} } },
-  });
-  const map = (...managedFields: ReturnType<typeof field>[]): ConfigMap => ({
-    metadata: { name: "c", managedFields },
-    data: { [configKey]: given, other: "x" },
-  });
-  const owners = [field("x", "Update"), field("y", "Apply", "other"), field("z", "Apply")];
-  same("the write of the owner", changed(map(...owners), []), {
-    manager: "z",
-    map: { metadata: { name: "c" }, data: { [configKey]: taken, other: "x" } },
-  });
-  refused("a setting without an owner", () => changed(map(owners[0]), []));
-  refused("a setting with two", () => changed(map(...owners, field("w", "Apply")), []));
   if (faults > 0) process.exit(1);
   console.log("ok self-test");
   process.exit(0);

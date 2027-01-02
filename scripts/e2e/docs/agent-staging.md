@@ -4,7 +4,7 @@ The program puts faults into the network of a staging deployment of Legion, or o
 The scripts that judge agents on staging, such as [`agent-report.sh`](agent-report.md), use it and hold no second copy.
 A script finds it in `AGENT_STAGING`.
 
-Each call but `project roles` names an issue, and the program refuses one that `staging-run.ts` did not make in this run (`STAGING_RUN_MANIFEST`), or made on another target than `STAGING_RUN_TARGET` names.
+Each call names an issue, and the program refuses one that `staging-run.ts` did not make in this run (`STAGING_RUN_MANIFEST`), or made on another target than `STAGING_RUN_TARGET` names.
 It prints JSON or nothing and exits 0, or it exits 2 with the reason.
 `restart` exits 3 when it ended nothing.
 Each call first asks the pass-through, and ends when it does not run or does not stand before the Dispatch that `AGENT_STAGING_DISPATCH_HOST` names.
@@ -91,28 +91,6 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
   A program that was stopped goes on by itself after 30 seconds, in case the order is cut off or one of its processes was gone already.
   It exits 3 when the turn went on or the agent has another start by now.
 
-## The setting of the project
-
-`project roles` prints `acp_roles` from the ConfigMap that the daemon mounts at `/etc/legion-config`.
-
-`project roles set [ROLE...]` writes the list, starts the daemon again and returns when the new one serves.
-A run that uses it must be the only one in the project.
-It changes the one line `acp_roles: [...]` of `legion.yaml` and leaves every other byte.
-Where the file has no such line, it adds one with the mark `# agent-staging` at the end, and an empty list takes that line out again.
-So the list that was there gives the setting that was there.
-It gives the same bytes only where the line had the form `acp_roles: [implementer, tester]`, which the deployment writes.
-A comment, quotes or other spaces on that line are lost, and a list on more than one line is refused.
-It writes with the field manager that applied the file before, because the next deployment would otherwise meet a conflict with this program.
-It fails when the file changed between its reading and its writing.
-The daemon does not start with a role in `acp_roles` whose program is neither Oh My Pi, the default, nor Claude Code, so the program refuses such a role before it writes.
-
-`project roles set [ROLE...] --lose ISSUE` also makes the daemon lose the open tasks of that issue.
-It stops the daemon, calls the function `public.agent_report_lose_task` in the daemon's database, which ends the open launches of the issue there, and starts the daemon.
-A daemon that runs would see the ended launch at once, and give the task again on the old way.
-The order fails when the issue has no open launch, and the daemon starts again in that case too.
-
-`project roles immovable ROLE...` prints those of the roles that run neither Oh My Pi nor Claude Code, and writes nothing.
-
 ## The readings
 
 Each `read ISSUE WHAT [ROLE]` prints what is there now.
@@ -164,8 +142,7 @@ Times are in Unix seconds.
 
 - `setting`: the daemon's configuration, without each setting whose name is that of an address, a key or another secret.
 
-- `daemon`: `start`, a name of this start of the daemon, and the `roles` of `acp_roles` that it read at that start.
-  `roles` comes from the daemon's log and is null when the log does not have the lines of the start.
+- `daemon`: `start`, a name of this start of the daemon.
 
 - `daemon-pods`: the UID of each pod of the daemon that is not ending, so an empty list while the daemon is down.
 
@@ -208,9 +185,6 @@ It does not hand on an upgrade of an HTTP connection.
 The other calls need `AGENT_STAGING_NAMESPACE`, `AGENT_STAGING_DAEMON` (the name of the daemon's Deployment), `AGENT_STAGING_DISPATCH_HOST` (the host that the pass-through must stand before), `STAGING_RUN_DISPATCH_BIN`, `STAGING_RUN_DISPATCH_URL` (past the pass-through) and `STAGING_RUN_BROKER_URL`.
 Outside the cluster they also need `AGENT_STAGING_CONTEXT`.
 Their account needs, in that namespace only: get, list and delete pods, `pods/exec` and `pods/log`, and get and patch the daemon's Deployment.
-`project roles` also needs get and patch of the daemon's ConfigMap.
-`--lose` needs `AGENT_STAGING_DATABASE`, a file with the URL of a login that may call that one function.
-Without the file it writes nothing.
 
 ## On a copy of the whole system
 
