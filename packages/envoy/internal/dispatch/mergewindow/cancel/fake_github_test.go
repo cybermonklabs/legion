@@ -23,28 +23,17 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// The cancel App of these tests, its installation on acme/widgets, and the workflow its entry names.
 const (
 	testRepo         = "acme/widgets"
 	testWorkflow     = "ci.yaml"
 	testAppID        = 4242
 	testClientID     = "Iv1.cancel"
 	testInstallation = 88
-	// workerHeader names the worker a request came from: each worker's HTTP client sets it, so the
-	// fake attributes every request, a token mint among them, to the worker that sent it.
-	workerHeader = "X-Test-Worker"
-	repoAPI      = "/repos/" + testRepo
-	// oversized is the answer a fault gives for a listing page past the client's 1 MiB limit.
-	oversized = -1
+	workerHeader     = "X-Test-Worker"
+	repoAPI          = "/repos/" + testRepo
+	oversized        = -1
 )
 
-// fakeRun is one run of the fake's workflow. An empty Event is merge_group. ReadStatus, where set,
-// is the status the run's read by ID answers while the listings still name Status, as GitHub's
-// listing can lag a run that has just been cancelled. ListedFrom, where set, is the fake moment
-// before which no listing names the run, and before which no workflow_run delivery of it has
-// reached Dispatch (rig.deliverWebhooks). WebhooksLost is a run none of whose workflow_run
-// deliveries reached Dispatch. Path, where set, is the workflow file GitHub's answers name for the
-// run in place of testdata's, ci.yaml's.
 type fakeRun struct {
 	ID                  int64
 	Event               string
@@ -65,10 +54,6 @@ func (run *fakeRun) event() string {
 	return run.Event
 }
 
-// request is one request the fake was sent: the fake moment it came at, the worker that sent it,
-// its method, path and query, the identity it carried ("jwt" for the cancel App's JWT, "read" or
-// "write" for a token of that set), what it asked for (Kind) and the run it named, and the status
-// the fake answered.
 type request struct {
 	At           time.Time
 	Worker       string
@@ -88,13 +73,6 @@ func (r request) String() string {
 	return line + fmt.Sprintf(" %s %d", r.Auth, r.Status)
 }
 
-// fakeGitHub is a GitHub of one repository, acme/widgets, and one workflow, ci.yaml, for the cancel
-// worker's tests. It answers the cancel App's installation lookup, grant read and token mints,
-// every run listing (with GitHub's filters, its newest-first order, its ten-run pages, its Link
-// and its 1,000-result limit), a run's read, a branch's ref, a compare, and the force-cancel, each
-// in the shape testdata holds of GitHub's own answer. It records every request (requests) and
-// fails the test on one it does not plan for, on a JWT another App signed, and on a token that is
-// not one it minted for the route's permission set.
 type fakeGitHub struct {
 	t      *testing.T
 	clock  *clocktest.Fake
@@ -102,54 +80,31 @@ type fakeGitHub struct {
 	server *httptest.Server
 	fixtureShapes
 
-	mu sync.Mutex
-	// runs are the workflow's runs.
-	runs []*fakeRun
-	// webhooksLost is every workflow_run delivery of every run failing to reach Dispatch.
+	mu           sync.Mutex
+	runs         []*fakeRun
 	webhooksLost bool
-	// grant is the installation's grant.
-	grant map[string]string
-	// refs answers a branch's ref read at a fake moment: its commit, "" for a branch that is gone
-	// (404), or "!<status>" for a failed read. A branch it does not name is gone; "main" is at
-	// baseSHA unless it names main.
-	refs map[string]func(now time.Time) string
-	// merged are the heads the base contains, whose compare answers ahead; every other compare
-	// answers diverged.
-	merged map[string]bool
-	// cancels are the statuses the force-cancels of a run answer in order, the last repeated; a run
-	// it does not name answers 202.
-	cancels map[int64][]int
-	// tokenLife, where set, is how long after its mint each token the fake mints lives, in place of
-	// GitHub's hour.
-	tokenLife time.Duration
-	// fault, where set, answers a request with a status of its own (or oversized), given how many
-	// times this method and URL were asked; 0 answers it as GitHub would.
-	fault func(req request, attempt int) int
-	// hold, where set, holds a request it answers true for until the request's own context ends.
-	hold func(req request) bool
-	// onCancel, where set, runs before a force-cancel is answered.
-	onCancel func(run int64)
-	tokens   map[string]string
-	mints    int
-	attempts map[string]int
-	requests []*request
-	// closing is closed as the test ends, before the server closes, so a request a hold keeps
-	// waiting is let go and a failing row does not hang the server's close.
-	closing chan struct{}
+	grant        map[string]string
+	refs         map[string]func(now time.Time) string
+	merged       map[string]bool
+	cancels      map[int64][]int
+	tokenLife    time.Duration
+	fault        func(req request, attempt int) int
+	hold         func(req request) bool
+	onCancel     func(run int64)
+	tokens       map[string]string
+	mints        int
+	attempts     map[string]int
+	requests     []*request
+	closing      chan struct{}
 }
 
-// baseSHA is main's commit wherever a row names no other.
 var baseSHA = strings.Repeat("ba5e", 10)
 
-// fixtureShapes are testdata's shapes: listed, read, ref and compared each answer's, and missing
-// the 404 of a branch that is gone.
 type fixtureShapes struct {
 	listed, read, ref, compared map[string]any
 	missing                     []byte
 }
 
-// testdataShapes reads and decodes testdata's shapes once per test binary: every fake answers with
-// a copy of them (shape, readRef, compare), and none changes them.
 var testdataShapes = sync.OnceValues(func() (fixtureShapes, error) {
 	var shapes fixtureShapes
 	var page struct {
@@ -194,21 +149,18 @@ func startFakeGitHub(t *testing.T, clock *clocktest.Fake, public *rsa.PublicKey)
 	return f
 }
 
-// add adds runs to the workflow.
 func (f *fakeGitHub) add(runs ...*fakeRun) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.runs = append(f.runs, runs...)
 }
 
-// change runs change on the fake under its lock.
 func (f *fakeGitHub) change(change func(f *fakeGitHub)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	change(f)
 }
 
-// sent is every request the fake was sent, in order.
 func (f *fakeGitHub) sent() []request {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -219,7 +171,6 @@ func (f *fakeGitHub) sent() []request {
 	return sent
 }
 
-// of is the requests of kind, in order.
 func (f *fakeGitHub) of(kind string) []request {
 	var of []request
 	for _, r := range f.sent() {
@@ -230,7 +181,6 @@ func (f *fakeGitHub) of(kind string) []request {
 	return of
 }
 
-// posts is the run of every force-cancel the fake was sent, in order.
 func (f *fakeGitHub) posts() []int64 {
 	var posts []int64
 	for _, r := range f.of("cancel") {
@@ -273,8 +223,6 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case answer > 0:
 		f.setStatus(req, answer)
 		w.WriteHeader(answer)
-		// net/http refuses a body after a 304 (http.ErrBodyNotAllowed) and sends the 304 with its
-		// headers alone, as GitHub does; any other failed write fails the test.
 		if _, err := fmt.Fprintf(w, `{"message":"fault %d"}`, answer); err != nil && (answer != http.StatusNotModified || !errors.Is(err, http.ErrBodyNotAllowed)) {
 			f.t.Errorf("write fault %d's answer to %s: %v", answer, req, err)
 		}
@@ -305,7 +253,6 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// kindOf is what r asks for, and the run its path names.
 func kindOf(r *http.Request) (string, int64) {
 	path, get, post := r.URL.Path, r.Method == http.MethodGet, r.Method == http.MethodPost
 	installation := "/app/installations/" + strconv.Itoa(testInstallation)
@@ -336,8 +283,6 @@ func kindOf(r *http.Request) (string, int64) {
 	return "unexpected", 0
 }
 
-// authLocked is the identity r carried: "jwt" for a JWT the cancel App's key signed, the set of a
-// token the fake minted, or what it was otherwise.
 func (f *fakeGitHub) authLocked(r *http.Request) string {
 	bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	switch {
@@ -358,9 +303,6 @@ func (f *fakeGitHub) authLocked(r *http.Request) string {
 	return "an unminted token"
 }
 
-// checkAuth fails the test on a request whose identity is not the one its route takes: the cancel
-// App's JWT for its installation and its mints, a read token for every read, and the write token
-// for the force-cancel alone.
 func (f *fakeGitHub) checkAuth(req request) {
 	want := map[string]string{
 		"installation": "jwt", "grant": "jwt", "mint": "jwt",
@@ -377,8 +319,6 @@ func (f *fakeGitHub) setStatus(req *request, status int) {
 	f.mu.Unlock()
 }
 
-// setRateHeaders writes the rate-limit headers GitHub answers each request with, the count used
-// growing with each request.
 func (f *fakeGitHub) setRateHeaders(w http.ResponseWriter) {
 	f.mu.Lock()
 	used := len(f.requests)
@@ -398,8 +338,6 @@ func (f *fakeGitHub) write(w http.ResponseWriter, req *request, status int, body
 	}
 }
 
-// mint answers a token mint: a token of one repository, acme/widgets, named for the worker, its
-// set and the mint's number, after the body asks for exactly the read set or the write set.
 func (f *fakeGitHub) mint(w http.ResponseWriter, req *request, body []byte) {
 	var mint struct {
 		Repositories []string          `json:"repositories"`
@@ -432,9 +370,6 @@ func (f *fakeGitHub) mint(w http.ResponseWriter, req *request, body []byte) {
 	})
 }
 
-// list answers a run listing as GitHub does: the runs of its event, status, branch and head
-// created in its window, newest first, ten to a page, no page past the thousandth run, a Link to
-// the next page and the last under /repositories/{id}/, and total_count all of them.
 func (f *fakeGitHub) list(w http.ResponseWriter, req *request, tooLarge bool) {
 	q := req.Query
 	since, until, ok := strings.Cut(q.Get("created"), "..")
@@ -469,8 +404,6 @@ func (f *fakeGitHub) list(w http.ResponseWriter, req *request, tooLarge bool) {
 	for _, run := range matched[start:end] {
 		shaped := f.shape(f.listed, run, run.Status)
 		if tooLarge {
-			// Each run's message long enough that the page passes the client's 1 MiB limit,
-			// whatever number of runs it holds.
 			shaped["head_commit"].(map[string]any)["message"] = strings.Repeat("x", (1<<20)/max(1, end-start)+1)
 		}
 		runs = append(runs, shaped)
@@ -486,7 +419,6 @@ func (f *fakeGitHub) list(w http.ResponseWriter, req *request, tooLarge bool) {
 	f.write(w, req, http.StatusOK, map[string]any{"total_count": len(matched), "workflow_runs": runs})
 }
 
-// shape is run in template's shape, at status.
 func (f *fakeGitHub) shape(template map[string]any, run *fakeRun, status string) map[string]any {
 	var shaped map[string]any
 	data, _ := json.Marshal(template)
@@ -571,8 +503,6 @@ func (f *fakeGitHub) readRef(w http.ResponseWriter, req *request) {
 	}
 }
 
-// compare answers the compare of a head with a base: ahead where the base contains the head, and
-// diverged otherwise.
 func (f *fakeGitHub) compare(w http.ResponseWriter, req *request) {
 	head, base, ok := strings.Cut(strings.TrimPrefix(req.Path, repoAPI+"/compare/"), "...")
 	if !ok {
@@ -595,8 +525,6 @@ func (f *fakeGitHub) compare(w http.ResponseWriter, req *request) {
 	f.write(w, req, http.StatusOK, shaped)
 }
 
-// forceCancel answers a force-cancel with the run's next status: 202 with no body, or 409 as
-// GitHub answers it for a completed run.
 func (f *fakeGitHub) forceCancel(w http.ResponseWriter, req *request) {
 	f.mu.Lock()
 	statuses := f.cancels[req.Run]

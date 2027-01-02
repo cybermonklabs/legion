@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// writeCountTriggers is how many of the three write-count triggers embeddings carries.
 func writeCountTriggers(t *testing.T, database *Store) int {
 	t.Helper()
 	var n int
@@ -38,9 +37,6 @@ func openWriteCountsStore(t *testing.T) *Store {
 	return database
 }
 
-// holdEmbeddings opens a session of its own that holds SHARE UPDATE EXCLUSIVE on embeddings, the
-// lock a vacuum to prevent wraparound, a manual VACUUM or a concurrent index build holds, none of
-// which Postgres cancels for a lock request, and answers the transaction that holds it.
 func holdEmbeddings(t *testing.T, database *Store) pgx.Tx {
 	t.Helper()
 	ctx := context.Background()
@@ -59,8 +55,6 @@ func holdEmbeddings(t *testing.T, database *Store) pgx.Tx {
 	return tx
 }
 
-// lockGate is a pgx tracer that stops each statement locking embeddings for the install, after it
-// signals the first one's arrival, until the test releases it.
 type lockGate struct {
 	arrived chan struct{}
 	release chan struct{}
@@ -94,12 +88,6 @@ func (timer *installLockTimer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _
 	}
 }
 
-// raceTracer is a pgx tracer that holds each install's first statement locking embeddings until
-// need installs have reached it, then lets them all go at once, so they request the lock together
-// with all of their lock timeout left; a later lock statement passes. An install that waits for
-// the others longer than ten seconds goes on, and the tracer records that. It also keeps every
-// statement error that is duplicate_object (SQLSTATE 42710), so a test sees one an install met
-// even where the install retried or swallowed it.
 type raceTracer struct {
 	mu         sync.Mutex
 	need       int
@@ -147,14 +135,12 @@ func (r *raceTracer) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.Trac
 	}
 }
 
-// timedOut reports whether an install waited for the others longer than ten seconds.
 func (r *raceTracer) timedOut() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.late
 }
 
-// seen is every duplicate_object the tracer kept.
 func (r *raceTracer) seen() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -179,8 +165,6 @@ func TestTheCoverageStartComesAfterEveryWriteTheTriggersMiss(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer gated.Close()
-	// Deferred after the pool's close, so it runs first: a test that fails before it lets the
-	// install go releases it here, and the paused connection comes back to the pool.
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(gate.release) }) }
 	defer release()
@@ -219,7 +203,6 @@ func TestTheCoverageStartComesAfterEveryWriteTheTriggersMiss(t *testing.T) {
 	}
 }
 
-// triggerComments is the comment of each of the three triggers, by name, "" for none.
 func triggerComments(t *testing.T, database *Store) map[string]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select tgname, coalesce(obj_description(oid, 'pg_trigger'), '') from pg_trigger
@@ -370,9 +353,6 @@ func TestTheWriteCountsTriggersInstallGivesUpBehindAHolderAndSucceedsOnceItLeave
 	}
 }
 
-// refuseTheUpdateTrigger makes the database refuse, at the end of its CREATE TRIGGER, the creation
-// of the write counts' UPDATE trigger, by an event trigger, so an install attempt fails after it
-// created the INSERT trigger.
 const refuseTheUpdateTrigger = `
 	create function test_refuse_write_counts_update() returns event_trigger language plpgsql as $$
 	begin
@@ -458,9 +438,6 @@ func TestInstallsThatRaceEndWithTheThreeTriggersAndOneTime(t *testing.T) {
 				t.Errorf("install %d of the race answered %s, another %s; want one coverage start", i, times[i].Format(time.RFC3339Nano), first.Format(time.RFC3339Nano))
 			}
 		case errors.Is(err, ErrEmbeddingsWriteCountsTriggersHeld):
-			// Eight attempts take the lock one after another, so a late one can wait longer than
-			// its lock timeout behind the others under a loaded runner, and gives up, which is the
-			// install's outcome in production too: the next maintenance pass tries again.
 			held++
 		default:
 			t.Errorf("install %d of the race failed: %v", i, err)
@@ -534,7 +511,6 @@ func TestWritesBehindAHolderOfEmbeddingsAreCounted(t *testing.T) {
 	}
 }
 
-// mapsEqual reports whether two class counts hold the same classes and counts.
 func mapsEqual(a, b map[string]int64) bool {
 	if len(a) != len(b) {
 		return false

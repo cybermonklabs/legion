@@ -252,9 +252,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatalf("read runner backend pid: %v", err)
 	}
 
-	// readRelationLocks reads every relation lock that pid holds or waits for: a lock a
-	// non-transactional migration requests while the holder below blocks it is not granted yet,
-	// and it is the lock the migration takes once the holder ends.
 	readRelationLocks := func(pid int32) (map[string][]string, error) {
 		rows, err := db.Pool.Query(ctx, `
 			select distinct c.relname, l.mode
@@ -292,8 +289,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatal(err)
 	}
 
-	// waiting reports whether pid waits for a lock of any kind: a relation lock that a holder's
-	// ROW EXCLUSIVE conflicts with, or the virtualxid wait of a concurrent index build.
 	waiting := func(pid int32) (bool, error) {
 		var blocked bool
 		err := db.Pool.QueryRow(ctx,
@@ -399,11 +394,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		}
 
 		t.Logf("%s builds or drops an index concurrently, and holds up no save and no read", m.Name)
-		// A non-transactional migration builds or drops an index concurrently. A third connection
-		// holds ROW EXCLUSIVE on the migration's table, which a drop names only through its index,
-		// so the statement waits on that transaction after it takes its own lock. The test reads
-		// pg_locks from db.Pool while the statement waits, then releases the holder and waits for
-		// the migration to finish.
 		tables := pgmigrate.TouchedTables(m.SQL)
 		if dropped := droppedConcurrentIndex.FindStringSubmatch(m.SQL); dropped != nil {
 			var table string
@@ -424,8 +414,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			holderConn.Close(ctx)
 			t.Fatalf("begin holder tx for %s: %v", m.Name, err)
 		}
-		// release ends the holder's transaction and closes its connection, once. It runs after the
-		// locks are read and on every exit, so a wait that gave up leaves the migration free to end.
 		var rollbackErr error
 		release := sync.OnceFunc(func() {
 			rollbackErr = holderTx.Rollback(ctx)
@@ -440,8 +428,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			}
 		}
 
-		// done closes after Exec returns and publishes execErr. Register the join only once the
-		// migration starts, after runnerConn's Close defer, so every exit releases and joins first.
 		var execErr error
 		done := make(chan struct{})
 		go func() {

@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
-// The two shapes a Legion session titles itself (packages/pi-legion/src/session-title.ts): a
-// phase worker or a root architect names its role and its issue, a controller names its project.
 const (
 	legionTitlePrefix     = "Legion "
 	legionTitleSeparator  = " · "
@@ -18,10 +16,8 @@ const (
 // SessionTitle is what a session's title says the session is: a role working one issue, one of
 // Legion's six or a role the issue's plan defines, or a project's controller.
 type SessionTitle struct {
-	Role string
-	// Issue is the issue the role works; a root architect's is its tree's root.
-	Issue string
-	// Controller is whether this is the project's controller session.
+	Role       string
+	Issue      string
 	Controller bool
 }
 

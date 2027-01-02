@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
 
-// These projections describe the fields consumed from Dispatch route JSON.
-// The tests encode the server's actual response types rather than these projections.
 type issueSnapshot struct {
 	Key              string          `json:"key"`
 	Title            string          `json:"title"`

@@ -123,9 +123,6 @@ func (r *Reader) startMetricRefresh(metric, source string, cadence time.Duration
 	})
 }
 
-// The cadence and the lease are written before contacting BigQuery. duty.Exclusive records
-// after the pass and makes an interrupted pass eligible again, which would repeat the scan.
-// A lease row also lets a replica release its connection while waiting for BigQuery.
 const claimMetricRefresh = `
 with claimed as (
     update podview_metric_refreshes
@@ -149,7 +146,6 @@ select claimed.attempted_at, array(
     limit $5
 ) from claimed`
 
-// Demand writes lock rows by session ID. Take the same order when publishing a batch.
 const publishMetricSnapshot = `
 with published as (
     update podview_metric_refreshes set held_until = '-infinity'
@@ -170,8 +166,6 @@ const releaseMetricRefresh = `update podview_metric_refreshes set held_until = '
 
 func (r *Reader) refreshMetric(metric, source string, cadence time.Duration) {
 	lifetime := store.WithSystemWork(r.lifetime)
-	// Start the local call bound before claiming, so it ends before the database can grant
-	// another lease, even if this process sees the claim's answer late.
 	ctx, cancel := context.WithTimeout(lifetime, bigQueryTimeout)
 	defer cancel()
 	claimCtx, cancelClaim := context.WithTimeout(ctx, metricsDBTimeout)

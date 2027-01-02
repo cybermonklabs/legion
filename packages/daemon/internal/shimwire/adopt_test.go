@@ -7,7 +7,6 @@ import (
 	"testing"
 )
 
-// validAdopt is an adoption Validate takes.
 func validAdopt() LauncherAdopt {
 	return LauncherAdopt{
 		ID: "a1", Issue: "ACME-7", Repo: "acme/widgets", DefaultBranch: "main", Workspace: "/vws/workspaces/acme/widgets/acme-7",

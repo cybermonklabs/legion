@@ -23,8 +23,6 @@ func issueOwnerJoin(post string, atCut bool) string {
 	if !atCut {
 		return ownerOf("issues", "i", "key", key)
 	}
-	// The issue's project does not change. If no state event supplies an issue at the cut,
-	// read only its project from the current row, not the issue's present title.
 	return "\n\tleft join issues i on i.key = " + key + `
 	left join lateral (
 		select project_key from public.issues where i.key is null and key = ` + key + ` offset 0

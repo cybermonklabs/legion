@@ -314,10 +314,6 @@ func TestTheExpectationsOfACase(t *testing.T) {
 		}
 	}
 
-	// Row A4 of the role service, declared against a patch, reaches the role service's case and
-	// fails there under a rule that holds no service, and never reaches the listener's A4. A judge
-	// keyed on the label alone would give the listener's case that declaration as a listener row,
-	// which needs no rule, and pass it.
 	trial := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: Envoy}
 	roleServiceA4 := asks.Declaration{Row: "A4", Issue: "EXAMPLE-1", Writer: asks.WriterRoleService, Shape: "after-landing", Fault: string(LeaderCopy), Placement: string(BeforeReads), Harms: []string{"lost"}, Ask: ask}
 	records := map[string]asks.Ask{ask: {Answer: asks.AnswerPatch, Kinds: []string{"lost"}}}
@@ -895,7 +891,6 @@ func TestTheBackstop(t *testing.T) {
 	}
 }
 
-// joined is the words of found, one finding a line.
 func joined(found []finding) string {
 	texts := make([]string, len(found))
 	for i, f := range found {
@@ -992,18 +987,13 @@ func TestEveryRuleHasARow(t *testing.T) {
 	}
 }
 
-// A ruleInput is one input of a rule's row, and answers the rules it breaks.
 type ruleInput func(t *testing.T) []rule
 
-// A ruleRow holds one rule: breaks is an input that breaks that rule and no other, and keeps are
-// inputs beside it that break no rule.
 type ruleRow struct {
 	breaks ruleInput
 	keeps  []ruleInput
 }
 
-// judged is the rules the judge finds out breaks under run, against want, records and the hub's
-// rule hub.
 func judged(run Trial, want Expectation, out Outcome, records map[string]asks.Ask, hub natsversion.HubRule) ruleInput {
 	return func(*testing.T) []rule {
 		return brokenRules(problems(run, want, asRecorded(out), records, hub))
@@ -1032,7 +1022,6 @@ func caseJudged(c Case, records map[string]asks.Ask, hub natsversion.HubRule, ou
 	}
 }
 
-// refused is the rule c's expectations refuse c by against declared, none where they take it.
 func refused(c Case, declared ...asks.Declaration) ruleInput {
 	return func(t *testing.T) []rule {
 		_, err := c.expectations(declared)
@@ -1047,7 +1036,6 @@ func refused(c Case, declared ...asks.Declaration) ruleInput {
 	}
 }
 
-// ruleRows are the rows of the rules, keyed by rule, so that no rule has two.
 func ruleRows() map[rule]ruleRow {
 	const declined, twoKinds, open, patched, misKeyed = "dispatch://EXAMPLE-1/ask/declined", "dispatch://EXAMPLE-1/ask/two-kinds", "dispatch://EXAMPLE-1/ask/open", "dispatch://EXAMPLE-1/ask/patched", "https://example.invalid/the-fix"
 	const noRead, none = "its write is its first request", "nothing to act on"

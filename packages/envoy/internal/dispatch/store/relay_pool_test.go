@@ -28,9 +28,6 @@ func openRelayTestStore(t *testing.T) *Store {
 	return database
 }
 
-// backendOf is the application_name of the connection the pool ran one statement of ctx on: how a
-// test says which pool served it, since the relay's connections name themselves
-// relayApplicationName and no other pool's do.
 func backendOf(t *testing.T, database *Store, ctx context.Context) string {
 	t.Helper()
 	var name string

@@ -900,7 +900,6 @@ func (r Reads) readBEPFailure(ctx context.Context, owner, repo string, group mer
 			}
 			return json.Unmarshal(data, &counts)
 		})
-		// Missing or unusable counts deny a known cause, but do not erase the target labels.
 		if err == nil {
 			file.OOMKills = counts.Kills()
 			file.OOMControl = counts.Control

@@ -120,10 +120,6 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 				t.Errorf("the reader's list holds the mention as %+v, want its edit", item)
 			}
 		}},
-		// The edit route rewords only an open ask (ASK_NOT_OPEN), and a settlement writes a
-		// decided ask's wording back into its block (docs/ask_blocks.go). The answer and the
-		// decline carry their ask's question too, so their asks are reworded here as a write of
-		// the row, which holds the two arms to the question the row holds, whoever wrote it.
 		{"asks reworded", func() {
 			f.rewordAsk(items.open, "Which jobs of the retry queue may wait?", minutes(7))
 			f.rewordAsk(items.answered, "Which database, and which version, backs the queue?", minutes(6))
@@ -439,8 +435,6 @@ func messageShapes(database *store.Store, rows ...answerRows) (map[string]messag
 	return shapes, nil
 }
 
-// answerRows is what an answers statement answered: its columns, by name and type, and each row
-// both as the bytes the server sent and as pgx decodes them, which a failure prints.
 type answerRows struct {
 	columns []string
 	raw     [][][]byte
@@ -715,9 +709,6 @@ func TestTheCutAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T
 	}
 }
 
-// explainedUnder is explaintest.AnalyzedPlanUnder's plan explained and not run: the plan Postgres
-// makes for statement with the values arguments, under settings, the `set local` statements the
-// caller names, in a transaction of db that it rolls back (EXPLAIN (FORMAT JSON)).
 func explainedUnder(t testing.TB, ctx context.Context, db explaintest.Beginner, statement string, settings []string, arguments ...any) json.RawMessage {
 	t.Helper()
 	tx, err := db.Begin(ctx)

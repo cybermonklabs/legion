@@ -45,11 +45,6 @@ func AnswerAttributeSpans(markdown string) []AnswerSpan {
 	return scanBlocks(markdown, true).answers
 }
 
-// scanBlocks reads markdown's blocks line by line, as QuestionBlocks describes, and answers the
-// scan it leaves: the question blocks it found always, and the ranges of the answer attributes
-// of every ask opener where answers (AnswerAttributeSpans), which costs the scan the byte offset
-// of each line and a map per opener and is paid by that reader alone. The offsets count the byte
-// order mark the scan reads past.
 func scanBlocks(markdown string, answers bool) *blockScan {
 	unmarked, mark := text.WithoutLeadingMark(markdown)
 	lines := strings.Split(unmarked, "\n")
@@ -104,9 +99,6 @@ func frontMatterFence(line string) bool {
 }
 
 type blockScan struct {
-	// lines is the markdown's lines past its front matter, and index the one being read. starts
-	// is the byte offset of each of them in the markdown, which only a scan that records the
-	// answer attributes' ranges holds (scanBlocks).
 	lines                             []string
 	starts                            []int
 	index                             int
@@ -116,10 +108,8 @@ type blockScan struct {
 	blocks                            []QuestionBlock
 	seen                              map[string]struct{}
 	waitingTypes                      map[string]bool
-	// readAnswers is that this scan records the byte range of each answer attribute of an ask
-	// opener (AnswerAttributeSpans), and answers those ranges, in line order.
-	readAnswers bool
-	answers     []AnswerSpan
+	readAnswers                       bool
+	answers                           []AnswerSpan
 }
 
 type scanKind uint8
@@ -525,19 +515,8 @@ func (scan *blockScan) record(attrs BlockValues) {
 	scan.blocks = append(scan.blocks, block)
 }
 
-// askAnswerAttributes are the two attributes of an ask block's opening line that carry the words
-// a person's answer was given in, in the order the browser editor writes them: the labels it
-// selected and the text it was written with. Only a version stored while a build that kept them
-// in the opener served writes them, so a document's index leaves the answer to the ask
-// (AnswerAttributeSpans).
 var askAnswerAttributes = [...]string{"selected", "answer"}
 
-// recordAnswerSpans records the byte range in the markdown of each answer attribute of the ask
-// opener the scan just read: spans holds each value's range in the line as the parser passed it,
-// at is where that text starts in the line, and the line's own offset is the scan's
-// (blockScan.starts). An empty value writes nothing, no mention falling in a range of no bytes.
-// The ranges of one line go in byte order, so the whole list is in byte order, as a reader that
-// searches it beside a body's mentions needs.
 func (scan *blockScan) recordAnswerSpans(line *scanLine, at int, spans map[string][2]int) {
 	if !scan.readAnswers {
 		return

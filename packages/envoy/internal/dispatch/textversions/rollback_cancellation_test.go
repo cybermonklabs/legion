@@ -25,9 +25,6 @@ import (
 func TestKeywordTransactionRollbackHonorsCallerCancellation(t *testing.T) {
 	t.Parallel()
 	holdLost := func(err error) bool { return errors.Is(err, duty.ErrHoldLost) }
-	// onLeases starts a transaction of the fill that call runs on fill and the caller's context.
-	// fill writes through the raw lease pool, as a serving process's fill does, under a holder
-	// duty_holds does not name, so its hold check refuses the transaction.
 	onLeases := func(call func(fill *filler, caller context.Context) error) func(t *testing.T, database, through *store.Store, caller context.Context) storetest.CancelledTransaction {
 		return func(t *testing.T, database, through *store.Store, caller context.Context) storetest.CancelledTransaction {
 			leases := storetest.RawLeases(t, through.Pool)
@@ -59,8 +56,6 @@ func TestKeywordTransactionRollbackHonorsCallerCancellation(t *testing.T) {
 	}
 }
 
-// cursorRowsOf says how many cursor rows of the fill a reader of database sees, "" for none: the
-// row a batch creates where none is (lockCursor).
 func cursorRowsOf(database *store.Store) func(*testing.T) string {
 	return func(t *testing.T) string {
 		t.Helper()

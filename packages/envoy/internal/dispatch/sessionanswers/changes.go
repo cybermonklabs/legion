@@ -212,14 +212,10 @@ func PositionAt(ctx context.Context, db queryRower, viewer model.Viewer, horizon
 	return position, nil
 }
 
-// queryRower is what PositionAt reads through: a pool, or an after read's transaction.
 type queryRower interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// cursorCheckQuery reads what the event log holds at the cursor's event $1: that event's
-// created_at, the created_at of the first event after it, and how many events follow it up to the
-// horizon $2, counted along the primary key to at most $3 (maxAfterEvents + 1).
 const cursorCheckQuery = `
 	select (select e.created_at from events e where e.id = $1),
 	       (select e.created_at from events e where e.id > $1 order by e.id limit 1),
@@ -355,7 +351,6 @@ var touchedEvents = touchedEventsOf(`('ask.opened', 'ask.answered', 'ask.resolve
 		union all` + touchedEventsOf(`('comment.created')`, "$4") + `
 		union all` + touchedEventsOf(`('message.created', 'message.answered', 'message.edited', 'message.deleted')`, "$4")
 
-// touchedEventsOf is touchedEvents' read of the events of types whose payload id is one of ids.
 func touchedEventsOf(types, ids string) string {
 	return `
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution,
@@ -527,20 +522,8 @@ func Changes(
 	return change, nil
 }
 
-// maxAfterEvents is the most events an after read walks past its cursor; a cursor further behind
-// the horizon is refused as stale, and the caller reads the whole list. The read's cost follows
-// the events it walks (touchedQuery reads each, of any type) and the items they name (the render
-// reads each), not the ids they span, so a bound in ids would not bound it: production's event
-// ids are sparse, about a hundred to an event, but come in dense bursts. Measured on production's
-// event mix, a walk of 250 events cost at most half the cheapest full read of a session's list,
-// whether one event in three named an item, as in a burst of comments, or almost none; 500 events
-// cost about as much as that full read. In a unit test on this package's answers fixture, where
-// three events in four named an item, 250 events cost about what the full read of the fixture's
-// reader did (18.0 ms against 16.9 ms), so the bound must not be raised.
 const maxAfterEvents = 250
 
-// checkCursor refuses after where the log no longer holds it, or where more than maxAfterEvents
-// events follow it up to upTo (ErrCursorStale).
 func checkCursor(ctx context.Context, tx pgx.Tx, after Position, upTo int64, since time.Time) error {
 	var createdAt, next *time.Time
 	var following int64
@@ -561,7 +544,6 @@ func checkCursor(ctx context.Context, tx pgx.Tx, after Position, upTo int64, sin
 	return nil
 }
 
-// touchedItems are the ids touchedQuery named, by kind.
 type touchedItems struct {
 	asks, comments []string
 }
@@ -655,13 +637,10 @@ func renderTouched(ctx context.Context, tx pgx.Tx, viewer model.Viewer, session 
 // unbounded is the window's start of a list that has none: -infinity, before every time.
 var unbounded = pgtype.Timestamptz{InfinityModifier: pgtype.NegativeInfinity, Valid: true}
 
-// compareRefs orders refs by kind, then by id.
 func compareRefs(a, b model.SessionAnswerRef) int {
 	return cmp.Or(strings.Compare(a.Kind, b.Kind), strings.Compare(a.ID, b.ID))
 }
 
-// uuids is each of ids that is a UUID, as the delivery tables key their items: an event's payload
-// can name an id that is none, which no delivery row holds.
 func uuids(ids []string) []uuid.UUID {
 	parsed := make([]uuid.UUID, 0, len(ids))
 	for _, id := range ids {

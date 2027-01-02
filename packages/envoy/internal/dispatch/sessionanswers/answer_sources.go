@@ -4,12 +4,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// declinedResolution is the SQL predicate, on a resolution the events carry, that holds for an
-// ask a person declined to answer (model.AskResolutionDeclined).
 const declinedResolution = `resolution->>'kind' = '` + model.AskResolutionDeclined + `'`
 
-// personWords is the SQL predicate, on the event e, of a person's event of a type that carries a
-// person's words to a session (model.PersonWordsEventTypesSQL).
 const personWords = `e.actor->>'kind' = 'user'
 		  and e.type in ` + model.PersonWordsEventTypesSQL
 

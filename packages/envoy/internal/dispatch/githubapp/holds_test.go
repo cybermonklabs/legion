@@ -20,11 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// reportingProcess is one Dispatch process as its github_rate messages see it: its share of the
-// limits every process shares (a ratelimit.Store on a pool of its own, naming the process in each
-// row it writes), the Accumulator its messages are taken from, given to its Counter as main gives
-// it (SetAccumulator, holds false: the Store reports Dispatch's holds), and its client, built with
-// both, as main builds every client of the process.
 type reportingProcess struct {
 	limits *ratelimit.Store
 	holds  *githubrate.Accumulator
@@ -66,7 +61,6 @@ func TestTwoDispatchProcessesReadingOneHoldReportOneHold(t *testing.T) {
 	}
 
 	fake.limit("/repos/acme/web/issues/1")
-	// Read hands GitHub's answer back as data, a limit's too, which the REST transport records.
 	if _, status, _, err := a.client.Read(ctx, tokenA, "/repos/acme/web/issues/1"); err != nil || status != http.StatusForbidden {
 		t.Fatalf("A's read GitHub refused with its primary limit: status %d, %v; want GitHub's 403", status, err)
 	}
@@ -106,9 +100,6 @@ func TestTwoDispatchProcessesReadingOneHoldReportOneHold(t *testing.T) {
 	restResources := []string{githubrate.Core, "search", "code_search"}
 	wantRESTOnlyHolds(t, fromA, InstallationScope(7), "7", started, until, githubrate.CausePrimaryLimit, restResources)
 
-	// B meets the same limit later, with more of a wait than A recorded: its client's record of
-	// GitHub's answer (recordRESTLimit) moves the end and keeps the hold's start, so B reports A's
-	// hold with the later end.
 	b.client.recordRESTLimit(ctx, InstallationScope(7), &RateLimitError{Wait: 2 * time.Hour}, true)
 	later, _, cause, setBy := row()
 	_, fromB = b.holds.Take("7")
@@ -119,8 +110,6 @@ func TestTwoDispatchProcessesReadingOneHoldReportOneHold(t *testing.T) {
 	if cause != string(githubrate.CausePrimaryLimit) || setBy != "dispatch-b/1" {
 		t.Fatalf("after B's later write the row holds cause %s set by %s, want primary_limit set by dispatch-b/1", cause, setBy)
 	}
-	// A meets it again with less of a wait left: its client's write leaves B's end and names the
-	// same hold.
 	a.client.recordRESTLimit(ctx, InstallationScope(7), &RateLimitError{Wait: time.Minute}, true)
 	_, fromA = a.holds.Take("7")
 	wantRESTOnlyHolds(t, fromA, InstallationScope(7), "7", started, later, githubrate.CausePrimaryLimit, restResources)
@@ -129,7 +118,6 @@ func TestTwoDispatchProcessesReadingOneHoldReportOneHold(t *testing.T) {
 	}
 }
 
-// deref is *s, or "<null>" for a null column.
 func deref(s *string) string {
 	if s == nil {
 		return "<null>"
@@ -194,9 +182,6 @@ func TestEachLimitScopeIsNamedForTheMessageThatCarriesItsHold(t *testing.T) {
 	}
 }
 
-// causeGitHub is GitHub's API for one row of TestEachAnswerIsHeldForTheCauseGitHubNamed: each
-// installation's grant and token mint, and answer for every read of a repository's issue and every
-// GraphQL query.
 func causeGitHub(t *testing.T, answer http.HandlerFunc) string {
 	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -231,10 +216,7 @@ func TestEachAnswerIsHeldForTheCauseGitHubNamed(t *testing.T) {
 	reset := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
 	app := githubrate.AppKey("4242")
 	for _, row := range []struct {
-		name string
-		// answer is GitHub's answer to the call; graphQL is whether the call is a query, and
-		// minted whether it is made with installation 7's token rather than one this client did
-		// not mint.
+		name            string
 		answer          http.HandlerFunc
 		graphQL, minted bool
 		scope, key      string
@@ -484,7 +466,7 @@ func TestACallRefusedUnderAHoldIsCountedInItsMessageAlone(t *testing.T) {
 	app := githubrate.AppKey("Iv1.limits")
 	keys := []string{"7", "8", app, githubrate.None}
 	for _, key := range keys {
-		holds.Take(key) // the mints' own calls, and the holds just set
+		holds.Take(key)
 	}
 	sent, told := fake.count(), recorded.Load()
 

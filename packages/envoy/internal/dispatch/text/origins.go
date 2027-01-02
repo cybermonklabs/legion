@@ -57,11 +57,6 @@ func ServerOrigins(canonical string, served, former []string) Origins {
 // every text alike. The zero value's is "".
 func (o Origins) Key() string { return o.key }
 
-// base is the origin whose scheme and host page has, or nil when it is none of them. Both are
-// compared as the web page compares them when it reads a link's origin: without regard to case,
-// and with the scheme's default port dropped, since a browser lowercases a link's scheme and host
-// and leaves out a default port. So `https://B.EXAMPLE.TEST/issues/X` and
-// `https://b.example.test:443/issues/X` are the reference `https://b.example.test/issues/X` is.
 func (o Origins) base(page *url.URL) *url.URL {
 	host := weborigin.WithoutDefaultPort(page.Scheme, page.Host)
 	for _, origin := range o.urls {

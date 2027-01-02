@@ -63,18 +63,11 @@ const MyAgentMarks = `
 		  on cleared.session_id = marked.session_id
 	),`
 
-// agentMarkOf is the later of the person's read mark and their Clear for one session, which a
-// reply is unread after. A session they have neither for reads as -infinity, so every reply in it
-// is unread, exactly as the full join above leaves it.
 func agentMarkOf(session string) string {
 	return `coalesce((select at from marks where marks.session_id = ` + session + `),
 			  '-infinity'::timestamptz)`
 }
 
-// myAgentUnreadReplyTest is this file's one spelling of "a reply the person has not read": newer
-// than the mark for its session, and not read by its id. reply names the reply and mark the mark,
-// both as expressions, since each read asks it of a row of its own walk - and each read takes the
-// mark once per root rather than once per reply, which is two index reads a reply saved.
 func myAgentUnreadReplyTest(reply, mark string) string {
 	return `created_at > ` + mark + `
 			  and not exists (

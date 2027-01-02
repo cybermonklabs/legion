@@ -189,8 +189,6 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	var queued int
 	var followed bool
 	var at time.Time
-	// The first child is enough to disqualify its parent. Unlike a timestamp comparison,
-	// this also holds if two start transactions began in a different order than they locked.
 	if err := store.AsOwnerIn(ctx, tx, store.OwnerChecksGoingRunLimits, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `
 			select (select count(*) from going_runs where author_login = $1 and state = 'queued'),

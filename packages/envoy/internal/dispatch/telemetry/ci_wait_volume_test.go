@@ -122,8 +122,6 @@ func TestIssueCIWaitReadsWithinReaderLimitsAtVolume(t *testing.T) {
 	}
 }
 
-// removeCIJobIndexFilter recreates the production view without only its
-// indexed IN clause, so the control takes the same join over the whole table.
 func removeCIJobIndexFilter(t *testing.T, store *telemetrytest.Store) func() {
 	t.Helper()
 	original := timelineStatement(t, "CREATE OR REPLACE VIEW events.issue_ci_jobs_of\n")

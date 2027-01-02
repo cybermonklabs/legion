@@ -30,9 +30,6 @@ func (h *Horizon) Gap() Gap {
 	return h.gapLocked()
 }
 
-// gapLocked is Gap with h.mu held. The pending list keeps the newest observation whenever its A
-// stands above H (thinPending never drops it), so a gap whose list holds that observation alone
-// waits on nothing older.
 func (h *Horizon) gapLocked() Gap {
 	switch {
 	case h.newest <= h.safe:

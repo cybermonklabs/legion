@@ -33,8 +33,6 @@ func TestTheRefsFormsDeleteRelaysToTheOneSourceQueue(t *testing.T) {
 	write("delete nothing", `delete from refs_forms_owed where kind = 'comment' and id = $1::uuid and enqueued_at < '2000-01-01'`, fixture.comment)
 	assertOwedIn(t, store, queue)
 
-	// The settle the release before makes: the one row, by kind and id, in a statement of its own,
-	// and the clear of the queues it knows the relays of in the statement after it.
 	write("settle the comment as the release before does", `
 		with grammar as (delete from refs_grammar_owed where kind = 'comment' and id = $1::uuid)
 		delete from refs_forms_owed where kind = 'comment' and id = $1::uuid
@@ -50,14 +48,12 @@ func TestTheRefsFormsDeleteRelaysToTheOneSourceQueue(t *testing.T) {
 	}
 	owed := assertOwedIn(t, store, queue, comment)
 
-	// A row already owed keeps the enqueued_at it holds.
 	write("owe the comment again", `insert into refs_forms_owed (kind, id) values ('comment', $1::uuid)`, fixture.comment)
 	write("settle it again", `delete from refs_forms_owed where kind = 'comment' and id = $1::uuid`, fixture.comment)
 	if at := readOwedIn(t, store, queue)[comment]; !at.Equal(owed[comment]) {
 		t.Fatalf("a second settle moved the relayed comment's enqueued_at to %v, want %v", at, owed[comment])
 	}
 
-	// A source that is gone and an issue message with no issue: none is relayed.
 	write("drain the queue", `delete from refs_one_source_owed`)
 	var gone string
 	if err := store.Pool.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&gone); err != nil {
@@ -70,7 +66,6 @@ func TestTheRefsFormsDeleteRelaysToTheOneSourceQueue(t *testing.T) {
 	write("settle them", `delete from refs_forms_owed where id in ($1::uuid, $2::uuid)`, gone, fixture.direct)
 	assertOwedIn(t, store, queue, fixture.directTwin())
 
-	// One statement that deletes every source's row relays each once.
 	write("owe every source", `
 		insert into refs_forms_owed (kind, id) values
 			('artifact', $1::uuid), ('ask', $2::uuid), ('comment', $3::uuid), ('message', $4::uuid)

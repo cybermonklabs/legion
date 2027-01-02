@@ -65,8 +65,6 @@ func TestHashedKeyCollisionDoesNotDeadlock(t *testing.T) {
 			launch(0, []engine.Key{x, y})
 			testwait.WithinPolling(t, 10*time.Second, 10*time.Millisecond, "first task waits on the held advisory lock", func() bool { return waiting() == 1 })
 			launch(1, []engine.Key{y, z})
-			// The second task has sent its lock statement once it waits on a held lock or has ended;
-			// only then does the holder's release meet both tasks' lock orders.
 			testwait.WithinPolling(t, 10*time.Second, 10*time.Millisecond, "second task waits on a held advisory lock or ends", func() bool {
 				return waiting() == 2 || len(results[1]) == 1
 			})

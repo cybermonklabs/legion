@@ -40,15 +40,6 @@ const (
 // crowdedInboxKinds are the kinds the seed spreads the crowded node's inbox over.
 var crowdedInboxKinds = []string{"replies_to", "mentions", "answers", "part_of", "anchored_to"}
 
-// How many rows each shape of the seed appends: a hundredth of each count of the reference seed,
-// whose log holds 1,050,322 tuples and whose plans these reads keep, so the shapes and their
-// proportions stay. With the rows the migrations write and the test's own writes, the log holds
-// about 10,800 tuples (10,836 when its plans were measured). The reads were explained at the
-// reference seed and at smaller ones, and at this size each read held to the read indexes keeps
-// the plan it has at the reference seed (planSeedFloor gives the readings); requirePlanSeedSize
-// holds the log between planSeedFloor and ANALYZE's sample. The shapes are what a log of
-// Dispatch's own writes holds - blocks citing issues, blocks carrying text, replies into one busy
-// block, relations retracted and stated again, and tuples whose time runs against their log order.
 const (
 	seedOutboundRelations  = 3000
 	seedAttributes         = 1500
@@ -61,10 +52,6 @@ const (
 		seedOrdinaryInbox + seedRetractions + seedReassertions + seedTimeReversedTuples
 )
 
-// seedInboxBlocks is how many block nodes the ordinary inbound shape points into: a read of one
-// node is only index-reachable while the column it binds has many values, so the seed spreads
-// the replies' to_ids over hundreds of blocks, three replies into each, as the seed of a million
-// spread 120,000 replies over 40,000 blocks.
 const seedInboxBlocks = 400
 
 // planSeedFloor is the fewest tuples the log may hold (requirePlanSeedSize). The 8 plans of this
@@ -75,13 +62,6 @@ const seedInboxBlocks = 400
 // margin.
 const planSeedFloor = 8000
 
-// analyzeSampleRows is the SQL that reads how many rows ANALYZE samples of a table, which is the
-// most tuples the log may hold (requirePlanSeedSize): 300 for each step of the statistics target
-// (std_typanalyze in PostgreSQL's analyze.c), 30,000 at the default target of 100. No migration
-// sets a column's own target (alter table ... set statistics), so default_statistics_target is
-// the target of every column. ANALYZE reads every row of a table that holds no more rows than
-// its sample, so the statistics the plans rest on are the same on every run; of a larger table it
-// reads a random sample, and the plans read off it can differ from one run to the next.
 const analyzeSampleRows = `300 * current_setting('default_statistics_target')::int`
 
 // longValueBytes is the size of the value this test writes and reads back. A btree key is
@@ -90,11 +70,6 @@ const analyzeSampleRows = `300 * current_setting('default_statistics_target')::i
 // 'value' for exactly that reason.
 const longValueBytes = 3 * 1024
 
-// planCacheModes are the two plans Postgres holds one prepared statement to, and every read
-// below is explained under both. pgx prepares the statements this package sends, so the plan
-// production settles on is the generic one, built without the values a call binds; the custom
-// plan is the one built for one call's own values. A read that reaches its index only while the
-// planner can see its values scans in production, and either mode alone hides that.
 var planCacheModes = []string{"force_custom_plan", "force_generic_plan"}
 
 // TestEveryCurrentStoreReadRunsThroughTheTupleIndexes holds the read indexes to carrying the
@@ -162,9 +137,6 @@ func TestEveryCurrentStoreReadRunsThroughTheTupleIndexes(t *testing.T) {
 	writeProbeTuples(t, ctx, pool)
 	longValue := writeOneLongValue(t, ctx, pool)
 	writeSubtree(t, ctx, pool)
-	// The planner reads row counts and column statistics off the catalog, and a table just
-	// filled has neither until it is analysed; without this every plan below is built for a
-	// table Postgres still believes is empty.
 	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze graph_tuples`); err != nil {
 		t.Fatalf("analyze the tuple log: %v", err)
 	}
@@ -189,10 +161,6 @@ func TestEveryCurrentStoreReadRunsThroughTheTupleIndexes(t *testing.T) {
 	}
 }
 
-// requireReadRunsThroughTheIndexes explains one read under one plan-cache mode and holds that
-// plan to the rule the test's own comment states. Every failure names the read and the mode,
-// because a read that is served under one mode and lost under the other is the failure this
-// check exists for, and prints the plan it read.
 func requireReadRunsThroughTheIndexes(
 	t *testing.T, ctx context.Context, pool *store.Pool, keys *explaintest.IndexKeys, read storeRead, mode string,
 ) {
@@ -221,13 +189,6 @@ func requireReadRunsThroughTheIndexes(
 	keys.RequireIndexKeyed(t, plan, explaintest.AnyIndex, subject, explaintest.CondOptional)
 }
 
-// requireIndexCondition holds one index scan of graph_tuples to narrowing the index on a
-// condition, which is the only thing that makes it read part of that index rather than all of
-// it. A scan carrying no condition fails in one of two ways, and the failure says which: its
-// only predicate is a filter, which is every row of the index read and most of them thrown away
-// - the whole-table read under a better name - or it carries no predicate at all, which is the
-// index read end to end. The read, the mode and the plan node are all in the message, so the
-// reader knows what to fix without explaining the statement again.
 func requireIndexCondition(t *testing.T, subject string, scan planNode, text string) {
 	t.Helper()
 	if scan.Cond != "" {
@@ -242,10 +203,6 @@ func requireIndexCondition(t *testing.T, subject string, scan planNode, text str
 		subject, scan.scanName(), text)
 }
 
-// storeRead is one read under test: what it is called, the statement and arguments the package
-// sent for it, and the one read index every scan must take where the read is held to one. The
-// answer each read gave is compared with the reference walk before the plan is explained, so a
-// read that is wrong fails on its answer rather than on its plan.
 type storeRead struct {
 	name          string
 	statement     recordedStatement
@@ -271,8 +228,6 @@ func storeReads(t *testing.T, ctx context.Context, pool *store.Pool, reference l
 	}
 	requireSameTuples(t, "CurrentOut", out, reference.currentOut)
 	record("CurrentOut")
-	// graph_tuples_current leaves delivered_to out, and a read of every kind, or of the kinds it
-	// is handed, cannot prove that kind absent: it takes the index that keys every kind out of a node.
 	reads[len(reads)-1].wantOnlyIndex = "graph_tuples_as_of_out"
 
 	linksOut, err := LinksOut(ctx, recorder, probeKind, probeID, nil)
@@ -289,11 +244,6 @@ func storeReads(t *testing.T, ctx context.Context, pool *store.Pool, reference l
 	}
 	requireSameTuples(t, "CurrentIn", in, reference.currentIn)
 	record("CurrentIn")
-	// graph_tuples_current_in keys the far end with the near end after it, for the graph's own
-	// reads into a node, and its predicate leaves this read out: it lists the kinds of node it ends
-	// at and graph_edges' own tests of kinds as literals, and this read binds the node's kind and
-	// names no kind of tuple or from_kind, so the planner cannot prove it. The read into a node walks
-	// this one.
 	reads[len(reads)-1].wantOnlyIndex = "graph_tuples_as_of_in"
 
 	linksIn, err := LinksIn(ctx, recorder, probeKind, probeID, nil)
@@ -304,7 +254,6 @@ func storeReads(t *testing.T, ctx context.Context, pool *store.Pool, reference l
 	record("LinksIn")
 	reads[len(reads)-1].wantOnlyIndex = "graph_tuples_as_of_in"
 
-	// History answers in log order, so its answer is held to the walk's row for row.
 	history, err := History(ctx, recorder, probeKind, probeID, probeRelation)
 	if err != nil {
 		t.Fatalf("History: %v", err)
@@ -312,10 +261,6 @@ func storeReads(t *testing.T, ctx context.Context, pool *store.Pool, reference l
 	requireSameOrder(t, "History", history, reference.history)
 	record("History")
 
-	// The walk beneath a node is one recursive statement, each step of it the current part_of
-	// tuples into a node the step before reached, read by that node's kind and id as CurrentIn's
-	// read into a node is: no index keys the far end with the near end after it, so every step
-	// walks this one.
 	beneath, err := nodesBeneath(ctx, recorder, subtreeKind, subtreeRoot)
 	if err != nil {
 		t.Fatalf("nodesBeneath: %v", err)
@@ -327,15 +272,11 @@ func storeReads(t *testing.T, ctx context.Context, pool *store.Pool, reference l
 	return reads
 }
 
-// recordedStatement is one statement a read sent, with the arguments it bound.
 type recordedStatement struct {
 	sql  string
 	args []any
 }
 
-// recordedQueryer records a read's statement so the plan can be explained from the statement
-// the package itself sent. A test that kept its own copy of each statement would explain a copy,
-// and an edit to a read would be explained as the copy rather than refused.
 type recordedQueryer struct {
 	store.Queryer
 	sent []recordedStatement
@@ -351,8 +292,6 @@ func (r *recordedQueryer) QueryRow(ctx context.Context, sql string, args ...any)
 	return r.Queryer.QueryRow(ctx, sql, args...)
 }
 
-// last is the statement the read just sent. A read that sends more than one statement would make
-// the plans below ambiguous, so the recorder is read one statement at a time.
 func (r *recordedQueryer) last(t *testing.T) recordedStatement {
 	t.Helper()
 	if len(r.sent) == 0 {
@@ -414,18 +353,12 @@ func explainRecorded(
 	return explaintest.OnePlan(t, planJSON), strings.Join(lines, "\n")
 }
 
-// preparedStatementName is the name one read's plan is prepared under: the read's own name and
-// the mode, written as an identifier, so the two plans of one read are two prepared statements
-// and neither settles on the other's cached plan.
 func preparedStatementName(name, mode string) string {
 	return "plan_" + notAnIdentifier.ReplaceAllString(strings.ToLower(name), "_") + "_" + mode
 }
 
-// notAnIdentifier matches what a read's name holds that an identifier cannot.
 var notAnIdentifier = regexp.MustCompile(`[^a-z0-9]+`)
 
-// argumentLiterals writes the arguments a read bound as the literal list EXECUTE takes in their
-// place, empty for a statement that binds none.
 func argumentLiterals(t *testing.T, args []any) string {
 	t.Helper()
 	if len(args) == 0 {
@@ -438,10 +371,6 @@ func argumentLiterals(t *testing.T, args []any) string {
 	return "(" + strings.Join(literals, ", ") + ")"
 }
 
-// asLiteral writes one bound argument as the literal EXECUTE takes. These are the shapes this
-// package's reads bind: a node address or a kind as text, a kind list or the null that stands
-// for every kind, a moment, and a row bound. Each literal is written untyped, since the
-// prepared statement's own parameter type is what Postgres reads it as.
 func asLiteral(t *testing.T, argument any) string {
 	t.Helper()
 	switch value := argument.(type) {
@@ -475,15 +404,8 @@ func asLiteral(t *testing.T, argument any) string {
 	}
 }
 
-// quoted writes one value as a SQL string literal, the one quote of it doubled.
 func quoted(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
 
-// planNode is what the checks here read of one node of EXPLAIN (ANALYZE, FORMAT JSON): its
-// type, the relation and the index it names, the two predicates it may carry, the rows it
-// answered and the times it ran, and its children. Both predicates are kept, because the rule
-// is read off the pair: an index condition is what makes a scan read part of an index, and a
-// filter is what the scan does with rows it has already read. A parallel node answers its rows
-// once per loop, so the rows it read are the two numbers multiplied.
 type planNode struct {
 	NodeType    string            `json:"Node Type"`
 	Relation    string            `json:"Relation Name"`
@@ -495,12 +417,8 @@ type planNode struct {
 	Plans       []json.RawMessage `json:"Plans"`
 }
 
-// scanName names one scan node as a failure message cites it.
 func (n planNode) scanName() string { return n.NodeType + " using " + n.Index }
 
-// planNodes flattens plan - one "Plan" node of EXPLAIN (FORMAT JSON) - into every node of the
-// tree under it, each node before its children. Every check below is a filter over this one
-// walk, so the tree is descended in one place rather than once per check.
 func planNodes(t *testing.T, plan json.RawMessage) []planNode {
 	t.Helper()
 	var node planNode
@@ -514,10 +432,6 @@ func planNodes(t *testing.T, plan json.RawMessage) []planNode {
 	return nodes
 }
 
-// readIndexScans names every index scan of graph_tuples in plan, which is what a read of one
-// node must reach the log through. A node naming the relation and an index is an index scan of
-// it; a bitmap's own index node names no relation, so a plan that reaches the log through a
-// bitmap holds none of these and fails as a read through no index at all.
 func readIndexScans(t *testing.T, plan json.RawMessage) []planNode {
 	t.Helper()
 	var scans []planNode
@@ -529,7 +443,6 @@ func readIndexScans(t *testing.T, plan json.RawMessage) []planNode {
 	return scans
 }
 
-// planHolds reports whether plan holds a node of the named type at any depth.
 func planHolds(t *testing.T, plan json.RawMessage, nodeType string) bool {
 	t.Helper()
 	return slices.ContainsFunc(planNodes(t, plan), func(node planNode) bool {
@@ -537,11 +450,6 @@ func planHolds(t *testing.T, plan json.RawMessage, nodeType string) bool {
 	})
 }
 
-// requirePlanSeedSize holds the log the plans are read against between its two bounds and
-// answers how many tuples it holds. Under planSeedFloor nothing measured says the reads keep the
-// plans they have on a log of a million; over ANALYZE's sample (analyzeSampleRows) ANALYZE reads
-// a random part of the log, and the plans can change from one run to the next. Either bound fails
-// the test rather than skipping it, since a seed outside them proves nothing about the indexes.
 func requirePlanSeedSize(t *testing.T, ctx context.Context, pool *store.Pool) int64 {
 	t.Helper()
 	var rows, sample int64
@@ -560,10 +468,6 @@ func requirePlanSeedSize(t *testing.T, ctx context.Context, pool *store.Pool) in
 	return rows
 }
 
-// reportBytesARow prints what one tuple costs the database at this test's own size: the row
-// count, the table with its indexes and TOAST (pg_total_relation_size), and the quotient. The
-// test prints all three numbers rather than the quotient alone, so the size the figure is taken
-// at is on the record.
 func reportBytesARow(t *testing.T, ctx context.Context, pool *store.Pool, rows int64) {
 	t.Helper()
 	var total int64
@@ -574,13 +478,6 @@ func reportBytesARow(t *testing.T, ctx context.Context, pool *store.Pool, rows i
 		rows, total, float64(total)/float64(1<<20), total/rows)
 }
 
-// --- the seed ---------------------------------------------------------------------------
-
-// seedTupleLog appends the log this test reads against, in bulk: one statement per shape, every
-// row of a shape written by one insert ... select ... generate_series. Write appends row by row
-// through the caller's slices, which at this size would be the test's whole running time, and
-// the shapes below are what the log holds rather than how it came to hold it - the reads under
-// test are checked against the log itself (walkTheWholeLog), not against the writer.
 func seedTupleLog(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	const who = `'{"kind":"system","id":"seed"}'::jsonb`
@@ -592,21 +489,18 @@ func seedTupleLog(t *testing.T, ctx context.Context, pool *store.Pool) {
 		sql  string
 	}{
 		{
-			// Blocks citing issues: the outbound relation a current read answers.
 			name: "outbound relations",
 			rows: seedOutboundRelations,
 			sql: insert + `select 'block', 'GRAPH/seed#b' || (n / 3 + 1), 'mentions', 'issue', 'GRAPH-' || (n % 3 + 1),
 				` + at + `, ` + who + `, 1000000 + n, true from generate_series(0, $1::bigint) as n`,
 		},
 		{
-			// A block's text: an attribute, whose to_id holds the value itself.
 			name: "attributes",
 			rows: seedAttributes,
 			sql: insert + `select 'block', 'GRAPH/seed#b' || (n + 1), 'text', 'value', 'the seeded text of block ' || n,
 				` + at + `, ` + who + `, 2000000 + n, true from generate_series(0, $1::bigint) as n`,
 		},
 		{
-			// The crowded node's inbox, spread over its kinds.
 			name: "the crowded node's inbox",
 			rows: seedCrowdedInbox,
 			sql: insert + `select 'comment', 'GRAPH/c' || n, (` + kindArray(crowdedInboxKinds) + `)[n % ` +
@@ -623,8 +517,6 @@ func seedTupleLog(t *testing.T, ctx context.Context, pool *store.Pool) {
 				` + at + `, ` + who + `, 4000000 + n, true from generate_series(0, $1::bigint) as n`,
 		},
 		{
-			// A relation that ended: a second tuple with asserted false, which a current read
-			// must answer as absent rather than as ended.
 			name: "retractions",
 			rows: seedRetractions,
 			sql: insert + `select 'block', 'GRAPH/seed#b' || (n / 3 + 1), 'mentions', 'issue', 'GRAPH-' || (n % 3 + 1),
@@ -632,7 +524,6 @@ func seedTupleLog(t *testing.T, ctx context.Context, pool *store.Pool) {
 				from generate_series(0, $1::bigint) as n`,
 		},
 		{
-			// The same relation stated again afterwards, so the newest word on it asserts.
 			name: "re-assertions",
 			rows: seedReassertions,
 			sql: insert + `select 'block', 'GRAPH/seed#b' || (n / 3 + 1), 'mentions', 'issue', 'GRAPH-' || (n % 3 + 1),
@@ -661,7 +552,6 @@ func seedTupleLog(t *testing.T, ctx context.Context, pool *store.Pool) {
 	}
 }
 
-// kindArray writes kinds as a SQL text array literal.
 func kindArray(kinds []string) string {
 	literals := make([]string, len(kinds))
 	for index, kind := range kinds {
@@ -676,16 +566,10 @@ const (
 	probeRelation  = "mentions"
 )
 
-// probeStart is the probe's first write; every probe tuple is written at an offset from it, and
-// Postgres keeps a timestamptz to the microsecond, so the times written are the times read back.
 func probeStart() time.Time {
 	return time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
 }
 
-// writeProbeTuples states the probe node's facts through Write, the package's own writer, in
-// five transactions: an attribute changed, a relation retracted and another stated with a time
-// before the one already in the log, and an inbound relation retracted the same way. The reads
-// under test are taken on this node, so every case they have to tell apart is in it.
 func writeProbeTuples(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	start := probeStart()
@@ -752,7 +636,6 @@ func writeProbeTuples(t *testing.T, ctx context.Context, pool *store.Pool) {
 	}
 }
 
-// probeNode is the probe's row as one write leaves it.
 func probeNode(value string, at time.Time, who model.Actor, event int64) Node {
 	return Node{
 		Type: TypeBlock, ID: probeID,
@@ -762,21 +645,12 @@ func probeNode(value string, at time.Time, who model.Actor, event int64) Node {
 	}
 }
 
-// The node whose one attribute is the long value.
 const (
 	longValueKind      = "block"
 	longValueID        = "GRAPH/seed#long"
 	longValueAttribute = "text"
 )
 
-// writeOneLongValue writes a value of longValueBytes and returns it. An index keying to_id
-// would refuse the insert with "index row size ... exceeds btree version 4 maximum", so this
-// write succeeding is the proof that no index of the set keys a column a value can reach.
-//
-// The value is random rather than written out, because an index tuple's datum is compressed
-// before its size is judged: 3 KiB of one repeated sentence compresses to a few dozen bytes
-// and fits in a key that a block's real text would not, so a readable value would pass this
-// check against an index that a document's own text fails against.
 func writeOneLongValue(t *testing.T, ctx context.Context, pool *store.Pool) string {
 	t.Helper()
 	value := randomValue(t, longValueBytes)
@@ -797,13 +671,6 @@ func writeOneLongValue(t *testing.T, ctx context.Context, pool *store.Pool) stri
 	return value
 }
 
-// The subtree nodesBeneath is read on, which writeSubtree states through Write. Its root, a lens,
-// holds a finding and a lens; the finding holds a lens, whose part_of names the finding by its
-// address kind as a lens invoked on a finding does, with a finding of its own, which holds a lens
-// whose part_of names that finding as a block, three levels further down; a gone lens under the
-// root holds a lens that is not gone; a lens moved from under the root to another node holds a
-// lens of its own; and the lens on the finding is a parent of the root too, so the walk meets the
-// root again and has to end there.
 const (
 	subtreeKind          = KindLens
 	subtreeRoot          = "GRAPH-tree-root"
@@ -830,9 +697,6 @@ func subtreeBeneath() []string {
 	return beneath
 }
 
-// writeSubtree states the subtree through Write in two transactions: its nodes and their part_of
-// tuples, then the move of the moved lens, which retracts its part_of at the root and states one
-// at another node. Every node is live but the gone lens.
 func writeSubtree(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	at := time.Date(2026, 6, 2, 0, 0, 0, 0, time.UTC)
@@ -869,19 +733,14 @@ func writeSubtree(t *testing.T, ctx context.Context, pool *store.Pool) {
 		partOf(KindLens, subtreeMoved, KindLens, subtreeRoot, placed, true),
 		partOf(KindLens, subtreeUnderMoved, KindLens, subtreeMoved, placed, true),
 	}, "the subtree")
-	// The root and the move are to an issue's node: a lens placed on a document at whose address no
-	// artifacts row stands is refused (NoDocumentRowError), and this store holds no artifacts row.
 	writeInOneTransaction(t, ctx, pool, nil, []Tuple{
 		partOf(KindLens, subtreeMoved, KindLens, subtreeRoot, moved, false),
 		partOf(KindLens, subtreeMoved, KindIssue, "GRAPH-1", moved, true),
 	}, "the moved lens's move")
 }
 
-// valueAlphabet is what randomValue draws from: a text column holds text, and these are the
-// characters a value is written in with no escaping anywhere between here and the index.
 const valueAlphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
-// randomValue is bytes bytes of text no compressor can shorten.
 func randomValue(t *testing.T, bytes int) string {
 	t.Helper()
 	drawn := make([]byte, bytes)
@@ -894,7 +753,6 @@ func randomValue(t *testing.T, bytes int) string {
 	return string(drawn)
 }
 
-// writeInOneTransaction commits one Write.
 func writeInOneTransaction(t *testing.T, ctx context.Context, pool *store.Pool, nodes []Node, tuples []Tuple, what string) {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
@@ -910,12 +768,6 @@ func writeInOneTransaction(t *testing.T, ctx context.Context, pool *store.Pool, 
 	}
 }
 
-// --- the reference walk -----------------------------------------------------------------
-
-// logReference is every read's answer as a walk of the whole log in Go computes it: the slow
-// reference each index-served read is held to. It carries sequences rather than whole tuples,
-// since a sequence names one row of the log and an index that answers fewer rows answers fewer
-// sequences; beneath, the answer of the one read of nodes, carries each node as `<kind>/<id>`.
 type logReference struct {
 	currentOut []int64
 	currentIn  []int64
@@ -923,7 +775,6 @@ type logReference struct {
 	beneath    []string
 }
 
-// loggedFact is what the walk keeps of one row: enough to decide every read under test.
 type loggedFact struct {
 	seq              int64
 	fromKind, fromID string
@@ -932,12 +783,6 @@ type loggedFact struct {
 	asserted         bool
 }
 
-// walkTheWholeLog reads every tuple the store holds, in no particular order, and folds each
-// read's answer out of it. Each fold is order-independent - the newest of a group by sequence,
-// the rows of one relation sorted once at the end - so the walk keeps no more rows in memory than
-// the answers hold. It binds nothing and names no node, so no index can serve it and nothing it
-// answers can be short for the same reason a read's index could be: that is what makes it a
-// reference.
 func walkTheWholeLog(t *testing.T, ctx context.Context, pool *store.Pool) logReference {
 	t.Helper()
 	started := time.Now()
@@ -966,11 +811,9 @@ func walkTheWholeLog(t *testing.T, ctx context.Context, pool *store.Pool) logRef
 		if intoProbe && fact.toKind != KindValue {
 			currentIn.offer([3]string{fact.kind, fact.fromKind, fact.fromID}, fact)
 		}
-		// History answers every row of one kind out of a node, asserting and retracting alike.
 		if outOfProbe && fact.kind == probeRelation {
 			history = append(history, fact.seq)
 		}
-		// The walk beneath a node reads the newest part_of tuple of each relation into a node.
 		if fact.kind == TuplePartOf && fact.toKind != KindValue {
 			partOf.offer([3]string{fact.fromKind + "\x00" + fact.fromID, fact.toKind, fact.toID}, fact)
 		}
@@ -998,9 +841,6 @@ func walkTheWholeLog(t *testing.T, ctx context.Context, pool *store.Pool) logRef
 			t.Fatalf("the reference answers nothing for %s, so comparing a read with it proves nothing", name)
 		}
 	}
-	// The walk beneath the subtree's root answers what the subtree holds beneath it: a walk that
-	// stopped at the gone lens, kept the moved lens or looped at the cycle through the root would
-	// answer otherwise, and holding nodesBeneath to it would hold the read to that.
 	if want := subtreeBeneath(); !slices.Equal(reference.beneath, want) {
 		t.Fatalf("the walk of the whole log answers the nodes beneath %s/%s as %v, and the subtree writeSubtree wrote holds %v beneath it",
 			subtreeKind, subtreeRoot, reference.beneath, want)
@@ -1023,9 +863,6 @@ func (n *newestOfEachGroup) offer(group [3]string, fact loggedFact) {
 	}
 }
 
-// assertedSeqs is each group's newest fact, kept only where that newest one asserts, as the
-// sequences of those rows in ascending order: a relation whose last word is a retraction is
-// absent rather than answered as ended.
 func (n *newestOfEachGroup) assertedSeqs() []int64 {
 	seqs := make([]int64, 0, len(n.groups))
 	for _, fact := range n.groups {
@@ -1037,10 +874,6 @@ func (n *newestOfEachGroup) assertedSeqs() []int64 {
 	return seqs
 }
 
-// requireSameTuples holds a read's answer to the reference's, as the set of log rows each
-// names. The set rather than the order, because a read orders its answer by node addresses,
-// which Postgres sorts in the database's collation and Go in byte order; the rows answered are
-// what an index that reaches fewer of them gets wrong.
 func requireSameTuples(t *testing.T, name string, answered []Tuple, want []int64) {
 	t.Helper()
 	got := make([]int64, len(answered))
@@ -1117,8 +950,6 @@ func nodesBeneathInTheLog(t *testing.T, ctx context.Context, pool *store.Pool, p
 	return beneath
 }
 
-// requireSameNodes holds a node read's answer to the reference's, as the set of `<kind>/<id>`
-// each names, sorted in Go's byte order for the reason requireSameTuples gives.
 func requireSameNodes(t *testing.T, name string, answered []Node, want []string) {
 	t.Helper()
 	got := make([]string, len(answered))
@@ -1145,8 +976,6 @@ func requireSameOrder(t *testing.T, name string, answered []Tuple, want []int64)
 
 // --- the index set of the store ------------------------------------------------
 
-// graphTupleReadIndexes are the four read indexes, which every plan above must reach the log
-// through.
 var graphTupleReadIndexes = []string{
 	"graph_tuples_current",
 	"graph_tuples_values",
@@ -1188,10 +1017,6 @@ var requiredGraphIndexes = []requiredGraphIndex{
 		predicate: "to_kind <> 'value' and source_event <> 0",
 	},
 	{
-		// The value key carries the value through md5, because a value has no length bound and
-		// a btree key is bounded at about 2,704 bytes: the digest keeps one event from stating
-		// two values of one attribute of one node as one fact, which `do nothing` would drop,
-		// without refusing the three-kilobyte value this test writes and reads back.
 		name: "graph_tuples_value_once", table: "graph_tuples", unique: true,
 		keys:      "from_kind, from_id, kind, md5(to_id), source_event, asserted",
 		predicate: "to_kind = 'value' and source_event <> 0",
@@ -1488,15 +1313,8 @@ func deparsedIndex(t *testing.T, ctx context.Context, pool *store.Pool, index re
 	return deparsedKeys(t, index.name, definition), predicate
 }
 
-// catalogIndexKeys cuts the key list out of a definition pg_indexes writes, which reads
-// `CREATE [UNIQUE] INDEX name ON schema.table USING method (keys)` with ` WHERE predicate` after
-// it on a partial index. The lazy match stops at the bracket that closes the key list, since a
-// key's own brackets (md5(to_id)) are followed by a comma or by that bracket and never by the end
-// of the definition or ` WHERE`.
 var catalogIndexKeys = regexp.MustCompile(`(?is) using \w+ (\(.*?\))(?: where .*)?$`)
 
-// keysTheFarEnd matches an index key list that mentions to_id anywhere, bare or inside an
-// expression.
 var keysTheFarEnd = regexp.MustCompile(`\bto_id\b`)
 
 // indexDeclaration matches one create index up to the semicolon that ends it, in every form
@@ -1508,12 +1326,8 @@ var keysTheFarEnd = regexp.MustCompile(`\bto_id\b`)
 var indexDeclaration = regexp.MustCompile(`(?is)\bcreate\s+(?:unique\s+)?index\s+(concurrently\s+)?(?:if\s+not\s+exists\s+)?` +
 	`(?:` + sqlIdentifier + `\s+)?on\s+(?:only\s+)?(?:` + sqlIdentifier + `\s*\.\s*)?(` + sqlIdentifier + `)\s*[^;]*;`)
 
-// sqlIdentifier matches one SQL identifier: a bare one, or a quoted one, inside which a doubled
-// quote stands for one.
 const sqlIdentifier = `(?:[a-z_][a-z0-9_$]*|"(?:[^"]|"")+")`
 
-// sqlName is the name an identifier sqlIdentifier matched names, as Postgres reads it: a bare
-// one folded to lower case, a quoted one as written, without its quotes.
 func sqlName(identifier string) string {
 	if quoted, ok := strings.CutPrefix(identifier, `"`); ok {
 		return strings.ReplaceAll(strings.TrimSuffix(quoted, `"`), `""`, `"`)
@@ -1526,8 +1340,6 @@ func sqlName(identifier string) string {
 // declaration would hold the tree to an index nobody built.
 var lineComment = regexp.MustCompile(`(?m)^[ \t]*--.*$`)
 
-// normaliseKeys is an index's key list without its brackets, each key separated by one comma and
-// one space, so a key list is compared by what it keys rather than by how it is laid out.
 func normaliseKeys(keys string) string {
 	keys = strings.TrimSpace(normalise(keys))
 	keys = strings.TrimPrefix(keys, "(")
@@ -1539,14 +1351,12 @@ func normaliseKeys(keys string) string {
 	return strings.Join(parts, ", ")
 }
 
-// normalise writes one SQL fragment as one lower-case line of single spaces.
 var whitespaceRun = regexp.MustCompile(`\s+`)
 
 func normalise(fragment string) string {
 	return strings.TrimSpace(whitespaceRun.ReplaceAllString(strings.ToLower(fragment), " "))
 }
 
-// wherePart writes a predicate as a failure message cites it.
 func wherePart(predicate string) string {
 	if predicate == "" {
 		return ""

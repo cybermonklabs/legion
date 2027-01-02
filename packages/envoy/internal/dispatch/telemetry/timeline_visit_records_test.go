@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// recordsQuery reads one issue's visits with the columns the records that start and end a visit
-// give it, in start order.
 const recordsQuery = "SELECT stage, visit, formatDateTime(started_at, '%H:%i'), start_record, formatDateTime(ended_at, '%H:%i'), end_record, minutes, " +
 	"slug, attempt, model, exit_code, return_row, return_number, session FROM events.stage_visits WHERE project = 'TL' AND issue_key = '%s' ORDER BY started_at, vid"
 

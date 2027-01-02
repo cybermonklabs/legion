@@ -19,16 +19,10 @@ import (
 // `asks k`.
 var answerer = askrows.RowAnswererOf("k")
 
-// authorNode is the far end of the authored_by tuple a row whose author is the jsonb actor states,
-// written kind:id: the node graphstore.AuthorOf reads off the actor the row stored (actorAuthor),
-// and null for an actor that names nobody, whose row states no authored_by at all.
 func authorNode(actor string) string {
 	return `array_to_string(` + actorAuthor(actor) + `, ':')`
 }
 
-// authoredLink is the authored_by link a row whose author is the jsonb actor states, as
-// statedLinks takes one: kind>to_kind:to_id, null for an actor naming nobody and for a session
-// past the store's bound, of whom the writer states nothing (graphstore.AuthorFacts).
 func authoredLink(actor string) string {
 	return `case when ` + actor + `->>'kind' <> '` + graphstore.KindSession + `'
 		           or octet_length(coalesce(` + actor + `->>'id', '')) <= ` + addressBound + `
@@ -54,11 +48,6 @@ func actorAuthor(actor string) string {
 		end`
 }
 
-// actorPeople is the people a stored actor, the SQL expression actor, names to the store, as a
-// lateral subquery of (login): the person graphstore.AuthorOf reads off it (actorAuthor), and the
-// owner of a session the server proved (provedSessionOwner). Spelled once here so
-// commentWriterPeople and the asks and runs arms of commentPeople hold comments, asks and runs to
-// one rule.
 func actorPeople(actor string) string {
 	return `
 		select authored.node[2] from (select ` + actorAuthor(actor) + `) authored (node)
@@ -186,30 +175,6 @@ var reasoningAuthored = currentAuthors(`(` + kindIn("held.kind", []string{graphs
 // whose one write was such a run would read as a node no row projects.
 var goneRunsAuthored = currentAuthors(`held.kind = '` + graphstore.KindInteraction + `' and held.state = '` + graphstore.StateGone + `'`)
 
-// storedAuthors are who wrote the decisions and the readings of every document, and every ask the
-// store names an author of, as (kind, id, at): each a person or a session, whose node the writer
-// writes beside the tie that names it (refs.PlanBlocks, refs.PlanDecisionNodes and
-// graphstore.AskFacts, through graphstore.AuthorFacts). A decision's author is the far end of its
-// decided_by, which its block_refs row projects, and that row is what is read for it. A reading's
-// author is the far end
-// of its authored_by, which no table projects (the tuple table), so the
-// row read for it is the tuple itself, the authored_by each reading's node not gone states now, as
-// graph_edges' tuple arm would answer it. An ask's author is read the same way, off the
-// authored_by every ask node states now: an ask one of whose documents is past the store's bound
-// keeps a row that names no node (graphstore.AskPlaces.Fit), which the ask author arms of
-// commentPeople leave out, while its writer states the ask's node, its authored_by and its
-// author's node all the same. Each names a node the store must hold, so a writer that stated the
-// tie and not the node is a difference here. An ask a build before the store wrote states no
-// authored_by until the backfill marks its row, so it names no author here.
-//
-// The census reads it once for its run (readStoredAuthors) and binds what it read into the names
-// of the person and session kinds (censusAuthors), so its two reads of the log cost one statement
-// a census whatever plan the planner takes for them; the backfill's session pass reads it inside
-// its own statement (inlineAuthors).
-//
-// The authors of the reasoning nodes and of the runs whose row is gone (reasoningAuthored,
-// goneRunsAuthored) are read here too, so the person and session row sides read them bound as
-// well and read the log for them no more than for the rest.
 var storedAuthors = `
 	select r.to_kind as kind, r.to_id as id, r.created_at as at
 	from block_refs r
@@ -228,10 +193,6 @@ var storedAuthors = `
 	union all
 	` + answeredHistory
 
-// censusAuthors is storedAuthors as the census binds it into the names of the person and session
-// kinds, the kinds, ids and times readStoredAuthors read as $1, $2 and $3 (projection.authored),
-// and inlineAuthors is storedAuthors read in the statement that names it. Each is a FROM item
-// named stored, of (kind, id, at).
 const censusAuthors = `unnest($1::text[], $2::text[], $3::timestamptz[]) stored (kind, id, at)`
 
 var inlineAuthors = `(` + storedAuthors + `) stored`
@@ -240,12 +201,6 @@ var censusAuthorsRead = `select stored.kind, stored.id, stored.at from (` + stor
 	union all
 	` + agreedHistory + `) stored`
 
-// answeredHistory is every person an ask's answered_by or decided_by ever named, and every person
-// an ask's removed_by ever named (the person who took the ask's block out of its document, whose
-// node that write makes), asserted or retracted since, as (kind, id, at) (storedAuthors), read
-// from each person's node: the probe of graph_tuples binds graph_tuples_as_of_in's partial
-// predicate (to_kind <> 'value') beside its join, as graphstore.CurrentIn binds it, so that index
-// is one the probe can take.
 var answeredHistory = `select answered.kind, answered.id, answered.made_at from graph_nodes answered
 		where answered.kind = '` + graphstore.KindPerson + `' and exists (
 			select 1 from graph_tuples t
@@ -269,9 +224,6 @@ var agreedHistory = `select agreed.kind, agreed.id, agreed.made_at
 		select lower(e.actor->>'id') from events e
 		where e.type = 'decision.kept' and e.actor->>'kind' = 'user' and e.issue_key is not null)`
 
-// currentAuthors is the author every node held of graph_nodes that holders selects states now:
-// the far end of its current authored_by into a person or a session, as (kind, id, at), read
-// through graph_tuples_current, one probe per node.
 func currentAuthors(holders string) string {
 	return `select written.to_kind, written.to_id, written.at
 	from graph_nodes held
@@ -283,18 +235,6 @@ func currentAuthors(holders string) string {
 	where ` + holders + ` and written.asserted`
 }
 
-// storedOwners are the people the server proved own a session that wrote a decision, a reading or
-// an ask (storedAuthors): the write that names such a session ties it to its owner with an
-// alias_of tuple and makes the owner's node with it (graphstore.AuthorFacts). Neither block_refs
-// nor any other table records the actor a decision's author was proved by, so the owner is read as
-// the store holds that tie now, the far end of each alias_of the session states. authors is the
-// relation storedAuthors is read as (censusAuthors or inlineAuthors).
-//
-// The probe is keyed by the session and names no far end: an alias_of points at a person and at
-// nothing else, since graphstore's aliases is its one writer, so it states graph_tuples_current's
-// predicate (to_kind <> 'value', and kind <> 'delivered_to', which the kind it binds proves) where
-// it would bind to_kind = 'person'. Only an index led by from_kind and from_id keys the probe:
-// graph_tuples_as_of_in, led by to_kind, holds no from_id to key it by.
 func storedOwners(authors string) string {
 	return `
 	select owner.to_id as login
@@ -438,15 +378,8 @@ const addressedRoles = `
 	where name <> ''
 	group by name`
 
-// roleNames is the role row side as a kind binds it (projection.names): the name of every role
-// addressedRoles names, which the role kind and the page kind both read.
 const roleNames = `select addressed.name from (` + addressedRoles + `) addressed`
 
-// readNames reads the row side a kind binds (projection.names) once for a run of the census, in
-// one statement, so the event log is scanned once however many statements then read the kind's
-// rows; kind names the kind in an error, and args are what names binds, the stored authors for a
-// kind whose names read them (projection.authored). It runs inside the census's snapshot, so every
-// statement after it reads the names that snapshot holds.
 func readNames(ctx context.Context, tx pgx.Tx, kind, names string, args []any) ([]string, error) {
 	rows, err := tx.Query(ctx, names, args...)
 	if err != nil {
@@ -464,16 +397,11 @@ func readNames(ctx context.Context, tx pgx.Tx, kind, names string, args []any) (
 	return read, rows.Err()
 }
 
-// storedWriters is storedAuthors as the census read it, column by column, for censusAuthors.
 type storedWriters struct {
 	kinds, ids []string
 	ats        []time.Time
 }
 
-// readStoredAuthors reads storedAuthors once for a run of the census, in one statement, so the
-// store's log its history arms read is read once however many statements then read the person and
-// the session row sides, whatever plan the planner takes for those arms. It runs inside the
-// census's snapshot, as readNames does, so every statement after it reads what that snapshot holds.
 func readStoredAuthors(ctx context.Context, tx pgx.Tx) (*storedWriters, error) {
 	rows, err := tx.Query(ctx, censusAuthorsRead)
 	if err != nil {

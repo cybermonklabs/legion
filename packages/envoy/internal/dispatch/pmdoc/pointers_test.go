@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// blockPointerTestSchema is the shipped schema (its callout and its requirement included) with
-// one test type: a claim whose serves attribute is a block[] attribute pointing only at
-// requirements, or attributes when given. No shipped type is named claim, so it shadows none.
-// Call it before useTestBlockSchema swaps the schema.
 func blockPointerTestSchema(attributes BlockAttributes) BlockSchema {
 	if attributes == nil {
 		attributes = oneAttribute("serves", BlockAttributeSchema{Kind: BlockAttributeBlockList, Targets: []string{"requirement"}})
@@ -31,7 +27,6 @@ func blockPointerTestSchema(attributes BlockAttributes) BlockSchema {
 	}
 }
 
-// oneAttribute is a type's attributes when it declares exactly one, which most of these cases do.
 func oneAttribute(name string, attr BlockAttributeSchema) BlockAttributes {
 	return BlockAttributes{{Name: name, BlockAttributeSchema: attr}}
 }
@@ -54,7 +49,6 @@ func TestABlockPointerAttributeDecidesTheSharedCorpus(t *testing.T) {
 				t.Errorf("parseBlockPointerValue(%q) (%s) = %v, want accepted %t", row.Value, row.Why, err, row.OK)
 			}
 			if err != nil {
-				// The refusal names what is wrong: the whole value, or the reference in it that is.
 				named := strings.Contains(err.Error(), strconv.Quote(row.Value))
 				for _, part := range strings.Split(row.Value, " ") {
 					named = named || part != "" && strings.Contains(err.Error(), strconv.Quote(part))
@@ -82,7 +76,6 @@ func TestABlockPointerAttributeDecidesTheSharedCorpus(t *testing.T) {
 		if (err == nil) != row.OK || err != nil && !strings.Contains(err.Error(), problem) {
 			t.Errorf("parseTypedAttributeValue(%s, %q) (%s) = %v, want accepted %t, a refusal saying %q", name, row.Value, row.Why, err, row.OK, problem)
 		}
-		// A tree holds the value as the array Yjs gives back.
 		items := []any{}
 		if row.Value != "" {
 			for _, item := range strings.Split(row.Value, " ") {
@@ -96,8 +89,6 @@ func TestABlockPointerAttributeDecidesTheSharedCorpus(t *testing.T) {
 	}
 }
 
-// sharedPointerRow is one row of testdata/block-pointer-values.json (DISPATCH_BLOCK_POINTER_VALUES
-// in @legion/contracts).
 type sharedPointerRow struct {
 	Attribute string `json:"attribute"`
 	Value     string `json:"value"`
@@ -106,7 +97,6 @@ type sharedPointerRow struct {
 	Problem   string `json:"problem"`
 }
 
-// sharedPointerRows is every row of the shared block[] table, failing t where it reads none.
 func sharedPointerRows(t *testing.T) []sharedPointerRow {
 	t.Helper()
 	raw, err := os.ReadFile("testdata/block-pointer-values.json")

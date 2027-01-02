@@ -69,7 +69,6 @@ func TestExpiredIntentSettlesWithoutSendingOnBothOutboxPaths(t *testing.T) {
 					}
 				}
 				if path == "intent pass" {
-					// A fresh first attempt is eligible for the pass only after its event is published.
 					if _, err := rig.database.Pool.Exec(t.Context(), `
 						update event_delivery_state set published_at = now()
 						where id = any($1::bigint[])
@@ -89,8 +88,6 @@ func TestExpiredIntentSettlesWithoutSendingOnBothOutboxPaths(t *testing.T) {
 					}
 				}
 
-				// This same path and listener must take the fresh send; otherwise zero expired sends
-				// would also be consistent with a test that never observed sends at all.
 				if sends := listener.sendsUnder(fresh.DedupeID); len(sends) != 1 || sends[0].answered != sendStored {
 					t.Fatalf("the fresh control's sends = %v, want one stored send", sends)
 				}

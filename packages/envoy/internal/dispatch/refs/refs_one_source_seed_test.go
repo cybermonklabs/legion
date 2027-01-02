@@ -31,8 +31,6 @@ var unbatchedOneSourceSeed string
 //go:embed testdata/refs_one_source_seed_sample.sql
 var oneSourceSeedSample string
 
-// steppingClock is a clock whose every Now is step later than the one before it, so a batch's
-// held time reads two steps' worth whatever the machine.
 func steppingClock(step time.Duration) clock.Clock {
 	at := time.Date(2026, 12, 19, 6, 0, 0, 0, time.UTC)
 	return clocktest.WithNow(clock.Real(), func() time.Time {
@@ -143,16 +141,12 @@ func seedCorpus(t *testing.T, tx pgx.Tx) (want, parsedOnly, onlyOld []string) {
 	return want, parsedOnly, onlyOld
 }
 
-// resetOneSourceSeed empties the bootstrap queue and puts the seed's cursor back at the start of
-// every kind, as the migration leaves it.
 func resetOneSourceSeed(t *testing.T, tx pgx.Tx) {
 	t.Helper()
 	execAll(t, tx, nil, `delete from refs_one_source_seed_owed`,
 		`update refs_one_source_seed_cursor set after_id = null, done_at = null`)
 }
 
-// seedInBatches runs SeedOneSourceBatch with limit until it reports the seed done, and answers
-// each batch.
 func seedInBatches(t *testing.T, tx pgx.Tx, limit int, clk clock.Clock) []OneSourceSeedBatch {
 	t.Helper()
 	var batches []OneSourceSeedBatch
@@ -242,7 +236,6 @@ func TestTheBatchedSeedOwesWhatTheOneStatementSeedOwed(t *testing.T) {
 	}
 }
 
-// sampleSection is the statement between the sample file's markers, which a test runs on its own.
 func sampleSection(t *testing.T, sample string) string {
 	t.Helper()
 	_, rest, begun := strings.Cut(sample, "-- sample:begin\n")
@@ -253,8 +246,6 @@ func sampleSection(t *testing.T, sample string) string {
 	return strings.TrimSuffix(strings.TrimSpace(section), ";")
 }
 
-// sampledCounts runs section, the sample's statement with its sample taken to every block of each
-// table, in tx, and answers its rows by kind as "owed sampled with_issue".
 func sampledCounts(t *testing.T, tx pgx.Tx, section string) map[string]string {
 	t.Helper()
 	whole := strings.ReplaceAll(section, "tablesample system (1)", "tablesample system (100)")
@@ -370,7 +361,6 @@ func TestTheSampledCountReadsTheSeedsOwnPredicates(t *testing.T) {
 	}
 }
 
-// sqlBody is sql with its leading comment lines and blank lines dropped.
 func sqlBody(sql string) string {
 	lines := strings.Split(sql, "\n")
 	for len(lines) > 0 && (strings.HasPrefix(strings.TrimSpace(lines[0]), "--") || strings.TrimSpace(lines[0]) == "") {

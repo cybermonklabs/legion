@@ -29,8 +29,6 @@ func CheckStacks(raw string) error {
 	return err
 }
 
-// parseStacks holds names to the configured list only when listed; otherwise it checks that each
-// name could belong to a valid list.
 func parseStacks(raw string, repos []string, listed bool) (Stacks, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, nil

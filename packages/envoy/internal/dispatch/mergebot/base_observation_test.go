@@ -27,7 +27,6 @@ func TestMergeBotReadySurvivesMainMovingAfterThePullRequestPush(t *testing.T) {
 		t.Fatalf("after main moved, groups = %+v; want ready #1 on current main, %s", groups, nextBase)
 	}
 
-	// The pushed head is judged independently after main moved.
 	nextHead := w.h.Commit(w.head, "push another change to the pull request", map[string]string{"p.txt": "p2\n"})
 	w.h.Push(1, nextHead)
 	w.h.Approve(1, nextHead)

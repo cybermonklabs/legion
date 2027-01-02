@@ -25,13 +25,8 @@ const EmbeddingsWriteCountsRetention = 35 * 24 * time.Hour
 // they append each minute, and drains a backlog left while no pass ran.
 const EmbeddingsWriteCountsSweepLimit = 10000
 
-// embeddingsWriteCountsClasses is how many classes the table's check admits: insert, delete,
-// update_embed, update_vector and update_keep.
 const embeddingsWriteCountsClasses = 5
 
-// embeddingsWriteCountsGroups is the most hours and classes the fold can find: every class of
-// each hour from the hour retention's cutoff falls in to the hour two hours ago, counted with one
-// hour to spare at each end.
 const embeddingsWriteCountsGroups = embeddingsWriteCountsClasses * (int(EmbeddingsWriteCountsRetention/time.Hour) + 2)
 
 // sweepExpiredWriteCounts deletes the limit oldest rows of the hours that ended more than
@@ -45,23 +40,6 @@ const sweepExpiredWriteCounts = `
 		order by at
 		limit $2))`
 
-// rollUpWriteCounts folds, in one statement, rows older than rollUpAge, within the hours retention
-// keeps, of each UTC hour and class that holds two or more of them, into one row stamped at the
-// hour's start that holds their sum. An hour and class holding one such row keeps it as it is,
-// wherever it is stamped, so the fold needs no mark of a row it wrote: two rows at one hour's
-// start, from two passes that overlapped or from two statements of a transaction whose now() was
-// that instant, fold like any others.
-//
-// It reads only the oldest $4 of those rows, through the index on at, so its work does not grow
-// with a backlog; $4 is limit and embeddingsWriteCountsGroups more, so where the table holds more
-// eligible rows than that, the prefix holds more rows than there are hours and classes, and at
-// least one of its groups two or more. Within the prefix it takes the groups oldest hour first and
-// whole, while the rows it takes stay within limit; a first group larger than limit gives its limit
-// oldest rows, which fold into one row the next pass folds with the rest. Every row it deletes
-// counts under limit. A group the prefix cuts folds the rows the prefix holds, and the next pass
-// folds the rest with them. A row a transaction wrote before the pass and commits after it is
-// invisible to this pass, which neither deletes nor sums it, and the next pass folds it with its
-// group. It answers how many rows it deleted.
 const rollUpWriteCounts = `
 	with prefix as (
 		select ctid as tid, class, at
@@ -141,8 +119,6 @@ func foldWriteCounts(ctx context.Context, tx pgx.Tx, limit int) (int64, error) {
 	return rolled, nil
 }
 
-// rollUpWriteCountsArgs is the arguments of rollUpWriteCounts for a pass that consumes at most
-// limit rows: the prefix it reads is limit and embeddingsWriteCountsGroups more.
 func rollUpWriteCountsArgs(limit int) []any {
 	return []any{EmbeddingsWriteCountsRollUpAge.Seconds(), EmbeddingsWriteCountsRetention.Seconds(), limit, limit + embeddingsWriteCountsGroups}
 }

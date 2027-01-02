@@ -16,32 +16,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// kind is a kind of value that differs between two replays of a set: the functions whose call in
-// a migration's statement writes it, the expression a baseline computes it again with in its
-// load's transaction, the fixed literal the cut's dump carries in its place, so that two cuts write
-// the same bytes, and the assertion that holds of it on a replay and on a database that computes it
-// again. A varying column takes its kind from the functions its sources call (kindOf), never from
-// its name, so a later file that writes one of these functions into a new column needs no change
-// here, and a column whose sources call none stops the cut and the proof until a kind holds it.
 type kind struct {
 	name       string
 	calls      []string
 	expression string
 	literal    string
 	assertion  string
-	// holds is the assertion as an SQL condition over cell, the cell's column of the row named
-	// row, where versions are those of the files whose statements write the column. A null cell
-	// fails it: the condition is false or null there, and checkKind reads null as false.
-	holds func(row, cell string, versions []int) string
-	// covers names the kinds whose values also meet this kind's assertion: a column whose sources
-	// call the functions of this kind and of a kind it covers takes this kind.
-	covers []*kind
+	holds      func(row, cell string, versions []int) string
+	covers     []*kind
 }
 
-// transactionTime is a value of the time of the transaction that wrote it. The runner records each
-// file in the file's own transaction and a baseline's every row in the baseline's, so on a replay
-// and on a database that computes it again it equals the applied_at of a row of that database's
-// version table, which a value frozen at another database's time matches none of.
 var transactionTime = kind{
 	name:       "transaction time",
 	calls:      []string{"now", "current_timestamp", "transaction_timestamp"},
@@ -70,13 +54,6 @@ var transactionID = kind{
 	},
 }
 
-// clockTime is a value of a clock read inside a transaction that writes it: the transaction of a
-// file whose statement writes it, which starts at the applied_at of the row the runner records of
-// that file, or a later one, such as an update a file's trigger stamps. So it lies at or after the
-// applied_at of one of those files' rows, and no later than the check. A baseline records each
-// file it covers in its load's transaction, where its own statements compute the value again. A
-// value frozen before the writing file ran lies before that row's applied_at. A value of now()
-// that a writing file stores equals that file's applied_at, so this kind covers transactionTime.
 var clockTime = kind{
 	name:       "clock time",
 	calls:      []string{"clock_timestamp", "statement_timestamp"},
@@ -95,8 +72,6 @@ var clockTime = kind{
 
 var kinds = []*kind{&transactionTime, &transactionID, &clockTime}
 
-// varyingKind is the kind of a varying column and the versions of the files whose statements
-// write it, which clockTime's assertion reads.
 type varyingKind struct {
 	*kind
 	versions []int

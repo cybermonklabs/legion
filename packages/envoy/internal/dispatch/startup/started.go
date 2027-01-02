@@ -47,10 +47,6 @@ const Source = "dispatch"
 // reads the new announcement.
 const AnnouncedChannel = "dispatch_build_announced"
 
-// fleetRead is the message of the line a pass logs once it has read the live processes and
-// decided whether to announce: at, the database's time it read them by (RFC 3339, to the
-// microsecond); processes, how many were live; and commit, the one they all serve, empty where
-// they serve none or several.
 const fleetRead = "dispatch: read whether every live server process serves one build"
 
 // Payload holds the commit every live server process serves and when the database clock
@@ -84,9 +80,6 @@ type BuildLists struct {
 // announcement it could publish is still unpublished because its bus is down or its publish failed.
 const announceRetry = 5 * time.Second
 
-// statementTimeout bounds one pass's announcing transaction, and the read of a pass at a lapse, so
-// a database that has stopped answering costs a pass and not the loop: the pass asks for its retry
-// (announceRetry).
 const statementTimeout = 3 * time.Second
 
 const defaultPublishTimeout = 10 * time.Second
@@ -95,62 +88,27 @@ const publishPassTimeout = 30 * time.Second
 
 // Publisher is what an Announcer publishes through: the bus client.
 type Publisher interface {
-	// Connected reports whether the client has a live connection. A pass whose publisher has none
-	// publishes nothing and takes no lock for it, so a process whose NATS is down never holds the
-	// publish back from a process whose NATS answers.
 	Connected() bool
-	// PublishReportingDuplicateWithin publishes the envelope and returns once the stream has
-	// acknowledged it, reporting whether the stream already held it. ctx bounds the whole publish,
-	// and a publish whose ctx has ended sends nothing.
 	PublishReportingDuplicateWithin(context.Context, contracts.Envelope) (bool, error)
 }
 
 // Deps is what an Announcer reads and publishes through.
 type Deps struct {
-	// Pool is the shared pool the announcements and the registry are read and written through.
-	Pool *store.Pool
-	// Publisher publishes announcements; nil where NATS is disabled, and such a process announces
-	// into the table and publishes nothing.
-	Publisher Publisher
-	// Commit is the commit this process serves, the one it registers under (processes.Instance).
-	// A process announces a commit only where it is this one, since the kinds it announces are
-	// its own build's.
-	Commit string
-	// TupleKinds answers the relation kinds this build writes as tuples, read when the
-	// announcement is inserted: the list graph_edges' tuple arm renders (refs.TupleKinds), which
-	// names the installed block schema's pointer kinds and so can change while the process runs.
-	// The announcement stores it as tuple_kinds, which is how the release that deletes an old arm
-	// of the view reads whether the release a rollback would reach writes that arm's kinds as
-	// tuples too; a build of the release before this one inserts no list, and its announcement
-	// lists none.
-	TupleKinds func() []string
-	// MembershipWake and AnnouncedWake are the announcer's wakes, on processes.MembershipChannel
-	// and AnnouncedChannel, registered on the process's listener hub before it runs (cmd/dispatch's
-	// configureWakes). A nil wake is never signalled, so an Announcer with neither passes at start
-	// and at the due times its passes ask for alone.
+	Pool           *store.Pool
+	Publisher      Publisher
+	Commit         string
+	TupleKinds     func() []string
 	MembershipWake <-chan struct{}
 	AnnouncedWake  <-chan struct{}
-	// Lists is what this build emits (model.RecordEventTypes and model.RecordEventFields). The
-	// announcement stores each list in the statement that inserts its row, as emits and
-	// emits_fields, and its envelope carries both, so a reader that copies the Legion daemon's
-	// records learns from server_build_announcements which builds wrote them with an event, and
-	// which fields each build added; a build of the release before this one inserts neither list,
-	// and its announcement lists none, which is true of it.
-	Lists BuildLists
+	Lists          BuildLists
 }
 
 // Announcer announces the fleet's build (Run) and remembers the latest announcement's commit
 // (FleetCommit) for /healthz.
 type Announcer struct {
-	deps  Deps
-	fleet atomic.Pointer[string]
-	// clock is what each publish's bound (defaultPublishTimeout) is armed on and what Run's due
-	// times and its timer run on: clock.Real() (New), or the clocktest.Fake a test of this
-	// package moves.
-	clock clock.Clock
-	// settled is whether the last whole pass decided and left nothing to retry, and cutoff the
-	// database time that pass read the live processes by: a heartbeat at or before it had lapsed.
-	// Run's passes alone read and write them.
+	deps    Deps
+	fleet   atomic.Pointer[string]
+	clock   clock.Clock
 	settled bool
 	cutoff  time.Time
 }
@@ -190,11 +148,6 @@ func (a *Announcer) wake(ctx context.Context) <-chan struct{} {
 	return duty.MergeWakes(ctx, a.deps.MembershipWake, a.deps.AnnouncedWake)
 }
 
-// loop is Run's woken loop on wake, so a test runs it on a wake it signals itself, and reads its
-// waits. A pass runs whole (pass) at the first pass, where a wake came since the pass before, and
-// where that pass left something to retry; otherwise it is a pass at a lapse, which runs whole
-// only where a heartbeat lapsed or its read failed. The goroutine that tells a wake apart
-// (duty.FlagOnWake) ends with ctx.
 func (a *Announcer) loop(ctx context.Context, wake <-chan struct{}) duty.WokenLoop {
 	var notified atomic.Bool
 	woken := duty.FlagOnWake(ctx, wake, &notified)
@@ -248,18 +201,12 @@ func (a *Announcer) pass(ctx context.Context) time.Time {
 	return next
 }
 
-// lapseRead is the one statement of a pass at a lapse: whether a heartbeat later than the cutoff
-// the last whole pass read the live processes by ($1) has lapsed since, the database's now(), and
-// the earliest heartbeat of a live process. Each is a range of server_processes_heartbeat_at
-// (migration 20261222175310_server_processes_heartbeat_at), whatever else the registry holds.
 const lapseRead = `
 	select exists (select from server_processes
 			where heartbeat_at > $1 and heartbeat_at <= now() - make_interval(secs => $2)),
 		now(),
 		(select min(heartbeat_at) from server_processes where heartbeat_at > now() - make_interval(secs => $2))`
 
-// lapsed is a pass at a lapse (lapseRead): whether a process the last whole pass read live has
-// lapsed since, and when the earliest heartbeat of a live process lapses (lapseAt).
 func (a *Announcer) lapsed(ctx context.Context) (bool, time.Time, error) {
 	ctx, cancel := context.WithTimeout(ctx, statementTimeout)
 	defer cancel()
@@ -272,9 +219,6 @@ func (a *Announcer) lapsed(ctx context.Context) (bool, time.Time, error) {
 	return lapsed, a.lapseAt(now, earliest), nil
 }
 
-// lapseAt is when, on a.clock, the heartbeat earliest lapses, read at now on the database's clock:
-// the database's time left until it, from a.clock's now, as every due time read on the database's
-// clock is turned into one of the loop's; the zero time where earliest is nil, no process live.
 func (a *Announcer) lapseAt(now time.Time, earliest *time.Time) time.Time {
 	if earliest == nil {
 		return time.Time{}
@@ -282,19 +226,13 @@ func (a *Announcer) lapseAt(now time.Time, earliest *time.Time) time.Time {
 	return a.clock.Now().Add(earliest.Add(processes.LiveWindow).Sub(now))
 }
 
-// announced is what a whole pass's announce read.
 type announced struct {
 	// decided is whether the pass held advisorystore.BuildAnnounce, and so read the live processes
 	// and decided.
-	decided bool
-	// unpublished is whether an announcement awaits publishing: one the pass inserted, or one its
-	// read found unpublished, which a pass that missed the lock learns as well.
+	decided     bool
 	unpublished bool
-	// cutoff is the database's now() less processes.LiveWindow, which the live processes the pass
-	// decided on heartbeated after.
-	cutoff time.Time
-	// lapse is when, on the loop's clock, the earliest heartbeat of a live process lapses (lapseAt).
-	lapse time.Time
+	cutoff      time.Time
+	lapse       time.Time
 }
 
 // announce reads, in one statement (passRead), the latest announcement, whether any is unpublished,
@@ -317,7 +255,6 @@ func (a *Announcer) announce(ctx context.Context) (announced, error) {
 	if err != nil {
 		return announced{}, err
 	}
-	// A no-op once the transaction has committed.
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	var read announced
 	if read.decided, err = advisorystore.TryBuildAnnounce().Try(ctx, tx); err != nil {
@@ -360,20 +297,12 @@ func (a *Announcer) announce(ctx context.Context) (announced, error) {
 	return read, nil
 }
 
-// passRead is a whole pass's read: the commit of the announcement with the highest seq, through the
-// primary key; whether any announcement is unpublished, through the partial index of the
-// unpublished rows (migration 20261222175303_build_announcements_unpublished), since one row a
-// release is added and none is deleted; the database's now(); and the earliest heartbeat of a live
-// process, through server_processes_heartbeat_at (migration
-// 20261222175310_server_processes_heartbeat_at).
 const passRead = `
 	select (select commit from server_build_announcements order by seq desc limit 1),
 		exists (select from server_build_announcements where published_at is null),
 		now(),
 		(select min(heartbeat_at) from server_processes where heartbeat_at > now() - make_interval(secs => $1))`
 
-// servedByEvery is the commit every live process serves, and whether there is one: at least one
-// process is live, and each serves the same non-empty commit.
 func servedByEvery(live []processes.Process) (string, bool) {
 	if len(live) == 0 || live[0].Commit == "" {
 		return "", false
@@ -386,7 +315,6 @@ func servedByEvery(live []processes.Process) (string, bool) {
 	return live[0].Commit, true
 }
 
-// pending is an announcement not yet published.
 type pending struct {
 	seq         int64
 	commit      string
@@ -487,7 +415,6 @@ func Envelope(commit string, seq int64, announcedAt time.Time, lists BuildLists)
 	return item, nil
 }
 
-// shortCommit is the first seven characters of a commit sha, or the whole of a shorter string.
 func shortCommit(commit string) string {
 	if len(commit) > 7 {
 		return commit[:7]

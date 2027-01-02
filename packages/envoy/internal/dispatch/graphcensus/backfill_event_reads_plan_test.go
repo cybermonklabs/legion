@@ -41,7 +41,6 @@ const (
 	eventPlanFiller           = 5000
 )
 
-// eventPlanEditedRole begins the name of each role an edit of the seed mentions.
 const eventPlanEditedRole = "bev-edited-"
 
 type eventPlanRead struct {
@@ -138,8 +137,6 @@ func TestTheBackfillsEventReadsProbeTheirIndexes(t *testing.T) {
 	}} {
 		indexes := slices.Sorted(maps.Keys(read.probes))
 		t.Run(strings.Join(indexes, ","), func(t *testing.T) {
-			// Every transaction a plan is read in runs under the shared wait's bound: the control's
-			// drop index waits for every lock on events, and one held for ever fails it there.
 			ctx := testwait.Context(t)
 			for _, mode := range explaintest.PlanCacheModes {
 				plan := explaintest.ExplainAfter(t, ctx, pool, nil, read.statement, mode, "json")
@@ -220,8 +217,6 @@ func relationReads(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessa
 	return reads
 }
 
-// seedEventPlan writes the seed TestTheBackfillsEventReadsProbeTheirIndexes reads (the constants
-// above say what it holds) and analyzes the tables its reads plan over.
 func seedEventPlan(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	ctx := context.Background()
@@ -285,8 +280,6 @@ func seedEventPlan(t *testing.T, pool *store.Pool) {
 	`); err != nil {
 		t.Fatalf("record each comment's comment.created event: %v", err)
 	}
-	// The edits, each adding a mention of a role of its own, which only its comment.edited names:
-	// the comment's mentions after the edit, as the edit's event lists them.
 	if _, err := pool.Exec(ctx, `
 		insert into events (issue_key, seq, type, actor, payload, notify)
 		select c.issue_key, 900 + row_number() over (partition by c.issue_key order by c.id), 'comment.edited',
@@ -330,7 +323,6 @@ func seedEventPlan(t *testing.T, pool *store.Pool) {
 	}
 }
 
-// eventsByKey reads query, a select of a key and an event id, into a map.
 func eventsByKey(t *testing.T, pool *store.Pool, query string) map[string]int64 {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), query)
@@ -353,10 +345,6 @@ func eventsByKey(t *testing.T, pool *store.Pool, query string) map[string]int64 
 	return events
 }
 
-// requireSameEvents fails unless got, what batch answered for each row, holds exactly want, the
-// event the seed recorded for each, and want holds the count rows the seed wrote: a batch that
-// answered the sentinel, or a seed that wrote no event, would leave the plans below about reads
-// that find nothing.
 func requireSameEvents(t *testing.T, batch string, got, want map[string]int64, count int) {
 	t.Helper()
 	if len(want) != count {

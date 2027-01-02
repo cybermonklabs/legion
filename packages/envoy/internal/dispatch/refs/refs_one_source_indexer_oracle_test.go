@@ -18,12 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
-// oracleKeys is every issue key's shape a text writes, the keys the oracle makes issues of so
-// that the real resolver resolves each one.
 var oracleKeys = regexp.MustCompile(`[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*`)
 
-// oracleSample is up to most texts of the predicate corpus that write an issue key's shape and no
-// `#`, and up to most of those that write a `#`, each taken at a fixed stride.
 func oracleSample(most int) (keyed, hashed []string) {
 	var keys, hashes []string
 	for _, body := range predicateCorpus() {
@@ -45,10 +41,6 @@ func oracleSample(most int) (keyed, hashed []string) {
 	return stride(keys), stride(hashes)
 }
 
-// oracleQuestions writes the primary spec of CORE-1 with a question block, and its ask, for every
-// run a `#` names in the hashed texts and for that run with its trailing `_` and `-` cut, the two
-// forms a `#id` may be read as (codeRuleMoves), and answers the question map the spec's scope
-// reads, the one a comment on CORE-1 resolves its `#id`s against (scopeOf, questionMap).
 func oracleQuestions(t *testing.T, tx pgx.Tx, hashed []string) map[string]text.Ref {
 	t.Helper()
 	ctx := context.Background()
@@ -67,8 +59,6 @@ func oracleQuestions(t *testing.T, tx pgx.Tx, hashed []string) map[string]text.R
 	for _, id := range sorted {
 		fmt.Fprintf(&markdown, ":::ask{#%s}\nWhich way for %s?\n:::\n\n", id, id)
 	}
-	// The blocks go in the document a comment on CORE-1 resolves its `#id`s against (scopeOf), the
-	// spec the fixture holds or one this writes, at a version after its latest.
 	var probe string
 	if err := tx.QueryRow(ctx, `
 		insert into comments (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":"alice"}', 'probe')
@@ -104,8 +94,6 @@ func oracleQuestions(t *testing.T, tx pgx.Tx, hashed []string) map[string]text.R
 	return questions.Questions
 }
 
-// allResolve reports whether every run a `#` names in body, and that run cut of its trailing `_`
-// and `-`, is a question of questions.
 func allResolve(body string, questions map[string]text.Ref) bool {
 	for _, match := range hashIDs.FindAllStringSubmatch(body, -1) {
 		for _, id := range []string{match[1], strings.TrimRight(match[1], "_-")} {
@@ -202,9 +190,6 @@ func TestTheSeedsParseAgreesWithTheRealIndexersStoredEdges(t *testing.T) {
 			before = append(before, ref.Kind+" "+ref.ID)
 		}
 		slices.Sort(before)
-		// A text that writes one target twice, once in code and once out of it, keeps that
-		// target's refs row whichever rule reads it while its block edges move, and the oracle
-		// compares refs rows, so it is left out: the seed owes it rightly, for its blocks.
 		if len(slices.Compact(slices.Clone(before))) != len(before) {
 			repeated++
 			continue
@@ -251,8 +236,6 @@ func TestTheSeedsParseAgreesWithTheRealIndexersStoredEdges(t *testing.T) {
 	}
 }
 
-// mustMentions is mentions.Mentions of body through r, the rule before's reading: the whole scan,
-// with no code rule (text.Indexed) over it.
 func mustMentions(t *testing.T, body string, r mentions.Resolver) []text.Located {
 	t.Helper()
 	located, err := mentions.Mentions(body, testOrigins, r)

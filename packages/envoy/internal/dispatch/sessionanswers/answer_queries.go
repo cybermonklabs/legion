@@ -116,9 +116,6 @@ func onAttemptedPosts(attempt string) string {
 	return ` and ` + attempt + `.comment_id = any(array(` + asof.PostsAttemptedTo("$1", deliveredSince, "$3::timestamptz") + `))`
 }
 
-// presentAnswerEvents is the from item and the where clause of answer_events at the present: the
-// ask.answered events of the asks answer_ids lists, read by their type and their payload id
-// through events_ask_payload_id.
 const presentAnswerEvents = `events e
 		where e.type = 'ask.answered' and e.payload->>'id' in (select id from answer_ids)`
 

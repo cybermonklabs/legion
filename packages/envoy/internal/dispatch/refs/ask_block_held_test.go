@@ -8,8 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// indexOwedAsk drains the ask's row of the forms queue as the forms duty does (ReindexOwed),
-// requiring that the queue owes the ask and nothing else.
 func indexOwedAsk(t *testing.T, tx pgx.Tx, askID string) {
 	t.Helper()
 	if owed := formsOwed(t, tx); !slices.Equal(owed, []string{"ask " + askID}) {
@@ -128,9 +126,6 @@ func TestABlockOfAnotherTypeWithTheAsksBlockIDDoesNotHoldIt(t *testing.T) {
 		t.Fatalf("write the block ask: %v", err)
 	}
 	settleFormsQueue(t, tx)
-	// A paragraph of the same document carrying the ask's block id, which no writer of this
-	// build makes: the index records a block's type with its row, and only an ask block's holds
-	// an ask's question.
 	execAll(t, tx, []any{document, refKey + "#q1"}, `
 		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
 		values ($1::uuid, 'q1', $2, 'paragraph', '', 'Which way for CORE-2?', 1, now())`)

@@ -257,8 +257,6 @@ const (
 	LagMeasurement = "dispatch: event horizon lag behind the head"
 )
 
-// horizonBackoff is Await's re-observation backoff, read by the wait it last used (Next):
-// horizonBackoffMin doubling to horizonBackoffMax.
 var horizonBackoff = retry.Backoff{Base: horizonBackoffMin, Cap: horizonBackoffMax}
 
 //carry:part horizon_persisted.go
@@ -392,9 +390,6 @@ func (h *Horizon) takeLongestLocked() longestStages {
 	return longest
 }
 
-// horizonObservation is one observation: its number, A, X, whether its own read of the event
-// writers proved it (see the package documentation's "Safe horizon" section: no event writer
-// below X) and when it was recorded.
 type horizonObservation struct {
 	number uint64
 	newest int64
@@ -472,7 +467,6 @@ func (h *Horizon) Safe(ctx context.Context) (int64, error) {
 	return h.safeOf(ctx, &ownRuns{})
 }
 
-// safeOf is Safe, with own holding the observations it starts.
 func (h *Horizon) safeOf(ctx context.Context, own *ownRuns) (int64, error) {
 	after := h.observationBoundary()
 	for {
@@ -543,7 +537,6 @@ func (h *Horizon) AwaitWithin(ctx, wait context.Context) (int64, bool, error) {
 	return safe, proven, err
 }
 
-// awaitOf is Await, with own holding the observations it starts.
 func (h *Horizon) awaitOf(ctx context.Context, own *ownRuns) (int64, error) {
 	after := h.observationBoundary()
 	taken := after
@@ -578,7 +571,6 @@ func (h *Horizon) awaitOf(ctx context.Context, own *ownRuns) (int64, error) {
 		}
 		if !again && ctx.Err() == nil {
 			wait = horizonBackoff.Next(wait)
-			// A wait ctx ended ends the call below, with ctx's error.
 			_ = h.clock.Sleep(ctx, wait)
 		}
 		if ctx.Err() != nil {
@@ -738,10 +730,6 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 		}
 		if !h.safeAt.IsZero() && (h.lagLoggedAt.IsZero() || observation.at.Sub(h.lagLoggedAt) >= horizonLagEvery) {
 			h.lagLoggedAt = observation.at
-			// lag_ms is how long the horizon has been held below the head, which is how long the
-			// oldest unproven observation has waited (as stalled() measures a stall), zero when no
-			// id stands above H. It is not the age of the event at H: with no write to hold it back
-			// that age grows while the lag is zero.
 			logLag, lagIDs, lagNewest, lagSafe = true, h.newest-h.safe, h.newest, h.safe
 			longest = h.takeLongestLocked()
 			if lagIDs > 0 && len(h.pending) > 0 {
@@ -853,15 +841,6 @@ func (h *Horizon) take(ctx, caller context.Context, conn HorizonConn) (horizonOb
 	return observation, oldest, nil
 }
 
-// record checks every pending observation against oldest, the oldest transaction id an event
-// writer held when the new observation read them (noEventWriter for none): one whose observer's
-// X is below it is proven, since every event writer older than that observer had ended. It raises
-// H to the A of each it proves, and to the new one's A when its own read proved it, and keeps the
-// new observation if its A still stands above H. h.mu is held.
-//
-// An observation its own read proved also proves every pending one: a pending observation's X is
-// below this one's, which was assigned later, and the read found no event writer below this
-// one's own X, so the check above passes for each of them too.
 func (h *Horizon) record(observation horizonObservation, oldest uint64) {
 	for _, pending := range h.pending {
 		if oldest > pending.xid && pending.newest > h.safe {
@@ -891,21 +870,6 @@ func (h *Horizon) record(observation horizonObservation, oldest uint64) {
 	h.pending = append(h.pending, observation)
 }
 
-// thinPending makes room in the full pending list. Any later observation can prove any earlier
-// one, so dropping one costs only latency: when a later observation proves a dropped one, H stops
-// at the A of the kept one before it. The kept observations are therefore spread evenly in time,
-// not by position. Walking from the oldest, which it keeps (the stall warning reports its age),
-// it keeps an observation only when the next one was recorded more than step after the last one
-// kept, and it always keeps the newest. step is four times the list's span per slot,
-// 4·span/horizonPendingLimit, rounded up to at least a nanosecond.
-//
-// Two observations it keeps next to each other were then recorded at most step apart, unless
-// they were next to each other already. So any two neighbours in the list are at most the
-// largest step any thinning used, or the time between two observations, apart, and each step is
-// at most 4/horizonPendingLimit of the oldest observation's wait, the length of the open
-// transactions holding H back. Of any three observations it keeps in a row, the third was
-// recorded more than step after the first, so at most 2·span/step + 2, about half the limit,
-// survive, and the newest observation always gets a slot. h.mu is held.
 func (h *Horizon) thinPending() {
 	last := len(h.pending) - 1
 	span := h.pending[last].at.Sub(h.pending[0].at)
@@ -921,7 +885,6 @@ func (h *Horizon) thinPending() {
 
 //carry:part horizon_stalls.go
 
-// log is the warnings' sink: logger, or slog.Default at the time of the warning when it is nil.
 func (h *Horizon) log() *slog.Logger {
 	if h.logger == nil {
 		return slog.Default()

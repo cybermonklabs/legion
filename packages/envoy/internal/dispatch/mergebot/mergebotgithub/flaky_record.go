@@ -23,7 +23,6 @@ type RecordPublication struct {
 	Expired                                      bool
 }
 
-// producedMainRecord is whether p came from the main-record workflow on main of repo itself.
 func (p RecordPublication) producedMainRecord(repo string) bool {
 	return p.Workflow == MainRecordWorkflow && p.Branch == "main" && p.HeadRepository == repo
 }

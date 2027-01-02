@@ -38,7 +38,6 @@ var AllRuleSets = []RuleSet{RuleNoslop, RulePhrases, RuleReaderWords, RuleAskPar
 // DefaultRules are the rule sets DISPATCH_REVIEWER_RULES names unset: cmd/dispatch's default.
 var DefaultRules = []RuleSet{RuleNoslop, RulePhrases, RuleReaderWords, RuleAskParts}
 
-// phrasesHeading is the heading of skills/plain-words' section of the six phrases.
 const phrasesHeading = "## The phrases to stop"
 
 // noslopText and phrasesText are skills/plain-words split into the two rule sets: its SKILL.md
@@ -77,7 +76,6 @@ var promptFiles embed.FS
 
 var prompts = template.Must(template.New("prompts").ParseFS(promptFiles, "prompts/*.md"))
 
-// render is the template name filled from data.
 func render(name string, data any) (string, error) {
 	var b strings.Builder
 	if err := prompts.ExecuteTemplate(&b, name, data); err != nil {
@@ -86,7 +84,6 @@ func render(name string, data any) (string, error) {
 	return strings.TrimSpace(b.String()) + "\n", nil
 }
 
-// promptData is what a system prompt is filled from.
 type promptData struct {
 	// Kind is the text's kind as a reader says it.
 	Kind string
@@ -110,10 +107,8 @@ type keepLine struct {
 	Name, Sentence string
 }
 
-// kindNames are the kinds as a reader says them.
 var kindNames = map[Kind]string{KindDecisionBlock: "decision block"}
 
-// spoken is kind as a reader says it.
 func (k Kind) spoken() string { return cmp.Or(kindNames[k], string(k)) }
 
 // applies is the rule sets of rules that apply to a text of kind, each once, in AllRuleSets'
@@ -129,17 +124,11 @@ func applies(rules []RuleSet, kind Kind, define bool) []RuleSet {
 	return on
 }
 
-// prepared is a call's system prompt and its user message, with the cut of the message
-// (Record.input): the call sends the part before it as the history, which the prompt cache holds
-// for the next call about the record, and the rest as the new message.
 type prepared struct {
 	system, input string
 	cut           int
 }
 
-// systemPrompt is the data of the system prompt for a text of kind by rules, with the rule sets
-// of rules that apply to it on: answer says the call reads the writer's answer, and define that
-// it defines words.
 func systemPrompt(rules []RuleSet, kind Kind, answer, define bool) promptData {
 	data := promptData{
 		Kind: kind.spoken(), On: map[string]bool{},
@@ -153,8 +142,6 @@ func systemPrompt(rules []RuleSet, kind Kind, answer, define bool) promptData {
 	return data
 }
 
-// prepare builds the call named prompt about record: its system prompt by the rule sets of rules
-// that apply, and the user message with the parts of x the call reads.
 func prepare(prompt string, rules []RuleSet, record Record, x extra) (prepared, error) {
 	data := systemPrompt(rules, record.Text.Kind, x.answer != "", x.words != nil)
 	if data.Instructions = x.instructions != ""; data.Instructions {

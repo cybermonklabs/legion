@@ -12,14 +12,8 @@ import (
 	"testing"
 )
 
-// printsHubRule names the variable under which this test binary, run again by hubRuleOfAChild,
-// prints the hub rule its build took and ends the test there.
 const printsHubRule = "NATSVERSION_TEST_PRINTS_HUB_RULE"
 
-// hubRuleOfAChild runs test again in a child process of this test binary with ENVOY_TEST_HUB_RULE
-// set to value, since a build reads it only at its start, and answers the child's output and its
-// error, with ran true. In the child, where printsHubRule is set, it prints the hub rule as JSON
-// after "HUBRULE " and answers ran false, and the test then returns.
 func hubRuleOfAChild(t *testing.T, value string) (output string, ran bool, err error) {
 	t.Helper()
 	if os.Getenv(printsHubRule) != "" {
@@ -33,7 +27,6 @@ func hubRuleOfAChild(t *testing.T, value string) (output string, ran bool, err e
 	return string(out), true, err
 }
 
-// childRule is the hub rule a child of hubRuleOfAChild printed, or "" where it printed none.
 func childRule(output string) string {
 	for line := range strings.Lines(output) {
 		if rule, ok := strings.CutPrefix(strings.TrimSpace(line), "HUBRULE "); ok {

@@ -183,8 +183,6 @@ func heldVisibilities(ctx context.Context, client *eventstoreaccess.Client) (map
 	return held, nil
 }
 
-// snapshotRow is one row of events.project_visibility as StoreSnapshot inserts it. Repositories is
-// never null: ClickHouse takes an Array column from JSON's array alone.
 type snapshotRow struct {
 	ProjectKey   string   `json:"project_key"`
 	Visibility   string   `json:"visibility"`

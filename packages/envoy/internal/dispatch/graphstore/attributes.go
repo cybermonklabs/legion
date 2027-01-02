@@ -86,15 +86,11 @@ type InteractionAttributes struct {
 
 func (InteractionAttributes) HasSupertag(name string) bool { return name == KindInteraction }
 
-// attributeShape is an attribute struct as a node read decodes a row into it: the supertags the
-// struct declares and the strict decode of a row into it (attributeShapeOf). A read picks the shape
-// for the supertag of each node it reads (shapePick) and decodes through it (decodeNodeAttributes).
 type attributeShape interface {
 	declares(supertag string) bool
 	decode(raw []byte, allowUnknown bool) (Attributes, error)
 }
 
-// attributeShapeOf is attribute struct A as an attributeShape.
 type attributeShapeOf[A Attributes] struct{}
 
 func (attributeShapeOf[A]) declares(supertag string) bool {
@@ -121,12 +117,8 @@ var storeAttributeShapes = [...]attributeShape{
 	attributeShapeOf[MilestoneAttributes]{}, attributeShapeOf[AttestationAttributes]{},
 }
 
-// shapePick answers the shape a read decodes the attributes of a node of supertag through, or
-// refuses the node: pickShapeOf for a read of one struct's attributes, pickStoreShape for a read
-// of a node of any supertag.
 type shapePick func(supertag string) (attributeShape, error)
 
-// pickShapeOf is A's shape, for a supertag A declares.
 func pickShapeOf[A Attributes](supertag string) (attributeShape, error) {
 	shape := attributeShapeOf[A]{}
 	if !shape.declares(supertag) {
@@ -136,8 +128,6 @@ func pickShapeOf[A Attributes](supertag string) (attributeShape, error) {
 	return shape, nil
 }
 
-// pickStoreShape is the shape of the struct of this package that declares supertag
-// (storeAttributeShapes).
 func pickStoreShape(supertag string) (attributeShape, error) {
 	for _, shape := range storeAttributeShapes {
 		if shape.declares(supertag) {
@@ -147,8 +137,6 @@ func pickStoreShape(supertag string) (attributeShape, error) {
 	return nil, fmt.Errorf("no attribute struct of graphstore declares supertag %q", supertag)
 }
 
-// decodeNodeAttributes decodes the attributes column of a node of supertag through the shape pick
-// answers for it: the one decode of every node read.
 func decodeNodeAttributes(pick shapePick, supertag string, raw []byte, allowUnknown bool) (Attributes, error) {
 	shape, err := pick(supertag)
 	if err != nil {
@@ -183,8 +171,6 @@ func decodeAttributes[A Attributes](raw []byte, into *A, allowUnknown bool) erro
 	return json.Unmarshal(raw, into, json.RejectUnknownMembers(!allowUnknown))
 }
 
-// JSON v2 would turn null into the zero value even for a string, number or bool.
-// Walk the stored object by type; JSON v2 handles unknown keys and other type errors.
 func refuseNullAttributes(raw []byte, shape reflect.Type) error {
 	dec := jsontext.NewDecoder(bytes.NewBuffer(raw))
 	if dec.PeekKind() != jsontext.KindBeginObject {
@@ -232,8 +218,6 @@ func walkAttributeNulls(dec *jsontext.Decoder, shape reflect.Type) error {
 	default:
 		return dec.SkipValue()
 	}
-	// Custom decoders own the JSON shape below this value. A pointer has
-	// both value and pointer receiver methods; both JSON packages use UnmarshalJSON.
 	ptr := reflect.PointerTo(shape)
 	if ptr.Implements(reflect.TypeFor[json.UnmarshalerFrom]()) ||
 		ptr.Implements(reflect.TypeFor[json.Unmarshaler]()) ||
@@ -251,7 +235,6 @@ func walkAttributeNulls(dec *jsontext.Decoder, shape reflect.Type) error {
 				return err
 			}
 			if element == nil {
-				// Scalar values other than null cannot contain a null.
 				switch dec.PeekKind() {
 				case jsontext.KindNull, jsontext.KindBeginObject, jsontext.KindBeginArray:
 					child, _ = attributeField(shape, dec.StackPointer().LastToken(), nil)
@@ -271,9 +254,6 @@ type attributeEmbedding struct {
 	parent *attributeEmbedding
 }
 
-// The type-node structs promote schema fields into the same object; a
-// shallower field takes precedence over a promoted one. As in json v2, an
-// embedded field of an unexported type still promotes its exported fields.
 func attributeField(shape reflect.Type, name string, enclosing *attributeEmbedding) (reflect.Type, int) {
 	for parent := enclosing; parent != nil; parent = parent.parent {
 		if shape == parent.shape {
@@ -323,9 +303,6 @@ func encodeAttributes(supertag string, attributes Attributes) ([]byte, error) {
 	return json.Marshal(attributes)
 }
 
-// carriedValues is each attribute the row of a node of supertag holds of attributes, by name: the
-// object encodeAttributes writes of them, each value the string JSON reads back. A value that is
-// no string is refused.
 func carriedValues(supertag string, attributes Attributes) (map[string]string, error) {
 	encoded, err := encodeAttributes(supertag, attributes)
 	if err != nil {

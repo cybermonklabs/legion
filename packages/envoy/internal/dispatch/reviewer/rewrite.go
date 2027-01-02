@@ -76,8 +76,6 @@ func rewriteEffort(effort string) string {
 	return effort
 }
 
-// ofKind is a reply's text as a text of kind: its kind set, only the fields the kind has, and each
-// field's words as the text holds them (unembedded).
 func ofKind(text Text, kind Kind) Text {
 	text = text.unembedded()
 	text.Kind = kind
@@ -90,7 +88,6 @@ func ofKind(text Text, kind Kind) Text {
 	return text
 }
 
-// questionData is what a side question is filled from.
 type questionData struct {
 	ID, Kind string
 	Ask      bool
@@ -105,8 +102,6 @@ func RewriteQuestion(id string, text Text) (string, error) {
 	return render("rewrite-question", questionData{ID: id, Kind: text.Kind.spoken(), Ask: text.Kind.asks(), Text: spokenText(text)})
 }
 
-// spokenText is a text as its reader sees it: an ask's question and its options, one line each;
-// an issue's title above its spec; any other kind's body.
 func spokenText(text Text) string {
 	switch {
 	case text.Kind.asks():

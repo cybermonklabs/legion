@@ -151,7 +151,6 @@ func (r *Reader) currentOwnerSeries(metric, extra string) string {
 	up := `up{` + project + ownerExporter + `}`
 	fresh := ` == on (project_id, location, cluster, namespace, job, instance) group_left() ` +
 		`((timestamp(` + up + `) > time() - 90) and (` + up + ` == 1))`
-	// Applying timestamp to a union yields the evaluation time instead of the scrape time.
 	for _, at := range r.cfg.Locations {
 		selector := metric + `{` + project + ownerExporter + `,cluster=` + strconv.Quote(at.Cluster) +
 			`,exported_namespace=` + strconv.Quote(at.Namespace) + extra + `}`
@@ -214,7 +213,6 @@ func (r *Reader) recordedBindings(sandboxes, pods []promSample) map[string]Bindi
 	return bindings
 }
 
-// A standing fan records "id key"; the key names its launcher slot, not a session.
 func recordedSessionID(annotation string) string {
 	id, key, keyed := strings.Cut(annotation, " ")
 	if strings.ContainsFunc(id, unicode.IsSpace) || keyed && !fanSessionKey.MatchString(key) {

@@ -54,7 +54,6 @@ func TestDefineDefinesEachSelection(t *testing.T) {
 			t.Errorf("the definition's request does not hold %q", want)
 		}
 	}
-	// ask_parts is no rule of a definition.
 	if strings.Contains(request, `### Rule set "ask_parts"`) {
 		t.Error("a definition's request holds the ask_parts rule set")
 	}

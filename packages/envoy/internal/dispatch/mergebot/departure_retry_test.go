@@ -82,7 +82,6 @@ func TestFinalRecheckLaterRunCannotBecomeTheCauseAfterARecordRetry(t *testing.T)
 			if len(s.attempted) != 1 || s.attempted[0].Kind != OutcomeLeftOther || s.attempted[0].Run != 0 || !s.attempted[0].At.Equal(gone) {
 				t.Fatalf("control did not observe an unbound removal before any run: %+v", s.attempted)
 			}
-			// This is a genuinely later-created run, not merely a skewed timestamp.
 			gh.runs = []GroupRun{{ID: 21, Attempt: 1, Completed: true, Conclusion: "failure", CompletedAt: now}}
 			b.recordOutcomes(t.Context(), "acme/widgets", now)
 			if len(s.outcomes) != 1 || s.outcomes[0].Kind != OutcomeLeftOther || s.outcomes[0].Run != 0 || s.outcomes[0].Test != "" || !s.outcomes[0].At.Equal(gone) {

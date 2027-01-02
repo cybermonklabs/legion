@@ -26,25 +26,16 @@ import (
 
 const intentSubjectPrefix = "intent:"
 
-// intentClaimRenewEvery is both the holder's renewal period for the claims of pending delivery
-// intents and the age at which one is renewed, so a claim is never older than two of them
-// (Decision 1, plan v9 W4: at least every model.DeliveryClaimLapse / 3).
 const intentClaimRenewEvery = model.DeliveryClaimLapse / 6
 
-// intentRetryError wraps a retryable intent failure so sendChains treats it as an ordinary
-// destination failure (never a bus.* sentinel, which would probe NATS, resend a stand-in or give
-// up the hold).
 type intentRetryError struct {
 	text string
 }
 
 func (e intentRetryError) Error() string { return e.text }
 
-// errIntentFenced reports that the publisher hold's deadline passed or that the relay's
-// transaction found the hold lost while fencing its write.
 var errIntentFenced = errors.New("delivery intent relay: publisher hold lost")
 
-// intentSubject is the unique destination subject of intent in an event's destination list.
 func intentSubject(intentID string) string {
 	return intentSubjectPrefix + intentID
 }
@@ -63,7 +54,6 @@ func sessionHoldsRole(deps Deps, key string) func(context.Context, string) bool 
 	}
 }
 
-// intentRole returns the role token if intent targets a role ("role:<name>"), or "".
 func intentRole(intent model.DeliveryIntent) string {
 	role, ok := strings.CutPrefix(intent.Target, "role:")
 	if !ok {
@@ -90,8 +80,6 @@ const intentSelectColumns = `id::text, post_kind, post_id::text, target, attempt
 	dedupe_id, state, attempt_count, next_attempt_at, claimed_at, first_tried_at, last_error,
 	created_at, settled_at, (select e.created_at from events e where e.id = d.event_id) as event_created_at`
 
-// scanIntent reads one delivery_intents row selected by intentSelectColumns, and after it the
-// columns extra points at, which a reader that selects more of its own hands in (loadEventIntents).
 func scanIntent(row pgx.Row, extra ...any) (model.DeliveryIntent, error) {
 	var intent model.DeliveryIntent
 	into := []any{
@@ -124,8 +112,6 @@ func newerPendingIntentOf(row string) string {
 		  )`
 }
 
-// newerPendingIntentSQL is D2's newest rule over the delivery_intents row named d
-// (newerPendingIntentOf).
 var newerPendingIntentSQL = newerPendingIntentOf("d")
 
 // overtakenIntentOf is whether a later attempt delivered the post of the delivery_intents row named
@@ -283,21 +269,8 @@ type eventIntent struct {
 	answerLost bool
 }
 
-// intentPassWorkers bounds how many lanes the intent pass relays side by side: concurrentBatches,
-// the bound the scan runs its batches under, so the pass puts no more lanes in flight at once
-// than a scan puts batches. The relay's own pool is sized from this bound (store.relayPoolSize),
-// so a change here moves that constant too; the relays one lane runs side by side
-// (chainRelayWindow) share that pool, each holding a connection only for one statement or one
-// short transaction at a time.
 const intentPassWorkers = concurrentBatches
 
-// intentLane is the due intents of one (event owner, destination key), in the order the pass read
-// them, and key is that destination key: the lane's sends go one at a time, in that order, so a
-// key's later intent never passes the one before it, while up to chainRelayWindow of its intents
-// relay side by side (relayIntentLane), and the lanes are relayed side by side
-// (relayDueIntents). Nor does it pass an earlier intent the pass did not read: the read leaves out
-// every intent while an earlier pending one of its owner and target, inside its bound, is one the
-// pass cannot read (earlierUnreadIntentSQL).
 type intentLane struct {
 	key     string
 	intents []model.DeliveryIntent
@@ -423,8 +396,6 @@ func (o *Outbox) relayPassIntents(
 	var wg sync.WaitGroup
 	for range min(intentPassWorkers, len(lanes)) {
 		wg.Go(func() {
-			// A transaction-tracking mark of its own, so two lanes settling side by side never
-			// trip poolguard.ErrNestedAcquire.
 			workerCtx := poolguard.ForConcurrentWorker(workers)
 			for lane := range queue {
 				laneFailed, laneFenced, laneSettled := o.relayIntentLane(workerCtx, hold, passDeps, lane, relayOnly)
@@ -487,8 +458,6 @@ func committedBefore(a, b model.DeliveryIntent) bool {
 func (o *Outbox) relayIntentLane(
 	ctx context.Context, hold fence, deps Deps, lane intentLane, relayOnly bool,
 ) (failed, fenced, settledAny bool) {
-	// relaying are the answers of the relays in flight, in the lane's order; last is the turn of
-	// the latest relay launched, which the next one waits on.
 	var relaying []<-chan laneAnswer
 	var last *model.SendTurn
 	next, stopped := 0, false
@@ -504,12 +473,6 @@ func (o *Outbox) relayIntentLane(
 				break
 			}
 
-			// The copy rule, where an outbox publishes this deployment's events and the intent
-			// names one of them: the intent waits while an earlier unpublished event of its owner
-			// still owes this key, so a pass never reaches a session before that owner's earlier
-			// sends to it (F-dispatch-server-386). It is read before the intent's relay starts,
-			// which writes nothing the rule reads. An expired intent sends nothing, so the rule,
-			// which orders sends, does not hold it.
 			if !relayOnly && intent.EventID != nil && !intent.GivesUp() {
 				by, err := copyrule.Holder(ctx, o.deps.intentStore().Pool, *intent.EventID, lane.key, sessionHoldsRole(o.deps, lane.key))
 				if err != nil {
@@ -537,8 +500,6 @@ func (o *Outbox) relayIntentLane(
 		relaying = relaying[1:]
 		switch {
 		case errors.Is(answer.err, model.ErrSendTurnStopped):
-			// An intent before it did not settle, which stopped the lane already: this one made
-			// no send and left its intent as it found it.
 		case errors.Is(answer.err, errIntentFenced):
 			fenced, stopped = true, true
 		case answer.err != nil:
@@ -555,16 +516,12 @@ func (o *Outbox) relayIntentLane(
 	}
 }
 
-// laneAnswer is what the relay of one intent of a lane answered (relayLaneIntent).
 type laneAnswer struct {
 	intent  model.DeliveryIntent
 	outcome model.IntentOutcome
 	err     error
 }
 
-// relayLaneIntent relays intent with turn, its turn on its lane, on a goroutine of its own
-// (relayWithTurn), and answers on a buffered channel, which relayIntentLane reads in the lane's
-// order.
 func (o *Outbox) relayLaneIntent(ctx context.Context, deps Deps, intent model.DeliveryIntent, turn *model.SendTurn) <-chan laneAnswer {
 	answer := make(chan laneAnswer, 1)
 	go func() {
@@ -582,9 +539,6 @@ func intentPassEligibleOf(row string) string {
 		  )`
 }
 
-// intentPassEligibleSQL is the pass's eligibility rule over the delivery_intents row named d
-// (intentPassEligibleOf), which the pass's read (loadDuePassIntents) and its timer's read
-// (nextIntentPass) both ask.
 var intentPassEligibleSQL = intentPassEligibleOf("d")
 
 // loadDuePassIntents reads up to batchSize pending delivery_intents for the intent pass, in
@@ -759,9 +713,6 @@ func (o *Outbox) intentPasses(ctx context.Context, hold *duty.Hold, lost chan<- 
 	if o.deps.Intents == nil {
 		return
 	}
-	// The pass's own transaction-tracking mark: its reads are no part of the publisher's. Its
-	// statements run on the relay's own pool (store.OnRelayPool), the pool each relay the pass
-	// calls writes on, so neither the pass's reads nor its adoptions wait behind a request.
 	ctx = store.OnRelayPool(poolguard.ForConcurrentWorker(ctx))
 	var timer clock.Timer
 	var elapsed <-chan time.Time
@@ -845,10 +796,6 @@ func (o *Outbox) serveRelayOnly(ctx context.Context, hold *duty.Hold, passLost <
 	}
 }
 
-// startIntentWork starts the intent pass (intentPasses) and the renewal of the claims it holds
-// (keepIntentClaimsRenewed) beside the loop that serves hold (serve, serveRelayOnly). passLost is
-// closed by a pass whose fence was refused: the hold is another's, and that loop gives it up.
-// stop stops both and waits for them, before the loop goes back.
 func (o *Outbox) startIntentWork(ctx context.Context, hold *duty.Hold) (passLost <-chan struct{}, stop func()) {
 	besideCtx, stopBeside := context.WithCancel(ctx)
 	beside := make(chan struct{})
@@ -866,7 +813,6 @@ func (o *Outbox) startIntentWork(ctx context.Context, hold *duty.Hold) (passLost
 	}
 }
 
-// signalIntents wakes the intent pass (Outbox.intentWake), dropping the wake where one is waiting.
 func (o *Outbox) signalIntents() {
 	select {
 	case o.intentWake <- struct{}{}:

@@ -22,14 +22,9 @@ const SessionMaxAgeSeconds = 30 * 24 * 60 * 60
 
 const (
 	sessionCookieName = "dsession"
-	// sessionFormat leads every signed payload. The person's email is base64url-encoded so its
-	// dots cannot be read as the payload's separators; a cookie of the earlier shape, a bare
-	// GitHub login with three fields after it, has a part count of its own and never verifies.
-	sessionFormat = "2"
+	sessionFormat     = "2"
 )
 
-// fingerprintLabel is the message a key's fingerprint is the HMAC of (SigningKeys.Fingerprints):
-// its one purpose, so a fingerprint equals no MAC the key makes for anything else.
 const fingerprintLabel = "dispatch signing key fingerprint v1"
 
 // SigningKeys is the set of keys session cookies are signed with and the refresh tokens Dispatch
@@ -78,11 +73,9 @@ func (k SigningKeys) Derive(info string) [][]byte {
 	return derived
 }
 
-// deriveKey is the 32-byte key HKDF-SHA256 derives from the signing key key with info and no salt.
 func deriveKey(key, info string) []byte {
 	derived, err := hkdf.Key(sha256.New, []byte(key), nil, info, sha256.Size)
 	if err != nil {
-		// HKDF-SHA256 refuses only a length beyond 255 hashes; sha256.Size never is.
 		panic(fmt.Sprintf("dispatch: derive the %q key from the signing key: %v", info, err))
 	}
 	return derived
@@ -123,7 +116,6 @@ func LoadOrCreateSigningKey(path string) (SigningKeys, error) {
 // make the key it keeps in the data directory, and cmd/dispatch's dev sign-in calls it for a key
 // of its own process.
 func NewSigningKey() string {
-	// Draw 256 bits for HMAC-SHA256, which uses the base64url text as the key.
 	return RandomToken("", 32)
 }
 
@@ -148,10 +140,6 @@ func (k SigningKeys) VerifyFor(purpose, payload, signature string) bool {
 	return k.anyKeySigned(signature, func(key string) []byte { return purposeMAC(purpose, payload, key) })
 }
 
-// anyKeySigned reports whether signature is the lowercase hex of macOf(key) for any key of the
-// set. Any other spelling is no key's: a signature that is not hex, and one in uppercase or mixed
-// case although it decodes to a key's MAC (hex.DecodeString reads either case). One signed value
-// thus has one accepted spelling, the lowercase every signer writes (hex.EncodeToString).
 func (k SigningKeys) anyKeySigned(signature string, macOf func(key string) []byte) bool {
 	if strings.ContainsFunc(signature, isNotLowercaseHex) {
 		return false
@@ -160,8 +148,6 @@ func (k SigningKeys) anyKeySigned(signature string, macOf func(key string) []byt
 	if err != nil {
 		return false
 	}
-	// Each key's MAC is compared in constant time, and every key is tried whichever matches, so
-	// the timing gives away no byte of any MAC.
 	matched := false
 	for _, key := range k.keys {
 		matched = hmac.Equal(sigBytes, macOf(key)) || matched
@@ -169,13 +155,10 @@ func (k SigningKeys) anyKeySigned(signature string, macOf func(key string) []byt
 	return matched
 }
 
-// isNotLowercaseHex reports whether r is outside the digits hex.EncodeToString writes: 0-9 and a-f.
 func isNotLowercaseHex(r rune) bool {
 	return (r < '0' || r > '9') && (r < 'a' || r > 'f')
 }
 
-// purposeMAC is payload's HMAC-SHA256 under the key deriveKey derives from the signing key key
-// with purpose as its info.
 func purposeMAC(purpose, payload, key string) []byte {
 	hash := hmac.New(sha256.New, deriveKey(key, purpose))
 	hash.Write([]byte(payload))
@@ -189,16 +172,12 @@ func IssueSessionCookie(email string, generation int64, keys SigningKeys, secure
 	return sessionCookieHeader(sessionCookieValue(email, generation, keys), secure)
 }
 
-// sessionCookieValue is the value of a 30-day session cookie of email at generation, signed with
-// keys' current key: the same v2 shape every build reads, which a principal cookie binds by its
-// exact bytes (IssuePrincipalSession).
 func sessionCookieValue(email string, generation int64, keys SigningKeys) string {
 	expiry := time.Now().Add(time.Duration(SessionMaxAgeSeconds) * time.Second).UnixMilli()
 	payload := sessionPayload(base64.RawURLEncoding.EncodeToString([]byte(email)), strconv.FormatInt(generation, 10), strconv.FormatInt(expiry, 10))
 	return fmt.Sprintf("%s.%s", payload, hex.EncodeToString(mac(payload, keys.keys[0])))
 }
 
-// sessionCookieHeader is the Set-Cookie header value that sets the session cookie to value.
 func sessionCookieHeader(value string, secure bool) string {
 	return cookieHeader(sessionCookieName, value, SessionMaxAgeSeconds, secure)
 }

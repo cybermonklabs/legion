@@ -16,25 +16,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The attestations of an issue, which the Legion daemon records as each testing or review step
-// attests the work of a task, and the acceptance an issue's assignee records beside the daemon's
-// runs (PutOwnAcceptance), told apart by the actor that made each run (Step.MadeBy).
-
-// alice is the assignee of LEG-1 in these tests, acting through her agent's session.
 var alice = model.Actor{Kind: "user", ID: "alice", Act: &model.ActorAct{Session: "alice-agent"}, Proven: true}
 
-// bob is another person.
 var bob = model.Actor{Kind: "user", ID: "bob", Proven: true}
 
-// commitOf is a commit id of 40 hexadecimal digits that repeats digit.
 func commitOf(digit string) string { return strings.Repeat(digit, 40) }
 
 func AttestationID(issue string, generation int64, task, attester string, place int, taskBlockID, attesterBlockID string, pull *StepPullRequest) string {
 	return attestationID(issue, generation, task, attester, place, taskBlockID, attesterBlockID, attestationPull(pull))
 }
 
-// testerOfA is the attestation step 1 of task c gives on task a of LEG-1's generation 1: it read
-// a's head aaaa… at cccc… and failed it, the run's entry and attempt 1.
 func testerOfA(step string) AttestationWrite {
 	return AttestationWrite{
 		Issue: "LEG-1", Project: "LEG", Generation: 1, Task: "a", Attester: "c", Place: 1, Step: step,
@@ -67,7 +58,6 @@ func issueAttestations(t *testing.T, pool *store.Pool, issue string) []Attestati
 	return read
 }
 
-// attestationOf is write as the read answers it, written by the daemon at at.
 func attestationOf(write AttestationWrite, at time.Time) Attestation {
 	return Attestation{
 		ID:    AttestationID(write.Issue, write.Generation, write.Task, write.Attester, write.Place, write.TaskBlockID, write.AttesterBlockID, write.PullRequest),
@@ -311,8 +301,6 @@ func TestAnAttestationAtTheHeadsOfASHA256RepositoryLands(t *testing.T) {
 	}
 }
 
-// acceptanceOf is the identity of an acceptance run of task default of LEG-1, at place 4, with the
-// pull request acme/widgets#12 it accepts.
 func acceptanceOf(id string) StepWrite {
 	return StepWrite{
 		ID: id, Issue: "LEG-1", Task: new("default"), Place: new(4), Kind: new(StepKindStep),
@@ -457,8 +445,6 @@ func TestAcceptanceStepsSelectsTheNewerUnprovenDaemonRun(t *testing.T) {
 	}
 }
 
-// acceptedAt is alice's acceptance of acme/widgets#12 at head, passed, under id: the write a client
-// that names the head in the write that makes the run sends (DISP's acceptance clients).
 func acceptedAt(id, head string) StepWrite {
 	w := acceptanceOf(id)
 	w.Result, w.EndedAt, w.EndCommit = new(ResultPassed), new(minute(1)), new(head)
@@ -583,8 +569,6 @@ func TestAPersonsAcceptanceStatesNoFieldOnlyTheDaemonStates(t *testing.T) {
 	}
 }
 
-// attestedPlan is a plan of LEG-1 at version: task a, implemented and attested by its own step 2
-// and by c's step 1, and task c, which needs a and whose attestation is none required.
 func attestedPlan(id string, version int) PlanWrite {
 	return PlanWrite{
 		ID: id, Issue: "LEG-1", Generation: new(int64(1)), Source: new(PlanSourceOwner),
@@ -596,8 +580,6 @@ func attestedPlan(id string, version int) PlanWrite {
 	}
 }
 
-// withoutAttesters is write with every task's attesters left out, as a daemon of the release before
-// writes it.
 func withoutAttesters(write PlanWrite) PlanWrite {
 	tasks := make([]PlanTask, len(write.Tasks))
 	for index, task := range write.Tasks {

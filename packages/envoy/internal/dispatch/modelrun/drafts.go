@@ -17,19 +17,13 @@ type Drafts struct {
 	clock clock.Clock
 	write func(ctx context.Context, draft json.RawMessage, first bool) error
 
-	mu sync.Mutex
-	// held is the newest draft not yet written, nil for none.
-	held json.RawMessage
-	// last is when the last write was made, zero before the first.
-	last time.Time
-	// trailing is the write armed for held once the period since last has passed, nil for none,
-	// and armed counts the writes armed, so a write that fires after it was stopped does nothing.
+	mu       sync.Mutex
+	held     json.RawMessage
+	last     time.Time
 	trailing clock.Timer
 	armed    int
-	// shown is whether a draft, not a reset, has been written.
-	shown bool
-	// failed is the first error a write answered.
-	failed error
+	shown    bool
+	failed   error
 }
 
 // NewDrafts is a Drafts that writes through write each period of every on c. write is told first
@@ -84,7 +78,6 @@ func (d *Drafts) Flush(ctx context.Context) error {
 	return d.failed
 }
 
-// writeHeld writes the draft held, under d.mu.
 func (d *Drafts) writeHeld(ctx context.Context) {
 	if d.held == nil {
 		return
@@ -94,7 +87,6 @@ func (d *Drafts) writeHeld(ctx context.Context) {
 	d.keep(d.write(ctx, draft, first))
 }
 
-// stopTrailing stops the write armed for the draft held, under d.mu.
 func (d *Drafts) stopTrailing() {
 	if d.trailing != nil {
 		d.trailing.Stop()

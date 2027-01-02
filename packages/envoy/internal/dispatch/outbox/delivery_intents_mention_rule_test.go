@@ -55,8 +55,6 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 	const session = "s-d4"
 	mentioned := model.Actor{Kind: "session", ID: session}
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	// Each seed prepares the issue for one way the comment is owed to s-d4 and answers the
-	// comment input beside its body and its mention of s-d4.
 	follower := func(t *testing.T, rig *relayRig) map[string]any {
 		return map[string]any{
 			"ask_id": seedAsk(t, rig.database, relayIssue, mentioned, "Which order does the publisher keep?"),
@@ -93,8 +91,6 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 		if err := json.Unmarshal(uploaded.Body.Bytes(), &answer); err != nil {
 			t.Fatalf("decode the upload's answer %s: %v", uploaded.Body.String(), err)
 		}
-		// The document is the mentioned session's work, as its own upload would leave it: the
-		// credit the filter drops on an issue another session claims.
 		credit, err := json.Marshal(mentioned)
 		if err != nil {
 			t.Fatalf("encode the document's creator: %v", err)
@@ -311,8 +307,6 @@ func TestACopyWaitingForItsMentionsIntentBlocksItsEventAndCountsNoFailure(t *tes
 			lines, created, logged.String())
 	}
 
-	// The listener answers again: the mention is sent, the copy behind it is skipped, and the
-	// event publishes with no copy of it recorded for the session.
 	listener.answer(session, answersStored)
 	dueIntent(t, rig.database, intents[1].ID)
 	awaitFiring(t, timers, fmt.Sprintf("the comment's event %d published once its mention was sent", created), func() bool {

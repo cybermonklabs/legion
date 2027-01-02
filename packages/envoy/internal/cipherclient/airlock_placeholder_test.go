@@ -64,7 +64,6 @@ func tradeProofRefusal(proof, tokenURL string, key *ecdsa.PublicKey) string {
 	return why
 }
 
-// resultPlaceholder is a placeholder of the form the broker mints a result grant's in.
 const resultPlaceholder = "agent-secrets-placeholder-result-QqRrSsTtUuVvWwXxYyZz0123456789ab"
 
 func c8Answer(held string) map[string]any {

@@ -1,14 +1,7 @@
 package pmdoc
 
-// exchangeOrderedMarks is the most marks orderByRank reorders with the exchange sort itself. Its
-// comparisons grow with the square of the marks, but it allocates nothing, where rankExchanges
-// allocates a heap for each rank on every call; a text is rarely under more marks than this.
 const exchangeOrderedMarks = 16
 
-// orderByRank puts marks in writing order by renderMarkRank as an exchange sort does: for each
-// position in turn, every later mark of a lower rank than the one standing there swaps into it.
-// That sort is not stable, and the order it leaves ties in is the order every build has written
-// them in, so a list of any length keeps exactly its exchanges.
 func orderByRank(marks []Mark) {
 	if len(marks) > exchangeOrderedMarks {
 		rankExchanges(marks)
@@ -23,13 +16,6 @@ func orderByRank(marks []Mark) {
 	}
 }
 
-// rankExchanges makes orderByRank's exchanges in time linear-logarithmic in the marks. At position
-// i the exchange sort swaps in, in turn, each later mark whose rank is below the rank standing at i
-// then, and leaves the mark it displaced where the lower one stood: so the next swap's mark is the
-// first after i of any rank below the standing one, every mark between keeps its place, and no
-// mark before that swap's position can be the one after it. A heap of the positions after i that
-// hold each rank finds that mark, and a swap moves the displaced mark's position to its rank's
-// heap. A position at or before i is read no more, so a heap drops it when it comes to the top.
 func rankExchanges(marks []Mark) {
 	var positions [markRanks]positionHeap
 	for position, mark := range marks {
@@ -60,7 +46,6 @@ func rankExchanges(marks []Mark) {
 	}
 }
 
-// positionHeap is a min-heap of mark positions. Positions appended in ascending order are one.
 type positionHeap []int
 
 func (h *positionHeap) push(position int) {

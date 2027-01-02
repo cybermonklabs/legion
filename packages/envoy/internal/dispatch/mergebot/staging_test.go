@@ -90,8 +90,6 @@ func (g *stagingReads) jobsOf(run int64) []mergebot.RunJob {
 	return jobs
 }
 
-// runState is how GitHub ends run from its jobs: in progress while any job is, failed when any
-// failed, cancelled when any was cancelled and none failed, else successful.
 func (g *stagingReads) runState(run int64) (bool, string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -188,15 +186,15 @@ func (g *stagingReads) PullRequest(_ context.Context, _ string, n int) (mergebot
 
 type stagingBuilder struct {
 	mu            sync.Mutex
-	sent          []conflicts.StageRequest // every push the bot sent, as it sent it, whether the builder took it or not
+	sent          []conflicts.StageRequest
 	merged        []conflicts.StageRequest // every request that pushed nothing: a staging's build, or the bot's own merge of one head
 	calls         int
 	deleted       []string
 	conflict      *conflicts.StageConflict
 	changed       bool
 	stopAfterSend bool
-	memberCommits bool             // each member gets a commit of its own, the last the staging's; else every commit is "sha"
-	runs          *stagingPushRuns // GitHub's push trigger: each push sent starts a run
+	memberCommits bool
+	runs          *stagingPushRuns
 }
 
 func (g *stagingBuilder) Stage(_ context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error) {
@@ -380,8 +378,6 @@ func (r *stagingRig) judgeWindow(t *testing.T) {
 }
 func (r *stagingRig) step(t *testing.T) {
 	t.Helper()
-	// The window's pass records the group in the bot's mode (Bot.recordGroup), and stage and land
-	// start a staging only from a group of their own mode.
 	if mode := r.b.Modes.Of(r.group.Repo); (mode == mergebot.ModeStage || mode == mergebot.ModeLand) && r.group.Mode != mode {
 		r.group.Mode = mode
 		r.recordGroup(t)
@@ -852,9 +848,6 @@ func TestMergeBotStagingGroupEqualityIncludesLower(t *testing.T) {
 	}
 }
 
-// refusingStagingChanges answers each read of a member's changed files made before the staging's
-// push, the reads that decide the access its writes take, and refuses every read after it, which
-// only the run's cause-finding makes.
 type refusingStagingChanges struct {
 	*stagingReads
 	builder *stagingBuilder
@@ -875,7 +868,6 @@ func (g *refusingStagingChanges) Changes(ctx context.Context, repo string, n int
 func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T) {
 	t.Parallel()
 	const label = "//tools/tagged-tests:ci_acceptance_failure"
-	// The failed summary and finish are from https://github.com/cybermonklabs/legion/actions/runs/50950708441.
 	const failed = `{"id":{"testSummary":{"label":"//tools/tagged-tests:ci_acceptance_failure","configuration":{"id":"575949d5cf8d54b80183e22518946a8576bc4690d3fa6356c97be416ca2b54a8"}}},"testSummary":{"overallStatus":"FAILED","totalRunCount":1,"runCount":1,"attemptCount":1}}`
 	const bep = `{"id":{"started":{}},"started":{"uuid":"d6250b80-231d-4d24-9bd9-f634c58ce028","command":"test"}}` + "\n" + failed + `
 {"id":{"buildFinished":{}},"children":[{"buildMetrics":{}}],"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}}}

@@ -44,9 +44,8 @@ const (
 // kept for one release: one-source-ref-repair
 type oneSourceSeeder struct {
 	oneSourceSeams
-	size int
-	done bool
-	// seeded is how many rows the seed has owed in this process, which its last line logs.
+	size   int
+	done   bool
 	seeded int64
 }
 
@@ -78,7 +77,6 @@ func (s *Service) seedOneSource(ctx context.Context, seeder *oneSourceSeeder, bu
 			continue
 		}
 		if err != nil {
-			// Retry the uncommitted cursor position with the smallest batch.
 			seeder.size = 1
 			return spent, err
 		}

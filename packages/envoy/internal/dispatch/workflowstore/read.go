@@ -363,8 +363,6 @@ func readSteps(ctx context.Context, q store.Queryer, keys []string) (map[string]
 
 //carry:part issue_plans.go
 
-// compareRuns is the order the runs of an issue happened in: by generation, then by start, a run
-// whose start never arrived first, then by id.
 func compareRuns(left, right Step) int {
 	if order := cmp.Compare(left.Generation, right.Generation); order != 0 {
 		return order

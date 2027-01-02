@@ -13,17 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
-// oldOneSourceCodeMarker is the code marker the seed read before it was narrowed: a backtick, a
-// tab, `~~~` or four spaces in a row, anywhere in the text, with no bare candidate asked for.
 const oldOneSourceCodeMarker = "'[`\\t]|~~~| {4}'"
 
 // oldOneSourceJSONCodeMarker is the JSON code marker before OneSourceJSONCodeMarker read an escape
 // in a footnote label: the negative control of the predicates over an ask's options and answer.
 const oldOneSourceJSONCodeMarker = "'`|(\"|\\\\n)\\ufeff?([ >*+.)0-9-]|\\\\t|\\[\\^[^]\"]*\\]:)*( {4}|\\\\t|~~~)'"
 
-// everyCandidateResolver resolves every bare candidate a text writes: each key names an issue,
-// each `#id` a question block of the text's document. So a text's scan holds every reference
-// any resolver could make of it, which is the most the code rule can move.
 type everyCandidateResolver struct{ ids map[string]text.Ref }
 
 func (r everyCandidateResolver) Issues(keys []string) (map[string]bool, error) {
@@ -40,13 +35,8 @@ func (r everyCandidateResolver) Questions() (mentions.Questions, error) {
 
 func (r everyCandidateResolver) Items([]mentions.Prefix) (map[int]string, error) { return nil, nil }
 
-// hashIDs is every run a `#` may name in a text, and the same without the trailing `_` and `-` a
-// question reference drops, each as a question block.
 var hashIDs = regexp.MustCompile(`#([A-Za-z0-9_-]+)`)
 
-// codeRuleMoves reports whether the code rule moves an edge of body: whether its scan, with every
-// candidate resolved, holds a reference written bare in a code context, the one kind text.Indexed
-// drops that the release before indexed.
 func codeRuleMoves(t *testing.T, body string) bool {
 	t.Helper()
 	ids := map[string]text.Ref{}
@@ -64,8 +54,6 @@ func codeRuleMoves(t *testing.T, body string) bool {
 	return len(text.Indexed(located)) != len(located)
 }
 
-// containerPrefixes is each container a line can stand in, as the first line of a block in it
-// carries it and as each line after that does.
 var containerPrefixes = []struct{ first, rest string }{
 	{"", ""}, {"> ", "> "}, {">", ">"}, {"> > ", "> > "}, {">\t", ">\t"},
 	{"- ", "  "}, {"* ", "  "}, {"+ ", "  "}, {"1. ", "   "}, {"10) ", "    "}, {"1.\t", "\t"},
@@ -75,9 +63,6 @@ var containerPrefixes = []struct{ first, rest string }{
 	{"  - ", "    "}, {"[^n]: ", "    "}, {"> - ", ">   "}, {"- > ", "  > "},
 }
 
-// codeTemplates is each way a text writes %s in a code context, and a few that look like one and
-// are not: a line indented under a paragraph's line (a lazy continuation), four spaces mid-line,
-// and prose.
 var codeTemplates = [][]string{
 	{"Run `%s` now."}, {"Run ``%s`` now."}, {"`", "%s", "`"},
 	{"```", "%s", "```"}, {"```go", "x := %s", "```"}, {"~~~", "%s", "~~~"}, {"~~~~ sh", "%s", "~~~~"},
@@ -88,15 +73,11 @@ var codeTemplates = [][]string{
 	{"Prose", "    %s"}, {"Prose with    %s"}, {"%s in prose"},
 }
 
-// tokens is each candidate shape and a few that look like one: an address, which the code rule
-// keeps, and a key with a path after it, which is no key.
 var tokens = []string{
 	"CORE-1", "#q1", "AB-12", "Z9-3", "#t-draw", "(CORE-2)", "*CORE-3*", "_#q2_",
 	"dispatch://CORE-1", "CORE-1/x", "UTF-8", "word",
 }
 
-// predicateCorpus is every container, template and token combined, each also behind a byte order
-// mark, and fuzzed texts of markdown fragments from a fixed seed.
 func predicateCorpus() []string {
 	var corpus []string
 	for _, container := range containerPrefixes {

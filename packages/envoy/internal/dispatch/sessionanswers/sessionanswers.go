@@ -206,7 +206,6 @@ func list(ctx context.Context, q store.Queryer, viewer model.Viewer, session str
 	return items, nil
 }
 
-// scan decodes one query row into the item it is to session.
 func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 	var (
 		item                                               model.SessionAnswer
@@ -226,8 +225,6 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 	); err != nil {
 		return model.SessionAnswer{}, err
 	}
-	// The mark of a deleted post, as every other read of one carries it: the time in UTC and
-	// the actor that deleted it, from the one decode that stands behind them all.
 	var err error
 	if item.DeletedAt, item.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
 		return model.SessionAnswer{}, fmt.Errorf("%s %s: %w", item.Kind, item.ID, err)
@@ -238,8 +235,6 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 		if err := json.Unmarshal(answer, &current); err != nil {
 			return model.SessionAnswer{}, fmt.Errorf("decode ask %s answer: %w", item.ID, err)
 		}
-		// The node holds no act: the answer carries the row's where the node holds the row's answer
-		// (asks.NodeAnswer.Gave), the one test asks.NodeAnswer.ApplyTo lays the act by.
 		if current.Act == nil && len(rowAnswer) > 0 {
 			var row model.AskAnswer
 			if err := json.Unmarshal(rowAnswer, &row); err != nil {
@@ -262,19 +257,13 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 		}
 		item.Selected = current.Selected
 	case model.SessionAnswerKindDeclined:
-		// The person who declined, with the agent that acted for them beside them where the
-		// resolution's actor carries one, as an answer's author carries its act.
 		if err := json.Unmarshal(author, &item.Author); err != nil {
 			return model.SessionAnswer{}, fmt.Errorf("decode ask %s resolution actor: %w", item.ID, err)
 		}
-		// The person's own note, which they need not write. Nobody chose an option, so the item
-		// draws none.
 		if body != nil {
 			item.Text = *body
 		}
 		item.Relation = model.SessionAnswerRelationDeclinedAnAsk
-		// The words Dispatch wrote for the asking agent go to the ask's owners alone: they tell
-		// the asker to decide its next step, which is no other session's to decide.
 		if owns {
 			item.Relation = model.SessionAnswerRelationDeclinedYourAsk
 			if dispatchWords != nil {
@@ -289,10 +278,6 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 		switch {
 		case item.Kind == model.SessionAnswerKindMessage && !repliesToSession:
 			item.Relation = model.SessionAnswerRelationSentYouMessage
-		// A reply in the thread of an ask the session owns outranks a mention: it is a reply on
-		// the session's own ask however it arrived. owns is false for a comment outside an ask's
-		// thread, whose ask the comment arm's left join leaves null (ownsAsk), so owns alone says
-		// the comment is in such a thread. Any other session reads the reason that delivered it.
 		case owns:
 			item.Relation = model.SessionAnswerRelationRepliedOnYourAsk
 		case repliesToSession:
@@ -330,7 +315,6 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 // session's conversation.
 func place(kind, id, session string, issueKey, issueTitle, docProject, docSlug, docName *string) (*model.OpenAskOwner, *string, string) {
 	segment := kind
-	// A decline is about an ask, as an answer is, so it lives at that ask's address.
 	if kind == model.SessionAnswerKindAnswer || kind == model.SessionAnswerKindDeclined {
 		segment = "ask"
 	}

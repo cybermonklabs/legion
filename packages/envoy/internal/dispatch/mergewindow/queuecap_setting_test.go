@@ -20,8 +20,6 @@ import (
 func TestQueueCapSetting(t *testing.T) {
 	t.Parallel()
 	repos := []string{"acme/widgets", "acme/gadgets"}
-	// freed is the numbers of the ready pull requests the window frees in repo, its queue holding
-	// one entry and three ready pull requests waiting, under the setting's value.
 	freed := func(t *testing.T, value, repo string) []int {
 		t.Helper()
 		caps, err := mergewindow.ParseQueueCaps(value, repos)

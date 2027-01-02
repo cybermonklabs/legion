@@ -38,16 +38,6 @@ func schemaPageOf(query url.Values) schemaPage {
 	return schemaPage{version: version, creatable: creatable, valid: true}
 }
 
-// schemaFleet is what the server processes serving the database read and create: the lowest
-// schema version and the highest creatable version among this process and every live process.
-// A process of a build that predates the fleet columns registers neither number
-// (processes.Process.PredatesFleetColumns), and its row's zeros are what it counts as: a process
-// that reads version 0. Nothing in the registry says what such a build reads, and it may read
-// less than a page creates, so no page is writable while one lives. That build's own server
-// answers the same way from the other side: it knows no fleet and holds read-only every page
-// whose version is not exactly its own (schemaReadOnly, in the builds that carry it). A build
-// that writes no row at all (every release before migration 0135_server_processes) is in no
-// fleet and cannot be counted.
 type schemaFleet struct {
 	minVersion, maxCreatable int
 }
@@ -82,10 +72,6 @@ func (f schemaFleet) admits(page schemaPage, liveSince int) bool {
 	return page.valid && page.creatable <= min(f.minVersion, f.maxCreatable) && page.version >= max(f.maxCreatable, liveSince)
 }
 
-// schemaAdmissionKey is the room a document socket joined and the token its page presented, which
-// is the schema_version it sends once the socket opens. It is what ygo's token hook is told about
-// a socket (Service.authorizeSchemaVersion), and never identifies one: two sockets of one room can
-// present one token.
 type schemaAdmissionKey struct {
 	room, token string
 }
@@ -287,7 +273,6 @@ type schemaRecheckCounts struct {
 
 var errSchemaRevoked error = schemaRevoked{}
 
-// schemaRevoked is that cause's type: an error whose CloseCode ygo sends.
 type schemaRevoked struct{}
 
 func (schemaRevoked) Error() string {

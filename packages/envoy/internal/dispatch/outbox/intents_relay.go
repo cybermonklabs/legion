@@ -163,7 +163,6 @@ func (r *relayingIntents) addTo(found map[string]model.DeliveryIntent) {
 	maps.Copy(found, r.ids)
 }
 
-// release ends the relay of id that take admitted.
 func (r *relayingIntents) release(id string) {
 	if r == nil {
 		return

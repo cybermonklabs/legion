@@ -48,8 +48,7 @@ func LinkedStore(t testing.TB, database *store.Store, tracer pgx.QueryTracer) (*
 // comes is not held. Restore lets each waiting read and write go on, so a caller still waiting at a
 // freeze returns once the database answers it.
 type Link struct {
-	mu sync.Mutex
-	// frozen is nil while the link carries bytes, and open from Freeze until Restore closes it.
+	mu     sync.Mutex
 	frozen chan struct{}
 }
 
@@ -111,31 +110,23 @@ func (l *Link) Hold(t testing.TB, conn *pgx.Conn) func() {
 	}
 }
 
-// frozenUntil is the channel Restore closes to end the Freeze in force, nil for none.
 func (l *Link) frozenUntil() chan struct{} {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.frozen
 }
 
-// linkedConn is one connection a Link carries.
 type linkedConn struct {
 	net.Conn
-	link *Link
-	// network is the network the connection was dialed on, which its errors name.
+	link    *Link
 	network string
-	// closed is closed by the connection's first Close.
 	closed  chan struct{}
 	closing sync.Once
 
-	mu sync.Mutex
-	// read and write are the connection's deadlines, the zero time for none.
+	mu          sync.Mutex
 	read, write time.Time
-	// moved is closed, and replaced, each time a deadline is set, so a read or write waiting at a
-	// freeze reads its deadline again.
-	moved chan struct{}
-	// held stops this connection alone, using the same wait as the link's Freeze.
-	held chan struct{}
+	moved       chan struct{}
+	held        chan struct{}
 }
 
 func (c *linkedConn) Read(p []byte) (int, error) {
@@ -152,9 +143,6 @@ func (c *linkedConn) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
-// wait holds a read or a write, op, whose deadline is deadline, while the link is frozen or the
-// connection is held: until release, which answers nil, or until the deadline passes or the
-// connection closes, which answer the error a socket's op answers then.
 func (c *linkedConn) wait(op string, deadline *time.Time) error {
 	for {
 		frozen := c.link.frozenUntil()
@@ -220,8 +208,6 @@ func (c *linkedConn) SetWriteDeadline(at time.Time) error {
 	return err
 }
 
-// setDeadline sets one of the connection's deadlines to at, and wakes each read and write waiting
-// at a freeze to read its deadline again. The caller must hold c.mu.
 func (c *linkedConn) setDeadline(deadline *time.Time, at time.Time) {
 	*deadline = at
 	close(c.moved)

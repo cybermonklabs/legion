@@ -52,7 +52,6 @@ func For(st *store.Store) Table {
 	return New(st.Pool)
 }
 
-// errNoPool is every method's answer on a table with no pool behind it.
 var errNoPool = errors.New("texttrees: no database pool")
 
 // Key names a stored tree to its readers: the sum of the text and the display mode it was read in.
@@ -225,10 +224,6 @@ func (t Table) StoreModeTrees(ctx context.Context, trees []ModeTree) error {
 	return nil
 }
 
-// storeTreesQuery inserts the trees $2, $3 and $4 hold at version $1, in the order of their keys,
-// keeping a row already stored. The version is bound, as ReadStatement's is: an INSERT ... ON
-// CONFLICT DO NOTHING locks only the partition it routes to, whether the version is bound or
-// written out.
 const storeTreesQuery = `
 	insert into text_trees (sum, mode, version, tree)
 	select stored.sum, stored.mode, $1, stored.tree
@@ -306,7 +301,6 @@ func readKeys(schema pmdoc.Schema, keys []Key, send func(arguments []any, scan f
 	for index := range keys {
 		key := &keys[index]
 		mode := int16(key.Mode)
-		// A mode outside the column's range has no row. Do not look up its truncated value.
 		if pmdoc.DisplayMode(mode) != key.Mode {
 			continue
 		}
@@ -343,7 +337,6 @@ func scanReadKeys(rows pgx.Rows, keys int) (map[Key]json.RawMessage, error) {
 		if err := rows.Scan(&sum, &mode, &tree); err != nil {
 			return nil, fmt.Errorf("read a stored display tree: %w", err)
 		}
-		// The match guarantees that the stored sum equals a 32-byte input sum.
 		key := Key{Sum: [32]byte(sum), Mode: pmdoc.DisplayMode(mode)}
 		stored[key] = append(json.RawMessage(nil), tree...)
 	}

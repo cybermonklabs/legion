@@ -33,9 +33,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// holding returns an outbox on deps whose instance holds the publisher hold's row for the next
-// hour, as a process the hold names does, for a test that scans it without running it: a record's
-// back-offs are written only while the hold is its own (recordBatch).
 func holding(t *testing.T, deps Deps) *Outbox {
 	t.Helper()
 	o := New(deps)
@@ -43,8 +40,6 @@ func holding(t *testing.T, deps Deps) *Outbox {
 	return o
 }
 
-// holdRow writes the publisher hold's row naming holder, lapsing an hour from now on the database's
-// clock (writePublisherHold).
 func holdRow(t *testing.T, database *store.Store, holder uuid.UUID) {
 	t.Helper()
 	if err := writePublisherHold(context.Background(), database, holder); err != nil {
@@ -52,10 +47,6 @@ func holdRow(t *testing.T, database *store.Store, holder uuid.UUID) {
 	}
 }
 
-// writePublisherHold writes the publisher hold's row naming holder, lapsing an hour from now on the
-// database's clock, as duty's takeHold writes it, and answers the write's error: a test makes its
-// own outbox the holder with it (holdRow), and another process the holder - a takeover - with a
-// fresh holder.
 func writePublisherHold(ctx context.Context, database *store.Store, holder uuid.UUID) error {
 	_, err := database.Pool.Exec(ctx, `
 		insert into duty_holds (name, holder, expires_at, token_write) values ($1, $2, now() + interval '1 hour', $3)
@@ -88,7 +79,6 @@ func tracedStore(t *testing.T, database *store.Store, tracer pgx.QueryTracer) *s
 	return &store.Store{Pool: pool}
 }
 
-// probeHook calls probing before each probe of its publisher's windows.
 type probeHook struct {
 	Publisher
 	probing func()
@@ -210,9 +200,6 @@ func holdsBackARoleHolderWhoseForwardIsNotAcknowledged(t *testing.T) {
 	const role, holder = "reviewer", "S"
 	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, contracts.RoleTopicPrefix+role)
-	// The stream captures no agent subject until it is let capture them again, so nothing
-	// acknowledges a forward to S and the first event's send runs out of time. S is handed every
-	// forward over core NATS all the same, and answers none of them: nothing but the stream does.
 	capturing := rig.narrowAgentCapture(t)
 	var (
 		mu       sync.Mutex
@@ -290,10 +277,6 @@ func holdsBackARoleHolderWhoseForwardIsNotAcknowledged(t *testing.T) {
 			t.Fatalf("event %d counted %d attempts, want none: it only waited on the first event", event.ID, attempts)
 		}
 	}
-	// Each event is marked published once the stream acknowledged its forward to S, and S is
-	// handed the same message on its own connection, which can arrive just after that
-	// acknowledgement on a busy machine: S is read once it has taken every forward sent to it
-	// (markers.await).
 	marks.await(t, rig.client, contracts.LegacyAgentSubject(holder))
 	var order []int64
 	for _, got := range taken() {
@@ -306,8 +289,6 @@ func holdsBackARoleHolderWhoseForwardIsNotAcknowledged(t *testing.T) {
 	}
 }
 
-// stageBlockedRetry records a failed first scan, then keeps that row backed off while later
-// events arrive. Run takes its own hold with the same instance after the staged scan returns.
 func stageBlockedRetry(t *testing.T, outbox *Outbox, id int64, driveAck func()) (stop func(), retryNow func(ids ...int64)) {
 	t.Helper()
 	database := outbox.deps.Store
@@ -322,8 +303,6 @@ func stageBlockedRetry(t *testing.T, outbox *Outbox, id int64, driveAck func()) 
 	}
 	testwait.Receive(t, "the initial scan recording the failed attempt", scanned)
 	check(id)
-	// A real LISTEN wake after the one-second back-off must not retry the first event while
-	// the test arranges the later events.
 	backOffIn(t, database, id, 1, stagedAhead)
 	timers := clocktest.New(time.Time{})
 	stop, atRest := runResting(t, outbox, timers)
@@ -358,8 +337,6 @@ func TestASessionTakesAnOwnersEventsInOrderThroughAFailedTopicPublish(t *testing
 	t.Run("control both events on the session subject", keepsTheOrderOnTheSessionsOwnSubject)
 }
 
-// sessionOrderRig is an outbox's stream with a reader of it, its original subjects, which refuse
-// narrows and captureAgain puts back, and issue T-1, whose route is S.
 type sessionOrderRig struct {
 	client    *envoybustest.Client
 	reader    *natsgo.Conn
@@ -389,8 +366,6 @@ func newSessionOrderRig(t *testing.T) sessionOrderRig {
 	return sessionOrderRig{client: client, reader: reader, js: js, capturing: capturing.Subjects, database: database, broker: events.NewBroker()}
 }
 
-// refuse has the stream capture no subject under prefix, so NATS answers a publish there with no
-// responders.
 func (r sessionOrderRig) refuse(t *testing.T, prefix string) {
 	t.Helper()
 	narrowed := slices.DeleteFunc(slices.Clone(r.capturing), func(subject string) bool {
@@ -415,8 +390,6 @@ func (r sessionOrderRig) write(t *testing.T, actor model.Actor, body string) mod
 	})
 }
 
-// settled reports whether a batch has written what event id came to: a hold-back or a back-off
-// sets its next attempt, and a publish its published_at.
 func (r sessionOrderRig) settled(t *testing.T, id int64) bool {
 	t.Helper()
 	var settled bool
@@ -447,15 +420,6 @@ func (r sessionOrderRig) views(t *testing.T, session string) (bySubject map[stri
 	return bySubject, view
 }
 
-// takesTheOwnersEventsInOrderThroughATopicFailure is the case. The stream refuses the topic family
-// until a batch has settled the second event, so that batch makes or holds the second event's send
-// to S while the first event's topic send has not gone. oneBatch writes both events before the
-// outbox starts, so its first batch reads both due and the first event's topic send is in flight
-// beside the second event's. Otherwise the second is written once the first backed off, with the
-// outbox stopped while the first is set not due for an hour, so no retry of it writes a sooner
-// back-off and the batch that reads the second finds the first not due. Then, with the outbox
-// stopped again, both are made due and the stream captures every subject, and an outbox started
-// afresh publishes both in its first scan.
 func takesTheOwnersEventsInOrderThroughATopicFailure(t *testing.T, oneBatch bool) {
 	rig := newSessionOrderRig(t)
 	rig.refuse(t, dispatchTopicPrefix)
@@ -519,8 +483,6 @@ func takesTheOwnersEventsInOrderThroughATopicFailure(t *testing.T, oneBatch bool
 	}
 }
 
-// keepsTheOrderOnTheSessionsOwnSubject is the control: both events go to S's own subject, which
-// refuses the first, and the second waits behind it on that key.
 func keepsTheOrderOnTheSessionsOwnSubject(t *testing.T) {
 	t.Parallel()
 	rig := newSessionOrderRig(t)
@@ -609,8 +571,6 @@ func TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch(t *testing.T)
 			publisher := &recordingPublisher{failTopic: topic}
 			deps := withHeldRoles(Deps{Store: database, Publisher: publisher})
 			outbox := holding(t, deps)
-			// The first attempt is one batch: a scan's wake from the owner it settles early runs
-			// another batch, whose read a loaded machine delays past the first event's back-off.
 			if _, err := scanBatch(ctx, deps, unfenced{}, outbox.instance); err != nil {
 				t.Fatalf("scan the first attempt's batch: %v", err)
 			}
@@ -789,8 +749,6 @@ func TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch(t *testi
 	}
 }
 
-// frozenDatabaseClock answers a fixed now() on a second pool. An hour of skew also
-// distinguishes a database stamp from a stamp on the process clock.
 func frozenDatabaseClock(t *testing.T, database *store.Store) (*store.Store, time.Time) {
 	t.Helper()
 	var frozen time.Time
@@ -803,10 +761,6 @@ func frozenDatabaseClock(t *testing.T, database *store.Store) (*store.Store, tim
 	`, frozen.UTC().Format(time.RFC3339Nano)), nil), frozen
 }
 
-// databaseMoment makes unqualified now() and clock_timestamp() on the returned store follow the
-// hold clock: a renewal stamps its expiry with now() and reads whether the row is still live with
-// clock_timestamp() (duty's renewHold). Move the database first so a renewal fired by the clock
-// observes the new moment.
 func databaseMoment(t *testing.T, database *store.Store, fake *clocktest.Fake) (*store.Store, func(time.Time)) {
 	t.Helper()
 	timed := storeWithClock(t, database, `
@@ -829,7 +783,6 @@ func databaseMoment(t *testing.T, database *store.Store, fake *clocktest.Fake) (
 	}
 }
 
-// storeWithClock creates a test now() and reopens the pool with that clock first in its search path.
 func storeWithClock(t *testing.T, database *store.Store, setup string, initialize func()) *store.Store {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), "create schema testclock;\n"+setup); err != nil {
@@ -843,7 +796,6 @@ func storeWithClock(t *testing.T, database *store.Store, setup string, initializ
 	})
 }
 
-// The bus's publish acknowledgement and initial connection pin use the same five-second bound.
 const windowAckWait = 5 * time.Second
 
 // NATS that does not acknowledge an event's envelope on a connection still current backs it off:
@@ -876,11 +828,9 @@ func TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded(t *testing.T) {
 		}
 	}
 
-	// Each case has its own NATS server and database; seed and backedOff use only their arguments.
 	t.Run("no responders", func(t *testing.T) {
 		t.Parallel()
 		_, url := testnats.Start(t)
-		// A client that owns no stream, on a server that has none: no stream captures the subject.
 		client, err := envoybustest.Connect([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 		if err != nil {
 			t.Fatalf("connect: %v", err)
@@ -889,7 +839,6 @@ func TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded(t *testing.T) {
 		database := storetest.Open(t)
 		event := seed(t, database)
 		shifted, frozen := frozenDatabaseClock(t, database)
-		// Freeze SQL time, not the test goroutine: even a delayed second scan is still before due.
 		counter := &sendCounter{}
 		outbox := holding(t, Deps{Store: shifted, Publisher: countingClient{Client: client, counter: counter}})
 		outbox.scan(context.Background(), unfenced{})
@@ -923,7 +872,6 @@ func TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded(t *testing.T) {
 		database := storetest.Open(t)
 		event := seed(t, database)
 		checkBackOff := recordAttemptMoment(t, database)
-		// Thaw only when the post-acknowledgement probe starts so it can answer.
 		publisher := &probeHook{Publisher: client, probing: sync.OnceFunc(server.Freeze(t))}
 		outbox := holding(t, Deps{Store: database, Publisher: publisher})
 		done := make(chan scanEnd, 1)
@@ -985,7 +933,6 @@ func TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded(t *testing.T) {
 	})
 }
 
-// countingQueryer counts every statement loadLookups sends and keeps its SQL.
 type countingQueryer struct {
 	store.Queryer
 	statements int
@@ -1041,8 +988,6 @@ func TestABatchThatAsksEveryLookupKindRunsNineLookupStatements(t *testing.T) {
 		writer := model.Actor{Kind: "session", ID: fmt.Sprintf("writer-%d", index)}
 		root := seedComment(t, database, "T-1", writer, "Draft", nil)
 		reply := uuid.NewString()
-		// Every other reply's mention of its thread's author reached the author; the rest failed,
-		// so their author route still carries the reply.
 		delivery := "failed"
 		if index%2 == 0 {
 			delivery = "sent"
@@ -1088,8 +1033,6 @@ func TestABatchThatAsksEveryLookupKindRunsNineLookupStatements(t *testing.T) {
 			Payload: model.CommentEventPayload{Comment: model.Comment{ID: uuid.NewString(), Body: "On the second issue"}},
 		})
 	}
-	// A reply on the second issue to a message there: the message authors are a kind the first
-	// issue's events ask too, so a scan that read the lookups once per owner would run it twice.
 	otherMessage := seedMessage(t, database, "T-2", model.Actor{Kind: "session", ID: "other-sender"}, "Status?", nil)
 	seeded = append(seeded, model.Event{
 		IssueKey: new("T-2"), Type: "message.created", Actor: alice,
@@ -1109,9 +1052,6 @@ func TestABatchThatAsksEveryLookupKindRunsNineLookupStatements(t *testing.T) {
 		seedIntents(t, database, seeded[at], reply)
 	}
 
-	// The batch the scan is about to read, read the same way, with its lookups run through a
-	// queryer that counts them (resolveDestinations): the scan's own statements are many more than
-	// its lookups, and no reading of their SQL tells a lookup from the rest.
 	ctx := context.Background()
 	reading := Deps{Store: database}
 	reading.lanes = newLanes(func() {})
@@ -1262,7 +1202,6 @@ func deliveryUpdates(t *testing.T, database *store.Store) (states, eventRows int
 	func() {
 		for _, conn := range storetest.IdleConnections(t, ctx, database.Pool) {
 			defer conn.Release()
-			// Force a flush when this statement's transaction ends.
 			if _, err := conn.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
 				t.Fatalf("flush this session's statistics: %v", err)
 			}
@@ -1349,7 +1288,6 @@ func TestAPublishedEventIsWrittenOnce(t *testing.T) {
 	}
 }
 
-// planNode is one node of EXPLAIN (FORMAT JSON)'s plan.
 type planNode struct {
 	NodeType         string     `json:"Node Type"`
 	Relation         string     `json:"Relation Name"`
@@ -1371,8 +1309,6 @@ func (n planNode) walk(visit func(planNode)) {
 	}
 }
 
-// eventsBlocks sums the shared blocks, hit and read, of each node under n that scans events. A
-// node's count holds its children's, so the sum takes such a node and nothing below it.
 func (n planNode) eventsBlocks() int64 {
 	if n.Relation == "events" || n.Relation == "event_delivery_state" || n.Relation == "event_delivery_queue" {
 		return n.SharedHit + n.SharedRead
@@ -1384,16 +1320,11 @@ func (n planNode) eventsBlocks() int64 {
 	return blocks
 }
 
-// explainedPlan is one EXPLAIN of the claim: the plan's root node, and the JSON body the failure
-// messages print.
 type explainedPlan struct {
 	root planNode
 	body []byte
 }
 
-// claimCost is what the claim costs at one backlog size: the rows Postgres read from events while
-// it ran, the blocks its scans of events fetched from events and its indexes as it ran, the ids it
-// returned, and the plans it was explained with.
 type claimCost struct {
 	backlog     int
 	rowsRead    int64
@@ -1496,9 +1427,6 @@ func claimReads(t *testing.T, conn *pgxpool.Conn, claim storetest.RecordedStatem
 	return seqRead + after.fetched - before.fetched, seqRead, blocks, kept
 }
 
-// eventsRows is what pg_stat_xact_user_tables has counted of events in this backend so far: the
-// rows sequential scans read and the rows index scans fetched. It holds no row for events until
-// the transaction has read it, so each sum answers 0 rather than no row at all.
 type eventsRows struct {
 	seq, fetched int64
 }
@@ -1514,14 +1442,6 @@ func readEventsRows(t *testing.T, tx pgx.Tx) (counted eventsRows) {
 	return counted
 }
 
-// claimLocksSQL takes an access share lock, for the rest of its transaction, on each catalog and
-// each of its indexes: an explain of a select from a table plans it, which takes the table and
-// every index of it (plancat.c:240-256). It explains a select from each catalog this role may read
-// and, for pg_statistic, pg_statistic_ext_data, pg_authid and pg_user_mapping, which only a
-// superuser may read, from the view every role may read it through; that leaves pg_largeobject,
-// which only the large-object functions read, to a superuser. Then it does the same for the toast
-// table of each relation the transaction holds a lock on, where this role may read it: the claim's
-// tables', and each catalog's, which only a superuser may read.
 const claimLocksSQL = `
 	do $$
 	declare
@@ -1586,10 +1506,6 @@ func vacuumUntilAllVisible(t *testing.T, database *store.Store, tables ...string
 		commits, defaultCommits, visible)
 }
 
-// measureClaim seeds a database of its own with backlog backed-off events and backlog pending
-// commands, ten events the publisher has sent and ten it has not, and reports what the statement
-// choosing a batch costs there. Each size needs its own database: events.id is a sequence, so rows
-// added to a seeded database after the fresh events carry higher ids, which the plan never walks.
 func measureClaim(t *testing.T, backlog int) claimCost {
 	t.Helper()
 	ctx := context.Background()
@@ -1649,21 +1565,9 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 		t.Fatal("the scan ran no statement choosing a batch")
 	}
 	claim := claims[0]
-	// Ten more due events, so the statement measured and explained has a batch to choose.
 	unpublished := fresh()
-	// The scan's publish left the old versions of the events it published dead, with their
-	// entries in the indexes of events. The first claim to step over such an entry once no
-	// snapshot can see its row marks it dead and reads its page again to do it, and whether a
-	// snapshot can still see the row is judged from the oldest transaction on the whole server,
-	// not on this database alone. On a Postgres other packages' tests share, a transaction open
-	// in another database keeps the explains below from marking those entries, and the first
-	// measured run pays for the marking instead. A vacuum removes the dead rows and their index
-	// entries outright, judging by this database's own transactions, so the runs below measure
-	// the claim and none of that cleanup.
 	vacuumUntilAllVisible(t, database, "events", "event_delivery_state", "event_delivery_queue")
 
-	// The fastest of several runs: the box is small and shared, and a run another test's work
-	// delayed says nothing about the statement.
 	const runs = 20
 	fastest := math.Inf(1)
 	plans := make([]explainedPlan, 0, runs)
@@ -1688,9 +1592,6 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 		plans = append(plans, explainedPlan{root: explained[0].Plan, body: plan})
 		fastest = min(fastest, explained[0].ExecutionTime)
 	}
-	// The measurement comes after the explains, not before them: a pooled connection this
-	// function holds while they run adds about 0.2 ms to each of them, 0.65 ms against 0.43 ms
-	// here, and the logged time would report that delay as the claim's own.
 	conn, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire the connection the counters are read on: %v", err)
@@ -1702,8 +1603,6 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 		t.Errorf("the claim read %d rows from events on the first run and %d on the second, want one figure twice: a measurement that reads pg_stat_xact_user_tables' counter rather than its difference across the claim gives the second run as twice the first",
 			rowsRead, secondRowsRead)
 	}
-	// The blocks are as steady as the rows once the vacuum above has removed the dead entries the
-	// scan's publish left, and no reset of this backend's caches reaches them (claimReads).
 	if blocks != secondBlocks {
 		t.Errorf("the claim fetched %d blocks from events and its indexes as it ran in the first measurement and %d in the second, want one figure twice: claimReads says why no reset of this backend's caches reaches the figure, so two figures differ only where the claim's own reads do",
 			blocks, secondBlocks)
@@ -1724,8 +1623,6 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 	}
 }
 
-// someIDs renders ids as how many there are and at most the first twelve of them, so a message
-// about a claim that returned thousands of rows stays short enough to read.
 func someIDs(ids []int64) string {
 	const most = 12
 	shown, tail := ids, ""
@@ -1772,14 +1669,8 @@ func someIDs(ids []int64) string {
 //nolint:paralleltest // building both backlogs occupies the same Postgres server as the other tests. Run this fixture before the parallel tests resume.
 func TestTheClaimSkipsPendingCommandsAndBackedOffRows(t *testing.T) {
 	costs := make([]claimCost, 2)
-	// measured counts the sizes measureClaim returned from. A size whose database storetest.Open
-	// skips ends its subtest inside measureClaim, since a skip stops the subtest's goroutine, so
-	// the count's line runs only for a size that measured. The subtests run one after another,
-	// and each t.Run returns once its subtest has ended, so the count needs no lock.
 	measured := 0
 	t.Run("measure", func(t *testing.T) {
-		// Keep the sizes far enough apart to catch a walk of the retry index
-		// even when the claim reads other indexes for a fixed cost.
 		for i, rows := range []int{1000, 16000} {
 			t.Run(strconv.Itoa(rows), func(t *testing.T) {
 				costs[i] = measureClaim(t, rows)

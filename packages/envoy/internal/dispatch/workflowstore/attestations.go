@@ -45,7 +45,6 @@ const (
 
 var attestationVerdicts = []string{VerdictPass, VerdictFail, VerdictRead}
 
-// attestationFact is the one fact of an attestation that a write of a later attempt replaces whole.
 var attestationFact = []string{
 	AttributeRun, AttributeEntry, AttributeAttempt, AttributeSourceHead, AttributeReadHead, AttributeVerdict, AttributeReport,
 }
@@ -354,8 +353,6 @@ func revokedBy(own Attestation, best [2]Attestation) (Attestation, bool) {
 	return Attestation{}, false
 }
 
-// attributes checks every field the attestation write states against its form and answers its id
-// with every attribute it states: its key, then its fact, in one order.
 func (write AttestationWrite) attributes() (string, []attribute, error) {
 	if strings.TrimSpace(write.Issue) == "" {
 		return "", nil, refusal(ErrAttestationInput, "issue is required: the key of the issue the attestation is part of")
@@ -441,8 +438,6 @@ func attestationPull(pull *StepPullRequest) *StepPullRequest {
 	return &StepPullRequest{Repo: strings.ToLower(pull.Repo), Number: pull.Number}
 }
 
-// attestationFrom reads one node row's attributes as the attestation they hold, writer and at being
-// the who and the at of its newest value tuple.
 func attestationFrom(id string, attributes, writer []byte, at time.Time) (Attestation, error) {
 	var held graphstore.AttestationAttributes
 	if err := json.Unmarshal(attributes, &held); err != nil {
@@ -465,8 +460,6 @@ func attestationFrom(id string, attributes, writer []byte, at time.Time) (Attest
 	return read, nil
 }
 
-// heldNumber is the whole-number attribute name of a node's held attributes, and whether the node
-// holds it.
 func heldNumber(held map[string]json.RawMessage, name string) (int64, bool, error) {
 	raw, holds := held[name]
 	if !holds {

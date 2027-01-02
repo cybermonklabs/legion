@@ -120,11 +120,7 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 				continue
 			}
 			b.Run(name, func(b *testing.B) {
-				// Made here, not once per row: -count runs this function once per sample, and a
-				// sample of a -count=N process must type the same schedule as a -count=1 process.
 				arrivals := rand.New(rand.NewPCG(keystrokeArrivalSeed, 0))
-				// Built per sample: the keystrokes stay in the document, so a sample that typed into
-				// another's would start from a longer paragraph.
 				live := benchmarkLiveDocument(b, 200<<10)
 				texts := paragraphTexts(live)
 				if len(texts) == 0 {

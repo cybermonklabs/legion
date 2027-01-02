@@ -22,10 +22,6 @@ import (
 	"github.com/sjawhar/envoy/natsversion"
 )
 
-// fakeHub is the address of a server that sends the i-th client it admits the INFO of builds[i]
-// (the last build to each after them) as the server hub-<i+1>, and answers each PING it reads.
-// served receives i once the server answered the i-th client's first PING, and drop ends the
-// connection of the latest client. The server ends when t ends.
 func fakeHub(t *testing.T, builds ...natsversion.HubBuild) (address string, served <-chan int, drop func()) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -80,13 +76,8 @@ func fakeHub(t *testing.T, builds ...natsversion.HubBuild) (address string, serv
 	}
 }
 
-// listed is the patched build the rule of a gate in these tests lists: the hub's own rule is unset
-// until a fixed build ships, so a test sets its own.
 var listed = natsversion.HubBuild{Version: "2.15.4-envoy.1", GitCommit: "abc1234"}
 
-// servingAcrossAReconnect is what serving answers on a connection to a fake hub whose first server
-// runs a listed build and whose second, which the connection reconnects to, runs another: at
-// start, and once the connection is on the second server.
 func servingAcrossAReconnect(t *testing.T, serving func(*nats.Conn) func(context.Context) error) (atStart, afterReconnect error) {
 	t.Helper()
 	unlisted := natsversion.HubBuild{Version: "2.15.4-envoy.1", GitCommit: "def5678"}
@@ -173,9 +164,6 @@ func TestAGateRefusesWhereAnyOfItsConnectionsIsOnAServerThatDoesNotPass(t *testi
 		"a gate with no connection")
 }
 
-// passesOnly is a refusal of service that serves the builds passes passes, as a rule's Refusal does
-// with its own Passes: it reads nothing while the rule does not check service, by setFor or, where
-// setFor is nil, the rule's own SetFor, and refuses with natsversion.ErrHubNotFixed.
 func passesOnly(rule natsversion.HubRule, service natsversion.Service, passes func(natsversion.HubRule, natsversion.Service, natsversion.HubBuild) bool, setFor func(natsversion.HubRule, natsversion.Service) bool) func(context.Context, func(context.Context) (natsversion.HubBuild, error)) error {
 	if setFor == nil {
 		setFor = natsversion.HubRule.SetFor
@@ -256,8 +244,6 @@ func TestAGateServesOnlyTheBuildsTheRulePasses(t *testing.T) {
 		{"a listed cut of 2.15.4, held: fan-out, on 2.15.4 with no commit", cutHeld, fanOut, natsversion.HubBuild{Version: "2.15.4"}, false},
 		{"a listed cut of 2.15.4, held: fan-out, on 2.15.4 at another commit", cutHeld, fanOut, natsversion.HubBuild{Version: "2.15.4", GitCommit: "1234abc"}, false},
 	}
-	// Each planted check is a passes function and, where the check reads the hold its own way,
-	// which services it checks (nil for the rule's own SetFor).
 	planted := []struct {
 		name, wrongOn string
 		passes        func(natsversion.HubRule, natsversion.Service, natsversion.HubBuild) bool

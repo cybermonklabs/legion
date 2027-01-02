@@ -1308,7 +1308,6 @@ func TestASessionsCopyWaitsForAnOlderPendingAttemptAfterItsRetryFailed(t *testin
 	}
 }
 
-// commentAttemptSession is the session the comment mention attempt names, nil while it names none.
 func commentAttemptSession(t *testing.T, database *store.Store, comment, target string, attempt int) *string {
 	t.Helper()
 	var session *string

@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// The repository the bot runs for, its default branch and the head of that branch the groups of
-// these tests are built on.
 const (
 	botRepo    = "cybermonklabs/legion"
 	botBranch  = "main"
@@ -26,7 +24,6 @@ const (
 
 var botRequired = []string{mergebot.CIOKCheck, "pr-title", "legion-verdict", checknames.MergeBotCheck}
 
-// botPassAt is the time of the window pass these tests judge.
 var botPassAt = time.Date(2026, 12, 7, 18, 0, 0, 0, time.UTC)
 
 func readyPull(number, place int) mergewindow.PullRequest {
@@ -61,13 +58,10 @@ func setBoardRank(p *mergewindow.PullRequest, project, board string) {
 	p.Rank.Ranked = deliveryrank.Ranked{Own: own, Effective: own}
 }
 
-// botHead is the head of #number in these tests.
 func botHead(number int) string {
 	return fmt.Sprintf("head%037d", number)
 }
 
-// freeAdmission is the window's admission of p at its head, which every rule of the window but
-// the queue cap frees.
 func freeAdmission(p mergewindow.PullRequest) mergewindow.Admission {
 	rank := "no Dispatch issue"
 	if p.Rank.HasIssue {
@@ -81,8 +75,6 @@ func acceptedIssueResults(failing ...string) mergebot.IssueResults {
 	return mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true, Failing: failing}
 }
 
-// botInput is one pass of the window as the bot reads it: prs with an admission each, every
-// issue's results passing, and the configured maximum group size.
 func botInput(prs []mergewindow.PullRequest, size int) mergebot.Input {
 	stamp := botPassAt
 	in := mergebot.Input{
@@ -100,7 +92,6 @@ func botInput(prs []mergewindow.PullRequest, size int) mergebot.Input {
 	return in
 }
 
-// botMembers is the numbers of g's members, in the order the group applies them.
 func botMembers(g mergebot.Group) []int {
 	numbers := make([]int, len(g.Members))
 	for i, m := range g.Members {
@@ -109,7 +100,6 @@ func botMembers(g mergebot.Group) []int {
 	return numbers
 }
 
-// requireLeftOut fails t unless g holds no member and leaves out exactly want.
 func requireLeftOut(t *testing.T, g mergebot.Group, want ...mergebot.LeftOut) {
 	t.Helper()
 	if len(g.Members) != 0 || !leftOutEqual(g.LeftOut, want) {
@@ -128,7 +118,6 @@ func leftOutEqual(got, want []mergebot.LeftOut) bool {
 	})
 }
 
-// leftOutText is each row of a record of pull requests left out, one to a line.
 func leftOutText(rows []mergebot.LeftOut) string {
 	var lines []string
 	for _, r := range rows {
