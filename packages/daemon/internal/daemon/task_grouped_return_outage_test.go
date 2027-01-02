@@ -732,8 +732,14 @@ func finishGroupedReturn(t *testing.T, setup groupedReturnSetup, returned string
 			from workflow_task_carried_heads where issue_key = $1`, r.key).Scan(&carried); err != nil {
 			t.Logf("read the carried heads: %v", err)
 		}
-		t.Fatalf("no merger of join %s became ready after the corrected checks passed: slots %q, attempts %q, carried %q, close %+v, checks at %s %+v, pulls %+v",
-			join, slots, attempts, carried, closing, joined, checks, seen.PullRequests)
+		var gate []string
+		for _, line := range strings.Split(r.dispatch.output.String(), "\n") {
+			if strings.Contains(line, "joined") || strings.Contains(line, "gate") || strings.Contains(line, "carr") || strings.Contains(line, "evidence") {
+				gate = append(gate, line)
+			}
+		}
+		t.Fatalf("no merger of join %s became ready after the corrected checks passed: slots %q, attempts %q, carried %q, close %+v, checks at %s %+v, pulls %+v, Dispatch log %q",
+			join, slots, attempts, carried, closing, joined, checks, seen.PullRequests, gate)
 	}
 	merger := takeAttestationTask(r, client, merging.ID, claim.RoleMerger, joined, setup.pull)
 	merged, _ := finishFindingMerge(r, client, setup.listener, merger, branch+".join", joined, setup.pull)
