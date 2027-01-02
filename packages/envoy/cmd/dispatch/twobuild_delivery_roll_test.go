@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -53,6 +54,8 @@ const (
 	rollWriteWithin = 3 * time.Second
 	rollWaitWithin  = 20 * time.Second
 )
+
+var rollTiedBefore = []string{rollRoutedSession, rollFollowerSession, "roll-mentioned-0", "roll-mentioned-1", rollHolderOf("roll-role-0")}
 
 const rollCommentIDFillMigration = 20270101061119
 
@@ -594,12 +597,14 @@ type rollRow struct {
 	Addressee string
 	Words     bool
 	Comment   string
+	Why       string
 }
 
 func (r *deliveryRoll) rows(t *testing.T) []rollRow {
 	t.Helper()
 	found, err := r.database.Pool.Query(testwait.Context(t), `
-		select r.event_id, r.addressee_kind, r.addressee, r.person_words, coalesce(r.comment_id::text, '')
+		select r.event_id, r.addressee_kind, r.addressee, r.person_words, coalesce(r.comment_id::text, ''),
+			format('reason %s, place %s, follows_thread %s', r.reason, r.place, r.follows_thread)
 		from event_recipients r join events e on e.id = r.event_id
 		where e.issue_key = any($1) order by r.event_id, r.place`, r.load.issues())
 	if err != nil {
@@ -789,7 +794,8 @@ func (r *deliveryRoll) requireRows(t *testing.T, events []rollEvent, atMigration
 		}
 	}
 	readers := r.load.readers()
-	var unnamed, misjudged, strangers []string
+	var unnamed, misjudged, strangers, reasons []string
+	why := map[string]string{}
 	without := 0
 	for _, row := range rows {
 		at := place(row.Event, row.Kind, row.Addressee)
@@ -800,6 +806,11 @@ func (r *deliveryRoll) requireRows(t *testing.T, events []rollEvent, atMigration
 		}
 		if row.Kind != model.RecipientKindSession || !slices.Contains(readers[event.Comment], row.Addressee) {
 			strangers = append(strangers, fmt.Sprintf("%s, %s of comment %s, want the sessions %v", at, event.Type, event.Comment, readers[event.Comment]))
+		}
+		if first, read := why[row.Addressee]; !read {
+			why[row.Addressee] = row.Why
+		} else if row.Why != first {
+			reasons = append(reasons, fmt.Sprintf("%s, %s: %s, and another row of this session holds %s", at, event.Type, row.Why, first))
 		}
 		if words := event.ByPerson && strings.Contains(model.PersonWordsEventTypesSQL, "'"+event.Type+"'"); row.Words != words {
 			misjudged = append(misjudged, fmt.Sprintf("%s, %s: person_words %t, want %t", at, event.Type, row.Words, words))
@@ -816,6 +827,7 @@ func (r *deliveryRoll) requireRows(t *testing.T, events []rollEvent, atMigration
 	r.counted(t, "rows_from_before_the_migrations_with_no_comment_id", without)
 	r.wantNone(t, "rows_without_their_comment_id", "each row written after the migrations, and each older one that a clean-up could delete, names its comment", unnamed)
 	r.wantNone(t, "rows_with_wrong_person_words", "person_words is true for a person's new comment alone", misjudged)
+	r.wantNone(t, "rows_with_another_reason", "a session gets each comment of the load for one reason, so both builds store the same reason, place and follows_thread", reasons)
 	r.wantNone(t, "rows_of_others", "a comment's event has a row for no one but the sessions that the load wrote it for", strangers)
 
 	var lost []string
@@ -861,6 +873,62 @@ func (r *deliveryRoll) requireRows(t *testing.T, events []rollEvent, atMigration
 	r.wantNone(t, "sessions_without_a_row", "each session that the current build sent to has its row, and each of a person's new comment too where the previous build records recipients", lost)
 }
 
+func rollPersonOf(session string) string { return "person-of-" + session }
+
+func (r *deliveryRoll) tieToPeople(t *testing.T, sessions ...string) {
+	t.Helper()
+	if _, err := r.database.Pool.Exec(testwait.Context(t), `
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		select 'session', session, 'alias_of', 'person', $2 || session, now(), jsonb_build_object('kind', 'session', 'id', session), 0
+		from unnest($1::text[]) session`, sessions, rollPersonOf("")); err != nil {
+		t.Fatalf("tie the sessions %v to people: %v", sessions, err)
+	}
+}
+
+func (r *deliveryRoll) requireLists(t *testing.T) {
+	t.Helper()
+	want := map[string]map[string]string{}
+	for _, post := range r.load.posts {
+		person := rollPersonOf(cmp.Or(post.reaches, post.recipient))
+		if want[person] == nil {
+			want[person] = map[string]string{}
+		}
+		want[person][post.id] = fmt.Sprintf("a comment of the %s build, a mention of %q", post.build, post.target)
+	}
+	var others []string
+	for person := range want {
+		if session := strings.TrimPrefix(person, rollPersonOf("")); !slices.Contains(rollTiedBefore, session) {
+			others = append(others, session)
+		}
+	}
+	r.tieToPeople(t, others...)
+	found, err := r.database.Pool.Query(testwait.Context(t), `select login, id from person_nodes where login like $1 || '%' and received`, rollPersonOf(""))
+	if err != nil {
+		t.Fatalf("read the lists: %v", err)
+	}
+	var person, comment string
+	var missing, strange []string
+	listed := 0
+	if _, err := pgx.ForEachRow(found, []any{&person, &comment}, func() error {
+		if _, wanted := want[person][comment]; !wanted {
+			strange = append(strange, fmt.Sprintf("comment %s on the list of %s", comment, person))
+		}
+		delete(want[person], comment)
+		listed++
+		return nil
+	}); err != nil {
+		t.Fatalf("read the lists: %v", err)
+	}
+	for person, comments := range want {
+		for comment, of := range comments {
+			missing = append(missing, fmt.Sprintf("comment %s, %s, on the list of %s", comment, of, person))
+		}
+	}
+	r.wantAtLeast(t, "comments_on_lists", listed, rollOfEachSort)
+	r.wantNone(t, "comments_on_no_list", "each comment that reached a session is on the list of the session's person, whichever build wrote or sent it", missing)
+	r.wantNone(t, "comments_on_a_wrong_list", "a person's list holds what reached their sessions alone", strange)
+}
+
 func (r *deliveryRoll) requireStoredRows(t *testing.T) {
 	t.Helper()
 	var persons, agents, named int
@@ -898,6 +966,7 @@ func TestTwoBuildsKeepEachPostThroughTheMigrations(t *testing.T) {
 	previous := roll.startPreviousAndReadItsKind(t)
 	deadlocks, head := rollDeadlocks(t, roll.database), streamHead(t, js)
 	roll.load = newRollLoad(t, roll.listener, previous)
+	roll.tieToPeople(t, rollTiedBefore...)
 	roll.ended(t, "start_previous")
 
 	first := roll.load.start(t, previous, "previous", 2*rollOfEachSort)
@@ -942,6 +1011,7 @@ func TestTwoBuildsKeepEachPostThroughTheMigrations(t *testing.T) {
 	events := roll.events(t, currentAlone, currentStops)
 	roll.requireEventsInStreamOnce(t, js, head, events)
 	roll.requireRows(t, events, atMigration)
+	roll.requireLists(t)
 	roll.requireStoredRows(t)
 	ended := rollDeadlocks(t, roll.database)
 	roll.counted(t, "deadlocks", int(ended-deadlocks))

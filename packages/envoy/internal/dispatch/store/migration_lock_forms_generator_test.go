@@ -70,6 +70,7 @@ func TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce(t *testing.T) {
 	db := openEmptyTestStore(t)
 	if _, err := db.Pool.Exec(ctx, `
 		create table comments (a text); create table quiet (a text); create table quiet_too (a text); create table quiet_third (a text); create view seen as select a from quiet;
+		create function noted() returns trigger language plpgsql as 'begin return null; end'; create trigger note after insert on quiet for each row when (new.a <> '') execute function noted();
 		create table meaning_vectors (a text) partition by list (a); create table meaning_vectors_default partition of meaning_vectors default;`); err != nil {
 		t.Fatal(err)
 	}
@@ -88,6 +89,8 @@ func TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce(t *testing.T) {
 		{"a view, 3 s", `set local lock_timeout = '3s'; alter view seen set (security_invoker = on)`, ""},
 		{"a view's new predicate, 3 s", `set local lock_timeout = '3s'; create or replace view seen as select a from quiet where a <> ''`, ""},
 		{"a view replaced as it was", `set local lock_timeout = '3s'; create or replace view seen as select a from quiet`, "stops the reads of seen and leaves it as it was"},
+		{"a trigger's new condition, 3 s", `set local lock_timeout = '3s'; drop trigger note on quiet; create trigger note after insert on quiet for each row when (new.a <> 'b') execute function noted()`, ""},
+		{"a trigger made again as it was", `set local lock_timeout = '3s'; drop trigger note on quiet; create trigger note after insert on quiet for each row when (new.a <> '') execute function noted()`, "stops the reads of quiet and leaves it as it was"},
 		{"one, the runner's 5 s", `alter table comments add column b text`, "asks for comments under a lock_timeout of 5s"},
 		{"one, bounded too late", `alter table comments add column b text; set local lock_timeout = '3s'; alter table comments add column c text`, "asks for comments under a lock_timeout of 5s"},
 		{"one, bounded after its lock", `create policy p on comments using (true); set local lock_timeout = '3s'`, "asks for comments under a lock_timeout of 5s"},

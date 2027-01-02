@@ -629,7 +629,7 @@ order:
   `pass moved-post-writers-copy` (while this build's receipt is missing and the pass has left nothing open),
   `pass workflow-step-order-fill` (until the fill is done),
   `pass workflow-task-attempt-keys-fill` (until the fill is done and its triggers are `ENABLE ALWAYS`),
-  `pass person-nodes-fill` (while this build's receipt is missing),
+  `pass person-nodes-from-records` (while this build's receipt is missing),
   `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
   `pass project-owners`.
@@ -2170,10 +2170,10 @@ This version does none of the work that they finish, and reads what that work wr
    Without this work, `changed_after=`, `GET /api/v1/me/answers` and `GET /api/v2/me/answers` leave out issues, answers and replies that older releases stored, and a search by one word of a name with a `/` can miss its item.
    A read of a plan's task identities can also answer `409` with the code `DOC_SCHEMA`, and then Legion cannot register that plan.
 
-5. Run `legion-envoy-v91.0.0` on every server until search upkeep is active, the database owes no index build, and the delivery state of the older events is copied.
+5. Run `legion-envoy-v93.1.0` on every server until search upkeep is active, the database owes no index build, and the delivery state of the older events is copied.
 
    A server of that release whose roles include `worker` does all three.
-   Go on once `/healthz` of every server names a commit that begins with `9e0815693078`, `select activated_at from search_upkeep_state` answers a time, `select seeded from event_delivery_rollout` answers true, and this query answers no row:
+   Go on once `/healthz` of every server names a commit that begins with `8325873f9578`, `select activated_at from search_upkeep_state` answers a time, `select seeded from event_delivery_rollout` answers true, and this query answers no row:
 
    ```sql
    select d.version, d.schema, d.index_name from index_build_declarations d
@@ -2452,13 +2452,17 @@ What most of the release passes leave, and how some of them fail:
 
   Run `envoy-dispatch migrate` successfully before resuming replication apply and serving.
 
-- The `person_nodes` fill writes the row of each node that a person wrote or received before the
-  table's triggers, and counts each comment among them in its hour of the person's list.
-  `GET /api/v1/people/{login}/nodes` and `GET /api/v2/nodes?person=` would leave such a node out
-  without its row. It commits 250 rows at a time, and a run that stops halfway goes on from what is
-  missing. It logs how many rows it wrote, if it wrote any, ends with a vacuum of the tables, and
-  records a receipt in `release_pass_receipts` for this build. Where an earlier build has a receipt,
-  the pass writes no row and records this build's receipt alone.
+- The `person_nodes` fill, the pass `person-nodes-from-records`, makes each person's list say what the records of the deliveries say.
+  `GET /api/v1/people/{login}/nodes` and `GET /api/v2/nodes?person=` read that list.
+  First it gives `reached_at` to each older attempt in `comment_deliveries` that is sent or queued, 1,000 at a time.
+  Then it compares each person's rows with what they wrote and what reached their sessions, and writes each row that differs, 250 at a time.
+  A run that stops halfway goes on from what is missing.
+  It logs how many attempts it marked, and a line `dispatch: compared the person_nodes of one person with what says whom each comment reached` for each person, the longest list first.
+  The line gives the person's rank and no name, and how many rows the list has (`rows`), how many were `added`, `changed` and `removed`, how many of the removed rows were direct posts (`removed_direct_posts`), and how many rows still differ (`still_differ`).
+  A `still_differ` above 0 makes the line a warning.
+  A `removed` above `removed_direct_posts` means that a comment left the list of a person who had received it: compare that person's rows with `comment_reached_sessions` before you go on.
+  The fill ends with a vacuum of the tables and records a receipt in `release_pass_receipts` for this build.
+  Where an earlier build has a receipt, the pass writes no row and records this build's receipt alone.
 - The [key fill](/legion/dispatch/server/backfills/#filling-the-keys-of-stored-rows) is no release pass, but a data-only restore with the triggers on needs it once more.
   Such a restore can store a row before the item whose project the row takes.
   Most such rows stay closed, and the fill repairs them.

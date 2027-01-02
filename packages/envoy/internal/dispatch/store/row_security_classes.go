@@ -535,6 +535,7 @@ var RowSecurityClasses = RowSecurityList{
 	"ci_lane_serving":                    {Class: RowSecurityNone, View: true},
 	"ci_receipt_uncovered":               {Class: RowSecurityServer, View: true},
 	"ci_repair_needs":                    {Class: RowSecurityOwned, View: true},
+	"comment_reached_sessions":           {Class: RowSecurityServer, Requests: true, View: true},
 	"document_block_history":             {Class: RowSecurityOwned, View: true},
 	"document_block_text_store":          {Class: RowSecurityOwned, View: true},
 	"event_delivery":                     {Class: RowSecurityLink, View: true},

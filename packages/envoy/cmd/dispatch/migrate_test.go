@@ -294,7 +294,7 @@ var releasePassFixtures = []releasePassFixture{
 	{"moved-post-writers-copy", `delete from release_pass_receipts where pass = 'moved-post-writers-copy'`, "release_pass_receipts", "insert", "new.pass = 'moved-post-writers-copy'", "pass moved-post-writers-copy"},
 	{"workflow-step-order-fill", `update workflow_step_fill set done = false`, "workflow_step_fill", "update", "new.done", "pass workflow-step-order-fill"},
 	{"workflow-task-attempt-keys-fill", `update workflow_task_attempt_keys_fill set done = false`, "workflow_task_attempt_keys_fill", "update", "new.done", "pass workflow-task-attempt-keys-fill"},
-	{"person-nodes-fill", `delete from release_pass_receipts where pass = 'person-nodes-fill'`, "release_pass_receipts", "insert", "new.pass = 'person-nodes-fill'", "pass person-nodes-fill"},
+	{"person-nodes-from-records", `update release_pass_receipts set pass = 'person-nodes-fill' where pass = 'person-nodes-from-records'`, "release_pass_receipts", "insert", "new.pass = 'person-nodes-from-records'", "pass person-nodes-from-records"},
 	{"parent-status-repair", `delete from release_pass_receipts where pass = 'parent-status-repair'`, "release_pass_receipts", "insert", "new.pass = 'parent-status-repair'", "pass parent-status-repair"},
 	{"project-owners", migrateOwnerless, "projects", "update", "", "pass project-owners"},
 	{"dashboard-assets", `delete from dashboard_builds`, "dashboard_builds", "insert", "", "assets"},
@@ -534,11 +534,11 @@ func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
 			migrateEmbeddedVersions(t, db)
 			requireReleasedAssets(t, db, env["DISPATCH_WEB_DIST"])
 			for sql, want := range map[string]bool{
-				`select count(*) = 1 from release_pass_receipts where pass = 'moved-post-writers-copy'`: true,
-				`select done from workflow_step_fill where singleton`:                                   true,
-				`select count(*) = 1 from release_pass_receipts where pass = 'person-nodes-fill'`:       true,
-				`select count(*) = 1 from release_pass_receipts where pass = 'parent-status-repair'`:    seeded,
-				`select not exists(select 1 from projects where owner is null)`:                         true,
+				`select count(*) = 1 from release_pass_receipts where pass = 'moved-post-writers-copy'`:   true,
+				`select done from workflow_step_fill where singleton`:                                     true,
+				`select count(*) = 1 from release_pass_receipts where pass = 'person-nodes-from-records'`: true,
+				`select count(*) = 1 from release_pass_receipts where pass = 'parent-status-repair'`:      seeded,
+				`select not exists(select 1 from projects where owner is null)`:                           true,
 			} {
 				if got := migrateRead[bool](t, db, sql); got != want {
 					t.Errorf("%s = %t, want %t", sql, got, want)

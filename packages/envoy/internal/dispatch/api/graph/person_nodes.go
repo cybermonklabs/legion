@@ -132,8 +132,8 @@ var personSessionsQuery = `
 		) later
 	) select session from sessions where asserted`
 
-// personNodeTies reads the nodes that the person wrote and those that were delivered to one of the sessions that the
-// parameter sessions lists.
+// personNodeTies reads the nodes that the person wrote and the comments that reached one of the sessions that the parameter
+// sessions lists. A comment can stand in it more than once.
 func personNodeTies(sessions string) string {
 	return `
 	with ties as (
@@ -142,11 +142,8 @@ func personNodeTies(sessions string) string {
 		`t.to_kind = '`+graphstore.KindPerson+`' and t.to_id = $1 and t.kind = '`+graphstore.TupleAuthoredBy+`'`) + `
 		) current where asserted
 		union all
-		select from_kind, from_id, '` + graphstore.TupleDeliveredTo + `' from (
-			` + graphstore.CurrentTupleRead(`t.to_id, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
-		`t.to_kind = '`+graphstore.KindSession+`' and t.kind = '`+graphstore.TupleDeliveredTo+`'
-			  and t.to_id = any(`+sessions+`::text[])`) + `
-		) current where asserted
+		select '` + graphstore.KindComment + `', reached.comment_id::text, '` + graphstore.TupleDeliveredTo + `'
+		from comment_reached_sessions reached where reached.session_id = any(` + sessions + `::text[])
 	)`
 }
 

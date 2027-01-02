@@ -382,10 +382,8 @@ func TestTheOldPlacesFollowAnOlderBuildBeforeACommitLocksAPerson(t *testing.T) {
 		create function planted_note() returns trigger language plpgsql as $$ begin insert into planted_order (act) values (tg_argv[0]); return null; end $$;
 		create trigger planted_agreement after insert on graph_tuples for each row when (new.kind = 'kept_by' and new.source_event = 0) execute function planted_note('link');
 		create trigger planted_person after insert or update on person_nodes for each row execute function planted_note('person')`)
-	save, _ := beginTies(t, database, "a save that ties a comment and then agrees", []any{"comment", nodeOnIssue, "authored_by", "alice", true})
-	if _, err := save.Exec(t.Context(), `select older_agrees(1, 'd1', 'alice', 'A', 'session-a')`); err != nil {
-		t.Fatalf("agree on the older build for the person: %v", err)
-	}
+	save, _ := beginSave(t, database, "a save that ties a comment and then agrees on the older build for the person",
+		tieOf("comment", nodeOnIssue, "authored_by", "alice", true), `select older_agrees(1, 'd1', 'alice', 'A', 'session-a')`)
 	if err := save.Commit(t.Context()); err != nil {
 		t.Fatalf("commit the save: %v", err)
 	}

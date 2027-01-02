@@ -413,12 +413,11 @@ func TestStoredStatusRepairCommentsConcealPrivateIssue(t *testing.T) {
 			return graphstore.Write(t.Context(), tx, nil, []graphstore.Tuple{
 				{FromKind: graphstore.KindSession, FromID: session, Kind: graphstore.LinkAliasOf, ToKind: graphstore.KindPerson,
 					ToID: apitest.UnlistedPerson, At: at, Who: by, SourceEvent: graphstore.NoEvent, Asserted: true},
-				{FromKind: graphstore.KindComment, FromID: id, Kind: graphstore.LinkDeliveredTo, ToKind: graphstore.KindSession,
-					ToID: session, At: at, Who: by, SourceEvent: graphstore.NoEvent, Asserted: true},
 			})
 		}); err != nil {
-			t.Fatalf("deliver the repair comment to a session of %s: %v", apitest.UnlistedPerson, err)
+			t.Fatalf("tie a session to %s: %v", apitest.UnlistedPerson, err)
 		}
+		apitest.SeedReached(t, rig.Database, session, id)
 		twin := id[:8] + "-0000-4000-8000-000000000001"
 		apitest.SeedExec(t, rig.Database, "a comment whose id starts as the repair comment's does", `
 			insert into comments (id, issue_key, author, body) values ($1, $2, '{"kind":"user","id":"alice"}', 'A twin.')`, twin, parent)

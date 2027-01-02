@@ -762,6 +762,7 @@ func contentPolicyDifferences(ctx context.Context, tx pgx.Tx, name string, polic
 // viewProofs names the test that reads a view of content as a request does.
 var viewProofs = map[string]string{
 	"answer_agreements":             "TestAnAgreementIsReadByThoseWhoMayReadItsThing",
+	"comment_reached_sessions":      "TestTheSessionsThatACommentReachedAreReadWithTheComment",
 	"document_block_history":        "TestEachViewOfBlockTextsIsReadByTheRuleOfItsDocument",
 	"document_block_text_store":     "TestEachViewOfBlockTextsIsReadByTheRuleOfItsDocument",
 	"event_delivery":                "TestTheDeliveryViewsReadTheEventLogByItsRule",

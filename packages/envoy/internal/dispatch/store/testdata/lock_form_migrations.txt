@@ -81,3 +81,6 @@
 20270101230001_request_key_steps_closed.up.sql
 20270101230812_events_delivery_columns_gone.up.sql
 20270101230813_drop_event_delivery_rollout.up.sql
+20270102034101_comment_deliveries_reached_at.up.sql
+20270102034108_person_nodes_from_records.up.sql
+20270102034109_person_nodes_note_tie_no_delivery.up.sql

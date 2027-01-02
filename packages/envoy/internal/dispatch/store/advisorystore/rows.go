@@ -711,7 +711,7 @@ var (
 	}
 	PersonNodesPerson = Row{
 		Name: "person-nodes-person", Key: pair(hashName("person-nodes-person"), hashInputSlot()), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "One person's rows of person_nodes and person_node_hours: each writer takes it before it reads the graph, so the last to commit leaves what the graph says.",
+		Guards:        "One person's rows of person_nodes and person_node_hours: each writer takes it before it reads the ties and the deliveries, so the last to commit leaves what they say.",
 		ChanceMeeting: chance8,
 		ReachedBy:     "The deferred trigger on person_node_notes (person_nodes_settle) takes it at the commit through person_nodes_bring, for every person whose list the write changed at once; each batch of the fill (store.FillPersonNodes) takes it for one person through the same function.",
 		KeyCapturedAt: "c67bbc91ab6a",

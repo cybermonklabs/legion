@@ -52,11 +52,12 @@ var replacedPersonNodeTies = `
 	`t.to_kind = '`+graphstore.KindPerson+`' and t.to_id = $1 and t.kind = '`+graphstore.TupleAuthoredBy+`'`) + `
 		) current where asserted
 		union all
-		select from_kind, from_id, '` + graphstore.TupleDeliveredTo + `' from (
-			` + graphstore.CurrentTupleRead(`t.to_id, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
-	`t.to_kind = '`+graphstore.KindSession+`' and t.kind = '`+graphstore.TupleDeliveredTo+`'
-			  and t.to_id = any(array(select session from sessions where asserted))`) + `
-		) current where asserted
+		select '` + graphstore.KindComment + `', reached.comment, '` + graphstore.TupleDeliveredTo + `' from (
+			select d.comment_id::text as comment, d.session_id as session from comment_deliveries d where d.reached_at is not null
+			union
+			select r.comment_id::text, r.addressee from event_recipients r join event_delivery_state s on s.id = r.event_id
+			where r.addressee_kind = 'session' and r.comment_id is not null and 'notifications.agent.' || r.addressee = any(s.published_destinations)
+		) reached where reached.session = any(array(select session from sessions where asserted))
 	)`
 
 const replacedPersonNodeNotGone = refs.StoredState + ` is distinct from '` + graphstore.StateGone + `'`
@@ -334,6 +335,7 @@ func seedReplacedPersonNodes(t *testing.T, handler http.Handler, database *store
 	)
 	tuples := `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) `
 	nodes := `insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key) `
+	attempts := `insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state) `
 	comment := `md5('replaced-comment-' || n)::uuid`
 	standing := func(kind string) string { return `md5('replaced-` + kind + `-' || n)::uuid::text` }
 	finding := `'lens/' || ` + standing("lens") + ` || '#f' || n`
@@ -391,13 +393,24 @@ func seedReplacedPersonNodes(t *testing.T, handler http.Handler, database *store
 		{"one that is the person's again", tuples + `values ('session', 'replaced-back', 'alias_of', 'person', 'bob', @base, @bob, 0, true)`},
 		{"one that proved another person since", tuples + `values ('session', 'replaced-moved', 'alias_of', 'person', 'alice', @base, @alice, 0, true)`},
 		{"the owner row of a session that states no tie", `insert into session_owners (session_id, login) values ('replaced-silent', 'bob')`},
-		{"the deliveries", tuples + `
-			select 'comment', (` + comment + `)::text, 'delivered_to', 'session', session, @base, @bob, 0, true
-			from @comments cross join (values ('replaced-one', 3, 0), ('replaced-two', 6, 0), ('replaced-former', 3, 1), ('replaced-back', 27, 1),
-				('replaced-silent', 27, 2), ('replaced-moved', 27, 4), ('replaced-other', 3, 2), ('replaced-franks', 40, 2)) reached (session, every, rest)
+		{"the attempts that reached a session", attempts + `
+			select ` + comment + `, 'session:' || session, 1, 'btw', session, 'sent'
+			from @comments cross join (values ('replaced-one', 3, 0), ('replaced-former', 3, 1), ('replaced-back', 27, 1),
+				('replaced-silent', 27, 2), ('replaced-moved', 27, 4), ('replaced-other', 3, 2)) reached (session, every, rest)
 			where n % every = rest`},
-		{"a delivery taken back", tuples + `
-			select 'comment', (` + comment + `)::text, 'delivered_to', 'session', 'replaced-one', @base, @bob, 0, false from @comments where n % 31 = 0`},
+		{"those that failed before they reached it", attempts + `
+			select ` + comment + `, 'session:replaced-one', 1, 'btw', 'replaced-one', 'failed' from @comments where n % 31 = 0 and n % 3 <> 0`},
+		{"the events whose copies reached a session", `
+			insert into events (seq, type, actor, payload, notify)
+			select 0, 'comment.created', @bob, jsonb_build_object('id', ` + comment + `, 'copied_to', session), false
+			from @comments cross join (values ('replaced-two', 6, 0), ('replaced-franks', 40, 2)) reached (session, every, rest)
+			where n % every = rest`},
+		{"the sending of those copies", `
+			update event_delivery_state sent set published_at = now(), published_destinations = array['notifications.agent.' || (e.payload->>'copied_to')]
+			from events e where e.id = sent.id and e.payload ? 'copied_to'`},
+		{"their rows", `
+			insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+			select id, 'session', payload->>'copied_to', 'route', 1, false, false, created_at from events where payload ? 'copied_to'`},
 		{"a check's result that the private project recorded", `
 			insert into check_results (id, issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor)
 			values (md5('replaced-result')::uuid, @hidden_issue, @open_issue, @open_spec, 'check', 1, 'sha', 'tester', repeat('a', 40), 'pass', @alice)`},
@@ -443,23 +456,19 @@ func seedReplacedPersonNodes(t *testing.T, handler http.Handler, database *store
 				select md5('replaced-' || kind || '-' || n)::uuid::text from unnest(array['lens', 'risk', 'constraint', 'interaction']) kind, generate_series(1, 12) n)
 			union all
 			select 'block', ` + finding + `, 'authored_by', 'person', 'bob', @base, @bob, 0, true from generate_series(1, 8) n`},
-		{"the risks that reached the person", tuples + `
-			select 'risk', ` + standing("risk") + `, 'delivered_to', 'session', 'replaced-two', @base, @bob, 0, true from generate_series(1, 8, 2) n`},
 		{"nodes of the kinds the list never shows", nodes + `
 			select kind, 'replaced-' || kind || '-' || n, kind, 'project', ` + state + `, '{}', @base, @bob, 0, '` + replacedOpenProject + `'
 			from unnest(array['ask', 'message', 'issue', 'artifact', 'block', 'session']) kind, generate_series(1, 6) n`},
-		{"who wrote and received them", tuples + `
-			select kind, 'replaced-' || kind || '-' || n, relation, to_kind, to_id, @base, @bob, 0, true
-			from unnest(array['ask', 'message', 'issue', 'artifact', 'block', 'session']) kind, generate_series(1, 6) n,
-				(values ('authored_by', 'person', 'bob'), ('authored_by', 'person', 'dave'), ('delivered_to', 'session', 'replaced-one')) tie (relation, to_kind, to_id)`},
+		{"who wrote them", tuples + `
+			select kind, 'replaced-' || kind || '-' || n, 'authored_by', 'person', login, @base, @bob, 0, true
+			from unnest(array['ask', 'message', 'issue', 'artifact', 'block', 'session']) kind, generate_series(1, 6) n, unnest(array['bob', 'dave']) login`},
 		{"an issue that dave wrote", tuples + `values ('issue', @open_issue, 'authored_by', 'person', 'dave', @base, @bob, 0, true)`},
 		{"comments of one moment", `
 			insert into comments (id, issue_key, author, body, created_at)
 			select md5('replaced-equal-' || n)::uuid, @open_issue, @erin, 'Equal ' || n, @base from generate_series(1, 40) n`},
-		{"the session they reached, and its person", tuples + `
-			select 'comment', md5('replaced-equal-' || n)::uuid::text, 'delivered_to', 'session', 'replaced-equal', @base, @erin, 0, true from generate_series(1, 40) n
-			union all
-			select 'session', 'replaced-equal', 'alias_of', 'person', 'grace', @base, @erin, 0, true`},
+		{"the session they reached", attempts + `
+			select md5('replaced-equal-' || n)::uuid, 'session:replaced-equal', 1, 'btw', 'replaced-equal', 'sent' from generate_series(1, 40) n`},
+		{"its person", tuples + `values ('session', 'replaced-equal', 'alias_of', 'person', 'grace', @base, @erin, 0, true)`},
 		{"its owner", `insert into session_owners (session_id, login) values ('replaced-equal', 'grace')`},
 		{"a comment that its author keeps", `
 			insert into comments (id, issue_key, author, body, created_at) values (md5('replaced-kept')::uuid, @open_issue, @erin, 'A remark erin keeps.', @base)`},
@@ -636,8 +645,10 @@ func TestThePersonNodesAnswerAsTheStatementTheyReplaced(t *testing.T) {
 		testserver.RelaySeededIntents(t, testserver.DirectServer(rig.Deps), rig.Database, sent.ID)
 		testserver.SettledCommentDeliveries(t, rig.Database, sent.ID)
 		rig.Publish(t, issue)
-		if reached := rig.CurrentOut(t, graphstore.KindComment, sent.ID, graphstore.TupleDeliveredTo); len(reached) != 1 || reached[0].ToID != apitest.BrokerTestSession {
-			t.Fatalf("%s: the store records the deliveries %+v, want one to the session", what, reached)
+		var reached []string
+		if err := rig.Database.Pool.QueryRow(t.Context(), `
+			select array_agg(distinct session_id) from comment_reached_sessions where comment_id = $1`, sent.ID).Scan(&reached); err != nil || !slices.Equal(reached, []string{apitest.BrokerTestSession}) {
+			t.Fatalf("%s: the comment reached the sessions %q (error %v), want %s alone", what, reached, err, apitest.BrokerTestSession)
 		}
 	}
 	deliver("Delivered to a session that has proved no person")

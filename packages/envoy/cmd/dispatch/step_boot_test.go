@@ -547,7 +547,7 @@ func TestAPassReceiptForAnotherBuildReleasesNoWait(t *testing.T) {
 	if err := readiness.RecordPassReceipt(testwait.Context(t), db.Pool, readiness.PassMovedPostWritersCopy, bID); err != nil {
 		t.Fatal(err)
 	}
-	if err := readiness.RecordPassReceipt(testwait.Context(t), db.Pool, readiness.PassPersonNodesFill, bID); err != nil {
+	if err := readiness.RecordPassReceipt(testwait.Context(t), db.Pool, readiness.PassPersonNodesFromRecords, bID); err != nil {
 		t.Fatal(err)
 	}
 

@@ -105,10 +105,16 @@ func plantDeliveryOfAHiddenAgentsMessage(t *testing.T, database *store.Store, pe
 	author := model.Actor{Kind: "user", ID: apitest.SightControl, Act: &model.ActorAct{Session: apitest.SightHiddenSession}}
 	message := apitest.SeedConversationMessage(t, database, author, "A note on HIDDEN", graphstore.PartySession(agent))
 	apitest.SeedMessageParties(t, database, message, "person:"+apitest.SightControl, graphstore.PartySession(agent))
+	tieSession(t, database, agent, person)
 	apitest.SeedExec(t, database, "its delivery to the person's agent", `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'btw', $2, 'sent')`, message, agent)
+}
+
+func tieSession(t *testing.T, database *store.Store, session, person string) {
+	t.Helper()
+	apitest.SeedExec(t, database, "the person of the session "+session, `
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		values ('session', $1::text, 'alias_of', 'person', $2::text, now(), '{"kind":"user","id":"alice"}', 0),
-		       ('message', $3::text, 'delivered_to', 'session', $1::text, now(), '{"kind":"user","id":"alice"}', 0)`, agent, person, message)
+		values ('session', $1, 'alias_of', 'person', $2, now(), jsonb_build_object('kind', 'user', 'id', $2::text), 0)`, session, person)
 }
 
 type listReader struct {
@@ -160,11 +166,11 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 		apitest.SeedExec(t, rig.Database, "the reader's own node", `
 			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 			values ('person', $1::text, 'person', 'project', 'live', '{}', now(), jsonb_build_object('kind', 'user', 'id', $1::text), 0) on conflict do nothing`, apitest.SightControl)
+		tieSession(t, rig.Database, "ses-of-the-reader", apitest.SightControl)
 		apitest.SeedExec(t, rig.Database, "a remark of each project reaches a session of the reader", `
-			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-			select 'session', $1::text, 'alias_of', 'person', $2::text, now(), jsonb_build_object('kind', 'user', 'id', $2::text), 0
-			union all select 'comment', id::text, 'delivered_to', 'session', $1::text, now(), jsonb_build_object('kind', 'user', 'id', $2::text), 0
-				from comments where body like any($3)`, "ses-of-the-reader", apitest.SightControl, []string{"A remark on SEEN.%", "A remark on HIDDEN.%"})
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+			select id, 'session:' || $1::text, 1, 'btw', $1::text, 'sent' from comments where body like any($2)`,
+			"ses-of-the-reader", []string{"A remark on SEEN.%", "A remark on HIDDEN.%"})
 		apitest.SeedExec(t, rig.Database, "the record of that session", `insert into session_owners (session_id, login) values ($1, $2)`, "ses-of-the-reader", apitest.SightControl)
 		reached := testserver.SeededID(t, rig, "comment", "/api/v1/issues/"+f.Seen.Issue+"/comments", map[string]any{"body": reachesAPrivateAgent})
 		apitest.SeedExec(t, rig.Database, "the page of who has an agent at work in HIDDEN alone", `
@@ -173,19 +179,14 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 		for _, login := range []string{apitest.SightControl, reachedPerson} {
 			agent := "ses-at-work-of-" + login
 			apitest.SeedExec(t, rig.Database, "place an agent in HIDDEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, agent, apitest.SightHidden)
-			apitest.SeedExec(t, rig.Database, "a remark of SEEN reaches that agent", `
-				insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-				values ('session', $1::text, 'alias_of', 'person', $2::text, now(), jsonb_build_object('kind', 'user', 'id', $2::text), 0),
-				       ('comment', $3::text, 'delivered_to', 'session', $1::text, now(), jsonb_build_object('kind', 'user', 'id', $2::text), 0)`, agent, login, reached)
+			tieSession(t, rig.Database, agent, login)
+			apitest.SeedReached(t, rig.Database, agent, reached)
 		}
 		wrote := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+f.Seen.Issue+"/comments",
 			map[string]any{"body": "A remark that the reader wrote."}, apitest.SightControl)
 		apitest.RequireTaken(t, "the reader's own remark", wrote, http.StatusCreated)
 		ownRemark = apitest.DecodeBody[struct{ ID string }](t, wrote).ID
-		apitest.SeedExec(t, rig.Database, "it reaches the reader's agent in HIDDEN", `
-			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-			values ('comment', $1::text, 'delivered_to', 'session', $2::text, now(), jsonb_build_object('kind', 'user', 'id', $3::text), 0)`,
-			ownRemark, "ses-at-work-of-"+apitest.SightControl, apitest.SightControl)
+		apitest.SeedReached(t, rig.Database, "ses-at-work-of-"+apitest.SightControl, ownRemark)
 		deleted := testserver.SeededID(t, rig, "comment", "/api/v1/issues/"+f.Seen.Issue+"/comments", map[string]any{"body": "A remark to delete."})
 		apitest.SeedExec(t, rig.Database, "HIDDEN's agent deletes it", `update comments set body = '', deleted_at = now(), deleted_by = $2 where id = $1`, deleted, hiddenAgent)
 		apitest.RequireTaken(t, "name HIDDEN's session in the new-issue settings", apitest.DispatchRequest(t, rig.Handler, http.MethodPut,
@@ -625,8 +626,9 @@ func TestAPersonWhoWroteOnlyInAHiddenProjectAnswersAsNobody(t *testing.T) {
 			t.Errorf("a page behind the last node of %s as a member: %s, want 200", person, v1)
 		}
 	}
-	if v1, _ := page(member, hears, "limit=20"); !strings.HasPrefix(v1, "200 ") {
-		t.Errorf("the nodes of %s, whose agent got a message that the member may read, as a member: %s, want 200", hears, v1)
+	wantV1, wantV2 := page(member, nobody, "limit=20")
+	if v1, v2 := page(member, hears, "limit=20"); v1 != wantV1 || v2 != wantV2 {
+		t.Errorf("the nodes of %s, whose agent got a direct message alone, as a member who may read it: %s and %s, want what nobody's answer: %s and %s", hears, v1, v2, wantV1, wantV2)
 	}
 	token := testserver.PersonalTokenOwnedBy(t, rig.Database, remarks, model.ScopePerson)
 	for _, reader := range []listReader{

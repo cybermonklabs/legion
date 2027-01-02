@@ -237,9 +237,7 @@ func TestAStatusCommentsReadsShowWhatTheirReaderSees(t *testing.T) {
 	for _, login := range []string{owner, colleague} {
 		tie(graphstore.KindSession, "ses_of_"+login, graphstore.TupleAliasOf, graphstore.KindPerson, login)
 		apitest.SeedExec(t, rig.Database, "the owner of that session", `insert into session_owners (session_id, login) values ($1, $2)`, "ses_of_"+login, login)
-		for _, id := range ids {
-			tie(graphstore.KindComment, id, graphstore.TupleDeliveredTo, graphstore.KindSession, "ses_of_"+login)
-		}
+		apitest.SeedReached(t, rig.Database, "ses_of_"+login, ids...)
 	}
 	facts.LetRowsDiffer(t, rig.Database.Pool)
 	if held, err := rig.Database.Pool.Exec(t.Context(), `
