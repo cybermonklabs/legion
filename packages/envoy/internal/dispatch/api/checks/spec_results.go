@@ -188,7 +188,11 @@ func (s *Server) recordSpecCheckResultAs(w http.ResponseWriter, r *http.Request,
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(ctx); err != nil {
+	err = core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusCreated, Body: result})
+	if err == nil {
+		err = tx.Commit(ctx)
+	}
+	if err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("commit a spec check result: %w", err))
 		return
 	}

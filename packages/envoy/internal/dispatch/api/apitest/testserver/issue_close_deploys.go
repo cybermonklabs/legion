@@ -160,7 +160,7 @@ func RecordNewerDeploy(t *testing.T, database *store.Store) <-chan error {
 		_, _, err := delivery.RecordDeploy(context.Background(), database.Pool, events.NewBroker(), model.Deploy{
 			Repo: apitest.CloseRepo, Program: CloseDeployProgram, Commit: apitest.AfterMergeC2, DeployedAt: at,
 			RecordedBy: model.Actor{Kind: "system", ID: "deploy-recorder"},
-		})
+		}, nil)
 		recorded <- err
 	}()
 	return recorded

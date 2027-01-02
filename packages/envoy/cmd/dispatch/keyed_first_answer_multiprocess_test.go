@@ -3,7 +3,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -11,10 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -26,15 +24,15 @@ func TestARepeatGetsTheFirstAnswerOfAKilledServer(t *testing.T) {
 	t.Run("whose answer was whole at the commit", func(t *testing.T) {
 		t.Parallel()
 		dispatchSlots.reserve(t, 2)
-		pair := startPair(t, nil)
+		pair, commit := startPairWithAHeldCommit(t)
 		const key, path = "priority-killed-after-commit", "/api/v2/priorities"
 		content := `{"id":"kept-answer","title":"Keep the first answer","description":"Of a server that died."}`
 
-		reads := holdTable(t, pair, "artifacts")
+		commit.arm()
 		held := startHeldCall(t, pair.a, path, content, asKeyed(dispatchTestLogin, key))
+		commit.await(t)
 		requireCommittedKey(t, pair, key)
 		held.killServer(t, pair.a, "the priority")
-		reads.release(t)
 
 		replacement := startReplacement(t, pair)
 		for range 2 {
@@ -120,56 +118,33 @@ func requireCommittedKey(t *testing.T, pair *dispatchPair, key string) {
 	})
 }
 
-type heldTable struct {
-	tx      pgx.Tx
-	granted chan error
+type heldCommit struct {
+	fault *commitfaulttest.Fault
+	done  chan struct{}
 }
 
-func holdTable(t *testing.T, pair *dispatchPair, table string) heldTable {
+func startPairWithAHeldCommit(t *testing.T) (*dispatchPair, *heldCommit) {
 	t.Helper()
-	held := queueForTable(t, pair, table)
-	held.hold(t)
-	return held
+	pair := newPair(t)
+	held, ended := &heldCommit{fault: commitfaulttest.New(), done: make(chan struct{})}, make(chan struct{})
+	held.fault.AfterCommit = func() {
+		close(held.done)
+		<-ended
+	}
+	relay := startConnectionRelayOver(t, pair.databaseURL(t), held.fault.Wrap(nil))
+	t.Cleanup(func() { close(ended) })
+	pair.a = pair.startProcess(t, map[string]string{"DATABASE_URL": relay.url})
+	pair.b = pair.startProcess(t, nil)
+	pair.a.waitHealthy(t)
+	pair.b.waitHealthy(t)
+	return pair, held
 }
 
-func queueForTable(t *testing.T, pair *dispatchPair, table string) heldTable {
-	t.Helper()
-	conn, err := pgx.Connect(t.Context(), pair.databaseURL(t))
-	if err != nil {
-		t.Fatalf("connect to hold %s: %v", table, err)
-	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
-	tx, err := conn.Begin(t.Context())
-	if err != nil {
-		t.Fatalf("begin to hold %s: %v", table, err)
-	}
-	held := heldTable{tx: tx, granted: make(chan error, 1)}
-	go func() {
-		_, err := tx.Exec(t.Context(), `lock table `+pgx.Identifier{table}.Sanitize()+` in access exclusive mode`)
-		held.granted <- err
-	}()
-	testwait.Eventually(t, "the lock on "+table+" to be asked for", func() bool {
-		var asked bool
-		if err := pair.database.Pool.QueryRow(t.Context(), `
-			select exists (select from pg_locks where pid = $1 and relation = $2::regclass and mode = 'AccessExclusiveLock')
-		`, conn.PgConn().PID(), table).Scan(&asked); err != nil {
-			t.Fatal(err)
-		}
-		return asked
-	})
-	return held
+func (h *heldCommit) arm() {
+	h.fault.Arm(commitfaulttest.LostAnswer, "set committed_at = coalesce(committed_at, now())")
 }
 
-func (h heldTable) hold(t *testing.T) {
+func (h *heldCommit) await(t *testing.T) {
 	t.Helper()
-	if err := testwait.Receive(t, "the lock on the table", h.granted); err != nil {
-		t.Fatalf("hold the table: %v", err)
-	}
-}
-
-func (h heldTable) release(t *testing.T) {
-	t.Helper()
-	if err := h.tx.Rollback(t.Context()); err != nil {
-		t.Fatalf("release the table: %v", err)
-	}
+	testwait.Receive(t, "the commit of the keyed write, whose server waits for Postgres to answer it", h.done)
 }

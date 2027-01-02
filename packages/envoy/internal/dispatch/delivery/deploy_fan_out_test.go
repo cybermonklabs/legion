@@ -93,7 +93,7 @@ func TestTheFanOutAppendsEachOpenCheckOneEventInBatchesOf50(t *testing.T) {
 		from check_results where issue_key = $2`, otherRepo, code); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1)); err != nil {
+	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1), nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -130,7 +130,7 @@ func TestAFanOutThatWaitedLeavesOutTheIssueThatClosedMeanwhile(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	closes, stays := seedLiveCheck(t, ctx, pool, 1001, ""), seedLiveCheck(t, ctx, pool, 1002, "")
-	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1)); err != nil {
+	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1), nil); err != nil {
 		t.Fatal(err)
 	}
 	holder := holdIssueOwnerLock(t, ctx, pool, closes)
@@ -165,7 +165,7 @@ func TestAFanOutThatStoppedResumesAfterItsCursor(t *testing.T) {
 	for number := range 2*DeployFanOutBatch + 20 {
 		issues = append(issues, seedLiveCheck(t, ctx, pool, 1000+number, ""))
 	}
-	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1)); err != nil {
+	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1), nil); err != nil {
 		t.Fatal(err)
 	}
 	appended, worked, err := fanOutBatch(ctx, pool, events.NewBroker())
@@ -196,7 +196,7 @@ func TestTheFanOutReadsNoRepositoryOneIssueAtATime(t *testing.T) {
 	for number := range issues {
 		seedLiveCheck(t, ctx, pool, 1000+number, "")
 	}
-	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1)); err != nil {
+	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1), nil); err != nil {
 		t.Fatal(err)
 	}
 	log := &statementLog{}
@@ -234,7 +234,7 @@ func TestARecordedDeployIsAnnouncedOnItsNotification(t *testing.T) {
 	})
 
 	recorded := time.Now()
-	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1)); err != nil {
+	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1), nil); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Until(t, "the loop to announce the deploy to "+issue, func() (int, bool) {

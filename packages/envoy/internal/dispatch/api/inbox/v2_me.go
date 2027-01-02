@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -265,7 +266,7 @@ func (s *Server) listMarksV2(w http.ResponseWriter, r *http.Request) {
 		for _, id := range query.ID {
 			ids = append(ids, markTargetID(kind, id))
 		}
-		page, held, err := s.marksPage(r.Context(), actor, kind, ids, query.Limit-len(marks), max(query.Offset-total, 0))
+		page, held, err := s.marksPage(r.Context(), s.Deps.Store.Pool, actor, kind, ids, query.Limit-len(marks), max(query.Offset-total, 0))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -284,7 +285,7 @@ func (s *Server) getMarkV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireMarkTarget(w, r, kind, id) {
 		return
 	}
-	mark, err := s.MarkOf(r.Context(), actor, kind, id)
+	mark, err := s.MarkOf(r.Context(), s.Deps.Store.Pool, actor, kind, id)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -297,12 +298,14 @@ func (s *Server) patchMarkV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, ok := s.writeMarks(w, r, actor, writes); !ok {
-		return
-	}
-	mark, err := s.MarkOf(r.Context(), actor, r.PathValue("kind"), r.PathValue("id"))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
+	var mark MarkV2
+	if !s.writeMarks(w, r, actor, writes, func(tx pgx.Tx, _ int, appended []model.Event) error {
+		var err error
+		if mark, err = s.MarkOf(r.Context(), tx, actor, r.PathValue("kind"), r.PathValue("id")); err != nil {
+			return err
+		}
+		return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusOK, Body: mark, Events: appended})
+	}) {
 		return
 	}
 	routing.WriteJSON(w, http.StatusOK, mark)
@@ -314,21 +317,25 @@ func (s *Server) patchMarksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body := core.V2Body[marksPatchV2Input](r)
-	var updated int
+	var answer markUpdatesV2
+	last := func(tx pgx.Tx, updated int, appended []model.Event) error {
+		answer.Updated = updated
+		return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusOK, Body: answer, Events: appended})
+	}
 	switch {
 	case len(writes) > 0:
-		if updated, ok = s.writeMarks(w, r, actor, writes); !ok {
+		if !s.writeMarks(w, r, actor, writes, last) {
 			return
 		}
 	case body.Set == nil:
 		core.WriteError(w, r, apicode.InvalidQuery, "name items, or a filter with set: set is what the narrowing's threads take")
 		return
 	default:
-		if updated, ok = s.patchMarksByFilter(w, r, actor, body.Filter, *body.Set); !ok {
+		if !s.patchMarksByFilter(w, r, actor, body.Filter, *body.Set, last) {
 			return
 		}
 	}
-	routing.WriteJSON(w, http.StatusOK, markUpdatesV2{Updated: updated})
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 //carry:part mark_writes.go

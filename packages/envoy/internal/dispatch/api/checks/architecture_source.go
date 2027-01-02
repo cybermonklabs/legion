@@ -210,15 +210,9 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.Publish(r.Context(), event)
-	if !keepImport {
+	if s.CommitAnswer(w, r, tx, http.StatusOK, source, event) && !keepImport {
 		s.Deps.Architecture.Wake()
 	}
-	routing.WriteJSON(w, http.StatusOK, source)
 }
 
 func (s *Server) beginSourceWrite(ctx context.Context, project, repo string) (pgx.Tx, error) {
@@ -328,12 +322,7 @@ func (s *Server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Reque
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.Publish(r.Context(), event)
-	w.WriteHeader(http.StatusNoContent)
+	s.CommitAnswer(w, r, tx, http.StatusNoContent, nil, event)
 }
 
 func (s *Server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) {

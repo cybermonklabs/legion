@@ -204,7 +204,9 @@ func (s *Server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 	}
 	var plan *goingplan.Plan
 	err := s.WithinReviewLimit(r.Context(), GoingCallTime, func(ctx context.Context) (err error) {
-		plan, err = s.KeepGoingReview(ctx, GoingCallTime, id, person, signIn, input)
+		plan, err = s.KeepGoingReview(ctx, GoingCallTime, id, person, signIn, input, func(tx pgx.Tx, reviewed *goingplan.Plan) error {
+			return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusOK, Body: reviewed})
+		})
 		return err
 	})
 	var refused goingplan.Refusal
@@ -239,13 +241,19 @@ func (s *Server) WithinReviewLimit(ctx context.Context, limit time.Duration, rev
 		"the review ran past its limit of %s and was stopped before its commit, so nothing was written, and sending it again is safe", limit)
 }
 
-func (s *Server) KeepGoingReview(ctx context.Context, limit time.Duration, id string, person model.Actor, signIn core.GoingGrant, input GoingReviewInput) (*goingplan.Plan, error) {
+func (s *Server) KeepGoingReview(
+	ctx context.Context, limit time.Duration, id string, person model.Actor, signIn core.GoingGrant, input GoingReviewInput,
+	last func(pgx.Tx, *goingplan.Plan) error,
+) (*goingplan.Plan, error) {
 	return WithClaimHolders(ctx, s.Server, func(ctx context.Context, holders map[string]PlanHolder) (*goingplan.Plan, error) {
-		return s.keepGoingReviewOn(ctx, limit, id, person, signIn, input, holders)
+		return s.keepGoingReviewOn(ctx, limit, id, person, signIn, input, holders, last)
 	}, ErrPlanClaimContended)
 }
 
-func (s *Server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id string, person model.Actor, signIn core.GoingGrant, input GoingReviewInput, holders map[string]PlanHolder) (*goingplan.Plan, error) {
+func (s *Server) keepGoingReviewOn(
+	ctx context.Context, limit time.Duration, id string, person model.Actor, signIn core.GoingGrant, input GoingReviewInput,
+	holders map[string]PlanHolder, last func(pgx.Tx, *goingplan.Plan) error,
+) (*goingplan.Plan, error) {
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -347,6 +355,11 @@ func (s *Server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id 
 	}
 	if err := reader.TellForAPI(ctx, &next); err != nil {
 		return nil, err
+	}
+	if last != nil {
+		if err := last(tx, &next); err != nil {
+			return nil, err
+		}
 	}
 	if err := documentkit.CommitMarkingUnknown(ctx, tx); err != nil {
 		return nil, err

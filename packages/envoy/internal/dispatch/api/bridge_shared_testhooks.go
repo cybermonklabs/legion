@@ -349,7 +349,7 @@ var ServerJudgeLimitedTokenForTest = func(s *server, arg0 apicontext.Context, ar
 }
 
 var ServerKeepGoingReviewForTest = func(s *server, arg0 apicontext.Context, arg1 time.Duration, arg2 string, arg3 apimodel.Actor, arg4 apicore.GoingGrant, arg5 apigoing.GoingReviewInput) (*goingplan.Plan, error) {
-	return (&apigoing.Server{Server: s.Server}).KeepGoingReview(arg0, arg1, arg2, arg3, arg4, arg5)
+	return (&apigoing.Server{Server: s.Server}).KeepGoingReview(arg0, arg1, arg2, arg3, arg4, arg5, nil)
 }
 
 func ServerKeptSuccessWithheldForTest(v *server) *func(*http.Request) {
@@ -451,7 +451,7 @@ func ServerReadWorkersForTest(v *server) *duty.Work { return &v.Hooks.ReadWorker
 func ServerReceivingForTest(v *server) *core.ReceivingBodies { return &v.Receiving }
 
 var ServerRecordGoingRequestForTest = func(s *server, arg0 apicontext.Context, arg1 apimodel.Actor, arg2 string, arg3 string) (apigoing.GoingRequest, error) {
-	return (&apigoing.Server{Server: s.Server}).RecordGoingRequest(arg0, arg1, arg2, arg3)
+	return (&apigoing.Server{Server: s.Server}).RecordGoingRequest(arg0, arg1, arg2, arg3, nil)
 }
 
 var ServerRecordGoingSourcesForTest = func(s *server, arg0 apicontext.Context, arg1 string, arg2 []going.Hit, arg3 map[string]going.Body, arg4 []string) error {

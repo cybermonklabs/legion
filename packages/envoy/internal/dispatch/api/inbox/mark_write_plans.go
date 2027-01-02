@@ -179,7 +179,9 @@ func (s *Server) planAskMark(w http.ResponseWriter, r *http.Request, actor model
 
 const restoreThroughAll = "infinity"
 
-func (s *Server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, actor model.Actor, filter *inboxThreadFilters, set markSetV2) (int, bool) {
+func (s *Server) patchMarksByFilter(
+	w http.ResponseWriter, r *http.Request, actor model.Actor, filter *inboxThreadFilters, set markSetV2, last lastMarkStep,
+) bool {
 	var filters inboxThreadFilters
 	if filter != nil {
 		filters = *filter
@@ -187,7 +189,7 @@ func (s *Server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, acto
 	scope, err := parseInboxReadScope(filters)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return 0, false
+		return false
 	}
 	checked := func(name string, mark *string) bool {
 		if err := checkAgentStateCutoff(s.Clock().Now(), name, mark); err != nil {
@@ -196,40 +198,39 @@ func (s *Server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, acto
 		}
 		return true
 	}
-	var changed int
 	var events []model.Event
 	var committed time.Time
 	switch {
 	case set.ReadThrough != nil && set.DismissedThrough == nil && set.Dismissed == nil:
 		if !checked("read_through", set.ReadThrough) {
-			return 0, false
+			return false
 		}
-		changed, events, committed, err = s.markInboxReadThreads(r, actor, *set.ReadThrough, scope)
+		events, committed, err = s.markInboxReadThreads(r, actor, *set.ReadThrough, scope, last)
 	case set.ReadThrough == nil && set.DismissedThrough != nil && (set.Dismissed == nil || *set.Dismissed):
 		if !checked("dismissed_through", set.DismissedThrough) {
-			return 0, false
+			return false
 		}
-		changed, events, committed, err = s.dismissInboxThreads(r, actor,
-			inboxDismissPlanOf(inboxDismissRequest{DismissThrough: set.DismissedThrough}), inboxDismissRows{}, scope)
+		events, committed, err = s.dismissInboxThreads(r, actor,
+			inboxDismissPlanOf(inboxDismissRequest{DismissThrough: set.DismissedThrough}), inboxDismissRows{}, scope, last)
 	case set.ReadThrough == nil && set.Dismissed != nil && !*set.Dismissed:
 		through := restoreThroughAll
 		if set.DismissedThrough != nil {
 			if !checked("dismissed_through", set.DismissedThrough) {
-				return 0, false
+				return false
 			}
 			through = *set.DismissedThrough
 		}
-		changed, events, committed, err = s.dismissInboxThreads(r, actor,
-			inboxDismissPlanOf(inboxDismissRequest{DismissThrough: &through, Restore: true}), inboxDismissRows{}, scope)
+		events, committed, err = s.dismissInboxThreads(r, actor,
+			inboxDismissPlanOf(inboxDismissRequest{DismissThrough: &through, Restore: true}), inboxDismissRows{}, scope, last)
 	default:
 		core.WriteError(w, r, apicode.InvalidState, "set takes read_through, dismissed_through, or dismissed false "+
 			"(with dismissed_through to bound the restore), one of the three")
-		return 0, false
+		return false
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return 0, false
+		return false
 	}
 	s.PublishAt(r.Context(), committed, events...)
-	return changed, true
+	return true
 }

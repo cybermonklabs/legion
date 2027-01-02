@@ -599,7 +599,7 @@ func TestAnUnlinkDefeatsACompletionWhoseCodeExchangeIsHeld(t *testing.T) {
 		done <- rig.complete(linkOrigin, append([]*http.Cookie{flow.cookie}, rig.cookies...), "the-code", flow.state)
 	}()
 	<-github.arrived
-	if _, err := rig.connections.Unlink(t.Context(), linkPrincipal, nil); err != nil {
+	if _, err := rig.connections.Unlink(t.Context(), linkPrincipal, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	close(github.release)

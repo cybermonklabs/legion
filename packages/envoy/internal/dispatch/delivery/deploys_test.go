@@ -160,26 +160,26 @@ func TestAWorkflowRunKeepsItsKnownOrUnknownAttempt(t *testing.T) {
 func TestRecordDeployAnswersARepeatWithTheStoredRow(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	first, created, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1))
+	first, created, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1), nil)
 	if err != nil || !created {
 		t.Fatalf("record the first deploy = created %v, %v; want a new row", created, err)
 	}
 	again := routeDeploy("renderer", 1)
 	again.DeployedAt = again.DeployedAt.Add(time.Hour)
-	if repeat, created, err := RecordDeploy(ctx, pool, events.NewBroker(), again); err != nil || created || repeat.ID != first.ID {
+	if repeat, created, err := RecordDeploy(ctx, pool, events.NewBroker(), again, nil); err != nil || created || repeat.ID != first.ID {
 		t.Fatalf("record the current commit again = row %d, created %v, %v; want row %d, not created", repeat.ID, created, err, first.ID)
 	}
 	generation := int64(3)
 	generated := routeDeploy("renderer", 2)
 	generated.Generation = &generation
-	second, created, err := RecordDeploy(ctx, pool, events.NewBroker(), generated)
+	second, created, err := RecordDeploy(ctx, pool, events.NewBroker(), generated, nil)
 	if err != nil || !created {
 		t.Fatalf("record generation 3 = created %v, %v; want a new row", created, err)
 	}
 	elsewhere := routeDeploy("renderer", 3)
 	elsewhere.Generation = &generation
 	for name, deploy := range map[string]model.Deploy{"at its own commit": generated, "at another commit": elsewhere} {
-		if repeat, created, err := RecordDeploy(ctx, pool, events.NewBroker(), deploy); err != nil || created || repeat.ID != second.ID {
+		if repeat, created, err := RecordDeploy(ctx, pool, events.NewBroker(), deploy, nil); err != nil || created || repeat.ID != second.ID {
 			t.Fatalf("record generation 3 again %s = row %d, created %v, %v; want row %d, not created", name, repeat.ID, created, err, second.ID)
 		}
 	}
@@ -273,7 +273,7 @@ func TestEveryDeployWriteAppendsDeployWrittenOnTheProjectsOfItsRepository(t *tes
 
 	route := routeDeploy("renderer", 1)
 	route.RecordedBy = model.Actor{Kind: "user", ID: "alice"}
-	first, created, err := RecordDeploy(ctx, pool, broker, route)
+	first, created, err := RecordDeploy(ctx, pool, broker, route, nil)
 	if err != nil || !created {
 		t.Fatalf("record the route's deploy = created %v, %v; want a new row", created, err)
 	}
@@ -282,7 +282,7 @@ func TestEveryDeployWriteAppendsDeployWrittenOnTheProjectsOfItsRepository(t *tes
 		"id": first.ID, "commit": route.Commit, "deployed_at": route.DeployedAt, "recorded_at": first.RecordedAt,
 		"recorded_by": map[string]string{"kind": "user", "id": "alice"},
 	})
-	if _, created, err := RecordDeploy(ctx, pool, broker, route); err != nil || created {
+	if _, created, err := RecordDeploy(ctx, pool, broker, route, nil); err != nil || created {
 		t.Fatalf("record the route's deploy again = created %v, %v; want the stored row", created, err)
 	}
 	if got := read(); len(got) != 2 {

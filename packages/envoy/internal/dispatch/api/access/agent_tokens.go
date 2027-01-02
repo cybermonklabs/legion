@@ -410,7 +410,9 @@ func (s *Server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 	// The token's entry goes once the change commits, so this process's next request on the token
 	// acts under the new scopes. A commit that failed may have landed all the same, and a drop
 	// costs only a read, so it goes then too.
-	err = tx.Commit(r.Context())
+	if err = core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusOK, Body: token}); err == nil {
+		err = tx.Commit(r.Context())
+	}
 	s.Deps.IdentityCache.ForgetToken(token.ID)
 	if err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("update agent token scopes: %w", err))
@@ -567,7 +569,7 @@ func (s *Server) revokeAgentToken(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	revoked, err := s.revokeAgentTokenOf(r.Context(), store.OwnerManagesPersonalTokens, r.PathValue("id"), actor.ID, reach)
+	revoked, err := s.revokeAgentTokenOf(w, r, store.OwnerManagesPersonalTokens, r.PathValue("id"), actor.ID, reach)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -579,7 +581,8 @@ func (s *Server) revokeAgentToken(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) revokeAgentTokenOf(ctx context.Context, rule ownerrule.Rule, id, by string, reach agentTokenReach) (bool, error) {
+func (s *Server) revokeAgentTokenOf(w http.ResponseWriter, r *http.Request, rule ownerrule.Rule, id, by string, reach agentTokenReach) (bool, error) {
+	ctx := r.Context()
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -610,7 +613,9 @@ func (s *Server) revokeAgentTokenOf(ctx context.Context, rule ownerrule.Rule, id
 	if err != nil {
 		return false, fmt.Errorf("revoke agent token: %w", err)
 	}
-	err = tx.Commit(ctx)
+	if err = core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusNoContent}); err == nil {
+		err = tx.Commit(ctx)
+	}
 	// A commit that failed may have landed all the same, and a drop costs only a read.
 	s.Deps.IdentityCache.ForgetToken(revoked)
 	if err != nil {

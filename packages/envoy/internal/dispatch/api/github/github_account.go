@@ -10,6 +10,7 @@ import (
 	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var browserPrincipalMissingRefusal = apicode.Refusal{Condition: apicode.BrowserPrincipalMissing, Code: apicode.BrowserSignInRequired}
@@ -51,15 +52,17 @@ func (s *Server) githubAccount(w http.ResponseWriter, r *http.Request, disconnec
 			"this browser's sign-in names no verified account: sign in again to link or read a GitHub account")
 		return
 	}
-	status := gitHubAccountStatus{State: githubAccountUnlinked, ConnectionGeneration: "0"}
+	connection := dispatchgithub.Connection{State: githubAccountUnlinked}
 	if s.Deps.GitHubConnections != nil {
-		var connection dispatchgithub.Connection
 		if disconnect {
 			var provider dispatchgithub.Provider
 			if s.Deps.GitHubOAuth != nil {
 				provider = s.Deps.GitHubOAuth
 			}
-			connection, err = s.Deps.GitHubConnections.Unlink(r.Context(), principal, provider)
+			connection, err = s.Deps.GitHubConnections.Unlink(r.Context(), principal, provider,
+				func(tx store.Tx, unlinked dispatchgithub.Connection) error {
+					return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusOK, Body: gitHubAccountStatusOf(unlinked)})
+				})
 		} else {
 			connection, err = s.Deps.GitHubConnections.AccountOn(r.Context(), s.StoreOf(r.Context()).Pool, principal)
 		}
@@ -67,14 +70,19 @@ func (s *Server) githubAccount(w http.ResponseWriter, r *http.Request, disconnec
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		status.State = connection.State
-		status.ConnectionGeneration = strconv.FormatInt(connection.ConnectionGeneration, 10)
-		if connection.State != githubAccountUnlinked {
-			id := strconv.FormatInt(connection.GitHubUserID, 10)
-			status.GitHubUserID, status.GitHubLogin = &id, &connection.Login
-		}
 	}
-	routing.WriteJSON(w, http.StatusOK, status)
+	routing.WriteJSON(w, http.StatusOK, gitHubAccountStatusOf(connection))
+}
+
+func gitHubAccountStatusOf(connection dispatchgithub.Connection) gitHubAccountStatus {
+	status := gitHubAccountStatus{
+		State: connection.State, ConnectionGeneration: strconv.FormatInt(connection.ConnectionGeneration, 10),
+	}
+	if connection.State != githubAccountUnlinked {
+		id := strconv.FormatInt(connection.GitHubUserID, 10)
+		status.GitHubUserID, status.GitHubLogin = &id, &connection.Login
+	}
+	return status
 }
 
 func (s *Server) BrowserPrincipal(r *http.Request, person string) (principal auth.Principal, verified, served bool, err error) {

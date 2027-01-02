@@ -128,7 +128,7 @@ func (s *Server) putUnsubscribeRequestReportV2(w http.ResponseWriter, r *http.Re
 	if !ok {
 		return
 	}
-	report, err := s.reportUnsubscribeRequest(r.Context(), session, viewer, hidden, r.PathValue("event_id"))
+	report, err := s.reportUnsubscribeRequest(w, r, session, viewer, hidden)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -139,7 +139,8 @@ func (s *Server) putUnsubscribeRequestReportV2(w http.ResponseWriter, r *http.Re
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) reportUnsubscribeRequest(ctx context.Context, session model.Actor, viewer model.Viewer, hidden bool, eventID string) (*model.Event, error) {
+func (s *Server) reportUnsubscribeRequest(w http.ResponseWriter, r *http.Request, session model.Actor, viewer model.Viewer, hidden bool) (*model.Event, error) {
+	ctx, eventID := r.Context(), r.PathValue("event_id")
 	missing := core.Errorf(apicode.UnsubscribeRequestNotFound, "session %s has no unsubscribe request %s", session.ID, eventID)
 	requestID, wellFormed := events.ParseEnvelopeEventID(eventID)
 	if hidden || !wellFormed {
@@ -194,6 +195,9 @@ func (s *Server) reportUnsubscribeRequest(ctx context.Context, session model.Act
 		SessionID: session.ID, By: session, Topics: requests[at].Topics, RequestEventID: requestID, Reported: true,
 	}))
 	if err != nil {
+		return nil, err
+	}
+	if err := core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusNoContent, Events: []model.Event{report}}); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {

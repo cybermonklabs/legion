@@ -85,7 +85,7 @@ func TestFollowUpRequiresTheOwnersLatestEndedRun(t *testing.T) {
 	if _, err := createRun(ctx, pool, "alice", &first.ID); !errors.Is(err, ErrNotEnded) {
 		t.Fatalf("follow a queued run: %v", err)
 	}
-	if err := Stop(ctx, pool, first.ID, atSignIn("alice"), "stopped by its person"); err != nil {
+	if err := Stop(ctx, pool, first.ID, atSignIn("alice"), "stopped by its person", nil); err != nil {
 		t.Fatal(err)
 	}
 	followUp, err := createRun(ctx, pool, "alice", &first.ID)
@@ -308,7 +308,7 @@ func TestARunWritesOneRunRecord(t *testing.T) {
 					t.Fatalf("repeated finish: %v", err)
 				}
 			case "stop":
-				if err := Stop(ctx, pool, run.ID, atSignIn("alice"), "stopped by its person"); err != nil {
+				if err := Stop(ctx, pool, run.ID, atSignIn("alice"), "stopped by its person", nil); err != nil {
 					t.Fatal(err)
 				}
 			case "recover":
@@ -328,7 +328,7 @@ func TestARunWritesOneRunRecord(t *testing.T) {
 					t.Fatalf("recovery did not offer continue: %+v %v", frames, err)
 				}
 			}
-			if err := Stop(ctx, pool, run.ID, atSignIn("alice"), "repeat stop"); err != nil {
+			if err := Stop(ctx, pool, run.ID, atSignIn("alice"), "repeat stop", nil); err != nil {
 				t.Fatal(err)
 			}
 			lines := strings.Split(strings.TrimSpace(records.String()), "\n")
@@ -383,7 +383,7 @@ func TestAFollowUpPlansWhatAPartlyMadeChangeLeft(t *testing.T) {
 		if tc.undone {
 			execTest(t, pool, `update going_plan_landings set reversal = '{}' where run_id = $1`, run.ID)
 		}
-		if err := Stop(t.Context(), pool, run.ID, atSignIn(login), "ended"); err != nil {
+		if err := Stop(t.Context(), pool, run.ID, atSignIn(login), "ended", nil); err != nil {
 			t.Fatal(err)
 		}
 		next, err := createRun(t.Context(), pool, login, &run.ID)

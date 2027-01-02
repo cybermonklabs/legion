@@ -146,10 +146,6 @@ func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request, recove
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	agent := graphkit.DefinitionAgent{State: graphkit.DefinitionAgentNone}
 	if writer != "" {
 		conversationkit.PartialWriteRecipients(ctx)
@@ -161,7 +157,9 @@ func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request, recove
 		Words: words, Inputs: inputs, State: graphkit.DefinitionDefining, Definitions: []reviewer.Definition{},
 		Agent: agent, Calls: []conversationkit.ReviewerCall{}, CreatedAt: created,
 	}
-	routing.WriteJSON(w, http.StatusCreated, read)
+	if !s.CommitAnswer(w, r, tx, http.StatusCreated, read) {
+		return
+	}
 	core.GoReserved(ctx, run, func() {
 		graphkit.Of(s.Server).RunDefinition(graphkit.DefinitionRun{Id: id, Person: person.ID, Attempt: 1, Started: started, Words: words, Model: chosen}, &record, caller)
 	})

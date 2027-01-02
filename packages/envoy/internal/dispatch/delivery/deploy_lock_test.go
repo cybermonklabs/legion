@@ -101,7 +101,7 @@ func TestRecordingADeployTakesNoIssueOwnerLock(t *testing.T) {
 	holder := holdIssueOwnerLock(t, ctx, pool, issue)
 
 	finishesWithoutWaiting(t, holder, pool, "the route's deploy write", func(writer *store.Pool) error {
-		_, created, err := RecordDeploy(ctx, writer, events.NewBroker(), routeDeploy("renderer", 1))
+		_, created, err := RecordDeploy(ctx, writer, events.NewBroker(), routeDeploy("renderer", 1), nil)
 		if err == nil && !created {
 			err = fmt.Errorf("the deploy was not recorded")
 		}
@@ -133,7 +133,7 @@ func TestRecordingADeployHoldsNoRepositoryLockAcrossTheFanOut(t *testing.T) {
 	for number := range DeployFanOutBatch + 10 {
 		issues = append(issues, seedLiveCheck(t, ctx, pool, 1000+number, ""))
 	}
-	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1)); err != nil {
+	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1), nil); err != nil {
 		t.Fatal(err)
 	}
 	fanOut := advisoryLockStatements()
@@ -150,7 +150,7 @@ func TestRecordingADeployHoldsNoRepositoryLockAcrossTheFanOut(t *testing.T) {
 
 	recorded := make(chan error, 1)
 	go func() {
-		_, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 2))
+		_, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 2), nil)
 		recorded <- err
 	}()
 	if err := testwait.Receive(t, "the deploy write beside the fan-out", recorded); err != nil {
@@ -196,14 +196,14 @@ func TestTwoProgramsOfOneRepositoryRecordTheirDeploysTogether(t *testing.T) {
 	}
 
 	finishesWithoutWaiting(t, holder, pool, "a deploy of the other program", func(writer *store.Pool) error {
-		_, _, err := RecordDeploy(ctx, writer, events.NewBroker(), routeDeploy("worker", 1))
+		_, _, err := RecordDeploy(ctx, writer, events.NewBroker(), routeDeploy("worker", 1), nil)
 		return err
 	})
 	held := advisoryLockStatements()
 	heldPool := storetest.Traced(t, pool, held, nil)
 	same := make(chan error, 1)
 	go func() {
-		_, _, err := RecordDeploy(ctx, heldPool, events.NewBroker(), routeDeploy("renderer", 2))
+		_, _, err := RecordDeploy(ctx, heldPool, events.NewBroker(), routeDeploy("renderer", 2), nil)
 		same <- err
 	}()
 	if _, answer, early := storetest.WaitForRunningQueuedBehind(t, holder, held, same); early {

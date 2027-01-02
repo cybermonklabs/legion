@@ -215,7 +215,7 @@ func TestIssueStateReasonSurvivesAProcessKilledBeforeItsAnswer(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			dispatchSlots.reserve(t, 2)
-			pair := startPair(t, nil)
+			pair, commit := startPairWithAHeldCommit(t)
 			project := uniqueProjectKey(t, "KSR")
 			pair.a.createProject(t, project, "A committed reason survives its writer")
 			issue, _ := pair.a.createIssueIn(t, project, "Recover the original close answer", "No pending decisions.")
@@ -233,31 +233,7 @@ func TestIssueStateReasonSurvivesAProcessKilledBeforeItsAnswer(t *testing.T) {
 			}
 
 			ctx := testwait.Context(t)
-			if _, err := pair.database.Pool.Exec(ctx, `
-				create function hold_issue_state_answer() returns trigger language plpgsql as $$
-				begin
-					perform pg_advisory_xact_lock(7352, 1);
-					return new;
-				end $$;
-				create trigger hold_issue_state_answer before update of status on request_keys
-				for each row when (old.status is null and new.status is not null and new.path = '`+path+`')
-				execute function hold_issue_state_answer();
-			`); err != nil {
-				t.Fatalf("install the answer-settlement gate: %v", err)
-			}
-			gate, err := pair.database.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin the answer-settlement gate: %v", err)
-			}
-			t.Cleanup(func() { _ = gate.Rollback(context.Background()) })
-			if _, err := gate.Exec(ctx, `select pg_advisory_xact_lock(7352, 1)`); err != nil {
-				t.Fatalf("hold the answer-settlement gate: %v", err)
-			}
-			var gatePID int32
-			if err := gate.QueryRow(ctx, `select pg_backend_pid()`).Scan(&gatePID); err != nil {
-				t.Fatal(err)
-			}
-
+			commit.arm()
 			type result struct {
 				answer httpAnswer
 				err    error
@@ -267,40 +243,12 @@ func TestIssueStateReasonSurvivesAProcessKilledBeforeItsAnswer(t *testing.T) {
 				answer, err := pair.a.trySend(http.MethodPut, path, body, header)
 				first <- result{answer: answer, err: err}
 			}()
-			waiting := testwait.Until(t, "A's answer settlement to wait on the advisory gate", func() ([]int32, bool) {
-				select {
-				case early := <-first:
-					t.Fatalf("PUT %s returned before answer settlement reached the gate: %v, error %v; want a committed state and reason awaiting its answer",
-						path, early.answer, early.err)
-				default:
-				}
-				var pids []int32
-				if err := pair.database.Pool.QueryRow(ctx, `
-					select array(
-						select a.pid from pg_stat_activity a join pg_locks l on l.pid = a.pid
-						where a.datname = current_database() and l.locktype = 'advisory'
-						  and not l.granted and l.classid = 7352 and l.objid = 1 and l.objsubid = 2
-						  and $1 = any(pg_blocking_pids(a.pid))
-						order by a.pid
-					)
-				`, gatePID).Scan(&pids); err != nil {
-					t.Fatalf("identify the answer-settlement backend: %v", err)
-				}
-				return pids, len(pids) > 0
-			})
-			if len(waiting) != 1 {
-				t.Fatalf("backends waiting on the answer-settlement gate = %v, want exactly A's statement", waiting)
+			commit.await(t)
+			select {
+			case early := <-first:
+				t.Fatalf("PUT %s returned before its server was killed: %v, error %v", path, early.answer, early.err)
+			default:
 			}
-
-			var closed bool
-			if err := pair.database.Pool.QueryRow(ctx, `select status = 'done' from issues where key = $1`, issue).Scan(&closed); err != nil || closed {
-				t.Fatalf("closed=%t, %v, while the answer waits to be stored; want both in one commit", closed, err)
-			}
-			reads := queueForTable(t, pair, "artifacts")
-			if err := gate.Rollback(ctx); err != nil {
-				t.Fatalf("release the answer's statement: %v", err)
-			}
-			reads.hold(t)
 			committed := readKilledIssueState(t, pair, path, issue, beforeSeq)
 			if committed.unanswered || !committed.marked || committed.attempt != 1 {
 				t.Fatalf("before the kill: unanswered=%t committed=%t attempt=%d; want the first business commit with its answer",
@@ -335,7 +283,6 @@ func TestIssueStateReasonSurvivesAProcessKilledBeforeItsAnswer(t *testing.T) {
 			if !reflect.DeepEqual(afterKill, committed) {
 				t.Fatalf("the end of A changed the durable state:\nbefore %+v\nafter %+v", committed, afterKill)
 			}
-			reads.release(t)
 
 			for range 2 {
 				answer := pair.b.send(t, http.MethodPut, path, body, header)
