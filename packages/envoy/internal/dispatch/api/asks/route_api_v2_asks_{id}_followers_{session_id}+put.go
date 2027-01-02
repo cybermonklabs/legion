@@ -14,7 +14,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodPut, Pattern: "/asks/{id}/followers/{session_id}", Caller: routing.Caller{Kind: routing.CallerFollower}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Follow an ask, so its answer, edits, resolution and replies reach the session: a session's own " +
-			"credential for itself, and a credential holding the person scope for any session, though a token, unlike a browser's sign-in, is refused one that now acts for another person (403 " +
+			"credential for itself, and a credential holding the person scope for any session, though a token, unlike a browser's sign-in, is refused one that now acts for another person, and every Legion daemon's session, known or not (403 " +
 			"ACTOR_SESSION_MISMATCH); a bearer that holds no " +
 			"person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. Answers 200 " +
 			"the follower; following an ask the session already follows answers the same and writes " +

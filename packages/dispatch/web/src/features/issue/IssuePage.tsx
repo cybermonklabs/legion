@@ -23,6 +23,7 @@ import { issueCoverageQuery, issueQuery } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
 import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
+import { KeptPanel } from "../../components/KeptPanel";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { asksForDocument } from "../../components/list-pane/row-pane-keys";
 import { QueryError } from "../../components/QueryError";
@@ -59,7 +60,6 @@ import {
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { standsFailed } from "../refs/reference-target";
 import { buildReferencePath, documentRoute } from "../refs/routes";
-import { KeptPanel } from "../shell/KeptPanel";
 import { type KeyBinding, takesPageKeys, useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";

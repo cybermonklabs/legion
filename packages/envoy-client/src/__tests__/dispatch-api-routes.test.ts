@@ -14,10 +14,12 @@ const NO_COMMAND: Readonly<Partial<Record<ClientMethod, string>>> = {
   reportUnsubscribeRequest:
     "the plugins' report that a session follows a topic no longer (src/host/removals.ts)",
   reportHeldMessages:
-    "the Oh My Pi plugin's report of the messages its session holds (src/host/held-messages.ts)",
+    "the plugins' report of the messages their session holds (src/host/held-messages.ts)",
   reportWorkflowRun: "the Legion phase tool reports a task's bound launch, not a handoff CLI write",
   writePersonWait: "the Legion architect declares a wait or acknowledges its wake with its session",
   sendRoute: "dispatch api's write of the route its caller names (src/dispatch-commands/api.ts)",
+  recordCheckInReminder:
+    "pi-envoy's check-in timer (pi-shared's check-in-timer.ts) records each reminder; no command does",
 };
 
 const UNSENT_V1_PROJECT_WRITES = [

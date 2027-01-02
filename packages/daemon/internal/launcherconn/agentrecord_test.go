@@ -1,8 +1,10 @@
 package launcherconn
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -20,14 +22,19 @@ type recordedRun struct {
 
 type recordingAgentRuns struct {
 	AgentRuns
-	runs []recordedRun
-	err  error
+	limits shimwire.LauncherCallLimits
+	runs   []recordedRun
+	err    error
 }
 
 func (r *recordingAgentRuns) Ordered(_ context.Context, token claim.Token, podUID string, generation uint64, conversation string) error {
 	r.runs = append(r.runs, recordedRun{token: token, podUID: podUID, generation: generation, keeps: conversation})
 	return r.err
 }
+
+func (r *recordingAgentRuns) CallLimits() shimwire.LauncherCallLimits { return r.limits }
+
+func (r *recordingAgentRuns) AgentStateTold(claim.Token, string, uint64, shimwire.LauncherChild) {}
 
 func agentStartCommand() shimwire.LauncherStart {
 	return shimwire.LauncherStart{ID: "start-7", Generation: 7, Argv: []string{"/bin/true"},
@@ -79,6 +86,29 @@ func TestAnOrderOfTheNewWayIsNotSentBeforeItsRunIsRecorded(t *testing.T) {
 	want := recordedRun{token: workerToken, podUID: "pod-1", generation: 7, keeps: "conv-1"}
 	if len(runs.runs) != 1 || runs.runs[0] != want {
 		t.Fatalf("the daemon recorded %+v, want one record %+v before the order goes out", runs.runs, want)
+	}
+}
+
+func TestTheOrderOfAnAgentHasTheLimitsOfItsCalls(t *testing.T) {
+	t.Parallel()
+	limits := shimwire.LauncherCallLimits{ToolSeconds: 120, WaitSeconds: 240, ModelSeconds: 480}
+	d, session := launchersOfAnAgentPod(t, &recordingAgentRuns{limits: limits}, []string{shimwire.AgentProgramClaudeCode})
+	server, peer := net.Pipe()
+	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
+	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+	if err := shimwire.NewWriter(peer).WriteFrame(shimwire.LauncherState{}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	go func() { _ = d.Start(ctx, workerToken, session, agentStartCommand()) }()
+	line, err := shimwire.NewReader(peer).ReadLine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame, err := shimwire.Decode(line)
+	if order, ok := frame.(shimwire.LauncherStart); err != nil || !ok || order.Agent == nil || order.Agent.CallLimits != limits {
+		t.Fatalf("the launcher was sent %s (%v), want the limits %+v in the order", line, err, limits)
 	}
 }
 

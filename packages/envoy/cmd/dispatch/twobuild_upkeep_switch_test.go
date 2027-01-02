@@ -363,7 +363,7 @@ func TestAnActivatedEarlierBuildKeepsTheRefusalOfTheBuildAfterIt(t *testing.T) {
 		where kind = 'issue' and id = $1 and dead and dead_model = $2)`, refused.Key, embed.BedrockModel) {
 		t.Errorf("the rollback build did not keep the refusal of %s", refused.Key)
 	}
-	if failed := readUpkeepCoverage(t, run.earlier, upkeepCoveragePaths[0]).Kinds.Issue.Failed; failed != 1 {
+	if failed := readUpkeepCoverage(t, run.earlier).Kinds.Issue.Failed; failed != 1 {
 		t.Errorf("the rollback build reports %d failed issues, want 1", failed)
 	}
 	assertUpkeepRoutes(t, run.database, upkeepCoverageSource(t), run.earlier)

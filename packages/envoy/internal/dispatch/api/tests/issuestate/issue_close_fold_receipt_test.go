@@ -35,7 +35,7 @@ func newestCloseSeq(t *testing.T, rig *testserver.LegionStatusRig, key string) f
 // the close carries: null for a fold, and the cancellation's own request for a reasoned one.
 func TestTheCloseReadNamesNoRequestForAFoldAndTheRequestOfAReasonedCancellation(t *testing.T) {
 	t.Parallel()
-	rig := childStatusRig(t)
+	rig := testserver.ChildStatusRig(t)
 	parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 	managing := rig.ProvenSession(t, apitest.ChildStatusArchitect)
@@ -143,7 +143,7 @@ func closeWithReason(t *testing.T, rig *testserver.LegionStatusRig, as apitest.L
 // CLOSE_INPUT, since it shows nothing to the person who reads the close.
 func TestTheNearestTreeArchitectCancelsEndedWorkWithAReason(t *testing.T) {
 	t.Parallel()
-	rig := childStatusRigOn(t, testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
+	rig := testserver.ChildStatusRigOn(t, testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
 		if base == "main" && head == apitest.MergeCommit {
 			return http.StatusOK, "behind"
 		}
@@ -593,7 +593,7 @@ func TestAReasonedCloseCountsAnAncestorOfUnknownTreeAsAnotherTree(t *testing.T) 
 // naming the child. Once that architect cancels the child, the same close is taken.
 func TestAReasonedCloseByTheTreeArchitectWaitsForEachDirectChild(t *testing.T) {
 	t.Parallel()
-	rig := childStatusRig(t)
+	rig := testserver.ChildStatusRig(t)
 	architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
 	const reason = "The parent work was dropped."
 	root := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)

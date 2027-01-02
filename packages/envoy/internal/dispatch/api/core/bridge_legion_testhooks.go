@@ -13,8 +13,6 @@ import (
 
 var AdmitsDelegationForTest = AdmitsDelegation
 
-var ArtifactMetadataForTest = ArtifactMetadata
-
 type CheckStateCIFieldsForTest struct {
 	Ci     *model.CheckCI
 	Result *displaymodel.CheckResult

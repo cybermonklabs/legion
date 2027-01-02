@@ -163,11 +163,14 @@ func LegionWaitsSeen(ctx context.Context, q store.Queryer, reader model.Viewer, 
 	seen := map[string]bool{"": true}
 	if len(asks)+len(documents) != 0 {
 		defer AuthTimeOf(ctx).Span()()
-		rows, err := q.Query(ctx, `select named.id from unnest($1::text[]) named(id)
-				join `+askrows.Sight("$3")+` a on a.id = `+store.CastableUUID("named.id")+` where a.sees
+		named := func(ids string) string {
+			return `(select n.id, ` + store.CastableUUID("n.id") + ` as item from unnest(` + ids + `::text[]) n(id) offset 0) named`
+		}
+		rows, err := q.Query(ctx, `select named.id from `+named("$1")+`
+				join `+askrows.Sight("$3")+` a on a.id = named.item where a.sees
 			union all
-			select named.id from unnest($2::text[]) named(id)
-				join artifacts a on a.id = `+store.CastableUUID("named.id")+` where `+access.DocumentClause("a", "$3"),
+			select named.id from `+named("$2")+`
+				join artifacts a on a.id = named.item where `+access.DocumentClause("a", "$3"),
 			asks, documents, access.VisibilityArgument(reader))
 		if err != nil {
 			return nil, fmt.Errorf("read which asks and documents the caller sees: %w", err)
@@ -394,15 +397,64 @@ var SightRows = map[routing.ProjectPath]sightRow{
 }
 
 var (
-	sightIssueStatement    = `select ` + access.IssueProjectClause("i.key", "$2") + ` from issues i where i.key = $1`
+	sightIssueStatement    = sightIssueBy("$2")
 	sightProjectStatement  = `select ` + access.ProjectClause("p.key", "$2") + ` from projects p where p.key = btrim($1, E' \t\n\r\f\v')`
-	sightArtifactStatement = `select ` + access.DocumentClause("a", "$2") + ` from artifacts a where a.id = $1`
+	sightArtifactStatement = sightArtifactBy("$2")
 	sightCommentStatement  = `select ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + ` from comments c where c.id = $1`
 	sightMessageStatement  = `select ` + access.MessageClause("m", "$2") + ` from messages m where m.id = $1`
 	sightSessionStatement  = `select ` + access.PartyClause(`array['session:' || $1::text]`, "$2")
 
 	sightResultStatement = `select ` + access.ResultClause("c", "$2") + ` from check_results c where c.id = $1`
 )
+
+func sightIssueBy(viewer string) string {
+	return `select ` + access.IssueProjectClause("i.key", viewer) + ` from issues i where i.key = $1`
+}
+
+func sightArtifactBy(viewer string) string {
+	return `select ` + access.DocumentClause("a", viewer) + ` from artifacts a where a.id = $1`
+}
+
+var (
+	sightIssueNowStatement    = sightNow(sightIssueBy)
+	sightArtifactNowStatement = sightNow(sightArtifactBy)
+)
+
+func sightNow(statement func(viewer string) string) string {
+	const viewer = `(select arg from sight_visibility)`
+	return `with sight_visibility as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg)
+		select ` + viewer + `, (` + statement(viewer) + `)`
+}
+
+// QueueSightNow queues a read of what the caller of a request may see now, whether the issue or the
+// document that its path names is there, and whether they may see it. answer is given the three once
+// the batch has run, and its error ends the batch. So a list whose first batch takes its snapshot
+// tests its owner in no round trip of its own.
+func QueueSightNow(ctx context.Context, b *pgx.Batch, of ProjectPathForAPI, path PathValues, answer func(viewer model.Viewer, found, sees bool) error) error {
+	statement, held := map[ProjectPathForAPI]string{
+		ProjectPathIssueForAPI: sightIssueNowStatement, ProjectPathArtifactForAPI: sightArtifactNowStatement,
+	}[of]
+	if !held {
+		return fmt.Errorf("api: no sight of row kind %d in a batch", of)
+	}
+	credential, err := CredentialArgumentIn(ctx)
+	if err != nil {
+		return err
+	}
+	b.Queue(statement, path.PathValue(SightRows[of].value), string(credential)).QueryRow(func(row pgx.Row) error {
+		var encoded []byte
+		var sees *bool
+		if err := row.Scan(&encoded, &sees); err != nil {
+			return fmt.Errorf("read whether the caller sees the %s now: %w", SightRows[of].Noun, err)
+		}
+		viewer, err := access.ArgumentViewer(encoded)
+		if err != nil {
+			return err
+		}
+		return answer(viewer, sees != nil, sees != nil && (*sees || access.SeesEveryRow(viewer)))
+	})
+	return nil
+}
 
 type sightRow struct {
 	value, Kind string       `json:"-" dispatch:"private"`

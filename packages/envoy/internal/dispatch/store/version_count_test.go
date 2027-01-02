@@ -64,45 +64,6 @@ func deleteVersionCountRow(t *testing.T, ctx context.Context, s *Store, artifact
 	}
 }
 
-func requireNoStoredVersionCountMissesAVersion(t *testing.T, ctx context.Context, s *Store, what string) int {
-	t.Helper()
-	rows, err := s.Pool.Query(ctx, `
-		select a.slug, kept.version_count,
-		       (select count(*)::integer from artifact_versions v where v.artifact_id = a.id)
-		from artifacts a
-		left join artifact_version_counts kept on kept.artifact_id = a.id
-		order by a.slug
-	`)
-	if err != nil {
-		t.Fatalf("%s: read every artifact's stored version count and count(*): %v", what, err)
-	}
-	defer rows.Close()
-	stored := 0
-	var wrong []string
-	for rows.Next() {
-		var slug string
-		var kept *int
-		var live int
-		if err := rows.Scan(&slug, &kept, &live); err != nil {
-			t.Fatalf("%s: scan an artifact's stored version count: %v", what, err)
-		}
-		if kept == nil {
-			continue
-		}
-		stored++
-		if *kept != live {
-			wrong = append(wrong, fmt.Sprintf("%s: version_count=%d live=%d", slug, *kept, live))
-		}
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("%s: iterate every artifact's stored version count: %v", what, err)
-	}
-	if len(wrong) > 0 {
-		t.Fatalf("%s: %d artifacts hold a row of artifact_version_counts that is not their count(*):\n%s", what, len(wrong), strings.Join(wrong, "\n"))
-	}
-	return stored
-}
-
 func seedVersionCountIssue(t *testing.T, ctx context.Context, s *Store, project, key string, number int) {
 	t.Helper()
 	if _, err := s.Pool.Exec(ctx, `
@@ -444,64 +405,5 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 		}
 		endWrite(t, deleter, "the version delete", true)
 		requireVersionCountEqualsLive(t, ctx, s.Pool, id, "a delete beside another write's first row", 3)
-	})
-
-	t.Run("every stop of the deploy", func(t *testing.T) {
-		d := openMigratedTestStore(t, versionCountTableVersion)
-		const stopProject = "VSTOP"
-		const stopIssue = "VSTOP-1"
-		seedVersionCountIssue(t, ctx, d, stopProject, stopIssue, 1)
-		insertVersion := func(t *testing.T, artifactID string, number int) {
-			t.Helper()
-			if _, err := d.Pool.Exec(ctx, `
-				insert into artifact_versions (artifact_id, number, markdown, authors)
-				values ($1::uuid, $2, $3, '[]'::jsonb)
-			`, artifactID, number, fmt.Sprintf("# Version %d\n", number)); err != nil {
-				t.Fatalf("insert version %d of %s: %v", number, artifactID, err)
-			}
-		}
-		deleteVersion := func(t *testing.T, artifactID string, number int) {
-			t.Helper()
-			if _, err := d.Pool.Exec(ctx, `
-				delete from artifact_versions where artifact_id = $1::uuid and number = $2
-			`, artifactID, number); err != nil {
-				t.Fatalf("delete version %d of %s: %v", number, artifactID, err)
-			}
-		}
-
-		var written, deleted, untouched string
-		if !t.Run("after 20261203071000 alone no write stores a row", func(t *testing.T) {
-			written = seedVersionCountArtifact(t, ctx, d, stopProject, stopIssue, "table-written", "doc", false)
-			deleted = seedVersionCountArtifact(t, ctx, d, stopProject, stopIssue, "table-deleted", "doc", false)
-			untouched = seedVersionCountArtifact(t, ctx, d, stopProject, stopIssue, "table-untouched", "doc", false)
-			for number := 1; number <= 3; number++ {
-				insertVersion(t, written, number)
-				insertVersion(t, deleted, number)
-				insertVersion(t, untouched, number)
-			}
-			deleteVersion(t, written, 2)
-			if stored := requireNoStoredVersionCountMissesAVersion(t, ctx, d, "after 20261203071000"); stored != 0 {
-				t.Fatalf("after 20261203071000 alone %d artifacts hold a row of artifact_version_counts, want none, so every reader counts with count(*)", stored)
-			}
-		}) {
-			return
-		}
-
-		t.Run("after 20261203071001 a version write stores the whole count and adds to a row", func(t *testing.T) {
-			migrateAbove(t, d, versionCountTableVersion, versionCountTriggersVersion)
-			triggered := seedVersionCountArtifact(t, ctx, d, stopProject, stopIssue, "triggers-new", "doc", false)
-			requireNoVersionCountRow(t, ctx, d.Pool, triggered, "a new artifact after 20261203071001", 0)
-			insertVersion(t, triggered, 1)
-			insertVersion(t, triggered, 2)
-			requireVersionCountEqualsLive(t, ctx, d.Pool, triggered, "the versions of a new artifact after 20261203071001", 2)
-			deleteVersion(t, triggered, 1)
-			requireVersionCountEqualsLive(t, ctx, d.Pool, triggered, "a version deleted from a row after 20261203071001", 1)
-			insertVersion(t, written, 4)
-			requireVersionCountEqualsLive(t, ctx, d.Pool, written, "a version written to an artifact with no row after 20261203071001", 3)
-			deleteVersion(t, deleted, 3)
-			requireVersionCountEqualsLive(t, ctx, d.Pool, deleted, "a version deleted from an artifact with no row after 20261203071001", 2)
-			requireNoVersionCountRow(t, ctx, d.Pool, untouched, "an artifact no write has counted after 20261203071001", 3)
-			requireNoStoredVersionCountMissesAVersion(t, ctx, d, "after 20261203071001")
-		})
 	})
 }

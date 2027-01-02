@@ -1,3 +1,4 @@
+import type { Actor, CheckBlock } from "@legion/contracts";
 import { shortDay } from "@legion/design/forms";
 import { Button, Chip, CONTROL_WRAP, PaletteScope } from "@legion/design/ui";
 import {
@@ -10,7 +11,6 @@ import {
   useRef,
   useState,
 } from "react";
-import type { Actor, CheckBlock } from "../../../api/types";
 import { CONTROL } from "../../../components/control-names";
 import { shortCommit } from "../../../lib/commits";
 import {

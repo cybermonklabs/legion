@@ -25,7 +25,7 @@ func TestTheSweepDeletesARecordPastNinetyDaysWithItsOpenedHits(t *testing.T) {
 		apitest.SeededSearchRecord{CallerID: "alice", Kinds: []string{"issue"}, Ids: []string{"OLD-2"}})
 	past, kept := records[0], records[1]
 	for search, hit := range map[string]string{past: "OLD-1", kept: "OLD-2"} {
-		if response := openHit(t, handler, "/api/v2", search, "alice", uuid.NewString(), map[string]any{"kind": "issue", "id": hit, "rank": 1}); response.Code != http.StatusCreated {
+		if response := openHit(t, handler, search, "alice", uuid.NewString(), map[string]any{"kind": "issue", "id": hit, "rank": 1}); response.Code != http.StatusCreated {
 			t.Fatalf("alice's opened hit of %s answered %d %s, want 201", search, response.Code, response.Body.String())
 		}
 	}

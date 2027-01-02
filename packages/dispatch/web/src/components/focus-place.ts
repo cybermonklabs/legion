@@ -9,10 +9,11 @@ import {
   thePagesOwnScrollCount,
   watchPageScroll,
 } from "../features/doc/readers-place";
-import { commitsOnBlur, MODIFIER_KEYS, PANEL_ATTRIBUTE, takesText } from "../features/shell/keymap";
+import { commitsOnBlur, PANEL_ATTRIBUTE, takesText } from "../features/shell/keymap";
 import { focusOnDocument } from "../features/shell/roving";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { inputMethodKey } from "../hooks/inputMethodKey";
+import { MODIFIER_KEYS } from "../lib/modifier-keys";
 import { afterComponents } from "./after-components";
 import { CONTROL } from "./control-names";
 import { ROW_SELECTOR } from "./row-marker";
@@ -369,6 +370,10 @@ export function registerDialogOpener(dialog: Element, read: () => Element | null
   dialogOpeners.set(dialog, read);
 }
 
+export function forgetDialogOpener(dialog: Element): void {
+  dialogOpeners.delete(dialog);
+}
+
 function dialogOpenerAround(element: Element): Element | null {
   for (let around: Element | null = element; around !== null; around = around.parentElement) {
     const read = dialogOpeners.get(around);
@@ -393,8 +398,8 @@ function dialogOpenersOf(element: Element): Element[] {
   return openers;
 }
 
-export function controlBehind(root: Element, element: Element | null): Element | null {
-  if (element === null || root.contains(element)) return element;
+export function controlBehind(root: Element | null, element: Element | null): Element | null {
+  if (root === null || element === null || root.contains(element)) return element;
   return dialogOpenersOf(element).find((opener) => root.contains(opener)) ?? element;
 }
 

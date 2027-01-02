@@ -76,12 +76,12 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 	lens := func(visibility string, kinds ...string) issuekit.ReasoningNodeForTest {
 		id := uuid.NewString()
 		node := *issuekit.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{
-			Kind: graphstore.KindLens, Id: id, Visibility: visibility,
+			Type: graphstore.TypeLens, Id: id, Visibility: visibility,
 			ParentKind: graphstore.KindIssue, ParentID: issue.Key,
 		})
 		for _, kind := range kinds {
 			(*issuekit.ReasoningNodeTuplesForTest(&node)) = append((*issuekit.ReasoningNodeTuplesForTest(&node)), graphstore.Tuple{
-				FromKind: graphstore.KindLens, FromID: id, Kind: graphstore.TupleHasKind, ToKind: graphstore.KindLensKind, ToID: kind,
+				FromKind: graphstore.KindLens, FromID: id, Kind: graphstore.LinkHasKind, ToKind: graphstore.KindLensKind, ToID: kind,
 			})
 		}
 		return node
@@ -128,9 +128,9 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 		node := lens("", "trade-off")
 		findingID := graphstore.KindLens + "/" + issuekit.ReasoningNodeIdForTest(&node) + "#first"
 		finding := *issuekit.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{
-			Kind: "block", Id: findingID, ParentKind: graphstore.KindLens, ParentID: issuekit.ReasoningNodeIdForTest(&node),
+			Type: graphstore.TypeBlock, Id: findingID, ParentKind: graphstore.KindLens, ParentID: issuekit.ReasoningNodeIdForTest(&node),
 			Tuples: []graphstore.Tuple{{FromKind: "block", FromID: findingID,
-				Kind: "text", ToKind: graphstore.KindValue, ToID: "The first finding."}},
+				Attribute: "text", ToKind: graphstore.KindValue, ToID: "The first finding."}},
 		})
 		written, err := write(t, proving, recorded, node, finding)
 		if err != nil {
@@ -225,7 +225,7 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 		proving, recorded := actorsOf(t, "X-Dispatch-User", "alice", "")
 		strayKind := lens("")
 		(*issuekit.ReasoningNodeTuplesForTest(&strayKind)) = []graphstore.Tuple{{
-			FromKind: graphstore.KindLens, FromID: issuekit.ReasoningNodeIdForTest(&strayKind), Kind: graphstore.TupleHasKind,
+			FromKind: graphstore.KindLens, FromID: issuekit.ReasoningNodeIdForTest(&strayKind), Kind: graphstore.LinkHasKind,
 			ToKind: graphstore.KindConstraint, ToID: uuid.NewString(),
 		}}
 		_, err := write(t, proving, recorded, strayKind)
@@ -247,7 +247,7 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 		premortem := lens("", graphstore.LensKindPreMortem)
 		(*issuekit.ReasoningNodeAttributesForTest(&premortem)) = graphstore.LensAttributes{Verdict: "Ship it with the index built first."}
 		risk := *issuekit.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{
-			Kind: graphstore.KindRisk, Id: uuid.NewString(), ParentKind: graphstore.KindLens, ParentID: issuekit.ReasoningNodeIdForTest(&premortem),
+			Type: graphstore.TypeRisk, Id: uuid.NewString(), ParentKind: graphstore.KindLens, ParentID: issuekit.ReasoningNodeIdForTest(&premortem),
 			Attributes: graphstore.RiskAttributes{
 				Heading:      "The migration locks the table.",
 				EarlyWarning: "Writes queue behind the build.",
@@ -255,20 +255,20 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 			},
 		})
 		standard := *issuekit.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{
-			Kind: graphstore.KindConstraint, Id: uuid.NewString(), ParentKind: graphstore.KindIssue, ParentID: issue.Key,
+			Type: graphstore.TypeConstraint, Id: uuid.NewString(), ParentKind: graphstore.KindIssue, ParentID: issue.Key,
 			Attributes: graphstore.ConstraintAttributes{Standard: "RFC 9110", Reference: "section 15.5.20"},
 		})
 		measured := *issuekit.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{
-			Kind: graphstore.KindConstraint, Id: uuid.NewString(), ParentKind: graphstore.KindIssue, ParentID: issue.Key,
+			Type: graphstore.TypeConstraint, Id: uuid.NewString(), ParentKind: graphstore.KindIssue, ParentID: issue.Key,
 			Attributes: graphstore.ConstraintAttributes{
 				Measurement: "p95 read latency", Value: "120 ms", TakenWhere: "the staging pod",
 			},
 		})
 		findingID := graphstore.KindLens + "/" + issuekit.ReasoningNodeIdForTest(&premortem) + "#held"
 		finding := *issuekit.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{
-			Kind: "block", Id: findingID, ParentKind: graphstore.KindLens, ParentID: issuekit.ReasoningNodeIdForTest(&premortem),
+			Type: graphstore.TypeBlock, Id: findingID, ParentKind: graphstore.KindLens, ParentID: issuekit.ReasoningNodeIdForTest(&premortem),
 			Tuples: []graphstore.Tuple{{FromKind: "block", FromID: findingID,
-				Kind: graphstore.AttributeText, ToKind: graphstore.KindValue, ToID: "The index is the risk."}},
+				Attribute: graphstore.AttributeText, ToKind: graphstore.KindValue, ToID: "The index is the risk."}},
 		})
 		if _, err := write(t, proving, recorded, premortem, risk, standard, measured, finding); err != nil {
 			t.Fatalf("write the reasoning nodes: %v", err)
@@ -319,7 +319,7 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 			t.Fatalf("write the two lenses: %v", err)
 		}
 		pointer := graphstore.Tuple{
-			FromKind: graphstore.KindLens, FromID: issuekit.ReasoningNodeIdForTest(&triggered), Kind: graphstore.TupleTriggeredBy,
+			FromKind: graphstore.KindLens, FromID: issuekit.ReasoningNodeIdForTest(&triggered), Kind: graphstore.LinkTriggeredBy,
 			ToKind: graphstore.KindLens, ToID: issuekit.ReasoningNodeIdForTest(&trigger), At: time.Now().UTC(), Who: recorded, SourceEvent: graphstore.NoEvent, Asserted: true,
 		}
 		for attempt := range 2 {

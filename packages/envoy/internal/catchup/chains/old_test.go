@@ -94,7 +94,7 @@ func TestAQuestionSaysWhatTheReplicaSaw(t *testing.T) {
 
 	entries := []copies.Entry{{Seq: 150_000}, {Seq: 290_000}}
 	lost := Lost{Gone: 149_000, Behind: 120_000, First: 110_000, Beside: []uint64{149_500}}
-	nothing := Run{Stop: Waits, Why: ForOld}
+	nothing := Run{Stop: Waits, Why: ForOld, At: 150_000}
 	for _, row := range []struct {
 		name string
 		says func(context.Context) (OldRun, error)
@@ -113,7 +113,7 @@ func TestAQuestionSaysWhatTheReplicaSaw(t *testing.T) {
 			return OldRun{Entries: entries, Lost: lost, WrongRow: true}, errors.New("no reader")
 		}, nothing},
 		{"no_word", func(ctx context.Context) (OldRun, error) { <-ctx.Done(); return OldRun{}, ctx.Err() }, nothing},
-		{"a_wrong_row", answers(OldRun{Waits: true, WrongRow: true}), Run{Stop: Waits, Why: ForNewest}},
+		{"a_wrong_row", answers(OldRun{Waits: true, WrongRow: true}), Run{Stop: Waits, Why: ForNewest, At: 150_000}},
 	} {
 		t.Run("the_answer_is_"+row.name, func(t *testing.T) {
 			testwait.Bubble(t, func(t testing.TB) {
@@ -142,7 +142,7 @@ func TestAQuestionSaysWhatTheReplicaSaw(t *testing.T) {
 				now := time.Now()
 				old := &oldReader{says: func(ctx context.Context) (OldRun, error) { <-ctx.Done(); return OldRun{}, ctx.Err() }}
 				run := b.walksWith(old, Start{After: 100, Row: rowOf(100, 150_000), Began: now.Add(-row.ago)})
-				require.Equal(t, nothing, run)
+				require.Equal(t, Run{Stop: Waits, Why: ForTime, At: 150_000}, run)
 				require.Len(t, old.asked, row.asked)
 				require.Equal(t, row.ends, time.Since(now))
 			})
@@ -155,12 +155,13 @@ func TestWithoutAReaderTheMailboxWaits(t *testing.T) {
 	for _, row := range []struct {
 		name string
 		row  native.FanoutRow
+		at   uint64
 		gets int
 	}{
-		{"old_copies", rowOf(100, 150_000), 0},
-		{"new_copies_behind_an_old_one", rowOf(100, 150_000, 290_000, 295_000), 0},
-		{"a_short_list", rowOf(280_000, 290_000, 295_000), 1},
-		{"a_misfit", rowOf(100, 290_000), 1},
+		{"old_copies", rowOf(100, 150_000), 150_000, 0},
+		{"new_copies_behind_an_old_one", rowOf(100, 150_000, 290_000, 295_000), 150_000, 0},
+		{"a_short_list", rowOf(280_000, 290_000, 295_000), 290_000, 1},
+		{"a_misfit", rowOf(100, 290_000), 290_000, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			testwait.Bubble(t, func(t testing.TB) {
@@ -168,7 +169,7 @@ func TestWithoutAReaderTheMailboxWaits(t *testing.T) {
 				b.at = identity(lastOfAll, native.FanoutLoss{})
 				b.chain(100, 150_000, 290_000, 295_000)
 				run := b.walksWith(nil, Start{After: 100, Row: row.row})
-				require.Equal(t, Run{Stop: Waits, Why: ForOld}, run)
+				require.Equal(t, Run{Stop: Waits, Why: ForOld, At: row.at}, run)
 				require.Equal(t, row.gets, b.gets())
 			})
 		})
@@ -184,22 +185,23 @@ func TestASingleGetSaysWhatStandsThere(t *testing.T) {
 		old   *oldReader
 		plant func(*box)
 		want  Found
+		why   Why
 		gets  int
 	}{
-		{"an_entry", 290_000, nil, func(*box) {}, Here, 1},
-		{"an_entry_of_another_session", 290_000, nil, func(b *box) { b.holds(290_000, 0, ofAnother) }, Foreign, 1},
-		{"a_message_that_is_no_entry", 290_000, nil, func(b *box) { v := b.values[290_000]; v.Subject = "mailbox.x"; b.values[290_000] = v }, Foreign, 1},
-		{"a_header_that_cannot_be_read", 290_000, nil, func(b *box) { b.unreadable(290_000) }, NoAnswer, 1},
-		{"a_broken_header", 290_000, nil, func(b *box) { b.hasHeader(290_000, "NATS/1.0\r\nName value\r\n\r\n") }, NoAnswer, 1},
-		{"a_number_below_the_first_one", 149_999, &oldReader{}, func(*box) {}, Below, 0},
-		{"nothing", 290_000, nil, func(b *box) { delete(b.values, 290_000) }, Absent, 20},
-		{"no_answer", 290_000, nil, func(b *box) { b.says[290_000] = silent }, NoAnswer, 1},
-		{"an_old_entry_without_a_reader", 150_000, nil, func(*box) {}, NoAnswer, 0},
-		{"an_old_entry", 150_000, &oldReader{says: answers(OldRun{Entries: []copies.Entry{aged}})}, func(*box) {}, Here, 0},
+		{"an_entry", 290_000, nil, func(*box) {}, Here, "", 1},
+		{"an_entry_of_another_session", 290_000, nil, func(b *box) { b.holds(290_000, 0, ofAnother) }, Foreign, "", 1},
+		{"a_message_that_is_no_entry", 290_000, nil, func(b *box) { v := b.values[290_000]; v.Subject = "mailbox.x"; b.values[290_000] = v }, Foreign, "", 1},
+		{"a_header_that_cannot_be_read", 290_000, nil, func(b *box) { b.unreadable(290_000) }, NoAnswer, ForCopy, 1},
+		{"a_broken_header", 290_000, nil, func(b *box) { b.hasHeader(290_000, "NATS/1.0\r\nName value\r\n\r\n") }, NoAnswer, ForCopy, 1},
+		{"a_number_below_the_first_one", 149_999, &oldReader{}, func(*box) {}, Below, "", 0},
+		{"nothing", 290_000, nil, func(b *box) { delete(b.values, 290_000) }, Absent, "", 20},
+		{"no_answer", 290_000, nil, func(b *box) { b.says[290_000] = silent }, NoAnswer, ForCopy, 1},
+		{"an_old_entry_without_a_reader", 150_000, nil, func(*box) {}, NoAnswer, ForOld, 0},
+		{"an_old_entry", 150_000, &oldReader{says: answers(OldRun{Entries: []copies.Entry{aged}})}, func(*box) {}, Here, "", 0},
 		{"an_old_entry_of_which_the_reader_says_nothing", 150_000, &oldReader{says: func(ctx context.Context) (OldRun, error) {
 			<-ctx.Done()
 			return OldRun{Entries: []copies.Entry{aged}}, ctx.Err()
-		}}, func(*box) {}, NoAnswer, 0},
+		}}, func(*box) {}, NoAnswer, ForOld, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			testwait.Bubble(t, func(t testing.TB) {
@@ -212,16 +214,17 @@ func TestASingleGetSaysWhatStandsThere(t *testing.T) {
 				if row.old != nil {
 					w.Old = row.old
 				}
-				entry, found := w.one(t.Context(), leader{at: b.at, read: b.read}, reader, row.seq)
-				require.Equal(t, row.want, found)
+				got := w.one(t.Context(), leader{at: b.at, read: b.read}, reader, row.seq)
+				require.Equal(t, row.want, got.Found)
+				require.Equal(t, row.why, got.Why)
 				require.Equal(t, row.gets, b.gets())
 				if row.want == Here {
-					require.Equal(t, row.seq, entry.Seq)
+					require.Equal(t, row.seq, got.Entry.Seq)
 					if row.old != nil {
 						require.Equal(t, []Question{{Session: reader, Mailbox: mailNow, After: row.seq}}, row.old.asked)
 					}
 				} else {
-					require.Zero(t, entry)
+					require.Zero(t, got.Entry)
 				}
 				if row.want == Below {
 					require.Empty(t, row.old.asked)
@@ -231,7 +234,7 @@ func TestASingleGetSaysWhatStandsThere(t *testing.T) {
 	}
 }
 
-func TestALateCopyIsAskedForAtTheReaderBelowTheFirstNumberToo(t *testing.T) {
+func TestACopyThatTheLeaderLacksIsAskedForAtTheReader(t *testing.T) {
 	t.Parallel()
 	const first = 150_000
 	has := func(seq uint64) *oldReader {
@@ -242,45 +245,77 @@ func TestALateCopyIsAskedForAtTheReaderBelowTheFirstNumberToo(t *testing.T) {
 		seq   uint64
 		old   *oldReader
 		want  Found
+		why   Why
 		asked int
 		gets  int
 	}{
-		{"another_server_has_it", first - 1, has(first - 1), Here, 1, 0},
-		{"no_server_has_it", first - 1, &oldReader{says: answers(OldRun{})}, Nowhere, 1, 0},
-		{"one_server_is_silent", first - 1, &oldReader{}, NoAnswer, 1, 0},
-		{"the_reader_is_silent", first - 1, &oldReader{says: func(ctx context.Context) (OldRun, error) { <-ctx.Done(); return OldRun{}, ctx.Err() }}, NoAnswer, 1, 0},
-		{"without_a_reader", first - 1, nil, NoAnswer, 0, 0},
-		{"the_first_number_is_old", first, has(first), Here, 1, 0},
-		{"a_new_one", 290_000, &oldReader{}, Here, 0, 1},
-		{"a_new_one_that_the_leader_lacks", 290_001, &oldReader{}, Absent, 1, missTries},
-		{"a_new_one_that_another_server_has", 290_001, has(290_001), Here, 1, missTries},
-		{"a_new_one_that_no_server_has", 290_001, &oldReader{says: answers(OldRun{})}, Nowhere, 1, missTries},
-		{"a_new_one_that_the_leader_cannot_read", 290_010, &oldReader{}, NoAnswer, 1, 1},
-		{"a_new_one_that_another_server_can_read", 290_010, has(290_010), Here, 1, 1},
+		{"another_server_has_it", first - 1, has(first - 1), Here, "", 1, 0},
+		{"no_server_has_it", first - 1, &oldReader{says: answers(OldRun{})}, Nowhere, "", 1, 0},
+		{"one_server_is_silent", first - 1, &oldReader{}, NoAnswer, ForOld, 1, 0},
+		{"the_reader_is_silent", first - 1, &oldReader{says: func(ctx context.Context) (OldRun, error) { <-ctx.Done(); return OldRun{}, ctx.Err() }}, NoAnswer, ForOld, 1, 0},
+		{"without_a_reader", first - 1, nil, NoAnswer, ForOld, 0, 0},
+		{"the_first_number_is_old", first, has(first), Here, "", 1, 0},
+		{"a_new_one", 290_000, &oldReader{}, Here, "", 0, 1},
+		{"another_server_has_a_new_one", 290_001, has(290_001), Here, "", 1, missTries},
+		{"no_server_has_a_new_one", 290_001, &oldReader{says: answers(OldRun{})}, Nowhere, "", 1, missTries},
+		{"one_server_is_silent_about_a_new_one", 290_001, &oldReader{}, NoAnswer, ForCopy, 1, missTries},
+		{"a_new_one_without_a_reader", 290_001, nil, Absent, "", 0, missTries},
+		{"another_server_can_read_it", 290_002, has(290_002), Here, "", 1, 1},
+		{"one_server_is_silent_about_an_unreadable_one", 290_002, &oldReader{}, NoAnswer, ForCopy, 1, 1},
+		{"another_replica_reads_what_the_leader_lacks", 290_001, &oldReader{says: func(context.Context) (OldRun, error) { return OldRun{}, ErrElsewhere }}, NoAnswer, ForOld, 1, missTries},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			testwait.Bubble(t, func(t testing.TB) {
 				b := newBox(t)
 				b.at = identity(lastOfAll, native.FanoutLoss{})
 				b.at.Info.State.FirstSeq = first
-				b.chain(first, 290_000)
-				b.holds(290_010, 0)
-				b.unreadable(290_010)
+				b.chain(first, 290_000, 290_002)
+				b.unreadable(290_002)
 				w := &Walker{Clock: clock.Real()}
 				if row.old != nil {
 					w.Old = row.old
 				}
-				entry, found := w.late(t.Context(), leader{at: b.at, read: b.read}, reader, row.seq)
-				require.Equal(t, row.want, found)
-				if found == Here {
-					require.Equal(t, row.seq, entry.Seq)
+				got := w.late(t.Context(), leader{at: b.at, read: b.read}, reader, row.seq)
+				require.Equal(t, row.want, got.Found)
+				require.Equal(t, row.why, got.Why)
+				if got.Found == Here {
+					require.Equal(t, row.seq, got.Entry.Seq)
 				} else {
-					require.Zero(t, entry)
+					require.Zero(t, got.Entry)
 				}
 				require.Equal(t, row.gets, b.gets())
 				if row.old != nil {
 					require.Len(t, row.old.asked, row.asked)
 				}
+			})
+		})
+	}
+}
+
+func TestASingleReadThatTheCallCutShortWaitsForTime(t *testing.T) {
+	t.Parallel()
+	slow := &oldReader{says: func(ctx context.Context) (OldRun, error) { <-ctx.Done(); return OldRun{}, ctx.Err() }}
+	for _, row := range []struct {
+		name string
+		seq  uint64
+		had  time.Duration
+		want Why
+	}{
+		{"the_leader_had_no_time", 290_000, silentAfter - time.Millisecond, ForTime},
+		{"the_leader_had_its_time", 290_000, silentAfter, ForCopy},
+		{"the_reader_had_no_time", 150_000, oldWithin - time.Millisecond, ForTime},
+		{"the_reader_had_its_time", 150_000, oldWithin + time.Millisecond, ForOld},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			testwait.Bubble(t, func(t testing.TB) {
+				b := newBox(t)
+				b.at = identity(lastOfAll, native.FanoutLoss{})
+				b.chain(150_000, 290_000)
+				b.says[290_000] = silent
+				ctx, cancel := context.WithTimeout(t.Context(), row.had)
+				defer cancel()
+				w := &Walker{Clock: clock.Real(), Old: slow}
+				require.Equal(t, Single{Found: NoAnswer, Why: row.want}, w.one(ctx, leader{at: b.at, read: b.read}, reader, row.seq))
 			})
 		})
 	}
@@ -293,8 +328,8 @@ func TestEachQuestionThatAnotherReplicaReadsIsSaid(t *testing.T) {
 	w := &Walker{Clock: clock.Real(), Old: old, Elsewhere: func() { heard++ }}
 	at := identity(lastOfAll, native.FanoutLoss{})
 	asks := func() {
-		w.ask(t.Context(), Question{Session: reader, Listed: []uint64{30}})
-		w.fromOld(t.Context(), at, reader, 30)
+		w.ask(t.Context(), Question{Session: reader, Listed: []uint64{30}}, 30)
+		w.fromOld(t.Context(), leader{at: at}, reader, 30)
 		w.Entries(t.Context(), at, []Wanted{{Session: reader, Seq: 30}})
 	}
 	asks()

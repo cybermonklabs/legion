@@ -40,7 +40,7 @@ func TestAWriteTakesANodeOnlyOfATypeTheStoreHolds(t *testing.T) {
 	const unheld, alsoUnheld = unheldTestType, "graphstore_type_also_unheld"
 	node := func(supertag, id string) Node {
 		return Node{
-			Kind: supertag, ID: id, Supertag: supertag, Visibility: VisibilityProject, State: StateLive,
+			Type: NodeType{kind: supertag, supertag: supertag}, ID: id, Visibility: VisibilityProject, State: StateLive,
 			MadeAt: at, MadeBy: who, SourceEvent: NoEvent,
 		}
 	}
@@ -76,7 +76,7 @@ func TestAWriteTakesANodeOnlyOfATypeTheStoreHolds(t *testing.T) {
 			requireSupertagNotHeld(t, err, want...)
 			abandonRefusedWrite(t, ctx, tx)
 			for _, written := range nodes {
-				requireNoNode(t, ctx, database, written.Kind, written.ID)
+				requireNoNode(t, ctx, database, written.Type.Kind(), written.ID)
 			}
 		}
 	}
@@ -87,7 +87,7 @@ func TestAWriteTakesANodeOnlyOfATypeTheStoreHolds(t *testing.T) {
 	seedSupertags(t, ctx, database, unheld)
 	refused(t, []Node{held, typed, other}, alsoUnheld)
 	writeNode(t, ctx, database, typed)
-	if stored, found, err := ReadNode[unheldTestAttributes](ctx, database.Pool, typed.Kind, typed.ID); err != nil || !found || stored.Supertag != unheld {
+	if stored, found, err := ReadNode[unheldTestAttributes](ctx, database.Pool, typed.Type.Kind(), typed.ID); err != nil || !found || stored.Type.Supertag() != unheld {
 		t.Fatalf("the node of the type now held reads %+v (found %t, %v), want it written", stored, found, err)
 	}
 

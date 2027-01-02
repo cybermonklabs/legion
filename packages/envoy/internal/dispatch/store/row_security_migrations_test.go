@@ -95,7 +95,7 @@ func TestLaterSurfaceActivationDoesNotRewriteTheContentMigration(t *testing.T) {
 }
 
 func TestTextSearchMigrationsMatchTheirGenerator(t *testing.T) {
-	up, err := RowSecurityTextSearchSQL(RowSecurityClasses)
+	up, err := RowSecurityTextSearchSQL(beforeDirectPosts(RowSecurityClasses))
 	if err != nil {
 		t.Fatal(err)
 	}

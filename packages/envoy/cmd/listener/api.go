@@ -409,7 +409,7 @@ func beforeForward(item contracts.Envelope, holder string, entry session.Session
 	if item.SourceSession != "" && item.SourceSession == holder {
 		return forwardVerdict{kind: forwardEcho}
 	}
-	if seen(bus.MsgIDKey(item), holder) {
+	if seen != nil && seen(bus.MsgIDKey(item), holder) {
 		return forwardVerdict{kind: forwardRepeat}
 	}
 	return deliveryModeVerdict(holder, entry, item.Payload)
@@ -1083,15 +1083,6 @@ func publisherSourceRefusal(source string) string {
 	return ""
 }
 
-func refusedTopicPart(topic string) (part string, refused bool) {
-	for part := range strings.SplitSeq(topic, ".") {
-		if !native.ValidSubjectToken(part) {
-			return part, true
-		}
-	}
-	return "", false
-}
-
 func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		r = authorizeMailRequest(r, d)
@@ -1256,7 +1247,7 @@ func publishMessage(w http.ResponseWriter, r *http.Request, d *listenerDeps, log
 		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
 		return
 	}
-	if part, refused := refusedTopicPart(request.Topic); refused {
+	if part, refused := native.RefusedSubjectPart(request.Topic); refused {
 		reason := "a message is stored under one topic"
 		if isRole {
 			reason = "a role topic names one role"
@@ -2018,6 +2009,10 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 				release.Rule = requestRoleRule(projects, edge, private.holdOf(r))
 				release.Elsewhere = d.roleReleaserFor(r, sessionID, "", true)
 				defer d.lists.forget()
+				if err := d.consumers.takeReturnBeforeRemoval(ctx, d, sessionID); err != nil {
+					writeStoreError(ctx, w, err, listenerwire.FaultStatus)
+					return
+				}
 			}
 			mutation := &interestMutation{sent: sentSeries(checkCounters.RecordWrites, "term", "interest_admin_delete")}
 			removal, err := registry.Remove(ctx, sessionID, nil, release, mutation)
@@ -3158,6 +3153,9 @@ func (d *listenerDeps) registerSession(
 		defer cancel()
 		_ = d.consumers.storedFilterWrite(settleCtx, d.registry, d.sessions, body.SessionID, filterAfterUnansweredRegistration)
 	}()
+	if err := d.consumers.takeReturnAtRegistration(ctx, d, body.SessionID, asked); err != nil {
+		return registeredSession{}, nil, err
+	}
 	replanned := false
 	asked.lastPass = &passPlace{}
 	for attempt := 1; attempt <= registrationPlanAttempts; {
@@ -3330,6 +3328,7 @@ func (d *listenerDeps) registerPass(
 	if d.consumers != nil {
 		d.consumers.looks.registered(body.SessionID, written.Replaced, outcome.look)
 	}
+	d.consumers.settleReturn(body.SessionID)
 	notice.recorded(outcome.toldResume, written.Revision)
 	move.recorded()
 	registered.entryRevision, registered.registeredAt = written.Revision, written.UpdatedAt
@@ -3444,7 +3443,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		warnings := make([]string, 0)
 		for _, topic := range requested {
 			if bus.ReachesPrivateStreamSubject(body.SessionID, topic, plan.Roles) {
-				warnings = append(warnings, fmt.Sprintf("%s was not registered: it reaches a private stream subject (another session's inbox, a failed-delivery lane, a session's list, or a Legion controller notice lane), and of those a session registers only its own agent subject, %s, and the notice lane of a project whose controller role it holds",
+				warnings = append(warnings, fmt.Sprintf("%s was not registered: it reaches a private stream subject (another session's inbox, a failed-delivery lane, a session's list, the record of a refused message, or a Legion controller notice lane), and of those a session registers only its own agent subject, %s, and the notice lane of a project whose controller role it holds",
 					topic, contracts.LegacyAgentSubject(body.SessionID)))
 				continue
 			}
@@ -4208,6 +4207,9 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 
 func removeInterests(ctx context.Context, d *listenerDeps, sessionID string, topics []string, authority store.RoleReleaseAuthority) (removal store.InterestRemoval, unrecorded, err error) {
 	defer d.lists.forget()
+	if err := d.consumers.takeReturnBeforeRemoval(ctx, d, sessionID); err != nil {
+		return store.InterestRemoval{}, nil, err
+	}
 	mutation := &interestMutation{sent: sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe")}
 	removal, err = d.registry.Remove(ctx, sessionID, topics, authority, mutation)
 	unrecorded = reconcileRemoval(ctx, d, sessionID, removal, err, mutation)

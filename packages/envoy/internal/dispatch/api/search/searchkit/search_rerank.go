@@ -125,6 +125,7 @@ func (p SearchParameters) keysAloneReadable(ctx context.Context, q store.Queryer
 	if !p.rerank || len(projects) == 0 {
 		return false, nil
 	}
+	defer core.AuthTimeOf(ctx).Span()()
 	var readable bool
 	err := q.QueryRow(ctx, searchKeysAloneReadableSQL, projects, access.VisibilityArgument(p.Viewer)).Scan(&readable)
 	return readable, err

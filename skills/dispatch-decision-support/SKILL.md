@@ -9,7 +9,7 @@ metadata:
 
 Find earlier answers, reviews and principle lines that bear on a question. Return evidence, never an answer for the person.
 
-**Done when:** a fresh reader returns checked, linked quotations newest first with dates and same-question marks, or `[]`.
+**Done when:** a fresh reader returns checked, linked quotations newest first with dates and same-question marks, or `[]`, and the caller posts none of them.
 
 ## 1. Start a fresh reader
 
@@ -75,15 +75,16 @@ Find earlier answers, reviews and principle lines that bear on a question. Retur
 Use `kind` values `answer`, `review` or `principle`.
 
 4. **Validate the final list before returning it.** Verify quotations and scope first. With command execution, set `SKILL_DIR` to the directory containing this loaded SKILL.md and pipe the JSON to `python3 "$SKILL_DIR/scripts/validate_list.py"`.
-   Without command execution, check every date for a full RFC 3339 timestamp with seconds and timezone, then compare every adjacent pair as instants, newest first. Date-only values and relevance-ordered lists are invalid. Reformat dates without changing their instant or precision; never invent midnight.
+   Without command execution, check it by hand as `references/history-reads.md` says.
    Fix errors and repeat validation after any edit. Return only the checked list; the check cannot verify quotations or scope.
 
 ## 4. Use the findings
 
 1. **Validate the list.** In this skill's directory, pipe it to `python3 scripts/validate_list.py`.
-   If invalid, ask the finder once for a new list. Use it only if it passes validation.
+   If invalid, ask the finder once for a new list, and use it only if it passes.
 2. **Use settled answers.** If an earlier answer still settles the question, follow it and skip the ask.
-3. **Ask only if needed.** Follow `skill://using-dispatch`. Leave the list, its quotations and principle lines out of the ask.
-   For a repeat, link that one earlier answer and say what changed, if anything.
-4. **No authority.** It chooses no option, approves no version, grants no access and marks nothing Done.
-   Owner proxies use their own judging procedure, not the finder's judgment.
+3. **Ask only what is still open.** Follow `skill://using-dispatch`. Ask only the part the earlier answers leave open. Drop each option an earlier answer ruled out, unless a fact that answer relied on has changed.
+   To reopen an answered part, link that one earlier answer and say what changed.
+4. **Post no list.** Apart from that one link, post none of it, nor a summary, where the person reads: the ask, its thread, a comment, a message or a linked document.
+5. **No authority.** It chooses no option, approves no version, grants no access and marks nothing Done.
+   Owner proxies use their own judging procedure, not the finder's judgment, and post no list either.

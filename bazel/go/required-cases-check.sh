@@ -79,7 +79,8 @@ def refuse(message, status=2):
 def top_level(case):
     return case.split("/", 1)[0]
 
-declaration_label = label
+# A test with shards = 1 has one part, which runs without a shard's lists.
+declaration_label = label.removesuffix("_shard_1")
 shard_list = os.getenv("GO_TEST_SHARD_TESTS")
 declared_list = os.getenv("GO_TEST_DECLARED_TESTS")
 shard_tests = None

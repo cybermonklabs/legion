@@ -72,7 +72,8 @@ A vector in `embeddings` of the kind `document` or `comment`, which Dispatch no 
 A search of an agent waits too: until the fill of `search_records` has started, its record has no `maker_key` while no session row names the agent's project.
 After that start, the record of a search by an agent session that has no row gets the project `*`, so that once something is hidden only a person who sees every project reads it, and that session.
 A row that names a source which nothing knows yet gets no mark and stays without keys, and the fill ends all the same.
-`unsourced` counts the marked rows, those records and the rows without keys, but not the rows that took the mark over from their source.
+In the tables of the command bar such a row is closed instead, because nobody can say what an answer about an issue that an unnamed agent held was made from, or what a run stored before runs noted their sources.
+`unsourced` counts the marked rows, those records and the rows without keys, but outside the tables of the command bar not the rows that took the mark over from their source.
 It counts the whole table once `done_at` is set, and until then the blocks that this walk has passed; it is empty for a table whose fill counts none.
 Where two tables take keys from each other, it stays empty for the one that is filled first until the other one is done.
 Where it is not 0 at the end, the job also logs it, as `rows` in `dispatch: the key fill leaves rows without their source`.
@@ -353,3 +354,25 @@ It prints `versions-repack-check: ok` and exits 0 when every version reads the s
 
 The text the pass removes from `artifact_versions` frees space in the table's TOAST relation.
 Postgres reuses that space for the rows written after it, so new versions fill it before the table's files grow again; only a rewrite of the table, such as `VACUUM FULL`, which locks it for its whole run, returns that space to the disk.
+
+### The search words of document versions
+
+A save stores a document version with its search words, which it makes from the version's text (`document_version_words`).
+A version can also stand without them, with `search` null in `artifact_versions` and, where it is the document's newest, in `document_search` too.
+No release stores one that way yet.
+A search at a past time makes the words of such a version from its text, once it knows that its reader may see the document, and answers as it would with the stored words.
+A search of the present is not affected, because its words stand in `search_items`.
+
+Each process with the `worker` role runs two builders that fill in missing words (`search.RunVersionWords`, the job `version words`).
+They wake at each commit that appends an event, as a save does, and take the version that waits longest.
+A builder makes the words before it locks a row, so neither the document's next save nor another write of the version waits for that.
+Each version has a lease of its own for that time (`version-words:<id>`), so two builders never work on one version, in one process or in two.
+The version pass leaves a document alone while an older version of it waits for its words.
+
+A version whose words cannot be made is logged with its number and its document (`dispatch: make the search words of a document version`).
+The builder leaves it out and tries it again after one second, then after longer waits up to one minute, while the other versions go on.
+
+`document_version_words_may_wait()` says whether one more save may leave its words out: less than 3 MB of text waits, and no version waits longer than 5 seconds.
+While it says no, a builder logs once a minute `dispatch: too many document versions wait for their search words, so each save makes its own until they are made`, with the number of versions, their bytes and the time of the oldest.
+
+To read what waits: `select count(*), sum(octet_length(markdown)), min(created_at) from artifact_versions where search is null and mime is null`.

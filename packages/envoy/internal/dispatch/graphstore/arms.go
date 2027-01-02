@@ -14,7 +14,7 @@ import (
 
 type Claim struct {
 	FromKind, FromID string
-	Kind             string
+	Kind             LinkKind
 	ToKind, ToID     string
 	At               time.Time
 	Who              model.Actor
@@ -137,8 +137,8 @@ func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, conditio
 func refuseConversationInArms(nodes []Node, tuples []Tuple, claims []Claim) error {
 	const how = "the arms of a caller's statement"
 	for index := range nodes {
-		if node := &nodes[index]; IsConversationKind(node.Kind) {
-			return conversationOutsideWrite(node.Kind, node.ID, how)
+		if node := &nodes[index]; IsConversationKind(node.Type.Kind()) {
+			return conversationOutsideWrite(node.Type.Kind(), node.ID, how)
 		}
 	}
 	for index := range tuples {
@@ -337,20 +337,20 @@ func nodeParams(nodes []Node) ([]any, error) {
 	parties := make([]*string, len(nodes))
 	var writers writerEncoder
 	for index, node := range nodes {
-		encoded, err := encodeAttributes(node.Supertag, node.Attributes)
+		encoded, err := encodeAttributes(node.Type.Supertag(), node.Attributes)
 		if err != nil {
-			return nil, fmt.Errorf("encode attributes of node %s/%s: %w", node.Kind, node.ID, err)
+			return nil, fmt.Errorf("encode attributes of node %s/%s: %w", node.Type.Kind(), node.ID, err)
 		}
 		madeBy, err := writers.encode(node.MadeBy)
 		if err != nil {
-			return nil, fmt.Errorf("encode writer of node %s/%s: %w", node.Kind, node.ID, err)
+			return nil, fmt.Errorf("encode writer of node %s/%s: %w", node.Type.Kind(), node.ID, err)
 		}
-		kinds[index], ids[index] = node.Kind, node.ID
-		supertags[index], visibilities[index], states[index] = node.Supertag, node.Visibility, node.State
+		kinds[index], ids[index] = node.Type.Kind(), node.ID
+		supertags[index], visibilities[index], states[index] = node.Type.Supertag(), node.Visibility, node.State
 		attributes[index], madeAts[index], madeBys[index] = encoded, node.MadeAt, madeBy
 		sourceEvents[index] = node.SourceEvent
 		if projects[index], parties[index], err = scopeColumns(&nodes[index].Project, node.Parties); err != nil {
-			return nil, fmt.Errorf("node %s/%s: %w", node.Kind, node.ID, err)
+			return nil, fmt.Errorf("node %s/%s: %w", node.Type.Kind(), node.ID, err)
 		}
 	}
 	return []any{kinds, ids, supertags, visibilities, states, attributes, madeAts, madeBys, sourceEvents, projects, parties}, nil
@@ -376,9 +376,9 @@ func tupleParamsOf(count int, nth func(index int) Tuple) ([]any, error) {
 		tuple := nth(index)
 		who, err := writers.encode(tuple.Who)
 		if err != nil {
-			return nil, fmt.Errorf("encode writer of %s %s: %w", tuple.Kind, tuple.FromID, err)
+			return nil, fmt.Errorf("encode writer of %s %s: %w", tuple.Name(), tuple.FromID, err)
 		}
-		fromKinds[index], fromIDs[index], kinds[index] = tuple.FromKind, tuple.FromID, tuple.Kind
+		fromKinds[index], fromIDs[index], kinds[index] = tuple.FromKind, tuple.FromID, tuple.Name()
 		toKinds[index], toIDs[index], ats[index] = tuple.ToKind, tuple.ToID, tuple.At
 		whos[index], sourceEvents[index] = who, tuple.SourceEvent
 		legacySeqs[index], asserted[index] = tuple.LegacySourceSeq, tuple.Asserted
@@ -399,9 +399,9 @@ func claimParams(claims []Claim) ([]any, error) {
 	for index, claim := range claims {
 		who, err := writers.encode(claim.Who)
 		if err != nil {
-			return nil, fmt.Errorf("encode writer of %s %s: %w", claim.Kind, claim.FromID, err)
+			return nil, fmt.Errorf("encode writer of %s %s: %w", claim.Kind.String(), claim.FromID, err)
 		}
-		fromKinds[index], fromIDs[index], kinds[index] = claim.FromKind, claim.FromID, claim.Kind
+		fromKinds[index], fromIDs[index], kinds[index] = claim.FromKind, claim.FromID, claim.Kind.String()
 		toKinds[index], toIDs[index], ats[index] = claim.ToKind, claim.ToID, claim.At
 		whos[index], sourceEvents[index] = who, claim.SourceEvent
 	}
