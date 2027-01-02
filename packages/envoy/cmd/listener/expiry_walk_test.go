@@ -783,9 +783,7 @@ func TestASessionIsToldOnceOfTheMailItLostAndOfNoOther(t *testing.T) {
 			}},
 		{name: "mail to a consumer the server removed with no floor read", want: []bool{true, false},
 			lose: func(t *testing.T, rig *expiryRig) expiryReturn {
-				if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, fixedConsumerName(t, rig.sessionID)); err != nil {
-					t.Fatalf("remove the session's consumer: %v", err)
-				}
+				rig.removeConsumer(t)
 				lost := rig.store(t, rig.inbox())
 				rig.pass(t, walkedAge)
 				rig.ageOut(t, lost)

@@ -20,11 +20,6 @@ func V2Page(r *http.Request) *keyset.Page {
 // SortedPage answers the page that r asks for of a list that Go sorts and that still takes offset, and the
 // address of the page after it. The rows are all rows of the list, which it sorts in place.
 func SortedPage[T any](r *http.Request, query PageQuery, rows []T, place func(T) keyset.Place) (Page[T], *string) {
-	page := *V2Page(r)
-	page.Limit = query.Limit
-	if page.Limit > 0 {
-		page.Limit += query.Offset
-	}
-	items, next := keyset.Sort(page, rows, place)
-	return NewPage(items[min(query.Offset, len(items)):], len(rows), query), next
+	items, next := keyset.Sort(*V2Page(r), rows, place)
+	return NewPage(items, len(rows), query), next
 }

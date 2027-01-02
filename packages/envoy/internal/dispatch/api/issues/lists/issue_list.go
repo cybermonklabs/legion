@@ -219,14 +219,13 @@ func (s *Server) FinishIssueListing(w http.ResponseWriter, r *http.Request, issu
 		for index := range issues {
 			listed[index] = &issues[index]
 		}
-		if err := s.issueSummariesAtTheCut(r.Context(), listed, asof.ElementsOf(prefix)); err != nil {
+		if err := issueSummariesAtTheCut(r.Context(), s.Deps.Store.Pool, listed, asof.ElementsOf(prefix)); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return false
 		}
-	} else if issueSummariesNeedRoster(issues) {
+	} else if shown := routesAndClaimsOf(len(issues), func(index int) *displaymodel.IssueSummary { return &issues[index] }); len(shown) != 0 {
 		if roster == nil {
-			current := s.RouteRosterOrUnknown(r.Context())
-			roster = &current
+			roster = new(s.RouteRosterOrUnknown(r.Context(), shown))
 		}
 		now := s.Clock().Now()
 		for index := range issues {
@@ -245,13 +244,14 @@ func (s *Server) ShapeComponentsReasons(r *http.Request, rows []displaymodel.Iss
 	reader.Resolve()
 }
 
-func issueSummariesNeedRoster(issues []displaymodel.IssueSummary) bool {
-	for index := range issues {
-		if issues[index].Route != nil || issues[index].Claim != nil && issues[index].Claim.Actor.Kind == "session" {
-			return true
+func routesAndClaimsOf(count int, issue func(index int) *displaymodel.IssueSummary) []core.RouteAndClaim {
+	var shown []core.RouteAndClaim
+	for index := range count {
+		if each := core.RouteAndClaimOf(issue(index)); each.NamesAgent() {
+			shown = append(shown, each)
 		}
 	}
-	return false
+	return shown
 }
 
 const (

@@ -38,7 +38,7 @@ func TestEdgesIntoAnIssueAndOutOfADocumentAnswerOneAndThousands(t *testing.T) {
 			from artifacts a cross join generate_series(1, %d) n where a.issue_key = 'LIST-3' and (a.slug = 'long' or n = 1)`, blocks)},
 		{"store the blocks' nodes", `
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			select 'block', node_id, 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0 from list_blocks`},
+			select 'block', node_id, 'block', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0 from list_blocks`},
 		{"index the blocks", `
 			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, node_kind, node_address)
 			select artifact_id, block_id, node_id, 'paragraph', 'sha', 'excerpt', 1, now(), 'block', node_id from list_blocks`},
