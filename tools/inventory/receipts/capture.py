@@ -43,7 +43,7 @@ def write_run(output, invocation, source, tree, module, env):
     package = invocation['package']
     selector = invocation['run']
     assert re.fullmatch('[a-z0-9][a-z0-9-]{0,39}', name), name
-    assert re.fullmatch(r'\./internal/dispatch/api/tests(?:/[a-z][a-z0-9_]*)*', package), package
+    assert re.fullmatch(r'(?:\./internal/dispatch|\.\./\.\./dispatch/internal)/api/tests(?:/[a-z][a-z0-9_]*)*', package), package
     assert selector
     packages = checked(['go', 'list', '-mod=readonly', '-tags=testhooks',
                         '-f', '{{.ImportPath}}', package], module, env).splitlines()

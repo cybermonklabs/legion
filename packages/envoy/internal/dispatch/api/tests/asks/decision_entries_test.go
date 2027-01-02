@@ -658,6 +658,7 @@ const (
 )
 
 func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
+	apitest.DispatchCLI(t)
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	documents := deps.Docs.(*docs.Service)

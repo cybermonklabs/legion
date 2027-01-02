@@ -109,6 +109,7 @@ const (
 )
 
 func TestMergeGroupCIAndDispatchResultsAreIndependent(t *testing.T) {
+	e2eDispatchCLI(t)
 	t.Parallel()
 	requireGroupProofDatabase(t)
 	for _, job := range []string{mergebot.CICheck, mergebot.CIOKCheck} {
