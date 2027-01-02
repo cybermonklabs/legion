@@ -28,6 +28,7 @@ static _Atomic(const sqlite3_api_routines *) sqlite3_api;
 
 #define POINTER_MAGIC "CGCOW-POINTER-1\n"
 #define CONTAINER_MAGIC "CGCOW-CONTAINER1"
+#define CONTAINER_VERSION 2
 #define CONTAINER_SUFFIX ".cgcow-"
 #define SQLITE_MAGIC "SQLite format 3"
 #define ID_LEN 32
@@ -37,7 +38,7 @@ static _Atomic(const sqlite3_api_routines *) sqlite3_api;
 #define DATA_OFFSET ((BLOCK + BITMAP_BYTES + 65535) & ~65535)
 #define MAX_SIZE ((uint64_t)BITMAP_BYTES * 8 * BLOCK)
 
-/* Version 1 uses little-endian fields at fixed offsets, with zeroed padding. */
+/* The container header uses little-endian fields at fixed offsets. */
 #if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
 #error cgcow containers require a little-endian host
 #endif
@@ -52,6 +53,8 @@ typedef struct {
     uint8_t reserved[6];
     uint64_t created;
     char base_path[3840];
+    uint64_t base_dev, base_ino;
+    int64_t base_mtime_sec, base_mtime_nsec;
 } Header;
 
 _Static_assert(sizeof(Header) <= BLOCK, "container header must fit in one block");
@@ -732,7 +735,7 @@ static bool header_valid(const Header *h, const char *path) {
     uint64_t size = load_size(&h->logical_size);
     const char *base = filename(path);
     size_t n = strlen(base);
-    return !memcmp(h->magic, CONTAINER_MAGIC, 16) && h->version == 1 &&
+    return !memcmp(h->magic, CONTAINER_MAGIC, 16) && h->version == CONTAINER_VERSION &&
            h->block_size == BLOCK && h->bitmap_offset == BLOCK &&
            h->bitmap_bytes == BITMAP_BYTES && h->data_offset == DATA_OFFSET &&
            size <= MAX_SIZE && h->base_size >= sizeof(SQLITE_MAGIC) && h->base_size <= MAX_SIZE &&
@@ -767,6 +770,8 @@ static const char *open_main(CowFile *f, const char *path) {
 #endif
     if (region == MAP_FAILED) return "cannot map container";
     f->header = region;
+    if (!memcmp(f->header->magic, CONTAINER_MAGIC, 16) && f->header->version != CONTAINER_VERSION)
+        return "unsupported container version; reattach the base";
     if (!header_valid(f->header, path)) return "invalid container header";
     struct stat st;
     f->base_fd = open(f->header->base_path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
@@ -777,6 +782,9 @@ static const char *open_main(CowFile *f, const char *path) {
     if (!base_hashes(f->base_fd, f->header->base_size, first, last) ||
         memcmp(first, f->header->first_hash, 32) || memcmp(last, f->header->last_hash, 32))
         return "base hash changed";
+    if ((uint64_t)st.st_dev != f->header->base_dev || (uint64_t)st.st_ino != f->header->base_ino ||
+        st.st_mtim.tv_sec != f->header->base_mtime_sec || st.st_mtim.tv_nsec != f->header->base_mtime_nsec)
+        return "base identity or modification time changed";
 #ifdef CGCOW_TEST_HOOKS
     f->checkpoint_wal = sqlite3_mprintf("%s-wal", path);
     if (!f->checkpoint_wal) return "cannot allocate checkpoint hook path";
@@ -1287,7 +1295,7 @@ static void attach(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
     }
     int base_fd = open(base, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     Header header = {
-        .version = 1, .block_size = BLOCK, .bitmap_offset = BLOCK,
+        .version = CONTAINER_VERSION, .block_size = BLOCK, .bitmap_offset = BLOCK,
         .bitmap_bytes = BITMAP_BYTES, .data_offset = DATA_OFFSET, .created = (uint64_t)time(NULL),
     };
     memcpy(header.magic, CONTAINER_MAGIC, sizeof(header.magic));
@@ -1303,6 +1311,10 @@ static void attach(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
         st.st_size < (off_t)sizeof(SQLITE_MAGIC) || (uint64_t)st.st_size > MAX_SIZE) goto failed;
     header.base_size = header.logical_size = (uint64_t)st.st_size;
     header.base_limit = blocks_for(header.base_size);
+    header.base_dev = (uint64_t)st.st_dev;
+    header.base_ino = (uint64_t)st.st_ino;
+    header.base_mtime_sec = st.st_mtim.tv_sec;
+    header.base_mtime_nsec = st.st_mtim.tv_nsec;
     errno = 0;
     if (!base_hashes(base_fd, header.base_size, header.first_hash, header.last_hash)) goto failed;
     random_id(header.id);

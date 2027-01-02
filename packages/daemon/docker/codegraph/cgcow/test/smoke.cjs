@@ -6,6 +6,8 @@ const { join } = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
 
+const fixtureMtime = 1700000000;
+
 function row(db) {
   return db.prepare('SELECT x FROM t').get().x;
 }
@@ -30,6 +32,31 @@ function flipByte(path, offset, check) {
   }
 }
 
+function changedBase(attach, pointer, store, mode) {
+  const base = new DatabaseSync(store);
+  const payload = Buffer.alloc(65_536, 0x5a);
+  base.exec('CREATE TABLE t(x)');
+  base.prepare('INSERT INTO t VALUES (?)').run(payload);
+  base.close();
+  fs.utimesSync(store, fixtureMtime, fixtureMtime);
+  const receipt = JSON.parse(attach.get(pointer, store).receipt);
+  assert.equal(receipt.base_ref, mode);
+  const cow = new DatabaseSync(pointer);
+  assert.deepEqual(Buffer.from(row(cow)), payload);
+  cow.close();
+  const target = receipt.base_path;
+  flipByte(target, 16_400, () => {
+    fs.utimesSync(target, fixtureMtime, fixtureMtime + 1);
+    rejectOpen(pointer);
+  });
+  fs.utimesSync(target, fixtureMtime, fixtureMtime);
+  const replacement = `${target}.replacement`;
+  fs.copyFileSync(target, replacement);
+  fs.utimesSync(replacement, fixtureMtime, fixtureMtime);
+  fs.renameSync(replacement, target);
+  rejectOpen(pointer);
+}
+
 function crossDevice(dir, extension) {
   const other = fs.mkdtempSync('/dev/shm/cgcow-smoke-');
   try {
@@ -42,6 +69,7 @@ function crossDevice(dir, extension) {
     const loader = new DatabaseSync(':memory:', { allowExtension: true });
     loader.loadExtension(extension);
     const attach = loader.prepare('SELECT cgcow_attach(?, ?) AS receipt');
+    changedBase(attach, join(dir, 'identity-path.db'), join(other, 'identity.db'), 'path');
     const previous = JSON.parse(attach.get(pointer, basePath).receipt);
     const old = join(dir, previous.container);
     assert.equal(previous.base_ref, 'path');
@@ -94,10 +122,12 @@ async function main(dir, extension) {
   const base = new DatabaseSync(basePath);
   base.exec('CREATE TABLE t(x); INSERT INTO t VALUES (42)');
   base.close();
+  fs.utimesSync(basePath, fixtureMtime, fixtureMtime);
   duplicateExtension(dir, extension, basePath);
   const loader = new DatabaseSync(':memory:', { allowExtension: true });
   loader.loadExtension(extension);
   const attach = loader.prepare('SELECT cgcow_attach(?, ?) AS receipt');
+  changedBase(attach, join(dir, 'identity-link.db'), join(dir, 'identity.db'), 'link');
   assert.throws(() => attach.get(pointer, extension), /SQLite/);
   const alias = join(dir, 'symlink.db');
   fs.symlinkSync(basePath, alias);
@@ -161,8 +191,12 @@ async function main(dir, extension) {
   reopen.close();
   flipByte(container, 0, () => rejectOpen(pointer));
   flipByte(container, 16, () => rejectOpen(pointer));
-  flipByte(`${container}.base`, 100, () => rejectOpen(pointer));
-  flipByte(`${container}.base`, samples.length - 1, () => rejectOpen(pointer));
+  for (const offset of [100, samples.length - 1]) {
+    flipByte(`${container}.base`, offset, () => {
+      fs.utimesSync(`${container}.base`, fixtureMtime, fixtureMtime);
+      rejectOpen(pointer);
+    });
+  }
   fs.truncateSync(`${container}.base`, samples.length + 1);
   rejectOpen(pointer);
   fs.truncateSync(`${container}.base`, samples.length);
