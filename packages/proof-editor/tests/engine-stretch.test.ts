@@ -290,6 +290,9 @@ describe("a stretch of a paragraph", () => {
     [" *word ", ["a* "], [" *a", "a_ "]],
     [" a~~word~~ ", [" ~0", ".~a"], ["a~ ", "a~.", " *a"]],
     [" a**word** ", [" *a"], ["a* ", "a_a"]],
+    [" a\\~*word* ", [" *a"], ["a* "]],
+    [" ~~a.~~*word* ", [" *a"], ["a* "]],
+    [" ~~*word*~~ ", [" *a", " ~a"], ["a* "]],
     [" (**`word`**) ", [" *a"], ["a* "]],
   ])("is taken unless a sign in it may pair with one outside it: %s", (markdown, pair, others) => {
     const same = (sign: string) =>
@@ -355,6 +358,69 @@ describe("a stretch of a paragraph", () => {
     expect(answer({ op: "edit blocks", blocks: [{ block, changes, inside: own }] }).same).toBe(
       false
     );
+  });
+
+  test.each([
+    ["in a bold run", "strong", " one two ", " one road two "],
+    ["in a struck run", "strike_through", " one two ", " one road two "],
+    ["in an italic run", "emphasis", " one \\*two ", " one road \\*two "],
+  ])("may begin and end %s", (_, type, markdown, by) => {
+    const text = markdown.replace("\\", "");
+    const block = {
+      type: "paragraph",
+      content: [{ type: "text", text, marks: [{ type }] }],
+    } as DocumentJSON;
+    const own = inside({ markdown, block });
+    const changes = [{ from: 6, to: 6, with: "road " }];
+    for (const got of [
+      answer({ op: "upload", parts: [{ markdown: by, inside: own }] }),
+      answer({ op: "edit blocks", blocks: [{ block, changes, inside: own }] }),
+    ]) {
+      expect(got).toMatchObject({ same: true, markdown: by });
+      const line = nodesOf(got.content).child(0);
+      expect(line.textContent).toBe(by.replace("\\", ""));
+      expect(line.firstChild?.marks.map((mark) => mark.type.name)).toEqual([type]);
+      expect(line.childCount).toBe(1);
+    }
+  });
+
+  test("may begin in plain words and end in a linked run", () => {
+    const marks = [{ type: "link", attrs: { href: "https://example.test", title: "a zz" } }];
+    const content = [
+      { type: "text", text: " one " },
+      { type: "text", text: "two ", marks },
+    ];
+    const block = { type: "paragraph", content } as DocumentJSON;
+    const own = inside({ markdown: " one [two ", block });
+    const parts = [{ markdown: " a **road** [three ", inside: own }];
+    expect(answer({ op: "upload", parts })).toMatchObject({
+      same: true,
+      markdown: " a **road** [three ",
+    });
+  });
+
+  test.each([
+    [" one** two ", ["strong"]],
+    [" one **two ", ["strong"]],
+    [" one_ two ", ["strong"]],
+    [" one.**two** ", ["strong"]],
+  ])("is not taken if it may end the run that it begins in: %s", (markdown, marks) => {
+    const content = [{ type: "text", text: " one ", marks: [{ type: "strong" }] }];
+    const own = inside({ block: { type: "paragraph", content } as DocumentJSON, marks });
+    expect(answer({ op: "upload", parts: [{ markdown, inside: own }] }).same).toBe(false);
+  });
+
+  test.each([
+    [{ starts: true, ends: false }, "one ", "1. one ", true],
+    [{ starts: true, ends: false }, "one ", "# one ", true],
+    [{ starts: true, ends: false }, "one ", " one ", false],
+    [{ starts: false, ends: true }, " one", " one **two**", true],
+    [{ starts: false, ends: true }, " one", " one ", false],
+    [{ starts: true, ends: true }, "one", "", false],
+  ])("may begin or end where its cell does: %p, %p to %p", (open, old, markdown, same) => {
+    const own = inside({ ...open, cell: true, markdown: old, block: paragraphOf(old) });
+    const got = answer({ op: "upload", parts: [{ markdown, inside: own }] });
+    expect(got).toMatchObject(same ? { same, markdown } : { same });
   });
 
   test("may hold an upright line in a list", () => {

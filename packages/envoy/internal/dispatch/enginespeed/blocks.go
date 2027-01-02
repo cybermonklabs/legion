@@ -280,6 +280,9 @@ func callBlocks(engine *mdengine.Engine, op string, given []blockGiven, own []in
 // noStretch begins the note that says why no stretch was taken.
 const noStretch = "no stretch: "
 
+// tookStretch begins the note that says where a stretch that was taken ends.
+const tookStretch = "a stretch "
+
 // askBlocks asks for the changes of blocks in windows, and for the blocks whose windows do not give
 // them once more as a whole.
 func askBlocks(engine *mdengine.Engine, op string, given []blockGiven, c *clock) ([]writtenBlock, []error, error) {
@@ -322,6 +325,11 @@ func askBlocks(engine *mdengine.Engine, op string, given []blockGiven, c *clock)
 			answered := got[min(own.first, len(got)):min(own.first+len(own.windows), len(got))]
 			if len(own.windows) > 0 && !slices.ContainsFunc(answered, func(part writtenPart) bool { return !part.Same }) {
 				out[index] = one.withWindows(own.windows, answered)
+				for _, w := range own.windows {
+					for _, where := range w.endsIn() {
+						c.count(tookStretch + where)
+					}
+				}
 				continue
 			}
 			for _, part := range answered {
@@ -545,6 +553,21 @@ func (w *writer) changesIn(within span) []oneChange {
 // besideBorders are words that a border of a stretch may stand beside.
 var besideBorders = []string{"1.", "2)", "www.", "www.gate", "http://", "|", "<", ">", "&", "&amp;", "&#35;", `\`, `\\`, `gate\`, "#", "+", "=", ":", "é", "—", "日本語", "🙂", "é—🙂日", "gate🙂", "🙂gate"}
 
+// endIn is a place in the text of a block where a cell or a line begins or ends, or is less than 0.
+func (w *writer) endIn(text string) int {
+	var places []int
+	for at := range text {
+		rest := text[at:]
+		if strings.HasPrefix(rest, " |") || strings.HasPrefix(rest, "| ") || rest[0] == '\n' {
+			places = append(places, at, min(at+1, len(text)))
+		}
+	}
+	if len(places) == 0 {
+		return -1
+	}
+	return places[w.random.IntN(len(places))]
+}
+
 // overlap says whether a change begins before the one before it ends.
 func overlap(changes []oneChange) bool {
 	for index := 1; index < len(changes); index++ {
@@ -663,6 +686,7 @@ func compareBlocks(engine *mdengine.Engine, count int, seed uint64, show int, mo
 	notes := []string{"note"}
 	type refusal struct{ refused, goTakes int }
 	refusals := map[string]*refusal{}
+	all := newClock()
 	for range count {
 		made := w.richBlock()
 		if w.random.IntN(3) > 0 {
@@ -695,6 +719,13 @@ func compareBlocks(engine *mdengine.Engine, count int, seed uint64, show int, mo
 					within = span{start, start + size}
 				}
 				change := changedBlock{Changes: w.changesIn(within), Footnotes: notes}
+				if w.random.IntN(4) == 0 {
+					if op == "edit blocks" {
+						change.Changes = []oneChange{{within.to, within.to, " " + w.newText()}}
+					} else if at := w.endIn(text); at >= 0 {
+						change.Changes = []oneChange{{at, at, []string{w.newText() + " ", " " + w.newText()}[w.random.IntN(2)]}}
+					}
+				}
 				if op == "upload blocks" {
 					for index, one := range change.Changes {
 						for one.From > 0 && one.From < len(text) && !utf8.RuneStart(text[one.From]) {
@@ -727,7 +758,7 @@ func compareBlocks(engine *mdengine.Engine, count int, seed uint64, show int, mo
 					t = &tally{}
 					tallies[key] = t
 				}
-				cut, cutErr := changeBlock(engine, op, block, text, change, newClock())
+				cut, cutErr := changeBlock(engine, op, block, text, change, all)
 				if cutErr == nil && !cut.cut {
 					t.changes++
 					continue
@@ -776,6 +807,11 @@ func compareBlocks(engine *mdengine.Engine, count int, seed uint64, show int, mo
 	for _, key := range slices.Sorted(maps.Keys(tallies)) {
 		t := tallies[key]
 		fmt.Printf("CUT %s: changes %d, from pieces %d, from several %d, differ %d, refused both ways %d\n", key, t.changes, t.cut, t.several, t.differ, t.refused)
+	}
+	for _, note := range slices.Sorted(maps.Keys(all.notes)) {
+		if strings.HasPrefix(note, noStretch) || strings.HasPrefix(note, tookStretch) {
+			fmt.Printf("NOTE %s: %d\n", note, all.notes[note])
+		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(refusals)) {
 		fmt.Printf("REFUSED %s: %d, the Go copy takes %d\n", key, refusals[key].refused, refusals[key].goTakes)

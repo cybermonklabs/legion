@@ -48,7 +48,9 @@ func main() {
 	if *setting != "none" {
 		mdengine.V8Flags = strings.Split(*setting, ",")
 	}
-	fmt.Printf("SETTING start=%d v8=%s\n", *start, strings.ReplaceAll(strings.TrimLeft(*setting, "-"), "-", "_"))
+	if *mode != "spell" && *mode != "choose" {
+		fmt.Printf("SETTING start=%d v8=%s\n", *start, strings.ReplaceAll(strings.TrimLeft(*setting, "-"), "-", "_"))
+	}
 	defer guarded()
 	if *raw != "" {
 		var err error

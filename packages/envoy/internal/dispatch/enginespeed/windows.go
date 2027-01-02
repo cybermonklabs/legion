@@ -166,13 +166,17 @@ func (p *paragraphAt) byteAt(unit int) int {
 	return p.runs[at.Run].at.from + at.Byte
 }
 
-// plainAt is the run without marks that holds the byte.
-func (p *paragraphAt) plainAt(at int) (span, bool) {
+// holdsBorder are the marks in whose runs a window may begin or end.
+var holdsBorder = []string{"strong", "emphasis", "strike_through", "link"}
+
+// wordsAt is the run that holds the byte, if a window may begin or end in it.
+func (p *paragraphAt) wordsAt(at int) (span, bool) {
 	index, found := slices.BinarySearchFunc(p.runs, at, func(r run, at int) int { return r.at.from - at })
 	if !found {
 		index--
 	}
-	if index < 0 || at >= p.runs[index].at.to || p.runs[index].node.Type != "text" || len(p.runs[index].node.Marks) > 0 {
+	if index < 0 || at >= p.runs[index].at.to || p.runs[index].node.Type != "text" ||
+		slices.ContainsFunc(p.runs[index].node.Marks, func(mark pmdoc.Mark) bool { return !slices.Contains(holdsBorder, mark.Type) }) {
 		return span{}, false
 	}
 	return p.runs[index].at, true
@@ -270,11 +274,11 @@ type border struct{ inner, written int }
 // fromTree looks in the text for the letters around a blank of the paragraph.
 func (p *paragraphAt) fromTree(text string, from, step int) (found border, ok bool) {
 	blanks(p.flat, from, step, func(at int) (bool, bool) {
-		plain, is := p.plainAt(at)
+		words, is := p.wordsAt(at)
 		if !is {
 			return false, true
 		}
-		key := lettersAt(p.flat, at, plain, lettersBeside, lettersBeside)
+		key := lettersAt(p.flat, at, words, lettersBeside, lettersBeside)
 		if key.to-key.from < shortest {
 			return false, true
 		}
@@ -289,8 +293,7 @@ func (p *paragraphAt) fromTree(text string, from, step int) (found border, ok bo
 
 // fromText looks in the paragraphs for the letters around a blank of the text. Beside a sign of
 // Markdown the text has other letters than the paragraph, so it looks for fewer of them as well, and
-// for those on one side. Letters that a mark holds are no border, so from there on it goes through the
-// paragraph.
+// for those on one side. Where no window may begin or end, it goes on through the paragraph.
 func fromText(all []*paragraphAt, text string, from, step int) (p *paragraphAt, found border) {
 	line := lineAt(text, from, step)
 	searches := 0
@@ -307,7 +310,7 @@ func fromText(all []*paragraphAt, text string, from, step int) (p *paragraphAt, 
 					continue
 				}
 				inner := place + at - letters.from
-				if plain, is := one.plainAt(place); is && place+letters.to-letters.from <= plain.to {
+				if words, is := one.wordsAt(place); is && place+letters.to-letters.from <= words.to {
 					p, found = one, border{inner, at}
 				} else if next, ok := one.fromTree(text, inner, step); ok {
 					p, found = one, next
@@ -355,23 +358,31 @@ func holderOfLetters(all []*paragraphAt, text, letters string) (*paragraphAt, in
 	return holds, place
 }
 
-// opening is where the paragraph begins in the text before a place that it holds: where the word
-// with its first letters begins. Without such a place these letters must stand in the text only once.
-func (p *paragraphAt) opening(text string, holds int) (border, bool) {
+// opening is where the paragraph begins in the text before a border that it holds, or before a place
+// in the text alone: where the word with its first letters begins. Without such a place these letters
+// must stand in the text only once.
+func (p *paragraphAt) opening(text string, next border) (border, bool) {
 	if len(p.runs) == 0 || p.runs[0].node.Type != "text" || p.flat[0] == ' ' {
 		return border{}, false
 	}
-	key := lettersAt(p.flat, 0, p.runs[0].at, 0, lettersBeside)
+	first := p.runs[0].at
+	if next.inner > 0 {
+		first.to = min(first.to, next.inner)
+	}
+	letters := p.flat[:lettersAt(p.flat, 0, first, 0, lettersBeside).to]
 	from, place, ok := 0, 0, false
-	if holds < 0 {
-		if place, ok = once(text, p.flat[:key.to]); key.to < shortest {
+	if next.written < 0 {
+		if place, ok = once(text, letters); len(letters) < shortest {
 			return border{}, false
 		}
 		from = strings.LastIndexByte(text[:max(place, 0)], '\n') + 1
 	} else {
-		from = strings.LastIndexByte(text[:holds], '\n') + 1
-		place = from + strings.Index(text[from:holds], p.flat[:key.to])
-		ok = place >= from
+		from = strings.LastIndexByte(text[:next.written], '\n') + 1
+		place = strings.Index(text[from:next.written], letters)
+		if p.inCell {
+			place = strings.LastIndex(text[from:next.written], letters)
+		}
+		place, ok = place+from, place >= 0
 	}
 	if !ok {
 		return border{}, false
@@ -379,16 +390,33 @@ func (p *paragraphAt) opening(text string, holds int) (border, bool) {
 	return border{0, max(from, strings.LastIndexByte(text[:place], ' ')+1)}, true
 }
 
-// closing is where the paragraph ends in the text. One without a line break is written in one line.
-func (p *paragraphAt) closing(text string, written int) (border, bool) {
+// closing is where the paragraph ends in the text after a border. One without a line break is written
+// in one line. A cell ends with the word that has its last letters.
+func (p *paragraphAt) closing(text string, last border) (border, bool) {
 	if p.broken {
 		return border{}, false
 	}
-	end := strings.IndexByte(text[written:], '\n')
-	if end < 0 {
-		return border{len(p.flat), len(text)}, true
+	end := len(text)
+	if at := strings.IndexByte(text[last.written:], '\n'); at >= 0 {
+		end = last.written + at
 	}
-	return border{len(p.flat), written + end}, true
+	if !p.inCell {
+		return border{len(p.flat), end}, true
+	}
+	if len(p.runs) == 0 || p.runs[len(p.runs)-1].node.Type != "text" {
+		return border{}, false
+	}
+	run := p.runs[len(p.runs)-1].at
+	key := lettersAt(p.flat, len(p.flat), span{max(run.from, last.inner), run.to}, lettersBeside, 0)
+	at := strings.Index(text[last.written:end], p.flat[key.from:key.to])
+	if at < 0 {
+		return border{}, false
+	}
+	at += last.written + key.to - key.from
+	if blank := strings.IndexByte(text[at:end], ' '); blank >= 0 {
+		end = at + blank
+	}
+	return border{len(p.flat), end}, true
 }
 
 // edges are the two borders around a change, given in the paragraph's letters or in the text.
@@ -398,20 +426,21 @@ type edges struct {
 	starts, ends bool
 }
 
-// close takes the ends of the paragraph where no words stand on a side of the change. Those of a
-// heading and of a cell are written otherwise, so no window ends there.
-func (e *edges) close(text string, nested bool, first, last bool, holds int) string {
-	if (e.p.inCell || e.p.node.Type == "heading") && !(first && last) {
-		return "no_border_in_a_heading_or_a_cell"
+// close takes the ends of the paragraph where no words stand on a side of the change, which begins at
+// a place in the text, if that is known. Those of a heading are written otherwise, so no window ends
+// there.
+func (e *edges) close(text string, nested bool, first, last bool, from int) string {
+	if e.p.node.Type == "heading" && !(first && last) {
+		return "no_border_in_a_heading"
 	}
 	if !first {
 		e.starts = true
 		if nested {
-			var ok bool
+			next, ok := border{0, from}, false
 			if last {
-				holds = e.last.written
+				next = e.last
 			}
-			if e.first, ok = e.p.opening(text, holds); !ok {
+			if e.first, ok = e.p.opening(text, next); !ok {
 				return "no_border_before"
 			}
 		}
@@ -423,7 +452,7 @@ func (e *edges) close(text string, nested bool, first, last bool, holds int) str
 			return ""
 		}
 		var ok bool
-		if e.last, ok = e.p.closing(text, e.first.written); !ok {
+		if e.last, ok = e.p.closing(text, e.first); !ok {
 			return "no_border_after"
 		}
 	}
@@ -456,35 +485,84 @@ func edgesOfEdit(given blockGiven, change oneChange, earlier *window) (*edges, s
 	return e, e.close(given.text, nested, first, last, -1)
 }
 
-// edgesOfUpload gives the borders around a change of the text, or why there are none.
-func edgesOfUpload(given blockGiven, all []*paragraphAt, from, to int) (*edges, string) {
-	e := &edges{}
+// movedLeft is the change that makes the same text from a place some bytes further left, if there is
+// one. Its end in bytes is given.
+func (c oneChange) movedLeft(text string, from, to, by int) (oneChange, bool) {
+	for range by {
+		if from == 0 || c.With == "" || text[from-1] >= utf8.RuneSelf || text[to-1] >= utf8.RuneSelf || c.With[len(c.With)-1] != text[to-1] {
+			return c, false
+		}
+		c = oneChange{c.From - 1, c.To - 1, text[from-1:from] + c.With[:len(c.With)-1]}
+		from, to = from-1, to-1
+	}
+	return c, true
+}
+
+// edgesOfUpload gives the borders around a change of the text, and the change as it stands between
+// them, or why there are none.
+func edgesOfUpload(given blockGiven, all []*paragraphAt, change oneChange, from, to int) (*edges, oneChange, string) {
 	nested := given.block.Type != "paragraph"
-	var before, after *paragraphAt
-	before, e.first = fromText(all, given.text, from-1, -1)
-	after, e.last = fromText(all, given.text, to, 1)
-	switch {
-	case before != nil && after != nil && before != after:
-		return nil, "two_paragraphs"
-	case before != nil:
-		e.p = before
-	case after != nil:
-		e.p = after
-	case !nested:
-		e.p = all[0]
-	default:
-		return nil, "no_border"
+	if strings.Contains(given.text[from:to]+change.With, "\n") && nested {
+		return nil, change, "a_line_break"
 	}
-	if strings.Contains(given.text[from:to], "\n") && nested {
-		return nil, "a_line_break"
+	before, first := fromText(all, given.text, from-1, -1)
+	after, last := fromText(all, given.text, to, 1)
+	if before == nil && after == nil && nested {
+		return nil, change, "no_border"
 	}
-	if why := e.close(given.text, nested, before != nil, after != nil, from); why != "" {
-		return nil, why
+	if before == nil && after == nil {
+		before = all[0]
+		return before.around(given, change, from, to, nil, nil)
 	}
-	if e.first.written > from || to > e.last.written || e.first.inner > e.last.inner {
-		return nil, "outside_the_borders"
+	why := "no_border"
+	if before != nil {
+		next := &last
+		if after != before {
+			next = nil
+		}
+		e, moved, refused := before.around(given, change, from, to, &first, next)
+		if refused == "" {
+			return e, moved, ""
+		}
+		why = refused
 	}
-	return e, ""
+	if after != nil && after != before {
+		e, moved, refused := after.around(given, change, from, to, nil, &last)
+		if refused == "" {
+			return e, moved, ""
+		}
+		if before != nil {
+			return nil, change, "two_paragraphs"
+		}
+		why = refused
+	}
+	return nil, change, why
+}
+
+// around gives the borders in this paragraph around a change of the text, from those that are found.
+func (p *paragraphAt) around(given blockGiven, change oneChange, from, to int, first, last *border) (*edges, oneChange, string) {
+	e := &edges{p: p}
+	if first != nil {
+		e.first = *first
+	}
+	if last != nil {
+		e.last = *last
+	}
+	if why := e.close(given.text, given.block.Type != "paragraph", first != nil, last != nil, from); why != "" {
+		return nil, change, why
+	}
+	if to > e.last.written {
+		by := to - e.last.written
+		moved, ok := change.movedLeft(given.text, from, to, by)
+		if !ok {
+			return nil, change, "outside_the_borders"
+		}
+		change, from, to = moved, from-by, to-by
+	}
+	if e.first.written > from || e.first.inner > e.last.inner {
+		return nil, change, "outside_the_borders"
+	}
+	return e, change, ""
 }
 
 // windowsOf gives the windows that hold the changes of a block, or why one of them stands in none.
@@ -510,7 +588,7 @@ func windowsOf(given blockGiven, op string) ([]*window, string) {
 			if !ascii {
 				from, to = bytesAt(given.text, from, to)
 			}
-			e, why = edgesOfUpload(given, all, from, to)
+			e, change, why = edgesOfUpload(given, all, change, from, to)
 		} else {
 			var earlier *window
 			if len(out) > 0 {
@@ -559,6 +637,24 @@ func windowsOf(given blockGiven, op string) ([]*window, string) {
 		w.count(given.text, ascii, op)
 	}
 	return out, ""
+}
+
+// endsIn says at which special places a window ends.
+func (w *window) endsIn() []string {
+	var out []string
+	marked := func(at int) bool {
+		return slices.ContainsFunc(w.p.runs, func(one run) bool {
+			return one.at.from <= at && at < one.at.to && len(one.node.Marks) > 0
+		})
+	}
+	from, to := placeAt(w.p.node, w.inner.from), placeAt(w.p.node, w.inner.to-1)
+	if !w.starts && marked(w.p.runs[from.Run].at.from) || !w.ends && marked(w.p.runs[to.Run].at.from) {
+		out = append(out, "in a marked run")
+	}
+	if w.p.inCell && (w.starts || w.ends) {
+		out = append(out, "at the end of a cell")
+	}
+	return out
 }
 
 // join takes a later window that begins before this one ends.

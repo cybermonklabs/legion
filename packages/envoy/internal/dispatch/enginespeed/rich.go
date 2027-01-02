@@ -57,6 +57,8 @@ func (w *writer) richParagraph(footnote bool) string {
 			out = append(out, "["+w.underscored()+"](https://example.com/"+w.underscored()+")", "_"+w.underscored(), w.underscored()+"_")
 		case 14, 15:
 			out = append(out, w.phrase())
+		case 16:
+			out = append(out, w.longRun())
 		default:
 			out = append(out, w.word())
 		}
@@ -67,4 +69,21 @@ func (w *writer) richParagraph(footnote bool) string {
 
 func (w *writer) underscored() string {
 	return w.word() + []string{"_", "__", "\\_", "_\\_", "_1_"}[w.random.IntN(5)] + w.word()
+}
+
+// longRun is many words in one mark, with a few signs and other marks among them.
+func (w *writer) longRun() string {
+	mark := []string{"**", "*", "~~", "_", "__", "["}[w.random.IntN(6)]
+	words := strings.Fields(w.words(6 + w.random.IntN(14)))
+	for range w.random.IntN(4) {
+		at := w.random.IntN(len(words))
+		words[at] = []string{
+			"`" + w.word() + "`", "**" + w.words(2) + "**", "*" + w.words(2) + "*", "~~" + w.words(2) + "~~",
+			"\\" + string("*_`[]<~#"[w.random.IntN(8)]) + w.word(), oddWords[w.random.IntN(28)], w.underscored(), "\\*" + w.word() + "\\*",
+		}[w.random.IntN(8)]
+	}
+	if mark == "[" {
+		return "[" + strings.Join(words, " ") + "](https://example.com/" + w.word() + ")"
+	}
+	return mark + strings.Join(words, " ") + mark
 }

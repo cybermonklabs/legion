@@ -39,6 +39,8 @@ func meanRange(values []float64) (mean, half float64) {
 // upload may take than with the Go copy.
 var bounds = map[string]float64{"edit": 50, "upload": 10}
 
+// noise is how many milliseconds the Go copy may differ from itself in a run that decides, where the
+// value stands near its bound.
 const noise = 10
 
 // fullStarts is how many starts decide at the bound itself. Fewer decide only at half or twice it.
@@ -95,7 +97,7 @@ func tellVerdicts(from io.Reader) {
 		switch {
 		case onlyGo[key] > 0:
 			verdict = "no"
-		case key.kind == "upload" && math.Abs(control) > noise:
+		case key.kind == "upload" && math.Abs(control) > max(noise, math.Abs(mean-bounds[key.kind])/10):
 			verdict = "decides_nothing"
 		case mean+half <= below:
 			verdict = "yes"

@@ -58,13 +58,15 @@ func TestSpeedWholeUploads(t *testing.T) {
 		markdown := markdownOf(t, treeOf(t, decodedState(t, stored)))
 		var whole, reading []float64
 		for number := range 60 {
-			phrase := places[number%len(places)].phrase
+			place := &places[number%len(places)]
+			phrase := place.phrase
 			words := strings.Fields(phrase)
 			words[len(words)-2] = fmt.Sprintf("changed%d", number)
-			if strings.Count(markdown, phrase) != 1 {
-				continue
+			if count := strings.Count(markdown, phrase); count != 1 {
+				t.Fatalf("the phrase of place %d stands %d times in the text", number, count)
 			}
-			next := strings.Replace(markdown, phrase, strings.Join(words, " "), 1)
+			place.phrase = strings.Join(words, " ")
+			next := strings.Replace(markdown, phrase, place.phrase, 1)
 			body, kind, err := apitest.MultipartUpload(map[string]string{
 				"name": measuredDocument, "precondition": apitest.UploadBaseField(t, rig.handler, document.id),
 			}, measuredDocument, "text/markdown", []byte(next))

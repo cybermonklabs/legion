@@ -206,6 +206,21 @@ describe("upload", () => {
     }
   );
 
+  test.each([
+    [
+      "log in as root@my_host.internal now",
+      "[root@my_host.internal](mailto\\:root@my_host.internal)",
+    ],
+    ["see someone@example.com or https://example.com/a_b", "<https://example.com/a_b>"],
+    ["one\\\n <kbd>two</kbd>", "one\\\n <kbd>two</kbd>"],
+  ])("writes %p so that it reads as the same again", (given, part) => {
+    const written = upload({ markdown: given, opens: false });
+    expect(written.same).toBe(true);
+    expect(written.markdown).toContain(part);
+    const again = upload({ markdown: written.markdown, opens: false });
+    expect(again).toMatchObject({ markdown: written.markdown, content: written.content });
+  });
+
   test("reads a label that no footnote has as plain text", () => {
     const unnamed = upload({ markdown: "See this[^a].", opens: false });
     expect(texts(unnamed.content)).toEqual(["See this[^a]."]);
@@ -227,6 +242,13 @@ describe("edit blocks", () => {
     const written = edit({ block, changes: [{ from: 14, to: 14, with: " two " }] });
     expect(written).toMatchObject({ same: true, markdown: "| a |\n| --- |\n| one two |" });
     expect(texts(written.content).at(-1)).toBe("one two");
+  });
+
+  test("leaves out a line break at the end of a paragraph, which its text cannot hold", () => {
+    const block = blockOf("one\\\ntwo\\\nthree");
+    const written = edit({ block, changes: [{ from: 9, to: 14, with: "" }] });
+    expect(written).toMatchObject({ same: true, markdown: "one\\\ntwo" });
+    expect(texts(written.content)).toEqual(["one", "two"]);
   });
 
   test("writes a letter beside struck text that begins or ends with a sign so that it stays struck", () => {
