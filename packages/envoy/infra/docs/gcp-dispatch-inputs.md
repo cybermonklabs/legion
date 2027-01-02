@@ -122,6 +122,11 @@ The bot of a named repository takes `<prefix>_STAGE`, `<prefix>_STAGE_WORKFLOWS`
 An empty map is the default: the component omits the variable.
 Each name must be one of `mergeWindowRepos`, named once without regard to case, and each prefix capital letters and digits in words joined by single underscores, from a letter, as the secrets broker's names are; the component refuses any other entry without echoing its prefix, and the map with `clusterOnly`.
 
+`mergeBotMainFailureDocument` is an optional UUID of the private Dispatch project or open issue document where the merge bot records failures on main, rendered as given in `DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT`.
+Empty is the default: the component omits the variable.
+Dispatch refuses to start while a repository is in land mode without it, so the component refuses a repository in land mode with the input empty.
+It also refuses a value that is not a nonzero UUID in its hyphenated form, without echoing it, the input while `mergeWindowRepos` is empty, and the input with `clusterOnly`.
+
 The [merge bot site guide](https://cybermonklabs.github.io/legion/dispatch/merge-bot/) describes exact groups, staging refs, recovery, retries and landing.
 
 `mergeBotRunnerGoogleServiceAccount` is an optional email of a project-owned Google IAM service account, `<account>@<project>.iam.gserviceaccount.com`.

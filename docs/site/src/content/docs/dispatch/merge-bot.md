@@ -43,6 +43,8 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   A repository in `stage`, `drain` or `land` mode refuses startup where the GitHub App's private
   key is missing, naming the repository and its mode: the merge window, which runs the bot, needs
   the key. In `off` or `print` mode the process starts without it, the merge window off.
+  A repository in `land` mode also refuses startup while `DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT`
+  is unset, with either tester.
 - `DISPATCH_MERGE_BOT_GROUP_SIZES` accepts `owner/name=N` for each enabled repository.
   N is a whole number from 1 through 2147483647, both included; stage, drain and land require N
   at most 43, so a stack's unit, which takes a group to N plus half of N, fits the staging
@@ -618,10 +620,12 @@ An unfinished or lost run supplies no base evidence and does not hold the next g
 Dispatch records a lost run as `none` with its diagnostic. It does not submit a replacement automatically.
 Drain build-service land stagings before upgrading from a version that did not record the confirmed squash's parent and tree.
 A red run records its failed tests with their fix owners.
-Set `DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT` before configuring a Build Service tester in land mode.
+Set `DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT` before you put a repository in land mode, with either tester: Dispatch refuses to start without it.
 Use the UUID of a private project document or a document on an open issue.
 If the bot cannot attribute a failure to a package owner, it uses the project's default assignee for a project document, or the issue's holder or assignee for an issue document.
-The document records failures only after a confirmed landing has finished or its full run on `main` reports a failure.
+The bot records a build-service landing's staging failures there when the landing's last merge, confirmed as the bot's or made outside the landing, gives `main` the tested tree.
+It also records the failures of the full run on `main` at the landing's last confirmed merge, whatever its tree.
+Keep the setting after a repository leaves land mode until those records are written: in stage and drain mode the bot still writes them, and without the document it logs a warning and leaves them unwritten.
 
 A `FAILED` target with one or more failure records leaves the verdict when the base contains every record at least as many times.
 The bot reads each failed-target file with each NUL as U+FFFD, as the build journal keeps it, so a group's failure compares equal to main's journaled failure with the same text.

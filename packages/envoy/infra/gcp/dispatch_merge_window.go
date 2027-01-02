@@ -3,6 +3,7 @@ package gcp
 import (
 	"maps"
 	"math"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -209,6 +210,28 @@ func dispatchMergeBotProfilePrefix(prefix string) bool {
 
 func dispatchMergeBotProfiles(profiles map[string]string) string {
 	return dispatchMergeBotModes(profiles)
+}
+
+var dispatchMergeBotMainFailureDocumentRule = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+const dispatchZeroUUID = "00000000-0000-0000-0000-000000000000"
+
+func refuseDispatchMergeBotMainFailureDocument(document string, modes map[string]string, repos []string) error {
+	if document == "" {
+		for _, repo := range slices.Sorted(maps.Keys(modes)) {
+			if dispatchMergeBotMode(modes[repo]) == "land" {
+				return core.InputErrorf("mergeBotMainFailureDocument", "%s is in land mode, which needs mergeBotMainFailureDocument: Dispatch refuses to start without it", repo)
+			}
+		}
+		return nil
+	}
+	if len(repos) == 0 {
+		return core.InputErrorf("mergeBotMainFailureDocument", "mergeBotMainFailureDocument needs mergeWindowRepos: set them, or unset mergeBotMainFailureDocument")
+	}
+	if !dispatchMergeBotMainFailureDocumentRule.MatchString(document) || document == dispatchZeroUUID {
+		return core.InputErrorf("mergeBotMainFailureDocument", "mergeBotMainFailureDocument must be the nonzero UUID of the main failure document in its hyphenated form, such as 0f8fad5b-d9cb-469f-a165-70867728950e")
+	}
+	return nil
 }
 
 func dispatchMergeWindowPod(image string) corev1.PodSpecArgs {
