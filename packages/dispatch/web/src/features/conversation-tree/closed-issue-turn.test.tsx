@@ -696,3 +696,50 @@ test("a browser that refuses the lock is not asked again and again, and the line
     { request } as unknown as LockManager
   );
 });
+
+test("CAND blur: a question whose field the second tab shows and loses while the first has no answer is sent once", async () => {
+  await onIssue([refusedByClosing], async ({ answerAll, grant, out }) => {
+    const [first, second] = [openTab(true), openTab(true)];
+    for (const tab of [first, second]) tab.setClosed(false);
+    await grant();
+    hearStorage();
+    expect(out).toHaveLength(1);
+    second.leave();
+    await tick(1_000);
+    console.log("CAND blur", out.map(({ key }) => key));
+    expect(out).toHaveLength(1);
+    await answerAll();
+  });
+});
+
+test("CAND late storage: the second tab's turn comes before the answer is in its storage", async () => {
+  await onIssue([refusedByClosing], async ({ answerAll, grant, out }) => {
+    const entry = keptLinesEntry(READER, KEY);
+    const tabs = [openTab(true), openTab(true)];
+    for (const tab of tabs) tab.setClosed(false);
+    await grant();
+    hearStorage();
+    const late = window.localStorage.getItem(entry);
+    await answerAll();
+    const real = window.localStorage.getItem(entry);
+    if (late !== null) window.localStorage.setItem(entry, late);
+    await tick(1_000);
+    console.log("CAND late", real, out.map(({ key }) => key));
+    expect(out).toHaveLength(1);
+  });
+});
+
+test("CAND by hand: the first tab leaves the field by hand just before the second's turn", async () => {
+  await onIssue([refusedByClosing], async ({ answerAll, grant, out }) => {
+    const [first, second] = [openTab(true), openTab(true)];
+    second.setClosed(false);
+    await tick(0);
+    first.setClosed(false);
+    first.leave();
+    await grant();
+    await tick(1_000);
+    console.log("CAND hand", out.map(({ key }) => key));
+    expect(out).toHaveLength(1);
+    await answerAll();
+  });
+});
