@@ -32,7 +32,7 @@ harness_test(
 harness_test(
     name = "check_proofs_parser_test",
     size = "small",
-    shard_count = 3,
+    shard_count = 5,
     src = "//bazel/sh:python-unittest.sh",
     args = [
         "scripts/check-proofs",
