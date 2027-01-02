@@ -2948,7 +2948,7 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
 	forward.Reply = conn.NewInbox()
-	replies, subscribed, err := subscribedWithin(requestCtx, func() (*nats.Subscription, error) { return conn.SubscribeSync(forward.Reply) })
+	replies, subscribed, err := subscribedWithin(requestCtx, func() (*Answers, error) { return SubscribeAnswers(conn, forward.Reply) })
 	if !subscribed {
 		return nil, c.endedBeforeSend(ctx, conn, subject)
 	}
@@ -2957,17 +2957,18 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 	}
 	err = c.publishConfirmedOn(ctx, requestCtx, watch, forward)
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
-		if queued, _, pendingErr := replies.Pending(); errors.Is(err, ErrRequestLostWithConnection) && pendingErr == nil && queued > 0 {
+		// Nobody has read yet, so each message that was delivered waits.
+		if queued, queuedErr := replies.Delivered(); errors.Is(err, ErrRequestLostWithConnection) && queuedErr == nil && queued > 0 {
 			return &PendingForward{replies: replies, watch: watch, unconfirmed: err}, nil
 		}
-		endReplies(replies, false)
+		endReplies(replies.Subscription, false)
 		return nil, err
 	}
 	return &PendingForward{replies: replies, watch: watch, unconfirmed: err}, nil
 }
 
 type PendingForward struct {
-	replies     *nats.Subscription
+	replies     *Answers
 	watch       connWatch
 	ctx         context.Context
 	deadline    time.Time
@@ -2976,7 +2977,7 @@ type PendingForward struct {
 
 func (f *PendingForward) Wait() (StoredAck, error) {
 	replied := false
-	defer func() { endReplies(f.replies, replied && lifeCurrent(f.watch.life)) }()
+	defer func() { endReplies(f.replies.Subscription, replied && lifeCurrent(f.watch.life)) }()
 	deadlineCtx := f.ctx
 	if deadlineCtx == nil {
 		var cancel context.CancelFunc
