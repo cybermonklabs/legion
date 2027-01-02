@@ -50,7 +50,8 @@ func (document contentWriteDocument) requestProperties(t *testing.T, schema json
 // Every route the table declares WritesContent takes delete_count, the count of deletes its
 // caller made the content at, in each body it takes, as the committed documents a generated
 // client is written from describe it: the component schema of a JSON body and the form of a
-// multipart one. No other route's body names it, so a route that stores no caller's content in a
+// multipart one. A rebuild states no least count: Huma holds a body to its schema, and a rebuild at a
+// count below 0 is answered as one at any count below the document's. No other route's body names it, so a route that stores no caller's content in a
 // document, an agent's upload among them, offers no count it would never read. A content write
 // added later without the field fails here, and one added without the declaration fails
 // TestOnlyDeclaredRoutesWriteContent.
@@ -102,8 +103,9 @@ func TestEveryContentWriteRouteTakesTheDeleteCount(t *testing.T) {
 			if err := json.Unmarshal(field, &schema); err != nil {
 				t.Fatalf("read %s's %s delete_count %s: %v", name, media, field, err)
 			}
-			if !strings.Contains(string(field), `"integer"`) || schema.Minimum == nil || *schema.Minimum != 0 {
-				t.Errorf("%s's %s delete_count is %s, want an integer of 0 or more", name, media, field)
+			rebuilds := slices.Contains([]string{"/api/v1/artifacts/{id}/rebuild", "/api/v2/artifacts/{id}/rebuilds"}, route.Pattern)
+			if !strings.Contains(string(field), `"integer"`) || rebuilds != (schema.Minimum == nil) || !rebuilds && *schema.Minimum != 0 {
+				t.Errorf("%s's %s delete_count is %s, want an integer of 0 or more, and for a rebuild an integer", name, media, field)
 			}
 		}
 	}

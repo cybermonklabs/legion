@@ -46,6 +46,22 @@ func TestADocumentOutsideTheCallersProjectsAnswersAsNone(t *testing.T) {
 		{http.StatusNotFound, http.MethodDelete, "?number=1", nil},
 		{http.StatusBadRequest, http.MethodDelete, "?session=%FF", nil},
 		{http.StatusBadRequest, http.MethodDelete, "?session=%00", nil},
+		{http.StatusNotFound, http.MethodGet, "/changes?version_from=1&version_to=2", nil},
+		{http.StatusNotFound, http.MethodGet, "/changes?version_from=x&version_to=2", nil},
+		{http.StatusNotFound, http.MethodGet, "/changes?version_from=1", nil},
+		{http.StatusNotFound, http.MethodGet, "/changes?number=1", nil},
+		{http.StatusBadRequest, http.MethodGet, "/changes?session=%FF", nil},
+		{http.StatusBadRequest, http.MethodGet, "/changes?version_from=%00&version_to=2", nil},
+		{http.StatusNotFound, http.MethodGet, "/blocks/nothing", nil},
+		{http.StatusNotFound, http.MethodGet, "/blocks/cd34ab12", nil},
+		{http.StatusNotFound, http.MethodGet, "/blocks/nothing?number=1", nil},
+		{http.StatusNotFound, http.MethodGet, "/blocks/nothing?%zz", nil},
+		{http.StatusBadRequest, http.MethodGet, "/blocks/nothing?session=%FF", nil},
+		{http.StatusBadRequest, http.MethodGet, "/blocks/nothing?session=%00", nil},
+		{http.StatusNotFound, http.MethodPost, "/rebuilds", map[string]any{}},
+		{http.StatusNotFound, http.MethodPost, "/rebuilds", map[string]any{"markdown": "Rebuilt.\n"}},
+		{http.StatusNotFound, http.MethodPost, "/rebuilds", map[string]any{"markdown": 1}},
+		{http.StatusNotFound, http.MethodPost, "/rebuilds?number=1", map[string]any{}},
 	} {
 		send := func(id, login string) *httptest.ResponseRecorder {
 			return f.Send(t, request.method, "/api/v2/artifacts/"+id+request.rest, request.body, login)
@@ -60,7 +76,7 @@ func TestADocumentOutsideTheCallersProjectsAnswersAsNone(t *testing.T) {
 						held.Code, held.Header(), held.Body.String(), request.status, missing.Code, missing.Header(), missing.Body.String())
 				}
 			}
-			if owned := send(hidden, apitest.AccessOwner); owned.Code == http.StatusNotFound {
+			if owned := send(hidden, apitest.AccessOwner); strings.Contains(owned.Body.String(), "ARTIFACT_NOT_FOUND") {
 				t.Errorf("%s %s%s with the body %v as the project's owner: %d %s, want an answer of the document", request.method, hidden, request.rest, request.body,
 					owned.Code, owned.Body.String())
 			}

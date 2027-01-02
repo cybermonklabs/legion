@@ -818,7 +818,7 @@ func TestAWriteDetachedPastTheAnswerCommits(t *testing.T) {
 
 func TestRealWritesAreMarkedCommittedAndNeverRunTwice(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
+	handler, database, broken := testserver.NewBrokenTestServer(t)
 	issue := testserver.CreateTestIssue(t, handler, "KEYS", "Keyed writes")
 	count := func(query string, args ...any) int {
 		t.Helper()
@@ -832,6 +832,8 @@ func TestRealWritesAreMarkedCommittedAndNeverRunTwice(t *testing.T) {
 		t.Helper()
 		return "/api/v2/artifacts/" + apitest.EmptyDocument(t, handler, issue, name).ID
 	}
+	unloadable := apitest.EmptyDocument(t, handler, issue, "Broken").ID
+	broken.FailNextLoad(unloadable)
 	for name, write := range map[string]struct {
 		method, target string
 		body           any
@@ -841,6 +843,7 @@ func TestRealWritesAreMarkedCommittedAndNeverRunTwice(t *testing.T) {
 		"an issue":                  {http.MethodPost, "/api/v1/issues", map[string]any{"project": "KEYS", "title": "Made once"}, http.StatusCreated, `select count(*) from issues where title = 'Made once'`},
 		"the rename of a document":  {http.MethodPatch, document("Notes"), map[string]any{"name": "Named once"}, http.StatusOK, `select count(*) from events where type = 'artifact.renamed'`},
 		"the removal of a document": {http.MethodDelete, document("Gone"), nil, http.StatusNoContent, `select count(*) from events where type = 'artifact.removed'`},
+		"the rebuild of a document": {http.MethodPost, "/api/v2/artifacts/" + unloadable + "/rebuilds", map[string]any{"markdown": "Rebuilt once\n"}, http.StatusOK, `select count(*) from artifact_versions where markdown = E'Rebuilt once\n'`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			key := "lost-" + strings.ReplaceAll(name, " ", "-")

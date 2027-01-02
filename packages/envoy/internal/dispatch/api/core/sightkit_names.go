@@ -464,6 +464,10 @@ func ProjectOfCaller(r *http.Request, actor model.Actor) sightkit.ProjectTie {
 	return sightkit.ProjectOfCaller(r, actor)
 }
 
+func ProjectOfHeaders(headers http.Header, actor model.Actor) sightkit.ProjectTie {
+	return sightkit.ProjectOfHeaders(headers, actor)
+}
+
 func ProjectPathOf(stated routing.ProjectPath, pattern string) routing.ProjectPath {
 	return sightkit.ProjectPathOf(stated, pattern)
 }
