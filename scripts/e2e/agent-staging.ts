@@ -16,7 +16,7 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts off ISSUE
   agent-staging.ts met ISSUE
   agent-staging.ts do ISSUE kill agent|envoy-agent|launcher [ROLE]
-  agent-staging.ts do ISSUE end-pod|lose-pod
+  agent-staging.ts do ISSUE end-pod|lose-pod|lose-saved
   agent-staging.ts do ISSUE say TEXT [ROLE]
   agent-staging.ts do ISSUE daemon stop|start|restart|pause|resume
   agent-staging.ts do ISSUE restart CLAIM N
@@ -38,6 +38,7 @@ const stateDir = "/legion/scratch/state";
 const configDir = "/etc/legion-config";
 const configKey = "legion.yaml";
 const turnWait = 60_000;
+const findSaved = "find . -path '*/saved/*.json' -type f";
 
 const doors = ["dispatch", "envoy", "model", "daemon"] as const;
 type Door = (typeof doors)[number];
@@ -648,6 +649,21 @@ function savedIn(files: [string, string][]) {
   };
 }
 
+function unansweredIn(files: [string, string][]): string[] {
+  const paths = new Set(files.map(([path]) => path));
+  return files
+    .filter(([path, text]) => !path.endsWith(".answer.json") && JSON.parse(text).kind === "report")
+    .map(([path]) => path)
+    .filter((path) => !paths.has(path.replace(/\.json$/, ".answer.json")));
+}
+async function loseSaved(issue: string): Promise<string[]> {
+  const pod = await needPod(issue);
+  const lost = unansweredIn(await filesOf(pod, findSaved));
+  if (lost.length === 0) throw new Error("no saved report waits for an answer");
+  await inPod(pod, "sh", "-c", `cd ${stateDir} && rm -- "$@"`, "sh", ...lost);
+  return lost;
+}
+
 type Process = {
   pid: number;
   parent: number;
@@ -999,7 +1015,7 @@ async function reportsOf(issue: string): Promise<SavedReport[] | null> {
   const pod = await podOf(issue);
   if (!pod) return null;
   const [files, older] = await Promise.all([
-    filesOf(pod, "find . -path '*/saved/*.json' -type f"),
+    filesOf(pod, findSaved),
     inPod(pod, "bun", "-e", `(${readOlderReports})(${JSON.stringify(stateDir)})`),
   ]);
   const { reports } = savedIn(files);
@@ -1474,7 +1490,7 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
       if (!pod) return { pod: null, reports: [], waits: [] };
       return {
         pod: pod.uid,
-        ...savedIn(await filesOf(pod, "find . -path '*/saved/*.json' -type f")),
+        ...savedIn(await filesOf(pod, findSaved)),
       };
     }
     case "published":
@@ -1629,6 +1645,7 @@ async function call(argv: string[]): Promise<unknown> {
         return;
       }
       if (what === "daemon") return turnDaemon(who);
+      if (what === "lose-saved") return loseSaved(issue);
       if (what === "restart") {
         if (!/^[1-9]\d*$/.test(role)) throw new Error("restart wants the number of a start");
         return restart(issue, who, Number(role));
@@ -2081,6 +2098,18 @@ async function selfTest() {
         },
       ],
     }
+  );
+
+  same(
+    "what has no answer",
+    unansweredIn([
+      ["./task-1f/agent/saved/k.json", saved("report", "k", 1, "01.5", facts)],
+      ["./task-1f/agent/saved/k.answer.json", '{"status":201,"body":"{}"}'],
+      ["./task-1f/agent/saved/l.json", saved("report", "l", 2, "01.4", facts)],
+      ["./task-1f/agent/saved/w.json", saved("wait", "w", 2, "01.6", { until: "x" })],
+      ["./task-1f/agent/saved/task.json", '{"state":"started"}'],
+    ]),
+    ["./task-1f/agent/saved/l.json"]
   );
 
   const row = (type: string, uuid: string, content: unknown, more = {}) =>

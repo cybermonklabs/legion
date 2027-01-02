@@ -2291,6 +2291,9 @@ func TestTaskLaunchRejectsStaleOrAbsentAssignedPull(t *testing.T) {
 				})); err != nil {
 					t.Fatal(err)
 				}
+				if kind == "assigned" {
+					apitest.HoldFixtureSignedLaunchObservation(t, rig.Database, repo, pull)
+				}
 			}
 			task := map[string]any{"id": "review", "role": "reviewer"}
 			if kind == "assigned" {
@@ -2315,7 +2318,12 @@ func TestTaskLaunchRejectsStaleOrAbsentAssignedPull(t *testing.T) {
 				PullRequest: pull, Revision: apitest.TaskWorkflowHead, ReadinessRevision: rig.LaunchRevision(t, attempt)}
 			apitest.WriteHead(t, rig.Database, repo, pull+1, apitest.TaskWorkflowHead, "open", rig.Issue.Key)
 			apitest.WriteHead(t, rig.Database, "acme/unrelated", pull, apitest.TaskWorkflowHead, "open", rig.Issue.Key)
-			apitest.WantStatus(t, "refuse checkout without the exact assigned pull row", rig.Call(t, http.MethodPut, path, rig.Daemon, body), http.StatusConflict)
+			absent := rig.Call(t, http.MethodPut, path, rig.Daemon, body)
+			if kind == "assigned" {
+				apitest.RequireRefused(t, absent, http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+			} else {
+				apitest.RequireRefused(t, absent, http.StatusConflict, "RUN_REPORT_CONFLICT")
+			}
 			writeAssignedHead(apitest.TaskWorkflowHead)
 			body.ReadinessRevision = rig.LaunchRevision(t, attempt)
 			confirmation := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm the exact current pull", rig.Call(t, http.MethodPut, path, rig.Daemon, body), http.StatusOK))

@@ -80,6 +80,10 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 	}
 	placement, err := taskLaunchPlacement(ctx, write.tx, workflow, a, input, turn, opening, write.defaultHead,
 		func(pull report.ResultPullRequest) (workflowstore.TaskPullHead, error) {
+			if prior := write.review.assignedPlacement; prior != nil &&
+				(pull.Number != prior.PullRequest || !pull.MatchesIdentity(prior.RepositoryID, prior.PullID)) {
+				return workflowstore.TaskPullHead{}, conflictingReportPull(&pull, "the assigned pull identity changed during launch preparation")
+			}
 			return readLockedTaskPullHeadForPull(ctx, write.tx, pull)
 		})
 	if err != nil {

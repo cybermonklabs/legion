@@ -170,7 +170,20 @@ func assignedTaskPullIdentity(ctx context.Context, tx pgx.Tx, issue, project str
 			return identity, err
 		}
 	}
-	return workflowstore.ReportPullIdentity{}, conflictingReportPull(&pull, "Dispatch has not recorded the assigned pull in the project's repository")
+	return workflowstore.ReportPullIdentity{}, unconfirmedLaunchPull(pull, "Dispatch has not recorded the assigned pull in the project's repository")
+}
+
+func unconfirmedAssignedTaskPull(ctx context.Context, tx pgx.Tx, issue string, pull report.ResultPullRequest, current workflowstore.TaskPullHead) error {
+	if current.Repository == "" && pull.RepositoryID > 0 && pull.PullID > 0 {
+		observed, _, err := workflowstore.ReadReportPullIdentityInRepository(ctx, tx, issue, pull.Repository, pull.Number, pull.RepositoryID, true)
+		if errors.Is(err, workflowstore.ErrReportPullObservationsDisagree) || err == nil && observed.Known() && observed.PullID != pull.PullID {
+			return conflictingReportPull(&pull, "Dispatch's observation has a different pull ID from the one this launch must match")
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return unconfirmedLaunchPull(pull, "Dispatch has not recorded a signed event for the assigned pull's current head and base")
 }
 
 func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt,
@@ -285,7 +298,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 				return nil, err
 			}
 			if requiresSignedAssignment && !current.SignedLaunchObservation {
-				return nil, conflictingReportPull(assigned, "Dispatch has not recorded a signed event for the assigned pull's current head and base")
+				return nil, unconfirmedAssignedTaskPull(ctx, tx, workflow.Issue, *assigned, current)
 			}
 			if !production {
 				currentRepository = current.Repository

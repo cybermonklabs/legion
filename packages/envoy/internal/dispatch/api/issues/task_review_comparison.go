@@ -138,6 +138,9 @@ func (s *Server) prepareRunLaunch(write *runReportWrite) error {
 	write.review, err = core.FirstAnswer(ctx, asked, func() (reviewLaunchProof, error) {
 		return s.proveReviewLaunch(ctx, asked, write.review.comparisonSupported), nil
 	})
+	if assigned {
+		write.review.assignedPlacement = reviewPlacement
+	}
 	write.readGitHub = write.readGitHub || write.review.readGitHub
 	return err
 }
@@ -151,6 +154,7 @@ type reviewLaunchQuestion struct {
 
 type reviewLaunchProof struct {
 	pull                *report.Placement
+	assignedPlacement   *report.Placement
 	comparison          *report.ReviewComparison
 	comparisonPullID    int64
 	comparisonSupported bool

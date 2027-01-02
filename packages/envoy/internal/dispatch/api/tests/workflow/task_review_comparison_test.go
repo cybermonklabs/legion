@@ -201,7 +201,7 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 			path := "/runs/" + attempt + "/launches/1" + apitest.DurableReportBind
 			input := report.Binding{TeamRun: team, BindingID: uuid.NewString(), ReadinessRevision: readiness,
 				Repository: repo, Revision: head, PullRequest: number}
-			apitest.WantStatus(t, "refuse the cached launch head before signed intake", f.Call(t, http.MethodPut, path, f.Daemon, input), http.StatusConflict)
+			apitest.RequireRefused(t, f.Call(t, http.MethodPut, path, f.Daemon, input), http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
 			if githubReads.Load() != 0 || comparisons.Load() != 0 {
 				t.Fatal("a launch without signed proof queried the provider or the comparison worker")
 			}
@@ -404,6 +404,7 @@ func checkReviewerLaunchPullFromProducer(t *testing.T, scenario string) {
 	apitest.SeedExec(t, f.Database, "confirm the issue owns the reported pull", `
 		update pull_request_heads set attribution_complete = true
 		where repo = $1 and number = $2 and issue_key = $3`, apitest.SettlementRepo, apitest.SettlementPull, f.Issue.Key)
+	apitest.HoldFixtureSignedLaunchObservation(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
 	const otherPull = apitest.SettlementPull + 1
 	review := map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}}
 	tasks := []map[string]any{{"id": "work", "role": "implementer", "merges": true, "pull_request": apitest.SettlementPull}, review}
