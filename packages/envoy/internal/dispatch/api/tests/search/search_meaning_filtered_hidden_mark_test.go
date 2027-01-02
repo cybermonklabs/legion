@@ -97,7 +97,9 @@ func (w *filteredWorld) takeAdded(t *testing.T) {
 
 func (w *filteredWorld) marksOf(t *testing.T, of filteredSearchOf, login string) string {
 	t.Helper()
+	done := scratchTime("marks: resolve")
 	reader, err := access.Resolve(t.Context(), w.database.Pool, model.BrowserActor(login))
+	done()
 	if err != nil {
 		t.Fatalf("resolve what %s may read: %v", login, err)
 	}
@@ -112,6 +114,8 @@ func (w *filteredWorld) marksOf(t *testing.T, of filteredSearchOf, login string)
 			steps = append(steps, step.Name+" "+step.Path+" "+step.Outcome)
 		}
 	}
+	done = scratchTime("marks: scrape after")
+	defer done()
 	for series, count := range searchDegradedCounts(t, w.registry) {
 		if rise := count - got.before[series]; rise != 0 {
 			counted = append(counted, fmt.Sprintf("%s +%d", series, rise))
@@ -148,7 +152,9 @@ func (w *filteredWorld) marksOfEach(t *testing.T, login string) []filteredMarks 
 				name   string
 				filter filteredFilter
 			}{{"in every project", filter}, {"in two projects named", named}} {
+				done := scratchTime("marks: forget")
 				w.forgetSearches(t)
+				done()
 				form := fmt.Sprintf("a %s search with %s %s", kind, filter.name, scope.name)
 				of := filteredSearchOf{kind: kind, filter: scope.filter, stored: true}
 				first := true
@@ -168,8 +174,12 @@ func (w *filteredWorld) marksOfEach(t *testing.T, login string) []filteredMarks 
 				if completes == 0 || completes == filteredRowsBound {
 					t.Fatalf("%s completes its count at R %d, want an R from 2 to %d", form, 1+completes, filteredRowsBound)
 				}
+				scratchLog("%s %s: R %d", t.Name(), form, 1+completes)
 				for _, of.rows = range []int64{int64(completes), 1 + int64(completes)} {
 					mark()
+				}
+				for _, marked := range each[len(each)-4:] {
+					scratchLog("%s %s T %d R %d: %s", t.Name(), form, marked.of.exact, marked.of.rows, marked.marks)
 				}
 			}
 		}

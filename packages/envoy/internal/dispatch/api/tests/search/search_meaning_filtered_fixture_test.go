@@ -247,7 +247,9 @@ func writeFilteredBase(t testing.TB, handler http.Handler, database *store.Store
 	}
 	phase("comments and uploads")
 	testserver.AwaitBackgroundWrites(t, served)
+	phase("first settle: background writes")
 	testserver.WindowOwedOwners(t, deps)
+	phase("first settle: windows")
 	apitest.ProcessAllPending(t, database, filteredEmbedder{})
 	phase("first settle")
 	for _, comment := range deletedComments {
@@ -498,12 +500,19 @@ type filteredWorld struct {
 
 func newFilteredWorld(t *testing.T) *filteredWorld {
 	t.Helper()
+	done := scratchTime("world: clone")
 	database := storetest.OpenFilled(t, filteredBaseFilled(t))
+	done()
+	done = scratchTime("world: resident")
 	markMeaningVectorGraphsResident(t, database)
+	done()
 	w := &filteredWorld{database: database, registry: metrics.New(), clock: clocktest.New(time.Now()), depth: filteredDepth}
 	options := filteredServerOptions(t, database)
 	options.Metrics, options.Clock = w.registry, w.clock
+	done = scratchTime("world: server")
 	w.handler, _, w.deps, w.served = testserver.NewRegisteredTestServer(t, options)
+	done()
+	defer scratchTime("world: rows")()
 	const bound = apitest.PastTheRun
 	(*api.ServerSearchBoundForTest(w.served)) = bound
 	w.served.Hooks.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
@@ -722,7 +731,9 @@ func (w *filteredWorld) search(t *testing.T, of filteredSearchOf) filteredResult
 
 func (w *filteredWorld) searchHeld(t *testing.T, of filteredSearchOf, hold func(answered <-chan filteredRan) (drive, finish func())) filteredResult {
 	t.Helper()
+	done := scratchTime("search: prepare")
 	running := w.prepare(t, of)
+	done()
 	var drive, finish func()
 	if hold != nil {
 		drive, finish = hold(running.answered)
@@ -731,7 +742,9 @@ func (w *filteredWorld) searchHeld(t *testing.T, of filteredSearchOf, hold func(
 	if drive != nil {
 		drive()
 	}
+	done = scratchTime("search: run")
 	ran := testwait.Receive(t, "the filtered search's answer", running.answered)
+	done()
 	if finish != nil {
 		finish()
 	}
@@ -773,7 +786,9 @@ func (w *filteredWorld) launch(ctx context.Context, running *filteredRunning) {
 func (w *filteredWorld) result(t *testing.T, running *filteredRunning, ran filteredRan) filteredResult {
 	t.Helper()
 	got := filteredResult{filteredRan: ran, what: running.what, before: running.before}
+	done := scratchTime("search: detached")
 	api.ServerDetachedForTest(w.served).Wait()
+	done()
 	w.mu.Lock()
 	for _, event := range w.events {
 		if core.MeaningFilteredEventPathForTest(&event) == searchkit.MeaningFilteredPassForTest && !core.MeaningFilteredEventStartedForTest(&event) {
@@ -785,7 +800,9 @@ func (w *filteredWorld) result(t *testing.T, running *filteredRunning, ran filte
 		got.named = append(got.named, w.label(result))
 	}
 	if got.err == nil {
+		done := scratchTime("search: record")
 		got.stored = oneSearchRecord(t, w.database, "words = $1", (*searchkit.SearchParametersTextForTest(&running.parameters)))
+		done()
 		if !running.stored {
 			got.record = searchRecordThroughAPI(t, w.handler, got.stored.ID)
 		}

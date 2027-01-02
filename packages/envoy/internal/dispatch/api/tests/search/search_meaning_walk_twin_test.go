@@ -166,13 +166,20 @@ func writeWalkTwinBase(t testing.TB, handler http.Handler, database *store.Store
 func buildWalkTwinGraphs(t testing.TB, database *store.Store, projects ...string) {
 	t.Helper()
 	ctx := context.Background()
+	done := scratchTime("graphs: partitions")
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatalf("make the projects' meaning_vectors partitions: %v", err)
 	}
+	done()
+	done = scratchTime("graphs: fill done")
 	apitest.MarkMeaningVectorsFillDone(t, database)
+	done()
+	done = scratchTime("graphs: build")
 	if _, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
 		t.Fatalf("build the partitions' graphs: %v", err)
 	}
+	done()
+	defer scratchTime("graphs: check, analyze, resident")()
 	for _, project := range projects {
 		for _, kind := range store.MeaningGraphKinds {
 			var valid bool
