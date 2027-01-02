@@ -411,10 +411,10 @@ func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, ow
 	var live bool
 	enr := &r.enr
 	err := m.Store.Pool.QueryRow(ctx, `select g.enrollment_id, g.expires_at, `+grantAndEnrollmentLive("g", "e")+`,
-		g.request_id, r.reason, r.rules_version, coalesce(r.decided_by, ''), r.lifetime_seconds, coalesce(r.policy_revision, 0), e.kind, e.operator, e.subject, e.issuer, c.service, c.host, e.projects, coalesce(e.session_id,''), c.subject
+		g.request_id, r.reason, r.rules_version, coalesce(r.decided_by, ''), r.lifetime_seconds, coalesce(r.policy_revision, 0), e.kind, e.operator, e.subject, e.issuer, c.service, c.host, e.projects, e.role_projects, coalesce(e.session_id,''), c.subject
 		from grants g join enrollments e on e.id=g.enrollment_id join requests r on r.id=g.request_id
 		left join launcher_credentials c on c.id = e.launcher_credential_id where g.id=$1`, grantID).
-		Scan(&r.enrollmentID, &r.expires, &live, &r.requestID, &r.reason, &r.policyVersion, &r.decidedBy, &r.lifetime, &r.decidedRevision, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.Host, &enr.Projects, &enr.SessionID, &enr.LauncherSubject)
+		Scan(&r.enrollmentID, &r.expires, &live, &r.requestID, &r.reason, &r.policyVersion, &r.decidedBy, &r.lifetime, &r.decidedRevision, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.Host, &enr.Projects, &enr.RoleProjects, &enr.SessionID, &enr.LauncherSubject)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return releaseReads{}, ErrGrantNotLive
 	}
@@ -2770,19 +2770,19 @@ const pendingOfApprover = `	where (cr.approver = $1 or cr.approver = $2 or cr.ap
 
 // credentialColumnsOf is the one SQL text of the columns of the enrollment aliased alias that
 // namedProjects and unmappedPersonPod read, in the order a scan into enrollmentRow's Kind,
-// Operator, Subject, Issuer, Projects and Service takes them (credentialDest): the service is its
+// Operator, Subject, Issuer, Projects, RoleProjects and Service takes them (credentialDest): the service is its
 // login's (credentialServiceOf). Over a left join, a record no enrollment asked or held answers an
 // empty kind, which names no project. pendingListFrom, rowFactsColumns, grantsForApproverQuery and
 // hideFromSession select it.
 func credentialColumnsOf(alias string) string {
 	return `coalesce(` + alias + `.kind, ''), ` + alias + `.operator, ` + alias + `.subject, ` + alias + `.issuer, coalesce(` + alias + `.projects, '{}'), ` +
-		credentialServiceOf(alias)
+		alias + `.role_projects, ` + credentialServiceOf(alias)
 }
 
 // credentialDest is where a scan of credentialColumnsOf puts each of its columns: e's Kind,
-// Operator, Subject, Issuer, Projects and Service, in that order.
+// Operator, Subject, Issuer, Projects, RoleProjects and Service, in that order.
 func (e *enrollmentRow) credentialDest() []any {
-	return []any{&e.Kind, &e.Operator, &e.Subject, &e.Issuer, &e.Projects, &e.Service}
+	return []any{&e.Kind, &e.Operator, &e.Subject, &e.Issuer, &e.Projects, &e.RoleProjects, &e.Service}
 }
 
 // pendingForApproverQuery is PendingForApprover's statement for a caller that asks for no state
@@ -3609,7 +3609,7 @@ type ApproverGrant struct {
 // (operatorOf), so GrantsForApprover drops each row this selects by that record alone.
 var grantsForApproverQuery = `select g.id, r.record_id, e.kind, e.runtime_id, coalesce(e.operator,''), e.slot, coalesce(g.approver,''), coalesce(r.decided_by,''), g.expires_at, g.created_at,
 		coalesce((select array_agg(rs.name order by rs.name) from request_secrets rs where rs.request_id=r.id and rs.decision<>'deny'), '{}'),
-		coalesce(e.projects, '{}'), e.subject, e.issuer, ` + credentialServiceOf("e") + `, r.reason, ` + credentialColumnsOf("enr") + `
+		coalesce(e.projects, '{}'), e.role_projects, e.subject, e.issuer, ` + credentialServiceOf("e") + `, r.reason, ` + credentialColumnsOf("enr") + `
 		from grants g
 		join requests r on r.id=g.request_id
 		join enrollments e on e.id=g.enrollment_id
@@ -3674,7 +3674,7 @@ func (m *Machine) GrantsForApprover(ctx context.Context, approver string) ([]App
 		var s seen
 		var current, asked enrollmentRow
 		if err := rows.Scan(slices.Concat([]any{&g.GrantID, &g.RecordID, &g.Enrollment.Kind, &g.Enrollment.RuntimeID, &g.Enrollment.Operator, &g.Enrollment.Slot, &g.Approver, &g.DecidedBy, &g.ExpiresAt, &g.CreatedAt, &g.Names,
-			&current.Projects, &current.Subject, &current.Issuer, &current.Service, &s.reason}, asked.credentialDest())...); err != nil {
+			&current.Projects, &current.RoleProjects, &current.Subject, &current.Issuer, &current.Service, &s.reason}, asked.credentialDest())...); err != nil {
 			return nil, err
 		}
 		current.Kind = g.Enrollment.Kind

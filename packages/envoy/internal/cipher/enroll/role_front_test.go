@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -201,5 +202,33 @@ func TestWithTheServicesFamilyLeftOutAPodsEnrollmentReadsNoServiceRole(t *testin
 	}
 	if err := r.enrollUnder(t, frontContext(t, "service-legion-daemon"), launcher, workerPodAccount); !errors.Is(err, identity.ErrRoleRefused) {
 		t.Errorf("Create(no role of the mapped project) = %v, want %v: the exchange family still decides", err, identity.ErrRoleRefused)
+	}
+}
+
+// TestUnderTheExchangeFamilyAPodsEnrollmentRecordsTheProjectsItsRolesCovered: a pod whose roles
+// cover its entry's project ACME records ACME in enrollments.role_projects and nothing in
+// enrollments.projects, which only a person's enrollment fills. A role beyond the entry (jobs-other)
+// is not recorded. With the family left out, the same enrollment records null.
+func TestUnderTheExchangeFamilyAPodsEnrollmentRecordsTheProjectsItsRolesCovered(t *testing.T) {
+	t.Parallel()
+	r, _ := newRolesEnrollRig(t)
+	launcher := r.login(t, launcherAccount, "pod-uid-launcher")
+	recorded := func(t *testing.T, ctx context.Context) (roleProjects, projects []string) {
+		t.Helper()
+		e, err := r.svc.Create(ctx, launcher, r.podEnrollment(t, launcher, workerPodAccount, "pod-uid-"+uuid.NewString()))
+		if err != nil {
+			t.Fatalf("Create = %v, want an enrollment", err)
+		}
+		if err := r.svc.Store.Pool.QueryRow(t.Context(), `select role_projects, projects from enrollments where id=$1`, e.ID.String()).Scan(&roleProjects, &projects); err != nil {
+			t.Fatalf("read the enrollment's projects: %v", err)
+		}
+		return roleProjects, projects
+	}
+	if roleProjects, projects := recorded(t, frontContext(t, "service-legion-daemon", "exchange-acme", "jobs-other")); !slices.Equal(roleProjects, []string{"ACME"}) || len(projects) != 0 {
+		t.Errorf("under the exchange family: role_projects %q, projects %q; want [ACME] and none", roleProjects, projects)
+	}
+	r.svc.ExchangeFromRoles = false
+	if roleProjects, projects := recorded(t, frontContext(t, "service-legion-daemon", "exchange-acme")); roleProjects != nil || len(projects) != 0 {
+		t.Errorf("with the exchange family left out: role_projects %q, projects %q; want null and none", roleProjects, projects)
 	}
 }
