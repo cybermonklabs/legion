@@ -273,29 +273,42 @@ const askedOf = (url: URL): Record<string, string> => ({
 const OWNED_LISTS: readonly [
   string,
   string,
+  string,
   (client: DispatchClient, read?: AsOfRead) => Promise<readonly { readonly id: string }[]>,
 ][] = [
   [
     "an issue",
     "/api/v2/issues/CORE-1/asks",
+    "/api/v1/issues/CORE-1/asks",
     (client, read) => client.listIssueAsks("CORE-1", "open", read),
   ],
   [
     "a document",
     "/api/v2/artifacts/doc-1/asks",
+    "/api/v1/artifacts/doc-1/asks",
     (client, read) => client.getArtifactAsks("doc-1", "open", read),
   ],
 ];
 
 test.each(OWNED_LISTS)(
-  "the asks of %s are read whole, each page at the same address and the same past time",
-  async (_of, path, list) => {
-    for (const read of [{}, { asOf: AS_OF }]) {
+  "the asks of %s are read whole, page by page at the present, and in one answer of the old address at a past time",
+  async (_of, path, pastPath, list) => {
+    const page = { path, state: "open", limit: "200" };
+    for (const [read, asked] of [
+      [
+        {},
+        [
+          { ...page, offset: "0" },
+          { ...page, offset: "199" },
+        ],
+      ],
+      [{ asOf: AS_OF }, [{ path: pastPath, state: "open", as_of: AS_OF }]],
+    ] as const) {
       const { calls, fetchImpl } = fakeDispatchFetch({
         handler: ({ url }) => {
-          const page = ownedAsksResponse(rows(1, 236), url);
-          page.headers.set(DISPATCH_AS_OF_HEADER, AS_OF);
-          return page;
+          const answer = ownedAsksResponse(rows(1, 236), url);
+          answer.headers.set(DISPATCH_AS_OF_HEADER, AS_OF);
+          return answer;
         },
       });
       const credential = bearerCredential(fixtureSecret("dsp"));
@@ -303,12 +316,7 @@ test.each(OWNED_LISTS)(
       const asks = await list(new DispatchClient(SERVER, credential, fetchImpl), read);
 
       expect(idsOf(asks)).toEqual(idsOf(rows(1, 236)));
-      const page = { path, state: "open", limit: "200" };
-      const asked = "asOf" in read ? { ...page, as_of: AS_OF } : page;
-      expect(calls.map(({ url }) => askedOf(url))).toEqual([
-        { ...asked, offset: "0" },
-        { ...asked, offset: "199" },
-      ]);
+      expect(calls.map(({ url }) => askedOf(url))).toEqual([...asked]);
     }
   }
 );
@@ -352,24 +360,27 @@ for (const [time, args, cut] of [
   ["a token that carries a time", {}, AS_OF],
 ] as const) {
   test.each([
-    ["its id", MADE_LATER],
-    ["a prefix of its id", MADE_LATER.slice(0, 8)],
-    ["the id of its block", "which-store"],
+    ["its id", MADE_LATER, "this Dispatch holds no issue CORE-9"],
+    ["a prefix of its id", MADE_LATER.slice(0, 8), "matches none of the asks on CORE-9"],
+    ["the id of its block", "which-store", "the id of an :::ask block on CORE-9"],
   ])(
-    `an ask read by %s with ${time}, of an issue that was made later, says that there is no such issue`,
-    async (_by, id) => {
+    `an ask read by %s with ${time}, of an issue that was made later, is refused by the empty list of the old address`,
+    async (_by, id, sentence) => {
       const { calls, refusal } = await refusedRun(
         "dispatch_read",
         { ref: `dispatch://CORE-9/ask/${id}`, ...args },
         (route) => {
           if (route === "GET /api/v1/whoami") return Response.json({ ...WHOAMI_NO_CUT, cut });
+          if (route === "GET /api/v1/issues/CORE-9/asks") {
+            return Response.json([], { headers: { [DISPATCH_AS_OF_HEADER]: AS_OF } });
+          }
           return refused(404, route.includes("/issues/") ? "ISSUE_NOT_FOUND" : "ASK_NOT_FOUND");
         }
       );
 
-      expect(refusal).toContain("this Dispatch holds no issue CORE-9");
+      expect(refusal).toContain(sentence);
       const reads = calls.filter(({ url }) => url.pathname !== "/api/v1/whoami");
-      expect(reads.map(({ url }) => url.pathname)).toContain("/api/v2/issues/CORE-9/asks");
+      expect(reads.map(({ url }) => url.pathname)).toContain("/api/v1/issues/CORE-9/asks");
       expect(reads.map(({ url }) => url.searchParams.get("as_of"))).toEqual(reads.map(() => AS_OF));
     }
   );

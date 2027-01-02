@@ -2653,22 +2653,26 @@ export class DispatchClient {
     issue: string,
     state?: "all" | "open" | "answered",
     read: AsOfRead = {}
-  ): Promise<AskV2[]> {
-    const key = await this.#resolveIssue(issue, read);
-    return this.#wholeList(["api", "v2", "issues", key, "asks"], (ask) => ask.id, { state }, read);
+  ): Promise<(AskV2 | AskWithTrees)[]> {
+    return this.#ownedAsks(["issues", await this.#resolveIssue(issue, read), "asks"], state, read);
   }
 
   async getArtifactAsks(
     id: string,
     state?: "all" | "open" | "answered",
     read: AsOfRead = {}
-  ): Promise<AskV2[]> {
-    return this.#wholeList(
-      ["api", "v2", "artifacts", id, "asks"],
-      (ask) => ask.id,
-      { state },
-      read
-    );
+  ): Promise<(AskV2 | AskWithTrees)[]> {
+    return this.#ownedAsks(["artifacts", id, "asks"], state, read);
+  }
+
+  #ownedAsks(
+    path: readonly string[],
+    state: "all" | "open" | "answered" | undefined,
+    read: AsOfRead
+  ): Promise<(AskV2 | AskWithTrees)[]> {
+    return read.asOf === undefined
+      ? this.#wholeList<AskV2>(["api", "v2", ...path], (ask) => ask.id, { state })
+      : this.#read<AskWithTrees[]>(["api", "v1", ...path], { state }, read);
   }
 
   async artifactAsk(
@@ -3923,11 +3927,10 @@ export class DispatchClient {
   #wholeList<Row>(
     path: readonly string[],
     keyOf: (row: Row) => string,
-    query: object = {},
-    read: AsOfRead = {}
+    query: object = {}
   ): Promise<Row[]> {
     return everyRow(
-      (page) => this.#read<ListPage<Row>>(path, { ...query, ...page }, read),
+      (page) => this.#json<ListPage<Row>>("GET", path, undefined, { ...query, ...page }),
       keyOf,
       LIST_KEPT_CHANGING
     );

@@ -60,8 +60,8 @@ const ANSWERS_ROUTES = [
   "/api/v1/messages/{id}/history",
   "/api/v1/issues/{key}/messages/{id}",
   "/api/v1/messages/{id}",
-  "/api/v2/issues/{key}/asks",
-  "/api/v2/artifacts/{id}/asks",
+  "/api/v1/issues/{key}/asks",
+  "/api/v1/artifacts/{id}/asks",
   "/api/v2/asks/{id}",
   "/api/v1/issues/{key}/artifacts",
   "/api/v1/issues/{key}/artifacts/{slug}",
@@ -82,6 +82,8 @@ const ANSWERS_ROUTES = [
 ];
 
 const NO_HISTORY_ROUTES = [
+  "/api/v2/issues/{key}/asks",
+  "/api/v2/artifacts/{id}/asks",
   "/api/v1/references",
   "/api/v2/references",
   "/api/v1/issues/{key}/references",

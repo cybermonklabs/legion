@@ -392,14 +392,36 @@ const TABLE: readonly TableRow[] = [
     ],
   },
   {
-    routes: ["GET /api/v2/issues/{key}/asks"],
+    routes: ["GET /api/v1/issues/{key}/asks"],
     kind: "answers",
-    calledBy: ["read: an issue's ask by an id prefix", "read: an issue's ask by its block id"],
+    calledAtACutBy: [
+      "read: an issue's ask by an id prefix",
+      "read: an issue's ask by its block id",
+    ],
+  },
+  {
+    routes: ["GET /api/v2/issues/{key}/asks"],
+    kind: "no history",
+    calledAtThePresentBy: [
+      "read: an issue's ask by an id prefix",
+      "read: an issue's ask by its block id",
+    ],
+  },
+  {
+    routes: ["GET /api/v1/artifacts/{id}/asks"],
+    kind: "answers",
+    calledAtACutBy: [
+      "read: a project document's ask by an id prefix",
+      "doc-read: a project document",
+    ],
   },
   {
     routes: ["GET /api/v2/artifacts/{id}/asks"],
-    kind: "answers",
-    calledBy: ["read: a project document's ask by an id prefix", "doc-read: a project document"],
+    kind: "no history",
+    calledAtThePresentBy: [
+      "read: a project document's ask by an id prefix",
+      "doc-read: a project document",
+    ],
   },
   {
     routes: ["GET /api/v2/asks/{id}"],
@@ -778,6 +800,10 @@ function answerFor(
       return answer(id === MESSAGE ? MESSAGE_READ : undefined);
     case "GET /api/v1/messages/{id}/history":
       return answer(id === MESSAGE ? HISTORY : undefined);
+    case "GET /api/v1/issues/{key}/asks":
+      return Response.json([ISSUE_ASK]);
+    case "GET /api/v1/artifacts/{id}/asks":
+      return Response.json(id === RUNBOOK ? [PROJECT_ASK] : []);
     case "GET /api/v2/issues/{key}/asks":
       return Response.json(routeAnswer(route, pageOf([ISSUE_ASK], { searchParams: query })));
     case "GET /api/v2/artifacts/{id}/asks":
