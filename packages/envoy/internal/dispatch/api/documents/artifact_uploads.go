@@ -529,19 +529,24 @@ func (s *Server) storeArtifact(
 		s.Deps.Docs.ScheduleSettlement(artifact.ID)
 	}
 	var blocks *displaymodel.DocumentBlocks
+	var planSize *displaymodel.PlanSize
 	if kind == "doc" {
 		blocks = documentkit.DocumentBlocksFor(documentReadBack, documentMarkdown)
+		if core.DocumentPlays(artifact, model.ArtifactRolePlan) {
+			planSize = documentkit.PlanSizeFor(artifact.RefKey, documentReadBack, documentMarkdown)
+		}
 	}
 	if advice != nil {
 		advice.DocumentBlocks = blocks
 		advice.SupersededApproval = superseded
 		advice.MovedApprovalRequest = moved
+		advice.PlanSize = planSize
 	}
 	if target.IssueKey != nil && advice != nil {
 		routing.WriteJSON(w, http.StatusCreated, displaymodel.WithAdvice(responsePayload, advice))
-	} else if blocks != nil || superseded != nil || moved != nil {
+	} else if blocks != nil || superseded != nil || moved != nil || planSize != nil {
 		routing.WriteJSON(w, http.StatusCreated, displaymodel.WithRawAdvice(responsePayload, DocumentWriteAdvice{
-			DocumentBlocks: blocks, SupersededApproval: superseded, MovedApprovalRequest: moved,
+			DocumentBlocks: blocks, SupersededApproval: superseded, MovedApprovalRequest: moved, PlanSize: planSize,
 		}))
 	} else {
 		routing.WriteJSON(w, http.StatusCreated, responsePayload)

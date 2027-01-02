@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  A write that stores a version of an issue's plan document, `plan.md`, that holds `plan_task` blocks answers `advice.plan_size`: each task's estimated tokens, the byte length of its whole block over 3.75 rounded, their total, and one proposed cut of the tasks in two.
+  In the cut, part A holds every task that its tasks need, each part holds between one third and two thirds of the tokens, and the cut crosses the fewest `needs` from B to A; a need on the task itself or outside the document does not count.
+  The search is exhaustive for a plan of up to 20 tasks; for a larger plan it is bounded, and `proved` is false where it stopped before it proved the cut smallest.
+  Uploads and edits, on `/api/v1` and `/api/v2`, answer it. The write, its status and every gate are the same as before.
+time: 2027-01-02T07:52:36Z
+custom:
+  Issue: INFRA-10581

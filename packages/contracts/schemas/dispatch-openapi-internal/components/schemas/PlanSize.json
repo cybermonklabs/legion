@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "cut": {
+      "$ref": "#/components/schemas/PlanCut",
+      "description": "Absent where the document holds fewer than two tasks, or where no split keeps each part between one third and two thirds of the tokens."
+    },
+    "tasks": {
+      "description": "Each plan_task block in document order, with its estimated tokens.",
+      "items": {
+        "$ref": "#/components/schemas/PlanTaskSize"
+      },
+      "type": "array"
+    },
+    "tokens": {
+      "description": "The total of the tasks' estimates.",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "tasks",
+    "tokens"
+  ],
+  "type": "object"
+}

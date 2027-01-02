@@ -212,4 +212,5 @@ type DocumentWriteAdvice struct {
 	*displaymodel.EditBlocks
 	SupersededApproval   *displaymodel.SupersededApproval   `json:"superseded_approval,omitempty"`
 	MovedApprovalRequest *displaymodel.MovedApprovalRequest `json:"moved_approval_request,omitempty"`
+	PlanSize             *displaymodel.PlanSize             `json:"plan_size,omitempty" description:"The estimated tokens of each plan_task block of the issue's plan document as written, and one proposed cut of its tasks in two. A task's estimate is the byte length of its whole block over 3.75, rounded. Present only after a write that stored a version of an issue's plan document that holds a plan_task block. The numbers change nothing: the write, its status and every gate stand as they would without them."`
 }

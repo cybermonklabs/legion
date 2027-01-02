@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `dispatch artifact` and `dispatch doc-edit` print, after a write that stores a version of a plan, the estimated tokens of each `plan_task` block and their total, and the cut of the tasks in two that Dispatch proposes, for example:
+  `Plan tasks (estimated tokens): t1 1,240 · t2 3,310 · t3 880 — total 5,430`
+  `Proposed cut across 1 needs edge: A = t1 t3 (2,120) · B = t2 (3,310)`
+  A cut that Dispatch did not prove smallest starts `Best cut found, not proved smallest`.
+time: 2027-01-02T07:52:36Z
+custom:
+  Issue: INFRA-10581

@@ -36,6 +36,7 @@ type WriteAdvice struct {
 	MovedApprovalRequest *MovedApprovalRequest `json:"moved_approval_request,omitempty"`
 	DeclinedAsks         []AdviceDeclinedAsk   `json:"declined_asks,omitempty"`
 	Suggestions          *Suggestions          `json:"suggestions,omitempty"`
+	PlanSize             *PlanSize             `json:"plan_size,omitempty" description:"The estimated tokens of each plan_task block of the issue's plan document as written, and one proposed cut of its tasks in two. A task's estimate is the byte length of its whole block over 3.75, rounded. Present only after a write that stored a version of an issue's plan document that holds a plan_task block. The numbers change nothing: the write, its status and every gate stand as they would without them."`
 }
 
 type SuggestionsOnlyAdvice struct {
@@ -50,6 +51,29 @@ type DocumentBlocks struct {
 type UnparsedOpeners struct {
 	Count    int      `json:"count"`
 	Examples []string `json:"examples"`
+}
+
+type PlanSize struct {
+	Tasks  []PlanTaskSize `json:"tasks" nullable:"false" description:"Each plan_task block in document order, with its estimated tokens."`
+	Tokens int            `json:"tokens" description:"The total of the tasks' estimates."`
+	Cut    *PlanCut       `json:"cut,omitempty" description:"Absent where the document holds fewer than two tasks, or where no split keeps each part between one third and two thirds of the tokens."`
+}
+
+type PlanTaskSize struct {
+	ID     string `json:"id"`
+	Tokens int    `json:"tokens"`
+}
+
+type PlanCut struct {
+	Needs  int         `json:"needs" description:"The needs of tasks in b on tasks in a: a task's need on itself or on a task outside this document counts for nothing."`
+	Proved bool        `json:"proved" description:"True where no split with each part between one third and two thirds of the tokens has fewer needs across it. False where the search of a plan of more than 20 tasks stopped at its bound, so the cut is the best it found."`
+	A      PlanCutPart `json:"a" description:"The part that holds every task its tasks need."`
+	B      PlanCutPart `json:"b"`
+}
+
+type PlanCutPart struct {
+	Tasks  []string `json:"tasks" nullable:"false" description:"The part's task ids in document order."`
+	Tokens int      `json:"tokens"`
 }
 
 type EditBlocks struct {

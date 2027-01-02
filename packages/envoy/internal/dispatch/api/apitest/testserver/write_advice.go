@@ -114,6 +114,7 @@ type TestWriteAdvice struct {
 		Count    int      `json:"count"`
 		Examples []string `json:"examples"`
 	} `json:"unparsed_openers"`
+	PlanSize *displaymodel.PlanSize `json:"plan_size"`
 }
 
 type testAdviceEnvelope struct {

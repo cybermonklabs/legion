@@ -1,0 +1,26 @@
+{
+  "properties": {
+    "a": {
+      "$ref": "#/components/schemas/PlanCutPart",
+      "description": "The part that holds every task its tasks need."
+    },
+    "b": {
+      "$ref": "#/components/schemas/PlanCutPart"
+    },
+    "needs": {
+      "description": "The needs of tasks in b on tasks in a: a task's need on itself or on a task outside this document counts for nothing.",
+      "type": "integer"
+    },
+    "proved": {
+      "description": "True where no split with each part between one third and two thirds of the tokens has fewer needs across it. False where the search of a plan of more than 20 tasks stopped at its bound, so the cut is the best it found.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "needs",
+    "proved",
+    "a",
+    "b"
+  ],
+  "type": "object"
+}
