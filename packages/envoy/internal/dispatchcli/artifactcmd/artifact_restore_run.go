@@ -14,14 +14,14 @@ import (
 )
 
 func runRestore(ctx context.Context, x dispatchcli.Exec, args []string) error {
+	actor, err := dispatchcli.Actor(ctx, x)
+	if err != nil {
+		return err
+	}
 	if x.DryRun() {
 		return printRefInput(x, args[0])
 	}
 	target, err := resolveWritten(ctx, x, "restore", args[0], docref.Steps{}, docref.Options{Deleted: true})
-	if err != nil {
-		return err
-	}
-	actor, err := dispatchcli.Actor(ctx, x)
 	if err != nil {
 		return err
 	}

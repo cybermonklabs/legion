@@ -46,6 +46,11 @@ func (r *groupRegistrar) Migrate(...clikit.MigrationRow) {}
 
 func runLeaf(t *testing.T, x *cmdtest.Exec, args ...string) error {
 	t.Helper()
+	return runLeafFrom(t, x, nil, args...)
+}
+
+func runLeafFrom(t *testing.T, x *cmdtest.Exec, originErr error, args ...string) error {
+	t.Helper()
 	root := &cobra.Command{Use: "dispatch", SilenceErrors: true, SilenceUsage: true}
 	root.PersistentFlags().Bool("dry-run", false, "")
 	root.PersistentFlags().String("idempotency-key", "", "")
@@ -65,7 +70,7 @@ func runLeaf(t *testing.T, x *cmdtest.Exec, args ...string) error {
 	}
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		x.Cmd = cmd
-		return leaf.Run(cmd.Context(), &frameExec{Exec: x, t: t, leaf: leaf}, args)
+		return leaf.Run(cmd.Context(), &frameExec{Exec: x, t: t, leaf: leaf, originErr: originErr}, args)
 	}
 	root.SetArgs(args)
 	return root.ExecuteContext(context.Background())
@@ -73,8 +78,16 @@ func runLeaf(t *testing.T, x *cmdtest.Exec, args ...string) error {
 
 type frameExec struct {
 	*cmdtest.Exec
-	t    *testing.T
-	leaf dispatchcli.Command
+	t         *testing.T
+	leaf      dispatchcli.Command
+	originErr error
+}
+
+func (x *frameExec) Origin(ctx context.Context) (dispatchcli.Origin, error) {
+	if x.originErr != nil {
+		return dispatchcli.Origin{}, x.originErr
+	}
+	return x.Exec.Origin(ctx)
 }
 
 func (x *frameExec) Step(ctx context.Context, name string, in dispatchcli.StepInput, answer any) (dispatchclient.Answer, error) {

@@ -44,6 +44,10 @@ func runUpload(ctx context.Context, x dispatchcli.Exec, _ []string) error {
 	if err != nil {
 		return err
 	}
+	actor, err := dispatchcli.Actor(ctx, x)
+	if err != nil {
+		return err
+	}
 	if x.DryRun() {
 		body, err := json.MarshalIndent(args, "", "  ")
 		if err != nil {
@@ -100,10 +104,6 @@ func runUpload(ctx context.Context, x dispatchcli.Exec, _ []string) error {
 	deleteCount := args.DeleteCount
 	if deleteCount == nil && held != nil && held.Kind == "doc" {
 		deleteCount = liveDeleteCount(ctx, x, held.ID)
-	}
-	actor, err := dispatchcli.Actor(ctx, x)
-	if err != nil {
-		return err
 	}
 	var form *dispatchcli.Multipart
 	var input *documents.ArtifactUploadInput[*issues.Actor]

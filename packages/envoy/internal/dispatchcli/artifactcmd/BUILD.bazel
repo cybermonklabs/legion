@@ -48,6 +48,7 @@ go_test(
         "artifact_edit_test.go",
         "artifact_upload_test.go",
         "artifact_writes_test.go",
+        "dry_run_test.go",
         "guards_test.go",
         "harness_test.go",
         "spelling_test.go",

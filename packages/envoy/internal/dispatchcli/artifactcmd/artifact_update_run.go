@@ -18,14 +18,14 @@ func runUpdate(ctx context.Context, x dispatchcli.Exec, args []string) error {
 	if !ok || name == "" {
 		return clikit.Usage("dispatch artifact update REF needs --name NAME, the document's new name.")
 	}
+	actor, err := dispatchcli.Actor(ctx, x)
+	if err != nil {
+		return err
+	}
 	if x.DryRun() {
 		return printRefInput(x, args[0], [2]string{"name", name})
 	}
 	target, err := resolveWritten(ctx, x, "update", args[0], docref.Steps{Artifact: "read-removed-artifact"}, docref.Options{Canonical: true})
-	if err != nil {
-		return err
-	}
-	actor, err := dispatchcli.Actor(ctx, x)
 	if err != nil {
 		return err
 	}

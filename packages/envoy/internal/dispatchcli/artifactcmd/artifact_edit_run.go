@@ -39,6 +39,10 @@ func runEdit(ctx context.Context, x dispatchcli.Exec, args []string) error {
 	if err != nil {
 		return err
 	}
+	actor, err := dispatchcli.Actor(ctx, x)
+	if err != nil {
+		return err
+	}
 	if x.DryRun() {
 		return printRefInput(x, args[0], [2]string{"ops", "[" + strconv.Itoa(len(in.ops)) + " operations]"})
 	}
@@ -49,10 +53,6 @@ func runEdit(ctx context.Context, x dispatchcli.Exec, args []string) error {
 	deleteCount := in.deleteCount
 	if deleteCount == nil {
 		deleteCount = liveDeleteCount(ctx, x, target.ID)
-	}
-	actor, err := dispatchcli.Actor(ctx, x)
-	if err != nil {
-		return err
 	}
 	var edited documents.ArtifactEditAnswer
 	body := &documents.ArtifactEditInput[*issues.Actor]{Ops: in.ops, Summary: in.summary, Precondition: in.precondition, DeleteCount: deleteCount, Actor: actor}
