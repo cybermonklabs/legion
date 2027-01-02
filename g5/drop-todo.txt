@@ -1,0 +1,2 @@
+drop-tables: intakeKey and subjectKey stop taking a workflow event (architect, 10:22Z); the durable's filter stays one release
+production-deploys: dead name of BackgroundStepNames in the group's tree; drop-tables preview takes it out with deployed-event and stored-attribution
