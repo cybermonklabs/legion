@@ -1,10 +1,15 @@
-import { useMemo, useRef } from "react";
+import { useMemo } from "react";
 
 import { type AnswerSent, useAnswersSent } from "../inbox/outstanding-answers";
 import type { ConversationNode } from "./conversation-wire";
 
-function pressOf(answer: AnswerSent): string {
-  return `${answer.askId}\u0000${answer.at}`;
+function holdsAnswer({ answer }: ConversationNode, { storedAt }: AnswerSent): boolean {
+  if (answer === undefined) return false;
+  return (
+    storedAt === undefined ||
+    answer.at === undefined ||
+    Date.parse(answer.at) >= Date.parse(storedAt)
+  );
 }
 
 export function useNodesWithSentAnswers(
@@ -12,26 +17,14 @@ export function useNodesWithSentAnswers(
   reader: string | undefined
 ): readonly ConversationNode[] {
   const sent = useAnswersSent();
-  const readWhenLanded = useRef(new Map<string, readonly ConversationNode[]>());
   return useMemo(() => {
-    const landedOn = readWhenLanded.current;
-    const listed = new Set(sent.map(pressOf));
-    for (const press of landedOn.keys()) {
-      if (!listed.has(press)) landedOn.delete(press);
-    }
-    if (reader === undefined) return nodes;
-    const drawn = new Map<string, AnswerSent>();
-    for (const answer of sent) {
-      if (!answer.landed) continue;
-      const press = pressOf(answer);
-      if (!landedOn.has(press)) landedOn.set(press, nodes);
-      if (landedOn.get(press) !== nodes) continue;
-      drawn.set(answer.askId, answer);
-    }
-    if (drawn.size === 0) return nodes;
+    const landed = new Map(
+      sent.filter((answer) => answer.landed).map((answer) => [answer.askId, answer])
+    );
+    if (reader === undefined || landed.size === 0) return nodes;
     return nodes.map((node) => {
-      const answer = node.kind === "ask" ? drawn.get(node.id) : undefined;
-      if (answer === undefined) return node;
+      const answer = node.kind === "ask" ? landed.get(node.id) : undefined;
+      if (answer === undefined || holdsAnswer(node, answer)) return node;
       const at = new Date(answer.at).toISOString();
       const kept = node.answer ?? {
         at,

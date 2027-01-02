@@ -1,4 +1,4 @@
-import type { InboxRow } from "@legion/contracts";
+import type { Ask, InboxRow } from "@legion/contracts";
 import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import {
   type Context,
@@ -320,6 +320,7 @@ export interface AnswerSent {
   readonly at: number;
   readonly landed: boolean;
   readonly selected: readonly string[];
+  readonly storedAt: string | undefined;
   readonly text: string;
 }
 
@@ -349,6 +350,7 @@ export function useAnswersSent(): readonly AnswerSent[] {
         at: state.submittedAt,
         landed: state.status === "success",
         selected: input.selected,
+        storedAt: (state.data as Ask | null | undefined)?.answer?.at,
         text: input.text ?? "",
       };
     },
