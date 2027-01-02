@@ -20,6 +20,10 @@ type whole struct {
 	// Listed is how many symbols of the files the listing has in the same way, of which Functions are instructions and Nameless have no name, and Lines how
 	// many lines of theirs name something, with what.
 	Listed, Functions, Nameless, Lines int
+	// Debug is how many symbols are for a debugger alone, and Beside how many more have no name, which describe a function: where it begins, and which of its
+	// instructions come from which line. The listing has none of these. The reader takes of them in which line of which file a function begins, and that is held
+	// against the program (proof.line).
+	Debug, Beside int
 	// Left is how many symbols the program does not have.
 	Left     int
 	Packages int
@@ -47,6 +51,9 @@ var heading = regexp.MustCompile(`^(.*)<(\d+)> (?:(S[A-Z0-9_]+) )?((?:[a-z]+ )*)
 
 // kinds are the names of the kinds of symbols by their number (cmd/internal/objabi, SymKind).
 var kinds = []string{"", "STEXT", "STEXTFIPS", "SRODATA", "SRODATAFIPS", "SNOPTRDATA", "SNOPTRDATAFIPS", "SDATA", "SDATAFIPS", "SBSS", "SNOPTRBSS", "STLSBSS"}
+
+// The kinds that only a debugger reads, from SDWARFCUINFO to SDWARFADDR.
+const firstForDebugger, lastForDebugger = 12, 21
 
 // toNames are the names of the kinds of places by their number (cmd/internal/objabi, RelocType), for these two processors.
 var toNames = map[uint16]string{1: "R_ADDR", 3: "R_ADDRARM64", 5: "R_ADDROFF", 6: "R_SIZE", 7: "R_CALL", 9: "R_CALLARM64", 10: "R_CALLIND", 14: "R_PCREL", 15: "R_TLS_LE",
@@ -273,7 +280,15 @@ func (w *whole) compare(p *Program, from io.Reader) error {
 	w.Packages = len(compiled)
 	for _, o := range p.objects {
 		for i := range o.defined() {
-			if !seen[o.first+i] {
+			switch kind := o.kind(i); {
+			case seen[o.first+i]:
+			case kind >= firstForDebugger && kind <= lastForDebugger:
+				w.Debug++
+				continue
+			case o.name(i) == "":
+				w.Beside++
+				continue
+			default:
 				w.wrong("the file of %s has %q (kind %d, %d bytes), and the listing does not", o.pkg, o.name(i), o.kind(i), o.size(i))
 			}
 			if p.proof.at[o.first+i] == 0 {
@@ -320,5 +335,5 @@ func (p *Program) uncovered() (names []string) {
 
 func (w *whole) String() string {
 	return fmt.Sprintf("%d symbols of %d packages are in the listing as in their files, %d functions among them and %d without a name, and %d lines of theirs; "+
-		"the program has all but %d of the files' symbols", w.Listed, w.Packages, w.Functions, w.Nameless, w.Lines, w.Left)
+		"the program has all but %d of these; the files have %d more for a debugger and %d that describe functions", w.Listed, w.Packages, w.Functions, w.Nameless, w.Lines, w.Left, w.Debug, w.Beside)
 }

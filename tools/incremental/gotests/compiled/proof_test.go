@@ -187,11 +187,16 @@ func TestEachSymbolIsAsTheCompilerListsItAndAsTheProgramHasIt(t *testing.T) {
 			if w.Functions < 3000 || v.Functions < 1000 || v.Named < 100 || v.Unnamed < 1000 || v.Tables < 1000 {
 				t.Error("UNKNOWN: this compared next to nothing")
 			}
-			for _, one := range w.Wrong[:min(len(w.Wrong), 40)] {
-				t.Error(one)
+			// Of each way in which something is wrong a few.
+			many := map[string]int{}
+			for _, one := range w.Wrong {
+				way := one[strings.LastIndex(one, ": ")+1:]
+				if many[way]++; many[way] <= 6 {
+					t.Error(one)
+				}
 			}
-			if more := len(w.Wrong) - 40; more > 0 {
-				t.Errorf("and %d more", more)
+			for way, n := range many {
+				t.Errorf("%d times:%s", n, way)
 			}
 		})
 	}
@@ -311,6 +316,9 @@ func (p *Program) spoilStart(t *testing.T, pkg string) {
 func TestNoByteOfAFileChangesWithoutAWord(t *testing.T) {
 	work, program, _ := built(t, "amd64", "ex/a")
 	first := held(t, work, program, false, nil)
+	if len(first.proof.against) > 0 {
+		t.Fatal("something is said of the files as they are, so this shows nothing")
+	}
 	var in []int
 	for n, at := range first.proof.at {
 		if o, i := first.at(n); at != 0 && len(o.content(i)) > 0 {
