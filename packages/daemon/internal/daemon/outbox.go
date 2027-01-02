@@ -2893,7 +2893,7 @@ const rootRanOutWaitPoll = time.Minute
 // reads the claim, not the row, because a row can name the claim under another role: the owner's retro names the
 // root architect's claim under the implementer's role (record.PlaceRole).
 func rootArchitectRanOut(c supervise.Claim) bool {
-	return claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) && c.State == supervise.StateFailed && supervise.BudgetRanOut(c.Failure)
+	return claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) && c.State == supervise.StateFailed
 }
 
 // ranOutRootStart reports whether a start with payload must finish without launching the claim c: c ran out
