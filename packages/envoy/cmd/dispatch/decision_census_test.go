@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -19,12 +18,12 @@ import (
 )
 
 var decisionCensusKinds = []string{
-	refs.TupleShaped, refs.TupleFromAsk, graphstore.TupleDecidedBy, graphstore.TupleFollowedBy,
+	graphstore.TupleShaped, graphstore.TupleFromAsk, graphstore.TupleDecidedBy, graphstore.TupleFollowedBy,
 	"reading_parent", "ask_parent", "ask_anchor", "ask_answer",
 }
 
 var decisionEdgeCensusKinds = []string{
-	refs.TupleShaped + "_edge", refs.TupleFromAsk + "_edge", graphstore.TupleDecidedBy + "_edge",
+	graphstore.TupleShaped + "_edge", graphstore.TupleFromAsk + "_edge", graphstore.TupleDecidedBy + "_edge",
 	graphstore.TupleFollowedBy + "_edge", "ask_parent_edge", "ask_anchor_edge",
 }
 
@@ -151,7 +150,7 @@ func TestTheStoreCensusHoldsThisChildsKindsToAServerSeededDatabase(t *testing.T)
 	if code != 1 {
 		t.Fatalf("census --store once a shaped tuple reaches the wrong node exited %d, want 1", code)
 	}
-	requireCensusLine(t, printed, refs.TupleShaped, false)
+	requireCensusLine(t, printed, graphstore.TupleShaped, false)
 	for _, want := range []string{
 		"census: store kind=shaped tuples=3 rows=3 table=block_refs rows_without_a_tuple=1 tuples_without_a_row=1 ",
 		"census: store kind=shaped difference at block_ref " + decision + " shaped -> block " + issue + "/spec#r2: a row no tuple states\n",

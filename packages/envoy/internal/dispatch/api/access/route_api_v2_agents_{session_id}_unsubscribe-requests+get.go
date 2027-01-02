@@ -22,7 +22,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"with no request does, and the list leaves out a request about an issue or a document of such a project, unless " +
 			"that session now acts for the caller's own person. " +
 			"To a limited member every project that they may not read counts as such a private project, unless the session " +
-			"also works in one that they may read. " +
+			"also works in one that they may read. A personal token is refused every Legion daemon's session, known or not, " +
+			"with 403 ACTOR_SESSION_MISMATCH. " +
 			"Under a bearer credential, for the session itself alone: a credential that proves another " +
 			"session and a person's cookie are 403 SESSION_SCOPE. A credential that proves no session reads as the " +
 			"session the path names, and is 403 SESSION_SCOPE where session= names another. Where the credential " +

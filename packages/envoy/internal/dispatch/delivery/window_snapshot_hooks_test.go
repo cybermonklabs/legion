@@ -380,7 +380,7 @@ func TestTheSnapshotHoldsAPullRequestWithAPendingQueueMove(t *testing.T) {
 	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Issue("ACME-1", "ACME", 1, "0020")
-	h.Issue("ACME-2", "ACME", 3, "0040")
+	h.Issue("ACME-2", "ACME", 3, "0010")
 	h.Issue("ACME-3", "ACME", 1, "0021")
 	base := h.Origin.SHA("main")
 	head1 := h.Commit(base, "head 1", map[string]string{"s.txt": "one\n"})

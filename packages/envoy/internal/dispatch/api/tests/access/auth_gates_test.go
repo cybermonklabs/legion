@@ -44,7 +44,7 @@ import (
 
 var whatIsNoGate = map[string][]string{
 	"the handler goes on to use what it reads, and an access clause only bounds it": {
-		"github.(*Server).githubAccount", "asks.(*Reads).beside", "graphkit.(*Server).DefineSubject", "issues.(*Server).dryRunCheckResultFrom", "issues.(*Server).issueChildBranch", "documentkit.(*Server).coverageBy", "issues.(*Server).IssueEventBasis", "inbox.(*Server).marksPage",
+		"access.(*Server).agentOpenAskCounts", "github.(*Server).githubAccount", "asks.(*Reads).beside", "graphkit.(*Server).DefineSubject", "issues.(*Server).dryRunCheckResultFrom", "issues.(*Server).issueChildBranch", "documentkit.(*Server).coverageBy", "issues.(*Server).IssueEventBasis", "inbox.(*Server).marksPage",
 		"inbox.(*Server).LoadUserAgentStates", "graphkit.queryDuplicateCandidates", "going.(*Server).readGoingRunWithPlan", "issues.(*Server).readIssueDetails",
 		"issues.(*Server).ReadIssueParts", "searchkit.(*Server).readIssueKey", "graph.(*Server).ReadPersonNodes", "core.readStoredEvents", "searchkit.(*Server).RelatedSearch", "issues.(*Server).ResolveCheckRows", "issues.(*Server).retireReportLaunch",
 		"going.(*Server).undoGoingEffects", "platform.WaitingPairs", "graphkit.DocumentAtAddress", "issuekit.LockReasoningOwners", "graphkit.NodeOf", "issuekit.ReadIssueWriteRows", "searchkit.relatedMatchKeywords",
@@ -316,10 +316,12 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 	})
 	apitest.WantStatus(t, "pin an agent", asPerson(http.MethodPatch, "/api/v2/me/marks/agent/ses-seen", map[string]any{"pinned": true})(), http.StatusOK)
 	api.ServerDepsForTest(rig.Served).SearchReranking = core.SearchReranking{Timeout: time.Minute, Client: rerank.KeptOrder{}}
-	rerankedKeySearch := func() *httptest.ResponseRecorder {
-		asked := apitest.SearchAs("/api/v1/search/results?q="+url.QueryEscape(own.Issue), person, "a-reranked-search-of-a-key")
-		asked.Header.Set(searchkit.RerankerHeader, "on")
-		return apitest.ServeSearch(rig.Handler, asked)
+	rerankedKeySearch := func(key string) func() *httptest.ResponseRecorder {
+		return func() *httptest.ResponseRecorder {
+			asked := apitest.SearchAs("/api/v1/search/results?q="+url.QueryEscape(key), person, "a-reranked-search-of-a-key")
+			asked.Header.Set(searchkit.RerankerHeader, "on")
+			return apitest.ServeSearch(rig.Handler, asked)
+		}
 	}
 	return []apitest.GateRow{
 		{What: "a person's read of an issue", Gate: "core.ReadSightRow", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue, nil)},
@@ -347,10 +349,11 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a person's read of a comment's followers", Gate: "conversations.CommentProject", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/comments/"+own.Comment+"/followers", nil)},
 		{What: "a person's read of their mark on a document", Gate: "core.ReadSightRow", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/me/marks/document/"+own.Document, nil)},
 		{What: "a person's read of a deleted document's block", Gate: "graphkit.hidesBlock", Status: http.StatusGone, Send: asPerson(http.MethodGet, "/api/v1/references?to="+url.QueryEscape(goneBlock), nil)},
-		{What: "a person's reranked search of a key alone", Gate: "searchkit.(*Server).ReadSearchEngineOf", Status: http.StatusOK, Send: rerankedKeySearch},
-		{What: "a person's read of the search's coverage", Gate: "search.(*Server).searchCoverage", Status: http.StatusNotFound, Send: asPerson(http.MethodGet, "/api/v1/search/coverage", nil)},
+		{What: "a person's reranked search of a key alone", Gate: "searchkit.(*Server).ReadSearchEngineOf", Status: http.StatusOK, Send: rerankedKeySearch(own.Issue)},
+		{What: "a person's reranked search of a key whose project is hidden from them", Gate: "searchkit.SearchParameters.keysAloneReadable", Status: http.StatusOK, Send: rerankedKeySearch(hidden.Issue)},
+		{What: "a person's read of the search's coverage", Gate: "search.(*Server).searchCoverage", Status: http.StatusNotFound, Send: asPerson(http.MethodGet, "/api/v2/search-coverage", nil)},
 		{What: "a person's search of issues for one exact key", Gate: "searchkit.(*Server).readIssueKey", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/search?kind=issue&q="+own.Issue, nil)},
-		{What: "a person's record of the search hit they opened", Gate: "refs.TargetNodes", Status: http.StatusCreated, Send: asPerson(http.MethodPost, "/api/v1/search-records/"+searched+"/opened-hits",
+		{What: "a person's record of the search hit they opened", Gate: "refs.TargetNodes", Status: http.StatusCreated, Send: asPerson(http.MethodPost, "/api/v2/search-records/"+searched+"/opened-hits",
 			map[string]any{"kind": "document", "id": own.Document, "rank": 1})},
 		{What: "a person's read of the roster", Gate: "core.(*Server).addOwnedPodSessions", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/agents", nil)},
 		{What: "a person's read of the pods of a session they see and of one their pod runs", Gate: "core.(*Server).addOwnedPodSessions", Status: http.StatusOK,

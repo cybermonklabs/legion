@@ -445,7 +445,7 @@ func TestSessionMail_NewRights(t *testing.T) {
 			r.host.renews = r.signsInAnew
 			states := func(name string) {
 				given := rights(name)
-				given.Projects = []string{"ACME"}
+				given.Projects, given.NamesProjects = []string{"ACME"}, true
 				r.SetRights(given)
 			}
 			r.svc.roles.with(func() {

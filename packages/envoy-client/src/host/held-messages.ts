@@ -45,7 +45,7 @@ export function heldMessages(
   { sessionID, dispatch, log, startTimer = setTimeout }: HeldMessagesOptions,
   earlier?: Replaced
 ): HeldMessages {
-  const waits = new Map<object, number>();
+  const waits = new Map<object, { readonly since: number; holders: number }>();
   const queue = new Set<object>();
   let isShown = false;
   let dispatchHas: number | undefined;
@@ -112,7 +112,7 @@ export function heldMessages(
     }
     if (sending !== undefined) return;
     const now = Date.now();
-    const [since] = waits.values();
+    const since = waits.values().next().value?.since;
     isShown = since !== undefined && (isShown || now - since >= HELD_REPORT_AFTER_MS);
     const order = [...queue];
     const first = order.findIndex((message) => waits.has(message));
@@ -141,12 +141,18 @@ export function heldMessages(
   report();
   return {
     holds(message) {
-      if (waits.has(message)) return () => undefined;
-      const since = Date.now();
-      waits.set(message, since);
-      report();
+      const wait = waits.get(message) ?? { holders: 0, since: Date.now() };
+      wait.holders += 1;
+      if (wait.holders === 1) {
+        waits.set(message, wait);
+        report();
+      }
+      let isHolding = true;
       return () => {
-        if (waits.get(message) !== since) return;
+        if (!isHolding || waits.get(message) !== wait) return;
+        isHolding = false;
+        wait.holders -= 1;
+        if (wait.holders > 0) return;
         waits.delete(message);
         report();
       };

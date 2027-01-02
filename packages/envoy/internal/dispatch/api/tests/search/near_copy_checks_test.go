@@ -311,11 +311,11 @@ func TestNearCopyChecksARefusalThatCannotBeRecordedRefusesNothing(t *testing.T) 
 	answered := apitest.CreateIssueOnTheSide(t, handler, map[string]any{
 		"project": "TEST", "title": title, "spec": apitest.DuplicateSpecAstrolabe,
 	})
-	firstWrite := awaitNearCopyInsert(t, database)
+	firstWrite := apitest.AwaitNearCopyInsert(t, database)
 	end := fake.Now().Add(graphkit.NearCopyRecordTimeoutForTest)
 	fake.AwaitArmedAt(t, "the refusal record's bound", end)
 	fake.Set(end)
-	awaitNearCopyInsertCancelled(t, database, firstWrite)
+	apitest.AwaitNearCopyInsertCancelled(t, database, firstWrite)
 	ctx := testwait.Context(t)
 	testwait.Until(t, "the create's transaction to wait for near_copy_checks", func() (bool, bool) {
 		waiting := createWaitsForNearCopyChecks(t, ctx, database)
@@ -538,49 +538,6 @@ func nearCopyOutcomesOf(t *testing.T, database *store.Store, issue string) []str
 	return outcomes
 }
 
-type nearCopyInsert struct {
-	pid   int
-	start time.Time
-}
-
-func awaitNearCopyInsert(t *testing.T, database *store.Store) nearCopyInsert {
-	t.Helper()
-	ctx := testwait.Context(t)
-	return testwait.Until(t, "the first near-copy insert waiting for the table lock", func() (nearCopyInsert, bool) {
-		var first nearCopyInsert
-		err := database.Pool.QueryRow(ctx, `
-			select a.pid, a.query_start
-			  from pg_locks l join pg_stat_activity a on a.pid = l.pid
-			 where l.database = (select oid from pg_database where datname = current_database())
-			   and l.relation = 'near_copy_checks'::regclass and not l.granted
-			   and a.query like '%insert into near_copy_checks%'
-			 order by a.query_start limit 1
-		`).Scan(&first.pid, &first.start)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return first, false
-		}
-		if err != nil {
-			t.Fatalf("read the waiting inserts: %v", err)
-		}
-		return first, true
-	})
-}
-
-func awaitNearCopyInsertCancelled(t *testing.T, database *store.Store, first nearCopyInsert) {
-	t.Helper()
-	ctx := testwait.Context(t)
-	testwait.Until(t, "the first near-copy insert to stop after cancellation", func() (bool, bool) {
-		var waiting bool
-		if err := database.Pool.QueryRow(ctx, `
-			select exists (select from pg_stat_activity
-			 where pid = $1 and query_start = $2 and state = 'active')
-		`, first.pid, first.start).Scan(&waiting); err != nil {
-			t.Fatalf("read the first attempt: %v", err)
-		}
-		return waiting, !waiting
-	})
-}
-
 func TestNearCopyChecksARowHeldUpPastItsSecondIsWrittenOnceTheLockIsReleased(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(apitest.FakeClockEpoch)
@@ -598,7 +555,7 @@ func TestNearCopyChecksARowHeldUpPastItsSecondIsWrittenOnceTheLockIsReleased(t *
 	answered := apitest.CreateIssueOnTheSide(t, handler, map[string]any{
 		"project": "TEST", "title": "Orchard pickers cannot log a crate", "spec": apitest.DuplicateSpecHarvest,
 	})
-	firstWrite := awaitNearCopyInsert(t, database)
+	firstWrite := apitest.AwaitNearCopyInsert(t, database)
 	end := fake.Now().Add(graphkit.NearCopyRecordTimeoutForTest)
 	fake.AwaitArmedAt(t, "the first record attempt's bound", end)
 	fake.Set(end)
@@ -606,7 +563,7 @@ func TestNearCopyChecksARowHeldUpPastItsSecondIsWrittenOnceTheLockIsReleased(t *
 	if got := api.ServerRelatedRecordRetryingForTest(served).Load(); got != 1 {
 		t.Fatalf("records being retried after the create answered = %d, want 1 (its row's first attempt held up by the lock)", got)
 	}
-	awaitNearCopyInsertCancelled(t, database, firstWrite)
+	apitest.AwaitNearCopyInsertCancelled(t, database, firstWrite)
 	if err := lockTx.Rollback(context.Background()); err != nil {
 		t.Fatalf("release near_copy_checks: %v", err)
 	}

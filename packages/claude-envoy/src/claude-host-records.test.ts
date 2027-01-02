@@ -426,11 +426,16 @@ test("word-bound person attribution rejects changed words in find, confirm and l
   expect(legacyMatched.value).toHaveLength(1)
 })
 
+const sayingRepeatEarlier = (words: string): string =>
+  `${words}\nThis may be a repeat: the session ended before it could tell whether you had this message.`
+
 test.each([
-  ["with", "without", (words: string) => words, sayingRepeat],
-  ["without", "with", sayingRepeat, (words: string) => words],
+  ["with the", "without it", (words: string) => words, sayingRepeat],
+  ["without the", "with it", sayingRepeat, (words: string) => words],
+  ["with today's", "with an earlier release's", sayingRepeatEarlier, sayingRepeat],
+  ["with an earlier release's", "without it", (words: string) => words, sayingRepeatEarlier],
 ] as const)(
-  "a row %s the line of a possible repeat is the row of words saved %s it",
+  "a row %s line of a possible repeat is the row of words saved %s",
   async (_, __, saved, stored) => {
     const paths = await setup()
     const records = createClaudeHostRecords({ binding, ...paths })

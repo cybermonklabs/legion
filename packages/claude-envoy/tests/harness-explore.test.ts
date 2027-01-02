@@ -4,15 +4,12 @@ import {
   type ExploreRun,
   explore,
   judge,
-  type Kept,
   type MailView,
   playSteps,
   recordStep,
   removable,
   type ScheduleEntry,
   savedLists,
-  type Taking,
-  type TakingCall,
   takenRemovals,
   topicIdentity,
   unsettled,
@@ -22,7 +19,7 @@ import {
   mockScheduledFileWatch,
   mockScheduledTimers,
 } from "@legion/envoy-client/test/harness-scheduler"
-import { type Arrival, createListenerModel } from "@legion/envoy-client/test/listener-model"
+import { createListenerModel } from "@legion/envoy-client/test/listener-model"
 import { expandSubscriptionTopics } from "@legion/envoy-client/transport"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import type { ChannelSession } from "../src/envoy-channel-server"
@@ -98,28 +95,6 @@ type Host = {
   readonly session: ChannelSession
   readonly notifier: FakeNotifier
   readonly handoff: boolean
-}
-
-const HEARTBEAT_THAT_TAKES: readonly TakingCall[] = [
-  { op: "subscribe", hasTopic: false },
-  { op: "read", hasTopic: true },
-  { op: "unsubscribe", hasTopic: true },
-]
-
-function isTakenByAnothersHeartbeat({ invariant, takings }: Kept): boolean {
-  return (
-    invariant === "followed-survives" &&
-    takings.length > 0 &&
-    takings.every(
-      ({ process, follower, ranAtFollow, runsAtEnd, standing, followerNamesIt, calls }) =>
-        process !== follower &&
-        ranAtFollow &&
-        runsAtEnd &&
-        (standing === undefined || standing === "removed") &&
-        followerNamesIt !== false &&
-        Bun.deepEquals(calls, HEARTBEAT_THAT_TAKES),
-    )
-  )
 }
 
 const SCHEDULER_CHOICE = /^(call|frame|timer|advance|lag|kill):/
@@ -452,44 +427,6 @@ async function opening(run: number): Promise<ExploreRun> {
   return opened
 }
 
-function planted(
-  run: ExploreRun,
-  by: string,
-  topic: string,
-  ops: readonly Arrival["op"][],
-): ExploreRun {
-  const topics = expandSubscriptionTopics([topic])
-  const taken = topics.map(topicIdentity)
-  return {
-    ...run,
-    observe: async (drained) => {
-      const seen = await run.observe(drained)
-      const follow = seen.log.findLast(
-        ({ op, topics: named }) =>
-          op === "subscribe" && topics.every((each) => named.includes(each)),
-      )
-      if (!drained || follow === undefined || seen.row === undefined) return seen
-      const calls = ops.map((op, at): Arrival => {
-        const later = (at + 1) / (ops.length + 1)
-        return {
-          ...follow,
-          index: follow.index + later,
-          process: by,
-          op,
-          topics: op === "unsubscribe" ? topics : [],
-          appliedAt: op === "read" ? undefined : (follow.appliedAt ?? 0) + later,
-          body: op === "read" ? { topics } : undefined,
-        }
-      })
-      return {
-        ...seen,
-        log: [...seen.log, ...calls].sort((one, other) => one.index - other.index),
-        row: { topics: seen.row.topics.filter((each) => !taken.includes(topicIdentity(each))) },
-      }
-    },
-  }
-}
-
 const ALPHABET: readonly (readonly string[])[] = [
   ["start"],
   ["start:handoff", "p2:visit"],
@@ -615,147 +552,13 @@ describe("the explorer over Claude sessions in simulated processes", () => {
   )
 
   test.each([
-    { steps: ["start", "p1:follow:github"], topic: TOPICS.github },
-    { steps: ["start", "p2:unfollow:issue", "p1:follow:issue"], topic: ISSUE },
-    { steps: ["start", "p1:unfollow:issue", "p2:follow:issue", "kill:p2"], topic: ISSUE },
+    { steps: ["start", "p1:follow:github"] },
+    { steps: ["start", "p2:unfollow:issue", "p1:follow:issue"] },
+    { steps: ["start", "p1:unfollow:issue", "p2:follow:issue", "kill:p2"] },
   ])(
-    "the one loss that the search knows: a heartbeat takes off what only another process follows: $steps",
-    async ({ steps, topic }) => {
-      const kept = await playSteps(await opening(1), steps)
-      expect({
-        topics: kept.map((each) => each.topic),
-        known: kept.map(isTakenByAnothersHeartbeat),
-      }).toEqual({
-        topics: [...expandSubscriptionTopics([topic])],
-        known: [true, true],
-      })
-    },
-  )
-
-  test("the known loss is another one as soon as one fact about one of its calls differs", async () => {
-    const [lost] = await playSteps(await opening(1), ["start", "p1:follow:github"])
-    const [first, ...later] = lost?.takings ?? []
-    if (lost === undefined || first === undefined) throw new Error("the order lost nothing")
-    const isKnownWith = (part: Partial<Taking>) =>
-      isTakenByAnothersHeartbeat({ ...lost, takings: [{ ...first, ...part }, ...later] })
-    expect({
-      laterCalls: later.length,
-      same: isKnownWith({}),
-      itsOwnFollow: isKnownWith({ follower: first.process }),
-      startedLater: isKnownWith({ ranAtFollow: false }),
-      endedSince: isKnownWith({ runsAtEnd: false }),
-      followsIt: isKnownWith({ standing: "followed" }),
-      mayFollowIt: isKnownWith({ standing: "pending" }),
-      followerEnded: isKnownWith({ followerNamesIt: undefined }),
-      followerForgot: isKnownWith({ followerNamesIt: false }),
-      withoutTheRead: isKnownWith({ calls: first.calls.filter(({ op }) => op !== "read") }),
-      noCall: isTakenByAnothersHeartbeat({ ...lost, takings: [] }),
-      anotherFinding: isTakenByAnothersHeartbeat({ ...lost, invariant: "restart-follows-user" }),
-    }).toEqual({
-      laterCalls: 1,
-      same: true,
-      itsOwnFollow: false,
-      startedLater: false,
-      endedSince: false,
-      followsIt: false,
-      mayFollowIt: false,
-      followerEnded: true,
-      followerForgot: false,
-      withoutTheRead: false,
-      noCall: false,
-      anotherFinding: false,
-    })
-  })
-
-  test("a followed topic that the last registration of its own process leaves out is not the known loss", async () => {
-    const run = await opening(1)
-    const topics = expandSubscriptionTopics([TOPICS.github])
-    const forgetful: ExploreRun = {
-      ...run,
-      observe: async (drained) => {
-        const seen = await run.observe(drained)
-        const last = seen.log.findLast(({ process, op }) => process === "p1" && op === "subscribe")
-        const log = seen.log.map((each) =>
-          each === last
-            ? { ...each, topics: each.topics.filter((name) => !topics.includes(name)) }
-            : each,
-        )
-        return { ...seen, log }
-      },
-    }
-    const kept = await playSteps(forgetful, ["start", "p1:follow:github"])
-    expect(
-      kept.map((each) => [each.invariant, each.topic, isTakenByAnothersHeartbeat(each)]),
-    ).toEqual(topics.map((each) => ["followed-survives", each, false]))
-  })
-
-  test.each<{
-    readonly what: string
-    readonly steps: readonly string[]
-    readonly by: string
-    readonly topic: string
-    readonly ops?: readonly Arrival["op"][]
-    readonly isKnown: boolean
-  }>([
-    {
-      what: "another process that never followed it",
-      steps: ["start", "p1:follow:github"],
-      by: "p2",
-      topic: TOPICS.github,
-      isKnown: true,
-    },
-    {
-      what: "another process that follows it itself",
-      steps: ["start", "p1:follow:github", "p2:follow:github", "p1:follow:github"],
-      by: "p2",
-      topic: TOPICS.github,
-      isKnown: false,
-    },
-    {
-      what: "another process that followed it last",
-      steps: ["start", "p1:follow:github", "p2:follow:github"],
-      by: "p2",
-      topic: TOPICS.github,
-      isKnown: false,
-    },
-    {
-      what: "another process that started after the follow",
-      steps: ["p1:follow:github", "start"],
-      by: "p2",
-      topic: TOPICS.github,
-      isKnown: false,
-    },
-    {
-      what: "the process that followed it",
-      steps: ["p1:dispatch-removal", "p1:follow:issue"],
-      by: "p1",
-      topic: ISSUE,
-      isKnown: false,
-    },
-    {
-      what: "another process that has ended since",
-      steps: ["start", "p1:follow:github", "kill:p2"],
-      by: "p2",
-      topic: TOPICS.github,
-      isKnown: false,
-    },
-    {
-      what: "another process that sends its removal again",
-      steps: ["start", "p2:dispatch-removal", "p1:follow:issue"],
-      by: "p2",
-      topic: ISSUE,
-      ops: ["unsubscribe"],
-      isKnown: false,
-    },
-  ])(
-    "a followed topic taken off by $what is the known loss: $isKnown",
-    async ({ steps, by, topic, ops = ["subscribe", "read", "unsubscribe"], isKnown }) => {
-      const kept = await playSteps(planted(await opening(1), by, topic, ops), steps)
-      expect(
-        kept.map((each) => [each.invariant, each.topic, isTakenByAnothersHeartbeat(each)]),
-      ).toEqual(
-        expandSubscriptionTopics([topic]).map((each) => ["followed-survives", each, isKnown]),
-      )
+    "a topic that only one of two live processes was asked for stays followed: $steps",
+    async ({ steps }) => {
+      expect(await playSteps(await opening(1), steps)).toEqual([])
     },
   )
 
@@ -766,7 +569,6 @@ describe("the explorer over Claude sessions in simulated processes", () => {
       let runs = 0
       const { found } = await explore({
         ...EXPLORE,
-        isKnown: isTakenByAnothersHeartbeat,
         open: () => opening(++runs),
       })
       expect(found).toEqual({})

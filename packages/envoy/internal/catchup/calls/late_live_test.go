@@ -26,10 +26,10 @@ func (s *stocked) asksNow() (numbers []uint64) {
 	return numbers
 }
 
-func (s *stocked) losesAtTheLeader(session string) (lost uint64, behind []uint64, entry single) {
+func (s *stocked) losesAtTheLeader(session string) (lost uint64, behind []uint64, entry chains.Single) {
 	s.t.Helper()
 	lost = s.holds(session, nil).Seq
-	entry = single{s.entryAt(lost), chains.Here}
+	entry = chains.Single{Entry: s.entryAt(lost), Found: chains.Here}
 	behind = []uint64{s.holds(session, nil).Seq, s.holds(session, nil).Seq}
 	require.NoError(s.t, s.js.DeleteMsg(native.MailboxStream, lost))
 	s.oldSays(session, chains.Lost{Gone: lost, First: 1}, behind...)
@@ -66,7 +66,7 @@ func TestACopyComesLateOnceItsServerIsBack(t *testing.T) {
 	s.signIn(session, ownTopic)
 	s.replaces(session, replaced)
 	both := []string{replaced, session}
-	lost, entries := map[string]uint64{}, map[string]single{}
+	lost, entries := map[string]uint64{}, map[string]chains.Single{}
 	behind := map[string][]uint64{}
 	for _, name := range both {
 		lost[name], behind[name], entries[name] = s.losesAtTheLeader(name)
@@ -163,7 +163,7 @@ func TestACopyThatNoServerHasIsToldWithoutAWait(t *testing.T) {
 	require.NotZero(t, s.mail(session, nil).RetryAfterMs)
 	require.Len(t, s.numbersIn(session).MustAsk, 1)
 
-	s.serversSay(lost, single{found: chains.Nowhere})
+	s.serversSay(lost, chains.Single{Found: chains.Nowhere})
 	page := s.mail(session, nil)
 	require.Equal(t, map[string][]uint64{session: behind}, seqsOf(page))
 	s.tellsOf(page, session, lost)

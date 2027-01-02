@@ -492,14 +492,16 @@ class RequiredTest(RequiredFixture):
         server = 'packages/envoy/cmd/dispatch'
         dead_code = 'packages/envoy/checks/dead-code'
         order = 'packages/envoy/checks/subject-order'
-        for package in (server, dead_code, order):
+        kinds = 'packages/envoy/checks/graph-kinds'
+        for package in (server, dead_code, order, kinds):
             self.write(package + '/BUILD.bazel')
         self.base = self.commit()
         self.write(server + '/main.go')
         head = self.commit()
-        tests = [f'//{dead_code}:deadcode_test', f'//{dead_code}:unused_test', f'//{order}:subject_order_test']
+        tests = [f'//{dead_code}:deadcode_test', f'//{dead_code}:unused_test', f'//{kinds}:graph-kinds_test',
+                 f'//{order}:subject_order_test']
         added = f'//{order}:a_run_that_the_base_lacks_test'
-        rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (server, dead_code, order))
+        rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (server, dead_code, order, kinds))
         rows += ''.join(f'sh_test rule {label}\n' for label in tests)
         self.comparison(rows)
         result = self.select(head, rows + f'sh_test rule {added}\n')
@@ -624,7 +626,8 @@ class RequiredTest(RequiredFixture):
         ):
             with self.subTest(path=path):
                 self.assertEqual([rendered] * expected,
-                                 [tests for pattern, tests in readers.items() if pattern.fullmatch(path)])
+                                 [tests for pattern, tests in readers.items()
+                                  if rendered.keys() & tests.keys() and pattern.fullmatch(path)])
 
     def test_a_change_of_dispatchs_routes_selects_the_test_of_the_served_ones(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']

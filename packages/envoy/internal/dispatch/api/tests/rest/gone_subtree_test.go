@@ -463,5 +463,5 @@ func aFindingAskedForProjectUnderAnAuthorOnlyLensIsRefusedOn(t *testing.T, route
 func stateHistoryOf(t *testing.T, database *store.Store, address string) []graphstore.Tuple {
 	t.Helper()
 	node := testserver.StoredNodeOf(t, database, address)
-	return apitest.StateHistoryOfNode(t, database, node.Kind, node.ID)
+	return apitest.StateHistoryOfNode(t, database, node.Type.Kind(), node.ID)
 }

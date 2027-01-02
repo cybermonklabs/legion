@@ -336,6 +336,10 @@ type ReadName = keyof typeof PAGE;
 
 const READ_NAMES = Object.keys(PAGE) as ReadName[];
 
+const EVERY_PANEL: Partial<Record<ReadName, number>> = Object.fromEntries(
+  READ_NAMES.filter((name) => name.endsWith("Panel")).map((name) => [name, 1])
+);
+
 function countByRead(sent: readonly string[]): Record<ReadName, number> {
   const counts = {} as Record<ReadName, number>;
   for (const name of READ_NAMES) {
@@ -575,32 +579,33 @@ const ROWS: Readonly<Record<string, Row>> = {
     }),
     reads: { specBlock: 1, specPanel: 1 },
   },
-  "access loss: a person taken off a project reads none of these reads, none of which is scoped by project":
+  "access loss: a person taken off a project reads every reference list, each of which may name what they lost":
     {
       event: event(
         "project.access_changed",
         { change: "person_removed", project: "CORE" },
         { issue_key: null, project: "CORE" }
       ),
-      reads: {},
+      reads: EVERY_PANEL,
     },
-  "access gain: a person given a project reads none of these reads, none of which is scoped by project":
+  "access gain: a person given a project reads every reference list, each of which may leave out what they gained":
     {
       event: event(
         "project.access_changed",
         { change: "person_added", project: "CORE" },
         { issue_key: null, project: "CORE" }
       ),
-      reads: {},
+      reads: EVERY_PANEL,
     },
-  "access: a change of a project's Slack channels moves what nobody may see, and reads nothing": {
-    event: event(
-      "project.access_changed",
-      { change: "slack_channels", project: "CORE" },
-      { issue_key: null, project: "CORE" }
-    ),
-    reads: {},
-  },
+  "access: a change of a project's Slack channels reads every reference list, as each other access change does":
+    {
+      event: event(
+        "project.access_changed",
+        { change: "slack_channels", project: "CORE" },
+        { issue_key: null, project: "CORE" }
+      ),
+      reads: EVERY_PANEL,
+    },
   "truncated: an event that cut issues reads every issue panel, and no summary": {
     event: commentWrite("comment.created", "comment-8", {
       references_changed_truncated: true,

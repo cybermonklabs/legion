@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `dispatch-seed --no-migrate` needs the schema of `legion-envoy-v88.0.0` or a later release. Before, it also filled some older schemas.
+time: 2027-01-01T18:43:00Z
+custom:
+  Issue: INFRA-7175

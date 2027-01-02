@@ -194,8 +194,8 @@ test(
       async () =>
         count(stderr(), "; dialing again in") >= 2 &&
         stderr().includes("registry heartbeat failed (this session holds no relay subject") &&
-        notices("Envoy inbound unavailable").length > 0,
-      "refused redials, a refused heartbeat and the outage notice",
+        stderr().includes("this session receives nothing"),
+      "refused redials, a refused heartbeat and the outage on stderr",
       state,
     )
     expect(stderr()).toContain(
@@ -207,11 +207,9 @@ test(
     expect(stderr()).not.toContain(gate.url.slice("nats://".length))
     const why =
       "this session holds no relay subject, so the listener can give it no consumer and it can receive nothing, because its relay subject could not be opened: Authorization Violation"
-    expect(notices("Envoy inbound unavailable")).toHaveLength(1)
-    expect(notices("Envoy inbound unavailable")[0]?.message.text).toContain(why)
-    expect(notices("Envoy inbound unavailable")[0]?.message.kind).toBe("status")
     expect(count(stderr(), `envoy-channel: this session receives nothing (${why})`)).toBe(1)
     expect(count(stderr(), "this session receives nothing")).toBe(1)
+    expect(notices("Envoy inbound unavailable")).toEqual([])
 
     const refusedUntil = run.deliveries.length
     gate.open()
@@ -269,17 +267,15 @@ test(
 
     await waitFor(
       async () =>
-        notices("Envoy inbound restored").length > 0 &&
         stderr().includes("envoy-channel: this session receives again"),
-      "the restored notice, in the session and on stderr",
+      "the restored outage on stderr",
       state,
     )
-    expect(notices("Envoy inbound restored")).toHaveLength(1)
-    expect(notices("Envoy inbound restored")[0]?.message.kind).toBe("status")
     expect(
       count(stderr(), "envoy-channel: this session receives again: a registration was accepted"),
     ).toBe(1)
-    expect(notices("Envoy inbound unavailable")).toHaveLength(1)
+    expect(notices("Envoy inbound unavailable")).toEqual([])
+    expect(notices("Envoy inbound restored")).toEqual([])
   },
   ROW_TIMEOUT_MS,
 )
@@ -327,7 +323,7 @@ test("a reopen refused for good under an nkey seed is dialed again at the next h
   const awaitServing = (what: string, condition: () => boolean): Promise<true> =>
     until(what, whileServing(run, condition)).catch((error: unknown) => {
       throw new Error(
-        `${String(error)}; unavailable=${notices("Envoy inbound unavailable").length} restored=${notices("Envoy inbound restored").length}; ${run.state()}`,
+        `${String(error)}; ${run.state()}`,
         { cause: error },
       )
     })
@@ -340,7 +336,7 @@ test("a reopen refused for good under an nkey seed is dialed again at the next h
   await settled("the refused NATS clients to close", broker.closeClients())
   await awaitServing(
     "a reopen refused for good, and another at a later heartbeat",
-    () => count(stderr(), gaveUp) >= 2 && notices("Envoy inbound unavailable").length > 0,
+    () => count(stderr(), gaveUp) >= 2 && stderr().includes("this session receives nothing"),
   )
   expect(stderr()).toContain(
     `${gaveUp} (could not connect to NATS at the server ENVOY_NATS_URL names presenting an nkey seed: Authorization Violation); dialing again at the next heartbeat`,
@@ -350,32 +346,31 @@ test("a reopen refused for good under an nkey seed is dialed again at the next h
       .split("\n")
       .filter((line) => line.includes("Authorization Violation; dialing again in")),
   ).toEqual([])
-  expect(notices("Envoy inbound unavailable")).toHaveLength(1)
-  expect(notices("Envoy inbound unavailable")[0]?.message.text).toContain(
-    "because its relay subject could not be opened: Authorization Violation",
-  )
   expect(count(stderr(), "this session receives nothing")).toBe(1)
+  expect(
+    stderr().split("\n").find((line) => line.includes("this session receives nothing")),
+  ).toContain("because its relay subject could not be opened: Authorization Violation")
+  expect(notices("Envoy inbound unavailable")).toEqual([])
 
   const refusedUntil = run.deliveries.length
   broker.refuseConnects = false
   await awaitServing(
-    "the relay on a heartbeat's new connection, and the restored notice, in the session and on stderr",
+    "the relay on a heartbeat's new connection and the restore on stderr",
     () =>
       run.relaySubscriptions() === 2 &&
       broker.liveConnections === 1 &&
       run.deliveries.slice(refusedUntil).some((asked) => asked.epoch !== firstEpoch) &&
-      notices("Envoy inbound restored").length > 0 &&
       stderr().includes("envoy-channel: this session receives again"),
   )
   await run.checkConnects(
     broker.connects.at(-1)?.["nkey"] === user.getPublicKey(),
     "the new connection's CONNECT does not sign with the seed",
   )
-  expect(notices("Envoy inbound restored")).toHaveLength(1)
   expect(
     count(stderr(), "envoy-channel: this session receives again: a registration was accepted"),
   ).toBe(1)
-  expect(notices("Envoy inbound unavailable")).toHaveLength(1)
+  expect(notices("Envoy inbound unavailable")).toEqual([])
+  expect(notices("Envoy inbound restored")).toEqual([])
 })
 
 test(

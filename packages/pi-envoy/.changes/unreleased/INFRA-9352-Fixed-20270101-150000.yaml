@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A session keeps a topic that it subscribed to on Envoy's relay when it moves to Envoy's native
+  path. Before, the first list that Envoy gave on that path ended each topic that Envoy had not been
+  asked for. Now such a topic stays, and the session asks Envoy for it. A topic of an issue that
+  Envoy takes off also ends where the session had saved it in its other spelling, with or without the
+  project.
+time: 2027-01-01T15:00:00Z
+custom:
+  Issue: INFRA-9352

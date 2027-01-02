@@ -15,8 +15,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 func TestDefaultCheckLaunchUsesTheOpeningPullRequestsExactHead(t *testing.T) {
@@ -318,6 +321,160 @@ func TestPlannedCheckLaunchUsesDispatchsConfirmedRenamedPull(t *testing.T) {
 	}
 }
 
+func TestReturnedImplementerUsesDispatchsConfirmedRenamedPull(t *testing.T) {
+	t.Parallel()
+	checkPlannedLaunchUsesRenamedPull(t, "implementer", "implementation", nil)
+}
+
+func TestReadyImplementerRestartsOnlyForItsOwnRenamedPull(t *testing.T) {
+	t.Parallel()
+	const original, other, number = "acme/widgets", "acme/other", 41
+	const pushedHead = "cccccccccccccccccccccccccccccccccccccccc"
+	for _, tc := range []struct {
+		name                             string
+		renamed, push, takeover, foreign bool
+		olderDispatch, missingProof      bool
+	}{
+		{name: "same name on older Dispatch", olderDispatch: true},
+		{name: "same name on current Dispatch"},
+		{name: "same head after rename", renamed: true},
+		{name: "pushed head after rename", renamed: true, push: true},
+		{name: "old name taken by a different pull", renamed: true, takeover: true},
+		{name: "renamed pull has no own-repository proof", renamed: true, missingProof: true},
+		{name: "confirmation returns a foreign pull", renamed: true, foreign: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, st, r := t.Context(), taskCustodyTestStore(t), newIssueRig(t)
+			r.sup.store, r.sup.deps.Store = st, st
+			r.sup.deps.Specs = custodyPlacementSpecs{}
+			if _, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
+				t.Fatal(err)
+			}
+			const agent, task = "same-worker", "work"
+			token, err := claim.AgentToken(r.project, custodyTestIssue, agent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			prior, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: token, Project: r.project,
+				Tree: custodyTestIssue, Issue: custodyTestIssue, Role: claim.RoleImplementer, State: supervise.StateQueued})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.conns.Register(token, fake.NewConn())
+			place := report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue, Repository: original}
+			definition := dispatch.WorkflowTask{ID: task, Role: "implementer", Type: "implementation",
+				Agent: agent, Repository: original, PullRequest: number}
+			spawn := withTaskLaunch(ctx, taskLaunchSpec{Definition: definition, Placement: place})
+			if err := prior.Handle(spawn, supervise.RequestSpawn{Claim: token}); err != nil {
+				t.Fatal(err)
+			}
+			r.sayReady(token, prior)
+			held := prior.Claim()
+			previous := recordReadyTaskLaunch(t, st, held, definition, &place)
+			previous.Current = false
+			take, err := st.ReserveTaskTake(ctx, custodyTestIssue, task, 6)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+				t.Fatal(err)
+			}
+			pulls := []dispatch.WorkflowPull{
+				{Repository: original, Number: number, Head: pacedLaunchHead, State: "open", RepositoryID: 102, PullID: 785},
+				{Repository: other, Number: number, Head: pushedHead, State: "open", RepositoryID: 200, PullID: 900},
+			}
+			repository, revision := original, pacedLaunchHead
+			wantSession, wantRevision, wantRestarts := held.Session, pacedLaunchHead, 0
+			if tc.renamed {
+				repository = other
+				if tc.push {
+					revision = pushedHead
+				}
+				projectedHead := revision
+				if tc.missingProof {
+					projectedHead = ""
+				}
+				pulls = append(pulls[:1], dispatch.WorkflowPull{
+					Repository: other, Number: number, Head: projectedHead, State: "open", RepositoryID: 102, PullID: 785})
+				wantSession, wantRevision, wantRestarts = "", "", 1
+			}
+			if tc.takeover {
+				pulls[0].RepositoryID, pulls[0].PullID = 200, 900
+			}
+			client := &openingPullConfirmationClient{
+				taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6},
+				repositoryID:               102, pullID: 785, repository: repository, revision: revision,
+			}
+			if tc.foreign {
+				client.repositoryID, client.pullID = 200, 900
+			}
+			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION",
+				projectID: r.project, outbox: &outbox{supervisor: r.sup}}
+			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, PullRequests: pulls,
+				Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun,
+					Definition: definition, Current: true, Previous: previous.ID}, previous}}
+			if !tc.olderDispatch {
+				// Add the field as wire data so the regression also runs against the previous daemon.
+				raw, err := json.Marshal(map[string]any{"bound_pull": report.ResultPullRequest{
+					Repository: repository, Number: number, RepositoryID: 102, PullID: 785}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(raw, &snapshot.Attempts[0]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			slot := dispatch.WorkflowTaskSlot{ID: task, Key: task, Role: "implementer", TeamRun: take.TeamRun,
+				Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
+			r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+			err = w.launchSelectedTask(ctx, snapshot, slot)
+			if tc.foreign {
+				if !errors.Is(err, store.ErrTaskCustodyChanged) || len(client.requested) != 1 {
+					t.Fatalf("foreign confirmation returned %v after %d requests, want custody refusal after one", err, len(client.requested))
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if tc.missingProof && len(client.requested) != 0 {
+				t.Fatalf("confirmed an unproved renamed pull: %+v", client.requested)
+			}
+			if tc.missingProof || tc.foreign {
+				if calls := len(r.rt.CallsOf("Stop")) + len(r.rt.CallsOf("Resume")); calls != 0 {
+					t.Fatalf("the daemon restarted the ready worker without proof (%d calls)", calls)
+				}
+				return
+			}
+			if len(client.requested) == 0 || client.requested[0].Session != wantSession || client.requested[0].Repository != original {
+				t.Fatalf("confirmations = %+v, want a binding with session %q", client.requested, wantSession)
+			}
+			if got := client.requested[0].Revision; got != wantRevision {
+				t.Fatalf("first confirmation revision = %q, want %q", got, wantRevision)
+			}
+			stops, resumes := r.rt.CallsOf("Stop"), r.rt.CallsOf("Resume")
+			if spawns := len(r.rt.CallsOf("Spawn")); spawns != 1 || len(stops) != wantRestarts || len(resumes) != wantRestarts {
+				t.Fatalf("starts = %d, stops = %d, resumes = %d, want one initial start and %d restart(s)", spawns, len(stops), len(resumes), wantRestarts)
+			}
+			if tc.renamed {
+				if len(client.requested) != 2 || client.requested[1].Repository != repository || client.requested[1].Revision != revision {
+					t.Fatalf("confirmations = %+v, want the original name followed by the confirmed repository and head", client.requested)
+				}
+				if resumes[0].Spec.Repository.String() != repository || resumes[0].Spec.ReviewHead != revision {
+					t.Fatalf("resumed on %s at %s, want %s at %s", resumes[0].Spec.Repository.String(), resumes[0].Spec.ReviewHead, repository, revision)
+				}
+				if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+					t.Fatal(err)
+				}
+				if stops, resumes := len(r.rt.CallsOf("Stop")), len(r.rt.CallsOf("Resume")); stops != 1 || resumes != 1 {
+					t.Fatalf("after repeating launch: stops = %d, resumes = %d, want one restart", stops, resumes)
+				}
+			} else if len(client.requested) != 1 {
+				t.Fatalf("same-name launch made %d confirmations, want one exact confirmation", len(client.requested))
+			}
+		})
+	}
+}
+
 func checkPlannedLaunchUsesRenamedPull(t *testing.T, role, roleType string, attests []string) {
 	t.Helper()
 	const original, renamed = "acme/widgets", "acme/widgets-renamed"
@@ -340,15 +497,19 @@ func checkPlannedLaunchUsesRenamedPull(t *testing.T, role, roleType string, atte
 	}
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
 	check := dispatch.WorkflowTask{ID: "review", Role: role, Type: roleType, Attests: attests, Repository: original, PullRequest: 41}
+	former := dispatch.WorkflowPull{Repository: original, Number: 41, Head: replacementHead, State: "open", RepositoryID: 103, PullID: 786}
+	if role == "implementer" {
+		former.Head, former.RepositoryID, former.PullID = "", 102, 785
+	}
 	snapshot := dispatch.WorkflowSnapshot{
 		Issue: custodyTestIssue, Project: "LEGION", Open: true,
 		Plan: &dispatch.WorkflowPlan{ID: "selected", Source: "default", Tasks: []dispatch.WorkflowTask{check}},
 		PullRequests: []dispatch.WorkflowPull{
-			{Repository: original, Number: 41, Head: replacementHead, State: "open", RepositoryID: 103, PullID: 786},
+			former,
 			{Repository: renamed, Number: 41, Head: head, State: "open", RepositoryID: 102, PullID: 785},
 		},
 		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "review", PlanID: "selected",
-			TeamRun: take.TeamRun, Definition: check, Current: true}},
+			TeamRun: take.TeamRun, Definition: check, Current: true, Previous: "older-attempt"}},
 	}
 	slot := dispatch.WorkflowTaskSlot{Key: "review", Role: role, TeamRun: take.TeamRun,
 		Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
@@ -359,8 +520,8 @@ func checkPlannedLaunchUsesRenamedPull(t *testing.T, role, roleType string, atte
 		client.requested[1].Repository != renamed || client.requested[1].Revision != head {
 		t.Fatalf("confirmations = %+v, want a named pull read followed by exact confirmation of the returned placement", client.requested)
 	}
-	if calls := r.rt.CallsOf("Spawn"); len(calls) != 1 || calls[0].Spec.ReviewHead != head || calls[0].Spec.Repository.String() != renamed {
-		t.Fatalf("planned check start = %+v, want one launch on %s#41 at %s", calls, renamed, head)
+	if calls := r.rt.CallsOf("Spawn"); len(calls) != 1 || calls[0].Spec.Repository.String() != renamed || calls[0].Spec.ReviewHead != head {
+		t.Fatalf("task start = %+v, want one launch on %s#41 at %s", calls, renamed, head)
 	}
 }
 

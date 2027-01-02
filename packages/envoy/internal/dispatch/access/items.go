@@ -76,32 +76,44 @@ func ItemClause(alias, viewerParam string) string {
 }
 
 // MessagePartiesSQL is the parties by which DirectMessageClause passes the direct message idExpr.
+//
+// The parties are null while a project is private where the statement may not read the conversation's first message: a request
+// that row security holds from that one cannot name who wrote it, and null parties pass no reader (PartyClause). A post between
+// the two that the request may not read changes nothing, since ConversationFirstSQL finds the first message past it.
 func MessagePartiesSQL(idExpr string) string {
-	return postPartiesSQL("message", "messages", "in_reply_to", `case when post.target like 'session:_%' then substr(post.target, 9) end`, idExpr)
+	return postPartiesSQL("message", "messages", `case when post.target like 'session:_%' then substr(post.target, 9) end`, idExpr)
 }
 
-func postPartiesSQL(kind, table, answers, addressed, idExpr string) string {
-	post := `post.` + answers + ` as answers, post.author, ` + addressed + ` as addressed`
+// ConversationFirstSQL is the id of the post that began the direct conversation of the post postExpr, a uuid, and null where
+// Dispatch stores no such post. kind is "message" or "comment", the form that the post is kept in. It names the first post also
+// for a request that row security holds from that one or from a post between the two, and says nothing else about any of them.
+// Every statement that a request can run asks it here and follows no answers itself: a walk that ends at a hidden row would take
+// that row for the end of the conversation.
+func ConversationFirstSQL(kind, postExpr string) string {
+	return `public.dispatch_conversation_first('` + kind + `', ` + postExpr + `)`
+}
+
+func postPartiesSQL(kind, table, addressed, idExpr string) string {
 	return `(select case when coalesce(cardinality(post_node.parties), 0) = 0
 				or not (select public.dispatch_privacy_active() or ` + store.MayHideSQL + `)
 			then post_node.parties
-			else post_node.parties || array(
-				with recursive above as (
-					select ` + post + ` from ` + table + ` post
-					where post.id = ` + store.CastableUUID("post_node.id") + `
-					union all
-					select ` + post + ` from above join ` + table + ` post on post.id = above.answers
+			else (
+				with began as (
+					select ` + ConversationFirstSQL(kind, store.CastableUUID("post_node.id")) + ` as id offset 0
+				), root as (
+					select post.author, ` + addressed + ` as addressed from ` + table + ` post where post.id = (select id from began)
 				), named as (
 					select ` + writingSession("post_node.made_by") + ` as session, true as wrote, true as reads
 					union all
-					select ` + writingSession("author") + `, true, false from above where answers is null
+					select ` + writingSession("author") + `, true, false from root
 					union all
-					select addressed, false, true from above where answers is null
+					select addressed, false, true from root
 				)
-				select distinct stands.party from named
-				cross join lateral (values ('session:' || named.session, named.wrote), ('reader:session:' || named.session, named.reads)) stands(party, holds)
-				where named.session is not null and stands.holds and stands.party <> all(post_node.parties)
-				order by stands.party) end
+				select case when (select id from began) is null or exists (select from root) then post_node.parties || array(
+					select distinct stands.party from named
+					cross join lateral (values ('session:' || named.session, named.wrote), ('reader:session:' || named.session, named.reads)) stands(party, holds)
+					where named.session is not null and stands.holds and stands.party <> all(post_node.parties)
+					order by stands.party) end) end
 		from graph_nodes post_node
 		where post_node.kind = '` + kind + `' and post_node.id = ` + idExpr + `)::text[]`
 }
@@ -114,11 +126,12 @@ func ConversationPartiesSQL(rootIDExpr string) string {
 				or not (select public.dispatch_privacy_active() or ` + store.MayHideSQL + `)
 			then root_node.parties
 			else root_node.parties || array(
-				select distinct stands.party from messages began
+				select distinct stands.party from (select ` + store.CastableUUID("root_node.id") + ` as id offset 0) first_message
+				join messages began on began.id = first_message.id
 				cross join lateral (values ('session:' || ` + writingSession("began.author") + `),
 					(case when began.target like 'session:_%' then began.target end),
 					(case when began.target like 'session:_%' then 'reader:' || began.target end)) stands(party)
-				where began.id = ` + store.CastableUUID("root_node.id") + ` and stands.party <> all(root_node.parties)
+				where stands.party <> all(root_node.parties)
 				order by stands.party) end
 		from graph_nodes root_node
 		where root_node.kind = 'message' and root_node.id = ` + rootIDExpr + `)::text[]`
@@ -147,7 +160,7 @@ func partiesClause(parties, viewerParam string) string {
 // DirectPostPartiesSQL is the parties of the post of a direct conversation with the id of idExpr, which is kept as a message or as a
 // comment, by the rule of MessagePartiesSQL for both. It is null for a post that has no node.
 func DirectPostPartiesSQL(idExpr string) string {
-	return `coalesce(` + MessagePartiesSQL(idExpr) + `, ` + postPartiesSQL("comment", "comments", "reply_to", `nullif(post.direct_session_id, '')`, idExpr) + `)`
+	return `coalesce(` + MessagePartiesSQL(idExpr) + `, ` + postPartiesSQL("comment", "comments", `nullif(post.direct_session_id, '')`, idExpr) + `)`
 }
 
 // AttemptPartiesSQL names those whom a reader of what became of an attempt to deliver the direct message idExpr has to be allowed
@@ -155,11 +168,7 @@ func DirectPostPartiesSQL(idExpr string) string {
 // conversation (ConversationPartiesSQL), also for an agent that wrote the message and reads it. A message of which only the node is
 // stored is its own conversation.
 func AttemptPartiesSQL(idExpr string) string {
-	return ConversationPartiesSQL(`coalesce((with recursive earlier_post as (
-			select sent_post.id, sent_post.in_reply_to from messages sent_post where sent_post.id = ` + store.CastableUUID(idExpr) + `
-			union all
-			select answered_post.id, answered_post.in_reply_to from earlier_post join messages answered_post on answered_post.id = earlier_post.in_reply_to
-		) select earlier_post.id::text from earlier_post where earlier_post.in_reply_to is null), ` + idExpr + `)`)
+	return ConversationPartiesSQL(`coalesce(` + ConversationFirstSQL("message", store.CastableUUID(idExpr)) + `::text, ` + idExpr + `)`)
 }
 
 // DirectEventClause passes an event of a direct conversation as the post that it is of, which is kept as a message or as a comment.

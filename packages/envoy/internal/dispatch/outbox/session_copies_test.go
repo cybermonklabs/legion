@@ -86,8 +86,12 @@ func sessionsAnswered(t *testing.T, database *store.Store, ids ...int64) []strin
 	if err != nil {
 		t.Fatalf("read whom the events reach: %v", err)
 	}
+	return sessionsNamed(answered)
+}
+
+func sessionsNamed(answers []model.WriteEventDestinations) []string {
 	var named []string
-	for _, answer := range answered {
+	for _, answer := range answers {
 		for _, recipient := range answer.Items {
 			if recipient.Kind == "session" {
 				named = append(named, recipient.ID)

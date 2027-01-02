@@ -165,7 +165,7 @@ func (s *Server) listHandoffs(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) readHandoffSummaries(ctx context.Context, key string) ([]model.HandoffSummary, error) {
 	var handoffs []model.HandoffSummary
-	err := legionkit.Of(s.Server).InReadSnapshot(ctx, func(tx pgx.Tx) error {
+	err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		ctx, _, err := core.SnapshotViewerOf(ctx, tx)
 		if err != nil {
 			return err

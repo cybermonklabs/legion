@@ -152,7 +152,7 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 	attributes.Source = laterRunSource
 	nodes[0].Attributes = attributes
 	for index := range tuples {
-		if tuples[index].Kind == graphstore.AttributeSource {
+		if tuples[index].Name() == graphstore.AttributeSource {
 			tuples[index].ToID = laterRunSource
 		}
 	}
