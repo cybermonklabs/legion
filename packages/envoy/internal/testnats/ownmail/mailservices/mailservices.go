@@ -5,14 +5,12 @@ package mailservices
 import (
 	"fmt"
 	"log/slog"
-	"strings"
 	"testing"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/catchup"
-	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/fanout/service"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -30,8 +28,9 @@ type Settings struct {
 	FanOutToken, ReadToken string
 }
 
-// Start makes the stores and starts both services on them, until the test ends. Of the projects, private alone is private.
-func Start(t testing.TB, s Settings, private string) {
+// Start makes the stores and starts both services on them, until the test ends, and the read service until stopReading is
+// called. Of the projects, private alone is private.
+func Start(t testing.TB, s Settings, private string) (stopReading func()) {
 	t.Helper()
 	js, err := s.Admin.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -62,9 +61,15 @@ func Start(t testing.TB, s Settings, private string) {
 		})
 	}
 
-	comparesTheLists(t, s.Admin, js)
-	reads := catchup.New(catchup.Values{NATSURLs: s.Servers, TokenFile: s.ReadToken, OldMailBytes: 1 << 30}, logs(t, "the read service"), clock.Real())
-	ownmail.Run(t, "the read service", reads.Run, reads.Handler())
+	ownmail.CompareLists(t, s.Admin)
+	return Read(t, s, clock.Real())
+}
+
+// Read starts the read service with the clock c, on the stores that Start made, until stop is called or the test ends.
+func Read(t testing.TB, s Settings, c clock.Clock) (stop func()) {
+	t.Helper()
+	reads := catchup.New(catchup.Values{NATSURLs: s.Servers, TokenFile: s.ReadToken, OldMailBytes: 1 << 30}, logs(t, "the read service"), c)
+	return ownmail.Run(t, "the read service", reads.Run, reads.Handler())
 }
 
 func logs(t testing.TB, who string) *slog.Logger {
@@ -75,29 +80,4 @@ func logs(t testing.TB, who string) *slog.Logger {
 		}
 	})
 	return slog.New(slog.NewJSONHandler(log, nil))
-}
-
-func comparesTheLists(t testing.TB, admin *nats.Conn, js nats.JetStreamContext) {
-	t.Helper()
-	key, err := native.FanoutLossKey(native.FanoutLossStoreLog)
-	if err != nil {
-		t.Fatal(err)
-	}
-	kept, err := js.GetLastMsg("KV_"+native.FanoutBucket, "$KV."+native.FanoutBucket+"."+key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	loss, err := native.DecodeFanoutLoss(kept.Data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	done, err := stores.EncodeCompared(stores.Compared{LogID: loss.StreamID + "." + loss.Value, RecordsID: ownmail.StreamID("KV_" + topology.SessionRecordsBucket)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	duty, err := stores.EncodeDuty(stores.Duty{Holder: strings.Repeat("a", 32), Since: 1, DoneFor: done, FirstSeen: done})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ownmail.Put(t, admin, topology.SessionRecordsBucket, "duty.lists", duty)
 }

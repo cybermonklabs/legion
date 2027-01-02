@@ -1125,8 +1125,8 @@ func routes() []apiRoute {
 		{http.MethodPut, "/v1/nats-hold/cutover", operatorAuth((*server).putNATSHoldCutover)},
 		// List every family's cutover row, each with its signature.
 		{http.MethodGet, "/v1/nats-hold/cutover", operatorAuth((*server).readNATSHoldCutovers)},
-		// End one pod of a service, or every token of one Google service account up to now, on every route of
-		// the broker and at the NATS hub. The broker's database takes the end first, and after it, in
+		// End one pod of a service, or every token of one Google service account or AWS role up to now, on every
+		// route of the broker and at the NATS hub. The broker's database takes the end first, and after it, in
 		// transactions of their own, the end of the machine
 		// logins that came from it and of the enrollments that run in the pod, or of the sessions that the
 		// account's logins enrolled. The login's database takes it
@@ -1139,9 +1139,10 @@ func routes() []apiRoute {
 		// panes that an ended account registered, which go on. The other pods of the service go on. The same
 		// request again answers the pod's first end, and ends an
 		// account's newer tokens too; both cut once more. A Kubernetes account is 400 kubernetes_account, since
-		// its good pods would stay out with the bad one until each has a new token. A body that names both or
-		// neither, no reason, a pod by its name or an account that no setting could name is 400 bad_request. A
-		// broker that cuts no connection stores the end for its routes alone and answers 409 cut_off, and the
+		// its good pods would stay out with the bad one until each has a new token. An AWS role is taken, and its
+		// good tasks do stay out so, since its token names no task that could end alone. A body that names both or
+		// neither, no reason, a pod by its name or an account that no setting could name is 400 bad_request, and so
+		// is an AWS role at a broker without BROKER_NATS_AWS_AUDIENCE. A broker that cuts no connection stores the end for its routes alone and answers 409 cut_off, and the
 		// operator sends the request again once it cuts them, for an account only within two hours.
 		{http.MethodPost, natsEndsRoute, operatorAuth((*server).endNATSService)},
 		// Read one session's mail path: the path the broker stores for it, legacy or native, none
