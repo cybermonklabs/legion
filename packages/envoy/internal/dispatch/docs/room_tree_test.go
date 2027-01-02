@@ -257,15 +257,18 @@ func TestARoomKeepsItsTreeFiveMinutesAfterTheLastUse(t *testing.T) {
 	check("after a text that the stored version answers", false, false)
 	before := read()
 	check("after a read of the blocks", true, true)
-	for name, use := range map[string]func(){
-		"a repeated read of the blocks":          func() { read() },
-		"a text that the stored version answers": storedText,
+	for _, again := range []struct {
+		name string
+		use  func()
+	}{
+		{"a repeated read of the blocks", func() { read() }},
+		{"a text that the stored version answers", storedText},
 	} {
 		read()
 		idle.Advance(keptTreeAfterUse - time.Minute)
-		use()
+		again.use()
 		idle.Advance(keptTreeAfterUse - time.Minute)
-		check("four minutes after "+name, true, true)
+		check("four minutes after "+again.name, true, true)
 	}
 	if during := read(); !reflect.DeepEqual(during, before) {
 		t.Error("a repeated read answers otherwise than the first")

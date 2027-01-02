@@ -7,7 +7,8 @@ the blocks that it touched, and the next edit or read takes the others as they s
 - The tree begins with the first agent's edit, or with the first read that the stored version does not answer, and goes
   five minutes after the last of them. A document that a page only shows holds none.
 - The answer of the last read of the blocks stays beside it, now without the path of every block, which was two thirds of
-  it. `Service.BlockPath` finds a path in the tree.
+  it. In its place it holds an index, 16 bytes for each block, by which `Service.BlockPath` finds a path in the tree and
+  reads only the nodes on it (`pmdoc.BlockIndex`).
 - A block whose node does not say all that the document holds of it is never kept and is read each time.
 - A settlement, which reads the whole document for itself, compares it with the kept nodes. Where one differs, it logs an
   error and drops the tree.
@@ -25,7 +26,7 @@ One document of prose, measured on one build machine (median of six; MB allocate
 | load of the first edit in five minutes | the same | 40.0 MB, 52 ms | the same | 3.9 MB, 4 ms |
 | read of the blocks after a typed letter | 47.4 MB, 55 ms | 24.3 MB, 27 ms | 3.8 MB, 4 ms | 1.8 MB, 2 ms |
 | the same read again | 0.8 MB, 0.4 ms | 0.8 MB, 0.4 ms | 0.08 MB, 0.2 ms | 0.08 MB, 0.2 ms |
-| path of a block, after a read of the blocks | none | 0.8 MB, 5 ms | none | 0.08 MB, 0.5 ms |
+| path of a block, after a read of the blocks | PATH | PATH | PATH | PATH |
 
 (*) The copy and the whole reading of it, measured apart and added.
 
@@ -53,5 +54,7 @@ minutes after the last use.
   is logged and not compared, because the copy is still made.
 - `TestTheRoomOfAnEditedDocumentHoldsAboutOneCopy` holds R2's two halves for R2's document, and a wider limit for two that
   R2 does not name. Both tests run without the race detector, in a target of their own: `docs_norace_kept_tree_test`.
+- `TestThePathOfABlockReadsOnlyTheNodesOnIt` asks for the first, a middle and the last block's path in a tree that holds only
+  the nodes on that path, after a read of the blocks, after an agent's edit and after a typed letter.
 - `writeAsPage` let the test's own page hold the whole document that it got on connecting, which the heap tests counted as
   the server's.

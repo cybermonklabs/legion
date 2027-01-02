@@ -30,8 +30,9 @@ func tablesOfSentences() string {
 
 // TestTheRoomOfAnEditedDocumentHoldsAboutOneCopy holds an open document of 1 MiB to 1.25 times the
 // heap of one decoded document while it is only read, and to 1.25 times that while it is edited and its
-// blocks are read. Two documents have a wider limit: beside one of 100 KiB, what the process keeps of
-// each write counts, and a paragraph of a few words weighs little beside its node and its token.
+// blocks are read. Two documents have a wider limit: beside one of 100 KiB, the 0.3 MB count that the
+// process keeps when the room is gone, and a paragraph of a few words weighs little beside its node, its
+// token and its place in the index.
 //
 //nolint:paralleltest // it reads the heap of the whole process.
 func TestTheRoomOfAnEditedDocumentHoldsAboutOneCopy(t *testing.T) {
