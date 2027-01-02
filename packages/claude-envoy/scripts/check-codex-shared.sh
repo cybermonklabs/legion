@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  echo 'Usage: check-codex-shared.sh {listed|terminals|delivered|isolated|ended|resumed|single-mcp|concurrent-start|first-prompt|ephemeral-first|stopped|own-process} [--no-trust] [--plugin-ref COMMIT]'
+  echo 'Usage: check-codex-shared.sh {listed|terminals|terminals-embedded|delivered|isolated|ended|resumed|single-mcp|concurrent-start|first-prompt|ephemeral-first|stopped|own-process} [--no-trust] [--plugin-ref COMMIT]'
 }
 
 die() {
@@ -12,7 +12,7 @@ die() {
 
 case ${1:-} in
   -h|--help) usage; exit 0 ;;
-  listed|terminals|delivered|isolated|ended|resumed|single-mcp|concurrent-start|first-prompt|ephemeral-first|stopped|own-process) case_name=$1; shift ;;
+  listed|terminals|terminals-embedded|delivered|isolated|ended|resumed|single-mcp|concurrent-start|first-prompt|ephemeral-first|stopped|own-process) case_name=$1; shift ;;
   *) usage >&2; exit 2 ;;
 esac
 
@@ -29,7 +29,7 @@ while (( $# )); do
     *) usage >&2; exit 2 ;;
   esac
 done
-if (( no_trust )) && [[ $case_name == terminals || $case_name == own-process ]]; then
+if (( no_trust )) && [[ $case_name == terminals* || $case_name == own-process ]]; then
   die '--no-trust applies to cases driven through the shared app-server control socket'
 fi
 
@@ -38,7 +38,7 @@ export DISPATCH_TEST_DATABASE_URL=$LEGION_TEST_PG_DSN
 for tool in bun npm go git tar; do
   command -v "$tool" >/dev/null || die "$tool is missing from PATH"
 done
-if [[ $case_name == terminals || $case_name == own-process || $case_name == ended || $case_name == resumed ]]; then
+if [[ $case_name == terminals* || $case_name == own-process || $case_name == ended || $case_name == resumed ]]; then
   command -v tmux >/dev/null || die 'tmux is missing from PATH'
 fi
 [[ $(uname -sm) == 'Linux x86_64' ]] || die 'only the Linux x64 npm builds are pinned'
