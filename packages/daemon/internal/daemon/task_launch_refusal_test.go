@@ -211,7 +211,8 @@ type pacedLaunchRig struct {
 	fire     chan time.Time
 	mu       sync.Mutex
 	now      time.Time
-	wait     time.Duration
+	turn     time.Time
+	due      time.Time
 }
 
 func newPacedLaunchRig(t *testing.T, task dispatch.WorkflowTask, change func(*dispatch.WorkflowSnapshot)) *pacedLaunchRig {
@@ -267,7 +268,7 @@ func runPacedLaunchRig(t *testing.T, st *store.Store, snapshot *dispatch.Workflo
 	p.w.recheckAfter = func(wait time.Duration) <-chan time.Time {
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		p.wait = wait
+		p.due = p.turn.Add(wait)
 		return p.fire
 	}
 	loop, stop := context.WithCancel(ctx)
@@ -277,7 +278,8 @@ func runPacedLaunchRig(t *testing.T, st *store.Store, snapshot *dispatch.Workflo
 		p.w.runIssueReconciliation(loop, nil, func() time.Time {
 			p.mu.Lock()
 			defer p.mu.Unlock()
-			return p.now
+			p.turn = p.now
+			return p.turn
 		})
 	}()
 	t.Cleanup(func() { stop(); <-ended })
@@ -308,13 +310,15 @@ func (p *pacedLaunchRig) nextPacedRead(asked int) {
 	testwait.Receive(p.t, "the paced read to reach the launch", p.applied)
 }
 
+func (p *pacedLaunchRig) untilPacedRead() (time.Duration, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.due.Sub(p.now), p.due.After(p.now)
+}
+
 func (p *pacedLaunchRig) firePacedRead(asked int) {
 	p.t.Helper()
-	wait := testwait.Until(p.t, "the wait before the next paced read", func() (time.Duration, bool) {
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		return p.wait, p.wait != 0
-	})
+	wait := testwait.Until(p.t, "the wait before the next paced read", p.untilPacedRead)
 	if least := productionRepositoryReads().retry.Initial; wait < least {
 		p.t.Fatalf("the refused launch is read again after %s, want at least %s", wait, least)
 	}
@@ -322,7 +326,7 @@ func (p *pacedLaunchRig) firePacedRead(asked int) {
 		p.t.Fatalf("Dispatch got %d confirmations before the paced read, want %d", got, asked)
 	}
 	p.mu.Lock()
-	p.now, p.wait = p.now.Add(wait), 0
+	p.now = p.now.Add(wait)
 	p.mu.Unlock()
 	select {
 	case p.fire <- time.Time{}:

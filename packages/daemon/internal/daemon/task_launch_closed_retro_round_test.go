@@ -84,11 +84,7 @@ func (p *pacedLaunchRig) waitsForItsPodsRound() *supervise.Machine {
 func (p *pacedLaunchRig) nextReadFails() {
 	p.t.Helper()
 	p.firePacedRead(p.dispatch.asked())
-	testwait.Eventually(p.t, "the failed read to owe another", func() bool {
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		return p.wait != 0
-	})
+	testwait.Until(p.t, "the failed read to owe another", p.untilPacedRead)
 }
 
 func (p *pacedLaunchRig) replacements() int { return len(p.rt.CallsOf("ReplacePod")) }
