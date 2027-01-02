@@ -144,10 +144,10 @@ func (m *Machine) armInfrastructureStop() {
 }
 
 func observeInfrastructureStop(m *Machine, ctx context.Context, ev Event) error {
-	if m.scopeStore() != nil {
-		return nil
-	}
 	o := ev.(RuntimeObservation).Observation
+	if m.scopeStore() != nil {
+		return m.observePendingScopeLiveness(ctx, o)
+	}
 	loc := m.claim.UnconfirmedInfrastructureStop()
 	if loc == nil || !confirmsTaskProcessEnd(*loc, o) {
 		return nil
@@ -167,6 +167,36 @@ func observeInfrastructureStop(m *Machine, ctx context.Context, ev Event) error 
 	}
 	if m.claim.InfrastructureFailure.PendingStop != nil {
 		return m.settleInfrastructureStop(ctx, *loc)
+	}
+	return m.persist(ctx)
+}
+
+func (m *Machine) observePendingScopeLiveness(ctx context.Context, observation runtime.Observation) error {
+	loc := m.claim.Locator
+	if loc == nil || !observesProcess(*loc, observation) {
+		return nil
+	}
+	if observation.Kind == runtime.Alive && m.claim.UncertainStreak > 0 {
+		fresh, err := m.deps.Runtime.Probe(ctx, *loc)
+		if err != nil {
+			observation.Kind = runtime.Uncertain
+		} else {
+			observation = fresh
+		}
+		if !observesProcess(*loc, observation) {
+			return nil
+		}
+	}
+	switch observation.Kind {
+	case runtime.Uncertain:
+		m.claim.UncertainStreak++
+	case runtime.Alive:
+		if m.claim.UncertainStreak == 0 {
+			return nil
+		}
+		m.claim.UncertainStreak = 0
+	default:
+		return nil
 	}
 	return m.persist(ctx)
 }

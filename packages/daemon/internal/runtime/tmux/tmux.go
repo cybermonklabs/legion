@@ -491,6 +491,13 @@ func (r *Runtime) TrackTaskScope(ctx context.Context, loc runtime.Locator, gener
 func (r *Runtime) taskScopeConn(ctx context.Context, loc runtime.Locator, generation uint64) (runtime.Conn, runtime.TaskScopeConn, error) {
 	conn, ok := r.conns.Conn(loc.Claim)
 	if !ok {
+		if scoped, available := r.conns.(interface {
+			ScopeStopConn(claim.Token) (runtime.Conn, bool)
+		}); available {
+			conn, ok = scoped.ScopeStopConn(loc.Claim)
+		}
+	}
+	if !ok {
 		return nil, nil, fmt.Errorf("task scope of %s has no worker connection", loc.Claim)
 	}
 	peer, ok := conn.(runtime.TaskScopeConn)
@@ -569,6 +576,9 @@ func (r *Runtime) StopTaskScope(ctx context.Context, loc runtime.Locator, genera
 	if err != nil || found && !scope.EndedAt.IsZero() {
 		return err
 	}
+	if scope.StopReason != "" {
+		return scopeEndUnconfirmed(loc, generation, errors.New(scope.StopReason))
+	}
 	conn, peer, err := r.taskScopeConn(ctx, loc, generation)
 	if err != nil {
 		return err
@@ -643,6 +653,9 @@ func (r *Runtime) stopLauncherScope(ctx context.Context, loc runtime.Locator, ge
 		}
 	}
 	if !r.launcherScopeEnded(loc, generation) {
+		if scope.StopReason != "" {
+			return scopeEndUnconfirmed(loc, generation, errors.New(scope.StopReason))
+		}
 		if err := r.requestLauncherScopeEnd(ctx, loc, generation); err != nil {
 			return err
 		}

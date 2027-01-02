@@ -17,6 +17,7 @@ type ExecutionScope struct {
 	StartBinding    string
 	Locator         *Locator
 	StopRequestedAt time.Time
+	StopReason      string
 	EndedAt         time.Time
 	EndKind         ExecutionScopeEndKind
 }

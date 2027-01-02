@@ -368,16 +368,17 @@ type storedClaim struct {
 	issue          string
 	launchFailures int
 	deaths         int
+	bootTokenHash  []byte
 }
 
 func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (storedClaim, error) {
 	var stored storedClaim
 	var storedState, session *string
 	err := tx.QueryRow(ctx, `select state, session, over, locator is not null, role, generation,
-		coalesce(locator->>'incarnation', ''), launch_failures, deaths, locator, project, issue, tree
+		coalesce(locator->>'incarnation', ''), launch_failures, deaths, locator, project, issue, tree, boot_token_hash
 		from claims where token = $1 for update`,
 		string(c.Token)).Scan(&storedState, &session, &stored.over, &stored.hasProcess, &stored.role, &stored.generation,
-		&stored.incarnation, &stored.launchFailures, &stored.deaths, &stored.locator, &stored.project, &stored.issue, &stored.tree)
+		&stored.incarnation, &stored.launchFailures, &stored.deaths, &stored.locator, &stored.project, &stored.issue, &stored.tree, &stored.bootTokenHash)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return stored, nil
 	}

@@ -757,9 +757,19 @@ func (s *supervisor) wait() {
 }
 
 func (s *supervisor) helloResolver(tokens *api.BootTokens, timeout time.Duration) stream.HelloResolver {
+	return s.workerHelloResolver(tokens, timeout, false)
+}
+
+func (s *supervisor) workerHelloResolver(tokens *api.BootTokens, timeout time.Duration, scopeStop bool) stream.HelloResolver {
 	resolve := func(bootToken string) (api.BootToken, bool, error) {
 		ctx, cancel := context.WithTimeout(pg.Worker(s.ctx, pg.ClassSupervise), timeout)
 		defer cancel()
+		if scopeStop && s.store != nil {
+			token, generation, found, err := s.store.TmuxScopeByStopBootToken(ctx, s.project, supervise.HashBootToken(bootToken))
+			if err != nil || found {
+				return api.BootToken{Claim: token, Generation: generation}, found, err
+			}
+		}
 		return tokens.Resolve(ctx, bootToken)
 	}
 	return func(bootToken string) (claim.Token, uint64, bool, bool, error) {
@@ -776,7 +786,19 @@ func (s *supervisor) helloResolver(tokens *api.BootTokens, timeout time.Duration
 		if err != nil || !known {
 			return "", 0, false, false, err
 		}
-		if _, supervised := s.Machine(launch.Claim); !supervised {
+		if !scopeStop {
+			machine, supervised := s.Machine(launch.Claim)
+			if !supervised {
+				return "", 0, false, false, nil
+			}
+			if machine != nil {
+				c := machine.Published()
+				if supervise.ClaimOver(&c) {
+					return "", 0, false, false, nil
+				}
+			}
+		}
+		if scopeStop {
 			if launch.Stale || s.store == nil {
 				return "", 0, false, false, nil
 			}

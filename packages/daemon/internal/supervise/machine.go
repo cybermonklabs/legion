@@ -1747,6 +1747,11 @@ func (m *Machine) stopAndProbeTaskProcess(ctx context.Context, loc runtime.Locat
 	}
 	if m.scopeStore() != nil {
 		m.claim.UncertainStreak = 0
+		if failure := m.claim.InfrastructureFailure; failure != nil && failure.PendingStop != nil && !failure.PendingStop.Release {
+			if err := m.settleInfrastructureStop(ctx, loc); err != nil {
+				return runtime.Observation{}, err
+			}
+		}
 		return runtime.Observation{Kind: runtime.Gone, Locator: loc, At: m.deps.Clock.Now()}, nil
 	}
 	observed, err := m.deps.Runtime.Probe(ctx, loc)

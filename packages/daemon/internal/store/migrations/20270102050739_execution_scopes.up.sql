@@ -10,7 +10,9 @@ create table execution_scopes (
     tree text not null,
     start_binding text not null,
     locator jsonb,
+    boot_token_hash bytea check (octet_length(boot_token_hash) = 32),
     stop_requested_at timestamptz,
+    stop_reason text not null default '',
     ended_at timestamptz,
     end_kind text,
     primary key (claim_token, generation),
@@ -19,3 +21,4 @@ create table execution_scopes (
 );
 
 create index execution_scopes_project_issue on execution_scopes (project, issue);
+create index execution_scopes_stop_boot_token on execution_scopes (boot_token_hash) where boot_token_hash is not null;

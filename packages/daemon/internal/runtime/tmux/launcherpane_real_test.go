@@ -747,6 +747,9 @@ func (l *paneScopeLedger) RequestExecutionScopeStop(_ context.Context, scope run
 		return errors.New("the Stop was written against a different scope")
 	}
 	l.scope.StopRequestedAt = time.Now()
+	if scope.StopReason != "" {
+		l.scope.StopReason = scope.StopReason
+	}
 	return nil
 }
 
@@ -1319,6 +1322,11 @@ func TestTheLauncherOfAPaneIsAdmittedForItsOwnRunOnly(t *testing.T) {
 	if err := rt.recordLauncher(loc); err != nil {
 		t.Fatal(err)
 	}
+	retired := loc
+	retired.Tmux = &runtime.TmuxLocator{Window: "@1", Pane: "%1", Generation: 2, LauncherIncarnation: inc}
+	rt.executionScopes = &paneScopeLedger{scope: runtime.ExecutionScope{
+		Claim: token, Generation: 2, Locator: &retired, StopRequestedAt: time.Now(),
+	}}
 	resolve := func(bootToken string) (claim.Token, uint64, bool, bool, error) {
 		switch bootToken {
 		case "current":
@@ -1330,21 +1338,29 @@ func TestTheLauncherOfAPaneIsAdmittedForItsOwnRunOnly(t *testing.T) {
 		}
 		return "", 0, false, false, nil
 	}
+	resolveStop := func(bootToken string) (claim.Token, uint64, bool, bool, error) {
+		if bootToken == "retired" {
+			return token, 2, false, true, nil
+		}
+		return "", 0, false, false, nil
+	}
 	own := (runtime.Locator{Claim: token, Tmux: &runtime.TmuxLocator{Generation: 3}}).LauncherID()
 	older := (runtime.Locator{Claim: token, Tmux: &runtime.TmuxLocator{Generation: 2}}).LauncherID()
 	for _, tc := range []struct {
 		name, token, id string
-		admitted        bool
+		admitted, runs  bool
 	}{
-		{"the launcher of the current run", "current", own, true},
-		{"the launcher of an earlier run", "stale", older, false},
-		{"another launcher with the current token", "current", older, false},
-		{"an unknown token", "other", own, false},
-		{"a token that could not be read", "fault", own, false},
+		{"the launcher of the current run", "current", own, true, true},
+		{"the launcher of an earlier run", "stale", older, false, false},
+		{"another launcher with the current token", "current", older, false, false},
+		{"an unknown token", "other", own, false, false},
+		{"a token that could not be read", "fault", own, false, false},
+		{"an exact retired launcher", "retired", older, true, false},
+		{"another launcher with the retired token", "retired", own, false, false},
 	} {
-		handler, ack, reason := rt.LauncherResolver(resolve)(t.Context(), shimwire.LauncherHello{Token: tc.token, PodUID: tc.id, Role: "implementer"}, os.Getpid())
-		if (handler != nil) != tc.admitted || tc.admitted != ack.AgentRuns || tc.admitted == (reason != "") {
-			t.Errorf("%s: admitted %t with %+v and reason %q, want admitted %t", tc.name, handler != nil, ack, reason, tc.admitted)
+		handler, ack, reason := rt.LauncherResolver(resolve, resolveStop)(t.Context(), shimwire.LauncherHello{Token: tc.token, PodUID: tc.id, Role: "implementer"}, os.Getpid())
+		if (handler != nil) != tc.admitted || tc.runs != ack.AgentRuns || tc.admitted == (reason != "") {
+			t.Errorf("%s: admitted %t with %+v and reason %q, want admitted %t and agent runs %t", tc.name, handler != nil, ack, reason, tc.admitted, tc.runs)
 		}
 	}
 }

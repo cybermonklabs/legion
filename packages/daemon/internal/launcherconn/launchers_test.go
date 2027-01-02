@@ -137,8 +137,8 @@ func TestScopeStopLauncherAcceptsOnlyScopeEvidenceAndMatchingStop(t *testing.T) 
 		if state, _ := launchers.State(workerToken, pod); state.LastExit == nil || *state.LastExit != (shimwire.LauncherExit{Generation: generation, ScopeEnded: true}) {
 			t.Errorf("scope stop state did not carry exact exit proof: %+v", state.LastExit)
 		}
-		if !launchers.NativeScopeEnded(workerToken, pod, generation, false) ||
-			launchers.NativeScopeEnded(workerToken, pod, generation-1, true) {
+		if !launchers.NativeScopeEnded(workerToken, pod, generation, "launcher") ||
+			launchers.NativeScopeEnded(workerToken, pod, generation-1, "launcher") {
 			t.Error("the scope end proof must apply only to the reported generation")
 		}
 

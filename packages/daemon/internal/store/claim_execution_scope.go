@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 
 	"github.com/jackc/pgx/v5"
@@ -22,6 +23,12 @@ func recordClaimScopes(ctx context.Context, tx pgx.Tx, c supervise.Claim, stored
 		if old.Generation != 0 {
 			if err := RequestExecutionScopeStop(ctx, tx, old); err != nil {
 				return err
+			}
+			if old.Locator.Tmux != nil && old.Generation == stored.generation && len(stored.bootTokenHash) == sha256.Size {
+				if _, err := tx.Exec(ctx, `update execution_scopes set boot_token_hash = coalesce(boot_token_hash, $3)
+					where claim_token = $1 and generation = $2 and ended_at is null`, old.Claim, old.Generation, stored.bootTokenHash); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -125,4 +132,22 @@ func (s *Store) ReadExecutionScope(ctx context.Context, token claim.Token, gener
 		return runtime.ExecutionScope{}, false, nil
 	}
 	return scope, err == nil, err
+}
+
+func (s *Store) TmuxScopeByStopBootToken(ctx context.Context, project string, hash []byte) (claim.Token, uint64, bool, error) {
+	type stopped struct {
+		claim      claim.Token
+		generation uint64
+	}
+	scope, err := ReadOnly(ctx, s.pool, "read tmux Stop scope by boot token", func(ctx context.Context, tx pgx.Tx) (stopped, error) {
+		var scope stopped
+		err := tx.QueryRow(ctx, `select claim_token, generation from execution_scopes
+			where boot_token_hash = $1 and project = $2 and stop_requested_at is not null and ended_at is null
+			  and locator->>'runtime' = 'tmux'`, hash, project).Scan(&scope.claim, &scope.generation)
+		return scope, err
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", 0, false, nil
+	}
+	return scope.claim, scope.generation, err == nil, err
 }

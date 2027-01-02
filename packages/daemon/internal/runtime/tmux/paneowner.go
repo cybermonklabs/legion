@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/procchildren"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -52,9 +53,10 @@ func (r *Runtime) paneUserUnconfirmed(loc runtime.Locator) bool {
 }
 
 type retainedPane struct {
-	locator runtime.Locator
-	pane    string
-	inc     incarnation
+	locator    runtime.Locator
+	pane       string
+	inc        incarnation
+	generation uint64
 }
 
 func (r *Runtime) reconcilePaneUsers(ctx context.Context, located []retainedPane) ([]runtime.Locator, error) {
@@ -98,6 +100,9 @@ func (r *Runtime) reconcilePaneUsers(ctx context.Context, located []retainedPane
 			kept = append(kept, loc)
 			continue
 		}
+		if err := r.recordPaneUserStop(ctx, p, uid, account); err != nil {
+			failures = append(failures, err)
+		}
 		detail := fmt.Sprintf("its pane's worker shim ran as uid %d, and runtime.tmux.pane_user is %s (uid %d): this daemon stopped that pane and relaunches the claim as the pane user on its recorded session", uid, account.Name, account.UID)
 		r.log.Warn("tmux runtime: stopping a pane whose agent runs as another Unix user than the pane user",
 			"claim", loc.Claim, "pane", p.pane, "uid", uid, "pane_user", account.Name)
@@ -124,6 +129,22 @@ func (r *Runtime) reconcilePaneUsers(ctx context.Context, located []retainedPane
 	}
 	r.trackedMu.Unlock()
 	return kept, errors.Join(failures...)
+}
+
+func (r *Runtime) recordPaneUserStop(ctx context.Context, p retainedPane, uid int, account paneuser.Account) error {
+	generation := p.locator.Tmux.Generation
+	if generation == 0 {
+		generation = p.generation
+	}
+	if generation == 0 || r.executionScopes == nil {
+		return nil
+	}
+	scope, found, err := r.storedScope(ctx, p.locator, generation)
+	if err != nil || !found || !scope.EndedAt.IsZero() {
+		return err
+	}
+	scope.StopReason = fmt.Sprintf("the pane user is no longer allowed: its process ran as uid %d and runtime.tmux.pane_user is %s (uid %d)", uid, account.Name, account.UID)
+	return r.executionScopes.RequestExecutionScopeStop(ctx, scope)
 }
 
 func (r *Runtime) readPaneUser(ctx context.Context, p retainedPane) (uid int, verified bool, err error) {
@@ -244,11 +265,11 @@ func (r *Runtime) paneShimUID(root incarnation) (int, error) {
 }
 
 func (r *Runtime) paneShim(root incarnation) (pid, uid int, err error) {
-	process, uid, err := r.paneProgram(root, isPaneProgram)
+	process, uid, err := r.paneProgram(root, "worker shim", isPaneProgram)
 	return process.pid, uid, err
 }
 
-func (r *Runtime) paneProgram(root incarnation, matches func([]byte) bool) (incarnation, int, error) {
+func (r *Runtime) paneProgram(root incarnation, program string, matches func([]byte) bool) (incarnation, int, error) {
 	const maxDepth, maxProcesses = 4, 32
 	var found []struct {
 		process incarnation
@@ -312,7 +333,7 @@ func (r *Runtime) paneProgram(root incarnation, matches func([]byte) bool) (inca
 		return incarnation{}, 0, err
 	}
 	if len(found) != 1 {
-		return incarnation{}, 0, fmt.Errorf("found %d matching processes at or below the pane's process %d, want one", len(found), root.pid)
+		return incarnation{}, 0, fmt.Errorf("found %d %ss at or below the pane's process %d, want one", len(found), program, root.pid)
 	}
 	return found[0].process, found[0].uid, nil
 }

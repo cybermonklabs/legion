@@ -166,7 +166,7 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 		if r.pane == nil {
 			located = append(located, *entry.Locator)
 		} else {
-			retained = append(retained, retainedPane{locator: *entry.Locator, pane: pane, inc: inc})
+			retained = append(retained, retainedPane{locator: *entry.Locator, pane: pane, inc: inc, generation: entry.Generation})
 		}
 	}
 	r.launchMu.Lock()

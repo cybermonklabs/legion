@@ -221,6 +221,37 @@ func TestPaneUserCutoverStopsARetainedDaemonUserPane(t *testing.T) {
 	}
 }
 
+func TestPaneUserCutoverKeepsAnUnprovedScopeWithTheStopReason(t *testing.T) {
+	t.Parallel()
+	s := newPaneUserServer(t, true, map[int]paneProc{
+		4242: {uids: same(os.Getuid()), argv: shimArgv(), parent: 1, ticks: paneTicks},
+	})
+	ctx := t.Context()
+	loc := paneLocator()
+	const generation = 7
+	ledger := &paneScopeLedger{scope: runtime.ExecutionScope{Claim: loc.Claim, Generation: generation, Locator: &loc}}
+	s.executionScopes = ledger
+	known := []runtime.Known{{Claim: loc.Claim, Generation: generation, Locator: &loc, UnresolvedScope: true}}
+	if err := s.ReconcileOrphans(ctx, known, 0); err != nil {
+		t.Fatal(err)
+	}
+	if s.killed() != 1 || s.CheckPaneUserHello(loc.Claim) == nil {
+		t.Fatal("the disallowed pane was kept or could reconnect")
+	}
+	s.swept(t)
+	if kind, err := s.ExecutionScopeEnd(ctx, loc, generation); err != nil || kind != "" {
+		t.Fatalf("the removed pane supplied proof %q: %v", kind, err)
+	}
+	err := s.StopTaskScope(ctx, loc, generation)
+	if err == nil || !strings.Contains(err.Error(), "the pane user is no longer allowed") {
+		t.Fatalf("exact Stop after pane-user cutover = %v", err)
+	}
+	if ledger.scope.StopRequestedAt.IsZero() || !ledger.scope.EndedAt.IsZero() ||
+		ledger.scope.Locator != &loc || ledger.scope.Generation != generation {
+		t.Fatalf("pane-user cutover changed or lost its unproved Stop: %+v", ledger.scope)
+	}
+}
+
 func TestPaneUserCutoverKeepsAPaneBehindRootSudo(t *testing.T) {
 	t.Parallel()
 	pane := os.Getuid() + 1

@@ -180,7 +180,7 @@ func (r *Runtime) awaitPaneLauncherProcess(ctx context.Context, pane incarnation
 	retry := time.NewTicker(25 * time.Millisecond)
 	defer retry.Stop()
 	for {
-		process, _, err := r.paneProgram(pane, isPaneLauncher)
+		process, _, err := r.paneProgram(pane, "launcher", isPaneLauncher)
 		if err == nil {
 			return process, nil
 		}
@@ -200,7 +200,7 @@ func (r *Runtime) verifyLauncherPeer(loc runtime.Locator, pid int) error {
 	if saved := loc.Tmux.LauncherIncarnation; saved != "" {
 		inc, err = parseIncarnation(saved)
 	} else {
-		inc, _, err = r.paneProgram(inc, isPaneLauncher)
+		inc, _, err = r.paneProgram(inc, "launcher", isPaneLauncher)
 	}
 	if err != nil {
 		return err

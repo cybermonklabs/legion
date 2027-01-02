@@ -17,7 +17,7 @@ import (
 var ErrExecutionScopeChanged = errors.New("execution scope identity changed or is no longer open")
 
 const executionScopeColumns = `claim_token, generation, project, issue, tree, start_binding, locator,
-	stop_requested_at, ended_at, end_kind`
+	stop_requested_at, stop_reason, ended_at, end_kind`
 
 // OpenExecutionScope records the scope under the same transaction that reserves or recovers it.
 func OpenExecutionScope(ctx context.Context, tx pgx.Tx, scope runtime.ExecutionScope) error {
@@ -70,8 +70,11 @@ func RequestExecutionScopeStop(ctx context.Context, tx pgx.Tx, scope runtime.Exe
 	if err := openExecutionScope(ctx, tx, scope, false); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `update execution_scopes set stop_requested_at = now()
-		where claim_token = $1 and generation = $2 and ended_at is null and stop_requested_at is null`, scope.Claim, scope.Generation)
+	_, err := tx.Exec(ctx, `update execution_scopes
+		set stop_requested_at = coalesce(stop_requested_at, now()), stop_reason = coalesce(nullif($3, ''), stop_reason)
+		where claim_token = $1 and generation = $2 and ended_at is null
+		  and (stop_requested_at is null or ($3 <> '' and stop_reason <> $3))`,
+		scope.Claim, scope.Generation, scope.StopReason)
 	return err
 }
 
@@ -100,7 +103,7 @@ func ResolveExecutionScope(ctx context.Context, tx pgx.Tx, proof runtime.Executi
 	if !stored.EndedAt.IsZero() {
 		return nil
 	}
-	_, err = tx.Exec(ctx, `update execution_scopes set ended_at = $3, end_kind = $4
+	_, err = tx.Exec(ctx, `update execution_scopes set ended_at = $3, end_kind = $4, boot_token_hash = null
 		where claim_token = $1 and generation = $2`, proof.Claim, proof.Generation, proof.At, proof.Kind)
 	if err != nil {
 		return err
@@ -170,7 +173,7 @@ func scanExecutionScope(row pgx.Row) (runtime.ExecutionScope, error) {
 	var stopped, ended *time.Time
 	var endKind *runtime.ExecutionScopeEndKind
 	err := row.Scan(&scope.Claim, &scope.Generation, &scope.Project, &scope.Issue, &scope.Tree, &scope.StartBinding,
-		&scope.Locator, &stopped, &ended, &endKind)
+		&scope.Locator, &stopped, &scope.StopReason, &ended, &endKind)
 	if endKind != nil {
 		scope.EndKind = *endKind
 	}
@@ -219,7 +222,7 @@ func readUnresolvedScopes(ctx context.Context, tx pgx.Tx, predicate string, args
 		select `+executionScopeColumns+` from execution_scopes where ended_at is null
 		union all
 		select c.token, identity.generation, c.project, c.issue, c.tree, '', legacy.locator,
-			case when legacy.stopping then c.updated_at end, null::timestamptz, null::text
+			case when legacy.stopping then c.updated_at end, '', null::timestamptz, null::text
 		from claims c
 		cross join lateral (values
 			(c.locator, false),

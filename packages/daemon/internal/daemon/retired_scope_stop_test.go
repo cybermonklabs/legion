@@ -135,11 +135,28 @@ func TestBootAdmitsOnlyTheRetiredTmuxGenerationThatOwesAStop(t *testing.T) {
 	}
 	wrong := c
 	wrong.Generation--
-	resolveWrong := r.sup.helloResolver(api.NewBootTokens(fixedClaimStore{claim: wrong, found: true}), time.Second)
+	resolveWrong := r.sup.workerHelloResolver(api.NewBootTokens(fixedClaimStore{claim: wrong, found: true}), time.Second, true)
 	if _, _, _, known, err := resolveWrong(bootToken); err != nil || known {
 		t.Fatalf("a generation with no Stop debt resolved: known=%t, %v", known, err)
 	}
-	resolve := r.sup.helloResolver(api.NewBootTokens(st), time.Second)
+	tokens := api.NewBootTokens(st)
+	resolveWorker := r.sup.helloResolver(tokens, time.Second)
+	if _, _, _, known, err := resolveWorker(bootToken); err != nil || known {
+		t.Fatalf("retired launcher's token admitted ordinary work: known=%t, %v", known, err)
+	}
+	r.sup.mu.RLock()
+	retryMember := r.sup.retiredStops[token]
+	r.sup.mu.RUnlock()
+	if retryMember == nil {
+		t.Fatal("the exact Stop retry was not restored")
+	}
+	r.sup.members.Store(token, retryMember)
+	_, _, _, knownForWork, regularErr := resolveWorker(bootToken)
+	r.sup.members.Delete(token)
+	if regularErr != nil || knownForWork {
+		t.Fatalf("an over claim that still had a machine admitted ordinary work: known=%t, %v", knownForWork, regularErr)
+	}
+	resolve := r.sup.workerHelloResolver(tokens, time.Second, true)
 	got, generation, stale, known, err := resolve(bootToken)
 	if err != nil || !known || stale || got != token || generation != c.Generation {
 		t.Fatalf("retired launcher's hello = %s generation %d, known=%t stale=%t, %v", got, generation, known, stale, err)
@@ -150,6 +167,62 @@ func TestBootAdmitsOnlyTheRetiredTmuxGenerationThatOwesAStop(t *testing.T) {
 	}
 	if _, _, _, known, err := resolve(bootToken); err != nil || known {
 		t.Fatalf("the retired launcher still resolved after its proof: known=%t, %v", known, err)
+	}
+}
+
+func TestAReplacedTmuxBootTokenResolvesOnlyItsOwedStopAfterRestart(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newProjectReleaseCustodyFixture(t, false, false)
+	loc := pluginTestLocator(f.launch.Claim)
+	loc.Tmux.Generation = 1
+	rt := &scopeReceiptRuntime{Runtime: f.rig.rt}
+	f.rig.sup.deps.Runtime, f.rig.sup.deps.Clock = rt, &heldClock{at: fleetStart}
+	rt.ScriptSpawn(fake.SpawnResult{Locator: *loc})
+	c, _ := f.process(supervise.StateIdle, true)
+	m, found := f.rig.sup.Machine(c.Token)
+	if !found {
+		t.Fatal("the original claim is not supervised")
+	}
+	rt.FailStop(&fault.Error{Boundary: fault.WorkerRuntimeBoundary, Op: fault.StopWorker, Class: fault.Transient,
+		Code: "ScopeEndUnconfirmed", Err: errors.New("the original launcher has not replied")})
+	_ = m.Handle(ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *loc, Kind: runtime.StaleAddress}})
+	next, found, err := f.store.ReadClaim(ctx, c.Token)
+	if err != nil || !found || next.Generation != c.Generation+1 ||
+		reflect.DeepEqual(next.BootTokenHash, c.BootTokenHash) || len(rt.CallsOf("Stop")) != 1 {
+		t.Fatalf("launch did not rotate the token and refuse the previous Stop: generation=%d, found=%t, stops=%d, %v",
+			next.Generation, found, len(rt.CallsOf("Stop")), err)
+	}
+	f.rig.sup.stop()
+	putOverClaim(t, f.store, f.store.Pool(), next)
+	restarted := newIssueRig(t)
+	onTheClaimsStore(restarted.sup, f.store, false)
+	restarted.sup.deps.Runtime = exactScopePeer{restarted.rt, loc}
+	restarted.sup.deps.Clock = &heldClock{at: fleetStart.Add(time.Minute)}
+	boot := &supervision{supervisor: restarted.sup, runtime: restarted.sup.deps.Runtime, log: quietLogger()}
+	if !boot.reconcileBootOrphans(ctx) {
+		t.Fatal("restart did not reconcile the old Stop")
+	}
+	close(restarted.sup.restored)
+	tokens := api.NewBootTokens(f.store)
+	const oldBootToken = "project-release-worker-boot"
+	if _, _, _, known, err := restarted.sup.helloResolver(tokens, time.Second)(oldBootToken); err != nil || known {
+		t.Fatalf("the old token admitted ordinary work: known=%t, %v", known, err)
+	}
+	resolveStop := restarted.sup.workerHelloResolver(tokens, time.Second, true)
+	token, generation, stale, known, err := resolveStop(oldBootToken)
+	if err != nil || !known || stale || token != c.Token || generation != c.Generation {
+		t.Fatalf("the old token resolved to %s generation %d, known=%t stale=%t, %v", token, generation, known, stale, err)
+	}
+	if err := restarted.sup.recordTaskScopeEnd(ctx, token, generation, 4242); err != nil {
+		t.Fatal(err)
+	}
+	closed, found, err := f.store.ReadExecutionScope(ctx, token, generation)
+	if err != nil || !found || closed.EndKind != runtime.ScopeLocalEnded {
+		t.Fatalf("the old scope did not accept its authenticated receipt: %+v, found=%t, %v", closed, found, err)
+	}
+	if _, _, _, known, err := resolveStop(oldBootToken); err != nil || known {
+		t.Fatalf("the old token resolved after its Stop was proved: known=%t, %v", known, err)
 	}
 }
 
