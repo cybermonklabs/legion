@@ -2,20 +2,14 @@ package roleservice
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
-	"github.com/sjawhar/envoy/internal/rolenotice"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/internal/rolerecord"
 	"github.com/sjawhar/envoy/rolelease"
 )
-
-const publishedKey = "publish."
 
 type ender struct {
 	*Engine
@@ -52,7 +46,7 @@ func (e *ender) Decide(ctx context.Context, c rolemailbox.Copy, how rolemailbox.
 	if err != nil {
 		return rolemailbox.End{}, err
 	}
-	item, _ := storedText(c.Body)
+	item, _ := rolerecord.Text(c.Body)
 	for range writeTries {
 		before, revision, err := e.outcomeOf(ctx, c.ID)
 		if err != nil {
@@ -185,47 +179,10 @@ func (e *ender) NoteGap(ctx context.Context, _ rolemailbox.Copy, how rolemailbox
 	return errContended
 }
 
-type dispatchNotice struct {
-	EventID       string `json:"event_id"`
-	SourceEventID string `json:"source_event_id"`
-	Role          string `json:"role"`
-	Attempt       int    `json:"attempt"`
-	DedupeKey     string `json:"dedupe_key"`
-	Sequence      uint64 `json:"sequence"`
-	KeptAt        int64  `json:"kept_at"`
-	DroppedAt     int64  `json:"dropped_at"`
-	FinalReason   string `json:"final_reason"`
-}
-
 func (e *ender) notice(c rolemailbox.Copy, record rolelease.CopyRecord, n rolelease.Notice) ([]byte, error) {
-	item, err := storedText(c.Body)
+	body, err := rolerecord.Notice(rolerecord.Ended{Role: e.role, Body: c.Body, Record: record, Sequence: c.Sequence, First: c.First, At: e.now()}, n)
 	if err != nil {
-		return nil, fmt.Errorf("%w: the text of copy %s: %w", rolemailbox.ErrUnreadable, c.ID, err)
+		return nil, fmt.Errorf("%w: copy %s: %w", rolemailbox.ErrUnreadable, c.ID, err)
 	}
-	now := e.now()
-	switch n.Reader {
-	case rolelease.CallerDispatch:
-		return json.Marshal(dispatchNotice{
-			EventID: item.EventID, SourceEventID: item.SourceEventID, Role: e.role.Key(), Attempt: 1, DedupeKey: item.DedupeKey,
-			Sequence: c.Sequence, KeptAt: c.First.UnixMilli(), DroppedAt: now.UnixMilli(), FinalReason: n.Reason,
-		})
-	case rolelease.CallerDaemon:
-		return json.Marshal(listenerwire.RoleLaneException{
-			OriginalTopic: item.Topic, EventID: item.EventID, Reason: n.Reason, PayloadSummary: item.PayloadSummary, Payload: item.Payload,
-			DedupeKey: item.DedupeKey, Source: item.Source, SourceSession: item.SourceSession,
-		})
-	}
-	return e.letter(c, record, item, n, now)
-}
-
-func (e *ender) letter(c rolemailbox.Copy, record rolelease.CopyRecord, item contracts.Envelope, n rolelease.Notice, now time.Time) ([]byte, error) {
-	item.SourceSession = record.From.Session
-	reason := rolenotice.Expired
-	if n.Reason == rolelease.EndRefused {
-		reason = rolenotice.RecipientRefused
-	}
-	return json.Marshal(rolenotice.ServiceDeadLetter(rolenotice.Notice{
-		Role: e.role.Key(), Copy: item, Key: strings.TrimPrefix(item.DedupeKey, publishedKey), KeptAt: c.First, DroppedAt: now,
-		Drop: rolenotice.Drop{Reason: reason},
-	}, n.EventID, n.ID))
+	return body, nil
 }
