@@ -54,12 +54,12 @@ func startOutboxReadsPair(t *testing.T, machine string) *outboxReadsPair {
 	path := dialOutboxAs(t, pair.outbox.URL(), seed, machine, envoybustest.WithPublishAcknowledgementClock(answeredAcknowledgements{}))
 	awaitReplyPath(t, path, "the first process's reply path confirmed", confirmedAndOpen)
 	pair.sharedClient = sharedClientAs(t, pair.shared.URL(), seed)
-	pair.first = runOutboxOn(t, path, pair.sharedClient, pair.database, pair.broker, 200, rolesOf(t, pair.envoy.Envoy))
+	pair.first = runOutboxOn(t, path, pair.sharedClient, pair.database, pair.broker, 200, rolesOf(t, pair.envoy))
 	awaitPublishing(t, "the first process taking the publisher hold", pair.first)
 
 	standby := dialOutboxAs(t, server.URL(), seed, machine)
 	awaitReplyPath(t, standby, "the second process's reply path confirmed", confirmedAndOpen)
-	pair.second = runOutboxOn(t, standby, sharedClientAs(t, server.URL(), seed), storetest.SecondProcess(t, pair.database), events.NewBroker(), 200, rolesOf(t, pair.envoy.Envoy))
+	pair.second = runOutboxOn(t, standby, sharedClientAs(t, server.URL(), seed), storetest.SecondProcess(t, pair.database), events.NewBroker(), 200, rolesOf(t, pair.envoy))
 	return pair
 }
 

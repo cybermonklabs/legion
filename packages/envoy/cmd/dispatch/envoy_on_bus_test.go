@@ -104,16 +104,12 @@ func serveBusEnvoy(t *testing.T, natsURL string, sessions ...envoytest.Session) 
 			t.Fatalf("serve %s: %v", endpoint, err)
 		}
 	}
-	roles := b.Envoy.RoleRequests(nil)
+	roles := recordedRoles{b.Envoy.RoleRequests(nil), b.forward}
 	for verb, answer := range map[string]func(context.Context, string, []byte) (envoybus.RoleServiceAnswer, error){
 		native.RoleCallVerbRead: roles.Read,
 		native.RoleHoldersVerb:  roles.Holders,
 		native.RoleSendVerb: func(ctx context.Context, _ string, body []byte) (envoybus.RoleServiceAnswer, error) {
-			answer, err := roles.Request(ctx, body, nil)
-			if err == nil && len(answer.Body) != 0 {
-				err = b.forward(body, answer.Body)
-			}
-			return answer, err
+			return roles.Request(ctx, body, nil)
 		},
 	} {
 		if _, err := conn.Subscribe(native.RoleServicePrefix+verb+".>", func(request *natsgo.Msg) { b.takeRole(answer, request) }); err != nil {
@@ -357,13 +353,26 @@ func (b *busEnvoy) noticeThatNobodyTook(t *testing.T, role string, item contract
 	}
 }
 
-func rolesOf(t *testing.T, roles *envoytest.Envoy) func(*startupState) {
+type recordedRoles struct {
+	envoytest.RoleRequests
+	record func(body, answer []byte) error
+}
+
+func (r recordedRoles) Request(ctx context.Context, body []byte, limitPassed func() bool) (envoybus.RoleServiceAnswer, error) {
+	answer, err := r.RoleRequests.Request(ctx, body, limitPassed)
+	if err == nil && len(answer.Body) != 0 {
+		err = r.record(body, answer.Body)
+	}
+	return answer, err
+}
+
+func rolesOf(t *testing.T, roles *busEnvoy) func(*startupState) {
 	t.Helper()
 	caller, err := dispatchenvoy.NewRoleCaller(busMachine)
 	if err != nil {
 		t.Fatalf("name Dispatch as a caller of the role service: %v", err)
 	}
-	sender, holders := dispatchenvoy.NewRoleClients(caller, roles.RoleRequests(nil), clock.Real(), slog.New(slog.DiscardHandler))
+	sender, holders := dispatchenvoy.NewRoleClients(caller, recordedRoles{roles.RoleRequests(nil), roles.forward}, clock.Real(), slog.New(slog.DiscardHandler))
 	return func(startup *startupState) {
 		startup.roleSender, startup.roleHolders, startup.envoyDirectory = sender, holders, roles.Direct()
 	}

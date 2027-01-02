@@ -80,7 +80,7 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 	requireTheOlderBuildsRoleNodes(t, ctx, censusConnect(t, ctx, databaseURL))
 
 	now := startDispatchProcessWith(t, databaseURL, dispatchOptions{
-		NATSURL: natsURL, SkipProvision: true, SigningKey: censusSigningKey,
+		NATSURL: natsURL, SkipProvision: true, SigningKey: censusSigningKey, Env: serveBusEnvoy(t, natsURL).env(),
 	})
 	now.waitHealthy(t)
 	runBackfill(t, databaseURL)
