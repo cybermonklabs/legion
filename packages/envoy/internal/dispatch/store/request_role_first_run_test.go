@@ -192,6 +192,13 @@ func TestAFileOfTheReadLoginsRulesMakesNoRolesEqual(t *testing.T) {
 	if err := database.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	apply := func(name, sql string) error {
+		migrations, err := pgmigrate.Load(fstest.MapFS{"migrations/" + name + ".up.sql": {Data: []byte(sql)}}, "migrations")
+		if err != nil {
+			return err
+		}
+		return database.applyMigration(t.Context(), migrations, migrations[0])
+	}
 	const (
 		secured   = "alter table only public.later_probe enable row level security;\n"
 		everyRow  = "create policy dispatch_every_row on public.later_probe using (true);\n"
@@ -199,31 +206,35 @@ func TestAFileOfTheReadLoginsRulesMakesNoRolesEqual(t *testing.T) {
 		rule      = secured + everyRow + readLogin
 	)
 	for index, file := range []struct {
-		name, sql string
-		calls     int
+		name, before, sql string
+		calls             int
 	}{
-		{"the rule of a table that had no row security", "set local lock_timeout = '500ms';\n" + rule, 1},
-		{"control: no policy opens the table to requests", secured + readLogin, 2},
-		{"control: the policy opens another table", secured + strings.Replace(everyRow, "later_probe", "later_other", 1) + readLogin, 2},
-		{"control: the policy opens the table to one role", secured + strings.Replace(everyRow, " using", " to dispatch_app using", 1) + readLogin, 2},
-		{"control: the read login's policy reaches a request role", strings.Replace(rule, "dispatch_reader", "dispatch_app", 1), 2},
-		{"control: a right beside the rule", rule + "grant delete on public.later_probe to dispatch_app;\n", 2},
-		{"control: one more policy beside the rule", rule + "create policy later on public.later_probe to dispatch_app using (true);\n", 2},
+		{"the rule of a table that had no row security", "", "set local lock_timeout = '500ms';\n" + rule, 0},
+		{"the rule of a table that has row security", secured + everyRow, "set local lock_timeout = '500ms';\n" + readLogin, 0},
+		{"control: no policy opens the table to requests", "", secured + readLogin, 1},
+		{"control: the policy opens another table", "", secured + strings.Replace(everyRow, "later_probe", "later_other", 1) + readLogin, 1},
+		{"control: the policy opens the table to one role", "", secured + strings.Replace(everyRow, " using", " to dispatch_app using", 1) + readLogin, 1},
+		{"control: the read login's policy reaches a request role", "", strings.Replace(rule, "dispatch_reader", "dispatch_app", 1), 1},
+		{"control: the read login's policy reaches a request role on its next line", "", strings.Replace(rule, "\n  using", "\n  , dispatch_app using", 1), 1},
+		{"control: a right after the rule in a comment", "", "/*\n" + strings.Replace(readLogin, ";", "", 1) + "*/\nrevoke select on public.later_probe from dispatch_app;\n", 1},
+		{"control: row security alone, with a line break in its words", "", strings.Replace(secured, "level ", "level\n  ", 1), 1},
+		{"control: a right beside the rule", "", rule + "grant delete on public.later_probe to dispatch_app;\n", 1},
+		{"control: one more policy beside the rule", "", rule + "create policy later on public.later_probe to dispatch_app using (true);\n", 1},
 	} {
 		version := 20991231000000 + 2*index
 		if err := applyLaterFile(t, database, fmt.Sprintf("%d_later_probe", version+1), `drop table if exists public.later_probe, public.later_other;
 			create table public.later_probe (id integer); create table public.later_other (id integer);
-			insert into public.later_probe values (1); grant select on public.later_probe, public.later_other to dispatch_app;`); err != nil {
+			insert into public.later_probe values (1); grant select on public.later_probe, public.later_other to dispatch_app;`+file.before); err != nil {
 			t.Fatal(err)
 		}
 		*calls = roleCalls{}
-		if err := applyLaterFile(t, database, fmt.Sprintf("%d_later_rule", version+2), file.sql); err != nil {
+		if err := apply(fmt.Sprintf("%d_later_rule", version+2), file.sql); err != nil {
 			t.Fatalf("%s: %v", file.name, err)
 		}
 		if calls.err != nil || calls.count != file.calls {
-			t.Errorf("%s: the run made the roles equal %d times (%v), want %d, one of them at its end", file.name, calls.count, calls.err, file.calls)
+			t.Errorf("%s: the file made the roles equal %d times (%v), want %d", file.name, calls.count, calls.err, file.calls)
 		}
-		if file.calls != 1 {
+		if file.calls != 0 {
 			continue
 		}
 		for _, role := range []string{RequestRole, OpenRole} {

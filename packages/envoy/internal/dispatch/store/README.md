@@ -717,11 +717,13 @@ It has the same rights as `dispatch_app`, given to it by name, and the same defa
 An up file names `dispatch_app` alone; a down file that gives a right back names both roles, since no runner follows it.
 At the end of every run the runner calls `dispatch_equal_request_roles()`, which gives `dispatch_open` what differs and the open policy on each table with row security that `dispatch_app` may use (`request_role_rights.go`).
 The run that makes `dispatch_open` calls it only there, because no server works as that role yet.
-Each later run also calls it after each migration that names a right or a policy, unless the file only gives tables the rule of the read-only login (`changesRequestRights`), in the migration's transaction, so a server of the release before, which may work as `dispatch_open`, never meets a table or a function that `dispatch_app` alone may use, and a migration whose rights cannot be made equal is undone.
+Each later run also calls it after each migration that names a right or a policy, in the migration's transaction, so a server of the release before, which may work as `dispatch_open`, never meets a table or a function that `dispatch_app` alone may use, and a migration whose rights cannot be made equal is undone.
+A file that only gives tables the rule of the read-only login makes no such call (`changesRequestRights`): the login's own policy reaches no request role, and `dispatch_every_row` admits both of them in the transaction that puts its table under row security.
+The runner knows that rule by its exact text and makes the call for any other, since a call left out wrongly would show only where a server works as the other role.
 The function waits for a table, and locks it against every read, only where it makes or drops that policy.
 It takes each rule from `pg_policy` as PostgreSQL stores it (`dispatch_rule_is_false`), because `pg_get_expr` would open the table: so a start with nothing to change waits for no table that somebody holds.
 Where it has to wait, the runner tries again as it does for a migration, for three minutes at most.
-So a file that puts a table under row security makes the policy `dispatch_open_role` there itself, or the call at the end would hold all such tables at once; `20261229080401_issues_open_role` makes it for `issues`, which an earlier file secured.
+So a file that puts a table under row security and gives `dispatch_app` a policy there makes the policy `dispatch_open_role` there itself, or the call at the end would hold all such tables at once; `20261229080401_issues_open_role` makes it for `issues`, which an earlier file secured.
 That file stands before every file that locks other tables: a run that starts after a failed one calls the function inside those files, and would wait for `issues` with their tables locked.
 A table whose only policy for `dispatch_app` is `false` is closed: the function gives `dispatch_open` no right and no policy there, and takes away what it has, also where a migration gave `dispatch_app` a right by mistake.
 Such a right does not stop the release, since it shows a request no row.
