@@ -27,7 +27,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).createArtifactCommentV2,
 		Resource: "comments", Kind: routing.KindCollection, Key: "{id}",
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: core.CommentInput{}},
-		Going: goingapi.Declared{Undo: goingapi.Undo{Method: http.MethodDelete, Pattern: "/comments/{id}", Compare: []string{"body", "edited_at"},
+		Going: goingapi.Declared{Kind: goingapi.KindSaid, Undo: goingapi.Undo{Method: http.MethodDelete, Pattern: "/comments/{id}", Compare: []string{"body", "edited_at"},
 			Held: map[string]goingapi.Undo{"suggestion": {Method: http.MethodPut, Pattern: "/comments/{id}/state", Body: map[string]any{"state": "rejected"},
 				Compare: []string{"body", "edited_at", "suggestion"}}}},
 			Records: map[string]string{"reply_to": "GET /artifacts/{id}/comments", "ask_id": "GET /artifacts/{id}/asks"}, Row: "Comment on", Words: core.GoingCommentWords, Example: "leave a comment on the project charter document"},

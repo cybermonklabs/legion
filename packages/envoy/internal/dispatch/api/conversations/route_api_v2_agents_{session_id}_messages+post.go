@@ -32,7 +32,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).createAgentMessageV2,
 		Resource: "messages", Kind: routing.KindCollection, Key: "{id}",
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: CreateAgentMessageInput{}},
-		Going: goingapi.Declared{Records: map[string]string{"in_reply_to": "GET /agents/{session_id}/messages"}, Choices: goingDelivery, Row: "Send a message to", Heading: "Message to {session_id} · as {delivery}", Count: "Send message", Words: goingMessageWords, Leaves: goingapi.LeavesSent,
+		Going: goingapi.Declared{Kind: goingapi.KindSaid, Records: map[string]string{"in_reply_to": "GET /agents/{session_id}/messages"}, Choices: goingDelivery, Row: "Send a message to", Heading: "Message to {session_id} · as {delivery}", Count: "Send message", Words: goingMessageWords, Leaves: goingapi.LeavesSent,
 			Lead:    "Message one agent session itself, for words that address the session by its name or its own role, such as “tell the docs agent: …”, also when the message is about an issue or asks for work on one",
 			Example: "tell the build agent: hold the DEMO-88 cache cleanup until Friday"},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: core.ShapedMessage{}},

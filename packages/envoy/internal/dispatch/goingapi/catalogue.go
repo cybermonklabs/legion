@@ -42,7 +42,9 @@ import (
 // or a path value of the write holds ("body": "comment") where its name is not that word; Example,
 // on a write, is words a person might type to ask for it ("comment that it shipped on Monday"); Lead,
 // on a write, is the first words by which the bar offers it to the decision model where its row's
-// words would mislead ("Give your own verdict on a document"); Same,
+// words would mislead ("Give your own verdict on a document"); Kind, on a write, names a kind of
+// write that other writes share, as KindSaid does, so the bar offers the writes of one kind to the
+// decision model as one choice and then chooses among them alone; Same,
 // on a write, names another write of the catalogue, as its method and pattern, that makes the change
 // this one makes as a person asks for it ("PATCH /issues/{key}"), so the bar offers that one alone,
 // and this one where the catalogue holds no such write; Beyond, beside Same, names the body members
@@ -81,6 +83,7 @@ type Declared struct {
 	Words         map[string]string
 	Example       string
 	Lead          string
+	Kind          string
 	Same          string
 	Beyond        []string
 	Edits         Edits
@@ -90,6 +93,10 @@ type Declared struct {
 	Leaves        Leaves
 	Unfilled      map[string]string
 }
+
+// KindSaid is the Kind of the writes whose words a person or an agent session is to read: a
+// message, an ask and a comment.
+const KindSaid = "Words for a person or an agent session to read"
 
 // Leaves is what an Undo of the run leaves behind of a write that has no Undo: LeavesNothing says
 // nothing of it, LeavesMade that it makes a record of its own, such as a new document, which stays
@@ -269,7 +276,7 @@ type Parameter struct {
 // Idempotency-Key, so a request repeated under the key it was first sent with replays that answer
 // rather than writing again; a route that chooses per request whether it keys counts as unkeyed.
 // Records, Prefix, Fills, Choices, People, Label, Of, Noun, Row, Heading, Count, Words, Example,
-// Lead, Same, Beyond, Edits, Evented, Outside, Copied, Leaves and Unfilled are as the route declares them,
+// Lead, Kind, Same, Beyond, Edits, Evented, Outside, Copied, Leaves and Unfilled are as the route declares them,
 // Records naming each read, Copied its read and Same a write by the name of its operation in the
 // catalogue, and Of a served pattern; Needs holds the arm's.
 type Operation struct {
@@ -306,6 +313,7 @@ type Operation struct {
 	Words         map[string]string
 	Example       string
 	Lead          string
+	Kind          string
 	Same          string
 	Beyond        []string
 	Edits         Edits
