@@ -1293,10 +1293,12 @@ have not completed or failed, are not being deleted and are not the plan Job of 
 result. A run sends its parts in the plan's order while the count is below the cap, and the end of
 any of those Jobs lets a held run send its next part. The count comes from the manager and the
 journal, so a restarted Dispatch holds the same parts back. The plan Job is not a part.
-The count and the creates run under the PostgreSQL lease `merge-bot-build-send`, which one Dispatch
-process at a time holds, after a new read of the run's journal: a run that has its result or is lost
-sends nothing. A process that finds the lease held sends nothing and reads the run again at its next
-step.
+The count and the creates run under the claim `merge-bot-build-send`, a row of `duty_holds` that one
+Dispatch process at a time holds, after a new read of the run's journal: a run that has its result or
+is lost sends nothing. A process that finds the claim held sends nothing and reads the run again at
+its next step. The claim holds no database connection while the send runs. It lasts 2 minutes 15
+seconds from its take, 15 seconds more than a send may run, so a process that stops in a send keeps
+the others from sending for that long at most.
 The plan asks Bazel which targets run on the native parts' platform and which of the rest run on `arm_platform`, whose default is rules_go's `@rules_go//go/toolchain:linux_arm64`; the Arm part tests on it.
 Without `native_platform`, the plan's query and the native parts' tests pass no `--platforms`, so they use Bazel's default platform, the one main's full suite tests on.
 Each platform must name a `platform` target: Bazel refuses a config setting such as rules_go's `@rules_go//go/platform:linux_amd64` as a platform, and the Job fails.

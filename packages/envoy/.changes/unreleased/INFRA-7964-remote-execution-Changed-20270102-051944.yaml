@@ -12,7 +12,7 @@ body: |-
   `max_running_parts`, from 1 to `parts` + 1, is required with remote execution and refused without
   it. The tester then runs at most that many part Jobs at once across every run and staging, and a
   run sends its other parts in the plan's order as slots free. The count and the creates run under
-  the PostgreSQL lease `merge-bot-build-send`, which one Dispatch process at a time holds. A refused
+  the claim `merge-bot-build-send` in `duty_holds`, which one Dispatch process at a time holds. A refused
   read of the plan of a run that the cap holds back loses the run only once `end_grace` has passed
   since the first refused read of that plan, as well as since the run's last Job ended.
 time: 2027-01-02T05:19:44Z

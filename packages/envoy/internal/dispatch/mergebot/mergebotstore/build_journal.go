@@ -165,33 +165,42 @@ func (s *Store) UnfinishedBuildIntents(ctx context.Context) ([]mergebot.BuildEve
 		order by i.id`)
 }
 
-// BuildSendLease is the lease that one process at a time holds while it counts the build
-// tester's running part Jobs and creates the parts that MaxRunningParts allows (TryBuildSend).
-const BuildSendLease = "merge-bot-build-send"
+// BuildSendClaim is the claim (duty.TakeClaim) that one process at a time holds while it counts the
+// build tester's running part Jobs and creates the parts that MaxRunningParts allows (TryBuildSend).
+const BuildSendClaim = "merge-bot-build-send"
 
-// BuildSendLimit bounds one send under BuildSendLease: its reads of the journal and the manager
+// BuildSendLimit bounds one send under BuildSendClaim: its reads of the journal and the manager
 // and its creates of part Jobs.
 const BuildSendLimit = 2 * time.Minute
 
-// TryBuildSend runs send while this process holds BuildSendLease for one transaction of the shared
-// pool, within BuildSendLimit, so the processes that share a database send part Jobs one at a
-// time. Where another session holds the lease it runs nothing and answers false at once.
+const (
+	buildSendClaimMargin = 15 * time.Second
+	buildSendClaimEnd    = 5 * time.Second
+)
+
+// TryBuildSend runs send while this process holds BuildSendClaim, within BuildSendLimit, so the
+// processes that share a database send part Jobs one at a time. Where another process holds the
+// claim it runs nothing and answers false at once. The claim is a row of duty_holds and not a lock
+// of a session, so no connection is held while send reads and writes through the pool
+// (poolguard.ErrNestedAcquire). It lasts BuildSendLimit and 15 seconds from its take: a create
+// still under way when the limit ends the send lands before another process can take the claim, and
+// a process that stops in a send keeps the others from sending for that long at most.
 func (s *Store) TryBuildSend(ctx context.Context, send func(context.Context) error) (bool, error) {
-	tx, err := s.pool.Begin(ctx)
+	claim, took, err := duty.TakeClaim(ctx, s.pool, BuildSendClaim, BuildSendLimit+buildSendClaimMargin)
+	if !took && err == nil {
+		return false, nil
+	}
+	defer func() {
+		ending, cancel := context.WithTimeout(context.WithoutCancel(ctx), buildSendClaimEnd)
+		defer cancel()
+		if err := claim.End(ending, s.pool); err != nil {
+			slog.Default().Warn("dispatch: merge bot: the claim of a send of build part Jobs stays until its time runs out", "error", err)
+		}
+	}()
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if took, err := duty.TryTransactionLease(ctx, tx, BuildSendLease); err != nil || !took {
-		return false, err
-	}
-	if err := store.AllowIdle(ctx, tx, BuildSendLimit); err != nil {
-		return true, err
-	}
-	if err := store.Within(ctx, slog.Default(), BuildSendLimit, "the merge bot's send of build part Jobs", send); err != nil {
-		return true, err
-	}
-	return true, tx.Commit(ctx)
+	return true, store.Within(ctx, slog.Default(), BuildSendLimit, "the merge bot's send of build part Jobs", send)
 }
 
 const landBuildStaging = `s.tester='build' and s.started_mode='land' and s.ended_mode='land'`

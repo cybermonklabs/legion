@@ -1178,3 +1178,47 @@ func TestBuildSendHoldsNoConnectionWhileItReadsAndWrites(t *testing.T) {
 		t.Fatalf("TryBuildSend = %t, %v; want the claim and no error", took, err)
 	}
 }
+
+// TestALapsedBuildSendClaimFreesTheSend: a claim whose time ran out, as the claim of a process that
+// stopped in a send does, keeps no other store from sending. The end of the lapsed claim's send
+// leaves the claim of a process that took the name after it in place.
+func TestALapsedBuildSendClaimFreesTheSend(t *testing.T) {
+	t.Parallel()
+	first, pool := openStore(t)
+	second := mergebotstore.New(pool)
+	lapse := func(ctx context.Context) error {
+		_, err := pool.Exec(ctx, `update duty_holds set expires_at = now() where name = $1`, mergebotstore.BuildSendClaim)
+		return err
+	}
+	ran := 0
+	took, err := first.TryBuildSend(t.Context(), func(ctx context.Context) error {
+		if err := lapse(ctx); err != nil {
+			return err
+		}
+		inner, err := second.TryBuildSend(ctx, func(context.Context) error {
+			ran++
+			return nil
+		})
+		if err != nil || !inner {
+			return fmt.Errorf("a try after the first claim lapsed: took %t, %v; want the claim", inner, err)
+		}
+		_, err = pool.Exec(ctx, `insert into duty_holds(name, holder, expires_at) values($1, gen_random_uuid(), now() + interval '1 hour')`, mergebotstore.BuildSendClaim)
+		return err
+	})
+	if !took || err != nil || ran != 1 {
+		t.Fatalf("the first send: took %t, %v, %d inner sends ran; want the claim, no error and one", took, err, ran)
+	}
+	send := func(context.Context) error {
+		ran++
+		return nil
+	}
+	if took, err := second.TryBuildSend(t.Context(), send); took || err != nil || ran != 1 {
+		t.Fatalf("a try while a later holder's claim holds: took %t, %v, %d sends ran; want false and one", took, err, ran)
+	}
+	if err := lapse(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if took, err := second.TryBuildSend(t.Context(), send); !took || err != nil || ran != 2 {
+		t.Fatalf("a try after the later claim lapsed: took %t, %v, %d sends ran; want the claim and two", took, err, ran)
+	}
+}
