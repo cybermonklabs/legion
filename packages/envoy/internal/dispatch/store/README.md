@@ -652,6 +652,7 @@ commit;
 ## Row security
 
 On a route that sets `OnRequestPool`, what the handler reads and writes for its caller runs on the server's request pool (`OpenRequestStore`, `Deps.Requests`).
+A read at a past time runs on the system pool there too, because it finds what stood then by the payloads of events (`StoreOf`).
 A live socket reads content there for a reader who does not see every row.
 In the events view those reads are the events of a page with what the server adds to them (`ReadEventRowsFor`), which of them the reader may see (`hiddenEvents`) and what they name (`ReadEventNames`).
 In the two Legion views they are the rows of a build: of a project's board (`ReadLegionBoard`) and of an issue's Legion part (`ReadLegionIssue`).

@@ -405,7 +405,7 @@ func TestEachRefusalHasTheCodeThatThePolicyNames(t *testing.T) {
 	list := newThings(t, byName)
 	list.seed("")
 	addresses := map[apicode.Condition]string{
-		apicode.LimitOutOfBounds:           "/things?include=text&limit=21",
+		apicode.ValueInvalid:               "/things?include=text&limit=21",
 		apicode.PageTokenUnreadable:        "/things?page_token=bad",
 		apicode.ContinuationOfOtherFilters: *list.page("/things?limit=2", "").Next + "&colour=red",
 	}

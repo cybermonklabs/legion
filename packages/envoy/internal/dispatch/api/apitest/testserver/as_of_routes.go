@@ -26,13 +26,13 @@ func RowAnswersAsOf(route core.ApiRouteForTest) bool {
 }
 
 func AsOfProbe(route core.ApiRouteForTest, query, reader string) *http.Request {
-	return asOfProbe(route, route.Method, ReadOnlyProbePath(route.Pattern), query, RouteProbeBody(route), reader)
+	return asOfProbe(route, route.Method, ReadOnlyProbeTarget(route, query), "", RouteProbeBody(route), reader)
 }
 
 // AsOfProbeAt is AsOfProbe sent to the address where table serves route (AtPublicAddress).
 func AsOfProbeAt(t testing.TB, table []core.ApiRouteForTest, route core.ApiRouteForTest, query, reader string) *http.Request {
 	t.Helper()
-	asked := AtPublicAddress(t, table, route, ReadOnlyProbePath(route.Pattern), json.RawMessage(RouteProbeBody(route)))
+	asked := AtPublicAddress(t, table, route, ReadOnlyProbeTarget(route, ""), json.RawMessage(RouteProbeBody(route)))
 	body, err := json.Marshal(asked.Body)
 	if err != nil {
 		t.Fatalf("encode the body of a request to %s: %v", asked.Target, err)

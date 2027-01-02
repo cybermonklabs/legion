@@ -36,6 +36,7 @@ go_library(
         "list_answers.go",
         "own_dismiss.go",
         "owner.go",
+        "owner_key.go",
         "person_mentions.go",
         "person_nodes.go",
         "policy_names.go",

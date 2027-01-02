@@ -1,6 +1,3 @@
-// Package resource holds what the operations of Dispatch's lists share: how a list names its next page. An
-// input embeds a TokenPage, the handler opens it with the list's Paging, and the answer embeds a
-// dispatchwire.List. The operation is registered with Huma as any other.
 package resource
 
 import (
@@ -42,7 +39,7 @@ func (paging Paging) Orders() []keyset.Order { return []keyset.Order{paging.orde
 // Refusals are those of a TokenPage, for the policy of a list beside ListRefusals.
 func (Paging) Refusals() []apicode.Refusal {
 	return []apicode.Refusal{
-		{Condition: apicode.LimitOutOfBounds, Code: apicode.InvalidInput},
+		{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
 		{Condition: apicode.PageTokenUnreadable, Code: apicode.PageTokenInvalid},
 		{Condition: apicode.ContinuationOfOtherFilters, Code: apicode.PageTokenFilters},
 	}

@@ -261,7 +261,7 @@ func TestTheProjectDocumentLookupReadsItsIndexAndAnswersAsWithoutItsSessionCondi
 		{"the list's page", projectListStatement(t, r, target, "limit $2 offset $3"), 4},
 	} {
 		t.Run(read.name, func(t *testing.T) {
-			const index = "artifacts_project_documents"
+			const index = "artifacts_project_own_created_order"
 			statement, arguments := read.statement.SQL, read.statement.Args
 			keys.RequireIndexKeyed(t, apitest.PlanWithoutSeqScans(t, r.Db, statement, arguments...), index, read.name, explaintest.CondRequired)
 			literals := make([]string, len(arguments))

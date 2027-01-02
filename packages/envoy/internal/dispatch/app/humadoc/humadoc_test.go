@@ -708,7 +708,6 @@ func TestTheHumaPartStatesAnOperationThatHumaReads(t *testing.T) {
 			"session":  sessionParameter,
 		}
 		if decodes {
-			want["limit"] = `{"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}}`
 			want["issue"] = `{"name":"issue","in":"query","schema":{"type":"string"}}`
 			want["labels"] = `{"name":"labels","in":"query","x-comma-list":true,"schema":{"type":"array","items":{"type":"string"}}}`
 			delete(want, "If-Match")
@@ -730,4 +729,94 @@ func TestTheHumaPartStatesAnOperationThatHumaReads(t *testing.T) {
 		}
 		requireJSON(t, name+" body", stated.Body, `{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/NewNote"}}}}`)
 	}
+}
+
+type ownedNotesQuery struct {
+	Issue   routing.Optional[string] `query:"issue" doc:"An issue key."`
+	Project routing.Optional[string] `query:"project"`
+	Slug    routing.Optional[string] `query:"slug"`
+}
+
+type ownedNoteInput struct{ Body ownedNoteBody }
+
+type ownedNoteBody struct {
+	Issue *string `json:"issue"`
+	Agent *string `json:"agent"`
+}
+
+// TestTheHumaPartStatesOneOwnerOfSeveralKinds states operations whose policy names owner keys: each
+// key's parameter says how many of them a request names, a body's schema allows one of them, and the
+// operation lists them as x-owner.
+func TestTheHumaPartStatesOneOwnerOfSeveralKinds(t *testing.T) {
+	set := routing.NewSet("notes", routing.Policy{NoSession: true})
+	inQuery := routing.OwnerKeys{In: routing.PartQuery, Keys: []routing.OwnerKey{{Name: "issue", Of: routing.ProjectPathIssue}, {Name: "project", Of: routing.ProjectPathProject}}}
+	inBody := routing.OwnerKeys{In: routing.PartBody, Keys: []routing.OwnerKey{{Name: "issue", Of: routing.ProjectPathIssue}, {Name: "agent", Of: routing.ProjectPathSession}}}
+	orNone := inBody
+	orNone.OrNone = true
+	routing.Declare(set, routing.Operation[ownedNotesQuery, noteOutput]{
+		Huma:   huma.Operation{Method: http.MethodGet, Path: "/owned-notes", Description: "Read notes."},
+		Policy: routing.Policy{Versions: routing.OnlyV2, Owner: inQuery},
+	})
+	routing.Declare(set, routing.Operation[ownedNoteInput, noteOutput]{
+		Huma:   huma.Operation{Method: http.MethodPost, Path: "/owned-notes", Description: "Add a note."},
+		Policy: routing.Policy{Versions: routing.OnlyV2, Owner: inBody},
+	})
+	routing.Declare(set, routing.Operation[ownedNoteInput, noteOutput]{
+		Huma:   huma.Operation{Method: http.MethodPut, Path: "/owned-notes", Description: "Keep a note."},
+		Policy: routing.Policy{Versions: routing.OnlyV2, Owner: orNone},
+	})
+	oneInQuery, oneInBody := inQuery, inBody
+	oneInQuery.Keys, oneInBody.Keys = inQuery.Keys[:1], inBody.Keys[:1]
+	routing.Declare(set, routing.Operation[ownedNotesQuery, noteOutput]{
+		Huma:   huma.Operation{Method: http.MethodGet, Path: "/issue-notes", Description: "Read an issue's notes."},
+		Policy: routing.Policy{Versions: routing.OnlyV2, Owner: oneInQuery},
+	})
+	routing.Declare(set, routing.Operation[ownedNoteInput, noteOutput]{
+		Huma:   huma.Operation{Method: http.MethodPost, Path: "/issue-notes", Description: "Add an issue's note."},
+		Policy: routing.Policy{Versions: routing.OnlyV2, Owner: oneInBody},
+	})
+	inputs := testInputs(2)
+	inputs.Operations = nil
+	for _, facts := range set.Operations() {
+		inputs.Operations = append(inputs.Operations, Operation{Facts: facts, Version: 2, Responses: []routing.ResponseEntry{{Status: http.StatusNoContent}}})
+	}
+	part, err := Build(2, inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type stated struct {
+		Owner      json.RawMessage `json:"x-owner"`
+		Parameters json.RawMessage `json:"parameters"`
+		Body       struct {
+			Content map[string]struct {
+				Schema json.RawMessage `json:"schema"`
+			} `json:"content"`
+		} `json:"requestBody"`
+	}
+	read := func(path, method string) (operation stated) {
+		if err := json.Unmarshal(part.Paths["/api/v2/"+path][method], &operation); err != nil {
+			t.Fatal(err)
+		}
+		return operation
+	}
+	get, post, put := read("owned-notes", "get"), read("owned-notes", "post"), read("owned-notes", "put")
+	requireJSON(t, "the owner keys of the query", get.Owner, `{"in":"query","one_of":["issue","project"],"required":true}`)
+	requireJSON(t, "the parameters", get.Parameters, `[
+		{"name":"issue","in":"query","description":"An issue key. A request names exactly one of issue, project.","schema":{"type":"string"}},
+		{"name":"project","in":"query","description":"A request names exactly one of issue, project.","schema":{"type":"string"}},
+		{"name":"slug","in":"query","schema":{"type":"string"}}]`)
+	requireJSON(t, "the owner keys of the body", post.Owner, `{"in":"body","one_of":["issue","agent"],"required":true}`)
+	requireJSON(t, "the body", post.Body.Content["application/json"].Schema,
+		`{"$ref":"#/components/schemas/OwnedNoteBody","oneOf":[{"required":["issue"],"properties":{"issue":{"type":"string"}}},{"required":["agent"],"properties":{"agent":{"type":"string"}}}]}`)
+	requireJSON(t, "the owner keys that a request may leave out", put.Owner, `{"in":"body","one_of":["issue","agent"],"required":false}`)
+	requireJSON(t, "the body that may name no owner", put.Body.Content["application/json"].Schema,
+		`{"$ref":"#/components/schemas/OwnedNoteBody","oneOf":[{"required":["issue"],"properties":{"issue":{"type":"string"}}},{"required":["agent"],"properties":{"agent":{"type":"string"}}},{"not":{"anyOf":[{"required":["issue"],"properties":{"issue":{"type":"string"}}},{"required":["agent"],"properties":{"agent":{"type":"string"}}}]}}]}`)
+	get, post = read("issue-notes", "get"), read("issue-notes", "post")
+	requireJSON(t, "one key alone", get.Owner, `{"in":"query","one_of":["issue"],"required":true}`)
+	requireJSON(t, "its parameter beside the filters", get.Parameters, `[
+		{"name":"issue","in":"query","required":true,"description":"An issue key.","schema":{"type":"string"}},
+		{"name":"project","in":"query","schema":{"type":"string"}},
+		{"name":"slug","in":"query","schema":{"type":"string"}}]`)
+	requireJSON(t, "the body with one key alone", post.Body.Content["application/json"].Schema,
+		`{"$ref":"#/components/schemas/OwnedNoteBody","required":["issue"],"properties":{"issue":{"type":"string"}}}`)
 }

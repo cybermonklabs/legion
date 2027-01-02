@@ -13,7 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -89,7 +89,7 @@ func serverErrorsAtStart(t *testing.T) map[string]string {
 		}
 	}
 	every, answered := map[string]bool{http.MethodHead: true, accesslog.OtherMethod: true}, map[string][]string{}
-	for _, route := range api.DeclaredRoutes() {
+	for _, route := range app.DeclaredRoutes() {
 		if route.Method != "" {
 			every[route.Method] = true
 		}
@@ -153,7 +153,7 @@ func TestTheRequestSeriesIsOnMetrics(t *testing.T) {
 	serve := func(t *testing.T) *httptest.Server {
 		t.Helper()
 		registry := metrics.New()
-		observer := accesslog.NewObserver(registry, routes.TimedRoutes())
+		observer := accesslog.NewObserver(registry, timedRoutes())
 		handler := dispatchHandler(router, registry, database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, issuers{}, nil)
 		server := httptest.NewUnstartedServer(nil)
 		server.Config = newHTTPServer(handler, observer, httpanswer.Options{Metrics: registry})
