@@ -423,8 +423,14 @@ async function goesBack(session: NativeSession, resumeLeft: () => Promise<void>,
   await asks(session);
   await session.capture("final-left");
   const again = Object.fromEntries(await Promise.all(all.map(async (words) => [words, await counted(words)] as const)));
-  const cards = (await session.rows(old)).flatMap((row) => row.split(/^envoy:$/m)).filter((card) => card.includes(taken));
-  const said = cards.map((card) => (card.includes(HANDLED_ELSEWHERE) ? "handled" : card.includes(MAY_BE_A_REPEAT) ? "maybe" : "nothing"));
+  const shown = (await session.rows(old)).flatMap((row) => row.split(/^envoy:$/m));
+  const cards = shown.filter((card) => card.includes(taken));
+  // Where the host kept the card back, it can't change it any more, and a line of its own names the message.
+  const isNamedByALine = (card: string): boolean => {
+    const id = /^ *id: ([0-9a-f-]{36})$/m.exec(card)?.[1];
+    return id !== undefined && shown.some((line) => line.includes(`Another session has handled message ${id} `));
+  };
+  const said = cards.map((card) => (card.includes(HANDLED_ELSEWHERE) || isNamedByALine(card) ? "handled" : card.includes(MAY_BE_A_REPEAT) ? "maybe" : "nothing"));
   const found = { listedMs, shownMs, own: await counted(own), again, said, turnsOfItsOwn, told: await told(session, old) };
   console.log(`native-left-again ${JSON.stringify(found)}`);
   return found;
