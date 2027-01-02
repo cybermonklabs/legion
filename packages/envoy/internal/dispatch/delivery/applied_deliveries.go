@@ -39,7 +39,7 @@ const PullRequestEventsHeardWithin = 24 * time.Hour
 
 func PullRequestEventsArrive(ctx context.Context, q store.Queryer) (bool, error) {
 	var arrive bool
-	if err := q.QueryRow(ctx, `
+	if err := (headsOwner{q}).QueryRow(ctx, `
 		select exists (
 			select 1 from applied_deliveries
 			where effect in ($1, $2) and applied_at > now() - $3::interval
