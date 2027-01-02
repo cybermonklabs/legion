@@ -114,7 +114,7 @@ scrubbed_dump_refusals() {
 # scrubbed_order_checks ID WHAT: what holds of the new order whichever dump it started from: ID is the copy id
 # of each run on the main copy and on the clone.
 scrubbed_order_checks() {
-  local id=$1 what=$2 clone_at m1_delete_at starts=$fake/runner-starts
+  local id=$1 what=$2 clone_at m1_delete_at job starts=$fake/runner-starts
   clone_at=$(awk '$2 == "clone" { print $1; exit }' "$fake/scratch-sql-calls")
   m1_delete_at=$(awk -v i="$m1inst" '$2 == "delete" && $3 == i { print $1; exit }' "$fake/scratch-sql-calls")
   ! grep -qE 'scale deployment dispatch-(fill|rank) |copy-rank-make' "$fake/kubectl.log" ||
@@ -122,6 +122,7 @@ scrubbed_order_checks() {
   in_order "drop=$(kline 'drop index public."meaning_vectors_p1_hnsw"')" "clone=$clone_at" "m1-deadlock-on=$(deadlock_at m1 set 10s)" "m1-deadlock-10s=$(deadlock_at m1 read 10s)" "m1-multiply=$(kline '# prepare-m1-multiply')" \
     "m1-deadlock-off=$(deadlock_at m1 set 1s)" "m1-deadlock-1s=$(deadlock_at m1 read 1s)" "m1-fills=$(kline '# prepare-m1-fills')" \
     "m1-row-reach=$(kline 'row-reach-m1-x5k1d:/work/row-reach.sql')" "m1-row-reach-gone=$(kline 'dispatch-loadtest/role=row-reach-m1 --ignore-not-found')" "m1-words=$(kline '# prepare-m1-word-scores')" \
+    "m1-migrate=$(awk '$1 == "create" && $2 == "migrate-dispatch-m1" { print $3; exit }' "$fake/job-events.log")" \
     "m1-up=$(kline 'scale deployment dispatch-m1 --replicas 1')" "m1-seed-finish=$(kline '-only meaning_vectors')" \
     "m1-rank=$(kline 'copy -rank -rank-side clone')" "m1-down=$(kline 'scale deployment dispatch-m1 --replicas 0')" "m1-count=$(kline '-out /work/copy/hnsw-m1.json')" "m1-delete=$m1_delete_at" \
     "ranking-read=$(kline 'cat /work/copy-m1/copy.json')" "rank-copy=$(kline 'copy -rank -rank-side copy')" "m10=$(kline '-out /work/copy/hnsw-m10.json')" "vacuum=$(kline 'VACUUM (FREEZE, ANALYZE)')"
@@ -143,6 +144,11 @@ scrubbed_order_checks() {
   [ "$(grep -cE 'copy: the build of the index search_items_bm25 ended "loading tuples" at 2027-01-09T12:44:00Z, after 44m0s$' "$tmp/out")" = 1 ] ||
     fail "$what: prepare does not say once when the large index's build had loaded its tuples: $(grep -F 'loading tuples' "$tmp/out")"
   grep -A12 '^copy-word-scores ' "$starts" | grep -qE -- " -copy-id $id -out /work/copy -check-word-scores( sh)?$" || fail "$what: the words of the main copy's keyword indexes are not checked, or not of the copy $id"
+  job=$(doc_of Job migrate-dispatch-m1 "$fake/jobs.yaml")
+  [ "$(sed -n '/- name: DSN_HOST/{n;s/.*value: "\(.*\)"/\1/p}' <<<"$job") $(grep -cxF "                  name: $m1inst-login" <<<"$job") $(grep -cF "name: $inst-login" <<<"$job")" = "10.9.8.11 2 0" ] ||
+    fail "$what: the clone's migrate Job does not go to the clone's address with the clone's login: $(grep -A4 'name: DSN_' <<<"$job")"
+  jq -e '.image_migrations.dispatch | .host == "10.9.8.7" and .job.name == "migrate-dispatch"' "$(find "$LOADTEST_CLUSTER_ROOT" -name state.json -path '*/lt-*')" >/dev/null ||
+    fail "$what: the clone's migrate step stands in the main copy's state.json"
   grep -qF -- "-server http://dispatch-m1.$ns.svc:8766 -out /work/copy-m1" "$fake/rank-clone-runs" && grep -qF 'DSN_HOST=10.9.8.11' "$fake/rank-clone-runs" ||
     fail "$what: the source was not ranked on the clone through its own server: $(cat "$fake/rank-clone-runs")"
   jq -e '.multiple == 12 and .largest == {rule: "the rule", candidates: 20, clone: [{key: "PUB-1", answer_bytes: 900}], copy: null} and (.ready_at | type == "string")' "$fake/runner/work/copy/copy.json" >/dev/null ||
@@ -151,14 +157,29 @@ scrubbed_order_checks() {
   [ "$(grep -cx "delete $m1inst" <(scratch_verbs))" = 1 ] && [ ! -f "$fake/lock.json" ] || fail "$what did not delete the clone once and run down: $(scratch_verbs)"
 }
 
+# receipts_repair_checks WHAT ASKS: a finished copy without the receipts that its servers wait for got one more
+# migrate step, and was frozen only once the image, asked ASKS times, missed nothing.
+receipts_repair_checks() {
+  local said="prepare: the finished copy misses pass version-counts-fill, assets, without which no server of its image is ready, so the migrate step runs once more"
+  [ "$(grep -cF "$said" "$tmp/out") $(wc -l <"$fake/migrate-waits") $(grep -c '^create migrate-dispatch ' "$fake/job-events.log")" = "1 $2 3" ] ||
+    fail "$1: a copy that had lost its receipts did not get exactly one more migrate step: $(grep -F 'the finished copy' "$tmp/out"); $(grep '^create' "$fake/job-events.log")"
+  in_order "servers=$(kline 'scale deployment dispatch --replicas 1')" "asked=$(kline 'envoy-dispatch migrate wait')" \
+    "again=$(awk '$1 == "create" && $2 == "migrate-dispatch" { at = $3 } END { print at }' "$fake/job-events.log")" "vacuum=$(kline 'VACUUM (FREEZE, ANALYZE)')"
+  grep -qF 'prepare: the finished copy misses nothing that the servers of its image wait for' "$tmp/out" || fail "$1 was frozen without the image's word that nothing is missing"
+}
+
 part_prepare_scrub_first() {
 
 local run steps prep_json
 prepare_stop_setup "$tmp/root-scrub-first"
-FAKE_COPY_PROJECTS=ACME,BETA run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" "${old_args[@]}" --scrub-first
+FAKE_RECEIPTS_LOST=once FAKE_COPY_PROJECTS=ACME,BETA run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" "${old_args[@]}" --scrub-first
 ((RC == 0)) || fail "prepare --scrub-first exited $RC: $(tail -n 20 "$tmp/out")"
 run=$(basename "$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)")
 scrubbed_order_checks "$run" "prepare --scrub-first"
+receipts_repair_checks "prepare --scrub-first" 2
+! grep -qF 'PREPARE WAITS FOR A REPAIR' "$tmp/out" || fail "prepare waited for a repair that one more migrate step had made: $(grep -F REPAIR "$tmp/out")"
+[ "$(sort -u "$fake/migrate-waits")" = "host='10.9.8.7' port='5432' user='postgres' password='a\\'b\\\\c' dbname=dispatch sslmode=require | envoy-dispatch migrate wait --timeout 30s" ] ||
+  fail "the question of what the copy misses does not reach its database: $(cat "$fake/migrate-waits")"
 in_order "migrate=$(awk '$1 == "create" && $2 == "migrate-dispatch" { print $3; exit }' "$fake/job-events.log")" "count=$(kline '/work/loadgen copy-fills -before-multiply')" "scrub=$(kline '# prepare-scrub')" \
   "drop=$(kline 'drop index public."meaning_vectors_p1_hnsw"')"
 grep -A12 '^prepare-scrub ' "$fake/runner-starts" | grep -qE -- "^/work/loadgen copy -scrub-only -target cloudsql .* -image-migrated -after-copy-fill search_items -private-projects none -out /work/copy -copy-id $run -public-projects /work/public-projects.json -title-check-accept comments\.body( sh)?$" ||
@@ -177,9 +198,12 @@ part_prepare_scrubbed_dump() {
 local kept=() steps prep_json
 prepare_stop_setup "$tmp/root-scrubbed-dump"
 without --dump-bucket --dump-prefix -- "${prep_args[@]}"
-FAKE_SCRUBBED_DUMP=1 FAKE_MIGRATE_APPLIES=1 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${kept[@]}" "${claim_args[@]}" "${old_args[@]}"
+FAKE_RECEIPTS_LOST=kept FAKE_FAST_SLEEP="$FAKE_FAST_SLEEP 600" FAKE_SCRUBBED_DUMP=1 FAKE_MIGRATE_APPLIES=1 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${kept[@]}" "${claim_args[@]}" "${old_args[@]}"
 ((RC == 0)) || fail "prepare of a scrubbed copy's dump exited $RC: $(tail -n 20 "$tmp/out")"
 scrubbed_order_checks copy-20261219T030000Z "prepare of a scrubbed copy's dump"
+receipts_repair_checks "prepare of a scrubbed copy's dump" 3
+[ "$(grep -cF 'PREPARE WAITS FOR A REPAIR: the finished copy, it misses pass version-counts-fill, assets after one more migrate step' "$tmp/out") $(grep -c 'PREPARE GOES ON AFTER A REPAIR: the finished copy, ' "$tmp/out")" = "1 1" ] ||
+  fail "prepare did not keep the copy and ask again after a migrate step that repaired nothing: $(grep -F REPAIR "$tmp/out")"
 ! grep -qE -- '-scrub-only|-before-multiply ' "$fake/kubectl.log" || fail "prepare scrubbed a scrubbed copy again, or counted it before a scrub: $(grep -nE -- '-scrub-only|-before-multiply ' "$fake/kubectl.log" | cut -c1-200)"
 prep_json=$fake/runner/work/copy/prepare.json
 steps=$(jq -r '[.steps[].step] | join(" ")' "$prep_json" 2>/dev/null)

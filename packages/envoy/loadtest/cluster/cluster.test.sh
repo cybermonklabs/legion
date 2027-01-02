@@ -992,6 +992,14 @@ migrate_fail_text() {
   fi
 }
 job_line() { wc -l <"$FAKE_DIR/kubectl.log"; }
+# The receipts that servers with the migrate step wait for: FAKE_DIR/no-receipts.clone (prepare's 1x clone, at
+# 10.9.8.11) or no-receipts.main stands from a multiply of that database until a migrate Job on it. no_receipts reads
+# the Deployment or Job on its standard input and answers the file of its database.
+no_receipts() {
+  local host
+  host=$(sed -n '/- name: DSN_HOST/{n;s/.*value: "\(.*\)"/\1/p}' | tail -n 1)
+  if [ "$host" = 10.9.8.11 ]; then echo "$FAKE_DIR/no-receipts.clone"; else echo "$FAKE_DIR/no-receipts.main"; fi
+}
 # The scratch-instance tool's Jobs (manifests/scratch-sql.yaml), each kept by its name as
 # FAKE_DIR/sq.<name>.yaml from its create until a delete of it by name. scratch_args NAME: the
 # Job's args, one a line. scratch-sql-calls holds "LINE ARGS..." for each create, LINE its line in
@@ -1454,6 +1462,7 @@ case $verb in
       rm -f "$FAKE_DIR/job.$name.polls"
       printf 'create %s %s\n' "$name" "$(job_line)" >>"$FAKE_DIR/job-events.log"
       [ "$name" != migrate-dispatch ] || : >"$FAKE_DIR/seed-migrated"
+      [[ $name == migrate-probe || (${FAKE_RECEIPTS_LOST:-} == kept && -e $FAKE_DIR/receipts-lost) ]] || rm -f -- "$(no_receipts <<<"$input")"
     elif jq -e '.kind == "Pod" and .metadata.name == "ci-backfill"' <<<"$input" >/dev/null 2>&1; then
       # The CI lane's backfill pod (cilane.sh ci_backfill_pod_start): kept in ci-backfill-pod.json
       # and running under its role label until a delete of it by name; ci-backfill-pod.log holds
@@ -2250,6 +2259,10 @@ case $verb in
       # the last exec of the runner that answers, and a step has nothing left but its wait.
       "sh -c name="*)
         printf '%s\n' "${cmd[*]:4}" >>"$FAKE_DIR/runner-starts"
+        case ${cmd[4]} in
+          prepare-m1-multiply) : >"$FAKE_DIR/no-receipts.clone" ;;
+          copy-multiply) : >"$FAKE_DIR/no-receipts.main" ;;
+        esac
         # When the lists of a replay, or of a pre-window phase's, end and its load starts: at once, or
         # FAKE_LISTS_SECONDS after the job's start, and then not before the runner holds its
         # -warmup-from-file. Until its load starts the job has no exit status but a stop's or
@@ -2516,6 +2529,19 @@ case $verb in
           printf '{"ready":false,"missing":["migration 20261222175000_release_pass_receipts","pass parent-status-repair"]}\n'
         else
           printf '{"ready":true,"missing":[]}\n'
+        fi
+        ;;
+      # migrate wait in a Dispatch pod, as cmd/dispatch's migrateWait answers. FAKE_RECEIPTS_LOST: the receipts are
+      # gone at the first ask, until a migrate Job ("once") or only until the third ask ("kept").
+      *"/usr/local/bin/envoy-dispatch migrate wait "*)
+        if [ -n "${FAKE_RECEIPTS_LOST:-}" ] && mkdir "$FAKE_DIR/receipts-lost" 2>/dev/null; then : >"$FAKE_DIR/no-receipts.main"; fi
+        wait_says="printf '%s | %s\\n' \"\$DATABASE_URL\" \"envoy-dispatch"
+        DSN_HOST=10.9.8.7 DSN_PORT=5432 DSN_USER=postgres DSN_PASSWORD="a'b\\c" \
+          sh -ec "${cmd[2]/exec \/usr\/local\/bin\/envoy-dispatch/$wait_says}\"" >>"$FAKE_DIR/migrate-waits"
+        [ "${FAKE_RECEIPTS_LOST:-}" != kept ] || (($(wc -l <"$FAKE_DIR/migrate-waits") < 3)) || rm -f -- "$FAKE_DIR/no-receipts.main"
+        if [ -e "$FAKE_DIR/no-receipts.main" ]; then
+          printf 'migrate wait: missing %s\n' 'pass version-counts-fill' assets >&2
+          exit 1
         fi
         ;;
       *"/healthz")
@@ -3280,6 +3306,19 @@ case $verb in
     if [ -n "${FAKE_READYZ_MISSING:-}" ] && [[ " $* " == *" rollout status deployment/dispatch"* && " $* " != *" deployment/dispatch-listener "* ]]; then
       echo 'error: timed out waiting for the condition' >&2
       exit 1
+    fi
+    if compgen -G "$FAKE_DIR/no-receipts.*" >/dev/null && [[ " $* " =~ \ rollout\ status\ deployment/([^ ]+)\  ]]; then
+      input=$(awk -v n="  name: ${BASH_REMATCH[1]}" '
+        function done() { if (kind && name) last = doc }
+        $0 == "---" { done(); doc = ""; kind = name = 0; next }
+        { doc = doc $0 "\n" }
+        $0 == "kind: Deployment" { kind = 1 }
+        $0 == n { name = 1 }
+        END { done(); printf "%s", last }' "$FAKE_DIR/applied.yaml")
+      if grep -q '{name: DISPATCH_MIGRATE_STEP, value: "on"}' <<<"$input" && [ -e "$(no_receipts <<<"$input")" ]; then
+        echo 'error: timed out waiting for the condition' >&2
+        exit 1
+      fi
     fi
     if [[ " $* " == *" rollout history deployment/"* ]]; then
       args="$*"
@@ -4557,7 +4596,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_IDENTITY_ANSWER FAKE_LISTENER_NO_PRINCIPAL FAKE_MINT_TOKEN FAKE_LOADGEN_NO_MINT FAKE_DAEMON_START_NAPS \
   FAKE_DRIVE_HOLD FAKE_DRIVE_SAMPLED FAKE_DRIVE_UNTIL_TERM FAKE_DRIVE_NO_HOLD FAKE_DRIVE_RC FAKE_DRIVE_LOST FAKE_DRIVE_LOST_ON FAKE_JUDGE_RC FAKE_METADATA_FAIL \
   FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT FAKE_UV_FETCH \
-  FAKE_MIGRATE FAKE_MIGRATE_IMAGE FAKE_MIGRATE_POLLS FAKE_MIGRATE_FAIL FAKE_MIGRATE_POD_GONE FAKE_NO_FINAL_METRICS_IMAGE FAKE_BUILD_SETTINGS FAKE_NO_ROLES FAKE_READYZ_MISSING FAKE_RC_FAIL_JOB FAKE_LIVE_JOB FAKE_LISTS_SECONDS \
+  FAKE_MIGRATE FAKE_MIGRATE_IMAGE FAKE_MIGRATE_POLLS FAKE_MIGRATE_FAIL FAKE_MIGRATE_POD_GONE FAKE_NO_FINAL_METRICS_IMAGE FAKE_BUILD_SETTINGS FAKE_NO_ROLES FAKE_READYZ_MISSING FAKE_RECEIPTS_LOST FAKE_RC_FAIL_JOB FAKE_LIVE_JOB FAKE_LISTS_SECONDS \
   CLUSTER_TEST_OVERRIDE CLUSTER_TEST_JQ_FAULT FAKE_KILL_REMOVES FAKE_KILL_REPLACES CLUSTER_TEST_REFUSE \
   FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL FAKE_HUB_PVCS FAKE_RUN_OBJECTS_FAIL FAKE_EVENTS_FAIL \
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
@@ -4683,7 +4722,7 @@ reset_fake() {
     "$fake/pods.role.limit-reads.json" "$fake/limit-reads.yaml" "$fake/rc-held" "$fake/deletes-held" \
     "$fake/pods.role.restore.json" "$fake/pods.role.graph-reads.json" "$fake/graph-reads.yaml" "$fake/graph-reads-calls" "$fake"/pods.role.row-reach*.json "$fake"/row-reach*.yaml "$fake/restore-job.log" "$fake/restore-runs" "$fake/restore-stdin" "$fake/restore-source" "$fake/pod-cpu.log" "$fake"/podlog.* "$fake"/followlog.* "$fake"/livelog.* \
     "$fake/dispatch-delete.log" "$fake/replay-ids-move.sql" "$fake/fixture-preparation.sql" "$fake/mix-credentials-runs" \
-    "$fake"/job.migrate-* "$fake/jobs.yaml" "$fake/job-events.log" "$fake/term-sent" "$fake/seed-migrated" "$fake/request-roles" "$fake/runner-running" \
+    "$fake"/job.migrate-* "$fake"/no-receipts.* "$fake/migrate-waits" "$fake/jobs.yaml" "$fake/job-events.log" "$fake/term-sent" "$fake/seed-migrated" "$fake/request-roles" "$fake/runner-running" \
     "$fake/run-objects.json" "$fake/events.json" "$fake/upkeep-runs" \
     "$fake"/sq.*.yaml "$fake"/insights.* "$fake/scratch-sql.yaml" "$fake/scratch-sql-calls" "$fake/scratch-sql-events" "$fake/failover-logins" "$fake/psql-runs" "$fake/pod-calls" "$fake/written-reads" \
     "$fake/cloudsql-dispatch-db" "$fake/hnsw-runs" "$fake/hnsw-m1-pids" "$fake/hnsw-m1-left" "$fake/prewarm-runs" "$fake/job-files-runs" "$fake/judge-input-runs" "$fake/runner-cps" "$fake/kept-periods.json" \
@@ -4694,7 +4733,7 @@ reset_fake() {
     "$fake/github-fake-admin" "$fake/listener-copies" "$fake/listener-verify" "$fake/fixturebuckets-runs" "$fake/ci-lane-guarded" \
     "$fake/ci-backfill-pod.json" "$fake/ci-backfill-pod.log" "$fake/pods.role.ci-backfill.json" "$fake/git-head" "$fake/git-main-ref" \
     "$fake/ci-lane-id" "$fake/ci-repairs-reads" "$fake/calibrate-handed" "$fake/round-trips" "$fake/late-jobs" "$fake/keyword-parts" "$fake/probe-visibility"
-  rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore" "$fake/row-reach" "$fake/row-reach-m1" "$fake"/recall-cm.* "$fake"/recall-work.* "$fake/graph-jobs" "$fake/window-end-files" "$fake/load-starts"
+  rm -rf -- "$fake/receipts-lost" "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore" "$fake/row-reach" "$fake/row-reach-m1" "$fake"/recall-cm.* "$fake"/recall-work.* "$fake/graph-jobs" "$fake/window-end-files" "$fake/load-starts"
   write_pods
   printf '%s\n' "$runner_pod" >"$fake/runner-pods"
   echo '1600000 100000' >"$fake/cpu.max"
