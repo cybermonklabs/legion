@@ -1,14 +1,16 @@
 import { expect, test } from "bun:test";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts";
 import { bearerCredential } from "../bearer";
+import { fitOutput } from "../dispatch-cli";
+import type { DispatchToolResult } from "../dispatch-commands/context";
 import { commentBody } from "./dispatch-command-surface-responses";
 import { executeDispatchTool } from "./whoami-stand-in";
 
 const { id: ID, issue_key: ISSUE } = commentBody();
 const ACCEPTED = `Accepted suggestion ${ID} on ${ISSUE}: its replacement is in the document, as a new version, and its thread is resolved.`;
 
-async function acceptAnswered(answer: Record<string, unknown>): Promise<string> {
-  const result = await executeDispatchTool({
+function acceptAnswered(answer: Record<string, unknown>): Promise<DispatchToolResult> {
+  return executeDispatchTool({
     tool: "dispatch_accept_suggestion",
     args: { comment: ID },
     cwd: "/workspace",
@@ -31,7 +33,6 @@ async function acceptAnswered(answer: Record<string, unknown>): Promise<string> 
       );
     }) as typeof fetch,
   });
-  return result.text;
 }
 
 const sentence = "Ana is on leave every Monday in May.";
@@ -75,12 +76,26 @@ test.each([
   },
   { name: "an older server", answer: { lost: false }, lines: [UNSAID] },
 ])("accept-suggestion prints $name", async ({ answer, lines }) => {
-  expect(await acceptAnswered(answer)).toBe([ACCEPTED, ...lines].join("\n"));
+  expect((await acceptAnswered(answer)).text).toBe([ACCEPTED, ...lines].join("\n"));
 });
 
 test("accept-suggestion prints no sentence that the document has lost already", async () => {
-  const printed = await acceptAnswered({ lost: true, sentence, before_version: exact });
+  const { text: printed } = await acceptAnswered({ lost: true, sentence, before_version: exact });
 
   expect(printed).not.toContain(sentence);
   expect(printed.split("\n").slice(1)).toEqual(["Version 12 holds the text from before."]);
+});
+
+test("accept-suggestion still names the version where a long sentence is cut", async () => {
+  const { text, closing } = await acceptAnswered({
+    lost: false,
+    sentence: "Ana rests ".repeat(2_600),
+    before_version: exact,
+  });
+
+  const printed = fitOutput(text, [], [], 25_000, () => "a file", closing);
+
+  expect(printed.length).toBeLessThanOrEqual(25_000);
+  expect(printed).toContain("the full result");
+  expect(printed.split("\n").at(-1)).toBe("Version 12 holds the text from before.");
 });

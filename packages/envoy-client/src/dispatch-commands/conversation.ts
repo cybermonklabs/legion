@@ -200,33 +200,29 @@ function acceptedTextLine(lost: boolean | null | undefined): string {
   return "";
 }
 
-function acceptedSentenceLines({
+function acceptedSentenceLine({
   lost,
   sentence,
   before_version: before,
-}: AcceptSuggestionResponse): string[] {
-  const read = typeof sentence === "string";
-  if (!read && !before) {
-    return [
-      "Dispatch's answer does not say how the sentence reads now, or which version is from before. Read the document.",
-    ];
+}: AcceptSuggestionResponse): string | undefined {
+  if (typeof sentence !== "string") {
+    return before
+      ? undefined
+      : "Dispatch's answer does not say how the sentence reads now, or which version is from before. Read the document.";
   }
-  const lines: string[] = [];
-  if (read && lost !== true) {
-    lines.push(
-      sentence === ""
-        ? "The accept removed the whole sentence."
-        : `The sentence now reads: "${sentence}"`
-    );
-  }
-  if (before) {
-    lines.push(
-      before.exact
-        ? `Version ${before.number} holds the text from before.`
-        : `Version ${before.number} is the last one from before the accept. No version holds the exact text from before, because an edit came in at the same moment or a save failed.`
-    );
-  }
-  return lines;
+  if (lost === true) return undefined;
+  return sentence === ""
+    ? "The accept removed the whole sentence."
+    : `The sentence now reads: "${sentence}"`;
+}
+
+function versionBeforeLine({
+  before_version: before,
+}: AcceptSuggestionResponse): string | undefined {
+  if (!before) return undefined;
+  return before.exact
+    ? `Version ${before.number} holds the text from before.`
+    : `Version ${before.number} is the last one from before the accept. No version holds the exact text from before, because an edit came in at the same moment or a save failed.`;
 }
 
 export async function acceptSuggestionCommand(
@@ -236,12 +232,17 @@ export async function acceptSuggestionCommand(
   const { comment, label, details } = await writeOnComment(context, (id) =>
     client.acceptSuggestion(id, actor)
   );
+  const closing = versionBeforeLine(comment);
   return withWriteRecipients(
     {
       text: [
         `Accepted suggestion ${comment.id} on ${label}: its replacement is in the document, as a new version, and its thread is resolved.${acceptedTextLine(comment.lost)}`,
-        ...acceptedSentenceLines(comment),
-      ].join("\n"),
+        acceptedSentenceLine(comment),
+        closing,
+      ]
+        .filter((line) => line !== undefined)
+        .join("\n"),
+      closing,
       details,
     },
     comment
