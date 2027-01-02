@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"strconv"
 
@@ -18,6 +19,26 @@ type LastOn struct {
 func (on LastOn) set(header nats.Header) {
 	header.Set(nats.ExpectedLastSubjSeqHdr, strconv.FormatUint(on.Sequence, 10))
 	header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, on.Subject)
+}
+
+type lastOnKey struct{}
+
+// WithLastOn puts the condition on upon the notices that are stored under ctx: PublishOwnNotice and
+// PublishKeptCopyExpiry store theirs only while it holds.
+func WithLastOn(ctx context.Context, on LastOn) context.Context {
+	return context.WithValue(ctx, lastOnKey{}, on)
+}
+
+func withLastOn(ctx context.Context, header nats.Header) nats.Header {
+	on, conditioned := ctx.Value(lastOnKey{}).(LastOn)
+	if !conditioned {
+		return header
+	}
+	if header == nil {
+		header = make(nats.Header, 2)
+	}
+	on.set(header)
+	return header
 }
 
 // LastOnMoved says that the stream refused a write because its LastOn holds no more. A server tests the message id

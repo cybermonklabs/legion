@@ -150,7 +150,7 @@ func (e *Engine) store(ctx context.Context, in *rolelease.SendInput, role rolele
 	if err != nil || !decision.Store {
 		return decision, err
 	}
-	meta, err := copyMeta(m.record)
+	meta, err := rolerecord.Meta(m.record)
 	if err != nil {
 		return rolelease.SendDecision{}, err
 	}
@@ -190,7 +190,7 @@ func finds(in *rolelease.SendInput, role rolelease.Role, there rolemailbox.Copy)
 }
 
 func sentOf(record rolelease.CopyRecord, body []byte) *rolelease.Sent {
-	item, err := storedText(body)
+	item, err := rolerecord.Text(body)
 	if err != nil || item.DedupeKey == "" {
 		return nil
 	}
