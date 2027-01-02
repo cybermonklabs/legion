@@ -1,16 +1,18 @@
 package verification
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const postedMsg = "dispatch: verification: posted the check run"
 
-// decisionRevision is the newest stored revision of number's decision at head, or 0.
 func (r *writerRig) decisionRevision(number int, head string) int64 {
 	r.t.Helper()
 	var revision int64
@@ -27,6 +29,7 @@ func (r *writerRig) decisionRevision(number int, head string) int64 {
 // finds: #1 has no decision of #2's revision. When only #2's decision changes, the new run's lines
 // name #2's new revision and #1's unchanged one.
 func TestASharedHeadLogsEachPullRequestWithItsOwnRevision(t *testing.T) {
+	t.Parallel()
 	r := newWriterRig(t)
 	r.pull(1, head1, issue1)
 	r.pull(2, head1, issue2)
@@ -70,6 +73,7 @@ func TestASharedHeadLogsEachPullRequestWithItsOwnRevision(t *testing.T) {
 // head keeps its mark, and the retry, which hands the publisher nothing since the run is posted,
 // logs the run's line. A later round logs it no more.
 func TestAFailedReadAfterAPostLogsTheRunOnceOnTheRetry(t *testing.T) {
+	t.Parallel()
 	r := newWriterRig(t)
 	r.pull(1, head1, issue1)
 	r.reader.pass(issue1, 1, head1)
@@ -112,6 +116,7 @@ func TestAFailedReadAfterAPostLogsTheRunOnceOnTheRetry(t *testing.T) {
 // head, and one of a writer started afresh on the same database, as after a restart. Neither logs
 // the first run again: the writer keeps the run it logged last at each head in the database.
 func TestAnUnchangedRunLogsNothingAgain(t *testing.T) {
+	t.Parallel()
 	r := newWriterRig(t)
 	r.pull(1, head1, issue1)
 	r.pull(2, head1, issue1)
@@ -122,7 +127,6 @@ func TestAnUnchangedRunLogsNothingAgain(t *testing.T) {
 	r.clearMarks()
 	r.owe(issue1)
 	r.round()
-	// logged is each posted line as the first digit of its head, '#' and its pull request.
 	logged := func() []string {
 		var got []string
 		for _, line := range r.postedLines() {
@@ -139,7 +143,7 @@ func TestAnUnchangedRunLogsNothingAgain(t *testing.T) {
 	if got, want := logged(), []string{"1#1", "1#2", "2#3", "2#3"}; !slices.Equal(got, want) {
 		t.Fatalf("a round that posted only at the second head logged head#pr %v, want %v", got, want)
 	}
-	restarted := &Writer{AppID: r.writer.AppID, Pool: r.writer.Pool, Reader: r.writer.Reader, Publisher: r.writer.Publisher,
+	restarted := &Writer{AppID: r.writer.AppID, Reader: r.writer.Reader, Publisher: r.writer.Publisher,
 		Repos: r.writer.Repos, Log: r.writer.Log, Clock: r.writer.Clock}
 	r.owe(issue1)
 	r.roundOf(restarted)
@@ -149,4 +153,71 @@ func TestAnUnchangedRunLogsNothingAgain(t *testing.T) {
 	if handed := r.publisher.handed(); len(handed) != 3 {
 		t.Fatalf("the publisher was handed %d posts, want 3: the restarted writer's run is unchanged", len(handed))
 	}
+}
+
+func TestARefusedLogReceiptLeavesNoDuplicatePostedLines(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t)
+	r.pull(1, head1, issue1)
+	r.pull(2, head1, issue2)
+	r.reader.pass(issue1, 1, head1)
+	r.reader.pass(issue2, 2, head1)
+	r.exec(`create function refuse_log_receipt() returns trigger language plpgsql as $$
+		begin raise exception 'refused the log receipt'; end $$`)
+	r.exec(`create trigger refuse_log_receipt before insert on verification_logged_runs
+		for each row execute function refuse_log_receipt()`)
+	r.round()
+	if len(r.github.Posted()) != 1 {
+		t.Fatal("the check run was not posted before the receipt fault")
+	}
+	r.exec(`drop trigger refuse_log_receipt on verification_logged_runs`)
+	r.clock.Advance(time.Minute)
+	r.round()
+	if lines := r.postedLines(); len(lines) != 2 || lines[0].PR != 1 || lines[1].PR != 2 {
+		t.Fatalf("posted lines = %+v, want exactly one per pull request", lines)
+	}
+	if r.marks(issue1)+r.marks(issue2) != 0 {
+		t.Fatal("the successful receipt retry left marks owed")
+	}
+}
+
+func TestAnUnreadPostIsLoggedBeforeAChangedDecisionPosts(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t)
+	r.pull(1, head1, issue1)
+	r.reader.pass(issue1, 1, head1)
+	r.writer.failLogReads(errors.New("the journal is unreadable after the first post"))
+	r.round()
+	first := r.decisionRevision(1, head1)
+	if lines := r.postedLines(); len(r.github.Posted()) != 1 || len(lines) != 0 {
+		t.Fatalf("the first post should be confirmed but unread, got %d writes and %+v", len(r.github.Posted()), lines)
+	}
+	r.reader.failCheck(issue1, 1, head1)
+	r.owe(issue1)
+	r.publisher.before = func(context.Context, *pgxpool.Conn) {
+		if lines := r.postedLines(); len(lines) != 1 || lines[0].Conclusion != "success" || lines[0].Revision != first {
+			t.Errorf("before handing the new decision, logged %+v, want the first run at revision %d", lines, first)
+		}
+	}
+	r.roundOf(r.writerOf(wApp, wRepo))
+	if lines := r.postedLines(); len(lines) != 2 || lines[0].Conclusion != "success" ||
+		lines[1].Conclusion != "failure" || lines[1].Revision <= first || r.marks(issue1) != 0 {
+		t.Fatalf("after the new post, logged %+v, want one success and one failure with the mark served", lines)
+	}
+}
+
+func TestACompletePublisherWithoutAMatchingRunLeavesTheHeadOwed(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t)
+	r.pull(1, head1, issue1)
+	r.reader.pass(issue1, 1, head1)
+	r.publisher.completeWithoutWriting = true
+	r.round()
+	if mark := r.markOf(issue1); mark.rows != 1 || mark.failures != 1 {
+		t.Fatalf("a complete publisher with no confirmed journal run left %+v, want one failed mark", mark)
+	}
+	r.publisher.completeWithoutWriting = false
+	r.clock.Advance(time.Minute)
+	r.round()
+	r.wantConclusion(head1, "success", "the retry published the missing run")
 }
