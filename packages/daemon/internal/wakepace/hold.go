@@ -203,7 +203,7 @@ func (p *Pacer) openCapacityHold() {
 func (p *Pacer) takeCapacityRefusal(report CapacityRefusal) func() {
 	c := &p.capacity
 	now := p.now()
-	oldest := now.Add(-capacityReceiptHistory)
+	oldest := now.Add(-capacityWindow)
 	keep := sort.Search(len(c.refusals), func(i int) bool { return !c.refusals[i].At.Before(oldest) })
 	c.refusals = slices.Delete(c.refusals, 0, keep)
 	incoming := sort.Search(len(c.refusals), func(i int) bool { return c.refusals[i].At.After(report.At) })
