@@ -20,6 +20,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
 } from "react";
@@ -29,6 +30,7 @@ import { userStateQuery, whoAmIQuery } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
 import { backgroundRead, readingAs, sameRead } from "../../api/read-purpose";
 import { DataTable, type DataTableState, useDataTable } from "../../components/DataTable";
+import { focusLost, useFocusLossOwner } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
@@ -150,6 +152,7 @@ function IssuesAcrossTable({
   moreError,
   onLoadMore,
   fallbackFocus,
+  keepPlace,
   recoveryFocus,
   pageCount,
   pending,
@@ -163,6 +166,7 @@ function IssuesAcrossTable({
   moreError: Error | undefined;
   onLoadMore: LoadMore;
   fallbackFocus: RefObject<HTMLHeadingElement | null>;
+  keepPlace: () => void;
   recoveryFocus: PageRecoveryFocus | undefined;
   pageCount: number;
   pending: boolean;
@@ -226,6 +230,7 @@ function IssuesAcrossTable({
       return;
     }
     if (rank !== undefined && move(key, rank)) {
+      keepPlace();
       if (origin !== null && document.activeElement === origin) {
         followed.current = { key, origin, previous: issues };
       }
@@ -269,9 +274,18 @@ function IssuesAcrossTable({
   const { scrollRef } = layout;
   const collide = useCallback<CollisionDetection>(
     (args) => {
-      const heading = scrollRef.current?.querySelector("thead th");
+      const box = scrollRef.current;
       const point = args.pointerCoordinates;
-      if (heading != null && point !== null && point.y < heading.getBoundingClientRect().bottom) {
+      if (box === null || point === null) return [];
+      const bounds = box.getBoundingClientRect();
+      const heading = box.querySelector("thead th");
+      const top = Math.max(bounds.top, heading?.getBoundingClientRect().bottom ?? bounds.top);
+      if (
+        point.y < top ||
+        point.y >= bounds.bottom ||
+        point.x < bounds.left ||
+        point.x >= bounds.right
+      ) {
         return [];
       }
       return pointerWithin(args);
@@ -495,6 +509,7 @@ function IssuesAcrossTable({
                 landing: watchPagePress((into) => into === section.current),
               };
               onPagePress(control);
+              keepPlace();
             }}
           />
         ) : (
@@ -530,12 +545,40 @@ function IssuesAcross({
     waitForMoves,
   } = useListMoves(listKey, viewer);
   const client = useQueryClient();
-  useEffect(
-    () => () => client.removeQueries({ exact: true, queryKey: listKey }),
-    [client, listKey]
-  );
+  const [, drawAgain] = useReducer((drawn: number) => drawn + 1, 0);
+  const stood = useRef(false);
+  useLayoutEffect(() => {
+    if (stood.current) drawAgain();
+    stood.current = true;
+    return () => client.removeQueries({ exact: true, queryKey: listKey });
+  }, [client, listKey]);
   const [pagingMoveStopped, setPagingMoveStopped] = useState(false);
   const watchPageRecovery = useDelayedFocus();
+  const region = useRef<HTMLDivElement>(null);
+  const retry = useRef<HTMLButtonElement>(null);
+  const watchStay = useDelayedFocus();
+  const stay = useRef<AbortController | undefined>(undefined);
+  const keepPlace = useCallback(() => {
+    stay.current = watchStay(
+      (into) => into === fallbackFocus.current || region.current?.contains(into) === true
+    );
+  }, [fallbackFocus, watchStay]);
+  const tableGone = useRef(true);
+  const placeLostFocus = (): boolean => {
+    const landing = stay.current;
+    if (landing === undefined || landing.signal.aborted || !tableGone.current || !focusLost()) {
+      return false;
+    }
+    const target = retry.current?.isConnected === true ? retry.current : fallbackFocus.current;
+    if (target === null) return false;
+    target.focus({ preventScroll: true });
+    if (target === fallbackFocus.current) {
+      stay.current = undefined;
+      landing.abort();
+    }
+    return document.activeElement === target;
+  };
+  useFocusLossOwner(region, placeLostFocus);
   const [recoveryFocus, setRecoveryFocus] = useState<PageRecoveryFocus>();
   const issues = useInfiniteQuery({
     ...list,
@@ -657,6 +700,10 @@ function IssuesAcross({
       ? undefined
       : total - (keptRows.length - rows.length);
   const listFailed = accessLost || wrongTotal || (total === undefined && issues.isError);
+  tableGone.current = tokenRefused || listFailed || visibleTotal === undefined;
+  useLayoutEffect(() => {
+    placeLostFocus();
+  });
   useLayoutEffect(() => {
     if (
       tokenRefused ||
@@ -678,7 +725,7 @@ function IssuesAcross({
       : undefined);
 
   return (
-    <>
+    <div ref={region}>
       <p className={`text-sm ${textSecondaryOnCanvas}`} role="status">
         {visibleTotal === undefined
           ? null
@@ -699,6 +746,7 @@ function IssuesAcross({
               : refetch()
           }
           retrying={issues.isFetching}
+          retryRef={retry}
         />
       ) : visibleTotal === undefined ? (
         <LoadingSkeleton label="Loading open issues" />
@@ -710,6 +758,7 @@ function IssuesAcross({
               message="Could not load open issues."
               onRetry={() => refetch()}
               retrying={issues.isFetching}
+              retryRef={retry}
             />
           )}
           <IssuesAcrossTable
@@ -721,6 +770,7 @@ function IssuesAcross({
             move={move}
             onLoadMore={loadMore}
             fallbackFocus={fallbackFocus}
+            keepPlace={keepPlace}
             pending={pending}
             pageCount={issues.data?.pages.length ?? 0}
             recoveryFocus={issues.data !== recoveryFocus?.from ? recoveryFocus : undefined}
@@ -728,7 +778,7 @@ function IssuesAcross({
           />
         </>
       )}
-    </>
+    </div>
   );
 }
 

@@ -338,7 +338,7 @@ test.each([
   client.clear();
 });
 
-test.each(["route", "title", "labels", "assignee", "parent", "claim"])(
+test.each(["route", "title", "labels", "assignee", "parent", "claim", "status"])(
   "a %s change refreshes a loaded ranked row only",
   (change) => {
     const client = new QueryClient();
@@ -359,14 +359,14 @@ test.each(["route", "title", "labels", "assignee", "parent", "claim"])(
   }
 );
 
-test.each(["rank", "status", "closed_at"])(
+test.each(["rank", "closed_at", "status,closed_at"])(
   "a %s change can reorder the list beyond loaded rows",
   (change) => {
     const client = new QueryClient();
     const queryKey = [...issuesAcrossKey, VIEWER, "open-rank"];
     client.setQueryData(queryKey, { pages: [{ items: [{ key: "CORE-2" }] }] });
     const targets = eventRefreshTargets(
-      eventOf("issue.updated", { ...PAYLOAD_BASE, changed: [change] }),
+      eventOf("issue.updated", { ...PAYLOAD_BASE, changed: change.split(",") }),
       VIEWER
     );
     expect(refreshes(client, targets, queryKey)).toBe(true);

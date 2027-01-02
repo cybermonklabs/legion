@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { DispatchEvent, IssueSummary } from "@legion/contracts";
+import { DISPATCH_WEB_READ_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -13,7 +14,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
-import { StrictMode } from "react";
+import { StrictMode, Suspense } from "react";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
@@ -69,10 +70,12 @@ function renderPage(
   strict = false
 ) {
   const reads: string[] = [];
+  const purposes: (string | null)[] = [];
   answerRequests(
     http.get("/api/v2/issues", ({ request }) => {
       const params = new URL(request.url);
       reads.push(params.search);
+      purposes.push(request.headers.get(DISPATCH_WEB_READ_HEADER));
       return readPage(
         Number(params.searchParams.get("page_token") ?? 0),
         params.searchParams.get("key")
@@ -100,7 +103,14 @@ function renderPage(
     </MemoryRouter>
   );
   render(strict ? <StrictMode>{page}</StrictMode> : page);
-  return { client, reads };
+  return { client, purposes, reads };
+}
+
+function layScrollBoxOut(height: number): void {
+  Object.defineProperty(screen.getByTestId("issues-across-scroll"), "getBoundingClientRect", {
+    configurable: true,
+    value: () => new DOMRect(0, 0, 200, height),
+  });
 }
 
 function BackToIssues() {
@@ -193,6 +203,7 @@ test("a drag keeps its preview when the original row scrolls out of the virtual 
   renderPage(items);
   try {
     const row = await screen.findByRole("row", { name: "AA-1 Work AA-1" });
+    layScrollBoxOut(600);
     await act(async () => fireEvent.mouseDown(row, { button: 0, clientX: 10, clientY: 50 }));
     await act(async () => fireEvent.mouseMove(document, { clientX: 10, clientY: 70 }));
     const box = screen.getByTestId("issues-across-scroll");
@@ -272,6 +283,7 @@ test("a drop on the last row moves the issue after it, and the list is read agai
   const { reads } = renderPage(items);
   try {
     const row = await screen.findByRole("row", { name: "AA-1 Work AA-1" });
+    layScrollBoxOut(300);
     await act(async () => {
       fireEvent.mouseDown(row, { button: 0, clientX: 10, clientY: 50 });
     });
@@ -307,6 +319,7 @@ test("a drop below every row writes nothing", async () => {
   const { client, reads } = renderPage(items);
   try {
     const row = await screen.findByRole("row", { name: "AA-1 Work AA-1" });
+    layScrollBoxOut(300);
     await act(async () => {
       fireEvent.mouseDown(row, { button: 0, clientX: 10, clientY: 50 });
     });
@@ -320,6 +333,34 @@ test("a drop below every row writes nothing", async () => {
       fireEvent.mouseUp(document, { clientX: 10, clientY: 350 });
     });
     await waitFor(() => expect(client.isMutating()).toBe(0));
+  } finally {
+    restoreLayout();
+  }
+  expect(writes).toEqual([]);
+  expect(reads).toHaveLength(1);
+  expect(shownKeys()).toEqual(["AA-1", "BB-1", "CC-1"]);
+});
+
+test("a drop on the part of a row that the scroll box clips writes nothing", async () => {
+  const items = [issue("AA-1"), issue("BB-1"), issue("CC-1")];
+  const writes: unknown[] = [];
+  answerRequests(
+    http.patch("/api/v1/issues/AA-1", async ({ request }) => {
+      writes.push(await request.json());
+      return Response.json({});
+    })
+  );
+  const restoreLayout = layRowsOut("[data-issue-row]", 0);
+  const { client, reads } = renderPage(items);
+  try {
+    const row = await screen.findByRole("row", { name: "AA-1 Work AA-1" });
+    layScrollBoxOut(150);
+    await act(async () => fireEvent.mouseDown(row, { button: 0, clientX: 10, clientY: 50 }));
+    await act(async () => fireEvent.mouseMove(document, { clientX: 10, clientY: 60 }));
+    await act(async () => fireEvent.mouseMove(document, { clientX: 10, clientY: 250 }));
+    await act(async () => fireEvent.mouseUp(document, { clientX: 10, clientY: 250 }));
+    expect(await screen.findByText("AA-1 was not moved.")).toBeTruthy();
+    expect(client.isMutating()).toBe(0);
   } finally {
     restoreLayout();
   }
@@ -343,6 +384,7 @@ test.each(["paused", "quick"] as const)(
     const { client } = renderPage(items);
     try {
       const row = await screen.findByRole("row", { name: "CC-1 Work CC-1" });
+      layScrollBoxOut(300);
       const heading = screen.getByRole("columnheader", { name: "Key" });
       Object.defineProperty(heading, "getBoundingClientRect", {
         value: () => new DOMRect(0, 0, 88, 75),
@@ -477,11 +519,11 @@ function renameEvent(client: QueryClient, key: string) {
   );
 }
 
-test("a rename during paging refreshes the changed row when its older page lands", async () => {
+test("a rename during paging refreshes the changed row in the background when its older page lands", async () => {
   const first = issue("AA-1");
   const later = issue("AA-2");
   const page = Promise.withResolvers<void>();
-  const { client, reads } = renderPage([first, later], async (offset, key) => {
+  const { client, purposes, reads } = renderPage([first, later], async (offset, key) => {
     if (key === later.key) return pageOf([{ ...later, title: "Renamed" }], 0);
     if (offset > 0) await page.promise;
     return pageOf([first, later], offset, 1);
@@ -496,7 +538,60 @@ test("a rename during paging refreshes the changed row when its older page lands
       null,
       later.key,
     ]);
+    expect(purposes[2]).toBe("background");
   } finally {
+    await act(async () => page.resolve());
+  }
+});
+
+test("a rename keeps its key answer when the next page lands while the key read is out", async () => {
+  const items = Array.from({ length: 101 }, (_, index) => issue(`AA-${index + 1}`));
+  const keyReply = Promise.withResolvers<void>();
+  const { client, reads } = renderPage(items, async (offset, key) => {
+    if (key === null) return pageOf(items, offset);
+    await keyReply.promise;
+    return pageOf([{ ...items[0], title: "Renamed" } as IssueSummary], 0);
+  });
+  const more = await screen.findByRole("button", { name: "Show more" });
+  try {
+    act(() => renameEvent(client, "AA-1"));
+    await waitFor(() => expect(reads).toHaveLength(2));
+    await userEvent.setup().click(more);
+    await screen.findByText(/^101 open issues/);
+    await act(async () => keyReply.resolve());
+    await screen.findByRole("row", { name: "AA-1 Renamed" });
+  } finally {
+    await act(async () => keyReply.resolve());
+  }
+});
+
+test("renames while a page read is out and the tab is hidden take one key read once it shows", async () => {
+  const items = Array.from({ length: 101 }, (_, index) => issue(`AA-${index + 1}`));
+  const page = Promise.withResolvers<void>();
+  const { client, reads } = renderPage(items, async (offset, key) => {
+    if (key !== null) return pageOf([{ ...items[0], title: "Renamed" } as IssueSummary], 0);
+    if (offset > 0) await page.promise;
+    return pageOf(items, offset);
+  });
+  const keyReads = () => reads.filter((read) => new URLSearchParams(read).has("key")).length;
+  const listKey = issuesAcrossListKey("alice");
+  const more = await screen.findByRole("button", { name: "Show more" });
+  try {
+    await userEvent.setup().click(more);
+    await waitFor(() => expect(reads).toHaveLength(2));
+    act(() => renameEvent(client, "AA-1"));
+    act(() => focusManager.setFocused(false));
+    act(() => renameEvent(client, "AA-1"));
+    await act(async () => page.resolve());
+    await waitFor(() => expect(client.getQueryState(listKey)?.fetchStatus).toBe("idle"));
+    await act(() => Bun.sleep(50));
+    expect(keyReads()).toBe(0);
+    act(() => focusManager.setFocused(true));
+    await screen.findByRole("row", { name: "AA-1 Renamed" });
+    await act(() => Bun.sleep(1_100));
+    expect(keyReads()).toBe(1);
+  } finally {
+    act(() => focusManager.setFocused(undefined));
     await act(async () => page.resolve());
   }
 });
@@ -938,6 +1033,68 @@ test("the mounted query stays in the cache when React repeats effect setup", asy
   expect(client.getQueryData(issuesAcrossListKey("alice"))).toBeDefined();
 });
 
+test("a page that Suspense hid reads the list again before it draws a row", async () => {
+  const items = [issue("AA-1"), issue("BB-1")];
+  const held = Promise.withResolvers<void>();
+  const reads: string[] = [];
+  let revoked = false;
+  answerRequests(
+    http.get("/api/v2/issues", async ({ request }) => {
+      reads.push(new URL(request.url).search);
+      if (!revoked) return pageOf(items, 0);
+      await held.promise;
+      return pageOf(items.slice(1), 0);
+    })
+  );
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: queryRetry, retryDelay: 0 } },
+  });
+  client.setQueryDefaults(whoAmIQuery().queryKey, { staleTime: Infinity });
+  client.setQueryDefaults(userStateQuery().queryKey, { staleTime: Infinity });
+  client.setQueryData(userStateQuery().queryKey, {});
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  const opened = Promise.withResolvers<void>();
+  let drawn = false;
+  const IssueDetail = () => {
+    if (drawn) return <p>Issue drawn</p>;
+    throw opened.promise.then(() => {
+      drawn = true;
+    });
+  };
+  render(
+    <MemoryRouter initialEntries={["/issues"]}>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <AgentRegistryPoller />
+          <Suspense fallback={<BackToIssues />}>
+            <Routes>
+              <Route path="/issues" element={<IssuesAcrossPage />} />
+              <Route path="/issues/:key/*" element={<IssueDetail />} />
+            </Routes>
+          </Suspense>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("link", { name: "AA-1" }));
+  const back = await screen.findByRole("button", { name: "Back to Issues" });
+  revoked = true;
+  try {
+    await user.click(back);
+    expect(document.body.innerHTML).not.toContain("AA-1");
+    expect(reads).toHaveLength(2);
+    await nextFrame();
+    expect(document.body.innerHTML).not.toContain("AA-1");
+    await act(async () => held.resolve());
+    await screen.findByRole("row", { name: "BB-1 Work BB-1" });
+    expect(document.body.innerHTML).not.toContain("AA-1");
+    expect(reads).toHaveLength(2);
+  } finally {
+    await act(async () => held.resolve());
+  }
+});
+
 test("a move inside the loaded page cancels an older next-page read and resumes paging in server order", async () => {
   const items = [issue("AA-1"), issue("BB-1"), issue("CC-1"), issue("DD-1")];
   const oldPage = Promise.withResolvers<void>();
@@ -1120,6 +1277,57 @@ test("a missing neighbour refusal hides old rows and their count until sight is 
   }
 });
 
+test.each(["stays", "moves on"] as const)(
+  "a missing neighbour refusal of an arrow's move hands focus to the heading when the reader %s",
+  async (reader) => {
+    const items = [issue("AA-1"), issue("BB-1")];
+    const reply = Promise.withResolvers<void>();
+    answerRequests(
+      http.patch("/api/v1/issues/AA-1", async () => {
+        await reply.promise;
+        return Response.json(
+          { code: "RANK_INPUT", error: "rank neighbor does not exist" },
+          { status: 400 }
+        );
+      })
+    );
+    renderPage(items);
+    render(<button type="button">Outside the ranked list</button>);
+    const down = await screen.findByRole("button", { name: "Move AA-1 down" });
+    act(() => down.focus());
+    try {
+      await userEvent.setup().keyboard("{Shift>}J{/Shift}");
+      await waitFor(() => expect(shownKeys()).toEqual(["BB-1", "AA-1"]));
+      const outside = screen.getByRole("button", { name: "Outside the ranked list" });
+      if (reader === "moves on") act(() => outside.focus());
+      await act(async () => reply.resolve());
+      await screen.findByRole("alert");
+      await waitFor(() => expect(shownKeys()).toEqual(["AA-1", "BB-1"]));
+      expect(
+        reader === "stays" ? screen.getByRole("heading", { name: "Issues" }) : outside
+      ).toHaveFocus();
+    } finally {
+      await act(async () => reply.resolve());
+    }
+  }
+);
+
+test("Show more refused by an expired continuation hands focus to the heading", async () => {
+  const items = Array.from({ length: 101 }, (_, index) => issue(`AA-${index + 1}`));
+  let refused = false;
+  const { reads } = renderPage(items, (offset) => {
+    if (offset > 0 && !refused) {
+      refused = true;
+      return Response.json({ code: "PAGE_TOKEN_EXPIRED", error: "Read again" }, { status: 410 });
+    }
+    return pageOf(items, offset);
+  });
+  await userEvent.setup().click(await screen.findByRole("button", { name: "Show more" }));
+  await waitFor(() => expect(reads).toHaveLength(3));
+  await screen.findByRole("button", { name: "Show more" });
+  expect(screen.getByRole("heading", { name: "Issues" })).toHaveFocus();
+});
+
 test("a stopped move after a network error reports doubt and reads the server's order", async () => {
   const items = [issue("AA-1"), issue("BB-1"), issue("CC-1")];
   const sent = Promise.withResolvers<void>();
@@ -1169,6 +1377,7 @@ test("a drop on a later page writes the two shown neighbours of the destination"
   try {
     await screen.findByRole("row", { name: "CC-1 Work CC-1" });
     const row = screen.getByRole("row", { name: "AA-1 Work AA-1" });
+    layScrollBoxOut(400);
     await act(async () => {
       fireEvent.mouseDown(row, { button: 0, clientX: 10, clientY: 50 });
     });
@@ -1453,6 +1662,7 @@ test("dragging from an issue link does not move the row", async () => {
   try {
     const row = await screen.findByRole("row", { name: "AA-1 Work AA-1" });
     const link = within(row).getByRole("link", { name: "AA-1" });
+    layScrollBoxOut(300);
     await act(async () => fireEvent.mouseDown(link, { button: 0, clientX: 10, clientY: 50 }));
     await act(async () => fireEvent.mouseMove(document, { clientX: 10, clientY: 60 }));
     await act(async () => fireEvent.mouseMove(document, { clientX: 10, clientY: 250 }));

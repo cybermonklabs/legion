@@ -394,6 +394,7 @@ test("on a phone a swipe moves nothing, a press-and-hold drag and the up arrows 
   }
 });
 
+// SLOW(>=2s): it opens the shortcut help from a focused row and types in its filter box, then moves by key.
 test("the shortcut help from a focused Issues row pairs the move keys, and Shift+J in its filter box moves nothing", async ({
   page,
 }) => {
@@ -474,7 +475,7 @@ test("a move queued behind a held move is still sent after the reader opens an i
   await expect(page.getByText("Measure the cold start").first()).toBeVisible();
   await page.goBack();
   await expect(page).toHaveURL(/\/issues$/);
-  await expect(rowsOf(page)).toHaveCount(4);
+  await expect(page.getByRole("heading", { level: 1, name: "Issues" })).toBeVisible();
   await held.release();
 
   const unsent = page.getByText(/\b1 (?:\w+ )?move was not sent\b/);

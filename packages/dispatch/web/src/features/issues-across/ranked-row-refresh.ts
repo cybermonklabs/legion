@@ -1,12 +1,12 @@
 import type { IssueSummary } from "@legion/contracts";
 import { focusManager, QueryObserver, useQueryClient } from "@tanstack/react-query";
-import { useLayoutEffect, useRef } from "react";
+import { useCallback, useLayoutEffect, useRef } from "react";
 import { pageShown } from "../../api/background-budget";
 import { api } from "../../api/client";
 import { issuesAcrossRowsKey } from "../../api/issue-query";
 import { readOut } from "../../api/query-client";
 import { ownQuery, refreshQueries, watchUnmatchedRefreshes } from "../../api/query-refresh";
-import { sameRead } from "../../api/read-purpose";
+import { backgroundRead, readingAs, sameRead } from "../../api/read-purpose";
 import type { IssuesAcrossListKey } from "./issues-across-model";
 import { lostListAccess } from "./useListMoves";
 
@@ -21,6 +21,30 @@ export function useRankedRowRefreshes(
   const client = useQueryClient();
   const readers = useRef(new Map<string, { read: () => void; stop: () => void }>());
   const pending = useRef(new Set<string>());
+  const life = useRef<AbortController | undefined>(undefined);
+  const flushing = useRef(false);
+  const heldBack = useCallback((): (() => Promise<unknown>) | undefined => {
+    const reading = waitForMoves() ?? readOut(client, listKey)?.catch(() => undefined);
+    if (reading !== undefined) return () => reading;
+    return focusManager.isFocused() ? undefined : () => pageShown(life.current?.signal);
+  }, [client, listKey, waitForMoves]);
+  const flush = useCallback(async () => {
+    if (flushing.current) return;
+    flushing.current = true;
+    try {
+      for (let held = heldBack(); held !== undefined; held = heldBack()) await held();
+    } catch {
+      return;
+    } finally {
+      flushing.current = false;
+    }
+    for (const key of pending.current) {
+      const reader = readers.current.get(key);
+      if (reader === undefined) continue;
+      pending.current.delete(key);
+      readingAs(backgroundRead(), reader.read);
+    }
+  }, [heldBack]);
   useLayoutEffect(
     () =>
       watchUnmatchedRefreshes(client, ({ queryKey }) => {
@@ -39,7 +63,10 @@ export function useRankedRowRefreshes(
   );
   useLayoutEffect(() => {
     const active = readers.current;
+    const lifetime = new AbortController();
+    life.current = lifetime;
     return () => {
+      lifetime.abort();
       for (const reader of active.values()) reader.stop();
       active.clear();
     };
@@ -63,17 +90,17 @@ export function useRankedRowRefreshes(
         queryFn: async ({ signal }) => {
           const read = sameRead();
           const epoch = accessEpoch.current;
-          const moving = waitForMoves();
-          if (moving !== undefined) await moving;
-          const fullRead = readOut(client, listKey);
-          if (fullRead !== undefined) await fullRead.catch(() => undefined);
-          while (!focusManager.isFocused()) await pageShown(signal);
-          if (signal.aborted || epoch !== accessEpoch.current || !isViewer()) return null;
-          const current = client.getQueryState(listKey);
-          const before = current?.data?.pages
-            .flatMap(({ items }) => items)
+          if (heldBack() !== undefined) {
+            pending.current.add(key);
+            void flush();
+            return null;
+          }
+          if (signal.aborted || !isViewer()) return null;
+          const before = client
+            .getQueryData(listKey)
+            ?.pages.flatMap(({ items }) => items)
             .find((row) => row.key === key);
-          if (current === undefined || before === undefined) return null;
+          if (before === undefined) return null;
           let updated: IssueSummary | undefined;
           try {
             const answer = await read(() =>
@@ -87,12 +114,15 @@ export function useRankedRowRefreshes(
             }
             return null;
           }
+          const current = client.getQueryState(listKey);
           if (
             updated === undefined ||
+            current === undefined ||
             signal.aborted ||
             epoch !== accessEpoch.current ||
             !isViewer() ||
-            client.getQueryState(listKey)?.dataUpdatedAt !== current.dataUpdatedAt
+            current.data?.pages.flatMap(({ items }) => items).find((row) => row.key === key) !==
+              before
           )
             return null;
           client.setQueryData(
@@ -116,7 +146,10 @@ export function useRankedRowRefreshes(
         },
       });
       const unsubscribe = observer.subscribe(() => undefined);
-      const reader = ownQuery(client, queryKey, () => reader.read());
+      const reader = ownQuery(client, queryKey, () => {
+        pending.current.add(key);
+        void flush();
+      });
       active.set(key, {
         read: reader.read,
         stop: () => {
@@ -126,13 +159,9 @@ export function useRankedRowRefreshes(
         },
       });
     }
-    for (const key of pending.current) {
-      const reader = active.get(key);
-      if (reader !== undefined) {
-        pending.current.delete(key);
-        reader.read();
-      }
+    if (!listReading) {
+      for (const key of pending.current) if (!active.has(key)) pending.current.delete(key);
     }
-    if (!listReading) pending.current.clear();
-  }, [accessEpoch, client, isViewer, listKey, listReading, rows, waitForMoves]);
+    if (pending.current.size > 0) void flush();
+  }, [accessEpoch, client, flush, heldBack, isViewer, listKey, listReading, rows]);
 }

@@ -962,9 +962,9 @@ function issueWriteTargets(
   ) {
     targets.push(documentIssueQueries);
   }
-  if (created || closed || ["rank", "status", "closed_at"].some(moved)) {
+  if (created || closed || ["rank", "closed_at"].some(moved)) {
     targets.push({ queryKey: issuesAcrossKey });
-  } else if (["parent", "title", "labels", "assignee", "claim", "route"].some(moved)) {
+  } else if (["parent", "title", "labels", "assignee", "claim", "route", "status"].some(moved)) {
     targets.push(acrossRowsOf(key));
   }
 

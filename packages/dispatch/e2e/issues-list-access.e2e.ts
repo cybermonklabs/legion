@@ -396,6 +396,7 @@ test("a move queued behind Alice's held move is never sent once she signs out an
   }
 });
 
+// SLOW(>=2s): it gives a run of four issues one rank, one of them hidden, and moves an issue into the run so the server rewrites it.
 test("a move that rewrites a run of equal ranks with a hidden member sends the reader no key or title of that member", async ({
   page,
 }) => {
