@@ -212,8 +212,8 @@ func takeOld(k *takeRun) {
 	starts, texts := k.starts(), k.texts()
 	k.check("one-resume-of-the-old-launch", len(starts) == 1 && starts[0].method == "Resume" && starts[0].session == k.facts.Session &&
 		starts[0].spec.Claim == claim.Token(k.facts.Token) && starts[0].outcome == "served", "%s", k.startsText())
-	k.check("saved-old-text-once", len(texts) == 1 && texts[0].class == "old" && k.kept(texts[0]) && k.target(texts[0]),
-		"%s, want the saved message %s once in %s", k.textsText(), k.facts.Old.ID, k.facts.Session)
+	k.check("saved-old-text-once", len(texts) == 1 && k.kept(texts[0]) && k.target(texts[0]) && texts[0].delivery == k.facts.Old.ID,
+		"%s, want the saved message %s once in %s, as its old text or as the brief of attempt %s under its ID", k.textsText(), k.facts.Old.ID, k.facts.Session, k.facts.Attempt)
 	k.checkReport()
 }
 
