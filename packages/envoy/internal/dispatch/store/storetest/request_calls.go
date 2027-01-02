@@ -796,6 +796,21 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"document_version_words_may_wait": {
 		Calls: ownerCalls(`select public.document_version_words_may_wait()`),
 	},
+	"embedding_queue_windows": {
+		Rows: []string{
+			catalogueProject, catalogueSession, catalogueIssues, catalogueArtifact, catalogueAsk, catalogueComments, catalogueMessages, catalogueQueuedWindow,
+			`insert into public.embedding_queue (kind, id, text_snapshot, content_hash) values
+				('ask_part', 'ask/` + catalogueAskID + `#b1', 'catalogueword', 'catalogue hash'),
+				('comment_block', 'comment/` + catalogueCommentID + `#b1', 'catalogueword', 'catalogue hash'),
+				('message_block', 'message/` + catalogueMessageID + `#b1', 'catalogueword', 'catalogue hash') on conflict do nothing`,
+		},
+		Calls: ownerCalls(
+			`select * from public.embedding_queue_windows('ask_part', 'ask/`+catalogueAskID+`')`,
+			`select * from public.embedding_queue_windows('comment_block', 'comment/`+catalogueCommentID+`')`,
+			`select * from public.embedding_queue_windows('document_block', '`+catalogueArtifactID+`')`,
+			`select * from public.embedding_queue_windows('message_block', 'message/`+catalogueMessageID+`')`,
+		),
+	},
 	"embedding_windows_dequeue": {
 		Rows:  []string{catalogueQueuedWindow},
 		Calls: ownerCalls(`select public.embedding_windows_dequeue('document_block', '` + catalogueArtifactID + `', '{}')`),

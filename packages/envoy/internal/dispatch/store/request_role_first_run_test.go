@@ -56,8 +56,8 @@ func (c *roleCalls) watch(config *pgxpool.Config) { config.ConnConfig.Tracer = c
 // TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce: a call in the transaction of each file would read the whole
 // catalog more than a hundred times. The one call at the end must not hold a table against its readers, so each table has
 // its open policy by then. The release before stands on no file from openRoleMigration
-// to lastOfOpenRole, and on no later one that names the role, or a function, a policy or a table that a file it lacks makes, or
-// that drops a table, because one of them can name it, or that changes what they made, as those of the direct posts do.
+// to lastOfOpenRole, and on no later one that names the role, or a function, a policy, a table or a column that a file it lacks
+// makes, or that drops a table, because one of them can name it, or that changes what they made, as those of the direct posts do.
 func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 	t.Parallel()
 	emptyDatabase := func(t *testing.T, calls *roleCalls) *Store {
@@ -78,8 +78,8 @@ func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 				others = append(others, migration.Version)
 			}
 		}
-		agreements := []int{20270101135900, 20270101183000, 20270101183001, 20270101183002}
-		others = slices.DeleteFunc(others, func(version int) bool { return slices.Contains(agreements, version) })
+		resting := []int{20270101135900, 20270101183000, 20270101183001, 20270101183002, 20270102060000}
+		others = slices.DeleteFunc(others, func(version int) bool { return slices.Contains(resting, version) })
 		if _, err := database.MigrateVersions(t.Context(), nil, others); err != nil {
 			t.Fatal(err)
 		}

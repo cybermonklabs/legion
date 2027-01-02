@@ -1,0 +1,23 @@
+-- embedding_queue is closed to requests and its rows hold no keys of the policies. So embedding_queue_windows reads it as
+-- the owner, and gives a request the windows of an item only where the policy of the item's own table admits the item.
+-- The owner's own work, which no policy holds, gets every window. The name, the answer and the rights of the function
+-- stay, and no table is locked.
+create or replace function public.embedding_queue_windows(p_kind text, p_owner text) returns table (id text, covers text[], content_hash text)
+language sql stable parallel safe security definer
+set search_path = pg_catalog, public, pg_temp
+set enable_seqscan = off
+set plan_cache_mode = force_generic_plan
+as $$
+  select q.id, q.covers, q.content_hash
+    from public.embedding_queue q
+   where q.kind = p_kind
+     and split_part(q.id, '#', 1) = p_owner
+     and (not (select public.dispatch_request_role()) or (select case p_kind
+       when 'document_block' then exists (select from public.artifacts t where t.id = (case when pg_input_is_valid(p_owner, 'uuid') then (p_owner)::uuid end) and ((("t"."subject_project" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "t"."subject_project" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."subject_project" is null and (((select public.dispatch_viewer_open())) or ("t"."owner" is not null and "t"."parties" && ((select public.dispatch_viewer_parties()))::text[]))))))
+       when 'comment_block' then exists (select from public.comments t where t.id = (case when pg_input_is_valid(split_part(p_owner, '/', 2), 'uuid') then (split_part(p_owner, '/', 2))::uuid end) and ((("t"."project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "t"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."project_key" is null and (((select public.dispatch_viewer_open())) or ("t"."owner" is not null and "t"."parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ((("t"."target_project_keys" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "t"."target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[]) or ("t"."target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "t"."target_owner_required" or ((select public.dispatch_viewer_open())) or "t"."target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("t"."target_owner_required" is null and ((select public.dispatch_viewer_open()))))))
+       when 'message_block' then exists (select from public.messages t where t.id = (case when pg_input_is_valid(split_part(p_owner, '/', 2), 'uuid') then (split_part(p_owner, '/', 2))::uuid end) and ((("t"."project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "t"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."project_key" is null and (((select public.dispatch_viewer_open())) or ("t"."owner" is not null and "t"."parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ((("t"."target_project_keys" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "t"."target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[] or ('*' = any("t"."target_project_keys") and ((select public.dispatch_viewer_open())) and (select public.dispatch_projects_cover_all(((select public.dispatch_viewer_projects()))::text[])))) or ("t"."target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "t"."target_owner_required" or ((select public.dispatch_viewer_open())) or "t"."target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("t"."target_owner_required" is null and ((select public.dispatch_viewer_open()))))))
+       when 'ask_part' then exists (select from public.asks t where t.id = (case when pg_input_is_valid(split_part(p_owner, '/', 2), 'uuid') then (split_part(p_owner, '/', 2))::uuid end) and ((("t"."project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "t"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."project_key" is null and ((select public.dispatch_viewer_open()))))))
+       else false end))
+$$;
+revoke all on function public.embedding_queue_windows(text, text) from public;
+grant execute on function public.embedding_queue_windows(text, text) to dispatch_app;
