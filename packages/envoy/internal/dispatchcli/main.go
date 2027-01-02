@@ -55,13 +55,19 @@ func NewProgram(getenv func(string) string, stdio Stdio, decls []tools.Declarati
 	for _, group := range groups {
 		group(&r)
 	}
+	program.Before = migrationBefore(program)
+	program.Prepare()
+	for _, cmd := range r.hiddenRaw {
+		cmd.Args = cobra.ArbitraryArgs
+	}
 	return program
 }
 
 type registrar struct {
-	program *clikit.Program
-	decls   map[string]tools.Declaration
-	frame   Frame
+	program   *clikit.Program
+	decls     map[string]tools.Declaration
+	frame     Frame
+	hiddenRaw []*cobra.Command
 }
 
 func (r *registrar) Add(parent, cmd *cobra.Command, command Command) {
@@ -84,6 +90,9 @@ func (r *registrar) Add(parent, cmd *cobra.Command, command Command) {
 	}
 	parent.AddCommand(cmd)
 	r.program.Declare(cmd, command.Declaration)
+	if cmd.Hidden && cmd.DisableFlagParsing {
+		r.hiddenRaw = append(r.hiddenRaw, cmd)
+	}
 }
 
 func (r *registrar) Group(name, short string) *cobra.Command {
