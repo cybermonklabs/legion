@@ -26,8 +26,9 @@ import (
 // path has no servers of its own. A read of the stores goes out on the two connections of the hubs, and where it went
 // unanswered there, it was lost with one of them, or a refusal of one of its subjects came while it was open, it goes
 // out again alone on connections of its own, where a refusal of one of its publishes or of its reply subscriptions is
-// its own: sessionmove.ErrDenied. The first read waits at most half of the time the caller has left, also where
-// nats.go holds a connection's lock, so the read of its own keeps time for itself.
+// its own: sessionmove.ErrDenied. A refusal of the first read that the bus settled on a connection of its own
+// (bus.ErrPublishDenied) is sessionmove.ErrDenied too. The first read waits at most half of the time the caller has
+// left, also where nats.go holds a connection's lock, so the read of its own keeps time for itself.
 // The read service's call goes out once, alone on a connection of its own, so a refusal there is the call's own too.
 func (h *Hub) NewSide(newServers *Hub) sessionmove.NewSide {
 	return newSide{hub: h, newServers: newServers, places: stores.NewPlaces()}
@@ -57,6 +58,9 @@ func readStores[T any](ctx context.Context, n newSide, read func(ctx context.Con
 			})
 			cancel()
 			if ctx.Err() != nil || !leftUnanswered(err) {
+				if errors.Is(err, bus.ErrPublishDenied) {
+					return value, fmt.Errorf("%w: %v", sessionmove.ErrDenied, err)
+				}
 				return value, err
 			}
 			again, stop := context.WithTimeout(ctx, requestWait)
