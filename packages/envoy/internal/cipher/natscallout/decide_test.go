@@ -1618,7 +1618,7 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 				req  Request
 				want Decision
 			}{
-				{"a session", sessionReq, Decision{Name: "session/ses_a", Grant: natsgrant.ForCallout(sessionAnswer(t, a)), Expires: now.Add(10 * time.Minute)}},
+				{"a session", sessionReq, Decision{Name: "session/ses_a", Grant: natsgrant.ForCallout(sessionAnswer(t, a)), Expires: now.Add(10 * time.Minute), Drawn: true}},
 				{"a listener", serviceRequest("listener-token"), Decision{Name: "listener/example-hub", Grant: natsgrant.ForCallout(listenerAnswer("example-hub")), Owner: natsgrant.SessionListenerOwner("example-hub"), Families: natsgrant.FamilyGrantListener, Expires: now.Add(time.Hour), Drawn: true}},
 				{"the hold probe", serviceRequest("probe-token"), Decision{Name: "probe/" + probeAccount, Grant: natsgrant.HoldProbe(), Expires: now.Add(time.Hour), Drawn: true}},
 			}

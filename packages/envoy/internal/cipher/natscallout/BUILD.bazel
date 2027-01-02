@@ -116,6 +116,7 @@ LOGIN = [
     "TestLoginLengthDiffersBetweenCopiesThatSignInTogether",
     "TestLoginLengthDrawsFromTimeLeft",
     "TestLoginLengthLogsATokenWithLessThanTwoMinutesLeft",
+    "TestLoginLengthOfASessionLeavesItsListAndItsLogLineWhole",
     "TestLoginLevelLoopAnswersARequestThatWaitsWhileItReadsTheRefusal",
     "TestLoginLevelLoopAnswersAtLevelZeroOnAHubWithoutALevel",
     "TestLoginLevelLoopAnswersWhatALeftQueueHolds",
