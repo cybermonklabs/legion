@@ -33,6 +33,13 @@
     "buckets": {
       "type": "integer"
     },
+    "claimed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "compactions": {
       "items": {
         "$ref": "#/components/schemas/SessionCompaction"
@@ -185,6 +192,7 @@
     "buckets",
     "alive",
     "alive_unknown",
+    "claimed_at",
     "ended",
     "spans_unknown",
     "started_at",

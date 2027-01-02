@@ -23,6 +23,13 @@
         }
       ]
     },
+    "claimed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "compactions": {
       "items": {
         "$ref": "#/components/schemas/SessionCompaction"
@@ -82,6 +89,12 @@
         }
       ]
     },
+    "longest_tool_calls": {
+      "items": {
+        "$ref": "#/components/schemas/SessionToolCall"
+      },
+      "type": "array"
+    },
     "role": {
       "type": [
         "null",
@@ -124,6 +137,7 @@
     "title",
     "alive",
     "alive_unknown",
+    "claimed_at",
     "ended",
     "started_at",
     "last_event_at",
@@ -132,6 +146,7 @@
     "time_by_part",
     "activity",
     "compactions",
+    "longest_tool_calls",
     "cost",
     "cost_unknown",
     "subagents"
