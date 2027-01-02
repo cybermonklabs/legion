@@ -108,6 +108,7 @@ go_library(
         "image_links.go",
         "layout.go",
         "layout_footnotes.go",
+        "layout_of.go",
         "layout_splice.go",
         "layout_splicer.go",
         "line_cursor.go",
