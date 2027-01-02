@@ -840,7 +840,8 @@ describe("which inbound a session takes", () => {
         CIPHER_TOKEN_FILE: path.join(tempDir(), "session-token"),
       })
     ).toBeUndefined();
-    expect(await serversFor({})).toBeUndefined();
+    expect(await serversFor({})).toEqual(["nats://nats.example:4222"]);
+    expect(await serversFor({ NATS_AUTH: "none" })).toBeUndefined();
     expect(await serversFor({ ENVOY_NATS_URL: "", ENVOY_INBOUND: "listener" })).toBeUndefined();
     expect(await serversFor({ ENVOY_NATS_URL: "" })).toBeUndefined();
   });
