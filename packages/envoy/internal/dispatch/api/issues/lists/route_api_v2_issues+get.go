@@ -12,7 +12,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightFiltered,
-		Read:  core.AnswersAtACut(core.ReadNoHistoryNoted(IssueContinuationWriteNote), IssueListAtACutText+issueRefAtACutText),
+		Read:  core.AnswersAtACut(core.ReadNoHistoryNoted(IssueContinuationWriteNote), IssueListAtACutText("A project made after the cut lists nothing.")+issueRefAtACutText),
 		Description: "List the issues, filtered. project=<key>, repeatable, keeps those projects' " +
 			"issues, with no default project; GET /api/v2/projects/{key}/issues lists one project's. ref=<KEY or " +
 			"owner/repo#n> keeps the issue a key names, or the issues linked to that GitHub issue or pull request (an " +
