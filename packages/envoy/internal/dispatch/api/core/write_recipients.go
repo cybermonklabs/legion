@@ -93,7 +93,11 @@ func (w *WriteRecipientWriter) WriteJSON(status int, body any) {
 		}
 		return
 	}
-	recipients := w.server.WriteRecipients(w.request.Context(), ids)
+	ctx := w.request.Context()
+	if caller := w.capture.Caller.Load(); caller != nil {
+		ctx = withReadViewer(ctx, caller)
+	}
+	recipients := w.server.WriteRecipients(ctx, ids)
 	if !w.capture.Complete {
 		recipients.Known = false
 	}

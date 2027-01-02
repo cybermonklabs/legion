@@ -2,9 +2,10 @@ kind: Fixed
 body: |-
   After a wait for the pods or for the Envoy listener, the end of a subscription to an issue or a document
   and the read of its subscribers repeat the checks that they made before the wait: of the caller, of the
-  issue or document, and, for the end of a subscription, of each session that the request names. They
-  answer what the next request would, and the end of a subscription is stored only after these checks.
-  A message to an agent names its recipients by the same rule.
+  issue or document, and, for the end of a subscription, of each session that the request names. These
+  checks decide as those of the next request would, and the end of a subscription is stored only after them.
+  A write that repeats its checks names its recipients by the caller as read then. GET /agents/pods answers 503
+  for a failed read only where a session that was asked for has a pod and is in the caller's list.
 time: 2027-01-02T00:00:00Z
 custom:
   Issue: INFRA-10471

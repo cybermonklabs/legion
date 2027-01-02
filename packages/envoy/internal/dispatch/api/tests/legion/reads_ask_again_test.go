@@ -238,38 +238,46 @@ func (*ownerReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndDa
 
 func TestAMessageToAnAgentAsksAgainAfterAWaitAsTheNextOneDoes(t *testing.T) {
 	t.Parallel()
-	reader := &eventfulPodReader{}
-	f, _, _ := newAgainRig(t, reader, nil)
-	reader.BindingsField[againUnplaced] = podview.Binding{Pod: "example-pod-d", Owner: apitest.SightOutsider}
-	testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, apitest.SightOutsider, "full", apitest.SightSeen)
-	api.ServerDepsForTest(f.Rig.Served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
-		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: f.Rig.Database}, ids)
-	}
-	send := func() (known bool, sessions []string) {
-		t.Helper()
-		told := apitest.DecodeBody[struct {
-			Recipients model.WriteRecipients `json:"write_recipients"`
-		}](t, apitest.WantStatus(t, "a message to "+againUnplaced, apitest.PostAgentMessage(t, f.Rig.Handler, againUnplaced,
-			map[string]any{"body": "Do you hold the lock?", "delivery": "btw"}, apitest.SightOutsider), http.StatusCreated)).Recipients
-		for _, item := range told.Items {
-			sessions = append(sessions, item.ID)
-		}
-		return told.Known, sessions
-	}
-	if known, sessions := send(); !slices.Contains(sessions, againUnplaced) {
-		t.Fatalf("UNKNOWN: before the change a message answers the recipients %v, known %t, want %s", sessions, known, againUnplaced)
-	}
-	happened := false
-	reader.atBindings = func() {
-		memberOfAnotherKind(t, f)
-		happened = true
-	}
-	known, sessions := send()
-	if !happened {
-		t.Fatal("UNKNOWN: the message did not make the wait that the change happens in")
-	}
-	if nextKnown, next := send(); nextKnown || known != nextKnown || !slices.Equal(sessions, next) {
-		t.Errorf("after the wait a message answers the recipients %v, known %t, want those of the next one, which are not known: %v, %t", sessions, known, next, nextKnown)
+	for name, project := range map[string]string{"the session in no project": "", "the session signed in to a project": apitest.SightSeen} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			reader := &eventfulPodReader{}
+			f, _, _ := newAgainRig(t, reader, nil)
+			reader.BindingsField[againUnplaced] = podview.Binding{Pod: "example-pod-d", Owner: apitest.SightOutsider}
+			testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, apitest.SightOutsider, "full", apitest.SightSeen)
+			api.ServerDepsForTest(f.Rig.Served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+				return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: f.Rig.Database}, ids)
+			}
+			send := func() (known bool, sessions []string) {
+				t.Helper()
+				told := apitest.DecodeBody[struct {
+					Recipients model.WriteRecipients `json:"write_recipients"`
+				}](t, apitest.WantStatus(t, "a message to "+againUnplaced, apitest.PostAgentMessage(t, f.Rig.Handler, againUnplaced,
+					map[string]any{"body": "Do you hold the lock?", "delivery": "btw"}, apitest.SightOutsider), http.StatusCreated)).Recipients
+				for _, item := range told.Items {
+					sessions = append(sessions, item.ID)
+				}
+				return told.Known, sessions
+			}
+			if known, sessions := send(); !known || !slices.Contains(sessions, againUnplaced) {
+				t.Fatalf("UNKNOWN: before the change a message answers the recipients %v, known %t, want %s and that they are known", sessions, known, againUnplaced)
+			}
+			happened := false
+			reader.atBindings = func() {
+				memberOfAnotherKind(t, f)
+				if project != "" {
+					apitest.SeedExec(t, f.Rig.Database, "sign the session in", `insert into agent_sessions (id, target_project_keys) values ($1, array[$2]::text[])`, againUnplaced, project)
+				}
+				happened = true
+			}
+			known, sessions := send()
+			if !happened {
+				t.Fatal("UNKNOWN: the message did not make the wait that the change happens in")
+			}
+			if nextKnown, next := send(); nextKnown || known != nextKnown || !slices.Equal(sessions, next) {
+				t.Errorf("after the wait a message answers the recipients %v, known %t, want those of the next one, which are not known: %v, %t", sessions, known, next, nextKnown)
+			}
+		})
 	}
 }
 

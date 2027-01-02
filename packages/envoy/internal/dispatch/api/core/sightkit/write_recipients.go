@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -41,6 +42,9 @@ type WriteEventCapture struct {
 	Ids      []int64 `json:"-" dispatch:"private"`
 	closed   bool
 	Complete bool `json:"-" dispatch:"private"`
+	// Caller is the request's caller as read again after its last wait, by whom the recipients are named, and nil where the
+	// request did not wait.
+	Caller atomic.Pointer[LazyViewer] `json:"-" dispatch:"private"`
 }
 
 func (capture *WriteEventCapture) Observe(id int64) {

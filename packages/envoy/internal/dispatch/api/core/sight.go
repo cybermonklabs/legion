@@ -139,10 +139,14 @@ func HoldToRow(ctx context.Context, refusalOf func(context.Context, model.Viewer
 }
 
 // CallerAfterWait reads ctx's caller again after a wait and repeats what HoldOpenViewer and HoldToRow hold them to. It
-// answers the context to go on with.
+// answers the context to go on with. A write names its recipients by that caller too.
 func (s *Server) CallerAfterWait(ctx context.Context) (context.Context, error) {
 	ctx, viewer, err := SnapshotViewerOf(ctx, s.Database())
 	if err == nil {
+		if capture, writes := ctx.Value(WriteCaptureKey{}).(*WriteEventCapture); writes {
+			caller, _ := ctx.Value(RequestViewerKey{}).(*LazyViewer)
+			capture.Caller.Store(caller)
+		}
 		err = heldMemberRefusal(ctx, viewer)
 	}
 	if refusalOf, held := ctx.Value(heldToRowKey{}).(func(context.Context, model.Viewer) error); held && err == nil {

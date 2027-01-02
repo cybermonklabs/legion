@@ -4135,7 +4135,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A broadcast asks again in the same way after the listener has answered for its sessions, and leaves out one that the sender lost as it leaves out one that is not live (`SeesAgentsAfterWait`, `internal/dispatch/api/core/agents.go`).
   A caller who lost the agent gets `AGENT_HISTORY_NO_ANSWER` for the page and `AGENT_NO_ANSWER` with the cause `no_responder` for the stop, and what the stop took back stays recorded.
   That question reads the caller's projects after each wait.
-  An answer from the server's memory is no wait: a read of agents decides again only where the pod reader read the bindings or the series, or joined such a read.
+  An answer from the server's memory is no wait: a read of agents that finds the bindings and the series there decides once. One that does not find them asks the pod reader and then decides again, also where another request filled the memory in between. A write that reads its caller again after a wait (`CallerAfterWait`) names its recipients by that caller.
   Where the read of the caller's projects fails, the page and the stop stand on the first one while the caller saw every row and its access epoch still stands, so a failed read of access withholds no answer while nothing is restricted, and the server logs the route.
   A read that goes on to the database after its wait, as the lists of agents and the broadcast do, ends with the error.
   After a wait, a read repeats each check that stood before its handler, and a route for full members then answers `RESTRICTED_MEMBER`, for a page of history and a stop too.
