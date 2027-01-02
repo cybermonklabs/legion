@@ -194,14 +194,18 @@ func TestBothPlanWritersRefuseACheckTaskWithoutOneNamedMerge(t *testing.T) {
 	sideNumber := s.pull(sideBranch, sideHead, i.base)
 
 	merges := prodCTTask("work", ` role="implementer" workspace="worktree"`, "Implement the change.") +
-		prodCTTask("deliver", ` role="merger" merge_of="work"`, "Merge the change.") +
+		prodCTTask("review", fmt.Sprintf(` role="reviewer" needs=%q attests=%q`, i.ref("work"), i.ref("work")), "Review the change.") +
+		prodCTTask("deliver", fmt.Sprintf(` role="merger" merge_of="work" needs=%q`, i.ref("review")), "Merge the change.") +
 		prodCTTask("side-work", ` role="implementer" workspace="worktree"`, "Implement the side change.") +
-		prodCTTask("side-delivery", ` role="merger" merge_of="side-work"`, "Merge the side change.")
+		prodCTTask("side-review", fmt.Sprintf(` role="reviewer" needs=%q attests=%q`, i.ref("side-work"), i.ref("side-work")), "Review the side change.") +
+		prodCTTask("side-delivery", fmt.Sprintf(` role="merger" merge_of="side-work" needs=%q`, i.ref("side-review")), "Merge the side change.")
 	mergeTasks := []dispatch.WorkflowTask{
 		prodCTPlanTask("work", "implementer", "", nil),
-		prodCTPlanTask("deliver", "merger", "work", nil),
+		prodCTPlanTask("review", "reviewer", "", []string{"work"}, "work"),
+		prodCTPlanTask("deliver", "merger", "work", []string{"review"}),
 		prodCTPlanTask("side-work", "implementer", "", nil),
-		prodCTPlanTask("side-delivery", "merger", "side-work", nil),
+		prodCTPlanTask("side-review", "reviewer", "", []string{"side-work"}, "side-work"),
+		prodCTPlanTask("side-delivery", "merger", "side-work", []string{"side-review"}),
 	}
 	held := i.relayed(merges)
 	approveTypedPlan(r)
@@ -225,11 +229,11 @@ func TestBothPlanWritersRefuseACheckTaskWithoutOneNamedMerge(t *testing.T) {
 			"cannot attest its implementation input work",
 			append(slices.Clone(mergeTasks), prodCTPlanTask("verify", "", "", []string{"deliver"}, "work")), []string{"verify"}},
 		{"a merge that waits on its check", merges +
-			prodCTTask("review", fmt.Sprintf(` role="reviewer" needs=%q attests=%q`, i.ref("verify"), i.ref("work")), "Review the change after its check.") +
+			prodCTTask("late-review", fmt.Sprintf(` role="reviewer" needs=%q attests=%q`, i.ref("verify"), i.ref("work")), "Review the change after its check.") +
 			i.checker("verify", "", "protected", "", i.ref("deliver")),
 			"cycle of task dependencies through merge delivery",
-			append(slices.Clone(mergeTasks), prodCTPlanTask("review", "reviewer", "", []string{"verify"}, "work"),
-				prodCTPlanTask("verify", "", "", []string{"deliver"})), []string{"verify", "review"}},
+			append(slices.Clone(mergeTasks), prodCTPlanTask("late-review", "reviewer", "", []string{"verify"}, "work"),
+				prodCTPlanTask("verify", "", "", []string{"deliver"})), []string{"verify", "late-review"}},
 	} {
 		version := i.upload(arm.markdown)
 		status, body := i.s.r.registerPlan(i.artifact, version)
@@ -270,10 +274,12 @@ func TestBothPlanWritersRefuseACheckTaskWithoutOneNamedMerge(t *testing.T) {
 	work.submit(t, s.client, report.Facts{Summary: "Implemented the change.", Commit: i.head, Body: "{}",
 		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: i.number}})
 	work.worker.endTurn()
+	prodCTReview(r, s.client, "review", i.head, i.number)
 	side := takeAttestationTask(r, s.client, "side-work", claim.RoleImplementer, i.base, 0)
 	side.submit(t, s.client, report.Facts{Summary: "Implemented the side change.", Commit: sideHead, Body: "{}",
 		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: sideNumber}})
 	side.worker.endTurn()
+	prodCTReview(r, s.client, "side-review", sideHead, sideNumber)
 	prepared := takeAttestationTask(r, s.client, "prep", claim.RoleImplementer, i.base, 0)
 	built := s.checkout(prepared, i.base)
 	prepared.submit(t, s.client, report.Facts{Summary: "Prepared the fixture.", Commit: built, Body: "{}"})
@@ -290,6 +296,12 @@ func TestBothPlanWritersRefuseACheckTaskWithoutOneNamedMerge(t *testing.T) {
 	}
 	i.onceEach(verify, join, prepared)
 	i.stage("the corrected plan started its check and its join")
+}
+
+func prodCTReview(r *tasksRig, client *dispatch.HTTPClient, id, head string, pull int) {
+	review := takeAttestationTask(r, client, id, claim.RoleReviewer, head, pull)
+	review.submit(r.t, client, report.Facts{Summary: "The change passes review.", Verdict: "pass", Commit: head, Body: "{}"})
+	review.worker.endTurn()
 }
 
 func prodCTOpen(s *productionStory, key string) *prodCTIssue {
