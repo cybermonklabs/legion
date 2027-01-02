@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/infra/census"
 	"github.com/sjawhar/envoy/infra/fanoutcmd"
 	"github.com/sjawhar/envoy/infra/internal/kubeclient"
+	"github.com/sjawhar/envoy/infra/logmove"
 	"github.com/sjawhar/envoy/infra/render"
 	"github.com/sjawhar/envoy/infra/routes"
 	"github.com/sjawhar/envoy/infra/seed"
@@ -73,6 +74,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, open open
 	if len(args) > 0 && args[0] == "fanout" {
 		return fanoutcmd.Command(ctx, args[1:], stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "log-move" {
+		return logmove.Command(ctx, args[1:], stdout, stderr, open.cluster)
+	}
 	if len(args) > 0 && args[0] == "aws-role-token" {
 		return runAWSRoleToken(ctx, args[1:], stderr)
 	}
@@ -98,6 +102,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, open open
 	barrierread.Command(ctx, "barrier-read", []string{"--help"}, stdout, stderr, open.stack)
 	accountgate.Command(ctx, []string{"--help"}, stdout, stderr, open.cluster)
 	fanoutcmd.Command(ctx, []string{"--help"}, stdout, stderr)
+	logmove.Command(ctx, []string{"--help"}, stdout, stderr, open.cluster)
 	awsRoleTokenUsage(stderr)
 	if help {
 		return 0

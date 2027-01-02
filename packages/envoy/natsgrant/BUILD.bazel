@@ -21,6 +21,7 @@ go_library(
         "kinds.go",
         "lanes.go",
         "level.go",
+        "log_move.go",
         "login.go",
         "native_session.go",
         "natsgrant.go",

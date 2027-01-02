@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/topology"
 )
 
 type Requester interface {
@@ -141,6 +142,15 @@ type heldConfig struct {
 		Consumers int    `json:"consumer_count"`
 	} `json:"state"`
 	NumWaiting int `json:"num_waiting"`
+}
+
+func (h heldConfig) moving() bool {
+	var metadata map[string]string
+	if json.Unmarshal(h.Config["metadata"], &metadata) != nil {
+		return false
+	}
+	_, moving := metadata[topology.LogMoveMetadataKey]
+	return moving
 }
 
 func (h heldConfig) fromSettledLeader() bool {

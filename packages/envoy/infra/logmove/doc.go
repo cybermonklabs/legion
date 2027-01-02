@@ -1,0 +1,54 @@
+// Package logmove moves Envoy's message log, and the stores beside it, from one set of NATS servers to
+// another while programs write to them.
+//
+// Each store goes over as a mirror, which keeps each message under its own number. At the switch the old
+// stores take nothing new (held), the mirrors catch up and become streams that are held too, the readers
+// are set to their places, and the new stores open. Until the first of them opens, every way ends at the
+// old stores again.
+//
+// The package keeps no state of its own. How far a move came stands in the stores' metadata, under
+// topology.LogMoveMetadataKey: "mirror" in a mirror, and in a held store, as JSON, the limits that it had
+// before. So a command that died is started again, for the switch or for the way back, and every request can
+// be sent twice.
+//
+// What nats-server does, and why the steps are as they are:
+//
+//   - The hold is a limit of one message and of one byte. The server keeps the messages that are there and
+//     refuses each new one. The limit of one message alone lets an empty store take one. A store with one
+//     copy takes a new value of a key all the same, and one that drops its oldest messages when it is full
+//     would drop them, so neither can be held.
+//   - A mirror starts with one copy. One that starts with three can stay behind for good, so it gets the others
+//     once it holds messages. The mirror of a store whose messages live for less than 12 hours gets them only
+//     at the switch, since its first message can be gone before the copies agree on it.
+//   - A mirror with a limit of its own stores other messages under the numbers of those that the limit
+//     refused, so it has none until the switch.
+//   - A mirror hears nothing of a last message that is gone, nor of a message that a program deletes by a
+//     call. So a mirror is complete too where the old store has no message past its last number, and at the
+//     switch the subjects that the old store has no message of any more are deleted from it. The old store's leader
+//     is asked for each of them first, and where there are more than a thousand such messages the mirror is made anew.
+//   - The server sets a reader to a number, except one that started at the newest message. That one is made
+//     once the old one has read everything. What a reader acknowledged past a gap comes to it again.
+//   - A reader's server counts the messages still to read from its own copy of the store, which can be behind, and
+//     then says that none are left. So a reader has read everything only where it also stands at the last message
+//     that the store itself has for it.
+//   - A server that just died never answers, so the first try of a request waits for half a second alone.
+//   - A reader just made is not known to the other servers yet, so a request to it that nobody takes is sent again.
+//   - The server puts a reader with one copy where it likes, and rather not on a server that is behind. So compare
+//     makes one again and again until each server has had one, and leaves it time between the tries.
+//   - A request whose answer nobody waits for any more can still be carried out, for instance one to hold a store.
+//     So the stores that were opened are watched for five seconds, and one that is held again is opened again. A
+//     new store that opens only after the next command has looked counts as ready for the switch, and the way back
+//     holds it again and deletes it, unless it has taken a message.
+//   - For some minutes after the mirrors have got all their copies, the new servers call themselves ill.
+//   - A program that connects again can be given the old address by a name server that keeps an answer for 30
+//     seconds, so the connections to the old servers are ended again and again for a minute. An agent's own
+//     connection is left alone: agents leave the old servers before the log moves.
+//   - The server refuses a mirror that takes batches, and refuses each purge of a store whose messages cannot be
+//     purged, a term that it never turns off again. So the message log gets these terms once its mirror becomes the
+//     store, after the last purge.
+//   - A server closes a connection to which it owes more than 64 MB. So each reader of the comparison asks for 2 MB at
+//     a time: 27 of them, three for each of nine stores, stay under that on one connection.
+//   - A server passes over a request to end a connection that names no reply, so each one waits for its answer.
+//   - A Pulumi provider takes over each field that a manager whose name begins with "kubectl" wrote, and turns
+//     it back, so the command writes to Kubernetes under a name of its own.
+package logmove
