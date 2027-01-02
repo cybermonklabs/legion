@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "app",
     srcs = [
+        "access_reads.go",
         "all_routes.go",
         "bridge_testhooks.go",
         "compose.go",
@@ -20,6 +21,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/access",
         "//packages/envoy/internal/dispatch/api/allroutes",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/app/docbuild",
@@ -27,6 +29,7 @@ go_library(
         "//packages/envoy/internal/dispatch/app/humadoc",
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/roles",
+        "//packages/envoy/internal/dispatch/routes",
     ],
 )
 
@@ -38,6 +41,7 @@ go_test(
         "call_test.go",
         "document_members_test.go",
         "huma_test.go",
+        "internal_operations_test.go",
         "main_test.go",
         "modules_test.go",
         "openapi_served_test.go",
@@ -49,6 +53,7 @@ go_test(
         "scratch_rig_test.go",
         "scratch_write_test.go",
         "sets_test.go",
+        "shared_keys_test.go",
     ],
     data = [
         "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",  # keep

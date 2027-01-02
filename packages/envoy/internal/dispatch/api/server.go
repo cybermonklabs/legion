@@ -411,6 +411,7 @@ func (s *server) background() Background {
 			s.Detached.Go(func() { apigoing.Of(s.Server).RunChangePlanner(ctx) })
 		},
 		Mux:     s.mux,
+		Server:  s.Server,
 		Chain:   s.operationChain,
 		Request: s.requestValue,
 		WarmCommentLists: func() {
@@ -519,6 +520,7 @@ type Background struct {
 	// readers (warmCommentLists). The process calls it once, as it starts serving.
 	WarmCommentLists func()
 	Mux              RouteMux
+	Server           *core.Server
 	Chain            func(facts routing.OperationFacts) func(http.Handler) http.Handler
 	Request          func(r *http.Request) *routing.Request
 	// StartHorizonObserver registers the gauge of the safe horizon's lag and starts the loop that
@@ -737,7 +739,7 @@ func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) 
 		routes: s.servedOpenAPIRoutes(requestkit.ServedAt(core.ApiV2, table)), invocationsDeclared: s.Deps.InvocationsDeclared,
 	}
 	s.openAPIInternal = ServedOpenAPI{
-		root: core.InternalPrefix, render: renderInternalOpenAPIDocument,
+		root: core.InternalPrefix, render: renderInternalOpenAPIDocument, join: s.Deps.JoinOpenAPI,
 		routes: requestkit.ServedInternally(table), invocationsDeclared: s.Deps.InvocationsDeclared,
 	}
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
