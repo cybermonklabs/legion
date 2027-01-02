@@ -51,7 +51,7 @@ func (h *hangingCheck) Done(_ context.Context, snapshot []telemetry.Visibility, 
 	return unavailableResult(telemetry.CheckPhaseDone)
 }
 
-func (h *hangingCheck) Rewrite(context.Context) telemetry.CheckResult {
+func (h *hangingCheck) Rewrite(context.Context, ...int) telemetry.CheckResult {
 	h.note(telemetry.CheckPhaseRewrite)
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -60,7 +60,7 @@ func (h *hangingCheck) Rewrite(context.Context) telemetry.CheckResult {
 		telemetry.CheckRewrite: {State: telemetry.CheckPass, Differences: map[string]float64{}},
 	}}}}
 	if h.rewrites <= h.open {
-		result.Copies[0].Items[telemetry.CheckRewrite] = telemetry.CheckItem{State: telemetry.CheckPartial, Differences: map[string]float64{"open": 1}}
+		result.Copies[0].Items[telemetry.CheckRewrite] = telemetry.CheckItem{State: telemetry.CheckPartial, Coverage: 1, Differences: map[string]float64{"open": 1}}
 	}
 	return result
 }
@@ -200,11 +200,11 @@ type refusedRewrite struct {
 	hangingCheck
 }
 
-func (r *refusedRewrite) Rewrite(context.Context) telemetry.CheckResult {
+func (r *refusedRewrite) Rewrite(context.Context, ...int) telemetry.CheckResult {
 	r.note(telemetry.CheckPhaseRewrite)
 	item := telemetry.CheckItem{State: telemetry.CheckUnknown, Code: 497, Differences: map[string]float64{}}
 	if len(r.seen()) == 1 {
-		item = telemetry.CheckItem{State: telemetry.CheckPartial, Differences: map[string]float64{"open": 1}}
+		item = telemetry.CheckItem{State: telemetry.CheckPartial, Coverage: 1, Differences: map[string]float64{"open": 1}}
 	}
 	return telemetry.CheckResult{Copies: []telemetry.CheckCopy{{Items: map[string]telemetry.CheckItem{telemetry.CheckRewrite: item}}}}
 }
@@ -226,6 +226,73 @@ func TestARefusedRewriteReadingEndsTheRewritePhase(t *testing.T) {
 		for _, want := range []string{
 			`envoy_dispatch_event_store_check_outcome{phase="rewrite",copy="0",item="rewrite",state="stale"} 1`,
 			`envoy_dispatch_event_store_check_error_code{phase="rewrite",copy="0",item="rewrite"} 497`,
+		} {
+			if !strings.Contains(text, want+"\n") {
+				t.Errorf("/metrics lacks %s:\n%s", want, text)
+			}
+		}
+	})
+}
+
+// mixedCopies answers for two copies: copy 0's rewrite is open for its first three readings and
+// then done; each reading of copy 1 is refused with code 497. It records which copies each reading
+// asked for.
+type mixedCopies struct {
+	hangingCheck
+	asked [][]int
+}
+
+func (m *mixedCopies) Rewrite(_ context.Context, copies ...int) telemetry.CheckResult {
+	m.note(telemetry.CheckPhaseRewrite)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.asked = append(m.asked, slices.Clone(copies))
+	result := telemetry.CheckResult{Copies: make([]telemetry.CheckCopy, 2)}
+	for ordinal := range 2 {
+		if len(copies) > 0 && !slices.Contains(copies, ordinal) {
+			continue
+		}
+		item := telemetry.CheckItem{State: telemetry.CheckUnknown, Code: 497, Differences: map[string]float64{}}
+		if ordinal == 0 {
+			item = telemetry.CheckItem{State: telemetry.CheckPass, Coverage: 1, Differences: map[string]float64{"open": 0}}
+			if len(m.asked) <= 3 {
+				item = telemetry.CheckItem{State: telemetry.CheckPartial, Coverage: 1, Differences: map[string]float64{"open": 1}}
+			}
+		}
+		result.Copies[ordinal].Items = map[string]telemetry.CheckItem{telemetry.CheckRewrite: item}
+	}
+	return result
+}
+
+// Each copy ends its rewrite watching on its own: a copy whose read is refused is read once, while
+// the phase keeps reading the other copy, whose rewrite is still open, once a minute until it is
+// done. /metrics keeps the refused copy unknown with its code. Control: the open copy is read again.
+func TestARefusedCopyIsNotReadAgainWhileAnotherCopyIsOpen(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		check := &mixedCopies{}
+		registry := metrics.New()
+		run := newStoreCheckRun(check, registerStoreCheckGauges(registry, 2), nil, newStoreCheckSignals())
+		run.rewrite(t.Context())
+		check.mu.Lock()
+		asked := slices.Clone(check.asked)
+		check.mu.Unlock()
+		if len(asked) != 4 {
+			t.Fatalf("the rewrite phase read %d times (%v), want 4: three open readings of copy 0 and its done one", len(asked), asked)
+		}
+		if len(asked[0]) != 0 {
+			t.Errorf("the first reading asked for copies %v, want every copy", asked[0])
+		}
+		for _, later := range asked[1:] {
+			if !slices.Equal(later, []int{0}) {
+				t.Errorf("a later reading asked for copies %v, want copy 0 alone: copy 1's read was refused", later)
+			}
+		}
+		text := string(registry.Text(storeCheckOutcomeMetric, storeCheckCodeMetric))
+		for _, want := range []string{
+			`envoy_dispatch_event_store_check_outcome{phase="rewrite",copy="0",item="rewrite",state="pass"} 1`,
+			`envoy_dispatch_event_store_check_outcome{phase="rewrite",copy="1",item="rewrite",state="unknown"} 1`,
+			`envoy_dispatch_event_store_check_error_code{phase="rewrite",copy="1",item="rewrite"} 497`,
 		} {
 			if !strings.Contains(text, want+"\n") {
 				t.Errorf("/metrics lacks %s:\n%s", want, text)

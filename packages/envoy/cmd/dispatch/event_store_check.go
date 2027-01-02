@@ -61,7 +61,7 @@ func (s *storeCheckSignals) markBooted() {
 type storeCheckPhases interface {
 	Boot(ctx context.Context) telemetry.CheckResult
 	Done(ctx context.Context, snapshot []telemetry.Visibility, snapshotErr error) telemetry.CheckResult
-	Rewrite(ctx context.Context) telemetry.CheckResult
+	Rewrite(ctx context.Context, copies ...int) telemetry.CheckResult
 }
 
 type storeCheckRun struct {
@@ -109,29 +109,38 @@ func (r *storeCheckRun) phase(ctx context.Context, read func(context.Context) te
 }
 
 // rewrite reads the rewrite while it is open on a copy: at most once a minute and for at most an
-// hour, ending at a failure on any copy, and marking a rewrite still open at the end unknown.
+// hour. Each copy ends on its own: once a reading of it finds its rewrite done, absent or failed, or
+// has a read of it refused or not answered, the phase does not read that copy again and publishes
+// what it last read of it. A rewrite still open at the end is unknown.
 func (r *storeCheckRun) rewrite(ctx context.Context) {
 	end := time.Now().Add(r.rewriteFor)
 	bounded, cancel := context.WithDeadline(ctx, end)
 	defer cancel()
 	var previous telemetry.CheckResult
+	var watched []int
 	for {
 		began := time.Now()
-		read := r.phase(bounded, r.check.Rewrite)
+		read := r.phase(bounded, func(ctx context.Context) telemetry.CheckResult { return r.check.Rewrite(ctx, watched...) })
 		if ctx.Err() != nil {
 			return
 		}
-		// Whether to read again follows this reading alone: a refused or unanswered read is no open
-		// change, so the phase ends rather than ask again; what it publishes keeps the last counts.
-		open, failed := telemetry.RewriteOpen(read)
+		// Which copies to read again follows this reading alone: a refused or unanswered read is no
+		// open change, so that copy ends rather than be asked again; what is published keeps the last
+		// counts of each copy.
+		watched = telemetry.RewriteWatched(read)
+		for ordinal := range read.Copies {
+			if read.Copies[ordinal].Items == nil && ordinal < len(previous.Copies) {
+				read.Copies[ordinal] = previous.Copies[ordinal]
+			}
+		}
 		result := telemetry.Carry(previous, read)
 		next := began.Add(r.rewriteEvery)
 		last := !next.Before(end)
-		if (open && !failed && last) || bounded.Err() != nil {
+		if (len(watched) > 0 && last) || bounded.Err() != nil {
 			result = telemetry.TimedOut(result)
 		}
 		r.gauges.publish(telemetry.CheckPhaseRewrite, result)
-		if !open || failed || last {
+		if len(watched) == 0 || last {
 			return
 		}
 		previous = result

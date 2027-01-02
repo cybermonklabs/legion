@@ -277,8 +277,8 @@ func TestTheStoreCheckCountsAPlantedDifferenceInEachItem(t *testing.T) {
 	if rewrite := done.Copies[1].Items[telemetry.CheckRewrite]; rewrite.Measures["parts_to_do"] != 4 {
 		t.Errorf("the rewrite's parts to do are %v, want 4", rewrite.Measures["parts_to_do"])
 	}
-	if open, failed := telemetry.RewriteOpen(done); open || !failed {
-		t.Errorf("RewriteOpen = %t, %t, want a failed rewrite, which ends the rewrite phase", open, failed)
+	if watched := telemetry.RewriteWatched(done); slices.Contains(watched, 1) {
+		t.Errorf("RewriteWatched = %v, want copy 1 left out: its failed rewrite ends its watching", watched)
 	}
 
 	boot := check.Boot(t.Context())
@@ -395,8 +395,8 @@ func TestTheRewritePhaseEndsUnknownAndKeepsItsLastReadingStale(t *testing.T) {
 	check := checkOf(t, running)
 	first := check.Rewrite(t.Context())
 	wantItem(t, first, 0, telemetry.CheckRewrite, telemetry.CheckPartial, map[string]float64{"open": 1})
-	if open, failed := telemetry.RewriteOpen(first); !open || failed {
-		t.Errorf("RewriteOpen = %t, %t, want open", open, failed)
+	if watched := telemetry.RewriteWatched(first); !slices.Equal(watched, []int{0}) {
+		t.Errorf("RewriteWatched = %v, want copy 0, whose rewrite is open", watched)
 	}
 	running.mu.Lock()
 	running.refused["rewrite"] = 241
@@ -411,8 +411,8 @@ func TestTheRewritePhaseEndsUnknownAndKeepsItsLastReadingStale(t *testing.T) {
 	retrying.answers["rewrite"] = jsonLines(t, map[string]any{"is_done": 0, "parts_to_do": 2, "failed": 1, "is_killed": 0, "partitions": []string{"all"}, "numbers": []int{5}})
 	again := checkOf(t, retrying).Rewrite(t.Context())
 	wantItem(t, again, 0, telemetry.CheckRewrite, telemetry.CheckPartial, map[string]float64{"open": 1, "failed": 0})
-	if open, failed := telemetry.RewriteOpen(again); !open || failed {
-		t.Errorf("a rewrite whose failed part ClickHouse retries: RewriteOpen = %t, %t, want open and not failed", open, failed)
+	if watched := telemetry.RewriteWatched(again); !slices.Equal(watched, []int{0}) {
+		t.Errorf("a rewrite whose failed part ClickHouse retries: RewriteWatched = %v, want copy 0, still open", watched)
 	}
 }
 
@@ -573,8 +573,8 @@ func TestTheStoreCheckReadsAFreshStore(t *testing.T) {
 	if got := rewrite.Copies[0].Items[telemetry.CheckRewrite]; got.State != telemetry.CheckUnknown || got.Code != 497 {
 		t.Errorf("the rewrite phase's read = %+v, want unknown with code 497", got)
 	}
-	if open, failed := telemetry.RewriteOpen(rewrite); open || failed {
-		t.Errorf("a refused rewrite read: RewriteOpen = %t, %t, want neither, so the phase reads it once", open, failed)
+	if watched := telemetry.RewriteWatched(rewrite); len(watched) != 0 {
+		t.Errorf("a refused rewrite read: RewriteWatched = %v, want none, so the phase reads it once", watched)
 	}
 	if !done.Control {
 		t.Error("the visibility control does not hold on a store that holds the snapshot's project")

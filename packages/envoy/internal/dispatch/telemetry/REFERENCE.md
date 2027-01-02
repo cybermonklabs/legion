@@ -113,7 +113,7 @@ Its phases:
 
 - `boot`: each copy once at the process's start, beside the migrations. A version this release holds that a copy does not record yet counts as `pending`, which is no drift, and a copy's definitions are `partial` rather than `fail` while it has pending versions.
 - `done`: each copy once, after the migrations have all applied and the first pass of the projects' visibility after them has succeeded. One read of Dispatch's visibility of each project goes to every copy.
-- `rewrite`: while migration `20261227035900`'s change of `events.github_deliveries` is open on a copy, the rewrite and the open changes, at most once a minute, for at most an hour. It ends at a failure on any copy. A change still open at the hour's end is `unknown`. A reading that is refused or not answered ends the phase, and keeps the last counts as `stale`.
+- `rewrite`: while migration `20261227035900`'s change of `events.github_deliveries` is open on a copy, the rewrite and the open changes, at most once a minute, for at most an hour. Each copy ends on its own: a reading that finds the change done, absent or failed, or that has a read of it refused or not answered, ends that copy, and the phase does not read it again; a refused or unanswered reading keeps the copy's last counts as `stale`. The phase ends when no copy is still open. A change still open at the hour's end is `unknown`.
 
 Each phase reads each copy for at most 60 seconds and all copies for at most 3 minutes. The items, and the kinds of difference each one counts:
 
@@ -125,7 +125,7 @@ Each phase reads each copy for at most 60 seconds and all copies for at most 3 m
 | `keeper` | `no_session` | `system.zookeeper_connection` |
 | `replicas` | `readonly`, `session_expired`, `lost_parts`, `inactive` | `system.replicas` of `events`; measures `queue_age_seconds` and `delay_seconds`. A read that lists no replicated table is `unknown`, not a pass |
 | `changes` | `open`, `failed`, `unfinished_ddl` | `system.mutations` of `events`, and `system.distributed_ddl_queue` of the cluster `events` |
-| `rewrite` | `absent`, `open`, `failed`, `old_parts` | migration `20261227035900`'s row of `system.mutations` and the active parts of `github_deliveries` it has still to rewrite; measure `parts_to_do`. A change the store no longer lists is `absent` and `unknown`. `failed` is a killed change: ClickHouse retries a part that failed, so a fail reason leaves the change `open` (`changes` counts it) |
+| `rewrite` | `absent`, `open`, `failed`, `old_parts` | migration `20261227035900`'s row of `system.mutations` and the active parts of `github_deliveries` it has still to rewrite; measure `parts_to_do`. A change the store no longer lists is `absent` and `unknown`. `failed` counts `is_killed`, which ClickHouse 26.8 fills in ClickHouse Cloud alone and reads 0 elsewhere; a killed change leaves `system.mutations` there, so after a kill the rewrite reads `absent`. ClickHouse retries a part that failed, so a fail reason leaves the change `open` (`changes` counts it) |
 | `visibility` | `missing`, `extra`, `stale`, `different` | each project's visibility and repositories as the copy holds them, against Dispatch's read (`stale`: the copy's newest event id is below Dispatch's) |
 | `versions_between`, `definitions_between`, `visibility_between` | `different` | each copy after the first against copy 0 |
 

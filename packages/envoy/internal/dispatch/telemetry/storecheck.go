@@ -419,16 +419,20 @@ func (c *StoreCheck) Done(ctx context.Context, snapshot []Visibility, snapshotEr
 	return c.run(ctx, CheckPhaseDone, snapshot, snapshotErr)
 }
 
-// Rewrite reads each copy's rewrite and open changes.
-func (c *StoreCheck) Rewrite(ctx context.Context) CheckResult {
-	return c.run(ctx, CheckPhaseRewrite, nil, nil)
+// Rewrite reads the rewrite and open changes of each copy whose ordinal is in copies, or of every
+// copy when copies is empty. A copy it does not read has no items in the result.
+func (c *StoreCheck) Rewrite(ctx context.Context, copies ...int) CheckResult {
+	return c.run(ctx, CheckPhaseRewrite, nil, nil, copies...)
 }
 
-func (c *StoreCheck) run(ctx context.Context, phase string, snapshot []Visibility, snapshotErr error) CheckResult {
+func (c *StoreCheck) run(ctx context.Context, phase string, snapshot []Visibility, snapshotErr error, copies ...int) CheckResult {
 	readings := make([]*copyReading, len(c.copies))
 	result := CheckResult{Copies: make([]CheckCopy, len(c.copies))}
 	var wait sync.WaitGroup
 	for ordinal, client := range c.copies {
+		if len(copies) > 0 && !slices.Contains(copies, ordinal) {
+			continue
+		}
 		wait.Go(func() {
 			began := time.Now()
 			copyCtx, cancel := context.WithTimeout(ctx, c.CopyTimeout)
@@ -440,6 +444,9 @@ func (c *StoreCheck) run(ctx context.Context, phase string, snapshot []Visibilit
 	}
 	wait.Wait()
 	for ordinal, reading := range readings {
+		if reading == nil {
+			continue
+		}
 		items := map[string]CheckItem{}
 		for name, gathered := range reading.items {
 			items[name] = gathered.result()
@@ -450,7 +457,7 @@ func (c *StoreCheck) run(ctx context.Context, phase string, snapshot []Visibilit
 					items[name] = unavailableItem(name)
 				}
 			}
-		} else if ordinal > 0 {
+		} else if ordinal > 0 && readings[0] != nil {
 			c.between(phase, readings[0], reading, items)
 		}
 		result.Copies[ordinal].Items = items
@@ -977,18 +984,19 @@ func readVisibility(ctx context.Context, client *eventstoreaccess.Client, snapsh
 	visibility.diffs["different"] = float64(match.different)
 }
 
-// RewriteOpen reports whether the rewrite is open on any copy of result, and whether it ended in a
-// failure on any copy.
-func RewriteOpen(result CheckResult) (open, failed bool) {
-	for _, each := range result.Copies {
+// RewriteWatched lists the copies of result whose rewrite this reading found open and not failed,
+// with every read of it answered: the copies the rewrite phase reads again. A copy with any read of
+// its rewrite refused or not answered, whose rewrite is done, absent or failed, or that this
+// reading did not read, is not among them, so no refused read is sent again.
+func RewriteWatched(result CheckResult) []int {
+	var watched []int
+	for ordinal, each := range result.Copies {
 		rewrite, ok := each.Items[CheckRewrite]
-		if !ok {
-			continue
+		if ok && rewrite.Differences["open"] > 0 && rewrite.Differences["failed"] == 0 && rewrite.Coverage == 1 {
+			watched = append(watched, ordinal)
 		}
-		open = open || rewrite.Differences["open"] > 0
-		failed = failed || rewrite.Differences["failed"] > 0
 	}
-	return open, failed
+	return watched
 }
 
 // TimedOut is result where the rewrite phase ran out of time: a rewrite still open is unknown.
