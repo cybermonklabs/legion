@@ -155,8 +155,20 @@ func TestIssueListAdvancesFilterUsesTheSnapshotsMembership(t *testing.T) {
 
 func TestIssueListReadsBillingOwnersInThePageSnapshot(t *testing.T) {
 	t.Parallel()
+	for _, filter := range []string{"", "changed_after=0", "changed_after=0&route_status=no_holder"} {
+		t.Run(filter, func(t *testing.T) {
+			t.Parallel()
+			readBillingOwnerDuringRevocation(t, filter)
+		})
+	}
+}
+
+func readBillingOwnerDuringRevocation(t *testing.T, filter string) {
+	t.Helper()
 	probe := &listAccessChange{marker: "select i.key, coalesce(i.assignee, p.default_assignee)", onlyMarker: true}
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: probe})
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
+		Tracer: probe, EnvoyURL: testserver.RosterListenerURL(t, &apitest.FakeRoster{}),
+	})
 	key := apitest.CreateListedIssues(t, handler, "VAULT", 1)[0]
 	const reader, before, after = "bob@example.com", "original@example.test", "new@example.test"
 	apitest.SeedPeople(t, database, before, after)
@@ -164,7 +176,11 @@ func TestIssueListReadsBillingOwnersInThePageSnapshot(t *testing.T) {
 	apitest.WantStatus(t, "assign the issue to its project default", apitest.DispatchRequest(t, handler, http.MethodPatch,
 		"/api/v1/issues/"+key, map[string]any{"assignee": nil}, "alice"), http.StatusOK)
 	testserver.SeedMember(t, database, deps, reader, "full", "")
-	const path = "/api/v2/issues?project=VAULT&include=billing_owner_email"
+	path := apitest.WithQuery("/api/v2/issues?project=VAULT&include=billing_owner_email", filter)
+	if strings.Contains(filter, "route_status=") {
+		apitest.WantStatus(t, "route the billed issue", apitest.DispatchRequest(t, handler, http.MethodPatch,
+			"/api/v1/issues/"+key, map[string]any{"route": "role:reviewer"}, "alice"), http.StatusOK)
+	}
 	response := probe.get(t, handler, path, reader, func() {
 		testserver.SeedMember(t, database, deps, reader, "restricted", "")
 		apitest.SeedExec(t, database, "change the billing owner after revoking access",

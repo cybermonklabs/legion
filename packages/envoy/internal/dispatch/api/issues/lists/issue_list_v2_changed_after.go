@@ -230,6 +230,7 @@ func (s *Server) writeChangedAfterPageV2(w http.ResponseWriter, r *http.Request,
 
 func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead, cursor int64) {
 	ctx := r.Context()
+	include := apiissues.IssueListIncludes{CheckIn: read.include.CheckIn, BillingOwner: read.include.BillingOwner}
 	horizon, _, err := s.SinceHorizon(ctx, changedAfterSinceWait)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -286,7 +287,7 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 			if items, err = scanIssueSummariesV2(ctx, tx, text, read.arguments(false, cursor, horizon)); err != nil {
 				return err
 			}
-			if err := s.addListedIssueFields(ctx, tx, items, apiissues.IssueListIncludes{CheckIn: read.include.CheckIn}); err != nil {
+			if err := s.addListedIssueFields(ctx, tx, items, include); err != nil {
 				return err
 			}
 			if len(items) == read.page.Limit {
@@ -343,7 +344,7 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 				position[candidate.key] = index
 			}
 			slices.SortFunc(items, func(a, b issueListItemV2) int { return position[a.Key] - position[b.Key] })
-			return items, s.addListedIssueFields(ctx, tx, items, apiissues.IssueListIncludes{CheckIn: read.include.CheckIn})
+			return items, s.addListedIssueFields(ctx, tx, items, include)
 		})
 	if !ok {
 		return
