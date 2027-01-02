@@ -220,7 +220,6 @@ func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
 		if err := workflowstore.RetireRunLaunch(ctx, write.tx, write.Issue, write.Run, number, query.Result); err != nil {
 			return nil, err
 		}
-		released := false
 		if launch.Placement != nil {
 			end := report.LaunchEnd{Attempt: write.Run, Number: number}
 			events, err := s.settleEndedMergerCI(ctx, write.tx, write.Issue, end, write.writer.CallerProject, write.writer.Actor)
@@ -228,12 +227,9 @@ func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
 				return nil, err
 			}
 			write.events = append(write.events, events...)
-			released = len(events) > 0
 		}
-		if !released {
-			if err := s.tellRunChanged(write); err != nil {
-				return nil, err
-			}
+		if err := s.tellRunChanged(write); err != nil {
+			return nil, err
 		}
 	}
 	return report.Retirement{Result: query.Result, Retired: query.Downgrade}, nil

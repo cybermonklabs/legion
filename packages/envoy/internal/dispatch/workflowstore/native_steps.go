@@ -17,61 +17,55 @@ type RecordedStepPass struct {
 }
 
 // IssueNativeSteps answers the runs that the page shows of the issue's attempts that the reader may
-// see, numbered for the page. IssueStepsByWriter reads the runs that step nodes hold. If held, observe
-// receives the run of every attempt, numbered among all of them, and the answer then also gives the
-// standing pass of each task, without its time: that is the end of the run that the attempt and its
-// node make together.
-func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans []MadePlan, visible func(string) bool, observe func(StepRead)) ([]StepRead, map[string]RecordedStepPass, error) {
+// see, numbered as IssueNativeRuns numbers them. IssueStepsByWriter reads the runs that step nodes hold.
+func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans []MadePlan, visible func(string) bool) ([]StepRead, error) {
 	stored, err := readTaskRuns(ctx, q, `select issue_key as issue, id from workflow_task_attempts where issue_key = $1`, issue)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	var passes map[string]RecordedStepPass
-	if observe != nil {
-		for _, run := range nativeRuns(stored, plans) {
-			observe(run)
-		}
-		if passes, err = standingPasses(ctx, q, issue); err != nil {
-			return nil, nil, err
-		}
-	}
-	return nativeRuns(slices.DeleteFunc(stored, func(attempt storedTaskRun) bool { return !attempt.seen(visible) }), plans), passes, nil
+	return nativeRuns(slices.DeleteFunc(stored, func(attempt storedTaskRun) bool { return !attempt.seen(visible) }), plans), nil
 }
 
-func standingPasses(ctx context.Context, q store.Queryer, issue string) (map[string]RecordedStepPass, error) {
+// StandingPasses answers the standing pass of each task that attempts of the issue hold, without its
+// time: that is the end of the run that the attempt and its node make together. attempted names each
+// task of which an attempt began.
+func StandingPasses(ctx context.Context, q store.Queryer, issue string) (passes map[string]RecordedStepPass, attempted map[string]bool, err error) {
 	held, err := IssueHasTaskAttempts(ctx, q, issue)
 	if err != nil || !held {
-		return nil, err
+		return nil, nil, err
 	}
 	w, err := readTaskWorkflowFacts(ctx, q, issue)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if w.Plan.TaskForm() {
 		if err := w.deriveSelectedTaskStanding(ctx, q); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	passes := make(map[string]RecordedStepPass)
+	passes, attempted = make(map[string]RecordedStepPass), make(map[string]bool)
 	for i := range w.Attempts {
 		attempt := &w.Attempts[i]
+		if slices.ContainsFunc(attempt.Launches, func(launch AttemptLaunch) bool { return launch.Session != "" }) {
+			attempted[attempt.Task] = true
+		}
 		if slot := w.Slot(attempt.TaskKey); attempt.PlanID != "" && attempt.PassStands && slot != nil {
 			passes[slot.ID] = RecordedStepPass{RunID: attempt.ID, ClosedAt: slot.ClosedAt}
 		}
 	}
-	return passes, nil
+	return passes, attempted, nil
 }
 
 // ProjectNativeSteps adds Step records for views of native attempts. It uses
 // each attempt's own plan and the event that accepted its exact report, lays an imported attempt
-// over its step node (OverNode), and numbers the attempts alone. visible answers whether the reader
+// over its step node (OverNode), and numbers the attempts as IssueNativeRuns does. visible answers whether the reader
 // sees the project whose agents run an attempt, and writer whether the reader sees the node that an
 // actor wrote.
 func (w *TaskWorkflow) ProjectNativeSteps(ctx context.Context, q store.Queryer, visible func(string) bool, writer func(model.Actor) bool) error {
 	var stored []storedTaskRun
 	for _, attempt := range w.Attempts {
 		run := storedTaskRun{issue: w.Issue, project: w.Project, attempt: attempt, decision: w.byAttempt[attempt.ID].decision}
-		if attempt.Step != nil || len(attempt.Launches) == 0 || !run.seen(visible) {
+		if attempt.Step != nil || !run.seen(visible) {
 			continue
 		}
 		stored = append(stored, run)
@@ -79,7 +73,7 @@ func (w *TaskWorkflow) ProjectNativeSteps(ctx context.Context, q store.Queryer, 
 	if len(stored) == 0 {
 		return nil
 	}
-	nodes, err := IssueStepsByWriter(ctx, q, w.Issue, writer, nil)
+	nodes, err := IssueStepsByWriter(ctx, q, w.Issue, writer)
 	if err != nil {
 		return err
 	}

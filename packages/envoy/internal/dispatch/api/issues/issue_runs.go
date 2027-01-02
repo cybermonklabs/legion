@@ -161,7 +161,7 @@ func (s *Server) readIssueRuns(ctx context.Context, key string, conversations bo
 }
 
 func issueRunsInSnapshot(ctx context.Context, tx pgx.Tx, key, project string, at *time.Time) (IssueRuns, error) {
-	steps, err := workflowstore.IssueStepsByWriter(ctx, tx, key, core.RunSeen(ctx), nil)
+	steps, err := workflowstore.IssueStepsByWriter(ctx, tx, key, core.RunSeen(ctx))
 	if err != nil {
 		return IssueRuns{}, err
 	}
@@ -178,8 +178,7 @@ func issueRunsInSnapshot(ctx context.Context, tx pgx.Tx, key, project string, at
 		return IssueRuns{}, err
 	}
 	if at == nil {
-		begun := slices.DeleteFunc(slices.Clone(native), func(run workflowstore.StepRead) bool { return len(run.Starts) == 0 })
-		steps, _ = workflowstore.OverNodes(steps, begun)
+		steps, _ = workflowstore.OverNodes(steps, native)
 	}
 	read := IssueRuns{Issue: key, Tasks: []IssueRunTask{}}
 	tasks := IssueStepTasks(key, versions, steps).Tasks

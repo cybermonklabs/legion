@@ -99,13 +99,13 @@ type listedNativeCursor struct {
 	ID      string    `json:"id"`
 }
 
-type listedNativeTwin struct {
+type listedNativeUnlisted struct {
 	run     nativeStepOrdinal
 	id      string
 	started time.Time
 }
 
-func (read ListedNativeStepRead) twins(ctx context.Context, q store.Queryer, cursors map[listedNativeTask]listedNativeCursor) (map[string][]listedNativeTwin, error) {
+func (read ListedNativeStepRead) unlisted(ctx context.Context, q store.Queryer, cursors map[listedNativeTask]listedNativeCursor) (map[string][]listedNativeUnlisted, error) {
 	if len(cursors) == 0 {
 		return nil, nil
 	}
@@ -114,38 +114,38 @@ func (read ListedNativeStepRead) twins(ctx context.Context, q store.Queryer, cur
 		limits = append(limits, cursor)
 	}
 	rows, err := q.Query(ctx, `
-		select i.key, twin.task_id, twin.task_key, twin.plan_id, twin.id::text, twin.started_at
+		select i.key, u.task_id, u.task_key, u.plan_id, u.id::text, u.started_at
 		from jsonb_to_recordset($1::jsonb) b(issue text, task text, started timestamptz, id uuid)
 		join issues i on i.key = b.issue
 		cross join lateral (
 			select k.task_id, k.task_key, k.plan_id, k.id, k.started_at from workflow_task_attempts k
 			where k.issue_key = i.key and k.task_id = b.task and (k.started_at, k.id) < (b.started, b.id)
-				and `+listedNativeStepVisible+` and `+listedNativeStepRan+` and `+listedNativeStepTwin+`
+				and `+listedNativeStepVisible+` and (not `+listedNativeStepRan+` or `+listedNativeStepTwin+`)
 			offset 0
-		) twin
-		order by i.key, twin.started_at, twin.id
+		) u
+		order by i.key, u.started_at, u.id
 	`, limits, read.visibleProjects)
 	if err != nil {
-		return nil, fmt.Errorf("read historical twins of listed native steps: %w", err)
+		return nil, fmt.Errorf("read the attempts that the list of native steps leaves out: %w", err)
 	}
 	defer rows.Close()
 	generations := map[string]map[string]int64{}
-	twins := map[string][]listedNativeTwin{}
+	unlisted := map[string][]listedNativeUnlisted{}
 	for rows.Next() {
 		var issue, task, key, plan string
-		var twin listedNativeTwin
-		if err := rows.Scan(&issue, &task, &key, &plan, &twin.id, &twin.started); err != nil {
-			return nil, fmt.Errorf("read historical twins of listed native steps: %w", err)
+		var attempt listedNativeUnlisted
+		if err := rows.Scan(&issue, &task, &key, &plan, &attempt.id, &attempt.started); err != nil {
+			return nil, fmt.Errorf("read the attempts that the list of native steps leaves out: %w", err)
 		}
 		if generations[issue] == nil {
 			generations[issue] = planGenerations(read.plans[issue].Versions)
 		}
 		kind, _ := nativeStepPlacement(key)
-		twin.run = nativeStepOrdinal{runGeneration(generations[issue][plan], key), task, kind}
-		twins[issue] = append(twins[issue], twin)
+		attempt.run = nativeStepOrdinal{runGeneration(generations[issue][plan], key), task, kind}
+		unlisted[issue] = append(unlisted[issue], attempt)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read historical twins of listed native steps: %w", err)
+		return nil, fmt.Errorf("read the attempts that the list of native steps leaves out: %w", err)
 	}
-	return twins, nil
+	return unlisted, nil
 }

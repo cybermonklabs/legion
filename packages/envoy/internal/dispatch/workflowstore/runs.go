@@ -62,9 +62,10 @@ func (run StepRead) HiddenFrom(sees func(project string) bool) bool {
 }
 
 // IssuesRuns answers, for each issue of keys, each run that Dispatch holds of it, once, in the
-// order of IssueSteps and numbered as IssueSteps numbers them. Dispatch holds a run as a step node,
-// as an attempt of a task, or as both under one id where the run was imported: OverNode makes the
-// one run of the two. An attempt is a run from its first start that has a session.
+// order of IssueSteps. Dispatch holds a run as a step node, as an attempt of a task, or as both under
+// one id where the run was imported: OverNode makes the one run of the two, with the number of the
+// node. An attempt is a run from its first start that has a session. IssueSteps numbers the nodes, and
+// IssueNativeRuns the attempts.
 //
 // sees answers whether the reader sees a project, and a nil sees asks for every run. A run that the
 // agents of an unseen project made is left out. So is an imported run whose node is hidden, though
@@ -84,28 +85,26 @@ func IssuesRuns(ctx context.Context, q store.Queryer, keys []string, sees func(p
 			return nil, err
 		}
 	}
-	attempts := make(map[string][]StepRead, len(stored))
+	attempts := make(map[string][]storedTaskRun)
 	for _, attempt := range stored {
-		if sees != nil && !attempt.seen(sees) {
-			continue
-		}
-		if run, ran := attempt.run(); ran {
-			attempts[attempt.issue] = append(attempts[attempt.issue], run)
+		if sees == nil || attempt.seen(sees) {
+			attempts[attempt.issue] = append(attempts[attempt.issue], attempt)
 		}
 	}
 	reads := make(map[string][]StepRead, len(keys))
 	for _, issue := range keys {
-		held := make([]StepRead, 0, len(nodes[issue]))
+		shown, hidden := make([]Step, 0, len(nodes[issue])), map[string]bool{}
 		for _, node := range nodes[issue] {
-			held = append(held, nodeRun(node))
+			if sees != nil && node.MadeBy.WorkflowActor().HiddenFrom("", sees) {
+				hidden[node.ID] = true
+			} else {
+				shown = append(shown, node)
+			}
 		}
-		runs, native := OverNodes(held, attempts[issue])
-		if sees != nil {
-			runs = slices.DeleteFunc(runs, func(run StepRead) bool { return run.MadeBy.WorkflowActor().HiddenFrom("", sees) })
-		}
-		runs = append(runs, native...)
+		runs, native := OverNodes(withAttempts(shown), begunRuns(numberedRuns(attempts[issue])))
+		runs = append(runs, slices.DeleteFunc(native, func(run StepRead) bool { return hidden[run.ID] })...)
 		slices.SortFunc(runs, func(a, b StepRead) int { return compareRuns(a.Step, b.Step) })
-		reads[issue] = numberRuns(runs)
+		reads[issue] = runs
 	}
 	return reads, nil
 }
@@ -115,12 +114,15 @@ func nodeRun(step Step) StepRead {
 }
 
 // OverNodes lays each attempt over the node of its id: runs holds the one run of each node, in the
-// order of nodes, and native the attempts that no node holds.
+// order of nodes, and native the attempts that no node holds. An attempt that never had a session adds
+// nothing to its node.
 func OverNodes(nodes, attempts []StepRead) (runs, native []StepRead) {
 	runs, native = slices.Clone(nodes), slices.Clone(attempts)
 	for i := range runs {
 		if at := slices.IndexFunc(native, func(attempt StepRead) bool { return attempt.ID == runs[i].ID }); at >= 0 {
-			runs[i] = OverNode(runs[i], native[at])
+			if len(native[at].Starts) > 0 {
+				runs[i] = OverNode(runs[i], native[at])
+			}
 			native = slices.Delete(native, at, at+1)
 		}
 	}
@@ -128,8 +130,8 @@ func OverNodes(nodes, attempts []StepRead) (runs, native []StepRead) {
 }
 
 // OverNode gives the one run that a node and the attempt of its id make. The node holds, and the
-// attempt fills what the import left open: the start, the agent with its session, the pull request,
-// the rating, and the end with its result. Where the attempt gives the end, it also gives the commit
+// attempt fills what the import left open: the start, the agent with its session, the model, the pull
+// request, the rating, and the end with its result. Where the attempt gives the end, it also gives the commit
 // and the report that the node lacks, and the agent, the session, the type, the model, the first
 // commit and the pull request of the start that ended the run take the place of the node's. The
 // attempt alone names the document of its plan.
@@ -143,6 +145,7 @@ func OverNode(node, attempt StepRead) StepRead {
 	node.TeamProject, node.PullRequests, node.Document = attempt.TeamProject, attempt.PullRequests, attempt.Document
 	node.StartedAt = cmp.Or(node.StartedAt, attempt.StartedAt)
 	node.Agent, node.Session = cmp.Or(node.Agent, attempt.Agent), cmp.Or(node.Session, attempt.Session)
+	node.Model = cmp.Or(node.Model, attempt.Model)
 	node.PullRequest, node.Rating = cmp.Or(node.PullRequest, attempt.PullRequest), cmp.Or(node.Rating, attempt.Rating)
 	if node.EndedAt != nil {
 		return node
@@ -160,7 +163,7 @@ func OverNode(node, attempt StepRead) StepRead {
 }
 
 func (node StepRead) whole() bool {
-	return node.StartedAt != nil && node.EndedAt != nil && node.PullRequest != nil && node.Agent != "" && node.Session != "" &&
+	return node.StartedAt != nil && node.EndedAt != nil && node.PullRequest != nil && node.Agent != "" && node.Session != "" && node.Model != "" &&
 		(node.Kind != StepKindRetro || node.Rating != nil)
 }
 
@@ -178,9 +181,11 @@ type storedTaskRun struct {
 	issue, project string
 	attempt        TaskAttempt
 	decision       report.TaskDecision
+	received       *time.Time
 	accepted       *time.Time
 	generation     int64
 	document       *report.StepPlanDocument
+	letGo          bool
 }
 
 func (stored *storedTaskRun) seen(sees func(project string) bool) bool {
@@ -188,14 +193,7 @@ func (stored *storedTaskRun) seen(sees func(project string) bool) bool {
 	return team == "" || team == stored.project || sees(team)
 }
 
-func (stored *storedTaskRun) run() (StepRead, bool) {
-	if !slices.ContainsFunc(stored.attempt.Launches, func(launch AttemptLaunch) bool { return launch.Session != "" }) {
-		return StepRead{}, false
-	}
-	return stored.taken(false), true
-}
-
-func (stored *storedTaskRun) taken(letGo bool) StepRead {
+func (stored *storedTaskRun) run() StepRead {
 	a := &stored.attempt
 	var run StepRead
 	var shown *AttemptLaunch
@@ -219,7 +217,7 @@ func (stored *storedTaskRun) taken(letGo bool) StepRead {
 		}
 		run.Starts = append(run.Starts, RunStart{Session: launch.Session, Type: stored.startType(launch), PullRequest: pull, EndedAt: launch.EndedAt})
 	}
-	last := cmp.Or(a.LatestLaunch(), &AttemptLaunch{Retired: letGo})
+	last := cmp.Or(a.LatestLaunch(), &AttemptLaunch{Retired: stored.letGo})
 	shown = cmp.Or(shown, last)
 	if a.Report != nil {
 		if at := slices.IndexFunc(a.Launches, func(launch AttemptLaunch) bool { return uint64(launch.Number) == a.Report.Launch }); at >= 0 {
@@ -296,18 +294,19 @@ func readTaskRuns(ctx context.Context, q store.Queryer, picked string, args ...a
 	rows, err := q.Query(ctx, `
 		with picked as materialized (`+picked+`)
 		select p.issue, i.project_key, p.id::text, a.task_id, a.task_key, a.team_project, a.plan_id, a.plan_version,
-		       a.task, a.started_at, coalesce(a.fix_check, ''),
-		       l.launch, l.session, l.retired, l.agent_key, l.placement, l.execution_model, l.ended_at,
+		       jsonb_build_object('role', a.task->'role', 'type', a.task->'type', 'model', a.task->'model', 'launch_role_types', a.task->'launch_role_types'),
+		       a.started_at, coalesce(a.fix_check, ''),
+		       coalesce(l.launch, 0), coalesce(l.session, ''), coalesce(l.retired, false), coalesce(l.agent_key, ''), l.placement, l.execution_model, l.ended_at,
 		       coalesce(r.id::text, ''), coalesce(r.launch, 0), coalesce(r.summary, ''), coalesce(r.handoff_id::text, ''), coalesce(r.commit_id, ''),
-		       r.result_pull_request, r.rating, r.rating_reason, coalesce(r.task_decision, '')
+		       r.result_pull_request, r.rating, r.rating_reason, coalesce(r.task_decision, ''), r.received_at
 		from picked p
-		join issues i on i.key = p.issue
+		join public.issues i on i.key = p.issue
 		cross join lateral (
-			select * from workflow_task_attempts a where a.issue_key = p.issue and a.id = p.id limit 1
+			select * from public.workflow_task_attempts a where a.issue_key = p.issue and a.id = p.id limit 1
 		) a
-		join workflow_run_launches l on l.issue_key = p.issue and l.run_id = p.id
+		left join public.workflow_run_launches l on l.issue_key = p.issue and l.run_id = p.id
 		left join lateral (
-			select * from workflow_run_reports r
+			select * from public.workflow_run_reports r
 			where r.issue_key = p.issue and r.run_id = p.id and r.state in ('accepted', 'applied') limit 1
 		) r on true
 		order by p.issue, a.started_at, p.id, l.launch
@@ -328,7 +327,7 @@ func readTaskRuns(ctx context.Context, q store.Queryer, picked string, args ...a
 			&definition, &attempt.StartedAt, &attempt.FixCheck,
 			&launch.Number, &launch.Session, &launch.Retired, &launch.Agent, &launch.Placement, &launch.ExecutionModel, &launch.EndedAt,
 			&receipt.ID, &receiptLaunch, &receipt.Summary, &receipt.HandoffID, &receipt.Commit,
-			&receipt.PullRequest, &receipt.Rating, &receipt.RatingReason, &stored.decision); err != nil {
+			&receipt.PullRequest, &receipt.Rating, &receipt.RatingReason, &stored.decision, &stored.received); err != nil {
 			return nil, fmt.Errorf("read the attempts of tasks: %w", err)
 		}
 		launch.RoleType = definition.LaunchRoleTypes[launch.Number]
@@ -336,7 +335,10 @@ func readTaskRuns(ctx context.Context, q store.Queryer, picked string, args ...a
 			runs[held].attempt.Launches = append(runs[held].attempt.Launches, launch)
 			continue
 		}
-		attempt.Definition, attempt.Launches = report.AttemptPlanTask(definition.PlanTask), []AttemptLaunch{launch}
+		attempt.Definition = report.AttemptPlanTask(definition.PlanTask)
+		if launch.Number != 0 {
+			attempt.Launches = []AttemptLaunch{launch}
+		}
 		if receipt.ID != "" {
 			receipt.Launch = uint64(receiptLaunch)
 			attempt.Report = &receipt
@@ -490,10 +492,15 @@ func planGenerations(plans []MadePlan) map[string]int64 {
 }
 
 func nativeRuns(attempts []storedTaskRun, plans []MadePlan) []StepRead {
-	return numberedRuns(attempts, plans, (*storedTaskRun).run)
+	placeInPlans(attempts, plans)
+	return begunRuns(numberedRuns(attempts))
 }
 
-func numberedRuns(attempts []storedTaskRun, plans []MadePlan, read func(*storedTaskRun) (StepRead, bool)) []StepRead {
+func begunRuns(runs []StepRead) []StepRead {
+	return slices.DeleteFunc(runs, func(run StepRead) bool { return len(run.Starts) == 0 })
+}
+
+func placeInPlans(attempts []storedTaskRun, plans []MadePlan) {
 	generations := planGenerations(plans)
 	documents := make(map[planVersion]*report.StepPlanDocument)
 	for _, made := range plans {
@@ -501,15 +508,18 @@ func numberedRuns(attempts []storedTaskRun, plans []MadePlan, read func(*storedT
 			documents[planVersion{made.Plan.ID, d.Version}] = &report.StepPlanDocument{ArtifactID: d.ArtifactID, Version: d.Version}
 		}
 	}
-	ordinals := make(map[nativeStepOrdinal]int)
-	runs := make([]StepRead, 0, len(attempts))
-	for _, attempt := range attempts {
+	for i := range attempts {
+		attempt := &attempts[i]
 		attempt.generation = generations[attempt.attempt.PlanID]
 		attempt.document = documents[planVersion{attempt.attempt.PlanID, attempt.attempt.PlanVersion}]
-		run, ran := read(&attempt)
-		if !ran {
-			continue
-		}
+	}
+}
+
+func numberedRuns(attempts []storedTaskRun) []StepRead {
+	ordinals := make(map[nativeStepOrdinal]int)
+	runs := make([]StepRead, 0, len(attempts))
+	for i := range attempts {
+		run := attempts[i].run()
 		key := nativeStepOrdinal{run.Generation, run.Task, run.Kind}
 		ordinals[key]++
 		run.Attempt = ordinals[key]

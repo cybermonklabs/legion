@@ -173,20 +173,8 @@ func TestIssueTimelineEstimateRatioUnionsEndedWork(t *testing.T) {
 
 func seedTimelineAttempt(t *testing.T, tour *testserver.RouteTour, issue, id, task, session string, start, end time.Time) {
 	t.Helper()
-	apitest.SeedExec(t, tour.Database, "the attempt of "+task, `
-		with slot as (
-			insert into workflow_task_slots (issue_key, task_key, task_id, attempt) values ($1, 'default/' || $3, $3, $2::uuid)
-		), attempt as (
-			insert into workflow_task_attempts
-				(issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task, started_at)
-			values ($1, $2::uuid, 'default/' || $3, $3, gen_random_uuid(), '', '', 0,
-				jsonb_build_object('id', $3::text, 'role', 'implementer', 'type', 'implementation', 'needs', '[]'::jsonb), $5)
-			returning id
-		)
-		insert into workflow_run_launches
-			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement, ended_at, retired)
-		select $1, id, 1, $2, 'task', 0, 1, $4, gen_random_uuid(), 'estimate-worker', '{"workspace": "issue"}', $6, false from attempt`,
-		issue, id, task, session, start, end)
+	apitest.SeedTaskRun(t, tour.Database, apitest.TaskRun{ID: id, Issue: issue, TaskKey: "default/" + task, Role: "implementer", Type: "implementation",
+		Started: start, Starts: []apitest.TaskRunStart{{Session: session, Agent: "estimate-worker", Ended: &end}}})
 }
 
 func TestIssueTimelineEstimateRatioCountsEachFormOfARunToItsEnd(t *testing.T) {

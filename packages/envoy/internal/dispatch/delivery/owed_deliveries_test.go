@@ -345,13 +345,13 @@ func TestAKeptMergeWhoseHeadCannotBeStoredIsGivenUp(t *testing.T) {
 	refuseHeadValues(t, pool, 42)
 
 	var pullRefused atomic.Bool
-	gitHub := newAppClient(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
-		if pullRefused.Load() && req.URL.Path == "/repos/acme/widgets/pulls/42" {
-			http.Error(w, "the test refuses the read", http.StatusBadGateway)
-			return
+	gitHub := interceptedClient(t, fake, func(w http.ResponseWriter, r *http.Request) bool {
+		refused := pullRefused.Load() && r.URL.Path == "/repos/acme/widgets/pulls/42"
+		if refused {
+			http.Error(w, "the test refuses the read", http.StatusServiceUnavailable)
 		}
-		fake.mux.ServeHTTP(w, req)
-	}})
+		return refused
+	})
 	var logs logtest.Buffer
 	outcomes := NewEventOutcomes(metrics.New())
 	reconcile := NewReconcile(pool, gitHub, events.NewBroker(), NewAttributor()).CountOutcomes(outcomes)

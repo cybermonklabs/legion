@@ -165,22 +165,20 @@ func TestTheTextsAndAnswersMoveWhole(t *testing.T) {
 var tableLockStrength = []string{"AccessShareLock", "RowShareLock", "RowExclusiveLock", "ShareUpdateExclusiveLock", "ShareLock",
 	"ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"}
 
-func strongestTableLocks(t *testing.T, tx pgx.Tx, standing map[string]bool) map[string]int {
+func (p lockProbe) strongest(t *testing.T, standing map[string]standingRelation) map[string]int {
 	t.Helper()
-	rows, err := tx.Query(t.Context(), `select l.relation::regclass::text, l.mode from pg_locks l join pg_class c on c.oid = l.relation
-		where l.pid = pg_backend_pid() and l.locktype = 'relation' and c.relkind in ('r', 'p') and c.relnamespace = 'public'::regnamespace`)
+	granted, err := p.granted(int32(p.runner.PgConn().PID()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	held := map[string]int{}
-	var table, mode string
-	if _, err := pgx.ForEachRow(rows, []any{&table, &mode}, func() error {
-		if standing[table] {
+	for table, modes := range granted {
+		if _, stood := standing[table]; !stood {
+			continue
+		}
+		for _, mode := range modes {
 			held[table] = max(held[table], slices.Index(tableLockStrength, mode))
 		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
 	}
 	return held
 }
@@ -204,18 +202,7 @@ func TestTheMovesOpenWithEachLockThatTheyTake(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer tx.Rollback(context.Background())
-			standing := map[string]bool{}
-			rows, err := tx.Query(ctx, `select oid::regclass::text from pg_class where relkind in ('r', 'p') and relnamespace = 'public'::regnamespace`)
-			if err != nil {
-				t.Fatal(err)
-			}
-			tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, table := range tables {
-				standing[table] = true
-			}
+			standing, probe := readStandingRelations(t, ctx, db), lockProbe{ctx: ctx, db: db, runner: conn}
 			statements := pgmigrate.Statements(readMigrationText(t, file))
 			locks := slices.IndexFunc(statements, func(statement string) bool {
 				return !strings.HasPrefix(statement, "set local lock_timeout") && !strings.HasPrefix(statement, "lock table ")
@@ -228,13 +215,13 @@ func TestTheMovesOpenWithEachLockThatTheyTake(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			opened := strongestTableLocks(t, tx, standing)
+			opened := probe.strongest(t, standing)
 			for _, statement := range statements[locks:] {
 				if _, err := tx.Exec(ctx, statement); err != nil {
 					t.Fatalf("%s: %v", statement, err)
 				}
 			}
-			for table, mode := range strongestTableLocks(t, tx, standing) {
+			for table, mode := range probe.strongest(t, standing) {
 				if held, found := opened[table]; mode > 0 && (!found || held < mode) {
 					t.Errorf("%s takes %s on %s, and opens with none that is as strong", file, tableLockStrength[mode], table)
 				}

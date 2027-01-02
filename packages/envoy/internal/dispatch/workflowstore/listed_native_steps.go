@@ -49,24 +49,24 @@ func (read ListedNativeStepRead) Steps(ctx context.Context, q store.Queryer, bud
 		task := listedNativeTask{run.issue, run.attempt.Task}
 		cursors[task] = listedNativeCursor{task, *run.attempt.StartedAt, run.attempt.ID}
 	}
-	twins, err := read.twins(ctx, q, cursors)
+	unlisted, err := read.unlisted(ctx, q, cursors)
 	if err != nil {
 		return nil, err
 	}
 	steps := make(map[string][]StepRead, len(attempts))
 	for issue, held := range attempts {
-		steps[issue] = countTwins(nativeRuns(held, read.plans[issue].Versions), twins[issue])
+		steps[issue] = countUnlisted(nativeRuns(held, read.plans[issue].Versions), unlisted[issue])
 	}
 	return steps, nil
 }
 
-func countTwins(runs []StepRead, twins []listedNativeTwin) []StepRead {
+func countUnlisted(runs []StepRead, unlisted []listedNativeUnlisted) []StepRead {
 	offsets := map[nativeStepOrdinal]int{}
 	for i := range runs {
 		run := &runs[i]
-		for len(twins) > 0 && cmp.Or(twins[0].started.Compare(*run.StartedAt), cmp.Compare(twins[0].id, run.ID)) < 0 {
-			offsets[twins[0].run]++
-			twins = twins[1:]
+		for len(unlisted) > 0 && cmp.Or(unlisted[0].started.Compare(*run.StartedAt), cmp.Compare(unlisted[0].id, run.ID)) < 0 {
+			offsets[unlisted[0].run]++
+			unlisted = unlisted[1:]
 		}
 		run.Attempt += offsets[nativeStepOrdinal{run.Generation, run.Task, run.Kind}]
 	}
@@ -103,9 +103,7 @@ func (read ListedNativeStepRead) Imported(ctx context.Context, q store.Queryer, 
 	}
 	runs := make(map[string][]StepRead, len(listed))
 	for _, attempt := range stored {
-		if run, ran := attempt.run(); ran {
-			runs[attempt.issue] = append(runs[attempt.issue], run)
-		}
+		runs[attempt.issue] = append(runs[attempt.issue], attempt.run())
 	}
 	return runs, nil
 }

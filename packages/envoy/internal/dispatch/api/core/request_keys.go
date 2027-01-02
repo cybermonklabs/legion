@@ -5,6 +5,7 @@ import (
 	"context"
 
 	"encoding/json"
+	"errors"
 
 	"fmt"
 
@@ -15,6 +16,8 @@ import (
 	"strings"
 
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -363,6 +366,24 @@ func (s *Server) RefuseAnswerSaying(w http.ResponseWriter, r *http.Request, rout
 	err := Errorf(apicode.AnswerNotKept, "%s", message)
 	err.StatusOverride = *held.Status
 	s.RefuseKeyed(w, r, route, err, held.Recovery)
+}
+
+// HoldRequestKey keeps another attempt under the key of claim from taking it over until tx ends, and answers
+// the digest of the claimed request.
+func HoldRequestKey(ctx context.Context, tx pgx.Tx, claim RequestKeyClaim) (digest string, err error) {
+	batch := &store.LockBatch{}
+	store.QueueLockWait(batch, "", `
+		select request_digest from request_keys
+		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
+		for update
+	`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt).QueryRow(func(row pgx.Row) error { return row.Scan(&digest) })
+	switch err := store.SendBatch(ctx, tx, batch); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return "", ErrRequestKeyTakenOver
+	case err != nil:
+		return "", fmt.Errorf("hold an idempotency key: %w", err)
+	}
+	return digest, nil
 }
 
 func (s *Server) BeforeOutsideWrite(ctx context.Context) error {

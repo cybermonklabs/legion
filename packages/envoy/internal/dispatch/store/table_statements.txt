@@ -471,7 +471,7 @@ workflow_run_reports event | what an agent reported at the end of a step: the ve
 workflow_step_fill duty | how far the first filling of the order of steps is | until that filling is done in every database, then INFRA-10507 deletes it
 workflow_step_order view | the order in which the steps of a task started | from workflow_nodes, workflow_tuples
 workflow_task_attempt_inputs link | the earlier attempts whose work an attempt takes in or vouches for
-workflow_task_attempt_keys view | the keys by which an earlier release finds an attempt | from workflow_task_attempts | until one run node and its report hold it, then INFRA-10506 deletes it
+workflow_task_attempt_keys view | the keys by which an earlier release finds an attempt | from workflow_task_attempts | until no release that reads it can serve, then INFRA-10506 deletes it
 workflow_task_attempt_keys_fill duty | how far the first filling of the keys of attempts is | until workflow_task_attempt_keys goes, then INFRA-10507 deletes it
 workflow_task_attempts event | each attempt at a task, with the plan that it follows
 workflow_task_carried_heads judgement | that a report stays valid for a later commit of a pull request, and on what ground

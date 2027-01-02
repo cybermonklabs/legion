@@ -413,9 +413,12 @@ func IsReviewTaskRole(role, roleType string) bool {
 	case role == "acceptance", role == "tester", roleType == "testing":
 		return false
 	default:
-		return role == "reviewer" || roleType == "review" || roleType == "reviewing"
+		return role == "reviewer" || IsReviewType(roleType)
 	}
 }
+
+// IsReviewType reports whether a role of roleType reviews work, whatever its name.
+func IsReviewType(roleType string) bool { return roleType == "review" || roleType == "reviewing" }
 
 // IsProducerTask reports whether a task is assigned to produce work.
 func IsProducerTask(role, roleType string, attests []string) bool {

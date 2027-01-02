@@ -3,7 +3,9 @@ package workflowstore
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -20,6 +22,7 @@ import (
 
 type seededLaunch struct {
 	session string
+	agent   *string
 	pull    int
 	ended   *time.Time
 	retired bool
@@ -29,6 +32,8 @@ type seededReport struct {
 	launch   int
 	decision report.TaskDecision
 	pull     int
+	rating   int
+	reason   string
 	accepted *time.Time
 }
 
@@ -68,8 +73,8 @@ func seedAttempt(t *testing.T, pool *store.Pool, issue string, run seededAttempt
 	for i, launch := range run.launches {
 		exec("a launch", `insert into workflow_run_launches
 			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, ended_at, retired, placement, agent_key)
-			values ($1, $2::uuid, $3::int, $2, 'task', 0, $3::int, $4, gen_random_uuid(), $5, $6, $7, 'agent of ' || $4)`,
-			issue, id, i+1, launch.session, launch.ended, launch.retired, placementOf(launch.pull))
+			values ($1, $2::uuid, $3::int, $2, 'task', 0, $3::int, $4, gen_random_uuid(), $5, $6, $7, $8)`,
+			issue, id, i+1, launch.session, launch.ended, launch.retired, placementOf(launch.pull), cmp.Or(launch.agent, new("agent of "+launch.session)))
 	}
 	if run.report == nil {
 		return id
@@ -83,8 +88,9 @@ func seedAttempt(t *testing.T, pool *store.Pool, issue string, run seededAttempt
 		select $2::uuid, $1, 'test', count(*) + 1, '{}', '{"kind":"user","id":"alice"}' from handoffs where issue_key = $1`, issue, handoffOf(id))
 	exec("the report", `insert into workflow_run_reports
 		(id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, task_decision, result_pull_request, rating, rating_reason, handoff_id)
-		values ($1::uuid, $2, $3::uuid, $4, 'The work.', $5, $6, '{}', $5, $7, 4, 'It held.', $8::uuid)`,
-		receipt, issue, id, run.report.launch, string(run.report.decision), commitOf("b"), pull, handoffOf(id))
+		values ($1::uuid, $2, $3::uuid, $4, 'The work.', $5, $6, '{}', $5, $7, $9, $10, $8::uuid)`,
+		receipt, issue, id, run.report.launch, string(run.report.decision), commitOf("b"), pull, handoffOf(id),
+		cmp.Or(run.report.rating, 4), cmp.Or(run.report.reason, "It held."))
 	if run.report.accepted != nil {
 		exec("the report's acceptance", `insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 			values ($1, (select coalesce(max(seq), 0) + 1 from events where issue_key = $1), $2, '{"kind":"user","id":"alice"}',
@@ -247,6 +253,35 @@ func TestIssuesRunsAnswersEachRunOnce(t *testing.T) {
 	}
 }
 
+func TestANodeIsWholeWhereItsAttemptAddsNothing(t *testing.T) {
+	t.Parallel()
+	document := &report.StepPlanDocument{ArtifactID: uuid.NewString(), Version: 1}
+	filled := func(mark string, at int) StepRead {
+		return StepRead{Document: document, Step: Step{
+			ID: "run", Issue: "LEG-1", Project: "LEG", Task: "work", Kind: StepKindRetro, Role: "role " + mark, Type: "type " + mark,
+			Agent: "agent " + mark, Session: "session " + mark, Model: "model " + mark, SetModel: "set " + mark, StartedAt: new(minute(at)), EndedAt: new(minute(at + 1)),
+			Result: ResultPassed, Generation: int64(at), Report: "report " + mark, StartCommit: commitOf("a"), EndCommit: commitOf("b"), FixCheck: "check " + mark,
+			PullRequest: &StepPullRequest{Repo: acceptanceRepo, Number: at}, Rating: &StepRating{Rating: at, Reason: mark},
+		}}
+	}
+	recordText := func(run StepRead) string {
+		encoded, err := json.Marshal(run.Record())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(encoded)
+	}
+	node, attempt := filled("of the node", 1), filled("of the attempt", 3)
+	attempt.Starts = []RunStart{{Session: attempt.Session, EndedAt: attempt.EndedAt}}
+	for _, field := range reflect.VisibleFields(reflect.TypeFor[Step]()) {
+		open := node
+		reflect.ValueOf(&open.Step).Elem().FieldByIndex(field.Index).SetZero()
+		if changed := recordText(OverNode(open, attempt)) != recordText(open); changed == open.whole() {
+			t.Errorf("without its %s the node is whole: %t, and its attempt changes the run: %t", field.Name, open.whole(), changed)
+		}
+	}
+}
+
 func TestARunNamesTheDocumentOfThePlanVersionItBeganWith(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -366,7 +401,7 @@ func TestIssuesRunsLeavesOutAnImportedRunWithAHiddenNode(t *testing.T) {
 	}
 }
 
-func TestIssuesRunsOrdersAndNumbersBothFormsTogether(t *testing.T) {
+func TestIssuesRunsOrdersBothFormsTogetherAndNumbersEach(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
 	seedIssues(t, pool, "LEG", seededIssue{key: "LEG-1", status: "todo"})
@@ -375,12 +410,15 @@ func TestIssuesRunsOrdersAndNumbersBothFormsTogether(t *testing.T) {
 	older := implementer("99999999-0000-4000-8000-000000000000")
 	older.Task, older.Place = new("work"), new(1)
 	put(t, pool, startOf(older, minute(1)), minute(1))
+	begun := []seededLaunch{{session: "one"}}
 	for _, run := range []seededAttempt{
-		{id: "bbbbbbbb-0000-4000-8000-000000000000", plan: plan, started: minute(2)},
-		{id: "aaaaaaaa-0000-4000-8000-000000000000", plan: plan, started: minute(2)},
-		{id: "cccccccc-0000-4000-8000-000000000000", task: PlanningTaskKey, started: minute(3)},
+		{id: "eeeeeeee-0000-4000-8000-000000000000", plan: plan, started: minute(1)},
+		{id: "dddddddd-0000-4000-8000-000000000000", plan: plan, started: minute(2), launches: []seededLaunch{{}}},
+		{id: "bbbbbbbb-0000-4000-8000-000000000000", plan: plan, started: minute(3), launches: begun},
+		{id: "aaaaaaaa-0000-4000-8000-000000000000", plan: plan, started: minute(3), launches: begun},
+		{id: "cccccccc-0000-4000-8000-000000000000", task: PlanningTaskKey, started: minute(4), launches: begun},
 	} {
-		run.role, run.team, run.launches = "implementer", "LEG", []seededLaunch{{session: "one"}}
+		run.role, run.team = "implementer", "LEG"
 		seedAttempt(t, pool, "LEG-1", run)
 	}
 	runs, err := IssuesRuns(t.Context(), pool, []string{"LEG-1"}, nil)
@@ -391,8 +429,8 @@ func TestIssuesRunsOrdersAndNumbersBothFormsTogether(t *testing.T) {
 	for _, run := range runs["LEG-1"] {
 		got = append(got, fmt.Sprintf("%.1s %d", run.ID, run.Attempt))
 	}
-	if want := []string{"c 1", "9 1", "a 2", "b 3"}; !slices.Equal(got, want) {
-		t.Errorf("the read answers %v, want the planning first, then the node, then the two attempts by id: %v", got, want)
+	if want := []string{"c 1", "9 1", "a 3", "b 4"}; !slices.Equal(got, want) {
+		t.Errorf("the read answers %v, want the planning first, then the node, then by id the two attempts after the two that never began: %v", got, want)
 	}
 }
 

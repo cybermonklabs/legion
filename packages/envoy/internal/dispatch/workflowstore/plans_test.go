@@ -1,7 +1,6 @@
 package workflowstore
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1272,42 +1271,12 @@ type nativeRun struct {
 // and the event that accepted it, and answers the attempt's id.
 func seedNativeRun(t *testing.T, pool *store.Pool, issue, plan string, run nativeRun) string {
 	t.Helper()
-	ctx := context.Background()
-	id := cmp.Or(run.id, uuid.NewString())
-	exec := func(what, query string, args ...any) {
-		t.Helper()
-		if _, err := pool.Exec(ctx, query, args...); err != nil {
-			t.Fatalf("seed %s of %s on %s: %v", what, run.task, issue, err)
-		}
+	attempt := seededAttempt{id: run.id, task: run.task, team: "LEG", plan: plan, planVersion: 1, started: run.started,
+		launches: []seededLaunch{{session: "session", agent: &run.agent, ended: &run.launchEnded}}}
+	if run.decision != "" {
+		attempt.report = &seededReport{launch: 1, decision: run.decision, rating: run.rating, reason: run.reason, accepted: run.accepted}
 	}
-	exec("the slot", `insert into workflow_task_slots (issue_key, task_key, task_id) values ($1, $2, $2) on conflict do nothing`,
-		issue, run.task)
-	exec("the attempt", `insert into workflow_task_attempts
-		(issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task, started_at)
-		values ($1, $2::uuid, $3, $3, gen_random_uuid(), split_part($1, '-', 1), $4, 1, '{}'::jsonb, $5)`,
-		issue, id, run.task, plan, run.started)
-	exec("the launch", `insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, ended_at, agent_key)
-		values ($1, $2::uuid, 1, $2, 'task', 0, 1, 'session-' || $2, gen_random_uuid(), $3, $4)`, issue, id, run.launchEnded, run.agent)
-	if run.decision == "" {
-		return id
-	}
-	receipt := uuid.NewString()
-	var rating *int
-	var reason *string
-	if run.reason != "" {
-		rating, reason = &run.rating, &run.reason
-	}
-	exec("the report", `insert into workflow_run_reports
-		(id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, task_decision, rating, rating_reason)
-		values ($1::uuid, $2, $3::uuid, 1, 'The work.', $4, '', '{}', $4, $5, $6)`,
-		receipt, issue, id, string(run.decision), rating, reason)
-	if run.accepted != nil {
-		exec("the report's acceptance", `insert into events (issue_key, seq, type, actor, payload, notify, created_at)
-			values ($1, (select coalesce(max(seq), 0) + 1 from events where issue_key = $1), $2, '{"kind":"user","id":"alice"}',
-				jsonb_build_object('receipt', $3::text, 'run', $4::text), false, $5)`,
-			issue, report.Event, receipt, id, *run.accepted)
-	}
-	return id
+	return seedAttempt(t, pool, issue, attempt)
 }
 
 // An issue whose runs are all attempts of the task path is listed with each of them: LEG-1's
@@ -1399,13 +1368,17 @@ func TestPlansOfIssuesReadsTheStartsOfARunOnce(t *testing.T) {
 		launches []seededLaunch
 		report   *seededReport
 		runs     int
+		agents   int
 		end      *time.Time
 	}{
-		{"the newest start has no session and goes on", []seededLaunch{{session: "one", ended: first}, {}}, nil, 1, nil},
-		{"the newest start has no session and ended", []seededLaunch{{session: "one", ended: first}, {ended: second}}, nil, 1, second},
+		{"the newest start has no session and goes on", []seededLaunch{{session: "one", ended: first}, {}}, nil, 1, 1, nil},
+		{"the newest start has no session and ended", []seededLaunch{{session: "one", ended: first}, {ended: second}}, nil, 1, 1, second},
 		{"a start before the newest one reported", []seededLaunch{{session: "one", ended: first}, {ended: second}},
-			&seededReport{launch: 1, decision: report.TaskPass}, 1, first},
-		{"no start has a session", []seededLaunch{{ended: first}, {ended: second}}, nil, 0, nil},
+			&seededReport{launch: 1, decision: report.TaskPass}, 1, 1, first},
+		{"no start has a session", []seededLaunch{{ended: first}, {ended: second}}, nil, 0, 0, nil},
+		{"the newest start names no agent", []seededLaunch{{session: "one", ended: first}, {session: "two", agent: new("")}}, nil, 1, 0, nil},
+		{"the start that reported names no agent", []seededLaunch{{session: "one", agent: new(""), ended: first}, {session: "two", ended: second}},
+			&seededReport{launch: 1, decision: report.TaskPass}, 1, 0, first},
 	}
 	issues, keys := make([]seededIssue, len(rows)), make([]string, len(rows))
 	for i := range rows {
@@ -1443,12 +1416,12 @@ func TestPlansOfIssuesReadsTheStartsOfARunOnce(t *testing.T) {
 	}
 	for i, row := range rows {
 		got := plans[keys[i]]
-		if got.Attempts != row.runs || got.SetModelSteps.Unknown != row.runs || at(got.EndedAt) != at(row.end) {
-			t.Errorf("%s: the plans read counts %d runs, %d of them with an agent, and %s; want %d of each and %s",
-				row.name, got.Attempts, got.SetModelSteps.Unknown, at(got.EndedAt), row.runs, at(row.end))
+		if got.Attempts != row.runs || got.SetModelSteps.Unknown != row.agents || at(got.EndedAt) != at(row.end) {
+			t.Errorf("%s: the plans read counts %d runs, %d of them with an agent, and %s; want %d, %d and %s",
+				row.name, got.Attempts, got.SetModelSteps.Unknown, at(got.EndedAt), row.runs, row.agents, at(row.end))
 		}
-		if held := runs[keys[i]]; len(held) != row.runs || (len(held) == 1 && at(held[0].EndedAt) != at(row.end)) {
-			t.Errorf("%s: IssuesRuns answers %+v, want %d runs and %s", row.name, held, row.runs, at(row.end))
+		if held := runs[keys[i]]; len(held) != row.runs || (len(held) == 1 && (at(held[0].EndedAt) != at(row.end) || (held[0].Agent != "") != (row.agents == 1))) {
+			t.Errorf("%s: IssuesRuns answers %+v, want %d runs, %d with an agent, and %s", row.name, held, row.runs, row.agents, at(row.end))
 		}
 	}
 

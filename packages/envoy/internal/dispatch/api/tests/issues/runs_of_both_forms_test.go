@@ -82,6 +82,8 @@ type formCase struct {
 	running   bool
 	failed    bool
 	passed    bool
+	restarted bool
+	waiting   bool
 }
 
 func newRunsOfBothForms(t *testing.T) *runsOfBothForms {
@@ -132,7 +134,7 @@ func (f *runsOfBothForms) cases() []formCase {
 	return []formCase{
 		{name: "older step", form: olderForm, run: step("older", "drafter"), roleType: "implementation"},
 		{name: "older merge", form: olderForm, run: merge("older", 11)},
-		{name: "imported step", form: bothForms, key: "default/imported", run: step("imported", "porter"), roleType: "implementation", firstType: "testing"},
+		{name: "imported step", form: bothForms, key: "default/imported", run: step("imported", "porter"), roleType: "implementation", firstType: "testing", restarted: true},
 		{name: "imported merge", form: bothForms, key: "generated/merger/1/default/imported", run: merge("imported", 12), passed: true},
 		{name: "imported step of two results", form: bothForms, key: "default/disputed", run: step("disputed", "arbiter"), roleType: "review", failed: true, passed: true},
 		{name: "ended step", form: newForm, key: "default/ended", run: probe, roleType: "testing"},
@@ -144,7 +146,7 @@ func (f *runsOfBothForms) cases() []formCase {
 		{name: "acceptance", form: newForm, private: true, key: "default/accept", run: step("accept", "acceptance")},
 		{name: "planning", form: newForm, key: "@plan", run: planning},
 		{name: "running merge", form: newForm, key: "generated/merger/1/default/running", run: merge("running", 15), running: true},
-		{name: "running step", form: newForm, key: "default/running", run: step("running", "builder"), roleType: "implementation", running: true},
+		{name: "running step", form: newForm, key: "default/running", run: step("running", "builder"), roleType: "implementation", running: true, waiting: true},
 	}
 }
 
@@ -217,7 +219,7 @@ func (f *runsOfBothForms) seed(t *testing.T, one formCase, hour time.Time) {
 	}
 	if one.form != olderForm {
 		run.model, run.startCommit = "model-of-the-"+run.role, run.revision()
-		if one.name == "imported step" {
+		if one.restarted {
 			run.agent += "-2"
 			run.sessions = append(run.sessions, run.session()+"-2")
 			apitest.SeedSession(t, f.Database, run.session(), project)
@@ -228,7 +230,7 @@ func (f *runsOfBothForms) seed(t *testing.T, one formCase, hour time.Time) {
 		ended := run.end.Add(-15 * time.Minute)
 		f.endNode(t, run.id, ended)
 		run.end, run.result, run.commit, run.report = &ended, "passed", "", ""
-		run.model, run.startCommit = "", ""
+		run.startCommit = ""
 	}
 	runs[one.name] = run
 }
@@ -304,7 +306,7 @@ func (f *runsOfBothForms) seedAttempt(t *testing.T, one formCase, run formRun, p
 			values ($1, $2::uuid, $3, $2, 'task', 0, $3, $4, gen_random_uuid(), $5, $6, $7, $8, $9)`,
 			f.Issue.Key, run.id, number, session, run.agent, placement, ended, retired, run.model)
 	}
-	if one.name == "running step" {
+	if one.waiting {
 		stopped := run.start.Add(20 * time.Minute)
 		launch(1, run.session(), &stopped, true)
 		launch(2, "", nil, false)

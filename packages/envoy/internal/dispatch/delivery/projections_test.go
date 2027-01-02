@@ -76,7 +76,7 @@ func encodedEnvelope(t *testing.T, payload map[string]string) *contracts.Envelop
 // states owed, each add one sample, from the stream's store of the webhook to the commit. A copy
 // older than the stored head writes no row and adds none, and neither does a message whose store
 // time the intake does not know. A settlement of the merged pull request that is handed back
-// because its mark was not written adds its one sample on its redelivery.
+// because its statement failed adds its one sample on its redelivery.
 func TestAHeadAndACheckStatesWriteAreTimed(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -136,9 +136,9 @@ func TestAHeadAndACheckStatesWriteAreTimed(t *testing.T) {
 	settled.SourceEventID = "the settlement"
 	failing.failMatching(settled.SourceEventID, writesOwedMark)
 	marked := projectionSample{"checks", projectionCheckStatesOwed}
-	before, _ := projectionSeries(t, registry)
+	before, summed := projectionSeries(t, registry)
 	if _, err := intake.route(withWebhook(ctx, timedWebhook{timer: timer, stored: time.Now().Add(-age)}), &settings, settled); len(err) != 1 {
-		t.Fatalf("a settlement whose mark is not written: route = %v, want its one failure", err)
+		t.Fatalf("a settlement whose statement fails: route = %v, want its one failure", err)
 	}
 	if counts, _ := projectionSeries(t, registry); counts[marked] != before[marked] {
 		t.Fatalf("a settlement handed back added %v samples, want none until its redelivery", counts[marked]-before[marked])
@@ -147,8 +147,12 @@ func TestAHeadAndACheckStatesWriteAreTimed(t *testing.T) {
 	if _, err := intake.route(withWebhook(ctx, timedWebhook{timer: timer, stored: time.Now().Add(-age)}), &settings, settled); err != nil {
 		t.Fatalf("the settlement's redelivery: route = %v", err)
 	}
-	if counts, _ := projectionSeries(t, registry); counts[marked] != before[marked]+1 {
+	counts, sums := projectionSeries(t, registry)
+	if counts[marked] != before[marked]+1 {
 		t.Fatalf("a settlement handed back once added %v samples, want one", counts[marked]-before[marked])
+	}
+	if took := sums[marked] - summed[marked]; took < age.Seconds() {
+		t.Errorf("the redelivered settlement is observed at %v s, want at least %s, its age at the write", took, age)
 	}
 }
 

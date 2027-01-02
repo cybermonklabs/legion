@@ -148,8 +148,8 @@ func plansStatement(listed, counts, visible string) string {
 				select bool_or(` + launchStarted("launch") + `) as started,
 					(array_agg(launch.ended_at order by launch.launch desc))[1] as newest_end,
 					max(launch.ended_at) filter (where launch.launch = r.launch) as reported_end,
-					(array_agg(launch.agent_key order by launch.launch desc)
-						filter (where ` + launchStarted("launch") + ` and launch.agent_key <> ''))[1] as agent
+					(array_agg(launch.agent_key order by launch.launch = r.launch desc nulls last, launch.launch desc)
+						filter (where ` + launchStarted("launch") + `))[1] as agent
 				from workflow_run_launches launch
 				where launch.issue_key = a.issue_key and launch.run_id = a.id
 			) launches on launches.started

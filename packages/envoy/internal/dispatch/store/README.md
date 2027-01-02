@@ -125,6 +125,8 @@ Where each later run still reads past the rows that the first one deleted, the t
 
 **A down file deletes the row of a later migration that has no down file and has to run again with it.**
 The down file of `20270101061117` does so for `20270101061119`, which fills the column that `20270101061117` makes.
+The down file of `20270101161040` stops at its first trigger once `20270101201500` has run, because that migration drops the trigger.
+It then changes nothing, and a return to an earlier release does not need it.
 Do this only where the later migration can run a second time and brings back no older text of a function.
 
 **A cold migration of the whole set stays under 40 s.**

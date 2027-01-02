@@ -624,7 +624,7 @@ func mergeResultMatchesPlacement(a *TaskAttempt, pull *report.ResultPullRequest)
 		return false
 	}
 	return a.Report.PullRequest != nil ||
-		launch.RoleType != "testing" && !report.IsReviewTaskRole("", launch.RoleType)
+		launch.RoleType != "testing" && !report.IsReviewType(launch.RoleType)
 }
 
 func (w *TaskWorkflow) resultMergeTask(a *TaskAttempt, selected *PlanTask) PlanTask {

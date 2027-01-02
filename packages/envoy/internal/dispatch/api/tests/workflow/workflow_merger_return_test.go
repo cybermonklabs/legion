@@ -478,8 +478,16 @@ func TestARetiredMergerReleasesTheHeldCIFailure(t *testing.T) {
 	m := newBoundMergerFixture(t)
 	m.publish("no", "fail", "failure")
 	m.requireHeldFailure(t)
+	told := func() int64 {
+		return apitest.CountRows(t, m.Database, `select count(*) from events e join workflow_task_attempts a on a.issue_key = e.issue_key
+			where a.id = $1::uuid and e.type = 'workflow.task.changed' and e.payload->>'task' = a.task_id`, m.merger)
+	}
+	before := told()
 	apitest.WantStatus(t, "retire the merger's launch without a report",
 		m.Call(t, http.MethodDelete, "/runs/"+m.merger+"/launches/1", m.Daemon, nil), http.StatusOK)
+	if got := told() - before; got != 1 {
+		t.Errorf("the merger's end was told %d times beside the release of the work that it held, want once", got)
+	}
 	m.returnHeldWork(t, nil, "startup")
 	released := m.Workflow(t)
 	if len(released.CIFailures) != 1 || released.CIFailures[0].Source != m.work || released.CIFailures[0].Check != "startup" ||

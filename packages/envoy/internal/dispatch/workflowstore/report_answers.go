@@ -4,18 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ReportKey is the claim of a request key that a report holds while Dispatch decides it.
+// ReportKey is the request key of a report, with the digest of the request that claimed it.
 type ReportKey struct {
-	Owner, Key string
-	Attempt    int
-	CreatedAt  time.Time
+	Owner, Key, Digest string
 }
 
 // ReportedStart is the start that a report names, and the session that sent the report.
@@ -42,51 +39,32 @@ type ReportAnswer struct {
 	Reply   []byte
 }
 
-// KeepReportReceipt keeps the reply to a report that Dispatch took. kept is false when the claim of the
-// key no longer stands. The caller holds the lock of the claim.
-func KeepReportReceipt(ctx context.Context, tx pgx.Tx, key ReportKey, session, receipt string, reply []byte) (kept bool, err error) {
-	tag, err := tx.Exec(ctx, `
+// KeepReportReceipt keeps the reply to a report that Dispatch took. The caller holds the claim of the key.
+func KeepReportReceipt(ctx context.Context, tx pgx.Tx, key ReportKey, session, receipt string, reply []byte) error {
+	if _, err := tx.Exec(ctx, `
 		insert into workflow_run_report_answers
 			(key_owner, request_key, request_digest, submitter_session, receipt_id, original_reply)
-		select login, idempotency_key, request_digest, $5, $6, $7
-		from request_keys
-		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
-	`, key.Owner, key.Key, key.Attempt, key.CreatedAt, session, receipt, reply)
-	if err != nil {
-		return false, fmt.Errorf("keep the accepted report answer: %w", err)
+		values ($1, $2, $3, $4, $5, $6)
+	`, key.Owner, key.Key, key.Digest, session, receipt, reply); err != nil {
+		return fmt.Errorf("keep the accepted report answer: %w", err)
 	}
-	return tag.RowsAffected() == 1, nil
+	return nil
 }
 
-// KeepReportRefusal keeps the refusal of a report. kept is false when the claim of the key no longer
-// stands. It locks the claim first, so no other request takes the key before this one commits.
-func KeepReportRefusal(ctx context.Context, tx pgx.Tx, key ReportKey, start ReportedStart, refusal ReportRefusal) (kept bool, err error) {
-	held, err := store.ExecLockWaitTag(ctx, tx, `
-		select request_digest from request_keys
-		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
-		for update
-	`, key.Owner, key.Key, key.Attempt, key.CreatedAt)
-	if err != nil {
-		return false, fmt.Errorf("lock the refused report's request key: %w", err)
-	}
-	if held.RowsAffected() != 1 {
-		return false, nil
-	}
-	tag, err := tx.Exec(ctx, `
+// KeepReportRefusal keeps the refusal of a report. The caller holds the claim of the key.
+func KeepReportRefusal(ctx context.Context, tx pgx.Tx, key ReportKey, start ReportedStart, refusal ReportRefusal) error {
+	if _, err := tx.Exec(ctx, `
 		insert into workflow_run_report_answers
 			(key_owner, request_key, request_digest, issue_key, run_id, launch, submitter_session, status, code, reason)
-		select login, idempotency_key, request_digest, $5, $6, $7, $8, $9, $10, $11
-		from request_keys
-		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
-	`, key.Owner, key.Key, key.Attempt, key.CreatedAt, start.Issue, start.Run, start.Launch, start.Session, refusal.Status, refusal.Code, refusal.Reason)
-	if err != nil {
-		return false, fmt.Errorf("keep the refused report answer: %w", err)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+	`, key.Owner, key.Key, key.Digest, start.Issue, start.Run, start.Launch, start.Session, refusal.Status, refusal.Code, refusal.Reason); err != nil {
+		return fmt.Errorf("keep the refused report answer: %w", err)
 	}
-	return tag.RowsAffected() == 1, nil
+	return nil
 }
 
-// ReadReportAnswer reads the answer that Dispatch keeps for a report key, and answers pgx.ErrNoRows for
-// a key with none.
+// ReadReportAnswer reads the answer that Dispatch keeps for a report key. It answers pgx.ErrNoRows for a
+// key with none, and for one whose report the reader may not see.
 func ReadReportAnswer(ctx context.Context, q store.Queryer, owner, key string) (ReportAnswer, error) {
 	var answer ReportAnswer
 	var status *int
@@ -95,7 +73,7 @@ func ReadReportAnswer(ctx context.Context, q store.Queryer, owner, key string) (
 		select coalesce(a.issue_key, r.issue_key), coalesce(a.run_id, r.run_id)::text, coalesce(a.launch, r.launch),
 			a.submitter_session, a.request_digest, a.status, a.code, a.reason, a.receipt_id::text, a.original_reply
 		from workflow_run_report_answers a left join workflow_run_reports r on r.id = a.receipt_id
-		where a.key_owner = $1 and a.request_key = $2
+		where a.key_owner = $1 and a.request_key = $2 and (a.receipt_id is null or r.id is not null)
 	`, owner, key).Scan(&answer.Issue, &answer.Run, &answer.Launch, &answer.Session, &answer.Digest, &status, &code, &reason, &receipt, &answer.Reply)
 	if err != nil {
 		return ReportAnswer{}, err

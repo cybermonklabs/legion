@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -279,9 +280,9 @@ type reportAnswers struct {
 	owner, digest string
 }
 
-func (rig reportAnswers) claim(t *testing.T, key string) workflowstore.ReportKey {
+func (rig reportAnswers) claim(t *testing.T, key string) core.RequestKeyClaim {
 	t.Helper()
-	claimed := workflowstore.ReportKey{Owner: rig.owner, Key: key}
+	claimed := core.RequestKeyClaim{Login: rig.owner, Key: key}
 	if err := rig.Database.Pool.QueryRow(t.Context(), `insert into request_keys (login, idempotency_key, request_digest, method, path)
 		values ($1, $2, $3, 'PUT', $4) returning attempt, created_at`, rig.owner, key, rig.digest, "/api/v2/issues/"+rig.Issue.Key+"/runs/"+rig.Attempt+"/reports").
 		Scan(&claimed.Attempt, &claimed.CreatedAt); err != nil {
@@ -290,14 +291,14 @@ func (rig reportAnswers) claim(t *testing.T, key string) workflowstore.ReportKey
 	return claimed
 }
 
-func (rig reportAnswers) olderKeepsARefusal(t *testing.T, key workflowstore.ReportKey, refusal workflowstore.ReportRefusal) error {
+func (rig reportAnswers) olderKeepsARefusal(t *testing.T, key core.RequestKeyClaim, refusal workflowstore.ReportRefusal) error {
 	t.Helper()
 	ctx := t.Context()
 	return inTx(t, rig.Database, func(tx pgx.Tx) error {
-		if held, err := tx.Exec(ctx, olderLockOfAClaim, key.Owner, key.Key, key.Attempt, key.CreatedAt); err != nil || held.RowsAffected() != 1 {
+		if held, err := tx.Exec(ctx, olderLockOfAClaim, key.Login, key.Key, key.Attempt, key.CreatedAt); err != nil || held.RowsAffected() != 1 {
 			t.Fatalf("the older build locks its claim: %v (%d rows)", err, held.RowsAffected())
 		}
-		kept, err := tx.Exec(ctx, olderKeepOfARefusal, key.Owner, key.Key, key.Attempt, rig.Issue.Key, rig.Attempt, 1, rig.Bound.Token, refusal.Status, refusal.Code, refusal.Reason, key.CreatedAt)
+		kept, err := tx.Exec(ctx, olderKeepOfARefusal, key.Login, key.Key, key.Attempt, rig.Issue.Key, rig.Attempt, 1, rig.Bound.Token, refusal.Status, refusal.Code, refusal.Reason, key.CreatedAt)
 		if err == nil && kept.RowsAffected() != 1 {
 			t.Fatalf("the older build kept %d refusals, want 1", kept.RowsAffected())
 		}
@@ -305,11 +306,11 @@ func (rig reportAnswers) olderKeepsARefusal(t *testing.T, key workflowstore.Repo
 	})
 }
 
-func (rig reportAnswers) olderKeepsAReceipt(t *testing.T, key workflowstore.ReportKey, receipt string, reply []byte) error {
+func (rig reportAnswers) olderKeepsAReceipt(t *testing.T, key core.RequestKeyClaim, receipt string, reply []byte) error {
 	t.Helper()
 	ctx := t.Context()
 	return inTx(t, rig.Database, func(tx pgx.Tx) error {
-		kept, err := tx.Exec(ctx, olderKeepOfAReceipt, key.Owner, key.Key, key.Attempt, rig.Bound.Token, receipt, reply, key.CreatedAt)
+		kept, err := tx.Exec(ctx, olderKeepOfAReceipt, key.Login, key.Key, key.Attempt, rig.Bound.Token, receipt, reply, key.CreatedAt)
 		if err == nil && kept.RowsAffected() != 1 {
 			t.Fatalf("the older build kept %d receipts, want 1", kept.RowsAffected())
 		}
@@ -376,26 +377,24 @@ func shareTheAnswersToReports(t *testing.T, olderFirst bool) {
 			wantReply = receiptReply
 		}
 		refusal := workflowstore.ReportRefusal{Status: http.StatusConflict, Code: cmp.Or(want.Code, "RUN_REPORT_CONFLICT"), Reason: cmp.Or(want.Error, "A conflict.")}
-		olderKeeps := func(key workflowstore.ReportKey, kind string) error {
+		olderKeeps := func(key core.RequestKeyClaim, kind string) error {
 			if kind == "receipt" {
 				return rig.olderKeepsAReceipt(t, key, receipt, receiptReply)
 			}
 			return rig.olderKeepsARefusal(t, key, refusal)
 		}
-		thisKeeps := func(key workflowstore.ReportKey, kind string) error {
+		thisKeeps := func(key core.RequestKeyClaim, kind string) error {
 			return inTx(t, rig.Database, func(tx pgx.Tx) error {
-				var kept bool
-				var err error
+				digest, err := core.HoldRequestKey(ctx, tx, key)
+				if err != nil {
+					t.Fatalf("this build holds a claim that stands: %v", err)
+				}
+				held := workflowstore.ReportKey{Owner: key.Login, Key: key.Key, Digest: digest}
 				if kind == "receipt" {
-					kept, err = workflowstore.KeepReportReceipt(ctx, tx, key, rig.Bound.Token, receipt, receiptReply)
-				} else {
-					kept, err = workflowstore.KeepReportRefusal(ctx, tx, key,
-						workflowstore.ReportedStart{Issue: rig.Issue.Key, Run: rig.Attempt, Launch: 1, Session: rig.Bound.Token}, refusal)
+					return workflowstore.KeepReportReceipt(ctx, tx, held, rig.Bound.Token, receipt, receiptReply)
 				}
-				if err == nil && !kept {
-					t.Fatalf("this build kept no %s for a claim that stands", kind)
-				}
-				return err
+				return workflowstore.KeepReportRefusal(ctx, tx, held,
+					workflowstore.ReportedStart{Issue: rig.Issue.Key, Run: rig.Attempt, Launch: 1, Session: rig.Bound.Token}, refusal)
 			})
 		}
 		keeps, keepsAfter := thisKeeps, olderKeeps

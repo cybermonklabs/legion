@@ -741,6 +741,8 @@ func TestIssueListStepsAreTheIssuePagesForEachReader(t *testing.T) {
 		return one.seed(t, rig, work)
 	}
 	planning := attempt(listedAttempt{task: "@plan", role: "planner", plan: new(""), sessions: []string{"planning-worker"}})
+	attempt(listedAttempt{task: "default/again", role: "implementer"})
+	attempt(listedAttempt{task: "default/again", role: "implementer", sessions: []string{""}})
 	again := attempt(listedAttempt{task: "default/again", role: "implementer", sessions: []string{"worker-of-the-first-start", ""}})
 	attempt(listedAttempt{task: "default/silent", role: "implementer", sessions: []string{""}})
 	openRecord := node("step", "tester", "open", "record-without-an-end", nil)
@@ -804,16 +806,26 @@ func TestIssueListStepsAreTheIssuePagesForEachReader(t *testing.T) {
 				t.Fatal(err)
 			}
 			var page []string
-			runs := map[string]string{}
+			runs, numbers := map[string]string{}, map[string]int{}
 			for _, task := range issuePage.Tasks {
 				for _, raw := range task.Steps {
 					fields, record := normalized(t, raw)
 					page = append(page, fields)
-					runs[record.ID] = seen(record.Session, record.EndedAt)
+					runs[record.ID], numbers[record.ID] = seen(record.Session, record.EndedAt), record.Attempt
 				}
 			}
 			if !maps.Equal(runs, reader.want) || len(page) != len(runs) {
 				t.Errorf("the issue page gives %s %d runs, with the sessions and ends\n%v\nwant\n%v", reader.login, len(page), runs, reader.want)
+			}
+			every := apitest.DecodeBody[issues.IssueRuns](t, apitest.WantStatus(t, "read the issue's runs as "+reader.login,
+				apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/issues/"+rig.Issue.Key+"/runs", nil, reader.login), http.StatusOK))
+			for _, run := range every.Runs {
+				if number, shown := numbers[run.ID]; shown && number != run.Attempt {
+					t.Errorf("the issue page gives the run of %q the number %d, and the read of the issue's runs %d", run.Session, number, run.Attempt)
+				}
+			}
+			if numbers[again] != 3 {
+				t.Errorf("the issue page gives the run after two that never began the number %d, want 3", numbers[again])
 			}
 			for _, path := range lists {
 				target := path + "?" + url.Values{"include": {"steps"}, "key": {rig.Issue.Key}}.Encode()

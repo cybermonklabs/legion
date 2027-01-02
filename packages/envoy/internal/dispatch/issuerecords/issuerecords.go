@@ -167,7 +167,7 @@ func Write(ctx context.Context, database *store.Store, opts Options, out io.Writ
 			if line.Payload, err = visible.redact(line.Project, line.Type, line.Payload); err != nil {
 				return counts, fmt.Errorf("leave the hidden projects out of event %d: %w", line.ID, err)
 			}
-			if line.Actor, err = visible.redactAgents(line.Actor); err != nil {
+			if line.Actor, _, err = visible.redactAgents(line.Actor); err != nil {
 				return counts, fmt.Errorf("leave the hidden projects out of event %d's actor: %w", line.ID, err)
 			}
 		}
@@ -200,11 +200,11 @@ func Write(ctx context.Context, database *store.Store, opts Options, out io.Writ
 		}
 		line.CreatedAt = line.CreatedAt.UTC()
 		if !visible.every() {
-			author, err := visible.redactAgents(line.Author)
+			author, hidden, err := visible.redactAgents(line.Author)
 			if err != nil {
 				return counts, fmt.Errorf("leave the hidden projects out of hand-off %s: %w", line.ID, err)
 			}
-			if !bytes.Equal(author, line.Author) {
+			if hidden {
 				line.Author, line.StepSession = author, nil
 			}
 			if line.StepSession != nil {
@@ -375,7 +375,8 @@ func (v visibleProjects) redact(project, eventType string, payload json.RawMessa
 	if redacted == nil {
 		redacted = payload
 	}
-	return v.redactAgents(redacted)
+	redacted, _, err = v.redactAgents(redacted)
+	return redacted, err
 }
 
 const (
@@ -456,13 +457,13 @@ func (v visibleProjects) hides(agent contracts.DispatchWorkflowActor) bool {
 	return agent.HiddenFrom("", v.sees) || v.hiddenSessions[agent.ID]
 }
 
-func (v visibleProjects) redactAgents(encoded json.RawMessage) (json.RawMessage, error) {
+func (v visibleProjects) redactAgents(encoded json.RawMessage) (shown json.RawMessage, hidden bool, err error) {
 	agents, err := contracts.FindDispatchAgents(encoded)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	shown, _ := agents.Hide(v.hides)
-	return shown, nil
+	shown, hidden = agents.Hide(v.hides)
+	return shown, hidden, nil
 }
 
 func (v visibleProjects) session(id string) string {

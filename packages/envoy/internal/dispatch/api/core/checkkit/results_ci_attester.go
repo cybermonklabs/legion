@@ -188,7 +188,7 @@ func ciAttesterTypes(role string, types []string) (tests, reviews bool) {
 	for _, roleType := range types {
 		switch {
 		case roleType == "testing":
-		case report.IsReviewTaskRole("", roleType):
+		case report.IsReviewType(roleType):
 			reviews = true
 		default:
 			return false, false

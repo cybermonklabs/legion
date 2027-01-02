@@ -87,8 +87,9 @@ func TestAMergeAndASettledCheckStoreNoCIRuns(t *testing.T) {
 		t.Fatalf("connect the intake: %v", err)
 	}
 	t.Cleanup(client.Close)
-	startIntake(t, newIntake(tuningFor(t), client, r.pool, deliveryTestLeases(t, r.pool), fake.newTestClient(),
-		events.NewBroker(), loadedSettingsCache(t, r.ctx, r.pool), NewAttributor()))
+	r.keyed = newIntake(tuningFor(t), client, r.pool, deliveryTestLeases(t, r.pool), fake.newTestClient(),
+		events.NewBroker(), loadedSettingsCache(t, r.ctx, r.pool), NewAttributor())
+	startIntake(t, r.keyed)
 	awaitBoundDurable(t, client)
 	r.awaitAttaches(1)
 

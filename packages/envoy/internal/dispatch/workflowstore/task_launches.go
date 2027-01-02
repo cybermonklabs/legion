@@ -246,7 +246,7 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 	return confirmation, begins, err
 }
 
-// RecordTaskRoleType stores the type of the role that a start runs, and answers whether it was unknown.
+// RecordTaskRoleType stores the type of the role that a start runs, and answers whether it stored one.
 func (w *TaskWorkflow) RecordTaskRoleType(ctx context.Context, tx pgx.Tx, attempt *TaskAttempt, launch int64, roleType string) (bool, error) {
 	recorded := w.byAttempt[attempt.ID].launchRoleTypes[launch]
 	if roleType == "" || recorded == roleType {

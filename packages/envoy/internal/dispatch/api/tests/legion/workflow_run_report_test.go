@@ -495,7 +495,7 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 			select key_owner, request_key, request_digest, $2, $3
 			from workflow_run_report_answers where request_key = $1 and receipt_id is null
 		`, refusedKey, claimed.method, claimed.path)
-		if !issues.IsReportAnswerKeyForTest(err) {
+		if !issues.IsReportAnswerKey(err) {
 			t.Fatalf("the report-only trigger did not refuse a new ordinary claim for the kept key on %s %s: %v", claimed.method, claimed.path, err)
 		}
 		_, err = rig.Database.Pool.Exec(t.Context(), `
@@ -503,7 +503,7 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 			select key_owner, request_key, request_digest, $2, $3
 			from workflow_run_report_answers where request_key = $1 and receipt_id is not null
 		`, ordinaryKey, claimed.method, claimed.path)
-		if !issues.IsReportAnswerKeyForTest(err) {
+		if !issues.IsReportAnswerKey(err) {
 			t.Fatalf("the report-only trigger allowed a new ordinary claim for the accepted key on %s %s: %v", claimed.method, claimed.path, err)
 		}
 	}

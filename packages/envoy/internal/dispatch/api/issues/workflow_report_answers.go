@@ -40,8 +40,9 @@ func IsReportAnswerKey(err error) bool {
 	}, refused.ConstraintName)
 }
 
-func reportKeyOf(claim core.RequestKeyClaim) workflowstore.ReportKey {
-	return workflowstore.ReportKey{Owner: claim.Login, Key: claim.Key, Attempt: claim.Attempt, CreatedAt: claim.CreatedAt}
+func (write *runReportWrite) holdReportKey(claim core.RequestKeyClaim) (workflowstore.ReportKey, error) {
+	digest, err := core.HoldRequestKey(write.request.Context(), write.tx, claim)
+	return workflowstore.ReportKey{Owner: claim.Login, Key: claim.Key, Digest: digest}, err
 }
 
 func (write *runReportWrite) keepRefusal(launch int64, decision error) (any, error) {
@@ -56,14 +57,14 @@ func (write *runReportWrite) keepRefusal(launch int64, decision error) (any, err
 		refusal.Code != apicode.DecisionBlockInBody && refusal.Code != apicode.CapExceeded {
 		return nil, decision
 	}
-	kept, err := workflowstore.KeepReportRefusal(ctx, write.tx, reportKeyOf(claim),
-		workflowstore.ReportedStart{Issue: write.Issue, Run: write.Run, Launch: launch, Session: write.writer.Caller.ID},
-		workflowstore.ReportRefusal{Status: status, Code: code, Reason: refusal.Message})
+	key, err := write.holdReportKey(claim)
 	if err != nil {
 		return nil, err
 	}
-	if !kept {
-		return nil, core.ErrRequestKeyTakenOver
+	if err := workflowstore.KeepReportRefusal(ctx, write.tx, key,
+		workflowstore.ReportedStart{Issue: write.Issue, Run: write.Run, Launch: launch, Session: write.writer.Caller.ID},
+		workflowstore.ReportRefusal{Status: status, Code: code, Reason: refusal.Message}); err != nil {
+		return nil, err
 	}
 	return runReportRefusal{code: refusal.Code, message: refusal.Message}, nil
 }
@@ -78,14 +79,11 @@ func (write *runReportWrite) keepAcceptance(receipt report.Receipt) error {
 	if err != nil {
 		return fmt.Errorf("encode the accepted report answer: %w", err)
 	}
-	kept, err := workflowstore.KeepReportReceipt(ctx, write.tx, reportKeyOf(claim), write.writer.Caller.ID, receipt.ID, answer)
+	key, err := write.holdReportKey(claim)
 	if err != nil {
 		return err
 	}
-	if !kept {
-		return core.ErrRequestKeyTakenOver
-	}
-	return nil
+	return workflowstore.KeepReportReceipt(ctx, write.tx, key, write.writer.Caller.ID, receipt.ID, answer)
 }
 
 func (s *Server) replayRunReportDecision(w http.ResponseWriter, r *http.Request, owner, key, digest string) bool {

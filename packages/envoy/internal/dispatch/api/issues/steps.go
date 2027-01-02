@@ -616,13 +616,7 @@ type issueStepsFacts struct {
 
 func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDoneAt bool) (issueStepsFacts, error) {
 	var facts issueStepsFacts
-	var nodes, attempts []workflowstore.StepRead
-	var observeNode, observeAttempt func(workflowstore.StepRead)
-	if includeDoneAt {
-		observeNode = func(run workflowstore.StepRead) { nodes = append(nodes, run) }
-		observeAttempt = func(run workflowstore.StepRead) { attempts = append(attempts, run) }
-	}
-	steps, err := workflowstore.IssueStepsByWriter(ctx, q, key, core.RunSeen(ctx), observeNode)
+	steps, err := workflowstore.IssueStepsByWriter(ctx, q, key, core.RunSeen(ctx))
 	if err != nil {
 		return issueStepsFacts{}, err
 	}
@@ -643,21 +637,24 @@ func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDon
 	if err := RedactVisiblePlanVersions(ctx, q, toRedact); err != nil {
 		return issueStepsFacts{}, err
 	}
-	native, nativePasses, err := workflowstore.IssueNativeSteps(ctx, q, key, versions, core.ReferenceSeen(ctx), observeAttempt)
+	native, err := workflowstore.IssueNativeSteps(ctx, q, key, versions, core.ReferenceSeen(ctx))
 	if err != nil {
 		return issueStepsFacts{}, err
 	}
 	steps, native = workflowstore.OverNodes(steps, native)
 	read := IssueStepTasks(key, versions, steps)
 	if includeDoneAt {
-		nativeTasks := make(map[string]bool)
-		for _, run := range attempts {
-			nativeTasks[run.Task] = true
+		every, err := workflowstore.IssuesRuns(ctx, q, []string{key}, nil)
+		if err != nil {
+			return issueStepsFacts{}, err
+		}
+		nativePasses, nativeTasks, err := workflowstore.StandingPasses(ctx, q, key)
+		if err != nil {
+			return issueStepsFacts{}, err
 		}
 		facts.allRuns = make(map[string][]model.StepRecord)
 		ended := make(map[string]*time.Time)
-		runs, unrecorded := workflowstore.OverNodes(nodes, attempts)
-		for _, run := range append(runs, unrecorded...) {
+		for _, run := range every[key] {
 			facts.allRuns[run.Task] = append(facts.allRuns[run.Task], run.Record())
 			ended[run.ID] = run.EndedAt
 		}

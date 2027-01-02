@@ -1160,11 +1160,6 @@ func (w *issueWrite) writeRows(ctx context.Context) (*IssueWriteResult, error) {
 			if w.rows.endedRuns, err = workflowstore.RestartTasksForRepository(ctx, tx, key, *corrected); err != nil {
 				return nil, err
 			}
-			if len(w.rows.endedRuns) > 0 {
-				if err := checkkit.OweCIAttesters(ctx, tx, key); err != nil {
-					return nil, err
-				}
-			}
 		}
 	}
 	if w.changing.changed {
@@ -1464,13 +1459,11 @@ func (w *issueWrite) queueChange(ctx context.Context) (*IssueWriteResult, error)
 		return nil, err
 	}
 	w.changing.appended = append(w.changing.appended, event)
-	for _, task := range w.rows.endedRuns {
-		ended, err := w.server.QueueEvent(ledger, RunChanged(key, task))
-		if err != nil {
-			return nil, err
-		}
-		w.changing.appended = append(w.changing.appended, ended)
+	ended, err := TellRunsChanged(ctx, w.opened.Tx, key, w.rows.endedRuns, func(event model.Event) (*model.Event, error) { return w.server.QueueEvent(ledger, event) })
+	if err != nil {
+		return nil, err
 	}
+	w.changing.appended = append(w.changing.appended, ended...)
 	if kind == model.IssueClosed && w.change.payload.Reason != nil {
 		supplement := w.change.payload
 		supplement.Changed = []string{}

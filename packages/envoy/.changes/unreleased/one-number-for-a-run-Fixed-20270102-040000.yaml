@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Dispatch gives a run the same `attempt` number on an issue's page, in the lists and in
+  `GET /api/v2/issues/{key}/runs`, also when an earlier try of the task ended before an agent took it up.
+  A run names the plan document that it began with, where a later plan of the issue has another document.
+  The end of a merger that releases work it held now reaches an open page at once.
+time: 2027-01-02T04:00:00Z
+custom:
+  Issue: one-number-for-a-run

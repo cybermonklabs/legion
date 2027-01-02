@@ -28,20 +28,13 @@ func IssueSteps(ctx context.Context, q store.Queryer, issue string) ([]StepRead,
 	return withAttempts(read[issue]), nil
 }
 
-// IssueStepsByWriter numbers visible positional records. If held, observe receives
-// every record with its full attempt number.
-func IssueStepsByWriter(ctx context.Context, q store.Queryer, issue string, visible func(model.Actor) bool, observe func(StepRead)) ([]StepRead, error) {
+// IssueStepsByWriter answers and numbers the positional records whose writer is visible.
+func IssueStepsByWriter(ctx context.Context, q store.Queryer, issue string, visible func(model.Actor) bool) ([]StepRead, error) {
 	read, err := readSteps(ctx, q, []string{issue})
 	if err != nil {
 		return nil, err
 	}
-	steps := read[issue]
-	if observe != nil {
-		for _, step := range withAttempts(steps) {
-			observe(step)
-		}
-	}
-	return withAttempts(slices.DeleteFunc(steps, func(step Step) bool {
+	return withAttempts(slices.DeleteFunc(read[issue], func(step Step) bool {
 		return !visible(step.MadeBy)
 	})), nil
 }

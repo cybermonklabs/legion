@@ -33,7 +33,7 @@ import (
 
 var stepMissingRefusal = apicode.Refusal{Condition: apicode.StepMissing, Code: apicode.StepNotFound}
 
-const stepRecordText = "attempt its place from 1 among the issue's runs of the same task, step and kind that the caller sees, " + stepMembersText
+const stepRecordText = "attempt its place from 1 as GET /api/v2/issues/{key}/runs counts it among the runs that the caller sees, " + stepMembersText
 
 const stepMembersText = "rating and " +
 	"rating_reason a retro's alone, experiment and variant the experiment a draw put the issue in and the " +
@@ -48,7 +48,8 @@ const hiddenRunText = "A run that an agent of a private project recorded is left
 const DependencyConflictText = "A write that meets other writes of the same parents or dependencies at each of its attempts " +
 	"is 503 WRITE_CONFLICT with Retry-After: it changed nothing, so send the same request again. "
 
-const stepEventText = "A closed issue takes a write too, and a write that sets a field appends one step.recorded, " +
+const stepEventText = "A write that would make the record of a run that an attempt of a task holds is taken only from the daemon " +
+	"of the project that runs the attempt, and is 403 STEP_WRITER from any other caller. A closed issue takes a write too, and a write that sets a field appends one step.recorded, " +
 	"carrying the record as this route answers it, but for attempt, which each read of the event counts for its own " +
 	"reader, and changed, the fields that write set; a write that sets no field appends none. The event is published on notifications.dispatch.record.<PROJECT>.<KEY>.step.recorded, " +
 	"with issue_key and project in the event: no issue owns it, so no issue event list holds it and the write never " +

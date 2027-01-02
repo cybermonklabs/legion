@@ -1,6 +1,7 @@
 package workflowstore
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -9,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -27,32 +27,38 @@ import (
 // decision, or of the moment at which a task let an attempt go or left the plan. undated names, by the id
 // of a run, the members of its record whose value at the cut no record gives.
 func IssueNativeRuns(ctx context.Context, q store.Queryer, issue, project string, cut *time.Time, plans []MadePlan, visible func(string) bool) (runs []StepRead, undated map[string][]string, err error) {
-	facts, err := readNativeRunFacts(ctx, q, issue, project, cut)
+	facts, err := readNativeRunFacts(ctx, q, issue, cut)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the native runs of %s: %w", issue, err)
 	}
-	stored := slices.DeleteFunc(facts.runs, func(run storedTaskRun) bool { return !run.seen(visible) })
+	attempts := make(map[string]*TaskAttempt, len(facts.runs))
+	for i := range facts.runs {
+		run := &facts.runs[i]
+		run.project = project
+		attempts[run.attempt.ID] = &run.attempt
+	}
+	stored := slices.DeleteFunc(slices.Clone(facts.runs), func(run storedTaskRun) bool { return !run.seen(visible) })
 	for _, run := range stored {
 		if attempt := run.attempt; attempt.Task == "" || attempt.Definition.Role == "" {
 			return nil, nil, fmt.Errorf("the native run %s of %s names the task %q and the role %q, and a run needs both", attempt.ID, issue, attempt.Task, attempt.Definition.Role)
 		}
 	}
-	runs = numberedRuns(stored, plans, func(run *storedTaskRun) (StepRead, bool) {
-		return run.taken(facts.attemptOfSlot[run.attempt.TaskKey] != run.attempt.ID), true
-	})
+	placeInPlans(stored, plans)
+	runs = numberedRuns(stored)
 	if cut == nil {
 		return runs, nil, nil
 	}
 	undated = make(map[string][]string, len(runs))
 	for index := range runs {
-		run, attempt := &runs[index], &stored[index].attempt
+		run := &runs[index]
 		if run.EndedAt != nil && run.EndedAt.After(*cut) {
 			run.EndedAt = nil
 		}
+		attempt := attempts[run.ID]
 		unreported := attempt.Report == nil
 		undated[run.ID] = nativeRunUnknowns{
 			launch: unreported && len(attempt.Launches) > 0, latestLaunch: unreported && len(attempt.Launches) > 1,
-			report: facts.undatedReports[attempt.ID], model: run.Model != "",
+			report: facts.undatedReports[run.ID], model: run.Model != "",
 			result: !unreported || run.Result == ResultStopped || len(attempt.Launches) == 0,
 		}.members()
 	}
@@ -60,81 +66,54 @@ func IssueNativeRuns(ctx context.Context, q store.Queryer, issue, project string
 }
 
 type nativeRunFacts struct {
-	issue                     string
 	runs                      []storedTaskRun
-	places                    map[string]int
-	attemptOfSlot             map[string]string
 	undatedReports, continued map[string]bool
 }
 
-func (facts *nativeRunFacts) run(id string) *storedTaskRun {
-	if place, held := facts.places[id]; held {
-		return &facts.runs[place]
+func readNativeRunFacts(ctx context.Context, q store.Queryer, issue string, cut *time.Time) (nativeRunFacts, error) {
+	facts := nativeRunFacts{undatedReports: map[string]bool{}, continued: map[string]bool{}}
+	var err error
+	if facts.runs, err = readTaskRuns(ctx, q, `select issue_key as issue, id from public.workflow_task_attempts where issue_key = $1`, issue); err != nil || len(facts.runs) == 0 {
+		return facts, err
 	}
-	return nil
-}
-
-func readNativeRunFacts(ctx context.Context, q store.Queryer, issue, project string, cut *time.Time) (nativeRunFacts, error) {
-	facts := nativeRunFacts{issue: issue, places: map[string]int{}, attemptOfSlot: map[string]string{}, undatedReports: map[string]bool{}, continued: map[string]bool{}}
-	roleTypes := map[string]map[int64]string{}
-	imported := map[string]time.Time{}
-	if cut != nil {
-		if err := facts.readImports(ctx, q, imported); err != nil {
-			return facts, err
-		}
-	}
+	holders := map[string]string{}
 	if err := readTaskRows(ctx, q, issue, `
 		select task_key, attempt::text from public.workflow_task_slots
 		where issue_key = $1 and attempt is not null and not cancelled`, func(row pgx.Rows) error {
 		var key, attempt string
 		err := row.Scan(&key, &attempt)
-		facts.attemptOfSlot[key] = attempt
+		holders[key] = attempt
 		return err
 	}); err != nil {
 		return facts, err
 	}
-	if err := readTaskRows(ctx, q, issue, `
-		select a.id::text, a.task_id, a.task_key, a.team_project, a.plan_id, a.plan_version, a.task, a.started_at, coalesce(a.fix_check, '')
-		from public.workflow_task_attempts a where a.issue_key = $1 order by a.started_at, a.id`, func(row pgx.Rows) error {
-		var attempt TaskAttempt
-		var stored storedTaskDefinition
-		if err := row.Scan(&attempt.ID, &attempt.Task, &attempt.TaskKey, &attempt.TeamProject, &attempt.PlanID, &attempt.PlanVersion,
-			&stored, &attempt.StartedAt, &attempt.FixCheck); err != nil {
-			return err
-		}
-		if cut != nil && (attempt.StartedAt.After(*cut) || imported[attempt.ID].After(*cut)) {
-			return nil
-		}
-		attempt.Definition, roleTypes[attempt.ID] = report.AttemptPlanTask(stored.PlanTask), stored.LaunchRoleTypes
-		facts.places[attempt.ID] = len(facts.runs)
-		facts.runs = append(facts.runs, storedTaskRun{issue: issue, project: project, attempt: attempt})
-		return nil
-	}); err != nil || len(facts.runs) == 0 {
+	for i := range facts.runs {
+		run := &facts.runs[i]
+		run.letGo = holders[run.attempt.TaskKey] != run.attempt.ID
+	}
+	if cut == nil {
+		return facts, nil
+	}
+	imported, err := facts.readImports(ctx, q, issue)
+	if err != nil {
 		return facts, err
 	}
-	if err := readTaskRows(ctx, q, issue, `
-		select run_id::text, launch, session, retired, agent_key, placement, execution_model, ended_at
-		from public.workflow_run_launches where issue_key = $1 order by run_id, launch`, func(row pgx.Rows) error {
-		var run string
-		var launch AttemptLaunch
-		if err := row.Scan(&run, &launch.Number, &launch.Session, &launch.Retired, &launch.Agent, &launch.Placement,
-			&launch.ExecutionModel, &launch.EndedAt); err != nil {
-			return err
+	facts.runs = slices.DeleteFunc(facts.runs, func(run storedTaskRun) bool {
+		return run.attempt.StartedAt.After(*cut) || imported[run.attempt.ID].After(*cut)
+	})
+	for i := range facts.runs {
+		run := &facts.runs[i]
+		if run.attempt.Report != nil && cmp.Or(run.accepted, run.received).After(*cut) {
+			facts.undatedReports[run.attempt.ID] = run.accepted == nil
+			run.attempt.Report, run.decision, run.accepted = nil, "", nil
 		}
-		if held := facts.run(run); held != nil {
-			launch.RoleType = roleTypes[run][launch.Number]
-			held.attempt.Launches = append(held.attempt.Launches, launch)
-		}
-		return nil
-	}); err != nil {
-		return facts, err
 	}
-	err := facts.readReports(ctx, q, cut)
-	return facts, err
+	return facts, nil
 }
 
-func (facts *nativeRunFacts) readImports(ctx context.Context, q store.Queryer, imported map[string]time.Time) error {
-	if err := readTaskRows(ctx, q, facts.issue, `
+func (facts *nativeRunFacts) readImports(ctx context.Context, q store.Queryer, issue string) (map[string]time.Time, error) {
+	imported := map[string]time.Time{}
+	if err := readTaskRows(ctx, q, issue, `
 		select i.imported_at, coalesce(imported.attempt->>'id', '') from public.workflow_task_imports i
 		cross join lateral jsonb_array_elements(nullif(i.contents->'attempts', 'null'::jsonb)) imported(attempt)
 		where i.issue_key = $1`, func(row pgx.Rows) error {
@@ -144,59 +123,14 @@ func (facts *nativeRunFacts) readImports(ctx context.Context, q store.Queryer, i
 		imported[attempt] = at
 		return err
 	}); err != nil {
-		return err
+		return nil, err
 	}
-	return readTaskRows(ctx, q, facts.issue, `select run_id::text from public.workflow_task_import_continuations where issue_key = $1`, func(row pgx.Rows) error {
+	return imported, readTaskRows(ctx, q, issue, `select run_id::text from public.workflow_task_import_continuations where issue_key = $1`, func(row pgx.Rows) error {
 		var run string
 		err := row.Scan(&run)
 		facts.continued[run] = true
 		return err
 	})
-}
-
-func (facts *nativeRunFacts) readReports(ctx context.Context, q store.Queryer, cut *time.Time) error {
-	type standing struct {
-		report.Receipt
-		decision report.TaskDecision
-		received time.Time
-	}
-	var reports []standing
-	receipts := map[string]runReceipt{}
-	if err := readTaskRows(ctx, q, facts.issue, `
-		select id::text, run_id::text, launch, summary, coalesce(handoff_id::text, ''), commit_id, result_pull_request, rating, rating_reason, coalesce(task_decision, ''), received_at
-		from public.workflow_run_reports where issue_key = $1 and state in ('accepted', 'applied')`, func(row pgx.Rows) error {
-		var held standing
-		var launch int64
-		if err := row.Scan(&held.ID, &held.Run, &launch, &held.Summary, &held.HandoffID, &held.Commit, &held.PullRequest, &held.Rating, &held.RatingReason,
-			&held.decision, &held.received); err != nil {
-			return err
-		}
-		if facts.run(held.Run) == nil {
-			return nil
-		}
-		held.Launch = uint64(launch)
-		reports, receipts[held.ID] = append(reports, held), runReceipt{facts.issue, held.Run}
-		return nil
-	}); err != nil {
-		return err
-	}
-	accepted, err := readRunReportTimes(ctx, q, receipts)
-	if err != nil {
-		return err
-	}
-	for _, held := range reports {
-		at, dated := accepted[held.ID]
-		if cut != nil && (dated && at.After(*cut) || !dated && held.received.After(*cut)) {
-			facts.undatedReports[held.Run] = !dated
-			continue
-		}
-		run := facts.run(held.Run)
-		run.attempt.Report, run.decision = &held.Receipt, held.decision
-		if dated {
-			run.accepted = &at
-		}
-	}
-	return nil
 }
 
 type nativeRunUnknowns struct {
