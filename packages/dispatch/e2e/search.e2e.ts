@@ -762,7 +762,7 @@ test("the palette's keyboard hints show for a pointer and not for a touch reader
     const hints = page.getByTestId("search-keyboard-hints");
     if (testInfo.project.name === "chromium") {
       await expect(hints).toBeVisible();
-      await expect(hints).toContainText("↵Open");
+      await expect(hints).toContainText("to open");
     } else {
       await expect(hints).toBeHidden();
     }

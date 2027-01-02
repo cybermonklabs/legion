@@ -11,7 +11,7 @@ import {
   offContract,
   underRoot,
 } from "./contract";
-import { type Answer, type Ask, type Endpoint, respond } from "./endpoint";
+import { type Ask, type Endpoint, respond } from "./endpoint";
 import { hiddenEndpoints } from "./hidden";
 import { FAKE_TOKEN_HEADER } from "./launch";
 import { answerTo, type LiveClientFrame } from "./live";
@@ -55,7 +55,7 @@ interface Sending {
 const PROBLEM_ROOTS = ["/api/v2", "/api/internal"];
 const PROBLEM_TYPE_BASE = "https://cybermonklabs.github.io/legion/dispatch/reference/problems/";
 
-export function refusalFor(path: string, code: string, error: string, status: number): Answer {
+function refusalFor(path: string, code: string, error: string, status: number): Sending {
   if (!PROBLEM_ROOTS.some((root) => underRoot(path, root))) {
     return { body: { code, error }, status };
   }

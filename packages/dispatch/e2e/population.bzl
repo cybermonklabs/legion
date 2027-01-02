@@ -4,20 +4,16 @@
 a target's entry is the target: its spec files are the ones its own data and args name, and the
 ones of the import closure it takes as its overlay. It writes `<name>.json`:
 
-    {"targets":   [{"label", "tags", "stack", "projects", "models", "specs"}],
+    {"targets":   [{"label", "tags", "stack", "projects", "specs"}],
      "discovery": [label],
      "specs":     [{"spec", "targets", "reason"}]}
 
 `tags` are the identity tags (`e2e-lane:`, `e2e-shard:`, `e2e-project:`); `stack` is `real` or
-`stub`; `projects` are the Playwright projects the target's command selects; `models` is `fake`
-when the target's runner starts the command bar's stand-in models (`_STAND_IN_RUNNERS`), else null;
-`specs` and `spec` are paths under this package. `discovery` names the targets that list spec files
-and run none: such a target is in no other list, so it counts for no project and covers no spec
-file, whatever its data holds. A spec file that no target runs carries the reason, and no target.
-`spec_targets_test` fails on a spec with neither, so a spec dropped from every target is named. It
-also fails on a spec that calls `needsStandIns()` and runs in no target whose `models` is `fake`: the
-full lane runs such a spec without the stand-in models, so its rows skip there and a spec dropped
-from the command bar's targets would still have a target.
+`stub`; `projects` are the Playwright projects the target's command selects; `specs` and `spec`
+are paths under this package. `discovery` names the targets that list spec files and run none: such
+a target is in no other list, so it counts for no project and covers no spec file, whatever its
+data holds. A spec file that no target runs carries the reason, and no target.
+`spec_targets_test` fails on a spec with neither, so a spec dropped from every target is named.
 """
 
 _BROWSER_DATA = [
@@ -69,11 +65,6 @@ _RUNNER_PROJECTS = {
         "visual-phone",
     ],
 }
-
-_STAND_IN_RUNNERS = [
-    "e2e/going-bar-ci.sh",
-    "e2e/going-card-ci.sh",
-]
 
 _SEQUENCES = [
     "list",
@@ -166,7 +157,6 @@ def _entry(name, attributes, closures):
     ]
     return {
         "label": "//%s:%s" % (native.package_name(), name),
-        "models": "fake" if [word for word in words if word in _STAND_IN_RUNNERS] else None,
         "projects": _projects_of(name, tags, words),
         "specs": sorted(specs.keys()),
         "stack": "real" if [entry for entry in names if entry in _REAL_STACK_DATA] else "stub",

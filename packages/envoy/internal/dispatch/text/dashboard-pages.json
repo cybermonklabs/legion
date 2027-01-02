@@ -9,8 +9,6 @@
     "/agents/{session}/artifacts/{slug}",
     "/agents/{session}/live",
     "/answers",
-    "/command-bar",
-    "/command-bar/{id}",
     "/credentials",
     "/credentials/machine",
     "/delivery",

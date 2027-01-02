@@ -1,11 +1,11 @@
 import type { Actor, IssueSummary, UpdateIssueInput } from "@legion/contracts";
 import { rankItem, rankings } from "@tanstack/match-sorter-utils";
 import type { ColumnFiltersState, SortingState } from "@tanstack/react-table";
-import { issuePriority } from "../../components/list/issue-priority";
 import type { LayoutColumns } from "../../components/table-layout";
 import { inWindow, readWindow } from "../../lib/closed-window";
 import { copyAddress, type TableAddressView } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
+import { issuePriority } from "../issue/issue-priority";
 import type { IssueListQuery } from "../refs/routes";
 import { type IssueStatus, issueStatuses, openIssueStatuses, statusText } from "./board-model";
 

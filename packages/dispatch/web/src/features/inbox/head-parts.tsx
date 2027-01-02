@@ -5,7 +5,6 @@ import { type ReactNode, type RefObject, useContext, useLayoutEffect, useRef } f
 import { Link } from "react-router-dom";
 import { dsHeight } from "../../components/design-controls";
 import { Timestamp } from "../../components/list/age";
-import type { PriorityView } from "../../components/list/issue-priority";
 import { PriorityControl } from "../../components/list/priority";
 import { StatusGlyph } from "../../components/list/status";
 import { UrgencyHeadWord } from "../../components/list/urgency";
@@ -13,6 +12,7 @@ import { RefusalHost } from "../../components/refusal-host";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { pageHairBorder, pagePaperBg, textMutedOnCanvas } from "../../theme/classes";
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
+import type { PriorityView } from "../issue/issue-priority";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import type { DispatchReferenceRoute } from "../refs/routes";

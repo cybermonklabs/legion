@@ -686,10 +686,10 @@ test("on a phone Tab from the subagents pill goes into an open list that holds t
     const scrolled = () => list.evaluate((box) => box.scrollTop);
     const end = await list.evaluate((box) => box.scrollHeight - box.clientHeight);
     await list.evaluate((box) => {
-      box.dataset.scrollEnded = "no";
+      box.dataset["scrollEnded"] = "no";
       box.addEventListener("scrollend", () => {
         if (box.scrollTop >= box.scrollHeight - box.clientHeight - 1) {
-          box.dataset.scrollEnded = "yes";
+          box.dataset["scrollEnded"] = "yes";
         }
       });
     });

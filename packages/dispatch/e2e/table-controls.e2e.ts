@@ -1949,19 +1949,10 @@ test("k-keep: the search bar keeps its narrowings, its groups, its count, its re
   await page.keyboard.press(`${await modKey(page)}+k`);
   await box.fill("harbour");
   await expect.poll(() => hitOwners(bar), { message: "the words' hits" }).toEqual(harbour);
-  const harbourRollout = bar
-    .getByRole("group", { name: "CORE-1: Harbour rollout" })
-    .getByRole("option");
-  if (phone) {
-    await expect(
-      harbourRollout,
-      "on a phone, an issue's group shows its first hit until Show all"
-    ).toHaveCount(1);
-    await bar.getByRole("option", { name: /^Show all \d+ hits$/ }).click();
-  }
-  await expect(harbourRollout, "an issue's group, holding the issue and its comment").toHaveCount(
-    2
-  );
+  await expect(
+    bar.getByRole("group", { name: "CORE-1: Harbour rollout" }).getByRole("option"),
+    "an issue's group, holding the issue and its comment"
+  ).toHaveCount(2);
   if (phone) await assertPageFits(page);
 
   const chips = control(controlRow(bar), CONTROL.chip);
@@ -2010,9 +2001,9 @@ test("k-keep: the search bar keeps its narrowings, its groups, its count, its re
     await set();
     if (!phone) await closeControlPanel(bar);
     const named = (all: Locator) => all.filter({ hasText: new RegExp(`^${narrowing} `) });
-    const chip = named(
-      (phone ? filters : controlRow(bar)).getByRole("button", { name: REMOVE_CHIP })
-    );
+    const chip = phone
+      ? named(filters.getByRole("button", { name: REMOVE_CHIP }))
+      : await barChip(page, controlRow(bar), named);
     await expect(chip, `the ${narrowing} narrowing's chip`).toHaveCount(1);
     await expect
       .poll(() => hitOwners(bar), { message: `the ${narrowing} narrowing` })
@@ -2058,19 +2049,12 @@ test("k-keep: the search bar keeps its narrowings, its groups, its count, its re
   await page.keyboard.press("Backspace");
   await expect(scope, "the Backspace key").toHaveText(/Acting on the project CORE/);
   await box.fill("zebrafish");
-  await expect(bar.getByText('No results for "zebrafish"', { exact: true })).toBeVisible();
-  const capability: unknown = await (await page.request.get("/api/v1/going/capability")).json();
-  const plans =
-    typeof capability === "object" &&
-    capability !== null &&
-    "can_change" in capability &&
-    capability.can_change === true;
   await expect(
-    bar.getByRole("option", { name: /^File as a new issue in [A-Z]+: zebrafish/ }),
-    plans
-      ? "the File as a new issue line"
-      : "no File as a new issue line from a server that plans no change"
-  ).toHaveCount(plans ? 1 : 0);
+    bar.getByRole("group", { name: "New issue" }).getByRole("option", {
+      name: /Make a new issue from .zebrafish./,
+    }),
+    "the New issue group"
+  ).toHaveCount(1);
   await page.keyboard.press("Escape");
 
   await page.goto(`/projects/CORE/documents/${seed.documentSlug}`);

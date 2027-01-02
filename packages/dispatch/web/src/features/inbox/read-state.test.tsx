@@ -128,7 +128,6 @@ function seeded(rows: readonly MyReplyRow[]): QueryClient {
     asks_waiting: 0,
     by_type: {},
     needs_you: rows.length,
-    plans_waiting: 0,
     threads_unread: rows.length,
   });
   client.setQueryData(myRepliesOwnerQuery({ issue: "CORE-1" }).queryKey, threadsRead(rows));

@@ -618,16 +618,6 @@ test("shared Inter, monospace and notices on each registered route", async ({ br
         await expect(page.getByRole("img", { name: "shot.png version 1" })).toBeVisible();
       } else if (route.id === "unsent-edits") {
         await expect(page.getByText("No unsent edits are kept in this browser.")).toBeVisible();
-      } else if (route.id === "command-bar") {
-        const history = page.getByTestId("command-bar-history");
-        await expect(
-          history.getByRole("heading", { level: 1, name: "Command bar" }),
-          route.id
-        ).toBeVisible();
-        await expect(
-          history.getByText("Your conversations with the command bar. Only you see them."),
-          route.id
-        ).toBeVisible();
       } else throw new Error(`No live route assertion for ${route.id}`);
       if (covered.size === 0) {
         const wrong = await page.addStyleTag({

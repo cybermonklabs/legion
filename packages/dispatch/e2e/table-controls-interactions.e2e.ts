@@ -1220,7 +1220,7 @@ test("Tab and Escape never leave a panel for the page behind it, in a dialog or 
   await expect(palette).toBeVisible();
 
   await barTrigger.click();
-  const barProject = listTrigger(page.getByRole("dialog", { name: "Filters" }), "Project");
+  const barProject = listTrigger(page.getByRole("dialog", { name: "Filter" }), "Project");
   await barProject.click();
   await page.getByRole("combobox", { exact: true, name: "Search projects" }).focus();
   await page.keyboard.press("Shift+Tab");
@@ -1988,7 +1988,7 @@ async function seedPickLists(group: (typeof PICK_LIST_GROUPS)[number][0]): Promi
 function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
   const main = page.getByTestId("main-content");
   const palette = page.getByRole("dialog", { name: "Search" });
-  const filters = page.getByRole("dialog", { name: "Filters" });
+  const filters = page.getByRole("dialog", { name: "Filter" });
   const shown = (trigger: Locator) => async () =>
     (await trigger.innerText()).replace(/\s+/g, " ").trim();
   const chip = (narrowing: string) => async () =>
@@ -5525,7 +5525,7 @@ test("a date the reader gives the search bar's Updated since is their press, so 
     await expect(bar).toBeVisible();
     await page.keyboard.type("Harbour");
     await control(controlRow(bar), CONTROL.panelTrigger).click();
-    const filters = page.getByRole("dialog", { name: "Filters" });
+    const filters = page.getByRole("dialog", { name: "Filter" });
     const since = filters.getByLabel("Updated since", { exact: true });
     await expect(since).toBeVisible();
     const day = await page.evaluate(() => {

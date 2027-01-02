@@ -8,7 +8,7 @@ import { type BarAppearance, type ItemAppearance, PanelTrigger } from "./PanelTr
 import { usePanelParts } from "./panel-parts-store";
 
 export interface DisplayMenuOption {
-  readonly detail?: CountSignalLine | string;
+  readonly detail?: CountSignalLine;
   readonly label: string;
   readonly value: string;
 }
@@ -26,7 +26,6 @@ export interface DisplayMenuSection {
 
 export interface DisplayMenuProps {
   readonly closeOnChoice?: boolean;
-  readonly footer?: ReactNode;
   readonly label: string;
   readonly layout?: "fields" | "list";
   readonly onOpenChange: (open: boolean) => void;
@@ -92,7 +91,6 @@ export function DisplayMenu(props: DisplayMenuProps & DisplayMenuLook): ReactNod
     appearance,
     children,
     closeOnChoice = false,
-    footer,
     label,
     layout = "list",
     onOpenChange,
@@ -130,20 +128,17 @@ export function DisplayMenu(props: DisplayMenuProps & DisplayMenuLook): ReactNod
       panelLabel={label}
       size={size}
     >
-      {(close) => (
-        <>
-          {fields ? (
-            <LoadedFieldMenu groups={displayFieldGroups(props)} />
-          ) : (
-            <LoadedChoices
-              close={closeOnChoice ? close : undefined}
-              label={label}
-              sections={sections}
-            />
-          )}
-          {footer}
-        </>
-      )}
+      {(close) =>
+        fields ? (
+          <LoadedFieldMenu groups={displayFieldGroups(props)} />
+        ) : (
+          <LoadedChoices
+            close={closeOnChoice ? close : undefined}
+            label={label}
+            sections={sections}
+          />
+        )
+      }
     </PanelTrigger>
   );
 }

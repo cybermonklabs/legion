@@ -127,7 +127,6 @@ filegroup(
         "//packages/design:srcs",
         "//packages/envoy-client:srcs",
         "//packages/envoy/going:reads_dispatch",
-        "//packages/envoy/going/question:reads_dispatch",
         "//packages/envoy/internal/dispatch/api:reads_dispatch",
         "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
         "//packages/envoy/internal/dispatch/refs:reads_dispatch",
@@ -176,7 +175,6 @@ web_test_shards(
         "web/src/components/list-pane",
         "web/src/features/conversation-tree",
         "web/src/features/conversation-tree/views",
-        "web/src/features/going/plan-card",
         "web/src/features/issue-threads",
         "web/src/features/push",
         "web/src/features/refs/model-access-change",
@@ -389,15 +387,6 @@ bun_test(
 )
 
 bun_test(
-    name = "model_aid_latency_lib_test",
-    size = "small",
-    srcs = ["e2e/model-aid-latency-lib.test.ts"],
-    bun_args = ["e2e/model-aid-latency-lib.test.ts"],
-    data = _LANE_DATA,
-    script = "test:harness",
-)
-
-bun_test(
     name = "pg_url_test",
     size = "small",
     srcs = ["e2e/pg-url.test.ts"],
@@ -448,7 +437,6 @@ bun_test(
 )
 
 _FAKE_TESTS = [
-    "e2e/fake/command-bar.test.ts",
     "e2e/fake/contract.test.ts",
     "e2e/fake/dev-proxy.test.ts",
     "e2e/fake/endpoint.test.ts",
@@ -489,7 +477,6 @@ bun_test(
     data = [
         "e2e/configurations.ts",
         "e2e/harness-broker.ts",
-        "e2e/harness-decisions.ts",
         "e2e/harness-embedder.ts",
         "e2e/harness-github-events.ts",
         "e2e/harness-ports.ts",
@@ -1162,8 +1149,6 @@ filegroup(
         "e2e/fake-broker-launcher.ts",
         "e2e/fake-broker-pane.ts",
         "e2e/fake-broker-token.ts",
-        "e2e/fake-decider.ts",
-        "e2e/fake-decider-helpers.ts",
         "e2e/fake-embedder-helpers.ts",
         "e2e/fake-envoy.ts",
         "e2e/fake-envoy-publish.ts",
@@ -1178,7 +1163,6 @@ filegroup(
         "e2e/hand-written-rows.ts",
         "e2e/harness-broker.ts",
         "e2e/harness-bus.ts",
-        "e2e/harness-decisions.ts",
         "e2e/harness-embedder.ts",
         "e2e/harness-github-events.ts",
         "e2e/harness-listeners.ts",
@@ -1214,7 +1198,6 @@ filegroup(
         "e2e/teardown-errors.ts",
         "e2e/testdata/github-provider/graphql/private-not-visible-to-token.live.json",
         "e2e/testdata/github-provider/graphql/public-text-at-branch.live.json",
-        "e2e/throwaway-certificate.ts",
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "e2e/verified-identity.ts",
         "e2e/workspace.ts",
@@ -2088,7 +2071,6 @@ _MULTIPROCESS_DASHBOARD_SPECS = glob(
             [
                 "e2e/going-agent-answer.e2e.ts",
                 "e2e/going-answer.e2e.ts",
-                "e2e/going-run-controls.e2e.ts",
             ],
         ),
         (
@@ -2097,147 +2079,6 @@ _MULTIPROCESS_DASHBOARD_SPECS = glob(
             ["e2e/going-answer.e2e.ts"],
         ),
     ]
-]
-
-_GOING_BAR_TARGETS = {
-    "e2e_going_agent_background": {
-        "projects": ["chromium"],
-        "specs": ["e2e/going-agent-background.e2e.ts"],
-    },
-    "e2e_going_agent_documents": {
-        "projects": ["chromium"],
-        "specs": ["e2e/going-agent-documents.e2e.ts"],
-    },
-    "e2e_going_agent_fast_tier": {
-        "projects": ["chromium"],
-        "specs": ["e2e/going-agent-fast-tier.e2e.ts"],
-    },
-    "e2e_going_agent_legion": {
-        "projects": ["chromium"],
-        "specs": ["e2e/going-agent-legion.e2e.ts"],
-    },
-    "e2e_going_agent_legion_ask": {
-        "projects": ["chromium"],
-        "specs": ["e2e/going-agent-legion-ask.e2e.ts"],
-    },
-    "e2e_going_agent_place": {
-        "projects": ["chromium"],
-        "specs": ["e2e/going-agent-place.e2e.ts"],
-    },
-    "e2e_going_approve": {
-        "projects": [
-            "chromium",
-            "iphone",
-        ],
-        "specs": [
-            "e2e/going-plan-card.e2e.ts",
-            "e2e/going-plan-carry.e2e.ts",
-            "e2e/going-plan-choices.e2e.ts",
-            "e2e/going-plan-kept.e2e.ts",
-            "e2e/going-plan-wait.e2e.ts",
-        ],
-    },
-    "e2e_going_bar_phone": {
-        "projects": [
-            "chromium",
-            "iphone",
-        ],
-        "specs": ["e2e/going-bar-phone.e2e.ts"],
-    },
-    "e2e_going_first_line": {
-        "projects": ["chromium"],
-        "specs": ["e2e/going-first-line.e2e.ts"],
-    },
-    "e2e_going_history": {
-        "projects": [
-            "chromium",
-            "iphone",
-        ],
-        "specs": ["e2e/going-history.e2e.ts"],
-    },
-    "e2e_going_new_issue": {
-        "projects": [
-            "chromium",
-            "iphone",
-        ],
-        "specs": ["e2e/going-new-issue.e2e.ts"],
-    },
-    "e2e_going_page_context": {
-        "projects": ["chromium"],
-        "specs": ["e2e/going-page-context.e2e.ts"],
-    },
-    "e2e_going_page_parts": {
-        "projects": [
-            "chromium",
-            "iphone",
-        ],
-        "specs": ["e2e/going-page-parts.e2e.ts"],
-    },
-    "e2e_going_plan_documents": {
-        "projects": ["chromium"],
-        "specs": ["e2e/going-plan-documents.e2e.ts"],
-    },
-    "e2e_going_plan_edits": {
-        "projects": [
-            "chromium",
-            "iphone",
-        ],
-        "specs": ["e2e/going-plan-edits.e2e.ts"],
-    },
-    "e2e_going_plan_split": {
-        "projects": ["chromium"],
-        "specs": ["e2e/going-plan-split.e2e.ts"],
-    },
-    "e2e_going_stop": {
-        "projects": [
-            "chromium",
-            "iphone",
-        ],
-        "specs": [
-            "e2e/going-plan-stop.e2e.ts",
-            "e2e/going-stop-id.e2e.ts",
-        ],
-    },
-    "e2e_going_turns": {
-        "projects": [
-            "chromium",
-            "iphone",
-        ],
-        "specs": [
-            "e2e/going-plan-follow.e2e.ts",
-            "e2e/going-plan-reopen.e2e.ts",
-            "e2e/going-plan-turns.e2e.ts",
-        ],
-    },
-}
-
-[
-    bun_script_test(
-        name = name,
-        size = "small",
-        before = _SEALED_BROWSER_BEFORE,
-        command = _BUILT + ["e2e/going-bar-ci.sh"] + ["--project=" + project for project in target["projects"]] + target["specs"],
-        data = _BUILT_DATA + target["specs"] + [
-            "e2e/going-bar-ci.sh",
-            ":e2e_harness_data",
-            ":layout_postgres_template",
-        ],
-        directory = "packages/dispatch",
-        env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
-        env_inherit = [
-            "DISPATCH_E2E_PG_CONNECTIONS",
-            "DISPATCH_E2E_PG_IMAGE",
-            "HOME",
-        ],
-        overlay = API_GENERATED,
-        tags = [
-            "cpu:16",
-            "exclusive-if-local",
-            "x86_64",
-        ],
-        tools = _HOST_BROWSER_TOOLS + ["tar"],
-    )
-    for name, target in _GOING_BAR_TARGETS.items()
 ]
 
 _RELEASE_WEB_WALKS = {
@@ -2874,7 +2715,7 @@ bun_test(
     size = "small",
     srcs = ["e2e/spec-targets.test.ts"],
     bun_args = ["e2e/spec-targets.test.ts"],
-    data = [":e2e_population"] + glob(["e2e/**/*.e2e.ts"]),
+    data = [":e2e_population"],
     install = False,
     script = None,
     tools = ["tar"],
@@ -2923,7 +2764,6 @@ e2e_import_closure(
         "e2e/fake-listener-account-token",
         "e2e/hand-written-rows.ts",
         "e2e/harness-broker.ts",
-        "e2e/harness-decisions.ts",
         "e2e/harness-embedder.ts",
         "e2e/harness-github-events.ts",
         "e2e/harness-ports.ts",

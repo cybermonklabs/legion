@@ -59,8 +59,6 @@ const erasedHeaders: Record<string, true> = {
   "content-length": true,
   cookie: true,
   date: true,
-  "dispatch-web-browser": true,
-  "dispatch-web-tab": true,
   host: true,
   origin: true,
   "idempotency-key": true,

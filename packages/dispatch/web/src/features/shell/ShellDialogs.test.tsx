@@ -10,7 +10,6 @@ import { api } from "../../api/client";
 import { issueQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
 import type { Issue, IssueDetails, Message, Project } from "../../api/types";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
-import { resetKeptRun } from "../going/plan-card/run-store";
 import { issue as issueFixture } from "../margin/margin-fixture";
 import { setSelectedIssues } from "../search/bar-scope";
 import { recordRecent } from "../search/recents";
@@ -21,7 +20,7 @@ import { KeymapProvider } from "./KeymapProvider";
 import { appKeymap, type KeyBindingDescription, useKeymap } from "./keymap";
 import { ShellDialogs, ShellSearch } from "./ShellDialogs";
 import { UNSAVED_HOLD_WORDS } from "./save-before-reload";
-import { TOUCH_QUERY, useDialog } from "./useDialog";
+import { useDialog } from "./useDialog";
 
 let code: ReturnType<typeof Promise.withResolvers<loader.DialogParts>>;
 let parts: loader.DialogParts;
@@ -161,12 +160,12 @@ const dialogs = [
     key: "/",
     most: null,
     name: "Search",
-    roles: ["textbox", "combobox"],
+    roles: ["searchbox", "combobox"],
   },
 ] as const;
 
 const boxOf = (field: string) =>
-  screen.getByLabelText<HTMLInputElement>(field, { selector: "input, textarea" });
+  screen.getByLabelText<HTMLInputElement>(field, { selector: "input" });
 
 function Drawer(): ReactNode {
   const [open, setOpen] = useState(false);
@@ -643,7 +642,7 @@ test("Search: Enter before its code has come runs no action, and the next Enter 
   expect(creates()).toBeVisible();
 });
 
-test("Search: Enter before its code has come makes no issue and sends nothing to an agent", async () => {
+test("Search: Enter before its code has come makes no issue and sends nothing to an agent, also when only those are offered", async () => {
   const send = spyOn(api, "createAgentMessage").mockResolvedValue({} as Message);
   const settings = spyOn(api, "getNewIssueSettings").mockResolvedValue({} as never);
   try {
@@ -663,9 +662,15 @@ test("Search: Enter before its code has come makes no issue and sends nothing to
     });
     await user.keyboard("/no such words{Enter}");
     await arrives();
+    await screen.findAllByRole("option");
     await settled();
-    expect(boxOf("Search")).toHaveValue("no such words");
     expect(send).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+        "Send this to the agent on CORE-1",
+        "Make a new issue from “no such words”",
+      ])
+    );
     await settled();
     expect(create).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
@@ -709,9 +714,13 @@ test("Search: opened from a block before its code has come, it can still act on 
     window.getSelection()?.collapse(block.firstChild, 3);
     await user.keyboard(`${MOD_K}{Tab}`);
     expect(boxOf("Search")).toHaveFocus();
+    const line = screen.getByTestId("search-scope").textContent;
     block.replaceWith(block.cloneNode(true));
     await arrives();
     expect(screen.getByTestId("search-scope")).toHaveTextContent("Acting on CORE-1");
+    expect(line, "the place of the line was kept for another one").toBe(
+      screen.getByTestId("search-scope").textContent
+    );
     await user.keyboard("{Tab}");
     expect(screen.getByTestId("search-scope")).toHaveTextContent(
       "Acting on the block “The sextant sights the horizon.”"
@@ -722,43 +731,7 @@ test("Search: opened from a block before its code has come, it can still act on 
   }
 });
 
-test("Search: before its code has come, it draws a Close only for a coarse pointer, as the loaded bar shows one there", async () => {
-  const { dialog, row, user } = openPage("Search");
-  await user.keyboard("/");
-  expect(boxOf("Search")).toHaveAttribute("placeholder", "Search or ask…");
-  expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
-  await user.keyboard("{Escape}");
-  expect(dialog()).toBeNull();
-  const matchMedia = window.matchMedia;
-  window.matchMedia = ((query: string) =>
-    ({
-      addEventListener: () => undefined,
-      matches: query === TOUCH_QUERY,
-      media: query,
-      removeEventListener: () => undefined,
-    }) as unknown as MediaQueryList) as typeof window.matchMedia;
-  try {
-    await user.keyboard("/");
-    const close = screen.getByRole("button", { name: "Close" });
-    expect(close.parentElement?.className).toContain("touch-floor:flex");
-    await user.click(close);
-    expect(dialog()).toBeNull();
-    expect(row, "the focus did not come back").toHaveFocus();
-  } finally {
-    window.matchMedia = matchMedia;
-  }
-});
-
 test("Search: opened before its code has come, it acts on the page and the selected issues of the press, though the page then corrects its address", async () => {
-  const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
-    answer: { configured: false, model: "" },
-    can_answer: false,
-    can_change: true,
-    model_configured: false,
-  });
-  const sent = spyOn(api, "send").mockImplementation(
-    (() => new Promise(() => undefined)) as typeof api.send
-  );
   setSelectedIssues(["CORE-1", "CORE-2"]);
   try {
     const { address, user } = openPage("Search", "/projects/CORE/issues");
@@ -766,22 +739,13 @@ test("Search: opened before its code has come, it acts on the page and the selec
     setSelectedIssues([]);
     await user.click(screen.getByRole("button", { hidden: true, name: "Correct the address" }));
     expect(address()).toBe("/projects/OPS/issues");
+    const line = () => screen.getByTestId("search-scope");
+    expect(line()).toHaveTextContent("Acting on CORE-1 and CORE-2");
     await arrives();
-    const line = screen.getByTestId("search-scope");
-    expect(line).toHaveTextContent("Acting on CORE-1 and CORE-2");
-    await user.type(boxOf("Search"), "raise these to P1{Enter}");
-    const started = () =>
-      sent.mock.calls
-        .map(([request]) => request)
-        .filter((request) => request.method === "POST" && request.path === "/api/v2/going-runs");
-    await waitFor(() => expect(started()).toHaveLength(1));
-    expect(Reflect.get(started()[0]?.body as object, "context")).toEqual(
-      expect.objectContaining({ issues: ["CORE-1", "CORE-2"], project: "CORE" })
-    );
+    expect(line()).toHaveTextContent("Acting on CORE-1 and CORE-2");
+    await user.keyboard("{Backspace}");
+    expect(line()).toHaveTextContent("Acting on the project CORE");
   } finally {
     setSelectedIssues([]);
-    capability.mockRestore();
-    sent.mockRestore();
-    resetKeptRun();
   }
 });

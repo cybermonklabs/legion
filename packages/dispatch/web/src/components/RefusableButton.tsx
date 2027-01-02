@@ -1,4 +1,3 @@
-import { COMPACT_SECONDARY } from "@legion/design/ui";
 import { type MouseEventHandler, type ReactNode, type Ref, useId } from "react";
 
 import {
@@ -17,6 +16,7 @@ import {
   primaryButtonBg,
   primaryButtonEnabledHoverBg,
   secondaryButton,
+  secondaryButtonCompact,
   secondaryButtonDisabledText,
   textSecondaryOnSurface,
 } from "../theme/shell-classes";
@@ -31,7 +31,7 @@ const LOOKS = {
   "page-send": pageSend,
   primary: primaryButton,
   secondary: secondaryButton,
-  "secondary-compact": COMPACT_SECONDARY,
+  "secondary-compact": secondaryButtonCompact,
   "secondary-small": `min-h-6 rounded-md border px-2 text-xs font-medium ${pageLineBorder} ${pagePaperBg} ${pageMutedText} refused:text-page-quiet`,
 } as const;
 

@@ -14,12 +14,12 @@ import { createIssue, createProject, patchIssue } from "./api";
 import { focusThePage } from "./issue-page-g";
 import { onBody, openIssue } from "./keyboard-issue";
 import { knownMisses } from "./stub/known-misses";
-import { settleReads, stubbed } from "./stub/stub-test";
+import { stubbed } from "./stub/stub-test";
 
 const abortsUnanswered = knownMisses({
   project: "stub",
   request:
-    "PUT //stub/api/v1/me/documents/a2f08107-9bf5-4232-8d41-a34e666efa49/read body:2430f1a2ad2982d0067885488a4c89e21ad1d7c83b115ba8f1b20acc88dfaea8",
+    "PUT //stub/api/v1/me/documents/604245a4-bc7d-4998-ad8a-d76a1b89e757/read body:2430f1a2ad2982d0067885488a4c89e21ad1d7c83b115ba8f1b20acc88dfaea8",
   row: "the project List view roves with j/k and opens the focused row with Enter and o",
 });
 
@@ -116,7 +116,6 @@ listTest(
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(new RegExp(`/issues/${scene.alpha}$`));
     await letTheIssuePageLoad(page, "Alpha");
-    await settleReads(page);
 
     await page.goBack();
     await expect(rows).toHaveText([/Alpha/, /Bravo/, /Charlie/]);
@@ -127,7 +126,6 @@ listTest(
     await page.keyboard.press("o");
     await expect(page).toHaveURL(new RegExp(`/issues/${scene.bravo}$`));
     await letTheIssuePageLoad(page, "Bravo");
-    await settleReads(page);
 
     await page.goBack();
     await expect(rows).toHaveText([/Alpha/, /Bravo/, /Charlie/]);
