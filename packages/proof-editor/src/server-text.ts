@@ -1,0 +1,217 @@
+import { Fragment, type Node as ProseMirrorNode } from "@milkdown/prose/model";
+import type { BlockSchema } from "./block-schema.js";
+import { blockIdOf } from "./editor/schema/block-ids.js";
+import { createHeadlessProof, type HeadlessProofEditor } from "./lib-headless.js";
+import { type PartReading, readPart } from "./part-reading.js";
+import { firstMisread, withoutUnwrittenMarks } from "./read-back.js";
+import { serverWriting } from "./server-writing.js";
+import { utf8Offsets } from "./utf8-offsets.js";
+import { BlockTrace, withNamedBlocks } from "./written-blocks.js";
+
+export type Place = "whole" | "opening" | "inside";
+
+export interface Context {
+  readonly place: Place;
+  readonly footnotes?: readonly string[];
+}
+
+export interface Run extends Context {
+  readonly blocks: readonly ProseMirrorNode[];
+  readonly before?: readonly ProseMirrorNode[];
+  readonly readBack?: boolean;
+}
+
+export interface BlockOffset {
+  readonly id: string;
+  readonly type: string;
+  readonly from: number;
+  readonly to: number;
+}
+
+export interface Refusal {
+  readonly kind: "refused";
+  readonly reason: string;
+}
+
+interface WrittenText {
+  readonly kind: "written";
+  readonly markdown: string;
+  readonly starts: readonly number[];
+  readonly offsets: readonly BlockOffset[];
+  readonly read?: readonly ProseMirrorNode[];
+}
+
+export type Writing =
+  | Refusal
+  | (WrittenText & { readonly same: true })
+  | (WrittenText & { readonly same: false; readonly misread: string })
+  | (WrittenText & { readonly same: false; readonly unreadable: string });
+
+export interface ServerText {
+  readonly editor: HeadlessProofEditor;
+  writeRuns(runs: readonly Run[]): readonly Writing[];
+}
+
+const STAND_IN = "x";
+
+function refusalOf(error: unknown): Refusal {
+  if (error instanceof Error && error.constructor === Error) {
+    return { kind: "refused", reason: error.message };
+  }
+  throw error;
+}
+
+function labelKey(label: string): string {
+  return label.toLowerCase().toUpperCase();
+}
+
+function labelsBeside(blocks: readonly ProseMirrorNode[], labels: readonly string[] = []) {
+  const held = new Set<string>();
+  const note = (node: ProseMirrorNode) => {
+    if (node.type.name === "footnote_definition") held.add(labelKey(node.attrs.label));
+    return !node.isTextblock;
+  };
+  for (const block of blocks) {
+    note(block);
+    block.descendants(note);
+  }
+  return labels.filter((label) => {
+    const key = labelKey(label);
+    if (held.has(key)) return false;
+    held.add(key);
+    return true;
+  });
+}
+
+function isEmptyParagraph(block: ProseMirrorNode): boolean {
+  return block.type.name === "paragraph" && block.childCount === 0;
+}
+
+function checkContext({ place, footnotes = [] }: Context, before: readonly unknown[] = []): void {
+  if (place !== "inside" && before.length > 0) {
+    throw new TypeError("no block stands before the start of the document");
+  }
+  if (place === "whole" && footnotes.length > 0) {
+    throw new TypeError("a whole document has no footnotes outside it");
+  }
+}
+
+class ServerTextEditor implements ServerText {
+  readonly editor: HeadlessProofEditor;
+  readonly #trace: BlockTrace;
+
+  constructor(editor: HeadlessProofEditor, trace: BlockTrace) {
+    this.editor = editor;
+    this.#trace = trace;
+  }
+
+  writeRuns(runs: readonly Run[]): readonly Writing[] {
+    return runs.map((run) => {
+      checkContext(run, run.before);
+      try {
+        return this.#write(run);
+      } catch (error) {
+        return refusalOf(error);
+      }
+    });
+  }
+
+  #write(run: Run): Writing {
+    const { place, footnotes, before, readBack } = run;
+    const blocks = run.blocks.map(withoutUnwrittenMarks);
+    const nothing = blocks.length === 0;
+    if (nothing || (place !== "whole" && blocks.length === 1 && isEmptyParagraph(blocks[0]))) {
+      const starts = nothing ? [] : [0];
+      const read = readBack ? { read: blocks } : {};
+      return { kind: "written", markdown: "", starts, offsets: [], same: true, ...read };
+    }
+    const lead = place === "inside" ? this.#standInsBefore(before) : [];
+    const beside = labelsBeside(blocks, footnotes);
+    const { paragraph, footnote_definition } = this.editor.schema.nodes;
+    const definitions = beside.map((label) =>
+      footnote_definition.create({ label }, paragraph.create(null, this.#standInText()))
+    );
+    const text = this.editor.serializeMarkdown(
+      this.#documentOf([...lead, ...blocks, ...definitions])
+    );
+    const traced = this.#trace.blocksIn(text);
+    const tops = traced
+      .filter(({ atTop }) => atTop)
+      .slice(lead.length, lead.length + blocks.length);
+    const from = tops[0].from;
+    const to = tops[tops.length - 1].to;
+    const markdown = text.slice(from, to + 1);
+    const bytes = utf8Offsets(markdown);
+    const offsets = traced.flatMap((written): BlockOffset[] => {
+      const id = blockIdOf(written.block);
+      if (id === null || written.from < from || written.to > to) return [];
+      const type = written.block.type.name;
+      return [{ id, type, from: bytes(written.from - from), to: bytes(written.to - from) }];
+    });
+    const written = {
+      kind: "written" as const,
+      markdown,
+      starts: tops.map((top) => bytes(top.from - from)),
+      offsets,
+    };
+    return { ...written, ...this.#readBack(run, blocks, markdown) };
+  }
+
+  #readBack(run: Run, blocks: readonly ProseMirrorNode[], markdown: string) {
+    let read: readonly ProseMirrorNode[];
+    try {
+      read = this.#read(markdown, run).blocks;
+    } catch (error) {
+      return { same: false as const, unreadable: refusalOf(error).reason };
+    }
+    const misread = firstMisread(this.#documentOf(blocks), this.#documentOf(read));
+    const back = run.readBack ? { read } : {};
+    return misread === undefined
+      ? { same: true as const, ...back }
+      : { same: false as const, misread: misread.reason, ...back };
+  }
+
+  #read(markdown: string, { place, footnotes }: Context): PartReading {
+    const read = (text: string) => this.editor.parseMarkdown(text);
+    return readPart(read, {
+      markdown,
+      footnotes,
+      opens: place === "opening",
+      whole: place === "whole",
+    });
+  }
+
+  #standInsBefore(before: readonly ProseMirrorNode[] = []): ProseMirrorNode[] {
+    const { paragraph, list_item } = this.editor.schema.nodes;
+    const standIn = paragraph.create(null, this.#standInText());
+    return [
+      standIn,
+      ...before.map((block) => {
+        if (block.type.name === "bullet_list" || block.type.name === "ordered_list") {
+          return block.copy(Fragment.from(list_item.create(null, standIn)));
+        }
+        return isEmptyParagraph(block) ? block : standIn;
+      }),
+    ];
+  }
+
+  #standInText(): ProseMirrorNode {
+    return this.editor.schema.text(STAND_IN);
+  }
+
+  #documentOf(blocks: readonly ProseMirrorNode[]): ProseMirrorNode {
+    return this.editor.schema.topNodeType.create(null, blocks);
+  }
+}
+
+export async function createServerText(blockSchema: BlockSchema): Promise<ServerText> {
+  const trace = new BlockTrace();
+  const editor = await createHeadlessProof({
+    blockSchema,
+    blockId: () => null,
+    placedBlocksAtTop: true,
+    wrapSpec: withNamedBlocks,
+    writing: serverWriting(trace),
+  });
+  return new ServerTextEditor(editor, trace);
+}

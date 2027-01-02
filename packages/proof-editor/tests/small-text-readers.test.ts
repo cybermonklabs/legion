@@ -5,6 +5,8 @@ import remarkParse from "remark-parse";
 import { unified } from "unified";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { applyParseRemarkPlugins } from "../src/remark-plugins.js";
+import type { Place } from "../src/server-text.js";
+import { type TextPlaces, textPlaces } from "../src/text-places.js";
 import { serverBlockSchema } from "./block-schema-fixture.js";
 
 interface SmallText {
@@ -15,22 +17,8 @@ interface SmallText {
   code?: string[];
   links?: string[];
   questions?: [string, string][];
+  answers?: string[];
   decision?: [string, string];
-}
-
-interface Parsed {
-  type: string;
-  name?: string;
-  ordered?: boolean | null;
-  attributes?: Record<string, string>;
-  position?: { start: { offset: number }; end: { offset: number } };
-  children?: Parsed[];
-}
-
-interface Found extends Parsed {
-  start: number;
-  end: number;
-  top: number;
 }
 
 const DISPATCH = join(import.meta.dir, "../../envoy/internal/dispatch");
@@ -46,85 +34,106 @@ const parser = applyParseRemarkPlugins(unified().use(remarkParse), {
   typedBlocks: { mode: "none" },
 });
 
-function read(text: string): { top: Found[]; nodes: Found[] } {
-  const mark = text.startsWith("\ufeff") ? 1 : 0;
-  const top: Found[] = [];
-  const nodes: Found[] = [];
-  const walk = (node: Parsed, block: number): void => {
-    const start = (node.position?.start.offset ?? 0) + mark;
-    const end = (node.position?.end.offset ?? 0) + mark;
-    const found = { ...node, start, end, top: block };
-    nodes.push(found);
-    if (top.length < block) top.push(found);
-    for (const child of node.children ?? []) walk(child, block);
-  };
-  (parser.parse(text) as Parsed).children?.forEach((child, index) => {
-    walk(child, index + 1);
-  });
-  return { top, nodes };
-}
-
-const isCode = (node: Parsed): boolean => node.type === "code" || node.type === "inlineCode";
-
-const isAsk = (node: Parsed): boolean => node.type === "containerDirective" && node.name === "ask";
-
-function questionsOf(nodes: readonly Found[]): [string, string][] {
-  const questions = new Map<string, string>();
-  for (const { attributes } of nodes.filter(isAsk)) {
-    if (attributes?.id && !questions.has(attributes.id)) {
-      questions.set(attributes.id, attributes.copied_from ?? "");
-    }
-  }
-  return [...questions];
-}
-
-function blockType(node: Parsed): string {
-  if (node.type === "containerDirective") return node.name ?? "";
-  if (node.type === "footnoteDefinition") return "footnote_definition";
-  if (node.type === "list") return node.ordered ? "ordered_list" : "bullet_list";
-  return node.type;
-}
-
-function blocksOf(text: string, top: readonly Found[]): [string, string][] {
+function blocksOf(text: string): [string, string][] {
   const types: string[] = [];
   editor.parseMarkdown(text).forEach((node) => {
     types.push(node.type.name);
   });
-  const starts = top.map(({ start }, index) =>
-    index === 0 ? 0 : text.slice(0, start).search(/[^\r\n]*$/)
-  );
+  const mark = text.startsWith("\ufeff") ? 1 : 0;
+  const starts = parser
+    .parse(text)
+    .children.map(({ position }, index) =>
+      index === 0 ? 0 : text.slice(0, (position?.start.offset ?? 0) + mark).search(/[^\r\n]*$/)
+    );
   return types.map((type, index) => [
     type,
     text.slice(starts[index], starts[index + 1]).replace(/[ \t\r\n]+$/, ""),
   ]);
 }
 
+const findPlaces = textPlaces(serverBlockSchema);
+
+const placesOf = (markdown: string, place: Place = "whole"): TextPlaces =>
+  findPlaces([{ markdown, place }])[0];
+
+const cutter = (text: string) => {
+  const bytes = Buffer.from(text);
+  return (start: number, end: number): string => bytes.toString("utf8", start, end);
+};
+
+function standingIn(text: string, place?: Place) {
+  const cut = cutter(text);
+  const { code, links, questions, answers, decision } = placesOf(text, place);
+  return {
+    code: [...text.matchAll(/CORE-\d/g)].flatMap(({ 0: key, index }) => {
+      const at = Buffer.byteLength(text.slice(0, index));
+      return code.some(({ start, end }) => start <= at && at < end) ? [key] : [];
+    }),
+    links: links.map(({ open, close }) => cut(open, close)),
+    questions: questions.map(({ id, copiedFrom }): [string, string] => [id, copiedFrom]),
+    answers: answers.map(({ start, end }) => cut(start, end)),
+    decision: decision && [String(decision.position), decision.type],
+  };
+}
+
 test("the editor reads the small texts as their table says", () => {
   for (const row of table<SmallText>("text/testdata/cases/small-texts.json")) {
-    const { top, nodes } = read(row.text);
-    const code = nodes.filter(isCode);
-    const ask = nodes.find(isAsk);
-    const holder = ask && top[ask.top - 1];
-    expect({
+    const expected = {
       name: row.name,
-      blocks: row.refused ? row.blocks : blocksOf(row.text, top),
-      code: [...row.text.matchAll(/CORE-\d/g)]
-        .filter(({ index }) => code.some(({ start, end }) => start <= index && index < end))
-        .map(([key]) => key),
-      links: nodes
-        .filter(({ type }) => /^(link|image)(Reference)?$/.test(type))
-        .map(({ start, end }) => row.text.slice(start, end))
-        .filter((link) => /^!?\[/.test(link)),
-      questions: questionsOf(nodes),
-      decision: holder && [String(ask.top), blockType(holder)],
-    }).toEqual({
-      name: row.name,
-      blocks: row.blocks,
       code: row.code ?? [],
       links: row.links ?? [],
       questions: row.questions ?? [],
+      answers: row.answers ?? [],
       decision: row.decision,
+    };
+    expect({ name: row.name, blocks: row.refused ? row.blocks : blocksOf(row.text) }).toEqual({
+      name: row.name,
+      blocks: row.blocks,
     });
+    expect({ name: row.name, ...standingIn(row.text) }).toEqual(expected);
+    if (/^(---|\ufeff)/.test(row.text)) continue;
+    expect({ name: row.name, ...standingIn(row.text, "inside") }).toEqual(expected);
+  }
+});
+
+test("front matter and a byte order mark stand at the start of a document alone", () => {
+  for (const [text, opening, inside] of [
+    ["---\n`a`\n---\n\n`b`\n", ["`b`"], ["`a`", "`b`"]],
+    ["\ufeff    é `a`\n", ["    é `a`"], ["`a`"]],
+    ["\ufeff[é]: /u\n\n[é]\n", ["[é]"], []],
+  ] as const) {
+    for (const [place, want] of [
+      ["whole", opening],
+      ["opening", opening],
+      ["inside", inside],
+    ] as const) {
+      const { code, links } = placesOf(text, place);
+      const cut = cutter(text);
+      const found = [
+        ...code.map(({ start, end }) => cut(start, end)),
+        ...links.map(({ open, close }) => cut(open, close)),
+      ];
+      expect({ text, place, found }).toEqual({ text, place, found: [...want] });
+    }
+  }
+});
+
+test("the words of a link end at its own bracket", () => {
+  for (const [link, words] of [
+    ["[a](/u)", "[a"],
+    ["![a](/u)", "![a"],
+    ['[a ![b](/b) c](/u "]")', "[a ![b](/b) c"],
+    ["![a [b](/b)](/u)", "![a [b](/b)"],
+    ["[a\\] é][d]", "[a\\] é"],
+    ["[d]", "[d"],
+    ["[d][]", "[d"],
+  ]) {
+    const text = `é ${link} é\n\n[d]: /u\n`;
+    const [first] = placesOf(text).links;
+    expect({
+      link: cutter(text)(first.open, first.close),
+      words: cutter(text)(first.open, first.words),
+    }).toEqual({ link, words });
   }
 });
 
@@ -132,7 +141,7 @@ test("the editor finds the asks that the block scan finds", () => {
   for (const row of table<{ name: string; lines: string[]; ids: string[] }>(
     "pmdoc/testdata/ask-block-scanner.json"
   )) {
-    const ids = questionsOf(read(row.lines.join("\n")).nodes).map(([id]) => id);
+    const ids = placesOf(row.lines.join("\n")).questions.map(({ id }) => id);
     expect({ name: row.name, ids }).toEqual({ name: row.name, ids: row.ids });
   }
 });
@@ -142,10 +151,10 @@ test("the editor reads the lines of the fence cases as they say", () => {
     "text/testdata/cases/fences.json"
   )) {
     const lines = row.text.split("\n");
-    const from = lines.slice(0, row.line).join("\n").length + Math.min(row.line, 1);
-    const to = from + Math.max(lines[row.line].length, 1);
-    const code = read(row.text).nodes.some(
-      ({ type, start, end }) => type === "code" && start < to && from < end
+    const from = Buffer.byteLength(lines.slice(0, row.line).join("\n")) + Math.min(row.line, 1);
+    const to = from + Math.max(Buffer.byteLength(lines[row.line]), 1);
+    const code = placesOf(row.text).code.some(
+      ({ start, end, block }) => block && start < to && from < end
     );
     expect({ name: row.name, line: row.line, code }).toEqual({
       name: row.name,
@@ -169,10 +178,10 @@ test("the editor finds the code of the code table", () => {
   for (const row of table<{ name: string; body: string; code: string[] }>(
     "text/testdata/dispatch-code-ranges.json"
   )) {
-    const found = read(row.body).nodes.filter(isCode);
+    const cut = cutter(row.body);
     expect({
       name: row.name,
-      code: found.map(({ start, end }) => code(row.body.slice(start, end))),
+      code: placesOf(row.body).code.map(({ start, end }) => code(cut(start, end))),
     }).toEqual({
       name: row.name,
       code: [...(OPENED_BY_THE_EDITOR[row.name] ?? row.code.map(code))],
