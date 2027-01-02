@@ -7,3 +7,5 @@ agent-report.sh --program claude-code --case replaced --spec-file agent-report-t
 agent-report.sh --program claude-code --case lost-disk-counted --spec-file agent-report-texts/work.md
 agent-report.sh --program claude-code --case lost-disk --spec-file agent-report-texts/work.md
 agent-report.sh --program claude-code --case lost-disk-unread --spec-file agent-report-texts/work.md
+alone agent-report.sh --program claude-code --case no-answer --spec-file agent-report-texts/work.md
+alone agent-report.sh --program claude-code --case no-answer-pull --spec-file agent-report-texts/no-answer.md

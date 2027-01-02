@@ -232,6 +232,24 @@ func TestWhatIsLeftOfACIEvent(t *testing.T) {
 	s.says("ended", owed, former)
 }
 
+func TestACIEventOfTheLogBeforeThePresentOneStillComes(t *testing.T) {
+	s := startCIRig(t)
+	const owed = "ses_a"
+	s.signIn(owed, ownTopic)
+	body, _, reference := s.stores("delivery-1", "one")
+	shared := s.owes(owed, reference)
+	_, _, reference = s.stores("delivery-2", "two")
+	above := s.owes(owed, reference)
+	s.loses(native.FanoutLossStoreLog, native.FanoutLoss{Value: strings.Repeat("9", 32), Before: lossValue, Through: shared.LogSeq, At: 1, StreamID: "log-a"})
+
+	message := s.says("message", owed, shared)
+	require.Equal(t, shared.LogSeq, message.LogSeq)
+	var event contracts.Envelope
+	require.NoError(t, json.Unmarshal([]byte(message.Body), &event))
+	require.Equal(t, body, event.Payload)
+	s.says("ended", owed, above)
+}
+
 func TestAnEventWhoseCopyTheLeaderLacksComesByTheReaderOfOldMail(t *testing.T) {
 	s := startCIRig(t)
 	const owed = "ses_a"
