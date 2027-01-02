@@ -14,9 +14,15 @@ const ReasonNoAgentData = "no_agent_data"
 // store's view gives the hours of public projects alone.
 const ReasonPrivateProject = "private_project"
 
-// ErrHoursTooLarge is what a HoursStore's error wraps when the store refuses a read for the rows
-// or the bytes it would give or read. The chart reads that window again in halves, down to one
-// hour, and an hour the store refuses alone is missing from the answer (HoursPage.MissingHours).
+// ReasonHoursMissing is the reason of the agent figures of an issue with no hour row in the hours
+// the store gave while some hours of the chart are missing (HoursPage.MissingHours): its agents may
+// have worked in those hours.
+const ReasonHoursMissing = "hours_missing"
+
+// ErrHoursTooLarge is what a HoursStore's error wraps when the store refuses a read because its
+// answer would pass the limit on result rows or bytes. The chart reads that window again in
+// halves, down to one hour, and an hour the store refuses alone is missing from the answer
+// (HoursPage.MissingHours).
 var ErrHoursTooLarge = errors.New("activity: the store refused the read of hour rows for its size")
 
 // HoursNowSpan is how far back from the chart's cut the agents at work now are counted: every hour
@@ -34,10 +40,12 @@ var WorkStates = []string{"model", "tool_work", "unknown_tool_kind", "unknown_as
 // end and the request's clock. Count is the number of those hours. NowFrom is the start of the
 // span whose agents count as at work now. Through is the newest time the store wrote a row the
 // answer used, or null when it used none. MissingHours holds the start of each hour of the chart
-// that the store refused to give even alone (ErrHoursTooLarge): that hour is null in every Agents
-// list, and each other figure counts only the hours the store gave: a page draws a gap at such an
-// hour, never a 0, and says beside each other figure how many hours it leaves out. Scope holds the
-// figures of the whole scope.
+// that the store did not give (ErrHoursTooLarge even alone, or past the chart's limit on reads),
+// and is empty when every figure is null beside store_refused. A missing hour is null in every
+// Agents list; Now is null when a missing hour touches its span, and LastWorkAt when a missing hour
+// comes after it; the other figures count only the hours the store gave. A page draws a gap at a
+// missing hour, never a 0, and says beside each other figure how many hours it leaves out. Scope
+// holds the figures of the whole scope.
 type HoursPage struct {
 	HourMs       int64       `json:"hour_ms"`
 	FirstHour    time.Time   `json:"first_hour"`

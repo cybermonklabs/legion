@@ -17,7 +17,7 @@ func TestTheStoreSaysWhichRefusalsAreForTheReadsSize(t *testing.T) {
 	for _, c := range []struct {
 		code     int
 		tooLarge bool
-	}{{158, true}, {307, true}, {396, true}, {159, false}, {241, false}, {497, false}} {
+	}{{396, true}, {158, false}, {307, false}, {159, false}, {241, false}, {497, false}} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("X-ClickHouse-Exception-Code", strconv.Itoa(c.code))
 			w.WriteHeader(http.StatusInternalServerError)

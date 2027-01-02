@@ -5,9 +5,11 @@
 //
 // The agent figures come from the store's hour rows of span sessions (activity.HoursStore), read
 // for the whole project 24 hours at a time, with the scope checked again between reads. A part
-// that the store refuses for its size (activity.ErrHoursTooLarge) is read again in halves, down to
-// one hour; an hour the store refuses alone is null in every agents list and listed in
-// missing_hours, and the other figures count the hours the store gave. The store gives only the
+// whose answer passes the store's limit on result rows (activity.ErrHoursTooLarge) is read again in
+// halves, down to one hour, with at most 48 reads in all; an hour the store does not give is null
+// in every agents list and listed in missing_hours, and the other figures count the hours the store
+// gave. Any other refusal, such as the limit on bytes read, makes each agent figure null beside
+// store_refused. The store gives only the
 // issues that had agents, and the reader keeps those of the scope, counting each part as it comes. A private project's chart reads nothing
 // there: the store gives the hours of public projects alone, so each agent figure is null beside
 // the reason private_project. Each (session, hour) counts once in an issue and once in the scope.
@@ -35,6 +37,8 @@ import (
 const hour = time.Hour
 
 const hoursPerRead = 24
+
+const maxReads = 48
 
 // Reader is the reader of view=hours over store. A nil store is a deployment with no telemetry
 // reader: every agent figure is then null beside the reason not_configured.
@@ -158,14 +162,20 @@ func (t *tally) figures(c chart, unknown *activity.Unknown) figures {
 		return figures{unknown: unknown}
 	}
 	if t == nil || !t.held {
+		if len(c.missing) > 0 {
+			return figures{unknown: activity.NewUnknown(activity.ReasonHoursMissing,
+				fmt.Sprintf("no agent data in the hours the store gave, and %d hours are missing", len(c.missing)))}
+		}
 		return figures{unknown: activity.NewUnknown(activity.ReasonNoAgentData, "no agent data")}
 	}
 	agents := make([]*float64, c.count)
 	var peak float64
 	var total int64
 	var last *time.Time
+	lastIndex, nowMissing := -1, false
 	for index, work := range t.work {
 		if c.missing[index] {
+			nowMissing = nowMissing || c.isNow(index)
 			continue
 		}
 		var value float64
@@ -180,11 +190,20 @@ func (t *tally) figures(c chart, unknown *activity.Unknown) figures {
 			if end.After(c.cut) {
 				end = c.cut
 			}
-			last = &end
+			last, lastIndex = &end, index
+		}
+	}
+	for index := range c.missing {
+		if index > lastIndex {
+			last = nil
 		}
 	}
 	hours := round(float64(total)/float64(hour.Milliseconds()), 3)
-	return figures{agents: agents, peak: &peak, agentHours: &hours, lastWorkAt: last, now: t.atWorkNow()}
+	out := figures{agents: agents, peak: &peak, agentHours: &hours, lastWorkAt: last}
+	if !nowMissing {
+		out.now = t.atWorkNow()
+	}
+	return out
 }
 
 func (t *tally) atWorkNow() *activity.HoursNow {
@@ -292,22 +311,22 @@ func readHours(ctx context.Context, read activity.Read, store activity.HoursStor
 		case err != nil:
 			return activity.Page[activity.IssueRow]{}, err
 		case len(answer.missing) == c.count:
-			note := "The store refused each hour of the chart for its size, even one hour at a time: " + answer.refusal.Error()
+			note := "The store gave no hour of the chart: " + answer.refusal.Error()
 			telemetry = activity.Telemetry{State: activity.TelemetryFailed, Note: &note}
 			unknown = activity.NewUnknown(activity.ReasonStoreRefused, "the store refused the read of the hour rows")
 		default:
 			counted = answer.counted
 			if len(answer.missing) > 0 {
-				note := fmt.Sprintf("The store refused %d of the chart's %d hours for their size, even one hour at a time, so each "+
-					"agents list has null in those hours (hours.missing_hours) and the other figures count only the hours it gave: %s",
-					len(answer.missing), c.count, answer.refusal.Error())
+				note := fmt.Sprintf("The store gave %d of the chart's %d hours, so each agents list has null in the others "+
+					"(hours.missing_hours) and the other figures count only the hours it gave: %s",
+					c.count-len(answer.missing), c.count, answer.refusal.Error())
 				telemetry.Note = &note
 			}
-		}
-		c.missing = map[int]bool{}
-		for _, index := range answer.missing {
-			c.missing[index] = true
-			missingHours = append(missingHours, c.start(index))
+			c.missing = map[int]bool{}
+			for _, index := range answer.missing {
+				c.missing[index] = true
+				missingHours = append(missingHours, c.start(index))
+			}
 		}
 	}
 	issues, err := readIssues(ctx, read, c.cut)
@@ -371,6 +390,13 @@ func readStore(ctx context.Context, read activity.Read, store activity.HoursStor
 	reads := 0
 	var readPart func(first, count int) error
 	readPart = func(first, count int) error {
+		if reads == maxReads {
+			for index := first; index < first+count; index++ {
+				answer.missing = append(answer.missing, index)
+			}
+			answer.refusal = fmt.Errorf("the chart makes at most %d store reads", maxReads)
+			return nil
+		}
 		if reads > 0 {
 			if _, err := read.Recheck(ctx); err != nil {
 				return err
