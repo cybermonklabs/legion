@@ -3,7 +3,6 @@ package daemon
 import (
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -11,9 +10,11 @@ import (
 )
 
 type retroRowsRating struct {
-	read   bool
-	rating *int
-	reason *string
+	read       bool
+	rating     *int
+	reason     *string
+	generation uint64
+	records    map[string]stepRecordRead
 }
 
 var retroRowsOld retroRowsRating
@@ -37,6 +38,7 @@ func (k *lineTake) oldRetroRating() (*int, *string) {
 		return retroRowsOld.rating, retroRowsOld.reason
 	}
 	retroRowsOld.read = true
+	retroRowsOld.records = map[string]stepRecordRead{}
 	steps, err := k.r.readStepsOf(k.r.key)
 	if err != nil {
 		k.note("ROWS the step records of the old release are unread: %v", err)
@@ -44,12 +46,13 @@ func (k *lineTake) oldRetroRating() (*int, *string) {
 	}
 	for _, task := range steps.Tasks {
 		for _, step := range task.Steps {
+			retroRowsOld.records[step.ID] = step
 			if step.Kind != "retro" {
 				continue
 			}
 			text, _ := json.Marshal(step)
 			k.note("ROWS the step record of the old retro, task %s, as Dispatch serves it after the move: %.900s", task.Task, text)
-			retroRowsOld.rating, retroRowsOld.reason = step.Rating, step.RatingReason
+			retroRowsOld.rating, retroRowsOld.reason, retroRowsOld.generation = step.Rating, step.RatingReason, step.Generation
 		}
 	}
 	return retroRowsOld.rating, retroRowsOld.reason
@@ -57,15 +60,9 @@ func (k *lineTake) oldRetroRating() (*int, *string) {
 
 func (k *lineTake) retroRows(when string) {
 	var old lineRun
-	var steps []string
-	var ended []lineRun
 	for _, run := range k.runs {
-		switch {
-		case run.Kind == "retro":
+		if run.Kind == "retro" {
 			old = run
-		case run.Kind == "step" && run.Run == "ended":
-			ended = append(ended, run)
-			steps = append(steps, run.Role+" "+run.Task+" "+run.ID)
 		}
 	}
 	if old.ID == "" {
@@ -112,26 +109,44 @@ func (k *lineTake) retroRows(when string) {
 		got != nil, got != nil && got.Report != nil, got != nil && got.Current, slot != nil && slot.LaunchReady)
 
 	var inputs []string
-	source := false
 	if got != nil {
 		for _, input := range got.Inputs {
 			inputs = append(inputs, input.Attempt)
-			source = source || slices.ContainsFunc(ended, func(r lineRun) bool { return r.ID == input.Attempt })
 		}
 	}
-	serves := "none"
-	if slot != nil {
-		serves = retroRowsText(slot.Serves)
-		if slot.Serves != nil {
-			source = source || slices.ContainsFunc(ended, func(r lineRun) bool { return r.Task != "" && strings.HasSuffix(*slot.Serves, "/"+r.Task) })
+	leads := func(generation uint64) (bool, []string) {
+		var said []string
+		ok := false
+		for _, id := range inputs {
+			record, found := retroRowsOld.records[id]
+			if !found {
+				said = append(said, id+": no step record of the old release")
+				continue
+			}
+			var merge *stepRecordRead
+			for _, other := range retroRowsOld.records {
+				if other.Kind == "merge" && other.Task == record.Task && other.Generation == generation {
+					merge = &other
+				}
+			}
+			samePull := merge != nil && record.PullRequest != nil && merge.PullRequest != nil && *record.PullRequest == *merge.PullRequest
+			sameCommit := merge != nil && record.EndCommit != nil && (merge.StartCommit != nil && *merge.StartCommit == *record.EndCommit || merge.EndCommit != nil && *merge.EndCommit == *record.EndCommit)
+			hit := record.Kind == "step" && record.Result == "passed" && record.Generation == generation && merge != nil && (samePull || sameCommit)
+			ok = ok || hit
+			said = append(said, fmt.Sprintf("%s: %s %s of task %s, generation %d, result %q, pull %s, end commit %s; merge of generation %d found %t, same pull %t, same commit %t",
+				id, record.Kind, record.Role, record.Task, record.Generation, record.Result, retroRowsNumber(record.PullRequest), retroRowsText(record.EndCommit), generation, merge != nil, samePull, sameCommit))
 		}
+		return ok, said
 	}
 	taskKey := ""
 	if got != nil {
 		taskKey = got.TaskKey
 	}
-	k.check("row3-original-attempt-and-source", got != nil && source, "%s: the old retro %s is an attempt %t, task %q; its inputs %q; its task serves %s; the old ended steps %q",
-		when, old.ID, got != nil, taskKey, inputs, serves, steps)
+	original, said := leads(retroRowsOld.generation)
+	k.check("row3-original-attempt-and-source", got != nil && original, "%s: the old retro %s of generation %d is an attempt %t, task %q; its inputs lead to %q",
+		when, old.ID, retroRowsOld.generation, got != nil, taskKey, said)
+	other, otherSaid := leads(retroRowsOld.generation + 1)
+	k.check("row3-negative-other-generation", !other, "%s: the same inputs checked against generation %d must not match: %t, %q", when, retroRowsOld.generation+1, other, otherSaid)
 
 	var rating *int
 	var reason *string
