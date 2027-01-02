@@ -378,6 +378,7 @@ export async function createEnrollment(
       "this launcher credential enrols a different operator"
     );
   }
+  let ownPodLogin = false;
   if (kind === "pod") {
     const pod = accountClaims((body.pod_token as string | null | undefined) ?? "");
     if (pod?.audiences.includes(config.podAudience) && pod.expired) {
@@ -412,6 +413,7 @@ export async function createEnrollment(
         `this machine login does not launch the pods of ${pod.subject}`
       );
     }
+    ownPodLogin = pod.subject === credential.account;
   }
   const sessionID = (body.session_id as string | null | undefined) ?? null;
   for (const held of state.enrollments.values()) {
@@ -421,14 +423,18 @@ export async function createEnrollment(
       held.slot === slot &&
       live(held)
     ) {
-      if (held.thumbprint !== body.thumbprint) {
+      if (held.thumbprint === body.thumbprint) {
+        return Response.json({
+          enrollment_id: held.id,
+          lease_expires_at: new Date(held.leaseMs).toISOString(),
+          slot: slot === "" ? null : slot,
+        });
+      }
+      if (held.kind !== "pod" || !ownPodLogin) {
         return brokerError(409, "ALREADY_ENROLLED", "this runtime is already enrolled and live");
       }
-      return Response.json({
-        enrollment_id: held.id,
-        lease_expires_at: new Date(held.leaseMs).toISOString(),
-        slot: slot === "" ? null : slot,
-      });
+      held.revoked = true;
+      break;
     }
   }
   const enrollment: Enrollment = {
