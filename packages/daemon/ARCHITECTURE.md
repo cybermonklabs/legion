@@ -123,6 +123,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   After 20 seconds the launcher says what the start waits for (`waitsFor`), and the daemon orders it again and charges no failure.
   The daemon replaces no pod whose disk ends with it while a report on the disk has no answer; an answer that came and cannot be written counts, and a wait without an answer does not.
   The same holds for a kept volume that the next pod does not keep, or keeps in another class or size.
+  A report whose sender Dispatch finds without authority for its launch (`403 RUN_REPORT_FORBIDDEN`) holds no pod, though the launcher goes on sending it and names it late after 30 minutes.
   The agent hears of a refusal that its command did not get in a turn of its own, unless another report of that attempt counts by then.
   The journal gives the key of each saved report and wait to exactly one end, also after a restart, and an answered request is deleted only after that.
   A wait stays until a report of its attempt counts or the agent gets another attempt, and `dispatch task start` names the file of the newest wait of the launches before it to a later launch of the attempt, because no launch takes the wait of another one over.

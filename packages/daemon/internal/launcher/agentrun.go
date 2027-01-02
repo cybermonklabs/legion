@@ -990,14 +990,17 @@ func (m *manager) countReports() (count reportCount, late []shimwire.LauncherLat
 	if err != nil {
 		return reportCount{unknown: err.Error()}, nil
 	}
-	count.unsent = len(unsent)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, report := range unsent {
+		failure := m.reportTries[report.Key]
+		if !errors.As(failure, new(noAuthority)) {
+			count.unsent++
+		}
 		if m.unanswered(report) {
 			count.unanswered++
 		}
-		if failure := m.reportTries[report.Key]; failure != nil && time.Since(report.SavedAt) >= reportLateAfter {
+		if failure != nil && time.Since(report.SavedAt) >= reportLateAfter {
 			count.late += report.Key + " "
 			late = append(late, shimwire.LauncherLateReport{Key: report.Key, Issue: report.Issue, Attempt: report.Attempt,
 				Launch: report.Launch, SavedAt: report.SavedAt, Why: failure.Error()})

@@ -286,12 +286,13 @@ func TestWhatAnAnswerMeansForTheReportAndForTheNextStart(t *testing.T) {
 		login             func(http.ResponseWriter)
 		answer            func(http.ResponseWriter, *http.Request)
 		final, holds, out bool
+		freesPod          bool
 		says              string // In the reason that the architect hears.
 	}{
 		"a receipt":              {answer: answers(http.StatusOK, receiptOfLeft), final: true},
 		"a late receipt":         {answer: answers(http.StatusOK, `{"id":"receipt-1","status":"historical"}`), final: true},
 		"a refusal":              {answer: answers(http.StatusConflict, fmt.Sprintf(refusedByDispatch, "RUN_REPORT_CONFLICT")), final: true},
-		"no right to the launch": {answer: answers(http.StatusForbidden, fmt.Sprintf(refusedByDispatch, "RUN_REPORT_FORBIDDEN"))},
+		"no right to the launch": {answer: answers(http.StatusForbidden, fmt.Sprintf(refusedByDispatch, "RUN_REPORT_FORBIDDEN")), freesPod: true, says: "403 RUN_REPORT_FORBIDDEN: no"},
 		"no identity of the pull request": {answer: answers(http.StatusServiceUnavailable, `{"code":"RUN_REPORT_PULL_IDENTITY_UNAVAILABLE","error":"Dispatch cannot confirm the identity of o/r#999999 yet: no event."}`),
 			says: "503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: Dispatch cannot confirm the identity of o/r#999999 yet"},
 		"a receipt that names no key":       {answer: unnamed(http.StatusOK, receiptOfLeft), holds: true},
@@ -328,12 +329,17 @@ func TestWhatAnAnswerMeansForTheReportAndForTheNextStart(t *testing.T) {
 			if tc.final || tc.out {
 				waiting = 0
 			}
+			keeps := waiting
+			if tc.freesPod {
+				keeps = 0
+			}
 			unanswered := 0
 			if tc.holds {
 				unanswered = 1
 			}
-			if count, late := m.countReports(); count.unsent != waiting || count.unanswered != unanswered || count.unknown != "" || len(late) != waiting || waiting > 0 && (late[0].Why == "" || !strings.Contains(late[0].Why, tc.says)) {
-				t.Errorf("the launcher counts %+v reports that wait and names %+v as late, want %d with the reason %q, and %d without an answer", count, late, waiting, tc.says, unanswered)
+			if count, late := m.countReports(); count.unsent != keeps || count.unanswered != unanswered || count.unknown != "" || len(late) != waiting || waiting > 0 && (late[0].Why == "" || !strings.Contains(late[0].Why, tc.says)) {
+				t.Errorf("the launcher counts %+v reports that keep the pod and names %+v as late, want %d that keep it, %d late with the reason %q, and %d without an answer",
+					count, late, keeps, waiting, tc.says, unanswered)
 			}
 		})
 	}

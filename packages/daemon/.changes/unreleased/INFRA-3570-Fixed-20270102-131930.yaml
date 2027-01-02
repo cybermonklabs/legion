@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  A due pod update no longer waits without end for a worker's saved report that Dispatch refused
+  with `403 RUN_REPORT_FORBIDDEN`, the answer that the report's sender has no authority for its
+  launch. The launcher still sends such a report, writes no answer file for it and names it late
+  after 30 minutes, but it no longer counts it among the unsent reports that keep the pod. An
+  answer that can still change, such as `503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE`, keeps the pod
+  as before.
+time: 2027-01-02T13:19:30Z
+custom:
+  Issue: INFRA-3570

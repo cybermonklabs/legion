@@ -19,6 +19,7 @@ import (
 
 const (
 	dispatchLoginFile = "dispatch-login.json"
+	reportForbidden   = "RUN_REPORT_FORBIDDEN"
 	reportSendBound   = 15 * time.Second
 	reportLateAfter   = 30 * time.Minute
 	// startWaitsForReports bounds the wait of a start in the launcher, and leaves time for one whole try. The
@@ -167,6 +168,8 @@ func undecidedAnswer(answer dispatch.ReportAnswer) error {
 	case said.Code == dispatch.IdempotencyKeyInFlight, answer.Status == http.StatusUnauthorized,
 		answer.Status == http.StatusRequestTimeout, answer.Status == http.StatusTooManyRequests:
 		return why
+	case answer.Status == http.StatusForbidden && said.Code == reportForbidden:
+		return fmt.Errorf("%w: %w", agentrun.ErrNotYet, noAuthority{why})
 	case answer.Status == http.StatusForbidden && said.Code != "", said.Code == dispatch.IdempotencyAnswerNotKept:
 		return fmt.Errorf("%w: %w", agentrun.ErrNotYet, why)
 	case verdict == dispatch.Landed, verdict == dispatch.Refused:
@@ -176,6 +179,8 @@ func undecidedAnswer(answer dispatch.ReportAnswer) error {
 	}
 	return why
 }
+
+type noAuthority struct{ error }
 
 // unsentReports gives the reports of the last run that can still be sent. A report whose login is gone is none,
 // once no agent runs: only the daemon's orders for a run can bring a login back.
