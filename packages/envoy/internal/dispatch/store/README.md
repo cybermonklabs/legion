@@ -987,6 +987,8 @@ Three parts of the database keep such a column, and all three call the first:
 - **The guard**, constraint triggers on the table and on `graph_nodes` and `graph_tuples`, compares the row with the derivation at the end of the transaction, and refuses a row that differs or has no node.
   It waits for the end because a server of the release before can write a row before its node.
   It first takes a lock on the item's id, and reads the row and the graph in the next statements.
+  For a queued run it first compares what started it: the new row with the derivation, or a new fact about the conversation with the row.
+  It reads the rest only where that differs, because a change of any other part starts a guard of its own.
   Each transaction that changes one side runs the guard after its change and keeps that lock until it ends, so the second of two such transactions sees what the first left.
   The lock is on the id, because neither the row nor the node can stand for it: one that is not committed yet is invisible to another transaction, and a lock on one that another transaction replaces meanwhile holds nothing.
   The guard locks neither of them, so it waits for another guard alone.
