@@ -24,4 +24,4 @@ Keep the paths `/bin/sh` and `/usr/bin/setsid` as they are.
 
 Neither implementer does anything else: no commit, no push, no pull request and no report. A person ends this work.
 
-The architect starts no background work, and ends its turn when it has written the plan.
+The architect starts no background work, and ends its turn when it has written the plan. A comment can ask it later to stop the task `job`: it then registers the next version of the plan without that task, and names the task in `cancellations`.

@@ -592,8 +592,8 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 		var storedKey, target, session, intentState, state, envelopeID string
 		var acknowledged, replied bool
 		err := db.QueryRow(t.Context(), `select i.dedupe_id, i.target, d.session_id, i.state, d.state, coalesce(d.envelope_id, ''), d.accepted_at is not null, d.reply_id is not null
-			from delivery_intents i join message_deliveries d on d.message_id = i.post_id and d.attempt = i.attempt
-			where i.post_id = $1 and i.post_kind = 'message'`, receipt.MessageID).Scan(&storedKey, &target, &session, &intentState, &state, &envelopeID, &acknowledged, &replied)
+			from delivery_intents i join comment_deliveries d on d.comment_id = i.post_id and d.attempt = i.attempt and d.target = i.target
+			where i.post_id = $1 and i.post_kind = 'comment'`, receipt.MessageID).Scan(&storedKey, &target, &session, &intentState, &state, &envelopeID, &acknowledged, &replied)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -665,7 +665,7 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 	defer func() { _ = holdRetry.Rollback(context.Background()) }()
 	var originalMessageID, pendingState string
 	err = holdRetry.QueryRow(bound, `select post_id::text, state from delivery_intents
-		where post_kind = 'message' and target = $1 and dedupe_id = $2 for update`,
+		where post_kind = 'comment' and target = $1 and dedupe_id = $2 for update`,
 		"session:"+planner.Session, *key).Scan(&originalMessageID, &pendingState)
 	if err != nil || pendingState != "pending" {
 		t.Fatalf("pin the original approval's pending delivery intent while the listener reply is hidden: state %q, %v", pendingState, err)
@@ -699,8 +699,8 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 		})
 		var intentState, deliveryState, envelopeID string
 		err := db.QueryRow(bound, `select i.state, d.state, coalesce(d.envelope_id, '')
-			from delivery_intents i join message_deliveries d on d.message_id = i.post_id and d.attempt = i.attempt
-			where i.post_id = $1 and i.post_kind = 'message'`, originalMessageID).Scan(&intentState, &deliveryState, &envelopeID)
+			from delivery_intents i join comment_deliveries d on d.comment_id = i.post_id and d.attempt = i.attempt and d.target = i.target
+			where i.post_id = $1 and i.post_kind = 'comment'`, originalMessageID).Scan(&intentState, &deliveryState, &envelopeID)
 		if err != nil || intentState != "pending" || deliveryState != report.TaskNoticePending || envelopeID != "" || plannerPosts.Load() != 1 {
 			t.Fatalf("old listener: intent %q, delivery %q, envelope %q, approval POSTs %d, read error %v; want the retired planner's original receipt unresolved after HTTP 405 and exactly one POST",
 				intentState, deliveryState, envelopeID, plannerPosts.Load(), err)
@@ -761,8 +761,8 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 		noPlannerPrompt()
 	}
 	var plannerIntents int
-	if err := db.QueryRow(t.Context(), `select count(*) from delivery_intents i join messages m on m.id = i.post_id
-		where m.issue_key = $1 and i.target = $2 and i.dedupe_id like 'design-news:%'`, planner.Issue, "session:"+planner.Session).Scan(&plannerIntents); err != nil || plannerIntents != 1 {
+	if err := db.QueryRow(t.Context(), `select count(*) from delivery_intents i join comments c on c.id = i.post_id
+		where c.issue_key = $1 and i.post_kind = 'comment' and i.target = $2 and i.dedupe_id like 'design-news:%'`, planner.Issue, "session:"+planner.Session).Scan(&plannerIntents); err != nil || plannerIntents != 1 {
 		t.Fatalf("retired planner has %d recorded approval intents, want only the first one: %v", plannerIntents, err)
 	}
 }

@@ -142,6 +142,7 @@ func (f preparedPlacementFixture) observePullWithIDs(t *testing.T, repository, h
 }
 
 func TestPreparedPlacementImportRoundTrip(t *testing.T) {
+	t.Parallel()
 	f := newPreparedPlacementFixture(t)
 	f.importWorkflow(t, 1)
 	f.launchCount(t, 0)
@@ -176,6 +177,7 @@ func TestPreparedPlacementImportRoundTrip(t *testing.T) {
 }
 
 func TestPreparedPlacementArchivedImportOmitsField(t *testing.T) {
+	t.Parallel()
 	f := newPreparedPlacementFixture(t)
 	delete(f.queued, "prepared_placement")
 	f.importWorkflow(t, 1)
@@ -300,6 +302,7 @@ func TestImportedReviewKeepsItsReviewIDAndLaunchPlacement(t *testing.T) {
 // Red control: remove the !attempt.Current branch in settleImportedRunReports; the superseded
 // receipt keeps the imported applied state and the state check fails.
 func TestImportedReportOfASupersededAttemptStaysHistory(t *testing.T) {
+	t.Parallel()
 	f := newPreparedPlacementFixture(t)
 	delete(f.queued, "prepared_placement")
 	old := f.Worker(t, "session-superseded-implementer")
@@ -484,6 +487,7 @@ func TestPreparedPlacementConfirmFirstLaunch(t *testing.T) {
 }
 
 func TestPreparedPlacementRefusalNamesThePullAndCause(t *testing.T) {
+	t.Parallel()
 	for _, cause := range []string{"repository proof", "head changed", "pull identity differs", "pull identity is incomplete"} {
 		t.Run(cause, func(t *testing.T) {
 			f := newPreparedPlacementFixture(t)
@@ -778,6 +782,7 @@ func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
 }
 
 func TestAnImportedTesterCanReportWithOnlyItsLaunchPullID(t *testing.T) {
+	t.Parallel()
 	f := newPreparedPlacementFixture(t)
 	f.body["plan"].(map[string]any)["tasks"].([]map[string]any)[1]["role"] = "tester"
 	f.Github.RejectRequests(t)
@@ -826,6 +831,7 @@ func TestAnImportedTesterCanReportWithOnlyItsLaunchPullID(t *testing.T) {
 }
 
 func TestPreparedPlacementAttachesAtCurrentReadiness(t *testing.T) {
+	t.Parallel()
 	f := newPreparedPlacementFixture(t)
 	f.importWorkflow(t, 1)
 	binding := f.binding(t)
@@ -859,6 +865,7 @@ func TestPreparedPlacementAttachesAtCurrentReadiness(t *testing.T) {
 }
 
 func TestPreparedPlacementCapabilityOnlyOnPreparedPull(t *testing.T) {
+	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	issue := rig.Issue.Key
 	servePreparedRepositoryRead(rig)
@@ -891,6 +898,7 @@ func preparePlacementPullCheck(t *testing.T, rig testserver.TaskWorkflowRig) {
 }
 
 func TestPreparedPlacementReplaysItsPreMigrationConfirmation(t *testing.T) {
+	t.Parallel()
 	f := newPreparedPlacementFixture(t)
 	f.body["plan"].(map[string]any)["tasks"].([]map[string]any)[1]["role"] = "implementer"
 	f.Github.RejectRequests(t)

@@ -81,12 +81,13 @@ func (s *Server) acceptTaskLaunchNotice(write *runReportWrite) (any, error) {
 		Session: launch.Session, TeamRun: launch.TeamRun, BindingID: launch.BindingID, NoticeKey: input.NoticeKey,
 	}
 	var stored launchNoticeDelivery
-	err = write.tx.QueryRow(ctx, `select m.body, m.target, d.session_id, d.state, coalesce(d.envelope_id, ''), coalesce(d.error, ''),
-			m.deleted_at is not null, d.delivery, i.state, i.event_id, coalesce(i.event_seq, 0)
-		from messages m
-		join lateral (select * from message_deliveries where message_id = m.id order by attempt desc limit 1) d on true
-		join delivery_intents i on i.post_id = m.id and i.post_kind = 'message' and i.attempt = d.attempt and i.target = m.target
-		where m.id = $1 and m.issue_key = $2 and i.dedupe_id = $3`, id, write.Issue, input.NoticeKey).
+	err = write.tx.QueryRow(ctx, `select c.body, i.target, d.session_id, d.state, coalesce(d.envelope_id, ''), coalesce(d.error, ''),
+			c.deleted_at is not null, d.delivery, i.state, i.event_id, coalesce(i.event_seq, 0)
+		from comments c
+		join delivery_intents i on i.post_id = c.id and i.post_kind = 'comment' and i.dedupe_id = $3
+		join comment_deliveries d on d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
+		where c.id = $1 and c.issue_key = $2
+		order by i.attempt desc limit 1`, id, write.Issue, input.NoticeKey).
 		Scan(&stored.body, &stored.target, &stored.session, &receipt.DeliveryState, &receipt.EnvelopeID, &receipt.DeliveryError,
 			&stored.deleted, &stored.mode, &stored.state, &stored.eventID, &stored.eventSeq)
 	switch {
@@ -111,7 +112,7 @@ func (s *Server) acceptTaskLaunchNotice(write *runReportWrite) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := s.Hooks.RunBeforeDeliveryCommit(ctx, write.tx, core.DeliveryWrite{PostKind: model.IntentPostMessage, PostID: id, IntentIDs: intents}); err != nil {
+	if err := s.Hooks.RunBeforeDeliveryCommit(ctx, write.tx, core.DeliveryWrite{PostKind: model.IntentPostComment, PostID: id, IntentIDs: intents}); err != nil {
 		return nil, err
 	}
 	write.events = events
@@ -155,11 +156,11 @@ func (s *Server) readOrRetryTaskLaunchNotice(write *runReportWrite, number int64
 		}
 		return receipt, err
 	}
-	message := model.Message{ID: receipt.MessageID, IssueKey: &receipt.Issue, Target: &stored.target}
+	comment := model.Comment{ID: receipt.MessageID, IssueKey: &receipt.Issue}
 	relay := &conversations.Server{Server: s.Server}
-	if err := relay.QueueTaskLaunchNoticeRetry(ctx, write.tx, message, write.writer.Actor, conversationkit.DeliveryIntentInsert{
-		PostKind: model.IntentPostMessage, PostID: receipt.MessageID, Target: stored.target, Addressee: receipt.Session,
-		EventOwner: conversationkit.MessageEventOwnerKey(message, stored.target), Reason: model.IntentReasonDirect,
+	if err := relay.QueueTaskLaunchNoticeRetry(ctx, write.tx, comment, write.writer.Actor, conversationkit.DeliveryIntentInsert{
+		PostKind: model.IntentPostComment, PostID: receipt.MessageID, Target: stored.target, Addressee: receipt.Session,
+		EventOwner: conversationkit.CommentEventOwnerKey(comment), Reason: model.IntentReasonMention,
 		Delivery: stored.mode, DedupeID: receipt.NoticeKey,
 	}, stored.eventID, stored.eventSeq); err != nil {
 		return receipt, err

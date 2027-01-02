@@ -206,7 +206,10 @@ func (s *Server) sendPrepared(ctx context.Context, d PreparedDelivery) SendOutco
 		input.Role = routeRole(d.route)
 	}
 	input.DirectSend, input.Project = d.directSend, d.project
-	input.ApprovalNotice = d.approvalNotice
+	if d.approvalNotice {
+		input.ApprovalNotice = true
+		input.ExpectsReply = contracts.ExpectsReplyUnset
+	}
 	input.LimitPassed = d.sendLimitPassed
 	sentAt := time.Now()
 	send, err := s.Deps.Envoy.Send(ctx, input)

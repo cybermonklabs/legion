@@ -29,16 +29,16 @@ func DesignNoticeBinding(key string) (string, bool) {
 	return binding, ok && err == nil && id.String() == binding && strings.TrimSpace(version) != ""
 }
 
-// IsTaskLaunchNotice identifies a message that can only go to its original launch.
-func IsTaskLaunchNotice(message model.Message) bool {
-	return message.Author.Kind == "system" && message.Author.ID == taskLaunchNoticeAuthor
+// IsTaskLaunchNotice identifies a comment that can only go to its original launch.
+func IsTaskLaunchNotice(comment model.Comment) bool {
+	return comment.Author.Kind == "system" && comment.Author.ID == taskLaunchNoticeAuthor
 }
 
 // TaskLaunchNoticeRetryHistory bounds every retry of the key by its original publication window.
 func TaskLaunchNoticeRetryHistory(ctx context.Context, tx pgx.Tx, id, target, key string) (time.Time, bool, error) {
 	var first, created *time.Time
 	err := tx.QueryRow(ctx, `select min(first_tried_at), min(created_at) from delivery_intents
-		where post_kind = 'message' and post_id = $1 and target = $2 and dedupe_id = $3`,
+		where post_kind = 'comment' and post_id = $1 and target = $2 and dedupe_id = $3`,
 		id, target, key).Scan(&first, &created)
 	if err != nil || created == nil {
 		return time.Time{}, false, err

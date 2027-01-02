@@ -83,9 +83,10 @@ func TestApprovalNoticeCatchUpKeepsTheOriginalReceipt(t *testing.T) {
 	first := call(http.MethodPost, key, text, http.StatusOK)
 	if _, err := rig.Database.Pool.Exec(t.Context(), `with failed as (
 		update delivery_intents set state = 'failed', first_tried_at = now() - interval '71 hours'
-		where post_kind = 'message' and post_id = $1 and attempt = 1 returning post_id
+		where post_kind = 'comment' and post_id = $1 and attempt = 1 returning post_id, target, attempt
 	)
-	update message_deliveries set state = 'failed' where message_id in (select post_id from failed) and attempt = 1`, first.MessageID); err != nil {
+	update comment_deliveries d set state = 'failed' from failed
+	where d.comment_id = failed.post_id and d.target = failed.target and d.attempt = failed.attempt`, first.MessageID); err != nil {
 		t.Fatal(err)
 	}
 	read := call(http.MethodPut, key, text, http.StatusOK)
@@ -97,7 +98,7 @@ func TestApprovalNoticeCatchUpKeepsTheOriginalReceipt(t *testing.T) {
 		t.Fatalf("retry = %+v, first admission = %+v; want the same pending notice", retry, first)
 	}
 	if _, err := rig.Database.Pool.Exec(t.Context(), `update delivery_intents set first_tried_at = now() - interval '73 hours'
-		where post_kind = 'message' and post_id = $1 and attempt = 1`, first.MessageID); err != nil {
+		where post_kind = 'comment' and post_id = $1 and attempt = 1`, first.MessageID); err != nil {
 		t.Fatal(err)
 	}
 	testserver.RelaySeededIntents(t, rig.Served, rig.Database, first.MessageID)

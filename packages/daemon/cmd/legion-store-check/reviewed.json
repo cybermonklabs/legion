@@ -2021,6 +2021,22 @@
       "evidence": "the reviewer's approval of the merged head, or the architect of the issue told."
     },
     {
+      "id": "boot.outbox.architect-own-escalation",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "notice",
+        "notice": "held"
+      },
+      "after": "coalesce(old#>>'{payload,escalation}', '') <> ''",
+      "migration": "boot: SettleRetiredControllerNotice",
+      "reason": "It gives the architect back the words of its own escalation. It asks the architect for nothing, and the new daemon deletes it unsent. The same words go to the controller in a message of its own, which stays.",
+      "verdict": "no longer needed",
+      "basis": "source",
+      "cites": "packages/daemon/internal/record/outbox_notice_kinds.go, RetiredNoticeOf: the daemon settles an architect's held unsent when it carries an escalation, and still sends one that carries none. packages/daemon/internal/record/outbox_validate.go, validateNoticeEscalation: only an architect's own escalation fills that field.",
+      "evidence": "the hold seen ended, or the controller told of the escalation."
+    },
+    {
       "id": "boot.outbox.hold-with-no-reason",
       "table": "outbox",
       "difference": "deleted",
