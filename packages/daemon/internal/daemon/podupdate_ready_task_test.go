@@ -230,6 +230,50 @@ func (r *podUpdateRig) roundEndsWithItsPod(role claim.Role) {
 	r.reportsNothingRunning(role)
 }
 
+func (r *podUpdateTaskRig) startsItsTaskOnceMore(worker claim.Role, task string, first store.SavedTaskLaunch) {
+	r.t.Helper()
+	token := r.tokens[worker]
+	r.reconcile("retire the replaced process's launch and start the next")
+	second := r.latest()
+	if second.Launch != 2 || second.Claim != token || second.BindingID == first.BindingID || second.ProcessGeneration <= first.ProcessGeneration ||
+		len(r.rt.CallsOf("Resume")) != 1 || !slices.Equal(r.client.retired, []uint64{1}) {
+		r.t.Fatalf("after the replacement the launch is %+v, with %d resumed processes and the retired launches %v; want launch 2 with one new process and launch 1 retired",
+			second, len(r.rt.CallsOf("Resume")), r.client.retired)
+	}
+	r.registerInto(worker, podUpdateReplacementPod)
+	conn := r.workers[worker]
+	if notice := r.claimOf(worker).Pending; notice != nil && notice.Relaunch() && notice.TaskLaunch == nil {
+		testwait.Eventually(r.t, "the new process to be sent the notice of its relaunch", func() bool { return len(conn.Prompts()) == 1 })
+		r.handle(worker, supervise.StreamTurnStart{Claim: token, DeliveryID: notice.ID})
+		r.handle(worker, supervise.StreamTurnEnd{Claim: token})
+		r.handle(worker, supervise.StreamPromptResult{Claim: token, DeliveryID: notice.ID, AgentInvoked: true, Status: "completed"})
+		r.awaitClaim(worker, "the notice to retire", func(c supervise.Claim) bool { return c.Pending == nil })
+	}
+	r.snapshot.Attempts[0].Launches[0].Retired = true
+	r.boundAndGiven(2)
+	work, _, marked := strings.Cut(task, "\n\nTask report identity: ")
+	if !marked {
+		r.t.Fatalf("the task's brief names no report identity: %q", task)
+	}
+	var given []string
+	for _, sent := range conn.Prompts() {
+		if strings.Contains(sent.Message, work) {
+			given = append(given, sent.DeliveryID)
+		}
+	}
+	if !slices.Equal(given, []string{second.BindingID}) {
+		r.t.Fatalf("the new process was sent the task under %v, want it once, under binding %s: %+v", given, second.BindingID, conn.Prompts())
+	}
+
+	sent := len(conn.Prompts())
+	r.reconcile("leave the given task alone")
+	r.drain()
+	r.settle(worker)
+	if now := conn.Prompts(); len(now) != sent {
+		r.t.Fatalf("the new process was sent more after another reconcile and outbox pass: %+v", now)
+	}
+}
+
 func TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady(t *testing.T) {
 	t.Parallel()
 	rig, task := aWorkerWithItsLaunchedTask(t)
@@ -276,45 +320,7 @@ func TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady(t
 	if l := rig.latest(); l.Launch != 1 || len(rig.rt.CallsOf("Resume")) != 0 {
 		t.Fatalf("the displacement left launch %d and %d resumed processes, want both left to the task workflow", l.Launch, len(rig.rt.CallsOf("Resume")))
 	}
-	rig.reconcile("retire the replaced process's launch and start the next")
-	second := rig.latest()
-	if second.Launch != 2 || second.Claim != token || second.BindingID == first.BindingID || second.ProcessGeneration <= first.ProcessGeneration ||
-		len(rig.rt.CallsOf("Resume")) != 1 || !slices.Equal(rig.client.retired, []uint64{1}) {
-		t.Fatalf("after the replacement the launch is %+v, with %d resumed processes and the retired launches %v; want launch 2 with one new process and launch 1 retired",
-			second, len(rig.rt.CallsOf("Resume")), rig.client.retired)
-	}
-	rig.registerInto(worker, podUpdateReplacementPod)
-	conn := rig.workers[worker]
-	if notice := rig.claimOf(worker).Pending; notice != nil && notice.Relaunch() && notice.TaskLaunch == nil {
-		testwait.Eventually(t, "the new process to be sent the notice of its relaunch", func() bool { return len(conn.Prompts()) == 1 })
-		rig.handle(worker, supervise.StreamTurnStart{Claim: token, DeliveryID: notice.ID})
-		rig.handle(worker, supervise.StreamTurnEnd{Claim: token})
-		rig.handle(worker, supervise.StreamPromptResult{Claim: token, DeliveryID: notice.ID, AgentInvoked: true, Status: "completed"})
-		rig.awaitClaim(worker, "the notice to retire", func(c supervise.Claim) bool { return c.Pending == nil })
-	}
-	rig.snapshot.Attempts[0].Launches[0].Retired = true
-	rig.boundAndGiven(2)
-	work, _, marked := strings.Cut(task, "\n\nTask report identity: ")
-	if !marked {
-		t.Fatalf("the task's brief names no report identity: %q", task)
-	}
-	var given []string
-	for _, sent := range conn.Prompts() {
-		if strings.Contains(sent.Message, work) {
-			given = append(given, sent.DeliveryID)
-		}
-	}
-	if !slices.Equal(given, []string{second.BindingID}) {
-		t.Fatalf("the new process was sent the task under %v, want it once, under binding %s: %+v", given, second.BindingID, conn.Prompts())
-	}
-
-	sent := len(conn.Prompts())
-	rig.reconcile("leave the given task alone")
-	rig.drain()
-	rig.settle(worker)
-	if now := conn.Prompts(); len(now) != sent {
-		t.Fatalf("the new process was sent more after another reconcile and outbox pass: %+v", now)
-	}
+	rig.startsItsTaskOnceMore(worker, task, first)
 }
 
 func TestAnUpdateAnswerRemainsUnfinishedAfterTheRoundEnds(t *testing.T) {
