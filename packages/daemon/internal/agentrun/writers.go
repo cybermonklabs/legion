@@ -80,16 +80,17 @@ func (r *runner) sends(id string, note, blocks []acp.ContentBlock) {
 	if !r.program.Joins() {
 		return
 	}
-	line := written{part: part{Message: id}, Text: digest(joined(append(slices.Clone(note), blocks...)))}
+	line := written{part: part{Message: id}, Text: digest(Joined(append(slices.Clone(note), blocks...)))}
 	if len(note) > 0 {
-		line.Ahead = len(joined(note))
+		line.Ahead = len(Joined(note))
 	}
 	if err := r.claim(line); err != nil {
 		r.log.Error("after a new start the clients do not see who wrote a message", "sent", id, "error", err)
 	}
 }
 
-func joined(blocks []acp.ContentBlock) string {
+// Joined gives the one text that a program whose Joins is true makes of the texts of a request.
+func Joined(blocks []acp.ContentBlock) string {
 	var texts []string
 	for _, block := range blocks {
 		switch {
@@ -138,9 +139,9 @@ func (r *runner) again(update acpclient.Update) bool {
 	if !r.program.Joins() || r.played.Block > 0 {
 		return r.play(update.Raw)
 	}
-	text := joined([]acp.ContentBlock{update.Typed.Update.UserMessageChunk.Content})
+	text := Joined([]acp.ContentBlock{update.Typed.Update.UserMessageChunk.Content})
 	sent := r.texts[r.played.Message]
-	if digest(text) != sent.Text {
+	if digest(text) != sent.Text || sent.Ahead < 0 || sent.Ahead > len(text) {
 		r.played = part{}
 		return false
 	}

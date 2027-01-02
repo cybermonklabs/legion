@@ -300,20 +300,15 @@ func (r row) pictures() int {
 }
 
 func written(blocks []acp.ContentBlock) (text string, pictures int) {
-	var texts []string
 	for _, block := range blocks {
 		switch {
-		case block.Text != nil:
-			texts = append(texts, block.Text.Text)
 		case block.Image != nil:
 			pictures++
-		case block.Resource != nil && block.Resource.Resource.TextResourceContents != nil:
-			texts = append(texts, block.Resource.Resource.TextResourceContents.Text)
-		default:
+		case block.Text == nil && (block.Resource == nil || block.Resource.Resource.TextResourceContents == nil):
 			return "", 0
 		}
 	}
-	return strings.TrimSpace(strings.Join(texts, between)), pictures
+	return agentrun.Joined(blocks), pictures
 }
 
 const between = "\n\n"
