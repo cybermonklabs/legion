@@ -140,7 +140,11 @@ func TestInstalledStampAndPredecessorAgreeWithQuery(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				changeRow(t, database, down)
+				for _, function := range statedFunctions(t, down) {
+					if !strings.Contains(function, "doc_conditional_edit_queue") {
+						changeRow(t, database, function)
+					}
+				}
 			}
 			for _, child := range []struct{ table, insert string }{
 				{"comment_blocks", insertRacedBlock},

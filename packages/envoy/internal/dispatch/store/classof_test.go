@@ -113,7 +113,7 @@ var statementClassesCorpus = []classRow{
 	{"; -- delimiter and comment only", Read},
 	{"insert into public.request_keys values (1) returning id", Bookkeeping},
 	{`update only ("public"."request_key_steps") as s set moved = true`, Bookkeeping},
-	{"delete from doc_conditional_edit_queue where id = 1", Bookkeeping},
+	{"delete from request_invocations where id = 1", Bookkeeping},
 	{"merge into request_keys using inputs on (request_keys.id = inputs.id) when matched then delete", Bookkeeping},
 	{"truncate only request_keys, public.request_key_steps", Bookkeeping},
 	{"truncate request_keys, things", Write},

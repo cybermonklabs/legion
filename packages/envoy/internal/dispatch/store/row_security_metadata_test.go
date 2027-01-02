@@ -196,11 +196,11 @@ func TestCanonicalPlacementReadsParentAndKnownAbsentProject(t *testing.T) {
 
 func TestInactiveBaselineParentPropagatesOnlyToInstalledChildren(t *testing.T) {
 	t.Parallel()
-	classes := contentFinalRegistry()
+	classes := contentNewestRegistry()
 	database := openTestStore(t)
 	ctx := context.Background()
 	for _, parent := range []string{"issues", "graph_nodes", "artifacts"} {
-		statement, err := classes.propagateSQL(parent, contentSQLTables())
+		statement, err := classes.propagateSQL(parent, activePropagationTables(classes))
 		if err != nil {
 			t.Fatal(err)
 		}

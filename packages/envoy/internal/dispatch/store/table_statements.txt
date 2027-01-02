@@ -150,7 +150,6 @@ doc_ask_block_authors actor | who wrote each question block of a document, until
 doc_checkpoints duty | the change back to which a document is being cut, and the document's state at it, until every later change is deleted | until the text that holds now stands in rows of its own, then INFRA-10515 deletes it
 doc_closed_edit_sources actor | who last edited a document of a closed issue, kept for when the issue opens again
 doc_compaction_owed duty | the documents whose stored changes still have to be joined into one
-doc_conditional_edit_queue duty | how many edits of a document waited for their turn in each server process | until no running build names it, then INFRA-10507 deletes it
 doc_guarded_ranges duty | the parts of a page's changes that the server holds back until the change that they build on arrives
 doc_pending_authors actor | who changed a document since its last saved version
 doc_refused_clients judgement | the open pages whose further changes to a document are refused, and why

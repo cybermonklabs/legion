@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  One more table that no supported build uses is gone: `doc_conditional_edit_queue`. It points to `artifacts`. At each try, its migration waits for `artifacts` for half a second at most and does not wait for the table that goes, so a read or save of a document waits behind it for about half a second at most.
+time: 2027-01-02T03:20:00Z
+custom:
+  Issue: INFRA-10507

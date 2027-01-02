@@ -72,7 +72,7 @@ end if;
 `
 
 func contentSQLTables() []string {
-	names := append(slices.Clone(contentRelations), "answer_agreements")
+	names := append(slices.Clone(contentRelations), "answer_agreements", "doc_conditional_edit_queue")
 	for name, table := range droppedTables {
 		if table.Surface == "content" {
 			names = append(names, name)
