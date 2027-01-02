@@ -2358,6 +2358,7 @@
       "call": "valid",
       "args": {
         "action": "set",
+        "expected_at": "<time>",
         "id": "first-eval",
         "issue": "DSP-1",
         "name": "First evaluation available"
@@ -2386,6 +2387,7 @@
             },
             "milestones": {
               "first-eval": {
+                "expected_at": "<time>",
                 "name": "First evaluation available"
               }
             }
@@ -2394,7 +2396,7 @@
       ],
       "outcome": "result",
       "text": [
-        "Created first-eval First evaluation available (order 0) · open"
+        "Created first-eval First evaluation available (order 0) · open · expected delivery 2030-04-05T12:00:00Z · estimate set by session-1 at 2026-01-02T03:04:05Z"
       ]
     },
     {
