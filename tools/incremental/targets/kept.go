@@ -65,8 +65,9 @@ type said struct {
 var globalNames = regexp.MustCompile(`(^|/)(MODULE\.bazel|[^/]*\.MODULE\.bazel|MODULE\.bazel\.lock|WORKSPACE(\.bazel|\.bzlmod)?|[^/]*\.bzl|[^/]*\.bazelrc|\.bazelversion|` +
 	`\.bazelignore|go\.mod|go\.sum|go\.work|go\.work\.sum|pnpm-lock\.yaml|pnpm-workspace\.yaml|bun\.lockb?|package-lock\.json|yarn\.lock|\.npmrc)$`)
 
-// named are the labels of this repository that a file of the setup names, such as a patch, a toolchain or a program that starts each test.
-var named = regexp.MustCompile(`(?:@@?)?//([A-Za-z0-9_.+/-]*)(?::([^"'\s,)\]}]*))?`)
+// named are the labels that a file of the setup names, such as a patch, a toolchain or a program that starts each test. A label of another
+// repository (@name//...) is left out: what those repositories read is in the rests outside.
+var named = regexp.MustCompile(`(@@?[A-Za-z0-9_.~+-]*)?//([A-Za-z0-9_.+/-]*)(?::([^"'\s,)\]}]*))?`)
 
 // taken are the flags whose variable Bazel takes from outside when the flag gives no value.
 var taken = regexp.MustCompile(`--(?:action_env|host_action_env|repo_env)=([A-Za-z_][A-Za-z0-9_]*)(?:\s|$)`)
@@ -112,18 +113,27 @@ func global(root, flags string) (string, error) {
 			texts = append(texts, string(text))
 		}
 	}
-	// What the setup names in this repository counts as well: a file by its content, a package by its own digest.
+	// What the setup names in this repository counts as well: a file by its content with the build file that gives it, a package by its own
+	// digest. A visibility (__pkg__, __subpackages__) names no file.
 	names := map[string]bool{}
 	for _, text := range texts {
 		for _, m := range named.FindAllStringSubmatch(text, -1) {
-			dir, name := strings.TrimSuffix(m[1], "/"), m[2]
+			if m[1] != "" && m[1] != "@" && m[1] != "@@" {
+				continue
+			}
+			dir, name := strings.TrimSuffix(m[2], "/"), m[3]
+			file := path.Join(dir, name)
 			switch {
 			case strings.HasSuffix(dir, "/...") || dir == "...":
 				names["tree "+strings.TrimSuffix(strings.TrimSuffix(dir, "..."), "/")] = true
+			case name == "__pkg__" || name == "__subpackages__":
+			case name != "" && isFile(filepath.Join(root, file)):
+				names["build "+dir] = true
+				names["file "+file] = true
 			default:
 				names["package "+dir] = true
 				if name != "" && name != "all" && name != "*" && name != "all-targets" {
-					names["file "+path.Join(dir, name)] = true
+					names["file "+file] = true
 				}
 			}
 		}
@@ -144,6 +154,8 @@ func global(root, flags string) (string, error) {
 		switch kind {
 		case "package":
 			parts = append(parts, one+" "+packageDigest(root, name))
+		case "build":
+			parts = append(parts, one+" "+buildDigest(filepath.Join(root, name)))
 		case "tree":
 			held, err := steps.Content(filepath.Join(root, name))
 			if err != nil {
@@ -168,17 +180,11 @@ func global(root, flags string) (string, error) {
 // So a file that a glob would take, or one that a new package takes away, gives another digest.
 func packageDigest(root, dir string) string {
 	at := filepath.Join(root, dir)
-	var parts []string
-	for _, name := range []string{"BUILD.bazel", "BUILD"} {
-		held, err := steps.Content(filepath.Join(at, name))
-		if err == nil {
-			parts = append(parts, name+" "+held)
-			break
-		}
+	build := buildDigest(at)
+	if build == "no package" {
+		return build
 	}
-	if len(parts) == 0 {
-		return "no package"
-	}
+	parts := []string{build}
 	err := filepath.WalkDir(at, func(name string, d fs.DirEntry, err error) error {
 		rel, _ := filepath.Rel(at, name)
 		switch {
@@ -207,6 +213,21 @@ func packageDigest(root, dir string) string {
 		return "unreadable"
 	}
 	return digest(parts...)
+}
+
+// buildDigest is the digest of the build file of a directory, or "no package".
+func buildDigest(at string) string {
+	for _, name := range []string{"BUILD.bazel", "BUILD"} {
+		if held, err := steps.Content(filepath.Join(at, name)); err == nil {
+			return name + " " + held
+		}
+	}
+	return "no package"
+}
+
+func isFile(name string) bool {
+	info, err := os.Stat(name)
+	return err == nil && info.Mode().IsRegular()
 }
 
 func below(dir string) bool {

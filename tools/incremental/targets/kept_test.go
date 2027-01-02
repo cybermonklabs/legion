@@ -11,12 +11,16 @@ import (
 	"testing"
 )
 
-// repository is a checkout with two packages that a target reaches, one that it does not reach, and the setup of Bazel.
+// repository is a checkout with two packages that a target reaches, one that it does not reach, and the setup of Bazel. MODULE.bazel names a file
+// of this repository, a label of another one and a visibility.
 func repository(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
 	for name, text := range map[string]string{
-		"MODULE.bazel":         "bazel_dep(name = \"rules_go\")\nsingle_version_override(patches = [\"//patches:fix.patch\"])\n",
+		"MODULE.bazel": "bazel_dep(name = \"rules_go\")\nsingle_version_override(patches = [\"//patches:fix.patch\"])\n" +
+			"bun = use_extension(\"@bun//:bun\")\nvisible = [\"//other:__subpackages__\"]\n",
+		"BUILD.bazel":          "",
+		"docs/guide.md":        "guide\n",
 		".bazelrc":             "build --action_env=TAKEN\nbuild --downloader_config=conf/downloader.cfg\n",
 		"conf/downloader.cfg":  "rewrite a b\n",
 		"patches/BUILD.bazel":  "exports_files([\"fix.patch\"])\n",
@@ -90,6 +94,13 @@ func TestAKeptAnswerHoldsUntilWhatItRestsOnChanges(t *testing.T) {
 		{"a go.sum", func(t *testing.T, root string) { put(t, root, "app/go.sum", "x v1 h1:\n") }, "--config=ci", labels},
 		{"the flags", func(*testing.T, string) {}, "--config=race", labels},
 		{"a patch that MODULE.bazel names", func(t *testing.T, root string) { put(t, root, "patches/fix.patch", "another patch\n") }, "--config=ci", labels},
+		{"the build file that gives that patch", func(t *testing.T, root string) {
+			put(t, root, "patches/BUILD.bazel", "exports_files([\"fix.patch\"], visibility = [\"//visibility:public\"])\n")
+		}, "--config=ci", labels},
+		{"a new file beside that patch", func(t *testing.T, root string) { put(t, root, "patches/README.md", "notes\n") }, "--config=ci", nil},
+		{"a new file in the package at the root, which only another repository's label names", func(t *testing.T, root string) {
+			put(t, root, "docs/new.md", "new\n")
+		}, "--config=ci", nil},
 		{"a file that .bazelrc names", func(t *testing.T, root string) { put(t, root, "conf/downloader.cfg", "rewrite c d\n") }, "--config=ci", labels},
 		{"a variable that Bazel takes from outside", func(t *testing.T, _ string) { t.Setenv("TAKEN", "now") }, "--config=ci", labels},
 	} {
