@@ -2000,6 +2000,8 @@ A Dispatch removal is owed once the session has saved it or answered its message
 Where its process ended before that, the relay gives the message to the next process, so the judge asks for it only after that start.
 A host's search names the limits that its guides state (`limits`), each with its sentence, and the judge leaves out a find only where one of them covers it.
 The judge writes those 2 s itself and does not read the hosts' `FOLLOW_CLOCK_ALLOWANCE_MS`, so it finds a host that allows more.
+It holds the saved time of a follow to the follow from both sides: one that is too early shows a message from before the follow, and one that is too late passes over each message in between while the topic is still followed (`follow-keeps-its-time`).
+The second side counts from the first follow that still stands, and not where another process was asked to end the topic since then or where a clock was set back.
 The search of Oh My Pi leaves out no loss, and Claude Code's only the one that its named limit covers.
 New seeds of Claude Code's can still find one after a removal by Dispatch, so whoever runs it by hand compares a red order with that kind first.
 `test/reference-host.test.ts` plants one fault at a time in a small host and names the row that fails for it.

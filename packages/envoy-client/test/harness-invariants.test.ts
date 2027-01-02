@@ -1190,6 +1190,45 @@ describe("mail starts no earlier than the latest follow after an accepted remova
       stale: [["mail-starts-after-follow", T]],
     });
   });
+
+  test("a saved follow time later than the first follow that still stands by more than the allowance is a violation", () => {
+    const saved = (since: number, between: readonly ScheduleEntry[] = [], before = 1_000) =>
+      found({
+        schedule: [
+          start("p1"),
+          start("p2"),
+          act("follow", "p1", 1, [ALPHA], { at: before }),
+          act("follow", "p1", 2, [T], { at: 10_000 }),
+          ...between,
+          act("follow", "p1", 3, [T], { at: 20_000 }),
+        ],
+        log: [
+          call(0, "p1", "subscribe", []),
+          call(1, "p1", "subscribe", [ALPHA]),
+          call(2, "p1", "subscribe", [T]),
+        ],
+        row: { topics: [AGENT, ALPHA, T] },
+        durable: { consumer: { follows: { [T]: since } } },
+      });
+    const left = (process: string, outcome: ActOutcome) => [
+      act("unfollow", process, 3, [T], { at: 15_000, outcome }),
+    ];
+    expect({
+      first: saved(10_000),
+      atTheAllowance: saved(12_000),
+      beyondIt: saved(12_001),
+      leftBetween: saved(20_000, left("p1", "removed")),
+      askedOffByAnother: saved(20_000, left("p2", "failed")),
+      clockSetBack: saved(20_000, [], 12_001),
+    }).toEqual({
+      first: [],
+      atTheAllowance: [],
+      beyondIt: [["follow-keeps-its-time", T]],
+      leftBetween: [],
+      askedOffByAnother: [],
+      clockSetBack: [],
+    });
+  });
 });
 
 describe("settlement covers exactly the keys sent", () => {
