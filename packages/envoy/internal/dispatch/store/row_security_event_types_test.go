@@ -29,6 +29,7 @@ func TestAnEventOfATypeThatNobodyJudgedIsForReadersOfEveryProject(t *testing.T) 
 		"node.changed":                  `{"subject_project":"SEEDA","target_project_keys":[]}`,
 		"comment.accepted":              `{"subject_project":"SEEDA","target_project_keys":[]}`,
 		"comment.withdrawn":             `{"subject_project":"SEEDA","target_project_keys":[]}`,
+		"comment.written":               `{"subject_project":"SEEDA","target_project_keys":[]}`,
 		"issue.github_review_submitted": `{"subject_project":"SEEDA","target_project_keys":[]}`,
 		"issue.unjudged":                `{"subject_project":"SEEDA","target_project_keys":["*"]}`,
 	} {

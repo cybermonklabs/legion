@@ -340,8 +340,9 @@ func (l RowSecurityList) betweenWalks(parent string, steps []propagationStep) st
 var declaredRowSecurityClasses = cloneRowSecurityClasses(RowSecurityClasses)
 
 var droppedTables = RowSecurityList{
-	"search_builtin_ranking": {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
-	"word_records_cursor":    {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},
+	"search_builtin_ranking":          {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
+	"task_run_starts_fill_unreadable": {Class: RowSecurityServer, Holds: "a document version whose text or tasks an earlier release's fill of task run starts could not read, with the class of the error"},
+	"word_records_cursor":             {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},
 }
 
 // contentInstalledRegistry is the registry that the installed content stages were rendered from.
@@ -491,29 +492,31 @@ func RowSecurityMilestoneEventsDownSQL() (string, error) {
 	return eventsStampSQL(head, beforeMilestoneEvents(contentBeforeCommentActs()))
 }
 
-const githubReviewEventKeysMigration = "20270102023444_github_review_event_keys"
+const githubReviewEventKeysMigration = "20270102141031_github_review_event_keys"
 
-const commentActTablesMigration = "20270102002800_comment_act_tables"
-
-// contentBeforeGitHubReview is what the files through migration install, with no GitHub review judged.
-func contentBeforeGitHubReview(migration string) RowSecurityList {
-	classes := contentLeftThrough(RowSecurityClasses, migration)
-	events := classes["events"]
+func beforeGitHubReview(classes RowSecurityList) RowSecurityList {
+	earlier := cloneRowSecurityClasses(classes)
+	events := earlier["events"]
 	events.EveryProjectWhen = everyProjectAfterCommentActs(judgedBeforeGitHubReview())
-	classes["events"] = events
-	return classes
+	earlier["events"] = events
+	return earlier
+}
+
+// contentBeforeGitHubReview is what every file before githubReviewEventKeysMigration installs, with no GitHub review judged.
+func contentBeforeGitHubReview() RowSecurityList {
+	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeGitHubReview(RowSecurityClasses))))
 }
 
 func rowSecurityGitHubReviewSQL() (string, error) {
 	const head = "-- " + githubReviewEventKeysMigration + ".up.sql: a signed GitHub review takes the project of its owning issue.\n" +
 		"-- This replaces the stamp function and takes no locks on tables.\n"
-	return eventsStampSQL(head, contentLeftThrough(RowSecurityClasses, githubReviewEventKeysMigration))
+	return eventsStampSQL(head, contentNewestRegistry())
 }
 
 func rowSecurityGitHubReviewDownSQL() (string, error) {
-	const head = "-- Restores events_row_security_stamp as " + commentActTablesMigration + ".up.sql made it.\n" +
+	const head = "-- Restores events_row_security_stamp as " + commentWrittenEventsMigration + ".up.sql made it.\n" +
 		"-- Run it only once no process serves a build that writes " + githubReviewEventType + ".\n"
-	return eventsStampSQL(head, contentBeforeGitHubReview(githubReviewEventKeysMigration))
+	return eventsStampSQL(head, contentBeforeGitHubReview())
 }
 
 func withRecordParent(parents from, types []string) from {
