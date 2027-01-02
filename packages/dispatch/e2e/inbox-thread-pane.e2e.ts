@@ -703,6 +703,7 @@ test("by touch at 1280 px, in the drawer, the folds of a question's earlier repl
     await references.scrollIntoViewIfNeeded();
     await expect(replies, "the fold of earlier replies").toBeInViewport({ ratio: 1 });
     await expectClearPresses(replies.or(references), "in the question's card");
+    await expectClearPresses(card.locator("[data-ask-reaches]"), "in the card's foot");
     const repliesBox = await replies.boundingBox();
     const referencesBox = await references.boundingBox();
     if (repliesBox === null || referencesBox === null) throw new Error("a fold has no box");
@@ -749,17 +750,12 @@ test("a thread of six read replies folds the oldest four and ends in its reply b
     await expect(body).toContainText("Reply 5 about the replay budget.");
     await expect(body).toContainText("Reply 6 about the replay budget.");
     await expect(body).not.toContainText("Reply 4 about the replay budget.");
-    const order = await body.evaluate((node) => {
-      const marks = [
-        ...node.querySelectorAll("[data-inbox-thread-turn], [data-inbox-thread-fold]"),
-      ];
-      const box = node.querySelector('textarea, [role="textbox"]');
-      return {
-        box: box === null ? -1 : box.getBoundingClientRect().top,
-        last: marks.at(-1)?.getBoundingClientRect().top ?? -1,
-      };
-    });
-    expect(order.box).toBeGreaterThan(order.last);
+    const box = await body.getByRole("textbox").boundingBox();
+    for (const part of [fold, body.locator("[data-inbox-thread-turn]").last()]) {
+      const stands = await part.boundingBox();
+      if (box === null || stands === null) throw new Error("the reply box or a part has no box");
+      expect(box.y, "the reply box stands under it").toBeGreaterThan(stands.y);
+    }
 
     await fold.click();
     await expect(body.locator("[data-inbox-thread-turn]")).toHaveCount(7);
