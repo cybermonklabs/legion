@@ -1,0 +1,37 @@
+VET exit [testhooks multiprocess] 1
+VET exit [testhooks twobuild] 1
+VET exit [testhooks] 1
+internal/dispatch/api/tests/conversations/issue_route_status_cache_test.go:21:31: too many arguments in call to listener.Direct
+internal/dispatch/api/tests/conversations/issue_route_status_cache_test.go:21:37: undefined: envoy.WithClock
+internal/dispatch/api/tests/conversations/message_queue_publish_test.go:185:78: not enough arguments in call to testserver.Direct
+internal/dispatch/api/tests/conversations/messages_test.go:471:84: envoytest.Down(t).URL undefined (type *envoytest.Envoy has no field or method URL)
+internal/dispatch/api/tests/conversations/send_resolved_delivery_test.go:189:126: undefined: conversations.SendOutcomeKeptForTest
+internal/dispatch/api/tests/conversations/send_resolved_delivery_test.go:267:2: declared and not used: frame
+internal/dispatch/api/tests/conversations/subscribers_test.go:2399:76: envoytest.New(t).URL undefined (type *envoytest.Envoy has no field or method URL)
+internal/dispatch/api/tests/delivery/delivery_attempt_times_test.go:373:30: undefined: dispatchenvoy.Client
+internal/dispatch/api/tests/delivery/delivery_attempt_times_test.go:374:160: undefined: dispatchenvoy.Client
+internal/dispatch/api/tests/delivery/delivery_attempt_times_test.go:376:12: invalid operation: cannot call listener.Directory(fake) (value of type *envoy.Direct): *envoy.Direct is not a function
+internal/dispatch/api/tests/delivery/delivery_attempt_times_test.go:376:31: not enough arguments in call to listener.Directory
+internal/dispatch/api/tests/delivery/delivery_attempt_times_test.go:414:19: undefined: dispatchenvoy.WithGoogleIdentity
+internal/dispatch/api/tests/delivery/role_lease_read_test.go:128:26: undefined: apitest.EnvoySessions
+internal/dispatch/api/tests/delivery/role_lease_read_test.go:138:66: undefined: apitest.EnvoyPublisher
+internal/dispatch/api/tests/delivery/role_lease_read_test.go:36:45: undefined: apitest.EnvoyRoles
+internal/dispatch/api/tests/delivery/role_lease_read_test.go:79:26: undefined: apitest.EnvoySessions
+internal/dispatch/api/tests/delivery/role_lease_read_test.go:82:66: undefined: apitest.EnvoyPublisher
+internal/dispatch/api/tests/issuelists/issue_list_continuation_access_test.go:163:75: (&apitest.FakeRoster{}).On(t).URL undefined (type *envoytest.Envoy has no field or method URL)
+internal/dispatch/api/tests/issues/issue_route_status_cache_test.go:225:219: undefined: envoy.ErrCallWindow
+internal/dispatch/api/tests/issues/issue_route_status_cache_test.go:226:220: undefined: envoy.ErrCallWindow
+internal/dispatch/api/tests/issues/issue_route_status_test.go:309:15: invalid operation: cannot call listener.Directory(held) (value of type *envoy.Direct): *envoy.Direct is not a function
+internal/dispatch/api/tests/issues/issue_route_status_test.go:309:34: not enough arguments in call to listener.Directory
+internal/dispatch/api/tests/issues/role_roster_test.go:121:21: undefined: testserver.RosterListener
+internal/dispatch/api/tests/rest/dependency_client_left_test.go:202:90: too many arguments in call to listener.Direct
+internal/dispatch/api/tests/rest/dependency_client_left_test.go:202:96: undefined: envoy.WithLogger
+internal/dispatch/api/tests/rest/envoy_account_token_printed_test.go:31:106: undefined: envoy.WithAccountTokenFile
+internal/dispatch/api/tests/rest/envoy_account_token_printed_test.go:31:82: undefined: envoy.New
+internal/dispatch/api/tests/rest/envoy_account_token_printed_test.go:32:9: undefined: envoy.WithLogger
+internal/dispatch/api/tests/rest/fixed_message_canaries_test.go:26:2: "github.com/sjawhar/envoy/internal/lastseqfault/window" imported and not used
+internal/dispatch/api/tests/rest/idle_transaction_test.go:198:116: cannot use rig.Listener (variable of type *apitest.RoleRouteListener) as *envoytest.Envoy value in struct literal
+internal/dispatch/api/tests/rest/idle_transaction_test.go:350:112: cannot use rig.Listener (variable of type *apitest.RoleRouteListener) as *envoytest.Envoy value in struct literal
+internal/dispatch/api/tests/roundtrips/read_round_trip_seed_test.go:462:181: cannot use stand (variable of type string) as *envoytest.Envoy value in struct literal
+internal/dispatch/api/tests/roundtrips/read_round_trip_seed_test.go:501:62: cannot use listener (variable of type *envoytest.Envoy) as string value in argument to requireRefusedLastReadLeavesTheAsk
+internal/dispatch/apptest/callerfixture/route_callers_world.go:418:27: listener.Envoy undefined (type *envoytest.Envoy has no field or method Envoy)

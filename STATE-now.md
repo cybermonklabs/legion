@@ -113,3 +113,9 @@ Order: last change -> TS half of sends -> role half. (session tests in between w
 - 11:00Z #22968 PUSHED at cb15b17b46376060a35871e4c565fe292a1e1e05 (r4h 38/38, own-h9 green), body set, tester+reviewer told, jj workspace moved. NEXT: when Legion gives the step back -> handoff_complete with head cb15b17b. br1.py applied (browser fake answers role-read/role-holders/role-send, run-server.sh passes the stand-in; older builds keep ENVOY_URL). vk2/bk2 run at 7e34b7fdd5bd. STILL: settings_test.go/settings_hooks_test.go (DISPATCH_TEST_ENVOY_CALL_DEADLINE goes whole, docs/testing line 62-66 too), other ENVOY_URL tests, scripts/e2e with fake-envoy, compose/README
 - 11:01Z handoff_complete for #22968 cb15b17b accepted; 6722 v108 comment 04ca92f3 written
 11:10Z kit20, kit21 committed (e9693719); roleresolution deleted; vk3/bk3 run at daf57ca69a56; next: rigs without role service/endpoints
+11:10Z #23001 reviewer: 3 findings at 3e6a3d1b (key -> always listener; view must share sendTarget's legion-entry sight read; unreadable registry -> 503)
+11:18Z #23001 repaired: own-prog 50753cc5b6ab, joined prog-main3 270b6620a0e5 (main a466d5bf6b07); runs prog15 (774) + ptt; then tell reviewer; old2 followed by follow-job.sh
+11:22Z old2 (browser at 0daaef46): 243/249, red 1026 1045 1070 2155 2162 2163; agent RigsOnNats works in sess-rigs (commit-rigs.sh)
+11:24Z old-ways 3dc489435f67: browser fixtures (silence 50 min, openedTurnThread) repaired; same edits in sess-half, uncommitted; own-prog: type of failed() in own-sends.test.ts, uncommitted
+11:30Z half27.py applied (compile repairs of vk4); next vet vk5 + build bk5
+11:33Z texts repaired in sess-half (uncommitted: graph-store.sh, global-setup.ts, README, acceptance compose, settings_testhooks, role_service margin, test TestADispatchWithoutNATS…); fences fc394bdb merge cleanly into sess-half; main 0e626e1a1f20 conflicts only in infra/gcp (3 files)
