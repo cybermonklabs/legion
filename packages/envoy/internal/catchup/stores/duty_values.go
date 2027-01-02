@@ -8,7 +8,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// Compared names the stores for which the lists were compared or first seen.
+// Compared names the stores for which the lists were compared or first seen, and the log's last number then. It is 0 in
+// what an older build says of a comparison.
 type Compared struct {
 	LogID     string `json:"log_id"`
 	RecordsID string `json:"records_id"`

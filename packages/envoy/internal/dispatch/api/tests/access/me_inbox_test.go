@@ -165,6 +165,24 @@ func TestMeInboxAskEntriesEqualTheInboxRead(t *testing.T) {
 // TestMeInboxThreadEntriesEqualTheThreadsRead: each thread entry's item equals the item GET
 // /api/v2/me/threads?kind=reply,agent answers for that thread, under state inbox and unread, with
 // and without display trees, and the two reads name the same threads.
+func withoutLabels(t *testing.T, item json.RawMessage) json.RawMessage {
+	t.Helper()
+	fields := map[string]json.RawMessage{}
+	if err := json.Unmarshal(item, &fields); err != nil {
+		t.Fatalf("decode a thread of the threads read: %v", err)
+	}
+	var labels []string
+	if err := json.Unmarshal(fields["labels"], &labels); err != nil || labels == nil {
+		t.Fatalf("a thread of the threads read carries no list of labels (%v): %s", err, item)
+	}
+	delete(fields, "labels")
+	kept, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatalf("encode a thread of the threads read: %v", err)
+	}
+	return kept
+}
+
 func TestMeInboxThreadEntriesEqualTheThreadsRead(t *testing.T) {
 	t.Parallel()
 	handler := seedMeInbox(t)
@@ -180,7 +198,7 @@ func TestMeInboxThreadEntriesEqualTheThreadsRead(t *testing.T) {
 					Items []json.RawMessage `json:"items"`
 				}](t, old)
 				for _, item := range page.Items {
-					want[idOfItem(t, item, "thread_id")] = item
+					want[idOfItem(t, item, "thread_id")] = withoutLabels(t, item)
 				}
 				if len(page.Items) < 200 {
 					break
