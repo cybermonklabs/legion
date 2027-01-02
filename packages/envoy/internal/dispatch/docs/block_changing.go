@@ -159,12 +159,12 @@ func (s *Service) unstoredElsewhere(ctx context.Context, tx pgx.Tx, write *liveW
 	if err != nil {
 		return nil, err
 	}
-	return answers, s.keepDocumentAsRead(ctx, tx, write, slices.ContainsFunc(answers, func(answer roombus.Answer) bool { return answer.Holds }))
+	return answers, s.keepDocumentAsRead(ctx, tx, write, len(sharedUpdates(answers)) > 0)
 }
 
-func (s *Service) keepDocumentAsRead(ctx context.Context, tx pgx.Tx, write *liveWrite, openElsewhere bool) error {
+func (s *Service) keepDocumentAsRead(ctx context.Context, tx pgx.Tx, write *liveWrite, changedElsewhere bool) error {
 	live, atHead := s.openRoomOf(write)
-	if !write.cold || atHead || write.asRead != nil || live == nil && !openElsewhere {
+	if !write.cold || atHead || write.asRead != nil || live == nil && !changedElsewhere {
 		return nil
 	}
 	head := write.versions[0] - 1

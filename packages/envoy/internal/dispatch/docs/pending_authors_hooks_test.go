@@ -480,7 +480,7 @@ func TestAnUploadClearsOnlyTheEditsItsForkHeld(t *testing.T) {
 			return
 		}
 		edited = true
-		editAsConnectedPeer(t, service, artifactID, 2, alice, appendBlocks(t, "Alice's paragraph.\n"))
+		editAsConnectedPeer(t, service, artifactID, 2, alice, replaceRun("First.", "First, alice."))
 		awaitAppendLandedOrQueued(t, service, artifactID)
 	}
 	ctx := context.Background()

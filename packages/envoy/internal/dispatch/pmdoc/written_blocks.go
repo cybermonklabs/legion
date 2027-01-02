@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"errors"
+	"maps"
 	"slices"
 
 	"github.com/reearth/ygo/crdt"
@@ -11,8 +12,8 @@ import (
 type BlockReader func(*crdt.YXmlElement) (*Node, error)
 
 // WrittenBlocks is what a write that is not stored yet changed of the top-level blocks of its document, beside what it
-// read there. The Yjs item that holds a block names it, so a block without an id has a name too, and a block that was
-// taken out and put in again is another one.
+// read there. An id that it gave to a block without one is no change. The Yjs item that holds a block names it, so a
+// block without an id has a name too, and a block that was taken out and put in again is another one.
 type WrittenBlocks struct {
 	readTree    *Node
 	readItems   []crdt.ID
@@ -68,7 +69,7 @@ func (w *WrittenBlocks) With(frag *crdt.YXmlFragment, before, after *Node) *Writ
 	for at, item := range w.readItems {
 		if _, earlier := slices.BinarySearch(w.changed, at); !earlier {
 			was, now := childAt(before, beforeAt(at, item)), childAt(after, afterAt(at, item))
-			if was == now || was != nil && now != nil && was.EqualWithBlockIDs(now) {
+			if was == now || was != nil && now != nil && was.EqualButForGivenBlockIDs(now) {
 				continue
 			}
 		}
@@ -144,7 +145,11 @@ func (w *WrittenBlocks) Clash(frag *crdt.YXmlFragment, read BlockReader) *BlockC
 		return &BlockClash{}
 	}
 	for index, at := range w.changed {
-		if node, err := readHeld(held[index], read); err != nil || node == nil || !node.EqualWithBlockIDs(w.readTree.Children[at]) {
+		node, err := readHeld(held[index], read)
+		if err != nil || node == nil {
+			return w.clashAt(at)
+		}
+		if was := w.readTree.Children[at]; !node.EqualWithBlockIDs(was) && !node.EqualWithBlockIDs(withServedDefaults(was)) {
 			return w.clashAt(at)
 		}
 	}
@@ -178,6 +183,21 @@ func (w *WrittenBlocks) ClashMerged(merged *crdt.YXmlFragment, read BlockReader)
 		}
 	}
 	return nil, nil
+}
+
+func withServedDefaults(block *Node) *Node {
+	served, read := active.Load(), block.Clone()
+	var fill func(*Node)
+	fill = func(node *Node) {
+		if typ, typed := served.types[node.Type]; typed {
+			node.Attrs.Block = served.withWrittenDefaults(typ, maps.Clone(node.Attrs.Block))
+		}
+		for _, child := range node.Children {
+			fill(child)
+		}
+	}
+	fill(read)
+	return read
 }
 
 func (w *WrittenBlocks) clashAt(at int) *BlockClash {

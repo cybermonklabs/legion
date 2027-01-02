@@ -261,10 +261,11 @@ func TestAnEditStoresNothingWhereThePageChangedItsBlock(t *testing.T) {
 func TestAnEditLandsBesideAPagesChangeOfAnotherBlock(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		ops  []model.EditOp
-		page pageChange
-		want string
+		name   string
+		before pageChange
+		ops    []model.EditOp
+		page   pageChange
+		want   string
 	}{
 		{name: "a letter in another paragraph", ops: []model.EditOp{replaced("fox", "wolf")}, page: pageTypesBefore("Closing", "line", "x"),
 			want: "Opening line.\n\nThe red wolf walks over the old bridge. A second sentence stays here.\n\nClosing xline.\n"},
@@ -272,10 +273,15 @@ func TestAnEditLandsBesideAPagesChangeOfAnotherBlock(t *testing.T) {
 			want: "Opening line.\n\nThe person's paragraph.\n\nThe red wolf walks over the old bridge. A second sentence stays here.\n\nClosing line.\n"},
 		{name: "a letter in another paragraph beside a new one", ops: []model.EditOp{{Op: "insert", After: "Opening line.", Markdown: "The agent's paragraph."}}, page: pageTypesBefore("Closing", "line", "x"),
 			want: "Opening line.\n\nThe agent's paragraph.\n\n" + foxBlock + "\n\nClosing xline.\n"},
+		{name: "a letter in a new paragraph without an id", before: pageAddsParagraph(1, "The person's paragraph."), ops: []model.EditOp{replaced("fox", "wolf")}, page: pageTypesBefore("The person", "person", "x"),
+			want: "Opening line.\n\nThe xperson's paragraph.\n\nThe red wolf walks over the old bridge. A second sentence stays here.\n\nClosing line.\n"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newOpenPageRig(t, foxText)
+			if row.before != nil {
+				row.before(rig.page)
+			}
 			if err := rig.edit(context.Background(), func() { row.page(rig.page) }, row.ops); err != nil {
 				t.Fatalf("the edit beside a change of another block: %v", err)
 			}

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
@@ -36,12 +37,12 @@ type typedBlock struct {
 	runs       int
 }
 
-func newTypedBlock(t *testing.T) *typedBlock {
+func newTypedBlock(t *testing.T, documentClock clock.Clock) *typedBlock {
 	t.Helper()
 	requests := clocktest.New(time.Now())
 	logged, logger := apitest.ServerLog()
 	handler, _, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		Clock: requests, Logger: logger, DocsTestOptions: apitest.DocsTestOptions{NoCompactionQueue: true, BrowserPeers: true},
+		Clock: requests, DocumentClock: documentClock, Logger: logger, DocsTestOptions: apitest.DocsTestOptions{NoCompactionQueue: true, BrowserPeers: true},
 	})
 	api.SetServerWriteAttemptWaitForTest(served, func() time.Duration { return 0 })
 	block := &typedBlock{t: t, handler: handler, documents: deps.Docs.(*docs.Service), requests: requests, logged: logged}
@@ -107,7 +108,7 @@ func (b *typedBlock) requireText(want string) {
 
 func TestAnEditLandsInThePauseAfterALetterOfSomebodyWhoTypesInItsBlock(t *testing.T) {
 	t.Parallel()
-	block := newTypedBlock(t)
+	block := newTypedBlock(t, nil)
 	waits, reads, waited := 0, 0, false
 	block.betweenTheReadAndTheVersion(func(run int) {
 		if waited = false; run < 3 {
@@ -153,7 +154,7 @@ func TestAnEditEndsBesideSomebodyWhoTypesInItsBlockWithoutAPause(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			block := newTypedBlock(t)
+			block := newTypedBlock(t, nil)
 			typed := ""
 			block.betweenTheReadAndTheVersion(func(int) {
 				block.requests.Advance(row.run)
@@ -178,7 +179,7 @@ func TestAnEditEndsBesideSomebodyWhoTypesInItsBlockWithoutAPause(t *testing.T) {
 
 func TestAnEditThatWaitsForALetterHoldsNoOtherEdit(t *testing.T) {
 	t.Parallel()
-	block := newTypedBlock(t)
+	block := newTypedBlock(t, clocktest.New(time.Now()))
 	block.betweenTheReadAndTheVersion(func(run int) {
 		if run == 1 {
 			block.types("walks", "x")
