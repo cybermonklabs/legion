@@ -740,15 +740,19 @@ func (t *taskwayRuns) tellArchitect(issue, key, reason string, worker claim.Toke
 	return errors.New("the daemon still starts")
 }
 
-func (t *taskwayRuns) ordered(token claim.Token, generation uint64) bool {
+func (t *taskwayRuns) livingRun(token claim.Token) (taskway.Run, bool) {
 	if t == nil {
-		return false
+		return taskway.Run{}, false
 	}
 	_, registry, _ := t.held()
 	if registry == nil {
-		return false
+		return taskway.Run{}, false
 	}
-	run, ordered := registry.AgentRun(token)
+	return registry.AgentRun(token)
+}
+
+func (t *taskwayRuns) ordered(token claim.Token, generation uint64) bool {
+	run, ordered := t.livingRun(token)
 	return ordered && run.Generation == generation
 }
 
@@ -760,6 +764,42 @@ func (t *taskwayRuns) stateTold(token claim.Token, generation uint64) bool {
 	}
 	agents, _, _ := t.held()
 	return agents != nil && agents.StateTold(token, generation)
+}
+
+func (t *taskwayRuns) sessionOpen(token claim.Token, generation uint64) bool {
+	if t == nil {
+		return false
+	}
+	agents, _, _ := t.held()
+	if agents == nil {
+		return false
+	}
+	state, told := agents.State(token)
+	return told && state.Generation == generation && state.Session != ""
+}
+
+type agentAdmissions interface {
+	AgentAdmission(ctx context.Context, token claim.Token, podUID string, generation uint64) (shimwire.LauncherAdmissionStatus, error)
+}
+
+const (
+	admissionBound   = 5 * time.Second
+	resultStartsTurn = time.Second
+)
+
+func readAdmission(ctx context.Context, launcher agentAdmissions, token claim.Token, run taskway.Run) (shimwire.LauncherAdmissionStatus, error) {
+	ctx, cancel := context.WithTimeout(ctx, admissionBound)
+	defer cancel()
+	status, err := launcher.AgentAdmission(ctx, token, run.PodUID, run.Generation)
+	if err != nil || !status.ResultWaiting || status.TurnOpen || status.JobsRunning {
+		return status, err
+	}
+	select {
+	case <-ctx.Done():
+		return status, ctx.Err()
+	case <-time.After(resultStartsTurn):
+	}
+	return launcher.AgentAdmission(ctx, token, run.PodUID, run.Generation)
 }
 
 // owesTurnEnd says whether the living run of a claim ended a turn whose end its launcher still holds

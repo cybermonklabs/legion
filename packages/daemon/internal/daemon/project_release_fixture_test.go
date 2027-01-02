@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -169,6 +170,8 @@ type releasePods struct {
 	reads         []runtime.UnpushedRead
 	readClaims    []claim.Token
 	launcherReads []string
+	admission     shimwire.LauncherAdmissionStatus
+	admissionErr  error
 	storeLists    int
 	lists         int
 }
@@ -216,6 +219,18 @@ func (p *releasePods) PodWorkspaceWork(_ context.Context, issue string, _ []stri
 	defer p.mu.Unlock()
 	p.launcherReads = append(p.launcherReads, issue)
 	return runtime.WorkspaceWork{}, errors.New("no launcher of the test's pods that reads a workspace is connected")
+}
+
+func (p *releasePods) launcherSays(status shimwire.LauncherAdmissionStatus, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.admission, p.admissionErr = status, err
+}
+
+func (p *releasePods) AgentAdmission(context.Context, claim.Token, string, uint64) (shimwire.LauncherAdmissionStatus, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.admission, p.admissionErr
 }
 
 func (p *releasePods) ProjectSandboxes(context.Context) ([]runtime.ProjectSandbox, error) {

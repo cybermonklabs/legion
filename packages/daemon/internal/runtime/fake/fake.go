@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 var (
@@ -101,6 +102,7 @@ type Runtime struct {
 	gatewayWrites         map[runtime.GatewayClassTarget]gatewayWrite
 	gatewayDifferences    []runtime.GatewayClassTarget
 	gatewayDifferencesErr error
+	admissions            map[claim.Token][]shimwire.LauncherAdmissionStatus
 }
 
 type gatewayWrite struct {
@@ -129,6 +131,7 @@ func NewRuntime() *Runtime {
 		sandboxGone:   map[string]bool{},
 		gatewayWrites: map[runtime.GatewayClassTarget]gatewayWrite{},
 		stopped:       map[stoppedProcess]bool{},
+		admissions:    map[claim.Token][]shimwire.LauncherAdmissionStatus{},
 	}
 	fake.pending = sync.NewCond(&fake.mu)
 	return fake
@@ -224,6 +227,33 @@ func (r *Runtime) ScriptIssuePod(issue, pod string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.issuePods[issue] = pod
+}
+
+// ScriptAgentAdmission gives the launcher's answers for an agent, one for each question, and the last one for
+// each question after that.
+func (r *Runtime) ScriptAgentAdmission(token claim.Token, statuses ...shimwire.LauncherAdmissionStatus) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.admissions[token] = statuses
+}
+
+func (r *Runtime) FailAgentAdmission(err error) { r.fail("AgentAdmission", err) }
+
+func (r *Runtime) AgentAdmission(_ context.Context, token claim.Token, _ string, _ uint64) (shimwire.LauncherAdmissionStatus, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, Call{Method: "AgentAdmission", Token: token})
+	if err := r.failures["AgentAdmission"]; err != nil {
+		return shimwire.LauncherAdmissionStatus{}, err
+	}
+	statuses := r.admissions[token]
+	if len(statuses) == 0 {
+		return shimwire.LauncherAdmissionStatus{}, runtime.ErrAgentNotOpen
+	}
+	if len(statuses) > 1 {
+		r.admissions[token] = statuses[1:]
+	}
+	return statuses[0], nil
 }
 
 func (r *Runtime) ScriptKeptVolume(issue string, created time.Time) {

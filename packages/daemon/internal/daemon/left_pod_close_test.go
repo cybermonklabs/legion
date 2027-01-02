@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -250,6 +251,64 @@ func TestALeftPodCloseWaitsForActivity(t *testing.T) {
 			}
 			if holds := holdRows(t, rig.pool, rig.issue.Key); !slices.Equal(holds, []string{tc.hold.String()}) {
 				t.Errorf("the close recorded holds %v, want %s alone", holds, tc.hold)
+			}
+		})
+	}
+}
+
+func TestALeftPodOfALaunchersAgentClosesOnceTheLauncherSaysThatNothingRuns(t *testing.T) {
+	t.Parallel()
+	says := func(still ...shimwire.LauncherAdmissionStatus) func(*idleRig, supervise.Claim) {
+		return func(rig *idleRig, agent supervise.Claim) { rig.rt.ScriptAgentAdmission(agent.Token, still...) }
+	}
+	quiet := func(rig *idleRig, agent supervise.Claim) {
+		rig.w.agentRuns = launcherRuns([]supervise.Claim{agent})
+		rig.rt.FailAgentAdmission(nil)
+		says(shimwire.LauncherAdmissionStatus{})(rig, agent)
+	}
+	for _, tc := range []struct {
+		name  string
+		hold  workflow.IdleHold
+		setup func(*idleRig, supervise.Claim)
+	}{
+		{"nothing runs", workflow.IdleHoldNone, quiet},
+		{"a result waits for a next prompt", workflow.IdleHoldNone, says(shimwire.LauncherAdmissionStatus{ResultWaiting: true})},
+		{"a result starts a turn a moment later", workflow.IdleHoldBackgroundWork,
+			says(shimwire.LauncherAdmissionStatus{ResultWaiting: true}, shimwire.LauncherAdmissionStatus{TurnOpen: true})},
+		{"a job runs", workflow.IdleHoldBackgroundWork, says(shimwire.LauncherAdmissionStatus{JobsRunning: true})},
+		{"a turn began that the daemon has not heard of", workflow.IdleHoldBackgroundWork, says(shimwire.LauncherAdmissionStatus{TurnOpen: true})},
+		{"the agent tries a failed turn again", workflow.IdleHoldBackgroundWork, says(shimwire.LauncherAdmissionStatus{WorkOwed: true})},
+		{"the launcher does not answer", workflow.IdleHoldUnreported, func(rig *idleRig, _ supervise.Claim) {
+			rig.rt.FailAgentAdmission(runtime.ErrOrderUnanswered)
+		}},
+		{"the launcher has said no state since the daemon's start", workflow.IdleHoldUnreported, func(rig *idleRig, agent supervise.Claim) {
+			rig.w.agentRuns = unreadLauncherRuns([]supervise.Claim{agent})
+		}},
+		{"the launcher holds the end of a turn back", workflow.IdleHoldUnreported, func(rig *idleRig, agent supervise.Claim) {
+			rig.w.agentRuns = launcherRuns([]supervise.Claim{agent}, agent)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newLeftPodRig(t, true)
+			resumeLeftPlannerInPod(t, rig, releasedPodUID)
+			agent := rig.machine.Claim()
+			quiet(rig, agent)
+			tc.setup(rig, agent)
+			if tc.hold != workflow.IdleHoldNone {
+				if rows := rig.queuedBy(t, func() { idlePasses(rig) }); len(rows) != 0 {
+					t.Errorf("the close queued %v while the hold stood, want nothing", rows)
+				}
+				if holds := holdRows(t, rig.pool, rig.issue.Key); !slices.Equal(holds, []string{tc.hold.String()}) {
+					t.Errorf("the close recorded holds %v, want %s alone", holds, tc.hold)
+				}
+				quiet(rig, agent)
+			}
+			if _, err := rig.pool.Exec(t.Context(), `update claims set activity_at = null where token = $1`, string(rig.token)); err != nil {
+				t.Fatal(err)
+			}
+			if rows := rig.queuedBy(t, func() { idlePasses(rig) }); !slices.Equal(rows, []string{"supervise:end_session", "issue_suspend"}) {
+				t.Fatalf("the close queued %v once the launcher said that nothing runs, want the planner's stop and the pod suspension", rows)
 			}
 		})
 	}

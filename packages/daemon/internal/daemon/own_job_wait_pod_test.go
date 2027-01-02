@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
@@ -277,6 +278,7 @@ func TestAPodStaysAwakeWhileItsAgentWaitsForItsOwnJob(t *testing.T) {
 	t.Parallel()
 	rig := newLeftPodRig(t, false)
 	agent := rig.machine.Claim()
+	rig.rt.ScriptAgentAdmission(agent.Token, shimwire.LauncherAdmissionStatus{})
 	launch := recordsLaunchersTask(t, rig.st, agent, agent.Issue)
 	snapshot := showsOwnJobWait(launch, nil)
 	restarted := &workflowRuntime{pool: rig.pool, projectID: rig.w.projectID, dispatchProject: rig.w.dispatchProject, log: quietLogger(),
@@ -296,6 +298,9 @@ func TestAPodStaysAwakeWhileItsAgentWaitsForItsOwnJob(t *testing.T) {
 			t.Fatalf("%s the idle passes queued %v while the agent waited for a job of its own, want the pod left awake", daemon.when, queued)
 		}
 	}
+	if asked := len(rig.rt.CallsOf("AgentAdmission")); asked != 0 {
+		t.Fatalf("the idle passes asked the launcher %d times about an agent of an issue at work, want none", asked)
+	}
 
 	left := rig.issue
 	left.Phase, left.Status, left.DispatchStatus = phase.Done, "backlog", "backlog"
@@ -303,5 +308,8 @@ func TestAPodStaysAwakeWhileItsAgentWaitsForItsOwnJob(t *testing.T) {
 	queued := rig.queuedBy(t, func() { restarted.idlePass(t.Context()) })
 	if want := []string{"supervise:end_session", "issue_suspend"}; !slices.Equal(queued, want) {
 		t.Fatalf("once the issue had left the workflow the idle pass queued %v, want %v", queued, want)
+	}
+	if asked := len(rig.rt.CallsOf("AgentAdmission")); asked != 1 {
+		t.Fatalf("the pass that closed the pod asked the launcher %d times, want once", asked)
 	}
 }

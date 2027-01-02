@@ -1891,7 +1891,7 @@ func TestPodUpdateHoldsThePodWhileAMachineOfTheIssueDecides(t *testing.T) {
 	read := make(chan roundHolds, 1)
 	rig.rt.HoldResume(func() {
 		rig.rt.HoldResume(nil)
-		read <- rig.s.readRoundHolds(rig.snapshot(), podUpdateRound, rig.s.roundClockNow())
+		read <- rig.s.readRoundHolds(rig.ctx, rig.snapshot(), podUpdateRound, rig.s.roundClockNow())
 		<-released
 	})
 	relaunching := rig.tokens[claim.RoleTester]
@@ -1911,7 +1911,7 @@ func TestPodUpdateHoldsThePodWhileAMachineOfTheIssueDecides(t *testing.T) {
 		t.Fatalf("the round's holds name %v deciding, hold=%t; want %v: a machine in a decision keeps the pod", holds.deciding, holds.hold(), want)
 	}
 	rig.settleAll()
-	if holds := rig.s.readRoundHolds(rig.snapshot(), podUpdateRound, rig.s.roundClockNow()); len(holds.deciding) != 0 {
+	if holds := rig.s.readRoundHolds(rig.ctx, rig.snapshot(), podUpdateRound, rig.s.roundClockNow()); len(holds.deciding) != 0 {
 		t.Fatalf("the round's holds name %v deciding once every machine has decided, want none", holds.deciding)
 	}
 }
