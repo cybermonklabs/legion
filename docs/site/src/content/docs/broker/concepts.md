@@ -121,7 +121,7 @@ Every wait for an old login to end still counts from its maximum.
 An earlier token expiry, a legacy `not_held_until` deadline or an operator limit still ends the user sooner, and no token-lifetime setting widens the 900 seconds.
 
 The OAuth provider defaults to the library's wall-time access-token lifecycle.
-Tests can opt into `oauth.Config.AccessTokenNow` and use the same source for `IntrospectionNow`, `ExchangeConfig.Clock.Now`, a constructed hold gate's `Now` and its project client's `UseClock`.
+Tests can opt into `oauth.Config.AccessTokenNow` and use the same clock for `IntrospectionNow`, `ExchangeConfig.Clock.Now`, and the project client's `UseClock`.
 The opt-in covers access tokens from device, refresh and exchange grants, their stored expiry and advertised lifetime, and their validation.
 It retains the existing lifetime, admission and subject bounds, signature validation and expiry errors.
 Device-code and refresh-token lifetimes, DPoP proof time, database maintenance and I/O cancellation remain on their own clocks.
