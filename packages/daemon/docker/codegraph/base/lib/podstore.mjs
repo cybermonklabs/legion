@@ -58,6 +58,42 @@ function holdPath(repoDir, name) {
   return path.join(repoDir, "holds", `${name}.lock`);
 }
 
+// gc, the census and the pod step never enumerate, or delete, through a symbolic link at any level under the store root
+// (the root itself may be one): a link there can name a directory outside the store (FastBaseLead, review pass 4).
+function isRealDir(dir) {
+  try {
+    return fs.lstatSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+// Whether every directory from the store root down to dir is a directory and no link.
+function realStoreDir(root, dir) {
+  let at = root;
+  for (const part of path.relative(root, dir).split(path.sep)) {
+    at = path.join(at, part);
+    if (!isRealDir(at)) return false;
+  }
+  return true;
+}
+
+// The names in dir, a directory of the store: null when dir is a link or no directory, which is never enumerated; []
+// when it cannot be read.
+function storeNames(dir) {
+  try {
+    if (!fs.lstatSync(dir).isDirectory()) return null;
+    return fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+}
+
+// Deletes the hold file of name, only when the holds directory is a directory and no link.
+function removeHold(repoDir, name) {
+  if (isRealDir(path.join(repoDir, "holds"))) fs.rmSync(holdPath(repoDir, name), { force: true });
+}
+
 // The store lock of a repository: one file for all of its engines, since the limit counts them all.
 export function storeLockPath(root, repo, repositoryId) {
   return path.join(root, "locks", ...repo.split("/"), `${repositoryId}.lock`);
@@ -89,12 +125,8 @@ function validRecord(record, generation) {
 // each was verified against. A base is a directory (not a link to one) holding a valid record and a database file.
 export function storedBases(repoDir) {
   const dir = basesDir(repoDir);
-  let names;
-  try {
-    names = fs.readdirSync(dir);
-  } catch {
-    return [];
-  }
+  const names = storeNames(dir);
+  if (!names) return [];
   const bases = [];
   for (const generation of names) {
     if (generation.startsWith(".")) continue;
@@ -118,14 +150,13 @@ export function storedBases(repoDir) {
 
 // The entries of a repository's bases directory that are no base: no valid entry.json, no database, or no directory (a
 // link). A base comes into place whole (prepare renames its staging directory after it writes and syncs entry.json),
-// so such an entry is damage, never a base being written.
+// so such an entry is damage, never a base being written. A bases directory that is a link is itself such an entry,
+// and nothing under it is read.
 function unreadableEntries(repoDir, bases) {
   const dir = basesDir(repoDir);
   const valid = new Set(bases.map((b) => b.generation));
-  let names = [];
-  try {
-    names = fs.readdirSync(dir);
-  } catch {}
+  const names = storeNames(dir);
+  if (names === null) return [{ name: "bases", dir }];
   return names
     .filter((name) => !name.startsWith(".") && !valid.has(name))
     .map((name) => ({ name, dir: path.join(dir, name) }));
@@ -210,10 +241,12 @@ function sameVolume(a, b, env) {
   return fs.statSync(nearest(a)).dev === fs.statSync(nearest(b)).dev;
 }
 
-// The engines that have a directory in the store.
+// The engines that have a directory in the store (a directory, no link).
 function engineHashes(root) {
   try {
-    return fs.readdirSync(root).filter((name) => ENGINE_HASH.test(name));
+    return fs
+      .readdirSync(root)
+      .filter((name) => ENGINE_HASH.test(name) && isRealDir(path.join(root, name)));
   } catch {
     return [];
   }
@@ -255,13 +288,11 @@ function stagingOf(repoDir) {
     if (!m || byName.has(name)) return;
     byName.set(name, { name, generation: m[1], pid: Number(m[2]) });
   };
-  for (const dir of [basesDir(repoDir), path.join(repoDir, "holds")]) {
-    let names = [];
-    try {
-      names = fs.readdirSync(dir);
-    } catch {}
-    for (const name of names) add(name.endsWith(".lock") ? name.slice(0, -".lock".length) : name);
-  }
+  // A bases directory that is a link is damage (unreadableEntries); a staging directory in it is never reached.
+  if (!isRealDir(basesDir(repoDir))) return [];
+  for (const dir of [basesDir(repoDir), path.join(repoDir, "holds")])
+    for (const name of storeNames(dir) ?? [])
+      add(name.endsWith(".lock") ? name.slice(0, -".lock".length) : name);
   return [...byName.values()].map((s) => {
     const dir = path.join(basesDir(repoDir), s.name);
     const lock = holdPath(repoDir, s.name);
@@ -296,7 +327,7 @@ export function repositoryState(
   const unreadable = [];
   for (const engineHash of engineHashes(root)) {
     const repoDir = repositoryDir(root, engineHash, repo, repositoryId);
-    if (!isDir(repoDir)) continue;
+    if (!realStoreDir(root, repoDir)) continue;
     const mine = storedBases(repoDir).sort((a, b) => newerFirst(a.entry, b.entry));
     const withdrawn = new Set(
       mine
@@ -377,7 +408,7 @@ export function collectLocked(
       continue;
     }
     removeTree(base.dir);
-    fs.rmSync(holdPath(base.repoDir, base.generation), { force: true });
+    removeHold(base.repoDir, base.generation);
     deleted.push({ engineHash: base.engineHash, generation: base.generation, bytes: base.bytes });
   }
   // An entry of a bases directory that is no base (unreadable), which no hold covers.
@@ -385,7 +416,7 @@ export function collectLocked(
   for (const u of state.unreadable) {
     if (u.held) continue;
     removeTree(u.dir);
-    fs.rmSync(holdPath(u.repoDir, u.name), { force: true });
+    removeHold(u.repoDir, u.name);
     unreadableDeleted++;
   }
   let stagingDeleted = 0;
@@ -396,7 +427,7 @@ export function collectLocked(
       continue;
     }
     removeTree(s.dir);
-    fs.rmSync(s.lock, { force: true });
+    removeHold(s.repoDir, s.name);
     stagingDeleted++;
   }
   // Spec v46 R5's exception: while the store is over R19's limit, the bases of engines other than gc's own that no
@@ -414,7 +445,7 @@ export function collectLocked(
     for (const base of others) {
       if (usage <= limit()) break;
       removeTree(base.dir);
-      fs.rmSync(holdPath(base.repoDir, base.generation), { force: true });
+      removeHold(base.repoDir, base.generation);
       deleted.push({
         engineHash: base.engineHash,
         generation: base.generation,
@@ -429,10 +460,8 @@ export function collectLocked(
   // The hold files of generations that are gone and that nobody holds.
   for (const engineHash of engineHashes(root)) {
     const repoDir = repositoryDir(root, engineHash, repo, repositoryId);
-    let names = [];
-    try {
-      names = fs.readdirSync(path.join(repoDir, "holds"));
-    } catch {}
+    if (!realStoreDir(root, repoDir)) continue;
+    const names = storeNames(path.join(repoDir, "holds")) ?? [];
     for (const name of names) {
       if (name.startsWith(".") || !name.endsWith(".lock")) continue;
       const generation = name.slice(0, -".lock".length);
@@ -622,7 +651,7 @@ export async function claimCandidate({
       }
       for (const b of evict) {
         removeTree(b.dir);
-        fs.rmSync(holdPath(b.repoDir, b.generation), { force: true });
+        removeHold(b.repoDir, b.generation);
       }
       const name = `.staging-${generation}-${process.pid}`;
       const writerLock = holdPath(repoDir, name);

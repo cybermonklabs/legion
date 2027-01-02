@@ -8,6 +8,7 @@ import { ENGINE, ID, REPO } from "./flow-helpers.mjs";
 import { env, run, tmpdir } from "./helpers.mjs";
 import {
   basesPath,
+  ENGINE2,
   fakeBase,
   gen,
   holdBase,
@@ -232,5 +233,124 @@ test("a symbolic link in a bases directory is no base: the census counts it unre
       `gc leaves the mode of ${name} outside the store`
     );
   }
+  assert.ok(fs.existsSync(path.join(basesPath(store), gen(2))), "CONTROL: the valid base stays");
+});
+
+// A directory outside the store, as a symbolic link in the store would reach it: a base directory whose entry.json is
+// not JSON (damage gc removes inside the store) and a sentinel file. Returns { dir, broken, sentinel }.
+function outsideTarget(prefix) {
+  const dir = tmpdir(prefix);
+  const broken = path.join(dir, gen(1));
+  fs.mkdirSync(broken);
+  fs.writeFileSync(path.join(broken, "codegraph.db"), Buffer.alloc(4096));
+  fs.writeFileSync(path.join(broken, "entry.json"), "{");
+  const sentinel = path.join(dir, "sentinel.txt");
+  fs.writeFileSync(sentinel, "outside the store\n");
+  return { dir, broken, sentinel };
+}
+
+function assertUntouched(target, where) {
+  assert.ok(fs.existsSync(target.sentinel), `gc keeps the sentinel outside the store (${where})`);
+  assert.ok(
+    fs.existsSync(path.join(target.broken, "entry.json")),
+    `gc keeps the directory outside the store (${where})`
+  );
+}
+
+// FreshReview6812 pass 4: gc followed a symbolic link at a store directory and deleted what it found outside the store.
+// gc must never enumerate through a link at any level under the store root (FastBaseLead).
+test("a bases directory that is a symbolic link: the census is partial, and gc deletes nothing outside the store", () => {
+  const e = env({ CODEGRAPH_BASES_GC_LOOP: "off" });
+  const store = e.CODEGRAPH_BASES_STORE;
+  const target = outsideTarget("cgb-bases-link.");
+  // A staging directory of a dead writer in the outside directory, whose lock file the store's real holds directory
+  // names: gc's staging sweep must not reach it through the link either.
+  const staging = `.staging-${gen(5)}-999999`;
+  fs.mkdirSync(path.join(target.dir, staging));
+  fs.writeFileSync(path.join(target.dir, staging, "codegraph.db"), "partial\n");
+  const repoDir = path.dirname(basesPath(store));
+  fs.mkdirSync(path.join(repoDir, "holds"), { recursive: true });
+  fs.writeFileSync(path.join(repoDir, "holds", `${staging}.lock`), "{}\n");
+  fs.symlinkSync(target.dir, basesPath(store));
+  const census = run(["store-state", "--json"], e);
+  assert.equal(census.code, 1, census.stdout);
+  assert.deepEqual(
+    census.json.failed.map((f) => [f.repo, f.repositoryId, f.error]),
+    [[REPO, ID, "unreadable-base"]],
+    "a bases directory that is a link is damage the census names"
+  );
+  assert.deepEqual(
+    census.json.repositories[0].staging,
+    [],
+    "the census reads no staging directory through the link"
+  );
+  run(["gc"], e);
+  assertUntouched(target, "bases link");
+  assert.ok(
+    fs.existsSync(path.join(target.dir, staging, "codegraph.db")),
+    "gc keeps a staging directory outside the store (bases link)"
+  );
+});
+
+test("an engine directory that is a symbolic link: gc deletes nothing outside the store", () => {
+  const e = env({ CODEGRAPH_BASES_GC_LOOP: "off" });
+  const store = e.CODEGRAPH_BASES_STORE;
+  // The outside directory holds a whole engine tree, so a walk through the link finds a repository there.
+  const elsewhere = path.join(tmpdir("cgb-engine-link."), "store");
+  fakeBase(elsewhere, gen(2), 2, MiB);
+  const target = outsideTarget("cgb-engine-link-target.");
+  fs.renameSync(target.broken, path.join(basesPath(elsewhere), gen(1)));
+  target.broken = path.join(basesPath(elsewhere), gen(1));
+  fs.renameSync(target.sentinel, path.join(basesPath(elsewhere), "sentinel.txt"));
+  target.sentinel = path.join(basesPath(elsewhere), "sentinel.txt");
+  fs.mkdirSync(store, { recursive: true });
+  fs.symlinkSync(path.join(elsewhere, ENGINE), path.join(store, ENGINE));
+  const census = run(["store-state", "--json"], e);
+  assert.equal(
+    census.json.state,
+    "empty",
+    `the census lists no repository through the link: ${census.stdout}`
+  );
+  run(["gc"], e);
+  assertUntouched(target, "engine link");
+});
+
+test("a holds directory that is a symbolic link: gc deletes no lock file outside the store", () => {
+  const e = env({ CODEGRAPH_BASES_GC_LOOP: "off" });
+  const store = e.CODEGRAPH_BASES_STORE;
+  fakeBase(store, gen(2), 2, MiB);
+  fakeBase(store, gen(1), 1, MiB);
+  const outside = tmpdir("cgb-holds-link.");
+  // gen(7): no base, so gc's sweep of stale hold files reaches it; gen(1): a base gc deletes, with its hold file.
+  const locks = [gen(7), gen(1)].map((g) => path.join(outside, `${g}.lock`));
+  for (const lock of locks) fs.writeFileSync(lock, "");
+  fs.symlinkSync(outside, path.join(path.dirname(basesPath(store)), "holds"));
+  run(["gc"], e);
+  assert.ok(
+    !fs.existsSync(path.join(basesPath(store), gen(1))),
+    "CONTROL: gc deletes the older base"
+  );
+  for (const lock of locks)
+    assert.ok(fs.existsSync(lock), `gc keeps ${path.basename(lock)} outside the store`);
+  assert.ok(fs.existsSync(path.join(basesPath(store), gen(2))), "CONTROL: the valid base stays");
+});
+
+test("a repository path directory that is a symbolic link, under a second engine: gc deletes nothing outside the store", () => {
+  const e = env({ CODEGRAPH_BASES_GC_LOOP: "off" });
+  const store = e.CODEGRAPH_BASES_STORE;
+  fakeBase(store, gen(2), 2, MiB);
+  const elsewhere = path.join(tmpdir("cgb-repo-link."), "store");
+  fakeBase(elsewhere, gen(3), 3, MiB, ENGINE2);
+  const target = outsideTarget("cgb-repo-link-target.");
+  fs.renameSync(target.broken, path.join(basesPath(elsewhere, ENGINE2), gen(1)));
+  target.broken = path.join(basesPath(elsewhere, ENGINE2), gen(1));
+  fs.renameSync(target.sentinel, path.join(basesPath(elsewhere, ENGINE2), "sentinel.txt"));
+  target.sentinel = path.join(basesPath(elsewhere, ENGINE2), "sentinel.txt");
+  // The store's second engine directory is real; its host directory is a link to the outside tree.
+  const host = REPO.split("/")[0];
+  fs.mkdirSync(path.join(store, ENGINE2));
+  fs.symlinkSync(path.join(elsewhere, ENGINE2, host), path.join(store, ENGINE2, host));
+  run(["gc"], e);
+  assertUntouched(target, "repository path link");
   assert.ok(fs.existsSync(path.join(basesPath(store), gen(2))), "CONTROL: the valid base stays");
 });
