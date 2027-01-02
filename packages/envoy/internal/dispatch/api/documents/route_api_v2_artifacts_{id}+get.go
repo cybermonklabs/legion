@@ -35,7 +35,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		AbsentFields: slices.Concat(asof.DocumentFields(""), []asof.AbsentField{
 			{Pointer: "/token", Reason: asof.ReasonNoToken},
 		}, asof.BlockFields("/blocks/*")),
-		Refusals: documentAtACutRefusals(core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal,
+		Refusals: documentkit.VersionAtTheCutRefusals(core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal,
 			documentkit.VersionMissingRefusal, core.ValueInvalidRefusal),
 	}
 })
