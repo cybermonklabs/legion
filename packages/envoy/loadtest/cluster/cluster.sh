@@ -1432,7 +1432,7 @@
 #                  [--keep-instance] [--base-build] [--dispatch-env NAME=VALUE]... [--graph-bound KIND>N|KIND>=N]... [--graph-kinds FILE]
 #                  [--production-env NAME=VALUE]...
 #                  [--prewarm-log-pattern TEXT] [--headroom F[,F...]] [--headroom-mix F=FILE]...
-#                  [--headroom-edit-documents F-HH=FILE]...
+#                  [--headroom-edit-documents F-HH=FILE]... [--headroom-mix-items F-HH=FILE]...
 #                  [--connection-memory-split] [--headroom-duration D]
 #                  [--prewarm STEP[,STEP...] --prewarm-duration D --prewarm-at OFFSET
 #                   [--prewarm-past-60 ID [--prewarm-past-60-size D] --prewarm-scope-bytes N]
@@ -1569,7 +1569,9 @@
 #       too. Any other file is refused before the clone. A factor F-HH (F from 1 on), such as 1-07, is a step
 #       with the load of the hour that begins at HH:00Z on --mix's day: its --headroom-mix F-HH=FILE has --mix's
 #       week, and that hour. --headroom-edit-documents F-HH=FILE gives that step the edited documents of its own
-#       hour; without it the step takes those of --edit-documents. Such a step runs after the prewarm steps, and
+#       hour; without it the step takes those of --edit-documents. --headroom-mix-items F-HH=FILE, plain or .gz,
+#       gives it the items that production's requests of its hour named, as --mix-items gives the measured hour's;
+#       without it the step draws from no such list. Such a step runs after the prewarm steps, and
 #       not at all where one of them was cut. A headroom step does not run where the runner holds the file
 #       /work/steps/leave-out-headroom-F as it would start; the file's text is the reason, and shape.json's
 #       left_out_steps gives {step, skip_reason}.
@@ -2941,7 +2943,7 @@ SHAPE_BASE_BUILD_NOTE="the base's build has no meaning-vector reach, prewarm or 
 REPLAY_START_S=0 REPLAY_LOAD_S=0 REPLAY_WINDOW_START_S=0 REPLAY_WINDOW_END_S=0 REPLAY_STARTED_AT="" REPLAY_RUNS="" REPLAY_WINDOW_POLL_SECONDS=10
 PREWARM_STEP="" PREWARM_AT=0 PREWARM_REQUESTED_AT="" PREWARM_ACCEPTING_AT="" PREWARM_FIRST_ACCEPTING_AT="" PREWARM_DATABASE_START="" PREWARM_STARTS=0 PREWARM_READY_AT="" PREWARM_STEPS_JSON='[]' PREWARM_SET=""
 PREWARM_YIELD_AT="" PREWARM_FIX_ROOM_AT="" PREWARM_CUT_WHY="" PREWARM_WRC=""
-declare -A PREWARM_KIND=() PREWARM_SETTING=() PREWARM_ITEM=() HEADROOM_MIX=() HEADROOM_EDITS=()
+declare -A PREWARM_KIND=() PREWARM_SETTING=() PREWARM_ITEM=() HEADROOM_MIX=() HEADROOM_EDITS=() HEADROOM_ITEMS=()
 SHAPE_PAST_60="" SHAPE_PAST_60_SIZE_SECONDS=0 SHAPE_SCOPE_BYTES=0 SHAPE_PAST_60_LIFE_END=0 SHAPE_PAST_60_DURATION=""
 SHAPE_PAST_60_ENDED="" SHAPE_PAST_60_AT="" SHAPE_PAST_60_WRC=null REPLAY_WINDOW_END_FILE=""
 SHAPE_PAUSE_SKIP_WHY="the measured step replayed nothing (void or late), so the run hosts no recall check"
@@ -11648,7 +11650,8 @@ cmd_run_job() {
   fi
   valid issue "${LEGION_ISSUE:-}" ||
     die "run-job: LEGION_ISSUE ('${LEGION_ISSUE:-}') is not an issue key; the Job carries it so up's lock names it (a Legion pod sets LEGION_ISSUE)"
-  local mountdir=/etc/loadtest-run-job secretname=$name-files itemsdir=/etc/loadtest-run-job-items itemssecret=$name-items items_file="" items_path=""
+  local mountdir=/etc/loadtest-run-job secretname=$name-files itemsdir=/etc/loadtest-run-job-items itemssecret=$name-items
+  local -a items_files=() items_paths=() items_ends=()
   local -a rewritten=("${inner[@]}") found_flags=() found_files=() found_paths=()
   local i flag f size path total=0 sizes="" key n sample_loadgen="" caller_exit_trap="" ci_check factor by_agents=""
   # Two loads by agents, each with production's keys and callers, are larger than one Secret's 1 MiB.
@@ -11668,7 +11671,7 @@ cmd_run_job() {
       --check-binary)
         die "run-job: recall's --check-binary is a test binary, over the 1 MiB one Secret holds, so no Job of run-job carries it; run cluster.sh recall --check-binary where the binary is"
         ;;
-      --mix | --schedule | --phase-mix | --headroom-mix | --headroom-edit-documents | --mix-top-up | --mix-items | --agent-sessions | --search-profile | --edit-documents | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | \
+      --mix | --schedule | --phase-mix | --headroom-mix | --headroom-edit-documents | --headroom-mix-items | --mix-top-up | --mix-items | --agent-sessions | --search-profile | --edit-documents | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | \
         --hot-set-relations | --graph-kinds | --embed-query-delays | --production-answers | --production-tables | --before-multiply-sql | --scope-questions-sql | --neighbour-profile | --neighbour-schema | --instance-file | --command-file | --check-input | \
         --mark-sql | --guard-sql | --copy-check-sql | --graph-reads | --seed-manifest | --prepare-record | --production-flags | --public-projects | --accept-private-projects | --ci-backfill-check)
         flag=${inner[i]#--}
@@ -11677,7 +11680,7 @@ cmd_run_job() {
         [[ $flag != headroom-* ]] || factor=${f%%=*}= f=${f#*=}
         [ -f "$f" ] || die "run-job: ${inner[i]} '$f' is not a file; run-job carries the local file the cluster.sh args name into the Job's Secret"
         path=$flag/${f##*/}
-        if [[ -n $by_agents && " mix phase-mix headroom-mix edit-documents headroom-edit-documents " == *" $flag "* || $flag == mix-items && $f != *.gz ]]; then
+        if [[ -n $by_agents && " mix phase-mix headroom-mix edit-documents headroom-edit-documents " == *" $flag "* || $flag == *mix-items && $f != *.gz ]]; then
           runjob_staging
           gzip -n9c -- "$f" >"$RUNJOB_SAMPLE_SCRATCH/load-$i.gz" || die "run-job: compressing ${inner[i]} '$f' failed; no manifest was printed"
           f=$RUNJOB_SAMPLE_SCRATCH/load-$i.gz path+=.gz
@@ -11685,9 +11688,11 @@ cmd_run_job() {
         size=$(wc -c <"$f") || die "run-job: could not read ${inner[i]} '$f'"
         ((size <= 1048576)) ||
           die "run-job: ${inner[i]} '$f' is $size bytes, over a Secret's 1 MiB (1048576-byte) limit; it cannot be carried in the Job's Secret"
-        if [ "$flag" = mix-items ]; then
-          items_file=$f items_path=${path##*/}
-          rewritten[i + 1]=$itemsdir/$items_path
+        if [[ $flag == *mix-items ]]; then
+          n=${#items_files[@]}
+          items_files+=("$f") items_paths+=("${path##*/}") items_ends+=("")
+          ((n == 0)) || items_ends[n]=-$((n + 1))
+          rewritten[i + 1]=$factor$itemsdir${items_ends[n]}/${path##*/}
           ((i++))
           continue
         fi
@@ -11728,10 +11733,14 @@ cmd_run_job() {
   fi
   ((total <= 1048576)) ||
     die "run-job: the files the cluster.sh args name are $total bytes together ($sizes), over the 1 MiB (1048576 bytes) Kubernetes holds one Secret's data to; they cannot be carried in the Job's Secret"
-  local args_json file_items
+  local args_json file_items items_mounts='[]'
   args_json=$(jq -nc '$ARGS.positional' --args -- "${rewritten[@]}") || die "run-job: could not render the cluster.sh args"
   file_items=$(jq -nc '[$ARGS.positional[] | {key: split("/")[0], path: .}]' --args -- "${found_paths[@]}") ||
     die "run-job: could not render the Secret's file paths"
+  for n in "${!items_files[@]}"; do
+    items_mounts=$(jq -c --arg end "${items_ends[n]}" --arg path "${items_paths[n]}" '. + [{end: $end, path: $path}]' <<<"$items_mounts") ||
+      die "run-job: could not render the items' file paths"
+  done
   local has_files=0
   ((${#found_flags[@]} > 0)) && has_files=1
   session_opts
@@ -11741,7 +11750,7 @@ cmd_run_job() {
     --arg issue "$LEGION_ISSUE" --arg clustersh "$RUNJOB_CLUSTER_SH" --arg sa "$RUNJOB_SERVICE_ACCOUNT" \
     --arg cpureq "$RUNJOB_CPU_REQUEST" --arg memreq "$RUNJOB_MEM_REQUEST" \
     --arg cpulim "$RUNJOB_CPU_LIMIT" --arg memlim "$RUNJOB_MEM_LIMIT" --arg ephemeral "$RUNJOB_EPHEMERAL" \
-    --arg runlabel "$RUN_LABEL" --arg mountdir "$mountdir" --arg secretname "$secretname" --arg itemsdir "$itemsdir" --arg itemssecret "$itemssecret" --arg itemspath "$items_path" \
+    --arg runlabel "$RUN_LABEL" --arg mountdir "$mountdir" --arg secretname "$secretname" --arg itemsdir "$itemsdir" --arg itemssecret "$itemssecret" --argjson itemsmounts "$items_mounts" \
     --argjson args "$args_json" --argjson hasfiles "$has_files" --argjson fileitems "$file_items" --arg own "$own" '
     {
       apiVersion: "batch/v1", kind: "Job",
@@ -11776,10 +11785,9 @@ cmd_run_job() {
         .spec.template.spec.containers[0].volumeMounts = [{name: "run-job-files", mountPath: $mountdir, readOnly: true}]
         | .spec.template.spec.volumes = [{name: "run-job-files", secret: {secretName: $secretname, items: $fileitems}}]
       else . end
-    | if $itemspath == "" then . else
-        .spec.template.spec.containers[0].volumeMounts += [{name: "run-job-items", mountPath: $itemsdir, readOnly: true}]
-        | .spec.template.spec.volumes += [{name: "run-job-items", secret: {secretName: $itemssecret, items: [{key: "mix-items", path: $itemspath}]}}]
-      end') || die "run-job: could not render the Job"
+    | reduce $itemsmounts[] as {$end, $path} (.;
+        .spec.template.spec.containers[0].volumeMounts += [{name: "run-job-items\($end)", mountPath: "\($itemsdir)\($end)", readOnly: true}]
+        | .spec.template.spec.volumes += [{name: "run-job-items\($end)", secret: {secretName: "\($itemssecret)\($end)", items: [{key: "mix-items", path: $path}]}}])') || die "run-job: could not render the Job"
   local items_json
   if ((has_files)); then
     local files_data='{}' idx files
@@ -11803,11 +11811,11 @@ cmd_run_job() {
   else
     items_json=$(jq -nc --argjson job "$job" '[$job]')
   fi
-  if [ -n "$items_path" ]; then
-    items_json=$(base64 -w0 <"$items_file" | jq -Rsc --arg name "$itemssecret" --arg ns "$NS" --arg runlabel "$RUN_LABEL" --arg run "$name" --slurpfile rest <(printf '%s\n' "$items_json") \
+  for n in "${!items_files[@]}"; do
+    items_json=$(base64 -w0 <"${items_files[n]}" | jq -Rsc --arg name "$itemssecret${items_ends[n]}" --arg ns "$NS" --arg runlabel "$RUN_LABEL" --arg run "$name" --slurpfile rest <(printf '%s\n' "$items_json") \
       '[{apiVersion: "v1", kind: "Secret", type: "Opaque", metadata: {name: $name, namespace: $ns, labels: {($runlabel): $run}}, data: {"mix-items": .}}] + $rest[0]') ||
-      die "run-job: could not read $items_file for the items' Secret"
-  fi
+      die "run-job: could not read ${items_files[n]} for the items' Secret"
+  done
   if [ -n "$RUNJOB_SAMPLE_SCRATCH" ]; then
     rm -rf -- "$RUNJOB_SAMPLE_SCRATCH"
     RUNJOB_SAMPLE_SCRATCH=""
@@ -11819,7 +11827,7 @@ cmd_run_job() {
   fi
   local what="the Job $name"
   ((has_files == 0)) || what+=" and its Secret $secretname"
-  [ -z "$items_path" ] || what+=" and its Secret $itemssecret"
+  for n in "${!items_files[@]}"; do what+=" and its Secret $itemssecret${items_ends[n]}"; done
   jq '{apiVersion: "v1", kind: "List", items: .}' <<<"$items_json" | kube create -f - >/dev/null ||
     die "run-job: kubectl create of $what in $NS failed (above); an object of that name already there is not replaced"
   printf '%s\n' "$name"
