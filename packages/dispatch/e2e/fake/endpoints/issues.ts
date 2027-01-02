@@ -125,7 +125,7 @@ function sharedFields(world: World, issue: Issue, state: IssueState) {
     created_by: signedIn(world),
     due_date: null,
     key: issue.key,
-    labels: [],
+    labels: [...(issue.labels ?? [])],
     last_seq: state.lastSeq,
     needs: [],
     parent: null,

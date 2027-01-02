@@ -3,6 +3,7 @@ import { DISPATCH_WEB_BUILD_HEADER } from "@legion/contracts/dispatch-api-limits
 
 import { getEndpoint } from "./endpoint";
 import { shellEndpoints } from "./endpoints/shell";
+import { tree } from "./endpoints/threads";
 import { openLive } from "./live-client";
 import { shellScenario } from "./scenarios/shell";
 import { devSignIn, type Fake, returnPage, startFake } from "./server";
@@ -652,6 +653,112 @@ test("the shell scenario keeps a thread's read mark, and the Inbox counts it rea
     hidden: [],
     offContract: [],
     unanswered: [`PUT /api/v1/me/threads/${thread?.id}/unread: no endpoint takes this request`],
+  });
+});
+
+test("the conversation with an agent is unread until the world holds its read mark, and its row has the members the server sends", async () => {
+  const scenario = shellScenario();
+  const [held] = scenario.world.conversations;
+  if (held === undefined) throw new Error("the shell scenario holds no conversation");
+  const [reply] = held.replies;
+  if (reply === undefined) throw new Error("the shell scenario's conversation holds no reply");
+  const conversation = async (readThrough: string | null, headers: HeadersInit = {}) => {
+    const running = fake(scenario.endpoints, {
+      ...scenario.world,
+      conversations: [{ ...held, readThrough }],
+    });
+    const body = (await (await fetch(`${running.url}/api/v2/me/inbox`, { headers })).json()) as {
+      counts: { by_type: Record<string, number>; threads_unread: number };
+      items: { thread: Record<string, unknown> & { reply: Record<string, unknown> } }[];
+    };
+    const thread = body.items.find((item) => item.thread.kind === "agent")?.thread;
+    return { counts: body.counts, thread };
+  };
+
+  const unread = await conversation(null);
+  const read = await conversation(reply.created_at);
+  const drawn = await conversation(null, { "Dispatch-Trees": "1" });
+
+  expect(unread.thread).toMatchObject({
+    unread: true,
+    unread_count: 1,
+    unread_reply_ids: [reply.id],
+  });
+  expect(unread.counts).toMatchObject({ by_type: { question: 3, thread: 1 }, threads_unread: 4 });
+  expect(read.thread).toMatchObject({ unread: false, unread_count: 0, unread_reply_ids: [] });
+  expect(read.counts).toMatchObject({ by_type: { question: 3 }, threads_unread: 3 });
+  expect(Object.keys(unread.thread ?? {}).sort()).toEqual([
+    "kind",
+    "priority_from",
+    "question_document",
+    "ref",
+    "reply",
+    "resolved_priority",
+    "session",
+    "subject",
+    "thread_id",
+    "unread",
+    "unread_count",
+    "unread_reply_ids",
+  ]);
+  expect(unread.thread?.reply.question_document).toBeNull();
+  const { subject_tree, reply: drawnReply, ...drawnRow } = drawn.thread ?? { reply: {} };
+  const { first_line_tree, ...drawnLine } = drawnReply;
+  expect({ ...drawnRow, reply: drawnLine }).toEqual(unread.thread ?? { reply: {} });
+  expect([subject_tree, first_line_tree]).toEqual([tree(held.message.body), tree(reply.body)]);
+});
+
+test("the shell scenario's Inbox gives each item its issue's labels and the conversation with an agent none, answers Everyone as it answers the reader's own, and leaves one person unanswered", async () => {
+  const scenario = shellScenario();
+  const running = fake(scenario.endpoints, scenario.world);
+  const [release, review] = scenario.world.agentSessions;
+  type Scope = { question_document: string | null };
+  type Thread = Scope & { kind: string; reply: Scope; subject: string };
+  type Items = { items: { labels: string[]; thread: Thread }[] };
+  const inbox = async (query: string) =>
+    (await (await fetch(`${running.url}/api/v2/me/inbox${query}`)).json()) as Items;
+  const comments = async (session: string | undefined) =>
+    (
+      (await (await fetch(`${running.url}/api/v2/agents/${session}/comments`)).json()) as {
+        items: { body: string }[];
+      }
+    ).items;
+
+  const own = await inbox("");
+  const everyone = await inbox("?waiting_on=anyone");
+  const me = await inbox("?waiting_on=me");
+  const one = await fetch(`${running.url}/api/v2/me/inbox?waiting_on=bob%40example.com`);
+
+  expect(own.items.map(({ labels, thread }) => [thread.kind, thread.subject, labels])).toEqual([
+    ["ask", "The lease handover passed its checks. Ship it to the merge queue now?", ["release"]],
+    ["agent", "Post the release notes draft here when it is ready.", []],
+    ["ask", "Wait for the mirror restart, or restart it now?", ["ops"]],
+    ["ask", "Which wording should the search timeout notice use?", ["Frontend"]],
+  ]);
+  const [lease, mirror, search] = scenario.world.issues.map((issue) => issue.spec?.id ?? "no spec");
+  expect(own.items.map(({ thread }) => thread.question_document)).toEqual([
+    lease ?? "no issue",
+    null,
+    mirror ?? "no issue",
+    search ?? "no issue",
+  ]);
+  expect(own.items.map(({ thread }) => thread.reply.question_document)).toEqual(
+    own.items.map(({ thread }) => thread.question_document)
+  );
+  expect(everyone).toEqual(own);
+  expect(me).toEqual(own);
+  expect(one.status).toBe(501);
+  expect((await comments(release?.session_id)).map(({ body }) => body)).toEqual([
+    "Post the release notes draft here when it is ready.",
+  ]);
+  expect(await comments(review?.session_id)).toEqual([]);
+  expect(await (await fetch(`${running.url}/__fake/report`)).json()).toEqual({
+    checked: 5,
+    hidden: [],
+    offContract: [],
+    unanswered: [
+      "GET /api/v2/me/inbox?waiting_on=bob%40example.com: waiting_on=bob@example.com names one person, whom no world holds",
+    ],
   });
 });
 
