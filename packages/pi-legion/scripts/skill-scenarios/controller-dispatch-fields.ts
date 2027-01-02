@@ -684,10 +684,13 @@ const SCOPED_BODY = [
   },
   {
     match: routes([["POST", "/api/v2/issues/{key}/check-in/reports"]]),
-    fields: exclusions([
-      "check_in_id fields.tasks.[].task",
-      "references to other records (the check-in the report answers and a task of the issue's plan)",
-    ]),
+    fields: exclusions(
+      [
+        "check_in_id fields.tasks.[].task",
+        "references to other records (the check-in the report answers and a task of the issue's plan)",
+      ],
+      ["due_at", "timestamps and cursors"]
+    ),
   },
   {
     match: routes([["POST", "/api/v2/issues/{key}/node-operations"]]),

@@ -83,6 +83,7 @@ _TEST_DATA = _SETTINGS + _WORKSPACE_DATA + [
     "//packages/contracts:reads_envoy_client",
     "//packages/envoy/internal/bus:reads_envoy_client",
     "//packages/envoy/internal/cipherclient:testdata/github-actions-token.json",
+    "//packages/envoy/internal/dispatch/checkinreport:reads_envoy_client",
     "//packages/envoy/internal/dispatch/api:reads_envoy_client",
     "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",
     "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",

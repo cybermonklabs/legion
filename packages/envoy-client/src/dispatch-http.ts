@@ -141,6 +141,8 @@ import {
   type AskFollower,
   type AskWriteV2,
   type CheckInReminderRecord,
+  type CheckInReportFormView,
+  type CheckInReportInput,
   type CheckInView,
   type CheckV2,
   type CreatedAskV2,
@@ -974,6 +976,13 @@ export class DispatchCheckInsUnsupportedError extends Error {
 }
 
 export type CheckInReminder = Readonly<CheckInReminderRecord>;
+
+export interface CheckInReportSent {
+  readonly comment_id: string;
+  readonly issue_key: string;
+  readonly body: string;
+  readonly advice: readonly string[];
+}
 
 export type RecordReminderResult =
   | ({ readonly kind: "recorded" } & Readonly<RecordedCheckInReminder>)
@@ -3236,6 +3245,40 @@ export class DispatchClient {
     const { key, check_in: checkIn } = read;
     if (checkIn === undefined) throw new DispatchCheckInsUnsupportedError();
     return { check_in: checkIn === null ? null : { ...checkIn, issue_key: key } };
+  }
+
+  async checkInReportForm(issue: string): Promise<CheckInReportFormView> {
+    return this.#read(
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "check-in", "report-form"],
+      undefined,
+      { noRouteStands: true }
+    );
+  }
+
+  async sendCheckInReport(
+    issue: string,
+    input: CheckInReportInput
+  ): Promise<WithWriteRecipients<CheckInReportSent>> {
+    const key = await this.#resolveIssue(issue);
+    const written: WithWriteRecipients<{
+      readonly id: string;
+      readonly issue_key: string | null;
+      readonly body: string;
+      readonly advice?: { readonly check_in_report?: readonly string[] | null } | null;
+    }> = await this.#write(
+      "POST",
+      ["api", "v2", "issues", key, "check-in", "reports"],
+      WRITE_ROWS.checkInReport,
+      input
+    );
+    const { id, issue_key, body, advice, write_recipients: recipients } = written;
+    return {
+      comment_id: id,
+      issue_key: issue_key ?? key,
+      body,
+      advice: advice?.check_in_report ?? [],
+      ...(recipients === undefined ? {} : { write_recipients: recipients }),
+    };
   }
 
   async sessionCheckIns(session: string): Promise<SessionCheckIns> {
