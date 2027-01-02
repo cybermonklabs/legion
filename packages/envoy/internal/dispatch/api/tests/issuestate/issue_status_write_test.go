@@ -464,21 +464,28 @@ func TestAMarkedStatusWriteWhoseUUIDAnEventCarriesIsRefusedAndWritesNoEvent(t *t
 		}
 	})
 	t.Run("event_write_ids holds the UUID's one row", r.requireOneRow)
+	t.Run("by events_write_id alone, where event_write_ids has no row", func(t *testing.T) {
+		apitest.SeedExec(t, database, "take the UUID's row out of event_write_ids", `delete from event_write_ids`)
+		r.requireTaken(t, r.issue.Key, r.writeID)
+		r.requireTaken(t, other.Key, strings.ToUpper(r.writeID))
+	})
 }
 
 func TestTwoMarkedStatusWritesOfOneUUIDAtOnceLeaveItOnOneEvent(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct{ name, index string }{
-		{"event_write_ids refuses the second", ""},
-		{"a unique index on the events refuses the second",
-			`create unique index events_write_id on events (lower(payload->>'write_id')) where payload->>'write_id' is not null`},
+	for _, row := range []struct {
+		name      string
+		indexOwed bool
+	}{
+		{"events_write_id refuses the second", false},
+		{"event_write_ids refuses the second while events_write_id is owed", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
 			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-			if row.index != "" {
-				apitest.SeedExec(t, database, "build the index on the events", row.index)
+			if row.indexOwed {
+				apitest.SeedExec(t, database, "leave the index on the events owed", `drop index events_write_id`)
 			}
 			id := uuid.NewString()
 			type write struct {
