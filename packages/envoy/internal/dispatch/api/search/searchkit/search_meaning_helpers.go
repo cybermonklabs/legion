@@ -21,16 +21,11 @@ const meaningArmsAcquireWait = 5 * time.Millisecond
 
 func (s *Server) meaningHelperMarks(ctx context.Context, parameters SearchParameters) []context.Context {
 	count := meaningQueueHelpers
-	switch {
-	case s.MeaningArmsInline:
-		count = 0
-	case s.MeaningQueueHelpers != 0:
-		count = max(s.MeaningQueueHelpers, 0)
-	case parameters.Project != "":
+	if parameters.Project != "" {
 		count = meaningQueueOneProjectHelpers
 	}
 	var marks []context.Context
-	for range count {
+	for range s.aroundMeaningHelpers(count) {
 		mark, err := poolguard.ForConcurrentRead(ctx)
 		if err != nil {
 			break
@@ -52,7 +47,7 @@ func (q *meaningQueue) startHelpers(marks []context.Context, snapshot string, em
 }
 
 func (q *meaningQueue) helper(ctx context.Context, snapshot string, embedding *QueryEmbedding) {
-	role, number, conn, release, ok := q.claim(ctx, snapshot, embedding)
+	role, conn, release, ok := q.claim(ctx, snapshot, embedding)
 	if !ok {
 		return
 	}
@@ -71,10 +66,10 @@ func (q *meaningQueue) helper(ctx context.Context, snapshot string, embedding *Q
 	} else if !q.awaitBuilt() {
 		return
 	}
-	_ = q.serve(ctx, conn, &meaningConnState{conn: number, role: role})
+	_ = q.serve(ctx, conn, &meaningConnState{role: role})
 }
 
-func (q *meaningQueue) claim(ctx context.Context, snapshot string, embedding *QueryEmbedding) (core.MeaningRole, int, pgx.Tx, func() error, bool) {
+func (q *meaningQueue) claim(ctx context.Context, snapshot string, embedding *QueryEmbedding) (core.MeaningRole, pgx.Tx, func() error, bool) {
 	defer func() {
 		q.mu.Lock()
 		q.opening--
@@ -83,7 +78,7 @@ func (q *meaningQueue) claim(ctx context.Context, snapshot string, embedding *Qu
 	}()
 	vector, err := embedding.vectorFor(ctx)
 	if err != nil {
-		return 0, 0, nil, nil, false
+		return 0, nil, nil, false
 	}
 	q.setVector(ctx, vector)
 	closed := func() bool { return q.ending || q.fatal != nil || (q.readerSet && q.reader == meaningConn0) }
@@ -94,25 +89,25 @@ func (q *meaningQueue) claim(ctx context.Context, snapshot string, embedding *Qu
 	}
 	q.mu.Unlock()
 	if shut {
-		return 0, 0, nil, nil, false
+		return 0, nil, nil, false
 	}
 	conn, release, err := q.openHelper(ctx, snapshot)
 	if err != nil {
-		return 0, 0, nil, nil, false
+		return 0, nil, nil, false
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.opened++
 	if closed() {
 		_ = release()
-		return 0, 0, nil, nil, false
+		return 0, nil, nil, false
 	}
 	q.held++
 	if !q.readerSet {
 		q.readerSet, q.reader, q.firstHeld = true, meaningFirstHelper, true
-		return meaningFirstHelper, q.opened, conn, release, true
+		return meaningFirstHelper, conn, release, true
 	}
-	return meaningOtherHelper, q.opened, conn, release, true
+	return meaningOtherHelper, conn, release, true
 }
 
 func (q *meaningQueue) openHelper(ctx context.Context, snapshot string) (pgx.Tx, func() error, error) {

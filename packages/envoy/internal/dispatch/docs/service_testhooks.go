@@ -185,6 +185,10 @@ func runHook[T any](hook func(T), value T) {
 // as a process that is killed leaves them.
 func (s *Service) LeaveOwedSettlementsAtStopForTest() { s.leaveOwedOnStop = true }
 
+// ShutCompactionQueueForTest ends the compaction queue, so that no compaction runs on its timer during what the
+// test measures. A room that closes still folds its updates.
+func (s *Service) ShutCompactionQueueForTest() { s.compactions.shutDown() }
+
 func (h *serviceSeams) excerptHooks() duty.WokenHooks {
 	return duty.WokenHooks{Waiting: h.excerptWaiting, Idle: h.excerptIdle}
 }

@@ -20,7 +20,6 @@
       "type": "array"
     },
     "holders_revision": {
-      "format": "int64",
       "type": "integer"
     },
     "issue": {
@@ -50,7 +49,6 @@
     "issue",
     "tasks",
     "runs",
-    "attestations",
     "next"
   ],
   "type": "object"

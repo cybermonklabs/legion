@@ -221,12 +221,7 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 	if err != nil {
 		return Introspection{}, 0, fmt.Errorf("%w: %w", ErrBrokerUnreachable, err)
 	}
-	var cancel context.CancelFunc
-	if v.arm != nil {
-		ctx, cancel = v.arm(ctx, introspectTimeout)
-	} else {
-		ctx, cancel = context.WithTimeout(ctx, introspectTimeout)
-	}
+	ctx, cancel := v.arm(ctx, introspectTimeout)
 	defer cancel()
 	form := url.Values{"token": []string{token}}
 	if v.asksStoredPath {

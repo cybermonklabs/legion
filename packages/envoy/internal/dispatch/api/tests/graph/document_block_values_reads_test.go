@@ -5,7 +5,6 @@ package graph_test
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -25,20 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
-
-const statedDocumentBlocks = `
-	insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-	select b.kind, b.id, v.kind, 'value', v.value, made.at, made.who, made.source_event
-	from graph_nodes b
-	join lateral (
-		select at, who, source_event from graph_tuples
-		where from_kind = b.kind and from_id = b.id and kind = 'state' and to_kind = 'value'
-		order by at, source_event, seq limit 1
-	) made on true
-	join graph_nodes d on d.kind = 'artifact' and d.id = split_part(b.id, '#', 1)
-	cross join lateral (values ('visibility', b.visibility), ('project', b.project_key)) v(kind, value)
-	where b.kind = 'block' and v.value <> ''
-	  and not exists (select from graph_tuples t where t.from_kind = b.kind and t.from_id = b.id and t.kind = v.kind)`
 
 const privateBlocksProject = "ASPV"
 
@@ -142,31 +127,28 @@ func writeBlocksToRead(t *testing.T) writtenBlocks {
 
 const readsAtOnceOfACaller = 4
 
-func (w writtenBlocks) answers(t *testing.T, rigs ...*testserver.AsOfRig) []map[string]string {
+func (w writtenBlocks) answers(t *testing.T) map[string]string {
 	t.Helper()
 	var reading sync.WaitGroup
 	var held sync.Mutex
-	answers := make([]map[string]string, len(rigs))
-	for database, rig := range rigs {
-		answers[database] = map[string]string{}
-		for _, caller := range readersOfBlocks(t, rig) {
-			for first := range readsAtOnceOfACaller {
-				reading.Go(func() {
-					for index := first; index < len(w.reads); index += readsAtOnceOfACaller {
-						one := w.reads[index]
-						answer := rig.Read(t, caller, one.target, false)
-						if answer.Status == http.StatusBadRequest {
-							t.Errorf("GET %s is refused and compares nothing: %s", one.target, answer.Body)
-						}
-						if one.private && (answer.Status == http.StatusOK) != (caller.Login != "") {
-							t.Errorf("GET %s, %s, answers %d, want 200 for the owner and the member of the private project alone: %s", one.target, one.when, answer.Status, answer.Body)
-						}
-						held.Lock()
-						answers[database][fmt.Sprintf("GET %s as %s, %s", one.target, caller.Name, one.when)] = answerWithoutItsReadTime(answer, one.when)
-						held.Unlock()
+	answers := map[string]string{}
+	for _, caller := range readersOfBlocks(t, w.rig) {
+		for first := range readsAtOnceOfACaller {
+			reading.Go(func() {
+				for index := first; index < len(w.reads); index += readsAtOnceOfACaller {
+					one := w.reads[index]
+					answer := w.rig.Read(t, caller, one.target, false)
+					if answer.Status == http.StatusBadRequest {
+						t.Errorf("GET %s is refused and compares nothing: %s", one.target, answer.Body)
 					}
-				})
-			}
+					if one.private && (answer.Status == http.StatusOK) != (caller.Login != "") {
+						t.Errorf("GET %s, %s, answers %d, want 200 for the owner and the member of the private project alone: %s", one.target, one.when, answer.Status, answer.Body)
+					}
+					held.Lock()
+					answers[fmt.Sprintf("GET %s as %s, %s", one.target, caller.Name, one.when)] = answerWithoutItsReadTime(answer, one.when)
+					held.Unlock()
+				}
+			})
 		}
 	}
 	reading.Wait()
@@ -203,40 +185,6 @@ func requireTheCensusAgrees(t *testing.T, what string, database *store.Store) {
 	}
 }
 
-//nolint:paralleltest // beside the package's other tests its rounds of reads could pass the case cap of 60 s.
-func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
-	written := writeBlocksToRead(t)
-	database := written.rig.Database
-	without := written.answers(t, written.rig)[0]
-	stated, err := database.Pool.Exec(t.Context(), statedDocumentBlocks)
-	if err != nil {
-		t.Fatalf("state the visibility and the project of each block of a document: %v", err)
-	}
-	if stated.RowsAffected() == 0 {
-		t.Fatal("each block of a document already states its visibility and its project, so the reads were compared with themselves")
-	}
-	with := written.answers(t, written.rig)[0]
-	requireTheSameAnswers(t, "with a block's own values", without, with)
-
-	var block string
-	if err := database.Pool.QueryRow(t.Context(),
-		`select ref_key || '#r1' from artifacts where id = $1::uuid`, written.spec).Scan(&block); err != nil {
-		t.Fatalf("read the requirement's node: %v", err)
-	}
-	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		_, err := tx.Exec(t.Context(), `update graph_nodes set visibility = 'author', made_by = $3 where kind = $1 and id = $2`,
-			refs.BlockNodeKind, block, model.Actor{Kind: "user", ID: apitest.BrokerTestPerson})
-		return err
-	}); err != nil {
-		t.Fatalf("reserve the requirement for its author: %v", err)
-	}
-	written.reads = slices.DeleteFunc(written.reads, func(read blockRead) bool { return read.route != "GET /api/v1/references" })
-	reserved := written.answers(t, written.rig)[0]
-	if !slices.ContainsFunc(slices.Collect(maps.Keys(reserved)), func(read string) bool { return reserved[read] != with[read] }) {
-		t.Error("no read answers otherwise once a block is its author's alone, so the comparison sees no block's visibility")
-	}
-}
-
 // Every read answers the same, now and in the past, to the owner, a member and one outside the private project, once
 // the rows of a document's blocks lack what another row holds, and a read of blocks does while only some of them do.
 // The block r1 joined its document after the time of its version, as one that a tick indexes does, and r2 came back.
@@ -245,13 +193,14 @@ func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
 func TestEveryReadAnswersTheSameWhileTheRowsOfABlockGetShorter(t *testing.T) {
 	written := writeBlocksToRead(t)
 	database := written.rig.Database
+	storetest.StoreRowsWhole(t, database)
 	apitest.SeedExec(t, database, "a later join of each block r1", `
 		with late as (
 			update document_blocks set created_at = created_at + interval '1 millisecond' where block_id = 'r1' returning node_address
 		)
 		update graph_tuples joined set at = joined.at + interval '1 millisecond' from late
 		where joined.from_kind = 'block' and joined.from_id = late.node_address and joined.kind = 'in_document'`)
-	whole := written.answers(t, written.rig)[0]
+	whole := written.answers(t)
 
 	var firsts []string
 	if err := database.Pool.QueryRow(t.Context(), `
@@ -267,7 +216,7 @@ func TestEveryReadAnswersTheSameWhileTheRowsOfABlockGetShorter(t *testing.T) {
 	ofBlocks.reads = slices.DeleteFunc(slices.Clone(written.reads), func(read blockRead) bool {
 		return !strings.HasSuffix(read.route, "/references") && !strings.Contains(read.route, "/artifacts/")
 	})
-	requireTheSameAnswers(t, "once one document no longer holds whole and shorter rows", ofBlocks.answers(t, written.rig)[0], whole)
+	requireTheSameAnswers(t, "once one document no longer holds whole and shorter rows", ofBlocks.answers(t), whole)
 	storetest.LeaveWritersToEvents(t, database)
 	storetest.LeaveFirstRowsToPlacements(t, database)
 	var late, returned, others int
@@ -282,18 +231,8 @@ func TestEveryReadAnswersTheSameWhileTheRowsOfABlockGetShorter(t *testing.T) {
 		) held`).Scan(&late, &returned, &others); err != nil || late < 2 || returned < 2 || others != 0 {
 		t.Fatalf("%d blocks r1 and %d blocks r2 keep one join and %d keep another number (%v), want both of each to keep the join that no part_of states", late, returned, others, err)
 	}
-	requireTheSameAnswers(t, "with each row in its shorter form", whole, written.answers(t, written.rig)[0])
+	requireTheSameAnswers(t, "with each row in its shorter form", whole, written.answers(t))
 	requireTheCensusAgrees(t, "the database of the shorter rows", database)
-}
-
-//nolint:paralleltest // beside the package's other tests its rounds of reads could pass the case cap of 60 s.
-func TestEveryReadOfBlocksWithoutTheirOwnValuesAnswersTheSameOnARestoredCopy(t *testing.T) {
-	written := writeBlocksToRead(t)
-	requireTheCensusAgrees(t, "the database that the server wrote", written.rig.Database)
-	restored := testserver.NewAsOfRigOn(t, storetest.Restore(t, written.rig.Database), testserver.TestServerOptions{})
-	answers := written.answers(t, written.rig, restored)
-	requireTheSameAnswers(t, "on a restored copy", answers[0], answers[1])
-	requireTheCensusAgrees(t, "a restored copy", restored.Database)
 }
 
 func readersOfBlocks(t *testing.T, rig *testserver.AsOfRig) []apitest.AsOfReader {

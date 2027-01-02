@@ -100,8 +100,12 @@ func TestAnEventOnDispatchsFormThatNamesNoItemLeavesTheOthers(t *testing.T) {
 		t.Fatal(err)
 	}
 	const namesNoItem = `
-		insert into events (seq, type, actor, payload, notify, created_at, published_at, published_destinations)
-		values (0, 'comment.created', '{"kind": "user", "id": "alice"}', '{}', false, $1, $1, $2)`
+		with written as (
+			insert into events (seq, type, actor, payload, notify, created_at)
+			values (0, 'comment.created', '{"kind": "user", "id": "alice"}', '{}', false, $1)
+			returning id, created_at
+		)
+		insert into event_delivery_state (id, published_at, published_destinations) select id, created_at, $2::text[] from written`
 	t.Run("the full read", func(t *testing.T) {
 		t.Parallel()
 		f := newCommandAnswersFixture(t)
@@ -121,7 +125,7 @@ func TestAnEventOnDispatchsFormThatNamesNoItemLeavesTheOthers(t *testing.T) {
 			{"at the present", t.Context()},
 			{"at a cut", asof.WithCut(t.Context(), asof.CutAt(at.Add(time.Minute)))},
 		} {
-			items, err := List(read.ctx, f.database.Pool, *model.ServerViewer, answersReader, at.Add(-time.Minute), false)
+			items, err := List(read.ctx, f.database.Pool, *model.ServerViewer, answersReader, at.Add(-time.Minute), false, false)
 			if err != nil {
 				t.Fatalf("list the reader's answers %s: %v", read.name, err)
 			}
@@ -137,8 +141,8 @@ func TestAnEventOnDispatchsFormThatNamesNoItemLeavesTheOthers(t *testing.T) {
 		comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The index is in.", at: at})
 		f.commentCreated(comment)
 		f.exec(`
-			update events set published_at = null, published_destinations = '{}'
-			where type = 'comment.created' and payload->>'id' = $1
+			update event_delivery_state set published_at = null, published_destinations = '{}'
+			where id in (select id from events where type = 'comment.created' and payload->>'id' = $1)
 		`, comment.ID)
 		f.exec(namesNoItem, at, []string{form})
 		f.send()
@@ -147,8 +151,8 @@ func TestAnEventOnDispatchsFormThatNamesNoItemLeavesTheOthers(t *testing.T) {
 			t.Fatalf("the position %+v names no unsettled publication, want the comment's", cursor)
 		}
 		f.exec(`
-			update events set published_at = clock_timestamp() - interval '2 seconds', published_destinations = array[$2, $3]
-			where type = 'comment.created' and payload->>'id' = $1
+			update event_delivery_state set published_at = clock_timestamp() - interval '2 seconds', published_destinations = array[$2, $3]
+			where id in (select id from events where type = 'comment.created' and payload->>'id' = $1)
 		`, comment.ID, comment.owner.topicStem+"comment.created", form)
 		f.send()
 		catchUp(t, f)
@@ -188,7 +192,7 @@ func TestACommentOnDispatchsFormThatMentionsItsSessionKeepsThatRelation(t *testi
 	f.commentCreated(onForm, form)
 	f.send()
 
-	items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, f.now.Add(-72*time.Hour), false)
+	items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, f.now.Add(-72*time.Hour), false, false)
 	if err != nil {
 		t.Fatal(err)
 	}

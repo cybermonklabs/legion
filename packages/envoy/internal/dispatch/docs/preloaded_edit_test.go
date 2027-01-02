@@ -1073,8 +1073,8 @@ func TestAGuardedRowEditReadsItsDocumentOnlyBeforeTheLock(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("delete the row: %v", err)
 			}
-			if got, want := readForkReads(service).minus(read).read, uint64(1); got != want {
-				t.Errorf("the edit read a whole document %d times under the lock, want %d, the one that it wrote", got, want)
+			if got := readForkReads(service).minus(read).read; got != 0 {
+				t.Errorf("the edit read a whole document %d times under the lock, want none", got)
 			}
 			if got := loads.loads.Load() - loadedBefore; got != 0 {
 				t.Errorf("the edit loaded the document %d times under the lock, want none", got)
@@ -1206,6 +1206,12 @@ func (c *pageChanges) deletes() {
 	c.peer.send(func(txn *crdt.Transaction) { text.Delete(txn, at, 1+c.rng.IntN(3)) })
 }
 
+func (c *pageChanges) addsAndRemoves() {
+	c.undo.StopCapturing()
+	c.peer.send(typeParagraph(c.peer.doc, "passing"))
+	c.peer.send(func(txn *crdt.Transaction) { c.peer.fragment.Delete(txn, 0, 1) })
+}
+
 func (c *pageChanges) undoes() {
 	c.peer.pending = c.peer.doc.StateVector()
 	c.undo.Undo()
@@ -1214,8 +1220,9 @@ func (c *pageChanges) undoes() {
 
 func TestACopyBroughtUpToDateIsTheCopyMadeNow(t *testing.T) {
 	t.Parallel()
-	for seed := range uint64(4) {
-		t.Run(fmt.Sprintf("seed=%d", seed), func(t *testing.T) {
+	for seed := range uint64(8) {
+		follows := seed < 4
+		t.Run(fmt.Sprintf("seed=%d, the copy follows the document: %t", seed, follows), func(t *testing.T) {
 			t.Parallel()
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
@@ -1240,6 +1247,29 @@ func TestACopyBroughtUpToDateIsTheCopyMadeNow(t *testing.T) {
 			}
 			page.types()
 			page.deletes()
+			differences := 0
+			typesInTheDifference := func() (stop func()) {
+				typing := false
+				types := func() {
+					if !typing {
+						typing = true
+						page.types()
+						typing = false
+					}
+				}
+				before := func(string) { types() }
+				after := func(string, int) {
+					differences++
+					types()
+					service.commitHooks.beforeReadPointDrain.Store(nil)
+				}
+				service.commitHooks.beforeReadPointDrain.Store(&before)
+				service.commitHooks.afterDifferenceTaken.Store(&after)
+				return func() {
+					service.commitHooks.beforeReadPointDrain.Store(nil)
+					service.commitHooks.afterDifferenceTaken.Store(nil)
+				}
+			}
 			for round := range 16 {
 				at := fmt.Sprintf("seed %d, round %d", seed, round)
 				waitForLandedAppends(t, service, artifactID)
@@ -1247,19 +1277,31 @@ func TestACopyBroughtUpToDateIsTheCopyMadeNow(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: the copy before the lock: %v", at, err)
 				}
-				copied := loaded.Value(preloadedEditKey{}).(*preloadedEdit).loaded.Doc
+				edit := loaded.Value(preloadedEditKey{}).(*preloadedEdit)
+				copied := edit.loaded.Doc
+				if !follows {
+					edit.unfollow()
+				}
 				switch round {
 				case 0:
 				case 1:
 					page.deletes()
+				case 2:
+					page.addsAndRemoves()
 				default:
 					for range 1 + page.rng.IntN(5) {
 						[]func(){page.types, page.types, page.deletes, page.undoes, agentEdits}[page.rng.IntN(5)]()
 					}
 				}
 				waitForLandedAppends(t, service, artifactID)
+				typed := !follows && round > 2 && round%2 == 0
 				if err := joinedWriteContext(loaded, service, func(joined context.Context) error {
+					stop := func() {}
+					if typed {
+						stop = typesInTheDifference()
+					}
 					op, err := service.openLiveOperation(joined, artifactID)
+					stop()
 					if err != nil {
 						return err
 					}
@@ -1267,7 +1309,7 @@ func TestACopyBroughtUpToDateIsTheCopyMadeNow(t *testing.T) {
 					if op.fork != copied {
 						t.Fatalf("%s: the edit did not take the copy that it made before its lock", at)
 					}
-					if credited := op.write.state.creditSeq.Load(); op.write.forkSeq != credited {
+					if credited := op.write.state.creditSeq.Load(); !typed && op.write.forkSeq != credited {
 						t.Errorf("%s: the edit counts the authors of its text through change %d, want %d", at, op.write.forkSeq, credited)
 					}
 					fresh, _, _, err := service.forkPoint(artifactID, peer.room(), crdt.NewClientID(), nil)
@@ -1287,8 +1329,8 @@ func TestACopyBroughtUpToDateIsTheCopyMadeNow(t *testing.T) {
 					t.Fatalf("%s: take the lock: %v", at, err)
 				}
 			}
-			if agents == 0 {
-				t.Fatalf("seed %d made no agent's edit", seed)
+			if agents == 0 || !follows && differences == 0 {
+				t.Fatalf("seed %d made %d edits of another agent, and a page typed beside %d differences", seed, agents, differences)
 			}
 		})
 	}
@@ -1301,13 +1343,13 @@ func TestAnEditBesideATypingPageKeepsItsCopyAndReadsOnlyTheTypedBlock(t *testing
 		name                       string
 		whileCopying, whileLocking func(*commitHooks) *atomic.Pointer[func(string)]
 		between                    func(peer *roomPeer, letter func())
-		givenUp                    bool
+		readsAgain                 []int
 	}{
-		{name: "a letter that the copy holds and one after it", between: func(_ *roomPeer, letter func()) { letter() },
+		{name: "a letter that the copy holds and one after it", readsAgain: []int{0}, between: func(_ *roomPeer, letter func()) { letter() },
 			whileCopying: func(hooks *commitHooks) *atomic.Pointer[func(string)] { return &hooks.afterOpenCopyFollows }},
-		{name: "letters between the copy and the lock", between: func(_ *roomPeer, letter func()) { letter(); letter() }},
-		{name: "a letter at each look under the lock", between: func(_ *roomPeer, letter func()) { letter() }, whileLocking: everyLook},
-		{name: "more than a copy follows", givenUp: true, between: func(peer *roomPeer, letter func()) {
+		{name: "letters between the copy and the lock", readsAgain: []int{0}, between: func(_ *roomPeer, letter func()) { letter(); letter() }},
+		{name: "a letter at each look under the lock", readsAgain: []int{0}, between: func(_ *roomPeer, letter func()) { letter() }, whileLocking: everyLook},
+		{name: "more than a copy follows", readsAgain: []int{0, 2}, between: func(peer *roomPeer, letter func()) {
 			for range 2 {
 				pasted, text := strings.Repeat("pasted ", maxFollowedBytes/10), peer.text("Charlie")
 				peer.send(func(txn *crdt.Transaction) { text.Insert(txn, 7, pasted, nil) })
@@ -1360,16 +1402,16 @@ func TestAnEditBesideATypingPageKeepsItsCopyAndReadsOnlyTheTypedBlock(t *testing
 				if err != nil {
 					return err
 				}
-				if kept := op.fork == copied; kept == row.givenUp {
-					t.Errorf("the edit took the copy that it made before its lock: %t, want %t", kept, !row.givenUp)
+				if op.fork != copied {
+					t.Error("the edit did not take the copy that it made before its lock")
 				}
 				prepared := op.write.prepared.tree.Node()
-				if got, err := treeOf(op.fork); err != nil || !row.givenUp && !prepared.EqualWithBlockIDs(got) {
+				if got, err := treeOf(op.fork); err != nil || !prepared.EqualWithBlockIDs(got) {
 					t.Errorf("the tree that the edit kept from before its lock is not that of its copy (%v)", err)
 				}
-				if !row.givenUp && prepared != nil {
+				if prepared != nil {
 					for index, block := range prepared.Children {
-						if again := block != tree.Children[index]; again != (index == 0) {
+						if again := block != tree.Children[index]; again != slices.Contains(row.readsAgain, index) {
 							t.Errorf("block %d of the copy was read again under the lock: %t", index, again)
 						}
 					}
@@ -1378,12 +1420,8 @@ func TestAnEditBesideATypingPageKeepsItsCopyAndReadsOnlyTheTypedBlock(t *testing
 				if _, err := service.ApplyOps(joined, artifactID, replaceOp("Bravo", "Baker"), preloadedAgent, nil); err != nil {
 					return err
 				}
-				want := uint64(1)
-				if row.givenUp {
-					want = 2
-				}
-				if got := readForkReads(service).minus(before).read; got != want {
-					t.Errorf("the edit read the whole document %d times under the lock, want %d", got, want)
+				if got := readForkReads(service).minus(before).read; got != 0 {
+					t.Errorf("the edit read the whole document %d times under the lock, want none", got)
 				}
 				return nil
 			}); err != nil {
@@ -1406,6 +1444,41 @@ func TestAnEditBesideATypingPageKeepsItsCopyAndReadsOnlyTheTypedBlock(t *testing
 			}
 		})
 	}
+}
+
+func TestAGuardedRowEditKeepsItsCopyWhereAPageTypesDuringItsCheck(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newResidentReadService(t, "Alpha paragraph.\n\n| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n")
+	peer := newRoomPeer(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "alice"}, nil)
+	loaded, err := loadEdit(testwait.Context(t), service, artifactID)
+	if err != nil {
+		t.Fatalf("copy the document before the lock: %v", err)
+	}
+	table := loaded.Value(preloadedEditKey{}).(*preloadedEdit).read.tree.Node().Children[1]
+	token, err := nodeToken(table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard := &model.EditPrecondition{Blocks: []model.EditBlockPrecondition{{ID: table.ID(), Token: token}}}
+	typed, copies := false, 0
+	service.afterForkRead = onFirst(artifactID, func() {
+		typed = true
+		text := peer.text("Alpha")
+		peer.send(func(txn *crdt.Transaction) { text.Insert(txn, 5, "!", nil) })
+	})
+	if err := joinedWriteContext(loaded, service, func(joined context.Context) error {
+		service.OnForkPointPositionForTest(func(string) { copies++ })
+		defer service.OnForkPointPositionForTest(nil)
+		_, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "delete_row", Block: table.ID(), Index: []byte("1")}}, preloadedAgent, guard)
+		return err
+	}); err != nil {
+		t.Fatalf("delete the row: %v", err)
+	}
+	if !typed || copies != 0 {
+		t.Errorf("the page typed during the check: %t; the edit copied the open document %d times under the lock, want none", typed, copies)
+	}
+	waitForLandedAppends(t, service, artifactID)
+	waitForPersistedProofText(t, service.store, artifactID, "Alpha! paragraph.\n\n| Key | Value |\n| --- | --- |\n| retain | row |\n")
 }
 
 func followersOf(service *Service, live *crdt.Doc) int {
@@ -1480,6 +1553,29 @@ func (c finishedCopyClock) Now() time.Time {
 	return c.Clock.Now().Add(30 * time.Millisecond)
 }
 
+func writeThatStoredTyping(artifactID string) *liveWrite {
+	typed := crdt.New()
+	text := typed.GetText("typed")
+	typed.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 0, "by a page", nil) })
+	flushed := &RoomFlush{classes: []*queuedClass{{documentUpdateClass: documentUpdateClass{update: crdt.EncodeStateAsUpdateV1(typed, nil)}}}}
+	return &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID(), cold: true, flushed: flushed}
+}
+
+func TestAnEditWhoseDocumentClosedLoadsItWithThePagesTextThatItStored(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, preloadedText)
+	service := newPreloadServiceOn(t, database, NewPgVersioned(database), nil)
+	seedServiceText(t, service, artifactID, preloadedText)
+	edit, err := service.coldDocument(t.Context(), writeThatStoredTyping(artifactID), nil)
+	if err != nil {
+		t.Fatalf("load the closed document: %v", err)
+	}
+	if text := edit.loaded.Doc.GetText("typed").ToString(); text != "by a page" {
+		t.Errorf("the loaded document holds %q of the page's text that the edit's transaction stored, want all of it", text)
+	}
+}
+
 func TestAnEditsRequestLineCountsTheLoadOfACopyItMakesAgain(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
@@ -1493,17 +1589,13 @@ func TestAnEditsRequestLineCountsTheLoadOfACopyItMakesAgain(t *testing.T) {
 		name string
 		fork func(context.Context, *liveWrite) (*crdt.Doc, error)
 	}{
-		{"to judge its size near the decode limit", func(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
-			return service.rebuildFork(ctx, write, nil)
+		{"after the edit gave its copy up", func(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
+			return service.rebuildFork(ctx, write)
 		}},
 		{"after the document closed", service.forkFromTransaction},
 	} {
 		t.Run(again.name, func(t *testing.T) {
-			typed := crdt.New()
-			text := typed.GetText("typed")
-			typed.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 0, "by a page", nil) })
-			flushed := &RoomFlush{classes: []*queuedClass{{documentUpdateClass: documentUpdateClass{update: crdt.EncodeStateAsUpdateV1(typed, nil)}}}}
-			write := &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID(), cold: true, flushed: flushed}
+			write := writeThatStoredTyping(artifactID)
 			line := editRequestLine(t, finishedCopyClock{Clock: fake, write: write}, func(ctx context.Context) error {
 				fork, err := again.fork(ctx, write)
 				if err == nil && fork.GetText("typed").ToString() != "by a page" {
@@ -1533,18 +1625,65 @@ func (s crashingLoads) LoadDocument(ctx context.Context, room string) (LoadedDoc
 	return s.VersionedStore.LoadDocument(ctx, room)
 }
 
-type crashingCatchUpTx struct {
+type catchUpTx struct {
 	pgx.Tx
-	crash func()
+	beforeRead func()
 }
 
-func (tx *crashingCatchUpTx) Unwrapped() pgx.Tx { return tx.Tx }
+func (tx *catchUpTx) Unwrapped() pgx.Tx { return tx.Tx }
 
-func (tx *crashingCatchUpTx) Query(ctx context.Context, statement string, args ...any) (pgx.Rows, error) {
+func (tx *catchUpTx) Query(ctx context.Context, statement string, args ...any) (pgx.Rows, error) {
 	if statement == catchUpStatement {
-		tx.crash()
+		tx.beforeRead()
 	}
 	return tx.Tx.Query(ctx, statement, args...)
+}
+
+func TestAnEditKeepsItsCopyWhereTheOpenDocumentCatchesUpUnderTheLock(t *testing.T) {
+	t.Parallel()
+	service, database, loads, artifactID := newPreloadService(t, preloadedText)
+	elsewhere := newPreloadServiceOn(t, database, NewPgVersioned(database), nil)
+	line := editRequestLine(t, clocktest.New(time.Now()), func(ctx context.Context) error {
+		loaded := loadBeforeLock(ctx, t, service, artifactID)
+		openWithNoPage(t, service, artifactID)
+		if _, err := joinedApplyOps(elsewhere, artifactID, replaceOp("Bravo", "Baker"), preloadedAgent, nil); err != nil {
+			return err
+		}
+		before := loads.loads.Load()
+		tx, err := database.Pool.Begin(loaded)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(context.Background())
+		joined, ledger := service.Join(loaded, &catchUpTx{Tx: tx, beforeRead: func() {
+			if !roomBehind(t, service, artifactID) {
+				t.Error("the open document holds the other server's write before the edit reads it, so nothing here is tested")
+			}
+			service.catchUps.catchUp(context.Background(), artifactID)
+			if roomBehind(t, service, artifactID) {
+				t.Error("the open document lacks the other server's write after its catch-up, so nothing here is tested")
+			}
+		}})
+		defer ledger.Discard()
+		if _, err := service.ApplyOps(joined, artifactID, replaceOp("Alpha", "Able"), preloadedAgent, nil); err != nil {
+			return err
+		}
+		if underLock := loads.loads.Load() - before; underLock != 0 {
+			t.Errorf("the edit loaded its document %d times under the lock, want none", underLock)
+		}
+		return ledger.Commit(loaded)
+	})
+	if strings.Contains(line, "edit_again_under_lock=") {
+		t.Errorf("the edit made its copy again under the lock, want its own copy used:\n%s", line)
+	}
+	const want = "Able paragraph.\n\nBaker paragraph.\n\nCharlie paragraph.\n"
+	if stored := storedMarkdown(t, database, artifactID); stored != want {
+		t.Errorf("the store holds %q, want %q", stored, want)
+	}
+	testwait.Until(t, "the open document to hold both writes", func() (string, bool) {
+		open := liveMarkdownOf(t, service, artifactID)
+		return open, open == want
+	})
 }
 
 func TestAnEditsRequestLineCountsALoadThatPanics(t *testing.T) {
@@ -1575,7 +1714,7 @@ func TestAnEditsRequestLineCountsALoadThatPanics(t *testing.T) {
 				return err
 			}
 			defer tx.Rollback(context.Background())
-			joined, ledger := service.Join(loaded, &crashingCatchUpTx{Tx: tx, crash: crash})
+			joined, ledger := service.Join(loaded, &catchUpTx{Tx: tx, beforeRead: crash})
 			defer ledger.Discard()
 			if _, err := service.joinLiveWrite(joined, ledger, artifactID); err != nil {
 				return err

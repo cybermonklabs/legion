@@ -4,7 +4,6 @@ import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-ap
 import {
   Button,
   CONTROL_GAP,
-  Icon,
   Select,
   SelectItem,
   SelectPopup,
@@ -23,10 +22,10 @@ import {
 } from "react";
 import { Link } from "react-router-dom";
 
-import { ApiError, agentMessageRequest, apiErrorMessage, interruptRequest } from "../../api/client";
-import { agentMessagesQuery, whoAmIQuery } from "../../api/queries";
+import { ApiError, apiErrorMessage, directPostRequest, interruptRequest } from "../../api/client";
+import { agentCommentsQuery, whoAmIQuery } from "../../api/queries";
 import { useReadBound } from "../../api/read-bound";
-import type { Message } from "../../api/types";
+import type { CommentWithTrees } from "../../api/types";
 import { ContextRing } from "../../components/ContextRing";
 import { pressOfWrite } from "../../components/focus-place";
 import { PinButton } from "../../components/PinButton";
@@ -312,12 +311,12 @@ export function AgentConversationPage({
   const commands =
     mode === "btw" || listed === undefined || listed.length === 0 ? undefined : listed;
 
-  const stored = useQuery(agentMessagesQuery(sessionId));
+  const stored = useQuery(agentCommentsQuery(sessionId));
   const viewer = useQuery(whoAmIQuery()).data;
   const sessionSwitch = useSessionSwitch(sessionId, stored.data);
   const [ownSendCount, setOwnSendCount] = useState(0);
   const queryClient = useQueryClient();
-  const switchWrite = useKeyedWrite<Message, { request: SwitchRequest; session: string }>({
+  const switchWrite = useKeyedWrite<CommentWithTrees, { request: SwitchRequest; session: string }>({
     inline: true,
     label: ({ request }) =>
       request.kind === "model"
@@ -325,10 +324,10 @@ export function AgentConversationPage({
         : `Switch ${label}'s thinking level to ${request.value}`,
     onSuccess: (_message, { session }) => {
       if (session === sessionId) setOwnSendCount((previous) => previous + 1);
-      void queryClient.invalidateQueries({ queryKey: agentMessagesQuery(session).queryKey });
+      void queryClient.invalidateQueries({ queryKey: agentCommentsQuery(session).queryKey });
     },
     target: ({ session }) => `session:${session}`,
-    request: ({ request, session }) => agentMessageRequest(session, switchMessageInput(request)),
+    request: ({ request, session }) => directPostRequest(session, switchMessageInput(request)),
   });
   const [stopPress, setStopPress] = useState<{
     turnId: string;
@@ -374,7 +373,7 @@ export function AgentConversationPage({
       switch (answer?.outcome) {
         case "stopped":
           holdUntilTurnEnds(press);
-          void queryClient.invalidateQueries({ queryKey: agentMessagesQuery(sessionId).queryKey });
+          void queryClient.invalidateQueries({ queryKey: agentCommentsQuery(sessionId).queryKey });
           result = "The turn stopped.";
           break;
         case "nothing_to_stop":
@@ -401,7 +400,7 @@ export function AgentConversationPage({
     setStopPress((press) => (press === null ? null : { ...press, result }));
   };
   const sends = useSessionSends(sessionId, () => setOwnSendCount((previous) => previous + 1));
-  const [, holdThroughRead] = useReadBound(agentMessagesQuery(sessionId).queryKey);
+  const [, holdThroughRead] = useReadBound(agentCommentsQuery(sessionId).queryKey);
   const [againReads, setAgainReads] = useState<ReadonlySet<string>>(() => new Set());
   useSessionSendLandings(sessionId, (send, _answer, readBack) => {
     const turn = sentAgainTurn(send.mutationKey);
@@ -652,7 +651,6 @@ export function AgentConversationPage({
                 sizing="content"
               >
                 <SelectValue />
-                <Icon name="chevron-down" />
               </SelectTrigger>
               <SelectPopup align="start" aria-label="Delivery modes">
                 {modes.map((candidate) => (

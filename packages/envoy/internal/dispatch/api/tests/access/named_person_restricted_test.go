@@ -73,7 +73,7 @@ func namedPersonRoutes(version string, targets apitest.NamedPersonTargets) []api
 		{Name: "explicit mention in document comment", Method: http.MethodPost, Path: "/artifacts/{id}/comments", Id: targets.Document, Input: mentionExplicit,
 			Ok: http.StatusCreated, Refused: []apitest.NamedPersonRefusedTarget{linked}, MentionEvent: "comment.created", ExplicitMention: true},
 		{Name: "mention in issue message", Method: http.MethodPost, Path: "/issues/{id}/messages", Id: targets.Issue, Input: mentionBody,
-			Ok: http.StatusCreated, MentionEvent: "message.created"},
+			Ok: http.StatusCreated, MentionEvent: "comment.created"},
 	}
 }
 

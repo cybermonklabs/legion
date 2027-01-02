@@ -39,13 +39,13 @@ func (rig *privacyRig) agentCaller(t *testing.T, agent, person, project string) 
 	}
 }
 
-func (rig *privacyRig) messageEvents(t *testing.T, message string) map[int64]string {
+func (rig *privacyRig) postEvents(t *testing.T, post string) map[int64]string {
 	t.Helper()
 	rows, err := rig.Database.Pool.Query(t.Context(), `
-		select id, type from events where type like 'message.%' and coalesce(payload->>'message_id', payload->>'id') = $1
-	`, message)
+		select id, type from events where type like 'comment.%' and coalesce(payload->>'comment_id', payload->>'id') = $1
+	`, post)
 	if err != nil {
-		t.Fatalf("read the events of message %s: %v", message, err)
+		t.Fatalf("read the events of direct post %s: %v", post, err)
 	}
 	written := map[int64]string{}
 	var id int64
@@ -54,30 +54,21 @@ func (rig *privacyRig) messageEvents(t *testing.T, message string) map[int64]str
 		written[id] = kind
 		return nil
 	}); err != nil {
-		t.Fatalf("read the events of message %s: %v", message, err)
+		t.Fatalf("read the events of direct post %s: %v", post, err)
 	}
 	return written
 }
 
-func (rig *privacyRig) keepAsComment(t *testing.T, message, agent string, answers *string) (comment string, event int64) {
+func (rig *privacyRig) appendAsMessage(t *testing.T, post string) int64 {
 	t.Helper()
-	comment = uuid.NewString()
+	var event int64
 	if err := rig.Database.Pool.QueryRow(t.Context(), `
-		with post as (
-			select m.author, m.body, node.parties from messages m join graph_nodes node on node.kind = 'message' and node.id = m.id::text
-			where m.id = $2::uuid
-		), kept as (
-			insert into comments (id, direct_session_id, reply_to, author, body, created_at) select $1::uuid, $3::text, $4::uuid, author, body, now() from post
-		), placed as (
-			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
-			select 'comment', $1::text, 'comment', 'project', 'live', now(), author, 0, parties from post
-		)
 		insert into events (seq, type, actor, payload, notify)
-		select 0, 'comment.created', author, jsonb_build_object('id', $1::text, 'direct_session_id', $3::text, 'body', body), false from post
-		returning id`, comment, message, agent, answers).Scan(&event); err != nil {
-		t.Fatalf("keep message %s as a comment too: %v", message, err)
+		select 0, 'message.created', author, jsonb_build_object('id', id, 'target', 'session:' || direct_session_id, 'body', body), false from comments
+		where id = $1 returning id`, post).Scan(&event); err != nil {
+		t.Fatalf("write the message event of direct post %s: %v", post, err)
 	}
-	return comment, event
+	return event
 }
 
 func TestAnOpenPageHidesADirectMessageWithTheAgentThatWroteIt(t *testing.T) {
@@ -98,7 +89,7 @@ func TestAnOpenPageHidesADirectMessageWithTheAgentThatWroteIt(t *testing.T) {
 	for _, page := range pages {
 		page.subscribe(t, nil)
 	}
-	names, readers, comments := map[int64]string{}, map[int64][]string{}, map[string]string{}
+	names, readers := map[int64]string{}, map[int64][]string{}
 	post := func(what string, by liveCaller, to, answers string, may ...string) string {
 		t.Helper()
 		input := map[string]any{"body": vaultWords, "delivery": "btw"}
@@ -115,30 +106,26 @@ func TestAnOpenPageHidesADirectMessageWithTheAgentThatWroteIt(t *testing.T) {
 		id := apitest.DecodeBody[struct {
 			ID string `json:"id"`
 		}](t, apitest.WantStatus(t, what, response, http.StatusCreated)).ID
-		for event, kind := range rig.messageEvents(t, id) {
+		for event, kind := range rig.postEvents(t, id) {
 			names[event], readers[event] = "the "+kind+" of "+what, may
 		}
-		var first *string
-		if comment, kept := comments[answers]; kept {
-			first = &comment
-		}
-		comment, event := rig.keepAsComment(t, id, to, first)
-		comments[id], names[event], readers[event] = comment, what+", kept as a comment", may
+		event := rig.appendAsMessage(t, id)
+		names[event], readers[event] = "an older build's event of "+what, may
 		return id
 	}
-	became := func(what, message, to string, may ...string) {
+	became := func(what, post, to string, may ...string) {
 		t.Helper()
 		stored, err := rig.Database.Pool.Exec(t.Context(), `
 			insert into events (seq, type, actor, payload, notify)
-			select seq, became.type, actor, jsonb_build_object('message_id', $1::text, 'attempt', 1, 'delivery', 'btw', 'state', 'sent',
-				'session_id', $2::text, 'target', 'session:' || $2::text, 'accepted_as', 'user_turn', 'turn_id', 'turn'), false
-			from events cross join (values ('message.delivery'), ('message.accepted'), ('message.withdrawn')) became(type)
-			where events.type in ('message.created', 'message.answered') and events.payload->>'id' = $1`, message, to)
+			select seq, became.type, actor, jsonb_build_object('comment_id', $1::text, 'attempt', 1, 'delivery', 'btw', 'state', 'sent',
+				'session_id', $2::text, 'direct_session_id', $2::text, 'target', 'session:' || $2::text, 'accepted_as', 'user_turn', 'turn_id', 'turn'), false
+			from events cross join (values ('comment.delivery'), ('comment.accepted'), ('comment.withdrawn')) became(type)
+			where events.type = 'comment.created' and events.payload->>'id' = $1`, post, to)
 		if err != nil || stored.RowsAffected() != 3 {
 			t.Fatalf("write what became of %s: %s, %v, want three events", what, stored, err)
 		}
-		for event, kind := range rig.messageEvents(t, message) {
-			if kind != model.MessageCreated.Type() && kind != model.MessageAnswered.Type() {
+		for event, kind := range rig.postEvents(t, post) {
+			if kind != model.CommentCreated.Type() {
 				names[event], readers[event] = "the "+kind+" of "+what, may
 			}
 		}
@@ -149,17 +136,21 @@ func TestAnOpenPageHidesADirectMessageWithTheAgentThatWroteIt(t *testing.T) {
 	joined := post("the hidden agent's message in the visible agent's conversation", hidden, openAgent, asked, bob, openAgent)
 	question := post("the visible agent's message to the hidden agent", visible, vaultAgent, "", bob, openAgent)
 	const hiddenTitle = "The hidden agent's title"
-	delivered := rig.append(t, directDelivery(question, vaultAgent, hiddenTitle))
-	names[delivered], readers[delivered] = "the delivery of the visible agent's message to the hidden agent", []string{bob}
+	for what, delivery := range map[string]model.Event{
+		"the failed delivery of the visible agent's message to the hidden agent": directCommentDelivery(question, vaultAgent, hiddenTitle),
+		"an older build's event of the delivery":                                 directDelivery(question, vaultAgent, hiddenTitle),
+	} {
+		delivered := rig.append(t, delivery)
+		names[delivered], readers[delivered] = what, []string{bob}
+	}
 	post("the hidden agent's answer to the visible agent", hidden, vaultAgent, question, bob)
 	became("a person's message to the visible agent", asked, openAgent, bob, carol, openAgent)
 	became("the hidden agent's first message", begun, openAgent, bob, openAgent)
 	became("the hidden agent's message in the visible agent's conversation", joined, openAgent, bob, openAgent)
 	became("the visible agent's message to the hidden agent", question, vaultAgent, bob)
 	const hiddenReason = "The reason that a hidden agent gave for the visible one"
-	reported := model.Event{Type: model.MessageDeliveryEvent.Type(), Actor: model.Actor{Kind: "session", ID: hiddenReporter}, Payload: model.MessageDeliveryEventPayload{
-		MessageID: asked, Attempt: 2, Delivery: "btw", SessionID: openAgent, Target: "session:" + openAgent, State: "failed", Error: hiddenReason,
-	}}
+	reported := directCommentDelivery(asked, openAgent, hiddenReason)
+	reported.Actor = model.Actor{Kind: "session", ID: hiddenReporter}
 	rig.write(t, "report a failed delivery in the visible agent's place", func(tx pgx.Tx, broker *events.Broker, _ model.Actor) (err error) {
 		reported, err = broker.Append(t.Context(), tx, reported)
 		return err

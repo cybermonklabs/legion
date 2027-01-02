@@ -3,14 +3,15 @@
  * relay builds from the session's replay; every key and address reads the title the server holds
  * for its issue
  */
-import type { Message } from "../web/src/api/types";
+import type { Comment } from "@legion/contracts";
 import { agentRow, getSentMessages } from "./agents";
 import {
-  createAgentMessage,
-  createMessage,
-  listAgentMessages,
+  createComment,
+  createDirectPost,
+  listAgentComments,
   publishAgentStreamFrame,
-  replyToMessageDelivery,
+  replyToCommentDelivery,
+  replyToDirectPost,
 } from "./api";
 import { pickFromList } from "./filters";
 import { frontLiveView } from "./live-views";
@@ -20,7 +21,7 @@ import {
   readingText,
   seedReadingWorld,
 } from "./reading-rows";
-import { MESSAGE_REFUSED, refusePosts } from "./sends";
+import { DIRECT_POST_REFUSED, refusePosts } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 
 async function openReadingRow(page: Page): Promise<Locator> {
@@ -33,10 +34,10 @@ async function openReadingRow(page: Page): Promise<Locator> {
 }
 
 function messageTheSession(issue: string, body: string) {
-  return createMessage(issue, {
+  return createComment(issue, {
     body,
     delivery: "aside",
-    target: `session:${READING_SESSION_ID}`,
+    mentions: [{ target: `session:${READING_SESSION_ID}` }],
   });
 }
 async function replayTurn(
@@ -73,15 +74,32 @@ test("agents-row-reply: a row's reply turn draws every form of a stored referenc
 }) => {
   const world = await seedReadingWorld();
   const asked = await messageTheSession(world.host.key, "What should I read next?");
-  const reply = (await replyToMessageDelivery(
+  const reply = (await replyToCommentDelivery(
     asked.id,
     { attempt: 1, body: `${readingText(world)}\n\nThe window opens at 2026-03-08T06:30:00Z.` },
     { id: READING_SESSION_ID, kind: "session" }
-  )) as Message;
+  )) as Comment;
   const row = await openReadingRow(page);
-  const body = row.locator(`li[data-reply][data-turn="message:${reply.id}"] div.dispatch-markdown`);
+  const body = row.locator(`li[data-reply][data-turn="comment:${reply.id}"] div.dispatch-markdown`);
   await expectReadsReferences(body, world, "link");
   await expect(body.locator('time[datetime="2026-03-08T06:30:00Z"]')).toBeVisible();
+});
+
+test("reply-quote: the quote above a reply draws every form of its parent's references as a name inside its link", async ({
+  page,
+}) => {
+  const world = await seedReadingWorld();
+  const asked = await messageTheSession(world.host.key, readingText(world));
+  const reply = (await replyToCommentDelivery(
+    asked.id,
+    { attempt: 1, body: "Reading it now." },
+    { id: READING_SESSION_ID, kind: "session" }
+  )) as Comment;
+  const row = await openReadingRow(page);
+  const quote = row.locator(
+    `li[data-reply][data-turn="comment:${reply.id}"] a[href] [data-markdown-preview]`
+  );
+  await expectReadsReferences(quote, world, "inert");
 });
 
 // SLOW(>=2s): the reading world's listener and API writes and a message, then the Agents page's
@@ -94,14 +112,14 @@ test("agents-row-message: a row's targeted message card draws every form of a st
     `${readingText(world)}\n\nThe window opens at 2026-03-08T06:30:00Z.`
   );
   const row = await openReadingRow(page);
-  const body = row.locator(`li[data-turn="message:${sent.id}"] div.dispatch-markdown`);
+  const body = row.locator(`li[data-turn="comment:${sent.id}"] div.dispatch-markdown`);
   await expectReadsReferences(body, world, "link");
   await expect(body).toContainText("The window opens at 2026-03-08T06:30:00Z.");
   await expect(body.locator('time[datetime="2026-03-08T06:30:00Z"]')).toHaveCount(0);
 });
 
 function messageTheSessionAlone(body: string) {
-  return createAgentMessage(READING_SESSION_ID, { body, delivery: "aside" });
+  return createDirectPost(READING_SESSION_ID, { body, delivery: "aside" });
 }
 
 // SLOW(>=2s): the reading world's listener and API writes, a message to the session and its
@@ -110,13 +128,13 @@ test("agents-row-reply/direct-message: a row's reply to a message sent on no iss
 }) => {
   const world = await seedReadingWorld();
   const asked = await messageTheSessionAlone("What should I read next?");
-  const reply = (await replyToMessageDelivery(
+  const reply = (await replyToDirectPost(
     asked.id,
     { attempt: 1, body: readingText(world) },
     { id: READING_SESSION_ID, kind: "session" }
-  )) as Message;
+  )) as Comment;
   const row = await openReadingRow(page);
-  const body = row.locator(`li[data-reply][data-turn="message:${reply.id}"] div.dispatch-markdown`);
+  const body = row.locator(`li[data-reply][data-turn="comment:${reply.id}"] div.dispatch-markdown`);
   await expectReadsReferences(body, world, "link");
 });
 
@@ -127,7 +145,7 @@ test("agents-row-message/direct-message: a row's message sent on no issue draws 
   const world = await seedReadingWorld();
   const sent = await messageTheSessionAlone(readingText(world));
   const row = await openReadingRow(page);
-  const body = row.locator(`li[data-turn="message:${sent.id}"] div.dispatch-markdown`);
+  const body = row.locator(`li[data-turn="comment:${sent.id}"] div.dispatch-markdown`);
   await expectReadsReferences(body, world, "link");
 });
 
@@ -228,12 +246,10 @@ async function sentDelivery(body: string): Promise<{ attempt: number; id: string
   await expect
     .poll(async () => {
       const frame = (await getSentMessages()).find((sent) => sent.message === body);
-      const stored = (await listAgentMessages(READING_SESSION_ID)).find(
-        (row) => row.message.body === body
-      );
+      const stored = (await listAgentComments(READING_SESSION_ID)).find((row) => row.body === body);
       if (frame === undefined || stored === undefined) return false;
       const { delivery } = JSON.parse(String(frame.payload)) as { delivery: { attempt: number } };
-      found = { attempt: delivery.attempt, id: stored.message.id };
+      found = { attempt: delivery.attempt, id: stored.id };
       return true;
     })
     .toBe(true);
@@ -255,7 +271,7 @@ test("session-switch-answer: the header's line after a model switch draws every 
   const status = page.getByRole("status").and(page.getByTestId("agent-switch-status"));
   await expect(status).toHaveText(`Switching model to ${SWITCHED_MODEL}…`);
   const delivery = await sentDelivery(`/model ${SWITCHED_MODEL}`);
-  await replyToMessageDelivery(
+  await replyToDirectPost(
     delivery.id,
     {
       attempt: delivery.attempt,
@@ -277,8 +293,8 @@ test("agent-held-send: the live view's held message draws every form but a quest
   await replayTurn([{ text: "Ready for the next step.", type: "text" }]);
   const refuse = await refusePosts(
     page,
-    `**/api/v1/agents/${READING_SESSION_ID}/messages`,
-    MESSAGE_REFUSED
+    `**/api/v2/agents/${READING_SESSION_ID}/comments`,
+    DIRECT_POST_REFUSED
   );
   await page.goto(`/agents/${READING_SESSION_ID}/live`);
   const view = frontLiveView(page);

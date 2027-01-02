@@ -133,9 +133,10 @@ func TestTheStaticRecipientsOfWhatThePreviousReleaseWritesGetOneCopy(t *testing.
 	// Both builds' processes serve at once, so both slots are reserved before the first start.
 	dispatchSlots.reserve(t, 2)
 	current := builds.startCurrent(t, nil)
+	reading := testwait.ReadingContext(t)
 	testwait.Until(t, "this build to take the outbox's publisher hold before the previous release starts", func() (string, bool) {
-		publishing, err := storedTwoBuildPublishing(current)
-		return fmt.Sprintf("publishing=%v error=%v", publishing, err), err == nil && publishing
+		report, err := current.readHealthReport(reading)
+		return fmt.Sprintf("%v error=%v", report, err), err == nil && report.publishing()
 	})
 	previous := builds.startPrevious(t, nil)
 	defer func() {

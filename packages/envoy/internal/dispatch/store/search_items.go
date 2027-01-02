@@ -197,7 +197,8 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 		  from comments c
 		  left join issues i on i.key = c.issue_key
 		  left join artifacts a on a.id = c.artifact_id`,
-			key: "c.id", keyType: "uuid",
+			filter: `(c.issue_key is not null or c.artifact_id is not null)`,
+			key:    "c.id", keyType: "uuid",
 		},
 		{
 			kind: "ask",
@@ -213,24 +214,16 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 		  left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)`,
 			key: "k.id", keyType: "uuid",
 		},
-		{
-			kind: "message",
-			selected: `
-		select m.id::text, i.project_key, m.issue_key, m.author::text,
-		       coalesce(m.edited_at, m.created_at), 'message', m.id::text,
-		       '', '',
-		       search_text(m.body),
-		       search_vector('', search_text(m.body))::text
-		  from messages m
-		  join issues i on i.key = m.issue_key`,
-			key: "m.id", keyType: "uuid",
-		},
 	})
 }
 
 var (
 	searchItemSources     = newSearchItemSources(versions.HeadForm)
 	baseSearchItemSources = newSearchItemSources(versions.BaseForm)
+
+	commentSearchItemSource = searchItemSources[slices.IndexFunc(searchItemSources, func(source searchItemSource) bool {
+		return source.kind == "comment"
+	})]
 )
 
 func searchItemSourcesOf(form versions.Form) []searchItemSource {

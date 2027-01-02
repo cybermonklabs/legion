@@ -9,7 +9,6 @@ import (
 
 func (p *sentPart) callback(fn func(pgx.BatchResults) error) func(pgx.BatchResults) error {
 	return func(results pgx.BatchResults) error {
-		p.called()
 		if p.failed != nil {
 			_, err := results.Exec()
 			return err
@@ -26,13 +25,8 @@ func (p *sentPart) callback(fn func(pgx.BatchResults) error) func(pgx.BatchResul
 func (p *sentPart) closeOpened(err error, rows pgx.Rows) {
 	if rows != nil {
 		rows.Close()
-		if err == nil {
-			err = rows.Err()
-		}
 	}
-	if p != nil && err != nil {
-		p.seen = true
-	}
+	p.met(err, rows)
 }
 
 type openedRows struct {
@@ -59,12 +53,6 @@ func (p *sentPart) fail(err error) {
 
 func (p *sentPart) failing() bool { return p != nil && p.failed != nil }
 
-func (p *sentPart) called() {
-	if p != nil {
-		p.calls++
-	}
-}
-
 func (p *sentPart) read(a *attempt, err error) error {
 	if p == nil {
 		return err
@@ -76,8 +64,8 @@ func (p *sentPart) read(a *attempt, err error) error {
 	return nil
 }
 
-func (p *sentPart) heldNothing(conn *pgx.Conn, err error) bool {
-	if p == nil || err == nil {
+func (*sentPart) heldNothing(conn *pgx.Conn, err error) bool {
+	if err == nil {
 		return false
 	}
 	var server *pgconn.PgError
@@ -97,13 +85,8 @@ type partResults struct {
 	part *sentPart
 }
 
-var errKeysReadByClose = errors.New("advisorystore: the results of a part that holds a statement over keys are read only by Close")
-
 func (r *partResults) handRead() error {
-	if len(r.part.answers) > 0 {
-		return errKeysReadByClose
-	}
-	if r.part.t0Read || !r.part.timed {
+	if r.part.t0Read {
 		return nil
 	}
 	return r.part.readT0(r.BatchResults)
@@ -132,12 +115,6 @@ func (r *partResults) QueryRow() pgx.Row {
 
 func (r *partResults) Close() error {
 	err := r.BatchResults.Close()
-	for _, k := range r.part.answers {
-		if k.outcome == keyUnanswered {
-			k.unrun(err)
-		}
-		k.attempt.abandon()
-	}
 	if r.part.failed != nil {
 		err = r.part.failed
 	}

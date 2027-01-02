@@ -1,4 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import type { CommentThreadPage } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: one `fireEvent.change` puts the reader's words in the box; user-event's own typing and paste let this shell's background reads land outside the harness's act, and the row needs the words, not the keystrokes. Every press of these rows is user-event's.
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -137,12 +138,9 @@ function shellAt(
       : reads === "foot"
         ? [spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([decision("untied")]))]
         : [
-            spyOn(api, "listCommentThreads").mockResolvedValue(commentThreads),
-            spyOn(api, "listMessageThreads").mockResolvedValue({
-              before: null,
-              remaining: 0,
-              threads: [],
-            }),
+            spyOn(api, "listCommentThreads").mockResolvedValue(
+              commentThreads as unknown as CommentThreadPage
+            ),
             spyOn(api, "listAskThreads").mockResolvedValue({
               before: null,
               remaining: 0,

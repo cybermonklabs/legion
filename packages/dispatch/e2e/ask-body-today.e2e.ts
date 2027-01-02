@@ -30,6 +30,7 @@ import {
 } from "./dashboard-seed";
 import { countOf, literal, nextFive, waitingOf } from "./dashboard-support";
 import { documentEditor, setSheet } from "./editor";
+import { versionPath } from "./file-kinds";
 import { openFilterPanel } from "./filters";
 import { focusLabel } from "./focus";
 import { nextFrames } from "./frames";
@@ -1409,7 +1410,8 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const referenceReads = `${api}/reference-reads`;
   const specArtifact = `${api}/artifacts/${data.specArtifactId}`;
   const specDocument = `/api/v2/artifacts/${data.specArtifactId}`;
-  const picture = `${issue}/artifacts/${data.pictureSlug}/versions/1`;
+  const picture = versionPath({ id: data.pictureId });
+  const pictureRecord = `${issue}/summary`;
   const askRead = (id: string) => `${api}/asks/${id}`;
   const shell = new Set([
     `${api}/agents`,
@@ -1426,6 +1428,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const issueRead = `${issue}?artifacts=documents&versions=latest&referenced_by_count=none`;
   const issuePage = new Set([
     issueRead,
+    `/api/v2/issues/${data.key}?include=check_in&exclude=artifacts`,
     `${issue}/asks?state=all&document=${data.specArtifactId}&include_issue_open=1`,
     `${issue}/comments?artifact=${data.specArtifactId}&limit=100&order=activity`,
     `${api}/me/state`,
@@ -1447,12 +1450,12 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       data.asks.approval.id,
     ].map(askRead)
   );
-  const replyPaneReads = new Set([askRead(data.records.thread), issueRead, `${issue}/messages`]);
+  const replyPaneReads = new Set([askRead(data.records.thread), issueRead]);
   const commentThreadRead = `${api}/comments/${data.threads.comment}`;
   const threadReads = new Set([
     commentThreadRead,
-    `${issue}/messages/${data.threads.message}`,
-    `${issue}/messages/${data.threads.daemon}`,
+    `${api}/comments/${data.threads.message}`,
+    `${api}/comments/${data.threads.daemon}`,
   ]);
   const inbox =
     surface.startsWith("Inbox") || surface.startsWith("reading pane") || surface === "ThreadBody";
@@ -1478,7 +1481,13 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       const reads = sent.searchParams.getAll("read");
       return reads.length > 0 && reads.every((read) => allowed(read));
     }
-    if (path === `${specDocument}?include=text&include=blocks` || path === picture) return true;
+    if (
+      path === `${specDocument}?include=text&include=blocks` ||
+      path === picture ||
+      path === pictureRecord
+    ) {
+      return true;
+    }
     // An owner's unread set, which the issue's own surfaces read, and Done's first read of the
     // threads the reader dismissed (`dismissedThreadsQuery`).
     if (sent.pathname === `${api}/me/replies`) {
@@ -1534,7 +1543,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       conversationTab &&
       (path === `${issue}/asks?state=all&thread=1` ||
         path === `${issue}/comments?limit=100&order=activity` ||
-        [`${issue}/messages`, `${issue}/handoffs`, picture].includes(path) ||
+        [`${issue}/handoffs`, picture].includes(path) ||
         (sent.pathname === `${issue}/events` && sent.searchParams.get("limit") === "1"))
     );
   };

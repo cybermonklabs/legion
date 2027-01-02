@@ -91,10 +91,9 @@ func TestTheArmsSettingOffDarkensTheReadSideAlone(t *testing.T) {
 func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 	t.Parallel()
 	w := newHiddenTwinWorld(t, "the setting off", hiddenRowsArmsOff, kindLists)
-	apitest.SeedExec(t, w.database, "the meaning vector fill done",
-		`update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
+	apitest.MarkMeaningVectorsFillDone(t, w.database)
 	graphs(t, w.database)
-	w.meaning, w.served.BeforeMeaningItem = hiddenRowsExactSlices, w.sawItem
+	w.meaning, w.served.Hooks.BeforeMeaningItem = hiddenRowsExactSlices, w.sawItem
 	(*api.ServerDepsForTest(w.served)).MeaningVectorArms = true
 	hiddenRowsMeaningBounds(t, w)
 	w.addRowsOfAnotherProject(t)
@@ -191,7 +190,7 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 	})
 	t.Run("the header before the fill is done", func(t *testing.T) {
 		apitest.SeedExec(t, w.database, "the meaning vector fill not done", `update meaning_vectors_fill set done = false`)
-		core.FillRecordReadLastForTest(&w.served.MeaningVectorsFill).Store(int32(core.FillNotDoneForTest))
+		core.FillRecordReadLastForTest(&w.served.MeaningVectorsFill).Store(int32(core.FillNotDone))
 		core.FillRecordReadRereadAtForTest(&w.served.MeaningVectorsFill).Store(0)
 		if _, shape, read := search(t, present, hiddenRowsReader, "on"); strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) || len(read) != 0 {
 			t.Errorf("the search ran the shape %q and read the slices %v, want main's statement", shape, read)
