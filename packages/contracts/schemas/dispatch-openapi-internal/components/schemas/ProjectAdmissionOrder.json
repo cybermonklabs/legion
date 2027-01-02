@@ -10,8 +10,8 @@
     "readAt": {
       "format": "date-time",
       "type": [
-        "string",
-        "null"
+        "null",
+        "string"
       ]
     },
     "setting": {
