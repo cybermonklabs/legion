@@ -275,8 +275,9 @@ func TestAFailedNotStartedWriteKeepsItsProofForTheNextRun(t *testing.T) {
 // A follower that finds a call's record ended not started writes the result through the fenced
 // door, never the unfenced one. With the kept attempt, whose right was consumed, the door takes
 // it under the lease the executor last saw even after the lease moved: no other attempt can start
-// past that right, and the result closes it. With no attempt the door needs the live lease, so
-// the follower writes nothing until the live holder's command teaches the executor its epoch.
+// past that right, which stays consumed, and the result ends the call. With no attempt the door
+// needs the live lease, so the follower writes nothing until the live holder's command teaches the
+// executor its epoch.
 func TestAFollowerEndsARecordedNotStartedThroughTheFencedDoor(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -420,9 +421,10 @@ func liveHolderRuns(t *testing.T, r *rig, refused command.Run) {
 
 // A call whose not_started write failed holds its consumed right open, and a stop waits for that
 // right. Reconcile ends the call with the proof the Run kept, through the fenced door: the call
-// gets its one not_started, the right closes, and Reconcile answers the call exited, so the driver
-// writes no may_have_run for a tool that never ran. Without the settle Reconcile would answer the
-// call missing and leave the right open; the checks before Reconcile show the state it starts in.
+// gets its one not_started, the consumed right stays consumed for the reaper-backed abort, a
+// handoff or a fence, and Reconcile answers the call exited, so the driver writes no may_have_run
+// for a tool that never ran. Without the settle Reconcile would answer the call missing; the
+// checks before Reconcile show the state it starts in.
 func TestReconcileEndsACallWithItsKeptProof(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -442,11 +444,12 @@ func TestReconcileEndsACallWithItsKeptProof(t *testing.T) {
 
 // A driver that recorded may_have_run for the call, as it does for a call Reconcile answered
 // missing, leaves the attempt's consumed right open under that result, and a pending stop waits
-// for that right. EndProcesses ends the call with the kept proof before it ends processes: the
-// right closes, the driver's result stays the call's one result, and nothing more is written.
+// for that right. EndProcesses settles the kept proof before it ends processes: the driver's
+// result stays the call's one result, nothing more is written, the kept attempt is forgotten, and
+// the consumed right stays consumed, since only the reaper-backed abort or a handoff closes it.
 // This rig has no delegated cgroup, so EndProcesses then refuses for the evidence, as in
-// TestAStopDoesNotCompleteWithoutTheEvidence; the right closes before that refusal.
-func TestEndProcessesClosesARightLeftOpenUnderADriverResult(t *testing.T) {
+// TestAStopDoesNotCompleteWithoutTheEvidence.
+func TestEndProcessesLeavesAConsumedRightUnderADriverResult(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	ctx := testwait.Context(t)
@@ -470,8 +473,8 @@ func TestEndProcessesClosesARightLeftOpenUnderADriverResult(t *testing.T) {
 // A toolwrap that ends after the call's tool_started but before it confirms the release leaves a
 // started call whose tool never ran: toolwrap makes its record running before it opens the gate,
 // and the record still reads starting. Run ends the call with that proof through the fenced door,
-// which takes only the attempt the tool_started names, and the attempt's consumed right closes.
-// Without the settle the call would keep its open right and have no result.
+// which takes only the attempt the tool_started names, and the attempt's consumed right stays
+// consumed. Without the settle the call would have no result.
 func TestAToolwrapThatEndsBeforeItsReleaseEndsTheCallNotStarted(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -513,7 +516,7 @@ func TestAToolwrapThatEndsBeforeItsReleaseEndsTheCallNotStarted(t *testing.T) {
 // with it, as a crashed process's does, so toolwrap reads the end of its input, records the call
 // not started and ends, rather than holding the tool for as long as this process lives. The next
 // executor on the directory ends the call from that record through the fenced door: one
-// not_started, and the consumed right closed.
+// not_started, and the consumed right left consumed.
 func TestAClosedExecutorLetsItsHeldToolwrapEndNotStarted(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -531,9 +534,9 @@ func TestAClosedExecutorLetsItsHeldToolwrapEndNotStarted(t *testing.T) {
 // A crash can take a held toolwrap down before it reads the closed gate, and then its record
 // stays starting. The next executor on the directory drops that dead starting record, keeping the
 // proof that its gate never opened first, and ends the call with it in the background: one
-// not_started, and the consumed right closed. Without the proof kept before the record goes, the
-// restart could only forget the call and leave its right open. The toolwrap is stopped before the
-// executor closes, so it cannot read the closed gate before it is killed.
+// not_started, and the consumed right left consumed. Without the proof kept before the record
+// goes, the restart could only forget the call and leave it with no result. The toolwrap is
+// stopped before the executor closes, so it cannot read the closed gate before it is killed.
 func TestARestartEndsADeadStartingCallWithItsGateProof(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -560,9 +563,9 @@ func TestARestartEndsADeadStartingCallWithItsGateProof(t *testing.T) {
 // keeps that proof before the Run ends, while Close still waits for the Run and the directory is
 // intact. The Run leaves its starting record, which names no toolwrap, as a process that stopped
 // there would, and the next executor ends the call with the kept proof: one not_started, and the
-// consumed right closed as an abort. Without the proof kept at Close, the restart could only drop
-// that record and leave the right consumed. The no-fork answer comes from a directory put where
-// the call's log is opened, once the call's right is consumed.
+// prior incarnation's consumed right left consumed, held for the reaper-backed abort, a handoff or
+// a fence. Without the proof kept at Close, the restart could only drop that record and leave the
+// call with no result. The no-fork answer comes from a directory put where
 func TestACloseKeepsTheNoForkProofOfAConsumedAttempt(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -620,8 +623,8 @@ func TestACloseKeepsTheNoForkProofOfAConsumedAttempt(t *testing.T) {
 
 	r.reopenWith(r.log)
 	restartSettles(t, r, call)
-	if rights := r.log.LaunchTicketsForTest(t, ctx, r.sid, call); !slices.Equal(rights, []string{"closed/abort"}) {
-		t.Fatalf("call %s's rights are %v after the restart; want its one right, closed as an abort", call, rights)
+	if rights := r.log.LaunchTicketsForTest(t, ctx, r.sid, call); !slices.Equal(rights, []string{"consumed"}) {
+		t.Fatalf("call %s's rights are %v after the restart; want its one right, still consumed: the restart's proof does not close the prior incarnation's right", call, rights)
 	}
 }
 
@@ -820,7 +823,8 @@ func failNotStartedOnce(t *testing.T, r *rig, call string) {
 }
 
 // settledOnce checks that the call ended once, with the status given, that its one consumed right
-// closed as an abort, that no tool ran, and that no attempt is still kept for it.
+// stays consumed, since a not_started does not close a consumed right, that no tool ran, and that
+// no attempt is still kept for it.
 func settledOnce(t *testing.T, r *rig, call string, status event.ResultStatus) {
 	t.Helper()
 	if fileExists(r.file("ran")) {
@@ -829,8 +833,8 @@ func settledOnce(t *testing.T, r *rig, call string, status event.ResultStatus) {
 	if res, n, _ := r.log.result(t, r.sid, call); n != 1 || res.Status != status {
 		t.Fatalf("the log holds %d results for the call (%+v); want one %s", n, res, status)
 	}
-	if rights := r.log.LaunchTicketsForTest(t, testwait.Context(t), r.sid, call); !slices.Equal(rights, []string{"closed/abort"}) {
-		t.Fatalf("the call's rights are %v; want its one consumed right closed as an abort", rights)
+	if rights := r.log.LaunchTicketsForTest(t, testwait.Context(t), r.sid, call); !slices.Equal(rights, []string{"consumed"}) {
+		t.Fatalf("the call's rights are %v; want its one right, still consumed", rights)
 	}
 	if kept, ok := r.e.keptAttempt(r.sid, call); ok {
 		t.Fatalf("the settled call still keeps its attempt %+v", kept)

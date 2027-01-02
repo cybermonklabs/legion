@@ -54,7 +54,7 @@ EXECUTOR_TESTS = [
     "TestARestartAtTheSameAddressIsReconciledOnce",
     "TestAfterARefusedRunTheDriverReconcilesWithTheCurrentExecutor",
     "TestHungExecutorDoesNotBlockTheLoop",
-    "TestTheStopPathClosesARightLeftOpenUnderMayHaveRun",
+    "TestTheStopPathLeavesAConsumedRightUnderMayHaveRunToTheFence",
 ]
 
 # keep

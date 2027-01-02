@@ -119,8 +119,8 @@ func TestANotStartedResultNeedsItsPlacementAndNoStart(t *testing.T) {
 }
 
 // An attempt that may still start blocks a not_started without it, and any second attempt of the
-// call. A right never consumed closes with its result, so nothing can fork after it; a consumed
-// one needs the executor's proof that its gate stayed shut.
+// call. A right never consumed closes with its result, as no_fork, so nothing can fork after it; a
+// consumed one needs the executor's proof that its gate stayed shut, and stays consumed.
 func TestAnOpenAttemptBlocksOtherAttemptsAndUnprovenResults(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -178,8 +178,8 @@ func TestAnOpenAttemptBlocksOtherAttemptsAndUnprovenResults(t *testing.T) {
 	if n := callResults(t, l, sid, "call-2"); n != 1 {
 		t.Fatalf("call-2 has %d results, want 1", n)
 	}
-	if state, reason := ticketState(t, l, consumed.AttemptID); state != "closed" || reason != "abort" {
-		t.Fatalf("the consumed right is %s/%s after its result; want closed/abort", state, reason)
+	if state, reason := ticketState(t, l, consumed.AttemptID); state != "consumed" || reason != "" {
+		t.Fatalf("the consumed right is %s/%s after its result; want it left consumed", state, reason)
 	}
 }
 
@@ -209,10 +209,11 @@ func provenAttempt(req LaunchRequest) *NotStartedAttempt {
 	return &NotStartedAttempt{AttemptID: req.AttemptID, LauncherID: req.LauncherID, Proof: "toolwrap ended with its gate shut"}
 }
 
-// A consumed right is what a pending stop waits on. The proven not_started closes it with the
-// result, and the generation's drain and report then settle the stop. Control: the open right
-// leaves the session owing evidence before the result.
-func TestAProvenNotStartedClosesTheRightAPendingStopWaitsOn(t *testing.T) {
+// A consumed right is what a pending stop waits on, and a proven not_started leaves it consumed:
+// the session still owes evidence after the result, and after the drain's report too. The
+// reaper-backed abort closes the right, and the report then settles the stop. Control: the open
+// right leaves the session owing evidence before the result.
+func TestAProvenNotStartedLeavesTheRightAPendingStopWaitsOn(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	l := openLog(t, time.Minute)
@@ -229,28 +230,38 @@ func TestAProvenNotStartedClosesTheRightAPendingStopWaitsOn(t *testing.T) {
 	if _, inserted, err := l.EndNotStarted(ctx, sid, reporter, epoch, start.WorkspaceDir, provenAttempt(req), notStarted(t, "call-1")); err != nil || !inserted {
 		t.Fatalf("the proven not_started during the stop: %v, %v", inserted, err)
 	}
-	if state, reason := ticketState(t, l, req.AttemptID); state != "closed" || reason != "abort" {
-		t.Fatalf("the consumed right is %s/%s after its result; want closed/abort", state, reason)
+	if state, reason := ticketState(t, l, req.AttemptID); state != "consumed" || reason != "" {
+		t.Fatalf("the consumed right is %s/%s after its result; want it left consumed", state, reason)
 	}
 	drain, err := l.ConfirmDrained(ctx, sid, reporter, DrainRequest{RequestSeq: request, Incarnation: reporter.Incarnation, Generation: 1})
 	if err != nil {
-		t.Fatalf("the drain after the right closed: %v", err)
+		t.Fatalf("the drain of the generation with the consumed right: %v", err)
 	}
 	if _, err := l.AppendEvidence(ctx, sid, reporter, mustEvent(t, event.KindProcessesEnded, event.AuthorExecutor, event.ProcessesEnded{
 		Incarnation: event.Incarnation{ExecutorID: reporter.ExecutorID, Incarnation: reporter.Incarnation},
 		Generation:  1, Cutoff: drain.Cutoff, RequestSeq: request, DrainID: &drain.DrainID})); err != nil {
 		t.Fatalf("the challenged report: %v", err)
 	}
+	if status, err := l.StopStatus(ctx, sid); err != nil || len(status.AwaitingEvidence) == 0 {
+		t.Fatalf("after the report with the right still consumed the stop awaits %+v, %v; want the incarnation still owing", status, err)
+	}
+	if err := l.AbortLaunchTicket(ctx, sid, reporter, req.AttemptID, req.LauncherID, "the reaper reported that the attempt's child never came to exist"); err != nil {
+		t.Fatalf("the reaper-backed abort of the consumed right: %v", err)
+	}
+	if state, reason := ticketState(t, l, req.AttemptID); state != "closed" || reason != "abort" {
+		t.Fatalf("the right is %s/%s after the reaper-backed abort; want closed/abort", state, reason)
+	}
 	status, err := l.StopStatus(ctx, sid)
 	if err != nil || len(status.AwaitingEvidence) != 0 {
-		t.Fatalf("after the report the stop awaits %+v, %v; want nothing owed", status, err)
+		t.Fatalf("after the abort the stop awaits %+v, %v; want nothing owed", status, err)
 	}
 }
 
-// A result written while the attempt's right stayed open is repaired by the attempt's proven
-// not_started: the right closes, the one result stands, and nothing more is written. The repair
-// needs no live lease, since it only records that the attempt's tool never ran.
-func TestAProvenNotStartedRepairsARightLeftOpenUnderAResult(t *testing.T) {
+// A result written while an attempt's right stayed open is answered, not repeated, by that
+// attempt's proven not_started: the one result stands and nothing more is written. A reserved
+// right is closed as no_fork by it, which needs no live lease, since nothing forked under it. A
+// consumed right stays consumed.
+func TestAProvenNotStartedUnderAResultClosesOnlyAReservedRight(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	l := openLog(t, time.Minute)
@@ -258,29 +269,46 @@ func TestAProvenNotStartedRepairsARightLeftOpenUnderAResult(t *testing.T) {
 	reporter := reporterOf(t, start)
 	epoch := acquire(t, l, sid, "driver")
 	planCall(t, l, sid, epoch, 1, "call-1")
-	req := reserveAndConsume(t, l, sid, reporter, epoch, "call-1")
-	settled := mustWrite(t, l, sid, epoch, mustEvent(t, event.KindToolResult, event.AuthorDriver,
-		event.ToolResult{CallID: "call-1", Status: event.StatusMayHaveRun}))[0]
-	if state, _ := ticketState(t, l, req.AttemptID); state == "closed" {
-		t.Fatal("the driver's result closed the right, so there is nothing to repair")
+	planCall(t, l, sid, epoch, 2, "call-2")
+	reserved := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "call", CallID: "call-1",
+		Generation: 1, CgroupID: 77, LauncherID: uuid.New(), WorkspaceDir: start.WorkspaceDir}
+	if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, reserved); err != nil {
+		t.Fatalf("reserve call-1: %v", err)
+	}
+	consumed := reserveAndConsume(t, l, sid, reporter, epoch, "call-2")
+	settled := map[string]int64{}
+	for _, call := range []string{"call-1", "call-2"} {
+		settled[call] = mustWrite(t, l, sid, epoch, mustEvent(t, event.KindToolResult, event.AuthorDriver,
+			event.ToolResult{CallID: call, Status: event.StatusMayHaveRun}))[0]
+	}
+	for _, attempt := range []uuid.UUID{reserved.AttemptID, consumed.AttemptID} {
+		if state, _ := ticketState(t, l, attempt); state == "closed" {
+			t.Fatal("the driver's result closed a right, so there is nothing to repair")
+		}
 	}
 	if err := l.Release(ctx, sid, epoch); err != nil {
 		t.Fatal(err)
 	}
-	seq, inserted, err := l.EndNotStarted(ctx, sid, reporter, epoch, start.WorkspaceDir, provenAttempt(req), notStarted(t, "call-1"))
-	if err != nil || inserted || seq != settled {
-		t.Fatalf("the repair answered %d, %v, %v; want the driver's result %d and nothing written", seq, inserted, err, settled)
+	for _, req := range []LaunchRequest{reserved, consumed} {
+		seq, inserted, err := l.EndNotStarted(ctx, sid, reporter, epoch, start.WorkspaceDir, provenAttempt(req), notStarted(t, req.CallID))
+		if err != nil || inserted || seq != settled[req.CallID] {
+			t.Fatalf("%s's not_started answered %d, %v, %v; want the driver's result %d and nothing written", req.CallID, seq, inserted, err, settled[req.CallID])
+		}
+		if n := callResults(t, l, sid, req.CallID); n != 1 {
+			t.Fatalf("%s has %d results, want 1", req.CallID, n)
+		}
 	}
-	if state, reason := ticketState(t, l, req.AttemptID); state != "closed" || reason != "abort" {
-		t.Fatalf("the right is %s/%s after the repair; want closed/abort", state, reason)
+	if state, reason := ticketState(t, l, reserved.AttemptID); state != "closed" || reason != "no_fork" {
+		t.Fatalf("the reserved right is %s/%s after the repair; want closed/no_fork", state, reason)
 	}
-	if n := callResults(t, l, sid, "call-1"); n != 1 {
-		t.Fatalf("the call has %d results, want 1", n)
+	if state, reason := ticketState(t, l, consumed.AttemptID); state != "consumed" || reason != "" {
+		t.Fatalf("the consumed right is %s/%s after the not_started; want it left consumed", state, reason)
 	}
 }
 
 // A call whose start names an attempt takes a not_started only for that attempt, under any lease,
-// since the results of a started call belong to its start. No attempt, or another, is refused.
+// since the results of a started call belong to its start. No attempt, or another, is refused. The
+// attempt's consumed right stays consumed.
 func TestAStartedCallEndsNotStartedOnlyForTheAttemptItsStartNames(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -306,13 +334,14 @@ func TestAStartedCallEndsNotStartedOnlyForTheAttemptItsStartNames(t *testing.T) 
 	if _, inserted, err := l.EndNotStarted(ctx, sid, reporter, epoch, start.WorkspaceDir, provenAttempt(req), notStarted(t, "call-1")); err != nil || !inserted {
 		t.Fatalf("the started attempt's own not_started after the lease ended: %v, %v", inserted, err)
 	}
-	if state, reason := ticketState(t, l, req.AttemptID); state != "closed" || reason != "abort" {
-		t.Fatalf("the started attempt's right is %s/%s; want closed/abort", state, reason)
+	if state, reason := ticketState(t, l, req.AttemptID); state != "consumed" || reason != "" {
+		t.Fatalf("the started attempt's right is %s/%s; want it left consumed", state, reason)
 	}
 }
 
 // A restart of the executor on the same host reads its predecessor's records, so it may end the
-// predecessor's attempt with that attempt's proof. An incarnation on another host may not.
+// predecessor's attempt with that attempt's proof. An incarnation on another host may not. The
+// predecessor's consumed right stays consumed: the restart's proof does not close it.
 func TestOnlyASameHostRestartEndsItsPredecessorsAttempt(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -341,8 +370,8 @@ func TestOnlyASameHostRestartEndsItsPredecessorsAttempt(t *testing.T) {
 	if _, inserted, err := l.EndNotStarted(ctx, sid, restart, epoch, start.WorkspaceDir, provenAttempt(req), notStarted(t, "call-1")); err != nil || !inserted {
 		t.Fatalf("the same-host restart's not_started for its predecessor's attempt: %v, %v", inserted, err)
 	}
-	if state, reason := ticketState(t, l, req.AttemptID); state != "closed" || reason != "abort" {
-		t.Fatalf("the predecessor's right is %s/%s; want closed/abort", state, reason)
+	if state, reason := ticketState(t, l, req.AttemptID); state != "consumed" || reason != "" {
+		t.Fatalf("the predecessor's right is %s/%s; want it left consumed", state, reason)
 	}
 }
 
@@ -542,5 +571,49 @@ func TestOnlyTheFencedDoorWritesANotStarted(t *testing.T) {
 	sqlDoors("after the result")
 	if n := callResults(t, l, sid, "c1"); n != 1 {
 		t.Fatalf("the call has %d results, want the fenced door's one", n)
+	}
+}
+
+// The executor role reaches agentsession_end_not_started only through its grant, connected as
+// TestOnlyTheFencedDoorWritesANotStarted connects. Through that login, a proven not_started closes
+// a reserved right as no_fork and leaves a consumed right consumed. Control: the reserved right's
+// close, through the same login in the same test, shows the door closes what it may; a door that
+// closes a consumed right fails on that right's state.
+func TestTheExecutorRolesNotStartedLeavesAConsumedRightConsumed(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	dsn := testdb.Database(t, "legion_sessionlog")
+	l, _ := openLogAt(t, dsn, time.Minute)
+	sid, start := registeredToolWorkspace(t, l, "not-started-role-consumed")
+	reporter := reporterOf(t, start)
+	epoch := acquire(t, l, sid, "driver")
+	planCall(t, l, sid, epoch, 1, "c1")
+	planCall(t, l, sid, epoch, 2, "c2")
+	executor := OpenLoginForTest(t, ctx, l, dsn, "agentsession_executor")
+	request := func(call string) LaunchRequest {
+		req := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "call", CallID: call,
+			Generation: 1, CgroupID: 77, LauncherID: uuid.New(), WorkspaceDir: start.WorkspaceDir}
+		if _, err := executor.ReserveToolAttempt(ctx, sid, reporter, epoch, req); err != nil {
+			t.Fatalf("the executor login's reservation of %s: %v", call, err)
+		}
+		return req
+	}
+	reserved, consumed := request("c1"), request("c2")
+	if granted, err := executor.ConsumeLaunchTicket(ctx, sid, reporter, consumed.AttemptID, consumed.LauncherID, reaperForker()); err != nil || !granted {
+		t.Fatalf("the executor login's consume of c2: %v, %v", granted, err)
+	}
+	for _, req := range []LaunchRequest{reserved, consumed} {
+		if _, inserted, err := executor.EndNotStarted(ctx, sid, reporter, epoch, start.WorkspaceDir, provenAttempt(req), notStarted(t, req.CallID)); err != nil || !inserted {
+			t.Fatalf("the executor login's not_started of %s: %v, %v", req.CallID, inserted, err)
+		}
+		if n := callResults(t, l, sid, req.CallID); n != 1 {
+			t.Fatalf("%s has %d results, want the one not_started", req.CallID, n)
+		}
+	}
+	if state, reason := ticketState(t, l, reserved.AttemptID); state != "closed" || reason != "no_fork" {
+		t.Fatalf("the reserved right is %s/%s after the executor login's not_started; want closed/no_fork", state, reason)
+	}
+	if state, reason := ticketState(t, l, consumed.AttemptID); state != "consumed" || reason != "" {
+		t.Fatalf("the consumed right is %s/%s after the executor login's not_started; want it left consumed", state, reason)
 	}
 }
