@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  In an issue's Conversation, an answer that you sent stays in its place. Before, when the page had
+  begun to read the conversation before the answer was stored, and that read arrived after it, the
+  answer went away and the rows below it jumped up until the next read.
+time: 2027-01-02T14:05:00Z
+custom:
+  Issue: answer-older-read

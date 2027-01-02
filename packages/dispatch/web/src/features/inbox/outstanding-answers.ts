@@ -1,4 +1,4 @@
-import type { InboxRow } from "@legion/contracts";
+import type { AnswerAskInput, Ask, InboxRow } from "@legion/contracts";
 import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import {
   type Context,
@@ -319,17 +319,23 @@ export interface AnswerSent {
   readonly askId: string;
   readonly at: number;
   readonly landed: boolean;
+  readonly replaces: string | undefined;
   readonly selected: readonly string[];
+  readonly storedAt: string | undefined;
   readonly text: string;
 }
 
-function answerInputOf(press: AskPress): { selected: readonly string[]; text?: string } | null {
+type AnswerInput = Pick<AnswerAskInput, "expected_answer_at" | "text"> & {
+  readonly selected: readonly string[];
+};
+
+function answerInputOf(press: AskPress): AnswerInput | null {
   const input: unknown = (press as AskPress & { readonly input?: unknown }).input;
   return typeof input === "object" &&
     input !== null &&
     "selected" in input &&
     Array.isArray(input.selected)
-    ? (input as { selected: readonly string[]; text?: string })
+    ? (input as AnswerInput)
     : null;
 }
 
@@ -348,7 +354,9 @@ export function useAnswersSent(): readonly AnswerSent[] {
         askId: press.ask.id,
         at: state.submittedAt,
         landed: state.status === "success",
+        replaces: input.expected_answer_at,
         selected: input.selected,
+        storedAt: (state.data as Ask | null | undefined)?.answer?.at,
         text: input.text ?? "",
       };
     },

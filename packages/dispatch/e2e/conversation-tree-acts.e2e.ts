@@ -4,9 +4,10 @@
  *  person's own question and post again as they stood, no state word is cut seven levels down at
  *  800 and 390 px, a session's own title names its rows, the tree mode's views carry no margin,
  *  a tab pulled up the tab bar by an answer moves nothing under it, a row's open menu is
- *  drawn whole, takes a real pointer, is worked with the keys alone and closes under Search, and a
- *  post whose mention failed says so with Retry, as does a reply in an open thread of the Threads
- *  tab, on today's issue page and on the new one */
+ *  drawn whole, takes a real pointer, is worked with the keys alone and closes under Search, a sent
+ *  answer stands still when a read from before it arrives after it, and a post whose mention
+ *  failed says so with Retry, as does a reply in an open thread of the Threads tab, on today's
+ *  issue page and on the new one */
 
 import { boxSession, setLiveSessions, setSessionSendStatus } from "./agents";
 import {
@@ -19,6 +20,7 @@ import {
   retryCommentDelivery,
   userHeaders,
 } from "./api";
+import { holdFirstRequest } from "./editor";
 import { withIssuePage } from "./issue-page-option";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
@@ -1481,3 +1483,53 @@ for (const { touch, width } of ANSWER_WIDTHS) {
     });
   });
 }
+
+test.describe("with a finger at 390 px, an answer and a read from before it", () => {
+  test.use({ hasTouch: true, viewport: { height: 1300, width: 390 } });
+
+  // SLOW(>=2s): one page load; one answer sent while a read of the tree waits.
+  test("an answer stays, and the row below it stands still, when a read of the tree from before the answer arrives after it", async ({
+    page,
+  }) => {
+    const key = await newIssue("An answer and an older read");
+    const post = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
+    const question = await ask(key, `dispatch://${key}/comment/${post}`, "Which store?", OPTIONS);
+    const later = await comment(key, `dispatch://${key}`, "A post after the question.");
+    await page.goto(`/issues/${key}/conversation?conversation=tree`);
+    const below = rowOf(page, `comment/${later}`);
+    await expect(below).toBeVisible();
+    await watchRow(page, `[data-tree-row="comment/${later}"]`);
+    const readsTree = ({ pathname }: URL) => pathname === `/api/v2/issues/${key}/tree`;
+
+    const older = await holdFirstRequest(page, readsTree);
+    const note = await comment(key, `dispatch://${key}`, "A note by another person.", "bob");
+    const olderRead = await older.held;
+    const withoutAnswer = await olderRead.fetch();
+    const newer = await holdFirstRequest(page, readsTree);
+
+    const row = rowOf(page, `ask/${question}`);
+    await row.getByRole("radio", { name: "Other" }).click();
+    const field = row.locator("[data-ask-answer]");
+    await expect(field).toBeFocused();
+    await field.fill("The one that we have.");
+    const answer = rowOf(page, `ask/${question}/answer`).locator(".dispatch-markdown");
+    await field.press("Control+Enter");
+    await expect(answer).toHaveText("The one that we have.");
+    await expect(field).toHaveCount(0);
+
+    const before = await topOf(below);
+    await takeFrames(page);
+    await olderRead.fulfill({ response: withoutAnswer });
+    await expect(rowOf(page, `comment/${note}`)).toBeVisible();
+    await (await newer.held).continue();
+    await expect
+      .poll(async () => (await readNodes(key)).find(({ id }) => id === question)?.answer?.text)
+      .toBe("The one that we have.");
+    await page.waitForTimeout(300);
+    await expect(answer).toHaveText("The one that we have.");
+    expect(
+      stillFaults(await takeFrames(page), before),
+      "the row below stood still in every frame from the older read on"
+    ).toEqual([]);
+  });
+});

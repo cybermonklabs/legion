@@ -2680,6 +2680,104 @@ test("with a mouse, a second press on the words of the reader's own selected row
   }
 });
 
+function changeNode(
+  given: Server,
+  id: string,
+  make: (node: ConversationNode) => ConversationNode
+): void {
+  given.page = {
+    ...given.page,
+    nodes: given.page.nodes.map((node) => (node.id === id ? make(node) : node)),
+  };
+}
+
+const readTree = (client: QueryClient): Promise<void> =>
+  act(() => client.refetchQueries({ queryKey: conversationTreeKey(KEY) }));
+
+async function readOthersWords(
+  given: Server,
+  client: QueryClient,
+  row: (id: string) => HTMLElement
+): Promise<void> {
+  const text = "Another person's words.";
+  changeNode(given, IDS.r1, (node) => ({ ...node, revision: "60", text, text_tree: undefined }));
+  await readTree(client);
+  await waitFor(() => expect(row(R1).textContent).toContain(text));
+}
+
+test("a sent answer stays in its row when a tree read from before it was stored arrives after it, until a read brings the answer", async () => {
+  const given = server();
+  given.asks = sampleAsks(given.page.nodes).map((ask) =>
+    ask.id === IDS.q2 ? { ...ask, options: [{ label: "One way" }, { label: "Another way" }] } : ask
+  );
+  const stored = { at: "2027-01-02T10:00:00Z", selected: [], text: "Because it reads well." };
+  const answer = spyOn(api, "answerAsk").mockImplementation((async () => {
+    given.asks = (given.asks ?? []).map((ask) =>
+      ask.id === IDS.q2
+        ? { ...ask, answer: { ...stored, user: READER.id }, state: "answered" }
+        : ask
+    );
+    return given.asks.find((ask) => ask.id === IDS.q2);
+  }) as never);
+  try {
+    await withTree(given, async ({ client, row, user }) => {
+      const shown = () =>
+        document.querySelector(`[data-tree-row="ask/${IDS.q2}/answer"]`)?.textContent ?? "no row";
+      const q2 = row(`ask/${IDS.q2}`);
+      await user.click(await within(q2).findByRole("radio", { name: "Other" }));
+      await user.keyboard("Because it reads well.");
+      await user.keyboard("{Control>}{Enter}{/Control}");
+      await waitFor(() => expect(shown()).toContain("Because it reads well."));
+
+      await readOthersWords(given, client, row);
+      expect(shown(), "after a read without the answer").toContain("Because it reads well.");
+
+      changeNode(given, IDS.q2, (node) => answered(node, { ...stored, text: "As stored." }));
+      await readTree(client);
+      await waitFor(() => expect(shown()).toContain("As stored."));
+    });
+  } finally {
+    answer.mockRestore();
+  }
+});
+
+test("a changed answer whose reply was lost stays in its row when a tree read with the earlier answer arrives after it, until a read brings the change", async () => {
+  const given = server();
+  given.asks = sampleAsks(given.page.nodes);
+  const answer = spyOn(api, "answerAsk").mockImplementation((async () => {
+    throw new ApiError(409, { code: "KEY_COMMITTED", error: "made" });
+  }) as never);
+  try {
+    await withTree(given, async ({ client, row, user }) => {
+      const chosen = () => row(ANSWER_ROW).querySelector("[data-tree-answer-line]")?.textContent;
+      await waitFor(() => expect(chosen()).toContain("Under the answer"));
+      await pick(user, row(ANSWER_ROW));
+      await user.keyboard("e");
+      const form = within(row(ANSWER_ROW));
+      await user.click(await form.findByRole("radio", { name: "In a list of its own" }));
+      await user.click(form.getByRole("button", { name: "Save answer" }));
+      await waitFor(() => expect(answer).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(form.queryByRole("button", { name: "Save answer" })).toBeNull());
+      await waitFor(() => expect(chosen()).toContain("In a list of its own"));
+
+      await readOthersWords(given, client, row);
+      expect(chosen(), "after a read with the earlier answer").toContain("In a list of its own");
+
+      changeNode(given, IDS.q1, (node) =>
+        answered(node, {
+          at: "2027-01-02T10:00:00Z",
+          selected: ["In a list of its own"],
+          text: "As stored.",
+        })
+      );
+      await readTree(client);
+      await waitFor(() => expect(chosen()).toContain("As stored."));
+    });
+  } finally {
+    answer.mockRestore();
+  }
+});
+
 test("the reader's own answer opens the Inbox's change form in its row with a second press, e or Edit in its menu; Escape leaves the answer as it was, and Save sends the change", async () => {
   const back = atWidth(1440);
   const given = server();
@@ -2691,13 +2789,21 @@ test("the reader's own answer opens the Inbox's change form in its row with a se
     const input = call[1] as { selected: string[]; text?: string };
     given.asks = (given.asks ?? []).map((ask) =>
       ask.id === IDS.q1 && ask.answer !== null
-        ? { ...ask, answer: { ...ask.answer, selected: input.selected, text: input.text ?? null } }
+        ? {
+            ...ask,
+            answer: {
+              ...ask.answer,
+              at: "2027-01-02T10:00:00Z",
+              selected: input.selected,
+              text: input.text ?? null,
+            },
+          }
         : ask
     );
     return given.asks.find((ask) => ask.id === IDS.q1);
   }) as never);
   try {
-    await withTree(given, async ({ row, user }) => {
+    await withTree(given, async ({ client, row, user }) => {
       const form = () => row(ANSWER_ROW).querySelector<HTMLElement>("[data-tree-answering]");
       const opened = () =>
         waitFor(() => {
@@ -2741,6 +2847,10 @@ test("the reader's own answer opens the Inbox's change form in its row with a se
       expect(answers[0]?.[1]).toMatchObject({ selected: ["In a list of its own"] });
       await waitFor(() => expect(form()).toBeNull());
       await waitFor(() => expect(chosen()).toContain("In a list of its own"));
+      await readOthersWords(given, client, row);
+      expect(chosen(), "after a read with the answer from before").toContain(
+        "In a list of its own"
+      );
     });
   } finally {
     answer.mockRestore();
