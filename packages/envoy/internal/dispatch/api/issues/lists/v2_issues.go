@@ -304,7 +304,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	}
 	byDeliveryRank := filters.Sort.Field == sortDeliveryRank
 	include := apiissues.IssueListIncludesOf(filters.Include)
-	include.DeliveryRank = byDeliveryRank && filters.Limit > 0
+	include.DeliveryRank = byDeliveryRank && filters.Limit > 0 || filters.Limit == 250
 	var refKeys []string
 	if ref != nil && !include.InSnapshot() {
 		named, err := apiissues.Of(s.Server).IssueRefKeys(r.Context(), *ref)
