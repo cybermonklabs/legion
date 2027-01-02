@@ -37,17 +37,13 @@ const (
 	testerWaitNoticeIssueBound = 5 * time.Second
 )
 
-// testerWaitNoticeKeyPrefix begins the dedupe id of a report's notice, which is also the record
-// that the notice was sent.
-const testerWaitNoticeKeyPrefix = "task-tester-wait:"
-
 // testerWaitsOwed holds the reports owed a notice at the cutoff $1: a stored waiting decision
 // received at or before the cutoff, of the attempt that its open slot holds on an open issue, not
 // fenced by a fold, from the attempt's latest launch, not retired, and no notice under its key
 // yet. A reviewer's report also waits for checks, and an issue can lack a proven architect: the
 // role and architect tests here keep a pass from locking such an issue each minute, and
 // noticeTesterWaitsOf applies the whole rules (PlanTask.Testing, core.CurrentTaskArchitect).
-const testerWaitsOwed = `
+var testerWaitsOwed = `
 	from workflow_run_reports r
 	join issues i on i.key = r.issue_key
 	join workflow_task_slots s on s.issue_key = r.issue_key and s.attempt = r.run_id
@@ -65,8 +61,18 @@ const testerWaitsOwed = `
 		and exists (
 			select 1 from issue_role_session_holders h
 			where h.issue_key = r.issue_key and h.role = 'architect' and h.daemon_proven)
+		and not coalesce((
+			select h.state = 'closed'
+			from jsonb_to_record(l.placement) p(pull_request integer, repository_id bigint, pull_id bigint)
+			join pull_request_heads h on (h.number, h.pull_repository_id, h.pull_request_id) =
+				(p.pull_request, p.repository_id, p.pull_id)
+			order by h.event_at desc nulls last, h.repo collate "C" limit 1
+		), false)
 		and not exists (
-			select 1 from delivery_intents d where d.dedupe_id = '` + testerWaitNoticeKeyPrefix + `' || r.id::text)`
+			select 1 from delivery_intents d where d.dedupe_id = '` + legionkit.LegacyTesterRerunNoticeKeyPrefix + `' || r.id::text)
+		and (not exists (
+			select 1 from delivery_intents d where d.dedupe_id = '` + legionkit.TesterWaitNoticeKeyPrefix + `' || r.id::text)
+			or (` + workflowstore.LegacyTesterStoredHeadNoticeOwed + `))`
 
 var testerWaitsOwedIssues = `select array(select distinct r.issue_key ` + testerWaitsOwed + `)`
 
@@ -163,6 +169,10 @@ func (s *server) appendTesterWaitNotices(ctx context.Context, tx pgx.Tx, issue s
 	if err != nil {
 		return 0, nil, err
 	}
+	legacy, err := workflow.LegacyTesterHeads(ctx, tx)
+	if err != nil {
+		return 0, nil, err
+	}
 	var notices []legionkit.TaskNoticeMessage
 	for index := range workflow.Attempts {
 		a := &workflow.Attempts[index]
@@ -171,22 +181,44 @@ func (s *server) appendTesterWaitNotices(ctx context.Context, tx pgx.Tx, issue s
 			latest == nil || latest.Placement == nil {
 			continue
 		}
+		body := testerWaitNoticeBody(workflow, a, latest.Placement)
+		key := legionkit.TesterWaitNoticeKeyPrefix + a.Report.ID
+		if i := slices.IndexFunc(legacy, func(wait workflowstore.LegacyTesterHead) bool { return wait.Attempt == a }); i >= 0 {
+			if !legacy[i].NeedsNotice {
+				continue
+			}
+			body = legionkit.LegacyTesterHeadNoticeBody(legacy[i])
+			key = legionkit.LegacyTesterHeadNoticeKey(legacy[i])
+		}
 		notices = append(notices, legionkit.TaskNoticeMessage{
-			Session: architect, Body: testerWaitNoticeBody(workflow, a, latest.Placement),
-			DedupeID: testerWaitNoticeKeyPrefix + a.Report.ID,
+			Session: architect, Body: body,
+			DedupeID: key,
 		})
 	}
+	if len(notices) == 0 {
+		return 0, nil, nil
+	}
+	keys := make([]string, len(notices))
+	for i, notice := range notices {
+		keys[i] = notice.DedupeID
+	}
+	var sent []string
+	if err := tx.QueryRow(ctx, `select coalesce(array_agg(distinct dedupe_id), '{}') from delivery_intents where dedupe_id = any($1)`, keys).Scan(&sent); err != nil {
+		return 0, nil, err
+	}
+	notices = slices.DeleteFunc(notices, func(notice legionkit.TaskNoticeMessage) bool { return slices.Contains(sent, notice.DedupeID) })
 	events, err := legionkit.AppendTaskNotices(ctx, tx, s.Deps.Events, issue, legionkit.TaskWorkflowActor, notices)
 	return len(notices), events, err
 }
 
 func testerWaitNoticeBody(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, placement *report.Placement) string {
 	wait := workflow.TestingWaitOf(a, placement)
+	prefix := fmt.Sprintf("Tester report `%s` for task `%s` (attempt `%s`) still has no decision ten minutes after Dispatch received it", a.Report.ID, a.Task, a.ID)
+	if wait.Head == "" {
+		return prefix + ". " + legionkit.TesterMissingRevision(placement)
+	}
 	var missing []string
-	switch {
-	case wait.Head == "":
-		missing = append(missing, "the report and its launch name no tested revision")
-	case !wait.Bound:
+	if !wait.Bound {
 		missing = append(missing, fmt.Sprintf("Dispatch cannot yet tell which pull requests the tested revision `%s` belongs to", wait.Head))
 	}
 	if len(wait.Undecided) > 0 {
@@ -198,8 +230,7 @@ func testerWaitNoticeBody(workflow *workflowstore.TaskWorkflow, a *workflowstore
 	if len(missing) == 0 {
 		missing = append(missing, fmt.Sprintf("each applicable check at revision `%s` has a decisive state, and Dispatch has not yet settled the report against them", wait.Head))
 	}
-	return fmt.Sprintf("Tester report `%s` for task `%s` (attempt `%s`) still has no decision ten minutes after Dispatch received it: %s. "+
-		"The task stays in testing until the checks give a decision.", a.Report.ID, a.Task, a.ID, strings.Join(missing, "; "))
+	return prefix + ": " + strings.Join(missing, "; ") + ". The task stays in testing until the checks give a decision."
 }
 
 func testerWaitCodes(items []string) string {

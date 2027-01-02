@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+exports_files(
+    ["3.patch"],
+    visibility = ["//packages/envoy/internal/dispatch/workflowstore:__pkg__"],
+)
+
+exports_files(
+    [
+        "5.patch",
+        "6.patch",
+    ],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+all_files()

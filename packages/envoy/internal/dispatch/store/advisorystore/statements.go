@@ -146,12 +146,13 @@ const (
 	pullRequestHeadIdentityPrefix      = "pull-request-head-identity:"
 	PullRequestHeadIdentityAdvisoryKey = `hashtextextended('` + pullRequestHeadIdentityPrefix + `' || $1::text, 0)`
 
-	pullRequestHeadIdentitiesSQL = `
-	select pg_advisory_xact_lock(key)
+	pullRequestHeadIdentityKeys = `
 	from (select distinct hashtextextended('` + pullRequestHeadIdentityPrefix + `' || id_pair, 0) as key
 		from unnest($1::text[]) as pull(id_pair)
 		order by key offset 0) keys`
-	ciLossesSQL = `
+	pullRequestHeadIdentitiesSQL       = `select pg_advisory_xact_lock(key)` + pullRequestHeadIdentityKeys
+	pullRequestHeadIdentitiesSharedSQL = `select pg_advisory_xact_lock_shared(key)` + pullRequestHeadIdentityKeys
+	ciLossesSQL                        = `
 	select pg_advisory_xact_lock(key)
 	from (select distinct hashtextextended('ci-loss:' || receipt, 0) as key
 		from unnest($1::text[]) as r(receipt) order by key offset 0) keys`

@@ -186,6 +186,22 @@ func TaskUntracedTestNotices(ctx context.Context, tx pgx.Tx, issue string, workf
 	return messages, nil
 }
 
+// LegacyTesterRerunNoticeKeyPrefix identifies the rerun notice for an old stored tested commit.
+const LegacyTesterRerunNoticeKeyPrefix = "task-tester-legacy-rerun:"
+
+// LegacyTesterHeadNoticeKey identifies the rerun notice separately from the earlier wait notice.
+func LegacyTesterHeadNoticeKey(wait workflowstore.LegacyTesterHead) string {
+	return LegacyTesterRerunNoticeKeyPrefix + wait.Attempt.Report.ID
+}
+
+// LegacyTesterHeadNoticeBody tells the architect which older receipt needs a new test.
+func LegacyTesterHeadNoticeBody(wait workflowstore.LegacyTesterHead) string {
+	a, p := wait.Attempt, wait.Placement
+	return fmt.Sprintf("Tester report `%s` for task `%s` names the pull request `%s#%d`. "+
+		"Dispatch cannot show that `%s` was the head of that pull request when the report arrived. "+
+		"The report stays waiting. Rerun the test on a confirmed head.", a.Report.ID, a.Task, p.Repository, p.PullRequest, a.TestedCommit)
+}
+
 func AppendTaskNotices(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, actor model.Actor, notices []TaskNoticeMessage) ([]model.Event, error) {
 	return AppendTaskNoticeMessages(ctx, tx, broker, &issue, actor, graphstore.LatestEvent, notices)
 }

@@ -1,0 +1,24 @@
+Fault 6 recognizes a former head from a shared transaction ID without proving it was head at acceptance.
+Expect: a late signed replacement let the receipt pass at the launch revision
+--- a/packages/envoy/internal/dispatch/workflowstore/task_legacy_tester_heads.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_legacy_tester_heads.go
+@@ -39,5 +39,5 @@
+ 		}
+ 		var held bool
+-		if err := q.QueryRow(ctx, legacyTesterHeadQuery, a.Report.ID, w.Issue).Scan(&held); err != nil {
++		if err := q.QueryRow(ctx, legacyTesterHeadQuery, a.Report.ID, w.Issue, p.PullRequest, p.RepositoryID, p.PullID, p.Revision).Scan(&held); err != nil {
+ 			return nil, fmt.Errorf("identify the earlier writer of tester receipt %s: %w", a.Report.ID, err)
+ 		}
+@@ -89,4 +89,12 @@
+ 		join schema_migrations tested on tested.version = 20261231045220
+ 		where r.id = $1 and r.issue_key = $2
+ 		  and ` + legacyTesterAcceptanceWindow + `
++		  and not exists (
++			select from pull_request_heads h
++			join pull_request_former_heads f on (f.repo, f.number) = (h.repo, h.number)
++			where (h.number, h.pull_repository_id, h.pull_request_id) = ($3, $4, $5)
++			  and f.head_sha = $6
++			  and f.xmin = h.xmin and h.xmin::text::bigint > 2
++			  and f.event_at = h.event_at and h.head_before_sha = f.head_sha
++		  )
+ 	)`
