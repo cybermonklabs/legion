@@ -258,13 +258,21 @@ func TestTheGroupsWithTwoStores(t *testing.T) {
 	t.Run("the stores hold two records", func(t *testing.T) { storesHoldTwoRecords(t, r) })
 	t.Run("the minute pass", func(t *testing.T) { passCopiesAsItIs(t, r) })
 	t.Run("nobody may serve", func(t *testing.T) { nobodyMayServe(t, r) })
+}
+
+func TestTheGroupsWithAStoreAway(t *testing.T) {
+	r := start(t)
 	t.Run("a store is away", func(t *testing.T) { oneStoreIsAway(t, r) })
 	t.Run("a store gives no answer", func(t *testing.T) { oneStoreIsSilent(t, r) })
+	t.Run("a store has the wrong settings", func(t *testing.T) { oneStoreIsUnfit(t, r) })
+	t.Run("the records are not written yet", func(t *testing.T) { recordsAreUnwritten(t, r) })
+}
+
+func TestTheGroupsWithACoveredRecord(t *testing.T) {
+	r := start(t)
 	t.Run("a spoiled value lies over a record", func(t *testing.T) { recordIsCovered(t, r) })
 	t.Run("a spoiled value lies over a record that nobody may follow", func(t *testing.T) { coveredRecordIsLeftAlone(t, r) })
 	t.Run("a lower number lies over a higher one", func(t *testing.T) { lowerNumberLiesOver(t, r) })
-	t.Run("a store has the wrong settings", func(t *testing.T) { oneStoreIsUnfit(t, r) })
-	t.Run("the records are not written yet", func(t *testing.T) { recordsAreUnwritten(t, r) })
 }
 
 func oneStoreLosesARecord(t *testing.T, r *rig) {
