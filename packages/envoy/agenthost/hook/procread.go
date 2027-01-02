@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/sjawhar/envoy/agenthost/hookkit"
 )
 
 func (p *Process) statFields(root string, pid int) ([]string, bool) {
@@ -32,7 +34,7 @@ func (p *Process) statFields(root string, pid int) ([]string, bool) {
 func (p *Process) CodexProcessID() int {
 	pid := p.Getppid()
 	for step := 0; pid > 1 && step < 16; step++ {
-		if comm, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "comm")); err == nil && strings.TrimSpace(string(comm)) == "codex" {
+		if comm, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "comm")); err == nil && hookkit.TrimJS(string(comm)) == "codex" {
 			return pid
 		}
 		fields, ok := p.statFields("/proc", pid)
@@ -94,6 +96,8 @@ func (p *Process) PsNow(ctx context.Context, field string, pid int, timeout time
 	}
 	cmd := exec.CommandContext(ctx, ps, "-o", field+"=", "-p", strconv.Itoa(pid), "-ww")
 	cmd.Env = []string{"LC_ALL=C", "PATH=" + path, "TZ=UTC"}
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = time.Millisecond
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	err = cmd.Run()

@@ -84,8 +84,12 @@ func logRun(process *Process, host Host, name string, _ time.Time, code int) {
 	if err != nil {
 		return
 	}
-	file, err := os.OpenFile(filepath.Join(dir, LogFileName), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	file, err := os.OpenFile(filepath.Join(dir, LogFileName), os.O_WRONLY|os.O_CREATE|os.O_APPEND|syscall.O_NONBLOCK, 0o600)
 	if err != nil {
+		return
+	}
+	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
+		_ = file.Close()
 		return
 	}
 	_, _ = file.Write(append(line, '\n'))

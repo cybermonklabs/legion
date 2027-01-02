@@ -133,6 +133,7 @@ type scenarioFile struct {
 	Timing         bool              `json:"timing,omitempty"`
 	Parent         *parentSpec       `json:"parent,omitempty"`
 	StderrCrash    bool              `json:"stderrCrash,omitempty"`
+	StdoutClosed   bool              `json:"stdoutClosed,omitempty"`
 	Codex          *codexScenario    `json:"codex,omitempty"`
 	Note           string            `json:"note,omitempty"`
 	Recorded       *outcome          `json:"recorded,omitempty"`
@@ -565,6 +566,15 @@ func (s *sandbox) run(t testing.TB, sc *scenarioFile, record bool) runResult {
 	if file := s.codexStdout(t, sc); file != nil {
 		defer file.Close()
 		cmd.Stdout = file
+	}
+	if sc.StdoutClosed {
+		reader, writer, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = reader.Close()
+		defer writer.Close()
+		cmd.Stdout = writer
 	}
 	cmd.Stderr = &stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

@@ -73,7 +73,7 @@ func (r *Run) ParseInput() (any, error) {
 	if _, err := hookkit.ParseJSON(raw); err != nil {
 		return nil, &JSError{Class: "SyntaxError", Message: err.Error()}
 	}
-	return hookkit.DecodeJS(trimBOM(raw))
+	return hookkit.DecodeJS(raw)
 }
 
 func trimBOM(raw []byte) []byte {

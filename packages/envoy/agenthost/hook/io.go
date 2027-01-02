@@ -47,7 +47,8 @@ func (r *Run) Warnf(format string, args ...any) {
 	r.Err("envoy: " + fmt.Sprintf(format, args...) + "\n")
 }
 
-// ReadStdin reads the host's whole input once.
+// ReadStdin reads the host's whole input once, without a leading byte order mark, as Bun's
+// stdin text drops it.
 func (r *Run) ReadStdin() ([]byte, error) {
 	if r.stdin != nil {
 		return r.stdin, nil
@@ -56,6 +57,6 @@ func (r *Run) ReadStdin() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.stdin = raw
-	return raw, nil
+	r.stdin = trimBOM(raw)
+	return r.stdin, nil
 }

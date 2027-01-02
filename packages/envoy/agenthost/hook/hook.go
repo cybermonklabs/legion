@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"sort"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/envoy/agenthost/hookkit"
@@ -161,6 +163,7 @@ func leaf(process *Process, duty Duty) *cobra.Command {
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			started := time.Now()
+			catchBrokenPipe()
 			process.fill()
 			chosen, err := hostOf(host, duty)
 			if err != nil {
@@ -177,6 +180,10 @@ func leaf(process *Process, duty Duty) *cobra.Command {
 	command.Flags().StringVar(&host, "host", string(Claude), "the host that starts the hook: claude or codex")
 	return command
 }
+
+var brokenPipe = make(chan os.Signal, 1)
+
+func catchBrokenPipe() { signal.Notify(brokenPipe, syscall.SIGPIPE) }
 
 func hostOf(raw string, duty Duty) (Host, error) {
 	host := Host(raw)

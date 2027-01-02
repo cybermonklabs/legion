@@ -10,11 +10,11 @@ import (
 )
 
 // ParseJSON decodes raw as JSON.parse does, with JSON.parse's messages for the common failures. A
-// leading byte order mark is dropped, as Bun drops it from stdin. An object comes back as
+// leading byte order mark is a failure, as in JSON.parse; Run.ReadStdin drops it first, as Bun's
+// stdin text does. An object comes back as
 // map[string]json.RawMessage, with the last of repeated keys, and an array as []json.RawMessage;
 // other values as string, float64, bool or nil.
 func ParseJSON(raw []byte) (any, error) {
-	raw = bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf"))
 	trimmed := bytes.TrimFunc(raw, unicode.IsSpace)
 	if len(trimmed) == 0 {
 		return nil, jscError(raw)
