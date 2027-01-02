@@ -41,7 +41,7 @@ func TestAMemberRuleHoldsForEveryBodyThatIsRead(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	issue := testserver.CreateTestIssue(t, handler, "CORE", "One JSON value")
 	ask := testserver.OpenAskAs(t, handler, issue, apitest.AgentSession, "Which one?")
-	values := map[string]any{"default_assignee": "alice", "default_repository": "acme/widgets", "proven_sessions": true, "asked_of": "alice"}
+	values := map[string]any{"default_assignee": "alice", "default_repository": "acme/widgets", "proven_sessions": true, "asked_of": "alice", "outcome": "approved"}
 	contract := testserver.NewTourContract(t)
 	snapshot := func() string {
 		t.Helper()
@@ -115,8 +115,8 @@ func TestAMemberRuleHoldsForEveryBodyThatIsRead(t *testing.T) {
 				t.Errorf("%s, the body alone = %d %s; want 403 OAUTH_SCOPE_REQUIRED", what, response.Code, response.Body.String())
 			}
 			for _, tail := range apitest.JSONBodyTails() {
-				if response, refusal := send(string(encoded) + tail.Text); response.Code != http.StatusBadRequest || refusal.Code != "INVALID_JSON" {
-					t.Errorf("%s, a %s after the body = %d %s; want 400 INVALID_JSON", what, tail.Name, response.Code, response.Body.String())
+				if response, refusal := send(string(encoded) + tail.Text); response.Code != http.StatusBadRequest || refusal.Code != brokenJSONCode(route) {
+					t.Errorf("%s, a %s after the body = %d %s; want 400 %s", what, tail.Name, response.Code, response.Body.String(), brokenJSONCode(route))
 				}
 			}
 			if after := snapshot(); after != before {
