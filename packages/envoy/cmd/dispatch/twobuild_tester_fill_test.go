@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/agreements"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -629,7 +630,7 @@ func (w *fillWorld) readLogs(t *testing.T, servers map[string]*dispatchProcess) 
 
 func (w *fillWorld) checkEnd(t *testing.T, when, bulk string, servers ...*dispatchProcess) {
 	t.Helper()
-	if apart := w.log.apart(readAgreements(t, w.b.database, storedAgreementRows+` where login not like 'bulk%'`)); apart != "" {
+	if apart := w.log.apart(testerReadAgreements(t, w.b.database, storedAgreementRows+` where login not like 'bulk%'`)); apart != "" {
 		t.Errorf("FAULT %s: the rows of agreements are not the %d that the writes gave:\n%.3000s", when, len(w.log), apart)
 	} else {
 		t.Logf("%s: agreements holds the %d live agreements that the writes gave, each with its person, text and time", when, len(w.log))
@@ -1069,4 +1070,22 @@ func TestTesterOldPlacesGoBesideLiveAgreements(t *testing.T) {
 	if refused > 0 || slow > 0 || found > 0 || !ended {
 		t.Errorf("FAULT run 4: refused %d, slow %d, deadlocks %d, ended %t", refused, slow, found, ended)
 	}
+}
+
+func testerReadAgreements(t *testing.T, database *store.Store, statement string) agreementLog {
+	t.Helper()
+	rows, err := database.Pool.Query(testwait.Context(t), statement)
+	if err != nil {
+		t.Fatalf("read the stored agreements: %v", err)
+	}
+	stored := agreementLog{}
+	var key agreementKey
+	var row agreementRow
+	if _, err := pgx.ForEachRow(rows, []any{&key.login, &key.thing, &key.words, &row.version, &row.tokenID, &row.session, &row.at}, func() error {
+		stored[key] = row
+		return nil
+	}); err != nil {
+		t.Fatalf("read the stored agreements: %v", err)
+	}
+	return stored
 }
