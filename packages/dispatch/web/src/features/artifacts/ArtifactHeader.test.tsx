@@ -107,7 +107,7 @@ test("the version list's last row reads a failed page again, then the older vers
           toolbar={{
             artifactId: artifact.id,
             connection: "connected",
-            copyBlockLink: () => Promise.resolve(true),
+            blockLink: () => undefined,
             isNamingVersion: false,
             pending: undefined,
             requestNamedVersion: () => {},

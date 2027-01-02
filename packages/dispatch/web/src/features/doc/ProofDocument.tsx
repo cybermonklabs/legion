@@ -8,7 +8,7 @@ import type {
 } from "@legion/contracts";
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
-import { Button, copyText, IconButton, PaletteScope, TextButton } from "@legion/design/ui";
+import { Button, IconButton, PaletteScope, TextButton } from "@legion/design/ui";
 import type { AnchoredBlockHost } from "@legion/proof-editor";
 import { quoteAnchor } from "@legion/proof-editor/display";
 import { createEditingSession, type EditingSession } from "@legion/proof-editor/editing-session";
@@ -244,7 +244,7 @@ export interface DocumentToolbar {
   pending: ShownPending | undefined;
   isNamingVersion: boolean;
   requestNamedVersion(): void;
-  copyBlockLink(): Promise<boolean>;
+  blockLink(): string | undefined;
   versions: Version[];
   versionCount?: number | undefined;
   approvedVersion?: number | undefined;
@@ -725,14 +725,12 @@ export function ProofDocument({
     [blockAsks]
   );
 
-  const copyBlockLink = useCallback(async (): Promise<boolean> => {
+  const blockLink = useCallback(() => {
     const blockId = editorRef.current?.blockIdAtSelection();
     if (blockId === null || blockId === undefined) {
-      return false;
+      return undefined;
     }
-    return copyText(
-      `${window.location.origin}${window.location.pathname}${blockFragment(blockId)}`
-    );
+    return `${window.location.origin}${window.location.pathname}${blockFragment(blockId)}`;
   }, []);
   const whenSent = useCallback(
     (timeoutMs: number): Promise<void> => pendingWaiter.whenSent(artifact.id, timeoutMs),
@@ -872,7 +870,7 @@ export function ProofDocument({
       artifactId: artifact.id,
       connection,
       pending: shownPending,
-      copyBlockLink,
+      blockLink,
       isNamingVersion,
       requestNamedVersion,
       versions,
@@ -883,7 +881,7 @@ export function ProofDocument({
     artifact.id,
     connection,
     shownPending,
-    copyBlockLink,
+    blockLink,
     isNamingVersion,
     onToolbarChange,
     page,

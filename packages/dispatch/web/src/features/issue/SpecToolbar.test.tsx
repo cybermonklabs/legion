@@ -1,5 +1,6 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import type { Version } from "@legion/contracts";
+import { COPY_HEARD_ATTRIBUTE } from "@legion/design/ui";
 import { QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: User-event yields between Save and Escape, but this row needs both in one act without a render.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -51,36 +52,45 @@ function withQueryClient() {
   );
 }
 
-function renderToolbar(copied: boolean) {
-  return render(
-    toolbarView({
-      artifactId: "artifact-1",
-      connection: "connected",
-      copyBlockLink: async () => copied,
-      isNamingVersion: false,
-      pending: undefined,
-      requestNamedVersion: () => {},
-      versions: [],
-    }),
-    { wrapper: withQueryClient() }
-  );
-}
+const LINK = "https://dispatch.test/CORE-1/spec#b-one";
 
-test("SpecToolbar reports whether copying a document link succeeded", async () => {
-  const user = userEvent.setup();
-  for (const [copied, message] of [
-    [true, "Copied"],
-    [false, "Copy failed - select the text"],
-  ] as const) {
-    const view = renderToolbar(copied);
+for (const { heard, link, refused, shown } of [
+  { heard: "Copied to the clipboard", link: LINK, refused: false, shown: "Copied" },
+  { heard: "Copy failed", link: LINK, refused: true, shown: `Copy failed - ${LINK}` },
+  { heard: "Copy failed", link: undefined, refused: false, shown: "Copy failed" },
+]) {
+  test(`Copy link ${link === undefined ? "with no block selected" : refused ? "in a browser that refuses the clipboard" : "to a block"} says "${heard}" in a line that stood empty before the press`, async () => {
+    const user = userEvent.setup();
+    const write = spyOn(navigator.clipboard, "writeText").mockImplementation(async () => {
+      if (refused) throw new Error("denied");
+    });
+    document.querySelector(`[${COPY_HEARD_ATTRIBUTE}]`)?.remove();
+    const view = render(
+      toolbarView({
+        artifactId: "artifact-1",
+        blockLink: () => link,
+        connection: "connected",
+        isNamingVersion: false,
+        pending: undefined,
+        requestNamedVersion: () => {},
+        versions: [],
+      }),
+      { wrapper: withQueryClient() }
+    );
     try {
-      await user.click(screen.getByRole("button", { name: "Copy link to block" }));
-      expect((await screen.findByText(message)).textContent).toBe(message);
+      const copy = screen.getByRole("button", { name: "Copy link to block" });
+      const line = document.querySelector(`[${COPY_HEARD_ATTRIBUTE}]`);
+      expect(line).toBeEmptyDOMElement();
+      await user.click(copy);
+      await waitFor(() => expect(line?.textContent).toBe(heard));
+      expect(write.mock.calls).toEqual(link === undefined ? [] : [[link]]);
+      expect(view.container.querySelector("[data-copy-status]")?.textContent).toBe(shown);
     } finally {
       view.unmount();
+      write.mockRestore();
     }
-  }
-});
+  });
+}
 
 test("Name on a closed issue is held and says why, keeps the focus and opens nothing", async () => {
   const user = userEvent.setup();
@@ -88,7 +98,7 @@ test("Name on a closed issue is held and says why, keeps the focus and opens not
   const toolbar: DocumentToolbar = {
     artifactId: "artifact-1",
     connection: "connected",
-    copyBlockLink: async () => false,
+    blockLink: () => undefined,
     isNamingVersion: false,
     pending: undefined,
     requestNamedVersion: () =>
@@ -133,7 +143,7 @@ test("Name keeps the focus once its dialog closes while the version is named", a
         {toolbarView({
           artifactId: "artifact-1",
           connection: "connected",
-          copyBlockLink: async () => false,
+          blockLink: () => undefined,
           isNamingVersion: saving,
           pending: undefined,
           requestNamedVersion: () => setOpen(true),
