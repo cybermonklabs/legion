@@ -336,6 +336,13 @@ func (s *subject) chainOf(first, end, from int) (string, []bool) {
 	return strings.Join(texts, "\n\n"), stands
 }
 
+// otherMarker says whether the block is a list that does not have the marker which a writer gives the
+// first list of a text, so that the list before it must come with it.
+func (s *subject) otherMarker(block int) bool {
+	marker := strings.TrimLeft(s.text(block), "0123456789")
+	return isList(s.tree.Children[block]) && !strings.HasPrefix(marker, "-") && !strings.HasPrefix(marker, ".")
+}
+
 // partOf is a stretch with its neighbours: whole blocks as the stored text has them, or a paragraph
 // of one letter that stands for a neighbour which ends and begins by itself.
 func (s *subject) partOf(text string, place stretch, before, after, letterFrom int, skip string) given {
@@ -344,7 +351,7 @@ func (s *subject) partOf(text string, place stretch, before, after, letterFrom i
 	var out strings.Builder
 	p.lead = min(before, place.first)
 	if skip != "lists" {
-		for p.lead > 0 && p.lead < place.first && isList(s.tree.Children[place.first-p.lead]) && isList(s.tree.Children[place.first-p.lead-1]) {
+		for p.lead > 0 && p.lead < place.first && s.otherMarker(place.first-p.lead) && isList(s.tree.Children[place.first-p.lead-1]) {
 			p.lead++
 		}
 	}
@@ -362,11 +369,6 @@ func (s *subject) partOf(text string, place stretch, before, after, letterFrom i
 	out.WriteString(middle)
 	last := len(s.tops)
 	p.tail = min(after, last-place.end)
-	if skip != "lists" {
-		for p.tail > 0 && place.end+p.tail < last && isList(s.tree.Children[place.end+p.tail-1]) && isList(s.tree.Children[place.end+p.tail]) {
-			p.tail++
-		}
-	}
 	if p.tail > 0 {
 		var chain string
 		chain, p.standTail = s.chainOf(place.end, place.end+p.tail, standFrom(after))

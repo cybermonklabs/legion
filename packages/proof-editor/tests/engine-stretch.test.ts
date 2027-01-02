@@ -280,6 +280,8 @@ describe("a stretch of a paragraph", () => {
 
   test.each([
     [" a https://road b ", [" [a"], ["a] ", " *a"]],
+    [" a https://road.example/a`b` c ", [" [a"], ["a] ", " *a"]],
+    [" a (https://road.example/a_b). [c](https://d) <https://e> ", [" <a"], [" [a"]],
     [" a word> ", [" <a", " <."], [" [a", " <0", " < "]],
     [" ~5 minutes ", ["a~ "], [" ~0", " ~ ", " *a"]],
     [" gone~ ", [" ~0"], ["a~ ", " ~ "]],

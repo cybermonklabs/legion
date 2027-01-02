@@ -357,6 +357,14 @@ function closingMarks(line: ProseMirrorNode): string[] {
 const escapesOf = (text: string, sign: string) =>
   (text.match(/\\[!-/:-@[-`{-~]/g) ?? []).filter((escaped) => escaped[1] === sign).length;
 
+const PLAIN_ADDRESS =
+  /^\(?(?:https?:\/\/|www\.|[-\w.+]+@)[-a-z\d]+(?:\.[-a-z\d]+)+(?:\/[-\w./~%#?=&+]*)?\)?[.,;:]?$/i;
+
+const addressesArePlain = (text: string) =>
+  (text.match(/\S*(?:https?:\/\/|www\.|@)\S*/gi) ?? []).every(
+    (word) => PLAIN_ADDRESS.test(word) || /^(?:<[^<>]*>|[^<>@]*\]\([^()]*\))[.,;:]?$/.test(word)
+  );
+
 function pairsOutside(
   line: ProseMirrorNode,
   written: string,
@@ -367,7 +375,7 @@ function pairsOutside(
   if (closingMarks(line).some((sign) => stand(sign).some(opens))) return true;
   if (written.includes(">") && stand("<").some((sign) => /[a.]$/.test(sign))) return true;
   if (given === undefined) return false;
-  if (stand("[").length > 0 && /<https?:\/\/[-\w]+(?![-.\w])/i.test(written)) return true;
+  if (stand("[").length > 0 && !addressesArePlain(given)) return true;
   const bare = (sign: string) => escapesOf(bareInWords(written), sign) > escapesOf(given, sign);
   if (["`", "<", "("].some(bare)) return true;
   return signsOf(line).some((own) => {

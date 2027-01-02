@@ -311,6 +311,10 @@ var mintedID = regexp.MustCompile(`\{#e-\d+ `)
 
 func withoutIDs(text string) string { return mintedID.ReplaceAllString(text, "{#e- ") }
 
+// otherSpelling is the difference between two uploads that give the same blocks. A writer can spell an
+// unchanged block otherwise after the block before it has changed.
+const otherSpelling = "the written text differs"
+
 func sameUpload(a, b uploaded) string {
 	switch {
 	case (a.err == nil) != (b.err == nil):
@@ -326,7 +330,7 @@ func sameUpload(a, b uploaded) string {
 		}
 	}
 	if withoutIDs(strings.Join(a.texts, "\n\n")) != withoutIDs(strings.Join(b.texts, "\n\n")) {
-		return "the written text differs"
+		return otherSpelling
 	}
 	return ""
 }
@@ -393,6 +397,14 @@ func (w *writer) block(depth int) string {
 		return w.words(3) + "[^one] " + w.words(2)
 	case kind == 17:
 		return "<!-- " + w.words(3) + " -->"
+	case kind == 18 && depth == 0:
+		markers := [][2]string{{"- ", "* "}, {"1. ", "1) "}}[w.random.IntN(2)]
+		var lists []string
+		for index := range 3 + w.random.IntN(4) {
+			marker := markers[index%2]
+			lists = append(lists, marker+w.words(2)+"\n"+marker+w.words(2))
+		}
+		return strings.Join(lists, "\n\n")
 	default:
 		return w.words(4+w.random.IntN(20)) + "\n" + w.words(3)
 	}
@@ -478,7 +490,11 @@ func compareUploads(engine *mdengine.Engine, count int, skip string, seed uint64
 				if got.cut > 0 {
 					t.cut++
 				}
-				if difference := sameUpload(whole, got); difference != "" {
+				difference := sameUpload(whole, got)
+				if difference == otherSpelling {
+					difference = sameUpload(whole, s.uploadWhole(r, strings.Join(got.texts, "\n\n")+"\n", silent()))
+				}
+				if difference != "" {
 					t.differ++
 					if t.differ <= show {
 						fmt.Printf("DIFFERS %s: %s\n--- stored\n%s\n--- new\n%s\n--- parts\n%s\n--- whole\n%s\n---\n", key, difference, s.rendered.Markdown, text, strings.Join(got.texts, "\n\n"), strings.Join(whole.texts, "\n\n"))

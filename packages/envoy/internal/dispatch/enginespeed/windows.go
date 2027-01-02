@@ -433,7 +433,7 @@ func windowsOf(given blockGiven, op string) []*window {
 		out = append(out, w)
 	}
 	for _, w := range out {
-		w.signs, w.marks = w.outside(out)
+		w.signs, w.marks = w.outside(out, given.text, op)
 	}
 	for _, w := range out {
 		w.count(given.text, ascii, op)
@@ -523,8 +523,8 @@ func (s *signs) all() []string {
 }
 
 // outside gives the signs and the kinds of marks that stand in the window's paragraph outside the
-// window, with the signs that the changes in the other windows bring.
-func (w *window) outside(others []*window) ([]string, []string) {
+// window, with the signs that the other windows hold after their changes.
+func (w *window) outside(others []*window, text string, op string) ([]string, []string) {
 	found, marks := &signs{}, []string{}
 	for _, one := range w.p.runs {
 		if one.at.from < w.inner.from || one.at.to > w.inner.to {
@@ -542,6 +542,9 @@ func (w *window) outside(others []*window) ([]string, []string) {
 		if other != w {
 			for _, change := range other.changes {
 				found.in(change.With, span{})
+			}
+			if op == "upload blocks" {
+				found.in(text[other.written.from:other.written.to], span{})
 			}
 		}
 	}
