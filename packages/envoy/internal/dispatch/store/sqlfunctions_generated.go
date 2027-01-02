@@ -3,6 +3,7 @@
 package store
 
 var writingSQLFunctions = map[string]struct{}{
+	"agent_read_tokens_move":                               {},
 	"agent_sessions_row_security_propagate":                {},
 	"agreements_state_old_decision":                        {},
 	"append_controller_feed":                               {},
@@ -325,7 +326,6 @@ var writingSQLFunctions = map[string]struct{}{
 }
 
 var lockingSQLFunctions = map[string]struct{}{
-	"agent_read_tokens_move":                        {},
 	"agent_sessions_first_use":                      {},
 	"agreements_row_security_stamp":                 {},
 	"artifact_deletions_row_security_stamp":         {},
