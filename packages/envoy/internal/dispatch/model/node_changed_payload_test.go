@@ -24,6 +24,11 @@ func nodeChangedForm() NodeChangedEventPayload {
 			Fields: map[string]string{"surface": "api"}, FieldsCut: true, Serves: []string{"dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10"},
 		},
 		{
+			Address: "dispatch://criterion/3c2b1a0f-9e8d-4c7b-a6f5-e4d3c2b1a0f9", Kind: "criterion",
+			Text: "A reload keeps the order.", Under: "dispatch://ACME-1/comment/8b7a6f5e-4d3c-4b2a-9f0e-1d2c3b4a5f6e",
+			StateAfter: "settled", Act: NodeActAccepted, Author: Actor{Kind: "user", ID: "alice"},
+		},
+		{
 			Address: "dispatch://ACME-1/ask/6f1d2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c", Kind: "ask",
 			Text: "Should writes keep their order?", Under: "dispatch://ACME-1",
 			StateBefore: new("live"), StateAfter: "live", Act: NodeActMoved, Author: Actor{Kind: "session", ID: "ses_architect01", Proven: true},
