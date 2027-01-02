@@ -194,10 +194,10 @@ var attestationKinds = []string{workflowstore.KindAttestation, workflowstore.Kin
 func (review *outsideReview) rows(t *testing.T) attestationRows {
 	t.Helper()
 	query, err := review.source.Database.Pool.Query(t.Context(), `
-		select 'node ' || n.kind || ' ' || n.id || ' ' || n.attributes::text || ' ' || n.made_by::text || ' ' || n.made_at::text
+		select 'node ' || to_jsonb(n)::text
 		from workflow_nodes n where n.kind = any($1)
 		union all
-		select 'tuple ' || t.seq || ' ' || t.from_kind || ' ' || t.from_id || ' ' || t.kind || ' ' || t.to_kind || ' ' || t.to_id || ' ' || t.who::text
+		select 'tuple ' || to_jsonb(t)::text
 		from workflow_tuples t where t.from_kind = any($1) or t.to_kind = any($1)
 		order by 1`, attestationKinds)
 	if err != nil {
