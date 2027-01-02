@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
@@ -84,69 +83,43 @@ func (p *presenceWriter) write(ctx context.Context, entry session.SessionEntry, 
 	return p.putPresence(shown, record, false)
 }
 
-var errNoPresenceToRenew = errors.New("this process has no presence to renew")
-
-func (p *presenceWriter) renewed(ctx context.Context, entry session.SessionEntry) error {
+func (p *presenceWriter) renewed(ctx context.Context, entry session.SessionEntry, afterDelete bool) error {
 	if p == nil {
-		return errNoPresenceToRenew
+		return nil
 	}
 	bounded, cancel := clock.WithShownTimeout(p.clock, ctx, requestBoundAtLeast(presenceCallTimeout))
 	defer cancel()
-	return p.putPresence(bounded, presenceRecord(entry, entry.ClientInstanceID), true)
+	return p.putPresence(bounded, presenceRecord(entry, entry.ClientInstanceID), afterDelete)
 }
 
-func (p *presenceWriter) putPresence(ctx context.Context, record native.Presence, renewExisting bool) error {
+func (p *presenceWriter) putPresence(ctx context.Context, record native.Presence, preserve bool) error {
 	_, _, err := bus.BoundedOnConnection(ctx, p.client, func() (uint64, error) {
+		toWrite := record
 		conn := p.client.Connection()
-		if renewExisting {
-			return renewStoredPresence(ctx, conn, record)
+		if preserve {
+			js, err := jetstream.New(conn)
+			if err != nil {
+				return 0, err
+			}
+			present, err := presence.ReadSession(ctx, js, record.SessionID)
+			if err != nil {
+				return 0, err
+			}
+			for _, each := range present.Entries {
+				if each.ClientInstanceID == record.ClientInstanceID && each.Record != nil {
+					toWrite = *each.Record
+					break
+				}
+			}
 		}
-		return presence.Write(ctx, conn, record.SessionID, record)
+		return presence.Write(ctx, conn, toWrite.SessionID, toWrite)
 	})
-	if errors.Is(err, errNoPresenceToRenew) {
-		return err
-	}
 	if err != nil {
 		p.noteFailed(record.SessionID, err)
 		return err
 	}
 	p.noteWritten()
 	return nil
-}
-
-func renewStoredPresence(ctx context.Context, conn *nats.Conn, stated native.Presence) (uint64, error) {
-	js, err := jetstream.New(conn)
-	if err != nil {
-		return 0, err
-	}
-	present, err := presence.ReadSession(ctx, js, stated.SessionID)
-	if err != nil {
-		return 0, err
-	}
-	own := slices.IndexFunc(present.Entries, func(entry presence.PresenceEntry) bool {
-		return entry.ClientInstanceID == stated.ClientInstanceID
-	})
-	if own < 0 {
-		return 0, errNoPresenceToRenew
-	}
-	entry := present.Entries[own]
-	key, err := stated.Key()
-	if err != nil {
-		return 0, err
-	}
-	if entry.Record != nil && entry.Record.SessionID == stated.SessionID &&
-		entry.Record.ClientInstanceID == stated.ClientInstanceID {
-		stated = *entry.Record
-	}
-	value, err := native.EncodePresence(stated)
-	if err != nil {
-		return 0, err
-	}
-	bucket, err := js.KeyValue(ctx, native.PresenceBucket)
-	if err != nil {
-		return 0, err
-	}
-	return bucket.Update(ctx, key, value, entry.Revision)
 }
 
 func presenceRecord(entry session.SessionEntry, clientInstanceID string) native.Presence {

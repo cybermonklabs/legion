@@ -688,7 +688,7 @@ func TestLivenessRenewalKeepsPresenceOnItsOwnKeyAfterDelete(t *testing.T) {
 				t.Fatal(err)
 			}
 			entry := session.SessionEntry{SessionID: clearHolder, ClientInstanceID: clearProcess, Title: "renewed"}
-			if err := r.rig.deps.presence.renewed(t.Context(), entry); err != nil {
+			if err := r.rig.deps.presence.renewed(t.Context(), entry, true); err != nil {
 				t.Fatalf("renew the process's own presence: %v", err)
 			}
 			if wrong := clearPresenceRevision(t, kv, row.sessionID, row.process); wrong != 0 {

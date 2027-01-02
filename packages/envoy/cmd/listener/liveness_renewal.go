@@ -77,16 +77,16 @@ func livenessRenewalHandler(d *listenerDeps, machineID string, logger *logging.L
 			writeSessionMutationError(ctx, w, errRegistrationContinuity)
 			return
 		}
-		projects := known.ScopeProjects()
-		if found {
-			projects = entry.Projects
-		}
 		caller, bound := brokerCaller(r)
-		if bound && slices.ContainsFunc(projects, func(project string) bool {
+		if found && bound && slices.ContainsFunc(entry.Projects, func(project string) bool {
 			return !slices.Contains(caller.Projects, project)
 		}) {
 			writeJSONError(w, http.StatusForbidden, "the credential no longer admits every project in the registration. To renew it, register again with the current project scope")
 			return
+		}
+		projects := known.ScopeProjects()
+		if found {
+			projects = entry.Projects
 		}
 		hidden, err := d.privateProjects.holdOf(r).hides(projects)
 		if err != nil {
@@ -121,16 +121,6 @@ func livenessRenewalHandler(d *listenerDeps, machineID string, logger *logging.L
 			writeSessionMutationError(ctx, w, err)
 			return
 		}
-		if len(superseded) != 0 {
-			writeJSON(w, http.StatusConflict, struct {
-				Error        string                           `json:"error"`
-				RoleRefusals []listenerwire.RoleEffectRefusal `json:"role_refusals"`
-			}{
-				Error:        store.ErrLivenessSuperseded.Error(),
-				RoleRefusals: superseded,
-			})
-			return
-		}
 		if serviceHolder && !found {
 			entry = presentEntry(listenerwire.SubscribeRequest{
 				SessionID: body.SessionID, ClientInstanceID: body.ClientInstanceID, Dir: body.Dir, Title: body.Title,
@@ -139,16 +129,16 @@ func livenessRenewalHandler(d *listenerDeps, machineID string, logger *logging.L
 			}, machineID)
 		}
 		if found || serviceHolder {
-			err := d.presence.renewed(ctx, entry)
-			if errors.Is(err, errNoPresenceToRenew) {
-				if serviceHolder {
-					writeJSONError(w, http.StatusNotFound, err.Error())
-					return
-				}
-			} else if err != nil {
+			if err := d.presence.renewed(ctx, entry, !found); err != nil {
 				writeSessionMutationError(ctx, w, err)
 				return
 			}
+		}
+		if len(superseded) != 0 {
+			writeJSON(w, http.StatusConflict, struct {
+				RoleRefusals []listenerwire.RoleEffectRefusal `json:"role_refusals"`
+			}{superseded})
+			return
 		}
 		if !found && !matched && !serviceHolder {
 			writeJSONError(w, http.StatusNotFound, "this process has no registration or role to renew")
