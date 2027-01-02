@@ -39,8 +39,8 @@ func NewMemory(takeoverAfter time.Duration) *Memory {
 }
 
 // Attempt is Delivered for a pair delivered within DeliveredAge, and InFlight for one whose attempt
-// nothing has settled within the takeover age or that Keep kept within AttemptedAge; otherwise it
-// records the attempt with its intended forwards and is Proceed, InDoubt those of an attempt it replaced.
+// nothing has settled within the takeover age or that Keep kept within AttemptedAge, Holding that attempt's intended
+// forwards; otherwise it records the attempt with its intended forwards and is Proceed, InDoubt those of an attempt it replaced.
 func (m *Memory) Attempt(dedupeKey, sessionID string, intended ...Forward) (Attempt, error) {
 	pair := Key{DedupeKey: dedupeKey, SessionID: sessionID}
 	m.mu.Lock()
@@ -75,7 +75,7 @@ func (m *Memory) heldLocked(pair Key, now time.Time) (Attempt, bool) {
 	if record.delivered {
 		return Attempt{Verdict: Delivered, Forwards: record.forwards, pair: pair}, true
 	}
-	return Attempt{Verdict: InFlight, pair: pair}, true
+	return Attempt{Verdict: InFlight, Holding: slices.Clone(record.intended), pair: pair}, true
 }
 
 // Record marks the attempt's pair delivered with forwards, keeping the forwards of a delivered

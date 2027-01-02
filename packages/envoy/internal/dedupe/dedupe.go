@@ -74,13 +74,15 @@ type Forward struct {
 	MsgID    string
 }
 
-// Attempt is the ledger's answer for one pair; InDoubt, the forwards an attempt it took over meant to store. The zero Attempt
+// Attempt is the ledger's answer for one pair; InDoubt, the forwards an attempt it took over meant to store; Holding, on
+// InFlight and Deferred, the forwards that the attempt which holds the pair means to store. The zero Attempt
 // holds nothing: Record, Clear and Keep of it touch nothing, which is how a lane that delivers without the ledger settles its pairs.
 type Attempt struct {
 	Verdict  Verdict
 	RetryIn  time.Duration
 	Forwards []Forward
 	InDoubt  []Forward
+	Holding  []Forward
 
 	pair     Key
 	key      string
@@ -91,7 +93,7 @@ type Attempt struct {
 func (a Attempt) Clone() Attempt {
 	a.pair = Key{DedupeKey: strings.Clone(a.pair.DedupeKey), SessionID: strings.Clone(a.pair.SessionID)}
 	a.key = strings.Clone(a.key)
-	a.Forwards, a.InDoubt, a.intended = cloneForwards(a.Forwards), cloneForwards(a.InDoubt), cloneForwards(a.intended)
+	a.Forwards, a.InDoubt, a.Holding, a.intended = cloneForwards(a.Forwards), cloneForwards(a.InDoubt), cloneForwards(a.Holding), cloneForwards(a.intended)
 	return a
 }
 

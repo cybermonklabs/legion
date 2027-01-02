@@ -146,7 +146,8 @@ type roleSend struct {
 	warnedUnread  bool
 	// ask is the send's ask of the delivery ledger for the pair of its key and a holder, which it holds through its
 	// forward to that holder, or whose answer it stopped waiting for.
-	ask *ledgerAsk
+	ask       *ledgerAsk
+	alongside string
 }
 
 func (s *roleSend) shownHolder(result roles.Resolution) roles.Resolution {
@@ -677,10 +678,10 @@ type ledgerAsk struct {
 	done    chan struct{}
 }
 
-func startLedgerAsk(ledger dedupe.Ledger, key, holder string) *ledgerAsk {
+func startLedgerAsk(ledger dedupe.Ledger, key, holder string, intended ...dedupe.Forward) *ledgerAsk {
 	ask := &ledgerAsk{holder: holder, done: make(chan struct{})}
 	go func() {
-		attempt, err := ledger.Attempt(key, holder)
+		attempt, err := ledger.Attempt(key, holder, intended...)
 		ask.mu.Lock()
 		ask.arrived, ask.attempt, ask.err = true, attempt, err
 		late := ask.late
@@ -747,13 +748,19 @@ func (s *roleSend) askFor(holder string) *ledgerAsk {
 // deliveredBefore asks the delivery ledger whether another lane already delivered this message to the holder under
 // its key, as the kept lane's hand-over asks before it forwards, and answers the send as a repeat of the copy the
 // holder still holds. An attempt another lane holds at the pair is a forward that may still land: this pass forwards
-// nothing, and the send tries again within its window. An attempt this check takes is held through the forward, so a
+// nothing, and the send tries again within its window. Where that attempt is this process's own and means to forward
+// under msgID, the message id of this send's own forward of sent, as a send again under the key does, the stream stores
+// one copy of the two forwards: the send forwards alongside it for the rest of its passes to the holder, as it did
+// before it asked the ledger. An attempt this check takes, naming that forward, is held through the forward, so a
 // hand-over of the message to the holder waits for it, and confirm records the forward with it; the send gives it up
 // where it confirms nothing. A ledger it cannot read, or that does not answer within roleSendLedgerWait, changes
 // nothing.
-func (s *roleSend) deliveredBefore(ctx context.Context) (answered, busy bool) {
+func (s *roleSend) deliveredBefore(ctx context.Context, sent contracts.Envelope, msgID string) (answered, busy bool) {
 	cfg := *s.d.delivery
 	inFlight := forwardInFlightElsewhere + s.holder
+	if s.alongside == s.holder {
+		return false, false
+	}
 	if s.ask != nil {
 		if s.ask.holder == s.holder {
 			return false, false
@@ -769,7 +776,8 @@ func (s *roleSend) deliveredBefore(ctx context.Context) (answered, busy bool) {
 			slog.String("dedupe_key", s.item.DedupeKey),
 			slog.String("error", err.Error()))
 	}
-	ask := startLedgerAsk(cfg.ledger, bus.MsgIDKey(s.item).String(), s.holder)
+	intended := dedupe.Forward{Digest: forwardDigest(s.holder, s.item.SourceSession, sent.DedupeKey, sent), Holder: s.holder, MsgID: msgID}
+	ask := startLedgerAsk(cfg.ledger, bus.MsgIDKey(s.item).String(), s.holder, intended)
 	waitCtx, cancel := clock.Real().WithTimeout(ctx, min(roleSendLedgerWait, max(forwardWindow(ctx, s.d.client)/2, 0)))
 	attempt, arrived, err := ask.wait(waitCtx)
 	cancel()
@@ -786,6 +794,10 @@ func (s *roleSend) deliveredBefore(ctx context.Context) (answered, busy bool) {
 	case dedupe.Proceed:
 		s.ask = ask
 	case dedupe.InFlight, dedupe.Deferred:
+		if attempt.Verdict == dedupe.InFlight && slices.ContainsFunc(attempt.Holding, func(held dedupe.Forward) bool { return held.Holder == s.holder && held.MsgID == msgID }) {
+			s.alongside = s.holder
+			break
+		}
 		s.leaveForwardUnsettled(inFlight, fmt.Errorf("%w: role %s: event %s may be stored: %w", bus.ErrUnacknowledged, s.role, s.item.EventID, errForwardInFlightElsewhere))
 		return false, true
 	case dedupe.Delivered:
@@ -938,7 +950,11 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, sco
 			if send.behindKept(ctx) {
 				break
 			}
-			answered, busy := send.deliveredBefore(ctx)
+			subject := contracts.LegacyAgentSubject(send.holder)
+			forwarded := send.forwardedTo(send.holder)
+			attempt, sentAs, keep := past.forward(forwarded, send.holder, subject, resolvedAt)
+			msgID := beyond.from(sentAs)
+			answered, busy := send.deliveredBefore(ctx, attempt, msgID)
 			if answered {
 				return
 			}
@@ -950,10 +966,6 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, sco
 				send.windowEnded()
 				return
 			}
-			subject := contracts.LegacyAgentSubject(send.holder)
-			forwarded := send.forwardedTo(send.holder)
-			attempt, sentAs, keep := past.forward(forwarded, send.holder, subject, resolvedAt)
-			msgID := beyond.from(sentAs)
 			attempt.HolderEpoch = envelopeHolderEpoch(send.holderEpoch)
 			if past.msgID == "" && send.keep {
 				key := sendersKey(item.DedupeKey)

@@ -133,7 +133,8 @@ func (l *KV) value(state string, intended ...Forward) []byte {
 // long as GoneBoot says it is still settling; attempted by another boot (or a record this build
 // cannot read) younger than TakeoverAfter is Deferred until it reaches that age; anything older, or cleared, is taken over
 // with Update at its revision, which is Proceed. An attempted record names the forwards intended for the pair, and a take-over
-// answers those of the record it took over as InDoubt. Two Attempts of this process for one pair run one after the other.
+// answers those of the record it took over as InDoubt; InFlight and Deferred answer those of the attempt that holds the pair as
+// Holding. Two Attempts of this process for one pair run one after the other.
 func (l *KV) Attempt(dedupeKey, sessionID string, intended ...Forward) (Attempt, error) {
 	pair := Key{DedupeKey: dedupeKey, SessionID: sessionID}
 	writing := l.claim(pair)
@@ -160,7 +161,7 @@ func (l *KV) attempt(pair Key, key string, intended []Forward) (Attempt, error) 
 		}
 		verdict, retryIn, forwards, inDoubt, holds := l.judge(pair, entry)
 		if holds {
-			return Attempt{Verdict: verdict, RetryIn: retryIn, Forwards: forwards, pair: pair, key: key}, nil
+			return Attempt{Verdict: verdict, RetryIn: retryIn, Forwards: forwards, Holding: inDoubt, pair: pair, key: key}, nil
 		}
 		named := withIntended(inDoubt, intended...)
 		revision, err = l.bucket().Update(key, l.value(stateAttempted, named...), entry.Revision())
