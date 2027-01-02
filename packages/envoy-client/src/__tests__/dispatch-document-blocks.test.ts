@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ArtifactBlock } from "@legion/contracts";
 
+import { artifactListAnswer, type HeldArtifact, listsArtifacts } from "../../test/artifact-list";
 import { textReadOf } from "../../test/document-reads";
 import { bearerCredential } from "../bearer";
 import { readDocumentBlocks } from "../dispatch-execute";
@@ -66,7 +67,8 @@ const documents: Record<string, { markdown: string; blocks: ArtifactBlock[] }> =
 const ISSUE_READ = "/api/v2/issues/DSP-1";
 
 function dispatch(
-  override: (path: string) => Response | Promise<Response> | undefined = () => undefined
+  override: (path: string) => Response | Promise<Response> | undefined = () => undefined,
+  held: readonly HeldArtifact[] = issue.artifacts
 ) {
   const requests: string[] = [];
   const fetchImpl = async (input: RequestInfo | URL): Promise<Response> => {
@@ -76,8 +78,7 @@ function dispatch(
     const answer = await override(path);
     if (answer !== undefined) return answer;
     if (path === ISSUE_READ) return json(issue);
-    if (path === "/api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest")
-      return json(issue.artifacts);
+    if (listsArtifacts(url)) return artifactListAnswer(url, held);
     const id = textReadOf(url);
     const served = id === undefined ? undefined : documents[id];
     if (served === undefined) return json({ code: "NOT_FOUND", error: "not found" }, 404);
@@ -151,16 +152,12 @@ describe("readDocumentBlocks", () => {
     );
     expect(requests).toEqual([
       ISSUE_READ,
-      "/api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
+      "/api/v2/issues/DSP-1/artifacts?include_deleted=true&limit=200&offset=0",
     ]);
   });
 
   test("a project with no document of that name has none: a first upload", async () => {
-    const { fetchImpl } = dispatch((path) =>
-      path.startsWith("/api/v2/projects/CORE/artifacts?")
-        ? json({ items: [], limit: 200, offset: 0, total: 0 })
-        : undefined
-    );
+    const { fetchImpl } = dispatch();
     const client = new DispatchClient(SERVER, CREDENTIAL, fetchImpl);
     expect(await readDocumentBlocks(client, { project: "CORE", artifact: "new.md" }, context)).toBe(
       "not-found"
@@ -221,20 +218,21 @@ describe("readDocumentBlocks", () => {
     });
   }
 
-  test("a project document, by the project route's slug", async () => {
+  test("a project document, by its slug", async () => {
     const notes = {
       ...artifact("doc-brief", "notes", "notes.md"),
       issue_key: null,
       project: "CORE",
     };
-    const { fetchImpl, requests } = dispatch((path) =>
-      path === "/api/v1/projects/CORE/artifacts/notes" ? json(notes) : undefined
-    );
+    const { fetchImpl, requests } = dispatch(undefined, [notes]);
     const client = new DispatchClient(SERVER, CREDENTIAL, fetchImpl);
     expect(
       await readDocumentBlocks(client, { ref: "dispatch://CORE/artifact/notes" }, context)
     ).toEqual({ name: "notes.md", slug: "notes", blocks: [{ id: "b-1", text: "The brief." }] });
-    expect(requests[0]).toBe("/api/v1/projects/CORE/artifacts/notes");
+    expect(requests).toEqual([
+      "/api/v2/projects/CORE/artifacts?issue=none&slug=notes&include_deleted=true",
+      "/api/v2/artifacts/doc-brief?include=text%2Cblocks",
+    ]);
   });
 
   test("the issue LEGION_ISSUE names, when the target names no owner", async () => {

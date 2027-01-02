@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { DISPATCH_AS_OF_ABSENT_HEADER, parseAsOfAbsent } from "@legion/contracts";
+import { artifactRow, type HeldArtifact } from "../artifact-list";
 import { textReadOf, versionRead, versionReadOf } from "../document-reads";
 import { onlyAsked, withoutVersions } from "../issue-answers";
 
@@ -208,6 +209,19 @@ function issueReadV2(issue: RecordedIssue, query: URLSearchParams) {
   );
 }
 
+const PROJECT_LIST = /^\/api\/v2(\/projects\/[^/]+\/artifacts)$/;
+
+function asArtifactList(exchange: Exchange, url: URL): Exchange {
+  const items = jsonBody<HeldArtifact[]>(exchange).map(artifactRow);
+  return {
+    ...exchange,
+    route: `${url.pathname}${url.search}`,
+    body_base64: Buffer.from(
+      JSON.stringify({ items, total: items.length, limit: 200, offset: 0 })
+    ).toString("base64"),
+  };
+}
+
 function responseOf(exchange: Exchange): Response {
   const headers = new Headers();
   for (let index = 0; index < exchange.headers.length; index += 2) {
@@ -288,6 +302,13 @@ export function replay(
       query.delete("include");
       query.delete("exclude");
       return asIssueReadV2(lookup(method, `/api/v1${issueRead}?${query}`), url);
+    }
+    const projectList = PROJECT_LIST.exec(url.pathname)?.[1];
+    if (projectList !== undefined && !recorded.has(routeKey(method, route))) {
+      const query = new URLSearchParams({ unlinked: "true" });
+      const cut = url.searchParams.get("as_of");
+      if (cut !== null) query.set("as_of", cut);
+      return asArtifactList(lookup(method, `/api/v1${projectList}?${query}`), url);
     }
     const version =
       method === "GET" ? versionAnswer(route, (stored) => lookup("GET", stored)) : undefined;
