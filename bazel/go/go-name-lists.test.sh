@@ -29,6 +29,10 @@ trap 'rm -rf "$work"' EXIT
 root="$work/root"
 dir=packages/daemon/internal/daemon
 pkg="//$dir"
+guest_dir=packages/daemon/internal/serviceguest
+guest="//$guest_dir:guest"
+mkdir -p "$root/$guest_dir"
+printf 'package serviceguest\n\nimport "testing"\n\nfunc TestGuest(t *testing.T) {}\n' > "$root/$guest_dir/guest_test.go"
 mkdir -p "$root/bazel/go" "$root/$dir"
 mkdir -p "$root/tests/models"
 printf '{"schema":1,"models":[]}\n' > "$root/tests/models/manifest.json"
@@ -175,7 +179,7 @@ check_names() {
 
 rule() {
   local IFS=$'\t' field
-  local -a fields=("${RULE_ENV-}" "${RULE_TEST-}" "${RULE_SERVICE-}" "${RULE_GOTAGS-}" "$@")
+  local -a fields=("${RULE_ENV-}" "${RULE_TEST-}" "${RULE_SERVICE-}" "${RULE_GOTAGS-}" "${RULE_SRCS-}" "$@")
   for field in "${fields[@]}"; do
     if [[ $field == *$'\t'* || $field == *$'\n'* ]]; then
       printf 'Go name-list fixture fields must not contain tabs or newlines: %q\n' "$field" >&2
@@ -194,7 +198,7 @@ def listed(text):
     return [] if text == "-" else text.split(",")
 
 for line in sys.stdin:
-    env, test, service, gotags, label, kind, race, tags, data, *args = (
+    env, test, service, gotags, srcs, label, kind, race, tags, data, *args = (
         line.removesuffix("\n").split("\t")
     )
     attributes = [{"name": "args", "stringListValue": args}, {"name": "tags", "stringListValue": listed(tags)},
@@ -209,6 +213,8 @@ for line in sys.stdin:
             attributes.append({"name": name, "stringValue": text})
     if gotags:
         attributes.append({"name": "gotags", "stringListValue": gotags.split(",")})
+    if srcs:
+        attributes.append({"name": "srcs", "stringListValue": listed(srcs)})
     print(json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": kind, "attribute": attributes}}))
 PY
 }
@@ -234,6 +240,13 @@ defaults() {
   service_run='^(TestD)$$'
   timed_run='^(TestE)$$'
   service_runner="$pkg:daemon_service_test_run"
+  timed_launcher='$(rootpath :daemon_timed_test_service)'
+  timed_public_data="$pkg:daemon_timed_test_service,$pkg:daemon_timed_test_inner,$guest"
+  timed_service_env=
+  timed_runner_data="$pkg:daemon_timed_test_inner,$guest"
+  timed_runner_src=//bazel/go:service-test-run.sh
+  guest_tags=ci-inner,manual
+  timed_inner='$(rootpath :daemon_timed_test_inner)'
   tagged_inner='$(rootpath :daemon_tagged_service_test_inner)'
 }
 
@@ -261,10 +274,11 @@ graph() {
     RULE_TEST="$service_runner" rule "$pkg:daemon_service_test" service_test - - "$pkg:daemon_service_test_inner" -test.run "$service_run"
     rule "$pkg:daemon_service_test_run" sh_test - manual "$pkg:daemon_service_test_inner"
     rule "$pkg:daemon_service_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files" -test.run "$service_run"
-    RULE_SERVICE="$pkg:daemon_timed_test_service" rule "$pkg:daemon_timed_test" timed_service_test - - "$pkg:daemon_timed_test_service,$pkg:daemon_timed_test_inner" \
-      900 '$(rootpath :daemon_timed_test_service)' -test.run "$timed_run"
-    RULE_TEST="$pkg:daemon_timed_test_run" rule "$pkg:daemon_timed_test_service" service_test_binary - ci-service-inner "$pkg:daemon_timed_test_inner" -test.run "$timed_run"
-    rule "$pkg:daemon_timed_test_run" sh_binary - ci-service-inner "$pkg:daemon_timed_test_inner"
+    RULE_SERVICE="$pkg:daemon_timed_test_service" rule "$pkg:daemon_timed_test" timed_service_test - - "$timed_public_data" \
+      900 "$timed_launcher" "$timed_inner" -test.run "$timed_run" -- '$(rootpath //packages/daemon/internal/serviceguest:guest)' -test.run TestGuest '$(rootpath :daemon_timed_test_inner)'
+    RULE_ENV="$timed_service_env" RULE_TEST="$pkg:daemon_timed_test_run" rule "$pkg:daemon_timed_test_service" service_test_binary - ci-service-inner "$pkg:daemon_timed_test_inner,$guest" -test.run "$timed_run"
+    RULE_SRCS="$timed_runner_src" rule "$pkg:daemon_timed_test_run" sh_binary - ci-service-inner "$timed_runner_data"
+    rule "$guest" go_test_binary auto "$guest_tags" "//$guest_dir:all_files"
     rule "$pkg:daemon_timed_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files" -test.run "$timed_run"
     RULE_TEST="$pkg:daemon_tagged_service_test_run" rule "$pkg:daemon_tagged_service_test" service_test - - \
       "$pkg:daemon_tagged_service_test_inner" --tagged '$(rootpath //tools/tagged-tests)' \
@@ -1513,13 +1527,117 @@ check "names only the skipped test no part runs, under the public label" \
   "$(is "$(grep -c . <<<"$out"):$(contains "$out" "^$pkg:daemon_skip_service_test: its -test.skip takes TestB, which no other Go test target of $dir runs")" '1:true')"
 extra=
 
+echo "case: the deadline must launch the declared service"
+defaults
+timed_launcher='$(rootpath //packages/daemon/internal/serviceguest:guest)'
+run_check wrong_launcher
+check "rejects the guest in the launcher slot" "$(contains "$out" "^$pkg:daemon_timed_test: timed service arguments lack")"
+
+echo "case: the runner must hold the selected executable"
+defaults
+timed_runner_data="$guest"
+run_check missing_runner_data
+check "rejects a guest-only runner" "$(contains "$out" "^$pkg:daemon_timed_test: its service does not name a runner")"
+
+echo "case: a known Go runner needs a Go binary in the public target's direct data"
+defaults
+timed_public_data="$pkg:daemon_timed_test_service,$guest"
+guest_tags=manual
+run_check missing_public_go_data
+check "rejects the binary held only by the runner" \
+  "$(contains "$out" "^$pkg:daemon_timed_test: its data holds 0 inner Go tests, expected one named in its args")"
+
+echo "case: a timed service with a guest must identify its executable"
+defaults
+timed_inner=not-a-label
+run_check missing_timed_inner
+check "exits 1" "$(is "$status" 1)"
+check "names the ambiguous service" "$(contains "$out" "^$pkg:daemon_timed_test: its data holds 2 inner Go tests, expected one named in its args")"
+
+echo "case: the Go runner requires its executable even with one tagged candidate"
+defaults
+guest_tags=manual
+timed_inner='--shard 0 2'
+run_check missing_single_timed_inner
+check "rejects the later reference to the single candidate" \
+  "$(contains "$out" "^$pkg:daemon_timed_test: its data holds 1 inner Go tests, expected one named in its args")"
+
+echo "case: only the Dispatch runner consumes --test and the option terminator"
+defaults
+timed_inner='--test TestE $(rootpath :daemon_timed_test_inner)'
+run_check foreign_wrapper_option
+check "refuses --test for the Go runner" \
+  "$(contains "$out" "^$pkg:daemon_timed_test: its data holds 2 inner Go tests, expected one named in its args")"
+timed_runner_src=//packages/envoy/scripts:dispatch-build-test.sh
+timed_inner='--wrapper $(rootpath //bazel/go:wrapper.sh) --test TestE -- $(rootpath :daemon_timed_test_inner)'
+run_check dispatch_timed_inner
+check "accepts --test and the terminator for the Dispatch runner" "$(is "$status:$out" '0:')"
+
+timed_inner='--wrapper $(rootpath //packages/daemon/internal/serviceguest:guest) --test TestE $(rootpath :daemon_timed_test_inner)'
+run_check dispatch_wrong_wrapper
+check "requires the actual Go wrapper in the --wrapper operand" \
+  "$(contains "$out" "^$pkg:daemon_timed_test: its data holds 2 inner Go tests, expected one named in its args")"
+
+echo "case: a custom script with tools runs its only inner Go test"
+defaults
+timed_runner_src=//bazel/tools:with-tools.sh
+timed_runner_data="$pkg:daemon_timed_test_inner,$pkg:issue-create.sh"
+timed_public_data="$pkg:daemon_timed_test_service,$pkg:daemon_timed_test_inner"
+timed_service_env='LEGION_WRAPPED_TEST=$(rlocationpath :issue-create.sh)'
+timed_inner='$(rootpath :daemon_timed_test_inner)'
+run_check script_with_tools
+check "accepts a custom script with one directly held Go test" "$(is "$status:$out" '0:')"
+
+echo "case: a tools-wrapped Dispatch service uses the wrapped script named by the service"
+defaults
+timed_runner_src=//bazel/tools:with-tools.sh
+timed_runner_data="$timed_runner_data,//packages/envoy/scripts:dispatch-build-test.sh"
+timed_service_env='LEGION_WRAPPED_TEST=$(rlocationpath //packages/envoy/scripts:dispatch-build-test.sh)'
+timed_inner='--wrapper $(rootpath //bazel/go:wrapper.sh) --test TestE -- $(rootpath :daemon_timed_test_inner)'
+run_check dispatch_with_tools
+check "uses Dispatch options through with-tools" "$(is "$status:$out" '0:')"
+timed_service_env='LEGION_WRAPPED_TEST=$(rlocationpath :dispatch-build-test.sh)'
+run_check other_script_with_tools
+check "does not infer Dispatch from a basename or from runner data" \
+  "$(contains "$out" "^$pkg:daemon_timed_test: its service runner does not identify")"
+
+echo "case: a dash separator consumed as a Go flag value does not end the selector scan"
+defaults
+timed_inner='$(rootpath :daemon_timed_test_inner) -test.run ^TestD$$ -test.outputdir --'
+run_check timed_delimiter_value
+check "reads TestE after the value and ignores the guest selector after the actual separator" \
+  "$(is "$status:$out" '0:')"
+
+echo "case: an unknown flag may consume -- before a Go selector"
+defaults
+norace_race=on
+timed_inner='$(rootpath :daemon_timed_test_inner) -profile --'
+run_check ambiguous_go_delimiter
+check "requests an explicit value for the unknown flag" \
+  "$(contains "$out" "^$pkg:daemon_timed_test: Go cannot read its args: -profile is no flag")"
+check "does not count the ambiguous target as an unfiltered plain run" \
+  "$(contains "$out" "^$pkg: TestPlainOnly runs only in a plain build .*no plain target runs it")"
+echo "case: two unknown flags may hide -- before a Go selector"
+defaults
+norace_race=on
+timed_inner='$(rootpath :daemon_timed_test_inner) -prefix -test.outputdir -profile --'
+run_check two_custom_flags
+check "requests an explicit value for the unknown flag" \
+  "$(contains "$out" "^$pkg:daemon_timed_test: Go cannot read its args: -prefix is no flag")"
+check "does not count the ambiguous target as an unfiltered plain run" \
+  "$(contains "$out" "^$pkg: TestPlainOnly runs only in a plain build .*no plain target runs it")"
+defaults
+timed_inner='$(rootpath :daemon_timed_test_inner) -profile=--'
+run_check explicit_go_delimiter_value
+check "reads the selector when the custom flag value is explicit" "$(is "$status:$out" '0:')"
+
 echo "case: a timed service wrapper's list is checked under the public label"
 defaults
-timed_run='^(TestGone)$$'
+timed_run='^(TestGuest)$$'
 run_check timed_run
 check "exits 1" "$(is "$status" 1)"
 check "names the public timed target" \
-  "$(contains "$out" "^$pkg:daemon_timed_test: its -test.run names TestGone, which no _test.go file of $dir")"
+  "$(contains "$out" "^$pkg:daemon_timed_test: its -test.run names TestGuest, which no _test.go file of $dir")"
 check "does not name its internal service or run" "$(is "$(contains "$out" 'daemon_timed_test_(service|run):')" false)"
 
 echo "case: a service wrapper whose test does not name its runner fails"
@@ -1532,11 +1650,17 @@ check "names the broken public chain" \
 
 echo "case: a tagged service wrapper must name its inner in its arguments"
 defaults
-tagged_inner='not-a-label'
+tagged_inner='not-a-label $(rootpath :daemon_tagged_service_test_inner)'
 run_check service_tagged_unnamed
 check "exits 1" "$(is "$status" 1)"
 check "names the public target" \
   "$(contains "$out" "^$pkg:daemon_tagged_service_test: its service wrapper arguments do not name the inner Go test")"
+
+echo "case: a legacy tagged service accepts a relative executable path with a main-repository label"
+defaults
+tagged_inner="./\$(rootpath @${pkg}:daemon_tagged_service_test_inner)"
+run_check legacy_tagged_main_repo_inner
+check "matches the inner and reads the wrapper tag" "$(is "$status:$out" '0:')"
 
 echo "case: a plain go_test's and a service test's args are tokenized as a wrapper's are"
 defaults
