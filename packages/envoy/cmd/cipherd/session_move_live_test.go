@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const (
@@ -93,9 +94,9 @@ func (s *pathStand) startOldSide(t *testing.T, seed string, options listenertest
 	if side.js, err = admin.JetStream(testnats.MaxWait(t)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := side.js.CreateKeyValue(&nats.KeyValueConfig{Bucket: native.TransfersBucket, Storage: nats.MemoryStorage}); err != nil {
-		t.Fatal(err)
-	}
+	transfers := topology.Store{Bucket: &nats.KeyValueConfig{Bucket: native.TransfersBucket, Storage: nats.MemoryStorage}}.Config()
+	transfers.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
+	testnats.CreateStreamOn(t, admin, transfers)
 	side.listener = listenertest.Start(t, options)
 	testwait.Until(t, "the listener to serve, with its own consumer", func() (string, bool) {
 		answer, err := http.Get(side.listener.URL + "/healthz")

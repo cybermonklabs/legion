@@ -464,7 +464,7 @@ func (s *reachStand) joinsAs(t *testing.T, as pathSession, address string, confi
 	p.client, err = nativeclient.Start(nativeclient.Config{
 		Session: name, ClientInstanceID: p.instance, Host: p, Rights: p.rights, Presence: func() native.Presence { return presence },
 		Dial: nativeclient.NATS(nativeclient.NATSConfig{Servers: []string{address}, Session: name, Name: name}),
-		Mail: &nativeclient.SessionMail{ListConfirmedAt: time.Now(), IsNew: true},
+		Mail: &nativeclient.SessionMail{ListConfirmedAt: time.Now(), IsNew: token.PathPlace == nil || *token.PathPlace == 0},
 	})
 	if err != nil {
 		t.Fatal(err)

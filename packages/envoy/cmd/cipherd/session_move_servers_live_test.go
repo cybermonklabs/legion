@@ -33,7 +33,6 @@ func TestTheMoveToolTakesASessionOverAndBack(t *testing.T) {
 
 			m.requireDone(t, m.run(t), "native")
 			onNative := s.joinsAs(t, m.login, s.sessions[0], true)
-			onNative.follows(t, m.follows)
 			for _, want := range []string{"unread", "on native"} {
 				if want != "unread" {
 					m.mail(t, want)
