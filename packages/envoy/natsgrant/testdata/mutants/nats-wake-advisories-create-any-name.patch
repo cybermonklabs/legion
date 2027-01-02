@@ -1,6 +1,10 @@
 # nats-wake-advisories-create-any-name: the wake-advisories grant publishes the create of any consumer name on a wake filter, so the subscriber may make a consumer in a wake reader's name.
 # package: ./natsgrant/
 # must fail: TestTheWakeAdvisoriesGrantPublishesNoOtherJetStreamCall
+# package: ./infra/core/
+# must fail: TestTheWakeAdvisoriesSubscriberReadsWakesAndHearsItsReaders/default
+# must fail: TestTheWakeAdvisoriesSubscriberReadsWakesAndHearsItsReaders/first-hold
+# must fail: TestTheWakeAdvisoriesSubscriberReadsWakesAndHearsItsReaders/containment
 --- a/packages/envoy/natsgrant/wake_advisories.go
 +++ b/packages/envoy/natsgrant/wake_advisories.go
 @@ -145,7 +145,7 @@ func WakeAdvisories(jetStreamWord string, readers []string) (Permissions, error)
