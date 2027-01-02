@@ -1,0 +1,19 @@
+{
+  "name": "number-session",
+  "hook": "title",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-title-hook.ts"
+  ],
+  "stdin": "{\"session_id\": 42}",
+  "env": {
+    "CLAUDE_PLUGIN_DATA": "${ROOT}/plugin-data"
+  },
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: could not record the session title — session_id must be a non-empty string, received 42\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "name": "encoded-session",
+  "hook": "title",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-title-hook.ts"
+  ],
+  "stdin": "{\"session_id\": \"a b/c?d&\\u00e9!*'()~\", \"session_title\": \"T\\u00eftle with \\u00fcnicode\"}",
+  "env": {
+    "CLAUDE_PLUGIN_DATA": "${ROOT}/plugin-data"
+  },
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "plugin-data": {
+        "mode": "0700",
+        "dir": true
+      },
+      "plugin-data/titles": {
+        "mode": "0700",
+        "dir": true
+      },
+      "plugin-data/titles/a%20b%2Fc%3Fd%26%C3%A9!*'()~.txt": {
+        "text": "Tïtle with ünicode\n",
+        "mode": "0600"
+      }
+    },
+    "requests": null
+  }
+}

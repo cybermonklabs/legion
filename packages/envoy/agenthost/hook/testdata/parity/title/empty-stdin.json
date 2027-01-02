@@ -1,0 +1,19 @@
+{
+  "name": "empty-stdin",
+  "hook": "title",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-title-hook.ts"
+  ],
+  "stdin": "",
+  "env": {
+    "CLAUDE_PLUGIN_DATA": "${ROOT}/plugin-data"
+  },
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: could not record the session title — JSON Parse error: Unexpected EOF\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

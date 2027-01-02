@@ -1,0 +1,31 @@
+{
+  "name": "blank-removes",
+  "hook": "title",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-title-hook.ts"
+  ],
+  "stdin": "{\"session_id\": \"s-1\", \"session_title\": \"   \"}",
+  "env": {
+    "CLAUDE_PLUGIN_DATA": "${ROOT}/plugin-data"
+  },
+  "files": [
+    {
+      "path": "plugin-data/titles/s-1.txt",
+      "text": "Old title\n",
+      "mode": "0600"
+    }
+  ],
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "plugin-data/titles/s-1.txt": {
+        "mode": "",
+        "deleted": true
+      }
+    },
+    "requests": null
+  }
+}

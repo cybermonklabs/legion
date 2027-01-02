@@ -1,0 +1,16 @@
+{
+  "name": "no-plugin-data",
+  "hook": "title",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-title-hook.ts"
+  ],
+  "stdin": "{\"session_id\": \"s-1\", \"session_title\": \"T\"}",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

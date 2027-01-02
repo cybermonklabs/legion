@@ -1,0 +1,25 @@
+{
+  "name": "plugin-data-is-file",
+  "hook": "title",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-title-hook.ts"
+  ],
+  "stdin": "{\"session_id\": \"s-1\", \"session_title\": \"T\"}",
+  "env": {
+    "CLAUDE_PLUGIN_DATA": "${ROOT}/plugin-data"
+  },
+  "files": [
+    {
+      "path": "plugin-data",
+      "text": "x"
+    }
+  ],
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: could not record the session title — ENOTDIR: not a directory, mkdir '${ROOT}/plugin-data/titles'\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}
