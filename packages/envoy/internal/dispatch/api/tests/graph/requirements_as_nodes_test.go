@@ -90,7 +90,7 @@ func TestTheMarkNeedsApprove(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "MARKA", "Marked by an agent", "A spec with no typed block.\n")
-	apitest.ExpectRefusal(t, "an agent marks the issue", agentMarksRequirementsAsNodes(handler, issue.Key),
+	apitest.RequireRefused(t, agentMarksRequirementsAsNodes(handler, issue.Key),
 		http.StatusForbidden, "SETTLE_NOT_PERMITTED", "approve")
 	requireMarkRead(t, handler, database, issue.Key, false)
 	if tuples := markTuples(t, database, issue.Key); tuples != 0 {
@@ -107,12 +107,12 @@ func TestTheMarkIsRefusedWhileARequirementOrCheckBlockIsLeft(t *testing.T) {
 	checks := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "checks.md",
 		":::check{#c1}\nRead the order back.\n:::\n")
 	check := "dispatch://" + issue.Key + "/artifact/" + checks.Artifact.Slug + "#b-c1"
-	apitest.ExpectRefusal(t, "mark an issue whose documents hold blocks", markRequirementsAsNodes(handler, issue.Key),
+	apitest.RequireRefused(t, markRequirementsAsNodes(handler, issue.Key),
 		http.StatusConflict, "ISSUE_HOLDS_REQUIREMENT_BLOCKS", "dispatch://"+issue.Key+"/spec#b-r1", check)
 	requireMarkRead(t, handler, database, issue.Key, false)
 
 	testserver.EditSpec(t, handler, issue.Key, []map[string]any{{"op": "delete", "block": "r1"}})
-	apitest.ExpectRefusal(t, "mark an issue whose other document holds a check", markRequirementsAsNodes(handler, issue.Key),
+	apitest.RequireRefused(t, markRequirementsAsNodes(handler, issue.Key),
 		http.StatusConflict, "ISSUE_HOLDS_REQUIREMENT_BLOCKS", check)
 	if edited := apitest.ApplyOp(t, handler, checks.Artifact.ID, map[string]any{"op": "delete", "block": "c1"}); edited.Code != http.StatusOK {
 		t.Fatalf("take c1 out of checks.md: status=%d body=%s", edited.Code, edited.Body.String())

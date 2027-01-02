@@ -514,14 +514,14 @@ var callerHandlerChecks = []callerHandlerCheck{
 		why:     "the signed-in rule admits every credential that resolves, and only the handler reads whether the credential holds approve, as a person's own act does",
 		mounts:  []string{"POST /api/v2/issues/{key}/requirements-as-nodes"},
 		witness: callerMounted{mount: "POST /api/v2/issues/{key}/requirements-as-nodes"},
-		admit: func(t *testing.T, v callerVary) callerReply {
-			at := slices.IndexFunc(capturedCallers, func(kind capturedCaller) bool { return kind.id == "cookie" })
+		admit: func(t *testing.T, v callerVary) callerfixture.CallerReply {
+			at := slices.IndexFunc(callerfixture.CapturedCallers(), func(kind callerfixture.CapturedCaller) bool { return kind.Id == "cookie" })
 			if at < 0 {
 				t.Fatalf("no signed-in browser caller for the admission control of %s", v.mount.Name())
 			}
-			v.kind = capturedCallers[at]
+			v.kind = callerfixture.CapturedCallers()[at]
 			built := v.fresh(t)
-			return v.Send(t, built.send, built.target)
+			return v.Send(t, built.Send, built.Target)
 		}},
 }
 

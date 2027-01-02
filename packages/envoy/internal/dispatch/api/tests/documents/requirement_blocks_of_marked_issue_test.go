@@ -53,7 +53,7 @@ func markIssueHoldingBlocks(t *testing.T, database *store.Store, key string) {
 	}
 	defer tx.Rollback(ctx)
 	if err := graphstore.Write(ctx, tx, nil, []graphstore.Tuple{{
-		FromKind: graphstore.KindIssue, FromID: key, Kind: graphstore.AttributeRequirementsAsNodes,
+		FromKind: graphstore.KindIssue, FromID: key, Attribute: graphstore.AttributeRequirementsAsNodes,
 		ToKind: graphstore.KindValue, ToID: "true", At: time.Now(), Who: model.Actor{Kind: "user", ID: "alice"},
 		SourceEvent: graphstore.NoEvent, Asserted: true,
 	}}); err != nil {
@@ -115,7 +115,9 @@ func TestAMarkedIssueRefusesEveryDocumentWriteThatAddsARequirementOrCheckBlock(t
 				{"an upload replacing the document with it added", replaceDocument(t, handler, marked.Key, "notes.md", before+"\n"+block.markdown)},
 				{"a rebuild from markdown adding it", rebuildFromMarkdown(t, handler, broken, notes, before+"\n"+block.markdown)},
 			} {
-				apitest.ExpectRefusal(t, refused.what, refused.response, http.StatusBadRequest, "REQUIREMENT_IS_A_NODE", command)
+				t.Run(refused.what, func(t *testing.T) {
+					apitest.RequireRefused(t, refused.response, http.StatusBadRequest, "REQUIREMENT_IS_A_NODE", command)
+				})
 			}
 			if after := testserver.DocumentMarkdown(t, handler, notes); after != before {
 				t.Fatalf("notes.md after the refused writes = %q, want %q", after, before)

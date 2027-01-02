@@ -116,15 +116,12 @@ func (s *Server) coverageBy(ctx context.Context, q core.Queryer, who model.Actor
 	return coverage, nil
 }
 
-// RequirementBlock is a requirement or a check block of a current document of an issue.
 type RequirementBlock struct {
 	Ref  string
 	Type string
 }
 
-// RequirementBlocksOf lists the requirement and check blocks that each current document of the issue
-// holds now, its room's live edits included: by document in creation order, then in document order.
-func (s *Server) RequirementBlocksOf(ctx context.Context, q Queryer, issueKey string) ([]RequirementBlock, error) {
+func (s *Server) RequirementBlocksOf(ctx context.Context, q core.Queryer, issueKey string) ([]RequirementBlock, error) {
 	rows, err := q.Query(ctx, `select artifacts.id::text, case when artifacts.is_primary then 'spec' else artifacts.slug end`+
 		LiveIssueArtifactsWhere+` and artifacts.kind = 'doc' order by created_at, id`, issueKey)
 	if err != nil {

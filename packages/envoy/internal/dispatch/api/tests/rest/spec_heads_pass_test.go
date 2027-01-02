@@ -37,18 +37,19 @@ func TestTheSpecHeadPassWaitsForEveryProcessToServeThisBuild(t *testing.T) {
 		t.Fatalf("create the comment: %v", err)
 	}
 	who, at, id := model.BrowserActor("alice"), time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC), uuid.NewString()
-	tuple := func(kind, toKind, toID string) graphstore.Tuple {
+	link := func(kind graphstore.LinkKind, toKind, toID string) graphstore.Tuple {
 		return graphstore.Tuple{FromKind: graphstore.KindRequirement, FromID: id, Kind: kind, ToKind: toKind, ToID: toID,
 			At: at, Who: who, SourceEvent: graphstore.NoEvent, Asserted: true}
 	}
-	requirement := graphstore.Node{Kind: graphstore.KindRequirement, ID: id, Supertag: graphstore.KindRequirement,
+	requirement := graphstore.Node{Type: graphstore.TypeRequirement, ID: id,
 		Visibility: graphstore.VisibilityProject, State: graphstore.StateSettled, Project: "HEADS", Attributes: graphstore.NoAttributes{},
 		MadeAt: at, MadeBy: who, SourceEvent: graphstore.NoEvent, Changed: true}
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		return graphstore.Write(ctx, tx, []graphstore.Node{requirement}, []graphstore.Tuple{
-			tuple(graphstore.TupleOfIssue, graphstore.KindIssue, "HEADS-1"),
-			tuple(graphstore.TuplePartOf, graphstore.KindComment, comment),
-			tuple(graphstore.AttributeText, graphstore.KindValue, "Writes keep their order."),
+			link(graphstore.LinkOfIssue, graphstore.KindIssue, "HEADS-1"),
+			link(graphstore.LinkPartOf, graphstore.KindComment, comment),
+			{FromKind: graphstore.KindRequirement, FromID: id, Attribute: graphstore.AttributeText, ToKind: graphstore.KindValue,
+				ToID: "Writes keep their order.", At: at, Who: who, SourceEvent: graphstore.NoEvent, Asserted: true},
 		})
 	}); err != nil {
 		t.Fatalf("write the requirement: %v", err)
@@ -66,7 +67,7 @@ func TestTheSpecHeadPassWaitsForEveryProcessToServeThisBuild(t *testing.T) {
 		t.Helper()
 		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 			return graphstore.Write(ctx, tx, nil, []graphstore.Tuple{{FromKind: graphstore.KindIssue, FromID: "HEADS-1",
-				Kind: specquery.ValueDigest, ToKind: graphstore.KindValue, ToID: forgotten,
+				Attribute: specquery.ValueDigest, ToKind: graphstore.KindValue, ToID: forgotten,
 				At: at, Who: who, SourceEvent: graphstore.NoEvent, Asserted: true}})
 		}); err != nil {
 			t.Fatalf("leave the spec digest of HEADS-1 stale: %v", err)
