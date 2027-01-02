@@ -405,7 +405,7 @@ test("with no bearer at all, the session's credential is its own identity traded
     Buffer.from(asked?.proof.split(".")[1] ?? "", "base64url").toString("utf8")
   );
   expect(claims.htm).toBe("GET");
-  expect(claims.htu).toBe(`${dispatch.url}/api/v1/issues`);
+  expect(claims.htu).toBe(`${dispatch.url}/api/v2/issues`);
   const digest = await crypto.subtle.digest(
     "SHA-256",
     new TextEncoder().encode(broker.trades[0]?.token ?? "")

@@ -45,11 +45,11 @@ func Put(ctx context.Context, q store.Queryer, s Subscription, canonicalOrigin s
 		if err := LockWaits(ctx, tx); err != nil {
 			return err
 		}
-		if err := lockPerson(ctx, tx, s.Login); err != nil {
-			return err
-		}
 		var alreadyEnrolled, stored bool
 		if err := store.AsOwner(ctx, tx, store.OwnerManagesPushSubscriptions, func(tx pgx.Tx) (err error) {
+			if err := lockPerson(ctx, tx, s.Login); err != nil {
+				return err
+			}
 			alreadyEnrolled, stored, err = storeSubscription(ctx, tx, s)
 			return err
 		}); err != nil || !stored {

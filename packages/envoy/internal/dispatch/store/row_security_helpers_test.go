@@ -154,7 +154,7 @@ func plant(t *testing.T, database *Store, table string, values map[string]any) {
 				when 'N' then to_jsonb(0) when 'B' then to_jsonb(false) when 'A' then to_jsonb('{}'::text)
 				when 'D' then to_jsonb(now()) when 'U' then case t.typname
 					when 'uuid' then to_jsonb(gen_random_uuid()) when 'bytea' then to_jsonb(''::text) else '{}'::jsonb end
-				else to_jsonb('x'::text) end), '{}')::text
+				else to_jsonb(case when $1 ~ '(_nodes|_tuples|refs)$' then 'invented_x' else 'x' end) end), '{}')::text
 			from pg_attribute a join pg_type t on t.oid = a.atttypid
 			where a.attrelid = ('public.' || $1)::regclass and a.attnum > 0 and a.attnotnull and not a.atthasdef
 				and a.attidentity = '' and not a.attisdropped`, table).Scan(&defaults); err != nil {

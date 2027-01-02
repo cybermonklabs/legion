@@ -339,11 +339,11 @@ func (r *sessionsRun) tree(spec string, members ...*sessionsMember) {
 			Key     string `json:"key"`
 			Primary string `json:"primary_artifact_id"`
 		}
-		r.dispatchAs(http.MethodPost, "/api/v1/issues", body, &created)
+		r.dispatchAs(http.MethodPost, "/api/v2/issues", body, &created)
 		if created.Key == "" || (i == 0 && created.Primary == "") {
 			r.t.Fatalf("Dispatch created a member with key %q and spec %q", created.Key, created.Primary)
 		}
-		r.dispatchAs(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": sessionsStatus(member.phase), "labels": []string{"legion"}}, nil)
+		r.dispatchAs(http.MethodPatch, "/api/v2/issues/"+created.Key, map[string]any{"status": sessionsStatus(member.phase), "labels": []string{"legion"}}, nil)
 		member.key, member.tree = created.Key, members[0].key
 		if i == 0 {
 			member.spec, member.tree = created.Primary, created.Key
@@ -354,7 +354,7 @@ func (r *sessionsRun) tree(spec string, members ...*sessionsMember) {
 					ID string `json:"id"`
 				} `json:"artifact"`
 			}
-			r.dispatchAs(http.MethodPost, "/api/v1/issues/"+member.key+"/artifacts",
+			r.dispatchAs(http.MethodPost, "/api/v2/issues/"+member.key+"/artifacts",
 				map[string]string{"name": "verification.md", "content": versionNewsVerification(member.check, sessionsCheck)}, &uploaded)
 			if uploaded.Artifact.ID == "" {
 				r.t.Fatalf("the Verification document of %s uploaded as no document", member.key)
@@ -618,7 +618,7 @@ func (r *sessionsRun) keepTranscripts() []string {
 
 func (r *sessionsRun) version2(artifact string) (bool, string) {
 	r.t.Helper()
-	status, answer, err := dispatchExchange(r.s.client, r.s.dispatch.base, http.MethodGet, "/api/v1/artifacts/"+artifact+"/versions/2", nil,
+	status, answer, err := dispatchExchange(r.s.client, r.s.dispatch.base, http.MethodGet, "/api/v2/artifacts/"+artifact+"/versions/2", nil,
 		bearing(r.s.dispatch.token))
 	if err != nil {
 		r.t.Fatalf("read version 2 of %s: %v", artifact, err)
@@ -628,11 +628,11 @@ func (r *sessionsRun) version2(artifact string) (bool, string) {
 
 func (r *sessionsRun) approvalAsks(key string) []string {
 	r.t.Helper()
-	var asks []struct {
+	var asks wholeList[struct {
 		ID   string `json:"id"`
 		Kind string `json:"kind"`
-	}
-	r.dispatchAgent(http.MethodGet, "/api/v1/issues/"+key+"/asks?state=all", nil, http.StatusOK, &asks)
+	}]
+	r.dispatchAgent(http.MethodGet, "/api/v2/issues/"+key+"/asks?state=all&limit=200", nil, http.StatusOK, &asks)
 	var approvals []string
 	for _, ask := range asks {
 		if ask.Kind == "approval" {
@@ -644,14 +644,14 @@ func (r *sessionsRun) approvalAsks(key string) []string {
 
 func (r *sessionsRun) comments(key, by string) []string {
 	r.t.Helper()
-	var listed []struct {
+	var listed wholeList[struct {
 		Body   string `json:"body"`
 		Author struct {
 			Kind string `json:"kind"`
 			ID   string `json:"id"`
 		} `json:"author"`
-	}
-	r.dispatchAgent(http.MethodGet, "/api/v1/issues/"+key+"/comments", nil, http.StatusOK, &listed)
+	}]
+	r.dispatchAgent(http.MethodGet, "/api/v2/issues/"+key+"/comments?limit=200", nil, http.StatusOK, &listed)
 	var bodies []string
 	for _, comment := range listed {
 		if by == "" || (comment.Author.Kind == "session" && comment.Author.ID == by) {
@@ -667,7 +667,7 @@ func (r *sessionsRun) approve(artifact string, want int) {
 		Version int    `json:"version"`
 		State   string `json:"state"`
 	}
-	r.dispatchAs(http.MethodPost, "/api/v1/artifacts/"+artifact+"/reviews", map[string]string{"state": "approved"}, &review)
+	r.dispatchAs(http.MethodPost, "/api/v2/artifacts/"+artifact+"/reviews", map[string]string{"state": "approved"}, &review)
 	if review.Version != want || review.State != "approved" {
 		r.t.Fatalf("%s's review of %s = %s at version %d, want approved at version %d", versionNewsPerson, artifact, review.State, review.Version, want)
 	}
@@ -680,7 +680,7 @@ func (r *sessionsRun) edit(artifact, session, find, with string, want int) {
 			Number int `json:"number"`
 		} `json:"version"`
 	}
-	r.dispatchAgent(http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits", map[string]any{
+	r.dispatchAgent(http.MethodPost, "/api/v2/artifacts/"+artifact+"/edits", map[string]any{
 		"ops":   []map[string]string{{"op": "replace", "find": find, "with": with}},
 		"actor": map[string]string{"kind": "session", "id": session},
 	}, http.StatusOK, &edited)

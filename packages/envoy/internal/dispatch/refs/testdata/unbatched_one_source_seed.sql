@@ -2,7 +2,7 @@
 -- cybermonklabs/legion#10408 carried it at 2323dc19, in migration 20261221081137, before
 -- INFRA-4847's ruling moved the seed into the forms duty's batches (refs.SeedOneSourceBatch). The
 -- tests hold the batched seed to owe the same rows (TestTheBatchedSeedOwesWhatTheOneStatementSeedOwed);
--- nothing runs it on a database outside a test.
+-- nothing runs it on a database outside a test. Its message arm reads the comments that were messages.
 insert into refs_one_source_seed_owed (kind, id)
 select 'ask', k.id from asks k
 where k.block_id is not null
@@ -12,8 +12,8 @@ union all
 select 'comment', c.id from comments c
 where c.body ~ '[`\t]|~~~| {4}'
 union all
-select 'message', m.id from messages m
-where m.issue_key is not null and m.body ~ '[`\t]|~~~| {4}'
+select 'message', m.id from comments m
+where m.moved and m.issue_key is not null and m.body ~ '[`\t]|~~~| {4}'
 union all
 select 'artifact', v.artifact_id
 from (

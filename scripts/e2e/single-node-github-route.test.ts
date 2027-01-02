@@ -465,7 +465,7 @@ test("a runner call that ends after the guard wrote why fails, while the guard s
   const run = bash(
     `evidence=$work/evidence relay_pid= runner_active= runner_active_dir= root=/root dispatch_base=http://127.0.0.1:9
 mkdir -p "$evidence" && printf token >"$work/dispatch-token"
-printf '#!/bin/sh\\nsleep 0.6\\n' >"$work/bin/bun" && chmod +x "$work/bin/bun"
+printf '#!/bin/sh\\nuntil [ -s "%s" ]; do sleep 0.05; done\\n' "$evidence/pane-endpoint-violation.txt" >"$work/bin/bun" && chmod +x "$work/bin/bun"
 (sleep 0.2; printf 'the airlock refused a GitHub call of the daemon\\n' >"$evidence/pane-endpoint-violation.txt"; exec sleep 5) >/dev/null 2>&1 &
 guard=$!
 guard_pid=$guard

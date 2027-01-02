@@ -817,7 +817,7 @@ export function credentialDismissalRequest(recordId: string): WriteRequest<void>
 }
 
 export function askFollowerRequest(id: string, sessionId: string): WriteRequest<void> {
-  return writeRequest("delete", "/api/v1/asks/{id}/followers/{session_id}", {
+  return writeRequest("delete", "/api/v2/asks/{id}/followers/{session_id}", {
     id,
     session_id: sessionId,
   }) as WriteRequest<void>;
@@ -974,7 +974,7 @@ export function retryAfterDelayMs(value: string | null | undefined): number | un
     : undefined;
 }
 
-type ReferenceReadsPage = Json200<Op<"/api/v1/reference-reads", "get">>;
+type ReferenceReadsPage = Json200<Op<"/api/v2/reference-reads", "get">>;
 
 type ReferenceReadMember = NonNullable<ReferenceReadsPage["items"]>[number];
 
@@ -1874,10 +1874,10 @@ export class DispatchApiClient {
 
   reportOpenedHit(
     searchId: string,
-    input: Body<"/api/v2/search-records/{id}/opened-hits", "post">,
+    input: Body<"/api/internal/search-records/{id}", "patch">,
     bounds: WriteBounds
   ) {
-    return this.post("/api/v2/search-records/{id}/opened-hits", { id: searchId }, input, bounds);
+    return this.patch("/api/internal/search-records/{id}", { id: searchId }, input, bounds);
   }
 
   getGoingCapability() {
@@ -1908,8 +1908,8 @@ export class DispatchApiClient {
     );
   }
 
-  createIssue(input: Body<"/api/v1/issues", "post">, bounds: WriteBounds) {
-    return this.post("/api/v1/issues", {}, input, bounds);
+  createIssue(input: Body<"/api/v2/issues", "post">, bounds: WriteBounds) {
+    return this.post("/api/v2/issues", {}, input, bounds);
   }
 
   getIssue(key: string, query?: Query<"/api/v1/issues/{key}", "get">) {
@@ -1918,7 +1918,7 @@ export class DispatchApiClient {
   }
 
   getIssueMap(key: string) {
-    return this.read("/api/v1/issues/{key}/map", { key });
+    return this.read("/api/internal/issues/{key}/map", { key });
   }
 
   getIssueSummary(key: string) {
@@ -2184,8 +2184,12 @@ export class DispatchApiClient {
     return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.ask, { id }, undefined, press);
   }
 
-  listMyAnswers(page: Query<"/api/v1/me/answers", "get">, signal?: AbortSignal) {
-    return this.read("/api/v1/me/answers", {}, page, { signal });
+  listMyAnswersV2(page: Query<"/api/v2/me/answers", "get">, signal?: AbortSignal) {
+    return this.read("/api/v2/me/answers", {}, page, { signal });
+  }
+
+  listMyThreadsV2(page: Query<"/api/v2/me/threads", "get">, signal?: AbortSignal) {
+    return this.read("/api/v2/me/threads", {}, page, { signal });
   }
 
   listMyAgreements(query: Query<"/api/v1/me/agreements", "get">) {
@@ -2373,7 +2377,7 @@ export class DispatchApiClient {
 
   getAgentStreamHistory(sessionID: string, before: string, signal: AbortSignal) {
     return this.read(
-      "/api/v1/agents/{session_id}/stream/history",
+      "/api/v2/agents/{session_id}/stream/history",
       { session_id: sessionID },
       { before },
       { signal, ...(before === AGENT_STREAM_HISTORY_PROBE && { headers: probesHistory }) }
@@ -2673,7 +2677,7 @@ export class DispatchApiClient {
     const same = sameRead();
     if (!this.#referenceReadsRouteAbsent) {
       try {
-        return await this.read("/api/v1/reference-reads", {}, { read: [...reads] });
+        return await this.read("/api/v2/reference-reads", {}, { read: [...reads] });
       } catch (error) {
         if (!isNotOfferedYet(error)) throw error;
         this.#referenceReadsRouteAbsent = true;

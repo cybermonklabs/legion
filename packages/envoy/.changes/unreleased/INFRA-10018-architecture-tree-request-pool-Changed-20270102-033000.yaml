@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The architecture tree of a project (`GET /projects/{key}/architecture`, in v1 and v2) is read on the server's request pool, where the row policies hold the read while row security is on or a member is limited.
+  An issue keeps the priority that it has from above a parent its reader doesn't see, and the tree names neither that parent nor a source that the reader doesn't see. No answer changes.
+time: 2027-01-02T03:30:00Z
+custom:
+  Issue: INFRA-10018

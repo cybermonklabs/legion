@@ -3,6 +3,7 @@ package core_test
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -369,6 +370,10 @@ func TestCheckSenderLimitRefusesEachSenderMessageInputByItsPath(t *testing.T) {
 				{
 					name: "a negative burst", rate: n(4), burst: n(-1), input: "senderMessageBurst",
 					err: "%[1]ssenderMessageBurst -1 is below 1",
+				},
+				{
+					name: "a burst that the service cannot read", rate: n(4), burst: n(math.MaxInt32 + 1), input: "senderMessageBurst",
+					err: "%[1]ssenderMessageBurst 2147483648 is above 2147483647",
 				},
 				{
 					name: "a burst with no rate", burst: n(8), input: "senderMessageBurst",

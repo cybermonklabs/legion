@@ -417,9 +417,11 @@ func importTaskLaunches(ctx context.Context, tx pgx.Tx, issue, writer string, at
 		}
 		// The signed import can confirm a new exact binding for the plural report
 		// route. Leave the route of an existing binding unchanged on conflict.
+		// An imported launch ran before the import, so it names no time of confirmation and counts
+		// before each confirmed one (branchPullPlaces).
 		written, err := tx.Exec(ctx, `insert into workflow_run_launches
-			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement, retired, durable_reports)
-			values ($1, $2::uuid, $3, $2::uuid::text, 'task', 0, 1, $4, $5::uuid, $6, $7, $8, true)
+			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement, retired, durable_reports, confirmed_at)
+			values ($1, $2::uuid, $3, $2::uuid::text, 'task', 0, 1, $4, $5::uuid, $6, $7, $8, true, null)
 			on conflict (issue_key, run_id, launch) do update set placement = excluded.placement,
 			  agent_key = excluded.agent_key, retired = workflow_run_launches.retired or excluded.retired
 			where workflow_run_launches.session = excluded.session and workflow_run_launches.binding_id = excluded.binding_id

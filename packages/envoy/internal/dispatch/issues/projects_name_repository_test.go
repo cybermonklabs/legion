@@ -22,18 +22,21 @@ func TestProjectsNameRepositoryAnswersForTheProjectsTheViewerSeesAlone(t *testin
 		}
 	}
 	for _, row := range []struct {
-		name string
-		sees []string
-		want bool
+		name            string
+		sees            []string
+		want, byDefault bool
 	}{
-		{"no project", nil, false},
-		{"a project that names another repository", []string{"OTHER"}, false},
-		{"the project whose default repository it is", []string{"OTHER", "VAULT"}, true},
-		{"the project whose issue names it", []string{"DEPOT"}, true},
-		{"every project", []string{"DEPOT", "OTHER", "VAULT"}, true},
+		{"no project", nil, false, false},
+		{"a project that names another repository", []string{"OTHER"}, false, false},
+		{"the project whose default repository it is", []string{"OTHER", "VAULT"}, true, true},
+		{"the project whose issue names it", []string{"DEPOT"}, true, false},
+		{"every project", []string{"DEPOT", "OTHER", "VAULT"}, true, true},
 	} {
 		if named, err := ProjectsNameRepository(t.Context(), database.Pool, row.sees, "acme/widgets"); err != nil || named != row.want {
 			t.Errorf("a viewer of %s: named %t, %v; want %t", row.name, named, err, row.want)
+		}
+		if isDefault, err := ProjectsDefaultToRepository(t.Context(), database.Pool, row.sees, "acme/widgets"); err != nil || isDefault != row.byDefault {
+			t.Errorf("a viewer of %s: a default repository %t, %v; want %t", row.name, isDefault, err, row.byDefault)
 		}
 	}
 	if named, err := ProjectsNameRepository(t.Context(), database.Pool, []string{"DEPOT", "OTHER", "VAULT"}, "acme/none"); err != nil || named {

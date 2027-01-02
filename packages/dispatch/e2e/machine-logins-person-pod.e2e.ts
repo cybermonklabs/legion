@@ -1,7 +1,6 @@
 /** @stack real the machine logins it reads are written into the fake broker and the page is
  *  asserted against what the server relays back */
-import type { FakeLauncherCredential } from "./fake-broker";
-import { setLauncherCredentials } from "./fake-broker-helpers";
+import { type FakeLauncherCredential, setLauncherCredentials } from "./fake-broker-helpers";
 import { expect, type Locator, type Page, test } from "./test";
 import { withAlice } from "./users";
 

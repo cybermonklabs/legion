@@ -2398,6 +2398,42 @@ function legionState(overrides: Record<string, unknown> = {}): LegionState {
   });
 }
 
+function goalRoutes(root: string, markdown: string, blocks: readonly object[]) {
+  return {
+    [`/api/v2/issues/${root}`]: { primary_artifact_id: "spec" },
+    [`/api/v2/issues/${root}/artifacts`]: {
+      items: [
+        {
+          id: "goal-check",
+          slug: "goal-check-md",
+          version: 1,
+          markdown: "## Outcome\n\nRead it.",
+          unsettled: false,
+        },
+      ],
+      total: 1,
+    },
+    "/api/v2/artifacts/spec": {
+      slug: "spec",
+      selected_version: { number: 3 },
+      markdown,
+      blocks,
+    },
+    "/api/v2/artifacts/spec/reviews": {
+      items: [
+        {
+          id: "review",
+          version: 3,
+          state: "approved",
+          kind: "person",
+          actor: { kind: "user", id: "approver" },
+        },
+      ],
+      total: 1,
+    },
+  };
+}
+
 test("read_goal_context returns the three cuts using the root architect's state credential", async () => {
   const root = "LEGION-208";
   const active = claimSession("architect");
@@ -2425,18 +2461,7 @@ test("read_goal_context returns the three cuts using the root architect's state 
     },
   });
   const board = fakeDispatchFetch({
-    routes: {
-      [`/api/v1/issues/${root}`]: { primary_artifact_id: "spec" },
-      "/api/v1/artifacts/spec": { slug: "spec" },
-      "/api/v1/artifacts/spec/reviews": [
-        { version: 3, state: "approved", kind: "person", actor: { kind: "user", id: "approver" } },
-      ],
-      "/api/v1/artifacts/spec/versions/3": { number: 3, markdown, blocks },
-      [`/api/v1/issues/${root}/artifacts/goal-check-md/text`]: {
-        version: 1,
-        markdown: "## Outcome\n\nRead it.",
-      },
-    },
+    routes: goalRoutes(root, markdown, blocks),
   });
   const dispatch = new DispatchClient(
     "http://dispatch.test",
@@ -2713,23 +2738,7 @@ describe("a Legion tool given tellAgent beside the bounded dispatch and daemon r
     const goal = rig(
       claimSession("architect"),
       {
-        routes: {
-          [`/api/v1/issues/${root}`]: { primary_artifact_id: "spec" },
-          "/api/v1/artifacts/spec": { slug: "spec" },
-          "/api/v1/artifacts/spec/reviews": [
-            {
-              version: 3,
-              state: "approved",
-              kind: "person",
-              actor: { kind: "user", id: "approver" },
-            },
-          ],
-          "/api/v1/artifacts/spec/versions/3": { number: 3, markdown, blocks },
-          [`/api/v1/issues/${root}/artifacts/goal-check-md/text`]: {
-            version: 1,
-            markdown: "## Outcome\n\nRead it.",
-          },
-        },
+        routes: goalRoutes(root, markdown, blocks),
       },
       state
     );
@@ -4473,18 +4482,7 @@ test("read_goal_context names the goal view's 502 refusal for the task lines and
     },
   });
   const board = fakeDispatchFetch({
-    routes: {
-      [`/api/v1/issues/${root}`]: { primary_artifact_id: "spec" },
-      "/api/v1/artifacts/spec": { slug: "spec" },
-      "/api/v1/artifacts/spec/reviews": [
-        { version: 3, state: "approved", kind: "person", actor: { kind: "user", id: "approver" } },
-      ],
-      "/api/v1/artifacts/spec/versions/3": { number: 3, markdown, blocks },
-      [`/api/v1/issues/${root}/artifacts/goal-check-md/text`]: {
-        version: 1,
-        markdown: "## Outcome\n\nRead it.",
-      },
-    },
+    routes: goalRoutes(root, markdown, blocks),
   });
   const dispatch = new DispatchClient(
     "http://dispatch.test",
@@ -4564,22 +4562,7 @@ test("read_goal_context gives, for each cause the goal view's 502 names, that ca
     `read the selected goal plan of ${root}: GET /api/v2/issues/${root}/workflow: HTTP 500 Internal Server Error`,
   ];
   const board = fakeDispatchFetch({
-    routes: {
-      [`/api/v1/issues/${root}`]: { primary_artifact_id: "spec" },
-      "/api/v1/artifacts/spec": { slug: "spec" },
-      "/api/v1/artifacts/spec/reviews": [
-        { version: 3, state: "approved", kind: "person", actor: { kind: "user", id: "approver" } },
-      ],
-      "/api/v1/artifacts/spec/versions/3": {
-        number: 3,
-        markdown: "## Summary\n\nRead.",
-        blocks: [],
-      },
-      [`/api/v1/issues/${root}/artifacts/goal-check-md/text`]: {
-        version: 1,
-        markdown: "## Outcome\n\nRead it.",
-      },
-    },
+    routes: goalRoutes(root, "## Summary\n\nRead.", []),
   });
   const dispatch = new DispatchClient(
     "http://dispatch.test",

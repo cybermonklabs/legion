@@ -256,6 +256,24 @@ func BlockFields(prefix string) []AbsentField {
 	}
 }
 
+// CheckFields are the fields of a check at prefix, with the results recorded against it.
+func CheckFields(prefix string) []AbsentField {
+	return []AbsentField{
+		{Pointer: prefix + "/compared_with", Reason: ReasonGitHub},
+		{Pointer: prefix + "/compared_nothing", Reason: ReasonGitHub},
+		{Pointer: prefix + "/pass_stands", Reason: ReasonGitHub},
+		{Pointer: prefix + "/ci", Reason: ReasonGitHub},
+		{Pointer: prefix + "/ci_unread", Reason: ReasonGitHub},
+		{Pointer: prefix + "/results/*/commit_stands", Reason: ReasonGitHub},
+		{Pointer: prefix + "/results/*/currency", Reason: ReasonGitHub},
+		{Pointer: prefix + "/results/*/not_counted", Reason: ReasonResultQualification},
+		{Pointer: prefix + "/version", Reason: ReasonUndatedBlockIndex},
+		{Pointer: prefix + "/sha256", Reason: ReasonUndatedBlockIndex},
+		{Pointer: prefix + "/results/*/check_words_moved", Reason: ReasonUndatedBlockIndex},
+		{Pointer: prefix + "/repo", Reason: ReasonCheckRepository},
+	}
+}
+
 // SessionAnswersFields are the fields of an answer that lists what people wrote to a session.
 func SessionAnswersFields() []AbsentField {
 	return []AbsentField{

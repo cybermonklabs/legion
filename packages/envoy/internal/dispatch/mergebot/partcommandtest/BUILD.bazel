@@ -4,6 +4,9 @@ go_library(
     name = "partcommandtest",
     srcs = ["fixture.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergebot/partcommandtest",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = ["//packages/envoy/testexec"],
 )

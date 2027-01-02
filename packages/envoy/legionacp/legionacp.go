@@ -37,7 +37,8 @@ const (
 	KeySource     = Namespace + "/source"
 	// KeyMessageID holds a UUID in session/prompt and _session/steering of an agent program that a launcher
 	// runs: the ID under which the program saves the message. The program's answer to initialize has true
-	// under it in its _meta when the program reads it.
+	// under it in its _meta when the program reads it. A program that gives a message another messageId
+	// when it sends its saved conversation again has this ID in the _meta of that session/update.
 	KeyMessageID = Namespace + "/messageId"
 	// KeyMessageKey is the dedupe_key of the envelope that brought the message. Envoy's program sends it
 	// beside KeyDeliveryID. In a copy for the holder of a role, Envoy can put another key than the sender's.

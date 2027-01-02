@@ -17,7 +17,7 @@ diff --git a/private/itest.bzl b/private/itest.bzl
          _collect_services(ctx.attr.services),
 +        launcher,
      )
-@@ -443,9 +444,13 @@
+@@ -443,9 +444,15 @@
      runfiles = ctx.runfiles(ctx.files.data + [service_specs_file, env_file])
      runfiles = runfiles.merge_all(_services_runfiles(ctx) + [
          ctx.attr.test.default_runfiles,
@@ -28,11 +28,20 @@ diff --git a/private/itest.bzl b/private/itest.bzl
 +
 +def _service_test_impl(ctx):
 +    fixed_env, runfiles = _service_test_files(ctx, ctx.outputs.executable)
++    if ctx.attr.command_case:
++        fixed_env["SVCINIT_COMMAND_CASE"] = "1"
      return [
          RunEnvironmentInfo(environment = fixed_env, inherited_environment = ctx.attr.env_inherit),
          DefaultInfo(runfiles = runfiles),
      ]
-@@ -508,3 +513,25 @@
+@@ -477,5 +484,5 @@
+ service_test = rule(
+     implementation = _service_test_impl,
+-    attrs = _service_test_attrs,
++    attrs = _service_test_attrs | {"command_case": attr.bool()},
+     test = True,
+     doc = """Brings up a set of services/tasks and runs a test target against them.
+@@ -508,3 +515,25 @@
  )
 -
 +

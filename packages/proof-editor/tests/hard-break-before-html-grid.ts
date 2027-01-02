@@ -36,14 +36,11 @@ type Grid = {
     readonly ending?: number;
     readonly markdown: readonly string[];
     readonly editor?: readonly string[];
-    readonly engineHTML?: GridHTML;
-    readonly editorEngineHTML?: GridHTML;
+    readonly engineHTML?: string | readonly string[];
     readonly asHeld?: true | readonly boolean[];
     readonly fixedPoint?: true;
   }[];
 };
-
-type GridHTML = string | readonly string[];
 
 type GridRow = {
   readonly name: string;
@@ -83,17 +80,9 @@ function rowsForValue(value: Grid["values"][number]): GridRow[] {
     const engine =
       (typeof value.engineHTML === "string" ? value.engineHTML : value.engineHTML?.[index]) ??
       value.html;
-    const editorEngine =
-      (typeof value.editorEngineHTML === "string"
-        ? value.editorEngineHTML
-        : value.editorEngineHTML?.[index]) ?? engine;
     const engineHtml = { ...html, attrs: { ...html.attrs, value: engine } };
-    const editorEngineHtml = { ...html, attrs: { ...html.attrs, value: editorEngine } };
     const read = withValue(ending.read ?? ending.after, engineHtml);
-    const editorRead = withValue(
-      ending.editorRead ?? ending.read ?? ending.after,
-      editorEngineHtml
-    );
+    const editorRead = withValue(ending.editorRead ?? ending.read ?? ending.after, engineHtml);
     const held =
       typeof value.asHeld === "object" ? value.asHeld[index] === true : value.asHeld === true;
     return {
@@ -105,7 +94,7 @@ function rowsForValue(value: Grid["values"][number]): GridRow[] {
       editor: value.editor?.[index] ?? markdown,
       editorRead: withParagraph(container.tree, (content) => [
         ...content,
-        editorEngineHtml,
+        engineHtml,
         ...editorRead,
       ]),
       fixedPoint: value.fixedPoint === true && !held,
