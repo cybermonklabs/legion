@@ -72,7 +72,9 @@ else
 fi
 
 settings=$evidence/settings.yaml
-printf 'admission_cap: 10\nacp_roles: [implementer]\n' >"$settings"
+roles=implementer
+[ "$run" != architect-hangs ] || roles='architect, implementer'
+printf 'admission_cap: 10\nacp_roles: [%s]\n' "$roles" >"$settings"
 if [ "$case" = hung-call ]; then
   printf 'tool_call_limit_seconds: 120\nmodel_call_limit_seconds: 240\nwait_call_limit_seconds: 480\n' >>"$settings"
 fi
@@ -108,4 +110,5 @@ bun "$root/scripts/e2e/agent-system.ts" --binaries "$binaries" --program "$progr
   --model http://127.0.0.1:8790 -- bash -o pipefail -c 'ran "$@"' case "${command[@]}" 2>&1 | tee "$evidence/copy.log" || true
 [ -s "$evidence/answered" ] || fail "the copy did not start: $(grep -v '^$' "$evidence/copy.log" | tail -n 2)"
 judged=$(<"$evidence/answered")
-said=$(sed -n '$p' "$evidence/case.log")
+said=$(awk '/^(ok|FAIL|UNKNOWN|skipped)[ :]/ { said = $0; next } said ~ /^FAIL/ && /^[^{]/ && length(said) < 300 { said = said "; " $0 } END { print said }' "$evidence/case.log")
+[ -n "$said" ] || said=$(sed -n '$p' "$evidence/case.log")
