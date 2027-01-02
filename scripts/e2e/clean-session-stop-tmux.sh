@@ -686,7 +686,7 @@ check_unseen_kill_waits_out_the_horizon() {
     env -i PATH="$PATH" HOME="$work/control-home" TMPDIR="$work/tmp" LEGION_E2E_RUN="$work" \
     PI_CODING_AGENT_DIR="$work/control-agent" \
     ENVOY_URL="http://127.0.0.1:$listener_port" ENVOY_TOKEN_FILE="$work/envoy-token" \
-    ENVOY_NATS_URL="$nats_url" ENVOY_HEARTBEAT_MS="$heartbeat_ms" \
+    ENVOY_NATS_URL="$nats_url" NATS_AUTH=none ENVOY_HEARTBEAT_MS="$heartbeat_ms" \
     ENVOY_MACHINE_ID="clean-session-stop-control-$$" \
     "$omp_bin" --extension "$work/pi-envoy" --mode rpc \
     <"$work/control.in" >"$work/control.out" 2>"$evidence/logs/control.stderr.log" &
