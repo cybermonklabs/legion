@@ -186,6 +186,13 @@ func overwritten(operation huma.Operation) string {
 func (op Operation[I, O]) answers() (AnswerSet, error) {
 	answers := AnswerSet{AnswerForm: op.Answers}
 	output := reflect.TypeFor[O]()
+	if _, either := any(new(O)).(jsonOrEvents); either {
+		if op.Huma.Method != http.MethodGet || cmp.Or(op.Huma.DefaultStatus, http.StatusOK) != http.StatusOK {
+			return answers, fmt.Errorf("its output %s answers JSON or events, which only a GET that answers 200 can", output)
+		}
+		answers.Opaque = cmp.Or(op.Answers.Opaque, "a request accepting text/event-stream gets event:/data: frames and not one JSON body")
+		answers.OpaqueContentTypes = []string{EventStreamType}
+	}
 	typ, err := answerType(output)
 	if err != nil {
 		return answers, err

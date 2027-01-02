@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// complete gives input what Huma does not read: the chain's own, and that a key was given with an
+// complete gives input what Huma does not read: the chain's own, an upload's file, and that a key was given with an
 // empty value. Once Huma has read a body, it gives a key its default where the query said 0 or false, and
 // complete puts that value back. It refuses the body where the body's own check does (JSONBodyValidator), which the
 // server's decoder asks where that reads the request.
@@ -213,8 +213,11 @@ func (shape inputShape) readByHuma(facts OperationFacts) error {
 		return errors.New("it states a request body beside its input's, and Huma checks the input's alone")
 	case facts.Body.Arms != nil:
 		return errors.New("its body is one of several types: give the input's Body one type with a Schema of its own, a oneOf, and an UnmarshalJSON")
-	case facts.Body.Kind == BodyUpload:
-		return errors.New("its body is an upload, which Huma reads from a RawBody huma.MultipartFormFiles[T]: no operation takes that yet, so build it with the first that does")
+	}
+	if facts.Body.Kind == BodyUpload {
+		if err := formFault(facts.Body); err != nil {
+			return err
+		}
 	}
 	for _, parameter := range slices.Concat(shape.path, shape.keys, shape.headers) {
 		typ := parameter.field.Type

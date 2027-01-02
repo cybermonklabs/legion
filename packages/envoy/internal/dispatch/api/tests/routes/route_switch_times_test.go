@@ -78,6 +78,8 @@ func artifactsOfSwitch(t *testing.T, rig *switchRig, removed *sync.Map) {
 
 // A read at a past time chooses its case at that time, whether the query or the token names it. So a
 // document that the look-up finds no more today is found, and one that was not there yet is missing.
+// A time that does not fit is refused in the words of the case's own address, and in the codes of the
+// address called.
 func TestASwitchReadsAtThePastTimeOfTheRequest(t *testing.T) {
 	t.Parallel()
 	rig := newSwitchRig(t)
@@ -111,6 +113,15 @@ func TestASwitchReadsAtThePastTimeOfTheRequest(t *testing.T) {
 	}
 	ending := testserver.PersonalTokenOwnedBy(t, rig.Database, apitest.BrokerTestPerson)
 	apitest.SeedExec(t, rig.Database, "give the token an end", `update agent_tokens set expires_at = now() + interval '1 day' where owner = $1`, apitest.BrokerTestPerson)
+	type refusal struct{ Code, Error, Input string }
+	refusedAlike := func(t *testing.T, what string, theirs, ours *httptest.ResponseRecorder) {
+		t.Helper()
+		want := apitest.DecodeBody[refusal](t, ours)
+		want.Code, want.Input = "INVALID_AS_OF", ""
+		if got := apitest.DecodeBody[refusal](t, theirs); theirs.Code != ours.Code || got != want {
+			t.Errorf("%s: the switch answered %s\nthe address of the case %s\nwant there the same refusal with the code INVALID_AS_OF and no input", what, answerOf(ours), answerOf(theirs))
+		}
+	}
 	undecodable := func(t *testing.T, old, here string) {
 		t.Helper()
 		for _, pair := range []string{"as_of=%zz", "as_of=" + cut.String() + ";x", "as_of=%00", "as_of=%ff"} {
@@ -120,10 +131,8 @@ func TestASwitchReadsAtThePastTimeOfTheRequest(t *testing.T) {
 				}
 				return target + "?" + pair
 			}
-			requireRefused(t, pair+" of a person", read(with(here)), http.StatusBadRequest, "INVALID_AS_OF")
-			if theirs, ours := read(with(old)), read(with(here)); answerOf(ours) != answerOf(theirs) {
-				t.Errorf("%s of a person: the switch answered %s\nthe address of the case %s", pair, answerOf(ours), answerOf(theirs))
-			}
+			requireRefused(t, pair+" of a person", read(with(here)), http.StatusBadRequest, "INVALID_INPUT")
+			refusedAlike(t, pair+" of a person", read(with(old)), read(with(here)))
 			if theirs, ours := byToken(with(old)), byToken(with(here)); theirs.Code != http.StatusOK || answerOf(ours) != answerOf(theirs) {
 				t.Errorf("%s of a token with a cut: the switch answered %s\nthe address of the case %s", pair, answerOf(ours), answerOf(theirs))
 			}
@@ -136,13 +145,15 @@ func TestASwitchReadsAtThePastTimeOfTheRequest(t *testing.T) {
 			requireRefused(t, "the removed document today", read(here(gone)), http.StatusNotFound, "ARTIFACT_NOT_FOUND")
 			same(t, "the removed document at the cut", read(testserver.WithAsOf(t, old+gone, cut)), read(testserver.WithAsOf(t, here(gone), cut)))
 			requireRefused(t, "a document written after the cut", read(testserver.WithAsOf(t, here(later), cut)), http.StatusNotFound, "ARTIFACT_NOT_FOUND")
-			requireRefused(t, "a time that is none", read(testserver.WithAsOfValue(t, here(later), "yesterday")), http.StatusBadRequest, "INVALID_AS_OF")
+			requireRefused(t, "a time that is none", read(testserver.WithAsOfValue(t, here(later), "yesterday")), http.StatusBadRequest, "INVALID_INPUT")
 			yesterday := func(target string) *httptest.ResponseRecorder {
 				t.Helper()
 				return apitest.TokenRequest(t, rig.Handler, http.MethodGet, testserver.WithAsOfValue(t, target, "yesterday"), nil, ending, "")
 			}
-			if theirs, ours := yesterday(old+later), yesterday(here(later)); ours.Code != http.StatusBadRequest || ours.Header().Get(core.TokenExpiresHeaderForTest) == "" || answerOf(ours) != answerOf(theirs) {
+			if theirs, ours := yesterday(old+later), yesterday(here(later)); ours.Code != http.StatusBadRequest || ours.Header().Get(core.TokenExpiresHeaderForTest) != theirs.Header().Get(core.TokenExpiresHeaderForTest) || ours.Header().Get(core.TokenExpiresHeaderForTest) == "" {
 				t.Errorf("a time that is none, by a token that ends: the switch answered %s\nthe address of the case %s", answerOf(ours), answerOf(theirs))
+			} else {
+				refusedAlike(t, "a time that is none, by a token that ends", theirs, ours)
 			}
 			head := httptest.NewRequest(http.MethodHead, here(later), strings.NewReader(`{"dry_run":true}`))
 			if answer := rig.Serve(apitest.WithPerson(head, apitest.BrokerTestPerson)); answer.Code != http.StatusOK {
@@ -160,8 +171,8 @@ func TestASwitchReadsAtThePastTimeOfTheRequest(t *testing.T) {
 		same(t, "the list today", read(list), read(here))
 		undecodable(t, list, here)
 		same(t, "the list at the cut", read(testserver.WithAsOf(t, list, cut)), read(testserver.WithAsOf(t, here, cut)))
-		requireRefused(t, "two issues for the list", read(here+"&issue="+rig.other), http.StatusBadRequest, "INVALID_QUERY", "issue is given 2 times")
-		requireRefused(t, "a past time for the case that has none", read("/api/v2/made-up-artifacts?as_of="+cut.String()), http.StatusBadRequest, "INVALID_QUERY", "as_of is taken with issue, and not with none")
+		requireRefused(t, "two issues for the list", read(here+"&issue="+rig.other), http.StatusBadRequest, "INVALID_INPUT", "issue is given 2 times")
+		requireRefused(t, "a past time for the case that has none", read("/api/v2/made-up-artifacts?as_of="+cut.String()), http.StatusBadRequest, "INVALID_INPUT", "as_of is taken with issue, and not with none")
 	})
 }
 
@@ -208,7 +219,7 @@ func TestALookUpByThePathTellsNothingThatIsHidden(t *testing.T) {
 		t.Helper()
 		return rig.Serve(apitest.WithPerson(httptest.NewRequest(http.MethodGet, address+id, nil), stranger))
 	}
-	requireRefused(t, "a name that holds a zero byte", read("note%00"), http.StatusBadRequest, "NUL_CHARACTER")
+	requireRefused(t, "a name that holds a zero byte", read("note%00"), http.StatusBadRequest, "INVALID_INPUT")
 	if looked.Load() != 0 {
 		t.Errorf("a name that holds a zero byte was looked up")
 	}

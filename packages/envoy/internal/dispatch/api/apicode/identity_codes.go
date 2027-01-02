@@ -67,7 +67,7 @@ var (
 )
 
 var (
-	SessionScope = both("SESSION_SCOPE", http.StatusForbidden, "The request is not acting as the session whose own rows it addresses: for example a credential acts for another session, a read's named session differs from its addressed session, or a person's cookie calls a route that only the session itself reads or writes.")
+	SessionScope = paired(ActorSessionMismatch, "SESSION_SCOPE", http.StatusForbidden, "The request is not acting as the session whose own rows it addresses: for example a credential acts for another session, a read's named session differs from its addressed session, or a person's cookie calls a route that only the session itself reads or writes.")
 )
 
 var (

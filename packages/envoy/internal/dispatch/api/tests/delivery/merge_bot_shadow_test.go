@@ -520,8 +520,15 @@ func TestTheShadowReportRefusesADayThatIsNoDate(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	for _, day := range []string{"2026-12-6", "yesterday", "2026-12-06T00:00:00Z"} {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/shadow?repo="+shadowRepo+"&day="+day, nil, "alice")
-		apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_QUERY")
+		for path, want := range map[string]struct{ Code, Input string }{
+			"/api/v2/merge-bot/shadow":       {Code: "INVALID_QUERY"},
+			"/api/internal/merge-bot/shadow": {"INVALID_INPUT", "day"},
+		} {
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, path+"?repo="+shadowRepo+"&day="+day, nil, "alice")
+			if got := apitest.DecodeBody[struct{ Code, Input string }](t, response); response.Code != http.StatusBadRequest || got != want {
+				t.Errorf("the day %s at %s: answered %d %s, want 400 %+v", day, path, response.Code, response.Body, want)
+			}
+		}
 	}
 }
 

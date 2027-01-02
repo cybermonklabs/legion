@@ -142,35 +142,35 @@ func TestASwitchHandsEachFieldToItsCaseOrRefusesIt(t *testing.T) {
 		{name: "a null that the case takes", target: marks, body: `{"kind":"claim","number":12,"claim":null}`,
 			want: echo{Entry: "POST /api/v2/issues/{key}/made-up-claims/{number}", Number: "12", Body: `{"claim":null}`}},
 		{name: "a null that only another case takes", target: marks, body: `{"kind":"name","number":12,"name":"A","claim":null}`,
-			code: "INVALID_BODY", words: []string{"claim is taken with kind claim, and not with kind name"}},
+			code: "INVALID_INPUT", words: []string{"claim is taken with kind claim, and not with kind name"}},
 		{name: "such a null in another spelling", target: marks, body: `{"kind":"name","number":12,"name":"A","Claim":null}`,
-			code: "INVALID_BODY", words: []string{"Claim is taken with kind claim, and not with kind name"}},
-		{name: "a fraction as number", target: marks, body: `{"kind":"name","number":1.0,"name":"A"}`, code: "INVALID_BODY", words: []string{"number must be a whole number"}},
-		{name: "a power as number", target: marks, body: `{"kind":"name","number":1e0,"name":"A"}`, code: "INVALID_BODY", words: []string{"number must be a whole number"}},
-		{name: "a text as number", target: marks, body: `{"kind":"name","number":"12","name":"A"}`, code: "INVALID_BODY", words: []string{"number must be a whole number"}},
-		{name: "a truth as number", target: marks, body: `{"kind":"name","number":true,"name":"A"}`, code: "INVALID_BODY", words: []string{"number must be a whole number"}},
+			code: "INVALID_INPUT", words: []string{"Claim is taken with kind claim, and not with kind name"}},
+		{name: "a fraction as number", target: marks, body: `{"kind":"name","number":1.0,"name":"A"}`, code: "INVALID_INPUT", words: []string{"number must be a whole number"}},
+		{name: "a power as number", target: marks, body: `{"kind":"name","number":1e0,"name":"A"}`, code: "INVALID_INPUT", words: []string{"number must be a whole number"}},
+		{name: "a text as number", target: marks, body: `{"kind":"name","number":"12","name":"A"}`, code: "INVALID_INPUT", words: []string{"number must be a whole number"}},
+		{name: "a truth as number", target: marks, body: `{"kind":"name","number":true,"name":"A"}`, code: "INVALID_INPUT", words: []string{"number must be a whole number"}},
 		{name: "the value of the path in the body too", target: marks, body: `{"kind":"name","number":12,"name":"A","node":"` + rig.issue + `"}`,
-			code: "INVALID_BODY", words: []string{"node stands in the body"}},
+			code: "INVALID_INPUT", words: []string{"node stands in the body"}},
 		{name: "the value of the path in the query too", target: marks + "?node=" + rig.issue, body: `{"kind":"name","number":12,"name":"A"}`, code: "QUERY_KEY_UNKNOWN", words: []string{"node"}},
 		{name: "a member in the query", target: marks + "?number=12", body: `{"kind":"name","number":12,"name":"A"}`, code: "QUERY_KEY_UNKNOWN", words: []string{"number"}},
 
-		{name: "a try in the body of a route without one", target: marks, body: `{"kind":"name","number":12,"name":"A","dry_run":true}`, code: "INVALID_BODY", words: []string{"dry_run is a parameter of the query"}},
-		{name: "such a try in another spelling", target: marks, body: `{"kind":"name","number":12,"name":"A","Dry_Run":true}`, code: "INVALID_BODY", words: []string{"dry_run is a parameter of the query"}},
-		{name: "such a try beside a choice by fields", target: holders, body: `{"claim":"me","dry_run":true}`, code: "INVALID_BODY", words: []string{"dry_run is a parameter of the query"}},
+		{name: "a try in the body of a route without one", target: marks, body: `{"kind":"name","number":12,"name":"A","dry_run":true}`, code: "INVALID_INPUT", words: []string{"dry_run is a parameter of the query"}},
+		{name: "such a try in another spelling", target: marks, body: `{"kind":"name","number":12,"name":"A","Dry_Run":true}`, code: "INVALID_INPUT", words: []string{"dry_run is a parameter of the query"}},
+		{name: "such a try beside a choice by fields", target: holders, body: `{"claim":"me","dry_run":true}`, code: "INVALID_INPUT", words: []string{"dry_run is a parameter of the query"}},
 
 		{name: "a target in the query", target: notices, body: `{"text":"Hello."}`, want: echo{Entry: "POST /api/v2/issues/{key}/made-up-notices", Body: `{"text":"Hello."}`}},
-		{name: "two targets in the query", target: notices + "&issue=" + rig.other, body: `{"text":"Hello."}`, code: "INVALID_QUERY", words: []string{"issue is given 2 times"}},
-		{name: "a second target in the body", target: notices, body: `{"text":"Hello.","issue":"` + rig.other + `"}`, code: "INVALID_BODY", words: []string{"issue stands in the body"}},
-		{name: "such a target in another spelling", target: notices, body: `{"text":"Hello.","ISSUE":"` + rig.other + `"}`, code: "INVALID_BODY", words: []string{"issue stands in the body"}},
+		{name: "two targets in the query", target: notices + "&issue=" + rig.other, body: `{"text":"Hello."}`, code: "INVALID_INPUT", words: []string{"issue is given 2 times"}},
+		{name: "a second target in the body", target: notices, body: `{"text":"Hello.","issue":"` + rig.other + `"}`, code: "INVALID_INPUT", words: []string{"issue stands in the body"}},
+		{name: "such a target in another spelling", target: notices, body: `{"text":"Hello.","ISSUE":"` + rig.other + `"}`, code: "INVALID_INPUT", words: []string{"issue stands in the body"}},
 
 		{name: "a choice that a null makes", target: holders, body: `{"claim":null}`,
 			want: echo{Entry: "POST /api/v2/issues/{key}/made-up-releases", Body: `{}`}},
 		{name: "two fields of the choice that the entry reads", target: holders, body: `{"claim":"me","colour":"red"}`,
 			want: echo{Entry: "POST /api/v2/issues/{key}/made-up-holders", Body: `{"claim":"me","colour":"red"}`}},
 		{name: "a field of the choice that its case does not take", target: holders, body: `{"claim":null,"colour":"red"}`,
-			code: "INVALID_BODY", words: []string{"colour is taken with held, and not with freed"}},
-		{name: "no field of the choice", target: holders, body: `{}`, code: "INVALID_BODY", words: []string{"claim is required"}},
-		{name: "a zero byte in a field of the choice", target: holders, body: `{"claim":"me\u0000"}`, code: "NUL_CHARACTER", words: []string{"claim"}},
+			code: "INVALID_INPUT", words: []string{"colour is taken with held, and not with freed"}},
+		{name: "no field of the choice", target: holders, body: `{}`, code: "INVALID_INPUT", words: []string{"claim is required"}},
+		{name: "a zero byte in a field of the choice", target: holders, body: `{"claim":"me\u0000"}`, code: "INVALID_INPUT", words: []string{"claim"}},
 	} {
 		answer := rig.post(t, sent.target, sent.body, "")
 		if sent.code != "" {
@@ -228,14 +228,14 @@ func TestATryInAWordThatNothingReadsWritesNothing(t *testing.T) {
 	before, here, there := files(), "/api/v2/made-up-files?issue="+rig.issue, "/api/v2/issues/"+rig.issue+"/artifacts"
 	for _, word := range []string{"dry_run", "Dry_Run", "DRY_RUN", "dryRun", "dryrun", "dry-run"} {
 		requireRefused(t, "a note with "+word, rig.post(t, "/api/v2/made-up-posts", `{"kind":"note","issue":"`+rig.issue+`","text":"Hello.","`+word+`":true}`, ""),
-			http.StatusBadRequest, "INVALID_BODY", said)
+			http.StatusBadRequest, "INVALID_INPUT", said)
 		for _, form := range []bool{false, true} {
-			requireRefused(t, "an upload with "+word, send(here, word, form), http.StatusBadRequest, "INVALID_BODY", said)
+			requireRefused(t, "an upload with "+word, send(here, word, form), http.StatusBadRequest, "INVALID_INPUT", said)
 		}
 	}
 	for _, word := range []string{"issue", "ISSUE"} {
 		for _, form := range []bool{false, true} {
-			requireRefused(t, "an upload with a second target in "+word, send(here, word, form), http.StatusBadRequest, "INVALID_BODY", "issue stands in the body; send it in the query alone")
+			requireRefused(t, "an upload with a second target in "+word, send(here, word, form), http.StatusBadRequest, "INVALID_INPUT", "issue stands in the body; send it in the query alone")
 		}
 	}
 	if after := files(); writes.Load() != 0 || after != before {
@@ -283,7 +283,7 @@ func TestASwitchLooksAtTheBodyOfARemoval(t *testing.T) {
 		},
 	} {
 		for body, words := range refused {
-			requireRefused(t, address+" with "+body, remove(address, body), http.StatusBadRequest, "INVALID_BODY", words)
+			requireRefused(t, address+" with "+body, remove(address, body), http.StatusBadRequest, "INVALID_INPUT", words)
 		}
 		requireRefused(t, address+" with a body that is too long", remove(address, `{"reason":"`+strings.Repeat("a", int(core.MaxJSONRequestBytesForTest))+`"}`),
 			http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE")
@@ -325,7 +325,7 @@ func TestASwitchTellsTheCasesApartForAKeyAndForATry(t *testing.T) {
 		t.Fatalf("a note: answered %d %s after %d writes", first.Code, first.Body.String(), writes.Load())
 	}
 	requireRefused(t, "a paint of the same words under the key of the note", post("paint", "", key), http.StatusUnprocessableEntity, contracts.IdempotencyKeyReused)
-	requireRefused(t, "a note with a member that only a try takes", post("note", `,"colour":"red"`, ""), http.StatusBadRequest, "INVALID_BODY",
+	requireRefused(t, "a note with a member that only a try takes", post("note", `,"colour":"red"`, ""), http.StatusBadRequest, "INVALID_INPUT",
 		"colour is taken with a dry run of kind count, and not with kind note")
 	if writes.Load() != 1 {
 		t.Errorf("%d writes, want the one of the note", writes.Load())

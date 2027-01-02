@@ -22,7 +22,7 @@ type mergeWindowLabelWriteV2 struct {
 }
 
 func (s *Server) getMergeWindowLabels(w http.ResponseWriter, r *http.Request) {
-	repo, day, ok := parseMergeBotDay(w, r)
+	repo, day, ok := s.parseMergeBotDay(w, r)
 	if !ok {
 		return
 	}

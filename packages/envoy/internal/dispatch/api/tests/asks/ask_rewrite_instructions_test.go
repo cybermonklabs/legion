@@ -158,16 +158,20 @@ func TestAnInstructedRewriteBodyItCannotReadIsRefused(t *testing.T) {
 		name  string
 		body  any
 		names string
+		input string
 	}{
-		{"a misspelled member", map[string]any{"instruction": "Make it shorter."}, `PUT /asks/{id}/rewrite takes instructions alone, and this body also holds "instruction"`},
-		{"a member beside the instructions", map[string]any{"instructions": "Make it shorter.", "tone": "warm"}, `"tone"`},
-		{"instructions of null", map[string]any{"instructions": nil}, "instructions are null"},
-		{"a body of null", json.RawMessage("null"), "the body is JSON null"},
+		{"a misspelled member", map[string]any{"instruction": "Make it shorter."}, `PUT /asks/{id}/rewrite takes instructions alone, and this body also holds "instruction"`, "instruction"},
+		{"a member beside the instructions", map[string]any{"instructions": "Make it shorter.", "tone": "warm"}, `"tone"`, "tone"},
+		{"instructions of null", map[string]any{"instructions": nil}, "instructions are null", "instructions"},
+		{"a body of null", json.RawMessage("null"), "the body is JSON null", ""},
 	} {
 		id := rig.Ask(apitest.RewriteQuestion)
 		refused := rig.RewriteWith(id, row.body)
 		if code, text := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INVALID_INPUT" || !strings.Contains(text, row.names) {
 			t.Errorf("%s: answered %d %s %q, want 400 INVALID_INPUT naming %s", row.name, refused.Code, code, text, row.names)
+		}
+		if input := apitest.DecodeBody[struct{ Input string }](t, refused).Input; input != row.input {
+			t.Errorf("%s: the refusal has the input %q, want %q", row.name, input, row.input)
 		}
 		if runs := apitest.CountRows(t, rig.Database, `select count(*) from ask_rewrites where ask_id = $1::uuid`, id); runs != 0 {
 			t.Errorf("%s: %d runs after the refused Rewrite, want none", row.name, runs)

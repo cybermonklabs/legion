@@ -189,9 +189,9 @@ func TestMergeBotFirstReadinessPreservesTheFirstRankAndExpiredHistory(t *testing
 	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, statePath+expiredStart, nil, "alice"),
 		http.StatusGone, "MERGE_BOT_DAY_NOT_KEPT")
 	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/internal/merge-bot/state?repo=acme/widgets", nil, "alice"),
-		http.StatusBadRequest, "INVALID_QUERY")
+		http.StatusBadRequest, "INVALID_INPUT")
 	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/internal/merge-bot/first-readiness?repo=acme/widgets", nil, "alice"),
-		http.StatusBadRequest, "INVALID_QUERY")
+		http.StatusBadRequest, "INVALID_INPUT")
 	if old := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/internal/merges?kind=first_readiness&repo=acme/widgets&numbers=7", nil, "alice"); old.Code != http.StatusNotFound {
 		t.Errorf("the old address /api/internal/merges = %d %s, want 404", old.Code, old.Body.String())
 	}
