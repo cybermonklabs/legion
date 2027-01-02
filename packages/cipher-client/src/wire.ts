@@ -29,6 +29,8 @@ export const FORM_MEMBER = "envoy_member";
 export const FORM_REPLACES = "envoy_replaces";
 
 export const ANSWER_PROJECTS_REQUIRED = "projects_required";
+export const ANSWER_ISSUED_PROJECTS = "issued_projects";
+export const ANSWER_PROJECTS = "projects";
 
 export const PATH_TRY_AGAIN = "try_again";
 

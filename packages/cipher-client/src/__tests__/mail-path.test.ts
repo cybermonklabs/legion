@@ -130,6 +130,34 @@ test("a trade without the path options sends the body and the client headers of 
   ]);
 });
 
+test("a project that a token leaves out is said once until the list changes", async () => {
+  const lists = (...projects: string[]) => ({ issued_projects: ["PRIV", "PUB"], projects });
+  const answers: readonly [Record<string, unknown>, string | null][] = [
+    [{}, null],
+    [lists("PRIV", "PUB"), null],
+    [lists("PUB"), "PRIV"],
+    [lists("PUB"), null],
+    [lists(), "PRIV, PUB"],
+    [lists("PRIV", "PUB"), null],
+    [lists(), "PRIV, PUB"],
+    [{ issued_projects: ["PRIV", "PUB"], projects: "PUB" }, null],
+  ];
+  const lines: string[] = [];
+  const { client, clock } = await rig((count) => granted(count, answers[count - 1]?.[0]), {
+    projects: ["PRIV", "PUB"],
+    log: (line) => lines.push(line),
+  });
+  const said: (string | null)[] = [];
+  for (const _ of answers) {
+    await client.token();
+    clock.now += 600_000;
+    const told = lines.splice(0);
+    expect(told.every((line) => line.includes("`agent-secrets login`"))).toBe(true);
+    said.push(told.map((line) => / does not name ([A-Z, ]+): /.exec(line)?.[1]).join("|") || null);
+  }
+  expect(said).toEqual(answers.map(([, left]) => left));
+});
+
 test("replaced sessions go with each trade until an admission", async () => {
   const { client, clock, trades } = await rig(granted, {
     paths: ["legacy", "native"],
