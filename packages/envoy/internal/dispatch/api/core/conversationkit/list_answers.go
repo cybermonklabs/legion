@@ -20,8 +20,7 @@ func (s *Server) AnswerCommentListV2(w http.ResponseWriter, r *http.Request, rou
 	if core.AnswerNotModified(w, r, etag) {
 		return
 	}
-	kept := core.ListAnswerKeyFor(r, route, owner, etag)
-	kept.Begun = basis.Begun
+	kept := core.ListAnswerKeyFor(r, route, owner, etag, basis.Begun)
 	if s.ListAnswers.Answer(w, kept) {
 		return
 	}

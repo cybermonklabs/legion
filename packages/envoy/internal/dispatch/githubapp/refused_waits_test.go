@@ -1,0 +1,183 @@
+package githubapp
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
+	"github.com/sjawhar/envoy/internal/githubtest"
+)
+
+var poolBounds = connwait.Bounds{First: time.Second, Later: time.Second}
+
+type fullPoolLimits struct {
+	stalledLimits
+	from  int32
+	reads atomic.Int32
+	free  chan struct{}
+}
+
+func (l *fullPoolLimits) Wait(ctx context.Context, _ string) (time.Duration, time.Time, error) {
+	if l.reads.Add(1) < l.from {
+		return 0, time.Time{}, nil
+	}
+	if shared := connwait.SharedOf(ctx); shared != nil {
+		shared.Begin(poolBounds)
+		select {
+		case <-ctx.Done():
+			shared.End(false)
+			return 0, time.Time{}, ctx.Err()
+		case <-l.free:
+			shared.End(true)
+			return 0, time.Time{}, nil
+		}
+	}
+	wait := connwait.Begin(ctx, accesslog.TimingOf(ctx), poolBounds)
+	select {
+	case <-wait.Done():
+		err := wait.Err()
+		wait.End(false)
+		return 0, time.Time{}, err
+	case <-l.free:
+		wait.End(true)
+		return 0, time.Time{}, nil
+	}
+}
+
+func (l *fullPoolLimits) SharedWait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+	return l.Wait(ctx, scope)
+}
+
+func fullPoolClient(t *testing.T, pemText string, from int) (*Client, *limitGitHub, *fullPoolLimits) {
+	t.Helper()
+	fake := &limitGitHub{installationID: 7}
+	limits := &fullPoolLimits{from: int32(from), free: make(chan struct{})}
+	client, err := New(&auth.AppConfig{ClientID: "Iv1.fullpool", PEM: pemText}, "https://github.test",
+		WithHTTPClient(&http.Client{Transport: memoryGitHub{fake: fake}}), WithLimits(limits))
+	if err != nil || client == nil {
+		t.Fatalf("new client: %v", err)
+	}
+	return client, fake, limits
+}
+
+type callEnd struct {
+	err  error
+	took time.Duration
+}
+
+func callOfARequest(t *testing.T, call func(context.Context) error) <-chan callEnd {
+	t.Helper()
+	ended := make(chan callEnd, 1)
+	go func() {
+		began := time.Now()
+		accesslog.HandlerFunc("/github", func(_ http.ResponseWriter, r *http.Request) {
+			err := call(r.Context())
+			ended <- callEnd{err, time.Since(began)}
+		}, nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/github", nil))
+	}()
+	synctest.Wait()
+	return ended
+}
+
+func TestARequestRefusedTheConnectionOfALimitSendsGitHubNothingMore(t *testing.T) {
+	t.Parallel()
+	_, pemText := githubtest.Key(t)
+	for _, row := range []struct {
+		name       string
+		call       func(context.Context, *Client) error
+		sentBefore func(read int) int
+		sent       int
+	}{
+		{name: "an installation's token", sent: 2, sentBefore: func(read int) int { return read - 1 },
+			call: func(ctx context.Context, c *Client) error {
+				_, err := c.RepositoryToken(ctx, "acme", "web")
+				return err
+			}},
+		{name: "a read on the request's own line", sent: 1, sentBefore: func(int) int { return 0 },
+			call: func(ctx context.Context, c *Client) error {
+				_, _, _, err := c.readREST(ctx, http.MethodGet, c.base+"/app", "a-jwt", restOptions{scope: c.appScope})
+				return err
+			}},
+		{name: "a GraphQL query", sent: 1, sentBefore: func(int) int { return 0 },
+			call: func(ctx context.Context, c *Client) error {
+				_, _, _, err := c.GraphQL(ctx, "ghs_not_minted_here", "query { viewer { login } }", nil)
+				return err
+			}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			for read, done := 1, false; !done; read++ {
+				synctest.Test(t, func(t *testing.T) {
+					client, fake, limits := fullPoolClient(t, pemText, read)
+					end := <-callOfARequest(t, func(ctx context.Context) error { return row.call(ctx, client) })
+					time.Sleep(2 * LimitRecordTimeout)
+					synctest.Wait()
+					sent := fake.count("")
+					if done = int(limits.reads.Load()) < read; done {
+						if end.err != nil || sent != row.sent || read == 1 {
+							t.Errorf("with %d free connections: %v after %d calls of GitHub, want %d and no error", read-1, end.err, sent, row.sent)
+						}
+						return
+					}
+					if _, refused := connwait.Refused(end.err); !refused || end.took != poolBounds.First {
+						t.Errorf("read %d of the limit got no connection: %v after %s, want a refused wait after %s", read, end.err, end.took, poolBounds.First)
+					}
+					if want := row.sentBefore(read); sent != want {
+						t.Errorf("read %d of the limit got no connection: GitHub was sent %d calls, want %d", read, sent, want)
+					}
+					close(limits.free)
+					end = <-callOfARequest(t, func(ctx context.Context) error { return row.call(ctx, client) })
+					if sent := fake.count(""); end.err != nil || sent != row.sent {
+						t.Errorf("sent again after read %d of the limit got no connection: %v after %d calls of GitHub in all, want %d and no error", read, end.err, sent, row.sent)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestEachRequestThatWaitsForOneMintHasItsOwnBound(t *testing.T) {
+	t.Parallel()
+	_, pemText := githubtest.Key(t)
+	for name, freed := range map[string]bool{"a connection is free in time": true, "no connection is free": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				const mintRead = 2
+				client, fake, limits := fullPoolClient(t, pemText, mintRead)
+				token := func(ctx context.Context) error {
+					_, err := client.Token(ctx, 7)
+					return err
+				}
+				first := callOfARequest(t, token)
+				time.Sleep(poolBounds.First / 2)
+				second := callOfARequest(t, token)
+				end := <-first
+				if _, refused := connwait.Refused(end.err); !refused {
+					t.Errorf("the request that began the mint ended with %v, want a refused wait", end.err)
+				}
+				synctest.Wait()
+				if freed {
+					close(limits.free)
+				}
+				end = <-second
+				if _, refused := connwait.Refused(end.err); refused == freed || freed && end.err != nil {
+					t.Errorf("the request that joined the mint ended with %v, want it refused: %t", end.err, !freed)
+				}
+				if !freed && end.took != poolBounds.First {
+					t.Errorf("the request that joined the mint was refused after %s, want %s", end.took, poolBounds.First)
+				}
+				if minted := fake.count("POST /app/installations/7/access_tokens"); freed && minted != 1 || !freed && minted != 0 {
+					t.Errorf("GitHub minted %d tokens, with a connection free in time: %t", minted, freed)
+				}
+			})
+		})
+	}
+}

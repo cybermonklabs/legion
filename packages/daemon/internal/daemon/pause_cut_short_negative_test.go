@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -239,6 +240,10 @@ func TestATaskWorkerWhoseCutShortStartWasStoppedBeforeTheResumeIsStartedByNoRost
 	}
 }
 
+type cutShortTmuxRuntime struct{ *fake.Runtime }
+
+func (cutShortTmuxRuntime) TaskProcessMissProvesAbsence() bool { return true }
+
 func rosterPassAfterAStopBeforeTheResume(t *testing.T, by supervise.Asker, stop, lift bool) {
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
@@ -249,6 +254,7 @@ func rosterPassAfterAStopBeforeTheResume(t *testing.T, by supervise.Asker, stop,
 	}
 	clock := &heldClock{}
 	r.rt.Now = clock.Now
+	r.sup.deps.Runtime = cutShortTmuxRuntime{r.rt}
 	r.sup.store, r.sup.deps.Store = st, st
 	r.sup.deps.Clock, r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = clock, st.HasTaskClaim, st.TaskProcessHeld
 	r.sup.deps.StopRow, r.sup.deps.LiftStop = outboxStopRow(st), st.LiftClaimStop

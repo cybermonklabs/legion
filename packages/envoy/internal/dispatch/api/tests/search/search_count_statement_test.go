@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func presentPageStatement(parameters searchkit.SearchParametersForTest, meaning bool) string {
+func presentPageStatement(parameters searchkit.SearchParameters, meaning bool) string {
 	statements := searchkit.SearchParametersStatementsForTest(parameters)
 	several, until := searchkit.SearchParametersProjectScopeForTest(parameters) == searchkit.SearchSeveralProjectsForTest, (*searchkit.SearchParametersUntilForTest(&parameters)) != nil
 	if !meaning {
@@ -53,7 +53,7 @@ func presentPageStatement(parameters searchkit.SearchParametersForTest, meaning 
 	return statement
 }
 
-func presentPageArguments(ctx context.Context, parameters searchkit.SearchParametersForTest, meaning bool) []any {
+func presentPageArguments(ctx context.Context, parameters searchkit.SearchParameters, meaning bool) []any {
 	if meaning {
 		return searchkit.SearchMeaningQueryArgumentsForTest(ctx, parameters, apitest.QueryVector(), "count-statement-test")
 	}
@@ -131,12 +131,12 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 	ctx := context.Background()
 	apitest.DrainSearchItems(t, ctx, database)
 	runner := testserver.DirectServer(deps)
-	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Project: "SCOPE", Limit: searchkit.SearchDefaultLimitForTest,
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Project: "SCOPE", Limit: searchkit.SearchDefaultLimit,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 	page := searchkit.SearchStatementsKeywordForTest(searchkit.SearchParametersStatementsForTest(parameters))
 	search := func(t *testing.T) displaymodel.SearchResponse {
 		t.Helper()
-		response, err := api.ServerRunKeywordSearchForTest(runner, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), parameters, searchkit.SearchStatementBoundForTest)
+		response, err := api.ServerRunKeywordSearchForTest(runner, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), parameters, searchkit.SearchStatementBoundForAPI)
 		if err != nil {
 			t.Fatalf("run the search: %v", err)
 		}
@@ -150,10 +150,10 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 				t.Fatalf("begin the transaction: %v", err)
 			}
 			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-			if _, err := tx.Exec(ctx, strings.Join(searchkit.SearchScanSettingsForTest(searchkit.SearchParametersReadScanForTest(parameters, (*searchkit.SearchKeywordScanForTest)), searchkit.SearchStatementBoundForTest), "; ")); err != nil {
+			if _, err := tx.Exec(ctx, strings.Join(searchkit.SearchScanSettingsForTest(searchkit.SearchParametersReadScanForTest(parameters, (*searchkit.SearchKeywordScanForTest)), searchkit.SearchStatementBoundForAPI), "; ")); err != nil {
 				t.Fatalf("set the search's settings: %v", err)
 			}
-			read, err := searchkit.ReadBM25ForTest(ctx, tx, parameters, searchkit.SearchStatementBoundForTest)
+			read, err := searchkit.ReadBM25ForTest(ctx, tx, parameters, searchkit.SearchStatementBoundForAPI)
 			if err != nil {
 				t.Fatalf("run the bm25 read: %v", err)
 			}
@@ -229,7 +229,7 @@ func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
 	_, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	ctx := context.Background()
 	served := testserver.DirectServer(deps)
-	oneProject := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Project: "ORRERY", Limit: searchkit.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
+	oneProject := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Project: "ORRERY", Limit: searchkit.SearchDefaultLimit, Viewer: apitest.EveryProjectViewer})
 	cut := apitest.DatabaseCut(t, database)
 	atCut := oneProject
 	(*searchkit.SearchParametersVersionsForTest(&atCut)) = &store.TextVersions{Cut: cut.Time()}
@@ -240,17 +240,17 @@ func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
 		readOnly  string
 	}{
 		{"keyword search of the present", func() (pgx.Tx, error) {
-			return api.ServerBeginKeywordReadForTest(served, ctx, oneProject, searchkit.SearchStatementBoundForTest)
+			return api.ServerBeginKeywordReadForTest(served, ctx, oneProject, searchkit.SearchStatementBoundForAPI)
 		}, "repeatable read", "on"},
 		{"meaning search of the present", func() (pgx.Tx, error) {
-			return api.ServerBeginMeaningReadForTest(served, ctx, oneProject, searchkit.SearchStatementBoundForTest)
+			return api.ServerBeginMeaningReadForTest(served, ctx, oneProject, searchkit.SearchStatementBoundForAPI)
 		}, "repeatable read", "on"},
 		{"related-item check", func() (pgx.Tx, error) { return api.ServerBeginMeaningScanForTest(served, ctx) }, "repeatable read", "on"},
 		{"keyword search at a cut", func() (pgx.Tx, error) {
-			return api.ServerBeginKeywordReadForTest(served, asof.WithCut(ctx, cut), atCut, searchkit.SearchStatementBoundForTest)
+			return api.ServerBeginKeywordReadForTest(served, asof.WithCut(ctx, cut), atCut, searchkit.SearchStatementBoundForAPI)
 		}, "repeatable read", "on"},
 		{"meaning search at a cut", func() (pgx.Tx, error) {
-			return api.ServerBeginMeaningReadForTest(served, asof.WithCut(ctx, cut), atCut, searchkit.SearchStatementBoundForTest)
+			return api.ServerBeginMeaningReadForTest(served, asof.WithCut(ctx, cut), atCut, searchkit.SearchStatementBoundForAPI)
 		}, "repeatable read", "on"},
 		{"control: a transaction with no options", func() (pgx.Tx, error) { return database.Pool.Begin(ctx) }, "read committed", "off"},
 	} {
@@ -288,7 +288,7 @@ func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
 	}
 }
 
-func presentCountedRead(t testing.TB, ctx context.Context, database *store.Store, parameters searchkit.SearchParametersForTest) searchkit.SearchBM25ReadForTest {
+func presentCountedRead(t testing.TB, ctx context.Context, database *store.Store, parameters searchkit.SearchParameters) searchkit.SearchBM25ReadForTest {
 	t.Helper()
 	apitest.DrainSearchItems(t, ctx, database)
 	tx, err := database.Pool.Begin(ctx)

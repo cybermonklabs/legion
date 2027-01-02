@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The merge bot groups and shadow routes return HTTP 410 with MERGE_BOT_DAY_NOT_KEPT for days
+  outside the retention window. Two calls for merge-bot-check alone supply the evidence that the
+  retention would otherwise remove: GET /api/internal/merge-bot/first-readiness gives retained
+  readiness for up to 100 pull requests, and GET /api/internal/merge-bot/state gives the first
+  group time, the group and the stagings at the start of a report window.
+time: 2026-12-28T03:44:37Z
+custom:
+  Issue: INFRA-7964

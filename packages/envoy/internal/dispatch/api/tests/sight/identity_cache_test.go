@@ -541,11 +541,15 @@ const revokedPerson = "a.person@example.com"
 
 func newRevocationProcess(t *testing.T, raw *store.Store) *revocationProcess {
 	t.Helper()
+	return newRevocationProcessUnder(t, raw, identity.DomainRule{Domain: "example.com"})
+}
+
+func newRevocationProcessUnder(t *testing.T, raw *store.Store, rule identity.SignInRule) *revocationProcess {
+	t.Helper()
 	process, recorded := newCacheStores(t, false, raw)
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), "dispatch-client", "client-secret", "http://dispatch.test/auth/callback")
 	flow := oidc.NewCodeFlow(issuer.URL(), "dispatch-client", "client-secret", "example.com", oidc.WithWaitArm(testwait.BoundArm(t)))
-	rule := identity.DomainRule{Domain: "example.com"}
 	membership := &identity.Membership{
 		People: process.people, SignIn: flow, Rule: rule, Cache: process.cache,
 		Clock: clocktest.TimeoutsAtGiveUp(t, clock.Real()),
@@ -568,6 +572,18 @@ func newRevocationProcess(t *testing.T, raw *store.Store) *revocationProcess {
 
 func (p *revocationProcess) signIn(t *testing.T, subject string) *http.Cookie {
 	t.Helper()
+	signedIn := p.serve(p.callback(t, subject))
+	for _, cookie := range signedIn.Result().Cookies() {
+		if cookie.Name == "dsession" && cookie.Value != "" {
+			return cookie
+		}
+	}
+	t.Fatalf("the sign-in callback set no session cookie: status=%d body=%s", signedIn.Code, signedIn.Body.String())
+	return nil
+}
+
+func (p *revocationProcess) callback(t *testing.T, subject string) *http.Request {
+	t.Helper()
 	p.issuer.SignInAs(map[string]any{"sub": subject, "email": revokedPerson, "email_verified": true, "hd": "example.com"})
 	started := p.serve(httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/start", nil))
 	if started.Code != http.StatusFound {
@@ -578,14 +594,7 @@ func (p *revocationProcess) signIn(t *testing.T, subject string) *http.Cookie {
 	for _, cookie := range started.Result().Cookies() {
 		callback.AddCookie(cookie)
 	}
-	signedIn := p.serve(callback)
-	for _, cookie := range signedIn.Result().Cookies() {
-		if cookie.Name == "dsession" && cookie.Value != "" {
-			return cookie
-		}
-	}
-	t.Fatalf("the sign-in callback set no session cookie: status=%d body=%s", signedIn.Code, signedIn.Body.String())
-	return nil
+	return callback
 }
 
 func write(cookie *http.Cookie, method, target string, body any) *http.Request {

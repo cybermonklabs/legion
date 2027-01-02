@@ -20,7 +20,7 @@ import {
 import { liveSocketFor } from "./live-socket";
 import { inboxKey } from "./queries";
 import { countHeldRefreshes, TEST_HOOKS } from "./query-activity";
-import { DispatchQueryClient, hearLiveEvent } from "./query-client";
+import { DispatchQueryClient, hearLiveEvent, signedInLogin } from "./query-client";
 import {
   type RefreshTarget,
   refreshOnFocus,
@@ -239,7 +239,7 @@ export function useEventFeed({
         if (event.type === "project.access_changed" || event.type === "access_group.changed") {
           accessChanged = true;
         }
-        const viewer = queryClient.getQueryData<AuthenticatedUser>(["whoami"])?.login;
+        const viewer = signedInLogin(queryClient);
         let targets: RefreshTarget[];
         try {
           targets = eventRefreshTargets(event, viewer);

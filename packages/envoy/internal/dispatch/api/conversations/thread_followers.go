@@ -25,6 +25,13 @@ func ThreadRootless(commentID string) error {
 		"comment %s's thread has no root comment within %d replies above it", commentID, recipients.MaxDepth)
 }
 
+// SetThreadFollow stores that a session follows a thread, or left it, and answers whether it did. It
+// stores nothing where that is so already, with the comments of the session counted: a session that
+// wrote in the thread follows it with no link, and a comment after a leave ends the leave. The
+// trigger comment_thread_follows_link turns the stored row into the session's next link, and takes
+// who and why from the session's last event in the thread. So the caller appends that event, and then
+// runs linkThreadFollow: at the commit the link would come too late for a read of the followers in
+// the same transaction.
 func SetThreadFollow(ctx context.Context, tx pgx.Tx, root, sessionID string, follow bool) (bool, error) {
 	state, err := conversationkit.ReadThreadFollowState(ctx, tx, root, sessionID)
 	if err != nil {
@@ -43,6 +50,13 @@ func SetThreadFollow(ctx context.Context, tx pgx.Tx, root, sessionID string, fol
 	return true, nil
 }
 
+func linkThreadFollow(ctx context.Context, tx pgx.Tx, root, sessionID string) error {
+	if _, err := tx.Exec(ctx, `set constraints comment_thread_follows_link immediate`); err != nil {
+		return fmt.Errorf("link session %s to the thread of comment %s: %w", sessionID, root, err)
+	}
+	return nil
+}
+
 type CommentThreadFollower struct {
 	SessionID string `json:"session_id"`
 	Title     string `json:"title" description:"The newest title the session stamped on anything it wrote; empty where it stamped none."`
@@ -54,13 +68,24 @@ type commentThreadFollowers struct {
 }
 
 func (s *Server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Request) {
+	if !s.AdmitsDirectPostRead(w, r) {
+		return
+	}
 	ctx, pool, id := r.Context(), s.Deps.Store.Pool, r.PathValue("id")
 	missing := core.Errorf(apicode.CommentNotFound, "no comment has the id %s", id)
 	if _, err := uuid.Parse(id); err != nil {
 		s.WriteHandlerError(w, r, missing)
 		return
 	}
-	if !s.ReadsProjectOf(w, r, s.ProjectOfComment, missing) {
+	direct, _, opening, _, err := core.DirectPostOwner(ctx, pool, id)
+	if err == nil && direct {
+		err = s.RefuseUnreadDirectPost(ctx, pool, opening, missing)
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if !direct && !s.ReadsProjectOf(w, r, s.ProjectOfComment, missing) {
 		return
 	}
 	root, askID, err := conversationkit.ThreadRootOf(ctx, pool, id)
@@ -79,11 +104,34 @@ func (s *Server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	followers, err := s.ReadCommentThreadFollowers(ctx, pool, root)
+	if err == nil && direct {
+		var after context.Context
+		after, followers, err = s.seenFollowers(ctx, w, followers)
+		if err == nil && after != ctx {
+			err = s.RefuseUnreadDirectPost(after, pool, opening, missing)
+		}
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	routing.WriteJSON(w, http.StatusOK, commentThreadFollowers{Followers: followers})
+}
+
+func (s *Server) seenFollowers(ctx context.Context, w http.ResponseWriter, followers []CommentThreadFollower) (context.Context, []CommentThreadFollower, error) {
+	ctx, visibility, err := s.AgentRosterVisibility(ctx, w, followingSessions(followers), nil)
+	if err != nil {
+		return ctx, nil, err
+	}
+	return ctx, slices.DeleteFunc(followers, func(follower CommentThreadFollower) bool { return !visibility.Seen[follower.SessionID] }), nil
+}
+
+func followingSessions(followers []CommentThreadFollower) []string {
+	sessions := make([]string, len(followers))
+	for index, follower := range followers {
+		sessions[index] = follower.SessionID
+	}
+	return sessions
 }
 
 const commentIssueReachQuery = `
@@ -138,11 +186,7 @@ func (s *Server) ReadCommentThreadFollowers(ctx context.Context, q core.Queryer,
 		}
 	}
 	followers = slices.DeleteFunc(followers, func(follower CommentThreadFollower) bool { return left[follower.SessionID] })
-	sessions := make([]string, len(followers))
-	for index, follower := range followers {
-		sessions[index] = follower.SessionID
-	}
-	titles, err := s.SeenSessionTitles(ctx, q, sessions)
+	titles, err := s.SeenSessionTitles(ctx, q, followingSessions(followers))
 	if err != nil {
 		return nil, fmt.Errorf("read the titles of the followers of the thread of comment %s: %w", root, err)
 	}
@@ -186,6 +230,9 @@ func (s *Server) changeThreadFollowerV1(w http.ResponseWriter, r *http.Request, 
 	if !core.RequireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
+	if (&Server{Server: s.Server}).RefusedDirectPostWrite(w, r) {
+		return
+	}
 	sessionID, actor, ok := apiasks.Of(s.Server).AskRoutes().Follower(w, r, follow)
 	if ok && s.ChangeThreadFollower(w, r, sessionID, actor, follow, nil) {
 		w.WriteHeader(http.StatusNoContent)
@@ -222,6 +269,12 @@ func (s *Server) ChangeThreadFollower(w http.ResponseWriter, r *http.Request, se
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
+	if follow {
+		if err := apiasks.RefuseUnreachedFollower(r, tx, sessionID, s.ProjectOfComment); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return false
+		}
+	}
 	changed, err := SetThreadFollow(ctx, tx, root, sessionID, follow)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -243,6 +296,9 @@ func (s *Server) ChangeThreadFollower(w http.ResponseWriter, r *http.Request, se
 	event, err := s.AppendEvent(ctx, tx, kind.New(own.Event(actor), actor, model.ThreadFollowerEventPayload{
 		CommentID: root, SessionID: sessionID, By: actor,
 	}))
+	if err == nil {
+		err = linkThreadFollow(ctx, tx, root, sessionID)
+	}
 	if err == nil && read != nil {
 		err = read(ctx, tx, root, sessionID, titleStoredAtCommit(actor, sessionID))
 	}

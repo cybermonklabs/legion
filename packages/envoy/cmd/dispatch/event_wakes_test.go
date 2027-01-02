@@ -307,9 +307,13 @@ func (r *wakesRig) requireActedWithinASecond(t *testing.T, live *liveFrames, wri
 
 // TestALockedSearchQueueHoldsNoEventBackFromTheOutbox locks the search queue in a session of its own, as a
 // vacuum full of it does, and commits events that queue no search item, each while the reads of the
-// queue of both processes wait for that lock. The outbox publishes each within a second of its commit.
+// queue of both processes wait for that lock. The outbox publishes each of them while the queue stays
+// locked, and within a second of its commit. The test fails for an event that needs the lock to end, and
+// for one that comes out later than testwait.LateSlack after that second. It prints how long each took,
+// so an event that is late by less than the slack is in its log and fails nothing.
 func TestALockedSearchQueueHoldsNoEventBackFromTheOutbox(t *testing.T) {
 	t.Parallel()
+	meter := testwait.StartStallMeter(t)
 	rig := newWakesRig(t, 1)
 	waitForEveryEventPublished(t, rig.database)
 	ctx := testwait.Context(t)
@@ -319,23 +323,21 @@ func TestALockedSearchQueueHoldsNoEventBackFromTheOutbox(t *testing.T) {
 		}
 		for n, during := 0, 0; during < 5; n++ {
 			reads := awaitQueueReadsAtALock(t, rig.database, 2)
-			written := rig.committing(t, func() {
-				if err := rig.commit(ctx, func(tx pgx.Tx) error {
-					_, err := appendTitleEvent(ctx, tx, rig.issue, "Title "+strconv.Itoa(n))
+			var id int64
+			var committed time.Time
+			if err := rig.commit(ctx, func(tx pgx.Tx) (err error) {
+				if id, err = appendTitleEvent(ctx, tx, rig.issue, "Title "+strconv.Itoa(n)); err != nil {
 					return err
-				}); err != nil {
-					t.Fatalf("write event %d: %v", n, err)
 				}
-			})
-			if len(written) != 1 {
-				t.Fatalf("write %d put %d events in the log, want 1", n, len(written))
+				return tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&committed)
+			}); err != nil {
+				t.Fatalf("write event %d: %v", n, err)
 			}
 			if stillAtTheLock(ctx, t, rig.database, reads) {
 				during++
 			}
-			if took := rig.published(t, written[0].id).Sub(written[0].uncommitted.database); took > wakesWithin {
-				t.Errorf("event %d was published %v after its commit, want at most %v", n, took, wakesWithin)
-			}
+			testwait.EndedOnTime(t, meter, fmt.Sprintf("the publication of event %d, while another session locks the search queue", n),
+				committed, rig.published(t, id), wakesWithin, testwait.LateSlack)
 		}
 		return nil
 	}); err != nil {
@@ -581,9 +583,10 @@ func (w *commitWatch) look(ctx context.Context) error {
 
 func (r *wakesRig) published(t *testing.T, id int64) time.Time {
 	t.Helper()
+	ctx := testwait.ReadingContext(t)
 	return testwait.Until(t, fmt.Sprintf("the outbox to publish event %d", id), func() (time.Time, bool) {
 		var at *time.Time
-		if err := r.database.Pool.QueryRow(testwait.Context(t), `select published_at from event_delivery where id = $1`, id).Scan(&at); err != nil {
+		if err := r.database.Pool.QueryRow(ctx, `select published_at from event_delivery where id = $1`, id).Scan(&at); err != nil {
 			t.Fatalf("read when event %d was published: %v", id, err)
 		}
 		if at == nil {

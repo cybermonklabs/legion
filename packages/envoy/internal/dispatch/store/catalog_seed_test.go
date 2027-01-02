@@ -152,6 +152,7 @@ var catalogSeedValues = map[string]catalogSeedEntry{
 	"route_roster": {
 		rows: []map[string]string{{"sessions": "'[]'"}},
 	},
+	"search_term_totals.snapshot":      {literal: "pg_current_snapshot()"},
 	"search_text_versions.body_from":   {literal: "'row'"},
 	"search_upkeep_enqueues.write_xid": {literal: "pg_current_xact_id()"},
 	"spec_check_results.commit_sha":    {literal: seedCommitSHA},
@@ -161,10 +162,17 @@ var catalogSeedValues = map[string]catalogSeedEntry{
 			{"outcome": "'recorded'"},
 		},
 	},
-	"spec_check_run_reads.head_sha": {literal: seedCommitSHA},
+	"spec_check_run_reads.head_sha":                     {literal: seedCommitSHA},
+	"workflow_run_launches.worker_key_thumbprint":       {literal: "null"},
+	"workflow_run_report_acceptances.submission_digest": {literal: "null"},
+	"workflow_run_report_notices.submission_digest":     {literal: "sha256('seed report'::bytea)"},
+	"workflow_run_report_refusals.submission_digest":    {literal: "null"},
 	"workflow_run_reports": {
 		rows: []map[string]string{{"state": "'accepted'", "reason": "''"}, {"state": "'returned'", "reason": "'seed refusal'"}},
 	},
+	"workflow_task_waits.end_reason":            {literal: "null"},
+	"workflow_task_waits.worker_reply":          {literal: "null"},
+	"workflow_task_waits.worker_request_digest": {literal: "null"},
 }
 
 type seedTable struct {

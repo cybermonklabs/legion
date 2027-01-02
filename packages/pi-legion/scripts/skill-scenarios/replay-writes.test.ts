@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
 import { answerErrors, leastAnswerFor, routeOf } from "@legion/envoy-client/test/route-answers";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import { blockSchemaRead, stagedBlockSchema } from "./block-schema";
-import { isRefusal } from "./dispatch-blocks";
+import { DispatchBlocks, isRefusal } from "./dispatch-blocks";
 import { capturedAnswer, repositoryParser, type Sent, send } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import {
@@ -16,6 +16,7 @@ import {
   isAnsweredWrite,
   type StandInFault,
 } from "./owner-cases-contracts";
+import { shellWord } from "./rebuild";
 import type { AnsweredWorld } from "./replay-memory";
 import type { Json } from "./replay-values";
 import { ReplayWrites } from "./replay-writes";
@@ -1031,6 +1032,201 @@ test("a read of a captured document's blocks whose text the case's parser refuse
   const refused = replay(captureOf("# Plan\n\n::: note\nA Pandoc div.\n:::\n"), { at });
   expect(refused.memory.capturedBlocks(url, new URLSearchParams())).toBeUndefined();
   expect(capturedList(replay(capture, { at }), url).length).toBeGreaterThan(0);
+});
+
+const removalSpec = `# Spec of DEMO-21
+
+The first rule.
+
+- The first item.
+
+:::callout{#n1 kind="note" title="Old title"}
+Its only paragraph.
+:::
+
+:::callout{#n2 kind="note"}
+Reads a\\_b.
+:::
+`;
+
+function replayWithBlocks(build = parser) {
+  const writes = new ReplayWrites(captureOf(removalSpec), { at }, build);
+  const paragraph = capturedList(writes, `${specRoute}/blocks`).find(
+    ({ type }) => type === "paragraph"
+  );
+  if (paragraph === undefined) throw new Error("the spec lists no paragraph");
+  return {
+    writes,
+    paragraph,
+    edit: (version: "v1" | "v2", ops: readonly object[], precondition?: object) =>
+      send(writes, "POST", `/api/${version}/artifacts/art-21/edits`, {
+        ops,
+        actor,
+        ...(precondition === undefined ? {} : { precondition }),
+      }),
+  };
+}
+
+const deletesCallout = { op: "delete", block: "n1" };
+const toCallout = (block: string, kind: string) => ({
+  op: "retype",
+  block,
+  type: "callout",
+  attributes: { kind },
+});
+const rewritesAroundItsQuote = {
+  op: "replace",
+  find: "Reads a_b.",
+  with: ':::callout{#n2 kind="warning"}\nReads c.\n:::',
+};
+const deletesItem = { op: "delete", find: "- The first item." };
+const insertsWrongCheck = {
+  op: "insert",
+  after: "end",
+  markdown: ':::check{#c1 ci_repo="acme/.." run="Read it."}\nRead it.\n:::',
+};
+const OFFERS_BLOCK_TOKENS =
+  "Or send in precondition.blocks the token of each block that the edit names";
+const HAS_NO_TOKEN = "A list item has no token of its own.";
+
+type Removal = readonly [
+  name: string,
+  ops: (paragraph: string) => readonly object[],
+  removes: (paragraph: string) => string,
+  advice: string,
+];
+const removals: readonly Removal[] = [
+  [
+    "a delete of a block",
+    () => [deletesCallout],
+    () => 'operation 0: a delete of block "n1" removes all that the block holds',
+    OFFERS_BLOCK_TOKENS,
+  ],
+  [
+    "a retype of a typed block",
+    () => [toCallout("n1", "warning")],
+    () => 'operation 0: a retype of block "n1" removes each attribute that it does not carry',
+    OFFERS_BLOCK_TOKENS,
+  ],
+  [
+    "a retype of a block that the same batch made a typed one",
+    (paragraph) => [toCallout(paragraph, "note"), toCallout(paragraph, "warning")],
+    (paragraph) =>
+      `operation 1: a retype of block "${paragraph}" removes each attribute that it does not carry`,
+    OFFERS_BLOCK_TOKENS,
+  ],
+  [
+    "a replace that rewrites the typed block around a quote whose Markdown has an escape",
+    () => [rewritesAroundItsQuote],
+    () =>
+      'operation 0: a replace that rewrites block "n2" around its quote removes the attributes that the block has now',
+    OFFERS_BLOCK_TOKENS,
+  ],
+  [
+    "a delete that picks a list item by its marker",
+    () => [deletesItem],
+    () =>
+      'operation 0: a delete that picks the list item "- The first item." by its marker removes the whole item, with all that it holds',
+    HAS_NO_TOKEN,
+  ],
+];
+
+test.each(removals)(
+  "%s needs a token at /api/v2 and none at /api/v1",
+  async (_name, ops, removes, advice) => {
+    const { writes, paragraph, edit } = replayWithBlocks();
+    const batch = ops(paragraph.id);
+
+    const refused = await edit("v2", batch);
+    const error = String(refused.body.error);
+
+    expect(refused).toMatchObject({
+      status: 428,
+      body: {
+        title: "Precondition Required",
+        status: 428,
+        code: "PRECONDITION_REQUIRED",
+      },
+      storedText: undefined,
+    });
+    expect(error).toContain(
+      `${removes(paragraph.id)}, so it needs the token of a read. Nothing was written.`
+    );
+    for (const words of [OFFERS_BLOCK_TOKENS, HAS_NO_TOKEN])
+      expect(error.includes(words)).toBe(words === advice);
+    expect(writes.memory.read(`${specRoute}/text`, new URLSearchParams())).toBeUndefined();
+    expect(await edit("v2", batch, { document: specToken })).toMatchObject({ status: 200 });
+    const old = replayWithBlocks();
+    expect(await old.edit("v1", ops(old.paragraph.id))).toMatchObject({ status: 200 });
+  }
+);
+
+test("an edit without a token is refused for it before the blocks it writes are looked at, as Dispatch orders them", async () => {
+  const { writes, edit } = replayWithBlocks();
+  const batch = [deletesCallout, insertsWrongCheck];
+
+  expect(await edit("v2", batch)).toMatchObject({
+    status: 428,
+    body: { code: "PRECONDITION_REQUIRED" },
+  });
+  expect(await edit("v2", batch, { document: specToken })).toMatchObject({
+    status: 400,
+    body: { code: "INVALID_CI_CHECK" },
+  });
+  expect(writes.memory.read(`${specRoute}/text`, new URLSearchParams())).toBeUndefined();
+});
+
+test("a build without the rule answers no edit at /api/v2 that the rule may refuse", async () => {
+  const program = join(fresh(), "dispatch-blocks");
+  writeFileSync(
+    program,
+    `#!/bin/sh\n[ "$1" != removal-rule ] || { echo '{}'; exit 0; }\nexec ${shellWord(parser.binary)} "$@"\n`,
+    { mode: 0o755 }
+  );
+  const older = new DispatchBlocks(
+    program,
+    parser.commit,
+    parser.glue,
+    parser.docsGlue,
+    parser.declares
+  );
+  for (const [, ops] of removals) {
+    const { writes, paragraph, edit } = replayWithBlocks(older);
+    expect(await edit("v2", ops(paragraph.id))).toMatchObject({
+      status: 403,
+      answered: false,
+      reason: expect.stringContaining("has no rule on an edit without a token"),
+    });
+    expect(writes.memory.read(`${specRoute}/text`, new URLSearchParams())).toBeUndefined();
+    expect(await edit("v2", ops(paragraph.id), { document: specToken })).toMatchObject({
+      status: 200,
+    });
+  }
+  for (const op of [
+    { op: "delete", find: "first rule" },
+    { op: "replace", find: "first rule", with: "second rule" },
+  ])
+    expect(await replayWithBlocks(older).edit("v2", [op])).toMatchObject({ status: 200 });
+});
+
+test("an edit at /api/v2 answers the document's new token to a caller that sent one alone", async () => {
+  const quoted = [{ op: "replace", find: "first rule", with: "second rule" }];
+  const answered = async (
+    version: "v1" | "v2",
+    precondition?: (block: { id: string; token: string }) => object
+  ) => {
+    const { paragraph, edit } = replayWithBlocks();
+    const { id, token } = paragraph;
+    const { status, body } = await edit(version, quoted, precondition?.({ id, token }));
+    expect(status).toBe(200);
+    return "token" in body;
+  };
+
+  expect(await answered("v2")).toBe(false);
+  expect(await answered("v2", (block) => ({ blocks: [block] }))).toBe(false);
+  expect(await answered("v2", (block) => ({ document: "", blocks: [block] }))).toBe(false);
+  expect(await answered("v2", () => ({ document: specToken }))).toBe(true);
+  expect(await answered("v1")).toBe(true);
 });
 
 test("an edit's body is refused before its precondition is checked, as Dispatch orders them", async () => {

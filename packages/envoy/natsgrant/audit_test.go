@@ -52,7 +52,7 @@ func TestTheAuthServicesAnswerKeepsEachAuditDrillsOneDeleteAndNoOtherStreamCall(
 
 func TestNoOtherGrantMaySubscribeTheAuditSubject(t *testing.T) {
 	t.Parallel()
-	grants, err := natsgrant.Grants("ses_a", []string{"example-machine"}, []string{"EXAMPLE"}, storeWords, tableDaemonAccount)
+	grants, err := natsgrant.Grants("ses_a", []string{"example-machine"}, []string{"EXAMPLE"}, storeWords, jetStreamWord, tableDaemonAccount)
 	require.NoError(t, err)
 	for _, subject := range []string{natsgrant.AuditSubject, natsgrant.AuditAccountSubject("store")} {
 		require.True(t, admits(grants["AuditRead()"].Subscribe, subject), "Grants lists no AuditRead()")
@@ -64,7 +64,7 @@ func TestNoOtherGrantMaySubscribeTheAuditSubject(t *testing.T) {
 
 func TestNoGrantMaySendAnAuditEvent(t *testing.T) {
 	t.Parallel()
-	grants, err := natsgrant.Grants("ses_a", []string{"example-machine"}, []string{"EXAMPLE"}, storeWords, tableDaemonAccount)
+	grants, err := natsgrant.Grants("ses_a", []string{"example-machine"}, []string{"EXAMPLE"}, storeWords, jetStreamWord, tableDaemonAccount)
 	require.NoError(t, err)
 	for _, subject := range []string{natsgrant.AuditSubject, natsgrant.AuditAccountSubject("store")} {
 		for name, grant := range grants {

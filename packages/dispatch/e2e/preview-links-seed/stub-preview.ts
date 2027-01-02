@@ -53,13 +53,8 @@ function start(): void {
       if (request.method === "GET" && url.pathname === "/api/v1/references") {
         return Response.json({ edges: held.edges, node: { id: url.searchParams.get("to") } });
       }
-      if (request.method === "GET" && url.pathname === "/api/v2/lens-kinds") {
-        return Response.json({
-          items: [{ id: "best-practice" }, { id: "security" }],
-          limit: null,
-          offset: 0,
-          total: 2,
-        });
+      if (request.method === "GET" && url.pathname === "/api/v2/schema") {
+        return Response.json({ lens_kinds: [{ id: "best-practice" }, { id: "security" }] });
       }
       const spec = held.specs[/^\/api\/v1\/issues\/([^/]+)$/.exec(url.pathname)?.[1] ?? ""];
       if (request.method === "GET" && spec !== undefined) {

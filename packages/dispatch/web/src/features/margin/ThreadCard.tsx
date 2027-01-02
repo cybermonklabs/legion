@@ -1,9 +1,9 @@
+import type { Actor } from "@legion/contracts";
 import { Button, TextButton } from "@legion/design/ui";
 import { hashKey, type MutationKey, useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
-import type { Actor } from "../../api/types";
 import { ownStopOf } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
@@ -29,13 +29,17 @@ import {
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { CommentDeliveryList, type MentionRetry } from "../conversation/CommentDeliveryList";
 import { commentReplyMentions } from "../conversation/composer-draft";
+import { agentThreadOf, replyTargets } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import { DECIDED_REPLY_WORDS } from "../conversation/composer-words";
+import type { CommentDeliveryAttempt } from "../conversation/delivery";
 import { useHeldSend, useHeldSends, useHeldSendsUnder } from "../conversation/held-sends";
 import { KeptReplyOffer, KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { KeptReply } from "../conversation/KeptReply";
 import { MentionComposer } from "../conversation/MentionComposer";
+import { ReplyButton } from "../conversation/ReplyButton";
 import { passageItem, ReplyQuote } from "../conversation/ReplyQuote";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import { useUnsentDrafts } from "../conversation/unsent-drafts";
@@ -50,6 +54,7 @@ import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { sameDisplayTree } from "../refs/tree-fragment";
 import { quoteInto, useQuoteTarget } from "../threads/quote-reply";
+import { QuotableText } from "../threads/SelectedWordsBar";
 import { threadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";
@@ -69,12 +74,19 @@ const COMMENT_EDIT_SEND_KEY: MutationKey = ["comment-edit"];
 
 const NO_REPLY_SEND: MutationKey = ["thread-card", "no-reply-composer"];
 
+export interface ThreadDeliveries {
+  readonly hasPost: (comment: ThreadComment, attempt: CommentDeliveryAttempt) => boolean;
+  readonly of: (commentId: string) => readonly CommentDeliveryAttempt[];
+  readonly retry: MentionRetry;
+}
+
 export interface ThreadCardProps {
   actionFailure: CommentActionFailure | undefined;
   artifactSlug: string | undefined;
   className?: string;
   currentReplyId?: string;
   composerClassName?: string;
+  deliveries?: ThreadDeliveries;
   hideReplyComposer?: boolean;
   expanded: boolean;
   hovered: boolean;
@@ -86,9 +98,13 @@ export interface ThreadCardProps {
   onOpenReply?(): void;
   onToggle(): void;
   onQuoteReply?: ((blocks: readonly string[]) => void) | null;
+  replyToReply?: {
+    readonly disabled: boolean;
+    readonly press: (reply: ThreadComment) => void;
+    readonly quote: (reply: ThreadComment, blocks: readonly string[]) => void;
+  };
   owner: MarginOwner;
   pendingAction: boolean;
-  renderDeliveries?(comment: ThreadComment): ReactNode;
   reopenControl?: string;
   reply?: MarginReply;
   replyBoxRef?: RefCallback<HTMLElement>;
@@ -101,6 +117,26 @@ export interface ThreadCardProps {
   editingCommentId: string | undefined;
   savingCommentEditId: string | undefined;
   onEditingChange(id: string | undefined): void;
+}
+
+function DeliveriesOf({
+  comment,
+  deliveries,
+}: {
+  comment: ThreadComment;
+  deliveries: ThreadDeliveries | undefined;
+}): ReactNode {
+  const attempts = deliveries?.of(comment.id) ?? [];
+  return deliveries === undefined || attempts.length === 0 ? null : (
+    <CommentDeliveryList
+      comment={comment}
+      deleted={postDeletion(comment)}
+      deliveries={attempts}
+      hasPost={(attempt) => deliveries.hasPost(comment, attempt)}
+      onRetry={deliveries.retry.press}
+      retrying={deliveries.retry.retrying}
+    />
+  );
 }
 
 function CollapsedRootPreview({
@@ -128,7 +164,13 @@ function CollapsedRootPreview({
         lines={lines}
         onTextPaint={onTextPaint}
         markdown={comment.body}
-        source={textSourceOf("comment", comment.id, comment.issue_key, comment.question_document)}
+        source={textSourceOf(
+          "comment",
+          comment.id,
+          comment.issue_key,
+          comment.question_document,
+          comment.author.kind
+        )}
         surface="margin-thread-preview"
         tree={comment.body_tree}
         wholeText
@@ -161,7 +203,13 @@ function CommentBody({
   const deleted = postDeletion(comment);
   const suggestion = comment.suggestion;
   const reference = itemRoute("comment", comment, owner.kind === "document" ? owner : undefined);
-  const source = textSourceOf("comment", comment.id, comment.issue_key, comment.question_document);
+  const source = textSourceOf(
+    "comment",
+    comment.id,
+    comment.issue_key,
+    comment.question_document,
+    comment.author.kind
+  );
   let orphanNotice: ReactNode = null;
   if (showOrphan && anchor?.orphaned) {
     const item = { id: comment.id, kind: "comment" } as const;
@@ -328,18 +376,13 @@ function KeptReplyToDecided({
   mutationKey: MutationKey;
 }): ReactNode {
   return (
-    <KeptReplyOffer
-      lead={
-        <>
-          {DECIDED_REPLY_WORDS.before}
-          <AgentName actor={actor} inline />
-          {DECIDED_REPLY_WORDS.answered}
-          {DECIDED_REPLY_WORDS.decided[accepted ? "accepted" : "rejected"]}
-          {DECIDED_REPLY_WORDS.kept}
-        </>
-      }
-      mutationKey={mutationKey}
-    />
+    <KeptReplyOffer mutationKey={mutationKey}>
+      {DECIDED_REPLY_WORDS.before}
+      <AgentName actor={actor} inline />
+      {DECIDED_REPLY_WORDS.answered}
+      {DECIDED_REPLY_WORDS.decided[accepted ? "accepted" : "rejected"]}
+      {DECIDED_REPLY_WORDS.kept}
+    </KeptReplyOffer>
   );
 }
 
@@ -380,6 +423,7 @@ export function ThreadCard({
   className,
   currentReplyId,
   composerClassName,
+  deliveries,
   hideReplyComposer = false,
   expanded,
   hovered,
@@ -391,12 +435,12 @@ export function ThreadCard({
   onSelect,
   onToggle,
   onQuoteReply,
+  replyToReply,
   owner,
   selected = false,
   showReference = true,
   pendingAction,
   pulseOrphanBlock = true,
-  renderDeliveries,
   reopenControl,
   reply,
   replyBoxRef,
@@ -524,10 +568,15 @@ export function ThreadCard({
   const authorText = useCachedAgentText();
   const replyParent = reply?.post ?? root;
   const replyAuthor = replyParent.author;
+  const party = agentThreadOf(root, [root, ...thread.replies]);
   const carriedMentions =
-    reply?.mentions === undefined
+    party !== undefined || reply?.mentions === undefined
       ? []
-      : commentReplyMentions(replyAuthor, reply.mentions, authorText.author);
+      : commentReplyMentions(
+          replyAuthor,
+          replyTargets({ mentions: reply.mentions }, root),
+          authorText.author
+        );
   const replyMentions = carriedMentions.length === 0 ? undefined : carriedMentions;
   const replyMutationKey = reply?.mutationKey ?? callerReplyKey;
   const replyOpen = reply?.isOpen ?? true;
@@ -594,6 +643,7 @@ export function ThreadCard({
             excerpt: "",
             id: replyParent.id,
             parentKind: "comment",
+            thread: party,
             questionDocument: replyParent.question_document,
             mentions: replyMentions,
           }}
@@ -769,7 +819,7 @@ export function ThreadCard({
                   showReference={showReference}
                 />
                 {rootDeleted === null ? null : <DeletedCommentEdit commentId={root.id} />}
-                {renderDeliveries?.(root)}
+                <DeliveriesOf comment={root} deliveries={deliveries} />
               </>
             )}
             {otherKeptReply(root)}
@@ -784,6 +834,7 @@ export function ThreadCard({
                       armHeldClick(event);
                       onAction(root.id, "reopen");
                     }}
+                    pending={pendingAction}
                     variant="link"
                   >
                     Reopen
@@ -848,6 +899,49 @@ export function ThreadCard({
                     reply.reply_block == null
                       ? undefined
                       : passageItem(reply.reply_block, threadItems);
+                  const row = (
+                    <>
+                      {reply.reply_block == null ? null : (
+                        <ReplyQuote
+                          author={quoted?.author}
+                          block={reply.reply_block}
+                          className="mb-2"
+                          deleted={postDeletion(quoted)}
+                          edited={quoted?.edited_at}
+                          excerpt=""
+                          source={textSourceOf(
+                            "comment",
+                            quoted?.id,
+                            quoted?.issue_key,
+                            quoted?.question_document,
+                            quoted?.author.kind
+                          )}
+                        />
+                      )}
+                      <CommentBody
+                        artifactSlug={artifactSlug}
+                        comment={reply}
+                        owner={owner}
+                        showOrphan={false}
+                        showReference={showReference || replyToReply !== undefined}
+                      />
+                      {postDeletion(reply) === null ? null : (
+                        <DeletedCommentEdit commentId={reply.id} />
+                      )}
+                      <DeliveriesOf comment={reply} deliveries={deliveries} />
+                      {otherKeptReply(reply)}
+                      <div className="mt-2 flex gap-3 text-sm xl:any-pointer-coarse:has-[button]:mt-3">
+                        {editButton(reply)}
+                        {replyToReply === undefined || postDeletion(reply) !== null ? null : (
+                          <ReplyButton
+                            comment={reply.id}
+                            disabled={replyToReply.disabled}
+                            onClick={() => replyToReply.press(reply)}
+                          />
+                        )}
+                      </div>
+                    </>
+                  );
                   return (
                     <li
                       aria-current={reply.id === currentReplyId ? "true" : undefined}
@@ -859,43 +953,22 @@ export function ThreadCard({
                       style={{ marginLeft: "0px" }}
                     >
                       {editing(reply) ? (
-                        renderEditor(reply)
-                      ) : (
                         <>
-                          {reply.reply_block == null ? null : (
-                            <ReplyQuote
-                              author={quoted?.author}
-                              block={reply.reply_block}
-                              className="mb-2"
-                              deleted={postDeletion(quoted)}
-                              edited={quoted?.edited_at}
-                              excerpt=""
-                              source={textSourceOf(
-                                "comment",
-                                quoted?.id,
-                                quoted?.issue_key,
-                                quoted?.question_document
-                              )}
-                            />
-                          )}
-                          <CommentBody
-                            artifactSlug={artifactSlug}
-                            comment={reply}
-                            owner={owner}
-                            showOrphan={false}
-                            showReference={showReference}
-                          />
-                          {postDeletion(reply) === null ? null : (
-                            <DeletedCommentEdit commentId={reply.id} />
-                          )}
-                          {renderDeliveries?.(reply)}
+                          {renderEditor(reply)}
+                          {otherKeptReply(reply)}
                         </>
-                      )}
-                      {otherKeptReply(reply)}
-                      {editing(reply) ? null : (
-                        <div className="mt-2 flex gap-3 text-sm xl:any-pointer-coarse:has-[button]:mt-3">
-                          {editButton(reply)}
-                        </div>
+                      ) : replyToReply === undefined ? (
+                        row
+                      ) : (
+                        <QuotableText
+                          onQuote={
+                            replyToReply.disabled || postDeletion(reply) !== null
+                              ? undefined
+                              : (blocks) => replyToReply.quote(reply, blocks)
+                          }
+                        >
+                          {row}
+                        </QuotableText>
                       )}
                     </li>
                   );
@@ -990,7 +1063,7 @@ export function ThreadCard({
         {keptReplyToDeleted}
         {keptReplyToDecided}
         {composerFirst ? null : replyComposer}
-        {expanded ? null : renderDeliveries?.(root)}
+        {expanded ? null : <DeliveriesOf comment={root} deliveries={deliveries} />}
         {actionFailure === undefined ? null : (
           <div className="mt-2" ref={failureLeft}>
             <QueryError

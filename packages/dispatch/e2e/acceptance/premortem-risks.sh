@@ -312,7 +312,7 @@ expect P3 "the unpointed constraint shows no requirement" '[]' \
   '[.edges[] | select(.kind == "constrained_by") | .node.ref]'
 
 
-send GET /api/v2/block-schema
+send GET /api/v2/schema
 want_status 200 P4 "read the block schema"
 readonly block_attributes='[.types[] | .name as $t | (.attributes // {}) | to_entries[] | select(.value.kind == "block[]") | "\($t).\(.key)"]'
 expect P4 "the schema read finds the block[] attribute serves on check, so it can see one" true \

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -161,14 +162,15 @@ type rightsStand struct {
 
 func newRightsStand(t *testing.T) *rightsStand {
 	t.Helper()
-	return newRightsStandWith(t, func(*rightsStand) {})
+	return newRightsStandWith(t, deployedTimesBuild(), func(*rightsStand) {})
 }
 
-// newRightsStandWith has settle add to the stand's settings before its copies start.
-func newRightsStandWith(t *testing.T, settle func(s *rightsStand)) *rightsStand {
+// newRightsStandWith builds the copies with build, and has settle add to the stand's settings before they
+// start.
+func newRightsStandWith(t *testing.T, build cmdtest.Command, settle func(s *rightsStand)) *rightsStand {
 	t.Helper()
 	s := &rightsStand{
-		cutStand: newStoppedCutStand(t, deployedTimesBuild()),
+		cutStand: newStoppedCutStand(t, build),
 		dispatch: projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{project: {Visibility: "public"}}, map[string]string{person: projectaccess.MemberFull}),
 	}
 	s.apiToken = accountToken(t, s.cluster, s.key, apiAccount)

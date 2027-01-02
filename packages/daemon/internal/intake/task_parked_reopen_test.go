@@ -3,6 +3,7 @@ package intake
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -25,12 +26,20 @@ func TestVerifiedCloseRecoverySeparatesAParkedReopenFromLaterAdmission(t *testin
 		}
 		return page, nil
 	}
+	progress, err := ReadTaskReopenProgress(t.Context(), read, key, 15, 18, closedAt)
+	if err != nil || progress.Reopen.Event != 117 || progress.Hint.Event != 0 {
+		t.Fatalf("parked at revision 18: progress %+v, error %v, want reopen 117 and no admission", progress, err)
+	}
+	if got, err := ReadTaskReopenRecovery(t.Context(), read, key, 15, 18, closedAt); !errors.Is(err, ErrTaskReopenNotAdmitted) || got.Hint.Event != 0 {
+		t.Fatalf("parked at revision 18: recovered %+v, error %v, want no authorized admission", got, err)
+	}
 	recovered, err := ReadTaskReopenRecovery(t.Context(), read, key, 15, 19, closedAt)
 	if err != nil {
 		t.Fatalf("recover the already verified close and the person's parked reopen: %v", err)
 	}
-	if recovered.Hint.Event != 119 || recovered.Hint.Revision != 19 || recovered.Issue.PersonActor != "admitter" ||
+	if recovered.Reopen.Event != 117 || recovered.Hint.Event != 119 || recovered.Hint.Revision != 19 ||
+		!recovered.Hint.Lifecycle || recovered.Issue.PersonActor != "admitter" || !recovered.Change.Resumed ||
 		len(recovered.Failures) != 1 || recovered.Failures[0].Event != 116 {
-		t.Fatalf("recovered %+v, want admission event 119 and only the failure before the parked reopen", recovered)
+		t.Fatalf("recovered %+v, want reopen event 117, admission event 119 and only the failure before the parked reopen", recovered)
 	}
 }

@@ -119,6 +119,21 @@ func (s *server) routes() []core.ApiRoute {
 }
 
 func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
+	operations := composedOperations(s.Deps.Routes)
+	served := make(map[string]bool, len(operations))
+	for index, operation := range operations {
+		operations[index] = s.withKeyedHooks(operation)
+		served[operation.Method+" "+operation.Pattern] = true
+	}
+	table := slices.DeleteFunc(s.tableRoutes(), func(row core.ApiRoute) bool { return served[row.Method+" "+row.Pattern] })
+	routes := append(table, operations...)
+	if faults := stampRoutes(routes); len(faults) > 0 {
+		panic(strings.Join(faults, "; "))
+	}
+	return routes, s.mountBrokerReplays(routes)
+}
+
+func (s *server) tableRoutes() []core.ApiRoute {
 	declared := requestkit.Of(s.Server).ServedDeclarations(s.Registries().SortedDeclarations())
 	rows := s.registeredRows()
 	routes := make([]core.ApiRoute, 0, len(declared)+2*len(rows))
@@ -128,22 +143,35 @@ func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
 			routes = append(routes, route)
 		}
 	}
-	computations := map[string]bool{}
 	for _, row := range rows {
-		for _, stated := range slices.Concat([]core.RouteRow{row.Row}, row.Row.EntriesOfCases()) {
-			if stated.Kind == routing.KindComputation {
-				computations[stated.Method+" "+stated.Pattern] = true
-			}
-		}
 		for _, route := range requestkit.MountRow(row.Row) {
 			route.SetRef(row.Ref)
 			routes = append(routes, route)
 		}
 	}
+	return routes
+}
+
+func stampRoutes(routes []core.ApiRoute) []string {
+	computations := map[string]bool{}
+	note := func(route core.ApiRoute) {
+		if route.Columns && route.Version == core.ApiV2 && route.Kind == routing.KindComputation {
+			computations[route.Method+" "+strings.TrimPrefix(route.Pattern, core.VersionPrefix(core.ApiV2))] = true
+		}
+	}
+	for _, route := range routes {
+		note(route)
+		for _, entry := range route.Entries {
+			note(entry.Route)
+		}
+	}
 	for route := range core.AnsweringRoutes(routes) {
 		route.StoresNothing = route.Kind == routing.KindComputation ||
 			(!route.Columns && computations[route.Successor.Method+" "+route.Successor.Pattern])
-		if route.Sight == routing.SightProjectSettings {
+		switch {
+		case route.FullMembersOnly:
+			route.Description += " A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read, unless an earlier check refuses them."
+		case route.Sight == routing.SightProjectSettings:
 			route.Description += " A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER and changes nothing."
 		}
 		if !route.Decoded() || route.Read.AsOf == routing.AsOfAnswers {
@@ -158,12 +186,12 @@ func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
 	}
 	judged := core.RoutesAndEntries(routes)
 	if faults := asks.ApprovePolicyFaults(judged); len(faults) > 0 {
-		panic("api: the route table's grants to an approve-only token are invalid: " + strings.Join(faults, "; "))
+		return []string{"api: the route table's grants to an approve-only token are invalid: " + strings.Join(faults, "; ")}
 	}
 	if faults := apiaccess.DelegationPolicyFaults(judged); len(faults) > 0 {
-		panic("api: the route table's grants to a delegation-only token are invalid: " + strings.Join(faults, "; "))
+		return []string{"api: the route table's grants to a delegation-only token are invalid: " + strings.Join(faults, "; ")}
 	}
-	return routes, s.mountBrokerReplays(routes)
+	return nil
 }
 
 func (s *server) registeredRows() []core.RegisteredRow {

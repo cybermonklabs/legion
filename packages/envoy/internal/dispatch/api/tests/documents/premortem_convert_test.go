@@ -484,7 +484,7 @@ func TestThePremortemRouteCountsItsRetirementsEventOnceItCommits(t *testing.T) {
 // commit the retirement's event has them as every other write's has.
 func TestTheRetirementOfAConvertedPremortemRecordsItsRecipientsAtTheCommit(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewPremortemRigOn(t, testserver.TestServerOptions{RecipientsAtCommit: true})
+	rig := testserver.NewPremortemRigOn(t, testserver.TestServerOptions{})
 	testserver.AwaitSettledDocuments(t, rig.Database)
 	w := &testserver.AtCommitWorld{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps}
 	w.Route(t, rig.Issue, "session:"+apitest.AtCommitRouted)
@@ -566,13 +566,14 @@ func TestAPreventionsCheckIsLookedUpWithItsReader(t *testing.T) {
 		refused    int
 		code       string
 		taken      int
+		converts   bool
 	}{
-		{"a risk", "/risks", riskBody, http.StatusNotFound, "NOT_FOUND", http.StatusCreated},
+		{"a risk", "/risks", riskBody, http.StatusNotFound, "NOT_FOUND", http.StatusCreated, false},
 		{"an append", apitest.NodePath(apitest.DecodeBody[issues.RiskWrittenForTest](t, written).Address, "pointers"), func(check string) map[string]any {
 			return map[string]any{"kind": graphstore.TuplePreventedBy, "action": issuekit.PointerAppendForTest, "to": check}
-		}, http.StatusNotFound, "NOT_FOUND", http.StatusOK},
-		{"a dry run", convertPath, conversion(true), http.StatusBadRequest, "ARTIFACT_INPUT", http.StatusOK},
-		{"a conversion", convertPath, conversion(false), http.StatusBadRequest, "ARTIFACT_INPUT", http.StatusOK},
+		}, http.StatusNotFound, "NOT_FOUND", http.StatusOK, false},
+		{"a dry run", convertPath, conversion(true), http.StatusBadRequest, "ARTIFACT_INPUT", http.StatusOK, false},
+		{"a conversion", convertPath, conversion(false), http.StatusBadRequest, "ARTIFACT_INPUT", http.StatusOK, true},
 	}
 	setVisibility := func(t *testing.T, visibility string) {
 		t.Helper()
@@ -580,56 +581,84 @@ func TestAPreventionsCheckIsLookedUpWithItsReader(t *testing.T) {
 			update projects set owner = 'alice', visibility = $1 where key = (select project_key from issues where key = $2)
 		`, visibility, foreignIssue)
 	}
+	project, _, _ := strings.Cut(rig.Issue, "-")
+	token := apitest.MintListingToken(t, rig.Handler, "alice", "lists one project", []string{project})
+	answeredAfterWaiting := func(t *testing.T, write, held string, request *http.Request, whileItWaits func()) *httptest.ResponseRecorder {
+		t.Helper()
+		_, handler, pid := testserver.OneConnectionServerOn(t, rig.Deps, rig.Database.Pool.Config())
+		hold := apitest.HoldKeyOwner(t, rig.Database, held)
+		defer hold.Release()
+		answered := apitest.StartResultRequest(handler, request)
+		if early, answeredEarly := storetest.WaitForQueuedBehind(t, hold.Tx, pid, answered); answeredEarly {
+			t.Fatalf("%s answered %d %s before it held the issue %s", write, early.Code, early.Body, held)
+		}
+		whileItWaits()
+		hold.Release()
+		return testwait.Receive(t, write+"'s answer", answered)
+	}
 	for _, write := range writes {
-		words := map[string]string{}
-		for _, lookup := range []struct {
-			name, check, held string
-			appears           bool
-		}{
-			{name: "absent", check: absent, held: foreignIssue},
-			{name: "another reader's", check: foreign, held: foreignIssue},
-			{name: "another reader's until the write holds its owners", check: foreign, held: rig.Issue, appears: true},
+		type lookup struct {
+			name, check, token string
+			appears            bool
+		}
+		refusedAs := func(t *testing.T, lookup lookup) string {
+			t.Helper()
+			setVisibility(t, "private")
+			path, body := "/api/v1/issues/"+rig.Issue+write.path, write.body(lookup.check)
+			request := apitest.NewDispatchRequest(t, http.MethodPost, path, body, "bob")
+			if lookup.token != "" {
+				body["actor"] = map[string]any{"kind": "session", "id": apitest.UnreadableRowSession}
+				request = apitest.BrokerRequest(t, http.MethodPost, path, body, "Bearer "+lookup.token, "")
+			}
+			var answer *httptest.ResponseRecorder
+			if lookup.appears {
+				answer = answeredAfterWaiting(t, write.name, rig.Issue, request, func() { setVisibility(t, "public") })
+			} else {
+				_, handler, pid := testserver.OneConnectionServerOn(t, rig.Deps, rig.Database.Pool.Config())
+				hold := apitest.HoldKeyOwner(t, rig.Database, foreignIssue)
+				defer hold.Release()
+				answer = apitest.AnsweredAtOnce(t, hold, handler, pid, request, write.name)
+			}
+			refusal := apitest.RequireRefused(t, answer, write.refused, write.code, lookup.check)
+			return strings.ReplaceAll(refusal.Error, lookup.check, "<check>")
+		}
+		want := refusedAs(t, lookup{name: "absent", check: absent})
+		for _, lookup := range []lookup{
+			{name: "another reader's", check: foreign},
+			{name: "outside its token's projects", check: foreign, token: token},
+			{name: "another reader's until the write holds its owners", check: foreign, appears: true},
 		} {
 			t.Run(write.name+" with a check "+lookup.name, func(t *testing.T) {
-				setVisibility(t, "private")
-				request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+rig.Issue+write.path, write.body(lookup.check), "bob")
-				_, handler, pid := testserver.OneConnectionServerOn(t, rig.Deps, rig.Database.Pool.Config())
-				hold := apitest.HoldKeyOwner(t, rig.Database, lookup.held)
-				defer hold.Release()
-				var answer *httptest.ResponseRecorder
-				if lookup.appears {
-					answered := apitest.StartResultRequest(handler, request)
-					if early, answeredEarly := storetest.WaitForQueuedBehind(t, hold.Tx, pid, answered); answeredEarly {
-						t.Fatalf("%s answered %d %s before it held its issue", write.name, early.Code, early.Body)
-					}
-					setVisibility(t, "public")
-					hold.Release()
-					answer = testwait.Receive(t, write.name+"'s answer", answered)
-				} else {
-					answer = apitest.AnsweredAtOnce(t, hold, handler, pid, request, write.name)
-				}
-				refusal := apitest.RequireRefused(t, answer, write.refused, write.code, lookup.check)
-				words[lookup.name] = strings.ReplaceAll(refusal.Error, lookup.check, "<check>")
-				if words[lookup.name] != words["absent"] {
-					t.Errorf("%s is refused %q, want an absent check's %q", write.name, words[lookup.name], words["absent"])
+				if got := refusedAs(t, lookup); got != want {
+					t.Errorf("%s is refused %q, want an absent check's %q", write.name, got, want)
 				}
 			})
 		}
 	}
-	for _, write := range writes {
+	taken := func(t *testing.T, index int, check, held string, whileItWaits func()) {
+		t.Helper()
+		write := writes[index]
+		request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+rig.Issue+write.path, write.body(check), "bob")
+		if answer := answeredAfterWaiting(t, write.name, held, request, whileItWaits); answer.Code != write.taken {
+			t.Errorf("%s answers %d %s, want %d", write.name, answer.Code, answer.Body, write.taken)
+		}
+	}
+	for index, write := range writes {
+		if !write.converts {
+			t.Run(write.name+" with a check that appears while the write waits", func(t *testing.T) {
+				document := fmt.Sprintf("late-%d", index)
+				check := refs.BlockRef("dispatch://"+rig.OtherIssue+"/artifact/"+document+"-md", "k9")
+				taken(t, index, check, rig.Issue, func() {
+					uploaded := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.OtherIssue, document+".md",
+						apitest.CheckServing("k9", refs.BlockRef("dispatch://"+rig.OtherIssue+"/spec", "r9")))
+					if made := refs.BlockRef("dispatch://"+rig.OtherIssue+"/artifact/"+uploaded.Artifact.Slug, "k9"); made != check {
+						t.Fatalf("the uploaded check is %s, want the %s that the write names", made, check)
+					}
+				})
+			})
+		}
 		t.Run(write.name+" with a check its reader finds", func(t *testing.T) {
-			request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+rig.Issue+write.path, write.body(rig.OtherIssueCheck), "bob")
-			_, handler, pid := testserver.OneConnectionServerOn(t, rig.Deps, rig.Database.Pool.Config())
-			hold := apitest.HoldKeyOwner(t, rig.Database, rig.OtherIssue)
-			defer hold.Release()
-			answered := apitest.StartResultRequest(handler, request)
-			if early, answeredEarly := storetest.WaitForQueuedBehind(t, hold.Tx, pid, answered); answeredEarly {
-				t.Fatalf("%s answered %d %s before it held the check's issue", write.name, early.Code, early.Body)
-			}
-			hold.Release()
-			if answer := testwait.Receive(t, write.name+"'s answer", answered); answer.Code != write.taken {
-				t.Errorf("%s answers %d %s, want %d", write.name, answer.Code, answer.Body, write.taken)
-			}
+			taken(t, index, rig.OtherIssueCheck, rig.OtherIssue, func() {})
 		})
 	}
 }

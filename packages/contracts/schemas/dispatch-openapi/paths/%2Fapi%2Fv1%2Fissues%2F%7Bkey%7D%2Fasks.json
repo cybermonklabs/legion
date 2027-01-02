@@ -211,7 +211,7 @@
             "schema": {
               "allOf": [
                 {
-                  "$ref": "#/components/schemas/AskMentionResponse"
+                  "$ref": "#/components/schemas/CreatedAsk"
                 },
                 {
                   "properties": {

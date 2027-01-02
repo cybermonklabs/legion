@@ -1,4 +1,4 @@
-import { brokerSignIn } from "@legion/envoy-client/native/broker-sign-in"
+import { signInOnDemand } from "@legion/envoy-client/host/native-build"
 import { systemClock } from "@legion/envoy-client/native/clock"
 import { brokerNatsCredential } from "@legion/envoy-client/nats-credential"
 import { connect } from "@nats-io/transport-node"
@@ -21,7 +21,7 @@ export function nativeDial(
     clock: systemClock,
     useStream,
     signIn: (served, tokens, servers) =>
-      brokerSignIn({
+      signInOnDemand({
         env: process.env,
         session: () => served,
         ...(tokens === undefined ? {} : { tokens }),
@@ -40,7 +40,7 @@ export function nativeDial(
           broker: brokerNatsCredential(process.env, served, undefined, undefined, tokens),
         },
       }
-      const relay = await dialChannelNats(dialledFor, name, warn, connect, signal)
+      const relay = await dialChannelNats(dialledFor, () => served, name, warn, connect, signal)
       let stop = relay.stop
       return {
         connection: relay.connection,

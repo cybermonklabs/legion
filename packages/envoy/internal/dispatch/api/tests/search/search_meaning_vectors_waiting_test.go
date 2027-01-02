@@ -32,9 +32,9 @@ func newWaitingTextWorld(t *testing.T, project string) waitingTextWorld {
 	ask := apitest.CreateSearchAsk(t, w.handler, w.issue, "Which sextant do we keep?", "Brass")
 	apitest.EmbedWindowsAs(t, w.database, w.embedder, "ask_part", "ask/"+ask, apitest.AngledVector(0.9, 5))
 	message := w.Message(t, "The mast needs new rope.")
-	w.embedPost(t, "message", message, apitest.AngledVector(0.9, 6))
+	w.embedPost(t, "comment", message, apitest.AngledVector(0.9, 6))
 	apitest.ProcessAllPending(t, w.database, w.embedder)
-	w.items = map[string][]string{"issue": {w.issue}, "comment": {w.comment}, "document": {w.document}, "ask": {ask}, "message": {message}}
+	w.items = map[string][]string{"issue": {w.issue}, "comment": {w.comment, message}, "document": {w.document}, "ask": {ask}}
 	graphs(t, w.database)
 	w.prewarm(t, project)
 
@@ -52,10 +52,11 @@ func newWaitingTextWorld(t *testing.T, project string) waitingTextWorld {
 	testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.served)))
 	apitest.ApplySearchUpkeep(t, w.database)
 	apitest.DrainSearchItems(t, t.Context(), w.database)
+	edited := len(slices.Concat(slices.Collect(maps.Values(w.items))...))
 	var waiting int
 	if err := w.database.Pool.QueryRow(t.Context(), `select count(*) from embeddings e join embedding_queue q using (kind, id)
-		where e.embedding is not null and e.embedded_hash = e.content_hash and q.content_hash <> e.embedded_hash`).Scan(&waiting); err != nil || waiting != len(w.items) {
-		t.Fatalf("after the edits %d vectors stand as before with a new text waiting (error %v), want %d", waiting, err, len(w.items))
+		where e.embedding is not null and e.embedded_hash = e.content_hash and q.content_hash <> e.embedded_hash`).Scan(&waiting); err != nil || waiting != edited {
+		t.Fatalf("after the edits %d vectors stand as before with a new text waiting (error %v), want %d", waiting, err, edited)
 	}
 	return w
 }
@@ -76,8 +77,8 @@ func TestASearchFindsNoTextByAVectorItsEditOutdated(t *testing.T) {
 	query.Set("author", "alice")
 	filtered := "/api/v1/search/results?" + query.Encode()
 	var mu sync.Mutex
-	started := map[core.MeaningFilteredPathForTest]bool{}
-	w.served.Hooks.MeaningFilteredSeen = func(event core.MeaningFilteredEventForTest) {
+	started := map[core.MeaningFilteredPath]bool{}
+	w.served.Hooks.MeaningFilteredSeen = func(event core.MeaningFilteredEvent) {
 		mu.Lock()
 		defer mu.Unlock()
 		if core.MeaningFilteredEventStartedForTest(&event) {
@@ -99,12 +100,12 @@ func TestASearchFindsNoTextByAVectorItsEditOutdated(t *testing.T) {
 		for _, search := range []struct {
 			name, target string
 			walked       bool
-			paths        []core.MeaningFilteredPathForTest
+			paths        []core.MeaningFilteredPath
 		}{
 			{name: "walked", target: present, walked: true},
 			{name: "read exactly", target: present},
 			{name: "filtered by an author", target: filtered, walked: true,
-				paths: []core.MeaningFilteredPathForTest{searchkit.MeaningFilteredPassForTest, searchkit.MeaningFilteredCodeForTest, searchkit.MeaningFilteredKeptForTest}},
+				paths: []core.MeaningFilteredPath{searchkit.MeaningFilteredPassForTest, searchkit.MeaningFilteredCodeForTest, searchkit.MeaningFilteredKeptForTest}},
 		} {
 			w.served.Hooks.ForceMeaningVectorWalk = search.walked
 			mu.Lock()
@@ -140,8 +141,7 @@ func TestAWaitingTextOfAHiddenProjectChangesNoAnswer(t *testing.T) {
 	deps := api.ServerDepsForTest(f.Served)
 	deps.MeaningVectorArms = true
 	deps.Embedder.(*apitest.FakeEmbedder).Vectors[word] = apitest.QueryVector()
-	apitest.SeedExec(t, f.Database, "the meaning vector fill done",
-		`update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
+	apitest.MarkMeaningVectorsFillDone(t, f.Database)
 	apitest.SeedExec(t, f.Database, "take away the vectors of no issue", `delete from embeddings where kind = 'issue' and text_snapshot = 'an issue vector of VAULT'`)
 	apitest.SeedExec(t, f.Database, "label VAULT-1's vector", `update embeddings set project_key = 'VAULT' where kind = 'issue' and id = 'VAULT-1'`)
 	graphs(t, f.Database)
@@ -210,7 +210,7 @@ func TestAMeaningItemLooksAWaitingTextUpByItsKey(t *testing.T) {
 		select (array['issue', 'document_block', 'comment_block', 'ask_part', 'message_block'])[1 + n % 5], 'waiting/' || n || '#w1', repeat('waiting ', 40), md5(n::text)
 		from generate_series(1, 100) n`)
 	parameters := searchkit.SearchParameters{Text: searchAtCutQuery, Project: project, Limit: searchkit.SearchDefaultLimit, Viewer: apitest.EveryProjectViewer}
-	kinds := map[string]core.MeaningItemKindForTest{"walk": searchkit.MeaningWalkItemForTest, "exact": searchkit.MeaningExactItemForTest}
+	kinds := map[string]core.MeaningItemKind{"walk": searchkit.MeaningWalkItemForTest, "exact": searchkit.MeaningExactItemForTest}
 	require := func(statistics string) {
 		t.Helper()
 		for name, kind := range kinds {

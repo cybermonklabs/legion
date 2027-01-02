@@ -6,6 +6,7 @@ import {
 } from "@legion/contracts";
 import {
   DISPATCH_AGENT_PREFIX,
+  ENVOY_NOTICE_PREFIX,
   GITHUB_MERGE_STATE_PREFIX,
   type SessionCallRefusal,
   type SessionListChange,
@@ -52,7 +53,7 @@ export const isClosedLane = (topic: string): boolean =>
 
 function isOwnName(session: string, topic: string): boolean {
   if (topic.startsWith(`${GITHUB_MERGE_STATE_PREFIX}${session}.`)) return true;
-  const lanes = [`${DISPATCH_AGENT_PREFIX}*.${session}`, `notifications.envoy.notice.*.${session}`];
+  const lanes = [`${DISPATCH_AGENT_PREFIX}*.${session}`, `${ENVOY_NOTICE_PREFIX}*.${session}`];
   if (perSessionForm(topic)?.session === session || lanes.includes(topic)) return true;
   return topicForms(topic)
     .filter((form) => form.startsWith(AGENT_TOPIC_PREFIX))
@@ -66,7 +67,6 @@ function reasonOf(
   topic: string
 ): SessionTopicRefusal | "own" | undefined {
   const tokens = topic.split(".");
-  if (isOwnName(session, topic)) return "own";
   if (
     /\s|\p{Cc}/u.test(topic) ||
     tokens.some(
@@ -77,6 +77,7 @@ function reasonOf(
     )
   )
     return { topic, reason: "not_a_topic" };
+  if (isOwnName(session, topic)) return "own";
   const [name = "*", ...before] = tokens.slice(2).reverse();
   if (topic.startsWith(AGENT_TOPIC_PREFIX) && before.length <= 1 && !["*", ">"].includes(name))
     return { topic, reason: "name_of_another_session" };

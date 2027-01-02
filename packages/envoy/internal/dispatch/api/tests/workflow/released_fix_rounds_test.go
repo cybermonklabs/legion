@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -17,14 +18,69 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
+func TestAReleasedProducerKeepsTheLiveMergersAcceptedReturn(t *testing.T) {
+	t.Parallel()
+	m := newBoundMergerFixture(t)
+	m.publish("no", "fail", "failure")
+	m.requireHeldFailure(t)
+	receipt := m.ReportFor(t, m.merger, m.binding, m.mergerWorker, m.returnFacts(t))
+	before := m.Workflow(t)
+	work := apitest.TaskAttemptIn(t, before, m.work)
+	if work.Report == nil || len(before.FailureRounds) != 1 || len(before.CIFailures) != 1 {
+		t.Fatalf("want the producer report, one failure round and one pending check: work=%+v rounds=%+v failures=%+v",
+			work, before.FailureRounds, before.CIFailures)
+	}
+	round, pending := before.FailureRounds[0], before.CIFailures[0]
+	if !slices.Equal(round.Failed, []string{m.work}) || !slices.Contains(round.Reports, receipt.ID) ||
+		pending.Round != round.ID || pending.Source != m.work || pending.Check != "startup" || pending.Fix != "" {
+		t.Fatalf("the accepted merger report %s did not leave a pending failure: round=%+v check=%+v", receipt.ID, round, pending)
+	}
+
+	m.openTask(t, m.closeTask(t, m.work))
+	released, err := workflowstore.ReadTaskWorkflow(t.Context(), m.Database.Pool, m.Issue.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slot := released.Slot(work.TaskKey)
+	kept := released.TaskResultAttempt(slot)
+	if slot == nil || slot.ClosedAt != nil || slot.Attempt != "" || kept == nil || kept.ID != work.ID ||
+		kept.Report == nil || kept.Report.ID != work.Report.ID {
+		t.Fatalf("releasing the producer erased its result %s while the merger still held it: slot=%+v result=%+v", work.ID, slot, kept)
+	}
+	if len(released.FailureRounds) != 1 || released.FailureRounds[0].ID != round.ID ||
+		!slices.Contains(released.FailureRounds[0].Reports, receipt.ID) || len(released.CIFailures) != 1 ||
+		released.CIFailures[0].Round != round.ID || released.CIFailures[0].Fix != "" ||
+		slices.ContainsFunc(released.Attempts, func(a workflowstore.TaskAttempt) bool { return a.Previous == m.work }) {
+		t.Fatalf("releasing work while the merger ran changed round %s or started a fix: rounds=%+v failures=%+v",
+			round.ID, released.FailureRounds, released.CIFailures)
+	}
+	m.requireLiveMergerHoldingWork(t, *released)
+	if slot.Ready {
+		t.Fatalf("the released producer's task became ready while the merger still holds it: %+v", slot)
+	}
+
+	m.recordMergerEnd(t, time.Now().UTC())
+	fix := m.requireReadyForOneFix(t)
+	if !slices.Contains(fix.Findings, receipt.ID) {
+		t.Fatalf("released fix %s omitted merger receipt %s: %v", fix.ID, receipt.ID, fix.Findings)
+	}
+	taken := m.Take(t, "work", m.Team)
+	m.requireTakeHoldsTheFix(t, fix, taken)
+	w := m.Workflow(t)
+	if failure := w.CIFailures[0]; failure.Round != round.ID || failure.Repository != pending.Repository ||
+		failure.Head != pending.Head || failure.Check != pending.Check || failure.Serial != pending.Serial {
+		t.Fatalf("the Take changed the accepted check failure: before=%+v after=%+v", pending, failure)
+	}
+}
+
 // TestATakenFixThatChangesNothingIsKnownAsTheFix passes reviewed work on the settlement pull
 // request at TaskWorkflowHead. The daemon releases the work's task, and the required check
 // "CI / Startup" then fails at that head, so the failure starts the work's one fix and the release
 // leaves it to the next take. The team takes the task, and the taken fix reports a pass at the
 // unchanged head while the check still fails there. The fix is the failure's fix, so the issue's
 // architect is told once that the CI fix reported no change, and the review's pass of the work
-// stands, because the fix passed at the same commit. The control is the same failure while the
-// team holds the task: the fix starts at once and reports the same pass.
+// stands, because the fix passed at the same commit. In the control, the daemon takes the grouped
+// Return while the team holds the task, and the fix reports the same pass.
 func TestATakenFixThatChangesNothingIsKnownAsTheFix(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -49,8 +105,9 @@ func TestATakenFixThatChangesNothingIsKnownAsTheFix(t *testing.T) {
 				m.requireTakeHoldsTheFix(t, released, fix)
 			} else {
 				m.publish("no", "fail", "failure")
+				work := apitest.TaskAttemptIn(t, m.Workflow(t), m.work)
+				fix = m.TaskWorkflowRig.TakeReturned(t, "work", architect, *work.Report, nil, "startup")
 				m.requireOneFixStarted(t)
-				fix = apitest.TaskSlotIn(t, m.Workflow(t), "work").Attempt
 			}
 			implementer := m.Worker(t, "session-unchanged-fix")
 			receipt := m.ReportFor(t, fix, m.ConfirmAt(t, fix, implementer, apitest.TaskWorkflowHead), implementer,
@@ -77,8 +134,8 @@ func TestATakenFixThatChangesNothingIsKnownAsTheFix(t *testing.T) {
 // "CI / lint". The daemon releases the work's task, and startup fails, so the failure starts the
 // work's one fix and the release leaves it to the next take. Before the take, lint fails at the
 // same head. That failure is recorded at once on the same released fix, and the take holds the fix
-// of both. The control is the same two failures while the team holds the task: both go to the fix
-// it holds.
+// of both. In the control, the daemon takes the grouped Return for startup while the team holds
+// the task, and the lint failure joins that fix.
 func TestASecondFailedCheckBeforeTheTakeGoesToTheReleasedFix(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -100,6 +157,7 @@ func TestASecondFailedCheckBeforeTheTakeGoesToTheReleasedFix(t *testing.T) {
 			if tc.released {
 				fix = m.requireReadyForOneFix(t).ID
 			} else {
+				m.returnHeldWork(t, nil, "startup")
 				m.requireOneFixStarted(t)
 				fix = apitest.TaskSlotIn(t, m.Workflow(t), "work").Attempt
 			}
@@ -132,8 +190,8 @@ func (m boundMergerFixture) requireFailuresOn(t *testing.T, fix, when string) {
 }
 
 // TestAReleasedReviewersNextAttemptEndsTheRound passes work on the settlement pull request at
-// TaskWorkflowHead while its reviewer runs. The required check "CI / Startup" fails there, so the
-// work's fix starts, and the failure round waits for the running reviewer. The daemon then
+// TaskWorkflowHead while its reviewer runs. The required check "CI / Startup" fails there. The
+// daemon takes the grouped Return, and the failure round waits for the reviewer. The daemon then
 // releases the reviewer's task. The fix repairs the work at a new head, and the reviewer's next
 // attempt reviews that repair and passes with its checks. That attempt takes the released
 // reviewer's place in the round, so the round ends. Each row keeps the fix in one way: the team
@@ -160,6 +218,7 @@ func TestAReleasedReviewersNextAttemptEndsTheRound(t *testing.T) {
 				releaseReviewer()
 			}
 			m.publish("no", "fail", "failure")
+			m.returnHeldWork(t, nil, "startup")
 			m.requireOneFixStarted(t)
 			fix := apitest.TaskSlotIn(t, m.Workflow(t), "work").Attempt
 			if !tc.reviewer {

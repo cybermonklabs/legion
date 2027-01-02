@@ -6,6 +6,7 @@ import { Link } from "react-router-dom";
 import { api } from "../../../api/client";
 import { referenceTargetsQuery } from "../../../api/queries";
 import { ListMoreControl } from "../../../components/ShowMore";
+import { useRetryHandOff } from "../../../hooks/useFocusHandOff";
 import { pageInkText, pageQuietText, pressClearanceAbove } from "../../../theme/shell-classes";
 import { useReadAgainFocus } from "../../doc/read-again-focus";
 import { markdownClassName } from "../../refs/markdown-engine";
@@ -13,7 +14,7 @@ import { EVENT_FRESH, referencesQuery } from "../../refs/reference-queries";
 import { standsFailed } from "../../refs/reference-target";
 import { drawsEdge } from "../../refs/referenced-by-kinds";
 import { parseNodeReference, referenceHref } from "../../refs/routes";
-import { DetailsErrorLine, retryRead, useRetryHandOff } from "../details-error";
+import { DetailsErrorLine, retryRead } from "../details-error";
 import { useListPages } from "../details-leaves";
 import type { FocusedNode } from "../focused-node";
 import { useMarginDrawer } from "../margin-slot";
@@ -53,17 +54,9 @@ function useIssueItemWords(
     queryFn: issueKey === undefined ? skipToken : () => api.listComments(issueKey),
     queryKey: ["comments", issueKey],
   });
-  const messages = useQuery({
-    enabled: false,
-    queryFn: issueKey === undefined ? skipToken : () => api.listIssueMessages(issueKey),
-    queryKey: ["issue-messages", issueKey],
-  });
   return useMemo(
-    () =>
-      open
-        ? issueItemWords({ asks: asks.data, comments: comments.data, messages: messages.data })
-        : NO_ITEM_WORDS,
-    [asks.data, comments.data, messages.data, open]
+    () => (open ? issueItemWords({ asks: asks.data, comments: comments.data }) : NO_ITEM_WORDS),
+    [asks.data, comments.data, open]
   );
 }
 

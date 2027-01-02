@@ -17,6 +17,6 @@
  		out.Status = "no_list"
 -		outlived := f.Copied && (f.RowExpired || !rowCurrent && f.RecordLogID == f.LogID)
 +		outlived := f.Copied && f.RowExpired
- 		if f.Row.LogSeq != 0 && !outlived || restored {
+ 		if f.Row.LogSeq != 0 && !outlived {
  			gap = gap.join(unknownListGap(f.Now))
  		}

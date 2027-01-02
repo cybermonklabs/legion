@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
@@ -34,7 +35,7 @@ func TestMigrateBaseHoldsTheBasesVersions(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	client := telemetry.NewClient(server.URL, Schema)
+	client := eventstoreaccess.NewClient(server.URL, Schema)
 	for _, row := range []struct {
 		name string
 		base []string

@@ -146,12 +146,41 @@ func (e *Engine) waitDue(ctx context.Context, tx pgx.Tx, fact intake.WaitDue) (i
 	if e.now().Before(run.Wait.WakeAt) {
 		return intake.Result{}, fmt.Errorf("wait %s is not due until %s", fact.ID, run.Wait.WakeAt)
 	}
-	ended, err := endRunWait(ctx, tx, e.store, run, record.WaitTimeCame, "wait-due:"+fact.ID, e.now())
-	if err != nil || !ended {
+	stopped, err := store.ClaimStopKeepsWait(ctx, tx, run.Claim)
+	if err != nil {
 		return intake.Result{}, err
 	}
-	text := fmt.Sprintf("The time of your wait %s came.\nYou waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.", fact.ID, run.Wait.WaitingOn)
-	return intake.Result{}, e.wakeFromWait(ctx, tx, issue, run, text)
+	if stopped {
+		return intake.Result{}, wait.Routine(wait.Errorf("the time of wait %s came, and the wait stands while the stop of %s holds", fact.ID, run.Claim))
+	}
+	return intake.Result{}, e.endDueWait(ctx, tx, issue, run)
+}
+
+func (e *Engine) endDueWait(ctx context.Context, tx pgx.Tx, issue *record.Issue, run record.Run) error {
+	ended, err := endRunWait(ctx, tx, e.store, run, record.WaitTimeCame, "wait-due:"+run.Wait.ID, e.now())
+	if err != nil || !ended {
+		return err
+	}
+	text := fmt.Sprintf("The time of your wait %s came.\nYou waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.", run.Wait.ID, run.Wait.WaitingOn)
+	return e.wakeFromWait(ctx, tx, issue, run, text)
+}
+
+// endDueWaitBeforeStart ends a wait that a stop of its claim kept past its time, once a start that ends the stop is queued.
+// The wait's own row of the outbox would look again only after its next delay, and the start can wait for that.
+func (e *Engine) endDueWaitBeforeStart(ctx context.Context, tx pgx.Tx, issue *record.Issue, run record.Run) (bool, error) {
+	if e.now().Before(run.Wait.WakeAt) {
+		return false, nil
+	}
+	if stopped, err := store.ClaimStopHolds(ctx, tx, run.Claim); err != nil || !stopped {
+		return false, err
+	}
+	if keeps, err := store.ClaimStopKeepsWait(ctx, tx, run.Claim); err != nil || keeps {
+		return false, err
+	}
+	if pause, found, err := store.OpenOrLastPauseTx(ctx, tx, e.cfg.Project); err != nil || found && !pause.Ended() {
+		return false, err
+	}
+	return true, e.endDueWait(ctx, tx, issue, run)
 }
 
 func (e *Engine) wakeFromWait(ctx context.Context, tx pgx.Tx, issue *record.Issue, run record.Run, text string) error {
@@ -205,6 +234,14 @@ func (e *Engine) endFinishedBlockerWaits(ctx context.Context, tx pgx.Tx, waits [
 		return err
 	}
 	for _, wait := range finished {
+		stopped, err := store.ClaimStopKeepsWait(ctx, tx, wait.run.Claim)
+		if err != nil {
+			return err
+		}
+		if stopped {
+			// The wait stands. The fact that queues a start after the stop comes here again (SettleFact).
+			continue
+		}
 		ended, err := endRunWait(ctx, tx, e.store, wait.run, record.WaitBlockersFinished, "blockers:"+wait.run.Wait.ID, e.now())
 		if err != nil {
 			return err
@@ -245,7 +282,9 @@ func (r WaitReconciler) SettleFact(ctx context.Context, tx pgx.Tx) error {
 			if _, err := endRunWait(ctx, tx, r.Engine.store, run, cause, "fact settlement", r.Engine.now()); err != nil {
 				return err
 			}
-		} else if len(run.Wait.Blockers) > 0 {
+		} else if ended, err := r.Engine.endDueWaitBeforeStart(ctx, tx, issues[run.Ref.Issue()], run); err != nil {
+			return err
+		} else if !ended && len(run.Wait.Blockers) > 0 {
 			blocked = append(blocked, blockedWait{issue: issues[run.Ref.Issue()], run: run})
 		}
 	}

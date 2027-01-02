@@ -3,12 +3,12 @@
 # must fail: TestAFirstWriteOverAListedRecordIsRefused
 --- a/packages/envoy/internal/catchup/stores/records.go
 +++ b/packages/envoy/internal/catchup/stores/records.go
-@@ -128,7 +128,7 @@
- 		return RecordWrite{}, err
+@@ -143,7 +143,7 @@
  	}
  	revision, held := at.Value.Seq, false
--	if revision == 0 {
-+	if false {
+ 	_, absent := s.absences.of(at.Key, at.StoreID, s.connection())
+-	if revision == 0 && !absent {
++	if absent {
  		found, err := bus.ReadSubject(ctx, s.api, recordsStream, recordsSubject+at.Key, "catchup")
  		if err != nil {
  			return RecordWrite{}, err

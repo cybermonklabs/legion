@@ -1,9 +1,9 @@
 --- a/packages/envoy/cmd/listener/api.go
 +++ b/packages/envoy/cmd/listener/api.go
-@@ -790,7 +790,7 @@
- 			item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession, readers...)
- 		}
- 		if repeat == nil {
+@@ -824,7 +824,7 @@
+ 		case repeat != nil:
+ 			duplicate = record.answerStored(&item, repeat.held, sender)
+ 		default:
 -			if err := d.stampedTooLarge(item); err != nil {
 +			if err := error(nil); err != nil {
  				wake()

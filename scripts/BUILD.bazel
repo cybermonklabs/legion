@@ -1,6 +1,8 @@
-load("//bazel/bun:defs.bzl", "bun_build", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/images:tags.bzl", "built_image_tag")
+load("//bazel/sh:biome_tree.bzl", "biome_tree_tests")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load("//scripts/e2e/lib:delivery-rank.bzl", "delivery_rank_tests")  # keep
@@ -27,6 +29,9 @@ delivery_rank_tests()
         allow_empty = True,
     )
 ]
+
+# keep
+biome_tree_tests()
 
 bun_script_test(
     name = "check_biome_design",
@@ -934,6 +939,19 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_posts_are_comments",
+    size = "small",
+    srcs = ["posts-are-comments.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "scripts/posts-are-comments.test.ts",
+    ],
+    data = [":tree"],
+    directory = "",
+    script = None,
+)
+
+bun_test(
     name = "bun_test_results_many_heads_receipts",
     size = "small",
     srcs = ["e2e/results-many-heads-receipts.test.ts"],
@@ -968,6 +986,37 @@ bun_script_test(
     ]),
     directory = "",
     tools = ["node"],
+)
+
+bun_script_test(
+    name = "typecheck_readers_test",
+    size = "small",
+    command = [
+        "bun",
+        "scripts/typecheck-readers.ts",
+        "--check",
+    ],
+    data = ["//:tree"],
+    directory = "",
+    overlay = API_GENERATED,
+    tags = [
+        "cpu:4",
+        "resources:memory:3600",
+    ],
+    tools = ["node"],
+)
+
+bun_test(
+    name = "bun_test_typecheck_readers",
+    size = "small",
+    srcs = ["typecheck-readers.test.ts"],
+    bun_args = ["scripts/typecheck-readers.test.ts"],
+    data = [
+        "typecheck-readers.ts",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
 )
 
 bun_test(
@@ -1052,6 +1101,7 @@ exports_files(
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
+        "//packages/envoy-client:__pkg__",
         "//packages/pi-envoy:__pkg__",
         "//packages/pi-legion:__pkg__",
         "//packages/pi-shared:__pkg__",
@@ -1156,6 +1206,8 @@ filegroup(
 )
 
 all_files()
+
+workspace_sources(name = "tree")
 
 # keep
 exports_files(

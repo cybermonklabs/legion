@@ -21,8 +21,8 @@ import (
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -64,6 +64,7 @@ type CallerSend struct {
 	ContentType    string
 	Header         http.Header
 	BearerActor    bool
+	At             *MountedCase
 }
 
 func (s CallerSend) WithBearerActor(session string) CallerSend {
@@ -79,6 +80,7 @@ func (s CallerSend) WithBearerActor(session string) CallerSend {
 
 func (s CallerSend) Request(t *testing.T, authorization, dpop string) *http.Request {
 	t.Helper()
+	s = s.AtItsCase(t)
 	payload, contentType := s.Raw, s.ContentType
 	if s.Raw == nil && s.Body != nil {
 		encoded, err := json.Marshal(s.Body)

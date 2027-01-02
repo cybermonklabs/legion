@@ -286,11 +286,11 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 		}
 		passed = union(passed, joins)
 	}
-	sessionTuples := !l[parent].sessionTuplesBefore && parent == "agent_sessions" && slices.Contains(installed, "graph_tuples")
+	sessionTuples := parent == "agent_sessions" && slices.Contains(installed, "graph_tuples")
 	if sessionTuples {
 		steps = slices.DeleteFunc(steps, func(step propagationStep) bool { return step.table == "graph_tuples" })
 	}
-	if !l[parent].sessionTuplesBefore && parent == "graph_nodes" {
+	if parent == "graph_nodes" {
 		for index := range steps {
 			if steps[index].table == "graph_tuples" {
 				steps[index].on = "(" + steps[index].on + ") and not (p.kind = 'session' and exists (select from public.agent_sessions session_row where session_row.id = p.id))"

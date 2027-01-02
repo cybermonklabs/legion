@@ -127,10 +127,17 @@ func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, 
 	if len(routed) > 0 {
 		resolved = resolveRoles(envoy(), deps, routed)
 	}
+	outOfSight, unjudged := holdersOutOfSight(ctx, deps, items, resolved)
+	if unjudged != nil {
+		failures = append(failures, unjudged)
+	}
 	result := make([]model.WriteEventDestinations, 0, len(items))
 	for _, item := range items {
 		limited := item.protected.Login != nil
 		answer := model.WriteEventDestinations{Event: item.event, Login: item.protected.LoginEntry()}
+		if item.somebodyMisses {
+			answer.MissedProject = item.project()
+		}
 		for _, dest := range item.destinationsOf {
 			if dest.unjudged != nil {
 				if !slices.Contains(failures, dest.unjudged) {
@@ -145,21 +152,25 @@ func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, 
 			resolution := resolved[dest.role]
 			forward := eventRoleForward(deps, item, dest.role, resolution)
 			recipient := model.WriteRecipient{Kind: model.RecipientKindRole, ID: dest.role, State: "routed"}
-			if forward.holder != "" && !limited {
+			judged, asked := holderCopy(item, resolution)
+			unseen := limited || asked && outOfSight[judged]
+			if forward.holder != "" && !unseen && (!asked || unjudged == nil) {
 				recipient.SessionID = new(forward.holder)
 			}
 			switch {
 			case resolution.err != nil:
 				recipient.State = "unknown"
 				failures = append(failures, resolution.err)
+			case asked && unjudged != nil:
+				recipient.State = "unknown"
 			case forward.keptFor != "", forward.service != nil && !resolution.live():
 				recipient.State = "will_keep"
 			case forward.skip != "":
 				recipient.State = "skipped"
+			case unseen:
+				recipient.State = "will_keep"
 			case forward.err != nil:
 				recipient.State = "pending"
-			case limited:
-				recipient.State = "will_keep"
 			}
 			answer.Items = append(answer.Items, recipient)
 		}
@@ -177,4 +188,24 @@ func routedTo(answer *model.WriteEventDestinations, subject string) {
 	if ok {
 		answer.Items = append(answer.Items, model.WriteRecipient{Kind: model.RecipientKindSession, ID: id, State: "routed"})
 	}
+}
+
+func holderCopy(item *batchEvent, resolution roleResolution) (judged access.SessionCopy, asked bool) {
+	holder := resolution.resolution.Holder
+	return access.SessionCopy{Session: holder, Project: item.project()}, item.somebodyMisses && item.protected.Login == nil && holder != ""
+}
+
+func holdersOutOfSight(ctx context.Context, deps Deps, items []*batchEvent, resolved map[string]roleResolution) (map[access.SessionCopy]bool, error) {
+	var asked []access.SessionCopy
+	for _, item := range items {
+		for _, dest := range item.destinationsOf {
+			if dest.role == "" {
+				continue
+			}
+			if judged, ok := holderCopy(item, resolved[dest.role]); ok {
+				asked = append(asked, judged)
+			}
+		}
+	}
+	return access.CopiesOutOfSight(ctx, deps.Store.Pool, asked)
 }

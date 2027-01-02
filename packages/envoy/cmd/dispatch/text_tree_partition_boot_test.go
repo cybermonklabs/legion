@@ -336,6 +336,9 @@ func TestAStepOnProcessIsReadyOverAMissingPartitionAndItsFirstStoreMakesIt(t *te
 	env := stepEnvironment(t, database)
 	env["DISPATCH_TEXT_TREE_FILL"] = "off"
 	version := migrateWithoutThisVersionsPartition(t, database, env)
+	if err := database.EnsureMeaningVectorPartitions(testwait.Context(t)); err != nil {
+		t.Fatalf("set the meaning-vector partitions' settings: %v", err)
+	}
 	assertNoDDL := installDDLWitness(t, database)
 	catalog := publicCatalog(t, database)
 	process := stepProcess(t, database, env)

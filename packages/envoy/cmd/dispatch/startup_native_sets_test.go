@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
@@ -44,7 +45,7 @@ func openLiveView(t *testing.T, state *startupState) agentstream.Source {
 		t.Fatal(err)
 	}
 	t.Cleanup(publisher.Close)
-	source, closeConnection, err := state.openAgentStream(publisher)
+	source, closeConnection, _, err := state.openAgentStream(publisher)
 	if err != nil {
 		t.Fatalf("open the live view: %v", err)
 	}
@@ -178,9 +179,10 @@ func TestTheLiveViewAloneConnectsToTheSecondSet(t *testing.T) {
 				t.Errorf("the live view reads %T", state.agentStream)
 			}
 			for i, want := range [][]string{row.first, row.second} {
-				if got := slices.Sorted(maps.Keys(openAt(t, sets[i].Server))); !slices.Equal(got, want) {
-					t.Errorf("set %d holds the connections %v, want %v", i+1, got, want)
-				}
+				testwait.Until(t, fmt.Sprintf("set %d to hold the connections %v", i+1, want), func() ([]string, bool) {
+					got := slices.Sorted(maps.Keys(openAt(t, sets[i].Server)))
+					return got, slices.Equal(got, want)
+				})
 			}
 			exit()
 			for i := range sets {
@@ -238,7 +240,7 @@ func TestTheSecondSetOnAnotherMachineNeedsTheSettingThatAllowsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(publisher.Close)
-	if _, closeConnection, err := state.openAgentStream(publisher); !errors.Is(err, natsurl.ErrRemoteNATS) || !strings.Contains(err.Error(), config.NativeNATSURLsVariable) {
+	if _, closeConnection, _, err := state.openAgentStream(publisher); !errors.Is(err, natsurl.ErrRemoteNATS) || !strings.Contains(err.Error(), config.NativeNATSURLsVariable) {
 		if err == nil {
 			closeConnection()
 		}

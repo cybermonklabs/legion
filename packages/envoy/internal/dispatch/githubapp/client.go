@@ -18,12 +18,12 @@ import (
 	"time"
 
 	"github.com/google/go-github/v93/github"
-	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 )
@@ -65,6 +65,9 @@ var (
 	// CommitOnBranch, Repository and delivery's own pull-request reads all classify their
 	// answers by).
 	ErrRepositoryUnreadable = githubreads.OfKind(githubreads.Refused, errors.New("the GitHub App cannot read the repository"))
+	// ErrNoRepositoryID is an answer on a repository that leaves out its id, so it confirms no
+	// repository. It is an ErrRepositoryUnreadable that says nothing of who asked.
+	ErrNoRepositoryID = fmt.Errorf("%w: GitHub answered no id", ErrRepositoryUnreadable)
 )
 
 const (
@@ -229,7 +232,7 @@ type Client struct {
 
 	mu                sync.Mutex
 	tokens            map[int64]cachedToken
-	tokenMints        singleflight.Group
+	tokenMints        connwait.Group
 	installationOf    map[string]mintedToken
 	holds             map[holdView]*rememberedHold
 	repositories      *ttlCache[string, int64]

@@ -268,6 +268,26 @@ func TestACursorSaysWhatItsDocumentHoldsWhileAWriteWaitsToPublish(t *testing.T) 
 	require("with a version taken that the room holds", 6, 6)
 }
 
+func TestAnOpenDocumentHoldsTheStoredHeadOnlyOnceTheWriteIsInIt(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	seedServiceText(t, service, artifactID, "One.\n")
+	if err := service.warmLiveDocument(t.Context(), artifactID); err != nil {
+		t.Fatalf("open the document: %v", err)
+	}
+	live := service.srv.GetDoc(artifactID)
+	cursor := service.cursorOf(live)
+	stored := historyHead{head: cursor.heldThrough() + 1, generation: cursor.historyGeneration()}
+	takeUnpublishedVersion(cursor, persistence.Version(stored.head))
+	if service.roomHoldsHead(live, stored) {
+		t.Error("the open document counts as current while it lacks a write that is committed")
+	}
+	cursor.publishedVersion(persistence.Version(stored.head))
+	if !service.roomHoldsHead(live, stored) {
+		t.Error("the open document counts as behind once the write is in it")
+	}
+}
+
 func tokenOfStored(t *testing.T, database *store.Store, artifactID string) string {
 	t.Helper()
 	_, token, err := renderTokenTree(persistedProofTree(t, database, artifactID))

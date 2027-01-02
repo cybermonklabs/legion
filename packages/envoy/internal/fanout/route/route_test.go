@@ -73,13 +73,13 @@ type fakeVisibility struct {
 	asked   []Judgement
 }
 
-func (f *fakeVisibility) Judge(j Judgement) (Answer, Shown, error) {
+func (f *fakeVisibility) Judge(j Judgement) visible.Verdict {
 	f.asked = append(f.asked, j)
 	answer, set := f.answers[j.Session]
 	if !set {
-		return Whole, Shown{}, nil
+		return visible.Verdict{Answer: Whole}
 	}
-	return answer, Shown{Text: f.cut[j.Session]}, nil
+	return visible.Verdict{Answer: answer, Data: f.cut[j.Session]}
 }
 
 type world struct {
@@ -511,6 +511,7 @@ func TestTheBorderOfDaemonInstructions(t *testing.T) {
 		}{
 			{"with no border, none is copied and each is counted", nil, DropNoBorder, Counts{NoBorder: 1}},
 			{"stored before the border, not copied and counted", []Option{InstructionsFrom(start.Add(3 * time.Second))}, DropBeforeBorder, Counts{BeforeBorder: 1}},
+			{"stored before a border in the year 9999, not copied and counted", []Option{InstructionsFrom(time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC))}, DropBeforeBorder, Counts{BeforeBorder: 1}},
 			{"stored at the border, copied", []Option{InstructionsFrom(start.Add(2 * time.Second))}, "", Counts{}},
 			{"stored after the border, copied", []Option{InstructionsFrom(start.Add(time.Second))}, "", Counts{}},
 		} {

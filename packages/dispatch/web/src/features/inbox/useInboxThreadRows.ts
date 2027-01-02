@@ -1,4 +1,4 @@
-import type { MyAgreementRow, MyReplyRow } from "@legion/contracts";
+import type { MyAgreementRow, MyRepliesResponse, MyReplyRow } from "@legion/contracts";
 import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 import { type RefObject, useLayoutEffect, useMemo, useRef } from "react";
 import { errorWorthRetry } from "../../api/client";
@@ -12,12 +12,23 @@ import {
 import { useFailedRead } from "../../api/query-client";
 import { isHuman } from "../../hooks/useIsHuman";
 import type { InboxShow } from "../refs/routes";
+import { checkInThreadsQuery } from "./check-ins/queries";
 import { doneRows } from "./done";
 import type { InboxListRow } from "./list-row";
 import { useMotionHold } from "./motion-hold";
 
 const NO_THREADS: readonly MyReplyRow[] = [];
 const NO_ROWS: readonly InboxListRow[] = [];
+
+export function withCheckInRows(
+  rows: readonly MyReplyRow[],
+  checkIns: MyRepliesResponse | undefined
+): readonly MyReplyRow[] {
+  if (checkIns === undefined) return rows;
+  const listed = new Set(rows.map((row) => row.thread_id));
+  const added = (checkIns.rows ?? NO_THREADS).filter((row) => !listed.has(row.thread_id));
+  return added.length === 0 ? rows : [...rows, ...added];
+}
 
 export interface DoneMarks {
   readonly byEvent: ReadonlyMap<number, MyAgreementRow>;
@@ -117,11 +128,13 @@ interface ThreadOutcome {
 
 export function useInboxThreadRows({
   asksOnly,
+  checkIns = false,
   keptAt,
   listRef,
   show,
 }: {
   asksOnly: boolean;
+  checkIns?: boolean;
   keptAt: ReadonlyMap<string, string>;
   listRef: RefObject<HTMLElement | null>;
   show: InboxShow;
@@ -129,12 +142,17 @@ export function useInboxThreadRows({
   const threadsError = useFailedRead(inboxThreadsQuery().queryKey)?.error;
   const dismissedError = useFailedRead(dismissedThreadsQuery().queryKey)?.error;
   const answersError = useFailedRead(myAnswersQuery().queryKey)?.error;
+  const checkInsError = useFailedRead(checkInThreadsQuery().queryKey)?.error;
   const principal = useQuery(whoAmIQuery()).data;
   const human = isHuman(principal);
   const reads = human && !asksOnly;
   const threads = useQuery({
     ...inboxThreadsQuery(),
     enabled: reads && show === "inbox",
+  });
+  const checkInThreads = useQuery({
+    ...checkInThreadsQuery(),
+    enabled: human && !asksOnly && show === "inbox" && checkIns,
   });
   const done = show === "done";
   const readsDone = reads && done;
@@ -174,19 +192,23 @@ export function useInboxThreadRows({
   ]);
   const inboxRows = useMemo(
     () =>
-      threads.data === undefined
+      threads.data === undefined || (checkIns && checkInThreads.data === undefined)
         ? undefined
-        : (threads.data.rows ?? NO_THREADS).map(
-            (thread): InboxListRow => ({ kind: "thread", thread })
-          ),
-    [threads.data]
+        : withCheckInRows(
+            threads.data.rows ?? NO_THREADS,
+            checkIns ? checkInThreads.data : undefined
+          ).map((thread): InboxListRow => ({ kind: "thread", thread })),
+    [checkIns, checkInThreads.data, threads.data]
   );
   const read = done ? doneRead?.rows : inboxRows;
-  const adoptedRows = useMotionHold(read, listRef, { of: show });
-  const readRefused = reads && (done ? dismissedError : threadsError) !== undefined;
+  const held = checkIns ? `${show} check-ins` : show;
+  const adoptedRows = useMotionHold(read, listRef, { of: held });
+  const checkInsRefused = checkIns && checkInsError !== undefined;
+  const readRefused =
+    reads && (done ? dismissedError !== undefined : threadsError !== undefined || checkInsRefused);
   const fetched = done
     ? (dismissed.isFetched || dismissed.isError) && (answers.isFetched || answers.isError)
-    : threads.isFetched;
+    : threads.isFetched && (!checkIns || checkInThreads.isFetched);
   const behind = doneRead?.behind;
   const unread = behind !== undefined;
   const outcome = useMemo<ThreadOutcome | undefined>(
@@ -200,7 +222,7 @@ export function useInboxThreadRows({
   const shownOutcome = useMotionHold(
     read !== adoptedRows ? committedOutcome.current : outcome,
     listRef,
-    { of: show }
+    { of: held }
   );
   useLayoutEffect(() => {
     committedOutcome.current = shownOutcome;

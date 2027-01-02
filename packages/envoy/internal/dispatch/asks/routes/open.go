@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asks/compare"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -30,7 +31,7 @@ type Owner struct {
 	Held asking.Held
 }
 
-// CreateAskInput is a new ask.
+// CreateAskInput is a new ask, and what its writer says of the comparison before it.
 type CreateAskInput struct {
 	Question   string             `json:"question" required:"true" description:"The question, at most 1,000 UTF-16 code units. Put supporting facts in the issue or in a document it links to."`
 	Kind       string             `json:"kind"`
@@ -39,10 +40,31 @@ type CreateAskInput struct {
 	Urgency    string             `json:"urgency" closedset:"urgency"`
 	Anchor     *model.AnchorInput `json:"anchor"`
 	AskedOf    *string            `json:"asked_of" description:"A signed-in person's email; it stays selected even if the issue's assignee changes. When absent the issue assignee or project default receives the ask."`
-	Under      *string            `json:"under" description:"The dispatch:// address of the node of the issue's conversation tree the ask is written under: the issue itself, which writes it at the top of the tree, or an ask, a comment, a message, a requirement or a check of the issue, a rejected requirement or check included."`
+	Under      *string            `json:"under" description:"The dispatch:// address of the node of the issue's conversation tree the ask is written under: the issue itself, which writes it at the top of the tree, or an ask, a comment, a requirement or a check of the issue, a rejected requirement or check included."`
 	After      *string            `json:"after" description:"With under, the dispatch:// address of the node right above the ask's place among the nodes that stand right under under, or under's own address for the first place. The ask stays at that place whatever is written later. A rejected or withdrawn node stays on the page, so after may name it. Without after, the ask stands after every node under under made before it."`
 	RespondsTo *string            `json:"responds_to" description:"The dispatch:// address of an earlier ask or comment of the issue that stands right under the same node of the issue's conversation tree as this ask, dispatch://KEY/ask/<id> or dispatch://KEY/comment/<id>: the row this ask responds to. Without under the ask is written under that same node, and without after it stands after that row and the rows that respond to it."`
 	Actor      *model.Actor       `json:"actor"`
+	Comparison string             `json:"comparison" description:"The id of the comparison of this question: a UUID that the writer makes, sends with dry_run=true and then names again. With force it is the refusal that the writer was told of: the id, or its first eight hex digits. No value refuses the ask."`
+	Force      bool               `json:"force" description:"Open the ask past the refusal that comparison names, or past none. It is recorded and counted."`
+	Unread     bool               `json:"unread" description:"The writer heard no result of comparison, so the ask counts as not compared."`
+}
+
+// CreateAskQuery says whether a create on /api/v2 only compares its ask.
+type CreateAskQuery struct {
+	DryRun bool `query:"dry_run" description:"Compare the question with those that a person already answered, answer what came of it, and open nothing."`
+}
+
+// CreatedAsk is the answer to a create on /api/v1. Comparison is how the create left the comparison
+// of the question, and nil where it wrote none.
+type CreatedAsk struct {
+	displaymodel.AskMentionResponse
+	Comparison *compare.Tied `json:"comparison,omitempty"`
+}
+
+// CreatedAskV2 is CreatedAsk on /api/v2.
+type CreatedAskV2 struct {
+	displaymodel.AskCreatedV2
+	Comparison *compare.Tied `json:"comparison,omitempty"`
 }
 
 // Create opens an ask on /api/v1.
@@ -81,13 +103,18 @@ func (h *Routes) ReplayCreated(w http.ResponseWriter, r *http.Request, opened as
 }
 
 func (h *Routes) answerCreated(w http.ResponseWriter, r *http.Request, opened asking.Written, suggestions *displaymodel.Suggestions) {
-	h.Kit.Answer(w, http.StatusCreated, displaymodel.WithSuggestions(displaymodel.AskMentionResponse{
-		ShapedAsk: h.shaped(r, opened.Ask), People: opened.People, Under: opened.Under,
+	h.Kit.Answer(w, http.StatusCreated, displaymodel.WithSuggestions(CreatedAsk{
+		AskMentionResponse: displaymodel.AskMentionResponse{ShapedAsk: h.shaped(r, opened.Ask), People: opened.People, Under: opened.Under},
+		Comparison:         opened.Comparison,
 	}, opened.Advice, suggestions))
 }
 
-// CreateV2 opens an ask on /api/v2.
-func (h *Routes) CreateV2(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskInput, keep asking.KeepOpened) {
+// CreateV2 opens an ask on /api/v2, or with dry_run only compares it with the answered ones.
+func (h *Routes) CreateV2(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskInput, query CreateAskQuery, keep asking.KeepOpened) {
+	if query.DryRun {
+		h.compare(w, r, owner, input)
+		return
+	}
 	written := h.NewWritten(r)
 	opened, suggestions, ok := h.open(w, r, owner, input, written.ReadBack, keep)
 	if !ok {
@@ -110,8 +137,8 @@ func (h *Routes) ReplayCreatedV2(w http.ResponseWriter, r *http.Request, opened 
 }
 
 // mayRepeat is whether the caller of a repeat may write as sent, the actor that the first request
-// named, as open decides it with Writer, which charges nothing: the key charges the repeat. It
-// refuses another caller as open does, not as a replay. sent comes from the kept answer, since a
+// named, as newAsk decides it with Writer, which charges nothing: the key charges the repeat. It
+// refuses another caller as newAsk does, not as a replay. sent comes from the kept answer, since a
 // repeat that waited for the first request has no body left to read.
 func (h *Routes) mayRepeat(w http.ResponseWriter, r *http.Request, sent *model.Actor) bool {
 	_, _, err := h.Kit.Writer(r, sent)
@@ -129,7 +156,9 @@ func (h *Routes) answerCreatedV2(w http.ResponseWriter, r *http.Request, written
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	h.Kit.Answer(w, http.StatusCreated, displaymodel.WithSuggestions(displaymodel.AskCreatedV2{AskWriteV2: row, Under: opened.Under}, opened.Advice, suggestions))
+	h.Kit.Answer(w, http.StatusCreated, displaymodel.WithSuggestions(CreatedAskV2{
+		AskCreatedV2: displaymodel.AskCreatedV2{AskWriteV2: row, Under: opened.Under}, Comparison: opened.Comparison,
+	}, opened.Advice, suggestions))
 }
 
 func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskInput, read asking.ReadBack, keep asking.KeepOpened) (asking.Written, *displaymodel.Suggestions, bool) {
@@ -137,37 +166,13 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 		h.Kit.Refuse(w, r, err)
 		return asking.Written{}, nil, false
 	}
-	actor, session, err := h.Kit.Writer(r, input.Actor)
+	ask, actor, err := h.newAsk(r, owner, input)
 	if err != nil {
 		return refused(err)
 	}
-	if err := h.Kit.ChargeWriter(r, session, input.Actor); err != nil {
-		return refused(err)
-	}
-	ask, err := NewAskOf(input, true)
-	if err != nil {
-		return refused(err)
-	}
-	ask.Owner, ask.Quote, ask.Sent = owner.Owner, input.Anchor, input.Actor
+	ask.Compared = asking.Compared{ID: input.Comparison, Force: input.Force, Unread: input.Unread}
 	offered, endOffer := h.Kit.Offer(r, ask.Question)
 	defer endOffer()
-	if input.AskedOf != nil {
-		login, err := h.Kit.MayBeAsked(r.Context(), *input.AskedOf, func() (string, error) {
-			return h.Asks.Reads.OwnerProject(r.Context(), owner.IssueKey, owner.ArtifactID)
-		})
-		if err != nil {
-			return refused(err)
-		}
-		ask.AskedOf = &login
-	}
-	if ask.Under, err = UnderOf(owner.Owner, input); err != nil {
-		return refused(err)
-	}
-	if ask.Under != nil {
-		if ask.Under.Reader, err = h.Kit.UnderReader(r); err != nil {
-			return refused(err)
-		}
-	}
 	if owner.Missing != nil {
 		if err := owner.Missing(r.Context()); err != nil {
 			return refused(err)
@@ -180,6 +185,37 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 	committed := h.Clock.Now()
 	h.Kit.Wrote(r.Context(), opened.Ask.ID, texttrees.AskWrittenTexts(nil, opened.Ask.Question, opened.Ask.Options), opened.CommittedAt, opened.Events...)
 	return opened, offered(opened.Ask, committed), true
+}
+
+func (h *Routes) newAsk(r *http.Request, owner Owner, input CreateAskInput) (asking.NewAsk, model.Actor, error) {
+	actor, session, err := h.Kit.Writer(r, input.Actor)
+	if err != nil {
+		return asking.NewAsk{}, model.Actor{}, err
+	}
+	if err := h.Kit.ChargeWriter(r, session, input.Actor); err != nil {
+		return asking.NewAsk{}, model.Actor{}, err
+	}
+	ask, err := NewAskOf(input, true)
+	if err != nil {
+		return asking.NewAsk{}, model.Actor{}, err
+	}
+	ask.Owner, ask.Quote, ask.Sent = owner.Owner, input.Anchor, input.Actor
+	if input.AskedOf != nil {
+		login, err := h.Kit.MayBeAsked(r.Context(), *input.AskedOf, func() (string, error) {
+			return h.Asks.Reads.OwnerProject(r.Context(), owner.IssueKey, owner.ArtifactID)
+		})
+		if err != nil {
+			return asking.NewAsk{}, model.Actor{}, err
+		}
+		ask.AskedOf = &login
+	}
+	if ask.Under, err = UnderOf(owner.Owner, input); err != nil {
+		return asking.NewAsk{}, model.Actor{}, err
+	}
+	if ask.Under != nil {
+		ask.Under.Reader, err = h.Kit.UnderReader(r)
+	}
+	return ask, actor, err
 }
 
 // UnderOf is the place in its issue's conversation tree that a request names for its ask, without the

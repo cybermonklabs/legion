@@ -129,14 +129,14 @@ func requireEmbeddingBesideRead(t *testing.T, record testserver.StoredSearchReco
 	t.Helper()
 	names := searchStepNames(record.Steps)
 	embedAt, readAt, waitAt, statementAt := slices.Index(names, searchkit.SearchStepEmbedForTest), slices.Index(names, searchkit.SearchStepBM25ReadForTest),
-		slices.Index(names, searchkit.SearchStepEmbedWaitForTest), slices.Index(names, searchkit.SearchStepStatementForTest)
+		slices.Index(names, searchkit.SearchStepEmbedWait), slices.Index(names, searchkit.SearchStepStatementForTest)
 	if embedAt < 0 || readAt < embedAt || waitAt < readAt || statementAt < waitAt {
 		t.Fatalf("the record's steps are %v, want embed, then bm25_read, then embed_wait, then statement", names)
 	}
 	if got := record.Steps[embedAt]; got.Outcome != outcome || record.EmbedUS == nil || *record.EmbedUS != got.US {
 		t.Errorf("the embedding's step is %+v and embed_us %v, want outcome %s and embed_us its time", got, record.EmbedUS, outcome)
 	}
-	if got := record.Steps[waitAt]; got.Outcome != core.SearchOutcomeOKForTest || got.US < held.Microseconds() {
+	if got := record.Steps[waitAt]; got.Outcome != core.SearchOutcomeOK || got.US < held.Microseconds() {
 		t.Errorf("the wait for the embedding is %+v, want outcome ok and at least the %s the embedding was held once the search waited for it", got, held)
 	}
 	requireStepsWithinTotal(t, "a search whose embedding ran beside its read", record)
@@ -155,7 +155,7 @@ func TestAFullSearchReadsItsKeywordCandidatesWhileItsQueryIsEmbedded(t *testing.
 		t.Errorf("the record's shape is %q, fallback %v and vector set %v, want %q with no fallback and the embedder's set",
 			record.Shape, core.DerefForTest(record.FallbackReason), record.Embedder, searchkit.SearchShapeMeaningEveryForTest)
 	}
-	requireEmbeddingBesideRead(t, record, core.SearchOutcomeOKForTest, embeddingHeldPastTheRead)
+	requireEmbeddingBesideRead(t, record, core.SearchOutcomeOK, embeddingHeldPastTheRead)
 }
 
 func TestASearchAtACutRanksItsWordsWhileItsQueryIsEmbedded(t *testing.T) {
@@ -164,8 +164,7 @@ func TestASearchAtACutRanksItsWordsWhileItsQueryIsEmbedded(t *testing.T) {
 	handler, database, _, srv := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder, Tracer: trace, CutStatementBound: apitest.PastTheRun})
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	issue := apitest.CreateInteractionIssue(t, handler, "BESIDE", "Sextant calibration", "The sextant drifts by a degree.")
-	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "The sextant needs oil."}, "alice")
-	apitest.EmbedWindowsAs(t, database, &embedder.FakeEmbedder, "message_block", "message/"+message.ID, apitest.QueryVector())
+	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "The sextant needs oil."}, "alice")
 	apitest.ProcessAllPending(t, database, embedder)
 	testserver.AwaitBackgroundWrites(t, srv)
 	testserver.SafeHorizon(t, srv)
@@ -205,18 +204,18 @@ func TestASearchAtACutRanksItsWordsWhileItsQueryIsEmbedded(t *testing.T) {
 	if at := sent("meaning_ask_candidates", false); at >= 0 {
 		t.Errorf("the page's statement was sent at %d, before the query was embedded", at)
 	}
-	apitest.AsOfWrite(t, handler, http.MethodDelete, "/api/v1/messages/"+message.ID, nil, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodDelete, "/api/v1/comments/"+comment.ID, nil, "alice")
 	close(embedder.gate)
 	held := read(testwait.Receive(t, "the search at the cut", answered))
 	after := read(apitest.ServeSearch(handler, apitest.SearchAs(target, "alice", "")))
 	names := func(answer displaymodel.SearchResponse, id string) bool {
 		return slices.ContainsFunc(answer.Results, func(hit displaymodel.SearchResult) bool { return hit.ID == id })
 	}
-	if !names(before, issue.Key) || !names(before, message.ID) || names(after, message.ID) {
-		t.Fatalf("the search answers %+v before the message's delete and %+v after it, want the message in the first alone", before.Results, after.Results)
+	if !names(before, issue.Key) || !names(before, comment.ID) || names(after, comment.ID) {
+		t.Fatalf("the search answers %+v before the comment's delete and %+v after it, want the comment in the first alone", before.Results, after.Results)
 	}
 	if !reflect.DeepEqual(held, before) {
-		t.Errorf("a message deleted between the words and the page changed the answer:\ngot  %+v\nwant %+v", held, before)
+		t.Errorf("a comment deleted between the words and the page changed the answer:\ngot  %+v\nwant %+v", held, before)
 	}
 }
 
@@ -228,11 +227,11 @@ func TestAFullSearchWhoseEmbeddingFailsAfterItsReadAnswersByKeywordsFromThatRead
 		t.Fatalf("the search answered %d hits degraded %q, want its keyword hits marked %q",
 			len(answer.Results), answer.Degraded, contracts.SearchDegradedEmbedderUnavailable)
 	}
-	if record.Shape != searchkit.SearchShapeKeywordDegradedForTest || core.DerefForTest(record.FallbackReason) != searchkit.SearchFallbackEmbedFailedForTest || record.Embedder != nil {
+	if record.Shape != searchkit.SearchShapeKeywordDegradedForTest || core.DerefForTest(record.FallbackReason) != searchkit.SearchFallbackEmbedFailed || record.Embedder != nil {
 		t.Errorf("the record's shape is %q, fallback %q and vector set %v, want %q, %q and none",
-			record.Shape, core.DerefForTest(record.FallbackReason), record.Embedder, searchkit.SearchShapeKeywordDegradedForTest, searchkit.SearchFallbackEmbedFailedForTest)
+			record.Shape, core.DerefForTest(record.FallbackReason), record.Embedder, searchkit.SearchShapeKeywordDegradedForTest, searchkit.SearchFallbackEmbedFailed)
 	}
-	requireEmbeddingBesideRead(t, record, core.SearchOutcomeFailedForTest, 0)
+	requireEmbeddingBesideRead(t, record, core.SearchOutcomeFailed, 0)
 }
 
 func bm25ReadWaits(t *testing.T, database *store.Store, trace *apitest.StatementTrace, mark int) uint32 {
@@ -329,9 +328,9 @@ func TestASearchWhoseBM25ReadTimedOutRecordsNoTimeOfItsEmbedding(t *testing.T) {
 		code         string
 		reason       string
 	}{
-		{"its embedding still runs", nil, apitest.PastTheRun, core.SearchOutcomeCanceledForTest, http.StatusOK, contracts.SearchDegradedMeaningTimeout, "", searchkit.SearchFallbackMeaningTimeoutForTest},
-		{"its embedding failed", refused, apitest.PastTheRun, core.SearchOutcomeFailedForTest, http.StatusOK, contracts.SearchDegradedMeaningTimeout, "", searchkit.SearchFallbackMeaningTimeoutForTest},
-		{"its embedding failed and no time is left for its keywords", refused, time.Nanosecond, core.SearchOutcomeFailedForTest, http.StatusServiceUnavailable, "", apicode.SearchTimeout.V1Name(), searchkit.SearchFallbackEmbedFailedForTest},
+		{"its embedding still runs", nil, apitest.PastTheRun, core.SearchOutcomeCanceled, http.StatusOK, contracts.SearchDegradedMeaningTimeout, "", searchkit.SearchFallbackMeaningTimeout},
+		{"its embedding failed", refused, apitest.PastTheRun, core.SearchOutcomeFailed, http.StatusOK, contracts.SearchDegradedMeaningTimeout, "", searchkit.SearchFallbackMeaningTimeout},
+		{"its embedding failed and no time is left for its keywords", refused, time.Nanosecond, core.SearchOutcomeFailed, http.StatusServiceUnavailable, "", apicode.SearchTimeout.V1Name(), searchkit.SearchFallbackEmbedFailed},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -347,7 +346,7 @@ func TestASearchWhoseBM25ReadTimedOutRecordsNoTimeOfItsEmbedding(t *testing.T) {
 			record := oneSearchRecord(t, held.database, "words = $1", "sextant")
 			names := searchStepNames(record.Steps)
 			embedAt := slices.Index(names, searchkit.SearchStepEmbedForTest)
-			if embedAt < 0 || record.Steps[embedAt].Outcome != row.embedOutcome || slices.Contains(names, searchkit.SearchStepEmbedWaitForTest) {
+			if embedAt < 0 || record.Steps[embedAt].Outcome != row.embedOutcome || slices.Contains(names, searchkit.SearchStepEmbedWait) {
 				t.Fatalf("the record lists the steps %+v, want an embed step that ended %s and no embed_wait", record.Steps, row.embedOutcome)
 			}
 			if core.DerefForTest(record.FallbackReason) != row.reason || record.EmbedUS != nil {
@@ -367,8 +366,8 @@ func TestASearchItsClientLeavesDuringItsBM25ReadNamesItsShape(t *testing.T) {
 	held.release()
 	api.ServerDetachedForTest(held.served).Wait()
 	record := oneSearchRecord(t, held.database, "words = $1", "sextant")
-	if record.Shape != searchkit.SearchShapeMeaningEveryForTest || record.Status != core.SearchOutcomeCanceledForTest {
+	if record.Shape != searchkit.SearchShapeMeaningEveryForTest || record.Status != core.SearchOutcomeCanceled {
 		t.Errorf("the search its client left records the shape %q and the status %s, want %q and %s",
-			record.Shape, record.Status, searchkit.SearchShapeMeaningEveryForTest, core.SearchOutcomeCanceledForTest)
+			record.Shape, record.Status, searchkit.SearchShapeMeaningEveryForTest, core.SearchOutcomeCanceled)
 	}
 }

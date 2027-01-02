@@ -105,8 +105,10 @@ func (t *Timing) NoteConnection() {
 	}
 }
 
-// Connected reports whether the request has had a pooled connection.
-func (t *Timing) Connected() bool { return t != nil && t.connected.Load() }
+// Connected reports whether the request, or the one it was sent for, has had a pooled connection.
+func (t *Timing) Connected() bool {
+	return t != nil && (t.connected.Load() || t.outer.Connected())
+}
 
 // AddUnconnectedWait adds one wait of a request that had had no connection until its end, which the
 // waits after it take off their bound, and keeps the longest.
@@ -172,8 +174,8 @@ func (t *Timing) Unbound() {
 }
 
 // Unbounded reports whether the request's waits for a pooled connection have no bound: it has
-// committed, its answer has begun, it is background work (AsBackground), or it was sent for a request
-// whose own waits have none.
+// committed, its answer has begun and is no refusal of one of them, it is background work (AsBackground),
+// or it was sent for a request whose own waits have none.
 func (t *Timing) Unbounded() bool {
 	return t != nil && (t.unbounded.Load() || t.Committed() || t.outer.Unbounded())
 }

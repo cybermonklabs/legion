@@ -118,8 +118,11 @@ func recordTurnModel(ctx context.Context, tx pgx.Tx, worker claim.Token, launch 
 }
 
 // TurnStartedAfterRequest says whether a turn of the session has started since the turn in which the agent saved the report
-// or wait with this key. running is the turn that runs now, or empty. A compaction is no such turn. The answer is false while
-// the end of the request's own turn is not saved.
+// or wait with this key. running is the turn that runs now, or empty. A compaction is no such turn, and neither is one that
+// asked the model nothing, such as a command that Claude Code answers itself: the agent heard nothing of it. A caller leaves
+// both out of running. A turn that a person stopped counts, and its end never says that it asked nothing. A launcher of an
+// earlier release never says it, so each of its turns counts. The answer is false while the end of the request's own turn is
+// not saved.
 func TurnStartedAfterRequest(ctx context.Context, pool *Pool, session, key, running string) (bool, error) {
 	return ReadOnly(ctx, pool, "read whether a turn has started since a saved request", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		if err := treelock.ProjectRead(ctx); err != nil {
@@ -129,7 +132,7 @@ func TurnStartedAfterRequest(ctx context.Context, pool *Pool, session, key, runn
 		err := tx.QueryRow(ctx, `select exists (select 1 from taskway_turn_ends own where own.session = $1 and own.record->'saved' ? $2
 			and ($3 <> '' and not exists (select 1 from taskway_turn_ends ended where ended.session = $1 and ended.turn = $3)
 				or exists (select 1 from taskway_turn_ends later where later.session = $1 and later.number > own.number
-					and later.record->'compaction' is distinct from 'true'::jsonb)))`, session, key, running).Scan(&started)
+					and later.record->'compaction' is distinct from 'true'::jsonb and later.record->'unasked' is distinct from 'true'::jsonb)))`, session, key, running).Scan(&started)
 		return started, err
 	})
 }

@@ -210,7 +210,7 @@ test("A19: menu keys take precedence in a two-list ask, then Enter splits a list
       press("Enter");
       expect(view.state.selection.$head.parent.content.size).toBe(0);
       view.focus();
-      handle.setInsertHost({ receiveFiles() {} });
+      handle.setInsertHost({ menus: true, receiveFiles() {} });
       typeText(view, "/");
       const box = view.dom.parentElement;
       const menu = box?.querySelector('[role="menu"]:not([hidden])');

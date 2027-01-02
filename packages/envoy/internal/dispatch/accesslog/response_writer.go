@@ -27,7 +27,9 @@ func (rec *recorder) WriteHeader(status int) {
 
 func (rec *recorder) startResponse(status int) {
 	rec.status = status
-	rec.timing.Unbound()
+	if !rec.timing.RefusedWait() {
+		rec.timing.Unbound()
+	}
 	if rec.observer != nil {
 		rec.streaming = streams(status, rec.Header())
 	}
@@ -194,7 +196,7 @@ func (rec *recorder) observeNow() {
 	if EndedByReadDeadline(rec.request) {
 		status = http.StatusServiceUnavailable
 	}
-	rec.observer.observe(rec.method, rec.route, status, rec.clock.Now().Sub(rec.start))
+	rec.observer.observe(rec.method, rec.observedRoute(), status, rec.clock.Now().Sub(rec.start))
 }
 
 type sourceRead struct {

@@ -73,6 +73,9 @@ func (m *Membership) confirm(ctx context.Context, email string, cancelWait bool)
 		if _, refused := connwait.Refused(joined.Err()); refused || cancelWait {
 			return 0, joined.Err()
 		}
+		if err := connwait.EndedOnRefusal(ctx); err != nil {
+			return 0, err
+		}
 		answer = <-answers
 	}
 	if answer.Err != nil {
@@ -103,7 +106,9 @@ func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, 
 	}
 	asking, cancel := c.WithTimeout(ctx, refreshTimeout)
 	defer cancel()
-	membership, found, err := m.People.Membership(asking, email)
+	wanted, done := connwait.WhileWanted(asking)
+	defer done()
+	membership, found, err := m.People.Membership(wanted, email)
 	if err != nil {
 		return 0, err
 	}
@@ -114,14 +119,19 @@ func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, 
 		return MembershipMaxAge - membership.ConfirmedAge, nil
 	}
 	if !m.Rule.CanRefresh(membership.Subject) {
-		return 0, m.end(asking, email, membership, "the address's sign-in recorded no Google account to confirm")
+		return 0, m.end(wanted, email, membership, "the address's sign-in recorded no Google account to confirm")
+	}
+	done()
+	if err := connwait.EndedOnRefusal(wanted); err != nil {
+		return 0, err
 	}
 	connwait.NoteOutsideCall(ctx)
 	session, err := m.SignIn.Refresh(asking, membership.RefreshToken)
-	if err == nil {
+	refused := errors.Is(err, oidc.ErrGrantRefused)
+	if err == nil || refused {
 		connwait.Unbound(ctx)
 	}
-	if errors.Is(err, oidc.ErrGrantRefused) {
+	if refused {
 		if err := m.end(ctx, email, membership, oidc.ErrGrantRefused.Error()); !errors.Is(err, ErrSignInReplaced) {
 			return 0, err
 		}

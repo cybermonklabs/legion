@@ -1,8 +1,10 @@
 // Package connwait bounds how long a request waits for a pooled database connection. A request waits
 // a short time for its first connection, longer for each later one, and without a bound once it has
-// committed, once its answer has begun, and where it is background work. Once one wait of a request is
-// refused, each later one is refused at once, so a request that goes on after a failed read of its own
-// still commits nothing. Apart is for a wait that the request can go without.
+// committed, once an answer other than the refusal of a wait has begun, and where it is background work.
+// Once one wait of a request is refused, each later one is refused at once, so a request that goes on
+// after a failed read of its own still commits nothing. That holds after the refusal is written too,
+// since a wait there would hold it back: what must still be done then runs beside the request. Apart is
+// for a wait that the request can go without.
 //
 // The state that a wait reads stands on the request's accesslog.Timing. A wait reads it when its time
 // is up rather than when it begins, so a connection that another read of the request got meanwhile
@@ -61,6 +63,25 @@ func Refused(err error) (*RefusedError, bool) {
 	return refused, errors.As(err, &refused)
 }
 
+// Refuse refuses a wait of ctx's request that its caller ended by a bound of its own, later than the
+// request's first connection or not, and gives the refusal. It counts as any refused wait does.
+func Refuse(ctx context.Context, later bool) error {
+	refused := &RefusedError{Later: later}
+	noteRefused(ctx, accesslog.TimingOf(ctx), refused)
+	return refused
+}
+
+func noteRefused(ctx context.Context, timing *accesslog.Timing, refused *RefusedError) {
+	if apart := apartOf(ctx); apart != nil {
+		apart.Store(true)
+	} else {
+		timing.NoteRefusedWait()
+	}
+	if end, held := ctx.Value(endOnRefusalKey{}).(context.CancelCauseFunc); held {
+		end(refused)
+	}
+}
+
 type endOnRefusalKey struct{}
 
 // EndOnRefusal is ctx that the first refused wait under it ends, with its *RefusedError as the cause,
@@ -71,7 +92,8 @@ func EndOnRefusal(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithValue(ctx, endOnRefusalKey{}, end), func() { end(nil) }
 }
 
-// EndedOnRefusal is the refused wait that ended ctx, a context that EndOnRefusal gave, or nil.
+// EndedOnRefusal is the refused wait that ended ctx, a context that EndOnRefusal or WhileWanted gave, or
+// nil.
 func EndedOnRefusal(ctx context.Context) error {
 	if refused, held := Refused(context.Cause(ctx)); held {
 		return refused
@@ -148,7 +170,7 @@ func (w *Wait) begin(bounds Bounds, began time.Time) {
 	}
 	w.bounds, w.began = bounds, began
 	left := bounds.Later
-	if !w.timing.Connected() {
+	if !w.timing.Connected() && !w.timing.Unbounded() {
 		left = bounds.First - w.timing.UnconnectedWait()
 	}
 	if left <= 0 {
@@ -176,6 +198,11 @@ func (w *Wait) noteWaitedLocked() {
 }
 
 func (w *Wait) unbound() { w.timing.Unbound() }
+
+func (w *Wait) wasRefused() bool {
+	_, refused := Refused(w.Err())
+	return refused
+}
 
 func (w *Wait) end(connected bool) {
 	w.mu.Lock()
@@ -218,14 +245,7 @@ func (w *Wait) finish(err error) {
 func (w *Wait) refuseLocked(later bool) {
 	refused := &RefusedError{Later: later}
 	w.finishLocked(refused)
-	if apart := apartOf(w); apart != nil {
-		apart.Store(true)
-	} else {
-		w.timing.NoteRefusedWait()
-	}
-	if end, held := w.Value(endOnRefusalKey{}).(context.CancelCauseFunc); held {
-		end(refused)
-	}
+	noteRefused(w, w.timing, refused)
 }
 
 func apartOf(ctx context.Context) *atomic.Bool {
@@ -272,6 +292,9 @@ type Shared struct {
 	connected bool
 	unbounded bool
 	joined    []*member
+	refused   bool
+	stop      context.CancelCauseFunc
+	stopped   bool
 }
 
 type member struct{ joiner }
@@ -281,7 +304,16 @@ type joiner interface {
 	connect()
 	end(connected bool)
 	unbound()
+	wasRefused() bool
 }
+
+type unlimited struct{}
+
+func (unlimited) begin(Bounds, time.Time) {}
+func (unlimited) connect()                {}
+func (unlimited) end(bool)                {}
+func (unlimited) unbound()                {}
+func (unlimited) wasRefused() bool        { return false }
 
 type sharedKey struct{}
 
@@ -310,10 +342,59 @@ func Unbound(ctx context.Context) {
 func (s *Shared) unbound() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.stopUnwantedLocked(); s.stopped {
+		return
+	}
 	s.unbounded = true
 	for _, j := range s.joined {
 		j.unbound()
 	}
+}
+
+// WhileWanted is ctx for a shared read until done is called. It ends, with a *RefusedError as its cause
+// (EndedOnRefusal), where each request that still waits for the read was refused and the read has sent no
+// write: each was told that it stored nothing. A request whose client left ends nothing. A Group begins
+// another read for a request that comes after that. A later call takes the place of an earlier one.
+func WhileWanted(ctx context.Context) (wanted context.Context, done context.CancelFunc) {
+	wanted, stop := context.WithCancelCause(ctx)
+	shared := SharedOf(ctx)
+	if shared == nil {
+		return wanted, func() { stop(nil) }
+	}
+	shared.stopWith(stop)
+	return wanted, func() {
+		shared.stopWith(nil)
+		stop(nil)
+	}
+}
+
+func (s *Shared) stopWith(stop context.CancelCauseFunc) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stopUnwantedLocked()
+	s.stop = stop
+	s.stopUnwantedLocked()
+}
+
+func (s *Shared) stopUnwantedLocked() {
+	if s.stop == nil || s.stopped || s.unbounded || !s.allRefusedLocked() {
+		return
+	}
+	s.stopped = true
+	s.stop(&RefusedError{Later: s.connected})
+}
+
+func (s *Shared) wasRefused() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.allRefusedLocked()
+}
+
+func (s *Shared) allRefusedLocked() bool {
+	if len(s.joined) == 0 {
+		return s.refused
+	}
+	return !slices.ContainsFunc(s.joined, func(j *member) bool { return !j.wasRefused() })
 }
 
 // Begin notes that the read waits for a connection of a pool whose requests wait under bounds.
@@ -366,24 +447,34 @@ func (s *Shared) connect() {
 // where ctx carries no request's line, or is the context of another shared read, whose own joined
 // requests have the bounds. leave ends the join.
 func (s *Shared) Join(ctx context.Context) (joined context.Context, leave func()) {
+	joined, leave, _ = s.join(ctx)
+	return joined, leave
+}
+
+func (s *Shared) join(ctx context.Context) (joined context.Context, leave func(), open bool) {
 	if outer := SharedOf(ctx); outer != nil {
-		return ctx, s.add(outer)
+		leave, open = s.add(outer)
+		return ctx, leave, open
 	}
 	timing := accesslog.TimingOf(ctx)
 	if timing == nil {
-		return ctx, func() {}
+		leave, open = s.add(unlimited{})
+		return ctx, leave, open
 	}
 	w := newWait(ctx, timing)
-	remove := s.add(w)
+	remove, open := s.add(w)
 	return w, func() {
 		remove()
 		w.End(false)
-	}
+	}, open
 }
 
-func (s *Shared) add(waiter joiner) (remove func()) {
+func (s *Shared) add(waiter joiner) (remove func(), open bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.stopped {
+		return func() {}, false
+	}
 	j := &member{waiter}
 	s.joined = append(s.joined, j)
 	if s.unbounded {
@@ -398,11 +489,13 @@ func (s *Shared) add(waiter joiner) (remove func()) {
 	return sync.OnceFunc(func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		s.refused = j.wasRefused()
 		s.joined = slices.DeleteFunc(s.joined, func(other *member) bool { return other == j })
 		if s.waiting > 0 {
 			j.end(false)
 		}
-	})
+		s.stopUnwantedLocked()
+	}), true
 }
 
 // NoteOutsideCall notes that the request of ctx calls another service (accesslog.NoteOutsideCall), for a
@@ -428,7 +521,9 @@ type Group struct {
 
 // DoChan runs read once for the callers that ask for key while it runs, on ctx without its end, and
 // joins the caller of ctx to it (Shared.Join). The caller waits for answers or for the end of joined,
-// and then calls leave. Callers under BesideRequests share their reads with each other alone.
+// and then calls leave. Callers under BesideRequests share their reads with each other alone. The read
+// ends early where nobody wants it any more (WhileWanted). One that calls another service whose answer
+// must be kept calls WhileWanted itself, and its done before that call.
 func (g *Group) DoChan(ctx context.Context, key string, read func(context.Context) (any, error)) (answers <-chan singleflight.Result, joined context.Context, leave func()) {
 	if ctx.Value(besideRequestsKey{}) != nil {
 		key = besideRequestsPrefix + key
@@ -439,26 +534,44 @@ func (g *Group) DoChan(ctx context.Context, key string, read func(context.Contex
 // DoChanForAll is DoChan for work that must run once for all callers, those under BesideRequests too.
 func (g *Group) DoChanForAll(ctx context.Context, key string, read func(context.Context) (any, error)) (answers <-chan singleflight.Result, joined context.Context, leave func()) {
 	g.mu.Lock()
-	shared := g.reads[key]
-	if shared == nil {
+	defer g.mu.Unlock()
+	shared, open := g.reads[key], false
+	if shared != nil {
+		if joined, leave, open = shared.join(ctx); !open {
+			leave()
+			g.forgetLocked(key, shared)
+		}
+	}
+	if !open {
 		shared = &Shared{}
 		if g.reads == nil {
 			g.reads = make(map[string]*Shared)
 		}
 		g.reads[key] = shared
+		joined, leave = shared.Join(ctx)
 	}
 	answers = g.calls.DoChan(key, func() (any, error) {
-		defer g.forget(key)
-		return read(shared.Carry(context.WithoutCancel(ctx)))
+		defer g.forget(key, shared)
+		wanted, done := WhileWanted(shared.Carry(context.WithoutCancel(ctx)))
+		defer done()
+		answer, err := read(wanted)
+		if refused := EndedOnRefusal(wanted); err != nil && refused != nil {
+			err = refused
+		}
+		return answer, err
 	})
-	g.mu.Unlock()
-	joined, leave = shared.Join(ctx)
 	return answers, joined, leave
 }
 
-func (g *Group) forget(key string) {
+func (g *Group) forget(key string, shared *Shared) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	delete(g.reads, key)
-	g.calls.Forget(key)
+	g.forgetLocked(key, shared)
+}
+
+func (g *Group) forgetLocked(key string, shared *Shared) {
+	if g.reads[key] == shared {
+		delete(g.reads, key)
+		g.calls.Forget(key)
+	}
 }

@@ -189,7 +189,7 @@ func TestAWorkflowSnapshotRecoversTheDaemonsMissedApprovalTodo(t *testing.T) {
 			queue := rig.w.taskIssues
 			if !tc.oldDispatch {
 				rig.w.dispatch = events
-				lifecycle := report.TaskLifecycle{Last: park(heldAt), Holding: park(stop.Seq), HoldSeq: heldAt}
+				lifecycle := report.TaskLifecycle{Last: park(heldAt), Holding: park(stop.Seq), HoldSeq: heldAt, Readmission: &report.TaskReadmission{}}
 				if tc.laterStatus != "backlog" {
 					lifecycle.UnattributedTodo = &report.TaskLifecycleEventRef{ID: events.todoID, Seq: todo.Seq}
 				}
@@ -275,12 +275,16 @@ func TestTheDaemonsTodoOfARootAtItsVerifiedCloseLeavesTheStopAndWaits(t *testing
 		issueEvent(root, 4, "issue.updated", person, payload("todo", []string{"title"})),
 	}
 	for _, tc := range []struct {
-		name string
-		hint intake.IssueHint
+		name     string
+		hint     intake.IssueHint
+		withFact bool
 	}{
 		{name: "the daemon's todo, its notification delivered", hint: intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1003, Revision: 3, Lifecycle: true}},
 		{name: "the daemon's todo, its notification dropped, the retitle's delivered", hint: intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1004, Revision: 4, Lifecycle: true}},
 		{name: "a reload of the root at the daemon's todo", hint: intake.IssueHint{Issue: root, Revision: 3, Reload: true}},
+		{name: "the daemon's todo, its notification delivered, with both snapshot facts", hint: intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1003, Revision: 3, Lifecycle: true}, withFact: true},
+		{name: "the daemon's todo, its notification dropped, with both snapshot facts", hint: intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1004, Revision: 4, Lifecycle: true}, withFact: true},
+		{name: "a reload of the root at the daemon's todo with both snapshot facts", hint: intake.IssueHint{Issue: root, Revision: 3, Reload: true}, withFact: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -307,6 +311,16 @@ func TestTheDaemonsTodoOfARootAtItsVerifiedCloseLeavesTheStopAndWaits(t *testing
 			}
 			board := &nativeRecoveryBoard{nativeStopBoard: &nativeStopBoard{events: stored},
 				log: map[string][]json.RawMessage{root: log[:tc.hint.Revision]}, snapshot: &snapshot}
+			if tc.withFact {
+				board.pageErr = errors.New("issue event ranges unavailable")
+				park := &report.TaskLifecycleEvent{ID: 1002, Seq: 2, Status: "backlog", Labeled: true,
+					Cause: "backlog", By: root, BySeq: 2, Actor: report.TaskLifecycleActor{Kind: person.Kind, ID: person.ID}}
+				snapshot.Lifecycle = &report.TaskLifecycle{Last: park, Holding: park, HoldSeq: 2, CloseSeq: 1,
+					UnattributedTodo: &report.TaskLifecycleEventRef{ID: 1003, Seq: 3},
+					Readmission: &report.TaskReadmission{CloseWasRoot: true, RootStartFenceSeq: 3,
+						Close: &report.TaskLifecycleEventRef{ID: 1001, Seq: 1}, CloseClear: &report.TaskLifecycleEventRef{ID: 1002, Seq: 2}},
+				}
+			}
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 			queue := nativeStopQueue(t, pool, records, board, engine)
 			queue.client = nativeRecoverySnapshots{snapshot: &snapshot}

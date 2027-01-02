@@ -1,5 +1,5 @@
 import type { IssueSummary } from "@legion/contracts";
-import { Button, SortButton } from "@legion/design/ui";
+import { SortButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ColumnDef, flexRender } from "@tanstack/react-table";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -15,11 +15,13 @@ import {
 import { IssueRow } from "../../components/list/IssueRow";
 import { StatusGlyph } from "../../components/list/status";
 import { Pill } from "../../components/Pill";
+import { QueryError } from "../../components/QueryError";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
 import { type LayoutColumns, useTableLayout } from "../../components/table-layout";
+import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
+import { issueStatuses, statusText } from "../../lib/issue-status";
 import { issuePriority } from "../issue/issue-priority";
 import type { IssueListQuery } from "../refs/routes";
-import { issueStatuses, statusText } from "./board-model";
 import { useIssueTableColumns } from "./issues-table-columns";
 import {
   ALL_ROWS,
@@ -43,6 +45,7 @@ const layoutSpec: LayoutColumns = {
   rowAttribute: ISSUE_ROW_ATTRIBUTE,
   sizes: { status: 100, key: 136, title: 360, priority: 109, asks: 104 },
   minimums: { status: 88, key: 96, title: 160, priority: 96, asks: 92 },
+  fits: { key: {} },
   pins: {
     wide: { columns: ["status", "key", "title"], share: 0.72 },
     phone: { columns: ["status", "title"], share: 0.85, widths: {}, flexibleMin: 160 },
@@ -101,6 +104,7 @@ export function IssueQueryTable({
     ? priorityFilter.filter((value: string) => priorityValues.includes(value))
     : [];
   const sectionRef = useRef<HTMLElement>(null);
+  const retryGoes = useFocusHandOff((left) => stopUnlessPressed(left, sectionRef.current));
   const [readyAt, setReadyAt] = useState(0);
   const settled = readAfter === 0 || readyAt === readAfter;
   useLayoutEffect(() => {
@@ -189,7 +193,9 @@ export function IssueQueryTable({
             ...listed,
             cell: (context) => (
               <div className="min-w-0 space-y-1">
-                {flexRender(keyCell, context)}
+                <div className="*:wrap-anywhere *:whitespace-normal">
+                  {flexRender(keyCell, context)}
+                </div>
                 {flexRender(column.cell, context)}
               </div>
             ),
@@ -266,12 +272,14 @@ export function IssueQueryTable({
         </div>
       )}
       {isError ? (
-        <p role="alert">
-          Could not load issues.{" "}
-          <Button onClick={() => void read.refetch()} variant="link">
-            Retry loading issues
-          </Button>
-        </p>
+        <QueryError
+          error={read.error}
+          message="Could not load issues."
+          onRetry={() => read.refetch()}
+          retryName="Retry loading issues"
+          retryRef={retryGoes}
+          retrying={read.isFetching}
+        />
       ) : null}
       <DataTable
         empty={isPending ? "Loading issues…" : isError ? "" : "No issues match these filters."}

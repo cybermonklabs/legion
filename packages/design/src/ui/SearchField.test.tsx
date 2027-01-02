@@ -1,6 +1,7 @@
 import { expect, mock, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { createRef } from "react";
+import { PaletteScope } from "./PaletteScope";
 import { SearchField } from "./SearchField";
 
 test("a search field is a named search box that reports what is typed", () => {
@@ -57,4 +58,16 @@ test("a search field takes no second name, because its label names it", () => {
   // @ts-expect-error a name from another element would be announced in place of the label
   const named = <SearchField aria-labelledby="heading" label="Author" />;
   expect(named.props).toEqual({ "aria-labelledby": "heading", label: "Author" });
+});
+
+test("a search field inside a page's palette carries the palette's mark, and none outside it", () => {
+  const { rerender } = render(<SearchField label="Author" />);
+  const mark = () => screen.getByRole("searchbox", { name: "Author" }).getAttribute("data-palette");
+  expect(mark()).toBeNull();
+  rerender(
+    <PaletteScope name="page">
+      <SearchField label="Author" />
+    </PaletteScope>
+  );
+  expect(mark()).toBe("page");
 });

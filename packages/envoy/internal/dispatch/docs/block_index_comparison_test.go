@@ -40,21 +40,6 @@ var indexRows = []keptRows{
 
 func keptTable(name, table string) string { return "kept_" + name + "_" + table }
 
-// withoutTriggers runs statement with no trigger and no foreign key: the tuples take no delete otherwise.
-func withoutTriggers(t *testing.T, database *store.Store, statement string, args ...any) {
-	t.Helper()
-	ctx := context.Background()
-	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, statement, args...)
-		return err
-	}); err != nil {
-		t.Fatalf("run %.200s: %v", strings.Join(strings.Fields(statement), " "), err)
-	}
-}
-
 func writableColumns(t *testing.T, database *store.Store, table string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -74,15 +59,20 @@ func writableColumns(t *testing.T, database *store.Store, table string) []string
 // A request of several statements takes no argument, so the document's id stands in their text.
 func inOneRequest(t *testing.T, database *store.Store, document, statements string) {
 	t.Helper()
-	withoutTriggers(t, database, strings.ReplaceAll(statements, "$1", "'"+document+"'"))
+	storetest.PastTheTriggersWithoutTimeout(t, database, strings.ReplaceAll(statements, "$1", "'"+document+"'"))
 }
 
 func keepRows(t *testing.T, database *store.Store, document, name string, kept []keptRows) {
 	t.Helper()
 	var statements strings.Builder
+	keep := func(table, read, where string) {
+		fmt.Fprintf(&statements, "drop table if exists %[1]s; create table %[1]s as select * from %[2]s where %[3]s; analyze %[1]s;\n", keptTable(name, table), read, where)
+	}
 	for _, rows := range kept {
-		into := keptTable(name, rows.table)
-		fmt.Fprintf(&statements, "drop table if exists %[1]s; create table %[1]s as select * from %[2]s where %[3]s; analyze %[1]s;\n", into, rows.table, rows.where)
+		keep(rows.table, rows.table, rows.where)
+		if rows.table == "graph_tuples" {
+			keep("stated_tuples", "("+storetest.StatedRowsSQL+") stated", rows.where)
+		}
 	}
 	inOneRequest(t, database, document, statements.String())
 }
@@ -126,13 +116,15 @@ var comparedIndexRows = []comparedRows{
 	// A block that a batch of an older version added, and a later version dropped, keeps its membership and its
 	// parent as every removed block does, and a pass alone never wrote it.
 	{what: "current tuples", rows: `select from_id, kind, to_kind, to_id from (
-		select distinct on (from_id, kind, to_kind, to_id) from_id, kind, to_kind, to_id, asserted from kept_%[1]s_graph_tuples
+		select distinct on (from_id, kind, to_kind, to_id) from_id, kind, to_kind, to_id, asserted from kept_%[1]s_stated_tuples
 		where to_kind <> 'value' order by from_id, kind, to_kind, to_id, seq desc) stated
 		where asserted and from_id in (select node_address from kept_%[1]s_document_blocks)
 		union all select from_id, kind, to_kind, to_id from (
-		select distinct on (from_id, kind) from_id, kind, to_kind, to_id, asserted from kept_%[1]s_graph_tuples
+		select distinct on (from_id, kind) from_id, kind, to_kind, to_id, asserted from kept_%[1]s_stated_tuples
 		where to_kind = 'value' order by from_id, kind, seq desc) valued
 		where asserted and from_id in (select node_address from kept_%[1]s_document_blocks)`},
+	{what: "stored first rows", dated: true, rows: `select from_id, kind, count(*) from kept_%[1]s_graph_tuples
+		where kind in ('state', 'in_document') and from_id in (select node_address from kept_%[1]s_document_blocks) group by from_id, kind`},
 }
 
 // compareIndexes compares two kept indexes of one document, and answers indexEqual or what differs.

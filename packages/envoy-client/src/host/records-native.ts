@@ -84,6 +84,10 @@ export type NativeSession = MissingMailFacts & {
   readonly replays: ReadonlyMap<string, ReadonlySet<number>>;
 };
 
+export function wasNative({ native }: { readonly native: NativeSession }): boolean {
+  return typeof native.connectedAt === "number" || native.list !== undefined;
+}
+
 const text = /* @__PURE__ */ lazySchema("text", () => z.string().min(1));
 const time = /* @__PURE__ */ lazySchema("time", () => z.number().finite().nonnegative());
 const digits = /* @__PURE__ */ lazySchema("digits", () => z.string().regex(/^\d+$/));

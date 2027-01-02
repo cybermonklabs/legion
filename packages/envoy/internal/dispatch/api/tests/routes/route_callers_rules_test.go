@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -68,7 +68,7 @@ func callerWorldReadsTarget(w *callerfixture.CallerWorld, t *testing.T, mount ca
 
 func callerWorldCallOf(w *callerfixture.CallerWorld, t *testing.T, mount callerfixture.CallerMount, kind callerfixture.CapturedCaller, send callerfixture.CallerSend, target callerfixture.CallerTarget) (callerCall, bool) {
 	t.Helper()
-	presented := kind.Present(t, w, callerSendRekeyed(send), target)
+	presented := kind.Present(t, w, callerSendRekeyed(send.AtEntry()), target)
 	var (
 		actor model.Actor
 		human bool

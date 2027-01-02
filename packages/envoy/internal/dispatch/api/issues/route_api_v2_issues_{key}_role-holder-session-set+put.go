@@ -15,7 +15,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-session-set", Caller: routing.Caller{Kind: routing.CallerRoleHolderDaemon}, Versions: routing.OnlyV2,
 		Internal: core.InternalAddress{Programs: []core.Program{core.LegionDaemon}, Pattern: "/issues/{key}/role-holders"},
-		Sight:    routing.SightPath,
+		Sight:    routing.SightPath, FullMembersOnly: true,
 		Description: fmt.Sprintf("Publish the session that holds each role of this issue by session, two "+
 			"sessions of one role among them, a bearer naming its session in actor: role one of architect, planner, "+
 			"implementer, tester, reviewer and merger or a role the issue's plan defines "+
@@ -28,13 +28,16 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the session the Legion daemon of the issue's project writes as, <project> the key up to its first -. "+
 			"Only a Legion daemon publishes: the actor must be session legion-daemon:<project>, or session "+
 			"legion-daemon:<P> of another project's daemon whose broker token holds legion-status, names P and "+
-			"proves that session, and any other actor is 403 ROLE_HOLDER_FORBIDDEN; a bearer caller names its own "+
+			"proves that session, and any other actor is 403 ROLE_HOLDER_FORBIDDEN, or 403 ACTOR_SESSION_MISMATCH "+
+			"where the token proves another session; a bearer caller names its own "+
 			"session, so a caller whose credential proves no session and acts for no person, such as the shared "+
 			"token, can name the session of the issue's project's daemon, and so can the daemon's own broker token, "+
 			"which holds legion-status and proves that session, and a credential that acts for a person, a sign-in, "+
-			"a personal agent token or a broker token that holds person, is 403 ROLE_HOLDER_FORBIDDEN whatever "+
-			"session it names, as is a broker token that proves the session of the issue's project's daemon and "+
-			"holds no legion-status. While the project's proven_sessions is on (PATCH /api/v2/projects/{key}), the "+
+			"a personal agent token or a broker token that holds person, is refused whatever session it names, with "+
+			"403 ACTOR_SESSION_MISMATCH where an agent token without the scope person names a Legion "+
+			"daemon's session or another person's, and with 403 ROLE_HOLDER_FORBIDDEN otherwise. A broker token that "+
+			"proves the session of the issue's project's daemon and holds no legion-status is 403 "+
+			"ROLE_HOLDER_FORBIDDEN too. While the project's proven_sessions is on (PATCH /api/v2/projects/{key}), the "+
 			"route takes a write only on a credential that proves that session, a broker token of it, and any other "+
 			"is 403 ROLE_HOLDER_NOT_PROVEN, after the 400 refusals below. The "+
 			"body is the issue's whole set by session and replaces the stored set under the issue's owner lock, so a "+
@@ -62,6 +65,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.RoleHoldersInvalid, Code: apicode.InvalidRoleHolder},
 			{Condition: apicode.RoleHolderSessionUnproven, Code: apicode.RoleHolderNotProven},
 		},
-		RefusalForm: routing.RefusalProblem,
 	}
 })

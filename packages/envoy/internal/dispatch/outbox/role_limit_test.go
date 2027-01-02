@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/sessiontiming"
@@ -89,6 +90,7 @@ type triedRig struct {
 	service bool
 	bus     *failingBus
 	claims  *brokenClaims
+	ends    *[]rolesend.End
 	held    bool
 	ahead   atomic.Int64
 }
@@ -99,6 +101,7 @@ func newTriedRig(t *testing.T, service bool) *triedRig {
 	rig.servedRig = newServedRig(t, service, func(deps *Deps) {
 		rig.bus.Publisher, deps.Publisher = deps.Publisher, rig.bus
 		rig.claims.ClaimStore, deps.RoleClaims = deps.RoleClaims, rig.claims
+		rig.ends = capturedEnds(deps)
 		deps.clock = func() time.Time { return time.Now().Add(time.Duration(rig.ahead.Load())) }
 	})
 	return rig
@@ -110,7 +113,27 @@ func (rig *triedRig) failureWords() string {
 	if rig.service {
 		return "(`" + failure + "`)"
 	}
+	return inTheServersLog
+}
+
+func (rig *triedRig) failureCause() string {
+	if rig.service {
+		return failure
+	}
 	return errLaneTakesNothing.Error()
+}
+
+func (rig *triedRig) requireCause(t *testing.T, event model.Event, cause string) {
+	t.Helper()
+	for _, end := range slices.Backward(*rig.ends) {
+		if end.EventID == event.ID {
+			if !strings.Contains(end.Known.Why, cause) {
+				t.Errorf("the end of event %d gives the cause %q, want %q in it", event.ID, end.Known.Why, cause)
+			}
+			return
+		}
+	}
+	t.Errorf("event %d has no end, want one that gives the cause %q", event.ID, cause)
 }
 
 func (rig *triedRig) fail(t *testing.T) {
@@ -204,7 +227,7 @@ func TestARoleMessageEndsAfterItsLimit(t *testing.T) {
 		service                  bool
 		first, rest              rolesend.Answer
 	}{
-		{name: "at listener", opens: notDelivered, event: "the claims do not answer"},
+		{name: "at listener", opens: notDelivered, event: inTheServersLog},
 		{"unavailable", notDelivered, "Envoy could not take it", "(`hold_expired`)", true, unavailable, unavailable},
 		{"maybe stored at the first try", mayBeThere, "(`maybe_stored`)", "(`maybe_stored`)", true,
 			rolesend.Answer{Outcome: rolesend.Unavailable, Reason: rolesend.MaybeStored}, unavailable},
@@ -239,7 +262,7 @@ func TestARoleMessageEndsAfterItsLimit(t *testing.T) {
 				}
 				return first
 			}
-			for _, write := range []func(*testing.T) sentPost{rig.comment, rig.message} {
+			for _, write := range []func(*testing.T) sentPost{rig.comment, rig.message, rig.carriedMessage} {
 				rig.told.tell(row.rest, row.first)
 				post := write(t)
 				ends("the "+post.kind, func() int { return len(rig.askedFor(post)) })
@@ -249,6 +272,9 @@ func TestARoleMessageEndsAfterItsLimit(t *testing.T) {
 			event := rig.event(t)
 			first := ends("the event", func() int { return len(rig.asked(fmt.Sprint(event.ID))) })
 			rig.requireEventTold(t, event, first, row.opens, row.event)
+			if !row.service {
+				rig.requireCause(t, event, "the claims do not answer")
+			}
 		})
 	}
 
@@ -367,11 +393,11 @@ func (rig *triedRig) stopsBeforeItsRecord(t *testing.T, pass func()) {
 func TestABatchOpensATryForEachRoleThatItSendsTo(t *testing.T) {
 	t.Parallel()
 	rig := newTriedRig(t, true)
-	tracer := &statementTracer{}
+	tracer := &storetest.StatementArgsRecorder{}
 	deps := rig.outbox.deps
 	deps.Store = tracedStore(t, rig.database, tracer)
 	rig.outbox = holding(t, deps)
-	openings := func() int { return len(tracer.matching("open_try_at = excluded.open_try_at")) }
+	openings := func() int { return len(tracer.Matching("open_try_at = excluded.open_try_at")) }
 
 	plain := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new(relayIssue), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
@@ -412,8 +438,8 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 				t.Run(fmt.Sprintf("record at commit %t, another destination failed %t, %s", atCommit, failedElsewhere, end), func(t *testing.T) {
 					t.Parallel()
 					rig := newTriedRig(t, true)
-					if atCommit {
-						rig.broker.RecordRecipients()
+					if !atCommit {
+						rig.broker.LeaveRecipients()
 					}
 					event := rig.event(t)
 					first := rig.now()
@@ -448,8 +474,8 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 		t.Run(fmt.Sprintf("record at commit %t, an earlier attempt without a row", atCommit), func(t *testing.T) {
 			t.Parallel()
 			rig := newTriedRig(t, true)
-			if atCommit {
-				rig.broker.RecordRecipients()
+			if !atCommit {
+				rig.broker.LeaveRecipients()
 			}
 			event := rig.event(t)
 			rig.exec(t, `delete from event_recipients where event_id = $1`, event.ID)
@@ -745,7 +771,6 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig := newTriedRig(t, true)
-			rig.broker.RecordRecipients()
 			event := rig.event(t)
 			for _, statement := range change {
 				rig.exec(t, statement, event.ID)
@@ -767,7 +792,6 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 	t.Run("another destination failed before", func(t *testing.T) {
 		t.Parallel()
 		rig := newTriedRig(t, false)
-		rig.broker.RecordRecipients()
 		event := rig.event(t)
 		rig.claimRegisteredAt(t, rig.route, "s-holder", 2*sessiontiming.LiveWindow)
 		rig.held, rig.bus.topic = true, errors.New("the topic takes nothing")
@@ -784,6 +808,7 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 		rig.age(t, 73*time.Hour)
 		rig.pass(t)
 		rig.requireEventTold(t, event, first, notDelivered, rig.failureWords())
+		rig.requireCause(t, event, rig.failureCause())
 	})
 }
 
@@ -806,6 +831,7 @@ func TestAKeepAgainEndsAfterTheLimit(t *testing.T) {
 				t.Errorf("the copy was sent %d times past its limit, want none", again-1)
 			}
 			rig.requireEventTold(t, event, first, notDelivered, rig.failureWords())
+			rig.requireCause(t, event, rig.failureCause())
 		}
 
 		never := rig.event(t)
@@ -1007,23 +1033,27 @@ func TestAnEarlierDoubtReachesTheComment(t *testing.T) {
 			}
 			return append(doubt, "(`key_taken`)")
 		}},
-		{"no lost answer, then the limit", func(t *testing.T, rig *triedRig, _ model.Event) {
+		{"no lost answer, then the limit", func(t *testing.T, rig *triedRig, event model.Event) {
 			rig.fail(t)
 			rig.pass(t)
 			rig.age(t, 73*time.Hour)
 			rig.pass(t)
+			rig.requireCause(t, event, rig.failureCause())
 		}, func(rig *triedRig) []string { return []string{notDelivered, rig.failureWords(), sendAgain} }},
-		{"a keep's lost answer, then the limit", func(t *testing.T, rig *triedRig, _ model.Event) {
+		{"a keep's lost answer, then the limit", func(t *testing.T, rig *triedRig, event model.Event) {
 			rig.told.tell(rolesend.Answer{Outcome: rolesend.Unavailable, Reason: rolesend.MaybeStored})
 			rig.bus.keep = fmt.Errorf("the answer was lost: %w", envoybustest.ErrNotAcknowledged)
 			rig.pass(t)
 			rig.age(t, 73*time.Hour)
 			rig.pass(t)
+			if !rig.service {
+				rig.requireCause(t, event, "the answer was lost")
+			}
 		}, func(rig *triedRig) []string {
 			if rig.service {
 				return doubt
 			}
-			return []string{notDelivered, "the answer was lost", sendAgain}
+			return []string{notDelivered, inTheServersLog, sendAgain}
 		}},
 		{"a process that stops between its first send and its record, then the third keep", func(t *testing.T, rig *triedRig, event model.Event) {
 			rig.keep(t)
@@ -1112,14 +1142,14 @@ func TestAnEarlierDoubtReachesTheComment(t *testing.T) {
 		})
 		rig.age(t, 73*time.Hour)
 		rig.keepAgain(t)
-		rig.requireEventTold(t, event, first, notDelivered, bus.ErrUnsent.Error(), sendAgain)
+		rig.requireEventTold(t, event, first, notDelivered, inTheServersLog, sendAgain)
+		rig.requireCause(t, event, bus.ErrUnsent.Error())
 	})
 }
 
 func TestTheFirstTryOutlivesTheRecipientsDeletion(t *testing.T) {
 	t.Parallel()
 	rig := newTriedRig(t, true)
-	rig.broker.RecordRecipients()
 	tried, unknown, waited := rig.event(t), rig.event(t), rig.event(t)
 	rig.exec(t, `update event_recipients set first_try_unknown = true where event_id = $1`, unknown.ID)
 	rig.fail(t)

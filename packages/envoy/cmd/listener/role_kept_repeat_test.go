@@ -101,7 +101,7 @@ func TestAnOldEventThatDispatchWroteReachesTheAgentOnce(t *testing.T) {
 			if !named {
 				t.Fatalf("session %s has no reader's name", passHolder)
 			}
-			if err := a.rig.harness.client.JS().DeleteConsumer(bus.Stream, reader, natsgo.Context(testwait.Context(t))); err != nil {
+			if err := deleteStoredConsumer(t, testnats.Connect(t, a.rig.url), reader); err != nil {
 				t.Fatalf("delete the agent's reader: %v", err)
 			}
 			handOver(t, a)

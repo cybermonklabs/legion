@@ -58,11 +58,6 @@ func StopPodTries(ctx context.Context, tx pgx.Tx, issue string, at time.Time) er
 	return markPod(ctx, tx, PodTriesStoppedSource, issue, at)
 }
 
-// PodTroubleTold keeps that the project's controller got a notice of the issue's pod.
-func PodTroubleTold(ctx context.Context, tx pgx.Tx, issue string, at time.Time) error {
-	return markPod(ctx, tx, PodTroubleToldSource, issue, at)
-}
-
 func markPod(ctx context.Context, tx pgx.Tx, source, issue string, at time.Time) error {
 	_, err := tx.Exec(ctx, `insert into processed_events (source, event_id, processed_at) values ($1, $2, $3)
 		on conflict (source, event_id) do update set processed_at = excluded.processed_at`, source, issue, at)
@@ -70,6 +65,18 @@ func markPod(ctx context.Context, tx pgx.Tx, source, issue string, at time.Time)
 		return fmt.Errorf("record %s of %s: %w", source, issue, err)
 	}
 	return nil
+}
+
+// PodTroubleTold keeps that the project's controller gets a notice of the issue's pod or of its root's
+// architect. With since it answers false, and keeps nothing, when the controller got one after since already.
+func PodTroubleTold(ctx context.Context, tx pgx.Tx, issue string, at time.Time, since *time.Time) (first bool, err error) {
+	tag, err := tx.Exec(ctx, `insert into processed_events (source, event_id, processed_at) values ($1, $2, $3)
+		on conflict (source, event_id) do update set processed_at = excluded.processed_at
+			where $4::timestamptz is null or processed_events.processed_at <= $4`, PodTroubleToldSource, issue, at, since)
+	if err != nil {
+		return false, fmt.Errorf("record that the controller is told of %s: %w", issue, err)
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // StoppedPods answers the issues of the project of which the daemon starts nothing, in the order of their keys.
@@ -118,23 +125,24 @@ func ForgetPodFailures(ctx context.Context, tx pgx.Tx, issue string) error {
 		insert into processed_events (source, event_id) values ($1, $3)`, PodRoundSource, issue, fmt.Sprintf("%s/%d", issue, round+1)); err != nil {
 		return fmt.Errorf("start the count of the failures of the pod of %s over: %w", issue, err)
 	}
-	return dropPodFailures(ctx, tx, issue)
+	return dropPodFailures(ctx, tx, issue, nil)
 }
 
 // ForgetPodFailuresBefore ends the stop of the issue's pod because an agent was ready then. The round goes on,
-// because a start from after then can be in it.
+// because a start from after then can be in it, and a notice that the controller got after then stays told.
 func ForgetPodFailuresBefore(ctx context.Context, tx pgx.Tx, issue string, ready time.Time) error {
 	if err := markPod(ctx, tx, PodCountSinceSource, issue, ready); err != nil {
 		return err
 	}
-	return dropPodFailures(ctx, tx, issue)
+	return dropPodFailures(ctx, tx, issue, &ready)
 }
 
-func dropPodFailures(ctx context.Context, tx pgx.Tx, issue string) error {
-	tag, err := tx.Exec(ctx, `delete from processed_events where source in ($2, $3) and event_id = $1
+func dropPodFailures(ctx context.Context, tx pgx.Tx, issue string, toldUntil *time.Time) error {
+	tag, err := tx.Exec(ctx, `delete from processed_events where source = $2 and event_id = $1
+		or source = $3 and event_id = $1 and ($8::timestamptz is null or processed_at <= $8)
 		or source in ($4, $5, $6, $7) and starts_with(event_id, $1 || '/')`, issue,
 		PodTriesStoppedSource, PodTroubleToldSource,
-		PodStartFailedSource, PodFrozeSource, PodFrozeLaterSource, PodUpdateFailedSource)
+		PodStartFailedSource, PodFrozeSource, PodFrozeLaterSource, PodUpdateFailedSource, toldUntil)
 	if err != nil {
 		return fmt.Errorf("forget the failures of the pod of %s: %w", issue, err)
 	}

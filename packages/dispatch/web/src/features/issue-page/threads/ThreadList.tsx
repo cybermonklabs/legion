@@ -16,7 +16,8 @@ import {
   useRef,
   useState,
 } from "react";
-import { isNotOfferedYet } from "../../../api/client";
+import { issueCheckInQuery } from "../../../api/check-ins";
+import { type IssueCheckIn, isNotOfferedYet } from "../../../api/client";
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
 import { backgroundRead, readContext, readingAs } from "../../../api/read-purpose";
 import { pageMutedText } from "../../../theme/shell-classes";
@@ -37,12 +38,7 @@ import { FIRST_CHOICE, type ThreadChoice, ThreadChoices } from "./ThreadChoices"
 import { ThreadRow } from "./ThreadRow";
 import { type MarkReads, recordMark } from "./thread-marks";
 import { mergeThreads, type ThreadPage } from "./thread-merge";
-import {
-  askThreadsQuery,
-  commentThreadsQuery,
-  messageThreadsQuery,
-  THREADS_PAGE,
-} from "./thread-reads";
+import { askThreadsQuery, commentThreadsQuery, THREADS_PAGE } from "./thread-reads";
 import { type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
 import { type RowNames, threadRow } from "./thread-row";
 
@@ -51,10 +47,7 @@ export function useRowNames(
   records: readonly ThreadRecord[] | undefined
 ): RowNames {
   const source = JSON.stringify(
-    records?.map((record) => [
-      record.kind === "message" ? record.root.target : null,
-      record.writes.map(({ author }) => [author.kind, author.id]),
-    ]) ?? []
+    records?.map((record) => record.writes.map(({ author }) => [author.kind, author.id])) ?? []
   );
   const text = useAgentText(project, source);
   return useMemo(
@@ -197,14 +190,12 @@ interface DrawnPages {
 function useWaitingChoice({
   held,
   heldSettled,
-  issueKey,
   on,
   rows,
   shown,
 }: {
   readonly held: ReadonlyMap<string, readonly ThreadRecord[]>;
   readonly heldSettled: boolean;
-  readonly issueKey: string;
   readonly on: boolean;
   readonly rows: readonly MyReplyRow[] | undefined;
   readonly shown: number;
@@ -214,7 +205,7 @@ function useWaitingChoice({
   const reads = useQueries({
     queries: on
       ? unheld.map((row) => {
-          const { select: _texts, ...read } = threadQuery(issueKey, row);
+          const { select: _texts, ...read } = threadQuery(row);
           return { ...read, enabled: heldSettled };
         })
       : [],
@@ -297,19 +288,14 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
   const events = useInfiniteQuery({ ...threadEventsQuery(key), ...EVENT_FRESH });
 
   const all = [
-    routeRead("comments", useInfiniteQuery(commentThreadsQuery(key))),
-    routeRead("messages", useInfiniteQuery(messageThreadsQuery(key, "in"))),
+    routeRead("comments", useInfiniteQuery(commentThreadsQuery(key, "in"))),
     routeRead("asks", useInfiniteQuery(askThreadsQuery(key))),
   ];
   const mineOn = opened.has("mine") && login !== undefined;
   const mine = [
     routeRead(
       "mine-comments",
-      useInfiniteQuery({ ...commentThreadsQuery(key, login), enabled: mineOn })
-    ),
-    routeRead(
-      "mine-messages",
-      useInfiniteQuery({ ...messageThreadsQuery(key, "in", login), enabled: mineOn })
+      useInfiniteQuery({ ...commentThreadsQuery(key, "in", login), enabled: mineOn })
     ),
     routeRead("mine-asks", useInfiniteQuery({ ...askThreadsQuery(key, login), enabled: mineOn })),
   ];
@@ -317,7 +303,7 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
   const agents = [
     routeRead(
       "agents",
-      useInfiniteQuery({ ...messageThreadsQuery(key, "none"), enabled: agentsOn })
+      useInfiniteQuery({ ...commentThreadsQuery(key, "none"), enabled: agentsOn })
     ),
   ];
 
@@ -334,7 +320,6 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
   const waitingView = useWaitingChoice({
     held,
     heldSettled: settled,
-    issueKey: key,
     on: opened.has("waiting"),
     rows: waitingRows(replies.data, project),
     shown: shown.waiting,
@@ -420,6 +405,15 @@ const EMPTY_LINES: Readonly<Record<ThreadChoice, string>> = {
   waiting: EMPTY_STATE_LINES.threads_waiting,
 };
 
+function recordCheckIn(
+  record: ThreadRecord,
+  checkIn: IssueCheckIn | null | undefined
+): "active" | "paused" | undefined {
+  if (checkIn === null || checkIn === undefined) return undefined;
+  const here = record.kind === "comment" && record.thread === checkIn.thread_id;
+  return here ? checkIn.state : undefined;
+}
+
 export function ThreadList({
   issue,
   lastOpened,
@@ -444,6 +438,7 @@ export function ThreadList({
     stays: () => newThread.current,
     stopOf: controlOrRow,
   });
+  const checkIn = useQuery({ ...issueCheckInQuery(issue.key), ...EVENT_FRESH }).data?.check_in;
   return (
     <div className="flex min-w-0 flex-col gap-3" data-thread-list="">
       <ThreadChoices choice={choice} onChoose={choose} />
@@ -471,6 +466,7 @@ export function ThreadList({
         <ol className="min-w-0" ref={list}>
           {view.rows.map((record) => (
             <ThreadRow
+              checkIn={recordCheckIn(record, checkIn)}
               href={buildIssuePath({ key: issue.key, kind: "threads", record: record.id })}
               issueKey={issue.key}
               key={record.id}

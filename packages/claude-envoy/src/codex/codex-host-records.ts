@@ -75,6 +75,7 @@ interface CodexLegacyRow {
   readonly row: RowReference
   readonly identity: HandledIdentity
   readonly legacy?: true
+  readonly markedAt?: number
 }
 
 export interface CodexQueueRun {
@@ -856,7 +857,9 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
         const cards = shownCards(rows.value, posts).flatMap(
           ({ row, content }): CodexLegacyRow[] => {
             const identity = identityFromCard(binding, content)
-            return identity === undefined ? [] : [{ identity, row: row.reference }]
+            if (identity === undefined) return []
+            const legacy = { identity, row: row.reference }
+            return [readCardMarks(content) === undefined ? legacy : { ...legacy, markedAt: row.at }]
           },
         )
         const own = posts.filter(({ identity }) => identity.sessionId === binding.sessionId)

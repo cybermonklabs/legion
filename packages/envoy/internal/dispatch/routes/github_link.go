@@ -215,6 +215,8 @@ var githubLinkRelayScript = `(function () {
           if (answer.code === "` + apicode.GitHubLinkOutcomeUnknown.ServerName() + `") {
             status.textContent = answer.error;
             again.hidden = false;
+          } else if (answer.code === "` + apicode.Overloaded.V1Name() + `" || answer.code === "` + apicode.DatabaseBusy.V1Name() + `") {
+            refused("Dispatch is too busy to finish the link. Start again in Settings in a few seconds.");
           } else if (response.status !== 404 || answer.code !== "` + apicode.NotFound.V1Name() + `" || answer.error !== "no route for POST ` + githubLinkCompletePath + `") {
             refused(answer.error || "the server answered " + response.status);
           } else if (attempt === waits.length) {

@@ -1,6 +1,14 @@
 import { writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { type LegionBoardResponse, LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts";
+import {
+  type DeliveryLiveBody,
+  type DeliveryLiveRevs,
+  type DeliveryLiveView,
+  type LegionBoardResponse,
+  LIVE_SOCKET_MAX_AGE_CLOSE,
+  type LiveServerFrame,
+  type LiveSubscribe,
+} from "@legion/contracts";
 import { applyDelta, applyRevs } from "../web/src/api/applyDelta";
 import { REQUEST_DEADLINE_MS } from "../web/src/api/client";
 import {
@@ -8,13 +16,6 @@ import {
   RECONNECT_SPREAD_MS,
   reconnectDelayMs,
 } from "../web/src/api/live-socket";
-import type {
-  DeliveryLiveBody,
-  DeliveryLiveRevs,
-  DeliveryLiveView,
-  LiveServerFrame,
-  LiveSubscribe,
-} from "../web/src/api/types";
 import { readUntilSilent } from "./silence-read";
 
 type DeliveryServerFrame = Extract<

@@ -1,14 +1,17 @@
+import type { Actor, IssueAskRow } from "@legion/contracts";
 import type { IssueStatus } from "@legion/contracts/dispatch-tools-constants";
-
 import type { Result } from "../../web/src/api/paths";
-import type { Actor, IssueAskRow } from "../../web/src/api/types";
 import { compareTimestamps } from "../../web/src/lib/timestamps";
 import { UnmodelledRequest } from "./endpoint";
 import { type AskThread, type Issue, issuesOf, type World } from "./world";
 
 type IssueLifecycle =
-  | { readonly status: "done"; readonly closedAt: string }
-  | { readonly status: Exclude<IssueStatus, "done">; readonly closedAt: null };
+  | { readonly status: "done"; readonly closedAt: string; readonly closedBy: Actor }
+  | {
+      readonly status: Exclude<IssueStatus, "done">;
+      readonly closedAt: null;
+      readonly closedBy: null;
+    };
 
 export type IssueState = IssueLifecycle & {
   readonly updatedAt: string;
@@ -22,8 +25,25 @@ export type IssueEvent = Result<"/api/v1/issues/{key}/events", "get">[number];
 
 type AskResolution = NonNullable<IssueAskRow["resolution"]>;
 
-const issueStates = new WeakMap<World, Map<string, IssueState>>();
-const issueEventLogs = new WeakMap<World, Map<string, IssueEvent[]>>();
+interface IssueStore {
+  readonly states: Map<string, IssueState>;
+  readonly events: Map<string, IssueEvent[]>;
+}
+
+const issueStores = new WeakMap<World, IssueStore>();
+
+function issueStore(world: World): IssueStore {
+  let store = issueStores.get(world);
+  if (store === undefined) {
+    store = { events: new Map(), states: new Map() };
+    issueStores.set(world, store);
+  }
+  return store;
+}
+
+export function shareIssueState(world: World, view: World): void {
+  issueStores.set(view, issueStore(world));
+}
 
 export function scenarioIssue(world: World, key: string): Issue | undefined {
   return issuesOf(world).find((held) => held.key === key);
@@ -44,15 +64,17 @@ export function signedIn(world: World): Actor {
   return { id: world.signedInAs.login, kind: "user", proven: true };
 }
 
-function lifecycle(status: IssueStatus, closedAt: string): IssueLifecycle {
-  return status === "done" ? { closedAt, status } : { closedAt: null, status };
+function lifecycle(status: IssueStatus, closedAt: string, closedBy: Actor): IssueLifecycle {
+  return status === "done"
+    ? { closedAt, closedBy, status }
+    : { closedAt: null, closedBy: null, status };
 }
 
 export function stateOf(world: World, issue: Issue): IssueState {
-  const held = issueStates.get(world)?.get(issue.key);
+  const held = issueStore(world).states.get(issue.key);
   if (held !== undefined) return held;
   return {
-    ...lifecycle(issue.status ?? "triage", world.at),
+    ...lifecycle(issue.status ?? "triage", world.at, signedIn(world)),
     conversationNodes: issue.conversationNodes ?? false,
     lastSeq: 0,
     updatedAt: world.at,
@@ -73,14 +95,16 @@ export function changeIssueState(
 ): IssueState {
   const before = stateOf(world, heldIssue(world, key));
   const after: IssueState = {
-    ...lifecycle(change.status ?? before.status, before.closedAt ?? at),
+    ...lifecycle(
+      change.status ?? before.status,
+      before.closedAt ?? at,
+      before.closedBy ?? signedIn(world)
+    ),
     conversationNodes: change.conversationNodes ?? before.conversationNodes,
     lastSeq: before.lastSeq + events,
     updatedAt: compareTimestamps(at, before.updatedAt) > 0 ? at : before.updatedAt,
   };
-  const states = issueStates.get(world) ?? new Map<string, IssueState>();
-  issueStates.set(world, states);
-  states.set(key, after);
+  issueStore(world).states.set(key, after);
   return after;
 }
 
@@ -89,23 +113,22 @@ export function isIssueClosed(world: World, key: string): boolean {
 }
 
 export function closeWithdrawal(world: World, thread: AskThread): AskResolution | null {
-  const closedAt = thread.answer === null ? issueState(world, thread.issue.key)?.closedAt : null;
-  if (closedAt === null || closedAt === undefined) return null;
+  const state = thread.answer === null ? issueState(world, thread.issue.key) : undefined;
+  if (state?.status !== "done") return null;
   return {
-    actor: signedIn(world),
-    at: closedAt,
+    actor: state.closedBy,
+    at: state.closedAt,
     kind: "withdrawn",
     reason: `Withdrawn by the close of ${thread.issue.key}.`,
   };
 }
 
 export function issueEventsOf(world: World, key: string): readonly IssueEvent[] {
-  return issueEventLogs.get(world)?.get(key) ?? [];
+  return issueStore(world).events.get(key) ?? [];
 }
 
 export function appendIssueEvent(world: World, event: Omit<IssueEvent, "id">): IssueEvent {
-  const logs = issueEventLogs.get(world) ?? new Map<string, IssueEvent[]>();
-  issueEventLogs.set(world, logs);
+  const logs = issueStore(world).events;
   const key = event.issue_key ?? "";
   const log = logs.get(key) ?? [];
   logs.set(key, log);

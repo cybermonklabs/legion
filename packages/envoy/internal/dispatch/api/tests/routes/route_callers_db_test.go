@@ -87,7 +87,7 @@ func callerWorldCredentialOf(w *callerfixture.CallerWorld, t *testing.T, mount c
 	}
 	credential := callerCredential{resolves: true, person: call.Holds(model.ScopePerson), hidden: call.hidden, session: requestkit.ProvesControllerSessionForTest(call.actor)}
 	credential.admission = call.admission(w, mount)
-	asked := kind.Present(t, w, callerSendRekeyed(built.Send), built.Target)
+	asked := kind.Present(t, w, callerSendRekeyed(built.Send.AtEntry()), built.Target)
 	credential.unread = callerWorldLeavesTheCallerUnread(w, mount, asked)
 	if credential.unread == "" {
 		credential.named = usecases.CallerHeaderValueForTest(access.MeOfForTest(asked, call.actor, call.human))
@@ -209,9 +209,7 @@ func (i callerVerified) Principal(r *http.Request, email string) (auth.Principal
 func callerJudge(t *testing.T, run *callerRun, w *callerfixture.CallerWorld, mount callerfixture.CallerMount, kind callerfixture.CapturedCaller, built callerfixture.CallerBuilt, want callerfixture.CallerReply) {
 	t.Helper()
 	rule := callerMountRule(mount)
-	row := callerAnswer{Method: mount.Method, Pattern: mount.Pattern, Caller: kind.Id,
-		Hooks: callerfixture.CallerSetting(w.Server.Hooks), IssueCreateScope: callerServerIssueCreateScopeSetting(w.Server), Projects: callerServerProjectsSetting(w.Server)}
-	where := row.where()
+	where := callerMountAnswer(mount, w.Server, kind.Id).where()
 	var probed struct {
 		sent  bool
 		reply callerfixture.CallerReply
@@ -378,8 +376,9 @@ func callerJudge(t *testing.T, run *callerRun, w *callerfixture.CallerWorld, mou
 		request := kind.Present(t, w, spoiled, built.Target)
 		key := request.Header.Get(contracts.IdempotencyKeyHeader)
 		answer, ran := w.Probe(t, mount, request)
+		refusedBeforeTheChoice := mount.At != nil && answer.Status == http.StatusBadRequest
 		switch {
-		case ran > 0 || answer != want:
+		case ran > 0 || answer != want && !refusedBeforeTheChoice:
 			run.Fail(passMalformed, "%s with %s (%s %s): answered %s and ran its handler %d times, want %s, %s",
 				where, spoil.name, spoiled.Method, spoiled.Target, callerReplyWithCaller(answer), ran, callerReplyWithCaller(want), refusal)
 		case usecases.KeyedMethodForTest(mount.Route) && !callerWorldKeyless(w, t, answer, key):

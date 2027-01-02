@@ -231,9 +231,7 @@ func (u *undecodable) Unwrap() error { return u.err }
 // database connection in time ends the request, so a busy database sends no reads to GitHub.
 //
 // Requests for one path, or for one pull request or issue in any case of its repository's name,
-// share one read of GitHub, by a flight of its own and not by singleflight: an answer that outdates
-// other paths also marks the reads of them that still run as stale, and singleflight shows neither
-// the keys that run nor a call's state.
+// share one read of GitHub.
 //
 // What reader hides (nil hides nothing) answers what GitHub answers for a number or a commit that it
 // does not have, or for a repository that it does not know, before the facts or GitHub are asked. So
@@ -398,6 +396,9 @@ func (p proxyRead) write(w http.ResponseWriter) {
 }
 
 func answeredFailure(w http.ResponseWriter, r *http.Request, target string, answer proxyRead, err error) bool {
+	if apirefusal.WriteWaitRefusal(w, r, refusalform.V1, err) {
+		return true
+	}
 	if answer.kept() {
 		seconds := int64(answer.keptAge / time.Second)
 		const kept = "dispatch: GitHub proxy served a kept answer"

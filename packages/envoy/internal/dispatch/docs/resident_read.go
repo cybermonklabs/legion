@@ -15,6 +15,8 @@ type residentRendering struct {
 	entry      *documentRead
 	rendering  *layoutRendering
 	flight     *residentReadFlight
+	blocks     int
+	charged    int64
 }
 
 type residentReadFlight struct {
@@ -60,6 +62,7 @@ func (r *roomRendering) residentReadUnder(ctx context.Context, live *crdt.Doc, w
 		cache.mu.Lock()
 		if cache.flight == flight {
 			cache.entry, cache.flight = read, nil
+			r.chargeKeptLocked()
 		}
 		close(flight.done)
 		cache.mu.Unlock()
@@ -150,6 +153,7 @@ func (r *roomRendering) residentReadUnder(ctx context.Context, live *crdt.Doc, w
 	}
 	r.hooks.residentBuildPublish(r.room)
 	read.schema = schema
+	read.weight = read.measure()
 	if read.holdsAsk {
 		flightTree = valid.Node()
 		if wantAskTree {

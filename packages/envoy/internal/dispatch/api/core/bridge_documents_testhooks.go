@@ -5,17 +5,9 @@ package core
 // What the tests of documents alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-var AgentOwnerKeyForTest = agentOwnerKey
-
-var ArtifactDeletedErrorForTest = ArtifactDeletedError
-
-type ArtifactTargetForTest = ArtifactTarget
-
 var BlockTextContentForTest = BlockTextContent
 
 var HeldRequestKeyStateForTest = HeldRequestKey.State
-
-const IssueStatusReadForTest = issueStatusRead
 
 var WithoutPrefixForTest = WithoutPrefix
 

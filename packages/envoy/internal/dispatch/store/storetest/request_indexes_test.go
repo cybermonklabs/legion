@@ -118,6 +118,13 @@ func requirePolicyOn(t *testing.T, q store.Queryer, table string) {
 	}
 }
 
+func requireJudgedProcesses(t *testing.T, q store.Queryer) {
+	t.Helper()
+	if server, loses := ServerLosesLeakyIndexConditions(t, q); !loses {
+		t.Skipf("not applicable here: the check at the end of a process judges nothing on PostgreSQL %s, which is older than 18.7", server)
+	}
+}
+
 func TestTheIndexCheckAnswersEachControlAsItIsNamed(t *testing.T) {
 	t.Parallel()
 	request := Request(t, Open(t))
@@ -159,7 +166,7 @@ func TestTheIndexCheckAnswersEachControlAsItIsNamed(t *testing.T) {
 			t.Errorf("control %q: skipped is %t", at, skipped)
 		}
 		if answer == "CLOSED" {
-			if len(faults) != 1 || !faults[0].Closed || faults[0].Table != "search_items" {
+			if len(faults) != 1 || !faults[0].Closed || faults[0].Table != closedControlTable {
 				t.Errorf("control %q: the check answered %v, want the use of a table of the server alone", at, faults)
 			}
 			continue
@@ -879,6 +886,41 @@ func TestAFunctionIsNotJudgedByWhatTheViewerFunctionsRead(t *testing.T) {
 	}
 }
 
+// TestTheCatalogueTellsAFunctionsOwnReadOfProjectsFromTheViewers: dispatch_viewer_projects reads every project, and a
+// function that asks for the list may read projects itself. One that finds its project by key passes, and one that reads each
+// project does not.
+func TestTheCatalogueTellsAFunctionsOwnReadOfProjectsFromTheViewers(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t, `
+		create function public.probe_finds_a_project(wanted text) returns setof text
+		language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+			select p.key from public.projects p where p.key = wanted and p.key = any((select public.dispatch_viewer_projects())::text[])
+		$$;
+		create function public.probe_reads_each_project(wanted text) returns setof text
+		language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+			select p.key from public.projects p where lower(p.key) = lower(wanted) and p.key = any((select public.dispatch_viewer_projects())::text[])
+		$$;
+		grant execute on function public.probe_finds_a_project(text), public.probe_reads_each_project(text) to dispatch_app`)
+
+	proof := func(call string) OwnerFunctionProof {
+		return OwnerFunctionProof{Rows: []string{catalogueProject}, Calls: ownerCalls(call)}
+	}
+	faults, err := proveOwnerFunctions(ctx, conn, map[string]OwnerFunctionProof{
+		"probe_finds_a_project":    proof(`select * from public.probe_finds_a_project('CAT')`),
+		"probe_reads_each_project": proof(`select * from public.probe_reads_each_project('CAT')`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := ownerFaultsOf(faults, "probe_finds_a_project"); len(got) != 0 {
+		t.Errorf("a function that finds its project by key answers %v, want no fault", got)
+	}
+	if got := ownerFaultsOf(faults, "probe_reads_each_project"); len(got) != 1 || got[0].Table != "projects" || !got[0].Whole {
+		t.Errorf("a function that reads each project answers %v, want one whole read of projects", got)
+	}
+}
+
 func TestAnUnlistedOwnerFunctionFailsBothTheCatalogueAndProcessEnd(t *testing.T) {
 	t.Parallel()
 	ctx, conn := checkConnection(t, `
@@ -906,6 +948,26 @@ func TestAnUnlistedOwnerFunctionFailsBothTheCatalogueAndProcessEnd(t *testing.T)
 		return f.Refused != nil && strings.Contains(f.Refused.Error(), "no calls") && strings.Contains(f.String(), "probe_unlisted_owner_fn")
 	}) {
 		t.Errorf("process-end check answered %v for unlisted function, want a missing-catalogue fault naming probe_unlisted_owner_fn", got)
+	}
+}
+
+// TestAStatementIsNotToldThatTheViewersListReadsEachProject: each of these functions finds a project by key and asks for the
+// viewer's list, which reads every project. The statement calls one as its proof does, because a call that finds no row
+// never asks for the list.
+func TestAStatementIsNotToldThatTheViewersListReadsEachProject(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t)
+	rows := []string{catalogueProject, catalogueSession, catalogueIssues, catalogueArtifact, catalogueAsk}
+	for _, function := range []string{"dispatch_read_project_rank_revision", "dispatch_session_ask_keys", "dispatch_title_writer_keys", "dispatch_writer_keys"} {
+		report, err := checkStatementsWithProofs(ctx, conn, []requestStatement{
+			{sql: ownerFunctionProofs[function].Calls[0].SQL, place: "prod.caller (caller.go:1)", kept: true},
+		}, rows, ownerFunctionProofs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := faultsOf(report.faults, function); len(got) != 0 {
+			t.Errorf("a statement that calls %s answers %v, want no fault", function, got)
+		}
 	}
 }
 
@@ -979,7 +1041,12 @@ func TestAListedOwnerFunctionFailsProcessEndOnAFullReadArgumentAndDefersOnlyAppr
 	}
 
 	proofs["probe_words"] = OwnerFunctionProof{
-		Rows:  catalogueSearched,
+		Rows: []string{catalogueProject, catalogueSession, catalogueIssues, catalogueArtifact, catalogueAsk, catalogueComments, catalogueMessages,
+			`insert into public.search_items (kind, id, project_key, subject_project, author, written_at, node_kind, node_id, text, search)
+			select item.kind, item.id, 'CAT', 'CAT', jsonb_build_object('kind', item.author_kind, 'id', item.author), now(), item.kind, item.id, 'catalogueword', 'catalogueword'
+			from (values ('issue', 'CAT-1', 'user', 'a'), ('document', '` + catalogueArtifactID + `', 'user', 'a'),
+				('comment', '` + catalogueStatusCommentID + `', 'system', 'parent-status-rule'), ('ask', '` + catalogueAskID + `', 'session', 'cat-session'),
+				('message', '` + catalogueMessageID + `', 'user', 'a')) item(kind, id, author_kind, author) on conflict do nothing`},
 		Calls: ownerCalls(`select * from public.probe_words('catalogueword')`),
 	}
 
@@ -1156,7 +1223,9 @@ const (
 
 func TestAProcessEndsWithOneWhereARequestLosesAnIndexAndEveryTestPasses(t *testing.T) {
 	t.Parallel()
-	requirePolicyOn(t, Open(t).Pool, "issues")
+	pool := Open(t).Pool
+	requirePolicyOn(t, pool, "issues")
+	requireJudgedProcesses(t, pool)
 	for _, child := range []struct {
 		control string
 		exits   int
@@ -1297,7 +1366,9 @@ func TestIsTestSenderClassifiesByFileAndTestPackage(t *testing.T) {
 
 func TestAProcessSkipsStatementsSentByTestsAloneAndJudgesServerSenders(t *testing.T) {
 	t.Parallel()
-	requirePolicyOn(t, Open(t).Pool, "search_items")
+	pool := Open(t).Pool
+	requirePolicyOn(t, pool, closedControlTable)
+	requireJudgedProcesses(t, pool)
 	for _, child := range []struct {
 		name, mode, wantSummary, wantTestsAlone string
 		exits                                   int
@@ -1372,7 +1443,7 @@ func TestAProcessSkipsStatementsSentByTestsAloneAndJudgesServerSenders(t *testin
 					t.Errorf("the child reported faults %q for a tests-alone closed read, want none", named)
 				}
 			} else {
-				for _, want := range []string{"CLOSED:", "search_items", "store.SendRequestStatementForTest (testhooks.go:"} {
+				for _, want := range []string{"CLOSED:", closedControlTable, "store.SendRequestStatementForTest (testhooks.go:"} {
 					if !strings.Contains(named, want) {
 						t.Errorf("the child named faults %q, want %q", named, want)
 					}

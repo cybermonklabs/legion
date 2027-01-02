@@ -148,9 +148,8 @@ func heaviestAdmittedBuilds() []admittedBuild {
 	}
 }
 
-func heaviestBuildsOf[Part ~string](t *testing.T, tests string, partOf func(name string) Part, part Part, want int) []admittedBuild {
+func buildsOfPart[Part ~string](t *testing.T, builds []admittedBuild, tests string, partOf func(name string) Part, part Part, want int) []admittedBuild {
 	t.Helper()
-	builds := heaviestAdmittedBuilds()
 	selected := make([]admittedBuild, 0, want)
 	for _, build := range builds {
 		of := partOf(build.name)

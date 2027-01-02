@@ -23,16 +23,26 @@ module role_service {
   /// The key of a suspended session's role, with the number of the mark that it was written for.
   /// crossed says that the key and the lease were written by two acts that did not see each other.
   type Key = { session: str, epoch: int, mark: int, crossed: bool }
-  /// copy says whether the mailbox holds the message. stored counts its copies, and so numbers the
-  /// newest one. fate is what became of that one: "unsent", "waits", "received", "told" or "lost".
-  type Message = { copy: bool, stored: int, outcome: str, fate: str }
+  /// copy says whether the mailbox holds a copy of the message. stored counts its copies, and so numbers
+  /// the newest one. outcome is the answer that the send recorded: "none", "stored" or "refused". end
+  /// is the end that stands beside it, NO_END, "confirmed", "expired" or "recipient_refused", and endOf
+  /// the number of the copy that it was decided for. A copy that is stored where no end stands starts a
+  /// generation of the message. fate is "unsent" before the first one, "waits" after it, and "lost" once
+  /// the mailbox was lost with a copy in it. received is the number of the copy of this generation whose
+  /// end "confirmed" was finished, or 0, and told is the end that its sender heard, or NO_END.
+  type Message = {
+    copy: bool, stored: int, outcome: str, end: str, endOf: int, fate: str, received: int, told: str,
+  }
   /// The number of the standing mark or 0, whether the session runs, and kept: its owner heard that
   /// none waits, and a lease or a key gave the role to the session as the engine had read it.
   type Suspension = { mark: int, runs: bool, kept: bool }
   /// An act that a replica has under way: the session or message that it is for, the epoch or the
   /// number of the copy that it read, the mark of the session or the key that it read, and its writes
-  /// that are still to come. late says that a property forbids this act to change anything.
-  type Act = { of: str, number: int, mark: int, todo: List[str], late: bool }
+  /// that are still to come. late says that a property forbids this act to change anything. end is the
+  /// end that an act for a message decides, or NO_END for one that only finishes an end. After DECIDE it
+  /// is the end that the act finishes, or NO_END where it only deletes the copy, whoever decided that end.
+  /// twin says that the other replica has the same act under way, so that a set can hold both.
+  type Act = { of: str, number: int, mark: int, todo: List[str], late: bool, end: str, twin: bool }
 
   /// epochs lists the epoch of every holder so far, in the order in which they got the role. owner
   /// is who holds the role by the answers given so far: a session, NOBODY, UNTOLD or LEAVING. harm
@@ -64,9 +74,8 @@ module role_service {
   pure val RELEASE = "release the lease"
   pure val COPY = "store the copy"
   pure val STORED = "record the outcome stored"
-  pure val CONFIRM = "delete the confirmed copy"
+  pure val DECIDE = "decide the end"
   pure val NOTICE = "tell the sender"
-  pure val ENDED = "record the outcome ended"
   pure val GAP = "note the gap in the lease"
   pure val DELETE = "delete the ended copy"
   pure val ANSWER = "look into the mailbox and answer the owner"
@@ -76,8 +85,38 @@ module role_service {
   pure val RELEASE_WRITES = [DROP_KEY, RELEASE]
   pure val SUSPEND_WRITES = [KEY, ANSWER]
   pure val SEND_WRITES = [COPY, STORED]
-  pure val REFUSAL_WRITES = [NOTICE, ENDED, DELETE]
-  pure val EXPIRY_WRITES = [NOTICE, ENDED, GAP, DELETE]
+  /// A receipt, a refusal and the pass each decide the end of a copy. The writes after DECIDE finish the
+  /// end that stands, as far as it needs them.
+  pure val END_WRITES = [DECIDE, NOTICE, GAP, DELETE]
+
+  /// No end stands, or an act has no end of its own.
+  pure val NO_END = "none"
+  /// What an act takes after DECIDE that leaves its copy alone.
+  pure val GONE = "gone"
+  /// Whether a write is needed for an end: the sender hears of each end but "confirmed", and the lease
+  /// notes each expiry.
+  pure def needs(write: str, end: str): bool =
+    if (write == NOTICE) not(Set(NO_END, "confirmed").contains(end)) else if (write == GAP) end == "expired" else true
+  pure val DECIDES_AT = END_WRITES.indices().fold(0, (at, i) => if (END_WRITES[i] == DECIDE) i else at)
+  /// The writes of an act that would decide this end, up to DECIDE.
+  pure def firstWrites(end: str): List[str] = END_WRITES.slice(0, DECIDES_AT + 1).select(w => w == DECIDE or needs(w, end))
+  /// The writes that finish an end after DECIDE.
+  pure def lastWrites(end: str): List[str] = END_WRITES.slice(DECIDES_AT + 1, END_WRITES.length()).select(w => needs(w, end))
+
+  /// What the outcome of a message says of its copy numbered n, as rolelease's Outcome.EndFor does:
+  /// "open" where no end stands, "decided" where it stands for this copy, "again" where it stands for an
+  /// earlier copy, which a send stored again after that end, and "gone" where it stands for a later one.
+  pure def endFor(x: Message, n: int): str =
+    if (x.end == NO_END) "open" else if (x.endOf == n) "decided" else if (x.endOf < n) "again" else "gone"
+  /// The end that an act finishes after DECIDE. It takes the end that stands, and finishes only the
+  /// delete of a copy that was stored again. Where no end stands, it decides its own end, and it does so
+  /// only while its copy is stored at its number. Else it leaves the copy: GONE.
+  pure def taken(x: Message, a: Act): str =
+    val says = endFor(x, a.number)
+    if (says == "decided") x.end
+    else if (says == "again") NO_END
+    else if (says == "open" and a.end != NO_END and x.copy and x.stored == a.number) a.end
+    else GONE
 
 
   /// Without an epoch a lease only notes a gap, and counts as none.
@@ -178,17 +217,43 @@ module role_service {
       val m = w.mail.get(a.of)
       val present = m.copy and m.stored == a.number
       val written =
-        if (write == COPY) { ...m, copy: true, stored: a.number, fate: "waits" }
+        if (write == COPY) {
+          if (m.copy) m
+          else if (m.end != NO_END) { ...m, copy: true, stored: m.stored + 1 }
+          else { ...m, copy: true, stored: m.stored + 1, fate: "waits", received: 0, told: NO_END }
+        }
         else if (write == STORED) { ...m, outcome: if (m.outcome == "none") "stored" else m.outcome }
-        else if (write == NOTICE) { ...m, fate: if (m.stored == a.number) "told" else m.fate }
-        else if (write == ENDED) { ...m, outcome: "ended" }
+        else if (write == DECIDE) {
+          if (endFor(m, a.number) != "open" or taken(m, a) == GONE) m
+          else { ...m, outcome: "stored", end: a.end, endOf: a.number }
+        }
+        else if (write == NOTICE) { ...m, told: if (m.stored == a.number) a.end else m.told }
         else if (not(present)) m
-        else { ...m, copy: false, fate: if (write == CONFIRM) "received" else m.fate }
-      {
-        ...w, mail: w.mail.set(a.of, written),
-        harm: harmIf(w, a.late and Set(CONFIRM, NOTICE).contains(write), "former holder acted"),
-      }
+        else { ...m, copy: false, received: if (a.end == "confirmed") a.number else m.received }
+      { ...w, mail: w.mail.set(a.of, written), harm: harmIf(w, a.late, "former holder acted") }
     }
+
+  /// An act after a write, with the writes that it still has to do.
+  pure def goesOn(a: Act): Set[Act] =
+    if (a.todo.length() > 1) Set({ ...a, todo: a.todo.tail(), mark: if (a.todo[0] == DROP_KEY) 0 else a.mark }) else Set()
+  /// An act that finishes the end that it takes for its copy. taken(x, a) must not be GONE.
+  pure def finisher(x: Message, a: Act): Act = { ...a, end: taken(x, a), todo: lastWrites(taken(x, a)) }
+  /// The act that finishes the end that it takes for its copy, if it takes one.
+  pure def finishing(x: Message, a: Act): Set[Act] = if (taken(x, a) == GONE) Set() else Set(finisher(x, a))
+  /// The act after its write, if it has more to do. After DECIDE it finishes the end that it takes, and so
+  /// does a send that could not record its outcome, since an end stands. A send names the copy that it
+  /// stored, or the one that it found.
+  pure def rest(w: World, write: str, a: Act): Set[Act] =
+    if (write == DECIDE) {
+      val x = w.mail.get(a.of)
+      finishing(x, a)
+    } else if (write == STORED) {
+      val x = w.mail.get(a.of)
+      if (x.end == NO_END) goesOn(a) else finishing(x, { ...a, end: NO_END })
+    } else if (write == COPY) {
+      val x = w.mail.get(a.of)
+      goesOn({ ...a, number: if (x.copy) x.stored else x.stored + 1 })
+    } else goesOn(a)
 
   pure def has(a: Act, write: str): bool = a.todo.select(t => t == write) != []
 
@@ -198,28 +263,35 @@ module role_service {
     if (Set(LEASE, RELEASE, GAP).contains(write)) others.filter(a => not(has(a, LEASE)) and not(has(a, RELEASE)))
     else if (Set(KEY, DROP_KEY).contains(write)) others.filter(a => not(has(a, KEY)) and not(has(a, DROP_KEY)))
     else others
+  /// The acts under way with more of them. An act that is the same as one under way is its twin.
+  pure def adding(acts: Set[Act], more: Set[Act]): Set[Act] =
+    acts.union(more.map(a => { ...a, twin: acts.contains({ ...a, twin: false }) }))
+  /// The acts under way after one of them ended. A twin whose act ended stands alone.
+  pure def alone(acts: Set[Act]): Set[Act] =
+    acts.map(a => { ...a, twin: a.twin and acts.contains({ ...a, twin: false }) })
 
 
   /// A step that no act has to go on with.
   action settle(w: World, what: str): bool = all { now' = w, acts' = acts, said' = what }
 
-  action start(a: Act, what: str): bool = all { acts.size() < 2, now' = now, acts' = acts.union(Set(a)), said' = what }
+  action start(a: Act, what: str): bool = all { acts.size() < 2, now' = now, acts' = adding(acts, Set(a)), said' = what }
 
   /// Does the first write of an act and leaves the others to come. After it has deleted the key, an
   /// act has read none.
   action write(w: World, a: Act, others: Set[Act], what: str): bool = all {
     others.size() < 2,
     now' = after(w, a.todo[0], a),
-    acts' = goOn(others, a.todo[0]).union(
-      if (a.todo.length() > 1) Set({ ...a, todo: a.todo.tail(), mark: if (a.todo[0] == DROP_KEY) 0 else a.mark }) else Set()),
-    said' = what,
+    acts' = adding(alone(goOn(others, a.todo[0])), rest(w, a.todo[0], a)),
+    said' = if (a.todo[0] == DECIDE) endFor(w.mail.get(a.of), a.number) else what,
   }
 
   action startFrom(w: World): bool = all { now' = w, acts' = Set(), said' = "nothing" }
 
   action begin(budget: Budget): bool = startFrom({
     budget: budget, lease: NO_LEASE, key: NO_KEY,
-    mail: MESSAGES.mapBy(_ => { copy: false, stored: 0, outcome: "none", fate: "unsent" }),
+    mail: MESSAGES.mapBy(_ => {
+      copy: false, stored: 0, outcome: "none", end: NO_END, endOf: 0, fate: "unsent", received: 0, told: NO_END,
+    }),
     suspended: SESSIONS.mapBy(_ => AWAKE),
     epochs: [], owner: NOBODY, harm: Set(),
     sends: 0, suspends: 0, losses: 0,
@@ -232,7 +304,7 @@ module role_service {
     write(now, a, acts.exclude(Set(a)), a.todo[0]),
   }
 
-  action crash(a: Act): bool = all { now' = now, acts' = acts.exclude(Set(a)), said' = "crash" }
+  action crash(a: Act): bool = all { now' = now, acts' = alone(acts.exclude(Set(a))), said' = "crash" }
 
   /// A session has one call for its role under way at a time. After a release without an answer it
   /// repeats the release, and does not claim. A claim deletes a key only if it names another session.
@@ -241,7 +313,7 @@ module role_service {
     val todo = CLAIM_WRITES.select(w => if (w == LEASE) says == "granted" else now.key.session == other(s))
     val act = {
       of: s, number: if (says == "granted") nextEpoch else now.lease.epoch, mark: now.key.mark, todo: todo,
-      late: not(hard) and now.owner == other(s) and now.suspended.get(other(s)).kept,
+      late: not(hard) and now.owner == other(s) and now.suspended.get(other(s)).kept, end: NO_END, twin: false,
     }
     all {
       runs(s),
@@ -264,18 +336,23 @@ module role_service {
     Set(s, LEAVING).contains(now.owner),
     acts.forall(a => a.of != s or not(has(a, LEASE))),
     write({ ...now, owner: LEAVING, suspended: now.suspended.set(s, { ...now.suspended.get(s), kept: false }) }, {
-      of: s, number: now.lease.epoch, mark: now.key.mark, late: false,
+      of: s, number: now.lease.epoch, mark: now.key.mark, late: false, end: NO_END, twin: false,
       todo: RELEASE_WRITES.select(w => w == RELEASE or now.key != NO_KEY),
     }, acts, "releases"),
   }
 
+  /// A receipt or a refusal names the copy that its holder read: the one that is stored now.
+  def ending(m: str, end: str, isLate: bool): Act =
+    { of: m, number: now.mail.get(m).stored, mark: 0, todo: firstWrites(end), late: isLate, end: end, twin: false }
+
+  /// A receipt decides its end in a step of its own, so that it can come late.
   action receipt(m: str, isLate: bool): bool =
     if (not(now.mail.get(m).copy)) settle(now, "done")
-    else start({ of: m, number: now.mail.get(m).stored, mark: 0, todo: [CONFIRM], late: isLate }, "may confirm")
+    else start(ending(m, "confirmed", isLate), "may confirm")
 
   action refusal(m: str, isLate: bool): bool =
     if (not(now.mail.get(m).copy)) settle(now, "done")
-    else write(now, { of: m, number: now.mail.get(m).stored, mark: 0, todo: REFUSAL_WRITES, late: isLate }, acts, "may refuse")
+    else write(now, ending(m, "recipient_refused", isLate), acts, "may refuse")
 
   /// A session names an epoch given so far, and hands the role back or releases it, reads the
   /// mailbox, or confirms or refuses a message.
@@ -293,29 +370,43 @@ module role_service {
       },
     }
 
+  /// A send that finds an end recorded answers from it, and finishes the end for a copy that is still
+  /// stored. A send that finds a copy but no outcome stores its copy after the read, where an end that
+  /// stands by then makes the copy one that was stored again. One that finds no copy stores it as it
+  /// reads: nothing ends a copy that is not there.
   action send(m: str, silent: bool, over: bool): bool =
     val x = now.mail.get(m)
     val says = sendAnswer(m, silent, over)
     val asked = { ...now, sends: now.sends + 1 }
-    val act = { of: m, number: x.stored + 1, mark: 0, todo: SEND_WRITES, late: false }
-    if (x.outcome != "none") settle(now, x.outcome)
+    val act = { of: m, number: x.stored, mark: 0, todo: SEND_WRITES, late: false, end: NO_END, twin: false }
+    if (x.outcome != "none") {
+      val answer = if (Set(NO_END, "confirmed").contains(x.end)) x.outcome else "ended"
+      if (x.copy and taken(x, act) != GONE) start(finisher(x, act), answer) else settle(now, answer)
+    }
     else all {
       now.sends < now.budget.sends,
       if (says == "refused") settle({ ...asked, mail: now.mail.set(m, { ...x, outcome: says }) }, says)
       else if (not(x.copy)) write(asked, act, acts, says)
-      else all {
-        acts.size() < 2,
-        now' = asked,
-        acts' = acts.union(Set({ ...act, number: x.stored, todo: [STORED] })),
-        said' = says,
-      },
+      else all { acts.size() < 2, now' = asked, acts' = adding(acts, Set(act)), said' = says },
     }
 
-  /// The minute pass finds a copy that is 72 hours old. That can be at any time.
+  /// The minute pass finds a copy that is 72 hours old. That can be at any time, so it also finds each
+  /// end that stands for a copy. It decides as it reads the copy, since DECIDE reads the outcome again.
   action expire(m: str): bool = all {
     now.mail.get(m).copy,
-    write(now, { of: m, number: now.mail.get(m).stored, mark: 0, todo: EXPIRY_WRITES, late: false }, acts, "expired"),
+    write(now, ending(m, "expired", false), acts, "expired"),
   }
+
+  /// The outcome of a message goes 72 hours after its last write. The pass finishes each end an hour
+  /// before that, so the outcome goes here only while no copy of the message is stored. Unlike a lost
+  /// store, this ends no act under way.
+  action age(m: str): bool =
+    val x = now.mail.get(m)
+    all {
+      not(x.copy),
+      x.outcome != "none",
+      settle({ ...now, mail: now.mail.set(m, { ...x, outcome: "none", end: NO_END, endOf: 0 }) }, "aged"),
+    }
 
   action suspend(s: str): bool = all {
     not(isSuspended(s)),
@@ -340,7 +431,9 @@ module role_service {
     all {
       isSuspended(s),
       todo != [],
-      start({ of: s, number: givenEpoch(now, s), mark: now.suspended.get(s).mark, todo: todo, late: false }, "keeps the key"),
+      start({
+        of: s, number: givenEpoch(now, s), mark: now.suspended.get(s).mark, todo: todo, late: false, end: NO_END, twin: false,
+      }, "keeps the key"),
     }
 
   /// The minute pass deletes a key if its role has another holder or was released, or if its time is
@@ -349,23 +442,28 @@ module role_service {
     val isOld = (counts(now.lease) and now.lease.holder != now.key.session) or (over and not(markStands(now)))
     all {
       now.key != NO_KEY,
-      if (isOld) write(now, { of: NOBODY, number: 0, mark: 0, todo: [DROP_KEY], late: false }, acts, "key is old")
+      if (isOld) write(now, { of: NOBODY, number: 0, mark: 0, todo: [DROP_KEY], late: false, end: NO_END, twin: false }, acts, "key is old")
       else settle(now, "key stays"),
     }
 
   /// A store is made again, empty. No act goes on after that, since a write goes out only on the
   /// connection that made its read. An outcome names its mailbox, so it ends with it. A role whose
-  /// lease and key are both lost is an accepted loss.
+  /// lease and key are both lost is an accepted loss. A copy that outlives its outcome starts a new
+  /// generation: its sender may have heard of an end before, and hears of the end of that copy again.
   action lose(store: str): bool = all {
     now.losses < now.budget.losses,
     val left =
       if (store == "leases") { ...now, lease: NO_LEASE }
       else if (store == "keys") { ...now, key: NO_KEY }
-      else if (store == "outcomes") { ...now, mail: MESSAGES.mapBy(m => { ...now.mail.get(m), outcome: "none" }) }
+      else if (store == "outcomes") {
+        ...now, mail: MESSAGES.mapBy(m =>
+          val x = { ...now.mail.get(m), outcome: "none", end: NO_END, endOf: 0 }
+          if (x.copy) { ...x, fate: "waits", received: 0, told: NO_END } else x),
+      }
       else {
         ...now, mail: MESSAGES.mapBy(m =>
           val x = now.mail.get(m)
-          { ...x, copy: false, fate: if (x.copy) "lost" else x.fate, outcome: "none" }),
+          { ...x, copy: false, fate: if (x.copy) "lost" else x.fate, outcome: "none", end: NO_END, endOf: 0 }),
       }
     now' = {
       ...left, losses: now.losses + 1, suspended: SESSIONS.mapBy(s =>
@@ -393,7 +491,7 @@ module role_service {
     },
     {
       nondet m = now.budget.messages.oneOf()
-      any { { nondet silent = silences.oneOf() nondet over = windows.oneOf() send(m, silent, over) }, expire(m) }
+      any { { nondet silent = silences.oneOf() nondet over = windows.oneOf() send(m, silent, over) }, expire(m), age(m) }
     },
     { nondet s = SESSIONS.oneOf() any { suspend(s), keepKey(s), resume(s) } },
     { nondet over = windows.oneOf() dropKey(over) },
@@ -401,9 +499,22 @@ module role_service {
   }
 
 
+  /// Each generation of a message that had a copy stored has a copy in the mailbox, was received, or its
+  /// sender was told. The outcome "stored" stands only for a message that had a copy.
   val noMessageEndsUntold = MESSAGES.forall(m =>
     val x = now.mail.get(m)
-    (x.fate == "waits" implies x.copy) and (x.outcome == "stored" implies x.fate != "unsent"))
+    (x.fate == "waits" implies (x.copy or x.received != 0 or x.told != NO_END))
+      and (x.outcome == "stored" implies x.fate != "unsent"))
+  /// The first end that is decided is the end: no generation is both received and told, a told sender
+  /// heard the end that stands, and a received generation has the end "confirmed" of the copy that was
+  /// received. Once the outcome has gone by its age, no end stands to compare.
+  val theFirstEndDecides = MESSAGES.forall(m =>
+    val x = now.mail.get(m)
+    and {
+      x.received == 0 or x.told == NO_END,
+      x.end == NO_END or x.told == NO_END or x.told == x.end,
+      x.end == NO_END or x.received == 0 or (x.end, x.endOf) == ("confirmed", x.received),
+    })
 
   /// Nothing else reads what the destination has seen. So each state tries each pair of holders: an
   /// effect of the later one arrives, and then one of the former.
@@ -424,10 +535,10 @@ module role_service {
     })
 
 
-  val delivered = MESSAGES.exists(m => now.mail.get(m).fate == "received")
+  val delivered = MESSAGES.exists(m => now.mail.get(m).received != 0)
   /// Only the end of an old message makes a lease that notes a gap.
   val endedByAge = now.lease.kind == "gap" and now.sends == 1 and
-    MESSAGES.exists(m => now.mail.get(m).fate == "told" and not(now.mail.get(m).copy))
+    MESSAGES.exists(m => now.mail.get(m).told == "expired" and not(now.mail.get(m).copy))
   /// The leases are lost, and the key of a marked session keeps its role.
   val keptThroughALoss = SESSIONS.exists(s => now.lease.kind == "none" and givenEpoch(now, s) != 0)
   val changedHands = now.lease.holder == "b"

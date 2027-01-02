@@ -35,8 +35,8 @@ func TestAnAgentsWriteThatWaitsForAMissingRowIsChargedOnce(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("an agent's write after a paragraph that its open document does not hold: %v", err)
 	}
-	least := opened + size*roomHeapPerStoredByte
-	past := least + size*roomHeapPerStoredByte
+	least := opened + size*heapPerCharacter
+	past := least + size*heapPerCharacter
 	switch charge := waiting.Load(); {
 	case charge == 0:
 		t.Fatal("the write never waited for the other process's row, so nothing here is tested")

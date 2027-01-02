@@ -9,7 +9,7 @@ import {
 } from "react";
 
 import { causedByReader, focusNoScroll, ownStopOf } from "../components/focus-place";
-import { focusIsLoose, watchFocusLeaving } from "../features/shell/roving";
+import { focusIsLoose, watchFocusLeaving } from "../lib/roving";
 
 export function stopUnlessPressed(
   left: HTMLElement,
@@ -33,6 +33,16 @@ export function useFocusHandOff(
     },
     [handOn, pressed]
   );
+}
+
+export interface RetryHandOff {
+  readonly retried: RefObject<boolean>;
+  readonly retryRef: RefCallback<HTMLElement>;
+}
+
+export function useRetryHandOff(to: Parameters<typeof useFocusHandOff>[0]): RetryHandOff {
+  const retried = useRef(false);
+  return { retried, retryRef: useFocusHandOff(to, retried) };
 }
 
 export function useFormFocusHandOff(

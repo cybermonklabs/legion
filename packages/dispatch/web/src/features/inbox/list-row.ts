@@ -5,13 +5,13 @@ import type {
   AskUrgency,
   InboxRow,
   InboxThreadKind,
-  InboxThreadType,
   MyAnswerRow,
   MyReplyRow,
   OpenAskOwner,
 } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 
+import { rowLabelsOf } from "../../api/inbox-one-read";
 import { askUrgency } from "../../components/list/urgency-words";
 import { issueProject } from "../../lib/issue-key";
 import { issuePriority, type PriorityView } from "../issue/issue-priority";
@@ -21,6 +21,7 @@ import {
   commentInDocument,
   type DispatchReferenceRoute,
   documentAddress,
+  type InboxRowType,
 } from "../refs/routes";
 import { isDecisionAsk } from "./ask-decision";
 import { askIssueKey } from "./ask-name";
@@ -109,6 +110,11 @@ export function rowIssueKey(row: InboxListRow): string | undefined {
   return thread.kind === "agent" ? undefined : thread.issue?.key;
 }
 
+export function rowLabels(row: InboxListRow): readonly string[] | undefined {
+  if (row.kind === "answered") return undefined;
+  return rowLabelsOf(row.kind === "ask" ? row.ask : row.thread);
+}
+
 export function askProject(ask: InboxRow): string | null {
   const issue = askIssueKey(ask);
   if (issue !== null) return issueProject(issue);
@@ -129,7 +135,7 @@ export function answeredWaitingOn(answered: AnsweredAsk): string | null {
   return person === undefined || person === "" ? null : person;
 }
 
-export function rowType(row: InboxListRow): InboxThreadType {
+export function rowType(row: InboxListRow): InboxRowType {
   if (row.kind === "thread") return threadType(row.thread);
   if (row.kind === "answered") {
     const { thread } = row.answered;
@@ -143,11 +149,11 @@ export function rowType(row: InboxListRow): InboxThreadType {
   return row.ask.kind === "approval" ? "approval" : "question";
 }
 
-export function threadType(thread: MyReplyRow): InboxThreadType {
+export function threadType(thread: MyReplyRow): InboxRowType {
   const row = inboxThreadRow(thread);
   if (row.kind === "agent") return "agent";
   if (row.kind === "ask") return row.ask_type ?? "question";
-  return row.kind === "message" ? "message" : "comment";
+  return thread.check_in === undefined ? "comment" : "check-in";
 }
 
 export function threadKind(thread: MyReplyRow): InboxThreadKind {

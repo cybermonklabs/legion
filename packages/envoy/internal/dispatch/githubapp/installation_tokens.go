@@ -17,16 +17,28 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
 type mintRefusedError struct {
-	status int
-	text   string
+	status      int
+	text        string
+	statusError *StatusError
 }
 
 func (err *mintRefusedError) Error() string {
 	return err.text
+}
+
+// As exposes the status of a failed mint without changing the error type in refusal logs.
+func (err *mintRefusedError) As(target any) bool {
+	status, ok := target.(**StatusError)
+	if !ok || err.statusError == nil {
+		return false
+	}
+	*status = err.statusError
+	return true
 }
 
 func (err *mintRefusedError) FailureKind() githubreads.Kind { return kindOfStatus(err.status) }
@@ -43,11 +55,12 @@ var readPermissions = map[string]string{
 	"metadata": "read", "pull_requests": "read", "statuses": "read",
 }
 
-// Source is a successful access check: the installation that covers the
-// repository and the slug of the App it belongs to.
+// Source is a successful access check: the installation, its App slug, and the
+// repository's default branch when GitHub named one.
 type Source struct {
 	InstallationID int64
 	AppSlug        string
+	DefaultBranch  string
 }
 
 type cachedToken struct {
@@ -140,7 +153,7 @@ func (c *Client) repositoryTokenGrants(ctx context.Context, owner, repo string) 
 	minted, err := c.token(ctx, installationID)
 	if err != nil {
 		var refused *restPermitRefusal
-		if !errors.As(err, &refused) {
+		if !errors.As(err, &refused) && refusedWait(ctx, err) == nil {
 			c.repositories.forget(name)
 		}
 		return "", cachedToken{}, err
@@ -188,6 +201,8 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 	}
 	ctx, cancel := c.sharedFetchContext(ctx, 2)
 	defer cancel()
+	ctx, end := context.WithCancelCause(ctx)
+	defer end(nil)
 	jwt, err := c.appJWT()
 	if err != nil {
 		return cachedToken{}, err
@@ -199,7 +214,7 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 			return cachedToken{}, err
 		}
 		leaderStarted := make(chan struct{})
-		results := c.tokenMints.DoChan(key, func() (any, error) {
+		results, joined, leave := c.tokenMints.DoChan(ctx, key, func(shared context.Context) (any, error) {
 			close(leaderStarted)
 			if cached, ok := c.cachedInstallationToken(installationID); ok {
 				return tokenMintResult{token: cached}, nil
@@ -207,21 +222,28 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 			if !prepared {
 				return tokenMintResult{needsGrant: true}, nil
 			}
-			minted, err := c.mintToken(ctx, installationID, jwt, installationGranted)
+			minted, err := c.mintToken(connwait.SharedOf(shared).Carry(ctx), installationID, jwt, installationGranted)
 			return tokenMintResult{token: minted}, err
 		})
 		var result singleflight.Result
 		select {
 		case result = <-results:
-		case <-ctx.Done():
+		case <-joined.Done():
+			if _, refused := connwait.Refused(joined.Err()); refused {
+				end(joined.Err())
+				leave()
+				return cachedToken{}, joined.Err()
+			}
 			select {
 			case <-leaderStarted:
 				// A GitHub refusal still needs to reach its caller after the ledger records it.
 				result = <-results
 			default:
+				leave()
 				return cachedToken{}, ctx.Err()
 			}
 		}
+		leave()
 		if result.Err == nil {
 			mint := result.Val.(tokenMintResult)
 			if !mint.needsGrant {
@@ -296,7 +318,11 @@ func (c *Client) mintToken(ctx context.Context, installationID int64, jwt string
 	}
 	if status != http.StatusCreated {
 		c.grants.forget(installationID)
-		return cachedToken{}, fmt.Errorf("POST %s: %w", ShownBody(target), &mintRefusedError{status: status, text: StatusText(status, body)})
+		refusal := &mintRefusedError{status: status, text: StatusText(status, body)}
+		if status >= http.StatusInternalServerError {
+			refusal.statusError = &StatusError{Status: status, Body: string(body)}
+		}
+		return cachedToken{}, fmt.Errorf("POST %s: %w", ShownBody(target), refusal)
 	}
 	if payload == nil {
 		return cachedToken{}, errors.New("decode installation token: empty answer")
@@ -387,9 +413,15 @@ func (c *Client) CheckSource(ctx context.Context, owner, repo string) (Source, e
 		return Source{}, fmt.Errorf("%w: its token cannot read %s/%s", ErrNoInstallation, owner, repo)
 	}
 	if status != http.StatusOK {
-		return Source{}, &failedAnswer[[]byte]{method: http.MethodGet, target: target, status: status, detail: body}
+		err := fmt.Errorf("GET %s: %w", ShownBody(target), &StatusError{Status: status, Body: string(body)})
+		return Source{}, githubreads.OfKind(kindOfStatus(status), err)
 	}
-	return Source{InstallationID: installation.ID, AppSlug: installation.AppSlug}, nil
+	source := Source{InstallationID: installation.ID, AppSlug: installation.AppSlug}
+	var answer RepositoryAnswer
+	if json.Unmarshal(body, &answer) == nil {
+		source.DefaultBranch = answer.DefaultBranch
+	}
+	return source, nil
 }
 
 // TokenScope is the shared rate-limit scope of a call made with token: its installation's when
@@ -413,6 +445,16 @@ func (c *Client) RegisterInstallationToken(token string, installation int64, exp
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.rememberTokenLocked(token, installation, expires)
+}
+
+// ScopeTokenAs has the calls made with token scoped and counted as those made with newer, a later token of
+// the same installation, also once token itself has expired.
+func (c *Client) ScopeTokenAs(token, newer string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if minted, ok := c.installationOf[newer]; ok && token != newer {
+		c.rememberTokenLocked(token, minted.installation, minted.expires)
+	}
 }
 
 // SeeInstallation tells the client's counter (WithRateCounter) of app's installation on account,

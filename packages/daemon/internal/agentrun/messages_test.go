@@ -33,7 +33,10 @@ func stateOf(t *testing.T, params json.RawMessage) string {
 			Content struct {
 				Text string `json:"text"`
 			} `json:"content"`
-			Meta map[string]string `json:"_meta"`
+			Meta struct {
+				Actor string   `json:"dev.theorem.legion/actingFor"`
+				Went  []string `json:"dev.theorem.legion/deliveryIds"`
+			} `json:"_meta"`
 		} `json:"update"`
 	}
 	if err := json.Unmarshal(params, &line); err != nil {
@@ -41,9 +44,11 @@ func stateOf(t *testing.T, params json.RawMessage) string {
 	}
 	switch update := line.Update; update.Kind {
 	case "user_message_chunk":
-		return fmt.Sprintf("%s: %s, by %s", update.Message, update.Content.Text, update.Meta[legionacp.KeyActingFor])
+		return fmt.Sprintf("%s: %s, by %s", update.Message, update.Content.Text, update.Meta.Actor)
 	case legionacp.UpdateMessageState:
 		return update.Message + " is " + update.State
+	case legionacp.UpdateSessionRewound:
+		return strings.Join(update.Meta.Went, ", ") + " went"
 	default:
 		return ""
 	}
@@ -84,6 +89,14 @@ func (v *viewer) prompt(message, text string) string {
 	v.asked++
 	v.send(map[string]any{"id": v.asked, "method": acp.AgentMethodSessionPrompt, "params": written(v, message, text, nil)})
 	return fmt.Sprint(v.asked)
+}
+
+func (v *viewer) sends(messages ...string) {
+	v.r.t.Helper()
+	for _, message := range messages {
+		v.prompt(message, "Do "+message+".")
+		pass(time.Second)
+	}
 }
 
 func (v *viewer) ended(asked, want string) {
@@ -487,6 +500,43 @@ func TestADroppedMessageIsHeldUntilATurnEndsWell(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A command that asks the model nothing is no work, so a message that the stop holds does not go into it: Claude Code
+// would run that message after the command. The command runs for half a second of the test program (localTime), so
+// the test asks for it without waiting for the answer, and steers while it runs. The client that steers came before
+// the command, so it sees the command too.
+func TestADroppedMessageIsHeldWhileACommandThatAsksNothingRuns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.agent.Steering, r.agent.Unshown = true, true
+		r.agent.Commands, r.agent.Local = []string{"usage"}, []string{"usage"}
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			return turn.Hold()
+		}
+		first := r.viewAs(ana, "write")
+		turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+		pass(time.Second)
+		first.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+		first.stop(turn)
+		pass(10 * time.Second)
+		again := r.viewAs(ana, "write")
+		usage := r.turn("m-2", "/usage")
+		pass(100 * time.Millisecond)
+		if r.running() == "" {
+			t.Fatal("/usage does not run")
+		}
+		again.steer("m-81", "Use main.", held)
+		again.saw("m-2: /usage, by ", "m-81 is dropped")
+		if r.running() == "" {
+			t.Fatal("/usage ended before the message came")
+		}
+		if _, started := usage.next().(launcherwire.TurnStarted); !started {
+			t.Fatal("/usage got no turn")
+		}
+	})
 }
 
 func TestARepeatRightAfterAStopWaitsUntilItIsCertain(t *testing.T) {

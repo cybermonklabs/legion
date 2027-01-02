@@ -4,13 +4,13 @@ import { Timestamp, useRelativeTimeTick } from "../../components/list/age";
 import { relativeTimeLabel } from "../../components/list/relative-time";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
+import { placeInView } from "../../lib/readers-place";
 import {
   surfaceRecessedBg,
   textOptionDescription,
   textPrimaryOnSurface,
 } from "../../theme/classes";
 import { dangerText, textMutedOnSurface } from "../../theme/shell-classes";
-import { placeInView } from "../doc/readers-place";
 import { AgentName } from "./AgentName";
 import { RefKindIcon } from "./kind-icons";
 import { showInList, useListUnderField } from "./list-under-field";
@@ -122,6 +122,7 @@ function RefPartsControl({
   if (row.parts === undefined) return null;
   const { control } = words.parts[row.parts.kind];
   return (
+    // biome-ignore lint/plugin/native-control: a second press inside an option of a list, whose words give way to an arrow where half of the option is too narrow for them; no shared button does that
     <button
       className={`relative flex max-w-[calc(50%-1.25rem)] shrink-0 items-center justify-center rounded-md text-xs font-medium any-pointer-coarse:before:absolute any-pointer-coarse:before:inset-x-0 any-pointer-coarse:before:top-1/2 any-pointer-coarse:before:h-11 any-pointer-coarse:before:-translate-y-1/2 ${textOptionDescription}`}
       onClick={(event) => {

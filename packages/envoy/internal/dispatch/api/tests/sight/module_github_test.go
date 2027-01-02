@@ -11,6 +11,7 @@ var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
 
 var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []string{
 	"DELETE /api/v2/me/github-account",
+	"DELETE /api/v2/me/github-account: a linked account",
 	"GET /api/v2/me/github-account",
 	"GET /api/v2/repositories/{owner}/{repo}/app-installation",
 	"GET /api/v2/repositories/{owner}/{repo}/snippet: a private repository, as the member GitHub grants it",
