@@ -30,7 +30,7 @@ func dispatchArtifactRename() Declaration {
 			},
 			{
 				Name: "read-project-artifact", Role: Support,
-				Route:     Route{Method: "GET", Path: "/api/v2/projects/{key}/artifacts", Document: Public, QueryKeys: []string{"issue", "slug"}},
+				Route:     Route{Method: "GET", Path: "/api/v1/projects/{key}/artifacts/{slug}", Document: Unlisted},
 				Final:     []Route{{Method: "GET", Path: "/api/v2/documents", Document: Public, QueryKeys: []string{"project", "issue", "slug"}}},
 				Condition: "when the reference names a project document",
 			},
