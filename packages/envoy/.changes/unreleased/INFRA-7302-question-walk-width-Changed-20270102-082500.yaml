@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  With the vector arms on, a search by meaning finds near questions that it missed in large projects.
+  It looks for the 1,000 nearest pieces of questions in each project, not for 150, or 400 in a search
+  of one project, and takes the nearest 400. Issues, documents and comments are searched as before.
+time: 2027-01-02T08:25:00Z
+custom:
+  Issue: INFRA-7302
