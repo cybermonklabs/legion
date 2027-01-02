@@ -289,7 +289,7 @@ func defaultOrderIsFixed(t *testing.T, route core.ApiRouteForTest) bool {
 		t.Fatal(err)
 	}
 	sort, sorts := query.Field("sort")
-	if !sorts {
+	if !sorts || len(route.Orders) == 1 {
 		return route.Orders[0].Fixed
 	}
 	request, err := api.DecodeV2RequestForTest(httptest.NewRequest(http.MethodGet, "/api/v2/list", nil), route)

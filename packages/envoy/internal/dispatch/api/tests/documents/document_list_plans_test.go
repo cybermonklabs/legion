@@ -56,6 +56,10 @@ func TestEachPageOfALongListOfDocumentsReadsItsOwnRows(t *testing.T) {
 		{"/api/v2/artifacts?project=LONG&sort=-created_at", "artifacts_project_created_order", 2 * rows, 0},
 		{"/api/v2/artifacts?agent=" + artifactsSession + "&sort=-created_at", "artifacts_session_id", rows, batch},
 	} {
+		ordered := rowsOfAPage
+		if strings.Contains(list.target, "sort=-created_at") {
+			ordered = strings.ReplaceAll(rowsOfAPage, " asc", " desc")
+		}
 		next, pages, read := apitest.WithQuery(list.target, fmt.Sprintf("limit=%d", limit)), 0, 0
 		for next != "" && pages < 40 {
 			left := list.rows - read
@@ -66,7 +70,7 @@ func TestEachPageOfALongListOfDocumentsReadsItsOwnRows(t *testing.T) {
 			pages, read = pages+1, read+len(page.Items)
 			listed := 0
 			for _, statement := range plans.TakeStatements(t) {
-				if !strings.Contains(statement.Text, rowsOfAPage) {
+				if !strings.Contains(statement.Text, ordered) {
 					continue
 				}
 				listed++
@@ -78,7 +82,7 @@ func TestEachPageOfALongListOfDocumentsReadsItsOwnRows(t *testing.T) {
 				}
 			}
 			if listed != 1 {
-				t.Errorf("GET %s, page %d: %d statements hold %q, want one", list.target, pages, listed, rowsOfAPage)
+				t.Errorf("GET %s, page %d: %d statements hold %q, want one", list.target, pages, listed, ordered)
 			}
 			next = ""
 			if page.Next != nil {
