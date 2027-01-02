@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -92,6 +95,7 @@ type fixtureSession struct {
 	Experiment string               `json:"experiment"`
 	Role       string               `json:"role"`
 	Agent      string               `json:"agent"`
+	Parent     string               `json:"parent"`
 	Runs       [][3]json.RawMessage `json:"runs"`
 	Actions    [][3]json.RawMessage `json:"actions"`
 	Calls      [][2]json.RawMessage `json:"calls"`
@@ -132,7 +136,7 @@ func sliced(t *testing.T, s fixtureSession) []activity.ExperimentHour {
 	at := func(h time.Time) *activity.ExperimentHour {
 		if hours[h] == nil {
 			hours[h] = &activity.ExperimentHour{Host: "experiment-pods", SessionID: s.ID, WorkerRole: s.Role,
-				AgentName: s.Agent, Hour: h}
+				AgentName: s.Agent, ParentSession: s.Parent, Hour: h}
 		}
 		return hours[h]
 	}
@@ -182,7 +186,6 @@ type fixtureStore struct {
 	drop  func(activity.ExperimentHour) bool
 	edit  func(*activity.ExperimentHour)
 	err   error
-	hides bool
 	shut  bool
 	limit time.Duration
 }
@@ -198,8 +201,7 @@ func (f *fixtureStore) ExperimentHours(_ context.Context, scope activity.Scope, 
 	if f.limit > 0 && window.To.Sub(window.From) > f.limit {
 		return activity.ExperimentHours{}, errReadLimit
 	}
-	out := activity.ExperimentHours{DataFrom: new(f.fix.DataFrom), DataTo: new(f.fix.DataTo), HidesSessions: f.hides,
-		ExperimentVisible: !f.shut}
+	out := activity.ExperimentHours{DataFrom: new(f.fix.DataFrom), DataTo: new(f.fix.DataTo), ExperimentVisible: !f.shut}
 	for _, s := range f.fix.Sessions {
 		if s.Experiment != experiment {
 			continue
@@ -335,7 +337,7 @@ func TestTheReaderAnswersEachContractDocument(t *testing.T) {
 	loadJSON(t, "fixture.json", &fix)
 	database := seed(t, fix, "public")
 	for _, name := range []string{"list", "one-experiment", "two-experiments", "before-after", "no-store", "no-store-compared",
-		"hidden-sessions", "read-short", "grades"} {
+		"not-covered", "read-short", "grades"} {
 		t.Run(name, func(t *testing.T) {
 			var doc struct {
 				Request string          `json:"request"`
@@ -346,7 +348,7 @@ func TestTheReaderAnswersEachContractDocument(t *testing.T) {
 			if err := json.Unmarshal(doc.Answer, &want); err != nil {
 				t.Fatal(err)
 			}
-			var source activity.ExperimentStore = &fixtureStore{t: t, fix: fix, hides: name == "hidden-sessions"}
+			var source activity.ExperimentStore = &fixtureStore{t: t, fix: fix}
 			if strings.HasPrefix(name, "no-store") {
 				source = nil
 			}
@@ -653,12 +655,133 @@ func TestEachStoreReadTakesTheRecheckedScopeAndARecheckErrorIsReturned(t *testin
 func TestJoinedReadsKeepTheNarrowestMarks(t *testing.T) {
 	early, late := clock(0, 0), clock(1, 0)
 	a := activity.ExperimentHours{DataFrom: new(early), DataTo: new(late), Rows: []activity.ExperimentHour{{SessionID: "a"}}}
-	b := activity.ExperimentHours{DataFrom: new(late), DataTo: new(early), HidesSessions: true, Rows: []activity.ExperimentHour{{SessionID: "b"}}}
+	b := activity.ExperimentHours{DataFrom: new(late), DataTo: new(early), Rows: []activity.ExperimentHour{{SessionID: "b"}}}
 	got := joinHours(a, b)
-	if !got.DataFrom.Equal(late) || !got.DataTo.Equal(early) || !got.HidesSessions || len(got.Rows) != 2 {
-		t.Errorf("joined %+v, want data from the later, data to the earlier, hides sessions, 2 rows", got)
+	if !got.DataFrom.Equal(late) || !got.DataTo.Equal(early) || len(got.Rows) != 2 {
+		t.Errorf("joined %+v, want data from the later, data to the earlier, 2 rows", got)
 	}
 	if got := joinHours(a, activity.ExperimentHours{}); got.DataFrom != nil || got.DataTo != nil {
 		t.Errorf("a piece with no marks gives marks %v and %v, want none", got.DataFrom, got.DataTo)
+	}
+}
+
+func TestSubagentsAreCountedOnlyWhenTheStoreGivesParents(t *testing.T) {
+	var fix fixture
+	loadJSON(t, "fixture.json", &fix)
+	database := seed(t, fix, "public")
+	request, _ := contract(t, "one-experiment")
+	read := func(edit func(*activity.ExperimentHour)) activity.ExperimentNumbers {
+		t.Helper()
+		page, err := Reader(&fixtureStore{t: t, fix: fix, edit: edit}, nil)(context.Background(), readOf(t, fix, database, request))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return *page.Items[0].Experiment.Numbers
+	}
+	n := read(func(h *activity.ExperimentHour) {
+		if h.SessionID == "s2" {
+			h.ParentSession = "s1"
+		}
+	})
+	if s := n.Sessions; s == nil || s.Total != 3 || s.Named == nil || *s.Named != 2 || s.Subagents == nil || *s.Subagents != 1 ||
+		s.SubagentsUnknown != nil {
+		t.Errorf("s2 started by s1: sessions %+v, want 3 with 2 root sessions and 1 subagent", s)
+	}
+	want := map[string][2]int{"implementer": {1, 1}, "architect": {1, 0}}
+	for _, role := range n.Roles {
+		w := want[role.Role]
+		if role.Named == nil || role.Subagents == nil || *role.Named != w[0] || *role.Subagents != w[1] || role.SubagentsUnknown != nil {
+			t.Errorf("role %s: %v root sessions and %v subagents beside %+v, want %d and %d", role.Role, role.Named,
+				role.Subagents, role.SubagentsUnknown, w[0], w[1])
+		}
+	}
+
+	n = read(nil)
+	if s := n.Sessions; s == nil || s.Total != 3 || s.Named != nil || s.Subagents != nil || s.SubagentsUnknown == nil ||
+		s.SubagentsUnknown.Reason != reasonNoParent {
+		t.Errorf("control: no parent in the store: sessions %+v, want 3 with both counts null beside no_session_parent", s)
+	}
+	for _, role := range n.Roles {
+		if role.Named != nil || role.Subagents != nil || role.SubagentsUnknown == nil {
+			t.Errorf("control: role %s counts %v and %v with no parent in the store, want null", role.Role, role.Named, role.Subagents)
+		}
+	}
+
+	n = read(func(h *activity.ExperimentHour) {
+		if h.SessionID == "s1" && h.Hour.Equal(fix.Now.Add(-5*hour)) {
+			h.ParentSession = "s3"
+		}
+	})
+	if n.SessionsUnknown == nil || n.SessionsUnknown.Reason != activity.ReasonStoreRefused {
+		t.Errorf("s1 with a parent in one hour only: sessions %+v beside %+v, want store_refused", n.Sessions, n.SessionsUnknown)
+	}
+}
+
+func TestAWindowWithNoListedSessionHasNoAgentFigureAndKeepsItsReadMark(t *testing.T) {
+	var fix fixture
+	loadJSON(t, "fixture.json", &fix)
+	database := seed(t, fix, "public")
+	request, _ := contract(t, "not-covered")
+	page, err := Reader(&fixtureStore{t: t, fix: fix}, nil)(context.Background(), readOf(t, fix, database, request))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := page.Items[0].Experiment.Numbers
+	for name, u := range map[string]*activity.Unknown{"sessions": n.SessionsUnknown, "open time": n.OpenMsUnknown,
+		"cost": n.Cost.USDUnknown, "calls": n.Cost.CallsUnknown, "tools": n.ToolsUnknown} {
+		if u == nil || u.Reason != reasonNotCovered {
+			t.Errorf("%s beside %+v, want not_covered", name, u)
+		}
+	}
+	if n.Sessions != nil || n.OpenMs != nil || n.Cost.USD != nil || n.Parts.Work != nil {
+		t.Errorf("figures %+v, %v, %v, %v with no listed session, want null", n.Sessions, n.OpenMs, n.Cost.USD, n.Parts.Work)
+	}
+	if n.DataTo == nil || !n.DataTo.Equal(fix.DataTo) || n.DataToUnknown != nil || n.ReadShort == nil {
+		t.Errorf("read mark %v beside %+v, read short %+v, want %v kept and read short", n.DataTo, n.DataToUnknown, n.ReadShort, fix.DataTo)
+	}
+	if n.Coverage != coverageListed {
+		t.Errorf("coverage %q, want %q", n.Coverage, coverageListed)
+	}
+
+	request, _ = contract(t, "one-experiment")
+	page, err = Reader(&fixtureStore{t: t, fix: fix}, nil)(context.Background(), readOf(t, fix, database, request))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := page.Items[0].Experiment.Numbers; n.SessionsUnknown != nil || n.Sessions == nil || n.Sessions.Total != 3 {
+		t.Errorf("control: the window with sessions gives %+v beside %+v, want 3 sessions", n.Sessions, n.SessionsUnknown)
+	}
+}
+
+func TestTheTelemetryStoreKeepsEachColumnOfTheView(t *testing.T) {
+	var statement string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		statement = string(body) + r.URL.Query().Get("query")
+		fmt.Fprintln(w, `{"host":"","session_id":"","worker_role":"","agent_name":"","parent_session":"","hour_ms":0,"runs":[],`+
+			`"actions":[],"costs":[],"data_from_ms":1798761600000,"data_to_ms":1798855000000,"experiment_visible":true}`)
+		fmt.Fprintln(w, `{"host":"legion-exp","session_id":"t1","worker_role":"implementer","agent_name":"task","parent_session":"r1",`+
+			`"hour_ms":1798851600000,"runs":[["tool_work",1798851600000,1798852200000]],"actions":[["git",1798851600000,1798851700000,1]],`+
+			`"costs":[[1798851600000,1.5,0],[1798851650000,0,1]],"data_from_ms":1798761600000,"data_to_ms":1798855000000,"experiment_visible":true}`)
+	}))
+	t.Cleanup(server.Close)
+	at := func(ms int64) time.Time { return time.UnixMilli(ms).UTC() }
+	got, err := TelemetryStore(telemetry.NewReader(telemetry.Config{URL: server.URL, Read: telemetry.Login{User: "legion_dispatch", Password: "x"}})).ExperimentHours(t.Context(),
+		activity.Scope{Project: "EXP", Visible: []string{"EXP"}}, "alpha-01", []string{"EXP-1"},
+		activity.Window{From: at(1798848000000), To: at(1798855200000)})
+	if err != nil {
+		t.Fatalf("read: %v (statement %q)", err, statement)
+	}
+	want := activity.ExperimentHours{DataFrom: new(at(1798761600000)), DataTo: new(at(1798855000000)), ExperimentVisible: true,
+		Rows: []activity.ExperimentHour{{Host: "legion-exp", SessionID: "t1", WorkerRole: "implementer", AgentName: "task",
+			ParentSession: "r1", Hour: at(1798851600000),
+			Runs:    []activity.ExperimentRun{{State: "tool_work", Start: at(1798851600000), End: at(1798852200000)}},
+			Actions: []activity.ExperimentAction{{Class: "git", Start: at(1798851600000), End: at(1798851700000), Begins: true}},
+			Calls:   []activity.ExperimentCall{{At: at(1798851600000), USD: 1.5}, {At: at(1798851650000), Unpriced: true}}}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the store gives\n%+v\nwant\n%+v", got, want)
+	}
+	if !strings.Contains(statement, "parent_session") {
+		t.Errorf("the statement %q does not ask for parent_session", statement)
 	}
 }

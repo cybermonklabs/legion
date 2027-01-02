@@ -11,13 +11,14 @@
           "label": "experiment:alpha-01",
           "issues": 2,
           "numbers": {
+            "coverage": "listed_sessions",
             "sessions": {
               "total": 2,
               "named": null,
               "subagents": null,
               "subagents_unknown": {
                 "reason": "no_session_parent",
-                "detail": "The store records no session that started another, so the sessions are not split into root sessions and subagents."
+                "detail": "The store records no parent for any session of the experiment in the read hours, so the sessions are not split into root sessions and subagents."
               }
             },
             "sessions_unknown": null,
@@ -117,7 +118,7 @@
                 "subagents": null,
                 "subagents_unknown": {
                   "reason": "no_session_parent",
-                  "detail": "The store records no session that started another, so the sessions are not split into root sessions and subagents."
+                  "detail": "The store records no parent for any session of the experiment in the read hours, so the sessions are not split into root sessions and subagents."
                 },
                 "open_ms": 5400000,
                 "states": {
@@ -152,7 +153,7 @@
                 "subagents": null,
                 "subagents_unknown": {
                   "reason": "no_session_parent",
-                  "detail": "The store records no session that started another, so the sessions are not split into root sessions and subagents."
+                  "detail": "The store records no parent for any session of the experiment in the read hours, so the sessions are not split into root sessions and subagents."
                 },
                 "open_ms": 1800000,
                 "states": {

@@ -12,29 +12,29 @@ import (
 // ActivityExperimentHours is what events.activity_experiment_hours_public gives for one experiment:
 // DataFromMs, from when the store's span rows are complete, DataToMs, through when they hold every
 // span that arrived, each in milliseconds of the Unix epoch and nil when the store gives none,
-// HidesSessions when the store leaves out a session of the experiment or of its issues that the
-// viewer may not see, ExperimentVisible when every issue of the experiment's runs stands in a
-// public project of the viewer's, and the hour rows of the sessions it shows.
+// ExperimentVisible when every issue of the experiment's runs stands in a public project of the
+// viewer's, and the hour rows of the sessions it shows.
 type ActivityExperimentHours struct {
 	DataFromMs        *int64
 	DataToMs          *int64
-	HidesSessions     bool
 	ExperimentVisible bool
 	Rows              []ActivityExperimentHour
 }
 
 // ActivityExperimentHour is one hour of one span session of an experiment: the session's host and
-// ID, the role of its issue worker, its agent name (empty for a root session), the hour's start,
-// and the pieces of the hour, each time in milliseconds of the Unix epoch.
+// ID, the role of its issue worker, its agent name (empty for a root session), the session that
+// started it (empty for a root session or when the store records none), the hour's start, and the
+// pieces of the hour, each time in milliseconds of the Unix epoch.
 type ActivityExperimentHour struct {
-	Host       string
-	SessionID  string
-	WorkerRole string
-	AgentName  string
-	HourMs     int64
-	Runs       []ActivityRun
-	Actions    []ActivityAction
-	Costs      []ActivityCost
+	Host          string
+	SessionID     string
+	WorkerRole    string
+	AgentName     string
+	ParentSession string
+	HourMs        int64
+	Runs          []ActivityRun
+	Actions       []ActivityAction
+	Costs         []ActivityCost
 }
 
 // ActivityRun is the piece of one run of a state inside an hour.
@@ -121,18 +121,18 @@ func (r *Reader) ActivityExperimentHours(ctx context.Context, scope Scope, exper
 		SessionID  string  `json:"session_id"`
 		WorkerRole string  `json:"worker_role"`
 		AgentName  string  `json:"agent_name"`
+		Parent     string  `json:"parent_session"`
 		HourMs     int64   `json:"hour_ms"`
 		Runs       []tuple `json:"runs"`
 		Actions    []tuple `json:"actions"`
 		Costs      []tuple `json:"costs"`
 		DataFromMs *int64  `json:"data_from_ms"`
 		DataToMs   *int64  `json:"data_to_ms"`
-		Hides      flag    `json:"hides_sessions"`
 		Visible    flag    `json:"experiment_visible"`
 	}
 	view := "events.activity_experiment_hours_public"
 	rows, err := query[row](ctx, r, view,
-		"SELECT host, session_id, worker_role, agent_name, hour_ms, runs, actions, costs, data_from_ms, data_to_ms, hides_sessions, experiment_visible\nFROM "+
+		"SELECT host, session_id, worker_role, agent_name, parent_session, hour_ms, runs, actions, costs, data_from_ms, data_to_ms, experiment_visible\nFROM "+
 			view+"(experiment = "+quote(experiment)+", issues = ["+strings.Join(keys, ", ")+"], projects = ["+strings.Join(projects, ", ")+
 			"], since = "+quote(storeTime(since))+
 			", until = "+quote(storeTime(until))+")\nORDER BY session_id, host, hour_ms")
@@ -147,12 +147,11 @@ func (r *Reader) ActivityExperimentHours(ctx context.Context, scope Scope, exper
 				return ActivityExperimentHours{}, fmt.Errorf("read %s: two rows with no session", view)
 			}
 			marked = true
-			out.DataFromMs, out.DataToMs, out.HidesSessions, out.ExperimentVisible = row.DataFromMs, row.DataToMs, bool(row.Hides),
-				bool(row.Visible)
+			out.DataFromMs, out.DataToMs, out.ExperimentVisible = row.DataFromMs, row.DataToMs, bool(row.Visible)
 			continue
 		}
 		hour := ActivityExperimentHour{Host: row.Host, SessionID: row.SessionID, WorkerRole: row.WorkerRole,
-			AgentName: row.AgentName, HourMs: row.HourMs}
+			AgentName: row.AgentName, ParentSession: row.Parent, HourMs: row.HourMs}
 		for _, t := range row.Runs {
 			var run ActivityRun
 			if err := t.decode(&run.State, &run.StartMs, &run.EndMs); err != nil {

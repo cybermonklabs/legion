@@ -50,8 +50,10 @@ type ExperimentRow struct {
 // three waits no record gives are always null. Roles come first by work, then by role; Tools by
 // time, then by class; Hours hold each UTC hour of the window with agent time or a model call;
 // Grades hold each reading of the experiment's own record in the window, oldest first, empty and
-// beside GradesUnknown when the record is not known.
+// beside GradesUnknown when the record is not known. Coverage names the sessions the store's
+// figures count: listed_sessions, the sessions the store lists as public.
 type ExperimentNumbers struct {
+	Coverage         string           `json:"coverage" enum:"listed_sessions"`
 	Sessions         *SessionCounts   `json:"sessions"`
 	SessionsUnknown  *Unknown         `json:"sessions_unknown"`
 	FirstSeen        *time.Time       `json:"first_seen"`
@@ -75,9 +77,9 @@ type ExperimentNumbers struct {
 	GradesUnknown    *Unknown         `json:"grades_unknown"`
 }
 
-// SessionCounts counts the sessions with agent time or a model call in the window. Named would be
-// the root sessions and Subagents the rest, but the store records no session that started
-// another, so both are null beside SubagentsUnknown.
+// SessionCounts counts the sessions with agent time or a model call in the window: Named the root
+// sessions and Subagents the sessions another session started. While the store records no parent
+// for any session of the experiment, both are null beside SubagentsUnknown.
 type SessionCounts struct {
 	Total            int      `json:"total"`
 	Named            *int     `json:"named"`
@@ -318,30 +320,30 @@ type ExperimentStore interface {
 
 // ExperimentHours is what an ExperimentStore answers: DataFrom, from when the store's span rows are
 // complete, DataTo, through when they hold every span that arrived, each nil when the store gives
-// none, HidesSessions when the store left out a session the viewer may not see, ExperimentVisible
-// when every issue of the experiment's runs stands in a public project the viewer sees, and the
-// hour rows.
+// none, ExperimentVisible when every issue of the experiment's runs stands in a public project the
+// viewer sees, and the hour rows.
 type ExperimentHours struct {
 	DataFrom          *time.Time
 	DataTo            *time.Time
-	HidesSessions     bool
 	ExperimentVisible bool
 	Rows              []ExperimentHour
 }
 
 // ExperimentHour is one hour row of a session: its host and ID, the role of its issue worker, the
-// agent name of a subagent (empty for a root session), the hour's start, and the pieces of the
-// hour: each run of one state, each piece of a tool call, and each model call that started in the
-// hour.
+// agent name of a subagent (empty for a root session), the session that started it (empty for a
+// root session, and for every session while the store records no parent), the hour's start, and
+// the pieces of the hour: each run of one state, each piece of a tool call, and each model call
+// that started in the hour.
 type ExperimentHour struct {
-	Host       string
-	SessionID  string
-	WorkerRole string
-	AgentName  string
-	Hour       time.Time
-	Runs       []ExperimentRun
-	Actions    []ExperimentAction
-	Calls      []ExperimentCall
+	Host          string
+	SessionID     string
+	WorkerRole    string
+	AgentName     string
+	ParentSession string
+	Hour          time.Time
+	Runs          []ExperimentRun
+	Actions       []ExperimentAction
+	Calls         []ExperimentCall
 }
 
 // ExperimentRun is the piece of one run of a state inside an hour: [Start, End).

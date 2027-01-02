@@ -4,6 +4,12 @@
     "cost": {
       "$ref": "#/components/schemas/Cost"
     },
+    "coverage": {
+      "enum": [
+        "listed_sessions"
+      ],
+      "type": "string"
+    },
     "data_to": {
       "format": "date-time",
       "type": [
@@ -159,6 +165,7 @@
     }
   },
   "required": [
+    "coverage",
     "sessions",
     "sessions_unknown",
     "first_seen",

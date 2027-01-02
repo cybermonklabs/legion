@@ -11,13 +11,14 @@
           "label": "experiment:alpha-01",
           "issues": 2,
           "numbers": {
+            "coverage": "listed_sessions",
             "sessions": {
               "total": 3,
               "named": null,
               "subagents": null,
               "subagents_unknown": {
                 "reason": "no_session_parent",
-                "detail": "The store records no session that started another, so the sessions are not split into root sessions and subagents."
+                "detail": "The store records no parent for any session of the experiment in the read hours, so the sessions are not split into root sessions and subagents."
               }
             },
             "sessions_unknown": null,
@@ -115,7 +116,7 @@
                 "subagents": null,
                 "subagents_unknown": {
                   "reason": "no_session_parent",
-                  "detail": "The store records no session that started another, so the sessions are not split into root sessions and subagents."
+                  "detail": "The store records no parent for any session of the experiment in the read hours, so the sessions are not split into root sessions and subagents."
                 },
                 "open_ms": 10800000,
                 "states": {
@@ -148,7 +149,7 @@
                 "subagents": null,
                 "subagents_unknown": {
                   "reason": "no_session_parent",
-                  "detail": "The store records no session that started another, so the sessions are not split into root sessions and subagents."
+                  "detail": "The store records no parent for any session of the experiment in the read hours, so the sessions are not split into root sessions and subagents."
                 },
                 "open_ms": 10800000,
                 "states": {
@@ -909,24 +910,54 @@
                 "functions_reason": "the comparison does not read the grader's counts",
                 "merges": null,
                 "merges_reason": "The merge facts are never read.",
-                "work_ms": 0,
-                "work_ms_reason": null,
-                "usd": 0.0,
-                "usd_reason": null,
-                "open_ms": 0,
-                "open_ms_reason": null,
+                "work_ms": null,
+                "work_ms_reason": "The store lists no session of the experiment in the window.",
+                "usd": null,
+                "usd_reason": "The store lists no session of the experiment in the window.",
+                "open_ms": null,
+                "open_ms_reason": "The store lists no session of the experiment in the window.",
                 "parts": {
-                  "work": 0,
-                  "waiting": 0,
-                  "stalled": 0,
-                  "interrupted": 0,
-                  "outside_classifier": 0,
-                  "unknown": 0,
+                  "work": null,
+                  "waiting": null,
+                  "stalled": null,
+                  "interrupted": null,
+                  "outside_classifier": null,
+                  "unknown": null,
                   "ci_wait": null,
                   "merge_queue_wait": null,
                   "person_wait": null
                 },
                 "parts_unknown": [
+                  {
+                    "part": "work",
+                    "reason": "not_covered",
+                    "detail": "The store lists no session of the experiment in the window."
+                  },
+                  {
+                    "part": "waiting",
+                    "reason": "not_covered",
+                    "detail": "The store lists no session of the experiment in the window."
+                  },
+                  {
+                    "part": "stalled",
+                    "reason": "not_covered",
+                    "detail": "The store lists no session of the experiment in the window."
+                  },
+                  {
+                    "part": "interrupted",
+                    "reason": "not_covered",
+                    "detail": "The store lists no session of the experiment in the window."
+                  },
+                  {
+                    "part": "outside_classifier",
+                    "reason": "not_covered",
+                    "detail": "The store lists no session of the experiment in the window."
+                  },
+                  {
+                    "part": "unknown",
+                    "reason": "not_covered",
+                    "detail": "The store lists no session of the experiment in the window."
+                  },
                   {
                     "part": "ci_wait",
                     "reason": "not_recorded",

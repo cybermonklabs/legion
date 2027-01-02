@@ -13,24 +13,24 @@ import (
 const activityExperimentHoursGrantVersion = 20270102090021
 
 const activityExperimentHoursStandIn = `CREATE OR REPLACE VIEW events.activity_experiment_hours_public (host String, session_id String,
-    worker_role String, agent_name String, hour_ms Int64, runs Array(Tuple(String, Int64, Int64)),
+    worker_role String, agent_name String, parent_session String, hour_ms Int64, runs Array(Tuple(String, Int64, Int64)),
     actions Array(Tuple(String, Int64, Int64, UInt8)), costs Array(Tuple(Int64, Float64, UInt8)),
-    published_at DateTime64(6, 'UTC'), data_from_ms Nullable(Int64), data_to_ms Nullable(Int64), hides_sessions Bool,
+    published_at DateTime64(6, 'UTC'), data_from_ms Nullable(Int64), data_to_ms Nullable(Int64),
     experiment_visible Bool)
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT host, session_id, worker_role, agent_name, hour_ms, runs, actions, costs, published_at, data_from_ms, data_to_ms,
-    tie = '' AND NOT has({projects:Array(String)}, 'PROOF') AS hides_sessions, has({projects:Array(String)}, 'PROOF') AS experiment_visible
-FROM values('tie String, host String, session_id String, worker_role String, agent_name String, hour_ms Int64, runs Array(Tuple(String, Int64, Int64)), actions Array(Tuple(String, Int64, Int64, UInt8)), costs Array(Tuple(Int64, Float64, UInt8)), published_at DateTime64(6, \'UTC\'), data_from_ms Nullable(Int64), data_to_ms Nullable(Int64)',
-    ('', '', '', '', '', 0, [], [], [], '1970-01-01 00:00:00', 1798761600000, 1798855000000),
-    ('experiment:alpha-01', 'experiment-pods', 'e1', '', 'prover', 1798848000000,
+SELECT host, session_id, worker_role, agent_name, parent_session, hour_ms, runs, actions, costs, published_at, data_from_ms,
+    data_to_ms, has({projects:Array(String)}, 'PROOF') AS experiment_visible
+FROM values('tie String, host String, session_id String, worker_role String, agent_name String, parent_session String, hour_ms Int64, runs Array(Tuple(String, Int64, Int64)), actions Array(Tuple(String, Int64, Int64, UInt8)), costs Array(Tuple(Int64, Float64, UInt8)), published_at DateTime64(6, \'UTC\'), data_from_ms Nullable(Int64), data_to_ms Nullable(Int64)',
+    ('', '', '', '', '', '', 0, [], [], [], '1970-01-01 00:00:00', 1798761600000, 1798855000000),
+    ('experiment:alpha-01', 'experiment-pods', 'e1', '', 'prover', '', 1798848000000,
         [('model', 1798848000000, 1798849200000), ('parked', 1798849200000, 1798851600000)],
         [('lean build', 1798848600000, 1798849200000, 1)], [(1798848000000, 1.25, 0), (1798849000000, 0, 1)],
         '2027-01-02 02:00:00', 1798761600000, 1798855000000),
-    ('EXP-1', 'legion-exp', 't1', 'implementer', 'task', 1798851600000, [('tool_work', 1798851600000, 1798852200000)], [], [],
+    ('EXP-1', 'legion-exp', 't1', 'implementer', 'task', 'r1', 1798851600000, [('tool_work', 1798851600000, 1798852200000)], [], [],
         '2027-01-02 02:00:00', 1798761600000, 1798855000000),
-    ('experiment:beta-01', 'experiment-pods', 'b1', '', '', 1798848000000, [('model', 1798848000000, 1798848060000)], [], [],
+    ('experiment:beta-01', 'experiment-pods', 'b1', '', '', '', 1798848000000, [('model', 1798848000000, 1798848060000)], [], [],
         '2027-01-02 02:00:00', 1798761600000, 1798855000000),
-    ('EXP-1', 'legion-exp', 't1', 'implementer', 'task', 1798855200000, [('model', 1798855200000, 1798855260000)], [], [],
+    ('EXP-1', 'legion-exp', 't1', 'implementer', 'task', 'r1', 1798855200000, [('model', 1798855200000, 1798855260000)], [], [],
         '2027-01-02 02:00:00', 1798761600000, 1798855000000))
 WHERE (tie = '' OR tie = concat('experiment:', {experiment:String}) OR has({issues:Array(String)}, tie))
     AND hour_ms < toUnixTimestamp({until:DateTime64(3, 'UTC')}) * 1000
@@ -39,10 +39,10 @@ WHERE (tie = '' OR tie = concat('experiment:', {experiment:String}) OR has({issu
 // TestTheActivityExperimentHoursReadDecodesTheStoreViewAsLegionDispatch reads a stand-in of the
 // store's events.activity_experiment_hours_public, with its name, parameters and declared columns,
 // on a store that carries every migration of the schema folder. legion_dispatch reads one
-// experiment's hour rows, the times the span rows cover and whether the store left a session out
-// (the stand-in leaves one out unless the viewer's projects hold PROOF, so the read must pass the
-// scope's visible projects), each run, tool call and model call decoded whole, and no row of
-// another experiment or of an hour at or after until. With the grant
+// experiment's hour rows, the times the span rows cover, whether the experiment is visible (the
+// stand-in says so only when the viewer's projects hold PROOF, so the read must pass the scope's
+// visible projects), the session that started each session, each run, tool call and model call
+// decoded whole, and no row of another experiment or of an hour at or after until. With the grant
 // of the view revoked, the same read is refused (the control that the grant is what lets it read),
 // and once the grant migration's statements run again it reads the same rows. legion_read is
 // refused it. An issue key of another project, or a word that is no experiment ID, is refused
@@ -65,13 +65,13 @@ func TestTheActivityExperimentHoursReadDecodesTheStoreViewAsLegionDispatch(t *te
 			experiment, issues, since, until)
 	}
 	from, to := int64(1798761600000), int64(1798855000000)
-	want := telemetry.ActivityExperimentHours{DataFromMs: &from, DataToMs: &to, HidesSessions: true, Rows: []telemetry.ActivityExperimentHour{
+	want := telemetry.ActivityExperimentHours{DataFromMs: &from, DataToMs: &to, Rows: []telemetry.ActivityExperimentHour{
 		{Host: "experiment-pods", SessionID: "e1", AgentName: "prover", HourMs: 1798848000000,
 			Runs: []telemetry.ActivityRun{{State: "model", StartMs: 1798848000000, EndMs: 1798849200000},
 				{State: "parked", StartMs: 1798849200000, EndMs: 1798851600000}},
 			Actions: []telemetry.ActivityAction{{Class: "lean build", StartMs: 1798848600000, EndMs: 1798849200000, Begins: true}},
 			Costs:   []telemetry.ActivityCost{{AtMs: 1798848000000, USD: 1.25}, {AtMs: 1798849000000, Unpriced: true}}},
-		{Host: "legion-exp", SessionID: "t1", WorkerRole: "implementer", AgentName: "task", HourMs: 1798851600000,
+		{Host: "legion-exp", SessionID: "t1", WorkerRole: "implementer", AgentName: "task", ParentSession: "r1", HourMs: 1798851600000,
 			Runs: []telemetry.ActivityRun{{State: "tool_work", StartMs: 1798851600000, EndMs: 1798852200000}}},
 	}}
 	got, err := read(telemetrytest.DispatchReader, "alpha-01", []string{"EXP-1"})
@@ -81,8 +81,8 @@ func TestTheActivityExperimentHoursReadDecodesTheStoreViewAsLegionDispatch(t *te
 
 	wide := telemetry.Scope{Project: "EXP", Visible: []string{"EXP", "PROOF"}}
 	if got, err := telemetry.NewReader(telemetry.Config{URL: store.URL, Read: telemetrytest.DispatchReader}).ActivityExperimentHours(
-		t.Context(), wide, "alpha-01", []string{"EXP-1"}, since, until); err != nil || got.HidesSessions || !got.ExperimentVisible {
-		t.Errorf("with PROOF among the viewer's projects the read says it hides sessions or the experiment (%v), want neither", err)
+		t.Context(), wide, "alpha-01", []string{"EXP-1"}, since, until); err != nil || !got.ExperimentVisible {
+		t.Errorf("with PROOF among the viewer's projects the read hides the experiment (%v), want it visible", err)
 	}
 
 	revoke := "REVOKE ON CLUSTER events SELECT ON events.activity_experiment_hours_public FROM " + telemetry.RoleDispatchReader

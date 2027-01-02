@@ -17,7 +17,6 @@ const (
 	reasonNoReadMark     = "no_read_mark"
 	reasonPrivateProject = "private_project"
 	reasonCostInvalid    = "cost_invalid"
-	reasonSessionsHidden = "sessions_hidden"
 	reasonUnpriced       = "unpriced_call"
 	reasonNotRead        = "not_read"
 	reasonReadShort      = "read_short"
@@ -26,6 +25,8 @@ const (
 	reasonGradeRuns      = "grade_run_ambiguous"
 	reasonGradesFailed   = "grades_unavailable"
 	reasonNoParent       = "no_session_parent"
+	reasonNotCovered     = "not_covered"
+	coverageListed       = "listed_sessions"
 )
 
 var (
@@ -93,15 +94,41 @@ func (s source) unknownFor(w activity.Window) *activity.Unknown {
 	switch {
 	case s.unknown != nil:
 		return s.unknown
-	case s.hours.HidesSessions:
-		return activity.NewUnknown(reasonSessionsHidden,
-			"Some sessions of the experiment belong to no public project, so no agent figure is a total.")
 	case s.hours.DataFrom == nil:
 		return activity.NewUnknown(reasonNoReadMark, "The store gives no time from which its span rows are complete.")
 	case w.From.Before(*s.hours.DataFrom):
 		return activity.NewUnknown(reasonBeforeSpanData, "The store holds complete span rows only from "+stamp(*s.hours.DataFrom)+".")
 	}
-	return nil
+	for _, sess := range sessionsOf(s.hours.Rows) {
+		if sess.in(w) != nil {
+			return nil
+		}
+	}
+	return activity.NewUnknown(reasonNotCovered, "The store lists no session of the experiment in the window.")
+}
+
+func (s source) readThrough(w activity.Window, n *activity.ExperimentNumbers) {
+	switch at := s.dataTo(); {
+	case at == nil:
+		n.DataToUnknown = activity.NewUnknown(reasonNoReadMark,
+			"The store gives no time through which its span rows hold every span that arrived.")
+		n.ReadShort = activity.NewUnknown(reasonReadShort, "The session records and the model calls come with no time of reading.")
+	case at.Before(w.To):
+		n.DataTo = at
+		n.ReadShort = activity.NewUnknown(reasonReadShort,
+			"The session records and the model calls are read only through "+stamp(*at)+".")
+	default:
+		n.DataTo = at
+	}
+}
+
+func parented(sessions []*session) bool {
+	for _, s := range sessions {
+		if s.parent != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func (s source) dataTo() *time.Time {
@@ -116,8 +143,9 @@ func (s source) dataTo() *time.Time {
 }
 
 type session struct {
-	role  string
-	hours []activity.ExperimentHour
+	role   string
+	parent string
+	hours  []activity.ExperimentHour
 }
 
 func sessionsOf(rows []activity.ExperimentHour) []*session {
@@ -132,7 +160,7 @@ func sessionsOf(rows []activity.ExperimentHour) []*session {
 			if role == "" {
 				role = row.AgentName
 			}
-			s = &session{role: role}
+			s = &session{role: role, parent: row.ParentSession}
 			seen[k] = s
 			out = append(out, s)
 		}
@@ -330,15 +358,23 @@ func hoursOf(w activity.Window) []activity.Window {
 
 func (s source) numbers(w activity.Window) activity.ExperimentNumbers {
 	if u := s.unknownFor(w); u != nil {
-		return s.unknownNumbers(w, u)
+		n := s.unknownNumbers(w, u)
+		if u.Reason == reasonNotCovered {
+			n.DataToUnknown = nil
+			s.readThrough(w, &n)
+		}
+		return n
 	}
 	var inside []*inWindow
-	for _, sess := range sessionsOf(s.hours.Rows) {
+	all := sessionsOf(s.hours.Rows)
+	for _, sess := range all {
 		if in := sess.in(w); in != nil {
 			inside = append(inside, in)
 		}
 	}
+	counted := parented(all)
 	n := activity.ExperimentNumbers{
+		Coverage:         coverageListed,
 		Sessions:         &activity.SessionCounts{SubagentsUnknown: noParent()},
 		Delivered:        s.delivered(w),
 		PartsUnknown:     partsUnknown(nil),
@@ -347,18 +383,10 @@ func (s source) numbers(w activity.Window) activity.ExperimentNumbers {
 		Tools:            []activity.ToolNumbers{},
 		Hours:            []activity.HourNumbers{},
 	}
-	switch at := s.dataTo(); {
-	case at == nil:
-		n.DataToUnknown = activity.NewUnknown(reasonNoReadMark,
-			"The store gives no time through which its span rows hold every span that arrived.")
-		n.ReadShort = activity.NewUnknown(reasonReadShort, "The session records and the model calls come with no time of reading.")
-	case at.Before(w.To):
-		n.DataTo = at
-		n.ReadShort = activity.NewUnknown(reasonReadShort,
-			"The session records and the model calls are read only through "+stamp(*at)+".")
-	default:
-		n.DataTo = at
+	if counted {
+		n.Sessions = &activity.SessionCounts{Named: new(0), Subagents: new(0)}
 	}
+	s.readThrough(w, &n)
 	states := map[string]time.Duration{}
 	var calls []activity.ExperimentCall
 	tools := map[string]*toolTally{}
@@ -373,9 +401,21 @@ func (s source) numbers(w activity.Window) activity.ExperimentNumbers {
 		role := roles[in.session.role]
 		if role == nil {
 			role = &roleTally{row: activity.RoleNumbers{Role: in.session.role, SubagentsUnknown: noParent()}, states: map[string]time.Duration{}}
+			if counted {
+				role.row.Named, role.row.Subagents, role.row.SubagentsUnknown = new(0), new(0), nil
+			}
 			roles[in.session.role] = role
 		}
 		role.row.Sessions++
+		switch {
+		case !counted:
+		case in.session.parent != "":
+			*n.Sessions.Subagents++
+			*role.row.Subagents++
+		default:
+			*n.Sessions.Named++
+			*role.row.Named++
+		}
 		for state, d := range in.states {
 			states[state] += d
 			role.states[state] += d
@@ -464,11 +504,12 @@ func (s source) numbers(w activity.Window) activity.ExperimentNumbers {
 
 func noParent() *activity.Unknown {
 	return activity.NewUnknown(reasonNoParent,
-		"The store records no session that started another, so the sessions are not split into root sessions and subagents.")
+		"The store records no parent for any session of the experiment in the read hours, so the sessions are not split into root sessions and subagents.")
 }
 
 func (s source) unknownNumbers(w activity.Window, u *activity.Unknown) activity.ExperimentNumbers {
 	n := activity.ExperimentNumbers{
+		Coverage:         coverageListed,
 		SessionsUnknown:  u,
 		DataToUnknown:    u,
 		Delivered:        s.delivered(w),

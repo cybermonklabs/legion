@@ -250,7 +250,7 @@ func checkRows(rows []activity.ExperimentHour) error {
 		host, id string
 		hour     time.Time
 	}
-	type who struct{ role, agent string }
+	type who struct{ role, agent, parent string }
 	seen := map[key]bool{}
 	named := map[[2]string]who{}
 	for _, row := range rows {
@@ -259,9 +259,9 @@ func checkRows(rows []activity.ExperimentHour) error {
 			return fmt.Errorf("the store gives session %s the hour %s twice", row.SessionID, stamp(row.Hour))
 		}
 		seen[k] = true
-		w := who{row.WorkerRole, row.AgentName}
+		w := who{row.WorkerRole, row.AgentName, row.ParentSession}
 		if before, ok := named[[2]string{row.Host, row.SessionID}]; ok && before != w {
-			return fmt.Errorf("the store gives session %s two roles", row.SessionID)
+			return fmt.Errorf("the store gives session %s two roles or two parents", row.SessionID)
 		}
 		named[[2]string{row.Host, row.SessionID}] = w
 		end := row.Hour.Add(hour)
@@ -334,7 +334,7 @@ func readSplit(ctx context.Context, read activity.Read, store activity.Experimen
 }
 
 func joinHours(a, b activity.ExperimentHours) activity.ExperimentHours {
-	out := activity.ExperimentHours{Rows: append(slices.Clip(a.Rows), b.Rows...), HidesSessions: a.HidesSessions || b.HidesSessions,
+	out := activity.ExperimentHours{Rows: append(slices.Clip(a.Rows), b.Rows...),
 		ExperimentVisible: a.ExperimentVisible && b.ExperimentVisible}
 	if a.DataFrom != nil && b.DataFrom != nil {
 		out.DataFrom = new(maxTime(*a.DataFrom, *b.DataFrom))
