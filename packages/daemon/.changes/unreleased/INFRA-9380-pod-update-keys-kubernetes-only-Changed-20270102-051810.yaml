@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  legion.yaml now refuses pod_update_max_open_rounds, pod_update_rounds_per_minute and
+  pod_update_grace_minutes unless the runtime is kubernetes. The round limits limit the pod-update
+  rounds, and the grace bounds a project release; only the Kubernetes runtime has pods that a round
+  replaces or a release moves. Before, a tmux or actors file that set one of them loaded, and the
+  daemon never read the value. Remove the keys from a tmux or actors file. An actors daemon no
+  longer says that it runs tmux: the project-release refusal names tmux and actors, and the
+  dispatch_token_transition_file refusal names the daemon's own runtime.
+time: 2027-01-02T05:18:10Z
+custom:
+  Issue: INFRA-9380

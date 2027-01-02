@@ -1364,7 +1364,8 @@ What each part is for:
   `stalled_tree_notice_hours` (a positive number of hours without movement before the daemon tells the root's architect, default 6. An invalid value uses the default and logs a warning),
   `pod_update_max_open_rounds` (how many issues may hold an open pod-update round at once) and
   `pod_update_rounds_per_minute` (how many rounds one sweep opens), each a positive integer whose
-  absent key is no limit at all, `controller_wake_interval_seconds` (3600), and the supervision
+  absent key is no limit at all and refused unless the runtime is `kubernetes`, the one runtime
+  with pods to replace, `controller_wake_interval_seconds` (3600), and the supervision
   budgets `launch_failure_limit` (3), `prompt_failure_limit` (3) and `prompt_retire_limit` (2).
   For the roles in `acp_roles`, `tool_call_limit_seconds` (3600), `wait_call_limit_seconds` (14400: a
   call that waits for a subagent or a job) and `model_call_limit_seconds` (7200) say how long one call
@@ -1384,6 +1385,8 @@ What each part is for:
   It does not end the release's wait for a started agent whose task is unfinished, which has no
   time limit.
   Pod update rounds do not read it: a round waits, with no time limit, until nothing holds its pod.
+  It is refused unless the runtime is `kubernetes`: under tmux or actors the daemon runs no pod, and
+  refuses a project release.
 - **`fact_scope`** (`tree`) is how the daemon serializes its writes within the project. Under
   `tree`, a write the daemon scopes to its issue trees holds the project barrier shared and its
   trees' keys, so it runs beside the writes of other trees; a write that spans trees holds the

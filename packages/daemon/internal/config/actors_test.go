@@ -180,6 +180,21 @@ func TestTheActorsModelRoutesFileIsRequiredOfEveryProject(t *testing.T) {
 	}
 }
 
+// Runtime actors refuses dispatch_token_transition_file by its own name: the file holds the shared
+// Dispatch token of a pod built before dispatch_token_broker, and an actors daemon starts no pod.
+// The control is the same actors file without the key, which loads.
+func TestTheActorsRuntimeRefusesTheDispatchTokenTransitionFileByName(t *testing.T) {
+	t.Parallel()
+	if _, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "", "")), noEnv); err != nil {
+		t.Fatalf("control: the actors file with no transition file: %v", err)
+	}
+	const want = "dispatch_token_transition_file is not used when runtime is actors: it holds the shared Dispatch token a pod built before dispatch_token_broker gets, and a daemon under runtime actors starts no pod; remove dispatch_token_transition_file"
+	file := actorsFile(t, "", "") + "dispatch_token_transition_file: /var/run/legion/DISPATCH_TOKEN_TRANSITION\n"
+	if _, err := LoadForValidation(writeConfigFile(t, file), noEnv); err == nil || err.Error() != want {
+		t.Fatalf("LoadForValidation of an actors file with dispatch_token_transition_file = %v, want %q", err, want)
+	}
+}
+
 // The daemon starts under runtime actors with its API on TLS, and refuses the block without it:
 // each actor's launcher dials the worker stream over WSS, which only the TLS API listener serves.
 // The control is the same file's validation, which has no TLS either.

@@ -456,6 +456,11 @@ func TestTheActorRuntimeRefusesToReadPodDriftOrReplaceAPod(t *testing.T) {
 	if !errors.Is(err, runtime.ErrNoPodReplacement) || !strings.Contains(err.Error(), string(spec.Claim)) || called {
 		t.Errorf("ReplacePod = %v with its due check called %t; want runtime.ErrNoPodReplacement naming %s and no call", err, called, spec.Claim)
 	}
+	// Nor does it list the project's pods, so the daemon refuses a project release under it, and
+	// config refuses pod_update_grace_minutes, which bounds a release, with the round limits.
+	if _, lists := any(g.r).(runtime.ProjectPods); lists {
+		t.Errorf("the actor runtime is a runtime.ProjectPods; a project release would move its pods, and config's refusal of the pod-update keys under runtime actors (checkPodUpdateRuntime) must go")
+	}
 }
 
 // A task's start in an issue's actor keeps the actor the daemon selected. The runtime places a task

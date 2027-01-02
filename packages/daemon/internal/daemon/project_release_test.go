@@ -34,7 +34,7 @@ func TestProjectReleaseRefusesARuntimeThatRunsNoPod(t *testing.T) {
 	r := &projectReleaser{ctx: context.Background(), project: "legion", mark: mark, defaultBound: time.Minute, now: time.Now, log: quietLogger()}
 	for _, dryRun := range []bool{false, true} {
 		if _, started, err := r.Start(context.Background(), 0, dryRun); !errors.Is(err, api.ErrProjectReleaseRunsNoPod) || started {
-			t.Fatalf("Start(dryRun %v) on a runtime with no pods = started %v, %v; want the tmux refusal", dryRun, started, err)
+			t.Fatalf("Start(dryRun %v) on a runtime with no pods = started %v, %v; want the refusal of a runtime that runs no pod", dryRun, started, err)
 		}
 	}
 	if mark.held() {

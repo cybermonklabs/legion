@@ -6,7 +6,7 @@ import (
 )
 
 func TestPodUpdateGraceMinutesTakesAPositiveDecimalAndDefaultsToHalfAnHour(t *testing.T) {
-	for _, file := range []string{minimalFile, minimalFile + "pod_update_grace_minutes:\n"} {
+	for _, file := range []string{kubernetesFile, kubernetesFile + "pod_update_grace_minutes:\n"} {
 		cfg, err := LoadForValidation(writeConfigFile(t, file), noEnv)
 		if err != nil {
 			t.Fatalf("LoadForValidation: %v", err)
@@ -25,7 +25,7 @@ func TestPodUpdateGraceMinutesTakesAPositiveDecimalAndDefaultsToHalfAnHour(t *te
 		{"35791", 35791 * time.Minute},
 	} {
 		t.Run(tc.value, func(t *testing.T) {
-			cfg, err := LoadForValidation(writeConfigFile(t, minimalFile+"pod_update_grace_minutes: "+tc.value+"\n"), noEnv)
+			cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"pod_update_grace_minutes: "+tc.value+"\n"), noEnv)
 			if err != nil {
 				t.Fatalf("LoadForValidation: %v", err)
 			}
@@ -49,7 +49,7 @@ func TestPodUpdateGraceMinutesRefuses(t *testing.T) {
 		{"\"30\"", "pod_update_grace_minutes must be a number"},
 	} {
 		t.Run(tc.value, func(t *testing.T) {
-			_, err := LoadForValidation(writeConfigFile(t, minimalFile+"pod_update_grace_minutes: "+tc.value+"\n"), noEnv)
+			_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"pod_update_grace_minutes: "+tc.value+"\n"), noEnv)
 			if err == nil || err.Error() != tc.want {
 				t.Errorf("LoadForValidation error = %v, want %q", err, tc.want)
 			}
