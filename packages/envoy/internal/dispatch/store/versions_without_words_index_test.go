@@ -45,7 +45,8 @@ func TestTheVersionsWithoutWordsAreReadOldestFirstByTheirIndexAlone(t *testing.T
 // TestTheVersionsWithoutWordsAreCountedByTheirIndexAmongManyOthers: three of ten stored versions have no words, because
 // they are files, and seven of ten have no type, because they are documents, but hardly any has neither. PostgreSQL takes
 // the two for independent and expects a fifth of the table where a few versions wait. The count must read those few alone,
-// since the step that makes the words asks for it all the time.
+// since the step that makes the words asks for it all the time. An index can keep for a while the entry of a version from
+// before it got its words, so the count may meet a few entries more.
 //
 // A count of them all reads the whole table here, as it does in a large one. That takes a few rows to a page, in no order
 // of time, or the index costs less than the table even for a fifth of it. And it takes so many rows that a fifth of them
@@ -57,7 +58,7 @@ func TestTheVersionsWithoutWordsAreCountedByTheirIndexAmongManyOthers(t *testing
 	t.Parallel()
 	ctx := t.Context()
 	database := openTestStore(t)
-	const stored, failed, bytes = 20_000, 1100, 1250
+	const stored, failed, bytes, fewEntries = 20_000, 1100, 1250, 10
 	document := seedPrimaryDocument(t, database, "DEM-1", "has its words")
 	makeVersionWords(t, database)
 	execFixture(t, ctx, database, "seed a file", `insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
@@ -82,8 +83,8 @@ func TestTheVersionsWithoutWordsAreCountedByTheirIndexAmongManyOthers(t *testing
 	}
 	plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, versionsWithoutWordsQuery, nil, []string{beside})
 	for _, node := range explaintest.Nodes(t, plan) {
-		if handled := explaintest.RowsHandled([]explaintest.Node{node}); handled > 3 {
-			t.Errorf("%s handles %.0f of the %d stored versions, where three wait\n%s", node, handled, stored, explaintest.Outline(t, plan))
+		if handled := explaintest.RowsHandled([]explaintest.Node{node}); handled > fewEntries {
+			t.Errorf("%s handles %.0f of the %d stored versions, over %d, where three wait\n%s", node, handled, stored, fewEntries, explaintest.Outline(t, plan))
 		}
 	}
 
