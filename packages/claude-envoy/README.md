@@ -1516,7 +1516,13 @@ WebSocket; see
 servers of Envoy's native path (`envoy.nativeNatsUrls`, `ENVOY_NATIVE_NATS_URL`). With
 `NATS_AUTH=broker` and no seed the NATS connection presents the session's own broker token, which
 a hub's NATS auth service admits to that session's subjects alone, and a `/clear` moves it to the
-new id's token before the new id's relay subject is subscribed. With `ENVOY_INBOUND=listener` (or
+new id's token before the new id's relay subject is subscribed. With `ENVOY_INBOUND=off` (or
+`"inbound": "off"`), Envoy's program `envoy-agent` beside the agent registers the session and
+receives its messages, so a Claude Code session here does neither, and a Legion pane is not stopped
+for it. The program claims the Legion role too, since only the process that registers the session
+renews its claim. The other tools and the live view stay: the plugin opens its NATS connection for
+the live view alone, and the view keeps the session's id after a `/clear`. The view offers no Stop
+there. With `ENVOY_INBOUND=listener` (or
 `"inbound": "listener"`), a Claude Code or Codex session takes its inbound messages through the
 listener's relay socket, `<ENVOY_URL>/v1/sessions/<id>/relay`, over HTTPS alone, with the session's
 own broker token, rather than over NATS, and a `/clear` or `/new` opens the socket again for the

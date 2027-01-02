@@ -3147,13 +3147,14 @@ async function runChannelServer(
   env: Readonly<Record<string, string>> & { readonly HOME: string },
   calls: readonly { readonly name: string; readonly arguments: object }[] = [],
   host: "claude" | "codex" = "claude",
+  parent: readonly string[] = [],
 ): Promise<{
   readonly exitCode: number
   readonly responses: ReadonlyMap<number, Record<string, unknown>>
   readonly stderr: string
 }> {
   const hostArguments = host === "codex" ? ["--host", host] : []
-  const server = Bun.spawn([process.execPath, channelEntry, ...hostArguments], {
+  const server = Bun.spawn([...parent, process.execPath, channelEntry, ...hostArguments], {
     cwd: env.HOME,
     env: { PATH: process.env["PATH"] ?? "", ...NO_TRANSPILER_CACHE, ...env },
     stdin: "pipe",
@@ -3489,6 +3490,52 @@ it("with Envoy on and no NATS server the server serves its listener tools with i
     expect(exitCode).toBe(0)
   } finally {
     listener?.stop(true)
+  }
+})
+
+it("a Legion pane with ENVOY_INBOUND=off keeps its tools, is not stopped and registers nothing", async () => {
+  const home = temporaryHome("inbound-off")
+  const calls: string[] = []
+  const listener = recordingListener(calls)
+  const daemon = Bun.serve({
+    port: 0,
+    hostname: loopbackHost(),
+    fetch: () => new Promise<Response>(() => undefined),
+  })
+  try {
+    const { exitCode, responses, stderr } = await runChannelServer(
+      {
+        HOME: home,
+        CLAUDE_CONFIG_DIR: home,
+        CLAUDE_CODE_SESSION_ID: "ses_inbound_off",
+        CLAUDE_PLUGIN_DATA: home,
+        ENVOY_URL: listener.url.origin,
+        ENVOY_NATS_URL: "nats://127.0.0.1:1",
+        ENVOY_INBOUND: "off",
+        LEGION_BOOT_TOKEN: "boot",
+        LEGION_DAEMON_URL: daemon.url.origin,
+      },
+      [
+        { name: "envoy_sessions", arguments: {} },
+        { name: "envoy_subscribe", arguments: { topics: ["notifications.team.legion.all"] } },
+      ],
+      "claude",
+      ["/bin/sh", "-c", "trap 'echo the pane was ended >&2' TERM; \"$@\"", "pane"],
+    )
+
+    const listed = responses.get(2)?.["result"] as { tools: { name: string }[] } | undefined
+    expect(listed?.tools.map((tool) => tool.name)).toContain("legion")
+    expect(responses.get(4)?.["result"]).toEqual({ content: [{ type: "text", text: "[]" }] })
+    expect(JSON.stringify(responses.get(5)?.["result"])).toContain(
+      "inbound messages are off for this session: ENVOY_INBOUND is off",
+    )
+    expect(stderr).not.toContain("the pane was ended")
+    expect(stderr).not.toContain("stopping the pane")
+    expect(calls).toEqual(["GET /v1/sessions"])
+    expect(exitCode).toBe(0)
+  } finally {
+    listener.stop(true)
+    daemon.stop(true)
   }
 })
 

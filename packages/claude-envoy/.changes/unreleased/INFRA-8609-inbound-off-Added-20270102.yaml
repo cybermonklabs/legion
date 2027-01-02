@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `ENVOY_INBOUND=off` says that Envoy's own program beside the agent registers the session, claims
+  the Legion role and receives the messages. The Claude Code plugin then does none of the three, and
+  keeps its tools and the live view.
+time: 2027-01-02T01:59:30Z
+custom:
+  Issue: INFRA-8609

@@ -145,6 +145,7 @@ export function startLegionClaim(deps: {
   readonly stop: () => void
   readonly onFirstTurn: (claim: () => void) => void
   readonly replayTaskReports?: (sessionID: string, signal: AbortSignal) => void
+  readonly programRegisters?: boolean
   readonly roleWaitMs?: number
   readonly roleRetryMs?: number
   readonly env?: NodeJS.ProcessEnv

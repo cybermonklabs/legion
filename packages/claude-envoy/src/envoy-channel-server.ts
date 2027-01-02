@@ -227,7 +227,11 @@ import { name as packageName, version as packageVersion } from "../package.json"
   type: "json",
 }
 import { CARD_HEAD, pluginWords } from "./agent-stream-claude"
-import { type AgentStreamRunner, startAgentStream } from "./agent-stream-runner"
+import {
+  type AgentStreamOptions,
+  type AgentStreamRunner,
+  startAgentStream,
+} from "./agent-stream-runner"
 import { rememberBoundedEntry } from "./bounded-set"
 import type { CameBy } from "./came-by-move"
 import {
@@ -406,6 +410,7 @@ import {
   userTurnState,
   userTurnStateFile,
 } from "./user-turn-state"
+import { keepViewConnection } from "./view-connection"
 import { inboundUnavailableWithTopics } from "./withheld-topics-outage"
 
 const CHANNEL_INSTRUCTIONS =
@@ -6724,23 +6729,95 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
         ? { kind: "known", takes: capabilities() }
         : { kind: "pending" },
   })
+  const showLiveView = (
+    live: ChannelSession,
+    view: Pick<AgentStreamOptions, "liveView" | "followsSessionId" | "admitted">,
+  ): void => {
+    void linked.promise.then((link) => {
+      if (stopping || connection === undefined) return
+      agentStream = startAgentStream({
+        ...view,
+        connection,
+        warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
+        isPane: inbox !== undefined,
+        ...(paneCards === undefined ? {} : { paneCards }),
+        link,
+        sessionId: identity.id,
+        startedAt: processStartedAt(process.ppid, Date.now()),
+        ...(live.turnStop === undefined ? {} : { turnStop: live.turnStop }),
+        transcript: {
+          configDir,
+          sessionId: claudeRuntimeId,
+        },
+        observe: (event, paneCard) => {
+          claude.observe(event)
+          if (!paneCard || (event.kind === "append" && event.dispatchMessageId !== undefined)) {
+            live.observe(event)
+          }
+        },
+        appendedRow: (row) => claude.appendedRow(row),
+        runsCommandRow: (row) => claude.runsCommandRow(row),
+        runsUnreadPrompt: (row) => claude.runsUnreadPrompt(row),
+        tagFor: (row) => live.messageOf(row),
+        transcriptSources,
+      })
+      link.onSessionId(() => live.capabilitiesChanged())
+      link.onConnected(() => {
+        live.capabilitiesChanged()
+        if (paneInput !== undefined) claude.refreshStopState()
+      })
+      if (link.connected()) {
+        live.capabilitiesChanged()
+        if (paneInput !== undefined) claude.refreshStopState()
+      }
+    })
+  }
+  const programRegisters = "off" in envoy.inbound && envoy.inbound.chosen === true
   const replaced = new AbortController()
   try {
     const { inbound } = envoy
     if ("off" in inbound) {
-      if (pane !== undefined) {
+      if (pane !== undefined && !programRegisters) {
         stopPane(
           `a Legion pane's task reaches it over NATS, and inbound messages are off: ${inbound.off}`,
           paneServer,
         )
       }
       stampOnce(() => identity.id)
-      session = inboundOffChannelSession({
+      const offSession = inboundOffChannelSession({
         identity,
         stateDirectory,
         why: inbound.off,
         stopping: () => stopping,
       })
+      session = offSession
+      if (inbound.chosen === true) {
+        const { view } = inbound
+        const noView = (why: string): void => {
+          serverStderr(`envoy-channel: this session has no live view: ${why}\n`)
+        }
+        if ("off" in view) noView(view.off)
+        else {
+          void keepViewConnection({
+            view,
+            name: channelConnectionName(
+              `claude-envoy-view-${identity.id}`,
+              bundlePath,
+              packageName,
+            ),
+            signal: booting.signal,
+            warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
+            swapKeeper: (stop) => {
+              stopNatsKeeper = stop
+            },
+            use: (next) => {
+              const isFirst = connection === undefined
+              useStream(next)
+              if (isFirst) showLiveView(offSession, { liveView: true, followsSessionId: false })
+            },
+          }).catch((error: unknown) => noView(messageFor(error)))
+        }
+      }
     } else {
       starting =
         "relaySetting" in inbound
@@ -6858,47 +6935,10 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
       })
       if (started === undefined) return
       session = started
-      const live = session
-      void linked.promise.then((link) => {
-        if (stopping || connection === undefined) return
-        const followsSessionId = configuredValue(overrideSessionId) === undefined
-        agentStream = startAgentStream({
-          connection,
-          liveView: dialled.liveView,
-          warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
-          followsSessionId,
-          ...(admission === undefined ? {} : { admitted: (id: string) => admission.admitted(id) }),
-          isPane: inbox !== undefined,
-          ...(paneCards === undefined ? {} : { paneCards }),
-          link,
-          sessionId: identity.id,
-          startedAt: processStartedAt(process.ppid, Date.now()),
-          ...(live.turnStop === undefined ? {} : { turnStop: live.turnStop }),
-          transcript: {
-            configDir,
-            sessionId: claudeRuntimeId,
-          },
-          observe: (event, paneCard) => {
-            claude.observe(event)
-            if (!paneCard || (event.kind === "append" && event.dispatchMessageId !== undefined)) {
-              live.observe(event)
-            }
-          },
-          appendedRow: (row) => claude.appendedRow(row),
-          runsCommandRow: (row) => claude.runsCommandRow(row),
-          runsUnreadPrompt: (row) => claude.runsUnreadPrompt(row),
-          tagFor: (row) => live.messageOf(row),
-          transcriptSources,
-        })
-        link.onSessionId(() => live.capabilitiesChanged())
-        link.onConnected(() => {
-          live.capabilitiesChanged()
-          if (paneInput !== undefined) claude.refreshStopState()
-        })
-        if (link.connected()) {
-          live.capabilitiesChanged()
-          if (paneInput !== undefined) claude.refreshStopState()
-        }
+      showLiveView(started, {
+        liveView: dialled.liveView,
+        followsSessionId: configuredValue(overrideSessionId) === undefined,
+        ...(admission === undefined ? {} : { admitted: (id: string) => admission.admitted(id) }),
       })
     }
     runtime = { identity, client, session, clientInstanceID }
@@ -6910,6 +6950,7 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
         client,
         clientInstanceID,
         session,
+        programRegisters,
         signal: AbortSignal.any([booting.signal, replaced.signal]),
         log: logLegionLine,
         stop: endPane,
@@ -6938,7 +6979,7 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
     await stopped.promise
     await linking
     await modLink?.close().catch(() => undefined)
-    if (session === undefined && connection !== undefined) {
+    if ((session === undefined || programRegisters) && connection !== undefined) {
       await closeUnstartedConnection(connection)
     }
     await server.close().catch(() => undefined)

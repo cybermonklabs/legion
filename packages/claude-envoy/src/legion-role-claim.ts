@@ -36,6 +36,7 @@ export async function claimLegionRole(deps: {
   readonly signal: AbortSignal
   readonly log: (line: string) => void
   readonly claiming?: () => boolean
+  readonly programRegisters?: boolean
   readonly waitMs: number
   readonly retryMs: number
 }): Promise<boolean> {
@@ -43,6 +44,7 @@ export async function claimLegionRole(deps: {
   const claiming = deps.claiming ?? (() => true)
   if (!claiming()) return false
   legionRoles.set(deps.session, role)
+  if (deps.programRegisters === true) return true
   await deps.session.ensureRegistered()
   const claim = async (): Promise<boolean> => {
     const deadline = Date.now() + waitMs

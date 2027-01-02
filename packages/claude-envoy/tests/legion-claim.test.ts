@@ -30,7 +30,11 @@ import {
   stopPane,
   waitForTranscript,
 } from "../src/legion-claim"
-import { ROLE_CLAIM_RETRY_MS, ROLE_CLAIM_WAIT_MS } from "../src/legion-role-claim"
+import {
+  ROLE_CLAIM_RETRY_MS,
+  ROLE_CLAIM_WAIT_MS,
+  refuseLegionRoleMove,
+} from "../src/legion-role-claim"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir)
@@ -737,6 +741,64 @@ test("a claim under this session's own id that is never granted stops the pane o
     `claim boot failed after claims/register registered ${token}; stopping the pane so the daemon launches it again: Envoy role ${token} is still claimed under this session by another process after 40 ms of asking`,
   )
   expect(stops).toBe(1)
+})
+
+test.each([
+  { program: true, claims: 0 },
+  { program: false, claims: 1 },
+])("the program that registers the session claims the role itself: %p", async ({
+  program,
+  claims,
+}) => {
+  const registered = await daemonFixture("register.json")
+  const { fetch } = daemonAnswering((path) =>
+    path.endsWith("/claims/register")
+      ? Response.json(registered)
+      : new Response(null, { status: 204 }),
+  )
+  let asked = 0
+  let stopped = 0
+  const session = {
+    ensureRegistered: async () => undefined,
+    rememberRole: async () => undefined,
+    whileClaiming: <T>(_role: string, ask: () => Promise<T>) => ask(),
+    onRoleRegained: () => undefined,
+  }
+  const claim = startLegionClaim({
+    pane: {
+      daemonUrl: "http://daemon.test",
+      bootToken: "boot-1",
+      configDir: await tempDir(),
+      launcherSaves: false,
+    },
+    env: { [LAUNCHER_SOCKET_VARIABLE]: "/run/launcher.sock" },
+    sessionID: SESSION,
+    daemon: createLegionDaemonClient("http://daemon.test", {
+      pluginContract: PLUGIN_CONTRACT,
+      fetch,
+    }),
+    clientInstanceID: INSTANCE,
+    client: createEnvoyClient({
+      baseUrl: "http://listener.test",
+      fetch: async () => {
+        asked += 1
+        return Response.json({ session_id: SESSION, machine_id: "m", dir: "/w", topics: [] })
+      },
+    }),
+    programRegisters: program,
+    session,
+    signal: new AbortController().signal,
+    log: () => undefined,
+    stop: () => {
+      stopped += 1
+    },
+    onFirstTurn: firstTurnNow,
+  })
+  await claim.claimed
+
+  expect(asked).toBe(claims)
+  expect(stopped).toBe(0)
+  expect(() => refuseLegionRoleMove(session, "another-role")).toThrow()
 })
 
 // If this test fails because it is brittle, delete it.
