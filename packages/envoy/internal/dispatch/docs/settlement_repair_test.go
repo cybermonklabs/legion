@@ -52,6 +52,34 @@ func TestSettlementRepairKeepsAnEditMadeAfterItsRead(t *testing.T) {
 	requireLatestVersionMarkdown(t, service, artifactID, want)
 }
 
+func TestSettlementKeepsTheCICheckOfACheckAPeerRewordedAfterItsRead(t *testing.T) {
+	t.Parallel()
+	database, service := blockIndexService(t)
+	checks := writeIndexedDocument(t, database, service, "verification", ciCheckOf("c1", ciCheckKept))
+	version, sum := indexedCheckWords(t, database, checks, "c1")
+	recordByHand(t, database, "CORE-1", checks, "c1", version, sum)
+
+	var edited atomic.Bool
+	service.afterSettleReconcile = func(room string) {
+		if room == checks && edited.CompareAndSwap(false, true) {
+			editAsPeer(t, service, checks, replaceRun("The server builds at the head.", "The server builds at each head."))
+		}
+	}
+	browserReplaceText(t, service, checks, ciCheckOf("c1", `branches="main" `+ciCheckKept), model.Actor{Kind: "user", ID: "bob"})
+	settleBrowserWrite(t, service, checks)
+	if !edited.Load() {
+		t.Fatal("settlement never reached the window between its read and its repair")
+	}
+	settleBrowserWrite(t, service, checks)
+
+	if got := invalidChecks(t, database); len(got) != 0 {
+		t.Fatalf("block.invalid events = %+v, want none: no result was recorded by hand against the words the check holds", got)
+	}
+	if got := liveCIChecks(t, service, checks); !maps.Equal(got, map[string]string{"c1": "go-test"}) {
+		t.Fatalf("the live document's ci_checks = %v, want c1's kept", got)
+	}
+}
+
 func TestSettlementStampVersionKeepsAnEditMadeAfterItsRead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

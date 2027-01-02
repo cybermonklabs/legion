@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -131,6 +132,38 @@ func TestAHiddenResultThatCIReplacedDuringAReadOnARequestPoolLeavesTheCheckUnrea
 		}
 		if login == apitest.UnlistedPerson && strings.Contains(answer.Body.String(), c.recorder) {
 			t.Errorf("the read of a person outside the project names %s: %s", c.recorder, answer.Body)
+		}
+	}
+}
+
+// A read at a cut judges whether a check carrying ci_check is CI's from every result recorded
+// against it, as the present read does, and withholds from its reader only the results the reader
+// may not see: k1 holds a pass recorded by hand against its words on an issue the unlisted person
+// cannot see, so k1 reads as an ordinary check at the cut for that person too.
+func TestAReadAtACutJudgesACICheckByAHandResultItsReaderCannotSee(t *testing.T) {
+	t.Parallel()
+	c := newHiddenCICheck(t, "")
+	c.seedHiddenPass(t, false, int16(checkkit.CiNeverSupersededForTest))
+	cut := testserver.SettledResultsCut(t, c.rig.Database, c.rig.Served)
+	results := "/api/v1/issues/" + c.owner + "/results"
+	for _, reader := range []struct {
+		login   string
+		visible int
+	}{
+		{apitest.BrokerTestPerson, 1},
+		{apitest.UnlistedPerson, 0},
+	} {
+		answer := apitest.DispatchRequest(t, c.rig.Handler, http.MethodGet, results, nil, reader.login)
+		apitest.RequireTaken(t, reader.login+" reads the results", answer, http.StatusOK)
+		if live := apitest.CheckOf(t, apitest.DecodeBody[apitest.IssueResults](t, answer), "k1"); live.CI != nil {
+			t.Fatalf("control: the present read of k1 as %s has CI %+v, want an ordinary check", reader.login, live.CI)
+		}
+		checks, absent := testserver.ReadChecksAtTheCutAs(t, c.rig.Handler, results, cut, reader.login)
+		if check, held := checks["k1"]; !held || len(check.Results) != reader.visible {
+			t.Fatalf("the read at the cut as %s holds k1 %+v, want it with %d results shown", reader.login, check, reader.visible)
+		}
+		if slices.Contains(strings.Split(absent, ","), "/checks/*/ci") {
+			t.Errorf("the read at the cut as %s names %q as left out, /checks/*/ci among them; want k1 read as an ordinary check", reader.login, absent)
 		}
 	}
 }

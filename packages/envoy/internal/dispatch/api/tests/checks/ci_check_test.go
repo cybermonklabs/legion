@@ -448,6 +448,34 @@ func TestACICheckBackUnderTheSameWordsButForBranchesIsRefused(t *testing.T) {
 	}
 }
 
+// A write that keeps a check's ci_check and changes only its words is held to the rule of a hand
+// result: c1 holds a result recorded by hand against words carrying ci_check, is reworded with its
+// ci_check kept, which is written, and an upload that gives it back the words of the hand result,
+// again with its ci_check kept, is refused 400 INVALID_CI_CHECK with nothing of it stored.
+func TestACICheckRewordedBackToTheWordsOfAHandResultIsRefused(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	issue := apitest.CreateInteractionIssue(t, handler, "CIR", "CI checks", "A spec\n")
+	recorded := apitest.CiCheckBlock("c1", apitest.CiCheckKept)
+	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", recorded)
+	id := verification.Artifact.ID
+	testserver.SettlePendingDocuments(t, database, served)
+	version, sum := apitest.IndexedCheckWords(t, database, id, "c1")
+	apitest.SeedHandResult(t, database, issue.Key, id, "c1", version, sum)
+	reworded := strings.Replace(recorded, "The server builds at the head.", "The server builds at each head.", 1)
+	if response := apitest.UploadVerification(t, handler, issue.Key, reworded); response.Code != http.StatusCreated {
+		t.Fatalf("reword c1 with its ci_check kept: status=%d body=%s, want 201", response.Code, response.Body.String())
+	}
+	testserver.SettlePendingDocuments(t, database, served)
+	before := testserver.DocumentMarkdown(t, handler, id)
+
+	apitest.RequireRefused(t, apitest.UploadVerification(t, handler, issue.Key, recorded),
+		http.StatusBadRequest, "INVALID_CI_CHECK", ciCheckRefusalOf("c1", apitest.CiCheckRun, ciCheckRecordedRule))
+	if after := testserver.DocumentMarkdown(t, handler, id); after != before {
+		t.Fatalf("verification.md after the refused upload = %q, want %q unchanged", after, before)
+	}
+}
+
 // A hand result is refused as CI's to prove only where the results read finds no result recorded
 // by hand against the check's words. c1 carries ci_check and holds a result recorded by hand at the
 // version its words last changed in, under a sum the block index has since respelled; c2 holds one
