@@ -62,7 +62,7 @@ const show = (experiment: ExperimentItem) =>
   render(
     createElement(
       QueryClientProvider,
-      { client: new QueryClient() },
+      { client: new QueryClient({ defaultOptions: { queries: { enabled: false } } }) },
       createElement(ExperimentPage, { experiment: experimentItemSchema.parse(experiment) })
     )
   );
