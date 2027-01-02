@@ -35,7 +35,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusOK, Response: workflowstore.TaskWorkflowImportReceipt{}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		NoCommand: "program-only:workflow-import",
-		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal, core.RunReportNoSessionRefusal,
+		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(core.OwnerBusyRefusal, core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal, core.RunReportNoSessionRefusal,
 			legionkit.RunReportConflictRefusal, issues.GraphMovedRefusal, apicode.Refusal{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput},
 			core.ProjectNotCoveredRefusal)...),
 	}
