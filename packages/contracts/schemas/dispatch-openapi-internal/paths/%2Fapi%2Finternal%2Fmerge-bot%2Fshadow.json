@@ -6,6 +6,7 @@
       {
         "name": "repo",
         "in": "query",
+        "description": "The repository as owner/name, read in lower case.",
         "required": true,
         "schema": {
           "type": "string"
@@ -14,6 +15,7 @@
       {
         "name": "day",
         "in": "query",
+        "description": "A UTC date, as YYYY-MM-DD.",
         "required": true,
         "schema": {
           "type": "string"
