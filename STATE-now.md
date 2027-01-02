@@ -95,3 +95,13 @@ Order: last change -> TS half of sends -> role half. (session tests in between w
 2027-01-02T09:40:52Z #22968 repair green at a278d0d0469f (r4k: 7,559 pass in 299 files, run 20270102T093046Z-a278d0d0469f-0dbb; r4b: 37/37, run 20270102T093057Z-a278d0d0469f-5210). Push once to legion/INFRA-9025 after the reviewer's answer (by 10:20Z) or 10:30Z, body-epoch-now.md, handoff_complete. Next: half20.py = process tests of sess-half (main_test, config_check, readyz, role_delivery, role_service_programs, settings_nats, session_copy_form, migrate*)
 10:11Z ep7b 37/37 and rm1 1/1 green; merge in sess-half goes on (conversations, 3 outbox tests)
 10:12Z #22968 PUSHED at bee1836de576986dd808491b5c201dc77b2612ea, body set, ready. handoff_complete refused HANDOFF_STALE_ENTRY (entry 6 queued): complete again once the new task prompt comes, same facts.
+10:12Z vs12 green (old-ways compiles at sess-join.commit). Gazelle in old-ways started (gz-old.log). INFRA-9024: agentSend will refuse a sender that is not a full member; maySendToTeams -> storesOwnSends; comes with its PR, brings #22321 along
+10:13Z HANDOFF of #22968 (bee1836d) DONE (entry 6). 6722 v108: no effect, commented. Next: merge in sess-half.
+10:14Z gazelle old-ways clean. Runs old1 (scr/old-go.txt) and old2 (scr/browser-all.txt) at sess-join.commit start. mh4.py applied in sess-half (never again).
+10:17Z #22321 READY sent to TRAIN at a61bd4ea (ci green)
+10:18Z merge of join into sess-half COMMITTED ae418bd722dc0d62ecd7a52830e308283194a3a6; half16 38/38 green at 5e8362a3. Build b1 + vet vb1 (vet-box2) run.
+10:20Z main eeefd052 merged into sess-half (base-main3): d21fdc1fcab6a97327458591001ebecb8a192767 pushed. Merge of sess-join 0daaef46 OPEN in sess-half.
+10:22Z merge of sess-join into sess-half COMMITTED (ed04a3ef6157a0c97463a8962b60ba61ccddeeaf), does not compile yet: kit envoytest role sends + TestServerOptions.Envoy next
+10:27Z #22968 ci GREEN at bee1836d; READY to TRAIN once approved. Kit: kit3.py, ren1.py, ren2.py, ren3.py APPLIED in sess-half (never again), uncommitted
+10:30Z kit4, kit5, kit6 APPLIED (never again)
+2027-01-02T10:34:19Z kit7 applied and committed: sess-half b366be4991d9 (does not compile yet; items 1-12 of the handoff)
