@@ -1113,6 +1113,10 @@ The six share one module, which pins their dependency versions, and one image; t
   Visible text and content that Markdown does not show have separate limits, and the further copies of one author's or comment's mark, with the ids of blocks, have a third.
   The sums of an edit are the same whether it lands at once or in parts: the first part counts each different mark of the parts that wait, and `doc_guarded_ranges` keeps the sums for them.
   Only a text edit that can cross its limit compares the changed blocks before and after.
+  Markdown can write more bytes than an edit inserts, such as an escape, the prefix of a quoted line or an address written twice.
+  So an edit is taken without a measurement of the whole document only where it must fit (`docs/text_bound.go`): plain typing counts each byte as its longest escape, each new line with its longest prefix, and the marks that stand around it once more.
+  Any other edit counts the blocks that it touches as they render.
+  A deletion inserts nothing that could be refused, so one that makes too much visible is answered 0, and its page keeps it.
   A refused apply leaves the cached rendering untouched; a document that stops rendering retains its last text size plus bytes inserted since.
   A document socket gets `DOC_TOO_LARGE` only if it names `document-too-large`; earlier pages get `DOC_UPDATE_REFUSED` so they keep the refused edit without resending it.
   Each original page message is one edit even when several messages become ready together.
@@ -1120,6 +1124,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Where the queue of waiting parts has no space for the end of a message whose start applied, the sender keeps the end: `owed` marks its ranges, no row holds their bytes, and the page is answered 0 and asked again once space is free.
   What the sender then sends for those ranges is measured as it arrives and judged with the sizes of the start, and a permanent refusal of any part refuses all that is left of the message.
   A refusal of a message past the bound on one message's work leaves each waiting edit that the message repeats only in part, and takes out one that it repeats whole.
+  A waiting edit is refused for its size only once the edits that it was judged beside are stored, and a refusal that follows from another one only where the database holds that one; else the document closes and loads again.
   A document stores at most 2^20 cells and 64 MiB of such ranges (`docs/owed_parts.go`); past that, a message's start is not applied without its end.
   Each row of a message holds all of its waiting deletions, so every row of a message that waits with deletions counts towards that limit too.
   The library runs no apply check for an update that only waits, so Dispatch sets a check of its own for it (`SetWaitingCheck`).

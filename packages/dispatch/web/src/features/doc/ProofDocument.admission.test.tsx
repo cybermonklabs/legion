@@ -1237,6 +1237,26 @@ test("a page with no connection dot says that unsent edits of a read-only docume
   }
 });
 
+test("a page with no connection dot says that its browser cannot store edits", async () => {
+  for (const hasConnectionDot of [false, true]) {
+    const { pending, sync, view } = renderProofDocument({ hasConnectionDot });
+    const line = () => within(view.container).queryByRole("status");
+    try {
+      await sync();
+      act(() => pending({ count: 0, kept: 0, readOnly: false, stored: false }));
+      if (hasConnectionDot) {
+        expect(line()).toBeNull();
+        continue;
+      }
+      expect(line()).toHaveTextContent("Edits typed now will not survive a reload.");
+      act(() => pending({ count: 0, kept: 0, readOnly: true, stored: false }));
+      expect(line()).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
 test("a page with no connection dot says that a sent edit is late to be confirmed, until it is", async () => {
   const words = "1 edit saved in this browser, not confirmed by Dispatch yet.";
   for (const hasConnectionDot of [false, true]) {
