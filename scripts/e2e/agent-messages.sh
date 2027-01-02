@@ -73,7 +73,7 @@ judge() {
       elif any($marks[]; . < $end) then "UNKNOWN the message was in the conversation before the answer of the request with last-42"
       else once($said; $mark; "the message") end
     elif $case == "turn-cancelled" then
-      (first($said[] | select(acts and .at >= $at.stop + 10 and .at < $at.said2)) // null) as $early |
+      (first($said[] | select(acts and .at >= $at.stop and .at < $at.said2)) // null) as $early |
       if $marks != [] and any($said[$marks[0] + 1:][]; acts and .at < $at.stop_asked) then "UNKNOWN the model read the message before the stop"
       elif $early != null then "a turn began \($early.at - $at.stop | floor) seconds after the stop, before the person wrote again"
       else both($said) end
@@ -183,6 +183,7 @@ self_test() {
   expect turn-cancelled ""
   expect turn-cancelled "UNKNOWN the model read the message before the stop" last "[$call,$message,{\"at\":6,\"kind\":\"answer\",\"text\":\"mark-1\"},$stopped,$second,$answer2]"
   expect turn-cancelled "a turn began 25 seconds after the stop, before the person wrote again" last "[$call,$message,$stopped,{\"at\":50,\"kind\":\"answer\",\"text\":\"mark-1\"},$second,$answer2]"
+  expect turn-cancelled "a turn began 3 seconds after the stop, before the person wrote again" last "[$call,$message,$stopped,{\"at\":28,\"kind\":\"call\",\"id\":\"d\",\"text\":\"{}\"},$second,$answer2]"
   expect turn-cancelled "" last "[$call,$message,$stopped,{\"at\":30,\"kind\":\"result\",\"id\":\"c\",\"text\":\"x\"},$second,$answer2]"
   expect turn-cancelled "the message is 2 times in the conversation" last "[$call,$message,$stopped,$second,$message,$answer2]"
   expect turn-cancelled "the message is not in the conversation" last "[$call,$stopped,$second,$answer2]"
