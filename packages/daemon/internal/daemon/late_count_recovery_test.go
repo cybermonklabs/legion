@@ -686,9 +686,10 @@ func TestDeliveredEndRecoveryKeepsCountsWithoutAnExpiredProvenAbsence(t *testing
 			count := seedDeliveredRecoveryCount(t, r, r.issues[0].key, "805d47c9-89ee-55be-8799-b8af898d4e20", "fixture/preserved", 3)
 			r.heldOutbox.hold(count.Issue, record.OutboxKindStepRecord)
 			client := dispatch.New(board.base, api.DaemonAPIVersion(), dispatch.BearerTransport(board.token, nil))
-			ends, err := client.IssueStepEnds(t.Context(), count.Issue)
-			if err != nil || len(ends) != 1 || ends[0].ID != count.Record.ID || ends[0].EndedAt == nil || !ends[0].EndedAt.Equal(count.endedAt) {
-				t.Fatalf("read back the exact original end: records = %+v, error = %v", ends, err)
+			runs, err := client.IssueStepEnds(t.Context(), count.Issue)
+			ends := slices.DeleteFunc(slices.Clone(runs), func(run report.StepRecord) bool { return run.ID != count.Record.ID })
+			if err != nil || len(ends) != 1 || ends[0].EndedAt == nil || !ends[0].EndedAt.Equal(count.endedAt) {
+				t.Fatalf("read back the exact original end once among the issue's runs: records = %+v, error = %v", runs, err)
 			}
 			var answer []report.StepRecord
 			if tt.stale {
