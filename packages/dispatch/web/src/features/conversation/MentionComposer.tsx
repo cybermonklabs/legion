@@ -202,6 +202,20 @@ export function MentionComposer({
   const { composerName, keptName } = composerNamesOf(mutationKey, hosted);
   const unsent = useUnsentDrafts();
   const [formRef, trackForm] = useSendFormRef();
+  const composerDraft = useComposerDraft({
+    anchor,
+    edit,
+    held: outgoing.held,
+    hostDraft,
+    inline,
+    keptName,
+    kind,
+    owner,
+    replyTo,
+    seedMentions,
+    standing,
+    unsent,
+  });
   const {
     addAskOption,
     appendToField,
@@ -209,7 +223,6 @@ export function MentionComposer({
     body,
     candidates,
     clearDraft,
-    closePicker,
     confirmingDiscard,
     dismissDiscardPrompt,
     field,
@@ -224,15 +237,12 @@ export function MentionComposer({
     pickerOpen,
     prefillReply,
     previousBody,
-    readBody,
     reader,
-    readReplacement,
     replaceAsk,
     replaceDraft,
     replacement,
     replacementField,
     replySeeds,
-    reseed,
     seedPending,
     setAskOptions,
     setConfirmingDiscard,
@@ -243,20 +253,7 @@ export function MentionComposer({
     takeSeededDraft,
     updateAskOption,
     urgency,
-  } = useComposerDraft({
-    anchor,
-    edit,
-    held: outgoing.held,
-    hostDraft,
-    inline,
-    keptName,
-    kind,
-    owner,
-    replyTo,
-    seedMentions,
-    standing,
-    unsent,
-  });
+  } = composerDraft;
   const finishingRetry = useRef<WritePress>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const lastFocusedField = useRef<HTMLElement | null>(null);
@@ -307,11 +304,10 @@ export function MentionComposer({
     mountedHeldRef: mountedHeld,
     keepsReplySeeds,
     prefilledRef: prefilled,
+    prefillReply,
     previousBody,
     previousReplyRef: previousReply,
-    replaceDraft,
     replyKept,
-    replySeedsRef: replySeeds,
     replyTo,
     standing,
   });
@@ -477,7 +473,7 @@ export function MentionComposer({
     client: queryClient,
     clearDraft: () => {
       clearDraft();
-      if (keepsReplySeeds && replyTo !== null) prefilled.current = prefillReply(replyTo);
+      if (keepsReplySeeds && replyTo !== null) prefilled.current = prefillReply(replyTo, true);
     },
     finishingRetry,
     formRef,
@@ -493,17 +489,7 @@ export function MentionComposer({
   const send = createSend({
     client: queryClient,
     compose,
-    draft: {
-      closePicker,
-      dismissDiscardPrompt,
-      followedBlocks,
-      hostSeeds,
-      readBody,
-      readReplacement,
-      replySeeds,
-      reseed,
-      seedPending,
-    },
+    draft: composerDraft,
     edit,
     forgetUnsent,
     hostDraft,

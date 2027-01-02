@@ -217,12 +217,15 @@ export function useComposerDraft(input: ComposerDraftInput) {
     setAskOptions([emptyAskOption()]);
   };
 
-  const prefillReply = (reply: ReplyTarget): string => {
-    const prefill = replyPrefill(reply);
-    replySeeds.current = prefillMentions(reply);
-    replaceDraft(prefill);
-    return prefill.body;
-  };
+  const prefillReply = useCallback(
+    (reply: ReplyTarget, keepsSeeds: boolean): string => {
+      const prefill = replyPrefill(reply);
+      if (keepsSeeds) replySeeds.current = prefillMentions(reply);
+      replaceDraft(prefill);
+      return prefill.body;
+    },
+    [replaceDraft]
+  );
 
   const seedPending = () => seededFor.current !== seedKey;
   const reseed = (
