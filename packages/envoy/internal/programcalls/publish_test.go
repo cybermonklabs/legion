@@ -259,7 +259,7 @@ func TestARoleMessageSaysWhoSentIt(t *testing.T) {
 	}
 
 	publish(agent("ses_a", "CORE"), "hello").says(t, http.StatusAccepted)
-	publish(agent("ses_hidden", "VAULT", "CORE"), "hello").says(t, http.StatusAccepted)
+	publish(agent("ses_hidden", "CORE", "VAULT"), "hello").says(t, http.StatusAccepted)
 	took := h.roles.took()
 	require.Len(t, took, 2)
 	var shown, hidden contracts.Envelope

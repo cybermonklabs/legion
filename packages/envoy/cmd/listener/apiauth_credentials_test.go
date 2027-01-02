@@ -744,3 +744,28 @@ func TestTheRouteLabelStaysBoundedForUnusualRequests(t *testing.T) {
 		})
 	}
 }
+
+func TestASendThatFailsItsSignInLeavesItsLine(t *testing.T) {
+	t.Parallel()
+	var logged logtest.Buffer
+	met, logger := metrics.New(), logging.NewWithWriter("test-machine", &logged)
+	gate := newStartingGate("v1", logger)
+	auth := listenerAPIAuth{token: listenerTestToken, logger: logger, requests: newListenerRequests(met), route: gate.route}
+	handler := v1API(auth, gate, newOldPrograms(met, logger))
+	send := func(wantStatus int, wantOutcome string) {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodPost, "/v1/messages/send", strings.NewReader("{}"))
+		request.Header.Set("Content-Type", "application/json")
+		handler.ServeHTTP(recorder, request)
+		if lines := logged.Lines(`"msg":"listener send"`); recorder.Code != wantStatus || !strings.Contains(lines, wantOutcome) {
+			t.Fatalf("status %d, want %d, and the lines %s lack %q", recorder.Code, wantStatus, lines, wantOutcome)
+		}
+	}
+
+	send(http.StatusServiceUnavailable, "auth_unavailable")
+	routes := http.NewServeMux()
+	routes.Handle("/v1/messages/send", served)
+	gate.open(routes)
+	send(http.StatusUnauthorized, "auth_refused")
+}

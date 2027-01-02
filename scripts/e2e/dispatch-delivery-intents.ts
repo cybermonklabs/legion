@@ -592,15 +592,14 @@ void (async () => {
 // --- the third session of a case ----------------------------------------------------------------
 
 type Standing = { topics?: string[]; projects?: string[]; capabilities?: string[] };
+const sessionCommand = [sessionBin, "-url", natsUrl];
 let caseSession: Bun.Subprocess | undefined;
 
 async function startSession(session: string, standing: Standing = {}): Promise<void> {
   const { capabilities = [], projects = [], topics = [] } = standing;
   const started = Bun.spawn(
     [
-      sessionBin,
-      "-url",
-      natsUrl,
+      ...sessionCommand,
       ...(projects.length > 0 ? ["-projects", projects.join(",")] : []),
       ...(capabilities.length > 0 ? ["-capabilities", capabilities.join(",")] : []),
       "-session",

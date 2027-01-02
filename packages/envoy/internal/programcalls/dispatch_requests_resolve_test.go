@@ -73,7 +73,7 @@ func TestDispatchLearnsWhereItsMessageToASessionGoes(t *testing.T) {
 		{"a private project that the session reads", toSend("ses_run", dispatchPost("ses_run", vaultPost), vault), listenerwire.SendsResolveAnswer{Outcome: "connected"}},
 		{"a private project that it does not read", toSend("ses_stop", dispatchPost("ses_stop", vaultPost), vault), listenerwire.SendsResolveAnswer{Outcome: "outside_projects"}},
 		{"a private post with no project named", toSend("ses_stop", dispatchPost("ses_stop", vaultPost)), listenerwire.SendsResolveAnswer{Outcome: "refused", Error: listenerwire.NoLoginForPost}},
-		{"a delivery mode that it does not take", toSend("ses_run", dispatchPost("ses_run", `{"delivery":{"mode":"queue"}}`)), listenerwire.SendsResolveAnswer{Outcome: "refused", Error: "session ses_run does not advertise queue"}},
+		{"a delivery mode that it does not take", toSend("ses_run", dispatchPost("ses_run", `{"delivery":{"mode":"btw"}}`)), listenerwire.SendsResolveAnswer{Outcome: "refused", Error: "session ses_run does not advertise btw"}},
 	} {
 		require.Equal(t, row.want, h.resolves(row.request), row.name)
 	}

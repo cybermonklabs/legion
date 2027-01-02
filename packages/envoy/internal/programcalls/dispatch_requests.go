@@ -31,11 +31,13 @@ func (e *DispatchRefusal) Unwrap() error { return e.Err }
 
 // AnswerDispatch answers a request that Dispatch sent to endpoint, one of native.DispatchEndpoints. It answers
 // for each session and each project, so no request but Dispatch's may reach it. outcome is the one that the
-// answer names. An error is always a *DispatchRefusal.
-func (f *Front) AnswerDispatch(ctx context.Context, endpoint string, request []byte) (outcome string, answer any, err error) {
+// answer names. Where a request acts and an earlier try of it can have stored its message, the refusal is
+// maybe_stored before any other, since Dispatch takes each other refusal as the last word on that message.
+func (f *Front) AnswerDispatch(ctx context.Context, endpoint string, request []byte) (outcome string, answer any, refusal *DispatchRefusal) {
 	ctx, cancel := clock.WithShownTimeout(f.clock, ctx, requestBudget)
 	defer cancel()
 	c := &call{Front: f, lists: map[string]*listEntry{}}
+	var err error
 	switch endpoint {
 	case native.DispatchEndpointInterestsList:
 		outcome, answer, err = answerTo(ctx, request, listenerwire.DecodeInterestsListRequest, c.listInterests)
@@ -64,8 +66,6 @@ func answerTo[R any](ctx context.Context, body []byte, decode func([]byte) (R, e
 	return duty(ctx, request)
 }
 
-// dispatchRefusal says maybe_stored before all else: an earlier try of the same message can be in the log, so
-// Dispatch may take no other refusal as the last word on it.
 func (f *Front) dispatchRefusal(err error, acts bool) *DispatchRefusal {
 	said, _ := errors.AsType[*refused](err)
 	_, away := errors.AsType[*roleAway](err)
@@ -114,8 +114,6 @@ func (c *call) listInterests(ctx context.Context, request listenerwire.Interests
 	return outcome, listenerwire.InterestsListAnswer{RequestID: request.RequestID, Outcome: outcome, Interests: rows}, nil
 }
 
-// unfollow takes no topic off: the service that reads for a session writes its list, and Dispatch asks the
-// session itself to unfollow.
 func (c *call) unfollow(_ context.Context, request listenerwire.InterestsUnfollowRequest) (string, any, error) {
 	if asker := request.Asker; asker.Kind == listenerwire.UnfollowAskerSession && asker.SessionID != request.SessionID {
 		return "", nil, invalid("a session asks for the removal of its own follows alone")
@@ -139,8 +137,6 @@ func (c *call) successors(ctx context.Context, request listenerwire.SessionsSucc
 	}, nil
 }
 
-// replacedBy names the sessions that took the place of sessionID one after another, as long as each has the
-// principal of sessionID, and no principal where none did.
 func (c *call) replacedBy(ctx context.Context, sessionID string) (principal string, successors []string, err error) {
 	last, err := c.listOf(ctx, sessionID)
 	if err != nil {
@@ -171,7 +167,6 @@ func (c *call) replacedBy(ctx context.Context, sessionID string) (principal stri
 	return principal, successors, nil
 }
 
-// principal is whom the session acted for when its list was written, and empty where the list does not say so.
 func (e *listEntry) principal() string {
 	if e == nil || e.Kind() == listentry.MoveEnd {
 		return ""
@@ -199,8 +194,6 @@ func (c *call) rolesOfSessions(ctx context.Context, request listenerwire.Session
 	}, nil
 }
 
-// sessionsWithRoles names the unresponsive sessions too: Dispatch lists them, and without a row here it would
-// show them with no role.
 func sessionsWithRoles(sessions []presence.SessionPresence, rolesOf map[string][]string, now time.Time) []listenerwire.UnregisteredSession {
 	rows := make([]listenerwire.UnregisteredSession, 0, len(sessions))
 	for _, session := range sessions {

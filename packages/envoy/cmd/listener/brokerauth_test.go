@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"authelia.com/provider/oauth2/handler/rfc9449"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -858,5 +860,33 @@ func resultsAnswer(session, jkt string) ciphertoken.Introspection {
 		ValidFor:   new(int64(8)),
 		ClientID:   ciphertoken.ExchangeClientID,
 		Thumbprint: jkt,
+	}
+}
+
+func TestADelegatedTokenIsAdmittedToTheSendRouteAlone(t *testing.T) {
+	t.Parallel()
+	broker, caller := ciphertokentest.NewStubBroker(t), ciphertokentest.NewCaller(t)
+	tokens := listenerBrokerTokensOver(t, broker.Server.URL, &spentProofsInMemory{}, func(options *ciphertoken.Options) { options.ServesDelegation = true })
+	handler := apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", io.Discard)}, served)
+	for i, row := range []struct {
+		method, path string
+		want         int
+	}{
+		{http.MethodPost, "/v1/messages/send", http.StatusNoContent},
+		{http.MethodPost, "/v1/messages/publish", http.StatusForbidden},
+		{http.MethodGet, "/v1/messages/send", http.StatusForbidden},
+		{http.MethodGet, "/v1/sessions", http.StatusForbidden},
+		{http.MethodGet, "/v1/roles/ACME.triage", http.StatusForbidden},
+	} {
+		token := fmt.Sprintf("delegated-token-%d", i)
+		answer := sessionAnswer("ses_subject", "ada@example.com", caller.Thumbprint)
+		answer.ProjectScope, answer.Projects, answer.Subject = ciphertoken.ProjectScopeDelegated, []string{"ACME"}, "ses_subject"
+		answer.Act = &oauthwire.Actor{Subject: oauthwire.LegionDaemonSessionPrefix + "ACME"}
+		broker.Answers(token, answer.Write)
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, brokerTokenRequest(t, caller, row.method, row.path, token, "{}"))
+		if recorder.Code != row.want || row.want == http.StatusForbidden && !strings.Contains(recorder.Body.String(), listenerwire.CodeDelegationOnlyToken) {
+			t.Errorf("%s %s = %d %s, want %d", row.method, row.path, recorder.Code, recorder.Body.String(), row.want)
+		}
 	}
 }

@@ -35,7 +35,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -650,13 +649,10 @@ func TestAWebhookListenerUnderTheListenerGrantWaitsForTheCIEventsStreamsGrant(t 
 	t.Parallel()
 	const machineID = "ci-lane-listener-grant"
 	seed, public := testnats.User(t)
-	granted := func(grant natsgrant.Permissions) testnats.GrantedUser {
-		return testnats.GrantedUser{Public: public, Grant: testnats.Grant{
-			Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
-			Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
-		}}
+	granted := func(kind string) testnats.GrantedUser {
+		return testnats.GrantedUser{Public: public, Grant: entryGrant(t, kind, machineID)}
 	}
-	server := testnats.StartGranted(t, granted(natsgrant.Listener(machineID, natslayout.StoreAccountWords())))
+	server := testnats.StartGranted(t, granted(natsgrant.KindListener))
 	bustest.ProvisionURL(t, server.AdminURL, 1)
 	admin := testnats.Connect(t, server.AdminURL)
 	t.Cleanup(admin.Close)
@@ -684,7 +680,7 @@ func TestAWebhookListenerUnderTheListenerGrantWaitsForTheCIEventsStreamsGrant(t 
 		}
 	}
 	requireLiveAndStarting(t, listener, while)
-	server.Regrant(t, granted(natsgrant.WebhookListener(machineID, natslayout.StoreAccountWords())))
+	server.Regrant(t, granted(natsgrant.KindWebhookListener))
 	listener.waitHealthy(t)
 }
 

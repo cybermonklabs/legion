@@ -13,26 +13,13 @@ import (
 // TransferReads is the API for the reads of the records of sessions' moves (native.TransfersBucket). The
 // server answers each on an address under TransferReplyPrefix.
 func TransferReads(client *Client) JetStreamAPI {
-	return transferReads(client, repliesUnder(TransferReplyPrefix))
+	return JetStreamAPI{Requests: wholeListRequests{ownReplyRequests{client: client}}}
 }
 
-// TransferReadsOnOwnInbox is TransferReads for an edge listener, whose grant does not reach
-// TransferReplyPrefix and which alone sees its inbox.
-func TransferReadsOnOwnInbox(client *Client) JetStreamAPI {
-	return transferReads(client, repliesOnOwnInbox)
-}
-
-func transferReads(client *Client, replies replyPrefix) JetStreamAPI {
-	return JetStreamAPI{Requests: wholeListRequests{ownReplyRequests{client: client, replies: replies}}}
-}
-
-type ownReplyRequests struct {
-	client  *Client
-	replies replyPrefix
-}
+type ownReplyRequests struct{ client *Client }
 
 func (r ownReplyRequests) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
-	return askOnOwnReply(ctx, r.client, r.replies, &nats.Msg{Subject: subject, Data: data})
+	return askOnOwnReply(ctx, r.client, &nats.Msg{Subject: subject, Data: data})
 }
 
 type wholeListRequests struct{ ownReplyRequests }

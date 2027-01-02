@@ -42,6 +42,8 @@ What a session is, whether it runs and which topics it follows, the listener rea
 Who holds a role, it asks the role service.
 It keeps no store of its own for either (`internal/programcalls`).
 
+Dispatch's requests over NATS reach one of the listeners that have `ENVOY_DISPATCH_ENDPOINTS=on`, through a queue group (`dispatch_endpoints.go`).
+
 ### Graceful stop order
 
 A SIGTERM, a SIGINT, or an HTTP server that fails stops a listener that serves (`shutdownListener`):
@@ -50,12 +52,15 @@ A SIGTERM, a SIGINT, or an HTTP server that fails stops a listener that serves (
 
 2. The HTTP server takes no new request and answers those that it has, for at most 10 s.
 
-3. The copies of the sessions' lists and presences stop.
+3. The listener takes no new request of Dispatch and answers those that it has, inside the same 10 s.
+   It logs a WARN where some still run then.
 
-4. The listener waits for the monitor and the intake's deliveries in hand, then ends the publishing of merge-state news and waits for the background loops, all inside the same 10 s.
+4. The copies of the sessions' lists and presences stop.
+
+5. The listener waits for the monitor and the intake's deliveries in hand, then ends the publishing of merge-state news and waits for the background loops, all inside the same 10 s.
    It logs a WARN for each that still runs then.
 
-5. The copies of the KV buckets stop, and the NATS connection drains for at most 13 s.
+6. The copies of the KV buckets stop, and the NATS connection drains for at most 13 s.
 
 The process exits 1.
 A stop takes at most 23 s, so give the pod a `terminationGracePeriodSeconds` of 30 or more.
@@ -155,6 +160,7 @@ ECS replaces an `aws:WebhookListener` task whose health check keeps failing: tha
 
 Every answer carries `oidc` and `google`: `false` until the listener has read that token issuer, `true` after, `null` for a pair not configured.
 They never decide the status (`issuer_health.go`).
+With `ENVOY_DISPATCH_ENDPOINTS=on` it also carries `dispatch_endpoints`: whether the server holds the listener's subscriptions to Dispatch's requests, which does not decide the status either.
 A listener that has not read an issuer yet answers that issuer's tokens `503` with `Retry-After: 1` and the code `identity_unchecked` (`refuseIdentityToken`), a check made in `apiAuth` before any route runs.
 
 `/readyz` answers 503 until `/v1` is open and the copy of `envoy_ci_state` is usable, and after that 200 while NATS answers and 503 while it does not.
@@ -188,6 +194,11 @@ These concern the processes of one machine id:
 
 - `ENVOY_NATS_REPLICAS`:
   Replicas of `ENVOY_NOTIFICATIONS` and of every bucket the listener creates.
+
+- `ENVOY_DISPATCH_ENDPOINTS`:
+  `on` makes the listener answer the requests of the Dispatch with the same machine id ([what it answers](../../docs/architecture.md#dispatchs-requests-over-nats)).
+  The default is `off`.
+  A listener that connects with a static nkey seed refuses to start with `on`, because such a user cannot read which projects are private.
 
 ## Tests
 
