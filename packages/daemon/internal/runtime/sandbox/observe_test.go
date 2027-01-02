@@ -117,6 +117,29 @@ func TestWaitingForClusterRoomCountsOnlyCurrentProjectIssuePods(t *testing.T) {
 	})
 }
 
+func TestWaitingForClusterRoomSkipsAnUnreadableSandbox(t *testing.T) {
+	t.Parallel()
+	const good, bad = "capacity-wait", "bad-sandbox"
+	labels := claimLabels(claim.RoleTester)
+	pending := func(name string) *corev1.Pod {
+		pod := podObject(name, name+"-pod", name+"-sandbox", labels, corev1.PodStatus{})
+		unscheduledBecause(testOptions().BootTimeout+time.Second, measuredCapacityReason)(pod)
+		return pod
+	}
+	g := newRig(t, []k8sruntime.Object{sandboxObject(t, good, good+"-sandbox", modeRunning, labels), pending(good)}, withTestBootTimeout(), withoutController())
+	broken := sandboxObject(t, bad, bad+"-sandbox", modeRunning, labels)
+	broken.Object["spec"] = "not a Sandbox spec"
+	if err := g.r.sandboxes.GetStore().Add(broken); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.pods.GetStore().Add(pending(bad)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := g.r.WaitingForClusterRoom(); err != nil || got != 1 {
+		t.Fatalf("room inventory with one malformed Sandbox = %d, %v; want the other waiting issue pod", got, err)
+	}
+}
+
 func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 	t.Parallel()
 	labels := claimLabels(claim.RoleTester)

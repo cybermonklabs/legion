@@ -162,6 +162,7 @@ type Claim struct {
 	ReviewLaunchGeneration       uint64
 	LaunchProfile                string
 	UpdateRound                  string
+	UpdateRoundWithdrawals       int
 	UpdateReasons                string
 	UpdateRepository             ghrepo.Repository
 	UpdateOpenedAt               *time.Time
@@ -236,7 +237,7 @@ const (
 
 func PodRound(pod string) string { return PodRoundPrefix + pod }
 
-// PodRoundAfter names a new round on the same pod after the recorded withdrawals.
+// PodRoundAfter adds the packet epoch so a reopened round cannot accept packets from its predecessor.
 func PodRoundAfter(pod string, withdrawals int) string {
 	if withdrawals == 0 {
 		return PodRound(pod)
@@ -252,6 +253,26 @@ func PodOfRound(round string) string {
 	}
 	pod, _, _ := strings.Cut(id, "/")
 	return pod
+}
+
+func storedUpdateRound(wire string) (string, int) {
+	pod := PodOfRound(wire)
+	if pod == "" || wire == PodRound(pod) {
+		return wire, 0
+	}
+	_, suffix, _ := strings.Cut(wire, "/")
+	epoch, err := strconv.Atoi(suffix)
+	if err != nil || epoch < 2 || wire != PodRoundAfter(pod, epoch-1) {
+		return "", 0
+	}
+	return PodRound(pod), epoch - 1
+}
+
+func (c Claim) UpdateWireRound() string {
+	if c.UpdateRoundWithdrawals > 0 && c.InPodRound() {
+		return PodRoundAfter(PodOfRound(c.UpdateRound), c.UpdateRoundWithdrawals)
+	}
+	return c.UpdateRound
 }
 
 func (c Claim) InPodRound() bool { return IsPodRound(c.UpdateRound) }
@@ -1877,7 +1898,7 @@ func (m *Machine) PublishUpdateAsk(ctx context.Context, round string, publish fu
 		return UpdateAskOutOfRound, nil
 	}
 	switch {
-	case m.claim.UpdateRound != round:
+	case m.claim.UpdateWireRound() != round:
 		return UpdateAskOutOfRound, nil
 	case m.askDelivered == round:
 		return UpdateAskAlreadyDelivered, nil

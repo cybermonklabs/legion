@@ -31,6 +31,11 @@ func (r *podUpdateRig) readiesAsTheBootBinds() {
 
 func aWorkerWithItsPhasesTask(t *testing.T) (*podUpdateRig, string) {
 	t.Helper()
+	return aWorkerWithItsLegacyPhaseTask(t, true)
+}
+
+func aWorkerWithItsLegacyPhaseTask(t *testing.T, resume bool) (*podUpdateRig, string) {
+	t.Helper()
 	rig := aSilentPhaseWorker(t)
 	rig.readiesAsTheBootBinds()
 	worker := claim.RoleImplementer
@@ -38,7 +43,7 @@ func aWorkerWithItsPhasesTask(t *testing.T) (*podUpdateRig, string) {
 	run := roleEntryRun(t, rig.pool, podUpdateIssue, worker)
 	start := record.SuperviseRequest{Op: "start", Tree: podUpdateIssue, Role: worker, Generation: 1,
 		Claim: run.Claim, PlanTask: run.Ref.Task().String(),
-		Phase: phase.Implementing, Task: task, Entry: silenceEntry, ResumeTask: true, ResendEntry: true}
+		Phase: phase.Implementing, Task: task, Entry: silenceEntry, ResumeTask: resume, ResendEntry: true}
 	if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := rig.records.Plan(ctx, tx, podUpdateIssue, run.Ref.Generation())
 		if err != nil {
@@ -228,6 +233,53 @@ func (r *podUpdateRig) roundEndsWithItsPod(role claim.Role) {
 	r.awaitReplacement(1, "once the worker had answered")
 	r.awaitSwept(role, "its round to end with the pod", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	r.reportsNothingRunning(role)
+}
+
+func TestPodUpdateKeepsTheRetainedLegacyTaskBetweenTurns(t *testing.T) {
+	t.Parallel()
+	rig, _ := aWorkerWithItsLegacyPhaseTask(t, false)
+	worker := claim.RoleImplementer
+	token := rig.tokens[worker]
+	if pending := rig.claimOf(worker).Pending; pending == nil || pending.TaskLaunch != nil || pending.Entry != silenceEntry {
+		t.Fatalf("the worker has delivery %+v, want legacy entry %d", pending, silenceEntry)
+	}
+	rig.answersInsideItsTask(worker, func() { rig.drifts(podUpdateDrift) })
+	c := rig.claimOf(worker)
+	run, err := store.ReadOnly(rig.ctx, rig.pool, "read the retained run after the turn", func(ctx context.Context, tx pgx.Tx) (record.Run, error) {
+		run, _, err := rig.records.RunOfClaim(ctx, tx, podUpdateIssue, c.ServingRun(), token)
+		return run, err
+	})
+	if err != nil || run.Mark != record.RunOpen || run.Role != worker || run.Entry.Entry != silenceEntry ||
+		c.ServingEntry(worker) != silenceEntry || !runsInItsPod(c) || podOf(c.Locator) != podUpdatePod {
+		t.Fatalf("run %+v, error %v, claim %+v: want a live worker serving the retained legacy entry %d", run, err, c, silenceEntry)
+	}
+
+	rig.clockAt(podUpdateStart.Add(podUpdateGrace + time.Minute))
+	rig.reportsNothingRunning(worker)
+	rig.sweepSettled()
+	if n := len(rig.replacements()); n != 0 {
+		t.Fatalf("the due round replaced pod %s %d time(s) while the retained unfinished task %s at legacy entry %d was still served by %s between turns",
+			podUpdatePod, n, run.Ref.Task().String(), silenceEntry, token)
+	}
+	held := heldLines(t, rig)
+	if len(held) == 0 {
+		t.Fatalf("the due round did not record a hold for the retained unfinished task %s at legacy entry %d", run.Ref.Task().String(), silenceEntry)
+	}
+	wantField(t, held[len(held)-1], "unfinishedTask", worker)
+
+	if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, ended, err := rig.records.EndRun(ctx, tx, run.Ref, "")
+		if err == nil && !ended {
+			return fmt.Errorf("the retained run of %s was already ended", token)
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("account for the retained task: %v", err)
+	}
+	rig.sweepSettled()
+	if n := len(rig.replacements()); n != 1 {
+		t.Fatalf("the due round replaced the pod %d time(s) after the retained task ended, want once", n)
+	}
 }
 
 func TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady(t *testing.T) {

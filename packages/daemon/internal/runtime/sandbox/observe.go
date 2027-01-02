@@ -68,7 +68,8 @@ func (r *Runtime) WaitingForClusterRoom() (int, error) {
 		}
 		s, err := r.storedSandbox(pod.Name)
 		if err != nil {
-			return 0, err
+			r.log.Warn("sandbox: skipping an unreadable Sandbox when counting pods waiting for cluster room", "pod", pod.Name, "error", err)
+			continue
 		}
 		if r.currentIssuePod(s, pod) {
 			waiting++

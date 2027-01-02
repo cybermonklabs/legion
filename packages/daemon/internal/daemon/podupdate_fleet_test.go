@@ -292,7 +292,7 @@ func (r *fleetRig) signal(issue string, role claim.Role, head string) {
 	m := r.machineOf(issue, role)
 	c := m.Claim()
 	if err := m.Handle(r.ctx, supervise.PodUpdateSignalled{
-		Claim: c.Token, Generation: c.Generation, Session: c.Session, Round: c.UpdateRound, Head: head,
+		Claim: c.Token, Generation: c.Generation, Session: c.Session, Round: c.UpdateWireRound(), Head: head,
 	}); err != nil {
 		r.t.Fatalf("%s's %s answered the update round: %v", issue, role, err)
 	}

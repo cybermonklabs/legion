@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -894,5 +896,128 @@ func TestAPodFailureOfNoIssueOrBeforeTheWorkflowIsToldToNobody(t *testing.T) {
 	}
 	if rows := outboxRows(t, r.pool); rows != 0 {
 		t.Errorf("%d rows queued, want none", rows)
+	}
+}
+
+func TestAnIssuePodWaitingForCapacityTellsTheControllerOnce(t *testing.T) {
+	t.Parallel()
+	const issue, role = "LEGION-1", claim.RoleImplementer
+	rig := newFailedPodRig(t)
+	rig.seedIssues()
+	ctx := t.Context()
+	st := outboxTreeStore(t, rig.pool, issue)
+	token := mustClaimToken(t, issue, role)
+	name := sandbox.SandboxName(token)
+	cluster := newIssueSandboxAPI()
+	created := make(chan string, 1)
+	cluster.onPodReady = func(pod, uid string, _ map[string]string) {
+		if pod == name {
+			select {
+			case created <- uid:
+			default:
+			}
+		}
+	}
+	cluster.run(t)
+	api := cluster.serve(t)
+	life, cancel := context.WithCancel(ctx)
+	t.Cleanup(cancel)
+	opts := issueSandboxOptions(t, st, quietLogger())
+	opts.BootTimeout = 5 * time.Second
+	opts.PodFailed = rig.failures.failed
+	pods, err := sandbox.New(life, sandboxRESTConfig(api), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt := filepath.Join(t.TempDir(), "role.md")
+	writeRoleFile(t, prompt, "Implement the task.")
+	clock := &heldClock{}
+	deps := supervise.Deps{
+		Runtime: pods, Conns: fake.NewConns(), Store: st, Specs: issueLaunchSpecs{prompt: prompt}, Clock: clock, Log: quietLogger(),
+		Limits:         supervise.Limits{LaunchFailures: 3, PromptFailures: 2, PromptRetires: 2},
+		Timeouts:       supervise.Timeouts{Boot: opts.BootTimeout, RegistrationIntervals: 3, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
+		PluginContract: 24,
+		RefreshGate:    supervise.NewRefreshGate(0),
+	}
+	c, found, err := st.ReadClaim(ctx, token)
+	if err != nil || !found {
+		t.Fatalf("read the implementer's claim: found=%t, %v", found, err)
+	}
+	m, err := supervise.NewMachine(life, deps, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := supervise.RequestSpawn{Claim: token}
+	first := make(chan error, 1)
+	go func() { first <- m.Handle(ctx, start) }()
+	uid := testwait.Receive(t, "creation of the issue pod", created)
+	setCapacityWait(t, cluster, pods, name, true)
+
+	wantWait := func() {
+		t.Helper()
+		c, found, readErr := st.ReadClaim(ctx, token)
+		if readErr != nil || !found || c.Budgets != (supervise.Budgets{}) || c.State != supervise.StateLaunching {
+			t.Fatalf("persisted claim after the wait: state=%s budgets=%+v found=%t err=%v", c.State, c.Budgets, found, readErr)
+		}
+		if got := cluster.podUIDOf(name); got != uid || cluster.mode(name) != "Running" {
+			t.Fatalf("capacity wait left pod %q and Sandbox mode %q, want original pod %q and Running", got, cluster.mode(name), uid)
+		}
+	}
+	if err := testwait.Receive(t, "the first launch to wait for capacity", first); !errors.Is(err, supervise.ErrLaunchWaits) ||
+		errors.Is(err, runtime.ErrPodFailed) || !strings.Contains(err.Error(), "Insufficient cpu") {
+		t.Fatalf("start = %v, want an uncharged wait for scheduler capacity", err)
+	}
+	wantWait()
+	retry := func() {
+		t.Helper()
+		if fired := clock.fireKind(supervise.TimerRelaunch); fired != 1 {
+			t.Fatalf("fired %d relaunch timers, want one", fired)
+		}
+		if armed := clock.liveOfKind(supervise.TimerRelaunch); armed != 1 {
+			t.Fatalf("the capacity retry armed %d more relaunch timers, want one", armed)
+		}
+		wantWait()
+	}
+	retry()
+	retry()
+	if got := controllerNoticeRows(t, rig.pool); got != 1 {
+		t.Fatalf("after repeated capacity waits the controller has %d notices, want one", got)
+	}
+	listener := newControllerRoleListener()
+	server := httptest.NewServer(listener)
+	t.Cleanup(server.Close)
+	const controller = "ses_capacity_controller"
+	registerProjectControllerAs(t, rig.pool.Config().ConnString(), "legion", controller)
+	listener.answer(controller, notify.StateLive)
+	runner := &outbox{pool: rig.pool, project: "legion", dispatchProject: "LEGION", records: record.NewStore(), log: quietLogger(),
+		notices: notify.New(server.URL, ""), now: clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}
+	deliver := func() {
+		t.Helper()
+		if err := runner.RunOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := controllerNoticeRows(t, rig.pool); got != 0 {
+			t.Fatalf("after delivery the controller has %d queued notices, want none", got)
+		}
+	}
+	deliver()
+	rig.failures.workflow.Store(&workflowRuntime{log: quietLogger(), life: ctx, pool: rig.pool, records: record.NewStore(), limits: deps.Limits})
+	retry()
+	deliver()
+	sent := listener.publishes()
+	if len(sent) != 1 || sent[0].Topic != controllerRoleTopic || sent[0].DedupeKey == "" || sent[0].Payload == nil {
+		t.Fatalf("the controller received %+v, want one notice at its role topic", sent)
+	}
+	var payload struct{ Reason string }
+	if err := json.Unmarshal([]byte(*sent[0].Payload), &payload); err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range []string{name, uid, "Insufficient cpu", "`legion controller delete-pod --issue LEGION-1 --reason <why>`"} {
+		if !strings.Contains(payload.Reason, part) {
+			t.Errorf("notice %q does not name %q", payload.Reason, part)
+		}
+	}
+	if rig.stopped(issue) {
+		t.Error("the capacity wait stopped the issue's pod tries")
 	}
 }

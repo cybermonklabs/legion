@@ -1,14 +1,17 @@
 package daemon
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -182,7 +185,7 @@ func TestAnUnfinishedTaskHoldsTheRoundsPodWithNoTimeLimit(t *testing.T) {
 			}
 			s := &supervision{supervisor: &supervisor{}, log: quietLogger()}
 
-			holds := s.readRoundHolds(group, podUpdateRound, clock)
+			holds := s.readRoundHolds(t.Context(), group, podUpdateRound, clock)
 			var want []string
 			if tc.held {
 				want = []string{holdName(t, claim.RoleImplementer)}
@@ -190,7 +193,7 @@ func TestAnUnfinishedTaskHoldsTheRoundsPodWithNoTimeLimit(t *testing.T) {
 			if !slices.Equal(holds.tasks, want) {
 				t.Errorf("the round's holds name the unfinished tasks of %v, want %v", holds.tasks, want)
 			}
-			wait := s.readReplacement(group, podUpdateRound, clock).wait
+			wait := s.readReplacement(t.Context(), group, podUpdateRound, clock).wait
 			switch {
 			case tc.held && wait != waitsForHolds:
 				t.Errorf("72 hours on, the walk reads wait %d, want waitsForHolds: no bound ends an unfinished task's hold", wait)
@@ -204,6 +207,67 @@ func TestAnUnfinishedTaskHoldsTheRoundsPodWithNoTimeLimit(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestALegacyServedPlanEntryHoldsItsPodBetweenTurns(t *testing.T) {
+	t.Parallel()
+	const role, entry = claim.RoleImplementer, int64(7)
+	rig := newPodUpdateRig(t, readyWorker(role))
+	worker := rig.claimOf(role)
+	worker.UpdateRound = podUpdateRound
+	worker.ServingGeneration, worker.ServedEntry = 1, entry
+	worker.Pending = nil
+	version := record.PlanVersion{Issue: worker.Issue, Generation: 1, Version: 1, GivenAt: rig.clock.Now(),
+		Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, worker.Issue, claim.RoleArchitect)}
+	task := record.PlanTask{Issue: worker.Issue, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Finish the implementation.",
+		State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Branch: claim.IssueBranch(worker.Issue)}
+	step := record.PlanStep{Issue: worker.Issue, Generation: 1, Task: task.Task, Position: 1,
+		Role: string(role), Type: record.BuiltinDeployment.Roles[string(role)].Type, Agent: claim.RoleAgentName(role)}
+	if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := rig.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, []record.PlanStep{step}); err != nil {
+			return err
+		}
+		id := storedTaskID(t, tx, rig.records, worker.Issue, 1, task.Task)
+		_, err := rig.records.StartRun(ctx, tx, id, task.Place, record.RunStart{
+			Claim: worker.Token, StartedAt: version.GivenAt, Entry: record.RunEntry{Entry: entry, Task: task.BlockText},
+			Record: func(record.StepRef) record.StepRecord {
+				return record.StepRecord{Task: task.Task, Step: 1, Kind: record.PlaceStep, Role: string(role),
+					Agent: string(worker.Token), Generation: 1, StartedAt: &version.GivenAt, Session: &worker.Session}
+			},
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wantHeld := func(c supervise.Claim, held bool) {
+		t.Helper()
+		reading := rig.s.readReplacement(rig.ctx, []supervise.Claim{c}, podUpdateRound, rig.s.roundClockNow())
+		if got := reading.wait == waitsForHolds && len(reading.holds.tasks) == 1; got != held {
+			t.Errorf("legacy entry %d on process %d gives hold %v, want %v for the retained unfinished task: wait=%v tasks=%v",
+				c.ServedEntry, c.Generation, got, held, reading.wait, reading.holds.tasks)
+		}
+	}
+	wantHeld(worker, true)
+	other := worker
+	other.ServedEntry = entry + 1
+	wantHeld(other, false)
+	other = worker
+	other.Session = "another-session"
+	wantHeld(other, false)
+	gone := worker
+	gone.ProcessGone = true
+	wantHeld(gone, false)
+	if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		run, _, err := rig.records.RunOfEntry(ctx, tx, worker.Issue, 1, worker.Token, role, entry)
+		if err != nil {
+			return err
+		}
+		_, _, err = rig.records.EndRun(ctx, tx, run.Ref, "")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wantHeld(worker, false)
 }
 
 func TestPodUpdateWaitsForTheCurrentLauncherTurnState(t *testing.T) {

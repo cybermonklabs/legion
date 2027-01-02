@@ -172,6 +172,9 @@ func TestIssueLaunchWaitsForClusterRoomAndKeepsItsPod(t *testing.T) {
 			if l.ended() {
 				t.Fatalf("launch returned at the threshold, before the scheduler report qualified: %v", <-l.result)
 			}
+			if len(podFailures) != 0 {
+				t.Fatalf("a capacity wait was reported before the worker boot timeout: %+v", <-podFailures)
+			}
 			g.advance(recheckInterval)
 			g.step(fc, l.ended)
 			err := testwait.Receive(t, "the launch waiting for cluster room", l.result)
@@ -190,8 +193,14 @@ func TestIssueLaunchWaitsForClusterRoomAndKeepsItsPod(t *testing.T) {
 			if got := g.pod(l.name); got == nil || got.UID != uid || g.sandbox(l.name).mode() != modeRunning {
 				t.Fatalf("the capacity wait did not keep pending pod %s and its running Sandbox: pod=%v", uid, got)
 			}
-			if len(podFailures) != 0 {
-				t.Fatalf("the capacity wait recorded a pod failure: %+v", <-podFailures)
+			if got := len(podFailures); got != 2 {
+				t.Fatalf("the two long waits reported %d waits for capacity, want two", got)
+			}
+			for range 2 {
+				f := <-podFailures
+				if !f.WaitingForCapacity || f.Frozen || f.Update || f.PodUID != string(uid) {
+					t.Errorf("capacity wait was reported as %+v, want a capacity wait for pod %s", f, uid)
+				}
 			}
 			g.launcherConnects(spec.Claim, l.name)
 			g.autoStart.Store(true)

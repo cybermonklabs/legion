@@ -460,11 +460,8 @@ func TestPodUpdateTheControllerAsksForIsRefusedWhileARoundThisDaemonEndedIsStill
 	if round := rig.storedRound(claim.RoleImplementer); round != podUpdateRound {
 		t.Fatalf("the implementer's claim records round %q, want %s: its machine is relaunching and has not taken the end", round, podUpdateRound)
 	}
-	rig.s.podUpdateEndedMu.Lock()
-	ended := rig.s.podUpdateEnded[podUpdateIssue]
-	rig.s.podUpdateEndedMu.Unlock()
-	if ended != podUpdateRound {
-		t.Fatalf("this daemon keeps %q as the ended round of %s, want %s", ended, podUpdateIssue, podUpdateRound)
+	if !rig.s.sweepEnded(podUpdateIssue, podUpdateRound) {
+		t.Fatalf("this daemon did not keep ended round %q for %s", podUpdateRound, podUpdateIssue)
 	}
 	openedBefore, _ := charged(rig.s)
 

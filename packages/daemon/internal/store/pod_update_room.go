@@ -16,20 +16,20 @@ type PodUpdateRoom struct {
 	ExpirySeen  bool
 }
 
-func (s *Store) PodUpdateRoomRequests(ctx context.Context, project string) (map[string]bool, error) {
-	return ReadOnly(ctx, s.pool, "read the pod update requests of "+project, func(ctx context.Context, tx pgx.Tx) (map[string]bool, error) {
-		rows, err := tx.Query(ctx, `select pod_uid from pod_update_room where project = $1 and requested`, project)
+func (s *Store) PodUpdateRoomRequests(ctx context.Context, project string) (map[string][]string, error) {
+	return ReadOnly(ctx, s.pool, "read the pod update requests of "+project, func(ctx context.Context, tx pgx.Tx) (map[string][]string, error) {
+		rows, err := tx.Query(ctx, `select issue, pod_uid from pod_update_room where project = $1 and requested`, project)
 		if err != nil {
 			return nil, err
 		}
 		defer rows.Close()
-		requests := map[string]bool{}
+		requests := map[string][]string{}
 		for rows.Next() {
-			var pod string
-			if err := rows.Scan(&pod); err != nil {
+			var issue, pod string
+			if err := rows.Scan(&issue, &pod); err != nil {
 				return nil, err
 			}
-			requests[pod] = true
+			requests[issue] = append(requests[issue], pod)
 		}
 		return requests, rows.Err()
 	})
@@ -38,21 +38,25 @@ func (s *Store) PodUpdateRoomRequests(ctx context.Context, project string) (map[
 func (s *Store) ReadPodUpdateRoom(ctx context.Context, project, issue, pod string, now time.Time) (PodUpdateRoom, error) {
 	return ReadOnly(ctx, s.pool, "read the pod update room hold of "+issue, func(ctx context.Context, tx pgx.Tx) (PodUpdateRoom, error) {
 		var room PodUpdateRoom
+		var since *time.Time
 		var pausedMicros int64
-		err := tx.QueryRow(ctx, `select room.began_at, room.withdrawals, room.expiry_seen,
+		err := tx.QueryRow(ctx, `select nullif(room.began_at, '-infinity'::timestamptz), room.withdrawals, room.expiry_seen,
 			coalesce((select (extract(epoch from sum(greatest(interval '0',
 				least(coalesce(p.ended_at, $4::timestamptz), $4) - greatest(p.began_at, room.began_at)))) * 1000000)::bigint
-				from project_pauses p where p.project = upper(room.project) and p.began_at < $4
+				from project_pauses p where isfinite(room.began_at) and p.project = upper(room.project) and p.began_at < $4
 				and (p.ended_at is null or p.ended_at > room.began_at)), 0)
 			from pod_update_room room where room.project = $1 and room.issue = $2 and room.pod_uid = $3`,
-			project, issue, pod, now).Scan(&room.Since, &room.Withdrawals, &room.ExpirySeen, &pausedMicros)
+			project, issue, pod, now).Scan(&since, &room.Withdrawals, &room.ExpirySeen, &pausedMicros)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return PodUpdateRoom{}, nil
 		}
 		if err != nil {
 			return PodUpdateRoom{}, err
 		}
-		room.ActiveFor = now.Sub(room.Since) - time.Duration(pausedMicros)*time.Microsecond
+		if since != nil {
+			room.Since = *since
+			room.ActiveFor = now.Sub(room.Since) - time.Duration(pausedMicros)*time.Microsecond
+		}
 		return room, nil
 	})
 }
@@ -67,16 +71,18 @@ func (s *Store) PodUpdateWithdrawn(ctx context.Context, project, issue, round st
 		err := tx.QueryRow(ctx, `select withdrawals from pod_update_room
 			where project = $1 and issue = $2 and pod_uid = $3`, project, issue, pod).Scan(&withdrawals)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return false, nil
+			withdrawals = 0
+			err = nil
 		}
-		return withdrawals > 0 && round != supervise.PodRoundAfter(pod, withdrawals), err
+		return round != supervise.PodRoundAfter(pod, withdrawals), err
 	})
 }
 
 func (s *Store) StartPodUpdateRoom(ctx context.Context, project, issue, pod string, now time.Time) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `insert into pod_update_room (project, issue, pod_uid, began_at) values ($1, $2, $3, $4)
-			on conflict (project, issue, pod_uid) do nothing`, project, issue, pod, now)
+			on conflict (project, issue, pod_uid) do update set began_at = excluded.began_at
+			where not isfinite(pod_update_room.began_at)`, project, issue, pod, now)
 		return err
 	})
 }
@@ -90,6 +96,16 @@ func (s *Store) WithdrawPodUpdateForRoom(ctx context.Context, project, issue, po
 			return err
 		}
 		return enqueue(ctx, tx)
+	})
+}
+
+func (s *Store) AdvancePodUpdateRoomEpoch(ctx context.Context, project, issue, pod string, epoch int) error {
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `insert into pod_update_room (project, issue, pod_uid, began_at, withdrawals)
+			values ($1, $2, $3, '-infinity'::timestamptz, $4::integer + 1)
+			on conflict (project, issue, pod_uid) do update set withdrawals = excluded.withdrawals
+			where pod_update_room.withdrawals = $4`, project, issue, pod, epoch)
+		return err
 	})
 }
 

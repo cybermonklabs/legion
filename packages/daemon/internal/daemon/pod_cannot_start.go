@@ -27,6 +27,8 @@ import (
 
 const podFreezesCountFor = 24 * time.Hour
 
+const podCapacityToldSource = "pod-capacity-told"
+
 // podFailures hands what the runtime says of failed pods to the workflow, which is built after it.
 type podFailures struct {
 	workflow atomic.Pointer[workflowRuntime]
@@ -41,6 +43,9 @@ func (p *podFailures) failed(ctx context.Context, f runtime.PodFailure) error {
 	w := p.workflow.Load()
 	if w == nil {
 		return errors.New("the daemon has not read its issues yet")
+	}
+	if f.WaitingForCapacity {
+		return w.recordPodCapacityWait(pg.Worker(ctx, pg.ClassSupervise), f)
 	}
 	if round, begun := w.podRounds.Load(f.Claim); begun {
 		f.Round = round.(int64)
@@ -61,6 +66,40 @@ func (p *podFailures) failed(ctx context.Context, f runtime.PodFailure) error {
 	}
 	go retryUntilApplied(pg.Worker(w.lifetime(), pg.ClassSupervise), w.log, alertRetryFirst, alertRetryMost, "record the failed start of an issue's pod", recorded)
 	return nil
+}
+
+func (w *workflowRuntime) recordPodCapacityWait(ctx context.Context, f runtime.PodFailure) error {
+	if f.Issue == "" || f.PodUID == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, readyReleaseTimeout)
+	defer cancel()
+	var queued bool
+	err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `insert into processed_events (source, event_id, processed_at) values ($1, $2, $3)
+			on conflict (source, event_id) do nothing`, podCapacityToldSource, f.Issue+"/"+f.PodUID, f.At)
+		if err != nil {
+			return fmt.Errorf("record the capacity notice for the pod of %s: %w", f.Issue, err)
+		}
+		queued = tag.RowsAffected() != 0
+		if !queued {
+			return nil
+		}
+		slot, _ := f.Claim.Slot()
+		reason := fmt.Sprintf("The pod of %s is still waiting for room in the cluster. Pod: %s, UID %s. The scheduler reported: %s\n\n"+
+			"The daemon keeps this pod and will keep trying. If it needs to be replaced, check the UID first, then run "+
+			"`legion controller delete-pod --issue %s --reason <why>`.",
+			f.Issue, f.Pod, f.PodUID, storetext.FarSideError(f.Cause), f.Issue)
+		row, err := record.NewOutboxRow(f.Issue, record.ControllerNotice{Kind: "worker-died", Role: claim.Role(slot), Reason: reason}, w.clockNow())
+		if err != nil {
+			return err
+		}
+		return w.records.Enqueue(ctx, tx, row)
+	})
+	if err == nil && queued {
+		w.wakeOutbox(f.Issue, record.OutboxKindControllerNotice)
+	}
+	return err
 }
 
 type podCount struct{ inRow, updates, freezes int }

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -31,14 +32,34 @@ func (s *supervision) clusterRoomWaits() (int, error) {
 	return 0, nil
 }
 
-func (s *supervision) podRoomRequests(ctx context.Context) (map[string]bool, error) {
+func (s *supervision) podRoomRequests(ctx context.Context) (map[string][]string, error) {
 	if _, ok := s.runtime.(clusterRoomReader); !ok {
 		return nil, nil
 	}
 	return s.supervisor.store.PodUpdateRoomRequests(ctx, s.plan.project)
 }
 
-func (s *supervision) podRoom(ctx context.Context, issue, pod string, now time.Time, waits int) (store.PodUpdateRoom, error) {
+func (s *supervision) requestedRoomPod(ctx context.Context, issue string, requests []string) (string, bool) {
+	pods, ok := s.runtime.(runtime.IssuePodReader)
+	if !ok || len(requests) == 0 {
+		return "", false
+	}
+	current, read := pods.IssuePod(issue)
+	if !read {
+		return "", false
+	}
+	var requested string
+	for _, pod := range requests {
+		if pod == current {
+			requested = pod
+		} else {
+			s.forgetPodRoom(ctx, issue, pod)
+		}
+	}
+	return requested, true
+}
+
+func (s *supervision) podRoom(ctx context.Context, issue, pod string, now time.Time, waits int, roomReadErr error) (store.PodUpdateRoom, error) {
 	if _, ok := s.runtime.(clusterRoomReader); !ok {
 		return store.PodUpdateRoom{}, nil
 	}
@@ -47,7 +68,8 @@ func (s *supervision) podRoom(ctx context.Context, issue, pod string, now time.T
 	if err != nil {
 		return store.PodUpdateRoom{}, fmt.Errorf("read the cluster room hold: %w", err)
 	}
-	if waits > 0 && room.Since.IsZero() {
+	held := waits > 0 || roomReadErr != nil
+	if held && room.Since.IsZero() {
 		if err := st.StartPodUpdateRoom(ctx, project, issue, pod, now); err != nil {
 			return store.PodUpdateRoom{}, fmt.Errorf("record the start of the cluster room hold: %w", err)
 		}
@@ -56,55 +78,89 @@ func (s *supervision) podRoom(ctx context.Context, issue, pod string, now time.T
 			return store.PodUpdateRoom{}, fmt.Errorf("read the recorded cluster room hold: %w", err)
 		}
 	}
-	if waits > 0 && room.ActiveFor >= podUpdateRoomBound && !room.ExpirySeen {
+	if held && room.ActiveFor >= podUpdateRoomBound && !room.ExpirySeen {
 		first, err := st.RecordPodUpdateRoomExpiry(ctx, project, issue, pod)
 		if err != nil {
 			return store.PodUpdateRoom{}, fmt.Errorf("record expiry of the cluster room hold: %w", err)
 		}
 		if first {
-			s.log.Info("supervise: the cluster room hold has expired", "issue", issue, "pod", pod, "since", room.Since, "waits", waits)
+			s.log.Info("supervise: the cluster room hold has expired", "issue", issue, "pod", pod, "since", room.Since, "waits", waits, "roomReadError", roomReadErr)
 		}
 	}
 	return room, nil
 }
 
-func (s *supervision) endWithdrawnRoomRound(issue, round string) {
-	s.endPodUpdates(issue, round)
-	s.forgetPodUpdateOpening(issue, round)
+func (s *supervision) endPodUpdateKeepingPod(ctx context.Context, issue, round string, group []supervise.Claim) bool {
+	wire := wireRoundOf(group, round)
+	if _, ok := s.runtime.(clusterRoomReader); ok {
+		unlock := s.supervisor.podUpdateNotices.Lock(issue)
+		defer unlock()
+		pod := supervise.PodOfRound(round)
+		if err := s.supervisor.store.AdvancePodUpdateRoomEpoch(ctx, s.plan.project, issue, pod, roundWithdrawalsOf(group, round)); err != nil {
+			s.log.Warn("supervise: the update round stays open because its packet epoch could not be retired",
+				"issue", issue, "pod", pod, "round", wire, "error", err)
+			return false
+		}
+	}
+	s.endPodUpdates(issue, wire)
+	return true
 }
 
-func (s *supervision) recoverRoomWithdrawal(ctx context.Context, issue, round string) (bool, error) {
+func (s *supervision) recoverRoomWithdrawal(ctx context.Context, issue, round string, group []supervise.Claim) (bool, error) {
 	if _, ok := s.runtime.(clusterRoomReader); !ok {
 		return false, nil
 	}
-	withdrawn, err := s.supervisor.store.PodUpdateWithdrawn(ctx, s.plan.project, issue, round)
-	if withdrawn && err == nil {
-		s.endWithdrawnRoomRound(issue, round)
+	withdrawn := false
+	checked := map[string]bool{}
+	for _, c := range group {
+		wire := c.UpdateWireRound()
+		if !memberOf(c, round) || checked[wire] {
+			continue
+		}
+		checked[wire] = true
+		stale, err := s.supervisor.store.PodUpdateWithdrawn(ctx, s.plan.project, issue, wire)
+		if err != nil {
+			return withdrawn, err
+		}
+		if stale {
+			s.endPodUpdates(issue, wire)
+			withdrawn = true
+		}
 	}
-	return withdrawn, err
+	return withdrawn, nil
 }
 
-func (s *supervision) roundRoomLastWord(ctx context.Context, issue, round string, group []supervise.Claim) error {
-	pod := supervise.PodOfRound(round)
+func (s *supervision) roundRoomLastWord(ctx context.Context, issue, wire string, group []supervise.Claim) error {
+	pod := supervise.PodOfRound(wire)
+	round := supervise.PodRound(pod)
+	if wireRoundOf(group, round) != wire || s.roundOver(issue, group, wire) {
+		return fmt.Errorf("%w: the packet epoch %s ended", errReplacementNotDue, wire)
+	}
 	if _, ok := s.runtime.(clusterRoomReader); !ok {
 		return nil
 	}
 	unlock := s.supervisor.podUpdateNotices.Lock(issue)
 	defer unlock()
-	waits, err := s.clusterRoomWaits()
-	if err != nil {
-		return fmt.Errorf("%w: read cluster room: %w", errReplacementNotDue, err)
-	}
+	waits, roomReadErr := s.clusterRoomWaits()
 	now := s.plan.clock.Now()
-	room, err := s.podRoom(ctx, issue, pod, now, waits)
+	room, err := s.podRoom(ctx, issue, pod, now, waits, roomReadErr)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errReplacementNotDue, err)
 	}
-	if room.Withdrawals > 0 && round != supervise.PodRoundAfter(pod, room.Withdrawals) {
-		s.endWithdrawnRoomRound(issue, round)
+	if wire != supervise.PodRoundAfter(pod, room.Withdrawals) {
+		s.endPodUpdates(issue, wire)
 		return errors.Join(errReplacementNotDue, errPodUpdateWithdrawn)
 	}
-	if waits == 0 || room.ActiveFor >= podUpdateRoomBound {
+	if room.ActiveFor >= podUpdateRoomBound {
+		return nil
+	}
+	if roomReadErr != nil {
+		s.log.Info("supervise: cluster room is unread and the update round keeps its pod",
+			"issue", issue, "pod", pod, "since", room.Since,
+			"limit_at_if_unpaused", now.Add(podUpdateRoomBound-room.ActiveFor).UTC(), "error", roomReadErr)
+		return fmt.Errorf("%w: read cluster room: %w", errReplacementNotDue, roomReadErr)
+	}
+	if waits == 0 {
 		return nil
 	}
 	text := fmt.Sprintf("Update round %s for %s was withdrawn because the cluster has no room. Your pod stays. Continue your work.", round, issue)
@@ -135,7 +191,7 @@ func (s *supervision) roundRoomLastWord(ctx context.Context, issue, round string
 	s.log.Info("supervise: update round withdrawn because "+podUpdateRoomReason,
 		"issue", issue, "pod", pod, "round", round, "since", room.Since,
 		"limit_at_if_unpaused", now.Add(podUpdateRoomBound-room.ActiveFor).UTC(), "waits", waits)
-	s.endWithdrawnRoomRound(issue, round)
+	s.endPodUpdates(issue, wire)
 	return errors.Join(errReplacementNotDue, errPodUpdateWithdrawn)
 }
 
