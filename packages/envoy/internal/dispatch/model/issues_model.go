@@ -237,3 +237,225 @@ func NewIssueEventPayload(issue Issue, changes ReferenceChanges) IssueEventPaylo
 		ReferenceChangesPayload: NewReferenceChangesPayload(changes),
 	}
 }
+
+// StatusChangeAnswer is an issue after a change of its status, and each issue that the change moved.
+type StatusChangeAnswer struct {
+	Issue   Issue               `json:"issue"`
+	Changed []StatusChangeEntry `json:"changed" nullable:"false"`
+}
+
+// AnswersIssue has the repeat of each answer that holds this one cut to the issues that its caller sees.
+func (StatusChangeAnswer) AnswersIssue() bool { return true }
+
+// StatusChangeEntry is one issue that a change of a status moved.
+type StatusChangeEntry struct {
+	Key             string  `json:"key"`
+	Status          string  `json:"status" closedset:"issue_status"`
+	Parent          *string `json:"parent"`
+	PreviousLastSeq int     `json:"previous_last_seq"`
+	Issue           *Issue  `json:"issue,omitempty"`
+}
+
+// StatusChangeRefusal refuses a change of a status, with the issues that it moved before.
+type StatusChangeRefusal struct {
+	Code    string              `json:"code"`
+	Error   string              `json:"error"`
+	Changed []StatusChangeEntry `json:"changed"`
+}
+
+// StatusChangeConflict is a StatusChangeRefusal that names the issues whose status is in the way.
+type StatusChangeConflict struct {
+	Code    string                      `json:"code"`
+	Error   string                      `json:"error"`
+	Issues  []ParentStatusConflictIssue `json:"issues"`
+	Changed []StatusChangeEntry         `json:"changed"`
+}
+
+// ParentStatusConflictIssue is an issue whose status is in the way of a write, by the rule of a parent's and its children's status.
+type ParentStatusConflictIssue struct {
+	Key      string `json:"key"`
+	Title    string `json:"title"`
+	Status   string `json:"status" closedset:"issue_status"`
+	Relation string `json:"relation"`
+	Of       string `json:"-" dispatch:"private"`
+	Reason   string `json:"-" dispatch:"private"`
+	Project  string `json:"-" dispatch:"private"`
+	Private  bool   `json:"-" dispatch:"private"`
+}
+
+// ParentStatusConflictBody refuses a write whose status is out of line with those issues.
+type ParentStatusConflictBody struct {
+	Code   string                      `json:"code"`
+	Error  string                      `json:"error"`
+	Issues []ParentStatusConflictIssue `json:"issues"`
+}
+
+// ForeignChildOpen is an open child of another project.
+type ForeignChildOpen struct {
+	Key     string `json:"key"`
+	Project string `json:"project"`
+	Status  string `json:"status" closedset:"issue_status"`
+	Private bool   `json:"-" dispatch:"private"`
+}
+
+// ForeignChildOpenError refuses to accept an issue while children of other projects are open.
+type ForeignChildOpenError struct {
+	Code   string             `json:"code"`
+	Error  string             `json:"error"`
+	Issues []ForeignChildOpen `json:"issues"`
+}
+
+// IssueNeedsChange names the keys that a write added to what an issue waits for, and those that it removed.
+type IssueNeedsChange struct {
+	Added   []string `json:"added"`
+	Removed []string `json:"removed"`
+}
+
+// Moved reports whether the write changed a link.
+func (change IssueNeedsChange) Moved() bool {
+	return len(change.Added) > 0 || len(change.Removed) > 0
+}
+
+// IssuePatchAnswer is an issue after a write of its fields.
+type IssuePatchAnswer struct {
+	Issue
+	NeedsChange      *IssueNeedsChange `json:"needs_change,omitempty"`
+	AdmissionChecked bool              `json:"admission_checked,omitempty"`
+}
+
+// AnswersIssue has the repeat of each answer that holds this one cut to the issues that its caller sees.
+func (IssuePatchAnswer) AnswersIssue() bool { return true }
+
+// IssueChange is the issue after a write of it, and the other issues that a change of its status moved.
+type IssueChange struct {
+	IssuePatchAnswer `dispatch:"private"`
+	Changed          *[]StatusChangeEntry `json:"changed,omitempty"`
+}
+
+// IssueCloseActor is who sent a close request.
+type IssueCloseActor struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+}
+
+// IssueCloseRecord is the record of a close request, and how it ended.
+type IssueCloseRecord struct {
+	Issue            string              `json:"issue"`
+	RequestID        string              `json:"request_id" format:"uuid"`
+	ExpectedRevision int64               `json:"expected_revision" minimum:"0"`
+	Actor            IssueCloseActor     `json:"actor"`
+	Outcome          string              `json:"outcome" enum:"closed,already_closed,refused"`
+	Code             *string             `json:"code" enum:"CLOSE_REVISION_STALE,CLOSE_CHILD_OPEN,CLOSE_PULL_REQUEST_OPEN,CLOSE_DELIVERY_MISSING,CLOSE_CHECK_FAILED,CLOSE_CHECK_PENDING,CLOSE_DEFECT_OPEN,CLOSE_ASK_OPEN"`
+	Reason           string              `json:"reason"`
+	Revision         int64               `json:"revision" minimum:"0"`
+	AnsweredAt       time.Time           `json:"answered_at"`
+	ReasonDetails    []CloseReasonDetail `json:"-" dispatch:"private"`
+	RequestReason    string              `json:"-" dispatch:"private"`
+}
+
+// CloseReasonDetail is one thing that a refused close names, for a reader who may not see it.
+type CloseReasonDetail struct {
+	Key      string               `json:"key,omitempty"`
+	Project  string               `json:"project,omitempty"`
+	Delivery *CloseDeliveryReason `json:"delivery,omitempty"`
+}
+
+// CloseDeliveryReason says which delivery a refused close waits for.
+type CloseDeliveryReason struct {
+	Base                   string              `json:"base"`
+	Joins                  []CloseDeliveryJoin `json:"joins"`
+	UnknownDefaultBranches []string            `json:"unknown_default_branches,omitempty"`
+}
+
+// CloseDeliveryJoin is a pull request that joins the protected merge of another.
+type CloseDeliveryJoin struct {
+	Input   string  `json:"input"`
+	Pull    string  `json:"pull"`
+	Project *string `json:"project"`
+}
+
+// IssueCloseBlocker is one rule that keeps an issue's verified close back, and what breaks it.
+type IssueCloseBlocker struct {
+	Rule   string                    `json:"rule" enum:"CLOSE_CHILD_OPEN,CLOSE_PULL_REQUEST_OPEN,CLOSE_DELIVERY_MISSING,CLOSE_CHECK_FAILED,CLOSE_CHECK_PENDING,CLOSE_DEFECT_OPEN,CLOSE_ASK_OPEN"`
+	Keys   []string                  `json:"keys" nullable:"false"`
+	Count  int                       `json:"count" minimum:"0"`
+	Checks []IssueCloseCheckDelivery `json:"checks,omitempty" description:"The check and delivery for each outstanding result at a delivered merge."`
+}
+
+// IssueCloseCheckDelivery is a check at one delivered merge.
+type IssueCloseCheckDelivery struct {
+	Check       string `json:"check"`
+	Repository  string `json:"repository"`
+	PullRequest int    `json:"pull_request,omitempty" minimum:"1"`
+	MergeCommit string `json:"merge_commit"`
+	ResultID    string `json:"result_id,omitempty"`
+}
+
+// IssueCloseVerification lists the delivered merges of an issue and the checks that each still owes.
+type IssueCloseVerification struct {
+	Selection  string                           `json:"-" dispatch:"private"`
+	Deliveries []IssueCloseVerificationDelivery `json:"deliveries" nullable:"false"`
+}
+
+// IssueCloseVerificationDelivery is one delivered merge, and the checks that it still owes.
+type IssueCloseVerificationDelivery struct {
+	Repository  string                  `json:"repository"`
+	PullRequest int                     `json:"pull_request,omitempty" minimum:"1"`
+	MergeCommit string                  `json:"merge_commit"`
+	HasResult   bool                    `json:"has_result" description:"A current recorded result of an applicable check tested a build containing this merge."`
+	Checks      []IssueOutstandingCheck `json:"checks" nullable:"false"`
+}
+
+// IssueOutstandingCheck is a check that a delivered merge still owes.
+type IssueOutstandingCheck struct {
+	Check    string `json:"check"`
+	ResultID string `json:"result_id,omitempty"`
+}
+
+// Milestone holds the plan work grouped under a single outcome of an issue.
+type Milestone struct {
+	ID              string         `json:"id"`
+	Name            string         `json:"name"`
+	Order           int            `json:"order"`
+	Tasks           []string       `json:"tasks" nullable:"false"`
+	DoneAt          *time.Time     `json:"done_at"`
+	DueDate         *string        `json:"due_date"`
+	DueDateBy       *Actor         `json:"due_date_by"`
+	DueDateSetAt    *time.Time     `json:"due_date_set_at"`
+	UpdatedAt       time.Time      `json:"updated_at"`
+	UpdatedBy       Actor          `json:"updated_by"`
+	Issues          []string       `json:"issues" nullable:"false"`
+	WaitsFor        MilestoneWaits `json:"-"`
+	ExpectedAt      *time.Time     `json:"expected_at" required:"true"`
+	ExpectedFirstAt *time.Time     `json:"expected_first_at" required:"true"`
+	ExpectedSetAt   *time.Time     `json:"expected_set_at" required:"true"`
+	ExpectedSetBy   *Actor         `json:"expected_set_by" required:"true"`
+	Status          *string        `json:"status" required:"true" enum:"not_started,under_way,blocked"`
+	StatusNote      *string        `json:"status_note" required:"true" maxLength:"200"`
+	StatusSetAt     *time.Time     `json:"status_set_at" required:"true"`
+	StatusSetBy     *Actor         `json:"status_set_by" required:"true"`
+}
+
+// MilestoneWaits holds the milestones, issues and asks that one milestone waits for.
+type MilestoneWaits struct {
+	Milestones []string `json:"milestones" nullable:"false"`
+	Issues     []string `json:"issues" nullable:"false"`
+	Asks       []string `json:"asks" nullable:"false"`
+}
+
+// StatusChangeFrom compares the explicit status and its reason.
+func (milestone Milestone) StatusChangeFrom(before *Milestone) *MilestoneStatusChange {
+	var previousStatus, previousNote *string
+	if before != nil {
+		previousStatus, previousNote = before.Status, before.StatusNote
+	}
+	noteChanged := milestoneTextChanged(previousNote, milestone.StatusNote)
+	if !noteChanged && !milestoneTextChanged(previousStatus, milestone.Status) {
+		return nil
+	}
+	return &MilestoneStatusChange{Before: previousStatus, After: milestone.Status, NoteChanged: noteChanged}
+}
+
+func milestoneTextChanged(before, after *string) bool {
+	return before != after && (before == nil || after == nil || *before != *after)
+}

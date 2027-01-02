@@ -2,55 +2,17 @@ package core
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/dispatchwire/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type UpdateIssueInput struct {
-	issues.Patch
-	Title         *string               `json:"title,omitempty" nullable:"true"`
-	FoldedInto    *string               `json:"folded_into,omitempty"`
-	FoldReason    *string               `json:"fold_reason,omitempty"`
-	Rank          *RankInput            `json:"rank,omitempty" ornull:"true"`
-	Labels        *[]string             `json:"labels,omitempty" nullable:"true"`
-	Priority      json.RawMessage       `json:"priority,omitempty"`
-	Route         *string               `json:"route,omitempty" nullable:"true"`
-	ExternalLinks *[]model.ExternalLink `json:"external_links,omitempty" nullable:"true"`
-	Assignee      json.RawMessage       `json:"assignee,omitempty"`
-	Parent        json.RawMessage       `json:"parent,omitempty"`
-	Needs         json.RawMessage       `json:"needs,omitempty" nullable:"true"`
-	BlockedBy     json.RawMessage       `json:"blocked_by,omitempty" nullable:"true"`
-	Waits         IssueWaitsInput       `json:"-" dispatch:"private"`
-	NeedsAdd      *[]string             `json:"needs_add,omitempty" nullable:"true"`
-	NeedsRemove   *[]string             `json:"needs_remove,omitempty" nullable:"true"`
-	// may change at most one relation (RefuseAdvancesRevision).
-	Advances         *[]string       `json:"advances,omitempty" nullable:"true"`
-	AdvancesRevision *int64          `json:"advances_revision,omitempty" nullable:"true"`
-	Components       json.RawMessage `json:"components,omitempty"`
-	Repo             json.RawMessage `json:"repo,omitempty"`
-	DueDate          json.RawMessage `json:"due_date,omitempty"`
-	Actor            *model.Actor    `json:"actor,omitempty" ornull:"true"`
-	// while a child of another project is open (RefuseOpenForeignChildren). The Legion daemon's
-	RefuseOpenForeignChildren bool `json:"refuse_open_foreign_children,omitempty"`
-}
-
-type IssuePatchAnswer struct {
-	model.Issue
-	NeedsChange      *IssueNeedsChange `json:"needs_change,omitempty"`
-	AdmissionChecked bool              `json:"admission_checked,omitempty"`
-}
-
-// AnswersIssue has the repeat of each answer that holds this one cut to the issues that its caller sees.
-func (IssuePatchAnswer) AnswersIssue() bool { return true }
+type IssuePatchAnswer = model.IssuePatchAnswer
 
 type IssueWriteCall struct {
 	Writer         IssueWriter                            `json:"-" dispatch:"private"`

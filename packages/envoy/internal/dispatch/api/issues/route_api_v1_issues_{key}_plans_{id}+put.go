@@ -1,9 +1,9 @@
 package issues
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"net/http"
 
+	ops "github.com/sjawhar/envoy/dispatchops/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -46,7 +46,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"its task graph changed while the write was being selected: read the plan again. A write of a task-form plan can also be 409 " +
 		"STATE_STALE when evidence that it checks again changed while the write was being selected: the issue repository that a task's " +
 		"pull request inherits, the head or branch of a task's pull request, or the issue that gets a removed task's notice. " +
-		issuekit.DependencyConflictText +
+		ops.DependencyConflictText +
 		"For a plan that lists steps, the actor must be session legion-daemon:<PROJECT> of the issue's project, or a broker-proven session legion-daemon:<P> " +
 		"of another project with legion-status. A credential with no proven session and no person may name the issue project's daemon. " +
 		"A person or a broker session without legion-status cannot write: 403 ACTOR_SESSION_MISMATCH where a broker session without the scope person names a writer other than itself, " +

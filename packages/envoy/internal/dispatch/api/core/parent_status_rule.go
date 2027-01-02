@@ -155,22 +155,10 @@ type ParentStatusConflict struct {
 	Issues []ParentStatusConflictIssue `json:"-" dispatch:"private"`
 }
 
-type ParentStatusConflictIssue struct {
-	Key      string `json:"key"`
-	Title    string `json:"title"`
-	Status   string `json:"status" closedset:"issue_status"`
-	Relation string `json:"relation"`
-	Of       string `json:"-" dispatch:"private"`
-	Reason   string `json:"-" dispatch:"private"`
-	Project  string `json:"-" dispatch:"private"`
-	Private  bool   `json:"-" dispatch:"private"`
-}
-
-type ParentStatusConflictBody struct {
-	Code   string                      `json:"code"`
-	Error  string                      `json:"error"`
-	Issues []ParentStatusConflictIssue `json:"issues"`
-}
+type (
+	ParentStatusConflictBody  = model.ParentStatusConflictBody
+	ParentStatusConflictIssue = model.ParentStatusConflictIssue
+)
 
 func (conflict *ParentStatusConflict) Error() string {
 	var text, waysOn strings.Builder

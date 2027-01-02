@@ -12,36 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Milestone holds the plan work grouped under a single outcome of an issue.
-type Milestone struct {
-	ID              string         `json:"id"`
-	Name            string         `json:"name"`
-	Order           int            `json:"order"`
-	Tasks           []string       `json:"tasks" nullable:"false"`
-	DoneAt          *time.Time     `json:"done_at"`
-	DueDate         *string        `json:"due_date"`
-	DueDateBy       *model.Actor   `json:"due_date_by"`
-	DueDateSetAt    *time.Time     `json:"due_date_set_at"`
-	UpdatedAt       time.Time      `json:"updated_at"`
-	UpdatedBy       model.Actor    `json:"updated_by"`
-	Issues          []string       `json:"issues" nullable:"false"`
-	WaitsFor        MilestoneWaits `json:"-"`
-	ExpectedAt      *time.Time     `json:"expected_at" required:"true"`
-	ExpectedFirstAt *time.Time     `json:"expected_first_at" required:"true"`
-	ExpectedSetAt   *time.Time     `json:"expected_set_at" required:"true"`
-	ExpectedSetBy   *model.Actor   `json:"expected_set_by" required:"true"`
-	Status          *string        `json:"status" required:"true" enum:"not_started,under_way,blocked"`
-	StatusNote      *string        `json:"status_note" required:"true" maxLength:"200"`
-	StatusSetAt     *time.Time     `json:"status_set_at" required:"true"`
-	StatusSetBy     *model.Actor   `json:"status_set_by" required:"true"`
-}
-
-// MilestoneWaits holds the milestones, issues and asks that one milestone waits for.
-type MilestoneWaits struct {
-	Milestones []string `json:"milestones" nullable:"false"`
-	Issues     []string `json:"issues" nullable:"false"`
-	Asks       []string `json:"asks" nullable:"false"`
-}
+type (
+	Milestone      = model.Milestone
+	MilestoneWaits = model.MilestoneWaits
+)
 
 // IssueMilestones reads the issue's milestones now or at the given time.
 // Each read takes the newest value of each field since the milestone was made.
@@ -192,19 +166,3 @@ func milestoneTimeChanged(before, after *time.Time) bool {
 	return before != after && (before == nil || after == nil || !before.Equal(*after))
 }
 
-// StatusChangeFrom compares the explicit status and its reason.
-func (milestone Milestone) StatusChangeFrom(before *Milestone) *model.MilestoneStatusChange {
-	var previousStatus, previousNote *string
-	if before != nil {
-		previousStatus, previousNote = before.Status, before.StatusNote
-	}
-	noteChanged := milestoneTextChanged(previousNote, milestone.StatusNote)
-	if !noteChanged && !milestoneTextChanged(previousStatus, milestone.Status) {
-		return nil
-	}
-	return &model.MilestoneStatusChange{Before: previousStatus, After: milestone.Status, NoteChanged: noteChanged}
-}
-
-func milestoneTextChanged(before, after *string) bool {
-	return before != after && (before == nil || after == nil || *before != *after)
-}

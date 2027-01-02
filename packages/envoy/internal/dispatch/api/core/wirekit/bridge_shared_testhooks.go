@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
@@ -59,7 +60,7 @@ type LoneCRWarnerForTest = LoneCRWarner
 
 const MaxJSONRequestBytesForTest = MaxJSONRequestBytes
 
-var MembersDeclaredByForTest = MembersDeclaredBy
+var MembersDeclaredByForTest = routing.MembersDeclaredBy
 
 type MessageRecoveryForTest = MessageRecovery
 

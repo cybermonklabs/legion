@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -29,48 +28,19 @@ type IssueCloseInput struct {
 	ReasonMember     string  `json:"-" dispatch:"private"`
 }
 
-type issueCloseActor struct {
-	Kind string `json:"kind"`
-	ID   string `json:"id"`
-}
+type (
+	CloseDeliveryJoin   = model.CloseDeliveryJoin
+	CloseDeliveryReason = model.CloseDeliveryReason
+	CloseReasonDetail   = model.CloseReasonDetail
+	IssueCloseRecord    = model.IssueCloseRecord
+	issueCloseActor     = model.IssueCloseActor
+)
 
 const (
 	closeOutcomeClosed = "closed"
 
 	closeOutcomeRefused = "refused"
 )
-
-type IssueCloseRecord struct {
-	Issue            string              `json:"issue"`
-	RequestID        string              `json:"request_id" format:"uuid"`
-	ExpectedRevision int64               `json:"expected_revision" minimum:"0"`
-	Actor            issueCloseActor     `json:"actor"`
-	Outcome          string              `json:"outcome" enum:"closed,already_closed,refused"`
-	Code             *string             `json:"code" enum:"CLOSE_REVISION_STALE,CLOSE_CHILD_OPEN,CLOSE_PULL_REQUEST_OPEN,CLOSE_DELIVERY_MISSING,CLOSE_CHECK_FAILED,CLOSE_CHECK_PENDING,CLOSE_DEFECT_OPEN,CLOSE_ASK_OPEN"`
-	Reason           string              `json:"reason"`
-	Revision         int64               `json:"revision" minimum:"0"`
-	AnsweredAt       time.Time           `json:"answered_at"`
-	ReasonDetails    []CloseReasonDetail `json:"-" dispatch:"private"`
-	RequestReason    string              `json:"-" dispatch:"private"`
-}
-
-type CloseReasonDetail struct {
-	Key      string               `json:"key,omitempty"`
-	Project  string               `json:"project,omitempty"`
-	Delivery *CloseDeliveryReason `json:"delivery,omitempty"`
-}
-
-type CloseDeliveryReason struct {
-	Base                   string              `json:"base"`
-	Joins                  []CloseDeliveryJoin `json:"joins"`
-	UnknownDefaultBranches []string            `json:"unknown_default_branches,omitempty"`
-}
-
-type CloseDeliveryJoin struct {
-	Input   string  `json:"input"`
-	Pull    string  `json:"pull"`
-	Project *string `json:"project"`
-}
 
 func closeActorOf(actor model.Actor) issueCloseActor {
 	return issueCloseActor{Kind: actor.Kind, ID: actor.ID}
@@ -116,7 +86,7 @@ func ReaderCloseRecord(ctx context.Context, q Queryer, record IssueCloseRecord) 
 		}
 	case apicode.CloseDeliveryMissing.Name():
 		if len(record.ReasonDetails) > 0 && record.ReasonDetails[0].Delivery != nil {
-			record.Reason = record.ReasonDetails[0].Delivery.Render(sees)
+			record.Reason = RenderCloseDelivery(*record.ReasonDetails[0].Delivery, sees)
 		} else {
 			record.Reason = legacyCloseDeliveryReason(record.Reason)
 		}
@@ -250,14 +220,15 @@ func (c *IssueCloseRequest) Mark(actor model.Actor) *model.IssueCloseMark {
 	return &model.IssueCloseMark{Disposition: model.IssueCloseVerified, RequestID: &c.RequestID, Actor: actor}
 }
 
-// RecheckableRefusal reports whether Dispatch rechecks this refusal on a repeat at the same revision.
-func (record *IssueCloseRecord) RecheckableRefusal() bool {
+// RecheckableRefusal reports whether Dispatch rechecks the refusal of record on a repeat at the same revision.
+func RecheckableRefusal(record IssueCloseRecord) bool {
 	return record.Outcome == closeOutcomeRefused && record.Code != nil &&
 		(*record.Code == apicode.CloseCheckPending.Name() || *record.Code == apicode.CloseCheckFailed.Name() ||
 			*record.Code == apicode.CloseDeliveryMissing.Name())
 }
 
-func (record *IssueCloseRecord) Refuse(code apicode.Code, reason string) {
+// RefuseClose makes record the refusal of its request with code.
+func RefuseClose(record *IssueCloseRecord, code apicode.Code, reason string) {
 	name := code.Name()
 	record.Outcome, record.Code, record.Reason = closeOutcomeRefused, &name, reason
 }
@@ -300,7 +271,8 @@ func namedAndHidden(keys []string, hidden bool) string {
 
 const CloseProtectedMergeWait = " Dispatch is waiting for the protected merge."
 
-func (delivery CloseDeliveryReason) Render(sees func(string) bool) string {
+// RenderCloseDelivery words delivery for a reader who sees the projects that sees names.
+func RenderCloseDelivery(delivery CloseDeliveryReason, sees func(string) bool) string {
 	reason := delivery.Base
 	if len(delivery.Joins) > 0 {
 		var named []string

@@ -4,12 +4,14 @@ package wirekit
 
 import (
 	"crypto/cipher"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-var DeclaresMemberForTest = DeclaresMember
+var DeclaresMemberForTest = routing.DeclaresMember
 
 var IfNoneMatchMatchesForTest = IfNoneMatchMatches
 

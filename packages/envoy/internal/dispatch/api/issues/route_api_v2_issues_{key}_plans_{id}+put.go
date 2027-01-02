@@ -1,9 +1,9 @@
 package issues
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"net/http"
 
+	ops "github.com/sjawhar/envoy/dispatchops/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -68,7 +68,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"while the cancellation was being written. " +
 			"A positional plan cannot replace the selected task workflow (400 PLAN_INPUT). " +
 			"If dependencies changed during selection, read them again (409 RUN_REPORT_CONFLICT). " +
-			issuekit.DependencyConflictText +
+			ops.DependencyConflictText +
 			"For a positional record, the actor " +
 			"must be session legion-daemon:<PROJECT> of the issue's project, or session legion-daemon:<P> of another " +
 			"project's daemon whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER otherwise, or " +

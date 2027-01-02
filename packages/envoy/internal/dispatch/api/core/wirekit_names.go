@@ -299,7 +299,7 @@ func DeclareReadBoundAtCut(w http.ResponseWriter, r *http.Request, bound time.Du
 }
 
 func DeclaresMember(declared map[string]struct{}, member string) bool {
-	return wirekit.DeclaresMember(declared, member)
+	return routing.DeclaresMember(declared, member)
 }
 
 func DecodedV2(r *http.Request) (*wirekit.V2Request, bool) {
@@ -335,7 +335,7 @@ func DropKeyedAnswer(ctx context.Context) {
 }
 
 func EachDeclaredMember(t reflect.Type, visit func(string, reflect.Type)) {
-	wirekit.EachDeclaredMember(t, visit)
+	routing.EachDeclaredMember(t, visit)
 }
 
 func EditPreconditionBody(failed *docs.ErrPreconditionFailed) wirekit.EditPreconditionError {
@@ -419,7 +419,7 @@ func MemberValue(raw json.RawMessage) string {
 }
 
 func MembersDeclaredBy(t reflect.Type) map[string]struct{} {
-	return wirekit.MembersDeclaredBy(t)
+	return routing.MembersDeclaredBy(t)
 }
 
 func MissingRowV1(arg0 string) error {
@@ -551,7 +551,7 @@ func ThreadPageDescription(entries string, filters string) string {
 }
 
 func UndeclaredMembers(value any, body []byte) []string {
-	return wirekit.UndeclaredMembers(value, body)
+	return routing.UndeclaredMembers(value, body)
 }
 
 func UnreadableDocumentWords(err error) string {

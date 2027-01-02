@@ -14,7 +14,7 @@ var (
 	EnvoyUnreachableRefusal     = apicode.Refusal{Condition: apicode.EnvoyUnreachable, Code: apicode.EnvoyUnavailable}
 	envoyRefillingRefusal       = apicode.Refusal{Condition: apicode.EnvoyListRefilling, Code: apicode.EnvoyRefilling}
 	BearerNamesNoSessionRefusal = apicode.Refusal{Condition: apicode.BearerNamesNoSession, Code: apicode.ActorKind}
-	AssigneeNotSignedInRefusal  = apicode.Refusal{Condition: apicode.AssigneeNotSignedIn, Code: apicode.AssigneeNotAllowed}
+	AssigneeNotSignedInRefusal  = apicode.AssigneeNotSignedInRefusal
 	GitHubReadFailedRefusal     = apicode.Refusal{Condition: apicode.GitHubReadFailed, Code: apicode.GitHubUnreadable}
 	RefPrefixAmbiguousRefusal   = apicode.Refusal{Condition: apicode.RefPrefixAmbiguous, Code: apicode.IDAmbiguous}
 

@@ -30,38 +30,13 @@ const (
 	closeOutcomeAlreadyClosed = "already_closed"
 )
 
-type IssueCloseBlocker struct {
-	Rule   string                    `json:"rule" enum:"CLOSE_CHILD_OPEN,CLOSE_PULL_REQUEST_OPEN,CLOSE_DELIVERY_MISSING,CLOSE_CHECK_FAILED,CLOSE_CHECK_PENDING,CLOSE_DEFECT_OPEN,CLOSE_ASK_OPEN"`
-	Keys   []string                  `json:"keys" nullable:"false"`
-	Count  int                       `json:"count" minimum:"0"`
-	Checks []IssueCloseCheckDelivery `json:"checks,omitempty" description:"The check and delivery for each outstanding result at a delivered merge."`
-}
-
-type IssueCloseCheckDelivery struct {
-	Check       string `json:"check"`
-	Repository  string `json:"repository"`
-	PullRequest int    `json:"pull_request,omitempty" minimum:"1"`
-	MergeCommit string `json:"merge_commit"`
-	ResultID    string `json:"result_id,omitempty"`
-}
-
-type IssueCloseVerification struct {
-	Selection  string                           `json:"-" dispatch:"private"`
-	Deliveries []IssueCloseVerificationDelivery `json:"deliveries" nullable:"false"`
-}
-
-type IssueCloseVerificationDelivery struct {
-	Repository  string                  `json:"repository"`
-	PullRequest int                     `json:"pull_request,omitempty" minimum:"1"`
-	MergeCommit string                  `json:"merge_commit"`
-	HasResult   bool                    `json:"has_result" description:"A current recorded result of an applicable check tested a build containing this merge."`
-	Checks      []IssueOutstandingCheck `json:"checks" nullable:"false"`
-}
-
-type IssueOutstandingCheck struct {
-	Check    string `json:"check"`
-	ResultID string `json:"result_id,omitempty"`
-}
+type (
+	IssueCloseBlocker              = model.IssueCloseBlocker
+	IssueCloseCheckDelivery        = model.IssueCloseCheckDelivery
+	IssueCloseVerification         = model.IssueCloseVerification
+	IssueCloseVerificationDelivery = model.IssueCloseVerificationDelivery
+	IssueOutstandingCheck          = model.IssueOutstandingCheck
+)
 
 func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model.Issue, c *core.IssueCloseRequest,
 	read *verifiedCloseCheckRead, writer core.IssueWriter,
@@ -72,7 +47,7 @@ func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model
 		return false, err
 	}
 	if found {
-		if held.RecheckableRefusal() {
+		if core.RecheckableRefusal(held) {
 			return s.judgeRefusalAgain(ctx, tx, before, c, read, held)
 		}
 		c.Record = &held
@@ -84,7 +59,7 @@ func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model
 	case c.AlreadyClosed(before):
 		record.Outcome = closeOutcomeAlreadyClosed
 	case c.Expected != record.Revision:
-		record.Refuse(apicode.CloseRevisionStale, core.CloseRevisionStaleReason(before, c.Expected))
+		core.RefuseClose(&record, apicode.CloseRevisionStale, core.CloseRevisionStaleReason(before, c.Expected))
 	default:
 		blockers, err := s.VerifiedCloseBlockers(ctx, tx, before, read, c.Sees, c.Inclusions, nil)
 		if err != nil {
@@ -94,7 +69,7 @@ func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model
 		if c.Cancelled || len(blockers) == 0 {
 			return false, nil
 		}
-		record.Refuse(blockers[0].code, blockers[0].reason)
+		core.RefuseClose(&record, blockers[0].code, blockers[0].reason)
 		record.ReasonDetails = blockers[0].reasonDetails
 	}
 	details := record.ReasonDetails
@@ -231,7 +206,7 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
 			}
 			delivery.UnknownDefaultBranches = unknown
 		}
-		deliveryBlock.reason = delivery.Render(sees)
+		deliveryBlock.reason = core.RenderCloseDelivery(delivery, sees)
 		blocks = append(blocks, *deliveryBlock)
 	}
 	merges := selectedCloseCheckMerges(workflow, workflow.TaskCloseMerge)

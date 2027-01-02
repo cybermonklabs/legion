@@ -7,11 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// IssueChange is the issue after a write of it, and the other issues that a change of its status moved.
-type IssueChange struct {
-	core.IssuePatchAnswer `dispatch:"private"`
-	Changed               *[]core.StatusChangeEntry `json:"changed,omitempty"`
-}
+type IssueChange = model.IssueChange
 
 // Change is what the write of call answers: Changed stands where call writes a status, and leaves out each
 // issue that its caller does not see.

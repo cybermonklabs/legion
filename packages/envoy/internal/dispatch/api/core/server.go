@@ -1643,7 +1643,7 @@ func ReadPastForm(body io.Reader) error {
 }
 
 func InvalidJSONBody(err error) error {
-	return Errorf(apicode.InvalidJSON, "invalid JSON body: %s", JSONFaultText(err))
+	return apicode.InvalidJSONBody(err)
 }
 
 // WriteTreesJSON answers r with body, a list whose texts carry display trees where r asked for them.

@@ -12,17 +12,14 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issueinput"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-type IssueComponentsInput struct {
-	Mode   *string   `json:"mode" required:"true"`
-	IDs    *[]string `json:"ids"`
-	Reason *string   `json:"reason"`
-}
+type IssueComponentsInput = issueinput.IssueComponentsInput
 
 func parseIssueComponents(raw json.RawMessage) (*core.ComponentsInput, bool, error) {
 	return apiform.TriState(raw, func() *core.ComponentsInput {

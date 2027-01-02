@@ -10,15 +10,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Operations is the module's set.
@@ -62,10 +57,10 @@ var Change = routing.Declare(Operations, routing.Generated(routing.Operation[Cha
 			"or an empty artifact_id, design_gates_open without design_gates or of another type, and "+
 			"refuse_open_foreign_children beside any other status, are "+
 			"400 INVALID_ISSUE. "+
-			issuekit.LimitedAssigneeDescription+
-			issuekit.LimitedPrioritiesDescription+
-			issuekit.LimitedRouteDescription+
-			issuekit.IssueFoldText+
+			LimitedAssigneeDescription+
+			LimitedPrioritiesDescription+
+			LimitedRouteDescription+
+			IssueFoldText+
 			"needs_add and needs_remove are each a list of issue keys (at most %d) whose blocked-by links "+
 			"the write adds or removes when it commits, keeping every other link the issue holds. Neither goes with a "+
 			"non-null needs or blocked_by, and a key in both, or an added key that would leave the issue more than %d links "+
@@ -84,9 +79,9 @@ var Change = routing.Declare(Operations, routing.Generated(routing.Operation[Cha
 			"a close while an issue below is open, and a move of an open issue under a closed issue "+
 			"that is, or has above it, a closed issue of such a project, are 409 PARENT_STATUS_CONFLICT; a reopen "+
 			"moves each closed issue above it of such a project to in_progress in the same write. "+
-			issuekit.DependencyConflictText+
-			issuekit.ChildReopenRuleText+
-			issuekit.AcceptanceUndoRuleText+issuekit.ChildStatusRightsText+issuekit.LegionLabelRightsText+
+			DependencyConflictText+
+			ChildReopenRuleText+
+			AcceptanceUndoRuleText+ChildStatusRightsText+LegionLabelRightsText+
 			"Without status-change options, answers the issue with advice; a patch that "+
 			"changes nothing appends no event. needs or blocked_by replaces the dependencies that its writer may see, and [] "+
 			"clears them; a dependency on an issue that its writer may not see stays. "+
@@ -99,7 +94,7 @@ var Change = routing.Declare(Operations, routing.Generated(routing.Operation[Cha
 			"false asks for nothing and is taken as absent. Legacy include_parent true keeps the "+
 			"resuming status-change form across server builds but does not add an ancestor move. The server checks "+
 			"the plan, then changes each affected issue in a separate transaction, keeping the sequence fence and "+
-			"the progress of a keyed attempt. A dry run returns the plan without writing."+issuekit.CloseBasisPreviewText+" "+
+			"the progress of a keyed attempt. A dry run returns the plan without writing."+CloseBasisPreviewText+" "+
 			"A refusal of the status change carries the changes that committed before it, but one "+
 			"answered before the options are read carries no changed. Dispatch checks permission for each "+
 			"planned status change before writing anything and checks again under each step's locks. "+
@@ -132,21 +127,21 @@ var Change = routing.Declare(Operations, routing.Generated(routing.Operation[Cha
 			"settles the issue's documents. If the priority or controller changes after that read, a close can settle "+
 			"the documents and then be refused. A write that keeps "+
 			"priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue "+
-			"above the issue has is none of its own. "+issuekit.IssueRankText+" "+
-			"404 ISSUE_NOT_FOUND."+issuekit.IssueCloseChecksText+checkInPatchText+milestonePatchText+stateText+rightsText, contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers),
+			"above the issue has is none of its own. "+IssueRankText+" "+
+			"404 ISSUE_NOT_FOUND."+IssueCloseChecksText+checkInPatchText+milestonePatchText+stateText+rightsText, contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers),
 	},
 	Policy: routing.Policy{
 		Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2, Sight: routing.SightPath,
-		OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks},
+		OwnerRules: []ownerrule.Rule{ownerrule.JudgesChecks},
 		Resource:   "issues", Kind: routing.KindItem, Key: "{key}",
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
-		Refusals: core.DocumentRefusals(append(core.SelectedPlanRefusals(issuekit.FieldRefusals(
-			documentkit.IssueMissingRefusal,
+		Refusals: apicode.DocumentRefusals(append(apicode.SelectedPlanRefusals(FieldRefusals(
+			apicode.IssueMissingRefusal,
 			apicode.Refusal{Condition: apicode.ParentLoop, Code: apicode.ParentCycle},
 			apicode.Refusal{Condition: apicode.DependencyLoop, Code: apicode.DependencyCycle},
 			apicode.Refusal{Condition: apicode.DependencyTreesPastBound, Code: apicode.DependencyCycle},
 			apicode.Refusal{Condition: apicode.DependencyGraphMoved, Code: apicode.WriteConflict},
-			core.IssueClosedRefusal,
+			apicode.IssueClosedRefusal,
 			apicode.Refusal{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},
 			apicode.Refusal{Condition: apicode.IssueChecksUnread, Code: apicode.IssueChecksUnreadable},
 			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged},
@@ -154,7 +149,7 @@ var Change = routing.Declare(Operations, routing.Generated(routing.Operation[Cha
 			apicode.Refusal{Condition: apicode.OpenForeignChild, Code: apicode.ForeignChildOpen},
 			apicode.Refusal{Condition: apicode.AdvancesRevisionMoved, Code: apicode.AdvancesRevision},
 			apicode.Refusal{Condition: apicode.ExternalLinkHeld, Code: apicode.ExternalLinkTaken},
-			core.IssueStatusInvalidRefusal,
+			apicode.IssueStatusInvalidRefusal,
 			apicode.Refusal{Condition: apicode.ParentStatusRuleBroken, Code: apicode.ParentStatusConflict},
 			apicode.Refusal{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
 			apicode.Refusal{Condition: apicode.DesignGateWriterNotTheDaemon, Code: apicode.StepWriter},
@@ -162,7 +157,7 @@ var Change = routing.Declare(Operations, routing.Generated(routing.Operation[Cha
 			apicode.Refusal{Condition: apicode.StatusChangeOptionsInvalid, Code: apicode.StatusChangeInput},
 			apicode.Refusal{Condition: apicode.ExternalURLInvalid, Code: apicode.InvalidURL},
 			apicode.Refusal{Condition: apicode.IssueSequenceMoved, Code: apicode.IssueChanged},
-			core.ProjectNotCoveredRefusal,
+			apicode.ProjectNotCoveredRefusal,
 			apicode.Refusal{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
 			apicode.Refusal{Condition: apicode.RankInvalid, Code: apicode.RankInput},
 			apicode.Refusal{Condition: apicode.RankPlacementContended, Code: apicode.RankContended},
@@ -179,19 +174,19 @@ var Change = routing.Declare(Operations, routing.Generated(routing.Operation[Cha
 		},
 		Refusals: []routing.StatusBody{
 			{Status: http.StatusConflict, Body: IssueCloseRefusalBody{}},
-			{Status: http.StatusConflict, Body: core.ForeignChildOpenError{}},
-			{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
-			{Status: http.StatusConflict, Body: core.StatusChangeConflict{}},
-			{Status: http.StatusConflict, Body: core.StatusChangeRefusal{}},
-			{Status: http.StatusOK, Body: core.StatusChangeRefusal{}},
-			{Status: http.StatusBadRequest, Body: core.StatusChangeRefusal{}},
-			{Status: http.StatusUnauthorized, Body: core.StatusChangeRefusal{}},
-			{Status: http.StatusForbidden, Body: core.StatusChangeRefusal{}},
-			{Status: http.StatusNotFound, Body: core.StatusChangeRefusal{}},
-			{Status: http.StatusUnprocessableEntity, Body: core.StatusChangeRefusal{}},
-			{Status: http.StatusTooManyRequests, Body: core.StatusChangeRefusal{}},
-			{Status: http.StatusInternalServerError, Body: core.StatusChangeRefusal{}},
-			{Status: http.StatusServiceUnavailable, Body: core.StatusChangeRefusal{}},
+			{Status: http.StatusConflict, Body: model.ForeignChildOpenError{}},
+			{Status: http.StatusConflict, Body: model.ParentStatusConflictBody{}},
+			{Status: http.StatusConflict, Body: model.StatusChangeConflict{}},
+			{Status: http.StatusConflict, Body: model.StatusChangeRefusal{}},
+			{Status: http.StatusOK, Body: model.StatusChangeRefusal{}},
+			{Status: http.StatusBadRequest, Body: model.StatusChangeRefusal{}},
+			{Status: http.StatusUnauthorized, Body: model.StatusChangeRefusal{}},
+			{Status: http.StatusForbidden, Body: model.StatusChangeRefusal{}},
+			{Status: http.StatusNotFound, Body: model.StatusChangeRefusal{}},
+			{Status: http.StatusUnprocessableEntity, Body: model.StatusChangeRefusal{}},
+			{Status: http.StatusTooManyRequests, Body: model.StatusChangeRefusal{}},
+			{Status: http.StatusInternalServerError, Body: model.StatusChangeRefusal{}},
+			{Status: http.StatusServiceUnavailable, Body: model.StatusChangeRefusal{}},
 		},
 	},
 }))
@@ -199,26 +194,28 @@ var Change = routing.Declare(Operations, routing.Generated(routing.Operation[Cha
 func partRefusals() []apicode.Refusal {
 	return []apicode.Refusal{
 		{Condition: apicode.IssuePartNotAlone, Code: apicode.InvalidBody},
-		core.ValueInvalidRefusal, core.ValuePastBoundRefusal, core.JSONBodyInvalidRefusal,
+		apicode.ValueInvalidRefusal, apicode.ValuePastBoundRefusal, apicode.JSONBodyInvalidRefusal,
 		{Condition: apicode.CheckInOfAnotherPerson, Code: apicode.CheckInNotOwner},
 		{Condition: apicode.MilestoneMissing, Code: apicode.MilestoneNotFound},
 		{Condition: apicode.MilestoneInputInvalid, Code: apicode.MilestoneInput},
 		{Condition: apicode.MilestoneTaskAlreadyHeld, Code: apicode.MilestoneTaskConflict},
 		{Condition: apicode.MilestoneIssueAlreadyHeld, Code: apicode.MilestoneIssueConflict},
-		core.AskMissingRefusal,
-		legionkit.RunReportForbiddenRefusal,
-		legionkit.RunReportConflictRefusal,
+		apicode.AskMissingRefusal,
+		{Condition: apicode.RunReportCallerWrong, Code: apicode.RunReportForbidden},
+		{Condition: apicode.RunReportDoesNotStand, Code: apicode.RunReportConflict},
 	}
 }
 
 func stateRefusals() []apicode.Refusal {
 	return []apicode.Refusal{
 		{Condition: apicode.IssueStateUnknown, Code: apicode.StateInvalid},
-		conversationkit.MessageInvalidRefusal, conversationkit.MessageInputRefusal, conversationkit.BodyDecisionBlockRefusal,
+		{Condition: apicode.MessageInvalid, Code: apicode.InvalidMessage},
+		{Condition: apicode.MessageInputRefused, Code: apicode.MessageInput},
+		{Condition: apicode.BodyHoldsDecisionBlock, Code: apicode.DecisionBlockInBody},
 		{Condition: apicode.StatusWriteInputInvalid, Code: apicode.StatusWriteInput},
 		{Condition: apicode.WriteIDCarried, Code: apicode.WriteIDTaken},
 		{Condition: apicode.WriteIDNotTaken, Code: apicode.RestrictedMember},
-		core.ActingSessionMismatchRefusal,
+		apicode.ActingSessionMismatchRefusal,
 		{Condition: apicode.CloseInputInvalid, Code: apicode.CloseInput},
 		{Condition: apicode.CloseCallerNotPermitted, Code: apicode.CloseCallerForbidden},
 		{Condition: apicode.CloseRequestChanged, Code: apicode.CloseRequestReused},
@@ -233,7 +230,7 @@ func stateRefusals() []apicode.Refusal {
 	}
 }
 
-const stateText = " state sets the state, with reason (posted as a message of the issue in the same write), " +
+const stateText = " state sets the state, with reason (stored as a comment of the issue in the same write), " +
 	"expected_sequence, actor and include_children, unlink_children, include_parent or dry_run at most. state done with " +
 	"request_id (a UUID) and expected_revision (the last_seq that the close was decided at) closes the issue once for " +
 	"that request_id: Dispatch verifies the close as POST /api/v2/issues/{key}/close does, or cancels the unfinished " +

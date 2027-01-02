@@ -33,8 +33,5 @@ const OwnerMaintainsDocumentWork ownerrule.Rule = "maintain an authorized docume
 // for a results token. Its raw viewer may not read that project's metadata.
 const OwnerChecksResultsRepository ownerrule.Rule = "check an admitted results token's default repository"
 
-// OwnerJudgesChecks reads every result of a visible issue's checks, those that hidden issues recorded included, so
-// that the state of a check is one for all. Whether a result recorded without a CI run counts depends on the step that
-// recorded it, so the rule also reads the plan, the steps and the role holders of the issue that holds the result. No
-// result, issue, writer or role that the caller may not see is returned.
-const OwnerJudgesChecks ownerrule.Rule = "judge a check by every result recorded for it"
+// OwnerJudgesChecks is ownerrule.JudgesChecks.
+const OwnerJudgesChecks = ownerrule.JudgesChecks

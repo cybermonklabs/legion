@@ -2769,8 +2769,10 @@ linters:
           list-mode: lax
           files:
             - "**/dispatchops/**"
+            - "**/internal/dispatch/api/issueinput/**"
           allow:
             - "github.com/sjawhar/envoy/internal/dispatch/api/apicode$"
+            - "github.com/sjawhar/envoy/internal/dispatch/api/issueinput$"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "an operation package declares operations, and imports no handler"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/", desc: "an operation package declares operations, and imports no handler"}

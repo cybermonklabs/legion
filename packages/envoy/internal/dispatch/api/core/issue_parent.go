@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -139,19 +140,11 @@ func IssuesVisibleTo(ctx context.Context, q Queryer, caller ProjectTie, keys []s
 
 const ParentNotFoundText = "parent issue %s not found"
 
-type ForeignChildOpen struct {
-	Key     string `json:"key"`
-	Project string `json:"project"`
-	Status  string `json:"status" closedset:"issue_status"`
-	Private bool   `json:"-" dispatch:"private"`
-}
-
-// /api/v2/issues/{key} answer an acceptance write that RefuseOpenForeignChildren refuses, naming
-type ForeignChildOpenError struct {
-	Code   string             `json:"code"`
-	Error  string             `json:"error"`
-	Issues []ForeignChildOpen `json:"issues"`
-}
+type (
+	ForeignChildOpen      = model.ForeignChildOpen
+	ForeignChildOpenError = model.ForeignChildOpenError
+	IssueNeedsChange      = model.IssueNeedsChange
+)
 
 // OpenForeignChildrenError is RefuseOpenForeignChildren's refusal, which the route answers with
 type OpenForeignChildrenError struct {
@@ -174,15 +167,6 @@ func (e OpenForeignChildrenError) Error() string {
 
 func (e OpenForeignChildrenError) body(name string) ForeignChildOpenError {
 	return ForeignChildOpenError{Code: name, Error: e.Error(), Issues: e.Children}
-}
-
-type IssueNeedsChange struct {
-	Added   []string `json:"added"`
-	Removed []string `json:"removed"`
-}
-
-func (change IssueNeedsChange) Moved() bool {
-	return len(change.Added) > 0 || len(change.Removed) > 0
 }
 
 func StringPointersEqual(left, right *string) bool {

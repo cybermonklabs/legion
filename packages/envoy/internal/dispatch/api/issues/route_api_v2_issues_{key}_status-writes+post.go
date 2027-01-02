@@ -3,10 +3,10 @@ package issues
 import (
 	"net/http"
 
+	ops "github.com/sjawhar/envoy/dispatchops/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
@@ -42,11 +42,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"409 ISSUE_CLOSED; a done of an issue of a project DISPATCH_PARENT_STATUS_RULE_PROJECTS lists while an issue " +
 			"below it is open is 409 PARENT_STATUS_CONFLICT, and a reopen moves each closed issue of such a project above " +
 			"it to in_progress in the same write; a parent that moved at every lock attempt is 409 PARENT_CONTENDED. " +
-			issuekit.ChildReopenRuleText +
-			issuekit.ChildStatusRightsText +
+			ops.ChildReopenRuleText +
+			ops.ChildStatusRightsText +
 			"Closing the issue (status done) withdraws its open asks and " +
 			"releases its claim; reopening it opens those asks again. 404 ISSUE_NOT_FOUND. The Legion " +
-			"daemon calls this route, and a build without it answers its router's 404 NO_ROUTE." + issuekit.IssueCloseChecksText,
+			"daemon calls this route, and a build without it answers its router's 404 NO_ROUTE." + ops.IssueCloseChecksText,
 		Handler:     (&Server{Server: s}).createIssueStatusWrite,
 		GoingExempt: "the Legion daemon's marked status write, which no agent's command makes",
 		Resource:    "status-writes", Kind: routing.KindCollection,

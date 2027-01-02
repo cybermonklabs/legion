@@ -5,6 +5,7 @@ import (
 
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -12,19 +13,10 @@ const (
 	OptionIncludeChildren = "include_children"
 )
 
-// and its request key's (refuseStatusChangeKey): its code and its message, and the entries of the
-type StatusChangeRefusal struct {
-	Code    string              `json:"code"`
-	Error   string              `json:"error"`
-	Changed []StatusChangeEntry `json:"changed"`
-}
-
-type StatusChangeConflict struct {
-	Code    string                      `json:"code"`
-	Error   string                      `json:"error"`
-	Issues  []ParentStatusConflictIssue `json:"issues"`
-	Changed []StatusChangeEntry         `json:"changed"`
-}
+type (
+	StatusChangeConflict = model.StatusChangeConflict
+	StatusChangeRefusal  = model.StatusChangeRefusal
+)
 
 type StatusChange struct {
 	Status              string `json:"-" dispatch:"private"`

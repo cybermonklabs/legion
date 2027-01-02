@@ -12,6 +12,7 @@ go_library(
         "cli.go",
         "client_shape.go",
         "compare.go",
+        "declared_members.go",
         "doc.go",
         "events.go",
         "input.go",

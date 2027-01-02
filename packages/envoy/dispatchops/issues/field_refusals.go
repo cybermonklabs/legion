@@ -1,14 +1,11 @@
-package issuekit
+package issues
 
-import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-)
+import "github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
 // FieldRefusals are the refusals of a write that sets an issue's fields, with more.
 func FieldRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{
-		core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ValuePastBoundRefusal, core.AssigneeNotSignedInRefusal,
+		apicode.UndeclaredKeyRefusal, apicode.OwnerBusyRefusal, apicode.ValuePastBoundRefusal, apicode.AssigneeNotSignedInRefusal,
 		{Condition: apicode.PriorityInvalid, Code: apicode.InvalidPriority},
 		{Condition: apicode.LabelsInvalid, Code: apicode.LabelsInput},
 		{Condition: apicode.PriorityZeroWithoutP0Scope, Code: apicode.OAuthScopeRequired},

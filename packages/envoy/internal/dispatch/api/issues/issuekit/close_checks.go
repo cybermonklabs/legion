@@ -22,19 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-const IssueCloseChecksText = " A close of an issue with a merged pull request is refused with " +
-	"409 ISSUE_CHECKS_NOT_PASSING while any check of its Verification document, including after_merge checks, " +
-	"does not pass at the head where dispatch results --issue <KEY> compares it. If every check that does not pass " +
-	"could not be read (read_failed), Dispatch returns 503 ISSUE_CHECKS_UNREADABLE and asks the caller to retry. " +
-	"Both refusals leave the issue open, name the first ten checks that do not pass and the number of any more, " +
-	"and give the command that shows them all. Close the issue once every check passes, or remove checks that no " +
-	"longer apply from its Verification document. An issue with no merged pull request or no Verification document " +
-	"closes as before. A status change's dry run answers the same check refusal. A real status change checks all " +
-	"issues it would close before changing any status. Document versions settled before a recheck are saved even " +
-	"if the recheck refuses. Retry 503 ISSUE_CHECKS_CHANGED if the stored inputs keep changing. " +
-	"409 ISSUE_CLOSE_BASIS_CHANGED means the close also changes the pull requests that decide its checks; " +
-	"save the links, repository, or parent first, then retry."
-
 func CloseCheckInputsChanged(key string) error {
 	return core.Errorf(apicode.IssueChecksChanged, "%s cannot be done yet: the inputs to its Verification checks changed while Dispatch read them. Retry the close.", key)
 }

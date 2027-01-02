@@ -11,12 +11,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
-	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issueinput"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 var (
@@ -33,35 +30,21 @@ type ChangeInput struct {
 type ChangeAnswer struct{ Body IssuePatchAnswer }
 
 type PatchIssueV2Input struct {
-	core.UpdateIssueInput `dispatch:"private"`
-	DesignGates           *[]IssueDesignGateInput `json:"design_gates,omitempty" nullable:"true"`
-	DesignGatesOpen       json.RawMessage         `json:"design_gates_open,omitempty"`
-	IncludeChildren       *bool                   `json:"include_children,omitempty"`
-	UnlinkChildren        *bool                   `json:"unlink_children,omitempty"`
-	DryRun                *bool                   `json:"dry_run,omitempty"`
-	IncludeParent         *bool                   `json:"include_parent,omitempty"`
-	State                 *string                 `json:"state,omitempty" closedset:"issue_status" doc:"The state to set. done with request_id and expected_revision asks for a close that Dispatch verifies, or for a cancellation."`
-	Reason                *string                 `json:"reason,omitempty" doc:"Why the state changes, posted as a message of the issue with the change."`
-	CancelReason          *string                 `json:"cancel_reason,omitempty" doc:"Asks a close to cancel the unfinished work, and says why."`
-	RequestID             *string                 `json:"request_id,omitempty" doc:"The UUID of a close. A repeat of it is the same close."`
-	ExpectedRevision      *int64                  `json:"expected_revision,omitempty" doc:"The issue's last_seq that a close was decided at."`
-	WriteID               *string                 `json:"write_id,omitempty" doc:"A UUID that the event of this status write carries."`
-	CheckIn               json.RawMessage         `json:"check_in,omitempty"`
-	Milestones            json.RawMessage         `json:"milestones,omitempty"`
-}
-
-func (input *PatchIssueV2Input) dependencyMembers() core.IssueDependencyMembers {
-	return core.IssueDependencyMembers{Needs: input.Needs, BlockedBy: input.BlockedBy}
-}
-
-func (input *PatchIssueV2Input) ValidateJSONBody(body []byte) error {
-	var err error
-	input.Waits, err = core.DecodeIssueWaits(input.dependencyMembers(), body)
-	return err
-}
-
-func (input *PatchIssueV2Input) FirstJSONFault(body []byte, decodeErr error) error {
-	return core.FirstDependencyFault(input.dependencyMembers(), body, decodeErr)
+	issueinput.UpdateIssueInput `dispatch:"private"`
+	DesignGates                 *[]IssueDesignGateInput `json:"design_gates,omitempty" nullable:"true"`
+	DesignGatesOpen             json.RawMessage         `json:"design_gates_open,omitempty"`
+	IncludeChildren             *bool                   `json:"include_children,omitempty"`
+	UnlinkChildren              *bool                   `json:"unlink_children,omitempty"`
+	DryRun                      *bool                   `json:"dry_run,omitempty"`
+	IncludeParent               *bool                   `json:"include_parent,omitempty"`
+	State                       *string                 `json:"state,omitempty" closedset:"issue_status" doc:"The state to set. done with request_id and expected_revision asks for a close that Dispatch verifies, or for a cancellation."`
+	Reason                      *string                 `json:"reason,omitempty" doc:"Why the state changes, stored as a comment of the issue with the change."`
+	CancelReason                *string                 `json:"cancel_reason,omitempty" doc:"Asks a close to cancel the unfinished work, and says why."`
+	RequestID                   *string                 `json:"request_id,omitempty" doc:"The UUID of a close. A repeat of it is the same close."`
+	ExpectedRevision            *int64                  `json:"expected_revision,omitempty" doc:"The issue's last_seq that a close was decided at."`
+	WriteID                     *string                 `json:"write_id,omitempty" doc:"A UUID that the event of this status write carries."`
+	CheckIn                     json.RawMessage         `json:"check_in,omitempty"`
+	Milestones                  json.RawMessage         `json:"milestones,omitempty"`
 }
 
 // UndecodedMembers are the objects that the members hold which the body keeps undecoded.
@@ -74,13 +57,13 @@ func (PatchIssueV2Input) TransformSchema(r huma.Registry, schema *huma.Schema) *
 		"assignee":          {Type: huma.TypeString, Nullable: true, Format: "email", Description: "the lowercase email of a person who has signed in to Dispatch"},
 		"blocked_by":        keys(),
 		"check_in":          orNull[CheckInInput](r),
-		"components":        orNull[issuekit.IssueComponentsInput](r),
+		"components":        orNull[issueinput.IssueComponentsInput](r),
 		"design_gates_open": {Type: huma.TypeBoolean, Nullable: true},
 		"due_date":          day(),
 		"milestones":        {Type: huma.TypeObject, AdditionalProperties: orNull[MilestoneInput](r)},
 		"needs":             keys(),
 		"parent":            {Type: huma.TypeString, Nullable: true, Description: "an issue key, such as CORE-123"},
-		"priority":          {Type: huma.TypeInteger, Nullable: true, Minimum: &least, Maximum: &most, Description: issuekit.PriorityText},
+		"priority":          {Type: huma.TypeInteger, Nullable: true, Minimum: &least, Maximum: &most, Description: PriorityText},
 		"repo":              {Type: huma.TypeString, Nullable: true, Description: `a GitHub repository as "owner/name"`},
 	})
 	return schema
@@ -134,8 +117,8 @@ type MilestoneInput struct {
 
 // ValidateJSONBody refuses fields a milestone write does not take.
 func (input *MilestoneInput) ValidateJSONBody(body []byte) error {
-	if unknown := core.UndeclaredMembers(input, body); len(unknown) > 0 {
-		return core.Errorf(apicode.MilestoneInput, "unknown milestone fields: %s", strings.Join(unknown, ", "))
+	if unknown := routing.UndeclaredMembers(input, body); len(unknown) > 0 {
+		return apicode.Refuse(apicode.MilestoneInput, "unknown milestone fields: %s", strings.Join(unknown, ", "))
 	}
 	var sent struct {
 		Tasks    json.RawMessage `json:"tasks"`
@@ -143,13 +126,13 @@ func (input *MilestoneInput) ValidateJSONBody(body []byte) error {
 		WaitsFor json.RawMessage `json:"waits_for"`
 	}
 	if err := json.Unmarshal(body, &sent); err != nil {
-		return core.Errorf(apicode.MilestoneInput, "give a JSON object with fields to change")
+		return apicode.Refuse(apicode.MilestoneInput, "give a JSON object with fields to change")
 	}
 	if string(sent.Tasks) == "null" {
-		return core.Errorf(apicode.MilestoneInput, "tasks must be an array of task keys. Give [] to clear the tasks")
+		return apicode.Refuse(apicode.MilestoneInput, "tasks must be an array of task keys. Give [] to clear the tasks")
 	}
 	if string(sent.Issues) == "null" {
-		return core.Errorf(apicode.MilestoneInput, "issues must be an array of issue keys. Give [] to clear the issues")
+		return apicode.Refuse(apicode.MilestoneInput, "issues must be an array of issue keys. Give [] to clear the issues")
 	}
 	if input.Issues != nil {
 		if err := checkMilestoneIssueNames(*input.Issues); err != nil {
@@ -163,7 +146,7 @@ func checkMilestoneIssueNames(keys []string) error {
 	for i, key := range keys {
 		key = strings.ToUpper(strings.TrimSpace(key))
 		if key == "" || strings.ContainsRune(key, 0) {
-			return core.Errorf(apicode.MilestoneInput, "give issue keys such as OPS-4")
+			return apicode.Refuse(apicode.MilestoneInput, "give issue keys such as OPS-4")
 		}
 		keys[i] = key
 	}
@@ -175,10 +158,10 @@ func (input *MilestoneInput) checkWaitInput(raw json.RawMessage) error {
 		return nil
 	}
 	if input.WaitsFor == nil || input.WaitsFor.Milestones == nil || input.WaitsFor.Issues == nil {
-		return core.Errorf(apicode.MilestoneInput, "waits_for must give both arrays, milestones and issues")
+		return apicode.Refuse(apicode.MilestoneInput, "waits_for must give both arrays, milestones and issues")
 	}
-	if unknown := core.UndeclaredMembers(input.WaitsFor, raw); len(unknown) > 0 {
-		return core.Errorf(apicode.MilestoneInput, "unknown waits_for fields: %s", strings.Join(unknown, ", "))
+	if unknown := routing.UndeclaredMembers(input.WaitsFor, raw); len(unknown) > 0 {
+		return apicode.Refuse(apicode.MilestoneInput, "unknown waits_for fields: %s", strings.Join(unknown, ", "))
 	}
 	if err := checkMilestoneIssueNames(input.WaitsFor.Issues); err != nil {
 		return err
@@ -187,15 +170,15 @@ func (input *MilestoneInput) checkWaitInput(raw json.RawMessage) error {
 		Asks json.RawMessage `json:"asks"`
 	}
 	if err := json.Unmarshal(raw, &sent); err != nil {
-		return core.Errorf(apicode.MilestoneInput, "waits_for must be an object")
+		return apicode.Refuse(apicode.MilestoneInput, "waits_for must be an object")
 	}
 	if string(sent.Asks) == "null" {
-		return core.Errorf(apicode.MilestoneInput, "waits_for asks must be an array of ask IDs. Give [] to clear it")
+		return apicode.Refuse(apicode.MilestoneInput, "waits_for asks must be an array of ask IDs. Give [] to clear it")
 	}
 	for i, id := range input.WaitsFor.Asks {
 		canonical, valid := access.CanonicalID(id)
 		if !valid {
-			return askroutes.NoAsk(id)
+			return apicode.Refuse(apicode.AskNotFound, "no ask has the id %s", id)
 		}
 		input.WaitsFor.Asks[i] = canonical
 	}
@@ -210,10 +193,10 @@ func (input *MilestoneInput) checkWaitInput(raw json.RawMessage) error {
 		seen := make(map[string]bool, len(wait.ids))
 		for _, id := range wait.ids {
 			if id == "" {
-				return core.Errorf(apicode.MilestoneInput, "waits_for must give a %s ID", wait.kind)
+				return apicode.Refuse(apicode.MilestoneInput, "waits_for must give a %s ID", wait.kind)
 			}
 			if seen[id] {
-				return core.Errorf(apicode.MilestoneInput, "waits_for %s %q occurs more than once", wait.kind, id)
+				return apicode.Refuse(apicode.MilestoneInput, "waits_for %s %q occurs more than once", wait.kind, id)
 			}
 			seen[id] = true
 		}
@@ -239,38 +222,38 @@ func (MilestoneInput) TransformSchema(_ huma.Registry, schema *huma.Schema) *hum
 
 // IssuePatchAnswer is the issue after a change of it, and how it closed where the change asked for that.
 type IssuePatchAnswer struct {
-	issuekit.IssueChange `dispatch:"private"`
-	Close                *IssueCloseState `json:"close,omitempty"`
+	model.IssueChange `dispatch:"private"`
+	Close             *IssueCloseState `json:"close,omitempty"`
 }
 
 // StatusChangeAnswer is the issue and every issue that a change of its state moved, and how it closed where the
 // change asked for that.
 type StatusChangeAnswer struct {
-	core.StatusChangeAnswer `dispatch:"private"`
-	Close                   *IssueCloseState `json:"close,omitempty"`
+	model.StatusChangeAnswer `dispatch:"private"`
+	Close                    *IssueCloseState `json:"close,omitempty"`
 }
 
 type IssueCloseState struct {
-	Issue          string                       `json:"issue"`
-	Revision       int64                        `json:"revision" minimum:"0"`
-	State          string                       `json:"state" enum:"open,closed"`
-	Blockers       []issuekit.IssueCloseBlocker `json:"blockers" nullable:"false"`
-	Disposition    *string                      `json:"disposition" enum:"verified,ordinary,cancelled"`
-	CloseRequestID *string                      `json:"close_request_id" format:"uuid"`
-	CloseSequence  int64                        `json:"close_sequence,omitempty" minimum:"1"`
-	FoldedInto     string                       `json:"folded_into,omitempty"`
-	Reason         string                       `json:"reason,omitempty"`
-	ReasonComment  *string                      `json:"reason_comment" doc:"The id of the comment that holds the reason given with a change of the state, or null."`
-	Request        *core.IssueCloseRecord       `json:"request"`
+	Issue          string                    `json:"issue"`
+	Revision       int64                     `json:"revision" minimum:"0"`
+	State          string                    `json:"state" enum:"open,closed"`
+	Blockers       []model.IssueCloseBlocker `json:"blockers" nullable:"false"`
+	Disposition    *string                   `json:"disposition" enum:"verified,ordinary,cancelled"`
+	CloseRequestID *string                   `json:"close_request_id" format:"uuid"`
+	CloseSequence  int64                     `json:"close_sequence,omitempty" minimum:"1"`
+	FoldedInto     string                    `json:"folded_into,omitempty"`
+	Reason         string                    `json:"reason,omitempty"`
+	ReasonComment  *string                   `json:"reason_comment" doc:"The id of the comment that holds the reason given with a change of the state, or null."`
+	Request        *model.IssueCloseRecord   `json:"request"`
 
-	Verification *issuekit.IssueCloseVerification `json:"verification,omitempty"`
+	Verification *model.IssueCloseVerification `json:"verification,omitempty"`
 }
 
 type IssueCloseRefusalBody struct {
-	core.IssueCloseRecord `dispatch:"private"`
-	Outcome               string `json:"outcome" enum:"refused"`
-	Code                  string `json:"code" enum:"CLOSE_REVISION_STALE,CLOSE_CHILD_OPEN,CLOSE_PULL_REQUEST_OPEN,CLOSE_DELIVERY_MISSING,CLOSE_CHECK_FAILED,CLOSE_CHECK_PENDING,CLOSE_DEFECT_OPEN,CLOSE_ASK_OPEN"`
-	Error                 string `json:"error"`
+	model.IssueCloseRecord `dispatch:"private"`
+	Outcome                string `json:"outcome" enum:"refused"`
+	Code                   string `json:"code" enum:"CLOSE_REVISION_STALE,CLOSE_CHILD_OPEN,CLOSE_PULL_REQUEST_OPEN,CLOSE_DELIVERY_MISSING,CLOSE_CHECK_FAILED,CLOSE_CHECK_PENDING,CLOSE_DEFECT_OPEN,CLOSE_ASK_OPEN"`
+	Error                  string `json:"error"`
 }
 
 // IssueCheckInAnswer is the answer of a PATCH of an issue whose body holds check_in.
@@ -325,7 +308,7 @@ type MilestoneWaitsInput struct {
 
 // MilestoneWaitsRead names the visible waits and counts the issues and asks left out.
 type MilestoneWaitsRead struct {
-	workflowstore.MilestoneWaits
+	model.MilestoneWaits
 	OmittedIssues int `json:"omitted_issues" required:"true"`
 	OmittedAsks   int `json:"omitted_asks" required:"true"`
 }
@@ -341,7 +324,7 @@ type MilestoneAsk struct {
 
 // MilestoneRead includes visible issue members and the task keys no longer in the plan.
 type MilestoneRead struct {
-	workflowstore.Milestone
+	model.Milestone
 	MissingTasks  []string           `json:"missing_tasks" nullable:"false"`
 	IssueDetails  []MilestoneIssue   `json:"issue_details" nullable:"false"`
 	AskDetails    []MilestoneAsk     `json:"ask_details" nullable:"false"`
