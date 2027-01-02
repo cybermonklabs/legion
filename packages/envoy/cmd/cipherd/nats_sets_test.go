@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"maps"
 	"net/http"
 	"slices"
@@ -234,6 +235,11 @@ func TestWithoutTheSettingTheBrokerHasOneSet(t *testing.T) {
 	if services != 1 {
 		t.Errorf("the broker has %d connections of an auth service, want 1", services)
 	}
+	s.requireNoSeriesOfASecondSet(t)
+}
+
+func (s *setsStand) requireNoSeriesOfASecondSet(t *testing.T) {
+	t.Helper()
 	for _, metric := range []string{"broker_nats_callout_login_level", "broker_nats_callout_login_refused", "broker_nats_callout_hold_unknown",
 		"broker_nats_callout_decisions_total", "broker_nats_callout_dropped_total"} {
 		for labels := range scrapeMetric(t, s.brokers[0].MetricsAddr(t), metric) {
@@ -242,6 +248,84 @@ func TestWithoutTheSettingTheBrokerHasOneSet(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestTheNewServersAloneAnswerUnderTheFirstSetting keeps the setting that reads the writer hold, whose record
+// nobody can read there.
+func TestTheNewServersAloneAnswerUnderTheFirstSetting(t *testing.T) {
+	t.Parallel()
+	for _, fault := range []string{"none", "layout", "letsin", "hold", "streams", "old", "paths", "writes"} {
+		t.Run(fault, func(t *testing.T) { oneSetWithFault(t, fault) })
+	}
+}
+
+func oneSetWithFault(t *testing.T, fault string) {
+	t.Parallel()
+	s := newSetsStand(t)
+	inSession := s.startWithUserIn(t, "SESSION")
+	s.server.Stop(t)
+	_, keys := holdKeyText(t)
+	s.startUntilAnswering(t, s.native.url(), []string{"BROKER_NATS_URLS=" + s.native.url(), offersNative, startsOnNative,
+		"BROKER_NATS_HOLD_READ=true", "BROKER_NATS_HOLD_SIGNING_KEYS=" + keys, "ONESET_FAULT=" + fault})
+
+	for _, p := range programsOnNewServers() {
+		s.requireIn(t, s.native.url(), p)
+		if got := accountOf(t, s.native.connections(t), p); got != p.account {
+			t.Errorf("%s stands in %s, want %s", p, got, p.account)
+		}
+	}
+	const create = "$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS"
+	if err := ask(t, s.requireIn(t, s.native.url(), dispatcher), create, ""); !errors.Is(err, nats.ErrPermissionViolation) {
+		t.Errorf("%s on %s ends with %v, want the server's refusal", dispatcher, create, err)
+	}
+	placed := placedOnNewServers()
+	for _, p := range everyProgramAs() {
+		if !placed[p.String()] {
+			s.requireRefused(t, s.native.url(), "", p, "no_account", "at the only servers")
+		}
+	}
+
+	only := letsIn{"the only servers", s.native.url(), ""}
+	onNative, onLegacy := s.session(t, "ses_native"), s.session(t, "ses:colon")
+	conn := onNative.admittedAt(t, only.url, s.tokenTold(t, onNative, "native"), "native")
+	if account := s.accountAt(t, s.newServers(), conn); account != "SESSION" {
+		t.Errorf("a session stands in %s, want SESSION", account)
+	}
+	s.requireNotHere(t, onLegacy, only, s.tokenTold(t, onLegacy, "legacy"))
+
+	released := onNative.releasedToken(t, s.brokers[0])
+	before := s.rowsOfSession(t, onNative.name)
+	s.requireTwoSubscribesAlone(t, onNative, only.url, released, inSession)
+	s.requireSameRows(t, onNative.name, before, "the sign-in of a program that names no path")
+	if got := s.storedPathOf(t, s.brokers[0], released); got.path != "native" || got.problem != "program_too_old" {
+		t.Errorf("a listener that asks about the token of a program that names no path is answered %+v, want native and program_too_old", got)
+	}
+
+	tooOld := s.tokenOfAProgramTooOld(t, onNative)
+	before = s.rowsOfSession(t, onNative.name)
+	s.requireTwoSubscribesAlone(t, onNative, only.url, tooOld, inSession)
+	s.requireSameRows(t, onNative.name, before, "the sign-in of a program that is too old")
+	if stored := s.stored(t, onNative.name); stored != "native" {
+		t.Errorf("the session of a program that is too old is stored on %s, want native", stored)
+	}
+
+	without, storedLegacy := s.session(t, "ses_without_a_path"), s.session(t, "ses_stored_legacy")
+	s.move(t, storedLegacy.name, pathAsked{From: "none", To: "legacy"})
+	for _, p := range []pathSession{without, storedLegacy} {
+		token := p.releasedToken(t, s.brokers[0])
+		before := s.rowsOfSession(t, p.name)
+		s.requireNotHere(t, p, only, token)
+		s.requireSameRows(t, p.name, before, "the refusal")
+	}
+	s.alter(t, `update session_paths set path = 'example-later' where session = $1`, onNative.name)
+	s.requireOneMoreRefusal(t, only.hub, "session", onNative.name, "path_try_again", "while its stored path cannot be read",
+		func() (*nats.Conn, error) { return onNative.signInAt(only.url, released) })
+
+	if status, answer := healthz(t, s.brokers[0].Addr); status != http.StatusOK {
+		t.Errorf("the broker answers %d %s, want %d", status, answer, http.StatusOK)
+	}
+	s.requireNoSeriesOfASecondSet(t)
+	s.requireOnlyTheAuthServiceInG(t)
 }
 
 // dispatcher signs in on both sets with one user.
@@ -321,6 +405,21 @@ func TestOneSetAwayStopsNothingOnTheOther(t *testing.T) {
 		s.server.Start(t)
 		s.awaitIn(t, s.hub, dispatcher)
 		s.requireIn(t, s.native.url(), dispatcher)
+	})
+	t.Run("todays servers for good", func(t *testing.T) {
+		t.Parallel()
+		s := newSetsStand(t)
+		s.native.start(t)
+		s.server.Stop(t)
+		broker := s.begin(t, s.onBothSets()...)
+		testwait.Until(t, "the broker to be ready", func() (int, bool) {
+			status := health(t, broker)
+			return status, status == http.StatusOK
+		})
+		if waited := testwait.Now().Sub(loginBegan(t, broker)); waited < loginPending-2*time.Second {
+			t.Errorf("the broker was ready %s after its start, and today's servers had not answered", waited)
+		}
+		s.awaitIn(t, s.native.url(), dispatcher)
 	})
 	for _, name := range []string{"the new servers later", "todays servers later"} {
 		t.Run(name, func(t *testing.T) {

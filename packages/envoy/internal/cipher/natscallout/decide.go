@@ -76,7 +76,13 @@ type Deps struct {
 	wakeReaders []string
 	// LetsIn are the paths on which a session gets in at these servers, and nil lets each path in. It is
 	// compared with the path that the session's token was told, and a refused session leaves nothing stored.
+	// A program whose token was told sessionpath.ProgramTooOld gets in whatever they are, with its two
+	// subscribes alone.
 	LetsIn []sessionpath.Path
+	// StoredPath judges a login as Paths does and writes nothing. A program that names no path in its token
+	// request gets a token that is told nothing. Where LetsIn holds no sessionpath.Legacy, such a token gets
+	// in if the path that StoredPath answers is in LetsIn. Without StoredPath it is refused.
+	StoredPath func(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error)
 	// NeedsLayout is set for the new servers, which all name the step native, and refuses each sign-in at a
 	// server that does not. Without it each sign-in at a server that does is refused. An address can lead to a
 	// server of the other set by a second name, and the two sets differ in who gets in and in whose writer

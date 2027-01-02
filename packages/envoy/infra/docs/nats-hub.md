@@ -984,13 +984,15 @@ each, with the same seed files and entries. A request belongs to the set over wh
 
 - **On the new servers** each program gets the account that the layout names for it. One that has no
   account there is refused `no_account`.
-- **Each set answers only servers of its own layout.** A server in `BROKER_NATIVE_NATS_URLS` that does not
-  name the step `native`, and one in `BROKER_NATS_URLS` that does, has each client refused `layout_unknown`.
+- **Each set answers only servers of its own layout.** While both are set, a server in
+  `BROKER_NATIVE_NATS_URLS` that does not name the step `native`, and one in `BROKER_NATS_URLS` that does, has
+  each client refused `layout_unknown`. With `BROKER_NATS_URLS` alone, the broker answers each server by the
+  layout that it names ([When today's servers go](#when-todays-servers-go)).
 - **Each set lets in the sessions of its own paths.** The new servers let in sessions on `native` alone.
   Today's let in both paths until `BROKER_NATS_PATHS_LET_IN` is `legacy`. The path that the session's
-  token was told counts. So a program that is too old for `native`, in a session that is on it, still gets
-  its two subscribes without mail at today's servers, and nothing at the new ones. Every other sign-in at
-  the wrong set is refused `path_not_here`, and the refusal leaves nothing stored.
+  token was told counts, and a token that was told none counts as `legacy`. A sign-in at the wrong set is
+  refused `path_not_here`, and the refusal leaves nothing stored. A program whose token says that it is too old
+  for the session's path gets in at both sets, with two subscribes that bring it no mail and no right to send.
 - **A fault of one set stops no sign-in on the other.** The start, the health of a copy and its rollout
   go by today's servers alone, because the same copy gives out every secret. A new set that is away, or
   refuses the service, is tried again until it answers.
@@ -1067,6 +1069,38 @@ lets it in.
 
 **Memory.** At worst a copy holds 2,048 more waiting requests of 32 KiB each for the second set, so give
 the pod 64 MiB more.
+
+#### When today's servers go
+
+Then `BROKER_NATS_URLS` names the new servers, and there is no second list. The broker answers them as it
+did under `BROKER_NATIVE_NATS_URLS`, since each of them names the step `native`.
+
+1. Every program and every session has left today's servers. Wait 16 minutes more.
+2. In one change, write the address of the new servers into `BROKER_NATS_URLS` and their names into
+   `BROKER_NATS_SERVER_NAMES`, set `BROKER_NATS_STREAMS_OPERATOR_MADE=true`, and take
+   `BROKER_NATIVE_NATS_URLS`, `BROKER_NATIVE_NATS_SERVER_NAMES` and `BROKER_NATS_PATHS_LET_IN` away. The
+   broker does not start while one of these three stands in the way, and its error names the setting.
+3. Restart every copy of the broker with these settings.
+4. Only then switch today's servers off, or let their address lead to the new ones. While a copy still names
+   both lists, such an address gives it two connections to the same servers, and the one for today's list
+   refuses every sign-in that it gets with `layout_unknown`. So about half of the sign-ins would fail.
+
+- **Why the 16 minutes.** A copy with the new names alone finishes an end once the new servers have answered.
+  A connection that still stood at today's servers would stay until its login ends, 15 minutes at most.
+- **If today's servers go before the settings,** connections at the new ones are still cut within 10 seconds.
+  But no end is finished, and each counts in `broker_nats_cut_overdue_total` as `server_silent`, until every
+  copy has the new names. A copy that restarts meanwhile is ready after 10 seconds.
+- **The series of the new servers lose the label `hub="native"`.** An alert that asks for that label sees
+  nothing any more, so change it with the settings.
+- **The writer hold is asked for nowhere then,** also with `BROKER_NATS_HOLD_READ=true`.
+- **A program that is too old for `native`** knows today's address alone, so it cannot leave first. Once that
+  address leads to the new servers, it gets in there if its session is stored on `native`, with the same two
+  subscribes as before. This holds also for a program that names no path when it asks for its token: the
+  broker then reads the stored path and writes nothing. In a session that is stored on `legacy`, or has no
+  stored path, such a program is refused `path_not_here`. While the path cannot be read, it is refused
+  `path_try_again`.
+- **The broker's own wakes** (`broker-wake`) have no account on the new servers. Without
+  `BROKER_ENVOY_WAKE_NATS_URLS` they go to `BROKER_NATS_URLS`, and are refused there `no_account`.
 
 ### A session's mail path
 

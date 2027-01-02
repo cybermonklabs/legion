@@ -154,11 +154,19 @@ func (p sessionPaths) routes(cfg config.Config, tokens natscallout.PlatformToken
 }
 
 func (p sessionPaths) atTheHub(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
+	return p.admission(ctx, login, p.store.Admit)
+}
+
+func (p sessionPaths) storedAtTheHub(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
+	return p.admission(ctx, login, p.store.AdmitStored)
+}
+
+func (p sessionPaths) admission(ctx context.Context, login sessionpath.Login, ask func(context.Context, sessionpath.Rules, sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error)) (sessionpath.Admission, *sessionpath.Refused, error) {
 	if p.rules.Offer == sessionpath.Restoring {
-		return p.store.Admit(ctx, p.rules, login)
+		return ask(ctx, p.rules, login)
 	}
 	reading := p.reading(ctx, natscallout.ReadPath)
-	admission, refused, err := p.store.Admit(ctx, p.rules, login)
+	admission, refused, err := ask(ctx, p.rules, login)
 	return admission, refused, reading(err)
 }
 

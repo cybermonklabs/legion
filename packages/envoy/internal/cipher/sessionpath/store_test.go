@@ -394,6 +394,9 @@ func TestAPathThatCannotBeToldRefusesUntilItCanBeRead(t *testing.T) {
 				if admitted, refused, err := s.Admit(t.Context(), rules, l); err == nil {
 					t.Fatalf("Admit(%+v) = %+v, refused %+v; want an error", l, admitted, refused)
 				}
+				if admitted, refused, err := s.AdmitStored(t.Context(), rules, l); err == nil {
+					t.Fatalf("AdmitStored(%+v) = %+v, refused %+v; want an error", l, admitted, refused)
+				}
 			}
 			if got, err := s.Stored(t.Context(), rules, Login{Session: "example-program"}); err == nil {
 				t.Fatalf("Stored = %+v, want an error", got)
@@ -458,6 +461,35 @@ func TestAProgramThatCannotRunNativeGetsTheTwoSubscribesThere(t *testing.T) {
 	}
 	refuseLogin(t, s, offered, Login{Session: "example-new", Holder: owner, Told: told, Programs: []Path{Legacy}}, RefusedGetNewToken)
 	stored(t, s, "example-new", StoredNone)
+}
+
+func TestALoginThatIsJudgedByTheStoredPathWritesNothing(t *testing.T) {
+	s := fixture(t)
+	native, legacy := connect(t, s, "example-native", Native), connect(t, s, "example-legacy", Legacy)
+	connect(t, s, "example-without-its-row", Legacy)
+	moved := move(t, s, offered, change("example-without-its-row", 1, Legacy, Native))
+	exec(t, s, `delete from session_paths where session = 'example-without-its-row'`)
+	connect(t, s, "example-lapsed", Legacy)
+	away(t, s, "example-lapsed", "800 hours")
+	before := everyRow(t, s)
+	for session, want := range map[string]Admission{
+		"example-native":          {Path: Native, Link: native.Link, TwoSubscribes: true},
+		"example-without-its-row": {Path: Native, Link: moved.Change.Link, TwoSubscribes: true},
+		"example-legacy":          {Path: Legacy, Link: legacy.Link},
+		"example-lapsed":          {},
+		"example-new":             {},
+	} {
+		l := Login{Session: session, Holder: owner}
+		if got, refused, err := s.AdmitStored(t.Context(), offered, l); err != nil || refused != nil || got != want {
+			t.Errorf("AdmitStored(%+v) = %+v, refused %+v, %v; want %+v", l, got, refused, err, want)
+		}
+		if got, refused, err := s.AdmitStored(t.Context(), restoring, l); err != nil || refused == nil || refused.Code != RefusedTryAgain {
+			t.Errorf("during a restore AdmitStored(%+v) = %+v, refused %+v, %v; want it refused with %s", l, got, refused, err, RefusedTryAgain)
+		}
+	}
+	if after := everyRow(t, s); after != before {
+		t.Errorf("the logins changed the store from\n%s\nto\n%s", before, after)
+	}
 }
 
 func TestALoginIsAdmittedOnlyOnThePathThatItWasTold(t *testing.T) {

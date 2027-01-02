@@ -5,21 +5,15 @@
 # must fail: TestARefusalByTheListStoresNothing/a_stored_path_that_is_about_to_count_as_none
 --- a/packages/envoy/internal/cipher/natscallout/stored_path.go
 +++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
-@@ -35,14 +35,14 @@
- }
- 
- func onStoredPath(ctx context.Context, deps Deps, valid answerDeadline, decision Decision) (Decision, error) {
--	if told := pathTold(valid.answer); deps.LetsIn != nil && !slices.Contains(deps.LetsIn, told) {
--		return Decision{}, pathNotHere(valid.answer.Session, told)
--	}
- 	var admission sessionpath.Admission
- 	if deps.Paths != nil {
- 		var err error
- 		if admission, err = admitPath(ctx, deps, valid.answer); err != nil {
- 			return Decision{}, err
-+		}
-+		if told := pathTold(valid.answer); deps.LetsIn != nil && !slices.Contains(deps.LetsIn, told) {
-+			return Decision{}, pathNotHere(valid.answer.Session, told)
+@@ -35,6 +35,11 @@
+ 	keptOut := deps.LetsIn != nil && told.Problem != sessionpath.ProgramTooOld && !slices.Contains(deps.LetsIn, path)
+ 	if keptOut {
+ 		if deps.StoredPath == nil || told != (sessionpath.Told{}) {
++			if deps.Paths != nil {
++				if _, err := admitPath(ctx, deps, valid.answer); err != nil {
++					return Decision{}, err
++				}
++			}
+ 			return Decision{}, pathNotHere(valid.answer.Session, path)
  		}
- 		if decision.Grant, err = pathGrant(deps, valid, admission, decision.Account, decision.Grant); err != nil {
- 			return Decision{}, err
+ 		deps.Paths = deps.StoredPath

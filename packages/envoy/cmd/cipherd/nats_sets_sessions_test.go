@@ -3,6 +3,7 @@
 package main
 
 import (
+	"maps"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -43,6 +44,13 @@ func (s *setsStand) tokenTold(t *testing.T, p pathSession, want string) string {
 		t.Fatalf("the token of %s names the path %q and the problem %q, want %q and none", p.name, told, problem, want)
 	}
 	return token
+}
+
+func (s *setsStand) requireSameRows(t *testing.T, session string, before map[string]string, after string) {
+	t.Helper()
+	if now := s.rowsOfSession(t, session); !maps.Equal(now, before) {
+		t.Errorf("%s changed what is stored of %s from\n%v\nto\n%v", after, session, before, now)
+	}
 }
 
 // requireNotHere has p refused at a set because its servers do not let in the path that token was told.
@@ -207,54 +215,68 @@ func (s *setsStand) alter(t *testing.T, statement, session string) {
 	}
 }
 
+func (s *setsStand) tokenOfAProgramTooOld(t *testing.T, p pathSession) string {
+	t.Helper()
+	form := exchangeForm(p.podToken(t), p.name)
+	form.Set(oauthwire.FormPaths, "legacy")
+	token, told, problem := p.tokenFor(t, s.brokers[0], form)
+	if told != "native" || problem != "program_too_old" {
+		t.Fatalf("the program's token names the path %q and the problem %q, want native and program_too_old", told, problem)
+	}
+	return token
+}
+
+func (s *setsStand) requireTwoSubscribesAlone(t *testing.T, p pathSession, url, token string, service *nats.Conn) {
+	t.Helper()
+	conn := p.letIn(t, func() (*nats.Conn, error) { return p.signInAt(url, token) })
+	contextID, err := p.contextOf(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub, own := hubReach{session: conn, service: service}, ".session."+p.name+"."+contextID
+	for _, subject := range []string{"agentstream." + p.name + ".control", "notifications.envoy.deliver." + p.name} {
+		if !hub.hears(t, subject, "") {
+			t.Errorf("the program does not hear %s", subject)
+		}
+	}
+	for _, subject := range []string{"envoy.live" + own, "notifications.agent." + p.name} {
+		if hub.hears(t, subject, "") {
+			t.Errorf("the program hears %s", subject)
+		}
+	}
+	for _, subject := range []string{"envoy.catchup.v1.heartbeat" + own, "envoy.roles.v1.send" + own, "agentstream." + p.name + ".frames", "notifications.envoy.deliver." + p.name} {
+		if hub.publishes(t, subject) {
+			t.Errorf("the program sends on %s", subject)
+		}
+	}
+}
+
 func TestAProgramTooOldForNativeStillRegisters(t *testing.T) {
 	t.Parallel()
-	for name, paths := range map[string]string{"a request that names no paths": "", "a request that names legacy": "legacy"} {
+	for name, namesPaths := range map[string]bool{"a request that names no paths": false, "a request that names legacy": true} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s := newSetsStand(t)
-			s.native.start(t)
-			s.startForSessions(t, offersNative, startsOnNative, todayLetsInLegacy)
+			inSession := s.startWithUserIn(t, "SESSION")
+			s.startForSessions(t, offersNative, startsOnNative, todayLetsInLegacy, "ONESET_FAULT="+map[bool]string{true: "old", false: "both"}[namesPaths])
 			p := s.session(t, "ses_old_program")
 			p.admittedAt(t, s.native.url(), s.tokenTold(t, p, "native"), "native").Close()
 
-			form, wantTold, wantProblem := exchangeForm(p.podToken(t), p.name), "", ""
-			if paths != "" {
-				form.Set(oauthwire.FormPaths, paths)
-				wantTold, wantProblem = "native", "program_too_old"
+			var token string
+			if namesPaths {
+				token = s.tokenOfAProgramTooOld(t, p)
+				s.requireTwoSubscribesAlone(t, p, s.native.url(), token, inSession)
+			} else {
+				token = p.releasedToken(t, s.brokers[0])
+				s.requireNotHere(t, p, s.newServers(), token)
 			}
-			token, told, problem := p.tokenFor(t, s.brokers[0], form)
-			if told != wantTold || problem != wantProblem {
-				t.Fatalf("the program's token names the path %q and the problem %q, want %q and %q", told, problem, wantTold, wantProblem)
-			}
-			s.requireNotHere(t, p, s.newServers(), token)
 
 			service, err := testnats.ConnectSeed(t, s.hub, s.makerSeed)
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(service.Close)
-			conn := p.letIn(t, func() (*nats.Conn, error) { return p.signInAt(s.hub, token) })
-			contextID, err := p.contextOf(token)
-			if err != nil {
-				t.Fatal(err)
-			}
-			hub, own := hubReach{session: conn, service: service}, ".session."+p.name+"."+contextID
-			for _, subject := range []string{"agentstream." + p.name + ".control", "notifications.envoy.deliver." + p.name} {
-				if !hub.hears(t, subject, "") {
-					t.Errorf("the program does not hear %s", subject)
-				}
-			}
-			for _, subject := range []string{"envoy.live" + own, "notifications.agent." + p.name} {
-				if hub.hears(t, subject, "") {
-					t.Errorf("the program hears %s", subject)
-				}
-			}
-			for _, subject := range []string{"envoy.catchup.v1.heartbeat" + own, "envoy.roles.v1.send" + own, "agentstream." + p.name + ".frames", "notifications.envoy.deliver." + p.name} {
-				if hub.publishes(t, subject) {
-					t.Errorf("the program sends on %s", subject)
-				}
-			}
+			s.requireTwoSubscribesAlone(t, p, s.hub, token, service)
 		})
 	}
 }
@@ -300,18 +322,24 @@ func TestASessionThatMovesSignsInOnTheOtherSet(t *testing.T) {
 // stream repeats each message of a session on its live subject, and connects what sends live mail on each set.
 func (s *setsStand) withSendersOfMail(t *testing.T) map[string]*nats.Conn {
 	t.Helper()
-	seed, key := testnats.User(t)
-	file := replaceOnce(t, s.native.file, "  MAILBOXES {\n", "  MAILBOXES {\n    users: [ { nkey: \""+key+"\" } ]\n")
-	file = replaceOnce(t, file, `auth_users: ["`, `auth_users: ["`+key+`", "`)
-	s.native.startOn(t, file)
-	mail := map[string]*nats.Conn{}
-	for path, at := range map[string]struct{ url, seed string }{"legacy": {s.hub, s.makerSeed}, "native": {s.native.url(), seed}} {
-		conn, err := testnats.ConnectSeed(t, at.url, at.seed)
-		if err != nil {
-			t.Fatalf("connect the sender of mail to sessions on %s: %v", path, err)
-		}
-		t.Cleanup(conn.Close)
-		mail[path] = conn
+	legacy, err := testnats.ConnectSeed(t, s.hub, s.makerSeed)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return mail
+	t.Cleanup(legacy.Close)
+	return map[string]*nats.Conn{"legacy": legacy, "native": s.startWithUserIn(t, "MAILBOXES")}
+}
+
+func (s *setsStand) startWithUserIn(t *testing.T, account string) *nats.Conn {
+	t.Helper()
+	seed, key := testnats.User(t)
+	head := "  " + account + " {\n"
+	file := replaceOnce(t, s.native.file, head, head+"    users: [ { nkey: \""+key+"\" } ]\n")
+	s.native.startOn(t, replaceOnce(t, file, `auth_users: ["`, `auth_users: ["`+key+`", "`))
+	conn, err := testnats.ConnectSeed(t, s.native.url(), seed)
+	if err != nil {
+		t.Fatalf("connect as the user in %s: %v", account, err)
+	}
+	t.Cleanup(conn.Close)
+	return conn
 }
