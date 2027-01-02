@@ -282,9 +282,6 @@ func (r *Runtime) recordAnswer(ctx context.Context, owner Owner, actor substrate
 	if len(answer.Volumes) == 0 {
 		answer.Volumes = owner.Volumes
 	}
-	if answer.WorkerPool == "" {
-		answer.WorkerPool = owner.WorkerPool
-	}
 	if owner.Activation == answer.Activation && slices.Equal(owner.Volumes, answer.Volumes) && owner.WorkerPool == answer.WorkerPool {
 		return owner, nil
 	}

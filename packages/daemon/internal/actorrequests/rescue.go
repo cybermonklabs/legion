@@ -208,7 +208,7 @@ func rescuePod(claim IssuedClaim, name, image string, placement Placement) (*cor
 		Spec: corev1.PodSpec{
 			ServiceAccountName: RescueAccount, AutomountServiceAccountToken: &no, EnableServiceLinks: &no,
 			RestartPolicy: corev1.RestartPolicyNever, ActiveDeadlineSeconds: &deadline,
-			NodeSelector: maps.Clone(placement.NodeSelector),
+			NodeSelector: func() map[string]string { m := maps.Clone(placement.NodeSelector); m["kubernetes.io/os"] = "linux"; return m }(),
 			Tolerations:  slices.Clone(placement.Tolerations),
 			SecurityContext: &corev1.PodSecurityContext{RunAsNonRoot: &yes, RunAsUser: &user, RunAsGroup: &user,
 				SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}},
