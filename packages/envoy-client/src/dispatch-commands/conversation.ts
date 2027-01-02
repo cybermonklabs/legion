@@ -242,7 +242,7 @@ export async function acceptSuggestionCommand(
       ]
         .filter((line) => line !== undefined)
         .join("\n"),
-      closing,
+      ...(closing === undefined ? {} : { closing }),
       details,
     },
     comment

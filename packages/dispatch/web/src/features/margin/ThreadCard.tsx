@@ -176,18 +176,18 @@ function CollapsedRootPreview({
 
 function CommentBody({
   artifactSlug,
+  children,
   comment,
   elementTiming,
   owner,
-  sentence,
   showOrphan,
   showReference,
 }: {
   artifactSlug: string | undefined;
+  children?: ReactNode;
   comment: ThreadComment;
   elementTiming?: string;
   owner: MarginOwner;
-  sentence?: ReactNode;
   showOrphan: boolean;
   showReference: boolean;
 }): ReactNode {
@@ -245,7 +245,7 @@ function CommentBody({
       ) : null}
       {suggestion !== null && anchor !== null ? (
         <div className="space-y-1 font-mono text-xs">
-          {sentence ?? (
+          {children ?? (
             <SuggestionDiff clamp={false} quote={anchor.quote} suggestion={suggestion} />
           )}
           {comment.body === "Suggested replacement." ? null : (
@@ -825,10 +825,11 @@ export function ThreadCard({
                   comment={root}
                   elementTiming={elementtiming}
                   owner={owner}
-                  sentence={sentence}
                   showOrphan
                   showReference={showReference}
-                />
+                >
+                  {sentence}
+                </CommentBody>
                 {rootDeleted === null ? null : <DeletedCommentEdit commentId={root.id} />}
                 <DeliveriesOf comment={root} deliveries={deliveries} />
               </>
