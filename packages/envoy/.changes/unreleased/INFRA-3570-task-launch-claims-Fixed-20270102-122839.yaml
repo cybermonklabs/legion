@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The issue read's `legion.task_launch_claims` passes through the daemon's claims of the issue's
+  native task launches, read in the same call as the retained waits. The key is absent when the
+  daemon names no such list, as an older daemon does not, so an unknown list does not read as empty.
+time: 2027-01-02T12:28:39Z
+custom:
+  Issue: INFRA-3570

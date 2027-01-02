@@ -38,6 +38,12 @@
           "type": "null"
         }
       ]
+    },
+    "task_launch_claims": {
+      "items": {
+        "$ref": "#/components/schemas/TaskLaunchClaim"
+      },
+      "type": "array"
     }
   },
   "required": [

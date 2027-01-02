@@ -55,7 +55,9 @@ func (s *server) recordState(w http.ResponseWriter, r *http.Request, key string,
 		}
 		return err
 	})
-	if ok && recorded && r.URL.Query().Get("view") != report.RetainedWaitsView {
+	if ok && recorded && r.URL.Query().Get("view") == report.RetainedWaitsView {
+		s.includeTaskLaunchClaims(r, ctx, &issue)
+	} else if ok && recorded {
 		issues := map[string]Issue{key: issue}
 		if r.URL.Query().Get("view") == goalView {
 			if failure := s.readNativeGoalPlans(ctx, r, issues); failure != nil {

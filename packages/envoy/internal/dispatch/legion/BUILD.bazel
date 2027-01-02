@@ -85,6 +85,7 @@ go_test(
         "read_rule_model_test.go",
         "released_hold_test.go",
         "reported_tree_length_test.go",
+        "retained_read_test.go",
         "session_title_test.go",
         "setting_write_test.go",
         "sqlstate_sites_test.go",
@@ -184,6 +185,23 @@ go_test_part(
             "TestDaemonStateContractRejectsFixtureFieldDrift",
             "TestDaemonStateDecoderMatchesProducerContract",
             "TestDaemonStateSchemasMatchProducer",
+        ]),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "legion_retained_read_test",
+    size = "small",
+    timeout = "short",
+    of = "legion_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestRetainedReadCarriesTheDaemonsTaskLaunchClaimsAndKeepsAnAbsentListUnknown",
+            "TestRetainedWaitReaderSeparatesEmptyFromUnavailable",
         ]),
     ],
     deadline = 60,

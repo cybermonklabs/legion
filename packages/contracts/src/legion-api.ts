@@ -242,6 +242,14 @@ const legionWaitView = z.object({
   taskLaunch: z.number().int().positive().optional(),
 });
 
+const legionTaskLaunchClaimView = z.object({
+  task: nonEmptyString,
+  attempt: nonEmptyString,
+  launch: z.number().int().positive(),
+  session: nonEmptyString,
+  claim: nonEmptyString,
+});
+
 const legionClaimView = /* @__PURE__ */ lazySchema("legionClaimView", () =>
   z.object({
     session: optionalString,
@@ -765,6 +773,7 @@ const legionIssue = /* @__PURE__ */ lazySchema("legionIssue", () =>
     ancestry: z.array(issueKey).optional(),
     waits: z.array(legionWaitView).optional(),
     taskWaitsUnavailable: z.boolean().optional(),
+    taskLaunchClaims: z.array(legionTaskLaunchClaimView).optional(),
     submittedReviews: z.array(legionSubmittedReview).optional(),
     architect: legionArchitectClaimView.optional(),
     priority: dispatchPriority,

@@ -51,7 +51,7 @@ import { dispatchAnswered } from "./failures";
 import { indexOwedLines } from "./index-owed";
 import { legionLines } from "./legion-state";
 import { linkFor } from "./links";
-import { oneLineJson } from "./one-line-json";
+import { attributeValueText, oneLineJson } from "./one-line-json";
 import {
   type EdgeDirection,
   edgeLine,
@@ -518,15 +518,33 @@ function checkInSection(read: CheckInRead): string[] {
   return read.check_in === null ? [] : [`Check-in: ${checkInLine(read.check_in)}`];
 }
 
-function taskWaitLines(read: IssueWorkflowSnapshot | string | undefined): string[] {
+type TaskLaunchClaims = NonNullable<IssueReadV2["legion"]>["task_launch_claims"];
+
+function taskWaitClaim(
+  claims: TaskLaunchClaims,
+  wait: { task_key: string; attempt: string; launch: number; session: string }
+): string {
+  if (claims === undefined) return "claim unavailable";
+  const launch = claims.find(
+    (claim) =>
+      claim.task === wait.task_key &&
+      claim.attempt === wait.attempt &&
+      claim.launch === wait.launch &&
+      claim.session === wait.session
+  );
+  return launch === undefined ? "claim unknown" : `claim ${attributeValueText("string", launch.claim)}`;
+}
+
+function taskWaitLines(read: IssueWorkflowSnapshot | string | undefined, legion: IssueReadV2 | string): string[] {
   if (read === undefined) return [];
   if (typeof read === "string") return [`Task waits: ${read}`];
+  const claims = typeof legion === "string" ? undefined : legion.legion?.task_launch_claims;
   const lines: string[] = [];
   for (const { current, task_wait: wait } of read.people.waits) {
     if (!current || wait == null) continue;
     const job = wait.own_job === undefined ? "" : ` · own job: ${wait.own_job ? "yes" : "no"}`;
     lines.push(
-      `- ${wait.task_key} · attempt ${wait.attempt} · launch ${wait.launch} · session ${wait.session} · wait ${wait.id} · ${oneLineJson(wait.waiting_on)} · declared ${wait.declared_at} · due ${wait.wake_at}${job}`
+      `- ${wait.task_key} · attempt ${wait.attempt} · launch ${wait.launch} · session ${wait.session} · ${taskWaitClaim(claims, wait)} · wait ${wait.id} · ${oneLineJson(wait.waiting_on)} · declared ${wait.declared_at} · due ${wait.wake_at}${job}`
     );
   }
   return lines.length === 0 ? lines : ["Task waits:", ...lines];
@@ -601,7 +619,7 @@ export function issueSummary(
           const question: string | undefined = ask.question;
           return `- ${ask.id}: ${orLeftOut(question, asOf)}`;
         })),
-    ...taskWaitLines(workflow),
+    ...taskWaitLines(workflow, legion),
     ...checkInSection(checkIn),
     "References:",
     ...sections.references,

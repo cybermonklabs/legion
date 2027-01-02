@@ -127,48 +127,66 @@ type RetainedWait struct {
 	WakeAt     time.Time `json:"wakeAt"`
 }
 
-func (r StateReaders) RetainedWaits(ctx context.Context, setting Settings, issue string) ([]RetainedWait, error) {
+// TaskLaunchClaim is the claim the daemon names for one launch of a native task of the issue: the claim whose agent ran the
+// launch that recorded the session.
+type TaskLaunchClaim struct {
+	Task    string `json:"task"`
+	Attempt string `json:"attempt"`
+	Launch  uint64 `json:"launch"`
+	Session string `json:"session"`
+	Claim   string `json:"claim"`
+}
+
+// RetainedRead is the daemon's retained-waits view of an issue. TaskLaunchClaims is nil when the daemon names no launch
+// claims, as a daemon before native-task-wait-read does not, and an empty list when the issue has no launch it holds.
+type RetainedRead struct {
+	Waits            []RetainedWait
+	TaskLaunchClaims *[]TaskLaunchClaim
+}
+
+func (r StateReaders) RetainedWaits(ctx context.Context, setting Settings, issue string) (RetainedRead, error) {
 	if err := boundTo(r.URLs, setting); err != nil {
-		return nil, err
+		return RetainedRead{}, err
 	}
 	token, err := stateToken(r.TokenDir, setting.Project)
 	if err != nil {
-		return nil, err
+		return RetainedRead{}, err
 	}
 	if token == "" {
-		return nil, ErrUnavailable
+		return RetainedRead{}, ErrUnavailable
 	}
 	response, err := New(setting.StateURL, WithBearer(token)).get(ctx,
 		"/legion/v1/issues/"+url.PathEscape(issue)+"/record", report.RetainedWaitsView)
 	if err != nil {
-		return nil, err
+		return RetainedRead{}, err
 	}
 	defer response.Body.Close()
 	if response.Header.Get(report.StateViewHeader) != report.RetainedWaitsView {
-		return nil, ErrUnavailable
+		return RetainedRead{}, ErrUnavailable
 	}
 	switch response.StatusCode {
 	case http.StatusNotFound:
-		return []RetainedWait{}, nil
+		return RetainedRead{Waits: []RetainedWait{}}, nil
 	case http.StatusOK:
 	default:
-		return nil, ErrUnavailable
+		return RetainedRead{}, ErrUnavailable
 	}
 	body, _, err := readBounded(response.Body, response.ContentLength)
 	if err != nil {
-		return nil, err
+		return RetainedRead{}, err
 	}
 	answer := struct {
-		Key   string         `json:"key"`
-		Waits []RetainedWait `json:"waits"`
+		Key              string             `json:"key"`
+		Waits            []RetainedWait     `json:"waits"`
+		TaskLaunchClaims *[]TaskLaunchClaim `json:"taskLaunchClaims"`
 	}{Waits: []RetainedWait{}}
 	if err := json.Unmarshal(body, &answer); err != nil {
-		return nil, fmt.Errorf("%w: decode retained waits: %v", ErrUnavailable, err)
+		return RetainedRead{}, fmt.Errorf("%w: decode retained waits: %v", ErrUnavailable, err)
 	}
 	if answer.Key != issue || answer.Waits == nil {
-		return nil, ErrUnavailable
+		return RetainedRead{}, ErrUnavailable
 	}
-	return answer.Waits, nil
+	return RetainedRead{Waits: answer.Waits, TaskLaunchClaims: answer.TaskLaunchClaims}, nil
 }
 
 func readBounded(body io.Reader, length int64) ([]byte, int64, error) {
