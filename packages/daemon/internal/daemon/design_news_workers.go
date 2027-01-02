@@ -141,7 +141,9 @@ func (r *outbox) deliverWorkerApproval(ctx context.Context, tree string, gates m
 	if !prepared {
 		receipt, err = client.ReplayTaskLaunchNotice(ctx, worker.TaskLaunch, worker.Session, worker.TaskLaunchProof, offer.Key, offer.Text)
 	}
-	if prepared || worker.Open && (taskApprovalRefused(err, http.StatusNotFound, "RUN_REPORT_NOT_FOUND") ||
+	var refusal *dispatch.Error
+	missing := errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == "RUN_REPORT_NOT_FOUND"
+	if prepared || worker.Open && (missing ||
 		err == nil && receipt.DeliveryState == report.TaskNoticeFailed && !receipt.RetryWindowEnded) {
 		receipt, err = client.PostTaskLaunchNotice(ctx, worker.TaskLaunch, worker.Session, worker.TaskLaunchProof, offer.Key, offer.Text)
 	}
@@ -150,9 +152,10 @@ func (r *outbox) deliverWorkerApproval(ctx context.Context, tree string, gates m
 	}
 	delivered := false
 	var expiredMessageID string
+	refused := errors.As(err, &refusal)
 	switch {
-	case taskApprovalRefused(err, http.StatusConflict, "RUN_REPORT_CONFLICT"),
-		taskApprovalRefused(err, http.StatusNotFound, "RUN_REPORT_NOT_FOUND"), taskApprovalRefused(err, http.StatusNotFound, dispatch.IssueNotFound):
+	case refused && (refusal.Status == http.StatusConflict && refusal.Code == "RUN_REPORT_CONFLICT" ||
+		refusal.Status == http.StatusNotFound && (refusal.Code == "RUN_REPORT_NOT_FOUND" || refusal.Code == dispatch.IssueNotFound)):
 	case err != nil:
 		return fmt.Errorf("send the design notice %s: %w", offer.Key, err)
 	case receipt.DeliveryState == report.TaskNoticePending:
@@ -180,11 +183,6 @@ func (r *outbox) deliverWorkerApproval(ctx context.Context, tree string, gates m
 		}
 		return nil
 	})
-}
-
-func taskApprovalRefused(err error, status int, code string) bool {
-	var response *dispatch.Error
-	return errors.As(err, &response) && response.Status == status && response.Code == code
 }
 
 func workerApprovalKey(binding, after string, items []record.NewsItem) string {

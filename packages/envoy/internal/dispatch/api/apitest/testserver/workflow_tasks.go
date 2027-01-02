@@ -207,11 +207,16 @@ const TaskLaunchNoticePattern = "/issues/{key}/runs/{run}/launches/{number}/noti
 
 func TaskLaunchNoticeRequest(t *testing.T, tour *RouteTour, issue apitest.TourIssue, read bool) TourRequest {
 	t.Helper()
+	return taskLaunchNoticeRequest(t, tour, issue, "session-task-launch-notice", read)
+}
+
+func taskLaunchNoticeRequest(t *testing.T, tour *RouteTour, issue apitest.TourIssue, workerSession string, read bool) TourRequest {
+	t.Helper()
 	daemon := OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As
 	rig := TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: daemon}
 	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
 	team := uuid.NewString()
-	worker := rig.Worker(t, "session-task-launch-notice")
+	worker := rig.Worker(t, workerSession)
 	attempt := rig.Take(t, "work", team)
 	binding := rig.Confirm(t, attempt, team, worker)
 	request := TourRequest{

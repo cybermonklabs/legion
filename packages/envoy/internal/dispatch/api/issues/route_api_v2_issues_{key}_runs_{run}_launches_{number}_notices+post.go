@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -157,12 +156,17 @@ func (s *Server) readOrRetryTaskLaunchNotice(write *runReportWrite, number int64
 		return receipt, err
 	}
 	comment := model.Comment{ID: receipt.MessageID, IssueKey: &receipt.Issue}
-	relay := &conversations.Server{Server: s.Server}
-	if err := relay.QueueTaskLaunchNoticeRetry(ctx, write.tx, comment, write.writer.Actor, conversationkit.DeliveryIntentInsert{
+	intents, err := legionkit.QueueTaskLaunchNoticeRetry(ctx, write.tx, write.writer.Actor, conversationkit.DeliveryIntentInsert{
 		PostKind: model.IntentPostComment, PostID: receipt.MessageID, Target: stored.target, Addressee: receipt.Session,
 		EventOwner: conversationkit.CommentEventOwnerKey(comment), Reason: model.IntentReasonMention,
 		Delivery: stored.mode, DedupeID: receipt.NoticeKey,
-	}, stored.eventID, stored.eventSeq); err != nil {
+	}, stored.eventID, stored.eventSeq)
+	if err != nil {
+		return receipt, err
+	}
+	if err := s.Hooks.RunBeforeDeliveryCommit(ctx, write.tx, core.DeliveryWrite{
+		PostKind: model.IntentPostComment, PostID: receipt.MessageID, IntentIDs: intents,
+	}); err != nil {
 		return receipt, err
 	}
 	receipt.DeliveryState, receipt.EnvelopeID, receipt.DeliveryError = report.TaskNoticePending, "", ""

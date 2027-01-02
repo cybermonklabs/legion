@@ -24,14 +24,14 @@ func stepsTourSteps() []TourStep {
 		{
 			Method: http.MethodPost, Pattern: TaskLaunchNoticePattern, Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				return TaskLaunchNoticeRequest(t, tour, tour.Issue(t), false)
+				return taskLaunchNoticeRequest(t, tour, tour.Issue(t), apitest.TourRecipient, false)
 			},
 			Missing: []TourMissing{{Param: "run", Value: "00000000-0000-4000-8000-000000000000", Code: apicode.RunReportMissing}},
 		},
 		{
 			Method: http.MethodPut, Pattern: TaskLaunchNoticePattern, Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				return TaskLaunchNoticeRequest(t, tour, tour.Issue(t), true)
+				return taskLaunchNoticeRequest(t, tour, tour.Issue(t), apitest.TourRecipient, true)
 			},
 			Missing: []TourMissing{{Param: "run", Value: "00000000-0000-4000-8000-000000000000", Code: apicode.RunReportMissing}},
 		},

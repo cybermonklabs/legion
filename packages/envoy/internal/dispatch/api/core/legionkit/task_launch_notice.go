@@ -2,6 +2,7 @@ package legionkit
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -63,6 +65,37 @@ func AppendTaskLaunchNotice(ctx context.Context, tx pgx.Tx, broker *events.Broke
 	actor := model.Actor{Kind: "system", ID: taskLaunchNoticeAuthor}.After(requester)
 	events, err := AppendTaskNotices(ctx, tx, broker, issue, actor, []TaskNoticeMessage{notice})
 	return events, write.intents, err
+}
+
+// QueueTaskLaunchNoticeRetry reuses the original target, event and key after an approval delivery fails.
+func QueueTaskLaunchNoticeRetry(ctx context.Context, tx pgx.Tx, actor model.Actor, intent conversationkit.DeliveryIntentInsert,
+	eventID *int64, eventSeq int64) ([]string, error) {
+	requester, err := json.Marshal(actor)
+	if err != nil {
+		return nil, err
+	}
+	if err := store.ExecLockWait(ctx, tx, `select 1 from comment_mentions where comment_id = $1 and target = $2 for update`,
+		intent.PostID, intent.Target); err != nil {
+		return nil, err
+	}
+	var claimedAt time.Time
+	err = tx.QueryRow(ctx, `
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at,
+		                                requested_by, queues_unknown_session, connected_only)
+		select $1::uuid, $2::text, coalesce(max(attempt), 0) + 1, $3::text, $4::text, 'pending', now(), $5::jsonb, false,
+		       (select earliest.connected_only from comment_deliveries earliest
+		        where earliest.comment_id = $1::uuid and earliest.target = $2::text order by earliest.attempt limit 1)
+		from comment_deliveries where comment_id = $1::uuid and target = $2::text
+		returning attempt, claimed_at`,
+		intent.PostID, intent.Target, intent.Delivery, intent.Addressee, requester).Scan(&intent.Attempt, &claimedAt)
+	if err != nil {
+		return nil, err
+	}
+	id, inserted, err := conversationkit.InsertDeliveryIntentTx(ctx, tx, intent, eventID, eventSeq, claimedAt)
+	if err != nil || !inserted {
+		return nil, err
+	}
+	return []string{id}, nil
 }
 
 // MatchTaskLaunchAttempt finds the attempt and task that the launch request names.

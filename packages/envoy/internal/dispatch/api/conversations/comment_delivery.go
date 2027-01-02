@@ -64,32 +64,6 @@ func openCommentDeliveryAttempt(
 	return claim, nil
 }
 
-// QueueTaskLaunchNoticeRetry reuses the original target, event and key after an approval delivery fails.
-func (s *Server) QueueTaskLaunchNoticeRetry(ctx context.Context, tx pgx.Tx, comment model.Comment, actor model.Actor,
-	intent conversationkit.DeliveryIntentInsert, eventID *int64, eventSeq int64) error {
-	requester, err := json.Marshal(actor)
-	if err != nil {
-		return err
-	}
-	if err := lockCommentMention(ctx, tx, comment.ID, intent.Target); err != nil {
-		return err
-	}
-	target := ResolvedMention{Target: intent.Target, Delivery: intent.Delivery}
-	claim, err := openCommentDeliveryAttempt(ctx, tx, comment, target, requester)
-	if err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `
-		update comment_deliveries set session_id = $4
-		where comment_id = $1 and target = $2 and attempt = $3`,
-		comment.ID, intent.Target, claim.attempt, intent.Addressee); err != nil {
-		return err
-	}
-	intent.Attempt = claim.attempt
-	_, err = s.commitRetryIntent(ctx, tx, intent, eventID, eventSeq, claim.claimedAt)
-	return err
-}
-
 func lockCommentMention(ctx context.Context, tx pgx.Tx, commentID, target string) error {
 	return store.ExecLockWait(ctx, tx, `select 1 from comment_mentions where comment_id = $1 and target = $2 for update`, commentID, target)
 }
