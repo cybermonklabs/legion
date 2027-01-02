@@ -730,7 +730,8 @@ func heldMixedPodRetries(t *testing.T, by string) {
 			t.Fatalf("the worker %s has no process", worker.token)
 		}
 		resumed := len(m.rt.CallsOf("Resume"))
-		m.rt.ScriptResume(fake.SpawnResult{Err: errors.New("the agent program exited before it was ready")})
+		failed := errors.New("the agent program exited before it was ready")
+		m.rt.ScriptResume(fake.SpawnResult{Err: failed})
 		if err := m.rt.Stop(m.ctx, *c.Locator); err != nil {
 			t.Fatalf("end the process of %s: %v", worker.token, err)
 		}
@@ -740,7 +741,10 @@ func heldMixedPodRetries(t *testing.T, by string) {
 		}
 		machine.Wait()
 		m.issue = a
-		m.reconcile("to start the worker whose process ended")
+		snapshot, _ := m.read()
+		if err := m.w.applyTaskSnapshot(m.ctx, snapshot, m.client, nil); err == nil || !strings.Contains(err.Error(), failed.Error()) {
+			t.Fatalf("the pass that starts the worker whose process ended answered %v, want its failed start", err)
+		}
 		if calls := m.resumesOf(worker.token, m.rt.CallsOf("Resume")[resumed:]); len(calls) != 1 {
 			t.Fatalf("the worker %s tried %d starts after its process ended, want one", worker.token, len(calls))
 		}
