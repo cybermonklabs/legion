@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -24,7 +25,11 @@ func askedOfTheOldPath(t *testing.T, status int, answer string, args ...string) 
 	}))
 	defer server.Close()
 	var out, errout bytes.Buffer
-	code = run(t.Context(), append(args, "--sign-in-url", server.URL, "--token-file", operatorToken(t)), nil, &out, &errout)
+	at := len(args)
+	if at > 3 && args[at-1] == "ses_left" {
+		at--
+	}
+	code = run(t.Context(), slices.Insert(slices.Clone(args), at, "--sign-in-url", server.URL, "--token-file", operatorToken(t)), nil, &out, &errout)
 	return out.String(), errout.String(), asked, code
 }
 
