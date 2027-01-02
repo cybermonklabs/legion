@@ -316,18 +316,21 @@ type LaneWrite struct {
 // keep their order.
 //
 // Read asks the leaders. If a store cannot answer from a point that holds the cutoffs of the request, the reading has the
-// State ReadUnknown.
+// State ReadUnknown. Read takes the cutoffs of a store before its messages, or both from one point: once a reading shows a
+// cutoff, the mover takes the messages beside it for all that were stored before it.
 //
 // WriteCutoff compares the last value of the cutoff. WriteCopy, WriteNotice and WriteHolder compare the mover's own
 // cutoff alone, whatever they write over. Delete has no condition, and MarkLane the revision of the lane's record.
 // EndUnread writes into the outcome of a copy that it ended unread, and sees to it that its sender and the role's holder
 // hear so. An end that the outcome names already stands.
 //
+// A mailbox refuses a copy that stands there already, and refuses to delete one that no server can read.
+//
 // The listeners' side answers Delete and EndUnread with FailureWrongSide, since nobody deletes a single message in the
 // log. The role service's side answers so to WriteNotice and MarkLane: each notice lies in the log.
 //
-// An answer that did not come before ctx ended is WriteUnknown. Nothing else is: a side does not say so of a write that
-// it did not send.
+// Each call returns once ctx ends. An answer that did not come before is WriteUnknown. Nothing else is: a side does not
+// say so of a write that it did not send.
 type Side interface {
 	Read(ctx context.Context, request ReadRequest) SideRead
 	WriteCutoff(ctx context.Context, write CutoffWrite) WriteResult

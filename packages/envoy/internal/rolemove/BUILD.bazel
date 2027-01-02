@@ -36,6 +36,7 @@ go_test(
         "scenes_test.go",
         "stage_test.go",
         "steps_test.go",
+        "trouble_test.go",
     ],
     deps = [
         ":rolemove",
