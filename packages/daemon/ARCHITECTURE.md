@@ -1067,9 +1067,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Any other failure leaves the row queued, because a message that had no answer can be in the stream.
 
 - The daemon reads a session and stops one at Envoy's read service, over its own NATS connection (`notify.SessionService`).
-  It turns to the listener only for a session that the service does not serve: no service answers, the service does not hold the session, or the daemon's login may not ask it.
+  It turns to the listener only for a session that the service does not serve: no service listens, the service does not hold the session, or the daemon's login may not ask it.
+  The listener's answer then decides alone, so while no replica of the service listens, a session that only the service holds reads as one with no registration.
   It asks the service first each time, because a service can begin to answer while the daemon runs.
-  A service that is silent or cannot read its store decides nothing, and the daemon never takes that for a session that is gone.
+  A service that listens and stays silent, or cannot read its store, decides nothing, and the daemon never takes that for a session that is gone.
   A clean stop has `cleanSessionStopBudget` in all, because the daemon's own stop waits for it, and a session that it leaves standing ends by itself once its heartbeats stop.
 
 - An update round opens over an issue pod only while a role waits for a new pod, when the issue's repository was corrected, or when the controller asks with `replace_pod`.

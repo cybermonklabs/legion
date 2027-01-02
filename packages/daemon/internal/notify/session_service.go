@@ -22,8 +22,8 @@ const (
 	sessionServicePause = 100 * time.Millisecond
 )
 
-// ErrSessionNotServed is a session that the listener's routes serve: no read service answers the daemon, the service
-// does not hold the session, or the daemon's login may not ask it.
+// ErrSessionNotServed is a session that the listener's routes serve: no read service listens, the service does not hold
+// the session, or the daemon's login may not ask it.
 var ErrSessionNotServed = errors.New("the read service does not serve the session to this daemon")
 
 // SessionService reads and stops sessions at Envoy's read service, over the daemon's own NATS connection.
@@ -79,7 +79,8 @@ type SessionStopped struct {
 
 // StopEnded stops each live process of session that registered no later than endedAt, when the session's process ended.
 // It reads the session again until the service decides or ctx ends. Its error is ErrSessionNotServed where the
-// listener's route has the session. After any other error a stop can still take effect.
+// listener's route has the session. After any other error a stop can still take effect. A second process of session that
+// still runs and registered by endedAt loses its record as well, until its next heartbeat writes it again.
 func (s *SessionService) StopEnded(ctx context.Context, session string, endedAt time.Time) (SessionStopped, error) {
 	var done SessionStopped
 	for {
@@ -193,6 +194,7 @@ func (s *SessionService) request(ctx context.Context, subject, reply string, dat
 	if refused := s.outside.standing(conn, subject); refused != nil {
 		return nil, refused
 	}
+	before := conn.LastError()
 	answers, err := conn.SubscribeSync(reply)
 	if err != nil {
 		return nil, silent(err)
@@ -204,7 +206,7 @@ func (s *SessionService) request(ctx context.Context, subject, reply string, dat
 	if err := conn.FlushWithContext(ctx); err != nil {
 		return nil, silent(err)
 	}
-	if refusal := conn.LastError(); outsideGrant(refusal, subject, reply) {
+	if refusal := conn.LastError(); !errors.Is(refusal, before) && outsideGrant(refusal, subject, reply) {
 		refused := fmt.Errorf("%w: %w", ErrSessionNotServed, refusal)
 		s.outside.keep(conn, login, subject, refused)
 		return nil, refused

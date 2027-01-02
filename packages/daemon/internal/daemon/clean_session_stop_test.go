@@ -583,7 +583,7 @@ func TestTheDaemonAsksTheListenerOnlyForASessionThatTheReadServiceDoesNotServe(t
 		{name: "the service holds a live process", state: &live, registered: true,
 			logged: "the Envoy session of a role whose process is gone was stopped"},
 		{name: "the service holds no process", state: &native.DaemonSessionState{Status: native.DaemonSessionHere, AbsenceKnown: true},
-			logged: "Envoy's read service holds no live process of a dead role's session"},
+			logged: "Envoy's read service names no live process of a dead role's session"},
 		{name: "the service does not serve the session", state: &native.DaemonSessionState{Status: native.DaemonSessionNotHere}, registered: true,
 			reads: 2, deletes: 1, logged: "the Envoy session of a role whose process is gone was stopped"},
 		{name: "the service is silent", logged: "Envoy's read service did not confirm the clean stop"},
