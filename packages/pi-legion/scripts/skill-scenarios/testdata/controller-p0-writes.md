@@ -61,7 +61,6 @@ The agent-secrets stand-in compares the call's environment with `pane.env`.
 It writes `changedEnvNames`, the names of variables added, removed, or given a different value, or `"unreadable"` if it cannot make the comparison.
 It records no environment values, and `pane.env` is not archived.
 Older agent-secrets rows can still be read with or without `identityEnvDiffers` and `dispatchBrokerMode`; neither field proves the environment was unchanged.
-The pod tools in owner-walk do not gain these fields.
 
 Leading `agent-secrets --help`, `-h`, `help`, and `--version` allow trailing operands.
 The exec form with a command word after `--` also passes if it names no secret.

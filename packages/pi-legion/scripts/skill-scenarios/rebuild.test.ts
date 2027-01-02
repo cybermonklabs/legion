@@ -3594,6 +3594,24 @@ test("rebuild captures a planning case's fixed reads as of the case's time", asy
   ]);
 });
 
+test("a staged case that holds the /api/v1 answer of the plans read is refused when it is loaded, with the words to stage it again", () => {
+  const { id, issue, commit, at, world } = planningKase;
+  const current = { version: 1, id, issue, commit, at, dispatch: [], world };
+  const stored = capturedAnswer("/api/v1/projects/DEMO/plans?planned_or_rated=true&limit=20", {
+    project: "DEMO",
+    issues: [],
+    total: 0,
+    finished_total: 0,
+  });
+  expect(StagedCase.safeParse(current).error?.issues).toBeUndefined();
+  expect(StagedCase.safeParse({ ...current, dispatch: [stored] }).error?.issues).toMatchObject([
+    {
+      path: ["dispatch"],
+      message: `the case holds the answer of GET ${stored.path}, which dispatch plans no longer asks: stage the case again`,
+    },
+  ]);
+});
+
 test("rebuild stages a planning case's world.roles and world.fact in its bundle", async () => {
   const { dir, deps, objects } = fixture();
   const production = await planningDispatch(dir, "broker");

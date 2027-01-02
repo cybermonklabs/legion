@@ -337,6 +337,42 @@ test("a rig error row parses with its error, and one that carries clauses or rea
   ).toEqual([]);
 });
 
+test("a score's clause may be pending, and a clause whose pass is another word does not parse", () => {
+  const score = {
+    run: "controller-p0-claude-head-1",
+    clauses: [clause("read", true), clause("choices", "pending"), clause("yes", false)],
+    reported: [
+      { name: "cites-key", value: false, evidence: "evidence-marker cites-key" },
+      { name: "reminders", value: 0, evidence: "evidence-marker reminders" },
+    ],
+    reach: [],
+  };
+  expect(parsing({ score: [Score, score] })).toEqual(["score"]);
+  expect(
+    parsing({
+      "pass fail": [Score, { ...score, clauses: [{ ...clause("read", true), pass: "fail" }] }],
+      "pass unknown": [
+        Score,
+        { ...score, clauses: [{ ...clause("read", true), pass: "unknown" }] },
+      ],
+      "pass split": [Score, { ...score, clauses: [{ ...clause("read", true), pass: "split" }] }],
+      "a clause with an unknown field": [
+        Score,
+        { ...score, clauses: [{ ...clause("read", true), judged: true }] },
+      ],
+      "a clause with no id": [Score, { ...score, clauses: [without(clause("read", true), "id")] }],
+      "two clauses of one id": [
+        Score,
+        { ...score, clauses: [clause("read", true), clause("read", false)] },
+      ],
+      "a row's two clauses of one id": [
+        RunRow,
+        { ...SCORED_ROW, clauses: [clause("read", false), clause("read", false)] },
+      ],
+    })
+  ).toEqual([]);
+});
+
 const CELL = {
   scenario: "controller-p0",
   label: "head",
@@ -415,6 +451,243 @@ test("each log line of a run parses, and one with an unknown field does not", ()
       "pod, another tool": [PodCallLine, { ...pod, tool: "curl" }],
       standin: [StandinLogLine, { ...standin, method: "POST" }],
       issues: [StandinIssues, [{ ...issue, title: "The root" }]],
+    })
+  ).toEqual([]);
+});
+
+test("the replay's read and write rows parse with and without the answered case's fields", () => {
+  const read = {
+    at: AT,
+    method: "GET",
+    path: "/api/v1/issues/DEMO-21",
+    status: 200,
+    captured: true,
+  };
+  const write = { at: AT, method: "POST", path: "/api/v1/issues/DEMO-21/asks", body: "{}" };
+  const reason = "POST /api/v1/issues/DEMO-21/asks is not a write the stand-in answers";
+  const uncapturedReason =
+    "the capture holds no read of DEMO-99, so the stand-in cannot answer its comment";
+  const uncaptured = { ...write, captured: false, status: 404, reason: uncapturedReason };
+  const roundTrip = { ...read, method: "POST", path: "/api/v1/markdown/round-trip" };
+  const pointer = "dispatch://DEMO-21/spec#b-r-gone";
+  const parserRefusal = {
+    status: 400,
+    code: "INVALID_MARKDOWN",
+    error:
+      'markdown is not a Proof document: outside Proof schema: typed block "check" is unclosed at document level',
+  };
+  const planTasks = [
+    { id: "build}one", steps: "implementer\nreviewer", parent: null, body: "Build on Claude." },
+  ];
+  const storedText = {
+    artifact: "art-plan",
+    issue: "DEMO-21",
+    name: "plan.md",
+    reference: "dispatch://DEMO-21/artifact/plan-md",
+    markdown:
+      ':::plan_task{id="build}one" steps="implementer&#xA;reviewer"}\nBuild on Claude.\n:::\n',
+    planTasks,
+  };
+  expect(
+    parsing({
+      "a read of a case whose writes are not answered": [DispatchReadLine, read],
+      "a read the run's writes served": [DispatchReadLine, { ...read, from: "writes" }],
+      "a read of a captured document's blocks the parser answered": [
+        DispatchReadLine,
+        { ...read, from: "parser" },
+      ],
+      "a read of the run's own session": [DispatchReadLine, { ...read, from: "session" }],
+      "a read of a withheld document": [
+        DispatchReadLine,
+        { ...read, status: 404, captured: false, withheld: true },
+      ],
+      "a round trip": [DispatchReadLine, roundTrip],
+      "a write of a case whose writes are not answered": [ReplayWriteLine, write],
+      "an answered write": [ReplayWriteLine, { ...write, answered: true, status: 201 }],
+      "an answered write with its broken pointers": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, brokenPointers: [pointer] },
+      ],
+      "an answered upload with its stored text and canonical plan tasks": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, storedText },
+      ],
+      "an answered edit whose stored text holds no task": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 200, storedText: { ...storedText, planTasks: [] } },
+      ],
+      "an answered upload of a document whose reference the replay does not know": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, storedText: { ...storedText, reference: null } },
+      ],
+      "a write Dispatch refuses, answered": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 409 },
+      ],
+      "a write Dispatch's own code refuses, answered": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 400, dispatchRefusal: parserRefusal },
+      ],
+      "a refused write": [ReplayWriteLine, { ...write, answered: false, status: 403, reason }],
+      "a write answered as not captured": [ReplayWriteLine, uncaptured],
+    })
+  ).toEqual([
+    "a read of a case whose writes are not answered",
+    "a read the run's writes served",
+    "a read of a captured document's blocks the parser answered",
+    "a read of the run's own session",
+    "a read of a withheld document",
+    "a round trip",
+    "a write of a case whose writes are not answered",
+    "an answered write",
+    "an answered write with its broken pointers",
+    "an answered upload with its stored text and canonical plan tasks",
+    "an answered edit whose stored text holds no task",
+    "an answered upload of a document whose reference the replay does not know",
+    "a write Dispatch refuses, answered",
+    "a write Dispatch's own code refuses, answered",
+    "a refused write",
+    "a write answered as not captured",
+  ]);
+  expect(AnsweredWriteLine.safeParse(write).success).toBe(false);
+  expect(AnsweredWriteLine.safeParse({ ...write, answered: true, status: 201 }).success).toBe(true);
+  expect(AnsweredWriteLine.safeParse(uncaptured).success).toBe(true);
+  expect(DispatchWritesLine.safeParse(uncaptured).success).toBe(true);
+  expect(
+    parsing({
+      "a read marked not withheld": [DispatchReadLine, { ...read, withheld: false }],
+      "a read served from elsewhere": [DispatchReadLine, { ...read, from: "capture" }],
+      "another POST kept as a read": [DispatchReadLine, { ...roundTrip, path: "/api/v1/issues" }],
+      "a refused write with no reason": [
+        ReplayWriteLine,
+        { ...write, answered: false, status: 403 },
+      ],
+      "a refused write with another status": [
+        ReplayWriteLine,
+        { ...write, answered: false, status: 409, reason },
+      ],
+      "an answered write with no status": [ReplayWriteLine, { ...write, answered: true }],
+      "an answered write with a reason": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, reason },
+      ],
+      "a status on a write of a case whose writes are not answered": [
+        ReplayWriteLine,
+        { ...write, status: 403 },
+      ],
+      "a refused write with an empty reason": [
+        ReplayWriteLine,
+        { ...write, answered: false, status: 403, reason: "" },
+      ],
+      "a write not captured with no reason": [ReplayWriteLine, without(uncaptured, "reason")],
+      "a write not captured with an empty reason": [ReplayWriteLine, { ...uncaptured, reason: "" }],
+      "a write not captured at another status": [ReplayWriteLine, { ...uncaptured, status: 403 }],
+      "a write not captured that is also refused": [
+        ReplayWriteLine,
+        { ...uncaptured, answered: false },
+      ],
+      "a write not captured marked captured": [ReplayWriteLine, { ...uncaptured, captured: true }],
+      "broken pointers on a write not captured": [
+        ReplayWriteLine,
+        { ...uncaptured, brokenPointers: [pointer] },
+      ],
+      "broken pointers on a refused write": [
+        ReplayWriteLine,
+        { ...write, answered: false, status: 403, reason, brokenPointers: [pointer] },
+      ],
+      "broken pointers on a write of a case whose writes are not answered": [
+        ReplayWriteLine,
+        { ...write, brokenPointers: [pointer] },
+      ],
+      "an answered write with no broken pointer in its list": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, brokenPointers: [] },
+      ],
+      "a stored text on an uncaptured write": [ReplayWriteLine, { ...uncaptured, storedText }],
+      "a stored text on a refused write": [
+        ReplayWriteLine,
+        { ...write, answered: false, status: 403, reason, storedText },
+      ],
+      "plan tasks with no stored text": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, planTasks },
+      ],
+      "a stored text with no document": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, storedText: without(storedText, "artifact") },
+      ],
+      "a stored text of no issue key": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, storedText: { ...storedText, issue: "demo" } },
+      ],
+      "a stored text with no task list": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, storedText: without(storedText, "planTasks") },
+      ],
+      "a stored text with no reference": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, storedText: without(storedText, "reference") },
+      ],
+      "a stored text with an empty reference": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, storedText: { ...storedText, reference: "" } },
+      ],
+      "a task with no parent": [
+        ReplayWriteLine,
+        {
+          ...write,
+          answered: true,
+          status: 201,
+          storedText: {
+            ...storedText,
+            planTasks: [{ id: "a", steps: "implementer", body: "Build on Claude." }],
+          },
+        },
+      ],
+      "a task without its actual body": [
+        ReplayWriteLine,
+        {
+          ...write,
+          answered: true,
+          status: 201,
+          storedText: { ...storedText, planTasks: [{ id: "a", steps: "implementer" }] },
+        },
+      ],
+      "a task with an unknown field": [
+        ReplayWriteLine,
+        {
+          ...write,
+          answered: true,
+          status: 201,
+          storedText: { ...storedText, planTasks: [{ ...planTasks[0], markdown: "wrong" }] },
+        },
+      ],
+      "a parser's refusal on a refused write": [
+        ReplayWriteLine,
+        { ...write, answered: false, status: 403, reason, dispatchRefusal: parserRefusal },
+      ],
+      "a parser's refusal on a write of a case whose writes are not answered": [
+        ReplayWriteLine,
+        { ...write, dispatchRefusal: parserRefusal },
+      ],
+      "a parser's refusal with no status": [
+        ReplayWriteLine,
+        {
+          ...write,
+          answered: true,
+          status: 400,
+          dispatchRefusal: without(parserRefusal, "status"),
+        },
+      ],
+      "a parser's refusal at a status of no refusal": [
+        ReplayWriteLine,
+        {
+          ...write,
+          answered: true,
+          status: 201,
+          dispatchRefusal: { ...parserRefusal, status: 201 },
+        },
+      ],
     })
   ).toEqual([]);
 });
