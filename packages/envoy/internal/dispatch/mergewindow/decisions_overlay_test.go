@@ -925,30 +925,77 @@ func TestAStackNamesTheQueuePlaceOfEachLowerLayerAtOnce(t *testing.T) {
 	}
 }
 
-// TestAStackKeepsALowerLayerThatMayHoldAmongThePossibleHolders: the stack of
-// TestAStackNamesTheQueuePlaceOfEachLowerLayerAtOnce, #3's queue place unread and #4's at an older
-// commit, where #4 ranks above #1 too and conflicts with it, and the worker has not answered the
-// conflict of #1 with #2. Whether #4 holds #1 waits on #4's own queue place, and whether #2 does
-// waits on both places, so #1's line names #3's place with #2 and #4's place with #4, and says
-// that the window cannot tell whether #2 or #4 holds it.
+// TestAStackKeepsALowerLayerThatMayHoldAmongThePossibleHolders: #2 ranks above #1, conflicts with
+// it, and the merge bot takes #2, and the worker has not answered the conflict of #1 with #2. #2 is
+// stacked on two lower layers: the bot answered that it does not take the lowest one, whose queue
+// place is unread, and the queue has the other at an older commit, whose head the bot excluded.
+// That other layer ranks above #1 too and conflicts with it, so whether it holds #1 waits on its
+// own queue place, and whether #2 does waits on both places. #1's line names the unread place with
+// #2 and the older place with the layer it belongs to, and says that the window cannot tell
+// whether #2 or that layer holds it, whichever of the two layers has the lower number.
 func TestAStackKeepsALowerLayerThatMayHoldAmongThePossibleHolders(t *testing.T) {
 	t.Parallel()
-	s := window(
-		pull(1, issueAt("ACME", 30)),
-		pull(2, issueAt("ACME", 10), layerOf(7, "b4")),
-		pull(3, issueAt("ACME", 40), layerOf(7, "main"), func(p *mergewindow.PullRequest) { p.Unread = append(p.Unread, mergewindow.UnreadQueue) }),
-		pull(4, issueAt("ACME", 20), layerOf(7, "b3"), olderQueuePlace),
-	)
-	s.Bot = &mergewindow.BotFacts{
-		Takes:    map[int]mergewindow.BotTake{1: {Take: true}, 2: {Take: true}, 3: {}},
-		Excluded: []mergewindow.HeadRef{{Number: 4, Head: headOf(4)}},
+	for _, row := range []struct {
+		name          string
+		unread, older int
+	}{
+		{"the layer that may hold has the higher number", 3, 4},
+		{"the layer that may hold has the lower number", 4, 3},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := window(
+				pull(1, issueAt("ACME", 30)),
+				pull(2, issueAt("ACME", 10), layerOf(7, fmt.Sprintf("b%d", row.older))),
+				pull(row.older, issueAt("ACME", 20), layerOf(7, fmt.Sprintf("b%d", row.unread)), olderQueuePlace),
+				pull(row.unread, issueAt("ACME", 40), layerOf(7, "main"), func(p *mergewindow.PullRequest) { p.Unread = append(p.Unread, mergewindow.UnreadQueue) }),
+			)
+			s.Bot = &mergewindow.BotFacts{
+				Takes:    map[int]mergewindow.BotTake{1: {Take: true}, 2: {Take: true}, row.unread: {}},
+				Excluded: []mergewindow.HeadRef{{Number: row.older, Head: headOf(row.older)}},
+			}
+			a := withoutConflictOf(answer(s, conflictEdges(headOf(1), headOf(row.older))...), headOf(1), headOf(2))
+			h, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 1)
+			unread, older := fmt.Sprintf("the queue of #%d", row.unread), fmt.Sprintf("the queue of #%d", row.older)
+			requireHolderOrFact(t, row.name+", the unread place", h, v, mergewindow.NotJudged, 2, unread)
+			requireHolderOrFact(t, row.name+", the place at an older commit", h, v, mergewindow.NotJudged, row.older, older)
+			if want := fmt.Sprintf("whether #2 or #%d holds it", row.older); !strings.Contains(v.Line, want) {
+				t.Errorf("%s: #1's line = %q; want it to say %q", row.name, v.Line, want)
+			}
+		})
 	}
-	a := withoutConflictOf(answer(s, conflictEdges(headOf(1), headOf(4))...), headOf(1), headOf(2))
-	h, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 1)
-	requireHolderOrFact(t, "the unread place of #3", h, v, mergewindow.NotJudged, 2, "the queue of #3")
-	requireHolderOrFact(t, "the place of #4 at an older commit", h, v, mergewindow.NotJudged, 4, "the queue of #4")
-	if !strings.Contains(v.Line, "whether #2 or #4 holds it") {
-		t.Errorf("#1's line = %q; want it to say that the window cannot tell whether #2 or #4 holds it", v.Line)
+}
+
+// TestALowerLayersQueuePlaceIsNoPeerRead: #2 ranks above #1, conflicts with it, and the merge bot
+// takes #2, but GitHub reports #2's required checks only at an older head, another pull request's
+// GitHub read that a ready #1 waits for under a bound (PeerReadDeferred). Where #2 is stacked on two
+// layers whose heads the bot excluded and whose queue places are at older commits, whether #2 holds
+// #1 waits on those queue places too, which are no GitHub read of #2, so #1 gets no such wait. The
+// control, #2 on main, waits for the read.
+func TestALowerLayersQueuePlaceIsNoPeerRead(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		stacked bool
+	}{
+		{"#2 is stacked on two lower layers", true},
+		{"control: #2 is on main", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := excludedOlderPlacesStack(mergewindow.BotTake{Take: true})
+			checksReadAtOlderHead(&s.PullRequests[1])
+			if !row.stacked {
+				s = window(pull(1, issueAt("ACME", 30)), pull(2, issueAt("ACME", 10), checksReadAtOlderHead))
+				s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}, 2: {Take: true}}}
+			}
+			a := answer(s, conflictEdges(headOf(1), headOf(2))...)
+			h, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 1)
+			requireHolderOrFact(t, row.name, h, v, mergewindow.NotJudged, 2, "the required checks of #2")
+			if got := mergewindow.PeerReadDeferred(s, a)[1]; got == row.stacked {
+				t.Errorf("%s: #1 waits for the peer read = %t, want %t; unread %q", row.name, got, !row.stacked, v.Unread)
+			}
+		})
 	}
 }
 
