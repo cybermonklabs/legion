@@ -5,6 +5,7 @@ package delivery_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -293,10 +294,12 @@ func seedFinishedWindowPositionalHistory(t *testing.T, q *store.Pool, projects [
 
 func seedFinishedWindowPositionalHistoryBulk(t *testing.T, database *store.Store, projects []string, first, last, tasks int, newestClose time.Time) {
 	t.Helper()
+	started := time.Now()
 	seedFinishedWindowIssues(t, database.Pool, projects, first, last, newestClose)
+	t.Logf("positional-bulk-stage %s issues %d", projects[0], time.Since(started).Nanoseconds())
 	// This fixture has a fresh step id for every node and one asserted part_of edge for each step.
 	// Keep the graph mirror and positional order from those same writes, in their original transactions.
-	apitest.RunCutBulk(t, database, "seed positional step nodes and their graph copies", []apitest.CutBulkStatement{
+	profileFinishedWindowPositionalBulk(t, database, projects[0], "nodes", []apitest.CutBulkStatement{
 		{Text: `set local enable_seqscan = off`},
 		{Text: `alter table workflow_nodes disable trigger workflow_step_node_insert, disable trigger graph_store_copy`},
 		{Text: `with written as (` + finishedWindowPositionalNodes + `
@@ -308,8 +311,10 @@ func seedFinishedWindowPositionalHistoryBulk(t *testing.T, database *store.Store
 		{Text: `set constraints all immediate`},
 		{Text: `alter table workflow_nodes enable always trigger workflow_step_node_insert, enable trigger graph_store_copy`},
 	})
+	started = time.Now()
 	execFinishedWindowPrefix(t, database.Pool, `analyze workflow_nodes`)
-	apitest.RunCutBulk(t, database, "seed positional step edges and their order", []apitest.CutBulkStatement{
+	t.Logf("positional-bulk-stage %s analyze %d", projects[0], time.Since(started).Nanoseconds())
+	profileFinishedWindowPositionalBulk(t, database, projects[0], "edges", []apitest.CutBulkStatement{
 		{Text: `set local enable_seqscan = off`},
 		{Text: `alter table workflow_tuples disable trigger workflow_step_link_insert`},
 		{Text: `with written as (` + finishedWindowPositionalTuples + `
@@ -340,4 +345,37 @@ func execFinishedWindowPrefix(t *testing.T, q *store.Pool, sql string, args ...a
 	}); err != nil {
 		t.Fatalf("%v\n%s", err, sql)
 	}
+}
+
+func profileFinishedWindowPositionalBulk(t *testing.T, database *store.Store, project, phase string, statements []apitest.CutBulkStatement) {
+	t.Helper()
+	started := time.Now()
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range statements {
+		if strings.HasPrefix(statement.Text, "with written as (") {
+			writeStarted := time.Now()
+			var plan string
+			if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+statement.Text, statement.Arguments...).Scan(&plan); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("positional-bulk-stage %s %s-write %d", project, phase, time.Since(writeStarted).Nanoseconds())
+			t.Logf("positional-bulk-plan %s %s %s", project, phase, strings.ReplaceAll(plan, "\n", " "))
+			continue
+		}
+		if _, err := tx.Exec(ctx, statement.Text, statement.Arguments...); err != nil {
+			t.Fatalf("%s: %v\n%s", phase, err, statement.Text)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("positional-bulk-stage %s %s-transaction %d", project, phase, time.Since(started).Nanoseconds())
 }
