@@ -2,6 +2,8 @@
 
 package pmdoc
 
+import "github.com/reearth/ygo/crdt"
+
 func createsStaged() bool { return false }
 
 func countBlockWork(int) {}
@@ -27,6 +29,8 @@ func countParseWork(int) {}
 func countRenderSearch(length, found int) {}
 
 func countUpdateWork(int) {}
+
+func beforeChange(*crdt.Transaction) {}
 
 func countScanWork(int) {}
 

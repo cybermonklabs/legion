@@ -270,6 +270,7 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 			for y+run < yEnd && p+run < pEnd && !sameKind(ychildren[y+run], pchildren[p+run]) && !isEmptyText(ychildren[y+run]) {
 				run++
 			}
+			beforeChange(txn)
 			frag.Delete(txn, y+inserted, run)
 			countUpdateWork(run)
 			if err := insertPChildren(txn, frag, y+inserted, pchildren[p:p+run], buffers); err != nil {
@@ -284,6 +285,7 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 		if text := onlyText(ychildren); text != nil {
 			length := text.Len()
 			countUpdateWork(length)
+			beforeChange(txn)
 			text.Delete(txn, 0, length)
 			return nil
 		}
@@ -296,6 +298,7 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 // the empty texts among them but those that the deletion joins to words behind it (isEmptyText).
 func deleteUnwanted(txn *crdt.Transaction, frag *crdt.YXmlFragment, ychildren []crdt.XMLNode, y, yEnd, inserted int) {
 	deleteBetween := func(from, to int) {
+		beforeChange(txn)
 		frag.Delete(txn, from+inserted, to-from)
 		countUpdateWork(to - from)
 	}
@@ -392,13 +395,16 @@ func updateElement(txn *crdt.Transaction, element *crdt.YXmlElement, want *Node,
 		delete(current, attr.name)
 		if attr.value == nil {
 			if exists {
+				beforeChange(txn)
 				element.DeleteAttribute(txn, attr.name)
 			}
 		} else if !sameYjsAttribute(attr.value, value) {
+			beforeChange(txn)
 			element.SetAttributeValue(txn, attr.name, yjsAttributeValue(attr))
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(current)) {
+		beforeChange(txn)
 		element.DeleteAttribute(txn, key)
 	}
 	if buffers.unchanged[want] == element {
@@ -442,6 +448,7 @@ func insertPChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, index int, 
 				return err
 			}
 			if single {
+				beforeChange(txn)
 				frag.InsertText(txn, index, text)
 			} else {
 				nodes = append(nodes, text)
@@ -453,12 +460,14 @@ func insertPChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, index int, 
 			return err
 		}
 		if single {
+			beforeChange(txn)
 			frag.InsertElement(txn, index, element)
 		} else {
 			nodes = append(nodes, element)
 		}
 	}
 	if !single {
+		beforeChange(txn)
 		frag.Insert(txn, index, nodes...)
 	}
 	return nil
@@ -721,6 +730,7 @@ func updateYText(txn *crdt.Transaction, ytext *crdt.YXmlText, want []*Node) erro
 	}
 	index, remove, insert := simpleDiff(TextInTransaction(ytext), desired.String())
 	if remove > 0 || insert != "" {
+		beforeChange(txn)
 		ytext.ApplyDelta(txn, replacement(ytext, want, index, remove, insert))
 		countUpdateWork(remove + len(insert))
 	}
@@ -757,6 +767,7 @@ func updateYText(txn *crdt.Transaction, ytext *crdt.YXmlText, want []*Node) erro
 		offset += length
 	}
 	if len(format) > 0 {
+		beforeChange(txn)
 		ytext.ApplyDelta(txn, format)
 	}
 	return nil
