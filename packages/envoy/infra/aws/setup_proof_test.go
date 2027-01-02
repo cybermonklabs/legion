@@ -134,6 +134,7 @@ func newAWSSetup(t *testing.T) *awsSetup {
 	}), "example-roles-task")
 	s.fanout = taskOf(t, constructed(t, "envoy-infra:aws:Fanout", "example-fanout", envoyaws.FanoutArgs{
 		Image: exampleDispatchImage, NatsUrls: s.natsURLs(), NatsAudience: setupAudience, ClusterArn: cluster, SubnetIds: subnets, SecurityGroupId: group, IamPath: "/envoy/",
+		InstructionsFrom: pulumi.StringRef("2027-01-01T00:00:00Z"),
 	}), "example-fanout-task")
 	s.reads = taskOf(t, constructed(t, "envoy-infra:aws:ReadService", "example-reads", envoyaws.ReadServiceArgs{
 		Image: exampleDispatchImage, NatsUrls: s.natsURLs(), NatsAudience: setupAudience, ClusterArn: cluster, SubnetIds: subnets, SecurityGroupId: group, IamPath: "/envoy/",
