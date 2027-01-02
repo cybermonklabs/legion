@@ -11,11 +11,3 @@
 --
 -- The way back is an image rollback alone: the release before reads no owed mark of the writer.
 set local lock_timeout = '3s';
-
-create trigger verification_owe_ci_check_map_heads_insert after insert on ci_check_map_heads
-  for each row when (new.map_id is not null) execute function verification_owe_on_ci_check_map_heads();
-create trigger verification_owe_ci_check_map_heads_update after update on ci_check_map_heads
-  for each row when ((old.repo, old.map_id) is distinct from (new.repo, new.map_id))
-  execute function verification_owe_on_ci_check_map_heads();
-create trigger verification_owe_ci_check_map_heads_delete after delete on ci_check_map_heads
-  for each row when (old.map_id is not null) execute function verification_owe_on_ci_check_map_heads();
