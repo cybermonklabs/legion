@@ -459,7 +459,10 @@ func TestEachAnswerHasItsLine(t *testing.T) {
 			lines := linesIn(t, written.String())
 			require.Len(t, lines, 1)
 			line := lines[0]
-			require.NotEmpty(t, line.Person)
+			if line.Person != "none" {
+				require.Regexp(t, `^p_[0-9a-f]{16}$`, line.Person)
+			}
+			require.NotContains(t, strings.ToLower(written.String()), "person@example.com")
 			require.Contains(t, []string{"full", "limited", "unknown"}, line.MemberKind)
 			require.Equal(t, want.Answer, line.Reason)
 			line.Person, line.MemberKind, line.Reason = "", "", ""
@@ -476,6 +479,7 @@ func TestTheSignInLogAttributesTheTokenWithoutChangingTheAnswer(t *testing.T) {
 	fullHeld.answer.Held = true
 	limited := newSession(t, "ses_limited", 15*time.Minute).saysMember(t, "limited")
 	limited.answer.Held = true
+	var loggedPerson string
 	for _, row := range []struct {
 		name, person, member, answer, wireError string
 		signedIn                                *session
@@ -505,7 +509,16 @@ func TestTheSignInLogAttributesTheTokenWithoutChangingTheAnswer(t *testing.T) {
 			line := logs[0]["sign_in"].(map[string]any)
 			t.Log(written.String())
 			require.Equal(t, row.answer, line["answer"])
-			require.Equal(t, row.person, line["person"])
+			if row.person == "none" {
+				require.Equal(t, "none", line["person"])
+			} else {
+				require.Regexp(t, `^p_[0-9a-f]{16}$`, line["person"])
+				if loggedPerson == "" {
+					loggedPerson = line["person"].(string)
+				}
+				require.Equal(t, loggedPerson, line["person"])
+			}
+			require.NotContains(t, strings.ToLower(written.String()), "person@example.com")
 			require.Equal(t, row.member, line["member_kind"])
 			require.Equal(t, row.answer, line["reason"])
 		})

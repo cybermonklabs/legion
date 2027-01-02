@@ -97,12 +97,12 @@ func (s *server) introspect(w http.ResponseWriter, r *http.Request, listed Accou
 	switch {
 	case errors.Is(err, oauth.ErrStoredClaimMalformed):
 		slog.Error("broker: introspect token failed: a stored claim is malformed",
-			append(recorder.RefusalFields("STORED_CLAIM_MALFORMED"), "error", err)...)
+			recorder.RefusalFields("STORED_CLAIM_MALFORMED", "error", err)...)
 		writeError(w, http.StatusInternalServerError, "STORED_CLAIM_MALFORMED", err.Error())
 		return
 	case errors.As(err, &uncheckable):
 		slog.Error("broker: introspect token failed: whether Dispatch holds its person cannot be read",
-			append(recorder.RefusalFieldsFor(uncheckable.Verdict.Person, "HOLD_UNCHECKABLE"), "error", uncheckable.Verdict.Err)...)
+			recorder.RefusalFieldsFor(uncheckable.Verdict.Person, "HOLD_UNCHECKABLE", "error", uncheckable.Verdict.Err)...)
 		writeError(w, http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", uncheckable.Error())
 		return
 	case err != nil:

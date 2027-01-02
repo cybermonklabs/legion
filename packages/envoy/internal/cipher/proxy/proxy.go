@@ -778,7 +778,7 @@ func (s *Server) grantRefusal(ctx context.Context, read string, err error) (int,
 		if person != "none" && errors.Is(uncheckable.Err, projectaccess.ErrKeptLimited) {
 			memberKind = "limited"
 		}
-		fields := []any{"read", read, "person", person, "member_kind", memberKind, "reason", projectaccess.UncheckableCode, "error", uncheckable.Err}
+		fields := answer.MaskLogFields("read", read, "person", answer.LogPersonID(person), "member_kind", memberKind, "reason", projectaccess.UncheckableCode, "error", uncheckable.Err)
 		if uncheckable.CallerEnded() {
 			s.log.Info("airlock proxy: the caller ended before Dispatch said whether the person is a restricted member, so the release is refused", fields...)
 		} else {
@@ -787,7 +787,7 @@ func (s *Server) grantRefusal(ctx context.Context, read string, err error) (int,
 		return http.StatusServiceUnavailable, projectaccess.UncheckableCode, uncheckable.Error()
 	case errors.Is(err, policy.ErrPolicyStale):
 		s.log.Warn("airlock proxy: the broker's policy is behind the committed revision, so the grant was not read",
-			"read", read, "person", person, "member_kind", memberKind, "reason", codePolicyStale, "error", err)
+			answer.MaskLogFields("read", read, "person", answer.LogPersonID(person), "member_kind", memberKind, "reason", codePolicyStale, "error", err)...)
 		return http.StatusServiceUnavailable, codePolicyStale, policyStale
 	case errors.As(err, &unread):
 		return http.StatusServiceUnavailable, codeRosterUnavailable, unread.Error() + "; try again"
@@ -821,7 +821,7 @@ func (s *Server) grantRefusal(ctx context.Context, read string, err error) (int,
 	case requests.IsRefusal(err):
 		return http.StatusForbidden, codeGrantRefused, err.Error()
 	}
-	fields := []any{"read", read, "person", person, "member_kind", memberKind, "reason", codeGrantUnreadable, "error", err}
+	fields := answer.MaskLogFields("read", read, "person", answer.LogPersonID(person), "member_kind", memberKind, "reason", codeGrantUnreadable, "error", err)
 	if errors.Is(ctx.Err(), context.Canceled) {
 		s.log.Info(grantReadCallerEnded, fields...)
 	} else {
@@ -859,7 +859,7 @@ func (s *Server) logHoldUnread(ctx context.Context, person string, err error) {
 	if person != verified {
 		memberKind = "unknown"
 	}
-	fields := []any{"person", person, "member_kind", memberKind, "reason", hold.CodeUncheckable, "error", err}
+	fields := answer.MaskLogFields("person", answer.LogPersonID(person), "member_kind", memberKind, "reason", hold.CodeUncheckable, "error", err)
 	if errors.Is(ctx.Err(), context.Canceled) {
 		s.log.Info(holdCallerEnded, fields...)
 		return

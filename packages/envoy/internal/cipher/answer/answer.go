@@ -133,7 +133,7 @@ func (a *Attribution) NoteMemberKind(person, kind string) {
 	}
 }
 
-// PersonAndKind returns the log values for the request's attribution.
+// PersonAndKind returns the verified attribution before log formatting.
 func (a *Attribution) PersonAndKind() (person, kind string) {
 	if a == nil {
 		return "none", "unknown"
@@ -244,12 +244,12 @@ func (rec *Recorder) ID() string {
 }
 
 // RefusalFields returns the attribution and reason for a supplemental refusal log.
-func (rec *Recorder) RefusalFields(reason string) []any {
-	return rec.RefusalFieldsFor("", reason)
+func (rec *Recorder) RefusalFields(reason string, attrs ...any) []any {
+	return rec.RefusalFieldsFor("", reason, attrs...)
 }
 
 // RefusalFieldsFor attributes a supplemental log to a person verified by that decision.
-func (rec *Recorder) RefusalFieldsFor(person, reason string) []any {
+func (rec *Recorder) RefusalFieldsFor(person, reason string, attrs ...any) []any {
 	var recordedPerson, kind string
 	if rec != nil {
 		recordedPerson, kind = rec.attribution.PersonAndKind()
@@ -257,14 +257,15 @@ func (rec *Recorder) RefusalFieldsFor(person, reason string) []any {
 	if person == "" {
 		person = recordedPerson
 	}
-	if person != recordedPerson {
+	if !strings.EqualFold(person, recordedPerson) {
 		kind = "unknown"
 	}
 	person, kind = attributedPerson(person, kind)
 	if reason == "" {
 		reason = "unknown"
 	}
-	return []any{"person", Clip(person), "member_kind", kind, "reason", Clip(reason)}
+	fields := []any{"person", LogPersonID(person), "member_kind", kind, "reason", Clip(MaskLogText(reason))}
+	return MaskLogFields(append(fields, attrs...)...)
 }
 
 func (rec *Recorder) Arrived(clk clock.Clock) time.Time {
@@ -378,7 +379,7 @@ type SecretNames struct {
 func (n *SecretNames) Note(names ...string) {
 	for _, name := range names {
 		if n.omitted == 0 {
-			name = Clip(name)
+			name = Clip(MaskLogText(name))
 			if written := listedBytes(name); n.bytes+written <= secretNamesBytes {
 				n.listed = append(n.listed, name)
 				n.bytes += written
@@ -464,7 +465,7 @@ func (l RefusalLine) Fields(extras []any, trailing ...any) []any {
 		"route", l.Route,
 		"caller_class", l.CallerClass,
 		"caller", l.Caller,
-		"person", person,
+		"person", LogPersonID(person),
 		"member_kind", kind,
 	)
 	fields = l.Secrets.AppendFields(fields)
@@ -483,7 +484,7 @@ func (l RefusalLine) Fields(extras []any, trailing ...any) []any {
 			reason = httpCode(l.Status)
 		}
 	}
-	return ClipFields(append(fields, "reason", reason))
+	return ClipFields(MaskLogFields(append(fields, "reason", reason)...))
 }
 
 func appendRefusalFields(fields, args []any, reason *string) []any {
@@ -673,7 +674,7 @@ func (rec *Recorder) finish(r *http.Request, answers *metrics.Counter) {
 }
 
 func (rec *Recorder) logServed(r *http.Request, class, person, memberKind string) {
-	fields := []any{"answer_id", rec.id, "status", rec.status, "person", person, "member_kind", memberKind,
+	fields := []any{"answer_id", rec.id, "status", rec.status, "person", LogPersonID(person), "member_kind", memberKind,
 		"caller_class", class, "method", r.Method, "route", r.Pattern}
 	if rec.port != "" {
 		fields = append(fields, "port", rec.port)
@@ -681,7 +682,7 @@ func (rec *Recorder) logServed(r *http.Request, class, person, memberKind string
 	if rec.correlation != "" {
 		fields = append(fields, "correlation_id", rec.correlation)
 	}
-	slog.Info(ServedMessage, ClipFields(fields)...)
+	slog.Info(ServedMessage, ClipFields(MaskLogFields(fields...))...)
 }
 
 func Count(answers *metrics.Counter, status int, answerCode, class string) {

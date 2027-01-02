@@ -1172,7 +1172,7 @@ authority or one that cannot be read, and on a hub whose layout step (`accountLa
 in `CLIENTS`, as each step but `native` does. The auth service logs `natscallout: refused NATS connections`
 at most once a minute. For each label, that line names the cause of the first refusal and counts the
 others, so another cause in the same minute can hide this one. The line `natscallout: refused a session
-for its mail path` names the session, the refusal label in `reason`, the token's `person` or `none`,
+for its mail path` names the session, the refusal label in `reason`, the token's opaque log ID in `person` or `none`,
 and `member_kind` (`full`, `limited`, or `unknown`). It reports at most one refusal per session per
 minute. To count individual connections, read the `natscallout: decided a sign-in` records.
 

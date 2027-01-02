@@ -39,8 +39,8 @@ func (s *server) appOperation(w http.ResponseWriter, r *http.Request, account Ac
 	call, err := appops.CallOf(body)
 	switch {
 	case errors.Is(err, appops.ErrRepositoryUnnamed):
-		logUnavailable("GitHub App operation", err, append(answer.FromWriter(w).RefusalFields("APP_OPERATION_REPOSITORY_UNNAMED"),
-			"caller", account.Name, "operation", body.Operation)...)
+		logRefusalUnavailable(w, "GitHub App operation", "APP_OPERATION_REPOSITORY_UNNAMED", err,
+			"caller", account.Name, "operation", body.Operation)
 		writeError(w, http.StatusInternalServerError, "APP_OPERATION_REPOSITORY_UNNAMED", "the broker lost the repository the App operation names, so it refused the operation before signing")
 		return
 	case err != nil:
@@ -77,7 +77,7 @@ func writeAppOperationRefusal(w http.ResponseWriter, r *http.Request, callerName
 	attrs := []any{"caller", callerName, "operation", operation}
 	const op = "GitHub App operation"
 	logFailure := func(reason string) {
-		logUnavailable(op, err, append(answer.FromWriter(w).RefusalFields(reason), attrs...)...)
+		logRefusalUnavailable(w, op, reason, err, attrs...)
 	}
 	switch {
 	case errors.Is(err, context.Canceled) && r.Context().Err() != nil:

@@ -680,8 +680,13 @@ func TestABatchLogsTheHoldUncheckableCauseOnce(t *testing.T) {
 		attrs[a.Key] = a.Value.String()
 		return true
 	})
-	if attrs["person"] != servedBob {
-		t.Errorf("logged person = %q, want %q", attrs["person"], servedBob)
+	if !logPersonIDPattern.MatchString(attrs["person"]) {
+		t.Errorf("logged person = %q, want an opaque ID", attrs["person"])
+	}
+	for _, value := range attrs {
+		if text := strings.ToLower(value); strings.Contains(text, servedBob) || strings.Contains(text, heldAda) {
+			t.Errorf("the hold diagnostic contains a fixture address: %v", attrs)
+		}
 	}
 	if attrs["error"] == "" {
 		t.Fatalf("logged error is empty, want the underlying Verdict.Err cause")

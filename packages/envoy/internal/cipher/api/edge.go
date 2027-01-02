@@ -161,7 +161,7 @@ func edgeTokenGate(_ Edge, w http.ResponseWriter, r *http.Request) bool {
 	if !edgeGrant(r.PostForm) {
 		if delegationFields(r.PostForm) {
 			slog.Warn("broker: registered-session delegation refused at the edge",
-				append(answer.FromWriter(w).RefusalFields("EDGE_GRANT_REFUSED"),
+				answer.FromWriter(w).RefusalFields("EDGE_GRANT_REFUSED",
 					"code", "EDGE_GRANT_REFUSED", "actor", "unverified", "subject", oauth.DelegationLogSubject(r.PostForm))...)
 		}
 		oauth.WriteRefusal(w, &oauth.Refusal{Status: http.StatusBadRequest, OAuthError: "unsupported_grant_type", Code: "EDGE_GRANT_REFUSED",

@@ -61,10 +61,10 @@ func writeIntrospectionBatchResults(w http.ResponseWriter, read []oauth.Introspe
 			var uncheckable *oauth.HoldUncheckableError
 			if errors.As(read[i].Err, &uncheckable) {
 				slog.Error("broker: introspect token failed: whether Dispatch holds its person cannot be read",
-					append(recorder.RefusalFieldsFor(uncheckable.Verdict.Person, failure.Code), "code", failure.Code, "error", uncheckable.Verdict.Err)...)
+					recorder.RefusalFieldsFor(uncheckable.Verdict.Person, failure.Code, "code", failure.Code, "error", uncheckable.Verdict.Err)...)
 			} else {
 				slog.Error("broker: introspect token failed",
-					append(recorder.RefusalFields(failure.Code), "code", failure.Code, "error", read[i].Err)...)
+					recorder.RefusalFields(failure.Code, "code", failure.Code, "error", read[i].Err)...)
 			}
 		}
 	}

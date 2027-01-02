@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -87,8 +88,15 @@ func TestARefusalForAPathIsLoggedWithItsSessionOnceAMinute(t *testing.T) {
 			says := strings.ReplaceAll(row.says, firstRefused, refusedFrom(t, server, refusals)+" at "+start.UTC().Format("2006-01-02T15:04:05.000Z"))
 			require.Contains(t, log.Lines("path_try_again_first="), says, "the log does not say why the sessions were refused")
 			require.NotContains(t, log.Lines("natscallout: refused NATS connections"), "person@example.com")
-			require.Contains(t, log.Lines(sessionLine), "session=ses_a reason=path_try_again person=person@example.com member_kind=full")
-			require.Contains(t, log.Lines(sessionLine), "session=ses_b reason=path_try_again person=other@example.com member_kind=limited")
+			full := regexp.MustCompile(`session=ses_a reason=path_try_again person=(p_[0-9a-f]{16}) member_kind=full`).FindAllStringSubmatch(log.Lines(sessionLine), -1)
+			limited := regexp.MustCompile(`session=ses_b reason=path_try_again person=(p_[0-9a-f]{16}) member_kind=limited`).FindStringSubmatch(log.Lines(sessionLine))
+			require.Len(t, full, 2)
+			require.Len(t, limited, 2)
+			require.Equal(t, full[0][1], full[1][1])
+			require.NotEqual(t, full[0][1], limited[1])
+			for _, fixture := range []string{"person@example.com", "other@example.com"} {
+				require.NotContains(t, strings.ToLower(log.Lines(sessionLine)), fixture)
+			}
 			t.Log(log.Lines(sessionLine))
 		})
 	}
@@ -128,7 +136,8 @@ func TestARefusalForAnUnreadableAuthorityIsLoggedWithItsCauseAlone(t *testing.T)
 	require.Contains(t, log.Lines(sessionLine), "session=ses_a reason=path_try_again")
 	require.Empty(t, log.Lines("cannot send to a role"), "the refused session is logged as an admitted one")
 	require.NotContains(t, log.Lines("natscallout: refused NATS connections"), "person@example.com")
-	require.Contains(t, log.Lines(sessionLine), "person=person@example.com member_kind=unknown")
+	require.Regexp(t, `person=p_[0-9a-f]{16} member_kind=unknown`, log.Lines(sessionLine))
+	require.NotContains(t, strings.ToLower(log.Lines(sessionLine)), "person@example.com")
 }
 
 func TestTheFirstRefusalForAPathHasTheNumbersOfItsRead(t *testing.T) {

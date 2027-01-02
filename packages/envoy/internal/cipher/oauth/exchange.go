@@ -278,7 +278,7 @@ func keySetUnreadable(ctx context.Context, err error) *Refusal {
 	if errors.Is(ctx.Err(), context.Canceled) {
 		answer.FromContext(ctx).NoteCallerEnded()
 	} else {
-		slog.Error("broker: OAuth request failed", append(answer.FromContext(ctx).RefusalFields("ISSUER_UNAVAILABLE"), "error", validation.Inner)...)
+		slog.Error("broker: OAuth request failed", answer.FromContext(ctx).RefusalFields("ISSUER_UNAVAILABLE", "error", validation.Inner)...)
 	}
 	return &Refusal{
 		Status: http.StatusServiceUnavailable, OAuthError: "temporarily_unavailable", Code: "ISSUER_UNAVAILABLE",
@@ -1345,8 +1345,7 @@ func (p *Provider) enrolledKeyHolder(ctx context.Context, subjectTokenType, prin
 		return holder, person, nil
 	case hold.Held:
 		slog.WarnContext(ctx, "broker: the token exchange offered no enrolled key's write under a session name whose holder Dispatch holds",
-			append(answer.FromContext(ctx).RefusalFieldsFor(person, oauthwire.MembershipHeld),
-				"session", name, "holder", holder, "principal", principal, "enrollment", enrollment)...)
+			"session", name, "holder", holder, "person", person, "principal", principal, "enrollment", enrollment)
 		return "", "", nil
 	case hold.BrokerRefused:
 		return "", "", refusedByDispatch(v.Err)

@@ -1518,7 +1518,7 @@ func (s *Server) callFields(id string, c call, r *http.Request, status int, reas
 		fields = append(fields, "path", r.URL.Path)
 	}
 	person, memberKind := answer.AttributionOf(r.Context()).PersonAndKind()
-	fields = append(fields, "status", status, "allowed", reason == "", "person", person, "member_kind", memberKind)
+	fields = append(fields, "status", status, "allowed", reason == "", "person", answer.LogPersonID(person), "member_kind", memberKind)
 	if c.grant.CheckRunID != "" {
 		// A CI run's result grant: the check run of the job whose write this is, which ties
 		// the line to the run Dispatch stores the result for.
@@ -1544,7 +1544,7 @@ func (s *Server) callFields(id string, c call, r *http.Request, status int, reas
 	if c.route != "" {
 		fields = append(fields, "route", c.route)
 	}
-	return answer.ClipFields(fields)
+	return answer.ClipFields(answer.MaskLogFields(fields...))
 }
 
 // ownerLookupFields records the caller, installation, route and rate data of an actual

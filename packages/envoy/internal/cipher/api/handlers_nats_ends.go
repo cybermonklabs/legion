@@ -145,7 +145,7 @@ func writeEndUnconfirmed(w http.ResponseWriter, end serviceends.End, atBroker, a
 			reason = "cut_off"
 		}
 		slog.Warn("broker: an end is confirmed for the routes and not for the hub",
-			append(recorder.RefusalFields(reason), append(line, "error", atLogin)...)...)
+			recorder.RefusalFields(reason, append(line, "error", atLogin)...)...)
 		if reason == "cut_off" {
 			writeHoldRefusal(w, http.StatusConflict, "cut_off", "The routes refuse it already. The hub does not, since this broker cuts no connection: set BROKER_NATS_SERVER_NAMES with a connection-cut entry in BROKER_NATS_SERVICES, then send the call again, for an account only within two hours.", nil)
 			return
@@ -153,10 +153,9 @@ func writeEndUnconfirmed(w http.ResponseWriter, end serviceends.End, atBroker, a
 	case atLogin == nil:
 		told = "The hub refuses it already. The routes are not confirmed. Send the call again."
 		slog.Warn("broker: an end is confirmed for the hub and not for the routes",
-			append(recorder.RefusalFields(unavailable), append(line, "error", atBroker)...)...)
+			recorder.RefusalFields(unavailable, append(line, "error", atBroker)...)...)
 	default:
-		logUnavailable("store the end of a pod or an account", errors.Join(atBroker, atLogin),
-			append(recorder.RefusalFields(unavailable), line...)...)
+		logRefusalUnavailable(w, "store the end of a pod or an account", unavailable, errors.Join(atBroker, atLogin), line...)
 	}
 	writeError(w, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE", told)
 }

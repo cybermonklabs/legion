@@ -3126,7 +3126,7 @@ method, the path and the answer's status. A call it refused writes its refusal r
 runtime behind them, the address the call's connection came from, the secret, the host, the
 method, the path, the reason and the answer id
 ([Refusals and the answer id](/legion/broker/operate/#refusals-and-the-answer-id)). Both records
-include the verified `person` or `none`, and the `member_kind` the broker checked for the call.
+include the verified person's opaque log ID in `person` or `none`, and the `member_kind` the broker checked for the call.
 A refusal before the proxy password proved a grant names no caller, and its connection's address
 names the client. A tunnel is
 read by nobody, and a plain-HTTP request is forwarded with nothing decided, so each socket the

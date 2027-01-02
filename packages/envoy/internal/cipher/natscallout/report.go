@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 )
 
@@ -136,7 +137,7 @@ func (s *Service) report(final bool) {
 	}
 	for _, refused := range s.answer.sessions.take() {
 		s.answer.logAt(slog.LevelWarn, "natscallout: refused a session for its mail path",
-			"session", refused.id, "reason", refused.label, "person", refused.person, "member_kind", refused.memberKind)
+			"session", answer.MaskLogText(refused.id), "reason", refused.label, "person", refused.person, "member_kind", refused.memberKind)
 	}
 	if counts, first, ok := s.answer.shortTokens.take(final); ok {
 		s.answer.logAt(slog.LevelWarn, "natscallout: admitted a service token with less than two minutes left; check that its source renews it", countFields(counts, first)...)
@@ -162,7 +163,7 @@ func (r *Refusal) detail(kind, host string, arrived, answered time.Time) string 
 			detail += fmt.Sprintf(" %v=%v", number...)
 		}
 	}
-	return detail
+	return answer.MaskLogText(detail)
 }
 
 func countFields(counts map[string]int64, first map[string]string) []any {

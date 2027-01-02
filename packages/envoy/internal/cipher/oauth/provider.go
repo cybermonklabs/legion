@@ -511,7 +511,7 @@ func (p *Provider) writeRevocationError(ctx context.Context, w http.ResponseWrit
 			answer.FromContext(ctx).NoteCallerEnded()
 		} else {
 			slog.Error("broker: OAuth revocation failed",
-				append(answer.FromContext(ctx).RefusalFields(refusal.ErrorField), "error", oauth2.ErrorToDebugRFC6749Error(err))...)
+				answer.FromContext(ctx).RefusalFields(refusal.ErrorField, "error", oauth2.ErrorToDebugRFC6749Error(err))...)
 		}
 	}
 	var unavailable *oauthstore.IssuerUnavailableError
@@ -577,7 +577,7 @@ func (p *Provider) writeError(ctx context.Context, w http.ResponseWriter, reques
 		answer.FromContext(ctx).NoteCallerEnded()
 	default:
 		slog.Error("broker: OAuth request failed",
-			append(answer.FromContext(ctx).RefusalFields(refusal.ErrorField), "error", oauth2.ErrorToDebugRFC6749Error(err))...)
+			answer.FromContext(ctx).RefusalFields(refusal.ErrorField, "error", oauth2.ErrorToDebugRFC6749Error(err))...)
 	}
 	if refusal.ErrorField == oauth2.ErrInvalidGrant.ErrorField {
 		noteGrantRefusal(ctx, request, err)
@@ -586,7 +586,7 @@ func (p *Provider) writeError(ctx context.Context, w http.ResponseWriter, reques
 }
 
 func logTradeRefusal(ctx context.Context, message, reason string, attrs ...any) {
-	slog.WarnContext(ctx, message, append(answer.FromContext(ctx).RefusalFields(reason), attrs...)...)
+	slog.WarnContext(ctx, message, answer.FromContext(ctx).RefusalFields(reason, attrs...)...)
 }
 
 func noteGrantRefusal(ctx context.Context, request oauth2.AccessRequester, err error) {

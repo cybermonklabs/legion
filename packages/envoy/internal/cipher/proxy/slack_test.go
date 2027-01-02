@@ -775,6 +775,7 @@ func TestABoundCallLogsTheAuthenticatedFullMember(t *testing.T) {
 	}
 	r.logs.callsAtLeast(t, 1)
 	seen := map[string]int{}
+	var personID string
 	for _, line := range r.logs.writtenLines(t) {
 		message, _ := line["message"].(string)
 		switch message {
@@ -790,10 +791,14 @@ func TestABoundCallLogsTheAuthenticatedFullMember(t *testing.T) {
 			continue
 		}
 		seen[message]++
-		if line["person"] != operator || line["member_kind"] != "full" {
-			t.Errorf("%s logged person=%v member_kind=%v; want %s and full", message, line["person"], line["member_kind"], operator)
+		gotID := requireLogPerson(t, line, operator, "claimed@example.com")
+		if personID == "" {
+			personID = gotID
 		}
-		t.Logf("%s person=%q member_kind=%q", message, line["person"], line["member_kind"])
+		if gotID != personID || line["member_kind"] != "full" {
+			t.Errorf("%s logged person=%q member_kind=%v; want %s and full", message, gotID, line["member_kind"], personID)
+		}
+		t.Logf("%s person=%q member_kind=%q reason=%v", message, gotID, line["member_kind"], line["reason"])
 	}
 	if seen[allowedMessage] != 1 || seen[refusedMessage] != 1 {
 		t.Errorf("logged %d bound calls and %d refusals; want one each", seen[allowedMessage], seen[refusedMessage])

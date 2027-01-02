@@ -291,6 +291,6 @@ func (s *Server) logTunnel(ctx context.Context, host, port, address string) {
 func (s *Server) logDialFailure(ctx context.Context, host, port, address string, resolved int, failure, reason string) {
 	person, memberKind := answer.AttributionOf(ctx).PersonAndKind()
 	fields := append(dialFields(callerOfContext(ctx), host, port, address),
-		"resolved", resolved, "failure", failure, "reason", reason, "person", person, "member_kind", memberKind)
-	s.log.Warn(dialFailedMessage, answer.ClipFields(fields)...)
+		"resolved", resolved, "failure", failure, "reason", reason, "person", answer.LogPersonID(person), "member_kind", memberKind)
+	s.log.Warn(dialFailedMessage, answer.ClipFields(answer.MaskLogFields(fields...))...)
 }

@@ -298,6 +298,12 @@ func connectHeld(t *testing.T, r *rig) net.Conn {
 	return conn
 }
 
+func wantHoldLog(t *testing.T, lines []logLine, message string, level slog.Level, cause error) {
+	t.Helper()
+	wantOneLine(t, lines, message, level, cause, "reason", hold.CodeUncheckable)
+	requireLogPerson(t, lines[0].fields, holdPerson)
+}
+
 // TestAHoldCheckWhoseCallerWentAwayWritesNoError: a CONNECT whose hold check waits until its
 // context ends - Dispatch cannot be asked, and the person's last answer cannot be read - and whose
 // command then closes its connection writes the hold's caller-ended line at INFO, naming the
@@ -316,7 +322,7 @@ func TestAHoldCheckWhoseCallerWentAwayWritesNoError(t *testing.T) {
 	conn := connectHeld(t, r)
 	testwait.Receive(t, "the CONNECT's hold check to start", keeper.stalled)
 	conn.Close()
-	wantOneLine(t, lineOf(t, r.logs, holdCallerEnded, holdUnreadable), holdCallerEnded, slog.LevelInfo, context.Canceled, "person", holdPerson)
+	wantHoldLog(t, lineOf(t, r.logs, holdCallerEnded, holdUnreadable), holdCallerEnded, slog.LevelInfo, context.Canceled)
 	noErrorLine(t, r.logs)
 	countedOnceAs(t, registry, hold.CodeUncheckable, "cancelled", "failed")
 }
@@ -344,7 +350,7 @@ func TestAHoldCheckPastItsBoundWritesItsError(t *testing.T) {
 	if reply.StatusCode != http.StatusServiceUnavailable || reply.Header.Get(codeHeader) != hold.CodeUncheckable {
 		t.Fatalf("the CONNECT whose hold check outlasted its bound was answered %d %s; want 503 %s", reply.StatusCode, reply.Header.Get(codeHeader), hold.CodeUncheckable)
 	}
-	wantOneLine(t, lineOf(t, r.logs, holdCallerEnded, holdUnreadable), holdUnreadable, slog.LevelError, context.DeadlineExceeded, "person", holdPerson)
+	wantHoldLog(t, lineOf(t, r.logs, holdCallerEnded, holdUnreadable), holdUnreadable, slog.LevelError, context.DeadlineExceeded)
 	countedOnceAs(t, registry, hold.CodeUncheckable, "failed", "cancelled")
 }
 
@@ -747,7 +753,7 @@ func TestACarriedCallsHoldCheckWhoseCallEndedWritesNoError(t *testing.T) {
 	if cut := testwait.Receive(t, "the hold check to return", done); cut != nil {
 		t.Fatalf("the hold check whose call ended cut it with %+v; want nothing", cut)
 	}
-	wantOneLine(t, lineOf(t, logs, holdCallerEnded, holdUnreadable), holdCallerEnded, slog.LevelInfo, context.Canceled, "person", holdPerson)
+	wantHoldLog(t, lineOf(t, logs, holdCallerEnded, holdUnreadable), holdCallerEnded, slog.LevelInfo, context.Canceled)
 	noErrorLine(t, logs)
 }
 
@@ -774,7 +780,7 @@ func TestACarriedCallsHoldCheckPastItsBoundWritesItsError(t *testing.T) {
 	if cut := testwait.Receive(t, "the check to return at its bound", done); cut != nil {
 		t.Fatalf("the check whose hold check outlasted its bound cut the call with %+v; want nothing", cut)
 	}
-	wantOneLine(t, lineOf(t, logs, holdCallerEnded, holdUnreadable), holdUnreadable, slog.LevelError, context.DeadlineExceeded, "person", holdPerson)
+	wantHoldLog(t, lineOf(t, logs, holdCallerEnded, holdUnreadable), holdUnreadable, slog.LevelError, context.DeadlineExceeded)
 }
 
 // TestAPlaceholderGrantReadThatFailedWritesItsLineByWhatEndedIt: the read of the grant a

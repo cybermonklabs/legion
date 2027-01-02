@@ -1362,7 +1362,7 @@ SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR`, naming the name and not the person, whe
 registrations are live, lapsed, released or swept, and writes nothing; the broker logs `broker: a
 pane's session registration was refused: the machine's person does not hold the session name` at
 WARN, naming the machine, the session, the machine that registered it first (`holder`) and the
-person it belongs to (`holder_person`). Persons compare without regard to ASCII case. A name
+opaque log ID of the person it belongs to (`holder_person`). Persons compare without regard to ASCII case. A name
 registered by a broker before migration 0073 is bound to a machine and no person: it belongs to the
 person that machine's entry names now, and the first registration it lets through records that
 person on it. Where two brokers whose settings name different persons for that machine each let a
@@ -4447,7 +4447,7 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `natscallout: sign-ins without a line program=cipher let_in=<n> refused=<n>` | At WARN: how many of the connections answered since the last report have no line of the form above, because more came than a pod writes each second. At a stop a pod waits at most five seconds for its last lines, and what is lost then is not counted. The line of the servers of `BROKER_NATIVE_NATS_URLS` has `hub=native` too. |
 
 Each `sign_in` object includes `member_kind` (`full`, `limited`, or `unknown`) and `person`, the
-address the token acts for or `none` when the broker has no verified person.
+opaque log ID of the person the token acts for, or `none` when the broker has no verified person.
 The `reason` repeats the refusal label, or `yes` for a connection the broker admitted.
 Use these records to count individual connections. The summary `natscallout: refused NATS connections` counts refusals by label.
 
@@ -4554,7 +4554,7 @@ For a refusal, the broker writes its line, `broker: answer refused`, before it s
 so that id finds the line:
 
 ```json
-{"time":"2026-11-14T02:28:40.768728789Z","severity":"WARNING","message":"broker: answer refused","answer_id":"ed22ee417e5933b629d7182fc52ce9e6","status":400,"code":"UNKNOWN_SECRET","method":"POST","route":"POST /v1/requests","caller_class":"session","caller":"be3624bc-7b88-4e9c-8657-ebbf4b2651d7","person":"ada@example.com","member_kind":"full","reason":"UNKNOWN_SECRET","secrets":["NO_SUCH_SECRET"],"secrets_count":1}
+{"time":"2026-11-14T02:28:40.768728789Z","severity":"WARNING","message":"broker: answer refused","answer_id":"ed22ee417e5933b629d7182fc52ce9e6","status":400,"code":"UNKNOWN_SECRET","method":"POST","route":"POST /v1/requests","caller_class":"session","caller":"be3624bc-7b88-4e9c-8657-ebbf4b2651d7","person":"p_385493f40fefe5cb","member_kind":"full","reason":"UNKNOWN_SECRET","secrets":["NO_SUCH_SECRET"],"secrets_count":1}
 ```
 
 Its fields:
@@ -4566,9 +4566,9 @@ Its fields:
   for that refusal, else `HTTP_<status>`, which is what a path no route serves (`404`) and a
   method a route does not take (`405`) are written as. A code is a letter and then at most 63
   letters, digits and underscores, and anything else is written as `HTTP_<status>`.
-- `person`: the verified person's address, or `none` when the broker identified no person for the call.
+- `person`: the verified person's opaque log ID (`p_` and 16 lowercase hexadecimal digits), or `none` when the broker identified no person for the call.
 - `member_kind`: the membership classification the broker had for that person's decision, `full`, `limited`, or `unknown`.
-- `reason`: the broker's refusal reason when it has a more specific reason than the code. Otherwise it repeats `code`.
+- `reason`: the broker's refusal reason when it has a more specific reason than the code. Otherwise it repeats `code`. The record masks email addresses copied into the reason.
 - `method` and `route`: the request's method, at most its first 256 bytes, and the API route
   that took it, such as `POST /v1/requests`. The route is empty where no route took the request,
   and on the airlock's proxy port.
@@ -4585,7 +4585,7 @@ Its fields:
   - `service`: a service logged in with its own token, as `<service>@<namespace>/<name>`, the
     ServiceAccount it presented.
   - `edge-listener`: an edge listener, by the account its `BROKER_NATS_SERVICES` entry names.
-  - `sign-in`: a person signed in to the approval page, by their login.
+  - `sign-in`: a person signed in to the approval page. The record masks an address in `caller`.
   - `airlock`: a call through the airlock's proxy port, as `<grant>@<enrollment>` once its proxy
     password proved a grant, and empty before.
 - `secrets`: the secret names the request named, as a list, in the request's order.
@@ -4608,6 +4608,17 @@ Its fields:
 
 For a successful API call with a verified person and a checked member kind, `broker: answer served`
 records the `answer_id`, `status`, `person`, and `member_kind` at INFO.
+
+To look up the log ID, send the address on standard input to the broker binary in a pod on the same stack.
+
+```sh
+printf '%s\n' "$address" | kubectl -n "$namespace" exec -i "$pod" -- envoy-broker log-person-id
+```
+
+The ID is `p_` followed by the first 16 hexadecimal digits of HMAC-SHA256 over the lowercased address.
+The broker derives the HMAC key from its OAuth issuer secret with HKDF-SHA256 and the label `cipher log person id v1`.
+Each broker uses the issuer secret it loaded at startup.
+The command uses the currently active issuer secret, so a broker started before a key activation can still write the previous ID.
 
 An `invalid_grant` refusal of the token route (`POST /v1/oauth/token`) has more fields, each
 only where the broker knows it. `invalid_grant` is the code of every refusal of a sound token that

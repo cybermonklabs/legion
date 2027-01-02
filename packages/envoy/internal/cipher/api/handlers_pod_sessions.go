@@ -252,14 +252,14 @@ func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, regi
 		writeError(w, http.StatusBadRequest, "SESSION_INVALID", err.Error())
 	case errors.As(err, &held):
 		slog.Warn("broker: a pod's session registration was refused: another registrar holds the session name",
-			append(answer.FromWriter(w).RefusalFields("SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR"),
+			answer.FromWriter(w).RefusalFields("SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR",
 				"service", registrar.Service, "registrar", registrar.Subject, "holder", held.Holder,
 				"account", claims.Subject, "pod", claims.PodUID, "session", body.Session)...)
 		writeError(w, http.StatusConflict, "SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR",
 			fmt.Sprintf("the session name %s is bound to another registrar, %s, which registered it first and holds it for good", held.Session, held.Holder))
 	case errors.As(err, &superseded):
 		slog.Warn("broker: a pod's session registration was refused: the session's registration for another instance has a later generation",
-			append(answer.FromWriter(w).RefusalFields("GENERATION_SUPERSEDED"),
+			answer.FromWriter(w).RefusalFields("GENERATION_SUPERSEDED",
 				"service", registrar.Service, "registrar", registrar.Subject, "account", claims.Subject, "pod", claims.PodUID,
 				"session", body.Session, "sent_generation", body.Generation, "later_generation", superseded.Later)...)
 		writeError(w, http.StatusConflict, "GENERATION_SUPERSEDED",

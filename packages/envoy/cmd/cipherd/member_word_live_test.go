@@ -3,10 +3,13 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -210,18 +213,31 @@ func TestWithoutDispatchTheAddressSaysWhoIsLimited(t *testing.T) {
 			if in, err := maySend(p.program(t, client), sends); !in {
 				t.Errorf("the hub refuses the send %s, which the token's rights name (%v)", sends, err)
 			}
+			cmd := exec.CommandContext(t.Context(), s.binary, logPersonIDCommand)
+			cmd.Env = append(os.Environ(), "BROKER_DATABASE_URL="+s.databaseURL)
+			cmd.Stdin = strings.NewReader(strings.ToUpper(row.person) + "\n")
+			output, err := cmd.CombinedOutput()
+			personID := strings.TrimSpace(string(output))
+			if err != nil || !regexp.MustCompile(`^p_[0-9a-f]{16}$`).MatchString(personID) {
+				t.Fatalf("broker log-person-id = %q, %v; want one opaque ID", output, err)
+			}
 			line := testwait.Until(t, "the broker to log the admitted session", func() (map[string]any, bool) {
 				for _, record := range recordsWith(s.brokers[0].Log(), "natscallout: decided a sign-in", nil) {
 					if signIn, ok := record["sign_in"].(map[string]any); ok && signIn["name"] == "session/"+p.name && signIn["answer"] == "yes" {
-						return signIn, true
+						return record, true
 					}
 				}
 				return nil, false
 			})
-			if line["person"] != row.person || line["member_kind"] != row.member {
-				t.Fatalf("the hub's sign-in log names person=%v member_kind=%v, want person=%s member_kind=%s", line["person"], line["member_kind"], row.person, row.member)
+			signIn := line["sign_in"].(map[string]any)
+			if signIn["person"] != personID || signIn["member_kind"] != row.member || signIn["reason"] != "yes" {
+				t.Fatalf("the hub's sign-in log = %v, want the ID printed by the command, %s, member_kind=%s and reason=yes", signIn, personID, row.member)
 			}
-			t.Logf("sign_in=%v", line)
+			raw, err := json.Marshal(line)
+			if err != nil || strings.Contains(strings.ToLower(string(raw)), row.person) {
+				t.Fatalf("cannot confirm the sign-in record excludes the fixture address: %s (%v)", raw, err)
+			}
+			t.Logf("log-person-id = %s; sign_in=%v", personID, signIn)
 		})
 	}
 }

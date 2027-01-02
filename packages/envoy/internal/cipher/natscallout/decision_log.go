@@ -14,6 +14,7 @@ import (
 
 	"github.com/nats-io/jwt/v2"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/signinlog"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -77,7 +78,7 @@ func (a *answerer) line(req Request, user *jwt.UserClaims, decision Decision, re
 	line := signinlog.Line{
 		At: received.at.UnixMilli(), Program: a.deps.Program, Release: a.release, Hub: a.deps.Hub,
 		Connection: req.UserNkey, Server: req.ServerID, Kind: credentialKind(req),
-		Person: person, MemberKind: memberKind,
+		Person: answer.LogPersonID(person), MemberKind: memberKind,
 		Level: a.level, Took: answered.Sub(received.at).Milliseconds(),
 	}
 	if refused != nil {
@@ -85,7 +86,7 @@ func (a *answerer) line(req Request, user *jwt.UserClaims, decision Decision, re
 		return line
 	}
 	line.Answer, line.Reason, line.Unread = signinlog.Yes, signinlog.Yes, unreadOf(decision)
-	line.Name, line.User, line.Account, line.Path = user.Name, req.User, user.Audience, string(decision.Path)
+	line.Name, line.User, line.Account, line.Path = answer.MaskLogText(user.Name), req.User, user.Audience, string(decision.Path)
 	if keyed, _ := a.deps.labelsWhereRead(record{"rights", rightsHash(user)}); len(keyed) == 1 {
 		line.Rights = keyed[0]
 	}

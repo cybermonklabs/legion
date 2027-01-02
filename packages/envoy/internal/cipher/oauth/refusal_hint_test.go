@@ -3,10 +3,12 @@ package oauth_test
 import (
 	"crypto/ecdsa"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -89,6 +91,7 @@ func TestTokenTradeLogsValidatedMembership(t *testing.T) {
 	form.Set("person", "unverified@example.com")
 	form.Set("member_kind", "full")
 
+	var refusedPersonID any
 	t.Run("limited member refused", func(t *testing.T) {
 		access.set(func(a *fakeAccess) { a.kinds[person] = projectaccess.MemberRestricted })
 		status, headers, body := postWithProof(t, server.URL+"/token", form, key)
@@ -96,7 +99,9 @@ func TestTokenTradeLogsValidatedMembership(t *testing.T) {
 			person+" is a restricted member, who sees only the projects that name them, and the trade asked for 0")
 		id := headers.Get(answer.Header)
 		requireTradeRefusalWire(t, headers, body, id)
-		requireTradeLogFields(t, refusalLineOf(t, capture, id), map[string]any{
+		line := refusalLineOf(t, capture, id)
+		refusedPersonID = line["person"]
+		requireTradeLogFields(t, line, map[string]any{
 			"level": slog.LevelWarn, "status": int64(400), "person": person, "member_kind": "limited", "reason": "invalid_request",
 		})
 	})
@@ -107,7 +112,11 @@ func TestTokenTradeLogsValidatedMembership(t *testing.T) {
 			t.Fatalf("the full member's trade = %d, access token present = %t", status, body["access_token"] != nil)
 		}
 		id := headers.Get(answer.Header)
-		requireTradeLogFields(t, tradeLineOf(t, capture, "broker: answer served", id), map[string]any{
+		line := tradeLineOf(t, capture, "broker: answer served", id)
+		if line["person"] != refusedPersonID {
+			t.Errorf("the served and refused trades of the same person have different IDs %q and %q", line["person"], refusedPersonID)
+		}
+		requireTradeLogFields(t, line, map[string]any{
 			"level": slog.LevelInfo, "status": int64(200), "person": person, "member_kind": "full", "correlation_id": "trade-correlation",
 		})
 	})
@@ -136,13 +145,27 @@ func requireTradeRefusalWire(t *testing.T, headers http.Header, body map[string]
 	}
 }
 
+var logPersonIDPattern = regexp.MustCompile(`^p_[0-9a-f]{16}$`)
+
 func requireTradeLogFields(t *testing.T, line, want map[string]any) {
 	t.Helper()
 	got := make(map[string]any, len(want))
 	for field, value := range want {
 		got[field] = line[field]
+		if field == "person" && value != "none" {
+			personID, _ := got[field].(string)
+			if !logPersonIDPattern.MatchString(personID) {
+				t.Errorf("trade log person = %q, want an opaque ID", personID)
+			}
+			continue
+		}
 		if got[field] != value {
 			t.Errorf("trade log %s = %v, want %v", field, got[field], value)
+		}
+	}
+	for _, address := range []string{person, "unverified@example.com"} {
+		if strings.Contains(strings.ToLower(fmt.Sprint(line)), address) {
+			t.Errorf("trade log contains a fixture address: %v", line)
 		}
 	}
 	t.Logf("trade log fields: %v", got)

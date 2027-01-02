@@ -605,7 +605,7 @@ func (s *server) sessionCaller(w http.ResponseWriter, r *http.Request, notLiveCo
 		answer.AttributionOf(r.Context()).NotePerson(record.CanonicalLogin(roster.Person))
 		if !roster.Stale {
 			slog.Warn("broker: a person's pod acts for nobody now; its calls are refused as not live",
-				append(answer.FromWriter(w).RefusalFields(roster.Reason), "enrollment", roster.Enrollment, "namespace", roster.Namespace)...)
+				answer.FromWriter(w).RefusalFields(roster.Reason, "enrollment", roster.Enrollment, "namespace", roster.Namespace)...)
 		}
 	}
 	switch {
@@ -674,7 +674,7 @@ func writeVerdictRefusal(w http.ResponseWriter, v hold.Verdict) bool {
 		writeError(w, http.StatusForbidden, "MEMBERSHIP_HELD", v.Words())
 	default:
 		slog.Error("broker: whether Dispatch holds a person cannot be read, so their credential is refused",
-			append(answer.FromWriter(w).RefusalFieldsFor(v.Person, "HOLD_UNCHECKABLE"), "error", v.Err)...)
+			answer.FromWriter(w).RefusalFieldsFor(v.Person, "HOLD_UNCHECKABLE", "error", v.Err)...)
 		writeError(w, http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", v.Words())
 	}
 	return true
@@ -1076,14 +1076,13 @@ func (s *server) pendingApproveURL(req requests.Request) string {
 // operation. Errors on these paths carry no secret values; the log line is the only place the
 // cause of a 500 is recorded.
 func writeInternal(w http.ResponseWriter, op string, err error) {
-	slog.Error("broker: "+op+" failed", append(answer.FromWriter(w).RefusalFields("INTERNAL"), "error", err)...)
+	slog.Error("broker: "+op+" failed", answer.FromWriter(w).RefusalFields("INTERNAL", "error", err)...)
 	writeError(w, http.StatusInternalServerError, "INTERNAL", op+" failed")
 }
 
-// writeUnavailable logs a dependency that could not answer (logUnavailable) and answers 503 with
-// code naming it (answerUnavailable).
+// writeUnavailable logs a dependency that could not answer and answers 503 with code naming it.
 func writeUnavailable(w http.ResponseWriter, code, op string, err error) {
-	logUnavailable(op, err, answer.FromWriter(w).RefusalFields(code)...)
+	logRefusalUnavailable(w, op, code, err)
 	answerUnavailable(w, code, op)
 }
 
@@ -1091,6 +1090,10 @@ func writeUnavailable(w http.ResponseWriter, code, op string, err error) {
 // with err and any attrs after it.
 func logUnavailable(op string, err error, attrs ...any) {
 	slog.Error("broker: "+op+" failed", append([]any{"error", err}, attrs...)...)
+}
+
+func logRefusalUnavailable(w http.ResponseWriter, op, reason string, err error, attrs ...any) {
+	logUnavailable(op, answer.MaskLogError(err), answer.FromWriter(w).RefusalFields(reason, attrs...)...)
 }
 
 // answerUnavailable answers 503 with code naming the dependency op could not reach, and writes no
@@ -1118,7 +1121,7 @@ func refuseIssuerUnavailable(w http.ResponseWriter, op string, err error) {
 // seconds rounded up and at least 1 (ratelimit.RetryAfterSeconds). The set reads the issuer again
 // no sooner than that, so a caller asking sooner is answered the same failure.
 func noteIssuerUnavailable(w http.ResponseWriter, op string, err error) {
-	logUnavailable(op, err, answer.FromWriter(w).RefusalFields("ISSUER_UNAVAILABLE")...)
+	logRefusalUnavailable(w, op, "ISSUER_UNAVAILABLE", err)
 	w.Header().Set("Retry-After", strconv.Itoa(ratelimit.RetryAfterSeconds(oidc.RetryAfterOrDefault(err))))
 }
 
@@ -1142,7 +1145,7 @@ func writeMemberKindUncheckable(w http.ResponseWriter, what string, err error) b
 		answer.FromWriter(w).NoteCallerEnded()
 	} else {
 		slog.Error("broker: whether Dispatch calls a person a restricted member cannot be read, so "+what+" is refused",
-			append(answer.FromWriter(w).RefusalFieldsFor(uncheckable.Person, projectaccess.UncheckableCode), "error", uncheckable.Err)...)
+			answer.FromWriter(w).RefusalFieldsFor(uncheckable.Person, projectaccess.UncheckableCode, "error", uncheckable.Err)...)
 	}
 	writeError(w, http.StatusServiceUnavailable, "MEMBER_KIND_UNCHECKABLE", uncheckable.Error())
 	return true

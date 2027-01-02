@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -231,6 +232,20 @@ func requireNoAttributionHeaders(t *testing.T, headers http.Header) {
 	}
 }
 
+var logPersonIDPattern = regexp.MustCompile(`^p_[0-9a-f]{16}$`)
+
+func requireOpaqueLogPerson(t *testing.T, fields map[string]any, address string) string {
+	t.Helper()
+	id, _ := fields["person"].(string)
+	if !logPersonIDPattern.MatchString(id) {
+		t.Errorf("log person = %q, want an opaque ID", id)
+	}
+	if strings.Contains(strings.ToLower(fmt.Sprint(fields)), strings.ToLower(address)) {
+		t.Errorf("log contains the fixture address: %v", fields)
+	}
+	return id
+}
+
 func requireAnswerAttribution(t *testing.T, records []map[string]any, want map[string]any) {
 	t.Helper()
 	if len(records) != 1 {
@@ -238,6 +253,10 @@ func requireAnswerAttribution(t *testing.T, records []map[string]any, want map[s
 	}
 	got := make(map[string]any, len(want))
 	for field, value := range want {
+		if field == "person" {
+			got[field] = requireOpaqueLogPerson(t, records[0], value.(string))
+			continue
+		}
 		got[field] = records[0][field]
 		if got[field] != value {
 			t.Errorf("log %s = %v, want %v", field, got[field], value)

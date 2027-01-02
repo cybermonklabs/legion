@@ -105,7 +105,7 @@ const projectAccessUnavailable = "the broker could not ask Dispatch about the pr
 // answers the session 503 PROJECT_ACCESS_UNAVAILABLE with projectAccessUnavailable alone.
 func writeProjectAccessUnavailable(w http.ResponseWriter, op string, err error) {
 	slog.Warn("broker: "+op+": Dispatch could not be asked about a project",
-		append(answer.FromWriter(w).RefusalFields("PROJECT_ACCESS_UNAVAILABLE"), "error", err)...)
+		answer.FromWriter(w).RefusalFields("PROJECT_ACCESS_UNAVAILABLE", "error", err)...)
 	writeError(w, http.StatusServiceUnavailable, "PROJECT_ACCESS_UNAVAILABLE", projectAccessUnavailable)
 }
 
@@ -123,7 +123,7 @@ func writePolicyStale(w http.ResponseWriter, op string, err error) bool {
 		return false
 	}
 	slog.Warn("broker: "+op+": the policy is behind the committed revision",
-		append(answer.FromWriter(w).RefusalFields("POLICY_STALE"), "error", err)...)
+		answer.FromWriter(w).RefusalFields("POLICY_STALE", "error", err)...)
 	writeError(w, http.StatusServiceUnavailable, "POLICY_STALE", policyStale)
 	return true
 }

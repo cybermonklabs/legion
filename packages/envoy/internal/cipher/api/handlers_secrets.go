@@ -362,7 +362,7 @@ func (s *server) rereadAfterAnswer(ctx context.Context, name string) {
 		if _, err := s.refreshAndTell(ctx, name, func() { notifying = true }); err != nil {
 			if errors.Is(err, policy.ErrPolicyStale) {
 				slog.Warn("broker: reread secret deferred until the policy catches up",
-					append(answer.FromContext(ctx).RefusalFields("POLICY_STALE"), "name", name, "error", err)...)
+					answer.FromContext(ctx).RefusalFields("POLICY_STALE", "name", name, "error", err)...)
 			} else {
 				slog.Error("broker: reread secret failed", "name", name, "error", err)
 			}

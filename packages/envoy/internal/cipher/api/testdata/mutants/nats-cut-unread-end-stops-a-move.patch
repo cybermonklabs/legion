@@ -7,7 +7,7 @@
  	ended, err := s.hasEnded(r.Context(), s.deps.Enroll.Store.Pool, verified)
  	switch {
  	case err != nil:
--		logUnavailable(readCallerEnd, err, answer.FromWriter(w).RefusalFields(sessionpath.RefusedTryAgain)...)
+-		logRefusalUnavailable(w, readCallerEnd, sessionpath.RefusedTryAgain, err)
 -		refusePathForNow(w, "the broker could not read whether the caller's pod or account has ended")
 +		writeUnavailable(w, "DATABASE_UNAVAILABLE", readCallerEnd, err)
  	case ended:

@@ -470,7 +470,7 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 		a.refusals.add(refused.Label, func() string { return refused.detail(kind, req.Host, received.at, answered) })
 		if refused.Session != "" {
 			person, memberKind := req.attribution.PersonAndKind()
-			a.sessions.add(refusedSession{id: refused.Session, label: refused.Label, person: person, memberKind: memberKind})
+			a.sessions.add(refusedSession{id: refused.Session, label: refused.Label, person: answer.LogPersonID(person), memberKind: memberKind})
 		}
 	}
 	if decision.UnreadAuthority != nil {
