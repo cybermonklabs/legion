@@ -186,13 +186,14 @@ module role_move {
       }, acts.union(Set({ kind: "send", of: m, side: side, cutoff: f, note: 0, at: placeAt(side) })), movers),
     }
 
-  /// It is newer too than each such message that it is stored behind in the same place.
+  /// It is newer too than each such message that it is stored behind in the same place. While two records contradict each
+  /// other, each side serves by one of them. A message that its sender stores on both then has no order among the others.
   pure def putIn(w: World, side: str, e: Entry): World =
     val known = w.stored.indices().exists(i => w.stored[i] == e.of)
     {
       ...w, box: w.box.set(side, w.box.get(side).append(e)),
       stored: if (known) w.stored else w.stored.append(e.of),
-      older: if (known) w.older else w.older.union(after(w.accepted.intersect(named(w.box.get(side), x => own(x) and x.at == e.at)), e.of)),
+      older: if (known and w.apart) w.older.filter(p => p._2 != e.of) else if (known) w.older else w.older.union(after(w.accepted.intersect(named(w.box.get(side), x => own(x) and x.at == e.at)), e.of)),
       left: if (side == LISTENER and not(Set(LANE, w.holder.get(LISTENER).who).contains(e.at))) w.left.union(Set(e.of)) else w.left,
     }
 

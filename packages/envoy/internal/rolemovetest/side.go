@@ -27,6 +27,7 @@ type Side struct {
 	world   *World
 	is      rolelease.Side
 	silent  bool
+	lists   uint8
 	streams []*stream
 	holders *holders
 	lanes   map[string]rolemove.Lane
@@ -147,9 +148,14 @@ func (s *Side) Send(e rolemove.Message, cutoff uint64) rolemove.WriteResult {
 	return s.put(e)
 }
 
+// logWindow is how long the log remembers the id of a message. A mailbox takes none again while it has it.
+const logWindow = 2 * time.Minute
+
 func (s *Side) put(e rolemove.Message) rolemove.WriteResult {
 	to := s.stream(e.Store)
-	if i := slices.IndexFunc(to.messages, func(x rolemove.Message) bool { return x.StoredID == e.StoredID }); i >= 0 {
+	if i := slices.IndexFunc(to.messages, func(x rolemove.Message) bool {
+		return x.StoredID == e.StoredID && (s.is == rolelease.SideService || s.world.now().Sub(x.At) < logWindow)
+	}); i >= 0 {
 		return done(to.messages[i].Sequence)
 	}
 	e.Sequence, e.At, e.Subject = to.next(s.world), to.at, e.Role.Mailbox()+"."+e.StoredID
@@ -302,10 +308,13 @@ func (s *Side) Read(_ context.Context, request rolemove.ReadRequest) rolemove.Si
 		keeps = leaseValues
 	}
 	read.Cutoffs = append(read.Cutoffs, rolemove.CutoffRead{Store: s.HolderStore(), Values: slices.Clone(s.holders.cutoff), Keeps: keeps})
-	for number, from := range s.streams {
-		position := rolemove.Position{Store: s.mailStore(uint8(number)), Sequence: from.last, At: from.at}
+	s.lists++
+	for i := range uint8(topology.RoleMailStreams) {
+		store := s.mailStore((i + s.lists) % uint8(topology.RoleMailStreams))
+		from := s.stream(store)
+		position := rolemove.Position{Store: store, Sequence: from.last, At: from.at}
 		for _, e := range from.messages {
-			if !isOurs(e.Role) {
+			if !isOurs(e.Role) || e.Store != store {
 				continue
 			}
 			position.Listed++
@@ -325,6 +334,9 @@ func (s *Side) Read(_ context.Context, request rolemove.ReadRequest) rolemove.Si
 			}
 		}
 		read.Positions = append(read.Positions, position)
+		if s.is == rolelease.SideListener {
+			from.next(s.world)
+		}
 	}
 	slices.SortStableFunc(read.Messages, func(a, b rolemove.Message) int { return a.First.Compare(b.First) })
 	for _, role := range slices.SortedFunc(maps.Keys(s.holders.records), func(a, b rolelease.Role) int { return strings.Compare(a.Key(), b.Key()) }) {

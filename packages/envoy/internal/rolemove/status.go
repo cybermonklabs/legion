@@ -49,7 +49,7 @@ func StatusOf(group string, notes NotesRead, sides [2]SideRead) Status {
 	if !ok || len(s.Unread) > 0 {
 		return s
 	}
-	m.Own = g
+	m.Own, m.Leaving = g, other(rolelease.Side(g.Side))
 	if g.Goal == "" {
 		s.Difference = m.leftBehind()
 		return s

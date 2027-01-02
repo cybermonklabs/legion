@@ -160,8 +160,8 @@ type OwnCutoff struct {
 	Revision uint64
 }
 
-// Position is how far a reading came in one store of messages. Sequence is the last one that the reading covers, and At
-// the store's time of it. Listed is how many unread messages of the group the leader counts up to there by their
+// Position is how far one list of a reading came in a store of messages. Sequence is the last one that the list covers, and
+// At the store's time of it. Listed is how many unread messages of the group the leader counts up to there by their
 // subjects, and Read how many of them the reading has.
 type Position struct {
 	Store    Store
@@ -251,7 +251,8 @@ type Lane struct {
 // holders. Messages has each role message of the group that nothing in the stores shows as read, in the order in which
 // they were first stored, also one whose end has begun and one that a mover wrote. Of the listeners' log it leaves out
 // what they stored for the role service. Holders has each record of a holder, also one that names none. Positions has one
-// for each store of messages. Lanes and Gaps are the listeners', and Unreadable is the role service's.
+// for each list that the reading made: one for each stream of role mail, and in the log one for each number of a cutoff.
+// Those are made one after the other, so their sequences can differ. Lanes and Gaps are the listeners', and Unreadable is the role service's.
 type SideRead struct {
 	State      ReadState
 	Cutoffs    []CutoffRead

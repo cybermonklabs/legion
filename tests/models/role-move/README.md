@@ -82,7 +82,7 @@ One role stands for the group.
 | Property | Claim |
 | --- | --- |
 | `noMessageIsLost` | Each message whose sender heard `stored` was read, or its sender heard of its end, or it stands on the side that serves, and in a stop on the side that the group leaves. It never waits there behind something that cannot go out. |
-| `noMessageComesLate` | No message comes for the first time after a newer one. A message is newer than another one if its first send began after the sender of the other one had heard `stored`, or if it was stored behind it in the same place. The mail of a former holder is left out. |
+| `noMessageComesLate` | No message comes for the first time after a newer one. A message is newer than another one if its first send began after the sender of the other one had heard `stored`, or if it was stored behind it in the same place. The mail of a former holder is left out. So is the order of a message that its sender stored on both sides while two records contradicted each other: each side then served by one of them. |
 | `oneHolder` | The session that last heard that it holds the role is the holder on the side that serves. |
 | `noMessageAtAFormerHolder` | No message goes to a session after another one has heard that it holds the role, or after its own release. |
 | `noMessageEndsAndGoesOn` | No message of which the sender heard an unread end lies on the side that serves. |
@@ -125,13 +125,15 @@ After two different records `m1` lies at the listener and `m2` at the service.
 | `two records, claims` | Two claims of three sessions, with a holder on each side under one epoch | Who holds the role after two different records, wherever the newer holder is |
 | `two records, messages` | Two ends, with one message on each side and a holder at the service alone | What lies unread on both sides, and an end that has begun on the receiving one |
 | `two records, a send and a claim` | A send and a claim, with one message on each side | What goes by one of the two records while a start holds back both sides |
+| `two records, a send` | Two tries of a send, with one message on each side | The same without the claim |
+| `two records, a claim and nothing unread` | A send and a claim | The same without what lies unread |
 | `two records, a lost cutoff` | A claim, one lost cutoff of the holders | The empty cutoff that comes first, also while a start holds back both sides |
 | `two records, three movers` | Nothing, with one message on each side | Two starts that hold back both sides beside a third one |
 | `two records, releases and renewals` | Two claims, releases or renewals, with a holder on each side under one epoch | A release on one side and a renewal on the other one |
 
-Two settings are too large for a check: `copies of the service` and `a lost cutoff, three movers`.
+Three settings are too large for a check: `copies of the service`, `a lost cutoff, three movers` and `two records, a send and a claim`.
 `ci` visits every state of two smaller forms of each, one without the claim and one with fewer messages.
-**`deep`** visits every state of both as they stand in the table.
+**`deep`** visits every state of all three as they stand in the table.
 It also takes samples of three settings that hold all of it at once, one that starts at each side and one after two different records, with three movers and six acts.
 
 ## Planted faults
