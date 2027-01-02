@@ -581,6 +581,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Such a stop has the effect of a stop by an issue of another project; the record names `HiddenAncestor` (`internal/record/stop.go`) as its source, never the issue that got the notice, so that issue's own moves neither use up the notice nor gain authority over it.
   A listing can update the Dispatch status the daemon shows, but only the issue's own authorized event can resume a stop.
   A listing newer than the record of a root that waits or runs at `todo` offers each stop in the log between them to the issue worker and leaves the record where it stands, so the root neither starts nor runs on over that stop (`listingPassesStopOfRoot` in `internal/daemon/listed_writes.go`).
+  Where the daemon records an issue beneath the root, the listing offers the root's own park or removed label only together with a stop from above.
+  Taken that late it would also stop an issue beneath that a person has set to `todo` since, whose record is already past that `todo`; so the root goes on without it.
+  The listing leaves a missed close on passed checks of a root with a parent for the same reason, where such a park or removed label was missed with it, since the issue worker would take both (`ownStopReachesBeneath` in the same file).
+  In that case the next event of the root takes the two and the `todo` after them in their order, and the root starts a new run.
   It reads that log once for each newer revision (`rootLogReadOnce`), because a queue can hold many roots and each comment raises a revision.
   Of a running root it reads the log only at `todo`, so a park that another actor moves on to `in_progress` before the daemon reads either stops nothing.
   A listing that shows a stopped issue at `todo` records that status at the move it proves, and no later than a `todo` the record shows whose event has not arrived; that event still resumes the stop, once.
@@ -641,6 +645,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - A stop that the daemon takes from a listing or another read applies only while the record is behind that read: the events that moved the record past it carry whatever stop still holds.
   A later stop raises the place in the log of the stop that already holds a root, whoever set that one, so a `todo` older than either stop clears nothing (`HoldStopSeq` in `internal/record/store_issue_writes.go`).
   The walk of a stop marks it as taken on each issue that it reaches, also on a root that another stop holds.
+  A stop can hold an issue that was closed when Dispatch stored the notices of that stop and is open now, so its log has no notice to compare a `todo` with.
+  Once that log shows each event up to a `todo` that the record has not read, and no notice, the `todo` ends the stop (`existingHoldOf` in `internal/daemon/task_reconcile.go`).
   The notice of that stop still ends the run of a root where it is newer than the `todo` that started the root since (`noticeEndsReadmission` in `internal/workflow/linger.go`).
   A notice that the daemon reads while the issue stands closed is used up only once the daemon knows that no move out of `done` waits before it, so it still ends the run that an older `todo`, read later, starts.
   A root without its `legion` label uses the notice up at once, because no such move gives it a slot (`WithStopNoticeHistory` in `internal/workflow/linger.go`).

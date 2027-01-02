@@ -207,7 +207,16 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 					continue
 				}
 				recoverClose = closed.Event != 0
-				if !recoverClose {
+				leavesClose := false
+				if recoverClose {
+					if leavesClose, err = w.missedStopReachesBeneath(ctx, readLog, *recorded, fact); err != nil {
+						w.log.Warn("could not read whether the root's missed stop reaches an issue beneath it before its missed close is taken", "issue", fact.Key, "error", err)
+						w.taskIssues.deferAdmissionRead(fact.Key)
+						continue
+					}
+					recoverClose = !leavesClose
+				}
+				if !recoverClose && !leavesClose {
 					current, err := w.taskRootIssueAt(ctx, fact.Key, w.dispatchProject, fact.Status, fact.Seq)
 					if err != nil {
 						w.log.Warn("could not confirm root membership before admitting it", "issue", fact.Key, "error", err)
