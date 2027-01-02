@@ -173,7 +173,7 @@ func readExpiryNotice(ctx context.Context, reader KeptLaneReader, stored bus.Sto
 		read.refusal = fmt.Errorf("its role %q is no role name", notice.Role)
 	case stored.Subject != bus.KeptExpiredSubject(notice.Role):
 		read.refusal = fmt.Errorf("it was stored on %s, not on role %s's expiry subject", stored.Subject, notice.Role)
-	case notice.FinalReason != "":
+	case notice.FinalReason == "never":
 		if own := events.EnvelopeEventID(read.eventID); notice.CopyKind() == bus.KeptCopyOutbox && notice.DedupeKey != own {
 			read.refusal = fmt.Errorf("its dedupe key %q is not that of its event, %q", notice.DedupeKey, own)
 		}
