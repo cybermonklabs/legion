@@ -1247,11 +1247,7 @@ export function rejectSuggestion(id: string, options: ApiOptions = {}) {
 }
 
 export function resolveComment(id: string, options: ApiOptions = {}) {
-  return put(
-    "/api/v2/comments/{id}/state",
-    { body: { state: "resolved" }, params: { id } },
-    options
-  );
+  return patch("/api/v2/comments/{id}", { body: { state: "resolved" }, params: { id } }, options);
 }
 
 export function editComment(
@@ -1271,12 +1267,13 @@ export function deleteArtifact(id: string, options: ApiOptions = {}) {
 }
 
 export async function getCommentHistory(id: string, options: ApiOptions = {}) {
-  const { deleted_at, deleted_by, items } = await get(
-    "/api/v2/comments/{id}/corrections",
-    { params: { id } },
+  const { deleted_at, edits } = await get(
+    "/api/v2/comments/{id}",
+    { params: { id }, query: { include: ["edits"] } },
     options
   );
-  return { deleted_at, deleted_by, entries: items };
+  if (edits === undefined) throw new Error(`the read of comment ${id} lacks its edits`);
+  return { deleted_at, entries: edits.items };
 }
 
 type CommentRow = Result<"/api/v2/comments", "get">["items"][number];
