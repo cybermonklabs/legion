@@ -132,7 +132,7 @@ func TestEnvoysProgramRunsBesideAnOhMyPiAgentThatHasItsOwnLoginInAPodThatCanRunI
 		{name: "a launcher that cannot run it"},
 		{name: "no servers of Envoy", able: true, change: func(o *Options) { o.EnvoyURL, o.NATSURLs = "", nil }},
 		{name: "no login of its own", able: true, change: func(o *Options) { o.AgentSecrets = nil }},
-		{name: "servers that do not ask the broker", able: true, change: func(o *Options) { o.Pod.Env = nil }},
+		{name: "servers that do not ask the broker: nothing else brings the agent its messages", able: true, runs: true, change: func(o *Options) { o.Pod.Env = nil }},
 		{name: "servers of the native path, which the program does not know", able: true, change: func(o *Options) { o.NativeNATSURLs = []string{"wss://native.internal.example"} }},
 		{name: "Claude Code", able: true, spec: agentOrderSpec},
 		{name: "the controller, who must see every event", able: true, runs: true, spec: func(t *testing.T) runtime.SpawnSpec {
