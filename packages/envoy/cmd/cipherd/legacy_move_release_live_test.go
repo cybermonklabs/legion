@@ -36,7 +36,10 @@ func TestALegacyMoveHoldsAcrossAnUpgradeWithoutTheCut(t *testing.T) {
 	beforeEnds := s.moveUncut(t, before, beforeToken, beforePod, s.hubs[0])
 
 	t.Logf("the copies are replaced by %s (%s=%q) over the same database and hub", next, cmdtest.NextReleaseVariable, os.Getenv(cmdtest.NextReleaseVariable))
+	began := time.Now()
 	s.upgrade(t, next)
+	upgraded := time.Now()
+	t.Logf("the upgrade took %s", upgraded.Sub(began).Round(time.Millisecond))
 	s.requireHolder(t, before.name, movePersonHolder)
 	s.requireRefused(t, before, beforeToken)
 
@@ -44,16 +47,16 @@ func TestALegacyMoveHoldsAcrossAnUpgradeWithoutTheCut(t *testing.T) {
 	afterEnds := s.moveUncut(t, after, afterToken, afterPod, s.hubs[1])
 
 	t.Log("the hub ends each legacy connection a login after it signed in, the first one while the next release serves")
-	beforeEnds(t)
-	afterEnds(t)
+	beforeEnds(t, upgraded)
+	afterEnds(t, time.Time{})
 	s.requireRefused(t, before, beforeToken)
 	s.requireRefused(t, after, afterToken)
 }
 
 // moveUncut has the legacy token of p sign in at hub, and the person's pod of podToken take p's name at a copy.
 // The token ends at once and signs in nowhere, while the connection acts as the session. The function it
-// returns requires the hub to end the connection a login after it signed in, and no sooner.
-func (s *legacyMoveStand) moveUncut(t *testing.T, p pathSession, token, podToken string, hub *testnats.HubProcess) func(*testing.T) {
+// returns requires the hub to end the connection a login after it signed in, no sooner, and after served.
+func (s *legacyMoveStand) moveUncut(t *testing.T, p pathSession, token, podToken string, hub *testnats.HubProcess) func(t *testing.T, served time.Time) {
 	t.Helper()
 	legacy := legacyConn{rightSession: s.enterAt(t, p, token, hub, false), hub: hub}
 	cid, err := legacy.conn.GetClientID()
@@ -70,9 +73,12 @@ func (s *legacyMoveStand) moveUncut(t *testing.T, p pathSession, token, podToken
 	if legacy.conn.IsClosed() {
 		t.Fatalf("the legacy connection of %s at %s closed before its login ended, want it to act until then on a stack without the cut", p.name, legacy.url)
 	}
-	return func(t *testing.T) {
+	return func(t *testing.T, served time.Time) {
 		t.Helper()
 		closed := hub.Closed(t, cid)
+		if closed.Stop.Before(served) {
+			t.Errorf("the hub ended the legacy connection of %s at %s, before the copies that serve now were up at %s", p.name, closed.Stop, served)
+		}
 		lasted, afterTake := closed.Stop.Sub(closed.Start), closed.Stop.Sub(took)
 		t.Logf("the hub ended the legacy connection of %s %s after it signed in and %s after the take: %s",
 			p.name, lasted.Round(time.Millisecond), afterTake.Round(time.Millisecond), closed.Reason)

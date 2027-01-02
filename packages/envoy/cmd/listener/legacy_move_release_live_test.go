@@ -31,9 +31,9 @@ import (
 // registration of each of two sessions holds after the record opened the move and before the session's
 // entry is written, so the entry names the destination's key and the record's move stays open. While the
 // store is down, on either release, another Sandbox of the same person is answered 503 and leaves the entry
-// as it was; once the store is back with what it held, it is refused the open move. The destination
-// finishes the first move on this release and the second on the next, and the legacy account's key
-// registers neither session again.
+// as it was. The store then comes back with what it held and the listener starts again: the other Sandbox
+// is refused the open move, the destination finishes the first move on this release and the second on the
+// next, and the legacy account's key registers neither session again.
 func TestALegacyMoveThatAStoreLossInterruptsFinishesAcrossAnUpgrade(t *testing.T) {
 	t.Parallel()
 	m := newReleaseMoves(t)
@@ -72,8 +72,6 @@ func TestALegacyMoveThatAStoreLossInterruptsFinishesAcrossAnUpgrade(t *testing.T
 	m.requireMoved(t, first)
 }
 
-// releaseMoves is one NATS server, a stub broker, and the listener that serves them now, which a test
-// replaces with another build over the same server.
 type releaseMoves struct {
 	uri      string
 	env      []string
@@ -84,8 +82,6 @@ type releaseMoves struct {
 	tokens   atomic.Int64
 }
 
-// movingSession is a session that the legacy account registers under its key legacy, and whose move two
-// attested Sandboxes of one person state: destination, the Sandbox the session moves to, and other.
 type movingSession struct {
 	id                         string
 	legacy, destination, other *ciphertokentest.Caller
@@ -135,7 +131,6 @@ func (s movingSession) moveClaims(t *testing.T, pod *ciphertokentest.Caller, san
 	return claims
 }
 
-// start stops the listener that runs, and starts binary over the same server.
 func (m *releaseMoves) start(t *testing.T, binary string) {
 	t.Helper()
 	if m.listener != nil {
@@ -152,8 +147,6 @@ func (m *releaseMoves) stop(t *testing.T) {
 	m.listener = nil
 }
 
-// registration is the proof of a registration by caller whose token the broker answers with claims, signed
-// before it is sent.
 func (m *releaseMoves) registration(t *testing.T, caller *ciphertokentest.Caller, claims ciphertoken.Introspection) func(*http.Request) {
 	t.Helper()
 	token := fmt.Sprintf("access-token-%d-of-%s", m.tokens.Add(1), claims.Session)
@@ -171,9 +164,6 @@ func (m *releaseMoves) register(t *testing.T, caller *ciphertokentest.Caller, cl
 	return postRegistration(t, listenerOrigin(m.listener.Port), http.MethodPost, consumerRegistration(claims.Session, epoch), m.registration(t, caller, claims))
 }
 
-// interrupt holds the destination's registration of each session after its record opened the move and
-// before its entry is written, and takes the store away before it lets them go on. It returns what the store
-// held.
 func (m *releaseMoves) interrupt(t *testing.T, sessions ...movingSession) heldStore {
 	t.Helper()
 	type answer struct {
@@ -214,8 +204,6 @@ func (m *releaseMoves) interrupt(t *testing.T, sessions ...movingSession) heldSt
 	return held
 }
 
-// requireNoTakeover has the other Sandbox of each session state its move while the store is down: each is
-// answered 503 for the record it cannot read, and the session's entry stays as it was.
 func (m *releaseMoves) requireNoTakeover(t *testing.T, sessions ...movingSession) {
 	t.Helper()
 	for _, s := range sessions {
@@ -231,8 +219,6 @@ func (m *releaseMoves) requireNoTakeover(t *testing.T, sessions ...movingSession
 	}
 }
 
-// requireFinished has the other Sandbox and then the destination state the move of s, whose record holds it
-// open: the other Sandbox is refused the move, and the destination finishes it.
 func (m *releaseMoves) requireFinished(t *testing.T, s movingSession) {
 	t.Helper()
 	m.requireOpen(t, s)
@@ -244,8 +230,6 @@ func (m *releaseMoves) requireFinished(t *testing.T, s movingSession) {
 	m.requireMoved(t, s)
 }
 
-// requireMoved is the end of the move of s: its record names the destination's person and key with no move
-// open, and the legacy account's key is refused the session.
 func (m *releaseMoves) requireMoved(t *testing.T, s movingSession) {
 	t.Helper()
 	if record := m.record(t, s.id); record.Principal != movedPrincipal || record.KeyThumbprint != s.destination.JKT() || !record.PrincipalRecorded || record.PendingMove != nil {
@@ -258,8 +242,6 @@ func (m *releaseMoves) requireMoved(t *testing.T, s movingSession) {
 	}
 }
 
-// requireOpen is the record of s with its move open: it records no principal, keeps the legacy account's key,
-// and holds the move from the legacy account to the person in the destination's Sandbox.
 func (m *releaseMoves) requireOpen(t *testing.T, s movingSession) {
 	t.Helper()
 	record := m.record(t, s.id)
@@ -299,8 +281,6 @@ func (m *releaseMoves) record(t *testing.T, id string) session.KnownSession {
 	return record
 }
 
-// heldStore is what the known-session store held when it went: its stream's settings, and the last message of
-// each subject with its headers, in the order the stream held them.
 type heldStore struct {
 	config   natsgo.StreamConfig
 	messages []*natsgo.RawStreamMsg
@@ -308,7 +288,6 @@ type heldStore struct {
 
 const knownStream = "KV_" + bus.KnownSessionBucket
 
-// lose takes the known-session store away, as an outage of its stream does, and returns what it held.
 func (m *releaseMoves) lose(t *testing.T) heldStore {
 	t.Helper()
 	info, err := m.js.StreamInfo(knownStream, &natsgo.StreamInfoRequest{SubjectsFilter: ">"})
@@ -333,7 +312,6 @@ func (m *releaseMoves) lose(t *testing.T) heldStore {
 	return held
 }
 
-// restore brings the known-session store back with what it held.
 func (m *releaseMoves) restore(t *testing.T, held heldStore) {
 	t.Helper()
 	if _, err := m.js.AddStream(&held.config); err != nil {
