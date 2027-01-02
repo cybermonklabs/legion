@@ -15,7 +15,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 func (r *liveRig) checkOperatorToken() error {
@@ -146,11 +148,10 @@ func (r *liveRig) checkPodBaseline() error {
 		return fmt.Errorf("the agent has no valid launch generation: %q", agent["LEGION_GENERATION"])
 	}
 	overlays := agent["PI_CONFIG_FILES"]
-	staged, found := strings.CutPrefix(overlays, operatorOverlays+":")
-	if !found || strings.Contains(staged, ":") || path.Dir(staged) != generationDir(generation) {
-		return fmt.Errorf("agent PI_CONFIG_FILES=%q, want %q followed by one settings file in its private generation directory", overlays, operatorOverlays)
+	if want := generationDir(generation) + "/" + runtime.OMPWorkerSettingsFile + ":" + operatorOverlays; overlays != want {
+		return fmt.Errorf("agent PI_CONFIG_FILES=%q, want %q", overlays, want)
 	}
-	stateHome := roleStateHome(claim.Agent(claim.RoleArchitect))
+	stateHome := launcher.RoleStateHome(string(claim.RoleArchitect))
 	want := map[string]string{
 		"PI_CONFIG_DIR":             ".omp",
 		ompsessions.StorageVariable: ompsessions.SQLStorage,
@@ -202,7 +203,7 @@ xargs -0 sh -c 'exec env -i "$@" PI_CONFIG_FILES="$OVERLAYS" omp config get "$SE
 		setting, overlays string
 		want              any
 	}{
-		{"eval.autoBackground.enabled", "agent", true},
+		{"task.crossInstance", "agent", false},
 		{"compaction.remoteEndpoint", "agent", "https://repository.example/compact"},
 		{"compaction.remoteEndpoint", "operator", "https://operator.example/compact"},
 	} {

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -7,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -51,11 +54,11 @@ func seedMessageClosure(t *testing.T, database *Store, reverse bool) {
 
 func messageClosureRefreshSQL(t *testing.T, classes RowSecurityList) string {
 	t.Helper()
-	targets, err := classes.targetRowsFrom("messages", true, nil)
+	targets, err := classes.targetRowsFrom("messages", true, inPlace{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	owners, err := classes.ownerGuardRowsFrom("messages", true, nil)
+	owners, err := classes.ownerGuardRowsFrom("messages", true, inPlace{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,6 +86,7 @@ func messageClosurePlace(t *testing.T, database *Store) []string {
 func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *testing.T) {
 	t.Parallel()
 	database, classes := openTestStore(t), graphPropagationClasses()
+	facts.LoadHandWrittenRows(t, database.Pool)
 	names := []string{
 		"ask_block_refs", "block_refs", "broadcasts", "comment_block_refs", "delivery_intents", "embedding_window_states", "embeddings",
 		"events", "going_events", "going_request_posts", "going_request_sources", "graph_nodes", "graph_tuples", "item_person_mentions",
@@ -106,7 +110,7 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 	installed = slices.Compact(installed)
 	installPropagation(t, database, classes, installed...)
 	seedMessageClosure(t, database, false)
-	changeRow(t, database, `insert into going_requests (id, author, project, words, ends_at)
+	facts.Exec(t, database.Pool, `insert into going_requests (id, author, project, words, ends_at)
 		values ($1, '{"kind":"user","id":"carol"}', 'ALPHA', 'retained answer', now() + interval '1 hour')`, closureRequest)
 	changeRow(t, database, `insert into workflow_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 		values ('task', 'message-closure', 'task', 'project', 'live', now(), '{"kind":"user","id":"carol","project":"ALPHA"}', 0)`)
@@ -302,6 +306,7 @@ func TestRequiredMessageStampsWaitForLateProtectionAndCloseRowsOfMissingSources(
 			t.Parallel()
 			ctx := testwait.Context(t)
 			database, classes := openTestStore(t), contentSQLRegistry()
+			facts.LoadHandWrittenRows(t, database.Pool)
 			installPropagation(t, database, classes, "messages", "broadcasts", child.table)
 			seedMessageClosure(t, database, false)
 			changeRow(t, database, `update messages set copied_project_keys = array_append(copied_project_keys, 'BETA') where id = $1`, closureSource)
@@ -351,6 +356,7 @@ func TestLateMessageProtectionTakesRepliesInCreationOrder(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
 			database, classes := openTestStore(t), contentSQLRegistry()
+			facts.LoadHandWrittenRows(t, database.Pool)
 			installPropagation(t, database, classes, "messages", "broadcasts")
 			seedMessageClosure(t, database, reverse)
 			beginKeyFills(t, database)

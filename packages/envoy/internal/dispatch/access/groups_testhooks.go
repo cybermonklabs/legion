@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // MaxGroupMembers is how many people a group holds at most.
@@ -52,8 +52,7 @@ func ReadGroup(ctx context.Context, q store.Queryer, name string) (model.AccessG
 // write that makes the group, or gives it to another owner, is refused with ErrGroupsPerOwnerFull
 // when that owner holds model.MaxGroupsPerOwner groups already (roomForAGroup); a write that keeps
 // the owner is not. Each member it takes out of the group who no longer sees a project whose list
-// names the group leaves that project on every session tied to them as a project it reached
-// (accessrule.RecordReachedProjects).
+// names the group loses that project (loseProjects).
 func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner string, members []string, by model.Actor) (model.AccessGroup, model.Event, error) {
 	if !ValidGroupName(name) {
 		return model.AccessGroup{}, model.Event{}, fmt.Errorf("%w: %q is no group name", ErrPrincipalInput, name)
@@ -127,14 +126,15 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 	if err := store.AnnounceAccessChange(ctx, tx); err != nil {
 		return model.AccessGroup{}, model.Event{}, err
 	}
-	if err := accessrule.RecordReachedProjects(ctx, tx, listing, gone); err != nil {
+	slices.Sort(listing)
+	if err := loseProjects(ctx, tx, listing, gone); err != nil {
 		return model.AccessGroup{}, model.Event{}, err
 	}
 	return group, event, nil
 }
 
 func roomForAGroup(ctx context.Context, tx pgx.Tx, owner string) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('dispatch-group-owner'), hashtext($1))`, owner); err != nil {
+	if _, err := advisorystore.TakeOf(&advisorystore.GroupOwner, advisorystore.Exclusive, advisorystore.Transaction, owner).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the groups of the owner: %w", err)
 	}
 	var held int
@@ -157,9 +157,8 @@ func groupChangeEvent(name, change string, by model.Actor) model.Event {
 // event (recordProjectChanges: the project's owner and visibility) carries every write the lock
 // ordered first, and appends one project.access_changed for each project, in key order, and then
 // access_group.changed, all in tx. Who may delete the group is the caller's to decide first. Each
-// member the group admitted to those projects who no longer sees one leaves it on every session
-// tied to them as a project it reached (accessrule.RecordReachedProjects); the members are read
-// before the delete, which takes them with the group.
+// member the group admitted to those projects who no longer sees one loses it (loseProjects); the
+// members are read before the delete, which takes them with the group.
 func DeleteGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name string, by model.Actor) ([]model.Event, error) {
 	if err := LockGroupName(ctx, tx, name); err != nil {
 		return nil, err
@@ -231,7 +230,7 @@ func DeleteGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name string,
 	if err := store.AnnounceAccessChange(ctx, tx); err != nil {
 		return nil, err
 	}
-	if err := accessrule.RecordReachedProjects(ctx, tx, projects, admitted); err != nil {
+	if err := loseProjects(ctx, tx, projects, admitted); err != nil {
 		return nil, err
 	}
 	return appended, nil

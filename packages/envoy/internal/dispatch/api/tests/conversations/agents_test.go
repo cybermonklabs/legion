@@ -4,20 +4,30 @@ package conversations_test
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -77,12 +87,45 @@ func TestAgentsCarryTheListenersMachineLabelWhereItNamesOne(t *testing.T) {
 	}
 }
 
+// Each agents list says which sessions the listener knows by their records alone, both the list whose
+// read fetched the listener's answer and a later one that reads the stored copy of it.
+func TestAgentsSayWhichSessionsTheListenerKnowsByTheirRecordsAlone(t *testing.T) {
+	t.Parallel()
+	listenerURL, calls := apitest.SessionsListener(t, `[
+		{"session_id":"recorded","title":"planner","machine_id":"box-a","state":"unresponsive","capabilities":[],"from_record":true,"last_seen":200},
+		{"session_id":"registered","title":"reviewer","machine_id":"box-b","state":"unresponsive","capabilities":[],"last_seen":100}
+	]`)
+	var database *store.Store
+	for _, reader := range []string{"the server that fetched the list", "a server that reads the stored list"} {
+		handler, opened, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+			Store: database, EnvoyURL: listenerURL, Clock: clocktest.Held(),
+		})
+		database = opened
+		(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status %d: %s", reader, response.Code, response.Body.String())
+		}
+		rows := apitest.DecodeBody[[]map[string]any](t, response)
+		if len(rows) != 2 || rows[0]["session_id"] != "recorded" || rows[0]["from_record"] != true {
+			t.Fatalf("%s: rows = %v, want the recorded session first with from_record true", reader, rows)
+		}
+		if told, named := rows[1]["from_record"]; named {
+			t.Fatalf("%s: the registered row carries from_record %v, want the key left out", reader, told)
+		}
+	}
+	if asked := calls.Load(); asked != 1 {
+		t.Fatalf("the two servers asked the listener %d times, want 1", asked)
+	}
+}
+
 func TestAgentsIncludeGroupedOpenAskCountsAndLastActivity(t *testing.T) {
 	t.Parallel()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`[
 			{"session_id":"planner","title":"Planner","dir":"/w/planner","machine_id":"host-a","roles":["planner"],"capabilities":["btw"],"last_seen":200},
-			{"session_id":"reviewer","title":"Reviewer","dir":"/w/reviewer","machine_id":"host-b","roles":[],"capabilities":[],"last_seen":100}
+			{"session_id":"reviewer","title":"Reviewer","dir":"/w/reviewer","machine_id":"host-b","roles":[],"capabilities":[],"last_seen":100},
+			{"session_id":"worker","title":"Worker","dir":"/w/worker","machine_id":"host-b","roles":[],"capabilities":[],"last_seen":50}
 		]`))
 	}))
 	defer listener.Close()
@@ -98,8 +141,9 @@ func TestAgentsIncludeGroupedOpenAskCountsAndLastActivity(t *testing.T) {
 			('TEST-1', '{"kind":"session","id":"planner"}', 'Second open question', 'open'),
 			('TEST-2', '{"kind":"session","id":"planner"}', 'Closed issue question', 'open')`,
 		`insert into events (issue_key, seq, type, actor, payload, notify, created_at) values
-			('TEST-1', 1, 'message.created', '{"kind":"session","id":"planner"}', '{}', false, '2026-09-13T12:00:00Z'),
-			('TEST-1', 2, 'message.created', '{"kind":"session","id":"planner"}', '{}', false, '2026-09-13T13:00:00Z')`,
+			('TEST-1', 1, 'message.created', '{"kind":"session","id":"planner"}', '{}', false, '2026-09-13T13:00:00Z'),
+			('TEST-1', 2, 'message.created', '{"kind":"session","id":"planner"}', '{}', false, '2026-09-13T12:00:00Z'),
+			('TEST-1', 3, 'message.created', '{"kind":"session","id":"reviewer"}', '{}', false, '2026-09-13T12:30:00Z')`,
 	} {
 		if _, err := database.Pool.Exec(ctx, query); err != nil {
 			t.Fatalf("seed agent enrichment data: %v", err)
@@ -122,8 +166,8 @@ func TestAgentsIncludeGroupedOpenAskCountsAndLastActivity(t *testing.T) {
 		OpenAsks     int     `json:"open_asks"`
 		LastActivity *string `json:"last_activity"`
 	}](t, response)
-	if len(rows) != 2 {
-		t.Fatalf("rows = %#v, want two live sessions", rows)
+	if len(rows) != 3 {
+		t.Fatalf("rows = %#v, want three live sessions", rows)
 	}
 	if rows[0].SessionID != "planner" || rows[0].OpenAsks != 2 {
 		t.Fatalf("planner row = %#v, want two open asks from the open issue", rows[0])
@@ -131,8 +175,106 @@ func TestAgentsIncludeGroupedOpenAskCountsAndLastActivity(t *testing.T) {
 	if rows[0].LastActivity == nil || *rows[0].LastActivity != "2026-09-13T13:00:00Z" {
 		t.Fatalf("planner activity = %#v, want newest session event", rows[0].LastActivity)
 	}
-	if rows[1].SessionID != "reviewer" || rows[1].OpenAsks != 0 || rows[1].LastActivity != nil {
-		t.Fatalf("reviewer row = %#v, want no open asks or activity", rows[1])
+	if rows[1].SessionID != "reviewer" || rows[1].OpenAsks != 0 {
+		t.Fatalf("reviewer row = %#v, want no open asks", rows[1])
+	}
+	if rows[1].LastActivity == nil || *rows[1].LastActivity != "2026-09-13T12:30:00Z" {
+		t.Fatalf("reviewer activity = %#v, want its own event", rows[1].LastActivity)
+	}
+	if rows[2].SessionID != "worker" || rows[2].OpenAsks != 0 || rows[2].LastActivity != nil {
+		t.Fatalf("worker row = %#v, want no open asks or activity", rows[2])
+	}
+}
+
+func TestAPageOfAgentsReadsTheValuesOfItsOwnSessionsAlone(t *testing.T) {
+	t.Parallel()
+	listenerURL, _ := apitest.SessionsListener(t, `[
+		{"session_id":"c","title":"c","last_seen":300},
+		{"session_id":"a","title":"a","last_seen":500},
+		{"session_id":"e","title":"e","last_seen":100},
+		{"session_id":"b","title":"b","last_seen":200},
+		{"session_id":"d","title":"d","last_seen":400}
+	]`)
+	sent := &storetest.SentStatements{}
+	database := storetest.SentStore(t, storetest.Open(t), sent)
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee) values ('TEST', 'Test', 'alice')`,
+		`insert into issues (key, project_key, number, title, status, created_by, rank)
+			values ('TEST-1', 'TEST', 1, 'Test issue', 'todo', '{"kind":"user","id":"alice"}', 'U')`,
+		`insert into asks (issue_key, author, question, state)
+			select 'TEST-1', jsonb_build_object('kind', 'session', 'id', chr(96 + session)), 'A question', 'open'
+			from generate_series(1, 5) session, generate_series(1, session) ask`,
+		`insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+			select 'TEST-1', session, 'message.created', jsonb_build_object('kind', 'session', 'id', chr(96 + session)), '{}', false,
+				'2026-09-13T12:00:00Z'::timestamptz + session * interval '1 minute'
+			from generate_series(1, 5) session`,
+	} {
+		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("seed the agents' asks and events: %v", err)
+		}
+	}
+	handler := testserver.AgentsHandlerWithStore(t, listenerURL, database)
+
+	type agent struct {
+		SessionID    string `json:"session_id"`
+		OpenAsks     int    `json:"open_asks"`
+		LastActivity string `json:"last_activity"`
+	}
+	values := map[string]agent{}
+	for number, id := range []string{"a", "b", "c", "d", "e"} {
+		values[id] = agent{id, number + 1, fmt.Sprintf("2026-09-13T12:0%d:00Z", number+1)}
+	}
+	for _, read := range []struct {
+		name, query string
+		want        []string
+	}{
+		{"the first page", "sort=-last_seen&limit=2", []string{"a", "d"}},
+		{"the second page", "sort=-last_seen&limit=2&offset=2", []string{"c", "b"}},
+		{"the oldest heartbeats", "sort=last_seen&limit=2", []string{"e", "b"}},
+		{"the page after b", "sort=session_id&limit=2&after=b", []string{"c", "d"}},
+		{"the last ids", "sort=-session_id&limit=2", []string{"e", "d"}},
+		{"the page after the last id", "sort=session_id&limit=2&after=e", nil},
+		{"the first page, once the shared list was read in other orders", "sort=-last_seen&limit=2", []string{"a", "d"}},
+		{"the first ids, once the shared list was read reversed and cut", "sort=session_id&limit=2", []string{"a", "b"}},
+	} {
+		before := sent.StatementCount()
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents?"+read.query, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s, GET /api/v2/agents?%s: status=%d body=%s", read.name, read.query, response.Code, response.Body.String())
+		}
+		want := make([]agent, 0, len(read.want))
+		for _, id := range read.want {
+			want = append(want, values[id])
+		}
+		if page := apitest.DecodeBody[core.PageForTest[agent]](t, response); !slices.Equal(page.Items, want) || page.Total != len(values) {
+			t.Errorf("%s, GET /api/v2/agents?%s, holds %v of %d, want %v of %d", read.name, read.query, page.Items, page.Total, want, len(values))
+		}
+		var asked [][]string
+		for _, statement := range sent.StatementsSince(before) {
+			if statement.SQL == access.AgentOpenAsksQueryForTest || statement.SQL == access.AgentLastActivityQueryForTest {
+				named, _ := statement.Strings(0)
+				asked = append(asked, named)
+			}
+		}
+		var wantAsked [][]string
+		if len(read.want) > 0 {
+			wantAsked = [][]string{read.want, read.want}
+		}
+		if !reflect.DeepEqual(asked, wantAsked) {
+			t.Errorf("%s, GET /api/v2/agents?%s, read open asks and last activity of %v, want those of its page, %v", read.name, read.query, asked, wantAsked)
+		}
+	}
+}
+
+func TestARosterAnswersNoSessionForAnIDItDoesNotList(t *testing.T) {
+	t.Parallel()
+	roster := core.BuildRouteRosterForTest([]envoy.Session{{SessionID: "ses-first"}, {SessionID: "ses-second"}})
+	var answered []string
+	for _, session := range roster.SessionsOf([]string{"ses-second", "ses-unlisted", "ses-first"}) {
+		answered = append(answered, session.SessionID)
+	}
+	if want := []string{"ses-second", "ses-first"}; !slices.Equal(answered, want) {
+		t.Errorf("the roster answers the sessions %q, want %q and none for ses-unlisted", answered, want)
 	}
 }
 
@@ -159,12 +301,12 @@ func TestAgentsListsCapabilitiesForBearerCallers(t *testing.T) {
 		t.Fatalf("rows = %v", rows)
 	}
 
-	response = apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/agents/s1/messages", map[string]any{
+	response = apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/agents/s1/messages", map[string]any{
 		"body": "hi", "delivery": "btw",
 		"actor": map[string]string{"kind": "session", "id": "s2"},
 	})
-	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
-		t.Fatalf("issue-less targeted message by the shared token: status %d: %s, want 403 %s", response.Code, response.Body.String(), apicode.OAuthScopeRequired.V1Name())
+	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"code":"`+apicode.OAuthScopeRequired.Name()+`"`) {
+		t.Fatalf("issue-less targeted message by the shared token: status %d: %s, want 403 %s", response.Code, response.Body.String(), apicode.OAuthScopeRequired.Name())
 	}
 }
 
@@ -185,7 +327,7 @@ func TestAgentsReportsListenerUnavailable(t *testing.T) {
 }
 
 // A listener URL holding a made-up token as its user name, with nothing listening: the agents
-// list answers 503 ENVOY_UNAVAILABLE carrying the fetch's error, and that answer, which any API
+// list answers 503 ENVOY_UNAVAILABLE in Dispatch's own words, and that answer, which any API
 // caller reads, holds no part of the token, though net/http's error quotes the request URL with
 // only a password masked. Boot refuses such an ENVOY_URL; the answer names none of it all the same.
 func TestAgentsListenerUnavailableAnswerHoldsNoTokenOfTheListenersURL(t *testing.T) {
@@ -246,36 +388,58 @@ func TestAgentsListsAndIssueReadsWithinTheTTLShareOneListenerCall(t *testing.T) 
 	}
 }
 
-// A listener that fails answers every agents list 503 ENVOY_UNAVAILABLE with the fetch's own
-// error, and is asked once within the silence window: the second list answers the kept failure
-// without asking again. A list after the window asking the listener again is the cache's own
-// rule (issue_route_status_cache_test.go). The window is pastTheRun, so it never closes during the
-// run however slow the machine's second list is.
+// A listener that refuses its session list with words of its own answers every agents list 503
+// ENVOY_UNAVAILABLE in Dispatch's own words, and is asked once within the silence window: the
+// second list answers the kept failure without asking again. The listener client's error carries
+// the listener's words; they reach neither the answer nor the API's own log, whose line of the
+// conversion names the code, the operation and the error's structured fields. A list after the
+// window asking the listener again is the cache's own rule (issue_route_status_cache_test.go). The
+// window is pastTheRun, so it never closes during the run however slow the machine's second list
+// is.
 func TestAgentsAnswer503ThroughTheSilenceWindow(t *testing.T) {
 	t.Parallel()
-	roster := &apitest.FakeRoster{}
-	roster.Down.Store(true)
-	handler, _, served := testserver.CachedRouteStatusServer(t, roster)
+	canary := apitest.PlantedCanary()
+	refusal, err := json.Marshal(map[string]string{"error": canary})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lookups atomic.Int32
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/sessions" {
+			http.NotFound(w, r)
+			return
+		}
+		lookups.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write(refusal)
+	}))
+	testcleanup.Add(t, listener.Close)
+	_, err = envoy.New(listener.URL).Sessions(t.Context())
+	apitest.RequireCarries(t, "the listener client's session list", err, canary)
+	var logs logtest.Buffer
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held(),
+		Logger: slog.New(slog.NewTextHandler(&logs, nil))})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun, apitest.PastTheRun
-	before := roster.Lookups.Load()
+	before := lookups.Load()
 
 	for read := 1; read <= 2; read++ {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
 		body := response.Body.String()
-		if response.Code != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"ENVOY_UNAVAILABLE"`) ||
-			!strings.Contains(body, "GET /v1/sessions returned 503") {
-			t.Fatalf("agents list %d with the listener down: status %d: %s, want 503 ENVOY_UNAVAILABLE carrying the fetch's error", read, response.Code, body)
+		if response.Code != http.StatusServiceUnavailable || strings.TrimSpace(body) != `{"code":"ENVOY_UNAVAILABLE","error":"the Envoy listener did not answer"}` {
+			t.Fatalf("agents list %d with the listener down: status %d: %s, want 503 ENVOY_UNAVAILABLE in Dispatch's own words", read, response.Code, body)
 		}
 	}
-	if calls := roster.Lookups.Load() - before; calls != 1 {
+	if calls := lookups.Load() - before; calls != 1 {
 		t.Fatalf("two agents lists inside the silence window made %d listener calls, want 1", calls)
 	}
+	apitest.RequireConversionLog(t, logs.String(), canary, "dispatch: the Envoy listener did not answer", "ENVOY_UNAVAILABLE", []string{"GET /api/v1/agents"})
 }
 
-// Every read the cache serves shares one session list, so agents lists and issue reads running
-// together leave it as the listener sent it: no list sorts it or fills in a host in place (the
-// race detector catches the write itself), and each list still comes out newest first with the
-// machine_id standing in for a missing host. The listener sends the sessions oldest first, so the
+// Every read the cache serves shares one session list and its two orders, so agents lists, their
+// pages and issue reads running together leave them as they were: no list sorts one, cuts one or
+// fills in a host in place (the race detector catches the write itself), and each list still comes
+// out newest first with the machine_id standing in for a missing host. The listener sends the sessions oldest first, so the
 // sorted order is the reverse of the cached one.
 func TestConcurrentAgentsListsAndIssueReadsLeaveTheSharedListAsTheListenerSentIt(t *testing.T) {
 	t.Parallel()
@@ -290,11 +454,26 @@ func TestConcurrentAgentsListsAndIssueReadsLeaveTheSharedListAsTheListenerSentIt
 
 	const readers = 8
 	agents := make([]*httptest.ResponseRecorder, readers)
+	pages := make([]*httptest.ResponseRecorder, readers)
 	issues := make([]*httptest.ResponseRecorder, readers)
+	pageReads := []struct {
+		query string
+		want  []string
+	}{
+		{"sort=session_id&after=a", []string{"b", "c"}},
+		{"sort=session_id&limit=2", []string{"a", "b"}},
+		{"sort=-session_id&limit=1", []string{"c"}},
+		{"sort=last_seen&limit=2", []string{"a", "b"}},
+	}
 	start := make(chan struct{})
 	var done sync.WaitGroup
 	for index := range readers {
-		done.Add(2)
+		done.Add(3)
+		go func() {
+			defer done.Done()
+			<-start
+			pages[index] = apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents?"+pageReads[index%len(pageReads)].query, nil, "alice")
+		}()
 		go func() {
 			defer done.Done()
 			<-start
@@ -322,6 +501,23 @@ func TestConcurrentAgentsListsAndIssueReadsLeaveTheSharedListAsTheListenerSentIt
 			t.Fatalf("agents list %d = %v, want %v", index, got, want)
 		}
 	}
+	for index, response := range pages {
+		read := pageReads[index%len(pageReads)]
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET /api/v2/agents?%s: status %d: %s", read.query, response.Code, response.Body.String())
+		}
+		var got []string
+		for _, row := range apitest.DecodeBody[core.PageForTest[agentRow]](t, response).Items {
+			got = append(got, row.SessionID)
+		}
+		if !slices.Equal(got, read.want) {
+			t.Errorf("GET /api/v2/agents?%s holds %v, want %v", read.query, got, read.want)
+		}
+	}
+	after := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents?sort=session_id", nil, "alice")
+	if page := apitest.DecodeBody[core.PageForTest[agentRow]](t, after); !reflect.DeepEqual(page.Items, []agentRow{{"a", "box-a"}, {"b", "host-b"}, {"c", "box-c"}}) {
+		t.Errorf("after the concurrent reads the list by session_id holds %v, want every session", page.Items)
+	}
 	for index, response := range issues {
 		if response.Code != http.StatusOK {
 			t.Fatalf("issue read %d: status %d: %s", index, response.Code, response.Body.String())
@@ -348,12 +544,16 @@ func TestConcurrentAgentsListsAndIssueReadsLeaveTheSharedListAsTheListenerSentIt
 }
 
 // An agents list whose request ends while it waits on the shared fetch answers 503
-// ENVOY_UNAVAILABLE at once, saying why; the fetch runs on, and the next list is its answer.
+// ENVOY_UNAVAILABLE at once, in Dispatch's own words, and the API's log holds one debug line that
+// the client closed the request, and no warning that the listener did not answer; the fetch runs
+// on, and the next list is its answer.
 func TestAnAgentsListWhoseRequestEndsWhileItWaitsOnTheFetchAnswers503(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	mux := http.NewServeMux()
-	_, calls, release := heldRosterMux(t, mux, core.Deps{Store: database, Identity: apitest.HeaderIdentity(database)})
+	var logs logtest.Buffer
+	_, calls, release := heldRosterMux(t, mux, core.Deps{Store: database, Identity: apitest.HeaderIdentity(database),
+		Logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -369,9 +569,11 @@ func TestAnAgentsListWhoseRequestEndsWhileItWaitsOnTheFetchAnswers503(t *testing
 	cancel()
 	testwait.Receive(t, "the agents list to answer once its request ended", answered)
 	body := response.Body.String()
-	if response.Code != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"ENVOY_UNAVAILABLE"`) ||
-		!strings.Contains(body, "context canceled") {
-		t.Fatalf("an agents list whose request ended: status %d: %s, want 503 ENVOY_UNAVAILABLE saying the request ended", response.Code, body)
+	if response.Code != http.StatusServiceUnavailable || strings.TrimSpace(body) != `{"code":"ENVOY_UNAVAILABLE","error":"the Envoy listener did not answer"}` {
+		t.Fatalf("an agents list whose request ended: status %d: %s, want 503 ENVOY_UNAVAILABLE in Dispatch's own words", response.Code, body)
+	}
+	if closed := logs.Lines(apitest.ClosedByClientLine); strings.Count(closed, "msg=") != 1 || logs.Lines("the Envoy listener did not answer") != "" {
+		t.Fatalf("the log of an agents list whose client closed it, want one line %s and no warning about the listener:\n%s", apitest.ClosedByClientLine, logs.String())
 	}
 
 	release()
@@ -418,8 +620,11 @@ func TestAgentsReportsARefillingListenerAsRefilling(t *testing.T) {
 			testserver.AnswerListRefilling(w, retryAfter)
 		}))
 		testcleanup.Add(t, listener.Close)
-		response := apitest.DispatchRequest(t, testserver.AgentsHandlerWithStore(t, listener.URL, database), http.MethodGet, "/api/v1/agents", nil, "alice")
-		apitest.RequireEnvoyRefilling(t, response, want)
+		handler := testserver.AgentsHandlerWithStore(t, listener.URL, database)
+		for _, path := range []string{"/api/v1/agents", "/api/v2/agents"} {
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+			testserver.RequireEnvoyRefilling(t, apptest.ReadOnlyTable(), path, response, want)
+		}
 	}
 
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

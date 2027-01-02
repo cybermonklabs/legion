@@ -19,10 +19,10 @@ type lanes struct {
 	// sequence of statements one lookup read makes (loadLookups) - every use of the pool a batch
 	// makes, since the batches of one scan share one mark of its one-connection-per-caller rule
 	// (poolguard.ErrNestedAcquire) - and never across a send.
-	statements    sync.Mutex
-	afterGateWait func()
-	// wake is the scan's wake (Outbox.signal), given when an owner is released, so its next events
-	// and the owners a full batch left behind are read at once.
+	statements sync.Mutex
+	laneHooks
+	// wake is the scan's wake (Outbox.signal), given when owners are released early, so their next
+	// events and the owners a full batch left behind are read at once.
 	wake func()
 }
 
@@ -67,14 +67,18 @@ func (l *lanes) release(owner string) {
 	l.mu.Unlock()
 }
 
-// releaseEarly gives owner's lane back before its batch has ended and wakes the scan, so the
-// owner's next events and the owners its batch left behind are read while that batch is still
-// sending.
-func (l *lanes) releaseEarly(owner string) {
-	if l == nil {
+// releaseEarly gives the lanes of owners back before their batch has ended and wakes the scan once,
+// so the owners' next events and the owners their batch left behind are read while that batch is
+// still sending. With no owner it wakes nothing.
+func (l *lanes) releaseEarly(owners []string) {
+	if l == nil || len(owners) == 0 {
 		return
 	}
-	l.release(owner)
+	l.mu.Lock()
+	for _, owner := range owners {
+		delete(l.inFlight, owner)
+	}
+	l.mu.Unlock()
 	l.wake()
 }
 
@@ -85,13 +89,9 @@ func (l *lanes) lock() {
 	if l == nil {
 		return
 	}
-	if l.afterGateWait != nil {
-		if l.statements.TryLock() {
-			return
-		}
-		l.afterGateWait()
+	if !l.tookGateBeforeWait(&l.statements) {
+		l.statements.Lock()
 	}
-	l.statements.Lock()
 }
 
 func (l *lanes) unlock() {

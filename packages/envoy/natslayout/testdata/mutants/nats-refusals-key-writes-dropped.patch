@@ -4,12 +4,12 @@
 # must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-listener/own-keys
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -513,7 +513,7 @@
+@@ -546,7 +546,7 @@
  }
  
  func clientsKeyWrites() []string {
--	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, bus.PrivacyAnswerBucket, bus.WaitingItemsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket)
-+	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, bus.PrivacyAnswerBucket, bus.WaitingItemsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket)
+-	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, native.PresenceBucket)
++	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, native.PresenceBucket)
  }
  
- func flowControlPair(services []ContextService) []DisjointPair {
+ func placements(step Step, storeAccounts []string) []Placement {

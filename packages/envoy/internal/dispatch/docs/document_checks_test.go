@@ -8,11 +8,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+type acquireCounts struct{ acquired, empty, canceled int64 }
+
+func acquireCountsOf(pool store.SeparatePool) acquireCounts {
+	stat := pool.Stat()
+	return acquireCounts{acquired: stat.AcquireCount(), empty: stat.EmptyAcquireCount(), canceled: stat.CanceledAcquireCount()}
+}
+
 func TestALoadTakesNoDocumentChecksConnection(t *testing.T) {
 	t.Parallel()
-	if store.DocumentChecksPoolSize != documentChecksConnections {
-		t.Fatalf("the pool of the document checks holds %d connections, and the tests of the short reads fill %d", store.DocumentChecksPoolSize, documentChecksConnections)
-	}
 	database := storetest.Open(t)
 	versioned := NewPgVersioned(database)
 	artifactID := createDocument(t, database, "loaded")

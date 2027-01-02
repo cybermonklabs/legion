@@ -1,11 +1,6 @@
 package bus
 
-import (
-	"crypto/sha256"
-	"encoding/hex"
-
-	"github.com/sjawhar/envoy/topology"
-)
+import "github.com/sjawhar/envoy/topology"
 
 const (
 	IntakeDeliveriesStream     = topology.IntakeDeliveriesStream
@@ -15,9 +10,5 @@ const (
 	IntakeSlackDurable         = topology.IntakeSlackDurable
 	IntakeBodiesBucket         = topology.IntakeBodiesBucket
 	IntakeReceiverInbox        = "_INBOX_envoy._intake_receiver"
+	BrokerWakeInbox            = "_INBOX_envoy._broker_wake"
 )
-
-func SenderToken(senderID string) string {
-	sum := sha256.Sum256([]byte(senderID))
-	return hex.EncodeToString(sum[:16])
-}

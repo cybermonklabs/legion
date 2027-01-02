@@ -68,13 +68,13 @@ filegroup(
 )
 
 filegroup(
-    name = "test_support_srcs",
+    name = "test_sources",
     srcs = glob(
         ["test/**"],
         exclude = ["**/*.test.ts"],
     ) + [
         ":srcs",
-        "//packages/envoy-client:test_support_srcs",
+        "//packages/envoy-client:test_sources",
         "//packages/test-fixtures:srcs",
     ],
     visibility = ["//visibility:public"],
@@ -83,7 +83,7 @@ filegroup(
 filegroup(
     name = "test_support",
     srcs = [
-        ":test_support_srcs",
+        ":test_sources",
         "//packages/envoy-client:test_support",
     ],
     visibility = ["//visibility:public"],

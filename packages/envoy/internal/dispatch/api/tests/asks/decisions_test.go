@@ -12,16 +12,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -168,7 +170,7 @@ func TestTheOldDecisionsMembersAnswerFromTheStore(t *testing.T) {
 		"markdown": ":::decision{#d1 shaped=\"dispatch://CORE-1/spec#b-r1\"}\nWe ship one region first.\n:::\n",
 	})
 
-	byRef := func(view api.IssueDecisionsForTest) map[string]displaymodel.Decision {
+	byRef := func(view issues.IssueDecisionsForTest) map[string]displaymodel.Decision {
 		decisions := make(map[string]displaymodel.Decision, len(view.Decisions))
 		for _, decision := range view.Decisions {
 			decisions[decision.Ref] = decision
@@ -176,7 +178,7 @@ func TestTheOldDecisionsMembersAnswerFromTheStore(t *testing.T) {
 		return decisions
 	}
 	agentRef, personRef := "dispatch://CORE-1/spec#b-d1", "dispatch://CORE-1/ask/"+answered
-	requireOld := func(when string, view api.IssueDecisionsForTest) {
+	requireOld := func(when string, view issues.IssueDecisionsForTest) {
 		t.Helper()
 		decisions := byRef(view)
 		agent, person := decisions[agentRef], decisions[personRef]
@@ -246,14 +248,14 @@ func TestTheOldDecisionsMemberAnswersAPersonsUnkeptDecisionAsAPersons(t *testing
 	apitest.AgentUploadAs(t, handler, issue.Key, "agent.md", ":::decision{#a1}\nThe agent decides.\n:::\n", nil)
 	spec := apitest.ReadDecisionDocument(t, database, issue.Key, "spec")
 	requireDecidedBy(t, database, "the person's decision", spec.Address("p1"), "alice")
-	read := func() (map[string]displaymodel.Decision, map[string]api.DecisionEntryForTest) {
+	read := func() (map[string]displaymodel.Decision, map[string]issues.DecisionEntryForTest) {
 		t.Helper()
 		view := testserver.ReadIssueDecisions(t, handler, issue.Key)
 		decisions := make(map[string]displaymodel.Decision, len(view.Decisions))
 		for _, decision := range view.Decisions {
 			decisions[decision.BlockID] = decision
 		}
-		entries := make(map[string]api.DecisionEntryForTest, len(view.Entries))
+		entries := make(map[string]issues.DecisionEntryForTest, len(view.Entries))
 		for _, entry := range view.Entries {
 			entries[entry.Node.ID] = entry
 		}
@@ -303,7 +305,7 @@ func TestBothOldMembersNameTheOldestOfAnIssuesTwoDecisionsDocuments(t *testing.T
 	}
 }
 
-func TestAHeadingOfAStandingDecisionsDocumentIsKeptUntilItIsRetired(t *testing.T) {
+func TestAHeadingOfADecisionsDocumentIsNoDecisionAKeepActsOn(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	ctx := context.Background()
@@ -326,51 +328,40 @@ func TestAHeadingOfAStandingDecisionsDocumentIsKeptUntilItIsRetired(t *testing.T
 		return count
 	}
 	sum := decisionread.TextSum("## Transport\n\nHTTP it is.")
-
-	changed := apitest.DispatchRequest(t, handler, http.MethodPost, keepPath(transport), map[string]any{"text_sha256": decisionread.TextSum("## Transport\n\nHTTP/2 it is.")}, "alice")
-	if changed.Code != http.StatusConflict || !strings.Contains(changed.Body.String(), "DECISION_CHANGED") || keeps() != 0 {
-		t.Fatalf("a Keep of words the section does not hold: status=%d body=%s, %d Keeps; want 409 DECISION_CHANGED and none written",
-			changed.Code, changed.Body.String(), keeps())
-	}
-	keep := keepBlock(t, handler, decisions, transport, sum)
-	var keptSum string
-	if err := database.Pool.QueryRow(ctx, `select text_sha256 from decision_keeps where artifact_id = $1 and block_id = $2`,
-		decisions, transport).Scan(&keptSum); err != nil {
-		t.Fatalf("read the Keep's row: %v", err)
-	}
-	if keep.BlockID != transport || keptSum != sum || keep.KeptBy != "alice" || keeps() != 1 {
-		t.Fatalf("the Keep of the heading = %#v with the row's sum %q, %d Keeps; want %s kept by alice at %s, one decision_keeps row",
-			keep, keptSum, keeps(), transport, sum)
-	}
-	var payload string
-	var whole bool
-	if err := database.Pool.QueryRow(ctx, `
-		select payload::text, payload = jsonb_build_object('artifact_id', $2::text, 'block_id', $3::text, 'changed_version', $4::int)
-		from events where issue_key = $1 and type = 'decision.kept'
-	`, issue.Key, decisions, transport, keep.ChangedVersion).Scan(&payload, &whole); err != nil || !whole {
-		t.Fatalf("the Keep of the heading recorded the decision.kept %s (%v), want %s of %s at the version %d alone",
-			payload, err, transport, decisions, keep.ChangedVersion)
-	}
-	for _, refusal := range []struct{ what, block string }{
-		{"a heading under `## Replaced`", files},
-		{"a block that opens no section", paragraph},
-	} {
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, keepPath(refusal.block), map[string]any{"text_sha256": sum}, "alice")
-		if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "TARGET_NOT_FOUND") {
-			t.Fatalf("a Keep on %s: status=%d body=%s, want 404 TARGET_NOT_FOUND", refusal.what, response.Code, response.Body.String())
+	refused := func(when string) {
+		t.Helper()
+		for _, block := range []struct{ what, id string }{
+			{"a heading", transport},
+			{"a heading under `## Replaced`", files},
+			{"a block that opens no section", paragraph},
+		} {
+			response := apitest.DispatchRequest(t, handler, http.MethodPost, keepPath(block.id), map[string]any{"text_sha256": sum}, "alice")
+			if response.Code != http.StatusNotFound || apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code != "TARGET_NOT_FOUND" || keeps() != 0 {
+				t.Fatalf("%s, a Keep on %s: status=%d body=%s, %d Keeps; want 404 TARGET_NOT_FOUND and none written",
+					when, block.what, response.Code, response.Body.String(), keeps())
+			}
 		}
 	}
+	refused("while the document stands")
+	readPath := "/api/v1/me/documents/" + decisions + "/read"
+	marked := apitest.DispatchRequest(t, handler, http.MethodPut, readPath, map[string]any{"version": 1}, "alice")
+	if marked.Code != http.StatusOK {
+		t.Fatalf("mark the same document read: status=%d body=%s", marked.Code, marked.Body.String())
+	}
+	read := apitest.DispatchRequest(t, handler, http.MethodGet, readPath, nil, "alice")
+	if read.Code != http.StatusOK {
+		t.Fatalf("read the same document's mark: status=%d body=%s", read.Code, read.Body.String())
+	}
+	if mark := apitest.DecodeBody[model.DocumentRead](t, read); mark.ArtifactID != decisions || mark.Version == nil || *mark.Version != 1 {
+		t.Fatalf("the same document's saved read mark = %#v, want document %s version 1", mark, decisions)
+	}
 	bearer := apitest.SessionRequest(t, handler, http.MethodPost, keepPath(transport), map[string]any{"text_sha256": sum, "actor": apitest.SessionActor()})
-	if bearer.Code != http.StatusForbidden || !strings.Contains(bearer.Body.String(), apicode.OAuthScopeRequired.V1Name()) {
+	if bearer.Code != http.StatusForbidden || apitest.DecodeBody[apitest.RefusalAnswer](t, bearer).Code != apicode.OAuthScopeRequired.V1Name() {
 		t.Fatalf("a bearer's Keep: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 
 	apitest.RetireTestDocument(t, database, decisions)
-	retired := apitest.DispatchRequest(t, handler, http.MethodPost, keepPath(transport), map[string]any{"text_sha256": sum}, "alice")
-	if retired.Code != http.StatusNotFound || !strings.Contains(retired.Body.String(), "TARGET_NOT_FOUND") {
-		t.Fatalf("a Keep on a heading of the retired document: status=%d body=%s, want 404 TARGET_NOT_FOUND",
-			retired.Code, retired.Body.String())
-	}
+	refused("once the document is retired")
 }
 
 func TestDocumentReadRecordsEachPersonsLastReadVersion(t *testing.T) {
@@ -378,28 +369,29 @@ func TestDocumentReadRecordsEachPersonsLastReadVersion(t *testing.T) {
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	issue := apitest.CreateSpecIssue(t, handler, "CORE", apitest.ShipIt("Ship it.")+"\n\n"+holdIt("Hold it.")+"\n")
-	path := "/api/v1/me/documents/" + issue.PrimaryArtifactID + "/read"
+	path := "/api/v2/me/marks/document/" + issue.PrimaryArtifactID
 
 	first := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
 	if first.Code != http.StatusOK {
 		t.Fatalf("read the read mark: status=%d body=%s", first.Code, first.Body.String())
 	}
-	if read := apitest.DecodeBody[model.DocumentRead](t, first); read.Version != nil || read.ReadAt != nil {
+	if read := apitest.DecodeBody[inbox.MarkV2ForTest](t, first); read.ReadVersion != nil || read.ReadAt != nil {
 		t.Fatalf("before any read the mark = %#v, want a null version", read)
 	}
 
-	stored := apitest.DispatchRequest(t, handler, http.MethodPut, path, map[string]any{"version": 1}, "alice")
+	stored := apitest.DispatchRequest(t, handler, http.MethodPatch, path, map[string]any{"read_version": 1}, "alice")
 	if stored.Code != http.StatusOK {
 		t.Fatalf("record the read mark: status=%d body=%s", stored.Code, stored.Body.String())
 	}
-	if read := apitest.DecodeBody[model.DocumentRead](t, stored); read.Version == nil || *read.Version != 1 {
+	if read := apitest.DecodeBody[inbox.MarkV2ForTest](t, stored); read.ReadVersion == nil || *read.ReadVersion != 1 {
 		t.Fatalf("the recorded mark = %#v, want version 1", read)
 	}
-	again := apitest.DecodeBody[model.DocumentRead](t, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice"))
-	if again.Version == nil || *again.Version != 1 || again.ReadAt == nil {
+	again := apitest.DecodeBody[inbox.MarkV2ForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice"))
+	if again.ReadVersion == nil || *again.ReadVersion != 1 || again.ReadAt == nil {
 		t.Fatalf("the stored mark = %#v, want version 1 with its time", again)
 	}
-	if bob := apitest.DecodeBody[model.DocumentRead](t, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "bob")); bob.Version != nil {
+	others := apitest.WantStatus(t, "read another person's mark", apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "bob"), http.StatusOK)
+	if bob := apitest.DecodeBody[inbox.MarkV2ForTest](t, others); bob.ReadVersion != nil {
 		t.Fatalf("another person's mark = %#v, want null: the mark is one person's", bob)
 	}
 
@@ -408,11 +400,11 @@ func TestDocumentReadRecordsEachPersonsLastReadVersion(t *testing.T) {
 		body   any
 	}{
 		{http.MethodGet, nil},
-		{http.MethodPut, map[string]any{"version": 2, "actor": apitest.SessionActor()}},
+		{http.MethodPatch, map[string]any{"read_version": 2, "actor": apitest.SessionActor()}},
 	} {
 		response := apitest.SessionRequest(t, handler, probe.method, path, probe.body)
-		if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), apicode.OAuthScopeRequired.V1Name()) {
-			t.Fatalf("a bearer's %s: status=%d body=%s, want 403 %s", probe.method, response.Code, response.Body.String(), apicode.OAuthScopeRequired.V1Name())
+		if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), apicode.OAuthScopeRequired.Name()) {
+			t.Fatalf("a bearer's %s: status=%d body=%s, want 403 %s", probe.method, response.Code, response.Body.String(), apicode.OAuthScopeRequired.Name())
 		}
 	}
 }
@@ -495,7 +487,7 @@ func TestIssueDecisionsListTheSpecsOpenQuestions(t *testing.T) {
 	if fmt.Sprint(questions) != "[Which store? Which name?]" {
 		t.Fatalf("open_questions = %v, want the spec's two asks oldest first", questions)
 	}
-	apitest.RequireDisplayTree(t, handler, "/api/v1/issues/"+issue.Key+"/decisions",
+	apitest.RequireDisplayTree(t, handler, "/api/v2/issues/"+issue.Key+"/decisions?include=open_questions",
 		"open_questions.0.question", "open_questions.0.question_tree")
 
 	if tag, err := database.Pool.Exec(context.Background(), `update asks set block_id = 'decide_gone' where issue_key = $1 and block_id = 'decide_second'`, issue.Key); err != nil || tag.RowsAffected() != 1 {
@@ -552,36 +544,47 @@ func TestASpecAskWhoseRowDoesNotDecodeIsLeftOutOfTheOpenQuestions(t *testing.T) 
 	logs, logger := apitest.ServerLog()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: 20 * time.Millisecond, Logger: logger})
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
-	issue := apitest.CreateSpecIssue(t, handler, "CORE", ":::ask{#fine}\nWhich store?\n:::\n\n:::ask{#broken}\nWhich name?\n:::\n")
-	waitForOpenQuestions(t, handler, issue.Key, 2)
-	fine, broken := apitest.BlockAskID(t, handler, issue.Key, "fine"), apitest.BlockAskID(t, handler, issue.Key, "broken")
-	if tag, err := database.Pool.Exec(context.Background(), `update asks set author = '"alice"'::jsonb where id = $1::uuid`, broken); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("write an author that is no actor on the row of ask %s: %v", broken, err)
-	}
+	issue := apitest.CreateSpecIssue(t, handler, "CORE",
+		":::ask{#store}\nWhich store?\n:::\n\n:::ask{#name}\nWhich name?\n:::\n\n:::ask{#port}\nWhich port?\n:::\n")
+	whole, _ := waitForOpenQuestions(t, handler, issue.Key, 3)
+	first, broken, last := whole.OpenQuestions[0].ID, whole.OpenQuestions[1].ID, whole.OpenQuestions[2].ID
+	facts.SetAuthor(t, database.Pool, "ask", broken, `"alice"`)
 
-	view := testserver.ReadIssueDecisions(t, handler, issue.Key)
-	ids := []string{}
-	for _, question := range view.OpenQuestions {
-		ids = append(ids, question.ID)
-	}
-	if !slices.Equal(ids, []string{fine}) {
-		t.Errorf("open_questions = %v, want the one ask whose row decodes, %s", ids, fine)
-	}
-	warned := logs.Lines("an ask whose stored value does not decode is left out of the issue's open questions")
-	if warned == "" {
-		t.Fatalf("the read that left out the ask %s logged no warning naming it", broken)
-	}
-	for line := range strings.Lines(warned) {
-		if !strings.Contains(line, "level=WARN") || !strings.Contains(line, "ask="+broken) || !strings.Contains(line, "issue="+issue.Key) ||
-			!strings.Contains(line, "decode its author") || strings.Contains(line, fine) {
-			t.Errorf("the read logged %q, want a WARN naming the ask %s of %s and its author, and not the ask %s", line, broken, issue.Key, fine)
-		}
+	said := ""
+	for _, read := range []struct{ name, target string }{
+		{"v1", "/api/v1/issues/" + issue.Key + "/decisions"},
+		{"v2", "/api/v2/issues/" + issue.Key + "/decisions?include=open_questions"},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, read.target, nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET %s: status=%d body=%s, want the answer without the ask %s", read.target, response.Code, response.Body.String(), broken)
+			}
+			ids := []string{}
+			for _, question := range apitest.DecodeBody[struct {
+				OpenQuestions []struct {
+					ID string `json:"id"`
+				} `json:"open_questions"`
+			}](t, response).OpenQuestions {
+				ids = append(ids, question.ID)
+			}
+			if want := []string{first, last}; !slices.Equal(ids, want) {
+				t.Errorf("open_questions = %v, want the two asks whose rows decode, oldest first, %v", ids, want)
+			}
+			every := logs.Lines("an ask whose stored value does not decode is left out of the issue's open questions")
+			line := strings.TrimPrefix(every, said)
+			said = every
+			if strings.Count(strings.TrimSpace(line), "\n") != 0 || !strings.Contains(line, "level=WARN") || !strings.Contains(line, "ask="+broken) ||
+				!strings.Contains(line, "issue="+issue.Key) || !strings.Contains(line, "decode its author") {
+				t.Errorf("the read logged %q, want one WARN naming the ask %s of %s and its author", line, broken, issue.Key)
+			}
+		})
 	}
 }
 
-func waitForOpenQuestions(t *testing.T, handler http.Handler, key string, want int) (api.IssueDecisionsForTest, []string) {
+func waitForOpenQuestions(t *testing.T, handler http.Handler, key string, want int) (issues.IssueDecisionsForTest, []string) {
 	t.Helper()
-	var view api.IssueDecisionsForTest
+	var view issues.IssueDecisionsForTest
 	questions := testwait.Until(t, fmt.Sprintf("the issue's decisions to hold %d open questions (the questions last read)", want), func() ([]string, bool) {
 		view = testserver.ReadIssueDecisions(t, handler, key)
 		questions := []string{}

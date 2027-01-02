@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"maps"
@@ -103,6 +104,7 @@ func TestPanePairs(t *testing.T) {
 		GHDefault:   "acme",
 		GH:          "/usr/bin/gh",
 	}
+	in.NativeNATSURLs = []string{"wss://a.example.com:443", "wss://b.example.com:443"}
 	spec.Secrets["NATS_NKEY_SEED"] = "SU-seed"
 	files := secretFiles("/state", spec)
 	got := panePairs(spec, in, files)
@@ -117,6 +119,7 @@ func TestPanePairs(t *testing.T) {
 		"-e", "LEGION_STATE_DIR=/state",
 		"-e", "LEGION_WORKSPACE=/state/workspaces/LEGION-43",
 		"-e", "ENVOY_NATS_URL=nats://a:4222,nats://b:4222",
+		"-e", "ENVOY_NATIVE_NATS_URL=wss://a.example.com:443,wss://b.example.com:443",
 		"-e", "ENVOY_URL=http://127.0.0.1:9020",
 		"-e", "GH_CONFIG_DIR=/state/secrets/legion-omp-legion-43-tester-gh/acme",
 		"-e", "GH_TOKEN=",
@@ -137,6 +140,13 @@ func TestPanePairs(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("panePairs =\n%q\nwant\n%q", got, want)
+	}
+
+	in.NativeNATSURLs = nil
+	for _, pair := range panePairs(spec, in, files) {
+		if strings.HasPrefix(pair, "ENVOY_NATIVE_NATS_URL=") {
+			t.Errorf("an unconfigured native NATS still produced %q", pair)
+		}
 	}
 
 	in.NATSURLs = nil
@@ -235,6 +245,43 @@ func TestNoPaneIsToldAnXDGDirectory(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(stateDir, "home")); !os.IsNotExist(err) {
 		t.Errorf("the runtime made a home under the state directory (stat: %v)", err)
+	}
+}
+
+func TestEachPaneIsToldTheNativeNATSServersExactlyWhereTheRuntimeHasThem(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		urls []string
+		want []string
+	}{
+		"configured": {
+			urls: []string{"wss://a.example.com:443", "wss://b.example.com:443"},
+			want: []string{"ENVOY_NATIVE_NATS_URL=wss://a.example.com:443,wss://b.example.com:443"},
+		},
+		"not configured": {},
+	} {
+		for _, role := range []claim.Role{claim.RoleTester, claim.RoleController} {
+			t.Run(name+" for the "+string(role), func(t *testing.T) {
+				t.Parallel()
+				f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) { o.NativeNatsURLs = tc.urls })
+				spec := controllerSpec(t, "omp")
+				if role != claim.RoleController {
+					spec = f.spec(t, role)
+				}
+				if _, err := f.Spawn(context.Background(), spec); err != nil {
+					t.Fatalf("Spawn: %v", err)
+				}
+				var told []string
+				for _, pair := range f.pairs(t) {
+					if strings.HasPrefix(pair, "ENVOY_NATIVE_NATS_URL=") {
+						told = append(told, pair)
+					}
+				}
+				if !slices.Equal(told, tc.want) {
+					t.Errorf("the pane is told %q, want %q", told, tc.want)
+				}
+			})
+		}
 	}
 }
 
@@ -422,7 +469,7 @@ func TestRuntimeOwnedIsWhatEveryPaneIsToldByTheRuntime(t *testing.T) {
 	spec.IssueTrailer = spec.Issue
 	in := PaneInputs{
 		StateDir: "/state", Workspace: "/state/workspaces/LEGION-43", DaemonURL: "http://127.0.0.1:13370",
-		EnvoyURL: "http://127.0.0.1:9020", NATSURLs: []string{"nats://a:4222"},
+		EnvoyURL: "http://127.0.0.1:9020", NATSURLs: []string{"nats://a:4222"}, NativeNATSURLs: []string{"wss://a.example.com:443"},
 		DispatchURL: "http://127.0.0.1:18766", DispatchTokenFile: "/state/secrets/" + runtime.DispatchTokenFileName,
 		GHOwnersDir: "/state/secrets/legion-omp-legion-43-tester-gh", GHDefault: "acme", GH: "/usr/bin/gh",
 		SessionDSNFile:          "/etc/legion/session-dsn",

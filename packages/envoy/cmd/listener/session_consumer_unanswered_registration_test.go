@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -138,8 +139,8 @@ func TestARegistrationWhoseSessionLockIsHeldPastItsCallBudgetIsRefusedNamingTheL
 		})
 		fake.Advance(rig.deps.consumers.registrationCallBudgetOr())
 		recorder := testwait.Receive(t, "the registration's answer", answered)
-		if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), string(refusedConsumerError)) {
-			t.Fatalf("status = %d, body = %s; want the 503 %s of a registration whose session's lock was held", recorder.Code, recorder.Body.String(), refusedConsumerError)
+		if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), refusal.ConsumerError.String()) {
+			t.Fatalf("status = %d, body = %s; want the 503 %s of a registration whose session's lock was held", recorder.Code, recorder.Body.String(), refusal.ConsumerError)
 		}
 		rig.requireOneLogLine(t, "WARN", consumerLockLine, sessionID, map[string]any{"error": context.DeadlineExceeded.Error()})
 		for _, line := range []string{consumerCallFailedLine, budgetEndedLine, lockNotFreeLine} {

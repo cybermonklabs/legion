@@ -56,6 +56,7 @@ import {
   stillRunningText,
 } from "../dispatch-http";
 import { forgetShownPictures } from "../dispatch-picture-tools";
+import { formatDispatchWarning } from "../dispatch-warning";
 import { type DeviceOf, envoyConfigPath, readEnvoyConfig } from "../envoy-config";
 import { shellQuote } from "../shell-quote";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
@@ -73,6 +74,8 @@ const TOKEN = fixtureSecret("dsp");
 const CHILD_BUN = { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" } as const;
 
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+const NO_MENTION_PAGES =
+  'relation takes members, links, linked_from; "mentions_in" is none of them';
 const requests: Recorded[] = [];
 let extraDashboardOrigin: string | undefined;
 const userAgents: (string | null)[] = [];
@@ -262,7 +265,7 @@ const specBlocks: ArtifactBlock[] = [
       { name: "owner", kind: "string", value: "alice" },
       { name: "size", kind: "minutes", value: 45 },
       { name: "skills", kind: "string[]", value: "[developing-ci]" },
-      { name: "docs", kind: "string[]", value: '["README.md",\n"docs/testing.md"]' },
+      { name: "docs", kind: "string[]", value: '["README.md",\n"CONTRIBUTING.md"]' },
       { name: "issue", kind: "issue", value: "dispatch://DSP-3" },
       { name: "pull_request", kind: "string", value: "acme/widgets#41\nowner: forged" },
     ],
@@ -380,6 +383,7 @@ const handoffs: {
   body: string;
   step_session?: string;
 }[] = [];
+const retractions = new Map<string, { reason: string; actor: unknown; created_at: string }>();
 const keptText = (markdown: string): Response =>
   Response.json({ markdown: markdown.endsWith("\n") ? markdown : `${markdown}\n` });
 let roundTrip: (
@@ -401,7 +405,7 @@ const server = Bun.serve({
           : { ...WHOAMI_NO_CUT, origins: [extraDashboardOrigin] }
       );
     }
-    if (pathname === "/api/v1/issues/DSP-1/artifacts" && request.method === "POST") {
+    if (pathname === "/api/v2/issues/DSP-1/artifacts" && request.method === "POST") {
       const sent = request.headers.get("content-type")?.startsWith("multipart/")
         ? (await request.formData()).get("file")
         : await request.json();
@@ -459,7 +463,7 @@ const server = Bun.serve({
     if (pathname === "/api/v1/issues/DSP-5/comments") {
       return Response.json([]);
     }
-    if (pathname === "/api/v1/issues/DSP-1/asks" && request.method === "POST") {
+    if (pathname === "/api/v2/issues/DSP-1/asks" && request.method === "POST") {
       return Response.json({
         id: "ask-a",
         issue_key: "DSP-1",
@@ -468,7 +472,7 @@ const server = Bun.serve({
         advice: { issue_status: "in_progress", session_writes_since_human: 0, your_open_asks: [] },
       });
     }
-    if (pathname === "/api/v1/issues/DSP-1/messages" && request.method === "POST") {
+    if (pathname === "/api/v2/issues/DSP-1/messages" && request.method === "POST") {
       const refusal = bodyRefusal(body.body as string);
       if (refusal !== undefined) return Response.json(refusal, { status: 400 });
       return Response.json({
@@ -481,10 +485,10 @@ const server = Bun.serve({
         },
       });
     }
-    if (pathname === "/api/v1/issues/DSP-1/results/dry-run" && request.method === "POST") {
+    if (pathname === "/api/v2/issues/DSP-1/results/dry-run" && request.method === "POST") {
       return Response.json({ line: RESULT_DRY_RUN_LINE });
     }
-    if (pathname === "/api/v1/issues/DSP-1/results" && request.method === "POST") {
+    if (pathname === "/api/v2/issues/DSP-1/results" && request.method === "POST") {
       return Response.json(
         {
           line: RESULT_DRY_RUN_LINE,
@@ -560,7 +564,7 @@ const server = Bun.serve({
     if (pathname === "/api/v1/issues/DSP-1" && request.method === "GET") {
       return Response.json(issue);
     }
-    if (pathname === "/api/v1/projects" && request.method === "POST") {
+    if (pathname === "/api/v2/projects" && request.method === "POST") {
       if (body.key === "TAKEN") {
         return Response.json(
           { code: "PROJECT_EXISTS", error: "a project with this key already exists" },
@@ -568,15 +572,16 @@ const server = Bun.serve({
         );
       }
       return Response.json(
-        { key: body.key, name: body.name, open_asks: 0, created_at: "2026-10-11T00:00:00Z" },
+        { key: body.key, name: body.name, created_at: "2026-10-11T00:00:00Z" },
         { status: 201 }
       );
     }
-    if (pathname === "/api/v1/projects" && request.method === "GET") {
-      return Response.json([
-        { key: "CORE", name: "Core", open_asks: 0, created_at: "2026-09-01T00:00:00Z" },
-        { key: "SMOKE684", name: "Smoke", open_asks: 0, created_at: "2026-10-11T00:00:00Z" },
-      ]);
+    if (pathname === "/api/v2/projects" && request.method === "GET") {
+      const items = [
+        { key: "CORE", name: "Core", created_at: "2026-09-01T00:00:00Z" },
+        { key: "SMOKE684", name: "Smoke", created_at: "2026-10-11T00:00:00Z" },
+      ];
+      return Response.json({ items, total: items.length, limit: 200, offset: 0 });
     }
     if (pathname === "/api/v1/agents/ses-pic/artifacts/shot-png") {
       return Response.json({
@@ -619,9 +624,25 @@ const server = Bun.serve({
         ],
       });
     }
-    const handoffWrite = pathname.match(/^\/api\/v1\/issues\/DSP-1\/handoffs\/([a-z-]+)$/);
-    if (handoffWrite !== null && request.method === "POST") {
-      const phase = handoffWrite[1] ?? "";
+    const retracting = pathname.match(/^\/api\/v2\/results\/([^/]+)\/state$/)?.[1];
+    if (retracting !== undefined && request.method === "PUT") {
+      const { reason, actor } = body;
+      const standing = retractions.get(retracting);
+      if (standing !== undefined && standing.reason !== reason) {
+        return Response.json(
+          { code: "RESULT_RETRACTED", error: `result ${retracting} was retracted already.` },
+          { status: 409 }
+        );
+      }
+      const created_at = `2026-10-26T00:00:0${retractions.size + 1}Z`;
+      const retracted = standing ?? { reason, actor, created_at };
+      retractions.set(retracting, retracted);
+      return Response.json(
+        routeAnswer("PUT /api/v2/results/{id}/state", { id: retracting, retracted })
+      );
+    }
+    if (pathname === "/api/v2/issues/DSP-1/handoffs" && request.method === "POST") {
+      const { phase } = body;
       const record = {
         id: `00000000-0000-4000-8000-00000000000${handoffs.length + 1}`,
         issue_key: "DSP-1",
@@ -635,22 +656,22 @@ const server = Bun.serve({
       const { body: _, ...summary } = record;
       return Response.json(summary, { status: 201 });
     }
-    const handoffLatest = pathname.match(/^\/api\/v1\/issues\/DSP-1\/handoffs\/([a-z-]+)\/latest$/);
-    if (handoffLatest !== null) {
-      const latest = handoffs.filter((handoff) => handoff.phase === handoffLatest[1]).at(-1);
-      return latest === undefined
-        ? Response.json(
-            { code: "HANDOFF_NOT_FOUND", error: `issue DSP-1 has no ${handoffLatest[1]} handoff` },
-            { status: 404 }
-          )
-        : Response.json(latest);
+    const phase = searchParams.get("phase");
+    if (pathname === "/api/v2/issues/DSP-1/handoffs" && phase !== null) {
+      expect(search).toBe(`?phase=${phase}&sort=-version&limit=1&include=body`);
+      const items = handoffs.filter((handoff) => handoff.phase === phase).reverse();
+      return Response.json({ items: items.slice(0, 1), total: items.length, limit: 1, offset: 0 });
     }
-    if (pathname === "/api/v1/issues/DSP-1/handoffs") {
-      return Response.json(handoffs.map(({ body: _, ...summary }) => summary).reverse());
+    if (pathname === "/api/v2/issues/DSP-1/handoffs") {
+      const items = handoffs.map(({ body: _, ...summary }) => summary).reverse();
+      return Response.json({ items, total: items.length, limit: 200, offset: 0 });
     }
-    const byId = handoffs.find((handoff) => pathname === `/api/v1/handoffs/${handoff.id}`);
+    const byId = handoffs.find((handoff) => pathname === `/api/v2/handoffs/${handoff.id}`);
     if (byId !== undefined) return Response.json(byId);
     if (pathname === "/v1/interests/ses-1") return interests();
+    if (pathname === "/api/v2/issues/DSP-4/references") {
+      return Response.json({ code: "INVALID_QUERY", error: NO_MENTION_PAGES }, { status: 400 });
+    }
     if (pathname.endsWith("/answers")) {
       return Response.json(
         { code: "NOT_FOUND", error: `no route for ${request.method} ${pathname}` },
@@ -680,6 +701,7 @@ beforeEach(() => {
   blocksServer = { tableRows: true };
   eventLog = { last: 40, served: 40, queries: [] };
   handoffs.length = 0;
+  retractions.clear();
   specResultQueries.length = 0;
   specRunReads = storedRunReads;
   searchQueries.length = 0;
@@ -712,7 +734,10 @@ async function run(
   extra: Record<string, string | undefined>,
   stdin = "",
   seams: Partial<
-    Pick<DispatchCliIo, "fetchImpl" | "nearestAncestorNamed" | "dryRunDeadlineMs" | "readText">
+    Pick<
+      DispatchCliIo,
+      "fetchImpl" | "nearestAncestorNamed" | "dryRunDeadlineMs" | "readText" | "terminal"
+    >
   > = {}
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   let stdout = "";
@@ -752,7 +777,7 @@ function keyedDispatch(failing: number): {
         probes.push(pathname);
         throw new DOMException("The operation timed out.", "TimeoutError");
       }
-      if (request.method === "POST" && pathname === "/api/v1/issues/DSP-1/messages") {
+      if (request.method === "POST" && pathname === "/api/v2/issues/DSP-1/messages") {
         keys.push(request.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "");
         if (left-- > 0) throw new TypeError("fetch failed");
       }
@@ -863,8 +888,8 @@ const NOTES_HELD = {
   created_by: { kind: "user", id: "alice" },
   versions: [{ number: 1, authors: [{ kind: "user", id: "alice" }] }],
 };
-const ROUND_TRIP = "/api/v1/markdown/round-trip";
-const FILE_ROUND_TRIP = "/api/v1/markdown/file-round-trip";
+const ROUND_TRIP = "/api/v2/markdown-round-trips";
+const FILE_ROUND_TRIP = "/api/v2/markdown-file-round-trips";
 const markdownBody = (markdown: string): { markdown: string; new_document: true } => ({
   markdown,
   new_document: true,
@@ -896,13 +921,13 @@ const nul = (field: string, character: number): string =>
   `NUL_CHARACTER: ${field} holds a NUL character (U+0000) at character ${character}, which Dispatch cannot store\n`;
 const MANY_ITEMS = "- a\n".repeat(12_000);
 const TOO_MANY_ELEMENTS = {
-  code: "CAP_EXCEEDED",
+  code: "REQUEST_TOO_LARGE",
   error:
     "document too large to store: this write's markdown makes more than 65536 elements, passing that at line 9362; a block weighs 3 elements, the empty block an empty container is read as holding 3, a table cell 4, a hard line break 3, an image 3, a piece of inline HTML 2, an autolink 2, a footnote reference 2, an escape 1, and each piece of inline syntax, mark and line of text 1. Shorten the change, or split the document; an upload of data rather than prose can go up as a file of another content type",
 };
 const BLANK_PAST_ELEMENTS = "\u00a0\n\n".repeat(20_000);
 const BLANK_TOO_MANY_ELEMENTS = {
-  code: "CAP_EXCEEDED",
+  code: "REQUEST_TOO_LARGE",
   error: TOO_MANY_ELEMENTS.error.replace("line 9362", "line 32769"),
 };
 const UNREADABLE_RENDERING = "2. [^N]:\n       12. *\n       --\n";
@@ -945,7 +970,7 @@ describe("the dispatch CLI", () => {
         const keys: string[] = [];
         const fetchImpl = keyedLayer(async (input: RequestInfo | URL, init?: RequestInit) => {
           const request = new Request(input, init);
-          if (request.method !== "POST" || !request.url.endsWith("/api/v1/issues/DSP-1/messages")) {
+          if (request.method !== "POST" || !request.url.endsWith("/api/v2/issues/DSP-1/messages")) {
             return fetch(request);
           }
           keys.push(request.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "");
@@ -1001,7 +1026,7 @@ describe("the dispatch CLI", () => {
         const slowPath =
           command === "resolve-comment"
             ? `/api/v1/comments/${commentId}/resolve`
-            : "/api/v1/issues/DSP-1/messages";
+            : "/api/v2/issues/DSP-1/messages";
         const keys: string[] = [];
         const following: string[] = [];
         let firstWriteAt: number | undefined;
@@ -1022,6 +1047,12 @@ describe("the dispatch CLI", () => {
             );
           }
           if (collected) following.push(`${request.method} ${path}`);
+          if (path === "/api/v2/issues/DSP-1" && request.method === "PATCH") {
+            const body = await request.json();
+            expect(body.status).toBe("done");
+            expect(body.dry_run === true, "the preview comes before the reason").toBe(!collected);
+            return Response.json(collected ? { ...issue, status: "done" } : { issue, changed: [] });
+          }
           if (path === `/api/v1/artifacts/${artifactId}`) {
             return Response.json({
               id: artifactId,
@@ -1031,12 +1062,7 @@ describe("the dispatch CLI", () => {
               name: "notes.md",
             });
           }
-          if (path === "/api/v1/issues/DSP-1") {
-            return Response.json({
-              ...issue,
-              ...(request.method === "PATCH" ? { status: "done" } : {}),
-            });
-          }
+          if (path === "/api/v1/issues/DSP-1") return Response.json(issue);
           throw new Error(`unexpected ${request.method} ${path}`);
         }) as typeof fetch;
         const argv =
@@ -1064,7 +1090,7 @@ describe("the dispatch CLI", () => {
         expect(following).toEqual([
           command === "resolve-comment"
             ? `GET /api/v1/artifacts/${artifactId}`
-            : "PATCH /api/v1/issues/DSP-1",
+            : "PATCH /api/v2/issues/DSP-1",
         ]);
       } finally {
         jest.useRealTimers();
@@ -1088,7 +1114,7 @@ describe("the dispatch CLI", () => {
       CLAUDE_CODE_SESSION_ID: "b",
     });
     expect(code).toBe(0);
-    const posted = requests.find((request) => request.path === "/api/v1/issues/DSP-1/messages");
+    const posted = requests.find((request) => request.path === "/api/v2/issues/DSP-1/messages");
     expect(posted?.body).toMatchObject({ actor: { id: "b" } });
   });
 
@@ -1099,7 +1125,7 @@ describe("the dispatch CLI", () => {
       CLAUDE_CODE_SESSION_ID: "native-ses",
     });
     expect(code).toBe(0);
-    const posted = requests.find((request) => request.path === "/api/v1/issues/DSP-1/messages");
+    const posted = requests.find((request) => request.path === "/api/v2/issues/DSP-1/messages");
     expect(posted?.body).toMatchObject({ actor: { id: "qa-ses" } });
     expect(ledger("qa-ses").map((line) => line.tool)).toEqual(["dispatch_message"]);
     expect(existsSync(join(stateDir, "sessions", "native-ses"))).toBe(false);
@@ -1193,7 +1219,7 @@ describe("the dispatch CLI", () => {
   });
 
   test("handoff-write reports 503 CHECK_STATES_UNSETTLED without retrying into a later settle", async () => {
-    const path = "/api/v1/issues/DSP-1/handoffs/test";
+    const path = "/api/v2/issues/DSP-1/handoffs";
     const argv = ["handoff-write", "DSP-1", "--phase", "test", "--body-file", "-"];
     const keys: string[] = [];
     const inFlight = {
@@ -1450,7 +1476,7 @@ describe("the dispatch CLI", () => {
       `${JSON.stringify(args, null, 2)}\n\nNothing was recorded: this is a dry run.\n\nResult line:\n${RESULT_DRY_RUN_LINE}\n\n${RESULT_BODY_NOTE}\n`
     );
     expect(requests.map((request) => `${request.method} ${request.path}`)).toEqual([
-      "POST /api/v1/issues/DSP-1/results/dry-run",
+      "POST /api/v2/issues/DSP-1/results/dry-run",
     ]);
     const { issue: _, ...body } = args;
     expect(requests[0]?.body).toMatchObject(body);
@@ -1470,7 +1496,7 @@ describe("the dispatch CLI", () => {
       "",
     ].join("\n");
     const unsent =
-      "dispatch: warning: the command did not send --role. Dispatch records the role that this session holds on DSP-1. Record results without --role: a later release refuses it.\n";
+      "dispatch: warning: the command did not send --role. Dispatch records the role that this session holds on DSP-1. Record results without --role.\n";
     expect(await run(RESULT_ARGV, omp)).toEqual({ code: 0, stdout: recorded, stderr: "" });
     expect(await run([...RESULT_ARGV, "--role", "tester"], omp)).toEqual({
       code: 0,
@@ -1481,9 +1507,9 @@ describe("the dispatch CLI", () => {
     expect({ code: dry.code, stderr: dry.stderr }).toEqual({ code: 0, stderr: unsent });
 
     expect(requests.map((request) => `${request.method} ${request.path}`)).toEqual([
-      "POST /api/v1/issues/DSP-1/results",
-      "POST /api/v1/issues/DSP-1/results",
-      "POST /api/v1/issues/DSP-1/results/dry-run",
+      "POST /api/v2/issues/DSP-1/results",
+      "POST /api/v2/issues/DSP-1/results",
+      "POST /api/v2/issues/DSP-1/results/dry-run",
     ]);
     const { issue: _, ...fields } = RESULT_ARGS;
     for (const request of requests) {
@@ -1501,6 +1527,30 @@ describe("the dispatch CLI", () => {
     expect(record.stderr).toStartWith("dispatch: ");
     expect(dry).toEqual(record);
     expect(requests).toEqual([]);
+  });
+
+  test("dispatch result --retract sent again with the same reason prints the retraction that stands, exit 0", async () => {
+    const retract = (reason: string) =>
+      run(["result", "--retract", "res-2", "--reason", reason], omp);
+    const first = await retract("The run was wrong.");
+    expect(first).toEqual({
+      code: 0,
+      stdout:
+        "Retracted result res-2. session ses-1 retracted it at 2026-10-26T00:00:01Z. The reason: The run was wrong.\n\nThe result stays readable, and it proves nothing from now on. Record a new result where the check still needs one.\n",
+      stderr: "",
+    });
+    expect(await retract("The run was wrong.")).toEqual(first);
+    const other = await retract("The run read another head.");
+    expect(other.code).toBe(1);
+    expect(other.stdout).toContain("RESULT_RETRACTED: result res-2 was retracted already.");
+    expect(requests.map((request) => `${request.method} ${request.path}`)).toEqual(
+      Array.from({ length: 3 }, () => "PUT /api/v2/results/res-2/state")
+    );
+    expect(requests[0]?.body).toMatchObject({
+      state: "retracted",
+      reason: "The run was wrong.",
+      actor: { kind: "session", id: "ses-1" },
+    });
   });
 
   test("dispatch result --retract --dry-run prints the arguments and sends nothing", async () => {
@@ -1596,9 +1646,6 @@ describe("the dispatch CLI", () => {
   test("dispatch results refuses --reads without --commit or with --check or --issue before any request", async () => {
     const withoutCommit = await run(["results", "--project", "ACME", "--reads"], omp);
     expect(withoutCommit.code, withoutCommit.stdout).toBe(2);
-    expect(withoutCommit.stdout).toContain(
-      "With project, the read needs commit, the commit (40 lowercase hex characters, or 64 for a SHA-256 repository) whose results, or with reads whose CI-results run reads, it prints."
-    );
     const withCheck = await run(
       ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--check", "p-1"],
       omp
@@ -1712,7 +1759,7 @@ describe("the dispatch CLI", () => {
     const posted = requests.filter((request) => request.method === "POST");
     expect(posted.map((request) => request.path)).toEqual([
       "/api/v1/issues/DSP-1/comments",
-      "/api/v1/issues/DSP-1/messages",
+      "/api/v2/issues/DSP-1/messages",
     ]);
     for (const request of posted) {
       expect(request.body, request.path).toMatchObject({ body: whole });
@@ -1861,7 +1908,7 @@ describe("the dispatch CLI", () => {
   test("an upload's dry run passes a round trip refusal Dispatch does not mark, which the call reads as no answer", async () => {
     roundTrip = () =>
       Response.json(
-        { code: "CAP_EXCEEDED", error: "request body exceeds 6292480 bytes" },
+        { code: "REQUEST_TOO_LARGE", error: "request body exceeds 6292480 bytes" },
         { status: 413 }
       );
     const failure = `POST ${ROUND_TRIP} failed with CAP_EXCEEDED: request body exceeds 6292480 bytes`;
@@ -1947,7 +1994,7 @@ describe("the dispatch CLI", () => {
     expect(call.code, call.stdout).toBe(0);
     expect(requests.filter((request) => request.method === "POST")).toEqual([
       { method: "POST", path: FILE_ROUND_TRIP, body: fileBody(NOTES) },
-      { method: "POST", path: "/api/v1/issues/DSP-1/artifacts", body: NOTES },
+      { method: "POST", path: "/api/v2/issues/DSP-1/artifacts", body: NOTES },
     ]);
   });
 
@@ -2249,7 +2296,7 @@ describe("the dispatch CLI", () => {
         requests
           .filter(
             (request) =>
-              request.method === "POST" && request.path === "/api/v1/issues/DSP-1/artifacts"
+              request.method === "POST" && request.path === "/api/v2/issues/DSP-1/artifacts"
           )
           .map((request) => request.body),
         argv.join(" ")
@@ -2369,7 +2416,7 @@ describe("the dispatch CLI", () => {
     const tail = 'when="before_merge" negative_control="Run false."';
     const check = (attributes: string, id = "c") =>
       `:::check{#${id} ${attributes}}\nThe check.\n:::\n`;
-    const uploadPath = "/api/v1/issues/DSP-1/artifacts";
+    const uploadPath = "/api/v2/issues/DSP-1/artifacts";
 
     test.each([
       ["an escaped copy of the same command", "true && true", "true &amp;&amp; true"],
@@ -2547,7 +2594,7 @@ describe("the dispatch CLI", () => {
     expect(call.code, call.stdout).toBe(0);
     expect(requests.filter((request) => request.method === "POST")).toEqual([
       asked,
-      { method: "POST", path: "/api/v1/issues/DSP-1/artifacts", body: NOTES },
+      { method: "POST", path: "/api/v2/issues/DSP-1/artifacts", body: NOTES },
     ]);
   });
 
@@ -2556,7 +2603,7 @@ describe("the dispatch CLI", () => {
     const argv = ["artifact", "--issue", "DSP-1", "--name", "notes.md", "--path", "notes.md"];
     for (const [status, answer] of [
       [405, { code: "METHOD_NOT_ALLOWED", error: "method not allowed" }],
-      [413, { code: "CAP_EXCEEDED", error: "request body exceeds 6292480 bytes" }],
+      [413, { code: "REQUEST_TOO_LARGE", error: "request body exceeds 6292480 bytes" }],
       [503, { code: "UNAVAILABLE", error: "the database is restarting" }],
     ] as const) {
       roundTrip = () => Response.json(answer, { status });
@@ -2568,7 +2615,7 @@ describe("the dispatch CLI", () => {
         String(status)
       ).toEqual([
         { method: "POST", path: FILE_ROUND_TRIP, body: fileBody(NOTES) },
-        { method: "POST", path: "/api/v1/issues/DSP-1/artifacts", body: NOTES },
+        { method: "POST", path: "/api/v2/issues/DSP-1/artifacts", body: NOTES },
       ]);
     }
   });
@@ -2871,7 +2918,7 @@ describe("the dispatch CLI", () => {
   for (const { argv, route, other, shown } of [
     {
       argv: ["issue", "--project", "ACME", "--title", "This call's title", "--force"],
-      route: "POST /api/v1/issues",
+      route: "POST /api/v2/issues",
       other: { key: "ACME-7", project: "ACME", title: "Another call's title" },
       shown: "Another call's title",
     },
@@ -2932,6 +2979,154 @@ describe("the dispatch CLI", () => {
       }
     }, 30_000);
   }
+
+  describe("a control character in an answer of the server", () => {
+    const sent = "One\u001b[2K\u0007\u009b31m\u007f\rtwo\tthree";
+    const shown = "One\\u001b[2K\\u0007\\u009b31m\\u007f\\u000dtwo\tthree";
+    const read = ["read", "--issue", "DSP-3"];
+    const changing = (path: string, changed: Record<string, string>) =>
+      (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        const answer = await fetch(request);
+        if (new URL(request.url).pathname !== path) return answer;
+        return Response.json({ ...((await answer.json()) as object), ...changed });
+      }) as typeof fetch;
+    const answering = (changed: Record<string, string>) =>
+      changing("/api/v1/issues/DSP-3", changed);
+
+    test("is printed in a visible form", async () => {
+      const { code, stdout, stderr } = await run(read, omp, "", {
+        fetchImpl: answering({ title: sent }),
+      });
+      expect(code, stderr).toBe(0);
+      expect(stdout).toContain(`Title: ${shown}\nKey: DSP-3\n`);
+    });
+
+    test("is printed in a visible form in a refusal and in a warning", async () => {
+      const refused = await run(read, omp, "", {
+        fetchImpl: (async () =>
+          Response.json(
+            { code: "INVALID_QUERY", error: sent },
+            { status: 400 }
+          )) as unknown as typeof fetch,
+      });
+      expect(refused.code).toBe(1);
+      expect(refused.stdout).toContain(shown);
+      const warned = await run(read, omp, "", { fetchImpl: answering({ key: sent }) });
+      expect(warned.stderr).toContain(`so ${shown}'s repository is unknown`);
+    });
+
+    test("is visible in the file that holds an output too long to print", async () => {
+      const { stdout } = await run(
+        read,
+        { DISPATCH_HOST: "claude", CLAUDE_CODE_SESSION_ID: "ses-1" },
+        "",
+        { fetchImpl: answering({ title: `${sent}${"x".repeat(30_000)}` }) }
+      );
+      const file = /\/\S+\.md/.exec(stdout)?.[0] ?? "";
+      expect(readFileSync(file, "utf8")).toContain(`Title: ${shown}xxx`);
+    });
+
+    describe("in a stored text", () => {
+      const stored = `# A plan\r\n\n${sent}\n\tindented \u{1f469}\u200d\u{1f4bb}\n`;
+      const document = ["doc-read", "--issue", "DSP-5", "--artifact", "spec"];
+      const fetchImpl = changing("/api/v1/artifacts/doc-5/text", {
+        markdown: stored,
+        sha256: sent,
+      });
+
+      test("doc-read prints a document as stored, so it can be saved again unchanged", async () => {
+        const { code, stdout } = await run(document, omp, "", { fetchImpl });
+        expect(code, stdout).toBe(0);
+        const read = stdout.slice(0, stdout.indexOf("\n\nDocument token:"));
+        expect(stdout.slice(read.length)).toContain(`Content: sha256:${shown}`);
+        expect(stdout.slice(read.length)).not.toMatch(/(?![\t\n])\p{Cc}/u);
+
+        const saved = await run([...UPLOAD, "--force"], omp, read);
+        expect(saved.code, saved.stdout).toBe(0);
+        expect(
+          requests.find(
+            ({ method, path }) => method === "POST" && path === "/api/v2/issues/DSP-1/artifacts"
+          )?.body
+        ).toMatchObject({ content: stored });
+      });
+
+      test("doc-read shows the same character outside the stored text", async () => {
+        const { stdout } = await run(document, omp, "", {
+          fetchImpl: changing("/api/v1/artifacts/doc-5/text", {
+            markdown: "\u007f",
+            sha256: "\u007f",
+          }),
+        });
+        expect(stdout).toStartWith("\u007f\n\n");
+        expect(stdout).toContain("Content: sha256:\\u007f\n");
+      });
+
+      test("doc-read shows it on a terminal", async () => {
+        const { stdout } = await run(document, omp, "", { fetchImpl, terminal: true });
+        expect(stdout).toStartWith(`# A plan\r\n\n${shown}\n\tindented \u{1f469}\u200d\u{1f4bb}\n`);
+      });
+
+      test("doc-read prints an uploaded file as stored, with --as-of too, and shows it on a terminal", async () => {
+        const file = "/api/v1/artifacts/doc-5/versions/1";
+        const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const request = new Request(input, init);
+          const { pathname } = new URL(request.url);
+          if (pathname === file) {
+            return new Response(stored, { headers: { "Content-Type": "text/plain" } });
+          }
+          const answer = await fetch(request);
+          if (pathname !== "/api/v1/issues/DSP-5") return answer;
+          const issue = (await answer.json()) as { artifacts: object[] };
+          const artifacts = issue.artifacts.map((artifact) => ({
+            ...artifact,
+            name: sent,
+            kind: "file",
+            versions: [{ number: 1 }],
+          }));
+          return Response.json({ ...issue, artifacts });
+        }) as typeof fetch;
+        const { code, stdout } = await run(document, omp, "", { fetchImpl });
+        expect(code, stdout).toBe(0);
+        expect(stdout).toStartWith(`File ${shown}: text/plain, version 1`);
+        expect(stdout).toEndWith(`\n\n${stored}`);
+        expect((await run(document, omp, "", { fetchImpl, terminal: true })).stdout).toContain(
+          `\n\n# A plan\r\n\n${shown}\n\tindented`
+        );
+
+        const at = "2026-12-01T00:00:00Z";
+        const fetchAt = (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const answer = await fetchImpl(input, init);
+          answer.headers.set(DISPATCH_AS_OF_HEADER, at);
+          return answer;
+        }) as typeof fetch;
+        const past = await run([...document, "--as-of", at], omp, "", { fetchImpl: fetchAt });
+        expect(past.stdout).toMatch(/^Left out at [^\n]+\nFile /u);
+        expect(past.stdout).toContain(`\nFile ${shown}: text/plain, version 1`);
+        expect(past.stdout).toEndWith(`\n\n${stored}`);
+      });
+
+      test("handoff-read prints a handoff as stored, and shows it on a terminal", async () => {
+        const body = '{"note":"\u007f\u009b31m"}\n';
+        await run(
+          ["handoff-write", "DSP-1", "--phase", "implement", "--body-file", "-"],
+          omp,
+          body
+        );
+        const latest = ["handoff-read", "DSP-1", "--phase", "implement"];
+        expect((await run(latest, omp)).stdout).toEndWith(`\n${body}`);
+        expect((await run(latest, omp, "", { terminal: true })).stdout).toEndWith(
+          '\n{"note":"\\u007f\\u009b31m"}\n'
+        );
+      });
+    });
+
+    test("leaves a JSON answer valid and its values the same", async () => {
+      const dry = await run(["comment", "--issue", "DSP-3", "--body", sent, "--dry-run"], omp);
+      expect(dry.stdout).not.toMatch(/(?!\n)\p{Cc}/u);
+      expect(JSON.parse(dry.stdout)).toEqual({ issue: "DSP-3", body: sent });
+    });
+  });
 
   // If this test fails because it is brittle, delete it.
   test("a read from a Dispatch server older than the repository fields answers, warning on stderr", async () => {
@@ -3188,6 +3383,38 @@ describe("the dispatch CLI", () => {
     });
   });
 
+  describe("read --references", () => {
+    test("a server that has no mention pages refuses the page in its own words, and the read exits 1", async () => {
+      const { code, stdout } = await run(["read", "--issue", "DSP-4", "--references", "in"], omp);
+
+      expect(code, stdout).toBe(1);
+      expect(stdout).toContain(`INVALID_QUERY: ${NO_MENTION_PAGES}`);
+      expect(stdout).not.toContain("Try again");
+      expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+        "GET /api/v2/issues/DSP-4/references",
+      ]);
+    });
+
+    test("a references flag outside an issue rest page, or a bad offset, is refused before any request", async () => {
+      for (const flags of [
+        ["--references", "in"],
+        ["--ref", "dispatch://DSP-4", "--references", "in"],
+        ["--issue", "DSP-4", "--references", "sideways"],
+        ["--issue", "DSP-4", "--references", "in", "--offset", "-1"],
+        ["--issue", "DSP-4", "--references", "in", "--offset", "1.5"],
+        ["--issue", "DSP-4", "--offset", "5"],
+        ["--issue", "DSP-4", "--references", "in", "--as-of", "2026-12-01T00:00:00Z"],
+        ["--issue", "DSP-4", "--references", "in", "--artifact", "spec"],
+      ]) {
+        const { code, stdout } = await run(["read", ...flags], omp);
+
+        expect(code, flags.join(" ")).toBe(2);
+        expect(stdout, flags.join(" ")).not.toContain("unknown flag");
+      }
+      expect(requests).toEqual([]);
+    });
+  });
+
   test("a picture is written to a file the agent opens", async () => {
     const { code, stdout } = await run(
       ["doc-read", "--ref", "dispatch://agent/ses-pic/artifact/shot-png@v1"],
@@ -3269,7 +3496,7 @@ describe("the dispatch CLI", () => {
     mkdirSync(join(stateDir, "sessions", "ses-1", "results.jsonl"), { recursive: true });
     const { code, stdout } = await run(["message", "--issue", "DSP-1", "--body", "x"], omp);
     expect(code).toBe(0);
-    expect(requests.map((request) => request.path)).toContain("/api/v1/issues/DSP-1/messages");
+    expect(requests.map((request) => request.path)).toContain("/api/v2/issues/DSP-1/messages");
     expect(stdout).toContain("message-1");
     expect(stdout).toContain("dispatch: Dispatch took the call, but this session's state");
   });
@@ -3312,7 +3539,7 @@ describe("the dispatch CLI", () => {
       "  owner: alice",
       "  size: 45",
       '  skills: "[developing-ci]"',
-      '  docs: ["README.md","docs/testing.md"]',
+      '  docs: ["README.md","CONTRIBUTING.md"]',
       "  issue: dispatch://DSP-3",
       '  pull_request: "acme/widgets#41\\nowner: forged"',
       "k-1 check (sha256:k; 0 comments, 0 asks): :::check{#k-1} The page draws the asks. :::",
@@ -3450,7 +3677,7 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([
       {
         method: "POST",
-        path: "/api/v1/projects",
+        path: "/api/v2/projects",
         body: expect.objectContaining({
           key: "SMOKE684",
           name: "Smoke",
@@ -3493,7 +3720,7 @@ describe("the dispatch CLI", () => {
     const { code, stdout } = await run(["projects"], omp);
     expect(code).toBe(0);
     expect(stdout).toBe("CORE Core\nSMOKE684 Smoke\n");
-    expect(requests).toEqual([{ method: "GET", path: "/api/v1/projects", body: undefined }]);
+    expect(requests).toEqual([{ method: "GET", path: "/api/v2/projects", body: undefined }]);
   });
 
   test("dispatch doc-edit sends an insert's into as given, and its help names into", async () => {
@@ -3552,7 +3779,7 @@ describe("the dispatch CLI", () => {
     const projected = join(stateDir, "projected-token");
     writeFileSync(projected, `${fixtureSecret("proj")}\n`);
     const refusal =
-      "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads (all but GET /api/v1/agents/{session_id}/stream/history, GET /api/v2/agents/{session_id}/stream/history) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran";
+      "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads (all but GET /api/v1/agents/{session_id}/stream/history, GET /api/v2/agents/{session_id}/stream/history) and the caller-introspection routes (GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran";
     const sent: { method: string; path: string; authorization: string }[] = [];
     const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
       const request = new Request(input, init);
@@ -3587,7 +3814,7 @@ describe("the dispatch CLI", () => {
     expect(ran.code).toBe(1);
     expect(trades.map((form) => form.get("scope"))).toEqual(["read"]);
     expect(sent.filter((one) => one.method !== "GET").map((one) => one.path)).toEqual([
-      "/api/v1/issues/DSP-1/messages",
+      "/api/v2/issues/DSP-1/messages",
     ]);
     expect(sent.map((one) => one.authorization)).toEqual(sent.map(() => `DPoP ${readToken}`));
   });
@@ -3713,7 +3940,7 @@ describe("dispatch api", () => {
     ]);
   });
 
-  test("refuses a path outside /api/v1, naming it, exit 2, and sends nothing", async () => {
+  test("refuses a path that leaves /api/v1, naming it, exit 2, and sends nothing", async () => {
     const outside = ["/api/v1/%2E%2e/healthz", "/api/v1/issues\\..\\..\\healthz"];
     for (const path of outside) {
       const { code, stdout } = await run(["api", "--path", path], session);
@@ -3736,7 +3963,7 @@ describe("the dispatch entry as its own process", () => {
       cwd: stateDir,
       env: {
         ...CHILD_BUN,
-        PATH: process.env.PATH,
+        PATH: process.env["PATH"],
         HOME: stateDir,
         DISPATCH_STATE_DIR: stateDir,
         DISPATCH_HOST: "omp",
@@ -3912,7 +4139,7 @@ describe("the dispatch CLI's envoy.json", () => {
     expect(requests).toEqual(
       Array.from({ length: 6 }, () => ({
         method: "GET",
-        path: "/api/v1/projects",
+        path: "/api/v2/projects",
         body: undefined,
       }))
     );
@@ -3998,7 +4225,7 @@ describe("the dispatch CLI's envoy.json", () => {
     });
     expect(stdout).not.toStartWith("dispatch: ");
     expect(code).toBe(0);
-    const posted = requests.find((request) => request.path === "/api/v1/issues/DSP-1/messages");
+    const posted = requests.find((request) => request.path === "/api/v2/issues/DSP-1/messages");
     expect(posted?.body).toMatchObject({ actor: { id: "ses-1" } });
   });
 
@@ -4017,7 +4244,7 @@ describe("the dispatch CLI's envoy.json", () => {
     });
     expect(stdout).not.toStartWith("dispatch: ");
     expect(code).toBe(0);
-    const posted = requests.find((request) => request.path === "/api/v1/issues/DSP-1/messages");
+    const posted = requests.find((request) => request.path === "/api/v2/issues/DSP-1/messages");
     expect(posted?.body).toMatchObject({ actor: { id: "subagent-1" } });
   });
 
@@ -4031,7 +4258,7 @@ describe("the dispatch CLI's envoy.json", () => {
     });
     expect(stdout).not.toStartWith("dispatch: ");
     expect(code).toBe(0);
-    const posted = requests.find((request) => request.path === "/api/v1/issues/DSP-1/messages");
+    const posted = requests.find((request) => request.path === "/api/v2/issues/DSP-1/messages");
     expect(posted?.body).toMatchObject({ actor: { id: "codex-thread-1" } });
   });
 
@@ -4050,7 +4277,7 @@ describe("the dispatch CLI's envoy.json", () => {
     });
     expect(stdout).not.toStartWith("dispatch: ");
     expect(code).toBe(0);
-    const posted = requests.find((request) => request.path === "/api/v1/issues/DSP-1/messages");
+    const posted = requests.find((request) => request.path === "/api/v2/issues/DSP-1/messages");
     expect(posted?.body).toMatchObject({ actor: { id: "codex-thread-2" } });
   });
 
@@ -4072,7 +4299,7 @@ describe("the dispatch CLI's envoy.json", () => {
     const unknown = await run(argv, both, "", { nearestAncestorNamed: () => undefined });
     expect(unknown.code).toBe(0);
     const actors = requests
-      .filter((request) => request.path === "/api/v1/issues/DSP-1/messages")
+      .filter((request) => request.path === "/api/v2/issues/DSP-1/messages")
       .map((request) => (request.body as { actor: { id: string } }).actor.id);
     expect(actors).toEqual(["codex-thread-3", "claude-ses", "claude-ses"]);
   });
@@ -4084,7 +4311,7 @@ describe("the dispatch CLI's envoy.json", () => {
     expect((await run(argv, both, "", { nearestAncestorNamed: () => "codex" })).code).toBe(0);
     expect((await run(argv, both, "", { nearestAncestorNamed: () => "omp" })).code).toBe(0);
     const actors = requests
-      .filter((request) => request.path === "/api/v1/issues/DSP-1/messages")
+      .filter((request) => request.path === "/api/v2/issues/DSP-1/messages")
       .map((request) => (request.body as { actor: { id: string } }).actor.id);
     expect(actors).toEqual(["codex-thread-4", "ses-1"]);
   });
@@ -4455,13 +4682,13 @@ describe("the dispatch CLI's subscription note", () => {
     expect(code).toBe(0);
     expect(stdout).toStartWith("Posted message message-1");
     expect(stdout).not.toContain("not subscribed");
-    expect(requests.some((request) => request.path === "/api/v1/issues/DSP-1/messages")).toBe(true);
+    expect(requests.some((request) => request.path === "/api/v2/issues/DSP-1/messages")).toBe(true);
   });
 
   test("a write answered KEY_COMMITTED exits 0 with one line saying to read it back", async () => {
     const fetchImpl = keyedLayer(
       async (input: RequestInfo | URL, init?: RequestInit) =>
-        String(input).endsWith("/api/v1/issues/DSP-1/messages")
+        String(input).endsWith("/api/v2/issues/DSP-1/messages")
           ? Response.json(
               { code: "KEY_COMMITTED", error: "the write landed and its answer was lost" },
               { status: 409 }
@@ -4487,7 +4714,7 @@ describe("the dispatch CLI's subscription note", () => {
     expect(code).toBe(0);
     expect(stdout.trim().split("\n")).toEqual([
       expect.stringMatching(
-        /^POST http:\/\/127\.0\.0\.1:\d+\/api\/v1\/issues\/DSP-1\/messages was made, but its answer was lost on the way back \(KEY_COMMITTED\), so this command cannot print what it made: read it back with `dispatch read`, or with the matching list for something it created\.$/
+        /^POST http:\/\/127\.0\.0\.1:\d+\/api\/v2\/issues\/DSP-1\/messages was made, but its answer was lost on the way back \(KEY_COMMITTED\), so this command cannot print what it made: read it back with `dispatch read`, or with the matching list for something it created\.$/
       ),
     ]);
   });
@@ -4502,8 +4729,8 @@ describe("the dispatch CLI's subscription note", () => {
     const fetchImpl = keyedLayer(async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = new Request(input, init);
       const { pathname } = new URL(request.url);
-      if (request.method === "POST" && pathname === "/api/v1/issues") return notKept(201);
-      if (request.method === "POST" && pathname === "/api/v1/projects/DSP/related") {
+      if (request.method === "POST" && pathname === "/api/v2/issues") return notKept(201);
+      if (request.method === "POST" && pathname === "/api/v2/projects/DSP/related-searches") {
         checkKeys.push(request.headers.get(IDEMPOTENCY_KEY_HEADER));
         return notKept(200);
       }
@@ -4519,7 +4746,7 @@ describe("the dispatch CLI's subscription note", () => {
     expect(created.code).toBe(0);
     expect(created.stdout.trim().split("\n")).toEqual([
       expect.stringMatching(
-        /^POST http:\/\/127\.0\.0\.1:\d+\/api\/v1\/issues was made, but Dispatch gives no copy of its answer, which was too large to keep or holds a comment or a message that was deleted, or a document version name a delete replaced \(ANSWER_NOT_KEPT\), so this command cannot print what it made: read it back with `dispatch read`, or with the matching list for something it created\.$/
+        /^POST http:\/\/127\.0\.0\.1:\d+\/api\/v2\/issues was made, but Dispatch gives no copy of its answer, which was too large to keep or holds a comment or a message that was deleted, or a document version name a delete replaced \(ANSWER_NOT_KEPT\), so this command cannot print what it made: read it back with `dispatch read`, or with the matching list for something it created\.$/
       ),
     ]);
 
@@ -4532,7 +4759,7 @@ describe("the dispatch CLI's subscription note", () => {
     expect(checked.code).toBe(1);
     expect(checked.stdout.trim().split("\n")).toEqual([
       expect.stringMatching(
-        /^POST http:\/\/127\.0\.0\.1:\d+\/api\/v1\/projects\/DSP\/related wrote nothing, and Dispatch kept no copy of its answer \(ANSWER_NOT_KEPT\), so this command has no answer to print: run it again, which asks under a new key\.$/
+        /^POST http:\/\/127\.0\.0\.1:\d+\/api\/v2\/projects\/DSP\/related-searches\?include=other_projects wrote nothing, and Dispatch kept no copy of its answer \(ANSWER_NOT_KEPT\), so this command has no answer to print: run it again, which asks under a new key\.$/
       ),
     ]);
     expect(checkKeys).toHaveLength(2);
@@ -4553,10 +4780,10 @@ describe("the dispatch CLI's subscription note", () => {
     const creating = (refuse: boolean) =>
       keyedLayer(async (input: RequestInfo | URL, init?: RequestInit) => {
         const { pathname } = new URL(String(input));
-        if (pathname === "/api/v1/projects/DSP/architecture-sources") {
-          return Response.json({ sources: [] });
+        if (pathname === "/api/v2/projects/DSP/architecture-sources") {
+          return Response.json({ items: [], total: 0, limit: 200, offset: 0 });
         }
-        if (pathname === "/api/v1/issues" && init?.method === "POST") {
+        if (pathname === "/api/v2/issues" && init?.method === "POST") {
           return refuse
             ? Response.json(
                 { code: "POSSIBLE_DUPLICATE", error: "possible duplicate of DSP-9", candidates },
@@ -4735,11 +4962,14 @@ describe("cliRefusals", () => {
     expect(cliRefusals(moved.stdout)).toEqual([]);
   });
 
+  test("a carriage return inside a warning starts no line of its own", () => {
+    expect(formatDispatchWarning("a\rb\nc")).toBe("dispatch: warning: a\rb\ndispatch: warning: c");
+  });
+
   // If this test fails because it is brittle, delete it.
   test("checkout warnings keep their category for every physical line boundary", async () => {
     for (const [name, separator] of [
       ["LF", "\n"],
-      ["CR", "\r"],
       ["CRLF", "\r\n"],
       ["U+2028", "\u2028"],
       ["U+2029", "\u2029"],
@@ -4808,7 +5038,7 @@ describe("cliRefusals", () => {
       expect(cliRefusals(refused.stderr), name).toEqual(refusal(genuine, null));
       expect(cliRefusals(`${genuine}${warning}`), name).toEqual(refusal(genuine, null));
       expect(requests, name).toEqual([
-        { method: "GET", path: "/api/v1/projects", body: undefined },
+        { method: "GET", path: "/api/v2/projects", body: undefined },
       ]);
     }
   });

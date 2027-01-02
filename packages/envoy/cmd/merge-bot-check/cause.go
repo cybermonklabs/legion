@@ -20,6 +20,7 @@ import (
 func causeCommand() subcommand {
 	command := newSubcommand("cause", `Replays a completed staging run's cause for the given pull requests at their tested heads. It prints the failed targets left out using recorded base attempts, the members that reach other failures, and the cause verdict. It reads GitHub and Dispatch without starting a run.`, collectCause, checkCause)
 	command.flags = func(fs *flag.FlagSet, o *options) {
+		actionsConfigFlag(fs, o)
 		var members string
 		fs.Int64Var(&o.run, "run", 0, "staging workflow run id")
 		fs.IntVar(&o.attempt, "attempt", 1, "exact attempt to replay")
@@ -31,6 +32,31 @@ func causeCommand() subcommand {
 		}
 		var err error
 		o.members, err = parseCauseMembers(fs.Lookup("members").Value.String())
+		return err
+	}
+	command.replayArgs = func(o *options, fs *flag.FlagSet) error {
+		if err := validateReplayArguments(fs,
+			replayArgument{"run", o.run > 0, "be a positive workflow run ID"},
+			replayArgument{"attempt", o.attempt > 0, "be a positive run attempt number"},
+		); err != nil {
+			return err
+		}
+		if !suppliedFlag(fs, "members") {
+			return nil
+		}
+		var err error
+		o.members, err = parseCauseMembers(fs.Lookup("members").Value.String())
+		return err
+	}
+	command.prepare = func(data any, o options, fs *flag.FlagSet) error {
+		r := data.(*causeRecord)
+		if o.fromFile != "" {
+			if err := prepareCauseSelectors(r, o, fs); err != nil {
+				return err
+			}
+		}
+		var err error
+		r.Actions, err = actionsForReplay(r.Actions, o.actions)
 		return err
 	}
 	return command
@@ -48,7 +74,7 @@ func parseCauseMembers(value string) ([]causeMember, error) {
 		n, head, found := strings.Cut(word, "@")
 		number, err := strconv.Atoi(n)
 		if !found || err != nil || number <= 0 || !commitid.Valid(head) || seen[number] {
-			return nil, fmt.Errorf("--members must list distinct pull requests as number@full-commit-SHA")
+			return nil, errors.New("--members must list distinct pull requests as number@full-commit-SHA with positive pull request numbers")
 		}
 		seen[number] = true
 		members = append(members, causeMember{number, head})
@@ -56,7 +82,76 @@ func parseCauseMembers(value string) ([]causeMember, error) {
 	return members, nil
 }
 
+func causeMembersSelector(members []causeMember) string {
+	list := make([]string, 0, len(members))
+	for _, member := range members {
+		list = append(list, strconv.Itoa(member.number)+"@"+member.head)
+	}
+	slices.Sort(list)
+	return strings.Join(list, ",")
+}
+
+func prepareCauseSelectors(r *causeRecord, o options, fs *flag.FlagSet) error {
+	if r.Repo == "" {
+		r.Repo = o.repo
+	}
+	if err := replayRepo(r.Repo, o); err != nil {
+		return err
+	}
+	if err := replayNumberSelector(&r.Run.ID, o.run, fs, "run"); err != nil {
+		return err
+	}
+	if err := replayNumberSelector(&r.Run.Attempt, o.attempt, fs, "attempt"); err != nil {
+		return err
+	}
+	if !suppliedFlag(fs, "members") {
+		return nil
+	}
+	supplied := fs.Lookup("members").Value.String()
+	members := o.members
+	if r.Members == "" {
+		if len(r.Changes) != 0 {
+			recordedNumbers := make([]int, len(r.Changes))
+			for i, change := range r.Changes {
+				recordedNumbers[i] = change.Number
+			}
+			suppliedNumbers := make([]int, len(members))
+			for i, member := range members {
+				suppliedNumbers[i] = member.number
+			}
+			slices.Sort(recordedNumbers)
+			slices.Sort(suppliedNumbers)
+			if !slices.Equal(recordedNumbers, suppliedNumbers) {
+				return fmt.Errorf("--members %q differs from the recorded pull request numbers %s. The record has no member heads to compare", supplied, listed(recordedNumbers))
+			}
+		}
+		r.Members = causeMembersSelector(members)
+		return nil
+	}
+	recorded, err := parseCauseMembers(r.Members)
+	if err == nil && causeMembersSelector(recorded) == causeMembersSelector(members) {
+		return nil
+	}
+	_, err = replaySelector(r.Members, supplied, "--members")
+	return err
+}
+
+func replayNumberSelector[T int | int64](recorded *T, supplied T, fs *flag.FlagSet, name string) error {
+	if !suppliedFlag(fs, name) {
+		return nil
+	}
+	if *recorded == 0 {
+		*recorded = supplied
+		return nil
+	}
+	_, err := replaySelector(strconv.FormatInt(int64(*recorded), 10), strconv.FormatInt(int64(supplied), 10), "--"+name)
+	return err
+}
+
 type causeRecord struct {
+	Actions      *stagingConfig          `json:"actions,omitempty"`
+	Repo         string                  `json:"repo,omitempty"`
+	Members      string                  `json:"members,omitempty"`
 	Run          workflowRun             `json:"run"`
 	Changes      []mergebot.MemberChange `json:"changes"`
 	Cancelled    bool                    `json:"cancelled"`
@@ -72,22 +167,29 @@ type causeJob struct {
 	Setup bool                        `json:"setup_only,omitempty"`
 }
 
-func (c *apiClient) pinnedWorkflowAttempt(ctx context.Context, repo string, id int64, attempt int) (workflowRun, error) {
+func (c *apiClient) pinnedWorkflowAttempt(ctx context.Context, repo, workflow string, id int64, attempt int) (workflowRun, error) {
 	var run workflowRun
 	if err := c.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d/attempts/%d", repo, id, attempt), &run); err != nil {
 		return run, err
 	}
-	if run.ID != id || run.Attempt != attempt || run.HeadSHA == "" || run.Path != ciWorkflowPath || run.Status != "completed" {
-		return run, fmt.Errorf("run %d attempt %d is not a completed %s attempt", id, attempt, ciWorkflowPath)
+	if run.ID != id || run.Attempt != attempt || run.HeadSHA == "" || run.Path != workflowPath(workflow) || run.Status != "completed" {
+		return run, fmt.Errorf("run %d attempt %d is not a completed %s attempt", id, attempt, workflow)
 	}
 	return run, nil
 }
 
 func collectCause(ctx context.Context, c *apiClient, o options, record *causeRecord) error {
+	record.Actions = o.actions
+	record.Repo = o.repo
+	record.Members = causeMembersSelector(o.members)
+	record.Run.ID, record.Run.Attempt = o.run, o.attempt
+	if err := actionsEvidence(o.actions); err != nil {
+		return err
+	}
 	if err := replayCauseAttempt(o.attempt); err != nil {
 		return err
 	}
-	run, err := c.pinnedWorkflowAttempt(ctx, o.repo, o.run, o.attempt)
+	run, err := c.pinnedWorkflowAttempt(ctx, o.repo, o.actions.Workflow, o.run, o.attempt)
 	if err != nil {
 		return err
 	}
@@ -95,7 +197,10 @@ func collectCause(ctx context.Context, c *apiClient, o options, record *causeRec
 	if run.Event != mergebot.StagingRunEvent || !stagingRef.MatchString(run.HeadBranch) {
 		return fmt.Errorf("run %d does not identify a staging push", o.run)
 	}
-	id, ordinal, _ := strings.Cut(strings.TrimPrefix(run.HeadBranch, "automation/merge-bot/"), "/")
+	// The branch prefix is the operator's, so only the bot's own tail is read: stagingRef has
+	// just matched the staging's UUIDv7 and the push number as the last two segments.
+	segments := strings.Split(run.HeadBranch, "/")
+	id, ordinal := segments[len(segments)-2], segments[len(segments)-1]
 	pushNumber, _ := strconv.Atoi(ordinal)
 	stagingID, err := uuid.Parse(id)
 	if err != nil {
@@ -151,7 +256,7 @@ func collectCause(ctx context.Context, c *apiClient, o options, record *causeRec
 		record.Changes = append(record.Changes, change)
 	}
 	record.BaseRuns = staging.Pushes[push].BaseRuns
-	record.BaseEvidence, err = c.readRecordedBase(ctx, o.repo, staging.BaseSHA, record.BaseRuns, reads.FailedTargets)
+	record.BaseEvidence, err = c.readRecordedBase(ctx, o.repo, staging.BaseSHA, o.actions.Workflow, record.BaseRuns, reads.FailedTargets)
 	return err
 }
 
@@ -178,7 +283,7 @@ func replayCauseAttempt(attempt int) error {
 	return nil
 }
 
-func checkCause(record *causeRecord, _ options) result {
+func checkCause(record *causeRecord, o options) result {
 	var out result
 	if record.Run.ID <= 0 || record.Run.Attempt <= 0 || len(record.Changes) == 0 {
 		out.unread("the replay has no recorded run attempt or member changes")
@@ -186,6 +291,28 @@ func checkCause(record *causeRecord, _ options) result {
 	}
 	if err := replayCauseAttempt(record.Run.Attempt); err != nil {
 		out.unread("%v", err)
+		return out
+	}
+	actions, err := actionsForReplay(record.Actions, o.actions)
+	if err != nil {
+		out.unread("%v", err)
+		return out
+	}
+	if actions != nil {
+		if err := actionsEvidence(actions); err != nil {
+			out.unread("%v", err)
+			return out
+		}
+		if failBotNames(&out, actions) {
+			return out
+		}
+		if record.Run.Path != workflowPath(actions.Workflow) {
+			out.unread("staging run %d has workflow path %q, need %s", record.Run.ID, record.Run.Path, workflowPath(actions.Workflow))
+			return out
+		}
+	}
+	if len(record.Jobs) == 0 {
+		out.unread("staging run %d attempt %d records no classified failed jobs", record.Run.ID, record.Run.Attempt)
 		return out
 	}
 	base, err := filesForRecordedBase(record.BaseRuns, record.BaseEvidence)
@@ -219,6 +346,9 @@ func checkCause(record *causeRecord, _ options) result {
 			members = listed(target.Members)
 		}
 		out.summary = append(out.summary, fmt.Sprintf("%s (%s): %s", target.Label, target.Status, members))
+	}
+	for _, job := range cause.NoResult {
+		out.summary = append(out.summary, fmt.Sprintf("failed job %s has no result: its Bazel ended for a fault of the build service", job))
 	}
 	if cause.Unknown != "" {
 		out.unread("%s", cause.Unknown)

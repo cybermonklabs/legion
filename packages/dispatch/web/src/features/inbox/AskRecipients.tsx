@@ -1,13 +1,22 @@
-import { Button } from "@legion/design/ui";
+import type { Ask, AskFollower, AskRead, IssueDetails, Subscriber } from "@legion/contracts";
+import { Button, Icon } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useContext, useState } from "react";
-
-import { api, askFollowerRequest, type WriteBounds } from "../../api/client";
+import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
+import {
+  api,
+  askFollowerRequest,
+  isListenerUnreachable,
+  type SubscriberList,
+  subscribersIn,
+  type WriteBounds,
+} from "../../api/client";
 import { useReadBound } from "../../api/read-bound";
-import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types";
+import { dsGhostControl } from "../../components/design-controls";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
+import { StripMeasure } from "../../components/strip-measure";
 import { useTooltips } from "../../components/tooltips";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { RouteReachUnknownMarker, UnreachableRouteMarker } from "../issue/RouteReach";
@@ -34,7 +43,7 @@ import {
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { sessionChipClassName } from "../refs/SessionChip";
-import { endedWithoutVerdict, stoppedWriteNote } from "../writes/keyed-write";
+import { stoppedNote } from "../writes/keyed-write";
 import { useListedWrite } from "../writes/useListedWrite";
 import { unfollowWrite } from "./unfollow-write";
 
@@ -43,14 +52,24 @@ const removeAskFollower = (askId: string, sessionId: string, bounds: WriteBounds
 
 const followersOf = (askId: string) => `followers:${askId}`;
 
-const EMPTY_SUBSCRIBERS: readonly Subscriber[] = [];
-
 const RECIPIENTS_NOT_LOADED = "Could not load the recipients.";
+
+function useStayedOn(id: string | undefined): boolean {
+  const [stayed, setStayed] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    if (id === undefined) return;
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => setStayed(id);
+    port2.postMessage(null);
+    return () => port1.close();
+  }, [id]);
+  return id !== undefined && stayed === id;
+}
 
 type AskOwner = Pick<Ask, "artifact_id" | "issue_key">;
 
 interface OwnerSubscription extends Subscribed {
-  readonly list: () => Promise<Subscriber[]>;
+  readonly list: () => Promise<SubscriberList>;
   readonly noun: "issue" | "document";
 }
 
@@ -77,7 +96,9 @@ function ownerSubscription(owner: AskOwner): OwnerSubscription | undefined {
 export interface AskRecipientsProps {
   askId: string;
   claimant: string | null;
+  disclosure?: boolean;
   followers: readonly AskFollower[];
+  followersUnread?: boolean;
   owner: AskOwner;
   removeFollower?: (askId: string, sessionId: string, bounds: WriteBounds) => Promise<void>;
   route: string | null;
@@ -168,10 +189,34 @@ type Confirming = { askId: string; sessionId: string } & (
   | { kind: "subscriber"; subscription: OwnerSubscription }
 );
 
+export function AskReaches({
+  ask,
+  thread,
+}: {
+  ask: AskOwner & Pick<Ask, "id">;
+  thread: AskRead | undefined;
+}): ReactNode {
+  return (
+    <AskRecipients
+      askId={ask.id}
+      claimant={thread?.claimant ?? null}
+      disclosure
+      followers={thread?.followers ?? []}
+      followersUnread={thread === undefined}
+      owner={ask}
+      route={thread?.route ?? null}
+      routeHolder={thread?.route_holder ?? null}
+      routeStatus={thread?.route_status ?? null}
+    />
+  );
+}
+
 export function AskRecipients({
   askId,
   claimant,
+  disclosure = false,
   followers,
+  followersUnread = false,
   owner,
   removeFollower = removeAskFollower,
   route,
@@ -182,8 +227,9 @@ export function AskRecipients({
   const subscribed = !useContext(ReferenceReadsHeld);
   const human = useIsHuman({ subscribed });
   const readsSubscribers = subscription !== undefined && human;
+  const stayedOn = useStayedOn(subscription?.id);
   const subscribersQuery = useQuery({
-    enabled: readsSubscribers,
+    enabled: readsSubscribers && (stayedOn || !disclosure),
     queryKey: ["subscribers", subscription?.id],
     queryFn: () => {
       if (subscription === undefined) {
@@ -194,7 +240,7 @@ export function AskRecipients({
     staleTime: 30_000,
     subscribed,
   });
-  const subscriberRows = subscribersQuery.data ?? EMPTY_SUBSCRIBERS;
+  const subscriberRows = subscribersIn(subscribersQuery.data);
   const tooltips = useTooltips();
   const { count, issueRows, routeSession, subscribers, unknownRoute } = reachRows({
     claimant,
@@ -204,13 +250,18 @@ export function AskRecipients({
     routeStatus,
     subscribers: subscriberRows,
   });
-  const counted = !readsSubscribers || (!subscribersQuery.isPending && !subscribersQuery.isError);
+  const counted =
+    !followersUnread &&
+    (!readsSubscribers || (!subscribersQuery.isPending && !subscribersQuery.isError));
   const [confirming, setConfirming] = useState<Confirming | undefined>(undefined);
   const asksAnother =
     confirming !== undefined &&
     (confirming.askId !== askId ||
       (confirming.kind === "subscriber" && confirming.subscription.id !== subscription?.id));
   if (asksAnother) setConfirming(undefined);
+  const [opened, setOpened] = useState(false);
+  const reachesRef = useRef<HTMLButtonElement>(null);
+  const listed = !disclosure || opened;
   const text = useAgentText(confirming?.sessionId);
   const [unfollowUnsettled, holdUnfollowThrough] = useReadBound(["ask-thread", askId]);
   const [unsubscribeUnsettled, holdUnsubscribeThrough] = useReadBound([
@@ -279,12 +330,50 @@ export function AskRecipients({
     );
   };
 
+  const heading = counted ? reachLabel({ count, unknownRoute }) : "Recipients";
   return (
-    <section aria-label="Recipients">
-      <h3 className={`text-xs font-semibold ${textMutedOnSurface}`}>
-        {counted ? reachLabel({ count, unknownRoute }) : "Recipients"}
-      </h3>
-      {followers.length === 0 ? null : (
+    <section
+      aria-label="Recipients"
+      className={disclosure ? "min-w-0" : undefined}
+      onKeyDown={(event) => {
+        if (!opened || confirming !== undefined || event.key !== "Escape") return;
+        if (inputMethodKey(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setOpened(false);
+        reachesRef.current?.focus({ preventScroll: true });
+      }}
+    >
+      {disclosure ? (
+        // biome-ignore lint/plugin/native-control: the Reaches disclosure, the card's ghost control (dsGhostControl: 8 px inset, 28 px tall, 36 px on touch) with a chevron; the design DisclosureButton draws another look and a triangle, and Button takes only a string child
+        <button
+          aria-expanded={opened}
+          className={`${dsGhostControl} -ml-2 ${textMutedOnSurface}`}
+          data-ask-reaches=""
+          onClick={() => setOpened((shown) => !shown)}
+          ref={reachesRef}
+          type="button"
+        >
+          <span className="grid tabular-nums *:col-start-1 *:row-start-1">
+            <span className="whitespace-nowrap">{heading}</span>
+            <StripMeasure className="whitespace-nowrap" text="Recipients" />
+            <StripMeasure
+              className="whitespace-nowrap"
+              text={
+                subscribersQuery.isError || followersUnread
+                  ? heading
+                  : reachLabel({ count, unknownRoute })
+              }
+            />
+          </span>
+          <span className={opened ? "rotate-180" : undefined}>
+            <Icon name="chevron-down" />
+          </span>
+        </button>
+      ) : (
+        <h3 className={`text-xs font-semibold ${textMutedOnSurface}`}>{heading}</h3>
+      )}
+      {!listed || followers.length === 0 ? null : (
         <ul aria-label="Followers" className="mt-2 flex flex-wrap gap-2">
           {followers.map((follower) => (
             <li
@@ -312,7 +401,7 @@ export function AskRecipients({
           ))}
         </ul>
       )}
-      {issueRows.length === 0 ? null : (
+      {!listed || issueRows.length === 0 ? null : (
         <ul aria-label="Via claim or route" className="mt-2 flex flex-wrap gap-2">
           {issueRows.map((row) => (
             <li
@@ -344,9 +433,9 @@ export function AskRecipients({
           ))}
         </ul>
       )}
-      {subscription === undefined || subscribers.length === 0 ? null : (
+      {!listed || subscription === undefined || subscribers.length === 0 ? null : (
         <>
-          <p className={`mt-1.5 text-xs italic ${textMutedOnSurface}`}>{viaLabel}</p>
+          <p className={`mt-2 text-xs italic ${textMutedOnSurface}`}>{viaLabel}</p>
           <ul
             aria-label={`Via ${subscription.noun} subscription`}
             className="mt-1 flex flex-wrap gap-2"
@@ -401,7 +490,11 @@ export function AskRecipients({
         <div className="mt-2">
           <QueryError
             error={subscribersQuery.error}
-            message="Subscribers unavailable — Envoy listener unreachable."
+            message={
+              isListenerUnreachable(subscribersQuery.error)
+                ? "Subscribers unavailable — Envoy listener unreachable."
+                : RECIPIENTS_NOT_LOADED
+            }
             onRetry={() => subscribersQuery.refetch()}
             retrying={subscribersQuery.isFetching}
           />
@@ -411,12 +504,8 @@ export function AskRecipients({
         <div className="mt-2">
           <QueryError
             message={
-              unfollow.error !== null && endedWithoutVerdict(unfollow.error)
-                ? stoppedWriteNote("the unfollow", "made", {
-                    method: "DELETE",
-                    stopped: unfollow.error,
-                  })
-                : "Could not unfollow."
+              stoppedNote({ error: unfollow.error, method: "DELETE" }, "the unfollow", "made") ??
+              "Could not unfollow."
             }
             onRetry={unfollow.retry}
             retrying={unfollow.isPending}

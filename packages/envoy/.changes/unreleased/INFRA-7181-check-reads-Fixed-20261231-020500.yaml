@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The records of Dispatch's checks on new work no longer show a private project to a member who is not on its list. `GET /api/v1/near-copy-checks` and `GET /api/v2/near-copy-checks/{id}` answer its rows, a refused create's title and spec among them, as rows that do not exist. `GET /api/v1/related-checks` and `GET /api/v2/related-check-stats` count only the checks of projects the caller sees.
+time: 2026-12-31T02:05:00Z
+custom:
+  Issue: INFRA-7181

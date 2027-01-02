@@ -23,7 +23,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/internal/weborigin"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 var (
@@ -70,15 +72,19 @@ var proofAlgorithmNames = func() []string {
 	return names
 }()
 
-// Caller is who presents a token, as the broker's answer names them. StoredPath, StoredPathPlace,
+// Caller is who presents a token, as the broker's answer names them. StoredPath, StoredPathPlace, OnlyPath,
 // PathProblem, PathInstall and ListDiffers are the answer's members of the same names
 // (oauthwire.Introspection), "" and nil from a verifier that does not ask for them and from a broker
 // built before them.
 type Caller struct {
-	Session       string
-	Person        string
-	PersonPod     bool
-	SandboxUID    string
+	Session    string
+	Person     string
+	PersonPod  bool
+	SandboxUID string
+	// Instance is the answer's member of the same name (oauthwire.Introspection): the instance an
+	// OIDC issuer's token named, for which the broker registered the session, "" for every other
+	// token.
+	Instance      string
 	BoxMachine    string
 	KeyThumbprint string `json:"-"`
 	Service       string
@@ -94,28 +100,34 @@ type Caller struct {
 	// answer's validity no later than it, and an answer whose not-held deadline the broker's hold
 	// gate judged passed (oauthwire.NotHeldUntilPassed) holds for no time, which every check
 	// answers ErrStandingLapsed (Exhausted).
-	NotHeldUntil    time.Time
-	ApproveOnly     bool
-	Delegated       bool
-	ActingSession   string
-	DeploysOnly     bool
-	Approve         bool
-	Cut             time.Time
-	LegionStatus    bool
-	IssueCreate     bool
-	StoredPath      string
-	StoredPathPlace *int64
-	PathProblem     string
-	PathInstall     string
-	ListDiffers     string
-	// SessionUse is what the token stores of the use of Session that it was issued for
-	// (Introspection.SessionUse), and the caller's own copy. It says nothing of what the caller may
-	// do: Person and ProjectScope can spell the same facts otherwise. It is nil where the broker sent
-	// none, and where it sent one that is not this token's.
-	SessionUse *oauthwire.SessionUse `json:"-"`
+	NotHeldUntil      time.Time
+	ApproveOnly       bool
+	Delegated         bool
+	PriorRegistration *oauthwire.PriorRegistration
+	ActingSession     string
+	DeploysOnly       bool
+	Approve           bool
+	Cut               time.Time
+	LegionStatus      bool
+	IssueCreate       bool
+	StoredPath        string
+	StoredPathPlace   *int64
+	OnlyPath          string
+	PathProblem       string
+	PathInstall       string
+	ListDiffers       string
 
 	IssuedProjects    []string
 	ProjectsCheckedAt int64
+
+	// Authority is what the token may do, in the values that its trade answered and that its session states to the
+	// role service. It is nil for a token of a login that no exchange decided, and from a broker that does not say it.
+	Authority *native.TokenAnswer `json:"-"`
+
+	// SessionHeldByAnother is the answer's member of that name. A kept answer can be older than a
+	// handover of the session's name, whichever way the name went, so a holder of this Caller asks
+	// the broker again (RecheckCurrent) before it decides by it.
+	SessionHeldByAnother bool
 }
 
 // Options are what New makes a Verifier with. AsksStoredPath has each of its introspections ask for
@@ -215,10 +227,11 @@ func New(options Options) (*Verifier, error) {
 	}
 	client := options.HTTP
 	if client == nil {
-		client = &http.Client{Timeout: introspectTimeout}
-		if options.WaitArm != nil {
-			client = &http.Client{}
-		}
+		client = &http.Client{Transport: NewTransport()}
+	}
+	arm := options.WaitArm
+	if arm == nil {
+		arm = context.WithTimeout
 	}
 	now := options.Now
 	if now == nil {
@@ -233,8 +246,8 @@ func New(options Options) (*Verifier, error) {
 		brokerURL: strings.TrimRight(options.BrokerURL, "/"),
 		account:   options.Account,
 		origins:   origins,
-		http:      client,
-		arm:       options.WaitArm,
+		http:      redirects.Refused(client),
+		arm:       arm,
 		strategy:  rfc9449.NewDefaultStrategy(proofConfig{}, withoutNonces{options.Replay}),
 		address:   options.Address,
 		addresses: ratelimit.NewKeyed(limit),
@@ -252,6 +265,28 @@ func New(options Options) (*Verifier, error) {
 		asksStoredPath:      options.AsksStoredPath,
 		asksCurrentProjects: options.AsksCurrentProjects,
 	}, nil
+}
+
+const (
+	keptConnections = 1024
+	sendableAgain   = "Idempotency-Key"
+)
+
+var goTransport = http.DefaultTransport.(*http.Transport)
+
+// NewTransport is the transport of a Verifier's questions to the broker: Go's default one, which keeps
+// two open connections to a host, with room for keptConnections. A question past the kept ones opens a
+// connection of its own, which costs a handshake and holds a port for a minute after the close. Go's
+// default is read as the process starts, since a test binary can put a transport of another type in its
+// place (testtransport.Install).
+//
+// A broker that stops closes its kept connections, also under a question that has just gone out on one.
+// The transport asks such a question again on another connection only where the request has an entry
+// sendableAgain, since it is a POST. An entry without a value puts no header on the wire.
+func NewTransport() *http.Transport {
+	transport := goTransport.Clone()
+	transport.MaxIdleConns, transport.MaxIdleConnsPerHost = keptConnections, keptConnections
+	return transport
 }
 
 func (v *Verifier) RetryAfter() time.Duration { return v.addresses.Every() }
@@ -287,7 +322,7 @@ func (v Verified) Expires() time.Time { return expiryOf(v.kept.answer) }
 
 // VerifyHeld is Verify for a holder that needs the answer it decided the caller on. One runs a
 // step of its own between deciding the caller and admitting it, such as Dispatch's record of the
-// session the caller names (api.recordSessionToken), which can wait on a lock, and checks that
+// session the caller names (core.recordSessionToken), which can wait on a lock, and checks that
 // answer's deadline once more after its step (Recheck). Another reads the token's expiry from that
 // answer (Expires), such as the listener's relay socket upgrade, and asks the broker nothing more.
 func (v *Verifier) VerifyHeld(ctx context.Context, r *http.Request) (Verified, error) {
@@ -382,6 +417,7 @@ func (v *Verifier) LiveKeptUntil(ctx context.Context, r *http.Request) (Caller, 
 	if err != nil {
 		return Caller{}, time.Time{}, err
 	}
+	caller.KeyThumbprint = kept.answer.Thumbprint
 	return caller, v.began.Add(kept.deadline), nil
 }
 

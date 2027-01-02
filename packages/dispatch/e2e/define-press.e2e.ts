@@ -28,6 +28,7 @@ const FIRST = "The harbour crane lifts every crate before the tide turns.";
 const SECOND = "A tally clerk counts the boxes on the quay.";
 const THIRD = "The night pilot steers the barge past the breakwater.";
 const LATER = "A later version.";
+const REPLY = "The tally clerk, until the pilot leaves.";
 
 const WORDS_AT_KEY = "harbour crane";
 const WORDS_AFTER_KEY = "night pilot";
@@ -54,12 +55,6 @@ const EDITOR_KEY: DefineKey = {
   press: "Control+Alt+y",
 };
 const D_KEY: DefineKey = { event: { code: "KeyD", key: "d" }, press: "d" };
-
-const OFFERS: Record<Access, readonly string[]> = {
-  comment: ["Comment", "Define"],
-  edit: ["Comment", "Suggest", "Ask", "Define"],
-  read: ["Define"],
-};
 
 interface Seeded {
   readonly artifactId: string;
@@ -99,7 +94,7 @@ const READ_PLACES: readonly Place[] = [
         .getByRole("textbox", { name: "Document editor" });
       await expect(editor).toContainText(FIRST);
       await expect(editor).toHaveAttribute("contenteditable", "false");
-      await expect(editor.locator("[data-inbox-thread-turn]").first()).toBeVisible();
+      await expect(editor.locator("[data-inbox-thread-turn]").getByText(REPLY)).toBeVisible();
       await expect(editor.locator("[data-inbox-thread-unread]")).toHaveCount(0);
       return editor;
     },
@@ -166,11 +161,7 @@ async function seed(): Promise<Seeded> {
     anchor: { artifact: "spec", quote: SECOND },
     body: "Who counts the boxes at night?",
   });
-  await createComment(
-    issue.key,
-    { body: "The tally clerk, until the pilot leaves.", reply_to: thread.id },
-    AGENT
-  );
+  await createComment(issue.key, { body: REPLY, reply_to: thread.id }, AGENT);
   await setModelRules([defineRule("the selected words", "What the reader asked about.", [])]);
   return { artifactId: issue.primary_artifact_id, key: issue.key, threadId: thread.id };
 }
@@ -278,7 +269,16 @@ async function expectOffers(page: Page, place: Place, editor: Locator, words: st
   else await selectJoinedWords(editor, words);
   const bar = editor.locator("xpath=..").locator(".dispatch-action-bar");
   await expect(bar, `the selection bar over words of ${place.name}`).toBeVisible();
-  await expect(bar.locator("button:not([hidden])")).toHaveText([...OFFERS[place.access]]);
+  await expect(bar.getByRole("button", { name: "Define", exact: true })).toBeVisible();
+  await expect(bar.getByRole("button", { name: "Quote reply", exact: true })).toBeVisible();
+  const comment = bar.getByRole("button", { name: "Comment", exact: true });
+  if (place.access === "read") await expect(comment).toBeHidden();
+  else await expect(comment).toBeVisible();
+  if (place.access !== "edit") {
+    await expect(bar.getByRole("button", { name: /^(Ask|Suggest)$/ })).toHaveCount(0);
+  }
+  await expect(bar.getByRole("button", { name: /requirement|verification check/i })).toHaveCount(0);
+  return bar;
 }
 
 async function expectDefinedSelection(page: Page, words: string): Promise<void> {
@@ -452,12 +452,13 @@ for (const place of PLACES) {
   });
 }
 
-const PHONE_PLACES: readonly Place[] = [
-  EDITABLE,
+const PHONE_PLACES: readonly (Place & { readonly offers: readonly string[] })[] = [
+  { ...EDITABLE, offers: ["Comment", "Suggest", "Ask", "Define", "Quote reply"] },
   {
     access: "read",
     key: D_KEY,
     name: "a past version",
+    offers: ["Define", "Quote reply"],
     open: async (page, seeded) => {
       await page.goto(`/issues/${seeded.key}/artifacts/spec?v=1`);
       const editor = page
@@ -471,17 +472,22 @@ const PHONE_PLACES: readonly Place[] = [
 
 for (const place of PHONE_PLACES) {
   // SLOW(>=2s): a seeded issue opened in its place, a selection's settling time and a definition.
-  test(`on a phone, words selected by touch in ${place.name} offer ${OFFERS[place.access].join(", ")} and no other act @phone @phone-only`, async ({
+  test(`on a phone, words selected by touch in ${place.name} offer ${place.offers.join(", ")} and no other act @phone @phone-only`, async ({
     page,
   }) => {
     const seeded = await seed();
     const editor = await place.open(page, seeded);
-    await expectOffers(page, place, editor, ACCESS_WORDS);
-    const acts = page
+    const bar = await expectOffers(page, place, editor, ACCESS_WORDS);
+    const acts = bar.getByRole("button");
+    await expect(acts).toHaveCount(place.offers.length);
+    for (const [index, offer] of place.offers.entries()) {
+      await expect(acts.nth(index)).toHaveAccessibleName(offer);
+    }
+    const pageActs = page
       .locator("button:visible")
       .filter({ hasText: /^(?:Comment|Flag|Suggest|Ask|Define)$/ });
-    await expect(acts).toHaveText([...OFFERS[place.access]]);
-    await acts.filter({ hasText: "Define" }).tap();
+    await expect(pageActs).toHaveText(place.offers.filter((offer) => offer !== "Quote reply"));
+    await bar.getByRole("button", { name: "Define", exact: true }).tap();
     await expect(popover(page)).toHaveAttribute("aria-label", named(ACCESS_WORDS));
   });
 }

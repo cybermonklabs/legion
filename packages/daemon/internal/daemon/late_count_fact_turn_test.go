@@ -125,16 +125,19 @@ func TestABootCountsStoredLateFinals(t *testing.T) {
 	r := newPauseDaemonRig(t, nil)
 	issue := r.issue(1)
 	agent := r.token(issue, claim.RolePlanner)
+	boundary := time.Now().UTC()
 	count := record.LateCount{
 		Project: r.cfg.Project,
 		Issue:   issue,
 		Record: record.StepRecord{ID: "0ff864dd-db8d-5414-a33b-b9edaf2d05bd", Task: "default", Step: 1,
 			Kind: "step", Role: "planner", Agent: string(agent), Generation: 1},
-		Spans:  []record.CountSpan{{Start: &shimwire.Totals{}}},
-		Awaits: []record.AwaitedEnd{{Span: 0, Generation: 1}},
+		Spans:       []record.CountSpan{{Start: &shimwire.Totals{}}},
+		Awaits:      []record.AwaitedEnd{{Span: 0, Generation: 1}},
+		EndBoundary: boundary,
 	}
 	key := record.LaunchKey{Claim: agent, Generation: 1}
-	final := record.LaunchRead{Totals: shimwire.Totals{SetModel: "model", Counts: []shimwire.ModelCount{{Model: "model", Calls: 2}}}}
+	final := record.LaunchRead{At: time.Now().UTC(), StableSince: boundary,
+		Totals: shimwire.Totals{SetModel: "model", Counts: []shimwire.ModelCount{{Model: "model", Calls: 2}}}}
 	if err := store.Transact(r.ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
 		if err := records.KeepLateCount(ctx, tx, count); err != nil {
@@ -171,14 +174,17 @@ func TestALateFinalCountsAnEndThatCommitsAfterTheFinal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	boundary := time.Now().UTC()
 	count := record.LateCount{
 		Project: "LEGION", Issue: "LEGION-208",
 		Record: record.StepRecord{ID: "0ff864dd-db8d-5414-a33b-b9edaf2d05bd", Task: "default", Step: 1,
 			Kind: "step", Role: "planner", Agent: string(agent), Generation: 1},
 		Spans: []record.CountSpan{{Start: &shimwire.Totals{}}}, Awaits: []record.AwaitedEnd{{Span: 0, Generation: 2}},
+		EndBoundary: boundary,
 	}
 	key := record.LaunchKey{Claim: agent, Generation: 2}
-	final := record.LaunchRead{Totals: shimwire.Totals{SetModel: "model", Counts: []shimwire.ModelCount{{Model: "model", Calls: 2}}}}
+	final := record.LaunchRead{StableSince: boundary,
+		Totals: shimwire.Totals{SetModel: "model", Counts: []shimwire.ModelCount{{Model: "model", Calls: 2}}}}
 	fact, err := st.Pool().BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -194,6 +200,7 @@ func TestALateFinalCountsAnEndThatCommitsAfterTheFinal(t *testing.T) {
 	if err := records.KeepLateCount(ctx, fact, count); err != nil {
 		t.Fatal(err)
 	}
+	final.At = time.Now().UTC()
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return records.KeepFinal(ctx, tx, key, final, "")
 	}); err != nil {

@@ -245,6 +245,10 @@ export function renderGraphEntry(entry: GraphEntry): string {
   return lines.join("\n");
 }
 
+export function recordedEntry(entry: GraphEntry): GraphEntry {
+  return { ...entry, evidence: [] };
+}
+
 export function latestEntries(
   entries: readonly GraphEntry[],
   keep: (entry: GraphEntry) => boolean = () => true

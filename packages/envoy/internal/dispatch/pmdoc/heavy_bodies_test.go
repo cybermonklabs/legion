@@ -184,9 +184,9 @@ func prepareHeavyWrite(t *testing.T, what, body string, whole bool) func() count
 		var tree *Node
 		var err error
 		if whole {
-			tree, err = parseForWrite(body, nil, wholeWriteBudget())
+			tree, _, _, err = parseForWriteHolding(body, nil, nil, true, "", dropLeadingMark, wholeWriteBudget())
 			if err == nil {
-				_, misread, refused, readErr := documentMisread(tree)
+				_, misread, refused, readErr := documentMisread(tree, nil)
 				err = refuseMisread(misread, refused, readErr)
 			}
 		} else {
@@ -229,7 +229,7 @@ var heavyParseReadings = map[string]countedReading{
 	"marker-chain":                         {past: 672, most: 722.3667334669339, scanMost: 1, pastMost: 2688, bytesPastMost: 8.246857142857143, targetC: 0.5, bytesTargetC: 0.5},
 	"callout-bracket-run":                  {past: 1, most: 6.952991452991453, scanMost: 1.0235042735042734, pastMost: 4, bytesPastMost: 13.229268292682926, targetC: 0.5, bytesTargetC: 0.5},
 	"footnote-references-then-definitions": {past: 416.4174791956856, most: 416.7966991747937, searchedMost: 0.11091318207387962, scanMost: 2.0467216701043816, pastMost: 1665.6699167827423, bytesPastMost: 2117.1670782918222, targetC: 0.04127310775271885, bytesTargetC: 0.05319576846626443},
-	"bangs-before-carets":                  {past: 304.7537142857143, most: 323.912, scanMost: 2, pastMost: 429.6617009034434, bytesPastMost: 19.195558376571228, targetC: 0.030841478177217066, bytesTargetC: 0.0019168614538094683},
+	"bangs-before-carets":                  {past: 240.73542857142857, most: 262.984, scanMost: 2, pastMost: 365.6434151891577, bytesPastMost: 17.1589869479998, targetC: 0.030841478177217066, bytesTargetC: 0.0019168614538094683},
 }
 
 var heavyWriteReadings = map[string]countedReading{
@@ -240,7 +240,7 @@ var heavyWriteReadings = map[string]countedReading{
 	"nested-49-items-then-blank-lines":     {past: 9533, most: 12533.833695652174, scanMost: 6.539130434782609, pastMost: 12128.162210474024, bytesPastMost: 48472.81825236691, targetC: 0.348124298828125, bytesTargetC: 7.397420412690171},
 	"markers-49-then-blank-lines":          {past: 9533, most: 10466.425702811244, scanMost: 1.4016064257028114, pastMost: 10855.258328364747, bytesPastMost: 20133.990337241426, targetC: 0.3275754560546875, bytesTargetC: 1.5222676498039338},
 	"footnote-references-then-definitions": {past: 529.8500303582271, most: 529.9022255563891, searchedMost: 0.11091318207387962, scanMost: 2.0467216701043816, pastMost: 2119.4001214329082, bytesPastMost: 3578.6815831996755, targetC: 0.05211998515891774, bytesTargetC: 0.08876311842056622},
-	"bangs-before-carets":                  {past: 306.7542857142857, most: 331.872, scanMost: 2, pastMost: 432.8967118109422, bytesPastMost: 30.37629910177864, targetC: 0.031146278048557158, bytesTargetC: 0.0038004005441448596},
+	"bangs-before-carets":                  {past: 242.736, most: 272.3, scanMost: 2, pastMost: 368.8784260966565, bytesPastMost: 28.355727673207213, targetC: 0.031146278048557158, bytesTargetC: 0.0038004005441448596},
 }
 
 var heavyReadReadings = map[string]countedReading{

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, jest, spyOn, test } from "bun:test"
+import { afterEach, describe, expect, jest, onTestFinished, spyOn, test } from "bun:test"
 import * as fs from "node:fs/promises"
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
@@ -28,15 +28,17 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { until } from "@legion/test-fixtures/wait"
 import { errors } from "@nats-io/nats-core"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
+import { startAgentStream } from "../src/agent-stream-runner"
 import { sessionAdmission } from "../src/channel-connection"
 import { AGENT_STREAM_SEEN_ROWS_MAX, ClaudePlacement } from "../src/claude-placement"
-import type { ClaudeStop, ClaudeStopOutcome } from "../src/claude-stop"
+import { type ClaudeStop, type ClaudeStopOutcome, createClaudeStop } from "../src/claude-stop"
 import { readClaudeTranscriptEvent, SLOTS_PER_MS } from "../src/claude-transcript-events"
 import { createChannelDelivery } from "../src/envoy-channel-server"
 import { waitForTranscript } from "../src/legion-claim"
 import { type BridgeTurn, trackPaneCards } from "../src/legion-inbox"
+import { startModLink } from "../src/mod-link"
 import { modSession } from "../src/mod-session"
-import { SessionIdentity } from "../src/session-identity"
+import { SessionIdentity, writeSessionHandoff } from "../src/session-identity"
 import { createUserTurnRouter } from "../src/user-turn-router"
 import { userTurnState } from "../src/user-turn-state"
 import {
@@ -60,6 +62,7 @@ import {
 } from "./channel-session-harness"
 import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "./dispatch-frames"
 import { NO_TRANSCRIPT } from "./no-transcript"
+import { A_SECOND_MS, heldClock, STARTED_SESSION, startMod } from "./started-mod"
 
 const transcriptState = useScratchState()
 const temp = temporaryDirectories("claude-live-control-")
@@ -671,7 +674,6 @@ test.each([
     "<summary>Wrote </summary> in the log.\nDone.</summary>\n",
     "Wrote </summary> in the log.\nDone.",
   ],
-  ["an empty summary", "<task-notification>\n<summary></summary>\n</task-notification>", ""],
 ] as const)(
   "a task notification shows the words of %s",
   (_label, content, summary) => {
@@ -702,6 +704,11 @@ test.each([
     "<task-notification>\n<summary>Still running.\n</task-notification>",
   ],
   ["a summary whose close tag ends no line", "<summary>Done.</summary> and more"],
+  ["an empty summary", "<task-notification>\n<summary></summary>\n</task-notification>"],
+  [
+    "a summary of only spaces",
+    "<task-notification>\n<summary> \t\n  </summary>\n</task-notification>",
+  ],
 ] as const)(
   "a task notification that holds %s shows no words",
   (_label, content) => {
@@ -1722,6 +1729,99 @@ for (const [kind, delivery] of Object.entries(DELIVERIES)) {
   })
 }
 
+test("an engine task notification that Claude Code stores with no origin shows once as one, live and in a replay", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  await writeFile(path, "")
+  const live = running(undefined, SESSION, {
+    now: () => 90_000,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  const text = taskNotification("bare")
+  try {
+    await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
+    live.mod.push({
+      ...prompt("bare", text),
+      at: 1_001,
+      door: "delivery",
+      origin: { kind: "engine" },
+    })
+    await settle()
+    const line = { message: { content: text, role: "user" }, promptSource: "system", type: "user" }
+    await appendFile(path, journalLine(SESSION, "bare", 1_001, line))
+    await waitFor(async () => placesById(live.frames(SESSION)).has("e:bare"), "the notice's row")
+    const replay = (await replayOf(live, "_INBOX.bare")).frames
+    for (const frames of [live.frames(SESSION), replay]) {
+      const rows = conversation(frames).filter((row) => row.id.endsWith(":bare"))
+      expect(rows.map((row) => row.id)).toEqual(["e:bare"])
+      expect(lastShown(frames, "e:bare")).toEqual([
+        "e:bare",
+        "Claude Code task notification:",
+        "The summary of bare.",
+      ])
+      expect(JSON.stringify(frames)).not.toContain(PRIVATE_WORDS)
+    }
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+const summarised = (words?: string) => (text: string) =>
+  text.replace(/<summary>.*<\/summary>/, words === undefined ? "" : `<summary>${words}</summary>`)
+
+test.each([
+  ["a queued task notification", "a list of blocks", (text: string) => [{ text, type: "text" }]],
+  ["a queued task notification", "no prompt", () => undefined],
+  ["a queued task notification", "an empty prompt", () => ""],
+  ["a queued task notification", "a prompt without its summary", summarised()],
+  ["a queued task notification", "a prompt with an empty summary", summarised("")],
+  ["a queued task notification", "a prompt whose summary is only spaces", summarised(" \t\n  ")],
+  ["an engine task notification with words after it", "no origin and no summary", summarised()],
+  [
+    "an engine task notification with words after it",
+    "no origin and an empty summary",
+    summarised(""),
+  ],
+  [
+    "an engine task notification with words after it",
+    "no origin and a summary of only spaces",
+    summarised(" \t\n  "),
+  ],
+] as const)(
+  "%s that Claude Code stores with %s keeps the summary that its mod reported",
+  async (kind, _stored, stored) => {
+    const configDir = await transcriptState()
+    const path = transcriptPath(configDir, SESSION)
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, "")
+    const live = running(undefined, SESSION, {
+      now: () => 90_000,
+      transcript: { configDir, sessionId: SESSION },
+    })
+    const delivery = DELIVERIES[kind]("unread", 1_001)
+    const row = JSON.parse(delivery.line)
+    if (row.type === "attachment") row.attachment.prompt = stored(row.attachment.prompt)
+    else {
+      row.message.content = stored(row.message.content)
+      row.origin = undefined
+    }
+    try {
+      await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
+      live.mod.push(delivery.report)
+      await settle()
+      await appendFile(path, `${JSON.stringify(row)}\n`)
+      await appendFile(path, contextLine("after", "unread", 1_002))
+      await waitFor(async () => placesById(live.frames(SESSION)).has("e:after"), "the row after it")
+      expect(lastShown(live.frames(SESSION), "e:unread")).toEqual([...delivery.shown])
+    } finally {
+      live.runner.stop()
+      live.mod.close()
+    }
+  },
+)
+
 test("the mod's copy of an engine attachment goes out without its words when no follower reads the transcript", async () => {
   const live = running(undefined, SESSION, { now: () => 1_001 })
   try {
@@ -2604,6 +2704,23 @@ test("a watch arms the session, and the replay after it holds the conversation",
   live.runner.stop()
 })
 
+test("a live view that starts after the server heard of a /clear shows no line of the session before it", async () => {
+  const live = running()
+  live.mod.push(
+    { kind: "session-id", sessionId: "the-session-before" },
+    prompt("before", "Before the /clear."),
+    { kind: "session-id", sessionId: SESSION },
+    prompt("after", "After the /clear."),
+  )
+  await settle()
+  await live.control(SESSION, watchRequest)
+  await live.control(SESSION, replayRequest, "_INBOX.cleared")
+  const replay = live.answered("_INBOX.cleared")
+  const parts = conversationFrames(replay?.frames ?? []).map(({ message }) => message.parts)
+  expect(parts).toEqual([[{ text: "After the /clear.", type: "text" }]])
+  live.runner.stop()
+})
+
 test("an armed session publishes the model it runs and the commands it takes", async () => {
   const live = running()
   live.mod.push({ claudeVersion: "2.1.310", interactive: true, kind: "hello", sessionId: SESSION })
@@ -2936,11 +3053,19 @@ test("turn frames report bridge watch loss and reconnect, and lead the replay ta
     const frames = live.frames(SESSION).filter(isAgentStreamTurnFrame)
     expect(frames).toMatchObject([
       { running: false, stoppable: false, reason: expect.stringContaining("bridge") },
-      { running: false, stoppable: true },
+      { running: false, idle: true, stoppable: true },
       { running: true, stoppable: true, turnId: TURN },
       { running: false, stoppable: false, reason: expect.stringContaining("bridge") },
       { running: true, stoppable: true, turnId: TURN },
-      { running: false, stoppable: true },
+      { running: false, idle: true, stoppable: true },
+    ])
+    expect(frames.map((frame) => frame.idle)).toEqual([
+      undefined,
+      true,
+      undefined,
+      undefined,
+      undefined,
+      true,
     ])
     expect(frames.map((frame) => frame.seq)).toEqual(
       [...new Set(frames.map((frame) => frame.seq))].sort((a, b) => a - b),
@@ -2949,6 +3074,72 @@ test("turn frames report bridge watch loss and reconnect, and lead the replay ta
     live.runner.stop()
   }
 })
+
+test("a session with no stop path says that it is idle once its turn ends", async () => {
+  const live = running(undefined, SESSION)
+  try {
+    await live.control(SESSION, watchRequest)
+    live.mod.push({ kind: "turn-start", turnId: TURN })
+    live.mod.push({ kind: "turn-complete", stopReason: "answer", turnId: TURN })
+    await settle()
+    const frames = live.frames(SESSION).filter(isAgentStreamTurnFrame)
+    expect(frames.map(({ idle, running, stoppable }) => ({ idle, running, stoppable }))).toEqual([
+      { idle: undefined, running: false, stoppable: false },
+      { idle: undefined, running: true, stoppable: false },
+      { idle: true, running: false, stoppable: false },
+    ])
+  } finally {
+    live.runner.stop()
+  }
+})
+
+test("a turn that a session change resets is not said to be idle", async () => {
+  const live = running(undefined, SESSION, { followsSessionId: false })
+  try {
+    await live.control(SESSION, watchRequest)
+    live.mod.push({ kind: "turn-start", turnId: TURN })
+    await settle()
+    live.mod.push({ kind: "session-id", sessionId: SESSION })
+    await settle()
+    const states = live
+      .frames(SESSION)
+      .filter(isAgentStreamTurnFrame)
+      .map(({ idle, running }) => ({ idle, running }))
+    expect(states.slice(-2)).toEqual([
+      { idle: undefined, running: true },
+      { idle: undefined, running: false },
+    ])
+  } finally {
+    live.runner.stop()
+  }
+})
+
+test.each([true, false])(
+  "a session that another one replaces after its turn ended (stream follows the session: %p) does not make the new one idle",
+  async (followsSessionId) => {
+    const live = running(undefined, SESSION, { followsSessionId })
+    const states = (session: string) =>
+      live
+        .frames(session)
+        .filter(isAgentStreamTurnFrame)
+        .map(({ idle, running }) => ({ idle, running }))
+    try {
+      await live.control(SESSION, watchRequest)
+      live.mod.push({ kind: "turn-start", turnId: TURN })
+      live.mod.push({ kind: "turn-complete", stopReason: "answer", turnId: TURN })
+      await settle()
+      expect(states(SESSION).at(-1)).toEqual({ idle: true, running: false })
+      live.mod.moveSession(CLEARED)
+      await settle()
+      const replacement = followsSessionId ? CLEARED : SESSION
+      await live.control(replacement, watchRequest)
+      await settle()
+      expect(states(replacement).at(-1)).toEqual({ idle: undefined, running: false })
+    } finally {
+      live.runner.stop()
+    }
+  },
+)
 
 test("the tmux stream clears a lost mod's turn and waits for verified state on reconnect", async () => {
   const stop = stopController(async () => ({ outcome: "nothing" }), "tmux")
@@ -2962,10 +3153,9 @@ test("the tmux stream clears a lost mod's turn and waits for verified state on r
     })
     live.mod.setConnected(false)
     await live.control(SESSION, watchRequest)
-    expect(live.frames(SESSION).filter(isAgentStreamTurnFrame).at(-1)).toMatchObject({
-      running: false,
-      stoppable: false,
-    })
+    const lost = live.frames(SESSION).filter(isAgentStreamTurnFrame).at(-1)
+    expect(lost).toMatchObject({ running: false, stoppable: false })
+    expect(lost?.idle).toBeUndefined()
     live.mod.setConnected(true)
     await live.control(SESSION, interruptRequest("main-loop-id"), "_INBOX.unverified")
     expect(wireAnswer(live.nats, "_INBOX.unverified")?.outcome).toBe("cannot_stop")
@@ -5338,3 +5528,86 @@ test("a row with two tool results keeps one place for both and for the next row,
     paged.mod.close()
   }
 })
+
+const A_LONG_LINE = "word ".repeat(20_000)
+
+test.each([3, 60])(
+  "a Stop of the running turn reaches it at a server that was away, after a /clear and %p long typed lines",
+  async (lines) => {
+    const { clock, passes } = heldClock()
+    let session = STARTED_SESSION
+    let read = ""
+    const { directory, enters, events, handoffFile, run, server } = await startMod({
+      clock,
+      sessionId: () => {
+        read = session
+        return session
+      },
+    })
+    await run("session.start", { cwd: directory, isInteractive: true })
+    await until("the start of the session", () => events.some(({ kind }) => kind === "hello"))
+    await server.close()
+    for (let line = 0; line < lines; line += 1) {
+      await enters({ origin: { kind: "composer" }, text: A_LONG_LINE, uuid: `line-${line}` })
+    }
+    session = CLEARED
+    await writeSessionHandoff(handoffFile, CLEARED)
+    await run("session.end", { reason: "clear" })
+    await until("the mod to read its next session", () => read === CLEARED)
+    await settle()
+    await run("turn.start", { text: "go", turnId: TURN })
+
+    const link = await startModLink({
+      sessionId: CLEARED,
+      env: { XDG_RUNTIME_DIR: directory },
+      handoffFile,
+    })
+    onTestFinished(() => link.close())
+    const claude = modSession({ link, sessionId: () => CLEARED, warn: () => undefined })
+    const heard = new Set<string>()
+    claude.watchStopEvents(({ kind }) => heard.add(kind))
+    const turnStop = createClaudeStop({
+      inboxSocket: undefined,
+      stopSocket: undefined,
+      sessionId: () => CLEARED,
+      markWaiting: () => ({ finish: () => [] }),
+      log: () => undefined,
+      tmux: {
+        mod: claude,
+        pane: {
+          verify: async () => undefined,
+          key: () => Promise.reject(new Error("the Stop reached the terminal")),
+        },
+      },
+    })
+    const nats = new FakeNats()
+    const runner = startAgentStream({
+      connection: nats,
+      followsSessionId: true,
+      link,
+      observe: (event) => claude.observe(event),
+      sessionId: CLEARED,
+      transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
+      turnStop,
+      warn: () => undefined,
+    })
+    onTestFinished(() => runner.stop())
+    let isConnected = false
+    link.onConnected(() => {
+      isConnected = true
+      claude.refreshStopState()
+    })
+    const control = agentStreamControlSubject(CLEARED)
+    await until("the server to hear of the turn and to offer its Stop", () => {
+      if (!isConnected) passes(A_SECOND_MS)
+      const isHeard = heard.has("turn-start") && heard.has("state")
+      return isHeard && turnStop.capability.stoppable && nats.subscriptions.has(control)
+    })
+    nats.emit(control, JSON.stringify(interruptRequest()), "_INBOX.stop")
+    await until("the answer to the Stop", () => nats.repliesOn("_INBOX.stop").length > 0)
+    expect(wireAnswer(nats, "_INBOX.stop")).toMatchObject({
+      outcome: "cannot_stop",
+      reason: expect.stringContaining("reached the terminal"),
+    })
+  },
+)

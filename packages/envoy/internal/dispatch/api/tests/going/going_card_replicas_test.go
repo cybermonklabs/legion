@@ -5,13 +5,19 @@ package going_test
 import (
 	"context"
 	"net/http"
+	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -47,11 +53,28 @@ func (h heldReplicaCard) Run(ctx context.Context, _ going.Request, _ func(going.
 	return ctx.Err()
 }
 
+type personSlotTries struct {
+	person string
+	sent   atomic.Int64
+	card   atomic.Uint64
+}
+
+func (p *personSlotTries) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "insert into duty_holds ") && slices.Contains(data.Args, any("short-card:"+p.person)) {
+		p.card.Store(goroutinetest.ID())
+		p.sent.Add(1)
+	}
+	return ctx
+}
+
+func (*personSlotTries) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
 func TestShortCardReplacementWaitsForOtherReplicaToReleaseThePerson(t *testing.T) {
 	t.Parallel()
+	tries := &personSlotTries{person: "alice"}
 	old := heldReplicaCard{started: make(chan context.Context, 1), drain: make(chan struct{})}
 	fresh := heldWindowAnswerer{entered: make(chan heldCardModelCall, 1)}
-	first, db, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Answerer: old})
+	first, db, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Answerer: old, Tracer: tries})
 	second := http.NewServeMux()
 	deps.Answerer = fresh
 	t.Cleanup(api.Register(second, t.Context(), deps).Wait)
@@ -75,12 +98,17 @@ func TestShortCardReplacementWaitsForOtherReplicaToReleaseThePerson(t *testing.T
 	case <-time.After(2 * time.Second):
 		t.Fatal("replacement on another replica did not supersede the old model")
 	}
-	select {
-	case early := <-fresh.entered:
-		close(early.reply)
-		t.Fatal("replacement entered the model while the old call was still draining")
-	case <-time.After(200 * time.Millisecond):
-	}
+	stopped := tries.sent.Load()
+	testwait.Until(t, "the replacement's third try for the person's slot since the old call stopped, which shows that two tries took no slot while it drains (its tries since)", func() (int64, bool) {
+		select {
+		case early := <-fresh.entered:
+			close(early.reply)
+			t.Fatal("replacement entered the model while the old call was still draining")
+		default:
+		}
+		sent := tries.sent.Load() - stopped
+		return sent, sent >= 3
+	})
 	close(old.drain)
 	released = true
 	next := testwait.Receive(t, "replacement after database slot release", fresh.entered)

@@ -1,7 +1,24 @@
 export { Badge } from "./Badge";
-export { Button, type ButtonProps, type ButtonVariant, type InlineButtonProps } from "./Button";
+export {
+  Button,
+  type ButtonProps,
+  type ButtonVariant,
+  COMPACT_SECONDARY,
+  type InlineButtonProps,
+} from "./Button";
+export { LINK_ROW_LOOK } from "./button-look";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
-export { CHOICE, CHOICE_ROW } from "./control-size";
+export type { StatedTone } from "./Chip";
+export {
+  Chip,
+  type ChipProps,
+  ChipSize,
+  ChipText,
+  type ChipTextProps,
+  type ChipTone,
+} from "./Chip";
+export { ChoiceChips, type ChoiceChipsProps } from "./ChoiceChips";
+export { ChoiceMark, type ChoiceMarkProps } from "./ChoiceMark";
 export { Collapsible, type CollapsibleProps } from "./Collapsible";
 export {
   Combobox,
@@ -35,7 +52,20 @@ export {
 export { CopyButton, type CopyButtonProps } from "./CopyButton";
 export { CopyWordsButton, type CopyWordsButtonProps } from "./CopyWordsButton";
 export { Count } from "./Count";
-export { CONTROL_CLEARANCE, CONTROL_GAP, CONTROL_ROW, CONTROL_WRAP } from "./control-size";
+export {
+  type BarSize,
+  CHOICE,
+  CHOICE_ROW,
+  CONTROL_CLEARANCE,
+  CONTROL_GAP,
+  CONTROL_ROW,
+  CONTROL_TARGET,
+  CONTROL_WRAP,
+  MD_CLEARANCE_FOR_28,
+  NAVIGATION_GAP,
+  XL_CLEARANCE_FOR_28,
+  XL_CLEARANCE_FOR_32,
+} from "./control-size";
 export {
   AlertDialog,
   AlertDialogPopup,
@@ -48,7 +78,6 @@ export {
   type DialogCloseProps,
   DialogDescription,
   type DialogDescriptionProps,
-  type DialogPlacement,
   DialogPopup,
   type DialogPopupProps,
   type DialogProps,
@@ -58,6 +87,9 @@ export {
   type DialogTriggerProps,
 } from "./Dialog";
 export { DisclosureButton, type DisclosureButtonProps } from "./DisclosureButton";
+export { DragHandle, type DragHandleProps } from "./DragHandle";
+export { type DialogPlacement, dialogTitleLook } from "./dialog-look";
+export { EarlyDialogPopup, type EarlyDialogPopupProps } from "./EarlyDialogPopup";
 export {
   Description,
   ErrorText,
@@ -74,19 +106,33 @@ export { IconButton, type IconButtonProps } from "./IconButton";
 export { InlineTextarea, type InlineTextareaProps } from "./InlineTextarea";
 export { ICON_NAMES, type IconName } from "./icons";
 export { Kbd } from "./Kbd";
-export { KindGlyph, type KindGlyphName } from "./KindGlyph";
 export {
   Listbox,
   ListboxAction,
   type ListboxActionProps,
+  ListboxFoot,
+  ListboxGroup,
+  type ListboxGroupProps,
+  ListboxHead,
   type ListboxMark,
+  ListboxNote,
   ListboxOption,
   type ListboxOptionProps,
   type ListboxProps,
+  ListboxRow,
+  type ListboxRowProps,
   ListboxSearch,
   type ListboxSearchProps,
 } from "./Listbox";
-export { NOTICE_LAYER, POPUP_IN_MODAL, usePopupLayer } from "./layers";
+export {
+  isPopupStop,
+  NOTICE_LAYER,
+  POPUP_IN_MODAL,
+  PopupContainer,
+  type RestoreFocus,
+  usePopupLayer,
+} from "./layers";
+export { POPUP_SURFACE } from "./list-row";
 export {
   Menu,
   MenuCheckboxItem,
@@ -114,7 +160,8 @@ export {
   type MenuTriggerProps,
 } from "./Menu";
 export { holdModal, innermostModal, moveAcrossModal, watchModals } from "./modals";
-export { PaletteScope, type PaletteScopeProps } from "./PaletteScope";
+export { PaletteScope, type PaletteScopeProps, usePaletteMark } from "./PaletteScope";
+export { PickerTrigger, type PickerTriggerLook, type PickerTriggerProps } from "./PickerTrigger";
 export {
   Popover,
   type PopoverChangeEventDetails,
@@ -126,6 +173,8 @@ export {
   PopoverTrigger,
   type PopoverTriggerProps,
 } from "./Popover";
+export { PreviewCard, type PreviewCardProps } from "./PreviewCard";
+export { holdPageModal } from "./page-modal";
 export {
   scrollPanelToShow,
   scrollToShow,
@@ -133,8 +182,11 @@ export {
   stuckSide,
   uncoveredSpan,
 } from "./panel-scroll";
+export { useAnchorWatch, useFocusShown } from "./popup-rules";
 export { hearPresses } from "./presses";
 export { Radio, RadioGroup, type RadioGroupProps, type RadioProps } from "./Radio";
+export { SearchField, type SearchFieldProps } from "./SearchField";
+export { type Segment, SegmentedControl, type SegmentedControlProps } from "./SegmentedControl";
 export {
   Select,
   SelectGroup,
@@ -151,7 +203,6 @@ export {
   SelectValue,
   type SelectValueProps,
 } from "./Select";
-export { CONTROL_TARGET } from "./control-size";
 export { SortButton, type SortButtonProps, type SortDirection } from "./SortButton";
 export { Switch, type SwitchProps } from "./Switch";
 export {
@@ -165,13 +216,19 @@ export {
   type TabsProps,
 } from "./Tabs";
 export { TextButton, type TextButtonProps } from "./TextButton";
+export { ToggleIconButton, type ToggleIconButtonProps } from "./ToggleIconButton";
 export {
   ToolbarButton,
   type ToolbarButtonProps,
-  type ToolbarButtonSize,
   type ToolbarButtonTone,
   ToolbarGlyph,
   type ToolbarGlyphValue,
 } from "./ToolbarButton";
 export { Tooltip, type TooltipProps } from "./Tooltip";
 export { TooltipsOff } from "./TooltipsOff";
+export {
+  type ListboxKeys,
+  type ListboxState,
+  type UseListboxOptions,
+  useListbox,
+} from "./use-listbox";

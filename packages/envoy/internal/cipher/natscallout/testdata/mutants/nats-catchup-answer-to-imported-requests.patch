@@ -1,0 +1,18 @@
+# nats-catchup-answer-to-imported-requests: the answering login's grant also publishes the server's own reply addresses, by which an answer goes wherever a caller from another account said.
+# package: ./natsgrant/
+# must fail: TestTheReadServicesGrantsAreExactly
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore/as-answered
+# package: ./infra/core/
+# must fail: TestAHeartbeatCrossesToTheReadServicesAnsweringLoginOnThePlacedLayout
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -80,7 +80,7 @@
+ 	}
+ 	subscribe = append(subscribe, catchupMoveEnds+" "+CatchupQueue)
+ 	return built(Permissions{
+-		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", CatchupOperatorInbox + ".>", CatchupSessionMoveInbox + ".>", LoginSubject, CatchupOldMail, CatchupAnswerInbox + ".>"},
++		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", CatchupOperatorInbox + ".>", CatchupSessionMoveInbox + ".>", LoginSubject, CatchupOldMail, CatchupAnswerInbox + ".>", "_R_.>"},
+ 		Subscribe: append(subscribe, CatchupAnswerInbox+".>"),
+ 	})
+ }

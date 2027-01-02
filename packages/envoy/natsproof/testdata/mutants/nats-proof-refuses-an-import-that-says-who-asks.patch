@@ -1,0 +1,15 @@
+# nats-proof-refuses-an-import-that-says-who-asks: the comparison takes no file in which an import says who asks, so it takes none of new servers.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfEachRenderedFileAreCompared
+# must fail: TestLiveAccountsOfAFileOfATakenFormAreCompared/an_import_that_says_who_asks
+--- a/packages/envoy/natsproof/forms.go
++++ b/packages/envoy/natsproof/forms.go
+@@ -140,7 +140,7 @@
+ 	for _, row := range rowsOf(value) {
+ 		kind := kindOf(row)
+ 		if kind == "service" {
+-			o.keys(where, row, kind, "to", "share")
++			o.keys(where, row, kind, "to")
+ 		} else {
+ 			o.keys(where, row, kind, "to")
+ 		}

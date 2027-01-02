@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The skill `legion-goal-check` reads the issue and its approval history through `/api/v2`, since the routes of `/api/v1` go one by one.
+time: 2026-12-31T04:00:00Z
+custom:
+  Issue: INFRA-10462

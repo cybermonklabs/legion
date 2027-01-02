@@ -309,12 +309,6 @@ func TestAForkPairsItsStateWithItsCommitPosition(t *testing.T) {
 	})
 }
 
-func roomGenerationOf(state *roomState) uint64 {
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	return state.roomGeneration
-}
-
 func TestATreeReadLeavesTheSettlementOfACommitPastItsPoint(t *testing.T) {
 	t.Parallel()
 	const settle = time.Hour
@@ -357,7 +351,7 @@ func TestATreeReadLeavesTheSettlementOfACommitPastItsPoint(t *testing.T) {
 	armed.Store(&land)
 	state := service.room(artifactID)
 	generation := roomGenerationOf(state)
-	read, err := service.readSettlementTree(state, live, artifactID, nil, false)
+	read, err := service.readSettlementTree(state, live, artifactID, false)
 	switch {
 	case commits["B"] == nil:
 		t.Fatal("the tree read never called beforeReadPointDrain for the room")
@@ -866,14 +860,14 @@ func warmWriteRows() []warmWriteRow {
 			check: origins(originDirectPeer, originLiveWrite),
 		},
 		{
-			name:     "a write of two operations whose first publish is followed by ygo's format cleanup commit",
+			name:     "a write of two operations in a room that keeps format markers which cover no text",
 			markdown: paragraph,
 			stored: func(t *testing.T, room *classifiedRoom, ids []string) []byte {
 				return leadingRedundantMarkers(t, room, ids[0], "Only")
 			},
 			prepare: writing(agentOperations(replaceOp("holds words.", "holds *words*."), replaceOp("paragraph holds", "paragraph now holds"))),
-			renders: 6, reused: 1,
-			check: origins(originLiveWrite, "<nil>", originLiveWrite),
+			renders: 2, reused: 2,
+			check: origins(originLiveWrite, originLiveWrite),
 		},
 		{
 			name:     "an agent edit of a one-paragraph document whose publish releases a struct an unjudged apply parked on the write's own item",

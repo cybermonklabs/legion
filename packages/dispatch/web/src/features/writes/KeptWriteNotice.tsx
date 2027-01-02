@@ -1,12 +1,16 @@
+import { Button } from "@legion/design/ui";
 import type { ComponentProps, ComponentPropsWithoutRef, ReactNode } from "react";
 
+import { armHeldClick } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
+import { PagePalette } from "../../components/tooltips";
 import { DISCARD_LABEL } from "./write-words";
 
 export function KeptWriteNotice({
   alert = false,
   className,
+  compact = false,
   message,
   onDiscard,
   onRetry,
@@ -14,20 +18,44 @@ export function KeptWriteNotice({
   ...line
 }: Omit<ComponentProps<"div">, "children"> & {
   readonly alert?: boolean;
+  readonly compact?: boolean;
   readonly message: string;
   readonly onDiscard: () => void;
   readonly onRetry?: () => void;
   readonly retrying?: boolean;
 }): ReactNode {
+  const row = `${className === undefined ? "" : `${className} `}flex flex-wrap items-center gap-3`;
+  const note = { alert, message, onRetry, retrying };
+  if (compact) {
+    return (
+      <div className={`${row} min-w-0`} {...line}>
+        <QueryError compact {...note}>
+          <RefusableButton
+            className="text-sm underline"
+            look="chip-remove"
+            onPress={onDiscard}
+            refusal={null}
+          >
+            {DISCARD_LABEL}
+          </RefusableButton>
+        </QueryError>
+      </div>
+    );
+  }
   return (
-    <div
-      className={`${className === undefined ? "" : `${className} `}flex flex-wrap items-center gap-3`}
-      {...line}
-    >
-      <QueryError alert={alert} message={message} onRetry={onRetry} retrying={retrying} />
-      <RefusableButton look="secondary-compact" onPress={onDiscard} refusal={null}>
-        {DISCARD_LABEL}
-      </RefusableButton>
+    <div className={row} {...line}>
+      <QueryError {...note} />
+      <PagePalette>
+        <Button
+          onClick={(event) => {
+            armHeldClick(event);
+            onDiscard();
+          }}
+          variant="secondary-compact"
+        >
+          {DISCARD_LABEL}
+        </Button>
+      </PagePalette>
     </div>
   );
 }
@@ -36,16 +64,21 @@ export interface KeptNote {
   readonly alert: boolean;
   readonly discard: () => void;
   readonly note: string;
-  readonly retry: () => void;
+  readonly retry: (() => void) | undefined;
 }
 
 export function KeptNoteNotice({
+  compact,
   kept,
   ...line
-}: Omit<ComponentPropsWithoutRef<"div">, "children"> & { readonly kept: KeptNote }): ReactNode {
+}: Omit<ComponentPropsWithoutRef<"div">, "children"> & {
+  readonly compact?: boolean;
+  readonly kept: KeptNote;
+}): ReactNode {
   return (
     <KeptWriteNotice
       alert={kept.alert}
+      compact={compact}
       message={kept.note}
       onDiscard={kept.discard}
       onRetry={kept.retry}
