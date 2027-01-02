@@ -280,6 +280,73 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 	}
 }
 
+func TestARevokeOnTwoFunctionsIsLostForTheOneThatIsLeftUntilAMigrationRepeatsIt(t *testing.T) {
+	t.Parallel()
+	server := testServer(t)
+	ctx := context.Background()
+	app := scratchRoles(t, server, "app")[0]
+	const role, take = "0002_role.up.sql", "0003_revoke.up.sql"
+	set := editedFixtureFile().with(crafted{
+		"0001_objects.up.sql": "create table gone (id integer primary key);\n" +
+			"create function f(a gone) returns integer language sql as $$ select 1 $$;\n" +
+			"create function g() returns integer language sql as $$ select 1 $$;\n",
+		role:               "do $$ begin if to_regrole('" + app + "') is null then create role " + app + " nologin; end if; end $$;\n",
+		take:               "revoke execute on function f(gone), g() from public, " + app + ";\n",
+		"0004_gone.up.sql": "drop table gone cascade;\n",
+	})
+	repo := newScratchRepo(t)
+	commit := repo.commit(set)
+	repo.setMain(commit)
+	lists := declarations{guards: []guard{{file: role, statements: []string{"do $$"}, role: app}}}
+	cut := func(lists declarations) crafted {
+		text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 4, version: cutVersion, lists: lists})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return set.with(crafted{baselineName(cutVersion): text})
+	}
+	if err := migrateWithTexts(t, testDatabase(t, server).URL(), cut(lists)); err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Errorf("a baseline that repeats a REVOKE on a function that is gone answers %v; want that it does not exist", err)
+	}
+	lists.dumped = []guard{{file: take, statements: []string{"revoke execute on function f(gone), g()"}}}
+	head := cut(lists)
+	a1, a2, b := migrated(t, server, set), migrated(t, server, set), migrated(t, server, head)
+	o, err := compareHistory(ctx, &testLog{t: t}, a1.URL(), a2.URL(), b.URL(), b.URL(), nil, set.load(t), migration(t, head.load(t), baselineName(cutVersion)), lists)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(o.findings) > 0 {
+		t.Errorf("the proof finds the lost REVOKE, and the printed text says that no proof shows it; findings:%s", findingsOf(o.findings))
+	}
+	for _, row := range []struct {
+		name  string
+		files crafted
+		may   bool
+	}{
+		{"the files", set, false},
+		{"the baseline", head, true},
+		{"the baseline and a migration that repeats the REVOKE", head.with(crafted{"20261210000001_again.up.sql": "revoke execute on function g() from public, " + app + ";\n"}), false},
+	} {
+		database := testDatabase(t, server)
+		execOn(t, database.URL(), "alter default privileges grant execute on functions to "+app)
+		if err := migrateWithTexts(t, database.URL(), row.files); err != nil {
+			t.Fatal(err)
+		}
+		conn, err := testdb.Connect(ctx, urlFlag, database.URL())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var may bool
+		if err := conn.QueryRow(ctx, "select has_function_privilege($1, 'g()', 'execute')", app).Scan(&may); err != nil {
+			t.Fatal(err)
+		}
+		_ = conn.Close(ctx)
+		if may != row.may {
+			t.Errorf("after %s, the role may call g(): %t; want %t", row.name, may, row.may)
+		}
+	}
+}
+
 func TestTheCutLeavesTheRunnersGrantsToTheRunner(t *testing.T) {
 	t.Parallel()
 	server := testServer(t)

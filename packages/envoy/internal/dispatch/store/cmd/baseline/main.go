@@ -172,6 +172,8 @@
 // not in guards, which would repeat it too, also if the command names guards. Then add its file to
 // the list in TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt, and to the names after roles
 // in that test's call of declaredForNothing, because the cut does not ask for this declaration.
+// Where the REVOKE also names an object that is left, that object loses it: a new migration must
+// repeat the REVOKE for each such object, because for a function no proof shows that it is lost.
 //
 // It reads names alone, so three more forms mislead it. It takes a temporary table for the table of
 // that name in public. After a later file renames the type of an argument, it repeats the REVOKE on

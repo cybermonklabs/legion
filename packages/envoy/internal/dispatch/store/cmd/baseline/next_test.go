@@ -274,6 +274,8 @@ func nameOf(test func(*testing.T)) string {
 	return name[strings.LastIndex(name, ".")+1:]
 }
 
+const leftObjectsLoseIt = "That is enough only if each object that the REVOKE names is gone. An object is left if only it, or the type of an argument, got another name. Each object that is left loses the REVOKE, and for a function no proof shows that. A new migration on main must repeat the REVOKE for each object that is left, with the name and the argument types that it has now."
+
 const whereFresh = "if exists (select from schema_migrations where name = '" + nextName + "') then"
 
 func failsItsProof(t *testing.T, ran, late crafted, says ...string) {
@@ -310,11 +312,11 @@ func TestACutWhoseUpgradeFailsInItsProofChangesNoFile(t *testing.T) {
 func TestACutThatRepeatsARevokeOnAnObjectThatIsGoneNamesTheListForIt(t *testing.T) {
 	t.Parallel()
 	ran := crafted{
-		"20261202000001_parts.up.sql":    "create table next_parts (id integer) partition by range (id);\ncreate table next_part partition of next_parts for values from (0) to (9);\n",
-		"20261202000002_revoke.up.sql":   "revoke all on next_part from public;\n",
+		"20261202000001_parts.up.sql":    "create table next_left (id integer);\ncreate table next_parts (id integer) partition by range (id);\ncreate table next_part partition of next_parts for values from (0) to (9);\n",
+		"20261202000002_revoke.up.sql":   "revoke all on next_part, next_left from public;\n",
 		"20261202000003_no_parts.up.sql": "drop table next_parts;\n",
 	}
-	failsItsProof(t, ran, nil, `relation "next_part" does not exist`)
+	failsItsProof(t, ran, nil, `relation "next_part" does not exist`, "Add the REVOKE to the list dumpedBlocks in the same file. "+addItsFile, leftObjectsLoseIt)
 }
 
 func TestTheCountOfTheStoresShardsIsReadOnce(t *testing.T) {
@@ -690,6 +692,7 @@ func TestACutThatRefusesStatementsNamesEachOne(t *testing.T) {
 		"If it does, and the statement is a DO block, its kind is in the list already.",
 		"If pg_dump shows all that the block does, add the block to the list dumpedBlocks. " + addItsFile,
 		"If the statement makes a function or a procedure that holds a REVOKE, pg_dump shows it, but not a right that it takes away. If no migration calls it, add the statement to the list dumpedBlocks.",
+		"If the statement is a REVOKE, and an object that it names is gone under that name after all the migrations, for example because it went away with its table, add the statement to the list dumpedBlocks. " + addItsFile + " " + leftObjectsLoseIt,
 		"If it does not, add the statement to the list guards. The baseline then repeats the statement. " + addItsFile,
 		testsTheChange,
 	}

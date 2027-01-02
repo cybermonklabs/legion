@@ -342,7 +342,8 @@ const (
 	choicesPath   = commandDir + "/varying.go"
 	alsoInTheTest = `Add its file also to the list in the test TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt.`
 	notAskedFor   = ` Add it there also to the names after roles in the call of declaredForNothing, because the command does not ask for this entry.`
-	repeatsRevoke = `A new migration on main must repeat the REVOKE for the object as it is now. For a function, it must be on main before this cut merges. For a table or a sequence, make the cut after a deploy of it, because the proof compares their rights.`
+	losesRevoke   = `That is enough only if each object that the REVOKE names is gone. An object is left if only it, or the type of an argument, got another name. Each object that is left loses the REVOKE, and for a function no proof shows that.`
+	repeatsRevoke = `A new migration on main must repeat the REVOKE for each object that is left, with the name and the argument types that it has now. For a function, it must be on main before this cut merges. For a table or a sequence, make the cut after a deploy of it, because the proof compares their rights.`
 )
 
 func howToDecide(commits []string) string {
@@ -354,7 +355,7 @@ Ask one question for each statement: does pg_dump of a clean server show what th
   - If it does, add the kind of the statement to the list carried.
   - If it does, and the statement is a DO block, its kind is in the list already. The command refuses a GRANT, a REVOKE or a statement on a role or a row policy in the block. If pg_dump shows all that the block does, add the block to the list dumpedBlocks. ` + alsoInTheTest + `
   - If the statement makes a function or a procedure that holds a REVOKE, pg_dump shows it, but not a right that it takes away. If no migration calls it, add the statement to the list dumpedBlocks. If one does, a new migration on main must make the same REVOKE outside of it. Make the cut after a deploy of that migration, and add the statement to the list dumpedBlocks. ` + alsoInTheTest + `
-  - If the statement is a REVOKE on an object that is gone after all the migrations, for example because it went away with its table, add the statement to the list dumpedBlocks. ` + alsoInTheTest + ` An object is not gone if only it, or the type of an argument, got another name. ` + repeatsRevoke + ` Also add the older REVOKE to the list dumpedBlocks.
+  - If the statement is a REVOKE, and an object that it names is gone under that name after all the migrations, for example because it went away with its table, add the statement to the list dumpedBlocks. ` + alsoInTheTest + ` ` + losesRevoke + ` ` + repeatsRevoke + `
   - If it does not, add the statement to the list guards. The baseline then repeats the statement. ` + alsoInTheTest + `
 
 If the line above says that a block can drop, rename or move an object, an earlier file takes a right on that object with REVOKE. Read the block:

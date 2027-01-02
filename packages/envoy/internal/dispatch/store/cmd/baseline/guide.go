@@ -311,7 +311,7 @@ cut: the proof of the new baseline FAILED, and no file of the checkout changed.
 Each line above that holds "FAILED" names a difference:
   - In the history, the new baseline lacks the work of a statement that it covers. Add the start of the statement to the list guards in `+choicesPath+`. No other statement of its file may begin in the same way. `+alsoInTheTest+notAskedFor+` A line about a right names only a role and an object. Find the file of the statement with the name of the object, and the lines that follow this list. If more than one file holds the name, take the file whose statement gives or takes away the right that the line names.
   - If the line names the list retired, and a later migration dropped the object, add the whole statement to that list instead.
-  - If the line says "does not exist", the baseline repeats a REVOKE on an object that is gone under that name. Do not use the list guards, which repeats it too. Add the REVOKE to the list dumpedBlocks in the same file. `+alsoInTheTest+notAskedFor+` Then read what the later migrations did with the object. If only it, or the type of an argument, got another name, the REVOKE is lost, and for a function no proof shows that. `+repeatsRevoke+`
+  - If the line says "does not exist", the baseline repeats a REVOKE on an object that is gone under that name. Do not use the list guards, which repeats it too. Add the REVOKE to the list dumpedBlocks in the same file. `+alsoInTheTest+notAskedFor+` Then read what the later migrations did with each object that the REVOKE names. `+losesRevoke+` `+repeatsRevoke+`
   - In the upgrade, a migration after the cut gives a new database another result than a deployed one. Correct that migration on main first.
 `+linesThatFind(commits)+`
 `+testAndRerun+`
