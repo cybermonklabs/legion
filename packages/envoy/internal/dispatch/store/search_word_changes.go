@@ -18,7 +18,8 @@ import (
 // and a longer one leaves the totals further behind.
 const SearchWordChangesEvery = 10 * time.Second
 
-// SearchWordChangesBatch is the most open rows that one transaction adds to the totals.
+// SearchWordChangesBatch is the most open rows that one transaction adds to the totals. The function
+// takes fewer where they name many words (migration 20270102060000).
 const SearchWordChangesBatch = 500
 
 const searchWordChangesLease = "search-word-changes"
@@ -40,36 +41,52 @@ func lockSearchWordChanges(ctx context.Context, tx pgx.Tx) error {
 }
 
 // TryApplySearchWordChanges is the worker's pass: where the oldest open row of search_word_changes is
-// at least every old, it adds all open rows to the totals, and it answers how many it added and how
-// long to wait for the next pass. Each transaction adds at most SearchWordChangesBatch of them.
+// at least every old, it adds to the totals the open rows that stood there as it began, and it answers
+// how many it added and how long to wait for the next pass. It takes as many transactions as the
+// function's limits ask for (migration 20270102060000), and it leaves the rows that come meanwhile to
+// the next pass.
 //
 // Each transaction tries for the lease search-word-changes (duty.TryTransactionLease) and reads the age
 // under it, so several workers together make one pass every so often, and a worker that finds the
 // lease held adds nothing and waits for nothing.
 func (s *Store) TryApplySearchWordChanges(ctx context.Context, every time.Duration) (added int, next time.Duration, err error) {
-	due := every
+	began, due := time.Now(), every
 	for {
-		taken, wait, err := s.tryApplySearchWordChangesBatch(ctx, due)
+		taken, wait, err := s.applySearchWordChangesOnce(ctx, due, true)
 		added += taken
-		if err != nil {
+		switch {
+		case err != nil:
 			return added, every, err
+		case taken == 0 && added == 0:
+			return 0, cmp.Or(wait, every), nil
+		case taken == 0:
+			return added, every, nil
 		}
-		if taken < SearchWordChangesBatch {
-			return added, cmp.Or(wait, every), nil
-		}
-		due = 0
+		due = time.Since(began)
 	}
 }
 
-func (s *Store) tryApplySearchWordChangesBatch(ctx context.Context, due time.Duration) (taken int, wait time.Duration, err error) {
+// ApplySearchWordChanges adds to the totals every open row of search_word_changes that stood there as it
+// began. It waits for another pass and tries for no lease.
+func (s *Store) ApplySearchWordChanges(ctx context.Context) error {
+	for began := time.Now(); ; {
+		if taken, _, err := s.applySearchWordChangesOnce(ctx, time.Since(began), false); err != nil || taken == 0 {
+			return err
+		}
+	}
+}
+
+func (s *Store) applySearchWordChangesOnce(ctx context.Context, due time.Duration, lease bool) (taken int, wait time.Duration, err error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return 0, 0, fmt.Errorf("begin a pass of the search word changes: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if held, err := duty.TryTransactionLease(ctx, tx, searchWordChangesLease); err != nil || !held {
-		return 0, 0, err
+	if lease {
+		if held, err := duty.TryTransactionLease(ctx, tx, searchWordChangesLease); err != nil || !held {
+			return 0, 0, err
+		}
 	}
 	var seconds float64
 	err = tx.QueryRow(ctx, oldestSearchWordChangeQuery).Scan(&seconds)
@@ -89,22 +106,6 @@ func (s *Store) tryApplySearchWordChangesBatch(ctx context.Context, due time.Dur
 		return 0, 0, fmt.Errorf("commit a pass of the search word changes: %w", err)
 	}
 	return taken, 0, nil
-}
-
-// ApplySearchWordChanges adds every open row of search_word_changes to the totals, whatever its age. It
-// waits for another pass and tries for no lease.
-func (s *Store) ApplySearchWordChanges(ctx context.Context) error {
-	ctx = poolguard.WithTransactionTracking(ctx)
-	for {
-		taken := 0
-		err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) (err error) {
-			taken, err = applySearchWordChangesIn(ctx, tx)
-			return err
-		})
-		if err != nil || taken < SearchWordChangesBatch {
-			return err
-		}
-	}
 }
 
 func applySearchWordChangesIn(ctx context.Context, tx pgx.Tx) (taken int, err error) {

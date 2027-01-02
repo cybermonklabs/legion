@@ -115,6 +115,37 @@ func TestAPassOfTheSearchWordChangesWaitsForItsTurn(t *testing.T) {
 	requireWordCount(t, store, "WORDA", "alpha", SearchWordChangesBatch+1)
 }
 
+// A pass stops taking open changes once they name 200,000 words, so each of its statements ends within
+// the server's limit whatever a walk left. Its next transaction takes the rest.
+func TestAPassTakesNoMoreChangesOnceTheyNameManyWords(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	store := openTestStore(t)
+	seedWordCountProjects(t, store, "WORDA")
+	const rows, words = 5, 80_000
+	seedSearchItemsExec(t, store, "changes of many words", `
+		insert into search_word_changes (project_key, items, removed, words, changes)
+		select 'WORDA', 1, 0, array_agg('w' || w), array_agg(1) from generate_series(1, $1::int) r cross join generate_series(1, $2::int) w group by r`,
+		rows, words)
+	tx, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin one transaction of a pass: %v", err)
+	}
+	taken, err := applySearchWordChangesIn(ctx, tx)
+	if undone := tx.Rollback(ctx); err != nil || undone != nil || taken != 3 {
+		t.Fatalf("one transaction of a pass took %d changes (%v, %v), want the 3 that pass 200,000 words", taken, err, undone)
+	}
+	if added, _, err := store.TryApplySearchWordChanges(ctx, 0); err != nil || added != rows {
+		t.Fatalf("the pass added %d changes (%v), want all %d", added, err, rows)
+	}
+	var atTheRows, different int
+	if err := store.Pool.QueryRow(ctx, `select count(*) filter (where items = $1), count(*) from search_word_counts where project_key = 'WORDA'`, rows).
+		Scan(&atTheRows, &different); err != nil || atTheRows != words || different != words {
+		t.Errorf("after the pass %d of %d totals are %d (%v), want %d of %d", atTheRows, different, rows, err, words, words)
+	}
+	requireWordCount(t, store, "WORDA", "", rows)
+}
+
 // The down file adds every open change to the totals before it drops them, and the old function keeps
 // the totals from then on.
 func TestTheDownFileOfTheSearchWordChangesKeepsTheCounts(t *testing.T) {

@@ -24,9 +24,11 @@
 -- and too low by what its open rows count in. The walk adds the open rows before it takes a project off
 -- the list, so what a walk counted is in the totals of a project off the list.
 --
--- The pass. search_word_changes_apply(p_most) takes at most p_most open rows, the oldest first, adds
--- them to the totals and deletes them, all in the caller's transaction, and answers how many it took:
--- 0 only where no open row was left to see. One call runs at a time, under an advisory lock of its own,
+-- The pass. search_word_changes_apply(p_most) takes at most p_most open rows, the oldest first, and no
+-- further row once those it took name 200,000 words: a batch of the walk leaves one row with the words of
+-- up to 1,000 items, and the statement must end within the server's limit. It adds them to the totals and
+-- deletes them, all in the caller's transaction, and answers how many it took: 0 only where no open row
+-- was left to see. One call runs at a time, under an advisory lock of its own,
 -- and a second call waits. The rows it takes are named by their ids, so a row that commits meanwhile,
 -- with a lower id too, stays for the next call. Call it in a transaction of its own at read committed.
 -- The order of the ids makes no count fall below zero between two passes: a statement counts a row out
@@ -61,6 +63,14 @@ create table public.search_word_changes (
   check (cardinality(words) = cardinality(changes))
 );
 
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (id, project_key, items, removed, words, changes, added_at) on public.search_word_changes to dispatch_reader;
+  end if;
+end
+$$;
+
 create or replace function public.search_word_counts_add(p_project_keys text[], p_searches tsvector[], p_signs integer[])
 returns void
 language plpgsql as $$
@@ -93,7 +103,9 @@ create function public.search_word_changes_apply(p_most integer)
 returns integer
 language plpgsql set enable_seqscan = off as $$
 declare
-  v_ids bigint[];
+  v_open record;
+  v_ids bigint[] := '{}';
+  v_held bigint := 0;
   v_projects text[];
   v_project_items integer[];
   v_word_projects text[];
@@ -104,9 +116,12 @@ declare
   v_below record;
 begin
   perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-search-word-changes'), 0);
-  select pg_catalog.array_agg(o.id) into v_ids
-    from (select c.id from public.search_word_changes c order by c.id limit p_most) as o;
-  if v_ids is null then
+  for v_open in select c.id, pg_catalog.cardinality(c.words) as words from public.search_word_changes c order by c.id limit p_most loop
+    v_ids := v_ids || v_open.id;
+    v_held := v_held + v_open.words;
+    exit when v_held >= 200000;
+  end loop;
+  if pg_catalog.cardinality(v_ids) = 0 then
     return 0;
   end if;
   select coalesce(pg_catalog.array_agg(d.project_key order by d.project_key), '{}'),

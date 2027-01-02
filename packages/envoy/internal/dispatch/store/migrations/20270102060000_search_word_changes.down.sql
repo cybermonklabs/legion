@@ -4,6 +4,7 @@
 -- release with the pass runs, because the pass fails without the function.
 begin;
 set local lock_timeout = '500ms';
+set local statement_timeout = 0;
 select pg_advisory_xact_lock(hashtext('dispatch-search-word-changes'), 0);
 select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0);
 do $$
