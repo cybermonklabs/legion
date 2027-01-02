@@ -25,6 +25,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { answerBoardReads, installBoardViewport } from "../../../__tests__/board-reads";
 import { realClock, tick } from "../../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../../__tests__/frames";
 import { pressHeld } from "../../../__tests__/held-press";
 import { pickIn } from "../../../__tests__/issue-picks";
 import { pick, pickNamed } from "../../../__tests__/list-picks";
@@ -42,7 +43,11 @@ import { parseIssuePath } from "../../refs/page-routes";
 import { IssueHeader } from "../IssueHeader";
 import { issuePriority } from "../issue-priority";
 import { useIssuePriority } from "../useIssuePriority";
-import { answerStatusChanges, type StatusChangeAnswerer } from "./status-change-fixtures";
+import {
+  answerStatusChanges,
+  fixtureAnswer,
+  type StatusChangeAnswerer,
+} from "./status-change-fixtures";
 
 const openChild: IssueChild = {
   active_at: "2026-09-09T00:00:00Z",
@@ -366,6 +371,47 @@ describe("every close of the page sends the rule's dry run first", () => {
       await expectDryRunFirst(writes, "CORE-1", "done");
     } finally {
       cleanup();
+    }
+  });
+
+  test("the new issue page's Close issue, held while its question checks, keeps the focus and sends nothing more", async () => {
+    const writes = answerWrites();
+    const user = userEvent.setup();
+    const cleanup = renderOutlineHeader(issue);
+    try {
+      const pressed = await screen.findByRole("button", { name: "Close issue" });
+      await pressHeld(user, pressed, {
+        name: "Close issue",
+        sent: () => writes.statusChanges.mock.calls.length,
+      });
+      expect(writes.patches).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("a second press of the new issue page's Close issue while its dry run is out sends no second dry run and no second close", async () => {
+    const dryRun = Promise.withResolvers<StatusChangeAnswer>();
+    const statusChanges = answerStatusChanges().mockImplementation(async (_key, input) =>
+      input.dry_run ? dryRun.promise : new Promise<StatusChangeAnswer>(() => {})
+    );
+    const patches = answerIssuePatches().mockImplementation(() => new Promise<Issue>(() => {}));
+    const user = userEvent.setup();
+    const cleanup = renderOutlineHeader(issue);
+    try {
+      const close = await screen.findByRole("button", { name: "Close issue" });
+      await user.click(close);
+      await waitFor(() => expect(statusChanges).toHaveBeenCalledTimes(1));
+      await user.click(close);
+      await act(async () => dryRun.resolve(fixtureAnswer("dry-run")));
+      await waitFor(() => expect(patches).toHaveBeenCalledTimes(1));
+      await afterFrameAndTasks();
+      expect(statusChanges, "the second press sent a second dry run").toHaveBeenCalledTimes(1);
+      expect(patches, "the second press sent a second close").toHaveBeenCalledTimes(1);
+    } finally {
+      cleanup();
+      statusChanges.mockRestore();
+      patches.mockRestore();
     }
   });
 
