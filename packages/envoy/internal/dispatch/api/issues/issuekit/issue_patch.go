@@ -1076,8 +1076,8 @@ func (s *Server) PrepareIssueWrite(
 		var gateEvents []*model.Event
 		if call.Gates != nil {
 			publication := DesignGatePublication{By: actor}
-			if call.GatesOpen != nil && call.Writer.ProvesProjectDaemon(before.Project) {
-				publication.Daemon, publication.Open, publication.OpenPresent = true, call.GatesOpen.Open, true
+			if call.GatesOpen != nil {
+				publication.TellsOpen, publication.Open, publication.OpenPresent = true, call.GatesOpen.Open, true
 			}
 			_, _, moved, err := WriteDesignGates(ctx, tx, key, call.Gates, publication)
 			if err != nil {

@@ -254,9 +254,14 @@ func issuesTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodPatch, Pattern: "/issues/{key}", Name: "its design gates alone", Status: http.StatusOK,
-			Setup: onIssue(nil, func(_ *testing.T, _ *RouteTour, issue apitest.TourIssue) any {
-				return map[string]any{"design_gates": []map[string]string{{"step": "spec", "artifact_id": issue.Document}}}
-			}),
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				request := OutageByItsDaemon(t, tour, tour.ProjectOf(t, issue), map[string]any{
+					"design_gates": []map[string]string{{"step": "spec", "artifact_id": issue.Document}},
+				})
+				request.Path["key"] = issue.Key
+				return request
+			},
 			Missing: issueMissing,
 		},
 		{
