@@ -245,21 +245,33 @@ func TestARecordedParkedRootResumesOnlyOnItsOwnPersonTodo(t *testing.T) {
 	}
 }
 
-func TestALegacyParkedRootsCheckClosesWhenAnOutsideSessionMovesIt(t *testing.T) {
+func TestALegacyParkedRootsCheckStaysOpenUntilAPersonsTodo(t *testing.T) {
 	t.Parallel()
-	rig := newWaitRig(t, claim.RoleTester)
-	rig.seedRoot(phase.Merging, "retro")
-	takeMergeAndOpenCheck(t, rig, waitRoot, waitRootNumber, waitRootMerge, headOne)
-	rig.legacyPark(waitRoot, "backlog", 2)
-	looks := len(rig.lookStarts(waitRoot))
-	if !rig.check(waitRoot).Open() {
-		t.Fatalf("premise: the parked check of %s = %+v, want it open", waitRoot, rig.check(waitRoot))
-	}
-	rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 3, Type: "issue.updated", Status: "in_progress", Title: "root", Rank: "U",
-		ActorSession: "ses-outside", StatusChanged: true})
-	rig.stands(waitRoot, phase.Verifying, "in_progress")
-	if got := rig.check(waitRoot); got.Open() || got.Outcome != record.CheckNotRun || len(rig.lookStarts(waitRoot)) != looks {
-		t.Fatalf("the check of %s after the move = %+v with %d look starts, want it closed as not run and %d look starts", waitRoot, got, len(rig.lookStarts(waitRoot)), looks)
+	for _, status := range []string{"backlog", "icebox"} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, claim.RoleTester)
+			rig.seedRoot(phase.Merging, "retro")
+			takeMergeAndOpenCheck(t, rig, waitRoot, waitRootNumber, waitRootMerge, headOne)
+			rig.legacyPark(waitRoot, status, 2)
+			looks := len(rig.lookStarts(waitRoot))
+			if !rig.check(waitRoot).Open() {
+				t.Fatalf("premise: the parked check of %s = %+v, want it open", waitRoot, rig.check(waitRoot))
+			}
+			rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 3, Type: "issue.updated", Status: "in_progress", Title: "root", Rank: "U",
+				ActorSession: "ses-outside", StatusChanged: true})
+			if issue, check := rig.issue(waitRoot), rig.check(waitRoot); issue.Status != status || issue.DispatchStatus != "in_progress" || !check.Open() {
+				t.Fatalf("an outside session's in_progress moved the legacy %s park to %s (Dispatch %s), check open=%t; want the park and open check retained",
+					status, issue.Status, issue.DispatchStatus, check.Open())
+			}
+			rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 4, Type: "issue.updated", Status: "todo", Title: "root", Rank: "U",
+				PersonActor: "a-person", StatusChanged: true})
+			rig.stands(waitRoot, phase.Verifying, "in_progress")
+			if got := rig.check(waitRoot); got.Open() || got.Outcome != record.CheckNotRun || len(rig.lookStarts(waitRoot)) != looks {
+				t.Fatalf("the check of %s after the person's todo = %+v with %d look starts, want it closed as not run and %d look starts",
+					waitRoot, got, len(rig.lookStarts(waitRoot)), looks)
+			}
+		})
 	}
 }
 

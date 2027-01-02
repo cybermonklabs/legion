@@ -110,9 +110,11 @@ not Legion), with its evidence and a recommendation, and you decide whether it n
 The controller files that issue, with the `legion` label only when your answer asks Legion to work
 it. An architect also files the children of its own issue.
 
-The controller can set `todo`, `backlog` and `icebox`. It can pause verification but cannot close
-an issue. Its `todo` resumes a stopped child that is not a tree root; on a stopped root it is
-refused with `409 ROOT_STOPPED`. Only a person setting the root to `todo` resumes it.
+The controller can set `todo`, `backlog` and `icebox` in Dispatch.
+It can pause verification but cannot close an issue.
+Its `todo` resumes a stopped child that is not a tree root.
+Only a person setting the root to `todo` in Dispatch resumes it.
+The former daemon status route returns `410 ROUTE_REMOVED`.
 The controller reads pull requests as the review App.
 
 ## Trees and the architect

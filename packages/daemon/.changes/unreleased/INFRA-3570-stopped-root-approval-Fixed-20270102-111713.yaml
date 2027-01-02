@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Approving the spec or answering a question on a stopped root keeps the decision for the next architect without restarting the root.
+  A person moves it to Todo in Dispatch to resume it, including a verifying root parked in Backlog or Icebox by an earlier release.
+time: 2027-01-02T11:17:13Z
+custom:
+  Issue: INFRA-3570

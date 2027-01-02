@@ -7,6 +7,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -937,16 +938,21 @@ func TestAStoppedRootNeedsAnAuthorizedTodoEvenAfterSpecApproval(t *testing.T) {
 			for _, start := range architectStartRows(t, rig.pool) {
 				if start.Tree == ownerRoot && start.Generation == before.Generation+1 {
 					starts++
+					kept := start.Kept
+					ref := "dispatch://" + ownerRoot + "/spec"
+					if kept == nil || !slices.ContainsFunc(kept.Decisions, func(decision record.DecisionMark) bool {
+						return decision.Ref == ref && decision.Issue == ownerRoot && decision.Decision == record.DecisionDesignApproved &&
+							decision.Actor == alice.Name() && decision.Artifact == artifact && decision.Version == fact.Version &&
+							decision.Seq == approval.Seq && decision.At.Equal(approval.At)
+					}) || !strings.Contains(start.Task, ref+" (design-approved by "+alice.Name()+")") {
+						t.Fatalf("the architect started from %s with kept decisions %+v; want the original approval of %s at sequence %d named in its task",
+							status, kept, ref, approval.Seq)
+					}
 				}
 			}
 			if starts != 1 {
 				t.Fatalf("the person's todo started %d architects for the new generation of %s, want one", starts, ownerRoot)
 			}
-			applyFact(t, rig.pool, rig.admission, "resumed-architect-reads-the-standing-approval", intake.GateRegistered{
-				Issue: ownerRoot, ArtifactID: artifact, Version: 3, DispatchVersion: 3, ApprovedVersion: 3,
-				ApprovedMark: approval, ReviewedBy: alice, Generation: before.Generation + 1,
-			})
-			requireApproval()
 			for _, key := range []string{ownerChild, ownerGrandchild, ownerSibling, ownerNephew} {
 				if got := issue(t, rig.pool, key); got.Phase != phase.Done || got.StoppedBy != ownerRoot {
 					t.Errorf("%s after its root's resume stands at %s, stopped by %q; want it still held by %s", key, got.Phase, got.StoppedBy, ownerRoot)

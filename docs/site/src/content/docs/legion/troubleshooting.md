@@ -2372,8 +2372,9 @@ moment of the move, which `legion state --json` also shows on the issue as `repo
 Dispatch commits the issue status. An authorized change on a running issue stands, including a
 person's `in_progress` or `needs_review` on an issue in `verifying`. A change
 to `done`, `backlog`, `icebox` or `triage` takes the issue out of the workflow. The controller can
-pause an issue in `verifying` with `backlog` or `icebox` and keep its checks. To resume
-verification, move the issue to `todo` or another status in the workflow.
+pause an issue in `verifying` with `backlog` or `icebox` and keep its checks. To resume a parked
+root's verification, set it to `todo` yourself in Dispatch.
+A child's verification park from an earlier release can still resume on an in-workflow status if its record has no stop.
 Dispatch moves an admitted `todo` issue to `in_progress` before its first turn.
 The daemon asks Dispatch for verified close when the work is ready to close.
 Read the issue's task records for work in progress.

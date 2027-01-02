@@ -1913,7 +1913,7 @@ func (r *outbox) patchStatus(ctx context.Context, row record.OutboxRow, payload 
 		if err != nil {
 			return false, fmt.Errorf("read the stop of %s before its handover: %w", row.Issue, err)
 		}
-		if issue != nil && issue.StoppedBy != "" {
+		if issue != nil && (issue.StoppedBy != "" || record.VerificationParked(*issue) && claim.IsTreeRoot(issue.Key, issue.Tree)) {
 			r.log.Info("outbox: a person's handover is not written; the root is stopped",
 				"row", row.ID, "issue", row.Issue, "stopped_by", issue.StoppedBy)
 			return false, nil

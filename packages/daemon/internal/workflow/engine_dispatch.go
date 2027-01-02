@@ -532,6 +532,9 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 		_, err := e.ApplyStop(ctx, tx, issue, in)
 		return true, err
 	case resumesPark(issue, fact):
+		if parkedVerificationRoot(issue) && !TodoMoveClearsStop(issue, fact) {
+			return true, e.keepStatus(ctx, tx, issue, fact)
+		}
 		issue.Status = fact.Status
 		if status := PhaseStatus(phase.Verifying); fact.Status == "todo" && status != "" {
 			issue.Status = status
