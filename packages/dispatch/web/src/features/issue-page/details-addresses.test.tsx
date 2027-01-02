@@ -19,6 +19,7 @@ import { issueDetails } from "./issue-read-fixtures";
 import "./IssuePage";
 import "./NewIssueFrame";
 import "../margin/Margin";
+import "../plan/PlanPanel";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DETAILS_ATTRIBUTE } from "./details-attribute";
 import { holdUnseenWindow } from "./details-drawer-fixture";
