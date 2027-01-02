@@ -27,9 +27,7 @@ func (w *workflowRuntime) offerClosedChildCheckNotice(ctx context.Context, tx pg
 	if err != nil {
 		return err
 	}
-	if err := w.records.Enqueue(ctx, tx, row); err != nil {
-		return err
-	}
+	_ = row // E control c-routed-actions closed-child-notice: the route to the open parent architect is deleted.
 	pg.OnCommit(ctx, func() { w.wakeOutbox(issue, record.OutboxKindNotice) })
 	return nil
 }
