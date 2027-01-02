@@ -60,6 +60,9 @@ func ErrorOf(ctx huma.Context, status int, message string, errs ...error) huma.S
 	if ctx == nil {
 		return NewProblem(status, "", message, nil, nil)
 	}
+	if request, ok := RequestOf(ctx.Context()); ok {
+		request.MarkRefused()
+	}
 	err := errors.Join(errs...)
 	if err == nil {
 		err = errors.New(message)
