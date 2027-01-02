@@ -368,6 +368,28 @@ func TestTheResultsListGivesTheStandingThatTheIssuesAddressGives(t *testing.T) {
 
 // A result of a check of the branch takes its verdict from the results of other checks too: they name
 // the commits whose pull requests Dispatch asks for.
+func TestTheResultsListLeavesTheCurrencyToTheFirstVersion(t *testing.T) {
+	t.Parallel()
+	rig := newResultsListRig(t)
+	holds := func(path string) bool {
+		t.Helper()
+		answer := apitest.DispatchRequest(t, rig.rig.Handler, http.MethodGet, path, nil, "alice")
+		return strings.Contains(apitest.WantStatus(t, path, answer, http.StatusOK).Body.String(), `"currency"`)
+	}
+	if first := "/api/v1/issues/" + rig.issue + "/results"; !holds(first) {
+		t.Errorf("%s answers no currency, want it for the clients that still read it", first)
+	}
+	one := "/api/v2/results/" + rig.every()[0]
+	for _, path := range []string{
+		resultsListPath(rig.issue), resultsListPath(rig.issue, "include", "standing"), resultsListPath(rig.issue, "include", "standing", "at", branchNewestC),
+		one, one + "?include=standing", one + "?include=standing&at=" + branchNewestC,
+	} {
+		if holds(path) {
+			t.Errorf("%s answers a currency, want commit_stands and check_words_moved alone", path)
+		}
+	}
+}
+
 func TestTheStandingOfOneCheckCountsAReadThatFailedForAnother(t *testing.T) {
 	t.Parallel()
 	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {

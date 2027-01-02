@@ -31,8 +31,7 @@ type resultHandlers struct{ server func() *core.Server }
 
 func (h resultHandlers) list(ctx context.Context, in *resultops.ListInput) (*resultops.ListOutput, error) {
 	s := &Server{Server: h.server()}
-	boundResultsRead(ctx)
-	if err := refuseForm(ctx, in.Form); err != nil {
+	if err := beginResultsRead(ctx, in.Form); err != nil {
 		return nil, err
 	}
 	if in.Commit != "" && !commitid.Valid(in.Commit) {
@@ -54,11 +53,10 @@ func (h resultHandlers) list(ctx context.Context, in *resultops.ListInput) (*res
 
 func (h resultHandlers) read(ctx context.Context, in *resultops.ReadInput) (*resultops.ReadOutput, error) {
 	s := &Server{Server: h.server()}
-	boundResultsRead(ctx)
-	row, err := s.readResult(ctx, in.ID)
-	if err == nil {
-		err = refuseForm(ctx, in.Form)
+	if err := beginResultsRead(ctx, in.Form); err != nil {
+		return nil, err
 	}
+	row, err := s.readResult(ctx, in.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -69,12 +67,9 @@ func (h resultHandlers) read(ctx context.Context, in *resultops.ReadInput) (*res
 	return &resultops.ReadOutput{Body: rows[0]}, nil
 }
 
-func boundResultsRead(ctx context.Context) {
+func beginResultsRead(ctx context.Context, form resultops.Form) error {
 	request, _ := routing.RequestOf(ctx)
 	httpanswer.DeclareReadBound(request.Writer(), issuekit.CheckResultsReadBound)
-}
-
-func refuseForm(ctx context.Context, form resultops.Form) error {
 	if err := apiform.RefuseFormAtCut(ctx, form.Standing(), "include=standing", "where a result stands is a read of the present"); err != nil {
 		return err
 	}
