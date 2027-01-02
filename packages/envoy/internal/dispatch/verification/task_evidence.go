@@ -54,7 +54,7 @@ func (d *decider) taskEvidence() error {
 		case elsewhere != nil && !(attester(*task) && d.attestsInputsOn(*task, elsewhere, decided.Producer)):
 			refused = fmt.Sprintf("task %s (%s): report %s names %s#%d, not #%d", task.ID, role, deciding.Receipt,
 				elsewhere.Repository, elsewhere.Number, d.pr.Number)
-		case acceptance && (named != nil || record.Carried == nil && d.took(a, decided.Producer)):
+		case acceptance && (named != nil || d.took(a, decided.Producer)):
 			record.Kind, record.Detail = KindAcceptance, "task "+task.ID+" (acceptance): pass"
 			acceptances = append(acceptances, record)
 		case acceptance && d.took(a, decided.Producer):
