@@ -24,10 +24,10 @@ func judgedSummary(t *testing.T, dir string, sum summary) (report, string) {
 	return rep, renderReportMarkdown(rep)
 }
 
-func judgeStep(t *testing.T, dir string) (report, string, int) {
+func judgeStep(t *testing.T, dir string, flags ...string) (report, string, int) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	code, _ := runLoadgen([]string{"judge", "-step", dir}, &stdout, &stderr)
+	code, _ := runLoadgen(append([]string{"judge", "-step", dir}, flags...), &stdout, &stderr)
 	b, err := os.ReadFile(filepath.Join(dir, reportFile))
 	if err != nil {
 		t.Fatalf("loadgen judge exits %d, having judged nothing: %s", code, &stderr)

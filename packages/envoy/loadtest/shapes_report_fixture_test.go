@@ -434,6 +434,10 @@ func testSchedule(busiest int) mixScheduleDocument {
 	return d
 }
 
+func testSessionSpread(hour time.Time) sessionSpread {
+	return sessionSpread{Hour: hour, SessionsThatSent: 4, Requests: 50, ByCallerKind: map[string]int64{"session": 40, "user": 10}, RequestsBySession: []int64{20, 10, 5, 5}}
+}
+
 func testCampaignSchedule(t *testing.T) (in *mixScheduleInput, file []byte) {
 	t.Helper()
 	d := testSchedule(46)

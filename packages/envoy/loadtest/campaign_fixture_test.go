@@ -1302,6 +1302,9 @@ func (f *fakeCampaignTools) Loadgen(ctx context.Context, args []string) (int, er
 		if got := argAfter(args, "-view"); got != testLogView {
 			f.cluster.t.Errorf("judge of %s's %s run took -view %q, want %q", job.Shape, job.Kind, got, testLogView)
 		}
+		if spread, err := readSessionSpread(argAfter(args, "-session-spread"), testSchedule(46).Hour); err != nil || spread == nil || argAfter(args, "-sessions-floor") != "12000" || argAfter(args, "-busiest-session-limit") != "0.022" {
+			f.cluster.t.Errorf("judge of %s's %s run took %q, want the start's file of production's sessions (%v), -sessions-floor 12000 and -busiest-session-limit 0.022", job.Shape, job.Kind, args, err)
+		}
 		lines := passingLines()
 		switch f.cluster.jobs[argAfter(args, "-job")].outcome {
 		case "fail":
@@ -2004,7 +2007,7 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 		"-copy-time", "2h", "-clone", "10m", "-warmup", "30m", "-window", "1h", "-scope-bytes", "3.6e12", "-cold-read-rate", "2e9",
 		"-prewarm-duration", "20m", "-prewarm-at", "35m", "-harness-loadgen", filepath.Join(root, "loadgen"),
 		"-degraded-mark-evidence", file("request-lines.log", []byte(evidence)), "-rules-seed-dsn-file", file("seed.dsn", []byte("postgres://example.invalid/seed\n")),
-		"-named-changes", file("named-changes.json", []any{}), "-version-pass", "off", "-server-commit", testFullServerCommit, "-repo", filepath.Join(root, "repository"),
+		"-named-changes", file("named-changes.json", []any{}), "-session-spread", file("session-spread.json", testSessionSpread(testSchedule(46).Hour)), "-sessions-floor", "12000", "-busiest-session-limit", "0.022", "-version-pass", "off", "-server-commit", testFullServerCommit, "-repo", filepath.Join(root, "repository"),
 		"-neighbour-schema-args", file("neighbour-schema-args.json", []string{"-schema-at", testFullServerCommit}),
 		"-recall-launcher", "-recall-goarch", "amd64", "-recall-build-lock", filepath.Join(root, "build.lock"),
 		"-recall-root-issue", "EXAMPLE-1", "-issue", "EXAMPLE-2", "-log-view", testLogView,

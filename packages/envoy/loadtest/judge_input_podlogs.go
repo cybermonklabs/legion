@@ -143,6 +143,7 @@ type stepPodLogs struct {
 	requests *requestLines
 	sweep    *compactionSweepReading
 	recounts *upkeepRecountReading
+	sessions *sendingSessionsReading
 	batches  []outboxSentBatch
 }
 
@@ -154,7 +155,7 @@ func readStepPodLogs(step string, window reportWindow, driverAgent string) (step
 	rl := &requestLines{byFamily: map[routeFamily][]int64{}, calls: callTallies{}, window: window, agent: driverAgent}
 	if len(logs) == 0 {
 		rl.unread = "the step holds no " + finalLogPrefix + "<pod>" + finalLogSuffix + ", the Dispatch pods' logs the run followed"
-		return stepPodLogs{requests: rl, sweep: &compactionSweepReading{Unmeasured: rl.unread}, recounts: &upkeepRecountReading{Unmeasured: rl.unread}}, nil
+		return stepPodLogs{requests: rl, sweep: &compactionSweepReading{Unmeasured: rl.unread}, recounts: &upkeepRecountReading{Unmeasured: rl.unread}, sessions: &sendingSessionsReading{Unmeasured: rl.unread}}, nil
 	}
 	var sweepUnread, recountUnread string
 	for _, path := range logs {
@@ -178,7 +179,8 @@ func readStepPodLogs(step string, window reportWindow, driverAgent string) (step
 	if !rl.held {
 		rl.unread = noRequestLine(logs, window)
 	}
-	read := stepPodLogs{requests: rl, sweep: &compactionSweepReading{Unmeasured: sweepUnread}, recounts: &upkeepRecountReading{Unmeasured: recountUnread}, batches: rl.sentBatches}
+	read := stepPodLogs{requests: rl, sweep: &compactionSweepReading{Unmeasured: sweepUnread}, recounts: &upkeepRecountReading{Unmeasured: recountUnread}, sessions: rl.sessions.reading(window), batches: rl.sentBatches}
+	read.sessions.Unmeasured = rl.unread
 	if recountUnread == "" {
 		read.recounts = rl.upkeepRecountsIn(window)
 	}

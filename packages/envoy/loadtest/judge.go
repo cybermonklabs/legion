@@ -67,6 +67,8 @@ type judgeInput struct {
 	EntryCodes              map[string]codeTally
 	RouteCalls              []runRouteCalls
 	Explained               explainedRoutes
+	SendingSessions         *sendingSessionsReading
+	SessionLimits           sessionLimits
 	AcceptCopyAge           *acceptedCopyAge
 	RequestLineP95          map[routeFamily]float64
 	SearchCosts             *searchCostsReading
@@ -1793,6 +1795,7 @@ type requestLines struct {
 	sentBatches      []outboxSentBatch
 	searchMs         map[string][]int64
 	calls            callTallies
+	sessions         sessionTally
 	keywordIndex     keywordIndexLog
 	githubAttempts   map[string]time.Time
 	githubCalls      []resultsGitHubCall
@@ -1864,11 +1867,13 @@ func (rl *requestLines) read(r io.Reader) error {
 		if class.Family == familySearch && (in || driver) {
 			rl.addSearch(line, in)
 		}
+		rl.sessions.addStart(line)
 		if !in {
 			continue
 		}
 		rl.held = true
 		rl.calls.addReplayed(line)
+		rl.sessions.add(line)
 		if class.Family != familyNone {
 			rl.byFamily[class.Family] = append(rl.byFamily[class.Family], line.ElapsedMS)
 			if class.Family == familySearch {
@@ -2357,6 +2362,7 @@ type judgeInputJSON struct {
 	Entries                 []replayEntryCounts      `json:"entries"`
 	EntryCodes              map[string]codeTally     `json:"entry_codes,omitempty"`
 	RouteCalls              []runRouteCalls          `json:"route_calls,omitempty"`
+	SendingSessions         *sendingSessionsReading  `json:"sending_sessions,omitempty"`
 	IO                      *pgIOWindow              `json:"io,omitempty"`
 	HotSet                  *pgHotSet                `json:"hot_set,omitempty"`
 	MeaningGraphs           *judgeMeaningGraphs      `json:"meaning_graphs,omitempty"`
@@ -2445,6 +2451,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		Entries:                 j.Entries,
 		EntryCodes:              j.EntryCodes,
 		RouteCalls:              j.RouteCalls,
+		SendingSessions:         j.SendingSessions,
 		IO:                      j.IO,
 		HotSet:                  j.HotSet,
 		MeaningGraphs:           j.MeaningGraphs,
