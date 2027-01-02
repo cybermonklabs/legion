@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -356,6 +357,43 @@ func TestTheListenerKnowsTheHolderOfARoleWhoseProjectIsPrivate(t *testing.T) {
 			t.Errorf("%s: the listener says %t for %s (%v), want %t", row.name, holds, row.role, err, row.holds)
 		}
 	}
+}
+
+func TestTheLookupOfARoleWhoseHolderIsOnTheNewPathJudgesItByItsSessionList(t *testing.T) {
+	t.Parallel()
+	rig := onlyService(t)
+	addStreamSubject(t, rig.harness.client.JS(), native.SessionListPrefix+">")
+	rig.deps.delivery.recipients = &nativeRecipients{client: rig.harness.client, clock: rig.deps.clk(), delivery: rig.deps.consumers, logger: rig.harness.config.logger}
+	lists := &sessionConsumerRig{harness: rig.harness, deps: rig.deps}
+	const shown, hidden = "ses_new_path_shown", "ses_new_path_hidden"
+	for _, holder := range []struct{ session, project, role string }{{shown, "INFRA", sidesRole}, {hidden, "PRIV", sidesFree}} {
+		lists.putListEntry(t, holder.session, holder.project, nil)
+		rig.deps.presence.registered(testwait.Context(t), session.SessionEntry{SessionID: holder.session, MachineID: "test-machine", ClientInstanceID: "epoch-1"}, time.Now())
+		if answer := rig.claimsItself(t, holder.session, holder.role, namedScope(sidesPerson, "INFRA"), native.RoleClaimModeHard, ""); answer.Result != native.RoleClaimResultHeld {
+			t.Fatalf("the claim of %s by %s itself is answered %+v", holder.role, holder.session, answer)
+		}
+	}
+	itself := signSidesSession(t, rig.broker, rig.caller.JKT(), shown, sidesPerson, native.TokenMemberFull, "INFRA")
+	another := rig.registerAs(t, sidesOther, sidesAnother, native.TokenMemberFull, "INFRA")
+	requireHolders := func(when string, want map[string]string) {
+		t.Helper()
+		for role, holder := range want {
+			for who, token := range map[string]string{"the session of the first role": itself, "another session": another} {
+				answer := rig.call(t, http.MethodGet, token, "/v1/roles/"+role, "")
+				var held listenerwire.RoleHolder
+				if holder == "" {
+					if refused := roleRefusalOf(t, when+", the lookup of "+role+" by "+who, answer); refused.Reason != roles.Unclaimed || refused.Holder != "" {
+						t.Errorf("%s, %s hears %+v of %s, want a role that nobody holds", when, who, refused, role)
+					}
+				} else if err := json.Unmarshal(answer.Body.Bytes(), &held); err != nil || answer.Code != http.StatusOK || held.Holder != holder || held.ClientInstanceID != "epoch-1" || held.ClaimRevision != 0 {
+					t.Errorf("%s, %s hears %d %s of %s (%v), want its holder %s", when, who, answer.Code, answer.Body, role, err, holder)
+				}
+			}
+		}
+	}
+	requireHolders("with no private project", map[string]string{sidesRole: shown, sidesFree: hidden})
+	rig.makePrivate(t, "PRIV")
+	requireHolders("with a private project that neither token names", map[string]string{sidesRole: shown, sidesFree: ""})
 }
 
 func TestACallForASessionThatIsHiddenFromTheCallerAnswersAsTodayAndReachesNobody(t *testing.T) {
