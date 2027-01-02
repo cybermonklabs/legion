@@ -84,6 +84,8 @@ and it runs there as an interactive Oh My Pi session; closing that terminal leav
 without a controller until someone runs the command again.
 Under `controller: daemon` the daemon launches it and relaunches it when it dies, as a pod in the
 cluster or a pane under tmux.
+Each time a controller that the daemon launched is ready, the daemon gives it one start task as its
+first prompt: read its open records and the live state. The start task is not a notice.
 A person reaches it through Dispatch.
 The daemon starts no controller turn for the project's work: no timer, free admission slot, `legion` label, escalation or failed architect wakes it.
 A person's `legion` label on a `triage` issue with no parent or a parent of another project is queued by the daemon, and the issue moves to `todo` without the controller.

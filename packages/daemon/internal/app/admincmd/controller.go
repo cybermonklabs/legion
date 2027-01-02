@@ -44,7 +44,6 @@ import (
 )
 
 const controllerSecretVariable = "LEGION_CONTROLLER_SECRET"
-const controllerStartMessage = "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."
 
 var controllerLegionExecutable = func() (string, error) { return clikit.Sibling("legion") }
 
@@ -314,7 +313,7 @@ func controllerEnvironment(cfg config.ControllerConfig, stateDir, secretFile, gh
 		{"LEGION_GH_PATH", gh},
 		// The released pi-legion versions v8.3.0 through v50.0.0 refuse to claim an operator-launched controller
 		// when this variable is unset; the plugin at this head does not read it.
-		{"LEGION_CONTROLLER_START_MESSAGE", controllerStartMessage},
+		{"LEGION_CONTROLLER_START_MESSAGE", daemon.ControllerStartMessage},
 		{runtime.PersonTradeVariable, runtime.PersonTradeOff},
 	}
 	if len(cfg.NativeNatsURLs) > 0 {
