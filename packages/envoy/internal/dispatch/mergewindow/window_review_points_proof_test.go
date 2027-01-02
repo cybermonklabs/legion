@@ -15,6 +15,7 @@ import (
 )
 
 func TestWindowReviewPointsPostedProof(t *testing.T) {
+	runWindowReviewProofReReviewCases(t)
 	const (
 		results      = "the Dispatch results of the issue of #2"
 		mergeability = "GitHub's conflict result for #2"
@@ -369,6 +370,8 @@ type windowReviewProofQueueCase struct {
 	upper, bottom, middle windowReviewProofPlace
 	declined, failedRead  int
 	refusedUpper          bool
+	draft, unreadDraft    bool
+	backlog               bool
 	heldBy                int
 	possible              string
 	places                []int
@@ -397,6 +400,26 @@ func runWindowReviewProofQueueCases(t *testing.T) {
 	}
 }
 
+func runWindowReviewProofReReviewCases(t *testing.T) {
+	t.Helper()
+	t.Run("re-review", func(t *testing.T) {
+		for _, row := range []windowReviewProofQueueCase{
+			{scenario: "H", mode: "middle_outside", bottom: proofOlder, declined: 3},
+			{scenario: "H", mode: "middle_at_head", bottom: proofOlder, middle: proofCurrent, declined: 3, heldBy: 3},
+			{scenario: "H", mode: "scenario", bottom: proofOlder, middle: proofUnread, declined: 3, possible: "#3", places: []int{3}},
+			{scenario: "I", mode: "upper_ready", bottom: proofOlder, middle: proofOlder, possible: "#2 or #5", places: []int{3, 4, 5}},
+			{scenario: "I", mode: "upper_draft", bottom: proofOlder, middle: proofOlder, draft: true, possible: "#5", places: []int{5}},
+			{scenario: "I", mode: "scenario", bottom: proofOlder, middle: proofOlder, draft: true, unreadDraft: true, possible: "#2 or #5", places: []int{3, 4, 5}},
+			{scenario: "J", mode: "scenario", upper: proofOlder, bottom: proofUnread, middle: proofOlder, declined: 3, failedRead: 4, backlog: true, possible: "#2", places: []int{2}},
+		} {
+			t.Run(row.scenario+"/"+row.mode, func(t *testing.T) {
+				t.Parallel()
+				runWindowReviewProofQueueCase(t, row)
+			})
+		}
+	})
+}
+
 func runWindowReviewProofQueueCase(t *testing.T, row windowReviewProofQueueCase) {
 	t.Helper()
 	r := factWaitRig(t)
@@ -405,7 +428,8 @@ func runWindowReviewProofQueueCase(t *testing.T, row windowReviewProofQueueCase)
 	issue := func(n int) string { return fmt.Sprintf("ACME-%d", n) }
 	branch := func(n int) string { return fmt.Sprintf("b%d", n) }
 	bottom, middle := 3, 4
-	if row.scenario == "D" {
+	middleConflicts := row.scenario == "D" || row.scenario == "H"
+	if middleConflicts {
 		bottom, middle = 4, 3
 	}
 	r.issue(issue(1), "ACME", 1, "M")
@@ -414,7 +438,7 @@ func runWindowReviewProofQueueCase(t *testing.T, row windowReviewProofQueueCase)
 	middleRank := "Z"
 	subjectFiles := []string{"s.txt"}
 	middleFiles := map[string]string{"middle.txt": "middle\n"}
-	if row.scenario == "D" {
+	if middleConflicts {
 		middleRank = "F"
 		subjectFiles = append(subjectFiles, "t.txt")
 		middleFiles["t.txt"] = "middle conflicts\n"
@@ -443,9 +467,9 @@ func runWindowReviewProofQueueCase(t *testing.T, row windowReviewProofQueueCase)
 	numbers := []int{2, 3, 4}
 	var excluded []int
 	switch row.scenario {
-	case "D":
+	case "D", "H":
 		excluded = []int{bottom}
-	case "E":
+	case "E", "I":
 		r.issue(issue(5), "ACME", 1, "H")
 		old[5] = h.Commit(r.base, "old peer", map[string]string{"s.txt": "old peer conflicts\n"})
 		heads[5] = h.Commit(old[5], "peer", map[string]string{"s.txt": "peer conflicts\n"})
@@ -455,13 +479,31 @@ func runWindowReviewProofQueueCase(t *testing.T, row windowReviewProofQueueCase)
 		places[5] = proofOlder
 		numbers = append(numbers, 5)
 		excluded = []int{middle, 5}
-	case "F":
+		if row.scenario == "I" {
+			excluded = append(excluded, bottom)
+		}
+	case "F", "J":
 		excluded = []int{middle}
 	}
 	if row.refusedUpper {
 		h.RequestChanges(2, "alice", heads[2])
 	}
+	if row.scenario == "H" {
+		h.RequestChanges(1, "alice", subject)
+	}
+	if row.draft {
+		h.Draft(2, true)
+	}
+	if row.backlog {
+		tag := h.Exec(`update issues set status='backlog' where key=$1 and status='todo'`, issue(2))
+		if tag.RowsAffected() != 1 {
+			t.Fatalf("mark #2's issue as backlog: changed %d rows", tag.RowsAffected())
+		}
+	}
 	h.Reconcile()
+	if row.unreadDraft {
+		windowReviewProofReadBotAsReady(h, r.base, heads[middle])
+	}
 	if row.declined != 0 {
 		r.results.reject(issue(row.declined))
 		if places[row.declined] == proofUnread {
@@ -505,7 +547,7 @@ func runWindowReviewProofQueueCase(t *testing.T, row windowReviewProofQueueCase)
 			seedQueue(n, head)
 		}
 	}
-	assertWindowReviewProofConflicts(t, r, subject, heads[2], heads[middle], heads[bottom], row.scenario == "D")
+	assertWindowReviewProofConflicts(t, r, subject, heads[2], heads[middle], heads[bottom], middleConflicts)
 	if peer := heads[5]; peer != "" {
 		ans, err := h.Evaluator.Worker.Conflicts(t.Context(), conflicts.Request{Repo: mergewindowtest.Repo, Base: r.base,
 			Questions: []conflicts.Question{{Head: subject, Protected: peer}}})
@@ -527,6 +569,13 @@ func runWindowReviewProofQueueCase(t *testing.T, row windowReviewProofQueueCase)
 		h.Exec(`insert into merge_bot_queue_reads (repo,read_at,groups,entries) values ($1,$2,'[]',$3) on conflict (repo,read_at) do update set entries=excluded.entries`,
 			mergewindowtest.Repo, now, entries)
 		h.ReadGitHubSweep()
+		if row.unreadDraft {
+			tag := h.Exec(`update pull_request_window_facts set unread=array_append(array_remove(unread,$3),$3)
+				where repo=$1 and number=2 and draft`, mergewindowtest.Repo, mergewindow.UnreadState)
+			if tag.RowsAffected() != 1 {
+				t.Fatalf("mark the last known draft's state unread: changed %d rows", tag.RowsAffected())
+			}
+		}
 		h.Pass()
 	}
 	pass()
@@ -556,6 +605,22 @@ func runWindowReviewProofQueueCase(t *testing.T, row windowReviewProofQueueCase)
 	}
 	queueFact := func(n int) string { return fmt.Sprintf("the queue of #%d", n) }
 	var cause string
+	if row.scenario == "H" {
+		p := pulls[1]
+		_, asked := snapshot.Bot.Takes[1]
+		if p.GitHubReadiness == nil || p.GitHubReadiness.Review != "CHANGES_REQUESTED" || asked {
+			t.Fatalf("#1 must have changes requested and no bot answer: readiness=%+v asked=%t", p.GitHubReadiness, asked)
+		}
+		t.Logf("INPUTS scenario=%s mode=%s subject_review=%q asked_subject=%t", row.scenario, row.mode, p.GitHubReadiness.Review, asked)
+	}
+	if row.scenario == "I" || row.scenario == "J" {
+		p := pulls[2]
+		marked := slices.Contains(p.Unread, mergewindow.UnreadState)
+		if p.Draft != row.draft || marked != row.unreadDraft || p.IssueBacklog != row.backlog {
+			t.Fatalf("#2 has wrong draft, unread state or issue backlog: draft=%t unread=%t backlog=%t", p.Draft, marked, p.IssueBacklog)
+		}
+		t.Logf("INPUTS scenario=%s mode=%s draft=%t unread_state=%t backlog=%t", row.scenario, row.mode, p.Draft, marked, p.IssueBacklog)
+	}
 	for _, n := range numbers {
 		p := pulls[n]
 		place := places[n]
@@ -576,7 +641,7 @@ func runWindowReviewProofQueueCase(t *testing.T, row windowReviewProofQueueCase)
 		above := mergewindow.CompareRank(p.Rank, pulls[1].Rank) == mergewindow.Above
 		if p.Head != heads[n] || p.Queued != (at != "") || p.QueueHead != at || recorded != (at != "") ||
 			unread != (place == proofUnread || place == proofOlder) || isExcluded != slices.Contains(excluded, n) ||
-			!p.Rank.Known || above != (n == 2 || n == 5 || n == middle && row.scenario == "D") {
+			!p.Rank.Known || above != (n == 2 || n == 5 || n == middle && middleConflicts) {
 			t.Fatalf("#%d: wrong head, queue place, exclusion or rank: pull=%+v queue=%+v bot=%+v", n, p, snapshot.Queue, snapshot.Bot)
 		}
 		if n == row.failedRead {
@@ -599,6 +664,10 @@ func runWindowReviewProofQueueCase(t *testing.T, row windowReviewProofQueueCase)
 		case n == 2 && place == proofOlder, row.scenario == "G" && n == middle:
 			if !asked || take.Take || take.Running || take.Unread != queueFact(n) {
 				t.Fatalf("#%d: expected the real bot to wait on its own queue place, got %+v (asked %t)", n, take, asked)
+			}
+		case n == 2 && row.draft && !row.unreadDraft:
+			if asked {
+				t.Fatalf("#2: must not ask the bot about a known draft, got %+v", take)
 			}
 		case n == 2 && place == proofOutside:
 			if !asked || !take.Take || take.Running || take.Unread != "" {
@@ -624,9 +693,31 @@ func runWindowReviewProofQueueCase(t *testing.T, row windowReviewProofQueueCase)
 		}
 		_, missing, found := strings.Cut(line, ". Not read: ")
 		missing, _, _ = strings.Cut(missing, " As information only: ")
+		if row.unreadDraft {
+			facts = append(facts, "the GitHub facts of #2 at its current head and base")
+		}
+		factList := missing == strings.Join(facts, "; ")+"."
+		if row.unreadDraft && strings.HasSuffix(missing, ".") {
+			got := strings.Split(strings.TrimSuffix(missing, "."), "; ")
+			slices.Sort(got)
+			slices.Sort(facts)
+			factList = slices.Equal(got, facts)
+		}
 		matches = run.Conclusion == "action_required" && strings.HasPrefix(run.Title, "Not judged:") &&
 			strings.Contains(line, "the window cannot tell whether "+row.possible+" holds it.") &&
-			found && missing == strings.Join(facts, "; ")+"."
+			found && factList
+		if row.scenario == "H" || row.scenario == "I" || row.scenario == "J" {
+			verdict, judged := r.verdict(t, 1)
+			t.Logf("ASKED scenario=%s mode=%s facts=%v", row.scenario, row.mode, verdict.Asked)
+			matches = matches && judged && len(verdict.Unread) == len(facts)
+			for _, n := range row.places {
+				holder := 2
+				if row.scenario == "H" || n == 5 {
+					holder = n
+				}
+				matches = matches && verdict.Asked[queueFact(n)] == holder
+			}
+		}
 	case row.heldBy != 0:
 		title := fmt.Sprintf("Held by #%d", row.heldBy)
 		matches = run.Conclusion == "failure" && run.Title == title &&
@@ -642,6 +733,33 @@ func runWindowReviewProofQueueCase(t *testing.T, row windowReviewProofQueueCase)
 	}
 	if !matches {
 		t.Error("posted check did not show the expected outcome for the verified inputs")
+	}
+}
+
+func windowReviewProofReadBotAsReady(h *mergewindowtest.Harness, trunk, upperBase string) {
+	load, bot := h.Evaluator.Load, h.Evaluator.Bot
+	h.Evaluator.Bot = nil
+	h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+		s, err := load(ctx, repo, now)
+		if err != nil {
+			return s, err
+		}
+		s.Bot, err = bot.Facts(ctx, s)
+		if err != nil {
+			return s, err
+		}
+		s.Bot.Takes = make(map[int]mergewindow.BotTake)
+		for _, p := range s.PullRequests {
+			switch p.Number {
+			case 1:
+				s.Bot.Takes[1] = bot.WouldTake(ctx, s, p, trunk)
+			case 2:
+				p.Draft = false
+				p.Unread = slices.DeleteFunc(slices.Clone(p.Unread), func(fact string) bool { return fact == mergewindow.UnreadState })
+				s.Bot.Takes[2] = bot.WouldTake(ctx, s, p, upperBase)
+			}
+		}
+		return s, nil
 	}
 }
 
