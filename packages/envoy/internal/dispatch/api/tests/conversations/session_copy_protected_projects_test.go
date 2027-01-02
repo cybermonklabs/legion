@@ -140,8 +140,8 @@ func TestAReplysEventNamesAHiddenProjectWhereItRepeatsTheAnswer(t *testing.T) {
 // TestACopyForASessionNamesTheHiddenProjectsOfItsItem: each copy of a post that the relay sends to a session, or queues for one that
 // no store holds, names in protected_projects the hidden projects that protect the post, and no other project. A direct post has
 // the project of its writer, or, where the writer gives none, of the agent that it goes to, and the projects of the posts that it
-// quotes. Production change that fails it: a relay that leaves the list out of one of its sends, that adds the project of the
-// agent to the writer's, or that reads a direct post's projects from its event, which names every project.
+// quotes. Production change that fails it: a relay that leaves the list out of one of its sends, or that adds the project of the
+// agent to the writer's.
 func TestACopyForASessionNamesTheHiddenProjectsOfItsItem(t *testing.T) {
 	t.Parallel()
 	const (
