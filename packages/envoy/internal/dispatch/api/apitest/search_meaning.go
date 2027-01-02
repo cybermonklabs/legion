@@ -24,6 +24,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// EmbedWait is how long a query's vector takes, and EmbedDone when the last one came.
+var EmbedWait time.Duration
+
+// EmbedDone is in microseconds.
+var EmbedDone atomic.Int64
+
 type FakeEmbedder struct {
 	Vectors          map[string][]float32
 	Err              error
@@ -41,6 +47,10 @@ func (f *FakeEmbedder) Embed(ctx context.Context, texts []string, inputType embe
 	f.CallsMu.Lock()
 	f.Calls++
 	f.CallsMu.Unlock()
+	if inputType == embed.InputQuery {
+		time.Sleep(EmbedWait)
+		EmbedDone.Store(time.Now().UnixMicro())
+	}
 	if inputType == embed.InputDocument && f.HoldDocuments.Load() {
 		f.Holding.Add(1)
 		select {
