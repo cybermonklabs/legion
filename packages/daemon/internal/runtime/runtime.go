@@ -35,11 +35,6 @@ type Runtime interface {
 	CleanupTree(ctx context.Context, tree string) error
 }
 
-type Freezer interface {
-	Freeze(ctx context.Context, loc Locator) error
-	Thaw(ctx context.Context, loc Locator) error
-}
-
 type TaskProcessFinder interface {
 	FindTaskProcess(context.Context, claim.Token, uint64) (Locator, bool, error)
 }

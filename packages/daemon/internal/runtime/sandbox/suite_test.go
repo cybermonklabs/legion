@@ -50,6 +50,9 @@ func suiteFixture(t *testing.T, _ runtime.Backend) runtimetest.Fixture {
 	return runtimetest.Fixture{
 		Runtime:   g.r,
 		StopGrace: g.r.terminationGrace,
+		// Each role launcher runs one generation at a time, and the runtime stops the running
+		// generation on the role's pod before it starts the next (relaunch).
+		ReplacesLive: true,
 		Spec: func(role claim.Role, generation uint64) runtime.SpawnSpec {
 			token, err := claim.NewToken(testProject, testTree, role)
 			if err != nil {

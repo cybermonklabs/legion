@@ -25,13 +25,17 @@ const (
 	StaleStop    Fault = "stale-stop"
 	StaleReport  Fault = "stale-report"
 	WrongHarness Fault = "wrong-harness"
+	// NoSuspend makes the fixture's Suspend return with no suspend: the lifecycle must see that
+	// the place did not suspend.
+	NoSuspend Fault = "no-suspend"
 )
 
 type control struct {
 	fault   Fault
 	backend runtime.Backend
 	want    string
-	plant   func(trackedRuntime) runtime.Runtime
+	// plant plants the fault in the runtime; a control with no plant plants it in the fixture.
+	plant func(trackedRuntime) runtime.Runtime
 }
 
 var controls = []control{
@@ -39,6 +43,37 @@ var controls = []control{
 	{StaleStop, runtime.BackendOmp, "a stop of the replaced incarnation ended", func(r trackedRuntime) runtime.Runtime { return &staleStopRuntime{trackedRuntime: r} }},
 	{StaleReport, runtime.BackendOmp, "observe reported the wrong live incarnation", func(r trackedRuntime) runtime.Runtime { return &staleReportRuntime{r} }},
 	{WrongHarness, runtime.BackendClaude, "started harness omp, want claude", func(r trackedRuntime) runtime.Runtime { return &wrongHarnessRuntime{r} }},
+	{NoSuspend, runtime.BackendOmp, "did not suspend", nil},
+}
+
+// fixtureWantPrefix begins the line on which a control's child process names the failure that
+// its fixture's own plant (Fixture.Plant) must cause.
+const fixtureWantPrefix = "runtimetest: the fixture planted the fault, want: "
+
+// plantFault plants the control's fault: through the fixture's Plant where it plants the fault,
+// and otherwise through the control's own plant.
+func plantFault(t *testing.T, f *Fixture, c control) {
+	t.Helper()
+	if f.Plant != nil {
+		if want, planted := f.Plant(c.fault); planted {
+			if want == "" || strings.Contains(want, "\n") {
+				t.Fatalf("the fixture planted fault %s with want %q: want one nonempty line", c.fault, want)
+			}
+			fmt.Fprintf(os.Stdout, "%s%s\n", fixtureWantPrefix, want)
+			return
+		}
+	}
+	switch {
+	case c.fault == NoSuspend:
+		if f.Suspend == nil {
+			t.Fatal("the no-suspend control needs a fixture that suspends a place (Fixture.Suspend)")
+		}
+		f.Suspend = func(context.Context, runtime.Locator) error { return nil }
+	case c.plant == nil:
+		t.Fatalf("the fixture did not plant fault %s, and the suite has no plant of its own for it", c.fault)
+	default:
+		f.Runtime = c.plant(trackedRuntime{Runtime: f.Runtime})
+	}
 }
 
 const staleReportDelay = 20 * time.Millisecond
@@ -83,12 +118,30 @@ func runChild(t *testing.T, sub string, flags ...string) ([]byte, error) {
 func checkSuiteControl(t *testing.T, c control) {
 	t.Helper()
 	out, err := runChild(t, string(c.backend))
+	want, rest := fixtureWant(string(out))
+	if want == "" {
+		want = c.want
+	}
 	var exit *exec.ExitError
 	lifecycleFailed := "--- FAIL: " + t.Name() + "/" + string(c.backend) + " ("
-	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(out), lifecycleFailed) || !strings.Contains(string(out), c.want) {
-		t.Fatalf("runtime suite control %s: want the lifecycle in the child process to fail with %q, got %v\n%s", c.fault, c.want, err, out)
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(rest, lifecycleFailed) || !strings.Contains(rest, want) {
+		t.Fatalf("runtime suite control %s: want the lifecycle in the child process to fail with %q, got %v\n%s", c.fault, want, err, out)
 	}
 	t.Logf("runtime suite control %s failed at the intended assertion:\n%s", c.fault, out)
+}
+
+// fixtureWant returns the failure that the child's fixture named for the fault it planted, or ""
+// where the fixture planted none, and the child's output without the line that names it.
+func fixtureWant(out string) (want, rest string) {
+	var kept strings.Builder
+	for _, line := range strings.SplitAfter(out, "\n") {
+		if named, ok := strings.CutPrefix(line, fixtureWantPrefix); ok {
+			want = strings.TrimSuffix(named, "\n")
+			continue
+		}
+		kept.WriteString(line)
+	}
+	return want, kept.String()
 }
 
 type trackedRuntime struct {

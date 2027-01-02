@@ -112,7 +112,7 @@ go_tagged_test(
     check = ":actors_cases_check",
     deadline = 60,
     services = [],
-    shards = 6,
+    shards = 7,
     tag = "actors_runtime_suite",
     tags = ["x86_64"],
 )

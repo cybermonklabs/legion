@@ -3,12 +3,16 @@
 package actors
 
 import (
+	"context"
+	"fmt"
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/actorrequests"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
 	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/runtimetest"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -25,6 +29,9 @@ func TestRuntimeSuiteClaude(t *testing.T) {
 	runtimetest.Run(t, suiteFixture, runtime.BackendClaude)
 }
 
+// The runtime stops generation 1 of the tester before it starts generation 2 (relaunch). Control:
+// a role launcher whose stop leaves generation 1 running refuses the start of generation 2, and
+// the lifecycle fails at that spawn.
 func TestRuntimeSuiteControlUnfenced(t *testing.T) {
 	t.Parallel()
 	runtimetest.Control(t, suiteFixture, runtimetest.Unfenced)
@@ -45,11 +52,29 @@ func TestRuntimeSuiteControlWrongHarness(t *testing.T) {
 	runtimetest.Control(t, suiteFixture, runtimetest.WrongHarness)
 }
 
+// The lifecycle suspends and resumes the replacement's actor through the runtime's operator
+// route. Control: a suspend that does nothing leaves Agent Substrate's actor RUNNING, and the
+// lifecycle fails with "did not suspend".
+func TestRuntimeSuiteControlNoSuspend(t *testing.T) {
+	t.Parallel()
+	runtimetest.Control(t, suiteFixture, runtimetest.NoSuspend)
+}
+
 func suiteFixture(t *testing.T, _ runtime.Backend) runtimetest.Fixture {
 	g := newRig(t)
+	// A suspended actor keeps its processes: after the resume, each role launcher tells the
+	// generation it runs on its new link.
+	g.keepChildren.Store(true)
+	operate := func(ctx context.Context, op actorrequests.Op, loc runtime.Locator) error {
+		_, err := g.r.Serve(ctx, op, loc.Actor.Atespace, loc.Actor.UID, nil)
+		return err
+	}
 	return runtimetest.Fixture{
 		Runtime:   g.r,
 		StopGrace: testStopGrace,
+		// Each role launcher runs one generation at a time, as a real launcher does, and the
+		// runtime stops the running generation before it starts the next.
+		ReplacesLive: true,
 		Spec: func(role claim.Role, generation uint64) runtime.SpawnSpec {
 			return g.spec(testIssue, role, generation)
 		},
@@ -58,6 +83,33 @@ func suiteFixture(t *testing.T, _ runtime.Backend) runtimetest.Fixture {
 				return g.launcherStart(spec.Claim, spec.Generation)
 			})
 			return startedHarness(t, g, spec, start)
+		},
+		Suspend: func(ctx context.Context, loc runtime.Locator) error {
+			return operate(ctx, actorrequests.OpSuspend, loc)
+		},
+		Resume: func(ctx context.Context, loc runtime.Locator) error {
+			return operate(ctx, actorrequests.OpResume, loc)
+		},
+		CheckSuspended: func(ctx context.Context, loc runtime.Locator, suspended bool) error {
+			want := substrate.StateRunning
+			if suspended {
+				want = substrate.StateSuspended
+			}
+			actor, err := g.client.GetActor(ctx, substrate.Ref{Atespace: loc.Actor.Atespace, Name: loc.Actor.Name})
+			if err != nil {
+				return fmt.Errorf("read actor %s from Agent Substrate: %w", loc.Actor.Name, err)
+			}
+			if actor.UID != loc.Actor.UID || actor.State != want {
+				return fmt.Errorf("Agent Substrate holds actor %s (uid %s) %s, want uid %s %s", actor.Name, actor.UID, actor.State, loc.Actor.UID, want)
+			}
+			return nil
+		},
+		Plant: func(fault runtimetest.Fault) (string, bool) {
+			if fault != runtimetest.Unfenced {
+				return "", false
+			}
+			g.ignoreStops.Store(true)
+			return "generation 1 is still running", true
 		},
 	}
 }

@@ -440,8 +440,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   It holds its lock through each runtime call, so an event during a relaunch meets the claim the relaunch left.
   It reads no configuration and knows no runtime's implementation; a runtime reports process facts only.
 
-- The runtime suite (`internal/runtime/runtimetest`) checks the same process contract in tmux and Agent Sandbox for Oh My Pi and Claude Code.
-  A runtime that can freeze a place without replacing its processes also tests freeze and thaw through `runtime.Freezer`.
+- The runtime suite (`internal/runtime/runtimetest`) checks the same process contract in tmux, Agent Sandbox and Agent Substrate actors for Oh My Pi and Claude Code.
+  Where a runtime ends a role's running generation itself when it spawns the next one (Agent Sandbox and actors), the suite spawns the replacement while the first generation runs.
+  Where a fixture can suspend and resume a place with its processes (actors), the suite suspends and resumes the replacement's place, and a control fails when the fixture's suspend does nothing.
 
 - Tasks that reuse an agent wait for that agent to be free.
   An independent task with an available agent may start while another task is running.

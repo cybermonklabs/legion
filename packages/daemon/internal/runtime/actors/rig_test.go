@@ -199,6 +199,15 @@ type rig struct {
 	options      Options
 	tokens       *fakeTokens
 	leakCheckTag string
+
+	// keepChildren makes each role launcher keep the generation it runs across its actor's suspend
+	// and resume, as a suspended actor's processes are kept, and tell it in its first state on its
+	// new link; children holds that generation for each actor UID and role slot.
+	keepChildren atomic.Bool
+	children     map[string]uint64
+	// ignoreStops makes each role launcher answer a stop OK and keep its child running, as a stop
+	// that does not end the generation it names.
+	ignoreStops atomic.Bool
 }
 
 type fakeTokens struct {
@@ -345,7 +354,7 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 		launched: map[string]bool{}, adoptions: map[string][]shimwire.LauncherAdopt{}, commands: map[claim.Token][]shimwire.Frame{},
 		holds: map[string]shimwire.LauncherSavedListResult{}, workspace: map[string]shimwire.WorkspaceWorkResult{},
 		drains: map[string][]string{}, deleted: map[string]bool{}, rolesUp: map[string]chan struct{}{},
-		firstRoles: map[string][]claim.Token{},
+		firstRoles: map[string][]claim.Token{}, children: map[string]uint64{},
 	}
 	g.runtimeConn, err = grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithChainUnaryInterceptor(g.countReads))
@@ -544,8 +553,9 @@ func (g *rig) rolesConnected(uid string) {
 	}
 }
 
-// role plays one role launcher of the actor: it reports no child, then answers each start and
-// stop as a launcher does, and each workspace read with the rig's answer for the actor.
+// role plays one role launcher of the actor: it reports no child (or, with keepChildren, the
+// generation it kept across a suspend), then answers each start and stop as a launcher does, and
+// each workspace read with the rig's answer for the actor.
 func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent) {
 	claimToken := g.claimOf(issue, slot)
 	g.mu.Lock()
@@ -557,10 +567,20 @@ func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent)
 		g.t.Errorf("the role hello of %s in %s was refused: %s", slot, actor.Name, refusal)
 		return
 	}
+	child := actor.UID + "/" + string(slot)
 	go func() {
 		writer, reader := shimwire.NewWriter(conn), shimwire.NewReader(conn)
-		_ = writer.WriteFrame(shimwire.LauncherState{})
 		var running uint64
+		if g.keepChildren.Load() {
+			g.mu.Lock()
+			running = g.children[child]
+			g.mu.Unlock()
+		}
+		first := shimwire.LauncherState{}
+		if running != 0 {
+			first.Child = &shimwire.LauncherChild{Generation: running, PID: 42}
+		}
+		_ = writer.WriteFrame(first)
 		for {
 			line, err := reader.ReadLine()
 			if err != nil {
@@ -575,10 +595,20 @@ func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent)
 			workspace := g.workspace[actor.UID]
 			g.mu.Unlock()
 			switch frame := frame.(type) {
-			case shimwire.LauncherStart, shimwire.LauncherStop:
+			case shimwire.LauncherStop:
+				if g.ignoreStops.Load() {
+					_ = writer.WriteFrame(shimwire.LauncherStopResult{ID: frame.ID, OK: true, ScopeEnded: true})
+					continue
+				}
 				for _, answer := range answerGeneration(frame, &running) {
 					_ = writer.WriteFrame(answer)
 				}
+				g.keepChild(child, running)
+			case shimwire.LauncherStart:
+				for _, answer := range answerGeneration(frame, &running) {
+					_ = writer.WriteFrame(answer)
+				}
+				g.keepChild(child, running)
 			case shimwire.LauncherLeakCheck:
 				_ = writer.WriteFrame(shimwire.LauncherLeakCheckResult{ID: frame.ID, Index: frame.Index, OK: true, Installed: frame.Index == frame.Count-1})
 			case shimwire.LauncherRefreshGitHub:
@@ -592,6 +622,14 @@ func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent)
 			}
 		}
 	}()
+}
+
+// keepChild records the generation that the role launcher of child (an actor UID and role slot)
+// runs, which a role launcher of that actor tells on its next link where keepChildren is set.
+func (g *rig) keepChild(child string, running uint64) {
+	g.mu.Lock()
+	g.children[child] = running
+	g.mu.Unlock()
 }
 
 func (g *rig) claimOf(issue string, slot claim.Agent) claim.Token {
