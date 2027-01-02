@@ -21,6 +21,7 @@ const (
 	wakeKeyAge  = time.Minute
 
 	legionWakes = contracts.LegionNoticeTopicPrefix + "wake"
+	laneWakeID  = "legion.wake.lane."
 )
 
 type wakeSecret struct {
@@ -152,7 +153,8 @@ func (e *Engine) wakeRole(ctx context.Context, n rolelease.Nudge, now time.Time)
 		}
 		noticeID := n.ID
 		if subject != legionWakes {
-			noticeID += ":" + subject
+			// The server can show a stored id to a client that may not read the subject, which can name a private project.
+			noticeID = laneWakeID + id.Keyed(n.ID+":"+subject)
 		}
 		if err := e.stores.Notices.Store(ctx, subject, noticeID, body); err != nil {
 			return err
