@@ -342,12 +342,16 @@ func (f Frame) Envelope() contracts.Envelope {
 	fields := map[string]json.RawMessage{}
 	_ = EachTopLevelField(f.Data, func(key, value []byte) { fields[JSONKey(key)] = value })
 	var item contracts.Envelope
+	item.ReadControllerDelivery(fields["controller_delivery"])
+	if raw, ok := fields["dispatch_deliberate"]; ok {
+		_ = item.DispatchDeliberate.UnmarshalJSON(raw)
+	}
 	value := reflect.ValueOf(&item).Elem()
 	for i := range value.NumField() {
 		field := value.Type().Field(i)
 		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
 		raw, ok := fields[name]
-		if !ok || name == "" || name == "-" {
+		if !ok || name == "" || name == "-" || name == "controller_delivery" || name == "dispatch_deliberate" {
 			continue
 		}
 		slot := reflect.New(field.Type)

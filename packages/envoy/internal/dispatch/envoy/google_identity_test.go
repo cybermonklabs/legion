@@ -69,7 +69,7 @@ func TestDispatchsGoogleIdentityMarksARoleSendAndFailsClosedWithoutOne(t *testin
 	stand := &sendStand{}
 	listener := httptest.NewServer(http.HandlerFunc(stand.serve))
 	defer listener.Close()
-	marked := SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k", Role: "reviewer"}
+	marked := SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k", Role: "reviewer", ControllerDelivery: testDeliberateDelivery}
 
 	t.Run("a machine with a metadata server: the send for a role is made on the minted token, marked", func(t *testing.T) {
 		metadata := &metadataServer{token: accountToken(t, "dispatch@example-project.iam.gserviceaccount.com", time.Now().Add(time.Hour))}
@@ -149,7 +149,7 @@ func TestAGoogleIdentityMintsAgainAfterARefusalAndFreesACallerWhoLeaves(t *testi
 		}))
 		defer listener.Close()
 		client := New(listener.URL, WithGoogleIdentity("envoy-listener"))
-		if _, err := client.Send(context.Background(), SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k", Role: "reviewer"}); err != nil {
+		if _, err := client.Send(context.Background(), SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k", Role: "reviewer", ControllerDelivery: testDeliberateDelivery}); err != nil {
 			t.Fatalf("a send whose first Google token the listener refused: %v", err)
 		}
 		if len(seen) != 2 || seen[0] != "Bearer "+first || seen[1] != "Bearer "+second {

@@ -130,6 +130,7 @@ type startupState struct {
 
 	outboxPublisher *outbox.Outbox
 	outboxStopped   <-chan struct{}
+	outboxRelease   <-chan struct{}
 
 	listenerHub             *pglisten.Hub
 	logWaker                *events.LogWaker

@@ -35,7 +35,12 @@ func NewOutageRig(t *testing.T) *outageRig {
 
 func (r *outageRig) Send(t *testing.T, key string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
-	request := r.caller.Presenting(t, http.MethodPost, r.path, "daemon", body)
+	return r.SendTo(t, http.MethodPost, r.path, key, body)
+}
+
+func (r *outageRig) SendTo(t *testing.T, method, path, key string, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	request := r.caller.Presenting(t, method, path, "daemon", body)
 	request.Header.Set(contracts.IdempotencyKeyHeader, key)
 	return r.Serve(request)
 }

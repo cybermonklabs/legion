@@ -124,6 +124,9 @@ func deliveredGraph(events []*batchEvent, reads *graphReads, at time.Time) graph
 		}
 	}
 	for _, event := range events {
+		if event.event.Type == model.ControllerFeedEventType {
+			continue
+		}
 		cause := event.event.ID
 		for _, dest := range event.destinationsOf {
 			if dest.role == "" || dest.forward == nil {

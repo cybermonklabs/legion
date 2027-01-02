@@ -127,6 +127,7 @@ func TestAMarkedSendWithKeepForReachesItsLiveTargetWhileTheSessionsCopyIsBehind(
 	response := post("send", map[string]any{
 		"role": taken.role, "target_session": target, "source": "dispatch",
 		"message": "what did the review find?", "keep_for": "3h",
+		"controller_delivery": contracts.ControllerDeliveryDeliberate,
 	})
 	var answer listenerwire.SendResponse
 	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || response.Code != http.StatusOK ||

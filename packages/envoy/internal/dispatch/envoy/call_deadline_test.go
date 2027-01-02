@@ -31,7 +31,7 @@ func TestACallDeadlineEndsAHeldSendAtItsOwnMoment(t *testing.T) {
 	send := func(ctx context.Context, client *Client) <-chan error {
 		answered := make(chan error, 1)
 		go func() {
-			_, err := client.Send(ctx, SendInput{TargetSession: "s1", Message: "held", IdempotencyKey: "held:steer"})
+			_, err := client.Send(ctx, SendInput{TargetSession: "s1", Message: "held", IdempotencyKey: "held:steer", ControllerDelivery: testDeliberateDelivery})
 			answered <- err
 		}()
 		return answered

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 )
 
 // TestASessionsIntentsRelaySideBySideAndReachItInOrder: the intents bound for one session relay
@@ -311,6 +313,156 @@ func TestAClaimRenewedWhileARelayWaitsForItsTurnLeavesItTheRelays(t *testing.T) 
 	}
 	if got, want := sendsOnLane(listener.lanes.of(session)), []string{sendOf(intents[0].DedupeID)}; !slices.Equal(got, want) {
 		t.Fatalf("%s's subject holds the sends %v, want %v: message 1's, once", session, got, want)
+	}
+}
+
+func TestDefiniteNoSendKeepsFirstTryEligibilityAcrossClaimRenewal(t *testing.T) {
+	t.Parallel()
+	const session, role = "s-no-send", "r-no-send"
+	for _, change := range []string{"unchanged_claim", "renewed_claim", "replacement_holder", "canceled_relay", "unreadable_hold"} {
+		t.Run(change, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			relayCtx, cancelRelay := context.WithCancel(ctx)
+			defer cancelRelay()
+			var rig *relayRig
+			var box *Outbox
+			var intent model.DeliveryIntent
+			var firstTry time.Time
+			var requests []rolesend.Request
+			readClaim := func() time.Time {
+				t.Helper()
+				var intentClaim, attemptClaim time.Time
+				if err := rig.database.Pool.QueryRow(ctx, `
+					select i.claimed_at, d.claimed_at
+					from delivery_intents i join message_deliveries d on d.message_id = i.post_id and d.attempt = i.attempt
+					where i.id = $1 and i.state = 'pending' and d.state = 'pending'
+				`, intent.ID).Scan(&intentClaim, &attemptClaim); err != nil {
+					t.Fatalf("read the intent and attempt claims: %v", err)
+				}
+				if !intentClaim.Equal(attemptClaim) {
+					t.Fatalf("the intent claim %v differs from the attempt claim %v", intentClaim, attemptClaim)
+				}
+				return intentClaim
+			}
+			sender := sendsRoles(func(request rolesend.Request) rolesend.Answer {
+				t.Helper()
+				requests = append(requests, request)
+				if request.Role != role || request.PublicationID != "publish."+intent.DedupeID ||
+					request.Envelope.ControllerDelivery != contracts.ControllerDeliveryDeliberate {
+					t.Fatalf("the role sender got %+v, want the deliberate message for %s under its original key", request, role)
+				}
+				if len(requests) > 1 {
+					return rolesend.Answer{Outcome: rolesend.Delivered, Holder: session, EventID: uuid.NewString()}
+				}
+				stamped := intentByID(t, rig.database, intent.ID)
+				if stamped.FirstTriedAt == nil || stamped.AttemptCount != 0 || holdingProcess(t, rig.database) != box.instance {
+					t.Fatalf("the sender entered with intent %+v, want a first-try stamp before the send and the original publisher hold", stamped)
+				}
+				firstTry = *stamped.FirstTriedAt
+				before := readClaim()
+				switch change {
+				case "renewed_claim":
+					if _, err := rig.database.Pool.Exec(ctx, `
+						with aged as (
+							update delivery_intents
+							set claimed_at = claimed_at - make_interval(secs => $2)
+							where id = $1 returning post_id, attempt, claimed_at
+						)
+						update message_deliveries d set claimed_at = aged.claimed_at
+						from aged where d.message_id = aged.post_id and d.attempt = aged.attempt
+					`, intent.ID, (intentClaimRenewEvery + time.Second).Seconds()); err != nil {
+						t.Fatalf("make the original holder's claims due for renewal: %v", err)
+					}
+					if err := box.renewPendingIntentClaims(ctx, box.instance); err != nil {
+						t.Fatalf("renew the pending claims: %v", err)
+					}
+					if renewed := readClaim(); !renewed.After(before) || holdingProcess(t, rig.database) != box.instance {
+						t.Fatalf("the original holder's mirrored claims went from %v to %v, want both renewed under that holder", before, renewed)
+					}
+				case "replacement_holder":
+					replacement := uuid.New()
+					holdRow(t, rig.database, replacement)
+					if held := readClaim(); !held.Equal(before) || holdingProcess(t, rig.database) != replacement {
+						t.Fatalf("the replacement holder left the claims at %v, want the unchanged timestamp %v", held, before)
+					}
+					cancelRelay()
+				case "unreadable_hold":
+					if _, err := rig.database.Pool.Exec(ctx, `alter table duty_holds rename to unreadable_duty_holds`); err != nil {
+						t.Fatalf("make the durable publisher hold unreadable in the test database: %v", err)
+					}
+					var live bool
+					err := rig.database.Pool.QueryRow(ctx, `select expires_at > now() from duty_holds where name = $1`,
+						publisherHold).Scan(&live)
+					if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.Code != "42P01" {
+						t.Fatalf("UNKNOWN: reading the publisher hold returned %v, want undefined table", err)
+					}
+					cancelRelay()
+				case "canceled_relay":
+					var live bool
+					if err := rig.database.Pool.QueryRow(ctx, `
+						select holder = $2 and expires_at > now()
+						from duty_holds where name = $1
+					`, publisherHold, box.instance).Scan(&live); err != nil || !live {
+						t.Fatalf("UNKNOWN: before cancellation, the original durable publisher hold is live=%t, %v", live, err)
+					}
+					cancelRelay()
+				}
+				return rolesend.Answer{Outcome: rolesend.NotSent}
+			})
+			listener := newStandInListener(t, map[string]string{session: answersStored}, map[string]string{role: session})
+			rig = newRelayRig(t, listener, func(input *api.DepsInput) { input.RoleSender = sender })
+			box = holding(t, rig.deps(t))
+			post := createdID(t, "the deliberate message to the role",
+				dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+"/messages",
+					map[string]any{"body": "Please read this message.", "target": "role:" + role, "delivery": "steer"}))
+			committed := requireCommittedIntents(t, rig.database, post, 1)[0]
+			selectIntent := func() model.DeliveryIntent {
+				t.Helper()
+				selected, err := box.loadDuePassIntents(ctx, true, nil)
+				if err != nil || len(selected) != 1 || selected[0].ID != committed.ID {
+					t.Fatalf("the intent pass selected %+v, %v, want the intent for %s", selected, err, post)
+				}
+				return selected[0]
+			}
+			intent = selectIntent()
+			if intent.GivesUp() || intent.FirstTriedAt != nil {
+				t.Fatalf("the native first attempt was selected as %+v, want it untried and eligible", intent)
+			}
+			outcome, err := relayWithTurn(relayCtx, box.deps, box.instance, intent, nil)
+			pending := intentByID(t, rig.database, intent.ID)
+			if change == "unreadable_hold" {
+				if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.Code != "42P01" {
+					t.Errorf("cleanup of the unreadable hold returned %v, want the database read failure", err)
+				}
+			} else if !errors.Is(err, errIntentFenced) && !(change == "canceled_relay" && errors.Is(err, context.Canceled)) {
+				t.Errorf("the definite no-send returned %v, want the relay fenced", err)
+			}
+			if outcome.Settled || len(requests) != 1 ||
+				pending.State != model.IntentPending || pending.AttemptCount != 0 || pending.LastError != nil {
+				t.Fatalf("the definite no-send returned %+v, %v after %d requests and left %+v, want a fenced pending attempt", outcome, err, len(requests), pending)
+			}
+			if change == "replacement_holder" || change == "unreadable_hold" {
+				if pending.FirstTriedAt == nil || !pending.FirstTriedAt.Equal(firstTry) {
+					t.Fatalf("the unauthorized cleanup left a first-try stamp of %v, want %v preserved", pending.FirstTriedAt, firstTry)
+				}
+				return
+			}
+			if pending.FirstTriedAt != nil {
+				t.Errorf("the definite no-send left a first-try stamp of %v under the same publisher hold", pending.FirstTriedAt)
+			}
+			ageIntent(t, rig.database, intent.ID, model.IntentMaxRetryAge)
+			aged := selectIntent()
+			outcome, err = relayWithTurn(ctx, box.deps, box.instance, aged, nil)
+			sent := intentByID(t, rig.database, intent.ID)
+			attempt := messageAttempt(t, rig.database, post, intent.Attempt)
+			if aged.GivesUp() || err != nil || !outcome.Settled || len(requests) != 2 || sent.State != model.IntentSent ||
+				sent.FirstTriedAt == nil || !sent.FirstTriedAt.After(firstTry) || attempt.state != model.DeliveryStateSent ||
+				attempt.sessionID == nil || *attempt.sessionID != session {
+				t.Fatalf("the aged intent selected as %+v, returned %+v, %v after %d requests, and left intent %+v and attempt %+v; want one acknowledged send",
+					aged, outcome, err, len(requests), sent, attempt)
+			}
+		})
 	}
 }
 

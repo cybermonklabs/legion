@@ -1,18 +1,410 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
+
+func TestHandoverDeliberateCopyPassesBlockedRoutineCopy(t *testing.T) {
+	t.Parallel()
+	for _, fault := range []string{"gate_off", "authority_unavailable", "retained_unclassified", "architect_return_unavailable", "role_keep_unavailable"} {
+		t.Run(fault, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			rig := newSessionConsumerRig(t)
+			cfg, client := rig.harness.config, rig.harness.client
+			const role, previous, successor = "handover-reviewer", "ses_handover_cursor_old", "ses_handover_cursor_new"
+			rig.subscribe(t, consumerRegistration(previous, "handover-cursor"))
+			require.NoError(t, rig.harness.sessions.Delete(ctx, previous))
+			cfg.known = openKnownSessionsOn(t, client.Conn, time.Now)
+			registerScoped(t, cfg.known, "person:ada@example.com", []string{"TT"}, previous, successor)
+			_, _, err := rig.harness.registry.SetRole(successor, cfg.machineID, role, false)
+			require.NoError(t, err)
+			cfg.controllerDeliveryGate = fault != "gate_off"
+			if fault == "gate_off" || fault == "authority_unavailable" {
+				_, err = client.ControllerDeliveryState(ctx, successor)
+				require.ErrorIs(t, err, natsgo.ErrNoResponders)
+			}
+
+			original := contracts.LegacyAgentSubject(previous)
+			destination := contracts.LegacyAgentSubject(successor)
+			routine := listenerTestEnvelope(original, "handover-routine-copy")
+			routine.EventID, routine.Source = routine.DedupeKey, "dispatch"
+			routine.ControllerDelivery = contracts.ControllerDeliveryRoutine
+			routine.Payload = `{"type":"issue.updated","issue_key":"TT-1"}`
+			if fault == "architect_return_unavailable" {
+				routine.EventID, routine.ControllerDelivery = "handover-architect-copy", contracts.ControllerDeliveryArchitect
+			}
+			failRoleKeep := fault == "role_keep_unavailable"
+			if failRoleKeep {
+				routine.EventID, routine.Topic = "handover-automatic-role-copy", contracts.RoleTopicPrefix+role
+				cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+					if failRoleKeep && subject == bus.KeptRoleSubject(role) && item.EventID == routine.EventID {
+						return bus.StoredAck{}, natsgo.ErrNoResponders
+					}
+					return client.PublishStoredAckKeptFor(ctx, subject, item, msgID, keep)
+				}
+			}
+			var firstSequence uint64
+			if fault == "retained_unclassified" {
+				routine.EventID, routine.ControllerDelivery = "handover-retained-unclassified-copy", ""
+				ack, err := client.JS().Publish(original, marshalListenerEnvelope(t, routine))
+				require.NoError(t, err)
+				firstSequence = ack.Sequence
+			} else {
+				ack, err := client.PublishStoredAckKeptFor(ctx, original, routine, routine.DedupeKey, bus.Keep{})
+				require.NoError(t, err)
+				firstSequence = ack.Sequence
+			}
+			floor, known, err := client.SessionReadFloor(ctx, previous)
+			require.NoError(t, err)
+			require.True(t, known)
+			require.Less(t, floor, firstSequence)
+
+			require.NoError(t, publishHandover(ctx, cfg, role, previous, successor))
+			record := func() bus.StoredTakeoverRecord {
+				t.Helper()
+				records, err := client.TakeoverRecords(ctx, role)
+				require.NoError(t, err)
+				require.Len(t, records, 1, "handover records for %s", role)
+				require.Equal(t, bus.HandoverSubject(role, previous, successor), records[0].Subject)
+				return records[0]
+			}
+			_, firstFailure := runTakeoverPass(ctx, cfg, record())
+			copies, err := readStored(ctx, client, destination)
+			require.NoError(t, err)
+			require.Empty(t, copies, "the successor received the refused copy %s", routine.EventID)
+
+			var recoverable []string
+			if fault == "retained_unclassified" {
+				firstPass := record()
+				require.Equal(t, firstSequence, firstPass.Record.RefusedDirectFrom)
+				require.Zero(t, firstPass.Record.AutomaticNext)
+				recoverable = []string{"handover-recoverable-first", "handover-recoverable-second"}
+				for _, key := range recoverable {
+					item := routine
+					item.EventID, item.DedupeKey = key, key
+					item.ControllerDelivery = contracts.ControllerDeliveryRoutine
+					_, err := client.PublishStoredAckKeptFor(ctx, original, item, key, bus.Keep{})
+					require.NoError(t, err)
+				}
+			}
+
+			deliberate := listenerTestEnvelope(original, "handover-deliberate-copy")
+			deliberate.EventID, deliberate.Source = deliberate.DedupeKey, "dispatch"
+			deliberate.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+			later, err := client.PublishStoredAckKeptFor(ctx, original, deliberate, deliberate.DedupeKey, bus.Keep{})
+			require.NoError(t, err)
+			sources, err := readStored(ctx, client, original)
+			require.NoError(t, err)
+			require.Len(t, sources, 2+len(recoverable))
+			require.Equal(t, firstSequence, sources[0].Sequence)
+			require.Equal(t, later.Sequence, sources[len(sources)-1].Sequence)
+
+			_, secondFailure := runTakeoverPass(ctx, cfg, record())
+			_, thirdFailure := runTakeoverPass(ctx, cfg, record())
+			copies, err = readStored(ctx, client, destination)
+			require.NoError(t, err)
+			require.Len(t, copies, 1, "successor after passes: errors %v, %v, %v", firstFailure, secondFailure, thirdFailure)
+			frame, err := roleframe.Read(copies[0].Data)
+			require.NoError(t, err)
+			item := frame.Envelope()
+			require.Equal(t, deliberate.EventID, item.EventID)
+			require.Equal(t, contracts.ControllerDeliveryDeliberate, item.DispatchDeliveryClass())
+			require.Equal(t, destination, item.Topic)
+			require.Equal(t, original, copies[0].Keep.Origin)
+
+			pending := record()
+			require.Greater(t, pending.Record.Next, later.Sequence)
+			require.False(t, pending.Record.Finished)
+			stored, err := client.LastStoredMessage(ctx, pending.Subject)
+			require.NoError(t, err)
+			var custody struct {
+				AutomaticNext uint64 `json:"automatic_next"`
+			}
+			require.NoError(t, json.Unmarshal(stored.Data, &custody))
+			if fault == "retained_unclassified" {
+				require.Equal(t, sources[1].Sequence, custody.AutomaticNext)
+				require.Equal(t, firstSequence, pending.Record.RefusedDirectFrom)
+			} else {
+				require.Equal(t, firstSequence, custody.AutomaticNext)
+			}
+			stillOwed, err := client.NextStoredMessage(ctx, original, firstSequence)
+			require.NoError(t, err)
+			require.Equal(t, firstSequence, stillOwed.Sequence)
+			require.Equal(t, sources[0].Data, stillOwed.Data)
+			frame, err = roleframe.Read(stillOwed.Data)
+			require.NoError(t, err)
+			require.Equal(t, routine.EventID, frame.Envelope().EventID)
+			require.Equal(t, routine.ControllerDelivery, frame.Envelope().DispatchDeliveryClass())
+			afterFloor, known, err := client.SessionReadFloor(ctx, previous)
+			require.NoError(t, err)
+			require.True(t, known)
+			require.Equal(t, floor, afterFloor, "the unread copy must stay with the predecessor")
+			if fault == "retained_unclassified" {
+				legacy := pending.Record
+				legacy.AutomaticNext, legacy.RefusedDirectFrom = firstSequence, 0
+				_, err := client.WriteTakeoverRecordAt(ctx, pending, legacy)
+				require.NoError(t, err)
+			}
+
+			client = bustest.Client(t, client.Conn.ConnectedUrl(), answeredClient(t)...)
+			cfg.client = client
+			if !failRoleKeep {
+				cfg.keepPublish = client.PublishStoredAckKeptFor
+			}
+			cfg.now = func() time.Time { return takeoverBase(pending.Record).Add(handoverRecordLife + time.Second) }
+			_, err = runTakeoverPass(ctx, cfg, record())
+			require.NoError(t, err)
+			require.False(t, record().Record.Finished, "automatic custody must survive the main scan's last pass")
+			active := takenRoles(ctx, cfg)[role]
+			require.Len(t, active, 1, "the sweep must still schedule this handover after the main scan ends")
+
+			js, err := jetstream.New(client.Conn)
+			require.NoError(t, err)
+			stream, err := js.Stream(ctx, bus.Stream)
+			require.NoError(t, err)
+			info, err := stream.Info(ctx)
+			require.NoError(t, err)
+			info.Config.AllowAtomicPublish = true
+			_, err = js.UpdateStream(ctx, info.Config)
+			require.NoError(t, err)
+			returned := make(chan bus.ControllerArchitectReturnRequest, 1)
+			sub, err := client.ServeControllerDelivery(ctx, func(_ context.Context, operation string, data []byte) bus.ControllerDeliveryAnswer {
+				switch operation {
+				case bus.ControllerDeliveryStateOperation:
+					return keptDeliveryTestReply(data, func(req bus.ControllerDeliveryStateRequest) (any, error) {
+						if req.SessionID != successor {
+							return nil, fmt.Errorf("unexpected session %s", req.SessionID)
+						}
+						return listenerwire.ControllerDeliveryState{Epoch: 7}, nil
+					})
+				case bus.ControllerDeliveryReserveOperation, bus.ControllerDeliveryFinishOperation:
+					return bus.ControllerDeliveryAnswer{Value: json.RawMessage(`{}`)}
+				case bus.ControllerDeliveryReturnArchitectOperation:
+					return keptDeliveryTestReply(data, func(req bus.ControllerArchitectReturnRequest) (any, error) {
+						returned <- req
+						return bus.ControllerArchitectReturnAnswer{Recorded: true}, nil
+					})
+				default:
+					return bus.ControllerDeliveryAnswer{Error: "unexpected operation " + operation}
+				}
+			})
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = sub.Unsubscribe() })
+			require.NoError(t, client.Conn.FlushWithContext(ctx))
+			cfg.controllerDeliveryGate = true
+			failRoleKeep = false
+			_, err = runTakeoverPasses(ctx, cfg, active)
+			require.NoError(t, err)
+			copies, err = readStored(ctx, client, destination)
+			require.NoError(t, err)
+			if fault == "retained_unclassified" {
+				require.Len(t, copies, 3, "the held unclassified copy must not prevent recovery of the two automatic copies")
+				for i, eventID := range append([]string{deliberate.EventID}, recoverable...) {
+					frame, err := roleframe.Read(copies[i].Data)
+					require.NoError(t, err)
+					require.Equal(t, eventID, frame.Envelope().EventID)
+					require.Equal(t, original, copies[i].Keep.Origin)
+					if i != 0 {
+						require.Equal(t, contracts.ControllerDeliveryRoutine, frame.Envelope().DispatchDeliveryClass())
+					}
+				}
+				retained, err := client.NextStoredMessage(ctx, original, firstSequence)
+				require.NoError(t, err)
+				require.Equal(t, firstSequence, retained.Sequence)
+				require.Equal(t, stillOwed.Data, retained.Data)
+				require.Equal(t, original, retained.Subject)
+				require.Equal(t, firstSequence, record().Record.RefusedDirectFrom)
+				require.Zero(t, record().Record.AutomaticNext)
+			}
+			require.True(t, record().Record.Finished)
+			require.Empty(t, takenRoles(ctx, cfg)[role])
+			if fault == "retained_unclassified" {
+				return
+			}
+			if fault == "architect_return_unavailable" {
+				streamID, err := client.StreamID(ctx)
+				require.NoError(t, err)
+				require.Equal(t, bus.ControllerArchitectReturnRequest{
+					SessionID: previous, StreamID: streamID, Sequence: firstSequence, Handover: true, MessageID: stillOwed.MsgID,
+				}, testwait.Receive(t, "the return of the exact predecessor copy", returned))
+				require.Len(t, copies, 1, "the return must not copy the architect notice to the successor")
+				return
+			}
+			if fault == "role_keep_unavailable" {
+				require.Len(t, copies, 1, "the retry must keep the automatic role copy on its role's lane")
+				roleCopies, err := readStored(ctx, client, bus.KeptRoleSubject(role))
+				require.NoError(t, err)
+				require.Len(t, roleCopies, 1)
+				frame, err := roleframe.Read(roleCopies[0].Data)
+				require.NoError(t, err)
+				require.Equal(t, role, frame.Role)
+				require.Equal(t, routine.EventID, frame.Envelope().EventID)
+				require.Equal(t, contracts.ControllerDeliveryRoutine, frame.Envelope().DispatchDeliveryClass())
+				return
+			}
+			require.Len(t, copies, 2)
+			frame, err = roleframe.Read(copies[1].Data)
+			require.NoError(t, err)
+			require.Equal(t, routine.EventID, frame.Envelope().EventID)
+			require.Equal(t, contracts.ControllerDeliveryRoutine, frame.Envelope().DispatchDeliveryClass())
+			header, err := natsgo.DecodeHeadersMsg(copies[1].HeaderBlock)
+			require.NoError(t, err)
+			require.Equal(t, "7", header.Get(bus.ControllerDeliveryEpochHeader))
+		})
+	}
+}
+
+func TestRoleTakeoverDeliberateCopyPassesBlockedAutomaticCopy(t *testing.T) {
+	t.Parallel()
+	for _, fault := range []string{"routine_keep_refused", "feed_acceptance_unreadable"} {
+		t.Run(fault, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			rig := newSessionConsumerRig(t)
+			cfg, client := rig.harness.config, rig.harness.client
+			const previous, holder = "ses_takeover_cursor_old", "ses_takeover_cursor_new"
+			role := "takeover-reviewer"
+			if fault == "feed_acceptance_unreadable" {
+				role = contracts.ControllerRoleToken("tt")
+			}
+			rig.subscribe(t, consumerRegistration(previous, "takeover-cursor"))
+			require.NoError(t, rig.harness.sessions.Delete(ctx, previous))
+			_, _, err := rig.harness.registry.SetRole(previous, cfg.machineID, role, false)
+			require.NoError(t, err)
+			require.NoError(t, publishTakeover(ctx, cfg, role, previous))
+			_, _, err = rig.harness.registry.SetRole(holder, cfg.machineID, role, false)
+			require.NoError(t, err)
+			record := func() bus.StoredTakeoverRecord {
+				t.Helper()
+				records, err := client.TakeoverRecords(ctx, role)
+				require.NoError(t, err)
+				require.Len(t, records, 1)
+				_, handover := bus.TakeoverSuccessor(records[0].Subject)
+				require.False(t, handover)
+				require.Equal(t, previous, records[0].Record.Previous)
+				return records[0]
+			}
+
+			source := contracts.LegacyAgentSubject(previous)
+			destination := bus.KeptRoleSubject(role)
+			topic := contracts.RoleTopicPrefix + role
+			store := func(item contracts.Envelope) uint64 {
+				t.Helper()
+				ack, err := client.PublishStoredAckKeptFor(ctx, source, item, item.DedupeKey, bus.Keep{})
+				require.NoError(t, err)
+				return ack.Sequence
+			}
+			first := listenerTestEnvelope(topic, "takeover-first-automatic")
+			first.EventID, first.Source = first.DedupeKey, "dispatch"
+			first.ControllerDelivery = contracts.ControllerDeliveryRoutine
+			var recoverFirst func()
+			if fault == "routine_keep_refused" {
+				refuse := true
+				cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+					if refuse && subject == destination && item.EventID == first.EventID {
+						return bus.StoredAck{}, natsgo.ErrNoResponders
+					}
+					return client.PublishStoredAckKeptFor(ctx, subject, item, msgID, keep)
+				}
+				recoverFirst = func() { refuse = false }
+			} else {
+				first.EventID, first.SourceEventID, first.ControllerDelivery = "dispatch-41", "41", ""
+				first.Payload = `{"id":41,"type":"controller.feed","project":"TT","actor":{"kind":"system","id":"controller-feed"},"payload":{"project":"TT"}}`
+				feedID, ok := bus.ControllerFeedOf(first)
+				require.True(t, ok)
+				_, err := client.JS().AddStream(&natsgo.StreamConfig{
+					Name: topology.ControllerFeedReceiptsStream, Subjects: []string{topology.ControllerFeedReceiptSubjects},
+					MaxMsgsPerSubject: 1, Storage: natsgo.FileStorage, Replicas: 1,
+				})
+				require.NoError(t, err)
+				require.NoError(t, client.StoreControllerFeedReceipt(ctx, feedID, bus.ControllerFeedReceipt{}))
+				_, _, err = client.ReadControllerFeedReceipt(ctx, feedID)
+				require.ErrorContains(t, err, "invalid controller feed receipt")
+				recoverFirst = func() {
+					require.NoError(t, client.JS().PurgeStream(topology.ControllerFeedReceiptsStream))
+				}
+			}
+			firstSequence := store(first)
+			_, firstFailure := runTakeoverPass(ctx, cfg, record())
+			copies, err := readStored(ctx, client, destination)
+			require.NoError(t, err)
+			require.Empty(t, copies, "the named automatic copy is refused")
+
+			second := listenerTestEnvelope(topic, "takeover-second-automatic")
+			second.EventID, second.Source = second.DedupeKey, "dispatch"
+			second.ControllerDelivery = contracts.ControllerDeliveryRoutine
+			foreign := second
+			foreign.EventID, foreign.DedupeKey = "takeover-other-role", "takeover-other-role"
+			foreign.Topic = contracts.RoleTopicPrefix + "takeover-other"
+			store(foreign)
+			require.Greater(t, store(second), firstSequence)
+			deliberate := listenerTestEnvelope(topic, "takeover-deliberate")
+			deliberate.EventID, deliberate.Source = deliberate.DedupeKey, "dispatch"
+			deliberate.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+			laterSequence := store(deliberate)
+			_, secondFailure := runTakeoverPass(ctx, cfg, record())
+			copies, err = readStored(ctx, client, destination)
+			require.NoError(t, err)
+			require.Len(t, copies, 1, "the deliberate copy must pass the named refusal: errors %v, %v", firstFailure, secondFailure)
+			frame, err := roleframe.Read(copies[0].Data)
+			require.NoError(t, err)
+			require.Equal(t, deliberate.EventID, frame.Envelope().EventID)
+			require.Equal(t, contracts.ControllerDeliveryDeliberate, frame.Envelope().DispatchDeliveryClass())
+			pending := record()
+			require.Greater(t, pending.Record.Next, laterSequence)
+			require.Equal(t, firstSequence, pending.Record.AutomaticNext)
+			owed, err := client.NextStoredMessage(ctx, source, firstSequence)
+			require.NoError(t, err)
+			require.Equal(t, firstSequence, owed.Sequence)
+			require.Equal(t, marshalListenerEnvelope(t, first), owed.Data)
+
+			cfg.now = func() time.Time { return takeoverBase(pending.Record).Add(takeoverRecordLife + time.Second) }
+			_, err = runTakeoverPass(ctx, cfg, record())
+			require.NoError(t, err)
+			require.False(t, record().Record.Finished)
+			late := second
+			late.EventID, late.DedupeKey = "takeover-after-final-scan", "takeover-after-final-scan"
+			store(late)
+			cfg.keptScanMax = 2
+			recoverFirst()
+			for range 2 {
+				_, err = runTakeoverPasses(ctx, cfg, takenRoles(ctx, cfg)[role])
+				require.NoError(t, err)
+			}
+			copies, err = readStored(ctx, client, destination)
+			require.NoError(t, err)
+			require.Len(t, copies, 3)
+			for i, eventID := range []string{deliberate.EventID, first.EventID, second.EventID} {
+				frame, err := roleframe.Read(copies[i].Data)
+				require.NoError(t, err)
+				require.Equal(t, role, frame.Role)
+				require.Equal(t, eventID, frame.Envelope().EventID)
+			}
+			require.True(t, record().Record.Finished)
+			outsideRole, err := readStored(ctx, client, bus.KeptRoleSubject("takeover-other"))
+			require.NoError(t, err)
+			require.Empty(t, outsideRole, "a role-only takeover may retry copies of its own role")
+		})
+	}
+}
 
 type handedRoute struct {
 	client       *bus.Client

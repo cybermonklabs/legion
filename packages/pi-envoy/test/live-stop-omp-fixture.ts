@@ -445,6 +445,7 @@ async function openSession<H>(
         targeted: true,
       });
       const envelope = {
+        controller_delivery: "deliberate",
         dedupe_key: label,
         event_id: `dispatch-${label}`,
         issued_at: Date.now(),
@@ -484,6 +485,7 @@ async function openSession<H>(
       const target = `session:${sid}`;
       const createdAt = new Date().toISOString();
       const envelope = {
+        controller_delivery: "deliberate",
         dedupe_key: label,
         event_id: `dispatch-${label}`,
         issued_at: Date.now(),

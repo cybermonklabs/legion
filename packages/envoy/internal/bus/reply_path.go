@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const outboxInboxCheckEvery = 2 * time.Second
@@ -261,13 +262,18 @@ func (rp *ReplyPath) Status() ReplyPathStatus {
 // the old life's callbacks lag the reconnected socket. It takes no lock of nats.go's, and waits for
 // the queued reports outside the reply path's own lock.
 func (rp *ReplyPath) Connected() bool {
+	return rp.confirmedLife() != 0
+}
+
+func (rp *ReplyPath) confirmedLife() uint64 {
 	pin, life := rp.confirmedPin()
-	if pin == nil {
-		return false
+	if pin != nil {
+		pin.Settle()
+		if settled, after := rp.confirmedPin(); settled != nil && after == life {
+			return life
+		}
 	}
-	pin.Settle()
-	settled, lifeAfter := rp.confirmedPin()
-	return settled != nil && lifeAfter == life
+	return 0
 }
 
 func (rp *ReplyPath) confirmedPin() (pinnedConn, uint64) {
@@ -294,6 +300,56 @@ func (rp *ReplyPath) WindowUntil(deadline func() time.Time) Sender {
 	w := rp.client.fencedWindowUntil(deadline, rp.Connected)
 	w.sharedInbox = strings.HasPrefix(rp.inbox, nats.InboxPrefix)
 	return w
+}
+
+// PublishAutomaticEnvelope stores the notification with a permit on the reply path's connection.
+func (rp *ReplyPath) PublishAutomaticEnvelope(ctx context.Context, session, subject string, item contracts.Envelope, messageID string, keep Keep) (StoredAck, error) {
+	return rp.publishAutomaticEnvelope(ctx, session, subject, item, messageID, keep, time.Time{}, nil)
+}
+
+// PublishAutomaticEnvelopeWithin uses Client.PublishAutomaticEnvelopeWithin's forward bound on the
+// reply path's connection.
+func (rp *ReplyPath) PublishAutomaticEnvelopeWithin(ctx context.Context, session, subject string, item contracts.Envelope, messageID string, keep Keep, forwardBound time.Duration) (StoredAck, error) {
+	return rp.publishAutomaticEnvelope(ctx, session, subject, item, messageID, keep, time.Now().Add(forwardBound), nil)
+}
+
+// PublishAutomaticEnvelopeUntil checks the publisher's current deadline before writing a
+// notification with a permit. A nil deadline leaves only the caller's context and publish bound.
+func (rp *ReplyPath) PublishAutomaticEnvelopeUntil(ctx context.Context, session, subject string, item contracts.Envelope, messageID string, keep Keep, deadline func() time.Time) (StoredAck, error) {
+	return rp.publishAutomaticEnvelope(ctx, session, subject, item, messageID, keep, time.Time{}, deadline)
+}
+
+func (rp *ReplyPath) publishAutomaticEnvelope(ctx context.Context, session, subject string, item contracts.Envelope, messageID string, keep Keep, forwardDeadline time.Time, deadline func() time.Time) (StoredAck, error) {
+	checkDeadline := func() error {
+		if deadline != nil && !rp.client.windowTime().Now().Before(deadline()) {
+			return ErrWindowDeadline
+		}
+		return nil
+	}
+	if err := checkDeadline(); err != nil {
+		return StoredAck{}, unsentBy(err)
+	}
+	life := rp.confirmedLife()
+	if life == 0 {
+		return StoredAck{}, unsentBy(ErrReplyPathShut)
+	}
+	beforePublish := func() error {
+		if rp.confirmedLife() != life {
+			return ErrReplyPathShut
+		}
+		return checkDeadline()
+	}
+	return rp.client.publishAutomaticEnvelope(ctx, session, subject, item, messageID, keep, forwardDeadline, beforePublish)
+}
+
+// RelayFrameTooLarge measures a relay frame against the reply path's connection.
+func (rp *ReplyPath) RelayFrameTooLarge(subject string, item contracts.Envelope, messageID string, keep Keep) error {
+	return rp.client.RelayFrameTooLarge(subject, item, messageID, keep)
+}
+
+// TooLargeToStore measures an envelope against the reply path's connection.
+func (rp *ReplyPath) TooLargeToStore(item contracts.Envelope, messageID string) error {
+	return rp.client.TooLargeToStore(item, messageID)
 }
 
 // Close ends the reply path's goroutine and closes its connection.

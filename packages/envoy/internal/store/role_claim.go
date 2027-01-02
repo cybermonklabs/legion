@@ -152,12 +152,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 			answered    bool
 			disposition bus.WriteDisposition
 		)
-		revision, answered, disposition, err = bus.BoundedWriteOn(tries, roles, func(sends context.Context) (uint64, error) {
-			if writeRev == 0 {
-				return r.createRoleClaim(sends, roles, req.Role, data)
-			}
-			return roles.UpdateWithin(sends, req.Role, data, writeRev)
-		})
+		revision, answered, disposition, err = r.writeRoleAcquisition(tries, roles, req, oldClaim, writeRev, data)
 		if !answered {
 			err = fmt.Errorf("write role %s's claim: %w", req.Role, err)
 		}
@@ -300,10 +295,41 @@ func (r roleStreamRequests) RequestWithContext(ctx context.Context, subject stri
 	return bus.RequestConfirmedOnConn(ctx, r.registry.roles().Conn(), subject, data)
 }
 
-func (r *Registry) createRoleClaim(ctx context.Context, roles bus.KeyValue, role string, data []byte) (uint64, error) {
-	revision, err := bus.CreateIfAbsentKeepingRead(ctx, r.subjectGuard, roleClaimStream(roles), "$KV."+roles.Bucket()+"."+role, roleClaimWriter, func(ctx context.Context) (uint64, error) {
-		return roles.UpdateWithin(ctx, role, data, 0)
+func (r *Registry) writeRoleAcquisition(ctx context.Context, roles bus.KeyValue, req RoleClaimRequest, previous RoleClaim, expected uint64, data []byte) (uint64, bool, bus.WriteDisposition, error) {
+	take := func(sends context.Context) (uint64, error) {
+		return r.takeRoleClaim(sends, roles, req.Role, previous, req.SessionID, expected, data)
+	}
+	write := func(sends context.Context) (uint64, error) {
+		if expected == 0 {
+			return r.createRoleClaim(sends, roles, req.Role, take)
+		}
+		return take(sends)
+	}
+	_, controller := bus.ControllerNoticeLane(req.Role)
+	if r.controllerDelivery == nil || !controller || previous.HolderSessionID == req.SessionID {
+		return bus.BoundedWriteOn(ctx, roles, write)
+	}
+
+	// The controller authority can finish after the caller loses its reply. The local
+	// key-value write tracker cannot determine whether that request changed the claim.
+	sends, cancel := context.WithCancel(ctx)
+	defer cancel()
+	revision, answered, err := bus.BoundedOn(sends, roles, func() (uint64, error) {
+		return write(sends)
 	})
+	var notApplied *bus.GuardedWriteNotAppliedError
+	switch {
+	case err == nil:
+		return revision, answered, bus.WriteAcknowledged, nil
+	case answered && errors.As(err, &notApplied):
+		return revision, answered, bus.WriteNotSent, err
+	default:
+		return revision, answered, bus.WriteSentUnsettled, err
+	}
+}
+
+func (r *Registry) createRoleClaim(ctx context.Context, roles bus.KeyValue, role string, write func(context.Context) (uint64, error)) (uint64, error) {
+	revision, err := bus.CreateIfAbsentKeepingRead(ctx, r.subjectGuard, roleClaimStream(roles), "$KV."+roles.Bucket()+"."+role, roleClaimWriter, write)
 	if errors.Is(err, bus.ErrSubjectExists) || errors.Is(err, bus.ErrChangedSinceRead) {
 		return 0, fmt.Errorf("%w: %w", err, nats.ErrKeyExists)
 	}

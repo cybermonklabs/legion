@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Envoy images advertise login levels 0, 1 and 2. Level 2 includes the controller delivery grant policy. This release leaves `loginLevel` unset on production hubs.
+time: 2026-12-30T05:33:03Z
+custom:
+  Issue: INFRA-9487

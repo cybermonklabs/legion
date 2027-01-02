@@ -75,6 +75,7 @@ go_library(
         "comments.go",
         "content_write_routes.go",
         "contract.go",
+        "controller_feed.go",
         "credential_check.go",
         "credential_requests.go",
         "decision_entries.go",

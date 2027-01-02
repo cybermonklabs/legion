@@ -226,6 +226,9 @@ A failed send adds no observation, with two exceptions, which are timed and then
 `envoy_dispatch_outbox_events_published_total` separately counts each event the outbox marked published.
 `created_at` is on the database's clock and the end of the send on the sending process's, so those clocks must agree.
 
+`envoy_dispatch_search_intake_relay_refusals_total` counts Search intake requests that rolled back because no compatible outbox publisher held a live lease.
+The serving API process increments the counter for each such HTTP 503, including a client retry that meets the same gap.
+
 [`envoy_dispatch_webhook_projection_seconds`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/projections.go) starts at the webhook's stream-store timestamp, read from the message's metadata by the [delivery intake](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/intake.go) or, for `ci`, by the [CI intake](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/ci_event_intake.go), and ends at the commit of a write made of it.
 `projection` is `head`, a pull request's head row (`event` is the webhook's kind), or `check_states_owed`, the mark that its issues' check states are owed (`event` is `checks` for a settlement and `ci` for a batch of the CI intake, timed from its oldest webhook that changed a commit's checks).
 A `check_states_owed` sample counts even where that write marks no issue, such as for a commit that no open pull request holds.

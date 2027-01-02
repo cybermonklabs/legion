@@ -132,7 +132,11 @@ func callerKeyIdempotentBody(role, sender, key string) map[string]any {
 }
 
 func callerKeySendBody(target, key, source string) map[string]any {
-	return map[string]any{"target_session": target, "message": "delivery message", "source": source, "idempotency_key": key}
+	body := map[string]any{"target_session": target, "message": "delivery message", "source": source, "idempotency_key": key}
+	if source == "dispatch" {
+		body["controller_delivery"] = contracts.ControllerDeliveryDeliberate
+	}
+	return body
 }
 
 func callerKeyDispatchPublish(t *testing.T, d *listenerDeps, role, key string, status int) callerKeyAnswer {
@@ -143,7 +147,9 @@ func callerKeyDispatchPublish(t *testing.T, d *listenerDeps, role, key string, s
 }
 
 func callerKeyQueued(target, key string) contracts.Envelope {
-	return contracts.AgentSendEnvelope(target, key, contracts.Message{Source: "dispatch", Text: "delivery message"})
+	item := contracts.AgentSendEnvelope(target, key, contracts.Message{Source: "dispatch", Text: "delivery message"})
+	item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+	return item
 }
 
 func callerKeyPublishQueued(t *testing.T, client *bus.Client, target, key string, duplicate bool) (contracts.Envelope, bus.StoredAck) {

@@ -128,6 +128,7 @@ func TestAMarkedSendThatNamesNoSourceSessionIsKeptOnlyForALiveHolder(t *testing.
 		const sender = "ses_no_source_named_sender"
 		encoded, err := json.Marshal(map[string]any{
 			"target_session": target, "role": role, "source": "dispatch", "source_session": sender, "message": "from a named sender",
+			"controller_delivery": contracts.ControllerDeliveryDeliberate,
 		})
 		if err != nil {
 			t.Fatal(err)

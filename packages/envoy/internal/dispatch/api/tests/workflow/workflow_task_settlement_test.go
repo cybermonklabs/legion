@@ -1041,6 +1041,18 @@ func TestTaskCIFindingMailboxRetryRequiresActiveRepair(t *testing.T) {
 			t.Parallel()
 			f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer"},
 				map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
+			apitest.SeedExec(t, f.Database, "record the fixture pull's verified repository at its exact head", `
+				update pull_request_heads set attribution_complete = true,
+					verified_head_repository = repo, verified_repository_head_sha = head_sha,
+					verified_repository_event_at = event_at
+				where repo = $1 and number = $2 and issue_key = $3 and head_sha = $4`,
+				apitest.SettlementRepo, apitest.SettlementPull, f.Issue.Key, apitest.TaskWorkflowHead)
+			head, err := workflowstore.ReadTaskPullHead(t.Context(), f.Database.Pool, apitest.SettlementRepo, apitest.SettlementPull)
+			if err != nil || head.Head != apitest.TaskWorkflowHead || head.InRepository == nil || !*head.InRepository ||
+				!head.AttributionComplete || !head.Identified() {
+				t.Fatalf("the fixture did not record the identified same-repository pull at %s: %+v (%v)", apitest.TaskWorkflowHead, head, err)
+			}
+			t.Logf("verified fixture pull %s#%d at %s, identity and attribution present", apitest.SettlementRepo, apitest.SettlementPull, head.Head)
 			work := f.Take(t, "work", f.Team)
 			implementer := f.Worker(t, "session-mailbox-implementer")
 			workReceipt := f.ReportFor(t, work, f.ConfirmAt(t, work, implementer, apitest.TaskWorkflowHead), implementer,

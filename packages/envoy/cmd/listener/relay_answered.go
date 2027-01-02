@@ -96,6 +96,31 @@ func (m *sessionRelays) shownSince(frame *relayFrame) bool {
 	return frame.takenSince || record.Expiry.ShownAfter(frame.expiryKey(), *frame.withheld)
 }
 
+func (m *sessionRelays) settleArchitectWithheld(parent context.Context, frame *relayFrame) time.Time {
+	ctx, cancel := clock.WithShownTimeout(m.clk(), parent, relayReceiptPublishBound)
+	defer cancel()
+	request := bus.ControllerArchitectReturnRequest{
+		SessionID: frame.run.sessionID, StreamID: frame.streamID, Sequence: frame.streamSeq,
+		MessageID: frame.architectID, PrivacyDenied: true,
+	}
+	if err := returnControllerArchitectCopy(ctx, m.cfg.client, m.machineID, m.cfg.edge != nil, request); err != nil {
+		m.logger.Warn("could not return an architect notice withheld by the relay socket",
+			slog.String("session_id", request.SessionID), slog.Uint64("sequence", request.Sequence), slog.Any("error", err))
+		m.framesMu.Lock()
+		m.replyCountedLocked(frame.receiptOf(false), bus.RelayReplyNak, true, withheldProjectNotHeld)
+		m.framesMu.Unlock()
+		delay := relayNakDelayFor(m.nakDelay, frame.delivered)
+		m.answerConsumer(frame, bus.RelayReplyNak, frame.acker.NakWithDelay(delay))
+		return m.clk().Now().Add(delay)
+	}
+	m.settleWithheld(request.SessionID, request.StreamID, request.Sequence)
+	m.framesMu.Lock()
+	m.replyCountedLocked(frame.receiptOf(false), bus.RelayReplyDone, true, withheldProjectNotHeld)
+	m.framesMu.Unlock()
+	m.answerConsumer(frame, bus.RelayReplyDone, frame.acker.Ack())
+	return time.Time{}
+}
+
 func (m *sessionRelays) holdsAnswer(frame *relayFrame) bool {
 	sessionID, key := frame.run.sessionID, frame.expiryKey()
 	m.framesMu.Lock()

@@ -20,6 +20,8 @@ issued_at: z.number().int("must be a whole number of milliseconds since 1970, fr
 expires_at: z.number().int("must be a whole number of milliseconds since 1970, from -9007199254740991 to 9007199254740991").min(-9007199254740991, "must be a whole number of milliseconds since 1970, from -9007199254740991 to 9007199254740991").max(9007199254740991, "must be a whole number of milliseconds since 1970, from -9007199254740991 to 9007199254740991").optional(),
 kept_at: z.number().int("must be a whole number of milliseconds since 1970, from -9007199254740991 to 9007199254740991").min(-9007199254740991, "must be a whole number of milliseconds since 1970, from -9007199254740991 to 9007199254740991").max(9007199254740991, "must be a whole number of milliseconds since 1970, from -9007199254740991 to 9007199254740991").optional(),
 holder_epoch: z.number().int().min(1).max(9007199254740991).optional(),
+controller_delivery: z.enum(["deliberate","routine","search","architect"]).optional(),
+dispatch_deliberate: z.literal([true]).optional(),
 mention_dedupe_keys: z.record(z.string(), z.string()).optional(),
 role: z.string().regex(TEXT).optional(),
 payload_summary: z.string().regex(TEXT),
@@ -72,6 +74,7 @@ export function decodeEnvelope(body: string): Envelope & { format: number } {
   }
   if (format > 1) throw new UnsupportedEnvelopeFormatError(format);
   const envelope = { ...EnvelopeSchema.parse(value), format };
+  if (envelope.controller_delivery !== undefined && envelope.dispatch_deliberate !== undefined) throw new TypeError("cannot combine controller_delivery and dispatch_deliberate");
   if (envelope.expects_reply === undefined) delete envelope.expects_reply;
   return envelope;
 }

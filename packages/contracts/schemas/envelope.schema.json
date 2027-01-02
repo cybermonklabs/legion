@@ -72,6 +72,17 @@
       "maximum": 9007199254740991,
       "description": "The holder epoch of the role claim whose holder this message was forwarded to, set only on a role message the listener stored for a role's holder on that holder's own agent subject, and on the notice the relay sends that holder in place of such a message too large to relay. It is a clock reading in microseconds, so it is never 0, and a change of the role's holder raises it, as the raise after a restore does (envoy-listener raise-holder-epochs); a message with no epoch omits the field, and a copy on a role's kept lane carries none."
     },
+    "controller_delivery": {
+      "type": "string",
+      "enum": ["deliberate", "routine", "search", "architect"],
+      "description": "Admission class of a guarded copy. Routine, Search and architect copies carry an ordinary recipient's delivery epoch in the broker header. Deliberate is accepted for readings of retained envelopes."
+    },
+    "dispatch_deliberate": {
+      "type": "boolean",
+      "enum": [true],
+      "x-go-type": "DispatchDeliberate",
+      "description": "Positive evidence of deliberate delivery set by a trusted publisher. A deliberate copy carries this marker without a controller delivery epoch."
+    },
     "mention_dedupe_keys": {
       "type": "object",
       "additionalProperties": { "type": "string" },
@@ -136,5 +147,6 @@
       "additionalProperties": false
     }
   },
+  "not": { "required": ["controller_delivery", "dispatch_deliberate"] },
   "additionalProperties": false
 }

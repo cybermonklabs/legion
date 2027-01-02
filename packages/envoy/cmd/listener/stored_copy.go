@@ -156,6 +156,10 @@ func (rec *requestRecord) answerStored(item *contracts.Envelope, held contracts.
 	rec.held = held.EventID
 	rec.item = nil
 	*item = sender.answer(held, *item)
+	if item.DispatchDeliberate != 0 {
+		item.ControllerDelivery = item.DispatchDeliveryClass()
+		item.DispatchDeliberate = 0
+	}
 	return duplicate
 }
 

@@ -182,6 +182,52 @@ func TestWhoamiCarriesTheNewestEventID(t *testing.T) {
 	}
 }
 
+func TestWhoamiEventHeadNamesThePublicPredecessor(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	handler := storeRouter(t, database)
+	const project = "CURSOR"
+	const secret = "private controller whoami fixture body"
+	createProject(t, handler, project)
+	ctx := t.Context()
+	var public int64
+	if err := database.Pool.QueryRow(ctx, `select id from events where type = 'project.created' and project_key = $1`, project).Scan(&public); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	feed, err := events.NewBroker().Append(ctx, tx, model.Event{
+		ProjectKey: new(project),
+		Type:       model.ControllerFeedEventType,
+		Actor:      model.ControllerFeedActor,
+		Payload:    model.ControllerFeedEventPayload{Project: project, Text: secret},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var newest int64
+	if err := database.Pool.QueryRow(ctx, `select max(id) from events`).Scan(&newest); err != nil {
+		t.Fatal(err)
+	}
+	if public <= 0 || newest != feed.ID || newest <= public {
+		t.Fatalf("public predecessor %d, controller copy %d, raw head %d, want a private copy at the raw head", public, feed.ID, newest)
+	}
+
+	response := serveWhoami(testwait.Context(t), handler)
+	if answer := whoamiAnswerOf(t, response); answer.EventHead != strconv.FormatInt(public, 10) {
+		t.Errorf("whoami event_head = %q, want public predecessor %d with private feed %d at the head", answer.EventHead, public, feed.ID)
+	}
+	if strings.Contains(response.Body.String(), secret) {
+		t.Error("whoami exposed the private feed body")
+	}
+}
+
 // A page starts its event-affected reads only after whoami answers and resumes its first events
 // subscription from whoami's event_head, so a change committed while the page loads -- after the
 // answer, before the subscription -- reaches it during catch-up, and the subscription's

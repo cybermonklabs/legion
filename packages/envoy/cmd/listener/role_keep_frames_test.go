@@ -120,6 +120,7 @@ func TestATakeoverCopyKeepsTheKeepTimeOfTheMessageItCopies(t *testing.T) {
 				rig.claim(rig.away, a, role)
 			}
 			fields := map[string]any{"source": "dispatch", "message": "unread", "keep_for": "3h", "idempotency_key": key}
+			fields["controller_delivery"] = contracts.ControllerDeliveryDeliberate
 			wantKey, status := "publish."+key, http.StatusOK
 			if tc.path == "send" {
 				fields["target_session"], fields["role"] = a, role
@@ -195,8 +196,10 @@ func TestATakeoverCopyKeepsTheKeepTimeOfTheMessageItCopies(t *testing.T) {
 		rig.gone(b)
 		rig.claim(rig.away, a, role)
 		fields := map[string]any{"topic": contracts.RoleTopicPrefix + role, "source": "dispatch", "message": "old frame", "keep_for": "3h", "idempotency_key": "long"}
+		fields["controller_delivery"] = contracts.ControllerDeliveryDeliberate
 		long := requireAnswered(t, "long keep", post("publish", fields), a)
 		delete(fields, "keep_for")
+		delete(fields, "controller_delivery")
 		fields["source"], fields["source_session"], fields["idempotency_key"] = "agent", crashSender, "default"
 		short := requireAnswered(t, "default keep", post("publish", fields), a)
 		consumer, _ := bus.SessionConsumerName(a)
@@ -223,6 +226,7 @@ func TestATakeoverCopyKeepsTheKeepTimeOfTheMessageItCopies(t *testing.T) {
 		}
 		sent := requireAnswered(t, "live publish", post("publish", map[string]any{
 			"topic": contracts.RoleTopicPrefix + role, "source": "dispatch", "message": "relay copies this", "keep_for": "3h", "idempotency_key": "relay",
+			"controller_delivery": contracts.ControllerDeliveryDeliberate,
 		}), a)
 		frame := rig.awaitStored(contracts.LegacyAgentSubject(a), sent.EventID, "the live forward")
 		rig.release(a, role, lateForwardProcess)
@@ -256,7 +260,7 @@ func checkKeepFrameLateRetry(t *testing.T, mark, drainRetry bool) {
 	}
 	held, release := rig.holdForward(text)
 	fields := map[string]any{"topic": contracts.RoleTopicPrefix + role, "source": "dispatch", "source_session": crashSender,
-		"message": text, "keep_for": "3h", "idempotency_key": "late"}
+		"message": text, "keep_for": "3h", "idempotency_key": "late", "controller_delivery": contracts.ControllerDeliveryDeliberate}
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- post("publish", fields) }()
 	testwait.Receive(t, "the late forward held before storage", held)
@@ -333,11 +337,13 @@ func TestAMarkedSendToAHolderThatIsNotLiveIsKept(t *testing.T) {
 	rig.claim(rig.away, a, role)
 	rig.harness.sessionClock.Advance(session.LiveWindow + time.Minute)
 	fields := map[string]any{"role": role, "target_session": a, "source": "dispatch", "message": "for a live holder", "keep_for": "3h", "idempotency_key": "stop"}
+	fields["controller_delivery"] = contracts.ControllerDeliveryDeliberate
 	agent := contracts.LegacyAgentSubject(a)
 	subject := "notifications.envoy.kept.for.180.role." + role
 	for _, path := range []string{"send", "publish"} {
 		refusal := map[string]any{"topic": contracts.RoleTopicPrefix + role, "role": role, "target_session": a,
-			"source": "dispatch", "message": "only if live", "keep_for": "3h", "connected_only": true}
+			"source": "dispatch", "message": "only if live", "keep_for": "3h", "connected_only": true,
+			"controller_delivery": contracts.ControllerDeliveryDeliberate}
 		if answer := post(path, refusal); answer.Code != http.StatusConflict {
 			t.Errorf("connected-only %s = %d %s, want 409", path, answer.Code, answer.Body.String())
 		}

@@ -322,7 +322,7 @@ func TestARepeatedHandOffIsAnsweredDuplicate(t *testing.T) {
 	send := func(key string) listenerwire.SendResponse {
 		t.Helper()
 		request := httptest.NewRequest(http.MethodPost, "/v1/messages/send",
-			strings.NewReader(fmt.Sprintf(`{"target_session":%q,"source":"dispatch","message":"can you answer this?","idempotency_key":%q}`, handoffAgent, key)))
+			strings.NewReader(fmt.Sprintf(`{"target_session":%q,"source":"dispatch","controller_delivery":"deliberate","message":"can you answer this?","idempotency_key":%q}`, handoffAgent, key)))
 		recorder := httptest.NewRecorder()
 		rig.mux.ServeHTTP(recorder, request.WithContext(withVerifiedPrincipal(request.Context(), rigDispatchPrincipal)))
 		var answer listenerwire.SendResponse

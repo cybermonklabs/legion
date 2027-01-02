@@ -246,6 +246,7 @@ func (o *Outbox) adoptAttempt(ctx context.Context, intent model.DeliveryIntent) 
 			  and d.state = 'pending'
 			  and `+model.DeliveryClaimFreeRowSQL("d")+`
 			  and not `+laterRelease+`
+			  and not `+intentPastWindowOf("d")+`
 			  and (select mine from hold)
 			  and not exists (
 			      select 1 from delivery_intents i

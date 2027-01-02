@@ -196,6 +196,7 @@ func agentSubjectCopy(t *testing.T, session string) formsCopy {
 	t.Helper()
 	item := contracts.AgentSendEnvelope(session, "forms-agent", contracts.Message{Source: "dispatch", Text: "approved, go ahead"})
 	item.SourceEventID = "forms-agent"
+	item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 	return newFormsCopy(t, contracts.LegacyAgentSubject(session), byListener, fixedIDs(item, "forms-agent"), nil)
 }
 

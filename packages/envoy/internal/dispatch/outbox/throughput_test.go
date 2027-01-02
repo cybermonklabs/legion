@@ -307,6 +307,9 @@ func streamMessages(t *testing.T, conn *natsgo.Conn) []*natsgo.RawStreamMsg {
 		if meta.Sequence.Stream != sequence {
 			t.Fatalf("stream sequence = %d, want %d", meta.Sequence.Stream, sequence)
 		}
+		if strings.HasPrefix(msg.Subject, bus.ControllerDeliveryPermits) || strings.HasPrefix(msg.Subject, bus.ControllerDeliveryDuplicates) {
+			continue
+		}
 		messages = append(messages, &natsgo.RawStreamMsg{
 			Subject: msg.Subject, Sequence: sequence, Header: msg.Header, Data: msg.Data, Time: meta.Timestamp,
 		})
@@ -722,11 +725,16 @@ func wiredOutbox(t *testing.T, database *store.Store, client *envoybustest.Clien
 
 func wiredOutboxJudgedBy(t *testing.T, database *store.Store, client *envoybustest.Client, publisher Publisher, broker *events.Broker, windows roleresolution.Windows) *Outbox {
 	t.Helper()
+	return New(wiredOutboxDeps(t, database, client, publisher, broker, windows))
+}
+
+func wiredOutboxDeps(t *testing.T, database *store.Store, client *envoybustest.Client, publisher Publisher, broker *events.Broker, windows roleresolution.Windows) Deps {
+	t.Helper()
 	pool, err := database.Pool.Outbox()
 	if err != nil {
 		t.Fatalf("open the outbox's pool: %v", err)
 	}
 	holders := roleresolution.NewBuckets(client, windows)
-	return New(Deps{Store: &store.Store{Pool: pool}, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener,
-		RoleClaims: holders, Sessions: holders})
+	return Deps{Store: &store.Store{Pool: pool}, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener,
+		RoleClaims: holders, Sessions: holders}
 }

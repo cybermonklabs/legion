@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -205,6 +207,116 @@ func TestTheSessionsLaterMessagesArriveBehindAFrameTooLargeToPublish(t *testing.
 	second, secondSeq := rig.storeEvent(t, rig.agent)
 	requireFrames(t, rig.standIn.receive(t, 3), noticeEventOf(t, rig.relayRig, rig.bandSeq), first, second)
 	requireSettledBefore(t, rig.consumers, rig.sessionID, rig.bandSeq, secondSeq)
+}
+
+func TestTheRelayDeclinesAnOversizedAutomaticNoticeToAController(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_oversize_controller"
+	window := newNoticeAckWindow(t)
+	rig := newRelayRigPatient(t, func(relays *sessionRelays) {
+		window.configure(relays)
+	})
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	grantRoleClaim(t, rig.mux, sessionID, contracts.ControllerRoleToken("acme"), "", false)
+	window.require(t, rig.consumers, sessionID)
+
+	subject := contracts.LegacyAgentSubject(sessionID)
+	before, beforeSeq := rig.storeEvent(t, subject)
+	requireFrames(t, standIn.receive(t, 1), before)
+	awaitAcked(t, rig.consumers, sessionID, beforeSeq)
+
+	_, oversizeSeq := storeSized(t, rig, subject, int(rig.harness.client.Conn.MaxPayload()), func(item *contracts.Envelope) {
+		item.Source = "envoy"
+	})
+	first, _ := rig.storeEvent(t, subject)
+	second, secondSeq := rig.storeEvent(t, subject)
+	frames := standIn.collect(t, 2, testwait.Bounded(t, 10*time.Second, time.Second))
+	if frames[0].item.EventID == noticeEventOf(t, rig, oversizeSeq).EventID {
+		t.Fatalf("relay sent the oversized controller replacement at sequence %d", oversizeSeq)
+	}
+	requireFrames(t, frames, first, second)
+	requireSettledBefore(t, rig.consumers, sessionID, oversizeSeq, secondSeq)
+}
+
+func TestTheRelayDeliversAnOversizedDeliberateMessageToAController(t *testing.T) {
+	t.Parallel()
+	for _, class := range []string{contracts.ControllerDeliveryDeliberate, ""} {
+		name := class
+		if name == "" {
+			name = "legacy"
+		}
+		t.Run(name, func(t *testing.T) {
+			sessionID := "ses_oversize_controller_" + name
+			rig := newRelayRigPatient(t)
+			standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+			grantRoleClaim(t, rig.mux, sessionID, contracts.ControllerRoleToken("acme"), "", false)
+			subject := contracts.LegacyAgentSubject(sessionID)
+			original, oversized := storeSized(t, rig, subject, int(rig.harness.client.Conn.MaxPayload()), func(item *contracts.Envelope) {
+				item.Source = "human"
+				item.ControllerDelivery = class
+			})
+			first, _ := rig.storeEvent(t, subject)
+			second, secondSeq := rig.storeEvent(t, subject)
+			frames := standIn.collect(t, 1, testwait.Bounded(t, 10*time.Second, time.Second))
+			replacement := noticeEventOf(t, rig, oversized)
+			if frames[0].item.EventID != replacement.EventID {
+				t.Fatalf("the relay omitted the deliberate replacement for %s before later frames: got %s", original.EventID, frames[0].item.EventID)
+			}
+			frames = append(frames, standIn.receive(t, 2)...)
+			requireFrames(t, frames, replacement, first, second)
+			if item := frames[0].item; item.SourceEventID != original.EventID || item.DispatchDeliveryClass() != class {
+				t.Errorf("the replacement names event %s with class %q, want %s with class %q",
+					item.SourceEventID, item.DispatchDeliveryClass(), original.EventID, class)
+			}
+			requireCanonicalOversizeReplacement(t, rig, sessionID, frames[0])
+			requireSettledBefore(t, rig.consumers, sessionID, oversized, secondSeq)
+		})
+	}
+}
+
+func TestAnOrdinaryOversizeNoticeCarriesTheEpochReadByTheRelay(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_oversize_ordinary"
+	gate := dispatchstore.NewControllerDeliveryGate(storetest.Open(t).Pool)
+	if err := gate.Initialize(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	rig := newRelayRigPatient(t, func(relays *sessionRelays) {
+		relays.cfg.controllerDeliveryGate = true
+		serveKeptControllerDelivery(t, relays.cfg.client, gate)
+	})
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	state, err := rig.relays.cfg.client.ControllerDeliveryState(t.Context(), sessionID)
+	if err != nil || state.Epoch == 0 || state.Controller || state.Pending {
+		t.Fatalf("registered ordinary delivery state = %+v, %v", state, err)
+	}
+
+	subject := contracts.LegacyAgentSubject(sessionID)
+	_, oversized := storeSized(t, rig, subject, int(rig.harness.client.Conn.MaxPayload()), func(item *contracts.Envelope) {
+		item.Source = "envoy"
+	})
+	marker, markerSeq := rig.storeEvent(t, subject)
+	frames := standIn.receive(t, 2)
+	requireFrames(t, frames, noticeEventOf(t, rig, oversized), marker)
+	notice := frames[0]
+	epoch, class := notice.msg.Header.Get(bus.ControllerDeliveryEpochHeader), notice.item.DispatchDeliveryClass()
+	if epoch != strconv.FormatUint(state.Epoch, 10) || class != contracts.ControllerDeliveryRoutine {
+		t.Fatalf("oversize replacement class %q and epoch %q, want routine at admitted epoch %d", class, epoch, state.Epoch)
+	}
+	requireCanonicalOversizeReplacement(t, rig, sessionID, notice)
+	requireSettledBefore(t, rig.consumers, sessionID, oversized, markerSeq)
+}
+
+func requireCanonicalOversizeReplacement(t *testing.T, rig *relayRig, sessionID string, notice relayedFrame) {
+	t.Helper()
+	socket := &relaySocket{sockets: &relaySockets{client: rig.harness.client}, session: sessionID}
+	verdict, err := socket.frameVerdict(contracts.LegacyAgentSubject(sessionID), notice.msg)
+	if err != nil || verdict.action != framePass {
+		t.Fatalf("the relay socket refused the actual oversize replacement: %+v, %v", verdict, err)
+	}
 }
 
 func TestAFrameTooLargeToPublishIsNoticedOnceAcrossARelayRestart(t *testing.T) {

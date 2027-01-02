@@ -380,6 +380,7 @@ async function startSession(
       if (mode !== "btw") stored.set(messageID, { body, mode });
       const actor = { id: "alice", kind: "user" };
       const envelope = JSON.stringify({
+        controller_delivery: "deliberate",
         dedupe_key: label,
         event_id: eventID,
         issued_at: Date.now(),

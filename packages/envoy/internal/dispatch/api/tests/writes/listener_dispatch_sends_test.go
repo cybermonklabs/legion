@@ -967,7 +967,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		}
 	})
 
-	t.Run("(8b) R's claim is gone before the send arrives and no session takes R: each try of the relay inside the hour sends again and keeps the attempt pending, and the first send past the hour settles it failed with the listener's reason", func(t *testing.T) {
+	t.Run("(8b) an unclaimed role's message remains pending after an hour and records failure at the duplicate window", func(t *testing.T) {
 		t.Parallel()
 		rig, key := routeRig(t)
 		const role = "route-released-unclaimed"
@@ -979,19 +979,23 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		if state, failure := rig.attemptOf(t, message); state != "pending" || failure != nil {
 			t.Fatalf("the attempt is %s (error %v) after a try inside the hour, want pending", state, failure)
 		}
-		requireEachNotKept(t, rig.resumeAfter(t, message, 61*time.Minute, true), role)
+		requireEachNotKept(t, rig.resumeAfter(t, message, 61*time.Minute, false), role)
+		if state, failure := rig.attemptOf(t, message); state != "pending" || failure != nil {
+			t.Fatalf("the attempt is %s (error %v) after a refused try outside the hour, want pending", state, failure)
+		}
+		rig.resumeAfter(t, message, 73*time.Hour, true)
 		state, failure := rig.attemptOf(t, message)
-		if state != "failed" || failure == nil || !strings.Contains(*failure, "nothing was kept, because the send names no source_session") {
-			t.Fatalf("the attempt is %s (error %v) after a try past the hour, want failed naming why nothing was kept", state, failure)
+		if state != "failed" || failure == nil || !strings.Contains(*failure, "72 hours") {
+			t.Fatalf("the attempt is %s (error %v) after the duplicate window, want a recorded expiry", state, failure)
 		}
 	})
 
 	t.Run("(8c) an off-route comment mention survives a holder gap or fails at its bound", func(t *testing.T) {
 		t.Parallel()
 		for _, recoverHolder := range []bool{true, false} {
-			name := "the holder returns inside the hour"
+			name := "the holder returns at hour 26"
 			if !recoverHolder {
-				name = "no holder returns inside the hour"
+				name = "no holder returns before the duplicate window ends"
 			}
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -1021,9 +1025,9 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 				if got := backedOff.attempt; got.State != "pending" || got.Error != nil || backedOff.tries < 1 || !backedOff.claimed {
 					t.Fatalf("after the refusal: %s; want the original attempt pending under the relay's claim, its try backed off", backedOff)
 				}
-				age := 61 * time.Minute
+				age := 73 * time.Hour
 				if recoverHolder {
-					age = 2 * time.Minute
+					age = 26 * time.Hour
 				}
 				if _, err := rig.database.Pool.Exec(t.Context(), `
 					update comment_deliveries set created_at = now() - make_interval(secs => $3)
@@ -1040,9 +1044,9 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 					}
 					return
 				}
-				failed := rig.awaitTry(t, "the relay to settle the mention past the hour", mentionTry, settled, comment.ID, "role:"+role)
-				if got := failed.attempt; got.State != "failed" || got.Error == nil || !strings.Contains(*got.Error, "nothing was kept, because the send names no source_session") {
-					t.Fatalf("after the hour: %s; want failed with the listener's reason", failed)
+				failed := rig.awaitTry(t, "the relay to settle the mention after its duplicate window", mentionTry, settled, comment.ID, "role:"+role)
+				if got := failed.attempt; got.State != "failed" || got.Error == nil || !strings.Contains(*got.Error, "72 hours") {
+					t.Fatalf("after the duplicate window: %s; want a recorded expiry", failed)
 				}
 			})
 		}

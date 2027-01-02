@@ -16,45 +16,19 @@ package outbox
 // a mention - holds back that destination's later events of that owner, and nothing else unless it
 // is the owner's topic family.
 //
-// The owner's topic family holds back every key. Each session that follows the owner receives on
-// that family beside its own agent subject, and its relay hands it both in stream order, so a later
-// event that reached such a session's own subject before an earlier event reached the topic family
-// would reach that session first; the outbox cannot know which sessions follow the owner, so an
-// earlier event's topic send that has not gone, and that NATS has not refused for good, comes
-// before each later send of the owner to any key. An earlier event that is not due, with the topic
-// family neither reached nor refused for good, holds the owner's later events back from every key,
-// behind its nextAttempt. A topic send of an earlier event that this batch makes is what each
-// later send of the owner to another key waits for (chainSend.after): the batch's chains start at
-// once, so the later send would otherwise go while the topic send is in flight, and sendChains
-// makes it only once the topic send reached the topic family or was refused for good, and holds
-// it back, with the rest of its chain, when the topic send failed or was held back itself. A topic
-// send NATS refused for good is never sent again, so no later send can overtake it. The hold is
-// one-sided: a session key reaches its one session, which takes the owner's events in order from
-// the topic family as well, so a session key that stalls holds back that key alone and the owner's
-// topic family goes on (TestABackedOffEventHoldsBackOnlyItsDestination,
-// TestASessionTakesAnOwnersEventsInOrderThroughAFailedTopicPublish,
-// TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch,
-// TestASendToASessionGoesOnPastARefusedTopicSendOfItsBatch). A delivery intent the intent pass
-// relays runs on none of these chains, and waits behind the same earlier events by the copy rule
-// (relayIntentLane).
+// A failed or backed-off owner topic holds ordinary sends of later events because sessions
+// may follow that topic and receive both copies. When the topic is due, chainSend.after makes
+// ordinary sends wait for the earlier topic's acknowledgement. Deliberate sends keep order
+// on their own destination key. Routine and deliberate copies on a session subject have
+// different keys, including role and intent routes to the same session. The publisher records
+// pending debt using the same class. The separate intent pass uses this rule (relayIntentLane).
 //
-// The other hold wider than a destination is an event whose recipient read failed
-// (batchEvent.incomplete): its list ends at the read, so it may be bound for any session the read
-// would name. Every later event of its owner is held back from each session key - an agent
-// subject, or a role route's key - that the incomplete event neither names in its list nor already
-// reached or had refused (batchEvent.delivered: its published_destinations and its
-// refused_destinations), behind a blocker that falls due when the incomplete event is tried again:
-// the event itself when it is due, whose back-off or release its outcome carries, and its
-// nextAttempt when it is not. A key the list names and the event has not reached chains as any
-// other, and a key the event already reached or had refused holds nothing back: such a
-// destination counts by the subject it recorded, a published one in its old form (recordedSet), not
-// by its key now, so a role route reached names its role topic and not the agent subject of whoever
-// holds the role in this batch, a session the failed read may yet name. The owner's topic comes before every read (eventDestinations), so the
-// owner's topic family is never held this way, and the two holds add up: a later event is held
-// back from a session key by either. So a recipient read that fails holds back, until the retry of
-// the event that asked it, its owner's later session copies on the keys that event could still
-// owe; and every event, its reads answered or not, holds back the destinations it has neither
-// reached nor had refused, and every key while one of them is the owner's topic family.
+// An incomplete recipient read also holds later ordinary copies for sessions the event has
+// neither named nor reached. The retry still discovers and sends those recipients. An explicit
+// destination already discovered by an incomplete event keeps its own chain regardless of that
+// retry. A destination already reached or refused counts by its recorded subject (recordedSet).
+// A completed role forward records the role topic. A later session copy may still be held if
+// the failed read could name that session directly.
 //
 // A copy that waits on a mention still being sent (sendState waiting) is on its session's chain
 // and holds the rest of it back, as a failed send does: nothing else may deliver the comment to
@@ -85,9 +59,8 @@ func planChains(events []*batchEvent) []*chain {
 			byOwner[event.owner] = map[string]*chain{}
 			blocked[event.owner] = map[string]blocker{}
 		}
-		// after is the owner's last topic send of an earlier event: the event's sends to every
-		// other key wait for it (chainSend.after). Taken before the event's own sends join the
-		// chain, since the copies of one event have no order among themselves.
+		// Take the owner's last topic send before this event joins the chain. The ordinary
+		// copies of this event wait on earlier events, with no order among its own copies.
 		var after *chainSend
 		if topic := byOwner[event.owner][ownerTopicKey]; topic != nil {
 			after = topic.sends[len(topic.sends)-1]
@@ -102,25 +75,28 @@ func planChains(events []*batchEvent) []*chain {
 				}
 				continue
 			}
-			key := dest.key()
+			key := dest.orderKey(event)
 			if !event.due {
 				if _, ok := blocked[event.owner][key]; !ok {
 					blocked[event.owner][key] = blocker{until: event.nextAttempt}
 				}
 				continue
 			}
+			deliberate := deliberateDestination(event, dest)
 			held := len(event.held)
 			if by, ok := blocked[event.owner][key]; ok {
 				event.held = append(event.held, by)
 			}
-			if key != ownerTopicKey {
-				if by, ok := blocked[event.owner][ownerTopicKey]; ok {
-					event.held = append(event.held, by)
+			if !deliberate {
+				if key != ownerTopicKey {
+					if by, ok := blocked[event.owner][ownerTopicKey]; ok {
+						event.held = append(event.held, by)
+					}
 				}
-			}
-			for _, earlier := range unknown[event.owner] {
-				if _, ok := earlier.named[key]; !ok {
-					event.held = append(event.held, earlier.by)
+				for _, earlier := range unknown[event.owner] {
+					if _, ok := earlier.named[key]; !ok {
+						event.held = append(event.held, earlier.by)
+					}
 				}
 			}
 			if len(event.held) > held {
@@ -133,7 +109,7 @@ func planChains(events []*batchEvent) []*chain {
 				chains = append(chains, keyed)
 			}
 			send := &chainSend{event: event, dest: dest}
-			if key != ownerTopicKey {
+			if key != ownerTopicKey && !deliberate {
 				send.after = after
 			}
 			keyed.sends = append(keyed.sends, send)
@@ -148,7 +124,7 @@ func planChains(events []*batchEvent) []*chain {
 				if event.delivered.has(dest.subject) {
 					continue
 				}
-				hold.named[dest.key()] = struct{}{}
+				hold.named[dest.orderKey(event)] = struct{}{}
 			}
 			for key := range event.delivered {
 				hold.named[recordedKeyLane(key)] = struct{}{}

@@ -96,7 +96,8 @@ func TestAMarkedSendToAHolderLiveOnlyAtTheStaleEpisodesStartIsKeptForTheRole(t *
 	liveOnlyAtTheStaleEpisodesStart(t, rig.harness.sessions, rig.harness.sessionClock.Advance, holder)
 
 	answer := post("send", map[string]any{"role": role, "target_session": holder, "source": "dispatch",
-		"message": "for the role's holder", "keep_for": "3h", "idempotency_key": "stale-episode-marked"})
+		"message": "for the role's holder", "keep_for": "3h", "idempotency_key": "stale-episode-marked",
+		"controller_delivery": contracts.ControllerDeliveryDeliberate})
 	var kept listenerwire.KeptSendResponse
 	err := json.Unmarshal(answer.Body.Bytes(), &kept)
 	lane := rig.stored("notifications.envoy.kept.for.180.role." + role)

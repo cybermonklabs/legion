@@ -44,6 +44,8 @@ var envelopeWireShape = envelopeShape{kind: "object", fields: []envelopeShape{
 	{key: "expires_at", kind: "integer", minimum: -9007199254740991, maximum: 9007199254740991, rule: "must be a whole number of milliseconds since 1970, from -9007199254740991 to 9007199254740991"},
 	{key: "kept_at", kind: "integer", minimum: -9007199254740991, maximum: 9007199254740991, rule: "must be a whole number of milliseconds since 1970, from -9007199254740991 to 9007199254740991"},
 	{key: "holder_epoch", kind: "integer", minimum: 1, maximum: 9007199254740991, rule: "must be a whole number from 1 to 9007199254740991"},
+	{key: "controller_delivery", kind: "string", values: []string{"\"deliberate\"", "\"routine\"", "\"search\"", "\"architect\""}},
+	{key: "dispatch_deliberate", kind: "boolean", values: []string{"true"}},
 	{key: "mention_dedupe_keys", kind: "object", items: &envelopeShape{kind: "string"}},
 	{key: "role", kind: "string", text: true},
 	{key: "payload_summary", required: true, kind: "string", text: true},
@@ -91,7 +93,7 @@ func (e *UnsupportedEnvelopeFormatError) Error() string {
 // ReadEnvelope is the declared fields of body, an envelope of format 1, by their exact keys, the last
 // of a repeated key counting. Each value is in the one form a sender writes: an integer in plain
 // decimal, an old form as the value it stands for, and an object without the keys its schema does
-// not declare. It reads and refuses what the TypeScript EnvelopeSchema does. It judges format first,
+// not declare. It reads and refuses what the TypeScript decodeEnvelope reads. It judges format first,
 // so a body of a higher format is an UnsupportedEnvelopeFormatError whatever else it holds.
 func ReadEnvelope(body []byte) (map[string]json.RawMessage, error) {
 	if !utf8.Valid(body) {
@@ -116,6 +118,9 @@ func ReadEnvelope(body []byte) (map[string]json.RawMessage, error) {
 	fields, problem := envelopeWireShape.readFields(members)
 	if problem != "" {
 		return nil, fmt.Errorf("malformed envelope: %s", problem)
+	}
+	if fields["controller_delivery"] != nil && fields["dispatch_deliberate"] != nil {
+		return nil, errors.New("malformed envelope: cannot combine controller_delivery and dispatch_deliberate")
 	}
 	return fields, nil
 }
@@ -143,7 +148,7 @@ func (s envelopeShape) readFields(members map[string]jsMember) (map[string]json.
 
 func (s envelopeShape) read(raw json.RawMessage) (json.RawMessage, string) {
 	raw = bytes.TrimSpace(raw)
-	if s.kind == "enum" {
+	if s.kind == "enum" || s.kind == "boolean" && len(s.values) != 0 {
 		return s.readWord(raw)
 	}
 	if string(raw) == "null" {

@@ -10,13 +10,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/stretchr/testify/require"
 )
 
 const heldHandoverLine = "listener held a handover: the replaced session has no known-session record"
@@ -399,6 +403,10 @@ func TestAMissingPrincipalRecordKeepsTheHandoverPendingUntilAVerifiedLink(t *tes
 		})
 		t.Run("the successor is sent one message from envoy naming the replaced session and when the handover record ends, and no count, sender, topic or summary of its messages", func(t *testing.T) {
 			text := rig.requireOneNotice(t)
+			notice := rig.envoyNotices(t, gateClaimant)[0]
+			if received[notice.EventID] != 1 {
+				t.Errorf("ordinary successor received pending notice %s %d times; want one", notice.EventID, received[notice.EventID])
+			}
 			if ends := rig.handoverRecordEnds(t, gateRole); ends == "" || !strings.Contains(text, ends) {
 				t.Errorf("the message %q does not name %q, when the handover record ends", text, ends)
 			}
@@ -452,7 +460,29 @@ func TestAMissingPrincipalRecordKeepsTheHandoverPendingUntilAVerifiedLink(t *tes
 		rig := newGateRig(t)
 		countHandoversPending(rig.deps.delivery, rig.harness.metrics)
 		controller := contracts.ControllerRoleToken("acme")
-		mail := rig.stopReplaced(t, []string{controller})
+		mail := rig.stopReplaced(t, []string{controller, gateHeldRole})
+		legacy := rig.sendDirect(t, gateReplaced, "agent", "unread direct mail from the older listener")
+		legacyStored, ok := copiesStoredEvent(rig.stored(t, contracts.LegacyAgentSubject(gateReplaced)), legacy)
+		if !ok || legacyStored.item.Source != "agent" || legacyStored.item.DispatchDeliveryClass() != "" {
+			t.Fatalf("legacy fixture did not store unmarked agent mail: %+v", legacyStored.item)
+		}
+		at := rig.listenerClock.Now()
+		oldNotice, oldNoticeKey := handoverPendingNotice(gateHeldRole, "ses_before_the_replaced", gateReplaced, at, at.Add(time.Hour))
+		if err := rig.harness.config.publishDeadLetter(t.Context(), oldNotice.Topic, oldNotice, oldNoticeKey); err != nil {
+			t.Fatalf("store the predecessor's historical pending notice: %v", err)
+		}
+		if stored, ok := copiesStoredEvent(rig.stored(t, oldNotice.Topic), oldNotice.EventID); !ok || stored.item.DispatchDeliveryClass() != "" {
+			t.Fatalf("the predecessor does not hold the unmarked pending notice: %+v", stored.item)
+		}
+		rekeyed, rekeyedSource := handoverPendingNotice(gateRole, "ses_first_previous", "ses_first_successor", at, at.Add(time.Hour))
+		rekeyed.Topic = oldNotice.Topic
+		rekeyed.DedupeKey = takenFrameDedupeKey(rekeyedSource, rekeyed.Source, 1)
+		if err := rig.harness.config.publishDeadLetter(t.Context(), rekeyed.Topic, rekeyed, handedOverMsgID(gateReplaced, rekeyed.EventID)); err != nil {
+			t.Fatalf("store a historical pending notice that a handover already copied: %v", err)
+		}
+		if _, ok := copiesStoredEvent(rig.stored(t, rekeyed.Topic), rekeyed.EventID); !ok {
+			t.Fatal("the predecessor does not hold the already re-keyed pending notice")
+		}
 		rig.forgetKnownRecord(t, gateReplaced)
 
 		taker := startCopiesStandIn(t, rig.url, gateClaimant, answerDone)
@@ -476,15 +506,75 @@ func TestAMissingPrincipalRecordKeepsTheHandoverPendingUntilAVerifiedLink(t *tes
 				t.Errorf("the bucket's leader holds a record of %s after the claim narrowed it; want none", gateReplaced)
 			}
 		})
-		t.Run("the handover copies nothing, sends the one message and counts each pass", func(t *testing.T) {
-			copiesRequireNone(t, received, gateClaimant, append([]string{mail.read}, mail.directs...)...)
-			for _, eventID := range mail.directs {
+		t.Run("the pending handover records each pass without sending a notice", func(t *testing.T) {
+			directs := append(slices.Clone(mail.directs), legacy)
+			copiesRequireNone(t, received, gateClaimant, append([]string{mail.read}, directs...)...)
+			for _, eventID := range directs {
 				if n := rig.handedOverCopies(t, gateClaimant, eventID); n != 0 {
 					t.Errorf("%s's own subject holds %d copies of %s; want none", gateClaimant, n, eventID)
 				}
 			}
-			rig.requireOneNotice(t)
+			notice, _ := handoverPendingNotice(controller, gateReplaced, gateClaimant, time.Time{}, time.Time{})
+			copiesRequireNone(t, received, gateClaimant, notice.EventID)
+			if n := len(rig.envoyNotices(t, gateClaimant)); n != 0 {
+				t.Errorf("controller successor received %d stored Envoy notices; want zero", n)
+			}
 			rig.requireHandoverPendingLines(t, rig.harness, "the listener", controller, 2)
+		})
+
+		t.Run("a controller that takes an ordinary role still receives no pending notice", func(t *testing.T) {
+			warnings := rig.claimNaming(t, token, gateClaimant, gateHeldRole, gateReplaced)
+			received := rig.watch(t, taker, gateClaimant, gateHeldRole, mail.roles[gateHeldRole])
+			rig.requirePendingClaim(t, warnings, gateHeldRole)
+			notice, _ := handoverPendingNotice(gateHeldRole, gateReplaced, gateClaimant, time.Time{}, time.Time{})
+			copiesRequireNone(t, received, gateClaimant, notice.EventID)
+			if n := len(rig.envoyNotices(t, gateClaimant)); n != 0 {
+				t.Errorf("controller taking an ordinary role received %d stored Envoy notices; want zero", n)
+			}
+			if !slices.ContainsFunc(handoverPendingRecords(t, rig.harness.logs.String()), func(record handoverPendingRecord) bool {
+				return record.Role == gateHeldRole && record.Previous == gateReplaced && record.SessionID == gateClaimant && record.MailCheck == mailFound
+			}) {
+				t.Errorf("the listener recorded no pending mail for the ordinary role %s", gateHeldRole)
+			}
+		})
+
+		t.Run("the controller receives legacy direct mail after a verified handover", func(t *testing.T) {
+			registerAs(t, rig.deps.known, "person:"+gatePerson, gateReplaced)
+			rig.sweepPass()
+			received := rig.watch(t, taker, gateClaimant, controller, legacy)
+			if received[legacy] != 1 {
+				t.Errorf("the verified handover relayed legacy event %s %d times; want exactly once", legacy, received[legacy])
+			}
+			for _, unwanted := range []contracts.Envelope{oldNotice, rekeyed} {
+				copiesRequireNone(t, received, gateClaimant, unwanted.EventID)
+				if n := rig.handedOverCopies(t, gateClaimant, unwanted.EventID); n != 0 {
+					t.Errorf("the controller mailbox holds %d copies of the older pending notice %s; want zero", n, unwanted.EventID)
+				}
+			}
+		})
+
+		t.Run("the successor receives the authenticated role publish as deliberate", func(t *testing.T) {
+			const sender = "ses_gate_publisher"
+			token := rig.personToken(sender, gatePerson)
+			rig.registerOn(t, token, sender)
+			body, err := json.Marshal(roleMessage(controller, sender, "a deliberate message to the successor"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			recorder := rig.postOn(t, token, "/v1/messages/publish", string(body))
+			var reply keptPublishAnswer
+			if err := json.Unmarshal(recorder.Body.Bytes(), &reply); err != nil || recorder.Code != http.StatusOK ||
+				reply.EventID == "" || reply.Holder != gateClaimant {
+				t.Fatalf("publish to the claimed controller role: status %d, response %s", recorder.Code, recorder.Body)
+			}
+			frame := receiveFrames(t, taker, 1)[0]
+			class := frame.item.DispatchDeliveryClass()
+			if frame.item.EventID != reply.EventID || class != contracts.ControllerDeliveryDeliberate {
+				t.Errorf("controller relay event %q has class %q; want event %q with deliberate class",
+					frame.item.EventID, class, reply.EventID)
+			}
+			after := rig.watch(t, taker, gateClaimant, controller)
+			copiesRequireNone(t, after, gateClaimant, reply.EventID)
 		})
 	})
 
@@ -810,4 +900,272 @@ func TestAMissingPrincipalRecordKeepsTheHandoverPendingUntilAVerifiedLink(t *tes
 			}
 		}
 	})
+}
+
+func TestControllerReceivesServingDispatchMail(t *testing.T) {
+	t.Parallel()
+	for _, route := range []string{"takeover", "relay", "duplicate replay"} {
+		t.Run(route, func(t *testing.T) {
+			rig := newGateRig(t)
+			role := contracts.ControllerRoleToken("acme")
+			recipient, previous := gateClaimant, ""
+			takeover := strings.HasSuffix(route, "takeover")
+			if takeover {
+				old := rig.registerReplaced(t)
+				grantRoleClaim(t, rig.mux, gateReplaced, role, replacedProcess, false)
+				rig.stopRegistered(t, old)
+				recipient, previous = gateReplaced, gateReplaced
+			}
+			standIn := startCopiesStandIn(t, rig.url, gateClaimant, func(frame relayedFrame) []string {
+				if frame.item.Source == "dispatch" {
+					var wire map[string]json.RawMessage
+					if err := json.Unmarshal(frame.msg.Data, &wire); err != nil || string(wire["dispatch_deliberate"]) != "true" ||
+						wire["controller_delivery"] != nil || frame.msg.Header.Get(bus.ControllerDeliveryEpochHeader) != "" {
+						t.Errorf("historical event %s reached the session without the deliberate wire marker or with an admission epoch", frame.item.EventID)
+						return nil
+					}
+				}
+				return answerDone(frame)
+			})
+			token := rig.personToken(gateClaimant, gatePerson)
+			rig.registerOn(t, token, gateClaimant)
+			if !takeover {
+				rig.claimNaming(t, token, gateClaimant, role, "")
+			}
+
+			payload, key := servingDispatchAside(t, recipient, "")
+			body := contracts.Message{Source: "dispatch", Text: "Please take this manuscript.", Payload: payload}
+			item := contracts.AgentSendEnvelope(recipient, key, body)
+			client := rig.harness.client
+			ctx := testwait.Context(t)
+			ack, err := storeServingDispatchSend(t, client, item)
+			if err != nil || ack.Duplicate || ack.Sequence == 0 {
+				t.Fatalf("store serving Dispatch send: acknowledgement %+v, error %v", ack, err)
+			}
+			if stored, err := client.NextStoredMessage(ctx, item.Topic, ack.Sequence); err != nil ||
+				stored.Sequence != ack.Sequence || stored.MsgID != bus.KeyedMsgID(item, item.Topic) ||
+				!slices.Equal(stored.Data, marshalListenerEnvelope(t, item)) {
+				t.Fatalf("read serving Dispatch send at %d: sequence %d, message ID %q, error %v", ack.Sequence, stored.Sequence, stored.MsgID, err)
+			}
+
+			var duplicateID string
+			switch route {
+			case "takeover":
+				rig.claimNaming(t, token, gateClaimant, role, previous)
+				rig.sweepPass()
+			case "duplicate replay":
+				retry := contracts.AgentSendEnvelope(recipient, key, body)
+				duplicateID = retry.EventID
+				duplicate, err := storeServingDispatchSend(t, client, retry)
+				if err != nil || !duplicate.Duplicate || duplicate.Sequence != ack.Sequence {
+					t.Fatalf("replay serving Dispatch send: acknowledgement %+v, error %v, original sequence %d", duplicate, err, ack.Sequence)
+				}
+			}
+			received := rig.watch(t, standIn, gateClaimant, role)
+			rig.sweepPass()
+			for eventID, count := range rig.watch(t, standIn, gateClaimant, role) {
+				received[eventID] += count
+			}
+			if got := received[item.EventID]; got != 1 {
+				t.Errorf("controller received serving Dispatch event %s %d times, want one; all received: %v", item.EventID, got, received)
+			}
+			if got := rig.handedOverCopies(t, gateClaimant, item.EventID); got != 1 {
+				t.Errorf("controller subject holds %d copies of %s, want one", got, item.EventID)
+			}
+			if duplicateID != "" && received[duplicateID] != 0 {
+				t.Errorf("controller received the duplicate Dispatch event %s", duplicateID)
+			}
+		})
+	}
+}
+
+func storeServingDispatchSend(t *testing.T, client *bus.Client, item contracts.Envelope) (*nats.PubAck, error) {
+	t.Helper()
+	return client.JS().PublishMsg(&nats.Msg{
+		Subject: item.Topic,
+		Data:    marshalListenerEnvelope(t, item),
+		Header:  nats.Header{nats.MsgIdHdr: {bus.KeyedMsgID(item, item.Topic)}, nats.ExpectedStreamHdr: {bus.Stream}},
+	}, nats.Context(testwait.Context(t)))
+}
+
+func servingDispatchAside(t *testing.T, recipient, issue string) (*string, string) {
+	t.Helper()
+	messageID := uuid.NewString()
+	event := map[string]any{
+		"type":    "message.created",
+		"actor":   map[string]string{"kind": "user", "id": "test-author"},
+		"payload": map[string]string{"id": messageID, "target": "session:" + recipient, "body": "Please take this manuscript."},
+	}
+	if issue != "" {
+		event["issue_key"] = issue
+	}
+	frame, err := json.Marshal(map[string]any{
+		"event": event, "delivery": map[string]any{"attempt": 1, "mode": "aside"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return new(string(frame)), messageID + ":aside"
+}
+
+func TestControllerRecordsAnAmbiguousServingDispatchCopy(t *testing.T) {
+	t.Parallel()
+	for _, treatment := range []struct {
+		name     string
+		takeover bool
+		fail     bool
+		shape    string
+	}{
+		{"takeover", true, false, "issue"},
+		{"relay", false, false, "issue"},
+		{"re-keyed relay", false, false, "re-keyed"},
+		{"bare relay", false, false, "bare"},
+		{"takeover write failure", true, true, "issue"},
+		{"relay write failure", false, true, "issue"},
+	} {
+		t.Run(treatment.name, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			rig := newGateRig(t)
+			client := rig.harness.client
+			db := migratedDispatchDatabase(t)
+			serveKeptControllerDelivery(t, client, dispatchstore.NewControllerDeliveryGate(db.Pool))
+			if treatment.fail {
+				_, err := db.Pool.Exec(ctx, `alter table public.historical_dispatch_mail add constraint custody_fixture_refusal check (false)`)
+				require.NoError(t, err)
+			}
+			role := contracts.ControllerRoleToken("acme")
+			recipient := gateClaimant
+			if treatment.takeover {
+				recipient = gateReplaced
+				old := rig.registerReplaced(t)
+				grantRoleClaim(t, rig.mux, gateReplaced, role, replacedProcess, false)
+				rig.stopRegistered(t, old)
+			}
+			standIn := startCopiesStandIn(t, rig.url, gateClaimant, answerDone)
+			token := rig.personToken(gateClaimant, gatePerson)
+			rig.registerOn(t, token, gateClaimant)
+			if !treatment.takeover {
+				rig.claimNaming(t, token, gateClaimant, role, "")
+			}
+
+			issue, author := "ACME-41", "test-author"
+			payload, key := servingDispatchAside(t, recipient, issue)
+			switch treatment.shape {
+			case "re-keyed":
+				issue = ""
+				payload, key = servingDispatchAside(t, gateReplaced, "")
+				key = "handover-" + key
+			case "bare":
+				issue, author, payload = "", "", nil
+			}
+			item := contracts.AgentSendEnvelope(recipient, key, contracts.Message{
+				Source: "dispatch", Text: "Please take this manuscript.", Payload: payload,
+			})
+			ack, err := storeServingDispatchSend(t, client, item)
+			require.NoError(t, err)
+			require.False(t, ack.Duplicate)
+			stored, err := client.NextStoredMessage(ctx, item.Topic, ack.Sequence)
+			require.NoError(t, err)
+			require.Equal(t, ack.Sequence, stored.Sequence)
+			stream, err := client.HistoricalMailStreamFromLeader(ctx)
+			require.NoError(t, err)
+			var later contracts.Envelope
+			if treatment.takeover {
+				if !treatment.fail {
+					name, valid := bus.SessionConsumerName(gateReplaced)
+					require.True(t, valid)
+					require.NoError(t, client.JS().DeleteConsumer(bus.Stream, name, nats.Context(ctx)))
+					resume, err := json.Marshal(bus.SessionResumeRecord{StreamID: stream.ID, Floor: stored.Sequence - 1})
+					require.NoError(t, err)
+					resumed, err := client.JS().Publish(bus.SessionResumeSubject(gateReplaced), resume, nats.Context(ctx))
+					require.NoError(t, err)
+					floor, err := client.ReadHistoricalMailboxFloor(ctx, stream.ID, gateReplaced, resumed.Sequence)
+					require.NoError(t, err)
+					require.Equal(t, "resume", floor.Source)
+					require.Less(t, floor.AckFloor, stored.Sequence)
+					payload, key := servingDispatchAside(t, gateReplaced, "")
+					later = contracts.AgentSendEnvelope(gateReplaced, key, contracts.Message{
+						Source: "dispatch", Text: "Continue with the next manuscript.", Payload: payload,
+					})
+					_, err = storeServingDispatchSend(t, client, later)
+					require.NoError(t, err)
+				}
+				rig.claimNaming(t, token, gateClaimant, role, gateReplaced)
+			}
+			rig.sweepPass()
+			if treatment.fail {
+				testwait.Eventually(t, "Dispatch reaches the rejected custody table write", func() bool {
+					return strings.Contains(rig.harness.logs.String(), "custody_fixture_refusal")
+				})
+			} else {
+				testwait.Eventually(t, "Dispatch records the exact ambiguous message", func() bool {
+					var exists bool
+					return db.Pool.QueryRow(ctx, `select exists (select from public.historical_dispatch_mail where stream_id = $1 and stream_sequence = $2)`,
+						stream.ID, stored.Sequence).Scan(&exists) == nil && exists
+				})
+			}
+			seen := rig.watch(t, standIn, gateClaimant, role)
+			require.Zero(t, seen[item.EventID])
+			if later.EventID != "" {
+				require.Equal(t, 1, seen[later.EventID], "takeover must continue past the recorded copy with unresolved delivery position")
+				takeover, _, err := client.ReadHistoricalTakeover(ctx, bus.HandoverSubject(role, gateReplaced, gateClaimant))
+				require.NoError(t, err)
+				require.Greater(t, takeover.Record.Next, stored.Sequence)
+				require.Equal(t, stored.Sequence, takeover.Record.RefusedDirectFrom)
+			}
+			wantStoredAtClaimant := 1
+			if treatment.takeover {
+				wantStoredAtClaimant = 0
+			}
+			require.Equal(t, wantStoredAtClaimant, rig.handedOverCopies(t, gateClaimant, item.EventID))
+			retained, err := client.StoredCopyAt(ctx, stored.Sequence)
+			require.NoError(t, err)
+			require.Equal(t, stored.Subject, retained.Subject)
+			require.Equal(t, stored.Data, retained.Data)
+			require.Equal(t, stored.HeaderBlock, retained.HeaderBlock)
+			var eventID, savedIssue, savedAuthor, subject string
+			var storedAt time.Time
+			var epoch, nanos int64
+			var body, header []byte
+			err = db.Pool.QueryRow(ctx, `
+				select event_id, issue_key, author, subject, stream_epoch, stored_at, stored_at_nanos, data, header_block
+				from public.historical_dispatch_mail where stream_id = $1 and stream_sequence = $2`,
+				stream.ID, stored.Sequence).Scan(&eventID, &savedIssue, &savedAuthor, &subject, &epoch, &storedAt, &nanos, &body, &header)
+			if treatment.fail {
+				require.ErrorIs(t, err, pgx.ErrNoRows)
+				if treatment.takeover {
+					takeover, _, err := client.ReadHistoricalTakeover(ctx, bus.HandoverSubject(role, gateReplaced, gateClaimant))
+					require.NoError(t, err)
+					require.False(t, takeover.Record.Finished)
+					require.LessOrEqual(t, takeover.Record.Next, stored.Sequence)
+					require.LessOrEqual(t, takeover.Record.AutomaticNext, stored.Sequence)
+				} else {
+					state, err := rig.consumers.Info(ctx, recipient)
+					require.NoError(t, err)
+					require.Less(t, state.AckFloor.Stream, stored.Sequence)
+					require.Positive(t, state.NumAckPending)
+					_, err = db.Pool.Exec(ctx, `alter table public.historical_dispatch_mail drop constraint custody_fixture_refusal`)
+					require.NoError(t, err)
+					testwait.Eventually(t, "the relay to quarantine and acknowledge the redelivered historical copy", func() bool {
+						current, err := rig.consumers.Info(ctx, recipient)
+						if err != nil || current.AckFloor.Stream < stored.Sequence {
+							return false
+						}
+						var quarantined bool
+						return db.Pool.QueryRow(ctx, `
+							select quarantined_at is not null from historical_dispatch_mail
+							where stream_id = $1 and stream_sequence = $2`, stream.ID, stored.Sequence).Scan(&quarantined) == nil && quarantined
+					})
+					require.Zero(t, rig.watch(t, standIn, gateClaimant, role)[item.EventID])
+				}
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, []string{item.EventID, issue, author, item.Topic}, []string{eventID, savedIssue, savedAuthor, subject})
+			require.Equal(t, stream.Epoch, epoch)
+			require.True(t, stored.Time.Equal(storedAt.Add(time.Duration(nanos))))
+			require.Equal(t, stored.Data, body)
+			require.Equal(t, stored.HeaderBlock, header)
+		})
+	}
 }

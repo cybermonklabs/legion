@@ -24,6 +24,7 @@ import (
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -757,4 +758,57 @@ func TestLoginLevelFollowNamesWhomItAdmitted(t *testing.T) {
 		return names, len(names) == len(want)
 	})
 	require.Equal(t, want, ended, "the name tag of each ended client")
+}
+
+func TestAnUnnumberedHubEnforcesControllerPublishGrants(t *testing.T) {
+	t.Parallel()
+	const subject = bus.ControllerDeliveryPermits + "grant-test"
+	keys := testnats.NewCalloutKeys(t)
+	observerSeed, observerKey := testnats.User(t)
+	server, url := testnats.StartWithCalloutServer(t, keys, testnats.StaticUser{
+		NKey: observerKey, Publish: []string{"fixture.observer"}, Subscribe: []string{subject},
+	})
+	var varz natsserver.Varz
+	readMonitor(t, server, "/varz", &varz)
+	require.NotContains(t, varz.Metadata, natslevel.MetadataKey)
+
+	rig := newPlacementRig(t, config.NATSDispatch)
+	rig.setPhase(t, natsgrant.OperatorPhaseReleased)
+	settings := serviceSettings(t, url, keys)
+	settings.Services = rig.services
+	service := startServiceWith(t, settings, rig.deps, Decide)
+	requireLoginLevel(t, service, 0)
+
+	observer, err := testnats.ConnectSeed(t, url, observerSeed)
+	require.NoError(t, err)
+	t.Cleanup(observer.Close)
+	messages := make(chan *nats.Msg, 2)
+	_, err = observer.ChanSubscribe(subject, messages)
+	require.NoError(t, err)
+	require.NoError(t, observer.FlushWithContext(testnats.Context(t)))
+
+	refusals := make(chan error, 2)
+	session, err := connectSession(t, url, rig.session, refusals)
+	require.NoError(t, err)
+	require.NoError(t, session.Publish(subject, []byte("ordinary session")))
+	require.NoError(t, session.FlushWithContext(testnats.Context(t)))
+	ctx := testnats.Context(t)
+	select {
+	case refusal := <-refusals:
+		require.ErrorIs(t, refusal, nats.ErrPermissionViolation)
+		require.ErrorContains(t, refusal, subject)
+	case <-messages:
+		t.Fatal("the ordinary session published on the controller permit subject")
+	case <-ctx.Done():
+		t.Fatalf("the ordinary session's publish produced neither a refusal nor a delivery: %v", ctx.Err())
+	}
+
+	writer, err := nats.Connect(url, nats.UserInfo(config.NATSService{Kind: config.NATSDispatch}.User(), string(config.NATSDispatch)+"-token"), nats.NoReconnect(), nats.Timeout(testwait.UntilGiveUp(t)))
+	require.NoError(t, err)
+	t.Cleanup(writer.Close)
+	require.NoError(t, writer.Publish(subject, []byte("dispatch writer")))
+	require.NoError(t, writer.FlushWithContext(testnats.Context(t)))
+	message := testwait.Receive(t, "the Dispatch writer's controller permit publish", messages)
+	require.Equal(t, subject, message.Subject)
+	require.Equal(t, "dispatch writer", string(message.Data))
 }

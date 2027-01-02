@@ -45,6 +45,7 @@ func TestSendReadsARoleSendThatKeptNothingByItsCode(t *testing.T) {
 			writeAccountToken(t, path, accountToken(t, "system:serviceaccount:dispatch:example-dispatch", time.Now().Add(time.Hour)))
 			_, err := New(listener.URL, WithAccountTokenFile(path), WithCallDeadline(clock.DeadlineAt(testwait.GiveUpAt(t)))).Send(context.Background(), SendInput{
 				TargetSession: "s1", Message: "for the role", IdempotencyKey: "role-not-kept:steer", Role: "R",
+				ControllerDelivery: testDeliberateDelivery,
 			})
 			if err == nil {
 				t.Fatalf("the send answered 404 %s succeeded", row.body)

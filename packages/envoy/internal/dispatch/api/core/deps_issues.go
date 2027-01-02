@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"time"
 )
 
@@ -12,6 +13,12 @@ type IssuesDeps struct {
 	// carries no label; NewIssueSession empty is an issue made with no conversation started on it.
 	NewIssueLabel   string
 	NewIssueSession string
+	// ControllerHolders reads the sessions that hold a controller role now.
+	ControllerHolders func(context.Context) (map[string]struct{}, error)
+	// ControllerFeedHolder resolves the current holder of a project's controller role for feed delivery.
+	ControllerFeedHolder func(context.Context, string) (string, error)
+	// ControllerDeliveryGate enables broker-guarded delivery of automatic Search intake messages.
+	ControllerDeliveryGate bool
 	// IssueCreateScope requires person or issue-create before createIssueFrom writes anything
 	// (cmd/dispatch: DISPATCH_ISSUE_CREATE_SCOPE). False preserves existing create behavior.
 	IssueCreateScope bool
@@ -32,4 +39,6 @@ type IssuesDeps struct {
 	// PARENT_STATUS_CONFLICT, and a reopen moves the closed issues above it to in_progress
 	// (parent_status_rule.go). The zero value holds in no project.
 	ParentStatusRule ParentStatusRule
+	// ControllerFeedWrites enables the Dispatch writer after the controller feed readers are deployed.
+	ControllerFeedWrites bool
 }

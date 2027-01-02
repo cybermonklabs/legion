@@ -96,6 +96,7 @@ func TestEveryDispatchSubjectParsesUnderAContractsRow(t *testing.T) {
 		build("the destination of route "+dest.id, routeProjects[dest.id], dest.subject)
 	}
 	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "m"}, contracts.RoleTopicPrefix+role, "dispatch-1")
+	item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 	forwarded, kept := &subjectsSent{}, &subjectsSent{}
 	(&roleForward{holder: session, resolvedAt: Deps{}.now()}).forward(Deps{}, forwarded, item)
 	for _, attempt := range []int{1, 2} {
@@ -254,6 +255,7 @@ func publishedRoleTopic(t *testing.T, role string) string {
 	if _, err := dispatchenvoy.New(listener.URL, dispatchenvoy.WithAccountTokenFile(identity)).PublishToRole(context.Background(), dispatchenvoy.RolePublishInput{
 		Role: role, Post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: "00000000-0000-0000-0000-000000000030"},
 		Message: "m", IdempotencyKey: "k",
+		ControllerDelivery: contracts.ControllerDeliveryDeliberate,
 	}); err != nil {
 		t.Fatalf("publish for role %s: %v", role, err)
 	}

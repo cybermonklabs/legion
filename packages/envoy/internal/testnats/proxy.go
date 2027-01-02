@@ -184,7 +184,12 @@ func (p *Proxy) ForgetClients() {
 }
 
 func (p *Proxy) Withhold(subject, contains string) *Withheld {
-	w := &Withheld{proxy: p, subject: subject, contains: []byte(contains), held: make(chan struct{})}
+	return p.WithholdAfter(subject, contains, 0)
+}
+
+// WithholdAfter forwards pass matching operations and holds the rest.
+func (p *Proxy) WithholdAfter(subject, contains string, pass int) *Withheld {
+	w := &Withheld{proxy: p, subject: subject, contains: []byte(contains), pass: pass, held: make(chan struct{})}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.withholds = append(slices.Clip(p.withholds), w)
@@ -239,6 +244,7 @@ type Withheld struct {
 
 	mu       sync.Mutex
 	released bool
+	pass     int
 	ops      []withheldOp
 	requests int
 }
@@ -309,6 +315,10 @@ func (w *Withheld) hold(queue *relayQueue, op []byte) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.released {
+		return false
+	}
+	if w.pass > 0 {
+		w.pass--
 		return false
 	}
 	select {

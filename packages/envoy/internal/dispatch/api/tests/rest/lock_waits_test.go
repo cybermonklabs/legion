@@ -138,6 +138,10 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	sessionMoves := func(ctx context.Context, tx pgx.Tx) error {
 		return access.LockSessionMovesForTest(ctx, tx, "ses_lock_waits")
 	}
+	holdNewIssueSettings := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `lock table new_issue_settings in row exclusive mode`)
+		return err
+	}
 	externalCreate := func(ctx context.Context, tx pgx.Tx) error {
 		return issuekit.LockExternalIssueCreationForTest(ctx, tx, "acme/widgets#47")
 	}
@@ -160,6 +164,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a delivered message's row (lockDeliveredMessage)", Hold: delivered, Wait: delivered},
 		{Name: "a stop's withdrawn messages (lockWithdrawnMessages)", Hold: withdrawn, Wait: withdrawn},
 		{Name: "a reply's parent message (lockReplyParentMessage)", Hold: replyParent, Wait: replyParent},
+		{Name: "the Search intake destination settings (lockNewIssueSettings)", Hold: holdNewIssueSettings, Wait: api.LockNewIssueSettingsForTest},
 		{Name: "a message attempt's row (lockMessageAttemptTx)", Hold: messageAttempt, Wait: messageAttempt},
 		{Name: "a mention attempt's row (lockCommentAttemptTx)", Hold: commentAttempt, Wait: commentAttempt},
 		{Name: "a removed document's row (lockRemovedDocument)", Hold: removed, Wait: removed},

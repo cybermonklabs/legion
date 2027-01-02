@@ -4841,10 +4841,14 @@ describe("an envelope that carries the role field", () => {
     "utf8"
   );
 
-  // If this test fails because it is brittle, delete it.
-  test("the envelope these rows read names every field of the contract, and the contract reads it whole", () => {
-    expect(Object.keys(withRole).sort()).toEqual(Object.keys(EnvelopeSchema.shape).sort());
-    expect(EnvelopeSchema.parse(withRole)).toEqual(withRole);
+  test("the envelope fixtures cover every field in a valid wire form", () => {
+    const classified = { ...withRole, controller_delivery: "routine" } satisfies Envelope;
+    const addressed = { ...withRole, dispatch_deliberate: true } satisfies Envelope;
+    const fields = new Set([withRole, classified, addressed].flatMap(Object.keys));
+    expect([...fields].sort()).toEqual(Object.keys(EnvelopeSchema.shape).sort());
+    for (const envelope of [withRole, classified, addressed]) {
+      expect(EnvelopeSchema.parse(envelope)).toEqual(envelope);
+    }
   });
 
   test("released builds (EnvelopeSchema before role) drop later keys and read every earlier key", () => {

@@ -88,13 +88,16 @@ func (c *Client) HandoverSuccessors(ctx context.Context, previous string) ([]str
 }
 
 type TakeoverRecord struct {
-	Role         string `json:"role"`
-	Previous     string `json:"previous"`
-	ClaimedAt    int64  `json:"claimed_at"`
-	Next         uint64 `json:"next,omitempty"`
-	FloorMissed  bool   `json:"floor_missed,omitempty"`
-	Finished     bool   `json:"finished,omitempty"`
-	HolderSeenAt int64  `json:"holder_seen_at,omitempty"`
+	Role              string `json:"role"`
+	Previous          string `json:"previous"`
+	ClaimedAt         int64  `json:"claimed_at"`
+	Next              uint64 `json:"next,omitempty"`
+	AutomaticNext     uint64 `json:"automatic_next,omitempty"`
+	RefusedDirectFrom uint64 `json:"refused_direct_from,omitempty"`
+	ScanFinished      bool   `json:"scan_finished,omitempty"`
+	FloorMissed       bool   `json:"floor_missed,omitempty"`
+	Finished          bool   `json:"finished,omitempty"`
+	HolderSeenAt      int64  `json:"holder_seen_at,omitempty"`
 }
 
 type StoredTakeoverRecord struct {

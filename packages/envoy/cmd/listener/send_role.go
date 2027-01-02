@@ -20,7 +20,7 @@ func refuseRoleMark(w http.ResponseWriter, r *http.Request, d *listenerDeps, rec
 	if role == "" {
 		return false
 	}
-	if refusal := dispatchFieldRefusal(r, d.dispatchPrincipal, "role"); refusal != "" {
+	if refusal := d.dispatchFieldRefusal(r, "role"); refusal != "" {
 		record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "role")
 		return true
 	}
@@ -95,6 +95,17 @@ func refuseRoleClaimRead(w http.ResponseWriter, record *requestRecord, role stri
 	record.refuseBusUnavailable(w, unresolvedHolder(record.logger, role, err))
 }
 
+func (d *listenerDeps) legacyDispatchWriter(r *http.Request) bool {
+	return d.legacyDispatchPrincipal != "" && verifiedPrincipal(r) == d.legacyDispatchPrincipal
+}
+
+func (d *listenerDeps) dispatchFieldRefusal(r *http.Request, field string) string {
+	if d.legacyDispatchWriter(r) {
+		return ""
+	}
+	return dispatchFieldRefusal(r, d.dispatchPrincipal, field)
+}
+
 func dispatchFieldRefusal(r *http.Request, dispatchPrincipal, field string) string {
 	if dispatchPrincipal == "" {
 		return field + " is taken from Dispatch's own principal alone, and this listener names none (ENVOY_DISPATCH_PRINCIPAL)"
@@ -114,7 +125,7 @@ func parseKeepFor(w http.ResponseWriter, r *http.Request, d *listenerDeps, recor
 	if raw == "" {
 		return 0, false
 	}
-	refusal := dispatchFieldRefusal(r, d.dispatchPrincipal, keepForField)
+	refusal := d.dispatchFieldRefusal(r, keepForField)
 	fromDispatch := refusal == ""
 	if !fromDispatch && !daemonCaller(r) {
 		record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused,

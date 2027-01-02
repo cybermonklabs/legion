@@ -207,7 +207,7 @@ func (r *Registry) deleteRoleClaim(ctx context.Context, role string, read RoleCl
 		writes:   deletes,
 		prepare: func(ctx context.Context, claim RoleClaim) (func() (uint64, error), error) {
 			return func() (uint64, error) {
-				return 0, r.roles().DeleteWithHeader(ctx, role, claim.Revision, epochDeleteHeader(claim.epochFloor()))
+				return 0, r.deleteRoleClaim(ctx, r.roles(), role, claim)
 			}, nil
 		},
 		landed: func(claim RoleClaim, _, epoch uint64) { r.forgetRoleHolder(role, claim.Revision, epoch) },
@@ -276,7 +276,7 @@ func (r *Registry) releaseReadExpiredRoleClaim(ctx context.Context, role string,
 	epoch := r.roleViewEpoch()
 	roles := r.roles()
 	_, _, err := bus.BoundedOn(ctx, roles, func() (struct{}, error) {
-		return struct{}{}, roles.DeleteWithHeader(ctx, role, claim.Revision, epochDeleteHeader(claim.epochFloor()))
+		return struct{}{}, r.deleteRoleClaim(ctx, roles, role, claim)
 	})
 	switch {
 	case err == nil:

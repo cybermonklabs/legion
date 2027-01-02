@@ -74,6 +74,7 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 					role := "keep-for-" + tc.name + "-" + end
 					key := role
 					fields := map[string]any{"source": "dispatch", "message": "For the next holder", "keep_for": "3h", "idempotency_key": key}
+					fields["controller_delivery"] = contracts.ControllerDeliveryDeliberate
 					wantKey := bus.PublishDedupePrefix + key
 					if tc.path == "send" {
 						fields["role"], fields["target_session"] = role, target
@@ -199,6 +200,7 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 		}
 		answer := postMessage(mux, "publish", token, mustJSON(t, map[string]any{
 			"topic": contracts.RoleTopicPrefix + role, "source": "dispatch", "message": "For the next holder", "keep_for": "3h",
+			"controller_delivery": contracts.ControllerDeliveryDeliberate,
 		}))
 		if answer.Code != http.StatusAccepted {
 			t.Fatalf("publish = %d %s, want 202 kept", answer.Code, answer.Body.String())
@@ -353,6 +355,7 @@ func TestARolePublishWithConnectedOnlyRefusesWith409WhenNoLiveHolder(t *testing.
 	}
 	marked := postMessage(mux, "send", dispatchToken, mustJSON(t, map[string]any{
 		"role": entry.RoleToken, "target_session": entry.SessionID, "source": "dispatch", "message": "For the running holder", "connected_only": true,
+		"controller_delivery": contracts.ControllerDeliveryDeliberate,
 	}))
 	if marked.Code != http.StatusConflict {
 		t.Fatalf("marked send = %d %s, want 409", marked.Code, marked.Body.String())

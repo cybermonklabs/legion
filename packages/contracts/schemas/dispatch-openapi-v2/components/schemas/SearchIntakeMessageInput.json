@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "body": {
+      "type": "string"
+    },
+    "session": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "body",
+    "session"
+  ],
+  "type": "object"
+}

@@ -10,6 +10,8 @@ import (
 type IssuesTestOptions struct {
 	NewIssueLabel            string
 	NewIssueSession          string
+	ControllerHolders        func(context.Context) (map[string]struct{}, error)
+	ControllerFeedHolder     func(context.Context, string) (string, error)
 	DuplicateBound           time.Duration
 	AdviceBound              time.Duration
 	IssueMapWalkLimit        int

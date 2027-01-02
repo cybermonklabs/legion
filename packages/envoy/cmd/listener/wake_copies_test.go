@@ -86,6 +86,7 @@ func (rig *wakeCopiesRig) agentOf(t *testing.T, sessionID, project string) {
 func (rig *wakeCopiesRig) sendMarked(t *testing.T, target, role, sourceSession string) (int, string) {
 	t.Helper()
 	body := map[string]any{"target_session": target, "role": role, "source": "dispatch", "message": "for the role's holder"}
+	body["controller_delivery"] = contracts.ControllerDeliveryDeliberate
 	if sourceSession != "" {
 		body["source_session"] = sourceSession
 	}
@@ -471,6 +472,56 @@ func TestAWakeOnTheSharedSubjectStillReachesADaemonThatReadsOnlyIt(t *testing.T)
 		if len(got) != 1 || got[0].subject != bus.LegionWakeTopic || got[0].item.Topic != bus.LegionWakeTopic {
 			t.Errorf("%s: the daemon that reads %s alone read %v of the wake, want one copy there", producer.site, bus.LegionWakeTopic, got)
 		}
+	}
+}
+
+func TestKeptRoleSweepWakesOnlyForUnfinishedCopies(t *testing.T) {
+	t.Parallel()
+	rig := newWakeCopiesRig(t)
+	for _, tc := range []struct {
+		name      string
+		delivered bool
+	}{
+		{name: "unfinished"},
+		{name: "already_delivered", delivered: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			cfg := rig.cfg()
+			role := rig.role(wakeRowProject)
+			lane := keptLane{role: role}
+			item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "routine-"+role)
+			item.Source = "dispatch"
+			item.ControllerDelivery = contracts.ControllerDeliveryRoutine
+			owed, err := cfg.client.PublishStoredAckKeptFor(ctx, lane.subject(), item, item.DedupeKey, bus.Keep{})
+			if err != nil {
+				t.Fatalf("store routine debt: %v", err)
+			}
+			keepWakingCopy(t, cfg, role)
+			later, err := cfg.client.LastStoredMessage(ctx, lane.subject())
+			if err != nil || later.Sequence <= owed.Sequence {
+				t.Fatalf("read the live wake source following %d: %v, %v", owed.Sequence, later, err)
+			}
+			through := owed.Sequence
+			if tc.delivered {
+				through = later.Sequence
+			}
+			writeCursorOn(t, cfg.client, lane, bus.KeptRoleCursor{Progress: &bus.KeptRoleProgress{
+				Through: through, Owed: []bus.KeptRoleOwedCopy{{Sequence: owed.Sequence}},
+			}}, 0)
+			raiseKeptRoleWake(ctx, cfg, role, []keptLaneWait{{lane: lane, from: owed.Sequence}})
+			wakes := storedWakeCopies(t, cfg.client, wakeKindRole, role)
+			t.Logf("role=%s owed=%d last=%d through=%d wakes=%v", role, owed.Sequence, later.Sequence, through, wakes)
+			if tc.delivered {
+				if len(wakes) != 0 {
+					t.Fatalf("the sweep stored wakes for completed source %d: %v", later.Sequence, wakes)
+				}
+				return
+			}
+			if len(wakes) != 2 || len(wakes[bus.LegionWakeTopic]) != 1 || len(wakes[wakeRowProjectSubject]) != 1 {
+				t.Fatalf("unfinished source %d: want one shared wake and one project wake, got %v", later.Sequence, wakes)
+			}
+		})
 	}
 }
 
