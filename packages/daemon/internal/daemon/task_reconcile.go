@@ -2438,6 +2438,10 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 		if err != nil {
 			return false, err
 		}
+		if current != nil && current.StoppedBy == hint.Issue {
+			_, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", event, fact)
+			return false, err
+		}
 		if !options.fromSnapshot && preparedStop == nil && current != nil && !workflow.ClosedHere(*current) && !fact.ExplicitStop {
 			var parkEvent int64
 			if stopAt, parkEvent, err = q.parkProof(ctx, *current, &change, &fact); err != nil {
