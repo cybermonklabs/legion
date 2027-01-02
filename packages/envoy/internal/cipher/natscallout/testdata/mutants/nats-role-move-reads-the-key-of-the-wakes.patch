@@ -1,0 +1,15 @@
+# nats-role-move-reads-the-key-of-the-wakes: role-move's grant gains the stored-message get of the store of takeovers, which also reads the key of the wakes.
+# package: ./natsgrant/
+# must fail: TestRoleMoveIsItsExactGrant
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheRoleMoveLoginReadsAndWritesWhatAMoveCarriesAndNothingElse
+--- a/packages/envoy/natsgrant/role_move.go
++++ b/packages/envoy/natsgrant/role_move.go
+@@ -45,6 +45,7 @@
+ 	return built(Permissions{
+ 		Publish: slices.Concat(publish, []string{
+ 			jsAPI + "STREAM.INFO." + kvStream + bus.RoleSuccessionBucket,
++			jsAPI + "STREAM.MSG.GET." + kvStream + bus.RoleSuccessionBucket,
+ 			jsAPI + "STREAM.INFO." + bus.Stream,
+ 			jsAPI + "STREAM.MSG.GET." + bus.Stream,
+ 			jsAPI + "CONSUMER.INFO." + bus.Stream + ".*",

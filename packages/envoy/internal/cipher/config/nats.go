@@ -1,11 +1,9 @@
 package config
 
 import (
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/url"
 	"os"
 	"regexp"
@@ -133,11 +131,8 @@ func parseNativeHubURLs(raw string, todays []string) ([]string, error) {
 	if urls != nil && todays == nil {
 		return nil, fmt.Errorf("%s is set, and BROKER_NATS_URLS is not: the auth service answers the new servers beside today's, so name today's too", NativeNATSURLsVariable)
 	}
-	todays = natsurl.Named(todays)
-	for index, entry := range natsurl.Named(urls) {
-		if slices.ContainsFunc(todays, func(today string) bool { return hubAddress(today) == hubAddress(entry) }) {
-			return nil, fmt.Errorf("%s entry %d is an address of BROKER_NATS_URLS too: name each server in the list of its own set alone", NativeNATSURLsVariable, index+1)
-		}
+	if at := natsurl.Shared(todays, urls); at > 0 {
+		return nil, fmt.Errorf("%s entry %d is an address of BROKER_NATS_URLS too: name each server in the list of its own set alone", NativeNATSURLsVariable, at)
 	}
 	return urls, nil
 }
@@ -168,18 +163,6 @@ func parseNativeServerNames(raw string, urls, todays []string) ([]string, error)
 		}
 	}
 	return names, nil
-}
-
-func hubAddress(entry string) string {
-	parsed, err := url.Parse(entry)
-	if err != nil {
-		return entry
-	}
-	port := parsed.Port()
-	if port == "" {
-		port = map[string]string{"ws": "80", "wss": "443"}[parsed.Scheme]
-	}
-	return net.JoinHostPort(strings.ToLower(parsed.Hostname()), cmp.Or(port, "4222"))
 }
 
 func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATSCallout, error) {

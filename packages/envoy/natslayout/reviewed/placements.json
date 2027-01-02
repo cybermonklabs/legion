@@ -29,6 +29,7 @@
   { "step": "first-hold", "kind": "webhook-listener", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "intake-receiver", "user": "service", "account": "INTAKE" },
   { "step": "first-hold", "kind": "role-storage", "user": "role-storage", "account": "ROLE" },
+  { "step": "first-hold", "kind": "role-move", "user": "role-move", "account": "ROLE" },
   { "step": "first-hold", "kind": "session-move", "user": "service", "account": "MOVETOOL" },
   { "step": "first-hold", "kind": "broker-wake", "user": "service", "account": "BROKER_WAKE" },
   { "step": "first-hold", "kind": "daemon", "user": "service", "account": "CLIENTS" },
@@ -50,6 +51,7 @@
   },
   { "step": "first-hold", "kind": "session-watch", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "connection-cut", "user": "connection-cut", "account": "$SYS" },
+  { "step": "first-hold", "kind": "role-move", "user": "role-move-census", "account": "$SYS" },
   { "step": "first-hold", "kind": "probe", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "consumer-age", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "consumer-drill", "user": "service", "account": "CLIENTS" },
@@ -123,6 +125,7 @@
   { "step": "containment", "kind": "webhook-listener", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "intake-receiver", "user": "service", "account": "INTAKE" },
   { "step": "containment", "kind": "role-storage", "user": "role-storage", "account": "ROLE" },
+  { "step": "containment", "kind": "role-move", "user": "role-move", "account": "ROLE" },
   { "step": "containment", "kind": "session-move", "user": "service", "account": "MOVETOOL" },
   { "step": "containment", "kind": "broker-wake", "user": "service", "account": "BROKER_WAKE" },
   { "step": "containment", "kind": "daemon", "user": "service", "account": "CLIENTS" },
@@ -144,6 +147,7 @@
   },
   { "step": "containment", "kind": "session-watch", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "connection-cut", "user": "connection-cut", "account": "$SYS" },
+  { "step": "containment", "kind": "role-move", "user": "role-move-census", "account": "$SYS" },
   { "step": "containment", "kind": "probe", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "consumer-age", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "consumer-drill", "user": "service", "account": "CLIENTS" },
@@ -153,10 +157,8 @@
   { "step": "containment", "kind": "session", "user": "", "account": "CLIENTS" },
   { "step": "containment", "kind": "static", "user": "", "account": "CLIENTS" },
   { "step": "native", "kind": "operator", "user": "operator-mailboxes", "account": "MAILBOXES" },
-  { "step": "native", "kind": "backup", "user": "backup-mailboxes", "account": "MAILBOXES" },
   { "step": "native", "kind": "jsread", "user": "jsread-mailboxes", "account": "READER_MAILBOXES" },
   { "step": "native", "kind": "operator", "user": "operator-roleleases", "account": "ROLELEASES" },
-  { "step": "native", "kind": "backup", "user": "backup-roleleases", "account": "ROLELEASES" },
   {
     "step": "native",
     "kind": "jsread",
@@ -171,18 +173,11 @@
   },
   {
     "step": "native",
-    "kind": "backup",
-    "user": "backup-rolesuccession",
-    "account": "ROLESUCCESSION"
-  },
-  {
-    "step": "native",
     "kind": "jsread",
     "user": "jsread-rolesuccession",
     "account": "READER_ROLESUCCESSION"
   },
   { "step": "native", "kind": "operator", "user": "operator-store", "account": "STORE" },
-  { "step": "native", "kind": "backup", "user": "backup-store", "account": "STORE" },
   { "step": "native", "kind": "jsread", "user": "jsread-store", "account": "READER_STORE" },
   { "step": "native", "kind": "session", "user": "", "account": "SESSION" },
   { "step": "native", "kind": "program", "user": "", "account": "PROGRAMS" },
@@ -198,11 +193,13 @@
     "account": "CATCHUP_STORE"
   },
   { "step": "native", "kind": "role-storage", "user": "role-storage", "account": "ROLE" },
+  { "step": "native", "kind": "role-move", "user": "role-move", "account": "ROLE_MOVE" },
   { "step": "native", "kind": "fanout", "user": "fanout", "account": "FANOUT" },
   { "step": "native", "kind": "fanout-answer", "user": "fanout-answer", "account": "CLIENTS" },
   { "step": "native", "kind": "topology", "user": "service", "account": "TOPOLOGY" },
   { "step": "native", "kind": "stepdown", "user": "stepdown", "account": "STEPDOWN" },
   { "step": "native", "kind": "session-move", "user": "service", "account": "MOVETOOL" },
+  { "step": "native", "kind": "backup", "user": "backup", "account": "BACKUP" },
   { "step": "native", "kind": "connection-cut", "user": "connection-cut", "account": "$SYS" },
   { "step": "native", "kind": "static", "user": "", "account": "$G" }
 ]

@@ -87,7 +87,7 @@ func startHub(t *testing.T, binary string, prepare bool, grants string) *command
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
-	addNotifications(t, js)
+	addUnmade(t, js)
 	h := &commandHub{url: url, adminConn: conn, admin: js, seed: seed,
 		tokenFile:    writeFile(t, tokensDir, listedAccount, listedToken),
 		unlistedFile: writeFile(t, tokensDir, unlistedAccount, unlistedToken),
@@ -109,11 +109,16 @@ func startHub(t *testing.T, binary string, prepare bool, grants string) *command
 	return h
 }
 
-func addNotifications(t *testing.T, js nats.JetStreamContext) {
+func addUnmade(t *testing.T, js nats.JetStreamContext) {
 	t.Helper()
-	_, err := js.AddStream(&nats.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.agent.>"}, Storage: nats.FileStorage, Replicas: 3, MaxBytes: 1 << 20, DenyDelete: true, DenyPurge: true})
-	require.NoError(t, err)
-	testnats.AwaitStreamCopies(t, js, "ENVOY_NOTIFICATIONS", 3)
+	for _, config := range []nats.StreamConfig{
+		{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.agent.>"}, Storage: nats.FileStorage, Replicas: 3, MaxBytes: 1 << 20, DenyDelete: true, DenyPurge: true},
+		rowOf(t, groupsStream).Config(), rowOf(t, groupsCopy).Config(),
+	} {
+		_, err := js.AddStream(&config)
+		require.NoError(t, err)
+		testnats.AwaitStreamCopies(t, js, config.Name, 3)
+	}
 }
 
 func (h *commandHub) settle(t *testing.T, rows ...topology.Store) {

@@ -37,6 +37,7 @@ func nativeGrants(t *testing.T) map[string]natsgrant.Permissions {
 		natslayout.KindProgram:     program,
 		natsgrant.KindCatchupStore: natsgrant.CatchupStore(),
 		natsgrant.KindRoleStorage:  natsgrant.FamilyDeny(natsgrant.RoleStorage(), natsgrant.FamilyGrantRoleStorage),
+		natsgrant.KindRoleMove:     natsgrant.FamilyDeny(natsgrant.RoleMove(), natsgrant.FamilyGrantRoleMove),
 		natsgrant.KindRoleService:  natsgrant.RoleService(),
 	}
 }
@@ -134,7 +135,8 @@ func nativeHoles() []nativeHole {
 		{"a-login-in-an-unknown-account", placementAccount, places(dispatchOccupant, "ELSEWHERE"), RulePlacementAccount, "dispatch/service"},
 
 		{"a-program-beside-a-store", storeOccupant, places(catchupStore, store), RuleStoreOccupant, "catchup-store/catchup-store"},
-		{"the-backup-of-another-store", storeOccupant, places(natslayout.Occupant{Kind: natslayout.KindBackup, User: "backup-store"}, mailboxes), RuleStoreOccupant, "backup/backup-store"},
+		{"the-backup-beside-its-stores", storeOccupant, places(natslayout.Occupant{Kind: natsgrant.KindBackup, User: "backup"}, store), RuleStoreOccupant, "backup/backup"},
+		{"a-reader-takes-stored-messages", readerAccount, service("READER_STORE", store, "$JS.API.STREAM.MSG.GET.KV_envoy_session_records"), RuleReaderAccount, "$JS.API.STREAM.MSG.GET.KV_envoy_session_records"},
 		{"the-log", storePlaced, func(t *testing.T, in *Input) {
 			streams := mustAccount(t, &in.Layout, store).JetStream
 			streams.Streams = append(streams.Streams, bus.Stream)
@@ -170,6 +172,7 @@ func nativeHoles() []nativeHole {
 		{"clients-delete-mail", deleteImport, service(clients, mailboxes, mailboxesDelete), RuleDeleteImport, mailboxesDelete},
 		{"the-role-service-reads-a-checkpoint", bookingImport, service(role, store, checkpointKeyGet), RuleBookingImport, checkpointKeyGet},
 		{"clients-read-fan-outs-state", fanoutCrossing, service(clients, store, fanoutStreamGet), RuleFanoutCrossing, fanoutStreamGet},
+		{"the-backup-writes-fan-outs-state", fanoutCrossing, service(natslayout.BackupAccount, store, fanoutPlaces), RuleFanoutCrossing, fanoutPlaces},
 		{"clients-write-another-key-than-a-note", fanoutCrossing, service(clients, store, fanoutPlaces), RuleFanoutCrossing, fanoutPlaces},
 		{"clients-hear-the-watch-of-the-leases", leaseWatchCrossing, stream(clients, leases, natsgrant.RoleStorageInbox+".>", natslayout.SameName()), RuleLeaseWatchCrossing, natsgrant.RoleStorageInbox + ".>"},
 
@@ -238,7 +241,8 @@ func nativeHoles() []nativeHole {
 			in.Grants[unknown] = natsgrant.Permissions{Subscribe: one("ordinary.x")}
 			place(&in.Layout, unknown, clients)
 		}, RuleReviewedLogin, "example-kind/example-user"},
-		{"a-login-in-another-account", reviewedLogin, places(natslayout.Occupant{Kind: natslayout.KindBackup, User: "backup-store"}, sessions), RuleReviewedLogin, "backup/backup-store"},
+		{"a-login-in-another-account", reviewedLogin, places(natslayout.Occupant{Kind: natsgrant.KindBackup, User: "backup"}, sessions), RuleReviewedLogin, "backup/backup"},
+		{"a-login-beside-the-backup", reviewedLogin, places(natslayout.Occupant{Kind: natsgrant.KindJSRead, User: "jsread-store"}, natslayout.BackupAccount), RuleReviewedLogin, "jsread/jsread-store"},
 		{"a-follower-among-the-sessions", reviewedLogin, places(follower, sessions), RuleReviewedLogin, "program/"},
 		{"a-login-without-a-place", userInGlobal, func(_ *testing.T, in *Input) {
 			in.Grants[unknown] = natsgrant.Permissions{Subscribe: one("ordinary.x")}

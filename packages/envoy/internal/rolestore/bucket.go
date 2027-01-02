@@ -1,5 +1,5 @@
 // Package rolestore holds the records of the role service on NATS. It has the stores that
-// internal/roleservice asks for, all over one connection.
+// internal/roleservice asks for, over one connection to each set of NATS servers.
 package rolestore
 
 import (
@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -74,6 +75,26 @@ func (b *Bucket) stream() string { return "KV_" + b.kv.Bucket() }
 
 func (b *Bucket) info(ctx context.Context) (jetstream.StreamInfo, error) {
 	return streamInfo(ctx, b.conn, b.stream())
+}
+
+func (b *Bucket) cutoff(ctx context.Context, group contracts.CutoffGroup) (rolelease.Cutoff, error) {
+	key := contracts.CutoffKey(group)
+	last, err := atLeader(ctx, func(ctx context.Context) (bus.LeaderEntry, error) {
+		last, _, err := b.kv.LastGood(ctx, key, func(e bus.LeaderEntry) bool { return contracts.ReadCutoff(e.Value).Ours })
+		return last, err
+	})
+	if err != nil {
+		return rolelease.Cutoff{}, fmt.Errorf("read %s of %s: %w", key, b.stream(), err)
+	}
+	return rolelease.Cutoff{Known: true, Number: contracts.ReadCutoff(last.Value).Number}, nil
+}
+
+func (b *Bucket) time(ctx context.Context) (time.Time, error) {
+	info, err := b.info(ctx)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read the clock of %s: %w", b.stream(), err)
+	}
+	return info.TimeStamp, nil
 }
 
 // Read puts the last good value of a spoiled key back before it answers, or leaves the key empty if it had

@@ -3,6 +3,9 @@
 package main
 
 import (
+	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"slices"
@@ -26,24 +29,29 @@ func programsOnNewServers() []program {
 	roleService := []string{"KV_envoy_role_leases", "KV_envoy_role_succession", "KV_envoy_role_outcomes"}
 	fanout := []string{"ENVOY_MAILBOXES", "KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_fanout_liveness"}
 	moveTool := []string{"KV_envoy_session_records", "KV_envoy_fanout"}
+	copied := slices.Concat(readService, []string{"KV_envoy_role_succession"}, roleMail)
 	programs := []program{
 		{kind: config.NATSCatchupStore, user: "catchup-store", account: "CATCHUP_STORE", inbox: natsgrant.CatchupStoreInbox,
 			right: natsgrant.CatchupStore(), describes: readService, reads: readService},
 		{kind: config.NATSCatchupAnswer, user: "catchup-answer", account: "CLIENTS", inbox: natsgrant.CatchupAnswerInbox, right: natsgrant.CatchupAnswer()},
 		{kind: config.NATSRoleStorage, user: "role-storage", account: "ROLE", inbox: natsgrant.RoleStorageInbox,
 			right: natsgrant.RoleStorage(), describes: roleService, reads: roleService, unsaid: roleMail},
+		{kind: config.NATSRoleMove, user: "role-move", account: "ROLE_MOVE", inbox: natsgrant.RoleMoveInbox,
+			right: natsgrant.RoleMove(), describes: roleService, reads: []string{"KV_envoy_role_leases", "KV_envoy_role_outcomes"}, unsaid: roleMail},
 		{kind: config.NATSRoleService, user: "role-service", account: "CLIENTS", inbox: natsgrant.RoleServiceInbox, right: natsgrant.RoleService()},
 		{kind: config.NATSDispatch, user: "service", account: "CLIENTS", inbox: "_INBOX_envoy.dispatch.example-hub"},
 		{kind: config.NATSSessionMove, user: "service", account: "MOVETOOL", inbox: natsgrant.SessionMoveInbox,
 			right: natsgrant.SessionMove(), describes: moveTool, reads: moveTool},
 		{kind: config.NATSTopology, user: "service", account: "TOPOLOGY", inbox: natsgrant.TopologyInbox,
-			right: natsgrant.Topology(), describes: []string{"ENVOY_MAILBOXES", "KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_fanout_liveness"}},
+			right: natsgrant.Topology(), describes: slices.Concat(fanout, roleService, roleMail)},
 		{kind: config.NATSFanout, user: natscred.FanoutUser, account: "FANOUT", inbox: natsgrant.FanoutInbox,
 			right: natsgrant.Fanout(), describes: fanout, reads: fanout},
 		{kind: config.NATSFanoutAnswer, user: natscred.FanoutAnswerUser, account: "CLIENTS", inbox: "_INBOX_test", right: natsgrant.FanoutAnswer()},
 		{kind: config.NATSStepDown, user: "stepdown", account: "STEPDOWN", inbox: natsgrant.StepDownInbox, right: natsgrant.StepDown()},
 		{kind: config.NATSOperator, user: "service", account: "CLIENTS", inbox: natsgrant.OperatorInbox,
 			right: operatorWithoutLeadMoves(), reads: []string{"ENVOY_MAILBOXES"}},
+		{kind: config.NATSBackup, user: natscred.BackupUser, account: "BACKUP", inbox: natsgrant.BackupInbox,
+			right: natsgrant.Backup(), describes: copied, reads: copied},
 	}
 	for _, account := range storeAccounts() {
 		word := strings.ToLower(account)
@@ -159,11 +167,106 @@ func TestProgramsSignInOnBothSets(t *testing.T) {
 	s.requireOnlyTheAuthServiceInG(t)
 }
 
+func TestTheDiagnosticLoginGetsNoStoredMessage(t *testing.T) {
+	t.Parallel()
+	const known = "a known test message"
+	s := newSetsStand(t)
+	s.native.makeStores(t)
+	subjects := map[string]string{}
+	s.native.asOwners(t, func(store nativeStore, conn *nats.Conn) {
+		subjects[store.stream] = strings.NewReplacer("*", "x", ">", "x").Replace(store.subjects)
+		js, err := conn.JetStream()
+		if err == nil {
+			_, err = js.Publish(subjects[store.stream], []byte(known))
+		}
+		if err != nil {
+			t.Fatalf("store a message in %s: %v", store.stream, err)
+		}
+	})
+	s.native.start(t)
+	s.start(t, s.onBothSets())
+	s.awaitIn(t, s.native.url(), dispatcher)
+	stored := base64.StdEncoding.EncodeToString([]byte(known))
+
+	for _, p := range programsOnNewServers() {
+		if p.kind != config.NATSBackup {
+			continue
+		}
+		conn := s.requireIn(t, s.native.url(), p)
+		for _, stream := range p.reads {
+			answer, err := conn.Request("$JS.API.STREAM.MSG.GET."+stream, []byte(`{"seq":1}`), 10*time.Second)
+			if err != nil || !strings.Contains(string(answer.Data), stored) {
+				t.Errorf("%s asks for the message in %s and gets %v, want the message", p, stream, err)
+			}
+		}
+	}
+
+	for _, account := range storeAccounts() {
+		word := strings.ToLower(account)
+		p := program{kind: config.NATSJSRead, user: natscred.ReaderUserPrefix + word, inbox: natsgrant.JSReadInbox}
+		t.Run(p.user, func(t *testing.T) {
+			conn := s.requireIn(t, s.native.url(), p)
+			heard, err := conn.SubscribeSync(natsgrant.JSReadInbox + ".>")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, stream := range storesOf(account) {
+				info, err := conn.Request("$JS.API.STREAM.INFO."+stream, nil, 10*time.Second)
+				var told struct{ State struct{ Messages int } }
+				if err != nil || json.Unmarshal(info.Data, &told) != nil || told.State.Messages != 1 {
+					t.Errorf("it asks what %s holds and gets %v, %s, want one message", stream, err, info.Data)
+				}
+				read := "$JS.API.STREAM.MSG.GET." + stream
+				calls := map[string]string{
+					read:                           `{"seq":1}`,
+					"$JS.API.DIRECT.GET." + stream: `{"seq":1}`,
+					"$JS.API.DIRECT.GET." + stream + "." + subjects[stream]: "",
+					"$JS.API.CONSUMER.CREATE." + stream:                     `{"stream_name":"` + stream + `","config":{"deliver_subject":"` + natsgrant.JSReadInbox + `.pushed","ack_policy":"none"}}`,
+					"$JS.API.STREAM.SNAPSHOT." + stream:                     `{"deliver_subject":"` + natsgrant.JSReadInbox + `.copied"}`,
+				}
+				for subject, body := range calls {
+					if err := ask(t, conn, subject, body); !errors.Is(err, nats.ErrPermissionViolation) {
+						t.Errorf("%s ends with %v, want the server's refusal", subject, err)
+					}
+				}
+				for _, answers := range []string{natsgrant.JSReadInbox + ".aimed", natsgrant.BackupInbox + ".aimed"} {
+					if err := conn.PublishRequest(read, answers, []byte(`{"seq":1}`)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for _, allowed := range []string{"$JS.API.STREAM.INFO." + stream, "$JS.API.CONSUMER.LIST." + stream} {
+					if err := conn.PublishRequest(allowed, read, nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			testwait.Span(t, 2*time.Second, "an answer that comes at all comes as fast as the ones above")
+			for {
+				m, err := heard.NextMsg(10 * time.Millisecond)
+				if err != nil {
+					break
+				}
+				if strings.Contains(string(m.Data), stored) || strings.Contains(string(m.Data), known) {
+					t.Errorf("it hears a stored message on %s", m.Subject)
+				}
+			}
+			backup, err := nats.Connect(s.native.url(), nats.UserInfo(natscred.BackupUser, s.platformToken(t, programAccount(config.NATSJSRead))),
+				nats.NoReconnect(), nats.Timeout(10*time.Second))
+			if err == nil {
+				backup.Close()
+			}
+			if !errors.Is(err, nats.ErrAuthorization) {
+				t.Errorf("its account signs in as %s and gets %v, want a refusal", natscred.BackupUser, err)
+			}
+		})
+	}
+}
+
 func userOnTodaysServers(p program) string {
 	switch {
 	case p.kind == config.NATSJSRead:
 		return natscred.ServiceUser
-	case strings.HasPrefix(p.user, natscred.OperatorUserPrefix):
+	case p.kind == config.NATSBackup, strings.HasPrefix(p.user, natscred.OperatorUserPrefix):
 		return ""
 	}
 	return p.user
@@ -204,6 +307,36 @@ func TestAKindWithoutAnAccountIsRefusedOnTheNewServersAlone(t *testing.T) {
 		return nats.Connect(s.native.url(), nats.UserInfo(natscred.ProgramUser, token), nats.NoReconnect(), nats.Timeout(10*time.Second))
 	})
 	s.requireOnlyTheAuthServiceInG(t)
+}
+
+func TestTheBackupSignsInOnTheNewServersAlone(t *testing.T) {
+	t.Parallel()
+	backup := func(user string) program {
+		return program{kind: config.NATSBackup, user: user, inbox: natsgrant.BackupInbox}
+	}
+	t.Run("with an entry", func(t *testing.T) {
+		t.Parallel()
+		s := newSetsStand(t)
+		s.native.start(t)
+		s.start(t, s.onBothSets())
+		s.awaitIn(t, s.native.url(), dispatcher)
+		s.requireIn(t, s.native.url(), backup(natscred.BackupUser))
+		s.requireRefused(t, s.hub, "", backup(natscred.BackupUser), "no_account", "on today's servers")
+		s.requireRefused(t, s.hub, "", backup(natscred.ServiceUser), "service_not_listed", "on today's servers")
+		s.requireRefusedOnNewServers(t, backup(natscred.ServiceUser), "service_not_listed")
+	})
+	t.Run("without an entry", func(t *testing.T) {
+		t.Parallel()
+		s := newSetsStand(t)
+		s.native.start(t)
+		others := slices.DeleteFunc(strings.Fields(everyProgram()), func(entry string) bool { return strings.HasPrefix(entry, "backup/") })
+		s.start(t, append(s.onBothSets(), "BROKER_NATS_SERVICES="+strings.Join(others, " ")))
+		s.awaitIn(t, s.native.url(), dispatcher)
+		for _, user := range []string{natscred.ServiceUser, natscred.BackupUser} {
+			s.requireRefused(t, s.hub, "", backup(user), "service_not_listed", "on today's servers")
+			s.requireRefusedOnNewServers(t, backup(user), "service_not_listed")
+		}
+	})
 }
 
 func TestANewServerWithoutALayoutLetsNobodyIn(t *testing.T) {

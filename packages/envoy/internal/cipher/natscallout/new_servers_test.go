@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
@@ -55,7 +56,7 @@ func TestANewServerAdmitsThoseWhoHaveAnAccountThere(t *testing.T) {
 	}
 }
 
-func TestTheReaderOfOneStoreAccountIsOnNewServersAlone(t *testing.T) {
+func TestALoginOfOneStoreAccountIsOnNewServersAlone(t *testing.T) {
 	t.Parallel()
 	r := newPlacementRig(t, config.NATSJSRead)
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
@@ -64,6 +65,23 @@ func TestTheReaderOfOneStoreAccountIsOnNewServersAlone(t *testing.T) {
 			r.refusedAs(t, "no_account", natslayout.Occupant{Kind: natsgrant.KindJSRead, User: user}, tags...)
 		}
 	}
+}
+
+func TestTheBackupIsRefusedOnEachOfTodaysServers(t *testing.T) {
+	t.Parallel()
+	r := newPlacementRig(t, config.NATSBackup)
+	r.setPhase(t, natsgrant.OperatorPhaseReleased)
+	backup := natslayout.Occupant{Kind: natsgrant.KindBackup, User: natscred.BackupUser}
+	asService := natslayout.Occupant{Kind: natsgrant.KindBackup, User: natscred.ServiceUser}
+	for name, tags := range map[string][]string{"no layout step": nil, "first-hold": {firstHoldTag}, "containment": {containmentTag}} {
+		t.Run(name, func(t *testing.T) {
+			r.refusedAs(t, "no_account", backup, tags...)
+			r.refusedAs(t, "service_not_listed", asService, tags...)
+		})
+	}
+	r.deps.NeedsLayout = true
+	require.Equal(t, "BACKUP", r.account(t, backup, nativeTag))
+	r.refusedAs(t, "service_not_listed", asService, nativeTag)
 }
 
 // TestAServerThatHasToNameItsLayoutLetsNobodyInWithoutIt has each set refuse whoever signs in at a server that

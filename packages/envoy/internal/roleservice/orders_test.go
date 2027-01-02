@@ -108,6 +108,8 @@ func TestTheLeasesAreLostUnderWay(t *testing.T) {
 
 type lossUnderWay struct{ losses, lower atomic.Int64 }
 
+// The engines have their stores on one set of servers. On two, acts that waited for one answer about the groups ask for
+// the clock of the leases in an order that no seed decides, and that clock stops every act under a planted wrong one.
 func TestASeedGivesTheSameOrderAgain(t *testing.T) {
 	for seed := range uint64(100) {
 		_, first := playSeed(t, seed+1, nil)
@@ -535,6 +537,7 @@ func newOrders(seed uint64, plant planted, sleep func(time.Duration)) *orders {
 
 func (r *orders) start(i int) {
 	stores := storetest.Around(r.world.Stores(), r.hold)
+	stores.LeasesTime = nil
 	if r.plant != nil {
 		stores = r.plant(r, stores)
 	}

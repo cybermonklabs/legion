@@ -34,16 +34,18 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 		config.NATSConsumerDrill: "ConsumerDrill", config.NATSCaptureRead: "CaptureRead", config.NATSAuditRead: "AuditRead",
 		config.NATSAuditDrill: "AuditDrill", config.NATSAuditDrillControl: "AuditDrillControl",
 		config.NATSBrokerWake: "kind:" + natsgrant.KindBrokerWake, config.NATSRoleStorage: "kind:" + natsgrant.KindRoleStorage,
+		config.NATSRoleMove:    "kind:" + natsgrant.KindRoleMove,
 		config.NATSRoleService: "RoleService", config.NATSCatchupStore: "kind:" + natsgrant.KindCatchupStore, config.NATSCatchupAnswer: "CatchupAnswer",
 		config.NATSSessionMove:   "kind:" + natsgrant.KindSessionMove,
 		config.NATSConnectionCut: "ConnectionCut",
 		config.NATSFanout:        "kind:" + natsgrant.KindFanout, config.NATSFanoutAnswer: "FanoutAnswer",
 		config.NATSSessionWatch:   "SessionWatch",
 		config.NATSWakeAdvisories: "WakeAdvisories",
+		config.NATSBackup:         "Backup",
 	}
 	unissued := []string{
 		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldDaemon", "HeldSession", "Host", "ListenerHost", "NativeSession",
-		"RoleDispatch", "RoleListener", "RolePassListener", "RoleSession", "SessionPattern", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
+		"RoleDispatch", "RoleDispatchListener", "RoleListener", "RolePassListener", "RoleSession", "SessionPattern", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
 	}
 	type grant struct {
 		builder string
@@ -56,6 +58,7 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 	grants := []grant{
 		{"Session", issued(inventory, Decision{Grant: joined(session, sends)})},
 		{"ClickHouse", issued(inventory, Decision{Grant: natsgrant.ClickHouse(), Owner: natsgrant.ClickHouseOwner()})},
+		{"RoleMoveCensus", issued(inventory, Decision{Grant: natsgrant.RoleMoveCensus()})},
 	}
 	layouts, err := stepLayouts()
 	require.NoError(t, err)
