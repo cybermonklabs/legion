@@ -128,6 +128,50 @@ func TestOwnKeyIdentityRefusesTheIdentitiesWhoseTradeTheProgramsKeyCannotProve(t
 	}
 }
 
+func TestNewMachineClientTradesTheLoginOrPaneIdentity(t *testing.T) {
+	t.Parallel()
+	const registrar = "account:system:serviceaccount:fixture-ns:legion-daemon"
+	const session = "fixture-envoy-session"
+	for _, identity := range []struct{ kind, subject string }{
+		{"device-login", fixtureDeviceAccess},
+		{"pane", registrar},
+	} {
+		t.Run(identity.kind, func(t *testing.T) {
+			key := testKey(t)
+			broker := newKeyBindingBroker(t, map[string]string{identity.subject: keyThumbprint(t, key)})
+			var env map[string]string
+			if identity.kind == "device-login" {
+				env = sessionDeviceEnv(t, broker.URL(), key)
+			} else {
+				dir := t.TempDir()
+				writeRoleKey(t, dir, key)
+				env = map[string]string{
+					IdentityVar: "pane", BrokerURLVar: broker.URL(), KeyDirVar: dir, PaneRegistrarVar: registrar,
+				}
+			}
+			client, err := NewMachineClient(getenvOf(env), session)
+			if err != nil {
+				t.Fatalf("NewMachineClient: %v", err)
+			}
+			token, err := client.Token(testwait.Context(t))
+			if err != nil {
+				t.Fatalf("Token: %v", err)
+			}
+			if token == nil || token.AccessToken != "fixture-traded-token" {
+				t.Fatal("the client did not return the broker's fixture token")
+			}
+			requests := broker.Requests()
+			if len(requests) != 1 {
+				t.Fatalf("broker received %d requests, want one", len(requests))
+			}
+			form := requests[0].Form
+			if form.Get("subject_token") != identity.subject || form.Get("session") != session {
+				t.Error("the broker did not receive this identity's subject and the requested session")
+			}
+		})
+	}
+}
+
 func fillCorpusVariables(corpus machineIdentities, kind string, env map[string]string) {
 	for _, identity := range corpus.Identities {
 		if identity.Kind == kind {

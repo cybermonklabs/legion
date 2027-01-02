@@ -249,7 +249,7 @@ func requireDevicePersonTrade(getenv func(string) string) error {
 
 // NewMachineClient trades the identity that the environment names for a login of one session.
 func NewMachineClient(getenv func(string) string, session string) (*Client, error) {
-	subject, err := OwnKeyIdentity(getenv, "envoy")
+	subject, err := MachineIdentity(getenv)
 	if err != nil {
 		return nil, err
 	}
@@ -260,7 +260,7 @@ func NewMachineClient(getenv func(string) string, session string) (*Client, erro
 	if err != nil {
 		return nil, err
 	}
-	key, err := OwnKeyMachineKey(getenv, "envoy")
+	key, err := MachineKey(getenv)
 	if err != nil {
 		return nil, err
 	}

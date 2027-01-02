@@ -15,10 +15,12 @@ import (
 )
 
 var machineEntryImports = []string{"github.com/sjawhar/envoy/cipherclient", "github.com/sjawhar/envoy/internal/cipherclient"}
+var machineEntryNames = []string{"MachineIdentity", "MachineKey", "NewMachineClient"}
 
-var machineEntryAllowed = []string{
+var machineEntryCallers = []string{
 	"packages/envoy/cipherclient: MachineIdentity references MachineIdentity",
 	"packages/envoy/cipherclient: MachineKey references MachineKey",
+	"packages/envoy/cmd/envoy: main references NewMachineClient",
 }
 
 func TestOnlyTheListedCallersTakeADeviceLoginThroughMachineIdentityOrMachineKey(t *testing.T) {
@@ -59,17 +61,17 @@ func TestOnlyTheListedCallersTakeADeviceLoginThroughMachineIdentityOrMachineKey(
 	if files == 0 {
 		t.Fatal("UNKNOWN: the census read no Go file")
 	}
-	for _, want := range machineEntryAllowed {
+	for _, want := range machineEntryCallers {
 		if !slices.Contains(found, want) {
 			t.Errorf("UNKNOWN: the census of %d files did not see %q, so it cannot be trusted to see another reference", files, want)
 		}
 	}
 	for _, reference := range found {
-		if !slices.Contains(machineEntryAllowed, reference) {
+		if !slices.Contains(machineEntryCallers, reference) {
 			t.Errorf("%s: a program that proves its trades with a key of its own calls OwnKeyIdentity or OwnKeyMachineKey, which refuse a device login by name", reference)
 		}
 	}
-	t.Logf("read %d Go files; %d references to MachineIdentity or MachineKey outside this package", files, len(found))
+	t.Logf("read %d Go files; %d references to MachineIdentity, MachineKey or NewMachineClient outside this package", files, len(found))
 }
 
 func machineEntryReferences(dir string, file *ast.File) []string {
@@ -99,7 +101,7 @@ func machineEntryReferences(dir string, file *ast.File) []string {
 			if !ok {
 				return true
 			}
-			if pkg, ok := selector.X.(*ast.Ident); ok && names[pkg.Name] && slices.Contains([]string{"MachineIdentity", "MachineKey"}, selector.Sel.Name) {
+			if pkg, ok := selector.X.(*ast.Ident); ok && names[pkg.Name] && slices.Contains(machineEntryNames, selector.Sel.Name) {
 				references = append(references, dir+": "+caller+" references "+selector.Sel.Name)
 			}
 			return true
