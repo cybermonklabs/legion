@@ -24,7 +24,7 @@ const migrationFiles = ":(glob)" + daemon + "/internal/store/migrations/*.up.sql
 
 func main() {
 	replay := flag.Bool("replay", false, "run previous daemon storage tests after applying the candidate migrations")
-	static := flag.Bool("static", false, "check without PostgreSQL, and leave to --replay each index check that only the replay can make")
+	static := flag.Bool("static", false, "check without PostgreSQL, and leave to --replay each index check and record proof that only the replay can make")
 	apply := flag.String("apply-migrations", "", "apply candidate migrations to the isolated test template given by the replay")
 	records := flag.Bool("records", false, "check only that the candidate has the file of each accepted-migration record")
 	release := flag.Bool("release", false, "with --records: the candidate is a release of main, so a record whose file it lacks fails the check")
@@ -177,9 +177,9 @@ func check(out io.Writer, previousRef, candidateRef string, run runKind) error {
 }
 
 // finishWithoutReplay ends a run without the replay. Each new index needs the replay to read the
-// previous release's catalog. A standalone run refuses it; a static run lists it as left to the
-// replay and refuses only what it found itself. Each record proof needs the replay too, and each run
-// without the replay refuses it.
+// previous release's catalog, and each record proof needs the replay to read the previous release's
+// schema. A standalone run refuses each of them; a static run lists each as left to the replay and
+// refuses only what it found itself.
 func finishWithoutReplay(out io.Writer, problems []error, indexes []indexCheck, proofs []recordProof, run runKind) error {
 	var needReplay []error
 	for _, index := range indexes {
@@ -202,7 +202,13 @@ func finishWithoutReplay(out io.Writer, problems []error, indexes []indexCheck, 
 			fmt.Fprintf(out, "needs the replay: %v\n", need)
 		}
 	}
-	return errors.Join(append(problems, unproved...)...)
+	if len(unproved) > 0 {
+		fmt.Fprintf(out, "Left to the replay, which must pass: %d record proofs\n", len(unproved))
+		for _, need := range unproved {
+			fmt.Fprintf(out, "needs the replay: %v\n", need)
+		}
+	}
+	return errors.Join(problems...)
 }
 
 // migrationOrder sorts migration paths by the number their file name starts with, the version in
