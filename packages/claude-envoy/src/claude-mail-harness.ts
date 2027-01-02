@@ -1,17 +1,25 @@
+import { senderLabel } from "@legion/envoy-client/delivery"
+import { messageFor } from "@legion/envoy-client/errors"
 import {
   type HandledIdentity,
   isSameMessage,
   MAY_BE_A_REPEAT,
 } from "@legion/envoy-client/host/identity"
 import { type PlacedWork, place } from "@legion/envoy-client/host/placed"
+import { bound } from "@legion/envoy-client/host/record-delivery"
 import type { DurableEffect } from "@legion/envoy-client/host/records"
-import type {
-  HostMessage,
-  PersonEnd,
-  Placed,
-  SessionMailHarness,
-  TakenBack,
+import {
+  type HostMessage,
+  lineIdentityIn,
+  type PersonEnd,
+  type Placed,
+  type SessionMailHarness,
+  type TakenBack,
 } from "@legion/envoy-client/host/session-mail-host"
+import {
+  HANDLED_ELSEWHERE,
+  handledElsewhereWords,
+} from "@legion/envoy-client/host/session-mail-words"
 import { isTargetedPost } from "@legion/pi-shared/dispatch-user-turn"
 import { attemptShown, CLAUDE_STOP_NOT_KNOWN, STOP_WITHDREW } from "@legion/pi-shared/stop-told"
 import type { ChannelNotifier } from "./envoy-channel-server"
@@ -24,6 +32,7 @@ import {
   type MailHarness,
   type MailHarnessHost,
   type MailHarnessWays,
+  noteText,
 } from "./session-mail-harness"
 import { mayHoldTaken, openTake } from "./taken-lines"
 
@@ -125,16 +134,19 @@ function createClaudeMailHarness(
   const writeLine = async (
     work: PlacedWork<DurableEffect>,
     identity: HandledIdentity,
-    begin: () => Promise<void>,
+    message: HostMessage | undefined,
     write: () => Promise<Shown>,
     owe: SaveCard | undefined,
   ): Promise<DurableEffect | undefined> => {
     const check = (): void => work.signal.throwIfAborted()
-    const isHeld = await runtime.isHeld(identity)
-    if (!isHeld && !work.isTaken()) await begin()
+    const held = await runtime.heldWords(identity)
+    const isHeld = held !== undefined
+    if (!isHeld && !work.isTaken() && message !== undefined) await beginCard(message)
     if (work.isTaken()) return undefined
     work.hand()
-    if (!isHeld) {
+    if (isHeld) {
+      if (message !== undefined) await noteHandled(message, held, work.signal)
+    } else {
       const end = endOf(await write())
       if (end === undefined) runtime.carried(identity)
       else {
@@ -165,9 +177,7 @@ function createClaudeMailHarness(
         const effect = await writeLine(
           work,
           given.identity,
-          async () => {
-            if (message !== undefined) await beginCard(message)
-          },
+          message,
           () => write(given.text, mayWrite),
           owe,
         ).catch((error: unknown) => {
@@ -184,6 +194,38 @@ function createClaudeMailHarness(
       (forStop) => takeOut(given, forStop),
     )
     return opens(given, placed)
+  }
+
+  const showLine = (
+    identity: HandledIdentity,
+    text: () => Promise<string>,
+    message?: HostMessage,
+  ) =>
+    line(
+      { identity, text: "" },
+      text,
+      (content, mayWrite) => mod.showLine(content, mayWrite, identity.sessionId),
+      message,
+    )
+
+  const noteHandled = async (
+    { lines, rendered: { envelope } }: HostMessage,
+    held: string,
+    signal: AbortSignal,
+  ): Promise<void> => {
+    const id = envelope?.event_id
+    if (envelope === undefined || id === undefined) return
+    if (!lines.includes(HANDLED_ELSEWHERE) || held.includes(HANDLED_ELSEWHERE)) return
+    const note = showLine(
+      lineIdentityIn(runtime.binding.sessionId)(`handled-elsewhere:${id}`),
+      async () => noteText(handledElsewhereWords(id, senderLabel(envelope))),
+    )
+    await bound(note.effect, signal).catch((error: unknown) => {
+      signal.throwIfAborted()
+      process.stderr.write(
+        `envoy-channel: no line says that another session handled ${id}: ${messageFor(error)}\n`,
+      )
+    })
   }
 
   const card: MailHarnessWays["card"] = (message, text, owe) => {
@@ -211,13 +253,7 @@ function createClaudeMailHarness(
   return createMailHarness(host, {
     stopWords: { "not-run": STOP_WITHDREW, "not-known": CLAUDE_STOP_NOT_KNOWN },
     card,
-    line: (identity, text, message) =>
-      line(
-        { identity, text: "" },
-        text,
-        (content, mayWrite) => mod.showLine(content, mayWrite, identity.sessionId),
-        message,
-      ),
+    line: showLine,
     carryOut(message, begin) {
       const { delivery, identity, rendered } = message
       const given: Given = {
