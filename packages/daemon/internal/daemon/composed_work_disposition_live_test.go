@@ -838,19 +838,15 @@ func TestComposedZeroMergeRouteLive(t *testing.T) {
 	d := newWorkDisposition(t, "zero-merge-route")
 	f := d.f
 	notes := d.issue
-	notesRef := composedOutsideRef(notes.Key, "notes")
-	notesDoc := f.home.uploadDocument(notes.Key, "plan.md", "Write the operator notes; no change merges.\n\n"+
-		":::plan_task{#notes role=\"implementer\" merges=\"false\"}\nWrite the operator notes.\n:::\n\n"+
-		":::plan_task{#read-notes role=\"reviewer\" needs=\""+notesRef+"\" attests=\""+notesRef+"\"}\nRead the operator notes.\n:::\n")
-	readNotes := composedCheckingTask("read-notes", "notes")
-	readNotes["role"] = "reviewer"
-	legacy := composedPlanBody("owner", notesDoc, 1, composedOutsideTask("notes"), readNotes)
+	notesDoc := f.home.uploadDocument(notes.Key, "plan.md", "Read the operator notes document; nothing merges.\n\n"+
+		":::plan_task{#read-notes role=\"reviewer\"}\nRead the operator notes and confirm they cover the plan.\n:::\n")
+	legacy := composedPlanBody("owner", notesDoc, 1, composedTaskAs("read-notes", "reviewer"))
 	legacy["production_check_role"] = "tester"
 	f.selectPlan("selected-notes", notes.Key, planwords.PlanID(notes.Key, 1), legacy)
 	f.home.boot()
 	f.admitWithApprovedSpec(f.home, notes)
 	f.home.approve(f.home.uploadDocument(notes.Key, "verification.md",
-		":::check{#notes-read when=\"default_branch\"}\nThe default branch carries the operator notes.\n:::\n"))
+		":::check{#notes-read when=\"default_branch\"}\nThe operator notes document covers the plan.\n:::\n"))
 	f.planTeam(f.home, notes.Key)
 	notesOwner := f.home.architects[notes.Key]
 	if status, body := dispatchAnswerWithClient(t, f.home.d.client, f.home.d.base, http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
@@ -879,37 +875,26 @@ func TestComposedZeroMergeRouteLive(t *testing.T) {
 		return keys
 	}
 	if extra := duties("notes-registered"); len(extra) != 0 {
-		t.Fatalf("the notes plan, which merges nothing, owes duties beyond its two tasks before any launch: %v", extra)
+		t.Fatalf("the notes plan, which merges nothing, owes duties beyond its own task before any launch: %v", extra)
 	}
-	notesWorker := f.workerFor(f.home, notes.Key, claim.RoleImplementer, d.slot(d.readIssue("notes-start", notes.Key), "notes").Key)
-	notesGit := d.git("notes-push", `git clone -q "$ORIGIN" notes
-cd notes
-git checkout -q -b "$BRANCH"
-echo "operator notes" > NOTES.md
-git add NOTES.md
-git commit -q -m "Write the operator notes"
-git push -q origin "HEAD:refs/heads/$BRANCH"
-step pushed "$(git rev-parse HEAD)"
-`, "BRANCH="+claim.TaskBranch(notes.Key, "notes"))
-	notesReceipt := f.report(notesWorker, report.Facts{Summary: "Wrote the operator notes", Commit: notesGit["pushed"].value, Body: `{}`})
-	notesReader := f.worker(f.home, notes.Key, claim.RoleReviewer)
-	readReceipt := f.report(notesReader, report.Facts{Summary: "The operator notes cover the plan", Verdict: "pass", Commit: notesGit["pushed"].value, Body: `{}`})
+	notesReader := f.workerFor(f.home, notes.Key, claim.RoleReviewer, d.slot(d.readIssue("notes-start", notes.Key), "read-notes").Key)
+	readReceipt := f.report(notesReader, report.Facts{Summary: "The operator notes cover the plan", Verdict: "pass", Body: `{}`})
 	if extra := duties("notes-reviewed"); len(extra) != 0 {
-		t.Fatalf("the notes plan, which merges nothing, owes duties beyond its two tasks after its review: %v", extra)
+		t.Fatalf("the notes plan, which merges nothing, owes duties beyond its own task after its review: %v", extra)
 	}
 	trunk := f.gitHome.Head(t, "main")
 	if status, answer := dispatchAnswerAs(t, f.board.base, http.MethodPost, "/api/v1/issues/"+notes.Key+"/results", map[string]any{
-		"check": "notes-read", "verdict": "pass", "commit": trunk, "observed": "The default branch at " + trunk + " carries the notes.",
-		"negative_control": "Remove the notes from the default branch. The check must fail.",
+		"check": "notes-read", "verdict": "pass", "commit": trunk, "observed": "The operator notes document covers each part of the plan.",
+		"negative_control": "Remove a part from the notes document. The check must fail.",
 	}, asPerson); status != http.StatusCreated {
-		t.Fatalf("record the notes check at %s: HTTP %d %s", trunk, status, answer)
+		t.Fatalf("record the notes check: HTTP %d %s", status, answer)
 	}
 	notesClosed := f.readClose("notes-passed", notes.Key)
 	for deadline := time.Now().Add(15 * time.Second); notesClosed.State != "closed" && time.Now().Before(deadline); notesClosed = f.readClose("notes-passed", notes.Key) {
 		time.Sleep(testwait.Poll)
 	}
 	if notesClosed.State != "closed" || notesClosed.Disposition == nil || *notesClosed.Disposition != "verified" {
-		t.Fatalf("the notes issue did not close as verified on its passing check: %+v", notesClosed)
+		t.Fatalf("the notes issue did not close as verified on its passing document check: %+v", notesClosed)
 	}
 	var roles []claim.Role
 	for _, launch := range f.workerRuntimes[f.home].launchesFor(notes.Key) {
@@ -917,20 +902,21 @@ step pushed "$(git rev-parse HEAD)"
 			roles = append(roles, launch.spec.Role)
 		}
 	}
-	if slices.Sort(roles); !slices.Equal(roles, []claim.Role{claim.RoleImplementer, claim.RoleReviewer}) {
-		t.Fatalf("the notes issue, which merges nothing, launched tasks as %v, want one implementer and one reviewer", roles)
+	if !slices.Equal(roles, []claim.Role{claim.RoleReviewer}) {
+		t.Fatalf("the notes issue, which merges nothing, launched tasks as %v, want its one reviewer", roles)
 	}
 	closedNotes := d.readIssue("notes-closed", notes.Key)
 	for _, attempt := range closedNotes.Attempts {
-		if strings.HasPrefix(attempt.TaskKey, "generated/") || attempt.Definition.Role == "tester" {
-			t.Fatalf("the notes issue holds a tester or generated attempt that its plan never asked for: %+v", attempt)
+		if strings.HasPrefix(attempt.TaskKey, "generated/") || attempt.Definition.Role == "tester" ||
+			attempt.PassStands && attempt.ID != notesReader.start.Attempt {
+			t.Fatalf("the notes issue holds a tester, generated or passing attempt that its plan never asked for: %+v", attempt)
 		}
 	}
 	if extra := duties("notes-closed"); len(extra) != 0 {
-		t.Fatalf("the notes plan, which merges nothing, owes duties beyond its two tasks after its close: %v", extra)
+		t.Fatalf("the notes plan, which merges nothing, owes duties beyond its own task after its close: %v", extra)
 	}
 	t.Logf("closed %s with no merge on launches %v (%s)", notes.Key, roles, d.elapsed())
-	f.finish([]composedWorkerStart{notesWorker.start, notesReader.start}, []report.Receipt{notesReceipt, readReceipt})
+	f.finish([]composedWorkerStart{notesReader.start}, []report.Receipt{readReceipt})
 }
 
 //nolint:paralleltest // The installed rig sets its broker and database environment.
