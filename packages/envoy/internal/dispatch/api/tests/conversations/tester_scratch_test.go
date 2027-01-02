@@ -57,14 +57,19 @@ func TestTesterEachWriteStillWritesAfterItsWait(t *testing.T) {
 	listener := apitest.StoppedAndLive(t)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.Url, Clock: clocktest.Held()})
 	conversations.TesterFence = testerOutbox(t, served).TesterFence()
-	intentOf := func() model.DeliveryIntent {
-		return triedIntent(t, database, requireCreatedMessage(t, apitest.PostAgentMessage(t, handler, "s2", map[string]any{
+	intentOf := func(tried bool) model.DeliveryIntent {
+		post := requireCreatedMessage(t, apitest.PostAgentMessage(t, handler, "s2", map[string]any{
 			"body": "Can you pick up the deploy?", "delivery": "steer",
-		}, "alice")).ID)
+		}, "alice")).ID
+		if tried {
+			return triedIntent(t, database, post)
+		}
+		return testserver.IntentOfPost(t, database, post)
 	}
 	const withdraw = `update comment_deliveries set withdrawn_at = now() where comment_id = $1`
 	for index := range conversations.IntentWritesForTest(served.Server, model.DeliveryIntent{}) {
-		alone, waited := intentOf(), intentOf()
+		tried := conversations.IntentWritesForTest(served.Server, model.DeliveryIntent{})[index].Name != "the stamp of a try"
+		alone, waited := intentOf(tried), intentOf(tried)
 		write := conversations.IntentWritesForTest(served.Server, waited)[index]
 		t.Run(write.Name, func(t *testing.T) {
 			ctx := testwait.Context(t)
