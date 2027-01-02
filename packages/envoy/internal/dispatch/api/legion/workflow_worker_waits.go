@@ -253,13 +253,14 @@ func (s *Server) declareWorkerTaskWait(r *http.Request, issue, id string, writer
 	if !declaration.WakeAt.After(now) {
 		return nil, nil, core.Errorf(apicode.RunReportConflict, "the deadline of this task wait has passed")
 	}
-	wait, changed, created, err := workflow.DeclareTaskWait(ctx, tx, id, declaration, now)
+	declared, err := workflow.DeclareTaskWait(ctx, tx, id, declaration, now)
 	if err != nil {
 		return nil, nil, legionkit.TaskWriteError(err)
 	}
-	if !changed {
+	if !declared.Changed {
 		return nil, nil, core.ErrReportStale
 	}
+	wait := declared.Wait
 	reply, err = json.Marshal(workflowstore.WorkflowWait{ID: id, Current: wait.Current, TaskWait: &wait})
 	if err != nil {
 		return nil, nil, err
@@ -275,8 +276,6 @@ func (s *Server) declareWorkerTaskWait(r *http.Request, issue, id string, writer
 	if err := tx.Commit(ctx); err != nil {
 		return nil, nil, err
 	}
-	if created {
-		s.logTaskWaitDeclared(ctx, issue, wait)
-	}
+	s.logTaskWaitDeclared(ctx, issue, declared, writer.Actor)
 	return reply, &event, nil
 }

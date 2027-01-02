@@ -1,6 +1,7 @@
 package legion
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -91,6 +92,10 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		})
 		answer.TaskWorkflow.FilterTaskTeamIdentity(visibleTeam)
 	}
+	if err := holdTaskWaitReasonsToSight(r.Context(), s.Deps.Store.Pool, answer.TaskWorkflow, answer.People.Waits, reader); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	answer.TaskWorkflow.ExposeOutsideLaunchBindings(reader.ProvesProjectDaemon)
 	if reader.ProvesProjectDaemon(project) {
 		answer.TaskWorkflow.ProjectFailureRoundFacts()
@@ -143,6 +148,23 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, answer)
+}
+
+func holdTaskWaitReasonsToSight(ctx context.Context, q store.Queryer, workflow *workflowstore.TaskWorkflow, waits []workflowstore.WorkflowWait, reader core.IssueWriter) error {
+	var reasons []*string
+	for _, wait := range waits {
+		if wait.TaskWait == nil {
+			continue
+		}
+		runner := workflow.Project
+		if attempt := workflow.Attempt(wait.TaskWait.Attempt); attempt != nil {
+			runner = cmp.Or(attempt.TeamProject, runner)
+		}
+		if !reader.ProvesProjectDaemon(runner) {
+			reasons = append(reasons, &wait.TaskWait.WaitingOn)
+		}
+	}
+	return core.HoldWaitReasonsToSight(ctx, q, reasons)
 }
 
 // A take may acquire the executing issue's native plan in the same transaction.

@@ -139,7 +139,11 @@ func (s *Server) ReadLegionIssue(ctx context.Context, content *store.Pool, key s
 		waits, err := s.Deps.LegionStateReaders.RetainedWaits(reading, setting, key)
 		cancel()
 		if err == nil {
-			if err := holdRetainedWaitReasonsToSight(ctx, tx, waits); err != nil {
+			reasons := make([]*string, len(waits))
+			for i := range waits {
+				reasons[i] = &waits[i].WaitingOn
+			}
+			if err := HoldWaitReasonsToSight(ctx, tx, reasons); err != nil {
 				return LegionIssueResponse{}, err
 			}
 			answer.RetainedWaits = &waits
@@ -151,13 +155,18 @@ func (s *Server) ReadLegionIssue(ctx context.Context, content *store.Pool, key s
 	return answer, nil
 }
 
-func holdRetainedWaitReasonsToSight(ctx context.Context, q store.Queryer, waits []legion.RetainedWait) error {
+// WaitReasonWithheld stands in place of a wait's reason that names an issue its reader may not see.
+const WaitReasonWithheld = "Wait reason withheld"
+
+// HoldWaitReasonsToSight replaces each of reasons that names an issue the request's viewer may not see with
+// WaitReasonWithheld, and leaves every other reason whole. The wait that holds a reason stays in the answer.
+func HoldWaitReasonsToSight(ctx context.Context, q store.Queryer, reasons []*string) error {
 	if !ViewerHidesRows(ctx) {
 		return nil
 	}
 	var keys []string
-	for _, wait := range waits {
-		keys = append(keys, IssueKeyInText.FindAllString(wait.WaitingOn, -1)...)
+	for _, reason := range reasons {
+		keys = append(keys, IssueKeyInText.FindAllString(*reason, -1)...)
 	}
 	if len(keys) == 0 {
 		return nil
@@ -169,12 +178,9 @@ func holdRetainedWaitReasonsToSight(ctx context.Context, q store.Queryer, waits 
 	}); err != nil {
 		return err
 	}
-	if len(hidden) == 0 {
-		return nil
-	}
-	for i := range waits {
-		if slices.ContainsFunc(IssueKeyInText.FindAllString(waits[i].WaitingOn, -1), func(key string) bool { return hidden[key] }) {
-			waits[i].WaitingOn = "Wait reason withheld"
+	for _, reason := range reasons {
+		if slices.ContainsFunc(IssueKeyInText.FindAllString(*reason, -1), func(key string) bool { return hidden[key] }) {
+			*reason = WaitReasonWithheld
 		}
 	}
 	return nil
