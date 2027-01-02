@@ -17,6 +17,9 @@ import (
 // the same heads, whose cause no run proved; a one-unit group with one such end has already run
 // once more alone on main.
 // RunAgainNamed is each other pull request that the RunAgain works may name (StagingLeft.Named).
+// BuildEnded is when the build tester's journal stored the run's result, by the database's clock,
+// zero for a GitHub run and for a result stored in the same step: while the window has not judged
+// the members at the run's end, the run waits StagingStallAfter past it, then ends the group.
 type GroupResult struct {
 	Push          StagingPush
 	Attempt       int
@@ -30,6 +33,7 @@ type GroupResult struct {
 	RunAgain      []string
 	RunAgainNamed []int
 	PriorUnknown  int
+	BuildEnded    time.Time
 }
 
 // GroupOutcome is the one decision of a group's run. Left holds each departure with the stack
@@ -58,10 +62,11 @@ type GroupOutcome struct {
 // whichever works gave none (noResultRuns), ends the group. A failed run that runs again names the
 // jobs that gave no result beside its cancelled ones, or CancelledInFailedTargetsWork when only its
 // failed targets name a cancel. A passed run, or a failure that no member can have caused, merges
-// the group. Each member that a failed test proves as its only possible cause leaves, and the
-// others run again together. With no proven cause the group splits in two, in board order. A
-// group of one unit cannot split: with no proven cause it runs once more alone on main, and leaves
-// when that run fails too.
+// the group. Each ready member that a failed test proves as its only possible cause leaves, and the
+// others run again together; a member not ready that a failed test proves leaves not ready, with
+// no failure exclusion, and where the test proves no ready member the others go to the next group.
+// With no proven cause the group splits in two, in board order. A group of one unit cannot split:
+// with no proven cause it runs once more alone on main, and leaves when that run fails too.
 func DecideGroupOutcome(s Staging, r GroupResult) GroupOutcome {
 	run := r.Push.Run
 	if r.Stalled != "" {
@@ -105,19 +110,18 @@ func DecideGroupOutcome(s Staging, r GroupResult) GroupOutcome {
 	case CauseLeaves:
 		var left []StagingLeft
 		for _, number := range record.Named {
-			if m, ok := memberNumber(s.Members, number); ok {
+			if m, ok := memberNumber(rest, number); ok {
 				target := namingTarget(r.Cause, number)
 				l := stagingLeft(s, m, LeftOwnFailure, run, target.Label, nil)
 				l.Log = target.Log
 				left = append(left, l)
 			}
 		}
-		for _, l := range r.NotReady {
-			if !slices.Contains(record.Named, l.Number) {
-				left = append(left, l)
-			}
+		if len(left) == 0 && len(notReady) > 0 {
+			o.Verdict, o.Left = StagingNotReady, notReady
+			return o
 		}
-		o.Verdict, o.Left = StagingLeaves, withLayersAbove(s, left, run)
+		o.Verdict, o.Left = StagingLeaves, withLayersAbove(s, append(left, r.NotReady...), run)
 		return o
 	}
 	if len(notReady) > 0 {
@@ -183,7 +187,10 @@ func (b *Bot) endTestedRun(ctx context.Context, s Staging, r GroupResult, readCa
 		return false, errPeerReadPending
 	}
 	if !judged {
-		return false, nil
+		if r.BuildEnded.IsZero() || r.At.Before(r.BuildEnded.Add(StagingStallAfter)) {
+			return false, nil
+		}
+		return b.endRun(ctx, s, GroupResult{Push: r.Push, At: r.At, Stalled: buildResultStall, BuildEnded: r.BuildEnded})
 	}
 	r.NotReady = notReady
 	return b.endJudgedRun(ctx, s, r, readCause, recordCause)
@@ -233,7 +240,9 @@ func (b *Bot) applyGroupOutcome(ctx context.Context, s Staging, r GroupResult, o
 	case StagingUnknown:
 		ended, err = b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, o.Unknown, o.UnknownNamesOnlyMembers, b.endMode(s), b.departureIssueChanges(s))
 	case StagingStalled:
-		ended, err = b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, s.Progress(), o.Stalled, b.endMode(s), b.departureIssueChanges(s))
+		progress := s.Progress()
+		progress.BuildEnded = r.BuildEnded
+		ended, err = b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, progress, o.Stalled, b.endMode(s), b.departureIssueChanges(s))
 	default:
 		return b.endStaging(ctx, s, push.N, push.Run, o.Verdict, o.Left, o.Halves)
 	}

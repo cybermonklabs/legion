@@ -685,10 +685,14 @@ Before the GitHub tester judges a concluded non-incomplete run, and before the b
 tester judges any ended run, [notReadyAtConclusion](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_readiness.go)
 uses the bot's latest judged window evaluation. If this process has no judged evaluation yet,
 or the window's recorded input has moved past that evaluation, the verdict waits; the stall
-bounds still apply. Outside-cancel recovery runs before this read and can restart the same
-staging without waiting for a judgement. A failed read of that input makes the verdict wait for the
-next pass; no member leaves for it. Once the evaluation matches it, a failed read of a member's
-issue facts, or a fact that is read and fails, is not ready.
+bounds still apply. For a build service run, that wait ends 30 database-time minutes
+(`StagingStallAfter`) after the journal stored the build's result (its `recorded_at`): the staging
+then ends `stalled` with the reason `the build's result had no verdict within 30 minutes of its
+record`, and its members wait the cooldown of a stalled staging. Outside-cancel recovery runs
+before this read and can restart the same staging without waiting for a judgement. A failed read
+of that input makes the verdict wait for the next pass, within the same bounds; no member leaves
+for it. Once the evaluation matches it, a failed read of a member's issue facts, or a fact that is
+read and fails, is not ready.
 
 A moved head keeps the staging's existing run-verdict rule: the landing rereads each head before
 its merge. In stage mode, where GitHub's queue may still take and land members, a member queued at
@@ -705,13 +709,16 @@ the others. Each member read not ready leaves with a `not_ready` departure namin
 run and the fact that held it, and so does every member stacked above it. The departure does not
 exclude the member from another group once it is ready. A member the window holds, or that its
 tree made a draft again, leaves the same way. A member last read as a draft whose state is not read
-now leaves the same way too, with the fact `fact_not_read: state`, not `draft`. The other members take the run's outcome: after a
-pass, or a failure that no member can have caused, they merge and the landing skips the departed
-members; a member that a failed test proves as its only possible cause leaves as `own_failure`;
-any other red run splits the others in two. The staging ends `not_ready`, without a split or
-failure blame, when the others are one unit and the red run proves no cause, when the run gave no
-result, or when no member is left. With no member left, neither tester reads the run's cause, so
-a failed read of a failed-target file or of a member's changes cannot keep the staging open.
+leaves the same way too, with the fact `fact_not_read: state`, not `draft`. The other members take
+the run's outcome: after a pass, or a failure that no member can have caused, they merge and the
+landing skips the departed members; a member that a failed test proves as its only possible cause
+leaves as `own_failure`; any other red run splits the others in two. A member read not ready, or a
+member stacked above it, leaves as `not_ready` and writes no failure exclusion even where a failed
+test proves it. The staging ends `not_ready`, without a split or failure blame, when the others
+are one unit and the red run proves no cause, when the red run proves only members that are not
+ready, when the run gave no result, or when no member is left. With no member left, neither tester
+reads the run's cause, so a failed read of a failed-target file or of a member's changes cannot
+keep the staging open.
 
 For any departure, including an unknown or stalled ending, the bot uses the evaluated issue
 claim only if it is known at the staged head. Otherwise it keeps the claim recorded at staging.
@@ -801,6 +808,8 @@ not discarded merely because its deadline passed. [stagingStallReason](https://g
 uses **30 database-time minutes** for the initial build/first-send budget from staging start,
 each later push's send budget from its own intent time, and a concluded-run verdict budget from
 its first persisted completion observation. Completed jobs alone do not start the last budget.
+A build service run has the same verdict budget, counted from the journal's record of its result
+(above).
 A staging tested on GitHub also has 30 minutes from its send until its run is found.
 A staging tested on the build service also ends while every pass of its tester fails, such as
 where the bot has no build tester or the manager gives no answer: a build that has not started ends
@@ -887,9 +896,11 @@ the deadline only while the Job runs.
 The stalled writer compares the evaluated [StagingProgress](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_progress.go):
 SHA, push number, run, send time, completion time, the last good read of its build, and the number
 of the push's stored lost works and whether it holds a stored timeout. Another process's progress,
-a recovery, a timeout or a good read it stored included, prevents a stale stall result. Other
-transitions compare their expected phase. A lost conditional build write requests a fresh state
-read instead of ending the old snapshot stalled.
+a recovery, a timeout or a good read it stored included, prevents a stale stall result. A stall of
+a build whose result the journal holds compares the record time of that result in place of the
+last good read, and the journal's Job starts do not refuse it, as the Jobs that gave the result
+have ended. Other transitions compare their expected phase. A lost conditional build write
+requests a fresh state read instead of ending the old snapshot stalled.
 
 ## Holds and cooldowns
 
@@ -943,8 +954,9 @@ and [EndUnknownStaging and EndStalledStaging](https://github.com/cybermonklabs/l
 If the latest group records a built member as held or draft, or a member is from a fork, before
 the staging's push is sent, the staging ends `not_ready` and sends no push. After the push is sent,
 readiness is read at the run's end, as above. A member that is not ready then leaves as `not_ready`
-and writes no failure exclusion, and the other members take the run's outcome: a member that a
-failed target proves leaves as `own_failure`, and its head is excluded. The staging loop has no
+and writes no failure exclusion, also where a failed target proves it, and the other members take
+the run's outcome: a member that a failed target proves leaves as `own_failure`, and its head is
+excluded. The staging loop has no
 staging-run cancellation writer.
 [`StaleStackError`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/conflicts/stage.go)
 names an upper member that lacks its lower head. That member leaves as `stale_stack` and its
@@ -1067,8 +1079,10 @@ each unit not merged yet it:
 
 The merges carry that grant's placeholder, and the check posts carry the grant of
 `GITHUB_DISPATCH_CHECKS`, each through the airlock proxy as App 5341240. After the group's last
-merge, the bot compares the root tree of that merge's commit with the tree the staging tested, and
-logs any difference at info level; the difference stops nothing. The staging ends as landed once
+merge, the bot compares the root tree of that merge's commit with the tree the staging tested. Where
+main did not move under the group's merges and no member left, the trees must be the same, so a
+difference means that main holds code no group tested: the bot logs it at error level. Any other
+difference it logs at info level. Neither stops anything. The staging ends as landed once
 every member merged or left and at least one merged. Where the deployment has a full run, the main
 build tests the new tree. Its intent is written when the last member's merge is confirmed, or, where
 a member left, when the staging ends as landed: until then a release that reads no departure can
@@ -1208,7 +1222,10 @@ missing, still running or pending, failed or cancelled, or none ended with succe
 stops with a reason that names the check and the staging commit. One exception holds for a staging
 whose verdict is `lands`, where the run failed only for tests that no member can have caused (spec
 R5): a failed CI gate check, `ci-ok` or `ci`, does not stop its landing, and no check needs to end
-with success. The gate check must still be there and have ended, and a cancel still stops the
+with success. The bot reads the gate check at attempt 1 of the run that the verdict judged, as the
+verdict does, not its newest run. There it must be present and have ended with the conclusion
+`failure`: a gate check still running or absent there, or one that ended `cancelled`, `timed_out`,
+`startup_failure`, `action_required` or with another conclusion that is not a pass, stops the
 landing. Every other required check must pass. The staging then ends `stalled`,
 not `not_ready`, and the bot stores that before the landing fails, so a rollback that takes
 several steps keeps it. The members wait the cooldown of a stalled staging before the bot tests

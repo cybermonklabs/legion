@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -334,5 +335,59 @@ func TestStagingConclusionWithoutAJudgedWindowStillStalls(t *testing.T) {
 	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
 	if got := r.first(t); got.Verdict != mergebot.StagingStalled || len(got.Pushes) != 1 {
 		t.Fatalf("an unavailable boot judgement defeated the database stall bound: %+v", got)
+	}
+}
+
+// A build staging whose build ended waits while the window's input stays unread at the run's end,
+// as a GitHub-tested staging does, for 30 database minutes (StagingStallAfter) from the write of the
+// build's result to its journal. At that bound it ends stalled, and its members wait the cooldown
+// of a stalled staging before the bot tests the same heads again.
+func TestMergeBotEndsABuildStagingStalledWhenItsWindowInputStaysUnread(t *testing.T) {
+	t.Parallel()
+	const reason = "the build's result had no verdict within 30 minutes of its record"
+	r := newStagingRig(t)
+	wireLandingGitHub(r)
+	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	finish := useBuildTesterForLanding(t, r)
+	fail := &atomic.Bool{}
+	r.b.Stagings = windowInputFails{landingStore: r.s, fail: fail}
+	r.step(t)
+	fail.Store(true)
+	finish(r.first(t), nil)
+	r.step(t)
+	r.step(t)
+	st := r.first(t)
+	if st.Verdict != "" || !st.EndedAt.IsZero() || len(st.Pushes) != 1 {
+		t.Fatalf("an unread window input ended the build's concluded run within its bound: %+v", st)
+	}
+	var moved int64
+	if err := pgx.BeginFunc(t.Context(), r.p, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(t.Context(), `update merge_bot_build_journal set recorded_at=recorded_at-interval '31 minutes'
+			where repo=$1 and staging=$2 and kind='result'`, stagingRepo, st.ID)
+		moved = tag.RowsAffected()
+		return err
+	}); err != nil || moved != 1 {
+		t.Fatalf("moving the build's result back past the journal's append-only guard = %d rows, %v; want its one result moved", moved, err)
+	}
+	r.step(t)
+	st = r.first(t)
+	var stalled string
+	if err := r.p.QueryRow(t.Context(), `select coalesce(unknown_reason,'') from merge_bot_stagings where repo=$1 and id=$2`, stagingRepo, st.ID).Scan(&stalled); err != nil {
+		t.Fatal(err)
+	}
+	if st.Verdict != mergebot.StagingStalled || st.EndedAt.IsZero() || len(st.Pushes) != 1 || stalled != reason {
+		t.Fatalf("staging = %+v, reason %q; want the build's concluded run ended stalled: %q", st, stalled, reason)
+	}
+	cooldowns, err := r.s.StagingMemberCooldowns(t.Context(), stagingRepo, st.Members)
+	if err != nil || len(cooldowns) != len(st.Members) {
+		t.Fatalf("cooldowns %+v, %v; want a pause of each member", cooldowns, err)
+	}
+	for number, cooldown := range cooldowns {
+		if !cooldown.Active || cooldown.Until.Sub(st.EndedAt).Minutes() != 30 {
+			t.Fatalf("#%d waits %+v; want the 30-minute cooldown of a first stalled end", number, cooldown)
+		}
 	}
 }

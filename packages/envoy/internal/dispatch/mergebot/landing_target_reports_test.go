@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -898,18 +897,4 @@ func (s notReadyFirst) RecordLandingDeparture(ctx context.Context, lefts ...merg
 		}
 	}
 	return s.landingStore.RecordLandingDeparture(ctx, lefts...)
-}
-
-// finishHeld refuses each finish of a landing while held, as a process that stops after the
-// landing's last merge and before its finish leaves it.
-type finishHeld struct {
-	landingStore
-	held *bool
-}
-
-func (s finishHeld) FinishLanding(ctx context.Context, repo string, staging uuid.UUID) (bool, error) {
-	if *s.held {
-		return false, errors.New("the process stopped before the finish")
-	}
-	return s.landingStore.FinishLanding(ctx, repo, staging)
 }

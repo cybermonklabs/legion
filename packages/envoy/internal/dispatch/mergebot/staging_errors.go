@@ -11,6 +11,8 @@ import (
 
 const StagingStallAfter = 30 * time.Minute
 
+const buildResultStall = "the build's result had no verdict within 30 minutes of its record"
+
 // StagingRunWait is how long the bot waits for the end of a GitHub staging run that it bound: GitHub
 // stops a job on its own runners after 6 hours.
 const StagingRunWait = 6 * time.Hour
