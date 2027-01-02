@@ -161,6 +161,9 @@ var childEventFeedDescription = " A child event (" + strings.Join(contracts.Disp
 	strings.Join(contracts.DispatchReceiptEventTypes(), ", ") + ") to a role of a project that the caller cannot see is such a row too, unless the delivery reached the caller. " +
 	"The ETag for a present read also depends on the projects the caller sees."
 
+const reviewReadDescription = " A read by ids of an " + wireevents.GitHubReviewSubmittedEvent + " event answers it with the review's body and scoped_read: true, " +
+	"under Cache-Control: private, no-store, and Dispatch keeps no such answer to answer a later read."
+
 func eventScopeEvidence(alias string) string {
 	return `concat_ws('|', ` + refs.ScopeEvidenceByKind(core.EventSourceKind(alias), store.CastableUUID(alias+`.payload->>'id'`)) +
 		`, case when ` + core.EventQuotesAsk(alias) + ` then ` + refs.ScopeEvidence("ask", store.CastableUUID(alias+`.payload->>'ask_id'`)) + ` end)`
