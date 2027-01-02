@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { startBroker } from "../agent-broker";
 import type { Kube } from "./api";
 import { apply, type Cluster } from "./cluster";
+import { machine, machineSettings } from "./machine";
 import { type Model, modelSettings, tokenOf } from "./models";
 import { tell, until } from "./processes";
 import { keep, random, type Services } from "./services";
@@ -22,6 +23,10 @@ export type DaemonSettings = {
   project: string;
   /** The program of each role of an issue but the architect, as worker_backends names it. */
   backend: string;
+  /** Where the agents run: each in a pod, or all in panes of tmux on the daemon's own machine. */
+  runtime: "kubernetes" | "tmux";
+  /** Directories of this machine that the daemon's own machine has too, with tmux. */
+  shared: string[];
   /** legion.yaml's own settings of a case, laid over those of the copy. */
   settings: Kube;
   addresses: {
@@ -55,9 +60,6 @@ export function configOf(own: DaemonSettings, model: ModelSettings): Kube {
   const base = {
     project,
     state_dir: "/legion/state",
-    bind: addresses.daemonOwn,
-    advertise_host: addresses.host,
-    daemon_url: addresses.daemon,
     operator_token_file: "/etc/legion/operator-token",
     dispatch_url: addresses.dispatch,
     envoy_url: addresses.envoy,
@@ -67,6 +69,12 @@ export function configOf(own: DaemonSettings, model: ModelSettings): Kube {
     gates: { design: [] },
     acp_roles: phaseRoles,
     worker_backends: Object.fromEntries(phaseRoles.map((role) => [role, own.backend])),
+  };
+  if (own.runtime === "tmux") return [machineSettings, own.github.config, own.settings].reduce(laidOver, base);
+  const pods = {
+    bind: addresses.daemonOwn,
+    advertise_host: addresses.host,
+    daemon_url: addresses.daemon,
     runtime: {
       kubernetes: {
         namespace,
@@ -81,7 +89,7 @@ export function configOf(own: DaemonSettings, model: ModelSettings): Kube {
   };
   const secrets = structuredClone(broker.daemonConfig) as Kube;
   secrets.runtime.kubernetes.agent_secrets.token_file = "/var/run/legion-broker/login";
-  return [secrets, model.config, own.github.config, own.settings].reduce(laidOver, base);
+  return [pods, secrets, model.config, own.github.config, own.settings].reduce(laidOver, base);
 }
 
 /** Runs the daemon as a Deployment, as a cluster does. */
@@ -118,6 +126,8 @@ export async function startDaemon(own: DaemonSettings) {
       stringData: {
         "operator-token": operatorToken,
         LEGION_POSTGRES_DSN: services.databases.legion,
+        "dispatch-token": services.dispatchToken,
+        "envoy-token": services.listenerToken,
         ...own.github.secret,
       },
     },
@@ -212,6 +222,7 @@ export async function startDaemon(own: DaemonSettings) {
       },
     },
   };
+  if (own.runtime === "tmux") machine(deployment.spec.template.spec, model.config, own.shared);
   await apply(cluster.kubeconfig, kubectl, [deployment], fieldManager);
   const at = `/apis/apps/v1/namespaces/${namespace}/deployments/${daemonName}`;
   const pods = `/api/v1/namespaces/${namespace}/pods?labelSelector=app%3D${daemonName}`;

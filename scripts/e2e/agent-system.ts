@@ -39,6 +39,9 @@ the address of each part. Exit: COMMAND's own, or 2 when the copy did not start.
 MODEL_TOKEN_COMMAND prints the key of the model; the copy runs it again every ten minutes.
 
   --program PROGRAM        omp or claude-code, for every role of an issue but the architect (omp)
+  --runtime RUNTIME        kubernetes, or tmux: the daemon, every agent and COMMAND are then processes of
+                           one machine, which is the daemon's pod. Whoever ends the daemon starts it again
+  --share DIR,...          directories that COMMAND needs there, beside this checkout (tmux alone)
   --settings FILE          a piece of legion.yaml, laid over the copy's own
   --without-plugins        the pods do not have the Envoy and Legion plugins of the image
   --model URL              the base URL of Anthropic's messages API ($MODEL_GATEWAY_URL)
@@ -62,6 +65,8 @@ const { values, positionals } = parseArgs({
     settings: text,
     "without-plugins": { type: "boolean" },
     program: { ...text, default: "omp" },
+    runtime: { ...text, default: "kubernetes" },
+    share: text,
     model: { ...text, default: process.env.MODEL_GATEWAY_URL ?? "http://127.0.0.1:1" },
     "model-name": { ...text, default: "claude-sonnet-5-6" },
     "services-only": { type: "boolean" },
@@ -80,7 +85,8 @@ const { values, positionals } = parseArgs({
   allowPositionals: true,
 });
 const backend = { omp: "omp", "claude-code": "claude" }[values.program];
-if (values.help || !backend || !values.binaries || !existsSync(join(values.binaries, "commit"))) {
+const { runtime } = values;
+if (values.help || !backend || (runtime !== "kubernetes" && runtime !== "tmux") || !values.binaries || !existsSync(join(values.binaries, "commit"))) {
   console.error(usage);
   process.exit(values.help ? 0 : 2);
 }
@@ -289,6 +295,8 @@ async function start() {
     directory,
     project,
     backend,
+    runtime,
+    shared: [resolve(import.meta.dir, "../.."), directory, ...(values.share?.split(",") ?? [])],
     settings: values.settings ? Bun.YAML.parse(readFileSync(values.settings, "utf8")) : {},
     model: {
       url: doors.model,
@@ -355,8 +363,11 @@ try {
   tell(`ready after ${Date.now() - began} ms; ${file} says where each part is`);
   if (positionals.length === 0) code = await ended;
   else {
-    const command = Bun.spawn(positionals, {
-      env: { ...process.env, ...env, AGENT_SYSTEM: file },
+    const given = { ...env, AGENT_SYSTEM: file };
+    const words = Object.entries(given).map(([name, value]) => `${name}=${value}`);
+    const inside = [join(directory, "bin/kubectl"), "exec", "--namespace", namespace, `deployment/${daemonName}`];
+    const command = Bun.spawn(runtime === "tmux" ? [...inside, "--", "env", ...words, ...positionals] : positionals, {
+      env: { ...process.env, ...given },
       stdio: ["inherit", "inherit", "inherit"],
     });
     code = await Promise.race([command.exited, ended.then(() => 143)]);
