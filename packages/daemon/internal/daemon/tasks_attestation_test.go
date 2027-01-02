@@ -1222,7 +1222,10 @@ func TestImplementationDependencySwapKeepsIndependentAttestationTargets(t *testi
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
+			diagAt := func(phase string) { t.Logf("DIAG %s %s", time.Now().UTC().Format("15:04:05.000"), phase) }
+			diagAt("begin")
 			r, client := newAttestationRig(t, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=1s")
+			diagAt("rig ready project " + r.cfg.Project)
 			base := r.repo.Head(t, "main")
 			link := "dispatch://" + r.key + "/artifact/plan-md#b-"
 			needs := map[string]string{row.onA: "a", row.onM: "m"}
@@ -1257,6 +1260,7 @@ func TestImplementationDependencySwapKeepsIndependentAttestationTargets(t *testi
 				}
 			}
 			approveTypedPlan(r)
+			diagAt("plan approved")
 			a := takeAttestationTask(r, client, "a", claim.RoleImplementer, base, 0)
 			m := takeAttestationTask(r, client, "m", claim.RoleImplementer, base, 0)
 			for _, id := range []string{"x", "y", "review-a", "review-x", "review-y"} {
@@ -1311,7 +1315,9 @@ func TestImplementationDependencySwapKeepsIndependentAttestationTargets(t *testi
 			provider, pull := attestationPull(r, "work-m", mHead, base)
 			merging := reportWork(m, mHead, pull)
 			review("m", merging, pull)
+			diagAt("m reviewed")
 			finishTwin(row.onA, aHead, firstAssignment(row.onA, "", reported))
+			diagAt("onA finished")
 			requireTaskNotStarted(r, view(), row.onM)
 
 			r.repo.Commit(t, "intermediate", map[string]string{"intermediate.txt": "unprotected branch\n"}, "Advance the intermediate branch")
@@ -1334,6 +1340,7 @@ func TestImplementationDependencySwapKeepsIndependentAttestationTargets(t *testi
 				t.Fatalf("record the protected tip: %v", err)
 			}
 			recordMerge("main", protected)
+			diagAt("protected merge recorded")
 			// The fixture writes GitHub observations directly, so it supplies the matching Dispatch event.
 			var eventID int64
 			const finalized = "pull_request.finalized"
@@ -1364,9 +1371,60 @@ func TestImplementationDependencySwapKeepsIndependentAttestationTargets(t *testi
 				}
 				return published.Sequence
 			}
+			watchFloor := func() func() {
+				ctx, cancel := context.WithCancel(context.Background())
+				result := make(chan []string, 1)
+				go func() {
+					var lines []string
+					defer func() { result <- lines }()
+					stream, err := r.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+					if err != nil {
+						lines = append(lines, "open stream: "+err.Error())
+						return
+					}
+					name := "legion-go-" + r.cfg.Project + "-dispatch"
+					var shown uint64
+					for {
+						if consumer, err := stream.Consumer(ctx, name); err == nil {
+							info := consumer.CachedInfo()
+							line := fmt.Sprintf("%s floor %d delivered %d ackPending %d redelivered %d pending %d",
+								time.Now().UTC().Format("15:04:05.000"), info.AckFloor.Stream, info.Delivered.Stream,
+								info.NumAckPending, info.NumRedelivered, info.NumPending)
+							if info.AckFloor.Stream != shown {
+								shown = info.AckFloor.Stream
+								for seq := shown + 1; seq <= info.Delivered.Stream; seq++ {
+									if msg, err := stream.GetMsg(ctx, seq); err == nil {
+										line += fmt.Sprintf("\n    seq %d %s at %s", seq, msg.Subject, msg.Time.UTC().Format("15:04:05.000"))
+									}
+								}
+							}
+							lines = append(lines, line)
+						}
+						select {
+						case <-ctx.Done():
+							return
+						case <-time.After(500 * time.Millisecond):
+						}
+					}
+				}()
+				stopped := false
+				return func() {
+					if stopped {
+						return
+					}
+					stopped = true
+					cancel()
+					for _, line := range <-result {
+						t.Logf("DIAG floor %s", line)
+					}
+				}
+			}
+			stopFloor := watchFloor()
+			defer stopFloor()
 			// A busy issue returns the event to the stream with a growing delay, so only the replay waits for both.
-			deliver()
+			diagAt(fmt.Sprintf("first delivery at stream message %d", deliver()))
 			late := firstAssignment(row.onM, protected, merging)
+			diagAt("late assignment taken")
 			if !attestationAttempt(t, view(), merging.Run).Delivered {
 				t.Fatal("the dependent started before Dispatch confirmed protected delivery")
 			}
@@ -1390,8 +1448,13 @@ func TestImplementationDependencySwapKeepsIndependentAttestationTargets(t *testi
 				confirmed.Placement == nil || confirmed.Placement.Revision != protected {
 				t.Fatalf("confirm %s with current readiness: %+v, %v", row.onM, confirmed, err)
 			}
-			dispatchHandled(t, r.js, r.cfg.Project, deliver())
+			replay := deliver()
+			diagAt(fmt.Sprintf("confirmed; replay at stream message %d", replay))
+			dispatchHandled(t, r.js, r.cfg.Project, replay)
+			diagAt("replay handled")
+			stopFloor()
 			finishTwin(row.onM, protected, late)
+			diagAt("onM finished")
 			attempts := taskAttempts(view(), row.onM)
 			if len(attempts) != 1 || attempts[0].ID != late.start.Run || len(attempts[0].Launches) != 1 {
 				t.Fatalf("replayed delivery replaced or relaunched %s: %+v", row.onM, attempts)
@@ -1405,6 +1468,7 @@ func TestImplementationDependencySwapKeepsIndependentAttestationTargets(t *testi
 			if starts != 1 {
 				t.Fatalf("the replay left %d process starts for %s, want one", starts, row.onM)
 			}
+			t.Error("DIAG: a diagnostic run fails on purpose so the daemon's log prints")
 		})
 	}
 }

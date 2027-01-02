@@ -111,6 +111,7 @@ func (q *taskIssueQueue) offerIssue(ctx context.Context, hint intake.IssueHint, 
 		hint.Kind == "issue.pull_request_attribution_changed")
 	coalesce := hint.Reload && replayGuard == nil
 	if coalesce && pending.reload != nil {
+		q.work.log.Warn("DIAG issue coalesced", "issue", hint.Issue, "kind", hint.Kind, "revision", hint.Revision, "count", pending.count)
 		pending.reload.discoverOutside = pending.reload.discoverOutside || discoverOutside
 		pending.reload.refreshRank = pending.reload.refreshRank || refreshRank
 		if hint.Revision > pending.reload.hint.Revision {
@@ -123,6 +124,8 @@ func (q *taskIssueQueue) offerIssue(ctx context.Context, hint intake.IssueHint, 
 		return true
 	}
 	if pending.count >= 2 {
+		q.work.log.Warn("DIAG issue busy", "issue", hint.Issue, "kind", hint.Kind, "revision", hint.Revision, "count", pending.count,
+			"reload", pending.reload != nil, "guarded", replayGuard != nil)
 		q.mu.Unlock()
 		return false
 	}
@@ -132,13 +135,21 @@ func (q *taskIssueQueue) offerIssue(ctx context.Context, hint intake.IssueHint, 
 	}
 	task := engine.Task{
 		Name: "reconcile task workflow", Keys: []engine.Key{engine.Issue(hint.Issue)}, Root: engine.NoTree(),
-		Open: func(ctx context.Context) error {
+		Open: func(ctx context.Context) (err error) {
 			q.mu.Lock()
 			if pending.reload == item {
 				pending.reload = nil
 			}
 			current, discoverOutside, refreshRank := item.hint, item.discoverOutside, item.refreshRank
+			completes := len(item.complete)
 			q.mu.Unlock()
+			began := time.Now()
+			q.work.log.Warn("DIAG reconcile begin", "issue", current.Issue, "kind", current.Kind, "revision", current.Revision,
+				"guarded", replayGuard != nil, "completes", completes)
+			defer func() {
+				q.work.log.Warn("DIAG reconcile end", "issue", current.Issue, "kind", current.Kind, "revision", current.Revision,
+					"took", time.Since(began).String(), "error", fmt.Sprint(err))
+			}()
 			ctx = pg.ForConcurrentWorker(ctx)
 			if q.ready != nil {
 				select {
@@ -157,7 +168,7 @@ func (q *taskIssueQueue) offerIssue(ctx context.Context, hint intake.IssueHint, 
 					return err
 				}
 			}
-			err := q.reconcile(ctx, current)
+			err = q.reconcile(ctx, current)
 			if discoverOutside && ctx.Err() == nil {
 				err = errors.Join(err, q.discoverOutsideGrants(ctx, current.Issue))
 			}

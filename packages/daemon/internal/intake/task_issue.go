@@ -1584,6 +1584,8 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		return true
 	}
 	complete := func(err error) {
+		logMessage(c.spec.Logger, slog.LevelWarn, "DIAG intake complete", message, "issue", hint.Issue, "kind", hint.Kind,
+			"seq", metadata.Sequence.Stream, "delivered", metadata.NumDelivered, "error", fmt.Sprint(err))
 		if ctx.Err() != nil {
 			return
 		}
@@ -1606,7 +1608,11 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		}
 		run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)})
 	}
+	logMessage(c.spec.Logger, slog.LevelWarn, "DIAG intake offer", message, "issue", hint.Issue, "kind", hint.Kind,
+		"revision", hint.Revision, "reload", hint.Reload, "seq", metadata.Sequence.Stream, "delivered", metadata.NumDelivered)
 	if !handoff(ctx, hint, complete) {
+		logMessage(c.spec.Logger, slog.LevelWarn, "DIAG intake busy return", message, "issue", hint.Issue, "kind", hint.Kind,
+			"seq", metadata.Sequence.Stream, "delivered", metadata.NumDelivered)
 		c.returnDispatchMessage(message, metadata)
 	}
 	return true
@@ -1653,6 +1659,8 @@ func (c *Consumers) unstoredNotification(ctx context.Context, hint IssueHint, me
 }
 
 func (c *Consumers) returnDispatchMessage(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
+	logMessage(c.spec.Logger, slog.LevelWarn, "DIAG nak", message, "seq", metadata.Sequence.Stream, "delivered", metadata.NumDelivered,
+		"delay", issueReturnDelay(metadata.NumDelivered, c.spec).String())
 	if err := message.NakWithDelay(issueReturnDelay(metadata.NumDelivered, c.spec)); err != nil {
 		logMessage(c.spec.Logger, slog.LevelWarn, "intake: could not return a Dispatch notification to JetStream", message, "error", err)
 		return

@@ -1106,6 +1106,10 @@ func (c *Consumers) beginConsumer(ctx context.Context, lane intakeLane, handlers
 		rank = make(chan delivery, consumerFetchBatch)
 	}
 	reading, err := consumeOwn(consumer, c.js, c.spec, func(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
+		if lane.dispatch {
+			logMessage(c.spec.Logger, slog.LevelWarn, "DIAG recv", message, "seq", metadata.Sequence.Stream, "delivered", metadata.NumDelivered,
+				"held", metadata.NumDelivered > 1 && c.spec.holds.holds(metadata))
+		}
 		if metadata.NumDelivered > 1 && c.spec.holds.holds(metadata) {
 			return
 		}
