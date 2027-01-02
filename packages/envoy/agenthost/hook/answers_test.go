@@ -482,3 +482,40 @@ func TestAwaitReaderStartsADetachedReader(t *testing.T) {
 		})
 	}
 }
+
+func TestAnswersDeadlines(t *testing.T) {
+	cases := []struct {
+		began, by, stop, save float64
+	}{
+		{0, 800, 670, 720},
+		{230, 800, 670, 720},
+		{590, 800, 670, 720},
+		{620, 800, 700, 720},
+		{650, 800, 730, 730},
+		{651, 801, 731, 731},
+		{700, 850, 780, 780},
+		{2000, 2150, 2080, 2080},
+	}
+	for _, c := range cases {
+		got := answersDeadlinesFor(c.began)
+		if got.by != c.by || got.stop != c.stop || got.save != c.save {
+			t.Errorf("began %v: %+v, want by %v stop %v save %v", c.began, got, c.by, c.stop, c.save)
+		}
+		if got.stop-c.began < 80 {
+			t.Errorf("began %v: the read gets %v ms, less than 80", c.began, got.stop-c.began)
+		}
+	}
+	texts := []struct{ by, now, want float64 }{
+		{800, 230, 570},
+		{800, 230.4, 570},
+		{800, 230.5, 570},
+		{800, 700, 150},
+		{850, 700, 150},
+		{800, 900, 150},
+	}
+	for _, c := range texts {
+		if got := answersReadDeadline(c.by, c.now); got != c.want {
+			t.Errorf("by %v now %v: the text names %v ms, want %v", c.by, c.now, got, c.want)
+		}
+	}
+}

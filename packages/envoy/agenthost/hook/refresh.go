@@ -120,6 +120,7 @@ func answersRefresh(ctx context.Context, run *Run, session, cwd string) error {
 		session:         session,
 		dispatch:        dispatch,
 		deadlineMs:      refreshReadMs,
+		waitMs:          refreshReadMs,
 		includeSnapshot: true,
 	})
 	wg.Wait()

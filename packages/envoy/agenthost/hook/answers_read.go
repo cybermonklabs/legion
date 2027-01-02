@@ -186,6 +186,7 @@ type answersReadOptions struct {
 	dispatch        dispatchsettings.Settings
 	dispatchURL     *string
 	deadlineMs      float64
+	waitMs          float64
 	includeSnapshot bool
 }
 
@@ -265,7 +266,7 @@ func (p *answersProcess) readSessionAnswers(ctx context.Context, options answers
 		defer p.pending.Done()
 		results <- p.fetch(ctx, options, cache, directory, hasDirectory)
 	}()
-	timer := time.NewTimer(answersDuration(options.deadlineMs))
+	timer := time.NewTimer(answersDuration(options.waitMs))
 	defer timer.Stop()
 	var outcome answersOutcome
 	select {
