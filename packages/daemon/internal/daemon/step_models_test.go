@@ -249,12 +249,14 @@ func TestAFactSendsNoReadToAStartingAgentNoStepNeeds(t *testing.T) {
 		walk.clock.advance(0)
 		walk.sup.ctx = t.Context()
 		reply := make(chan runtime.LaunchTotals, 1)
-		requested, discovered := make(chan struct{}), make(chan struct{}, 2)
+		requested := make(chan context.Context, 1)
+		discovered := make(chan struct{}, 2)
 		walk.w.totalsRead = func([]claim.Token, workflow.FactReads) { discovered <- struct{}{} }
 		var sent atomic.Int64
 		walk.agent(totalsArchitect, supervise.StateLaunching, func(ctx context.Context) (runtime.LaunchTotals, error) {
-			sent.Add(1)
-			close(requested)
+			if sent.Add(1) == 1 {
+				requested <- ctx
+			}
 			select {
 			case totals := <-reply:
 				return totals, nil
@@ -271,7 +273,10 @@ func TestAFactSendsNoReadToAStartingAgentNoStepNeeds(t *testing.T) {
 		}
 		seen := make(chan *record.LaunchRead, 2)
 		sample.AfterRead(booting, func(_ context.Context, s *record.LaunchRead) { seen <- s })
-		testwait.Receive(t, "a read requested by the step", requested)
+		readCtx := testwait.Receive(t, "a read requested by the step", requested)
+		if live, total := walk.clock.armed(streamDrainBound); live != 1 || total != 1 {
+			t.Fatalf("the requested read armed %d bounds, %d still live, want one live bound", total, live)
+		}
 		sample.AfterRead(booting, func(_ context.Context, s *record.LaunchRead) { seen <- s })
 		reply <- runtime.LaunchTotals{Generation: 2, Totals: shimwire.Totals{Read: 10}, StableSince: sample.Boundary, ObservedAt: time.Now()}
 		for range 2 {
@@ -280,6 +285,8 @@ func TestAFactSendsNoReadToAStartingAgentNoStepNeeds(t *testing.T) {
 			}
 		}
 		testwait.Receive(t, "the deferred collection to finish", discovered)
+		testwait.ReceiveWithin(t, testwait.Bounded(t, 2*time.Second, testwait.Margin()),
+			"the requested read's context cancellation", "the reader stops its bound before canceling the context", readCtx.Done())
 		if n := sent.Load(); n != 1 {
 			t.Fatalf("two listeners sent %d reads of the same launch, want one", n)
 		}
