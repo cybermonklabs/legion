@@ -436,7 +436,7 @@ func TestTheStateBesideTheConversation(t *testing.T) {
 	l.say(programSession,
 		`{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"compact","description":"Shorten it","input":null},{"name":"two words","description":"no"}]}`,
 		`{"sessionUpdate":"config_option_update","configOptions":[{"id":"mode","category":"mode","type":"select","currentValue":"plan","options":[]},{"id":"model","category":"model","type":"select","currentValue":"gpt-x","options":[{"value":"gpt-x","name":"X"},{"group":"g","name":"More","options":[{"value":"gpt-y","name":"Y"}]}]},{"id":"effort","category":"thought_level","type":"select","currentValue":"low","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}]}`,
-		`{"sessionUpdate":"plan","entries":[{"content":"Read","priority":"high","status":"completed"},{"content":"Write","priority":"high","status":"in_progress"}]}`,
+		`{"sessionUpdate":"plan","entries":[{"content":"Read","priority":"high","status":"completed"},{"content":"Write","priority":"high","status":"in_progress","_meta":{"omp":{"phase":"Work"}}}]}`,
 		`{"sessionUpdate":"plan_update","plan":{"type":"markdown","planId":"p","content":"# Plan"}}`,
 		`{"sessionUpdate":"usage_update","used":500,"size":1000}`,
 		said("m1", "Hi."),
@@ -445,7 +445,7 @@ func TestTheStateBesideTheConversation(t *testing.T) {
 	for kind, want := range map[string]string{
 		"commands": `{"commands":[{"description":"Shorten it","name":"compact","source":"prompt"}]}`,
 		"settings": `{"model":"gpt-x","models":["gpt-x","gpt-y"],"reported":true,"thinking":{"level":"low","levels":["low","high"]}}`,
-		"plan":     `{"entries":[{"content":"Read","status":"completed"},{"content":"Write","status":"in_progress"}]}`,
+		"plan":     `{"entries":[{"content":"Read","status":"completed"},{"content":"Write","phase":"Work","status":"in_progress"}]}`,
 		"context":  `{"contextWindow":1000,"tokens":500}`,
 	} {
 		if got, _ := json.Marshal(page.state[kind]); string(got) != want {
@@ -540,6 +540,87 @@ assistant
 	if kids()["title"] != "Count" {
 		t.Errorf("an update with the state alone took the title away: %v", kids())
 	}
+}
+
+func TestASubagentOfOhMyPiIsTitledByItsTaskAndCountsItsTools(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	task := func(fields string) string {
+		return `{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"in_progress","rawOutput":{"content":[{"type":"text","text":"Spawned"}],"details":{"progress":[{"id":"Echo","agent":"task","assignment":"Run the command\n` + "`sleep 8`" + `.",` + fields + `}]}}}`
+	}
+	l.say(programSession, turnStarted("t1"),
+		`{"sessionUpdate":"tool_call","toolCallId":"c1","name":"task","title":"One subagent","status":"pending","rawInput":{}}`,
+		task(`"status":"running","toolCount":0`))
+	v := watch(t, newSource(t, l, agentstream.NewMemory()))
+	page := newScreen(t).apply(v.replay().Frames)
+	row := func() string {
+		kid := page.state["subagents"]["subagents"].([]any)[0].(map[string]any)
+		return fmt.Sprint(kid["title"], " | ", kid["state"], " | ", kid["toolCount"], " | ", kid["toolCallId"], " | ", kid["activity"])
+	}
+	shows := func(name, want string) {
+		t.Helper()
+		v.waitFor(name+": "+want, page, func() bool { return row() == want })
+	}
+	shows("the words of the task are the title", "Run the command `sleep 8`. | running | 0 | c1 | <nil>")
+	l.say(programSession, task(`"status":"running","toolCount":1,"currentTool":"bash","currentToolArgs":"sleep 8\necho done"`))
+	shows("the tool that runs", "Run the command `sleep 8`. | running | 1 | c1 | bash: sleep 8")
+	l.say(programSession, task(`"status":"running","toolCount":1,"description":"Sleep for 8 s"`))
+	shows("the label of the task, and no tool between two", "Sleep for 8 s | running | 1 | c1 | <nil>")
+	l.say(programSession,
+		task(`"status":"running","toolCount":2,"currentTool":"bash","currentToolIntent":"Waiting"`),
+		`{"sessionUpdate":"tool_call","toolCallId":"c2","name":"wait","title":"Wait","status":"pending","rawInput":{}}`,
+		`{"sessionUpdate":"tool_call_update","toolCallId":"c2","status":"completed","rawOutput":{"content":[{"type":"text","text":"done"}],"details":{"jobs":[{"id":"Echo","type":"task","status":"completed"}]}}}`)
+	shows("another tool's word of the end", "Sleep for 8 s | completed | 2 | c1 | <nil>")
+}
+
+func TestASubagentWithItsOwnLinesKeepsTheToolsThatItsTaskCallCounts(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	task := func(fields string) string {
+		return `{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"in_progress","rawOutput":{"content":[{"type":"text","text":"Spawned"}],"details":{"progress":[{"id":"Echo","agent":"task","assignment":"Echo it",` + fields + `}]}}}`
+	}
+	l.say(programSession, turnStarted("t1"),
+		`{"sessionUpdate":"tool_call","toolCallId":"c1","name":"task","title":"One subagent","status":"pending","rawInput":{}}`,
+		task(`"status":"pending","toolCount":0`),
+		`{"sessionUpdate":"subagent_update","sessionId":"Echo","title":"Say a word","description":"task","state":{"state":"running"}}`)
+	l.say("Echo",
+		`{"sessionUpdate":"session_message","messageId":"s1","senderSessionId":"root","recipientSessionId":"Echo","content":[{"type":"text","text":"Echo it"}]}`,
+		`{"sessionUpdate":"tool_call","toolCallId":"k1","name":"bash","title":"echo it","status":"pending","rawInput":{"command":"echo it"}}`)
+	l.say(programSession, task(`"status":"pending","toolCount":1,"currentTool":"bash","currentToolArgs":"echo it"`))
+	source := newSource(t, l, agentstream.NewMemory())
+	v := watch(t, source)
+	main := newScreen(t).apply(v.replay().Frames)
+	kids := func() []any { return main.state["subagents"]["subagents"].([]any) }
+	row := func() string {
+		kid := kids()[0].(map[string]any)
+		return fmt.Sprint(len(kids()), " | ", kid["title"], " | ", kid["state"], " | ", kid["toolCount"], " | ", kid["toolCallId"], " | ", kid["activity"])
+	}
+	if got, want := row(), "1 | Say a word | running | 1 | c1 | bash: echo it"; got != want {
+		t.Errorf("subagents = %s, want %s", got, want)
+	}
+	cursor, _ := kids()[0].(map[string]any)["transcriptCursor"].(string)
+	frames, _ := page(t, source, cursor)
+	newScreen(t).apply(frames).want(`
+user (event)
+  text: Message from the main agent:
+  text: Echo it
+assistant
+  bash { "command": "echo it" } "echo it"`)
+	l.say(programSession,
+		`{"sessionUpdate":"subagent_update","sessionId":"Echo","state":{"state":"idle","stopReason":"end_turn"}}`,
+		task(`"status":"running","toolCount":2,"currentTool":"bash"`))
+	want := "1 | Say a word | completed | 2 | c1 | <nil>"
+	v.waitFor(want, main, func() bool { return row() == want })
+
+	l.say(programSession, `{"sessionUpdate":"subagent_update","sessionId":"Echo.Deep","title":"Say it again","description":"task","state":{"state":"running"},"_meta":{"omp":{"toolCallId":"k2","toolCount":3}}}`)
+	l.say("Echo.Deep", `{"sessionUpdate":"tool_call","toolCallId":"d1","name":"read","title":"notes.md","status":"pending","rawInput":{"path":"notes.md"}}`)
+	v.waitFor("the subagent of the subagent", main, func() bool {
+		if len(kids()) != 2 {
+			return false
+		}
+		kid := kids()[1].(map[string]any)
+		return fmt.Sprint(kid["title"], " | ", kid["toolCount"], " | ", kid["toolCallId"], " | ", kid["activity"]) == "Say it again | 3 | k2 | notes.md"
+	})
 }
 
 func TestSubagentsOfOhMyPiComeFromTheToolsResult(t *testing.T) {

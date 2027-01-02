@@ -159,6 +159,9 @@ type subagent struct {
 	agent     string
 	state     string
 	activity  string
+	call      string
+	tools     *int64
+	reported  bool
 	startedAt int64
 	endedAt   int64
 	own       bool
@@ -748,6 +751,7 @@ func (f *fold) subagentUpdate(l line) {
 	kid := f.addKid(u.SessionID, l.at)
 	kid.own = true
 	kid.name(u.Title, u.Description)
+	kid.call, kid.tools = cmp.Or(u.Meta.Omp.ToolCallID, kid.call), cmp.Or(u.Meta.Omp.ToolCount, kid.tools)
 	var state struct {
 		State      string `json:"state"`
 		StopReason string `json:"stopReason"`
@@ -774,14 +778,24 @@ func (s *subagent) set(state string, at int64) {
 	s.state = cmp.Or(state, "failed")
 	s.endedAt = 0
 	if s.ended() {
-		s.endedAt = at
+		s.endedAt, s.activity = at, ""
+	}
+}
+
+func (s *subagent) progress(call string, task taskProgress) {
+	if s.title == "" {
+		s.title = capText(strings.Join(strings.Fields(task.Assignment), " "), contracts.AgentStreamWorkTextChars)
+	}
+	s.call, s.tools, s.reported = call, cmp.Or(task.ToolCount, s.tools), true
+	if !s.ended() {
+		s.activity = task.activity()
 	}
 }
 
 func (s *subagent) ended() bool { return s.state != "pending" && s.state != "running" }
 
 func (f *fold) childLine(l line) {
-	if kid := f.kid(l.session); kid != nil && l.update.Kind == "tool_call" {
+	if kid := f.kid(l.session); kid != nil && !kid.reported && l.update.Kind == "tool_call" {
 		kid.activity = capText(l.update.Title, contracts.AgentStreamWorkTextChars)
 		f.subagents(l.number)
 	}
@@ -789,16 +803,21 @@ func (f *fold) childLine(l line) {
 
 func (f *fold) taskProgress(l line, output toolOutput) {
 	changed := false
-	for _, task := range slices.Concat(output.Details.Progress, output.Details.Jobs) {
+	for i, task := range slices.Concat(output.Details.Progress, output.Details.Jobs) {
 		kid := f.kid(task.ID)
-		if task.ID == "" || kid == nil && task.Agent == "" || kid != nil && kid.own {
+		if task.ID == "" || kid == nil && task.Agent == "" {
 			continue
 		}
 		kid = f.addKid(task.ID, l.at)
-		kid.name(task.Description, task.Agent)
-		state := map[string]string{"pending": "pending", "queued": "pending", "running": "running", "completed": "completed", "failed": "failed"}[task.Status]
-		if state = cmp.Or(state, "incomplete"); state != kid.state {
-			kid.set(state, l.at)
+		if !kid.own {
+			kid.name(task.Description, task.Agent)
+			state := map[string]string{"pending": "pending", "queued": "pending", "running": "running", "completed": "completed", "failed": "failed"}[task.Status]
+			if state = cmp.Or(state, "incomplete"); state != kid.state {
+				kid.set(state, l.at)
+			}
+		}
+		if i < len(output.Details.Progress) {
+			kid.progress(l.update.ToolCallID, task)
 		}
 		changed = true
 	}
@@ -821,7 +840,7 @@ func (f *fold) subagents(number int64) {
 	for _, kid := range kept {
 		shown := subagentRow{
 			ID: kid.id, Title: cmp.Or(kid.title, capText(kid.id, contracts.AgentStreamWorkTextChars)), State: kid.state,
-			Agent: kid.agent, Activity: kid.activity,
+			Agent: kid.agent, Activity: kid.activity, ToolCount: kid.tools, ToolCallID: kid.call,
 			StartedAt: kid.startedAt, EndedAt: kid.endedAt,
 		}
 		if kid.own {
