@@ -800,8 +800,9 @@ async function deferAskQuote(
     recoveryBody,
     "SETUP: recovery must retain the answered ask and its actual reply"
   ).toMatchObject({
-    ask: { id: seed.askId, state: "answered" },
+    id: seed.askId,
     replies: [expect.objectContaining({ body: CACHED_REPLY })],
+    state: "answered",
   });
   await nextFrames(page);
   await frameAndTask(page);
