@@ -1,6 +1,7 @@
 package contracts
 
 import (
+	"cmp"
 	"encoding/json"
 	"slices"
 	"testing"
@@ -70,11 +71,15 @@ func TestKeepDispatchCheckResultsKeepsWhereEachKeptResultWasRecorded(t *testing.
 	t.Parallel()
 	const stored = `{"roles": ["tester", "reviewer"], "results": ["r1", "r2", "r3"], ` +
 		`"result_sources": [{"project": "PRIV", "role": "tester"}, {"project": "PUB", "role": "reviewer"}]}`
+	const unreadable = `{"roles": ["tester"], "results": ["r1","r2"], "result_sources": {"project": "PRIV"}}`
 	for name, row := range map[string]struct {
-		keeps []string
-		want  string
+		stored string
+		keeps  []string
+		want   string
 	}{
 		"each result": {keeps: []string{"r1", "r2", "r3"}, want: stored},
+		"each result, with sources that are no list": {stored: unreadable, keeps: []string{"r1", "r2"}, want: `{"roles":["tester"],"results":["r1","r2"]}`},
+		"one result, with sources that are no list":  {stored: unreadable, keeps: []string{"r1"}, want: `{"roles":[],"results":["r1"]}`},
 		"one with a source and one without": {
 			keeps: []string{"r2", "r3"}, want: `{"roles":["reviewer"],"results":["r2","r3"],"result_sources":[{"project":"PUB","role":"reviewer"}]}`,
 		},
@@ -83,14 +88,15 @@ func TestKeepDispatchCheckResultsKeepsWhereEachKeptResultWasRecorded(t *testing.
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			var payload map[string]json.RawMessage
-			if err := json.Unmarshal([]byte(stored), &payload); err != nil {
+			before := cmp.Or(row.stored, stored)
+			if err := json.Unmarshal([]byte(before), &payload); err != nil {
 				t.Fatal(err)
 			}
 			changed, err := KeepDispatchCheckResults(payload, func(_ int, result string) (string, bool) { return "reviewer", slices.Contains(row.keeps, result) })
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := json.RawMessage(stored)
+			got := json.RawMessage(before)
 			if changed {
 				if got, err = EncodeInStoredOrder(got, payload); err != nil {
 					t.Fatal(err)

@@ -105,17 +105,24 @@ func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts
 func SessionsNamedIn(cuts []EventCut) ([]string, error) {
 	named := map[string]bool{}
 	for _, cut := range cuts {
-		if _, err := frameprojects.HideSessions(cut.event.Type, maps.Clone(cut.payload), func(string) bool { return true }, func(session string) bool {
-			named[session] = true
-			return true
-		}, func(string, string) bool { return true }); err != nil {
-			return nil, fmt.Errorf("read the agents that event %d names: %w", cut.event.ID, err)
-		}
-		if session := cut.gaveReason(); session != "" {
-			named[session] = true
+		if err := cut.nameSessions(named); err != nil {
+			return nil, err
 		}
 	}
 	return slices.Collect(maps.Keys(named)), nil
+}
+
+func (cut EventCut) nameSessions(named map[string]bool) error {
+	if _, err := frameprojects.HideSessions(cut.event.Type, maps.Clone(cut.payload), func(string) bool { return true }, func(session string) bool {
+		named[session] = true
+		return true
+	}, func(string, string) bool { return true }); err != nil {
+		return fmt.Errorf("read the agents that event %d names: %w", cut.event.ID, err)
+	}
+	if session := cut.gaveReason(); session != "" {
+		named[session] = true
+	}
+	return nil
 }
 
 func (cut EventCut) apply(viewer model.Viewer, seesEveryProject func() bool, names EventNames) error {

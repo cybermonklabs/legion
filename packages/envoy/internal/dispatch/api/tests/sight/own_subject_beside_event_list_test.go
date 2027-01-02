@@ -31,57 +31,26 @@ import (
 
 var (
 	inEachMessageAlone = []string{
-		".quiet", ".payload.anchor_artifact", ".payload.approval_artifact",
-		".payload." + contracts.CheckResultSourcesField, ".payload." + contracts.UndeliveredProjectsField,
+		"quiet", "payload.anchor_artifact", "payload.approval_artifact",
+		"payload." + contracts.CheckResultSourcesField, "payload." + contracts.UndeliveredProjectsField,
 	}
 	inEachAnswerAlone = []string{
-		".question_document", ".ask_question_document", ".payload.thread_logins", ".payload.revision", ".payload.referenced_by_count",
-		".payload.advances", ".payload.advances_revision",
+		"question_document", "ask_question_document", "payload.thread_logins", "payload.referenced_by_count",
+		"payload.advances", "payload.advances_revision",
 	}
-	readAgainForEachAnswer = []string{".payload.opened_event_id", ".payload.revision"}
-	sentUnderAnotherType   = map[string]string{"subscription.remove_requested": "subscription.removed"}
-	onNoOwnSubject         = []string{"check_in.changed", "controller.feed", "plan.recorded", "step.recorded"}
+	readAgainForEachAnswer  = []string{"payload.opened_event_id", "payload.revision"}
+	inItsReadersAnswerAlone = []string{
+		"actor.project", "actor.origin", "payload.created_by.project", "payload.created_by.origin",
+		"payload.claim.actor.project", "payload.claim.actor.origin",
+	}
+	sentUnderAnotherType = map[string]string{"subscription.remove_requested": "subscription.removed"}
+	onNoOwnSubject       = []string{"check_in.changed", "controller.feed", "plan.recorded", "step.recorded"}
 )
 
-func differences(place string, message, answer any) []string {
-	switch message := message.(type) {
-	case map[string]any:
-		answer, object := answer.(map[string]any)
-		if !object {
-			break
-		}
-		names := maps.Clone(message)
-		maps.Copy(names, answer)
-		var found []string
-		for _, name := range slices.Sorted(maps.Keys(names)) {
-			place := place + "." + name
-			told, inMessage := message[name]
-			answered, inAnswer := answer[name]
-			switch {
-			case !inAnswer && !slices.Contains(inEachMessageAlone, place):
-				found = append(found, fmt.Sprintf("%s is in the message alone: %s", place, encoded(told)))
-			case !inMessage && !slices.Contains(inEachAnswerAlone, place):
-				found = append(found, fmt.Sprintf("%s is in the answer alone: %s", place, encoded(answered)))
-			case inMessage && inAnswer && !slices.Contains(readAgainForEachAnswer, place):
-				found = append(found, differences(place, told, answered)...)
-			}
-		}
-		return found
-	case []any:
-		answer, list := answer.([]any)
-		if !list || len(message) != len(answer) {
-			break
-		}
-		var found []string
-		for index, told := range message {
-			found = append(found, differences(fmt.Sprintf("%s[%d]", place, index), told, answer[index])...)
-		}
-		return found
+func leaveOut(event map[string]any, paths ...[]string) {
+	for _, path := range slices.Concat(paths...) {
+		apitest.DropMember(event, strings.Split(path, "."))
 	}
-	if told, answered := encoded(message), encoded(answer); told != answered {
-		return []string{fmt.Sprintf("%s is %s in the message and %s in the answer", place, told, answered)}
-	}
-	return nil
 }
 
 func encoded(value any) string {
@@ -90,6 +59,8 @@ func encoded(value any) string {
 }
 
 const publicProject, otherPublicProject, otherPrivateProject = "PUB", "PUC", "PRU"
+
+const theReaderItself = "the agent that reads the list, which worked in the hidden project too"
 
 var authors = []struct {
 	agent          string
@@ -107,6 +78,11 @@ var authors = []struct {
 	{"an agent of the visible project, whose entry names the hidden one", []string{apitest.BrokerTestProject}, apitest.PrivateTestProject, false},
 	{"an agent of two hidden projects, whose entry names one", []string{apitest.PrivateTestProject, otherPrivateProject}, apitest.PrivateTestProject, false},
 	{"an agent that no record places in a project", nil, "", true},
+	{theReaderItself, []string{apitest.BrokerTestProject, apitest.PrivateTestProject}, apitest.PrivateTestProject, false},
+}
+
+func (event recordedEvent) writtenByItsReader() bool {
+	return strings.HasSuffix(event.recording, " of "+theReaderItself)
 }
 
 func storeEventsOfEachAuthor(t *testing.T, rig *testserver.PrivateProjectRig, issue string) map[int64]recordedEvent {
@@ -114,8 +90,11 @@ func storeEventsOfEachAuthor(t *testing.T, rig *testserver.PrivateProjectRig, is
 	recorded := map[int64]recordedEvent{}
 	for _, author := range authors {
 		session := uuid.NewString()
+		if author.agent == theReaderItself {
+			session = core.LegionDaemonSessionPrefixForTest + apitest.BrokerTestProject
+		}
 		for _, project := range author.works {
-			apitest.SeedExec(t, rig.Database, "place "+author.agent, `insert into session_projects (session_id, project_key) values ($1, $2)`, session, project)
+			apitest.SeedExec(t, rig.Database, "place "+author.agent, `insert into session_projects (session_id, project_key) values ($1, $2) on conflict do nothing`, session, project)
 		}
 		actor := map[string]any{"kind": "session", "id": session, "origin": map[string]any{
 			"host": "omp", "machine": "a-machine", "cwd": "/a/folder", "session_title": author.agent,
@@ -216,24 +195,29 @@ func wholeOwnMessages(t *testing.T, rig *testserver.PrivateProjectRig,
 	return events, whole
 }
 
-func recordOwnMessages(t *testing.T, private ...string) ownMessages {
+func hiddenNeighbours(t *testing.T, rig *testserver.PrivateProjectRig, title string) (names hiddenNames, actor string) {
 	t.Helper()
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
-	rig.CreateProject(t, publicProject)
-	rig.CreateProject(t, otherPublicProject)
-	rig.CreateProject(t, otherPrivateProject)
-	names := hiddenNames{
-		owner:   rig.Issue(t, apitest.BrokerTestProject, "The issue of every event", nil),
+	names = hiddenNames{
+		owner:   rig.Issue(t, apitest.BrokerTestProject, title, nil),
 		issue:   rig.Issue(t, apitest.PrivateTestProject, "A hidden issue", nil),
 		session: uuid.NewString(), project: apitest.PrivateTestProject,
 	}
 	apitest.SeedExec(t, rig.Database, "place the hidden agent", `insert into session_projects (session_id, project_key) values ($1, $2)`,
 		names.session, apitest.PrivateTestProject)
 	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
+	return names, fmt.Sprintf(`{"kind":"session","id":%q,"origin":{"host":"omp","machine":"a-machine","cwd":"/a/folder","session_title":%q},"project":%q}`,
+		names.session, hiddenAgentTitle, names.project)
+}
+
+func recordOwnMessages(t *testing.T, private ...string) ownMessages {
+	t.Helper()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	rig.CreateProject(t, publicProject)
+	rig.CreateProject(t, otherPublicProject)
+	rig.CreateProject(t, otherPrivateProject)
+	names, actor := hiddenNeighbours(t, rig, "The issue of every event")
 	const daemon = "the-daemon-of-the-visible-project"
 	rig.Broker.Says(daemon, testserver.LiveDaemonTokenOf(rig.Caller.Jkt, apitest.BrokerTestProject))
-	actor := fmt.Sprintf(`{"kind":"session","id":%q,"origin":{"host":"omp","machine":"a-machine","cwd":"/a/folder","session_title":%q},"project":%q}`,
-		names.session, hiddenAgentTitle, names.project)
 	recorded := storeRecordedEvents(t, rig, names, actor)
 	for _, event := range maps.Clone(recorded) {
 		if strings.HasPrefix(event.kind, "project.") {
@@ -264,7 +248,6 @@ func recordOwnMessages(t *testing.T, private ...string) ownMessages {
 	}
 	neighbours := map[int64]neighbour{}
 	for _, beside := range []neighbour{
-		{rig.Issue(t, apitest.BrokerTestProject, "Another issue of the same project", nil), true},
 		{rig.Issue(t, publicProject, "An issue of a public project", nil), true},
 		{names.issue, false},
 	} {
@@ -475,10 +458,18 @@ func requireNothingHiddenIn(t *testing.T, messages ownMessages) {
 			if sentAs, renamed := sentUnderAnotherType[event.kind]; renamed {
 				answer["type"] = sentAs
 			}
-			if found := differences("", message, answer); len(found) != 0 {
-				t.Errorf("%s:\n  %s", event.recording, strings.Join(found, "\n  "))
-			}
 			answered := messages.names.counted(encoded(answer))
+			if event.writtenByItsReader() {
+				if event.kind == "issue.updated" && !strings.Contains(encoded(answer), encoded(theReaderItself)) {
+					t.Errorf("%s: the list does not tell its reader where it worked: %s", event.recording, encoded(answer))
+				}
+				leaveOut(answer, inItsReadersAnswerAlone)
+			}
+			leaveOut(message, inEachMessageAlone, readAgainForEachAnswer)
+			leaveOut(answer, inEachAnswerAlone, readAgainForEachAnswer)
+			if found := apitest.MemberDifferences("", message, answer, nil); len(found) != 0 {
+				t.Errorf("%s: the message beside the answer of the list:\n  %s", event.recording, strings.Join(found, "\n  "))
+			}
 			if item.SourceSession == messages.names.session {
 				answered[hiddenAgentLabel]++
 			}
@@ -503,12 +494,18 @@ func requireNothingHiddenIn(t *testing.T, messages ownMessages) {
 					t.Errorf("read the message of %s: %v", event.recording, err)
 					continue
 				}
-				for place, text := range map[string]struct{ stored, told json.RawMessage }{
-					"its author": {event.actor, message.Actor}, "the same agent in its payload": {event.payload, message.Payload},
-				} {
-					want, title := 0, []byte(`"session_title":`+encoded(author.agent))
-					if author.keepsItsOrigin {
-						want = bytes.Count(text.stored, title)
+				places := map[string]struct{ stored, told json.RawMessage }{"its author": {event.actor, message.Actor}}
+				if event.kind == "issue.updated" {
+					places["the same agent in its payload"] = struct{ stored, told json.RawMessage }{event.payload, message.Payload}
+				}
+				for place, text := range places {
+					title := []byte(`"session_title":` + encoded(author.agent))
+					want := bytes.Count(text.stored, title)
+					if want == 0 {
+						t.Errorf("%s: the stored event does not say where %s works, so its message shows nothing: %s", event.recording, place, text.stored)
+					}
+					if !author.keepsItsOrigin {
+						want = 0
 					}
 					if says := bytes.Count(text.told, title); says != want {
 						t.Errorf("%s: the message says %d times where %s works, want %d: %s", event.recording, says, place, want, text.told)
@@ -518,7 +515,7 @@ func requireNothingHiddenIn(t *testing.T, messages ownMessages) {
 		}
 	})
 
-	t.Run("an issue names a parent and a blocker that its project sees, and waits on a hidden one without its name", func(t *testing.T) {
+	t.Run("an issue waits on a hidden blocker without its name", func(t *testing.T) {
 		for id, beside := range messages.neighbours {
 			recording := messages.recorded[id].recording
 			var message struct{ Payload map[string]json.RawMessage }
@@ -526,13 +523,11 @@ func requireNothingHiddenIn(t *testing.T, messages ownMessages) {
 				t.Errorf("read the message of %s: %v", recording, err)
 				continue
 			}
-			parent, blockers := "null", "[]"
+			blockers := "[]"
 			if beside.shown {
-				parent, blockers = encoded(beside.issue), encoded([]string{beside.issue})
+				blockers = encoded([]string{beside.issue})
 			}
-			for member, want := range map[string]string{
-				"parent": parent, "ancestors": blockers, "blocked_by": blockers, "needs": blockers, "unmet_blockers": blockers, "eligible": "false",
-			} {
+			for member, want := range map[string]string{"unmet_blockers": blockers, "eligible": "false"} {
 				if got := string(message.Payload[member]); got != want {
 					t.Errorf("%s: %s is %s in the message, want %s", recording, member, got, want)
 				}

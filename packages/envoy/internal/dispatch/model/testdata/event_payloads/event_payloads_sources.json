@@ -5901,7 +5901,7 @@
       "source_path": "packages/envoy/internal/dispatch/model/model.go",
       "source_symbol": "CheckStateChangedEventPayload",
       "source_commit": "760162c64a2dc3c885d8b8cb15b1735891b20265",
-      "detail": "result_sources is explicitly constructed from the declared struct. No production writer sets it at source_commit. The reader contracts.KeepDispatchCheckResults takes it out of the frames that it lets through."
+      "detail": "result_sources is explicitly constructed from the declared struct. No production writer sets it at source_commit. The reader contracts.KeepDispatchCheckResults keeps in it the sources of the results that it keeps, and takes it out where it is no list."
     },
     {
       "event_type": "controller.feed",

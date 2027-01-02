@@ -1,6 +1,7 @@
 package outbox
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -27,19 +28,21 @@ type ownSubjectReader struct {
 	asked    [][]int64
 	takes    map[string]time.Duration
 	withheld []int64
-	fails    error
+	fails    map[string]error
 }
 
 func (r *ownSubjectReader) read(ctx context.Context, events []model.Event) (map[int64]model.Event, error) {
 	ids, takes := make([]int64, len(events)), time.Duration(0)
+	var failure error
 	for index, event := range events {
 		ids[index], takes = event.ID, max(takes, r.takes[*event.IssueKey])
+		failure = cmp.Or(failure, r.fails[*event.IssueKey])
 	}
 	r.mu.Lock()
 	r.asked = append(r.asked, ids)
 	r.mu.Unlock()
-	if r.fails != nil {
-		return nil, r.fails
+	if failure != nil {
+		return nil, failure
 	}
 	select {
 	case <-ctx.Done():
@@ -182,34 +185,37 @@ func TestAnEventThatWaitsForItsNextTryKeepsItsPlaceAndIsNotRead(t *testing.T) {
 	requireIDs(t, "on the issue's subject at the end", rig.told("TT-1"), []int64{first, second})
 }
 
-func TestAnIssueWhoseMessagesAreReadSlowlyHoldsUpNoOther(t *testing.T) {
+func TestAnIssueWhoseMessagesCannotBeReadHoldsUpNoOtherAndIsReadLast(t *testing.T) {
 	t.Parallel()
 	rig := newOwnSubjectRig(t, "TT-1", "TT-2")
-	rig.reader.takes = map[string]time.Duration{"TT-1": time.Hour}
+	rig.reader.fails = map[string]error{"TT-1": context.DeadlineExceeded}
 	first, other, second := rig.says(t, "TT-1"), rig.says(t, "TT-2"), rig.says(t, "TT-1")
 	rig.scan(t)
-	requireIDs(t, "asked", rig.reader.takeAsked(), [][]int64{{first, second, other}, {first}})
-	for id, want := range map[int64]int{first: 1, second: 0, other: 0} {
+	requireIDs(t, "asked", rig.reader.takeAsked(), [][]int64{{first, second, other}, {first}, {other}})
+	requireIDs(t, "on the other issue's subject", rig.told("TT-2"), []int64{other})
+	for id, want := range map[int64]int{first: 1, second: 0} {
 		if attempts, _ := nextAttempt(t, rig.database, id); attempts != want {
 			t.Errorf("event %d has %d attempts, want %d", id, attempts, want)
 		}
 	}
-	rig.triesAt(t, "null", first, second, other)
-	rig.scan(t)
-	requireIDs(t, "asked by the next pass", rig.reader.takeAsked(), [][]int64{{first, second, other}, {other}, {first}})
-	requireIDs(t, "on the other issue's subject", rig.told("TT-2"), []int64{other})
-	requireIDs(t, "on the slow issue's subject", rig.told("TT-1"), []int64{})
 
-	rig.reader.takes = nil
+	later := rig.says(t, "TT-2")
 	rig.triesAt(t, "null", first, second)
 	rig.scan(t)
-	requireIDs(t, "on the slow issue's subject once it is read", rig.told("TT-1"), []int64{first, second})
+	requireIDs(t, "asked by the next pass", rig.reader.takeAsked(), [][]int64{{first, second, later}, {later}, {first}})
+	requireIDs(t, "on the other issue's subject after the next pass", rig.told("TT-2"), []int64{other, later})
+	requireIDs(t, "on the unread issue's subject", rig.told("TT-1"), []int64{})
+
+	rig.reader.fails = nil
+	rig.triesAt(t, "null", first, second)
+	rig.scan(t)
+	requireIDs(t, "on the unread issue's subject once it is read", rig.told("TT-1"), []int64{first, second})
 }
 
 func TestAnEventThatItsPassHadNoTimeToReadWaitsAndCountsNoAttempt(t *testing.T) {
 	t.Parallel()
 	rig := newOwnSubjectRig(t, "TT-1")
-	rig.reader.fails = errOwnSubjectLater
+	rig.reader.fails = map[string]error{"TT-1": errOwnSubjectLater}
 	event, later := rig.says(t, "TT-1"), rig.says(t, "TT-1")
 	before := databaseNow(t, rig.database)
 	rig.scan(t)

@@ -109,7 +109,7 @@ func readsForCut(event model.Event, viewer model.Viewer) error {
 		return err
 	}
 	for _, cut := range page.cuts {
-		_, sessionsUnread := SessionsNamedIn(page.cuts)
+		sessionsUnread := cut.nameSessions(map[string]bool{})
 		_, resultsUnread := cut.results()
 		_, referencesUnread := cut.references()
 		if err := errors.Join(sessionsUnread, resultsUnread, referencesUnread); err != nil {

@@ -24,7 +24,9 @@ func KeepDispatchCheckResults(payload map[string]json.RawMessage, keep func(inde
 		return false, err
 	}
 	var sources []json.RawMessage
-	if raw, named := payload[CheckResultSourcesField]; named && json.Unmarshal(raw, &sources) != nil {
+	raw, named := payload[CheckResultSourcesField]
+	unreadable := named && json.Unmarshal(raw, &sources) != nil
+	if unreadable {
 		delete(payload, CheckResultSourcesField)
 	}
 	kept, recorded, counted := make([]string, 0, len(results)), make([]json.RawMessage, 0, len(sources)), map[string]bool{}
@@ -40,7 +42,7 @@ func KeepDispatchCheckResults(payload map[string]json.RawMessage, keep func(inde
 		}
 	}
 	if len(kept) == len(results) {
-		return false, nil
+		return unreadable, nil
 	}
 	roles, err := textsOf(payload["roles"])
 	if err != nil {
@@ -58,7 +60,7 @@ func KeepDispatchCheckResults(payload map[string]json.RawMessage, keep func(inde
 	if payload["roles"], err = json.Marshal(shown); err != nil {
 		return false, err
 	}
-	if _, named := payload[CheckResultSourcesField]; named {
+	if named && !unreadable {
 		if payload[CheckResultSourcesField], err = json.Marshal(recorded); err != nil {
 			return false, err
 		}

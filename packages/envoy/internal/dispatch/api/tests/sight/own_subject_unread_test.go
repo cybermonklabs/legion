@@ -20,14 +20,21 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func titlesSent(publisher *apitest.RecordingOutboxPublisher, issue string) []string {
+func updatesSent(publisher *apitest.RecordingOutboxPublisher, issue string) []contracts.Envelope {
 	publisher.Mu.Lock()
 	defer publisher.Mu.Unlock()
-	titles := []string{}
+	var sent []contracts.Envelope
 	for _, item := range publisher.Items {
-		if item.Topic != contracts.DispatchIssueSubject(apitest.BrokerTestProject, issue, "issue.updated") {
-			continue
+		if item.Topic == contracts.DispatchIssueSubject(apitest.BrokerTestProject, issue, "issue.updated") {
+			sent = append(sent, item)
 		}
+	}
+	return sent
+}
+
+func titlesSent(publisher *apitest.RecordingOutboxPublisher, issue string) []string {
+	titles := []string{}
+	for _, item := range updatesSent(publisher, issue) {
 		var event struct{ Payload struct{ Title string } }
 		if err := json.Unmarshal([]byte(item.Payload), &event); err != nil {
 			titles = append(titles, err.Error())
@@ -41,12 +48,14 @@ func titlesSent(publisher *apitest.RecordingOutboxPublisher, issue string) []str
 func TestAMessageOnItsOwnSubjectWaitsUntilItsTextCanBeRead(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
-	issue, other := rig.Issue(t, apitest.BrokerTestProject, "An issue", nil), rig.Issue(t, apitest.BrokerTestProject, "Another issue", nil)
+	names, author := hiddenNeighbours(t, rig, "An issue")
+	issue, other := names.owner, rig.Issue(t, apitest.BrokerTestProject, "Another issue", nil)
 	rig.MakePrivate(t)
 	testserver.SettleServed(t, rig.Served)
 	store := func(issue, title string) {
-		recordedEvent{recording: title, kind: "issue.updated", actor: json.RawMessage(`{"kind":"user","id":"alice"}`),
-			payload: json.RawMessage(fmt.Sprintf(`{"key": %q, "title": %q, "changed": ["title"]}`, issue, title))}.store(t, rig, issue)
+		recordedEvent{recording: title, kind: "issue.updated", actor: json.RawMessage(author),
+			payload: json.RawMessage(fmt.Sprintf(`{"key": %q, "title": %q, "parent": %[3]q, "blocked_by": [%[3]q], "changed": ["title"]}`,
+				issue, title, names.issue))}.store(t, rig, issue)
 	}
 	titles := []string{"The first title", "The second title"}
 	store(issue, titles[0])
@@ -75,6 +84,17 @@ func TestAMessageOnItsOwnSubjectWaitsUntilItsTextCanBeRead(t *testing.T) {
 	})
 	if sent := titlesSent(publisher, issue); !slices.Equal(sent, titles) {
 		t.Errorf("the issue's subject got %q, want %q", sent, titles)
+	}
+	for _, item := range updatesSent(publisher, issue) {
+		envelope := item
+		envelope.Payload = ""
+		told := names.counted(encoded(envelope) + item.Payload)
+		delete(told, hiddenAgentLabel)
+		for what, count := range told {
+			if count != 0 {
+				t.Errorf("after a failed read the issue's subject names %s %d times: %s", what, count, item.Payload)
+			}
+		}
 	}
 }
 

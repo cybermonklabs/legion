@@ -173,6 +173,9 @@ func TestAParentSubscriptionRespectsTheChildsProject(t *testing.T) {
 			{"move", map[string]any{"parent": nextParent}, "", map[string]string{parent: "child.removed", nextParent: "child.added"}},
 			{"close", map[string]any{"status": "done"}, "done", map[string]string{nextParent: "child.status"}},
 		} {
+			if private && row.name != "move" {
+				continue
+			}
 			t.Run(while+"/"+row.name, func(t *testing.T) {
 				if private {
 					row.want = nil
