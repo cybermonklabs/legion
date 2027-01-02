@@ -138,11 +138,14 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - `internal/catchup/stores` reads and writes what session mail keeps in NATS, and decides nothing about the mail.
   A value that the leader's index names and that can't be read is an error, never an empty key: taken for empty, it would be written over.
+  A call asks that index once for all keys of a session: the answer proves each key that it leaves out empty for the rest of the call, also before a first write, until that key was found or named, or a write of it was sent.
+  Whoever looks whether the copy of a list still is as it was read goes by no earlier answer, since another replica can have written the first copy after it.
   A write without an answer counts as neither stored nor refused: each key keeps one value, so a later write can hide it, and another value there proves no failure.
   `topology.ServersOf` says on which set of NATS servers each request goes, and a request for a stream that it does not name is an error before anything is sent.
   A record is written only while the connections to both sets still stand, since what was read on the other one decides what is written.
   All connections of one replica share 1,000 places for reads, divided among the kinds of request, so no kind keeps out another.
   The bound exists because a NATS server drops every JetStream request that waits there once 10,000 do, those of other programs too.
+  A question for an index waits for one of 8 places for its stream and its kind before it takes a place for reads, and never for the shared question after the stream's state.
   The reads of the list of private projects take none of these places, and have a bound of their own in `internal/privatelist`.
   A write keeps the JSON fields that this build doesn't know, nested ones too, so two builds side by side erase nothing of each other's.
   `internal/catchup/listentry` holds the form of a list's entry in the log and imports no NATS client.
@@ -176,6 +179,7 @@ The six share one module, which pins their dependency versions, and one image; t
   `internal/catchup/topics` (`stores`, `mailrules`) judges what a session may follow, by its rights and the private projects, whose list `internal/privatelist` keeps for each connection to the log's servers; a topic that cannot be judged now waits, and is never refused for that.
   `internal/catchup/lists` (`forms`, `stores`, `mailrules`, `listentry`) keeps one session's list right across the log, its copy and fan-out's row.
   It also follows the handovers from one session to the next, and notes in the reader's record the sessions whose mail comes to it.
+  The thousands of the log's numbers that waiting sign-ins need in the server's memory are read in the order of the log and not of arrival, so that the server loads each block once.
   `internal/catchup/copies` (none of the others) reads one stored entry of a mailbox, and says what of it a session may get.
   `internal/catchup/chains` (`copies`, `stores`, `mailrules`) reads what a session lacks of one mailbox, and gives out only copies that fit without a doubt.
   `internal/catchup/backlog` (none of the others) decides which old copies to read next, and what a session hears of them.
@@ -496,7 +500,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The broker mints the scoped credential before it reserves a forward.
   The initial quota check supplies the rate window before the broker can reserve a read.
 
-- `envoy-admin` reports session mail, asks the read service to give handled mail again or to repair a wrong place, and moves a session to the native path.
+- `envoy-admin` reports session mail, asks the read service to give handled mail again or to repair a wrong place, and moves a session to the native path and back.
   For session mail it reaches no store and changes no rights: the read service answers, and the hub's grant for the operator bounds what it may ask.
   `internal/sessionmail` alone says whether a request may have taken effect, since only the code that sends it knows whether it went out.
   Its answer types hold no message text, topic or sender, so an unknown answer field cannot reach output.
@@ -509,8 +513,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The record permits the listener to delete the old consumer only after it holds the place and the topics, and from then on the move goes only forward.
   A record that holds a part of a way back to the old path has a version of its own (`native.Transfer.Version`).
   The read service takes both versions: it goes by where the new path begins, with which topics, and since when that place has been known.
-  The listener takes both versions too: where the record brings a session back, its place and its topics count, and none that the listener holds from before.
-  The command refuses the other version until it acts on those parts: it would take the move over and close it without its place.
+  The listener and the command take both versions too: where the record brings a session back, its place and its topics count, and none that the listener holds from before.
   The command never takes silence for an answer: where the sign-in service has not said which path it stores, the output says so, and the move stays open.
   A run that ends without a result speaks from the stored record, which it reads once more: a later run can have ended the move, and a write without an answer can still go through.
   `internal/sessionmove` holds the steps and every word of the output, and imports no network package, so its tests cut a run at each call; `internal/sessionmove/live` reads the hub and asks the sign-in service.
@@ -529,6 +532,41 @@ The six share one module, which pins their dependency versions, and one image; t
   A dry run finds a missing right to the records by a write that names another stream than its own, which the server refuses before it stores anything.
   It counts and names topics, and prints no message text and no text of a refusal that it did not write itself.
   `deploy/session-move.md` is the operator's page.
+
+- A way back of a session to the old path (`envoy-admin session move --to legacy`) asks the new side for what it needs (`sessionmove.NewSide`).
+  `live.Hub.NewSide` reads the stores with the read service's own code (`internal/catchup/stores`), each at its leader.
+  The log, the records of moves and the old side stand at `--servers`; fan-out's places, the session's record and the read service stand at `--native-servers` where the native path has servers of its own.
+  Those servers may be down when the command starts: it connects to them in the background, and each request fails until they answer.
+  The read service alone writes the end of the session's list, and the tool asks it for that end over the hub (`native.CatchupMoveEndPrefix`).
+  Where fan-out has drawn no value for the log as it stands, or its store does not give one, only the stream's identity is known, and no number counts as proven under it.
+  It goes only forward from the change of the path on, since turning round would lead to a side that cannot deliver.
+  A program that is connected on the native path stays served there until its login ends, and then nobody serves the session until the record closes.
+
+- After a way back the old side begins after the last message that the session has finished, and never after fan-out's second look at the log: a message that the first look missed would otherwise reach nobody.
+  Where fan-out is behind for the session, its mark bounds the place too: a later copy does not prove that each message before it was copied.
+  Two places alone can put it later, since what lies before them is not for this stay: where the stay began, and the session's last sign-in over a handover.
+  Fan-out's place is read first and the session's list last, so no message that is copied between two reads is passed over.
+  While fan-out has not reached the session's newest list, mail can wait on a topic that the list no longer names, so the operator and the agent hear of unread mail.
+  The log alone says where the old side may begin, so no way back starts while the log cannot be read, and an open one waits for it without limit.
+  The other stores of the native path hold an open one for 15 minutes, and then the place is unknown and the agent hears of a gap.
+  A session without a list then begins where the stay did, if fan-out's store answers and the log still holds everything that it has stored since the stay began.
+  Else the list can have left the log, and nobody knows which topics the session followed last.
+  The place is then unknown with the reason `no_list`, the topics are those from before the stay, and the operator and the agent are told.
+  The old path brings no session a topic that reaches a private subject other than the session's own, and the native path takes one such as `notifications.>`.
+  The record keeps such a topic, the listener leaves it out of the session's row, and the command and the listener's letter name it by the same rule (`bus.ReachesPrivateStreamSubject`).
+  While another session gets the session's mail, the old side serves only after the end of the session's list, however long that takes, since its place is the end's own.
+  The log alone says whether that end stands, so a read service that is down holds no session whose end it has written.
+  In every other case an end that the read service does not write within a minute stays owed in the closed record, and the same command asks for it again.
+  Once the old consumer stands, the command compares what fan-out read last with the log: from then on that consumer brings each message, so no later look can find another gap.
+  Of the losses of the log's end only the last one is known, so a number that stands without the log's full name counts only if the log has lost nothing since: else the place is unknown.
+  If fan-out's store does not answer at the close, the message at the place must still have the time of before the last step.
+  When all else is done, and at each later run, the command looks whether the list has still ended: a log that has lost the end would give the session's mail to another session again, beside the old side.
+
+- A session that has gone back can move to the native path again, as often as the operator wants.
+  A move that turns round begins no new stay on the old side: its change names the stay that goes on, and the listener's consumer, its note and its letter to the agent count by that number (`native.TransferChange.Stay`).
+  Where neither the consumer nor the note bears that number, the place is that of the record: no program of the session has been connected since it went back, or the note has expired since.
+  The session's row of topics says by its own number whether the listener has taken the record's topics over, and only until then the record's topics count: a topic that the agent took up on the old side since stands in the row alone.
+  What the listener has not told the agent of the way back goes along as one loss, since nobody on the native path would tell it.
 
 - The native client (`nativeclient`) is a library: a Go program that contains it takes part in Envoy as an agent's session does, holds roles and gets their mail and the session's own.
   Its fault runs are a file of `packages/contracts` (`fixtures/envoy-native/role-mail-runs.json`), so a library in another language can be held to the same rules.
@@ -744,6 +782,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Such a package imports only what stands before it in `checks/subject-order/depguard.yml`.
   Above it, each subject has a package under `api` for its handlers and route declarations.
   `issues/lists` holds the routes that list issues, above `issues`.
+  `issues/results` holds the routes that record and read the results of an issue's checks, above `issues`.
   Some routes that join several subjects stand in `usecases` or in `api` itself.
   From the lowest to the highest the packages are `platform`, `access`, `github`, `search`, `graph`, `inbox`, `issues`, `asks`, `conversations`, `documents`, `legion`, `checks`, `delivery`, `going` and `usecases`.
   None of them imports one that stands after it, or `api` itself, which assembles the server; `checks/subject-order` refuses such an import.
@@ -897,6 +936,17 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - `RepairIssueAsksOf` (`internal/dispatch/api/issues/issuekit/issue_ask_repair.go`), which puts right the asks of an issue that closed or reopened, stands in `api/issues/issuekit`, since `api/issues` and `api/usecases` both call it, although what touches an ask and a document at once is a use case elsewhere.
   It reads asks through `internal/dispatch/asks` and `asks/rows`, writes them through `internal/dispatch/usecases/asking` under the lock of their owner, and reads the issue, its events and its documents by their tables.
+
+- `internal/dispatch/agreements` alone writes the table `agreements`, which holds what each person agreed with: an answer to an ask, or a decision.
+  A person has one row for an answer, and for a decision one for each text of it that they agreed with.
+  So another person's agreement takes none away, and neither does a change of the text.
+  A row names the token or the session of the agent that agreed for the person.
+  The person's own agreement takes the place of one that an agent made, and never the other way round; the person takes back both, and an agent only what an agent made.
+  Each other package reads the table through what this one gives it (`OnAnswers`, `OnDecisions`, `Standing`), and a decision shows the newest agreement with its present words, or the newest of all where none has them (`Kept`).
+
+- For a build that does not know `agreements`, the database keeps what such a build reads and writes: the view `answer_agreements`, and for decisions the table `decision_keeps`, the link `kept_by` and the value `kept_text_sum` of the graph.
+  Three deferred triggers, over two functions, carry each agreement with a decision over at the commit, in both directions.
+  No program of this release reads or writes these places, so they can go once production cannot return to such a build (`internal/dispatch/store/README.md`, "Rolling releases").
 
 - What Dispatch answers about one agent (`/agents/{session_id}`, in `internal/dispatch/api`) to a reader who may not see it is what it answers about an agent that it does not know, so that no answer tells the two apart.
   While no project is private, these routes run for each full member the statements that know nothing of this rule.
@@ -1085,6 +1135,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A document larger than the limit keeps its full price beside its capped charge, so the cap cannot hide that it must close once unused.
 
 - A document stays open for 30 minutes after an agent's edit (`internal/dispatch/docs/room_idle.go`), and it is the open document itself and no copy, because a copy would have to repeat each rule by which an open one learns of another server's write.
+  Where such a document fails while a page has it open, the open document that takes its place keeps the rest of the 30 minutes.
   A rebuild closes such a document first, because an open one keeps the history that the rebuild replaces: the server that owns the document closes its own when it is asked, and the server that rebuilds closes its own.
   No other server is asked, and each closes its document at the signal that follows the rebuild.
   A read or an edit on a server that the signal has not reached reads the stored head first, so neither shows the old text, and a page does the same but waits at most one second for it.
@@ -1150,7 +1201,8 @@ The six share one module, which pins their dependency versions, and one image; t
   Each block leaves without the `origin` and the `project` of an agent that its reader does not see, so the layer that takes them out of every other answer lets these blocks pass (`StreamOriginsFor`, `internal/dispatch/api/core/stream_origins.go`).
   The Legion daemon of a project that the reader does not see is the system actor `dispatch` in a block too.
   The list asks which agents its reader sees in its own transaction, since many lists that each waited for a second pooled connection could wait for each other.
-  After a question that fails, the list asks no more, and it hides every agent that it has no answer about, except the reader itself.
+  After a question about origins that fails, the list asks no more of them, and it hides the origin of every agent that it has no answer about, except the reader itself.
+  Which holders of its routes and claims the reader sees is a question of its own, which each block asks; a block whose question fails reads `unknown` for them.
 
 - An unpaged issue list of 4,000 issues or more writes its first 50 issues early, since its readers wait for its first byte.
   The list of one priority does so only from 12,000 issues, since its readers wait for its last byte and the early block costs it one more planning of the statement that reads the values beside the issues.
@@ -1326,31 +1378,41 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - Under the lock, an edit takes only what changed since its load or its copy.
   Of its tree it then reads again only the top-level blocks that the change touched (`pmdoc.ReadUnsharedAfter`).
-  It reads the whole tree again only after an install of another block schema, and where it takes a new copy.
+  It reads the whole tree again only after an install of another block schema, and where it copies the open document there.
   After its write it reads only what the write made or changed (`pmdoc.UpdateEditedDocument`).
   It reads the whole tree there where that read is in doubt: the block schema changed since the tree was read, the tree was not read from this copy, what the write left breaks a rule, or another change came with the write.
   A guarded `delete_row` or `delete_column` is checked in the tree of the copy that the edit then changes.
-  By the end of that check, the edit takes a new copy if the open document that it copied has changed or closed.
-  A copy that came from the store also gives way to an open document that now holds all that the store holds, because a page can have typed there since.
+  Where the open document has changed or closed by the end of that check, the edit takes the same copy up again and brings it up to date a second time (`returnCopy`).
+  It does so too with a copy that came from the store, where an open document now holds all that the store holds, because a page can have typed there since.
   An edit that adds a row or a block also reads back there the blocks that it changed, or the whole document (`pmdoc.RefuseMisreadWrite`).
   A loaded document then splices its earlier rendering, and renders whole where the splice declines; a copy takes the rendering that the room keeps for the same position.
   Where the document's room has closed by the time the edit has the lock, or is behind the stored head, the edit keeps its copy and takes the rows stored since, as it does with a loaded document.
   A copy before the lock does not drain the room as a fork does, because a drain can schedule a settlement, which belongs to the write under the lock.
-  An edit follows the open document from before its copy until it takes the copy or its request ends: the room hands it each commit with its position, in order (`roomRendering.follow`).
-  Under the lock the edit takes the room's position once and applies the commits after its copy's position up to that one.
+
+- An edit follows the open document from before its copy until it takes the copy or its request ends: the room hands it each commit with its position, in order (`roomRendering.follow`).
+  Under the lock the edit takes the room's position and applies the commits after its copy's position up to that one.
   What a page types after that position is concurrent with the edit, so a page that keeps typing never makes an edit start again.
-  An edit follows at most 1 MiB of commits; after more, or after a commit that waits for a missing one, it copies the document under the lock.
+  An edit follows at most 1 MiB of commits.
+  After more, after a page's edit that waits for a missing one, and where another document is open than the one it copied, or its copy came from the store, the edit asks the open document for what the copy lacks, by the clocks that the copy holds (`differenceFrom`).
+  That difference and the position are two reads of the document, so the edit follows the commits between them and applies those too.
+  A document that holds an update which waits for a missing one gives no difference: the edit copies it under the lock.
   The edit reads the position of the text's authors under the lock, before it takes the later changes, because text typed after its copy must still be credited to the person who typed it.
-  If a cold edit's stored-plus-parked struct bound crosses the decode cap, it reconstructs the folded stored baseline and replays its transaction updates before deciding whether to refuse or rebuild, since text runs decoded row by row can retain more boundaries than the folded form.
-  A committed fork supplies a loss verdict only when no room shadow measured an update on it, none can any more, and the stored generation, head and delete count still match; otherwise the verdict reads the current room or stored document.
+
+- An edit that takes its document past the number of items which one update can hold is judged on a clone of its own document (`liveWrite.joinTypedText`).
+  A document that took in text one letter at a time holds one item for each letter, and its clone holds one for each run of letters that still stands.
+  A load joins the stored rows' text in the same way (`fold`), so text that still stands counts the same for the edit and for the next load.
+  So neither a load nor another copy of the open document is needed for that decision, and what a page typed after the edit's copy does not get the edit refused.
+
+- A committed fork supplies a loss verdict only when no room shadow measured an update on it, none can any more, and the stored generation, head and delete count still match; otherwise the verdict reads the current room or stored document.
   A shadow that measured an update stays recorded as such even when a failed apply or release clears its document, since earlier unstored page updates may already have changed the fork.
 
 - A copy can hold text that a page typed and the store has not taken yet (`roomInstance.storedThrough`).
   The edit then stores that text first, from the open room's own list and under the names of those who typed it (`storeCopiedText`), and the page's next save leaves it out.
-  Where the store refused or lost some of it, or the copy holds a repair by the server that is not stored yet, the edit loads the stored document instead, because a refused text must not come back through a copy.
-  Any other copy that no longer fits is let go before the edit copies or loads again, so one edit never holds two: one from another room than the open one, or one with items or deletions that wait for a missing one.
-  Under its lock an edit loads its document, copies the open one or renders the whole of it in the eight cases of `accesslog.EditCase` alone.
+  Where the store refused or lost some of it, or the copy holds a repair by the server that is not stored yet, the edit lets that copy go, because a refused text must not come back through a copy: it copies the document that is open by then, or loads the stored one.
+  Any other copy that no longer fits is let go before the edit copies or loads again, so one edit never holds two: one of a history that was replaced, or one with items or deletions that wait for a missing one.
+  Under its lock an edit loads its document, copies the open one or renders the whole of it in the six cases of `accesslog.EditCase` alone.
   Its request line names the case, so a way to that work that names none hides a slow edit from whoever reads the log.
+  An edit whose transaction PostgreSQL ended for another write runs again, and its line names the case of its last run, since an earlier one stored nothing (`accesslog.StartEdit`).
   Each case costs at most one load or one copy and one render, and a second load only where a replaced or compacted history itself holds a waiting update or too many items, or where a second case follows the first.
 
 - Before an edit copies an open document, that document takes the rows stored after its own (`internal/dispatch/docs/room_door.go`), which cost the edit only their bytes.
@@ -2162,6 +2224,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The events view and the two Legion views of a live socket read content on a server's request pool for a reader who does not see every row.
   What decides about a row, and what all views share, stays with the owner.
   The document socket reads all as the owner, because all sockets of a document share its text.
+  A route whose declaration sets `OnRequestPool` reads and writes there for each of its callers.
   Every other statement runs on the system pool as the tables' owner, whom no policy holds, and the server's own access checks decide what an answer shows.
   The two pools divide the shared pool between them (`store.divideShared`).
   Where the database has no role of requests that row security holds, a server starts without a request pool while row security is off and nobody is limited, and refuses to start in every other state (`openRequestStore`, `cmd/dispatch/startup_database.go`).
@@ -2171,6 +2234,20 @@ The six share one module, which pins their dependency versions, and one image; t
   Otherwise a build of step 1 gets the tables' owner, and one of step 2 gets `dispatch_open`, which has the rights of `dispatch_app` and from which no policy hides a row (`store/request_role_rights.go`).
   A project can turn private before the switch is on: until then the server's own access checks alone hide it, and they ask `public.dispatch_privacy_active`, which does not follow the switch.
   Every view in schema `public` sets `security_invoker = on`, and every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
+
+- A route moves to the request pool in its own declaration: it sets `OnRequestPool` beside its sight class (`internal/dispatch/platform/routing/policy.go`).
+  Its handler asks `StoreOf` for the store of the request's context and so gets the request pool's (`internal/dispatch/api/core/request_store.go`).
+  A shared function that the handler calls takes that store from it, or asks `StoreOf` itself.
+  The router has put the caller into that context: the viewer that the server's own checks judge the request by, and the one project that the caller's token writes to, which triggers store as `writer_project`.
+  Only the handler moves.
+  The layers in front of it, the one that keeps an `Idempotency-Key` among them, and the server's work for no single caller stay on the system pool (`Deps.Store`).
+  No access check leaves the server when a route moves, because the policies hold a request only while row security is on or a person is limited, and a project can turn private before that.
+  Where a row that the caller may not see decides what the route does, the handler reads that row as the tables' owner, under an owner rule that each calling route declares (`store.AsOwnerIn`): under the policies a hidden row looks like a missing one.
+  A route whose sight class answers a limited member has moved, or sets `FullMembersOnly`, or has an empty file in `internal/dispatch/api/testdata/owner-pool-routes/` (`TestEachRouteRunsOnTheRequestPoolOrIsListed`).
+  A route that moves loses its file in the same change, and a new route gets none: the test cannot tell a new route from an old one, so a reviewer looks for that.
+  The one exception is a new route that takes an `Idempotency-Key`: it gets a file, and moves once the tables of the kept answers are closed to requests.
+  Each route that moves brings a test that sends it beside a request pool in each state of row security (`testserver.InEachRowSecurityState`), and then hides the rows that it reads from the role of requests (`storetest.HideFromRequests`), as `TestProjectLabelsAnswerTheSameInEachStateOfRowSecurity` does.
+  Without the second part, a statement that still runs as the tables' owner stays unseen.
 
 - Each table of content has a policy for `dispatch_app` too, rendered from its class in `RowSecurityClasses` (`store/row_security_policies.go`), and every other database login keeps its access, as on `issues`.
   A read-only login is the exception while a project is private: it then reads the rows that quote other items as the evidence of a run only if it may dump the database (`goingEvidenceConditions`).
@@ -3219,17 +3296,19 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   After that it keeps its place at the busy lock alone, in memory and in Postgres, and takes the others anew once that one is free, so that one stuck issue does not stop the writes of free ones.
   Where it needs alone a lock that is none of an issue, a document, a project or a board, it leaves Postgres's line for that lock and tries again until nobody has it, because its place there would stop all who share it.
   Of these writers, only those that wait for another process stand at a lock in Postgres, and at most eight do at a time, for all locks together, or one less than the pool has connections.
+  While these places are taken, a further writer tries again after pauses that grow to 200 ms, so that many busy issues do not load the database with tries.
+  The writer that has waited longest gets the next free place at once, since one with a long pause would otherwise lose it to a newcomer.
   `store.TurnLimits` can refuse a request that has committed no write of its own, with `429 EDIT_QUEUE_FULL` and nothing stored, for the time that it waited or the requests that it found waiting, and both limits are off.
   While some writes still wait in functions outside the turn, a request that was refused and sent again would lose its place to them each time.
   A write that carries out a row of a Going plan waits 10 s at a time (`store.WithTurnWait`), because its run holds a connection meanwhile, and the row then tries again.
   No limit ever applies to the record of what a stop withdrew, since a second stop finds no turn to stop.
   The queue keeps no note of who waits for what: each change of a turn reads it anew for all turns (`turnOrder`), since a note goes stale when a third turn comes or goes.
   Postgres cannot see a cycle that is half in memory, so a writer in memory holds no lock, and the writers at a lock in Postgres take their locks in one order.
-  The lock of a project's board comes last in that order: a create only tries it, and when another write holds it, the create gives every lock back, waits for it alone and then only tries the others.
+  The lock of a project's board comes last in that order: a create and a board move only try it, and when another write holds it, they give every lock back, wait for it alone and then only try the others.
   A write's opening, the part up to its last lock, runs again after each wait, so it changes nothing outside its transaction.
-  A create takes the rows of all projects in which it writes events in one statement, in the order of their keys, directly before its first write.
-  It waits for them in Postgres, with its connection and its locks.
-  They do not belong in the opening: while the create works on its document, another write whose event needs such a row would wait, and the live feed waits for each write that has written an event.
+  A write takes the rows of all projects in which it writes events in one statement, in the order of their keys, before its first write.
+  It takes them in its opening, unless work on a document follows: during that work, another write whose event needs such a row would wait, and the live feed waits for each write that has written an event.
+  A write with such work takes them directly before its first write, and waits for them in Postgres, with its connection and its locks.
   A write that publishes to an open document, or closes the room of one that it removed, keeps its turn until that is over (`store.HoldTurn`).
 
 - A step that the server starts by itself waits in `store.Pool.InBackground`: it lets each write of its process go first for 5 s, or for half of the time that its caller leaves it if that is less, then takes its place behind them, and its opening or its work is stopped when it keeps its locks for as long as it may.
@@ -4201,8 +4280,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It is judged after the claim's transaction has ended, or on that transaction's own connection, because a second connection taken while the first is held can use up the pool.
   A request key keeps the sentence as it was first sent, so a repeat judges the holder again (`withoutHiddenHolder`), and the row of a command bar's plan keeps a fixed sentence instead.
 
-- A reader who may not see the session that holds a claim or a route is told nothing of that session's state (`RouteRoster.hidden`, `internal/dispatch/api/core/issue_route_status.go`).
+- A reader who may not see the session that holds a claim or a route is told nothing of that session's state (`RouteRoster.hides`, `internal/dispatch/api/core/roster_sight.go`).
+  A roster read for a reader who does not see every agent hides each one until the read has asked about those that its answer shows (`SeeAgentsOf`), so a read that leaves the question out shows too little, never too much.
+  It asks for each answer that shows a route or a claim of a session, also where the listener lists none of their agents, and by the access that the answer itself was read by.
+  The access rule costs by the number of agents that it is asked about, so of the reads that judge a route or a claim only an issue list that `route_status` narrows, which picks its issues by their holders, asks about every agent (`SeeEveryAgent`).
   The route reads `no_holder`, the claim reads only whether it can be taken now, and the refusal of a claim gives neither the state nor a time of the session.
+  A route to a role of a project that the reader does not see reads `no_holder` too, whoever holds the role, and so does one to a role of a project that does not exist (`access.ReadsDelivery`).
+  Only the session that holds such a role reads itself there.
   While a project is private, a session that Dispatch has no record of counts as one that the reader may not see, also for the person whose pod it runs in.
   A later `takeable_at` would tell when the session was last seen, so such a reader gets none until the claim can be taken.
   The claim keeps the session's id, since an agent can ask that session to release it.
@@ -4268,6 +4352,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The list of answers that an agent reads (`internal/dispatch/sessionanswers`) holds an item that a limited member wrote only where the agent's credential lists one of the projects that the entry of a copy would name (`access.LoginClause`).
   An item also shows the question that it answers, so the same holds for an answer to a question that a limited member asked or changed last.
   The answers to the agent's own questions go by who answered, and by who changed the question last where another person did.
+  What an agent gets from a full member names an issue by its title and a document by its name, whoever gave them, because that agent can open the item and read all of it.
   The cursor of the list goes by the same rule: an event that Dispatch has not sent yet holds it back only for an agent that gets the item of the event.
   The statement tests this for every agent, also while no project is private, and for no browser.
 
@@ -5357,11 +5442,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `CATCHUP_STORE` imports its key writes, the same two leader reads, and the direct get of the read service's own record.
 
 - The tool that moves a session between message paths sits alone in `MOVETOOL`, an account without JetStream that imports each call of its grant on a store (`natsgrant.SessionMove`) under its own name from the account that holds the store, and `$JS.API.INFO`, which the verifier requires there and the grant does not hold.
-  Its request to the read service, and the answer, cross into no other account yet, so an end by a move needs a hub with one account.
+  Its request to the read service crosses at `native` as a stream into `CLIENTS`, where the read service answers, and the answer comes back as a service that `MOVETOOL` offers, so no answer of the server can be aimed at the tool.
+  At the first hold and at the containment cut neither crosses: the read service answers no session there, so no session is on the native path.
   From the containment cut on it alone writes the records of moves, `KV_envoy_transfers`, since a record says which path serves its session.
   At the first hold and at the containment cut their key writes cross into `MOVETOOL` and into no other account, but at the first hold a client of `CLIENTS` that may configure a stream or create a consumer in `JETSTREAM` can aim its republish or its deliveries at a record's key.
   So can the role service's storage login, with the deliveries of a consumer that it creates on the role leases, which share `JETSTREAM` with the records until the containment cut.
-  `native` has neither this account nor the records.
+  `native` has this account with its reads of fan-out's places and the read service's records, and not the records of moves.
 
 - The records of moves sit in `JETSTREAM` at the first hold and in `STORE` at the containment cut, where `CLIENTS` imports of them only the listeners' and Dispatch's two leader reads (`natsgrant.TransferReads`).
   `Host` holds no subject of them, since a host's sessions share its user, so a grant takes the two reads from `Listener`, `DispatchListener` or `Dispatch` and never from `listenerGrant`.
@@ -5390,11 +5476,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A session that comes back from the native path begins where the record of its move says, with the topics that the record names (`bus.SessionReturn`, `sessionRelays.finishReturnOnce`).
   Its consumer, the note of a deleted one, its row of topics and its known-session record each bear the number of the stay.
-  One with another number, or with none, is of a time before the native path served the session: its place would skip mail or repeat it, and its topics would bring back one that the agent has ended.
+  One with a lower number, or with none, is of a time before the native path served the session: its place would skip mail or repeat it, and its topics would bring back one that the agent has ended.
+  A listener that has missed the latest move leaves a consumer with a higher number alone, since that one serves the session now.
   A topic that only such a consumer lacks is no lost one, since the native path brought that topic's mail.
   The listener takes the record's topics over before it plans the first registration of the stay or ends a topic of the session, and once, since the agent follows and leaves topics from then on.
   A row that had nothing to keep and was deleted since gets none of them again: the known-session record still tells that they were taken over.
   While that record cannot be read, the listener makes no row in place of one that is gone, and tells the program to try again.
+  A record that does not decode counts as none: the registration replaces it only after this step, so a refusal here would come again each time.
   It ends no topic either while its last answer is that another path serves the session and the record of its move cannot be read: the session can have come back since, and the topic would come back with it.
   Once a consumer of the stay stands, the listener tells the session's project that its deliveries reach it again (`listenerwire.DeliveryReady`), and it tells the session in one letter what may be missing.
   The report says since when mail may be missing, which is the earliest time that the record names.
@@ -5417,7 +5505,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   "Running" comes from the presence of the session at the end of its chain of handovers, because fan-out delivers there.
   A wake names that session too, since a Legion daemon finds an agent by its current session alone; where the chain cannot be read, the wake names the session that the sender wrote to.
   Where the entry cannot be read, a session that the listener knows by its record of 30 days still gets its message stored, with no hand-off, and one that it does not know is answered with "try again": "no live session" could be wrong, and the sender would give up.
-  A session that moved can still have its registration from the old path; where that is marked as served elsewhere, the shared consumer asks this reader too and holds no message for the old consumer.
+  A session that moved can still have its registration from the old path; where that is marked as served elsewhere, or the last look at the record of its move says so, the shared consumer asks this reader too and holds no message for the old consumer.
   The shared consumer asks again until the message's last try and then wakes the session, also with no hand-off: a wake is harmless on either path, and a hand-off on the native path brings the message twice.
   Where the presence cannot be read, the message is stored and the session is woken, since a wake for a session that runs starts nothing; a send that asks for a running session alone is answered with "try again".
   The same holds for an old or missing presence while the read service's own record does not show that the service was running (`presence.ServiceRecord.AbsenceKnown`), since every session at work has an old presence once that service has stopped.
@@ -5434,12 +5522,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The search word counts the term picker reads (`search_word_counts` and `search_word_projects`, migration `20261219040000`) are kept per project, and rest on three facts.
   A row of a project is readable by exactly the readers of the project, apart from a node reserved for its author, which no kind of `search_items` takes: `internal/dispatch/access/items.go` reduces each owned row, document and message to the project test, and no access is per document.
   For each project that is not on the counts' not-filled list, the counts equal an aggregate of its `search_items` rows at every commit, since statement triggers on `search_items` keep them in the transaction of each statement that writes it, whichever build or step runs it.
-  The counts follow a write when the search items worker takes it, and lag it until then: they weigh the words a check searches by, and the number of a project's items chooses how a search reads its one keyword list (`keywordListPath`), so no answer names or returns an item from them.
+  The counts follow a write when the search items worker takes it, and lag it until then: they weigh the words a check searches by, and the number of a project's items chooses how a search reads its one keyword list (`keywordListPath`), and a word that stands in enough of them gives that list's search its total (`searchTotalFilledSQL`), so no answer names or returns an item from them.
   Every writer of an item's text or `project_key` takes `lockSearchItemsQuery`, and none runs in a person's or an agent's write.
   The row security triggers of documents, comments, asks and messages, and the key fill, write an item's access columns alone, without that lock, and the counts do not change with them; the triggers do so in the write that moves the row.
   So a batch of the worker can wait for an item that such a write holds until the server's limit ends the batch, and what the worker does with the item after that passes over a row that another transaction holds.
   Statement triggers note each saved row for the one keyword list ([the store's rules](internal/dispatch/store/README.md#rolling-releases), "The notes of rows that an index still holds in its memory").
   So a change that adds an input of the filter through which the counts are read, a rule that hides a row of a project from some of its readers, or a writer of `search_items` adds in the same pull request what keeps the counts exact: for the input or the rule, a queue row for each item it changes or a live read of it by whatever reads the counts; for the writer, the lock, or a queue row for the worker instead.
+  A rule that hides an item from every reader, as a deletion does, adds that item in the same pull request to the rows that `searchTotalFilledSQL` takes off the counts, since a search's total rests on them.
   `TestEachItemClausePassesAProjectRowByItsProjectAlone` (`internal/dispatch/access`) fails an item clause that tests a row of a project by anything but its project.
   A change that admits a visibility that splits a project's readers for a node kind that a meaning graph or the word counts hold keeps such rows out of them in the same pull request.
   Until it does, `api.Register` refuses to start the server and names each index, node kind and visibility that splits a project's readers (`IndexesSplittingReaders`, `internal/dispatch/api/core/requestkit/split_readers.go`).
