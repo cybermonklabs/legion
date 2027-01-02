@@ -32,7 +32,13 @@ func standsStill(t *testing.T, conn *pgx.Conn, ends string) (goOn func()) {
 	if _, err := tx.Exec(t.Context(), `lock table `+ends+` in share mode`); err != nil {
 		t.Fatal(err)
 	}
-	return func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }
+	return func() {
+		t.Helper()
+		testwait.Eventually(t, "the statements that wait for "+ends+" to be given up", func() bool {
+			return len(storetest.LockWaitersBehind(t, tx, conn.PgConn().PID())) == 0
+		})
+		_ = tx.Rollback(context.WithoutCancel(t.Context()))
+	}
 }
 
 func (s *pathStand) endPod(t *testing.T, pod string) (status int, answer map[string]any, took time.Duration) {
