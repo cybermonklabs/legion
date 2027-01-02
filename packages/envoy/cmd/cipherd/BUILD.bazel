@@ -231,6 +231,7 @@ _NATS_SETS_LIVE_TESTS = [
     "TestNewServersThatRefuseTheServiceKeepNoPodOut",
     "TestOneSetAwayStopsNothingOnTheOther",
     "TestProgramsSignInOnBothSets",
+    "TestTheNewServersAloneAnswerUnderTheFirstSetting",
     "TestTodaysStopStopsNobodyOnTheNewServers",
     "TestWithoutTheListTodaysServersLetInBoth",
     "TestWithoutTheSettingTheBrokerHasOneSet",
@@ -246,6 +247,7 @@ _NATS_SETS_BOTH_CUT_TESTS = [
 
 _NATS_SETS_CUT_TESTS = [
     "TestASignInThatWasJudgedBeforeTheEndIsCutWithASecondSet",
+    "TestTheNewServersAloneFinishAnEnd",
     "TestTodaysServersAloneFinishNothing",
 ]
 

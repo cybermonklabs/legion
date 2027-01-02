@@ -3,9 +3,9 @@
 # must fail: TestANewServerWithoutALayoutLetsNobodyIn
 --- a/packages/envoy/internal/cipher/natslogin/sets.go
 +++ b/packages/envoy/internal/cipher/natslogin/sets.go
-@@ -61,7 +61,7 @@
- func OnNewServers(deps natscallout.Deps) natscallout.Deps {
- 	deps.Log, deps.Metrics, deps.Hub = deps.Log.With("hub", "native"), deps.Metrics.On("native"), "native"
+@@ -63,7 +63,7 @@
+ // but the topology Job makes a store. The writer hold is that of today's servers alone.
+ func atNativeLayout(deps natscallout.Deps) natscallout.Deps {
  	deps.Hold = nil
 -	deps.LetsIn, deps.NeedsLayout, deps.StreamsOperatorMade = []sessionpath.Path{sessionpath.Native}, true, true
 +	deps.LetsIn, deps.StreamsOperatorMade = []sessionpath.Path{sessionpath.Native}, true
