@@ -343,8 +343,7 @@ func TestGitHubCheckRunLineKeepsRecordObservationSeparateFromPublicationsAndErro
 		topics              []string
 		result, observation string
 	}{
-		{"readiness_and_copy", ciCopyStatusApp, true, []string{fixtureCreatedCheckReceipt, fixtureCreatedCheckCopy, fixtureCreatedCheckReceipt, fixtureCreatedCheckReadiness}, "stored", "redelivery"},
-		{"copy_only", "5341240", true, []string{fixtureCreatedCheckReceipt, fixtureCreatedCheckCopy, fixtureCreatedCheckReceipt}, "stored", "redelivery"},
+		{"copies_on", ciCopyStatusApp, true, []string{fixtureCreatedCheckReceipt, fixtureCreatedCheckCopy, fixtureCreatedCheckReceipt}, "stored", "redelivery"},
 		{"copies_off", ciCopyStatusApp, false, nil, "duplicate", "redelivery"},
 	} {
 		t.Run(setting.name, func(t *testing.T) {

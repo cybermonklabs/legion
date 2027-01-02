@@ -45,7 +45,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathComment, HidesRow: missingCommentV2,
 		IDs: V2CommentIDs(),
 		Refusals: core.DocumentRefusals(
-			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, CommentMissingRefusal, commentDocumentMissingRefusal, documentkit.RevisionMissingRefusal, core.NotAuthorRefusal, conversationkit.CommentInvalidRefusal,
+			core.UndeclaredKeyRefusal, CorrectionOfDirectRefusal, core.OwnerBusyRefusal, CommentMissingRefusal, commentDocumentMissingRefusal, documentkit.RevisionMissingRefusal, core.NotAuthorRefusal, conversationkit.CommentInvalidRefusal,
 			core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal, core.PostDeletedRefusal, documentkit.DocumentPreconditionRefusal,
 			core.DocumentPastSizeBoundRefusal,
 		),

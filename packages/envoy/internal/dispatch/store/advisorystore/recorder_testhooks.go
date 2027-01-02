@@ -36,8 +36,9 @@ import (
 //
 // The takes of a line follow the timers' skip rule (timers.go). On a traced connection, a
 // transaction-scope take skips each key whose transaction lock the connection already holds in the
-// same mode, or exclusive when the take is shared, where a try counts as exclusive: a skipped key
-// observes no wait, starts no hold and is not among the line's takes, although the line's held
+// same mode, or exclusive when the take is shared, where a try counts in the mode in which its
+// statement takes the key, shared for a try that takes its key shared and else exclusive: a skipped
+// key observes no wait, starts no hold and is not among the line's takes, although the line's held
 // classes still list the earlier hold. Each row of the statement with an unheld key observes one
 // wait, except where a batched owner try or a try of keys (TryKeys) answers no row, which observes
 // none (a try that answers false keeps its wait); it starts one hold for its unheld keys and adds
