@@ -445,16 +445,16 @@ func TestTheProbeReportsAFailedPathRefreshEvenWithALiveToken(t *testing.T) {
 	t.Parallel()
 	withNative(t, func(r *nativeRig) {
 		r.broker.says(http.StatusOK, legacyPath())
-		if _, err := r.client.Token(t.Context()); err != nil {
-			t.Fatalf("trade for a live listener token: %v", err)
+		if _, err := r.client.Token(r.t.Context()); err != nil {
+			r.t.Fatalf("trade for a live listener token: %v", err)
 		}
 		r.broker.says(http.StatusServiceUnavailable, map[string]any{"error": "temporarily_unavailable"})
-		r.probe.native.asksForItsPath(t.Context())
+		r.probe.native.asksForItsPath(r.t.Context())
 		if got := r.broker.trades(); got != 2 {
-			t.Errorf("broker received %d trades, want the initial trade and the path refresh", got)
+			r.t.Errorf("broker received %d trades, want the initial trade and the path refresh", got)
 		}
 		if got := r.logs.Lines("the broker has not said which path the third session is on"); got == "" {
-			t.Errorf("the refused refresh did not log a warning:\n%s", r.logs.String())
+			r.t.Errorf("the refused refresh did not log a warning:\n%s", r.logs.String())
 		}
 	})
 }

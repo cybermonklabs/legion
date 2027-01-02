@@ -40,7 +40,7 @@ func (n *nativeSession) asksForItsPath(ctx context.Context) {
 	defer cancel()
 	token, err := n.client.Token(ask)
 	if err == nil {
-		n.client.Drop(token)
+		n.client.Discard(token)
 		token, err = n.client.Token(ask)
 	}
 	if err == nil {
