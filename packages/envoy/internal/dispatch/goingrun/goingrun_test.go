@@ -655,6 +655,8 @@ func TestDispatchReasonKnowsEachReasonThisPackageWritesAndNoOther(t *testing.T) 
 		killedUnended + "; " + unmadeChanges([]int{1}), killedAlone + "; " + unmadeChanges([]int{0, 2}),
 		fmt.Sprintf(timeBudgetWords, 5*time.Minute, "standard") + "; " + unmadeChanges([]int{0, 1, 2}) + timeBudgetNext,
 		fmt.Sprintf(agentLostWords, TakeUpWindow) + "; " + unmadeChanges([]int{0, 1}) + agentLostNext,
+		killedUnended + "; " + unmadeChanges([]int{1}) + "; " + possiblyDone([]int{3}), killedAlone + "; " + possiblyDone([]int{0, 2}),
+		fmt.Sprintf(agentLostWords, TakeUpWindow) + "; " + possiblyDone([]int{0, 1, 4}) + agentLostNext,
 	} {
 		if !DispatchReason(reason) {
 			t.Errorf("DispatchReason(%q) = false, want true", reason)
@@ -666,6 +668,8 @@ func TestDispatchReasonKnowsEachReasonThisPackageWritesAndNoOther(t *testing.T) 
 		fmt.Sprintf(timeBudgetWords, 5*time.Minute, "the vault") + timeBudgetNext,
 		fmt.Sprintf(timeBudgetWords, 5*time.Minute, "standard"),
 		killedUnended + "; " + unmadeChanges(nil), killedAlone + "; approved changes 1 and VAULT-1 were not made",
+		killedAlone + "; " + possiblyDone([]int{3}) + "; " + unmadeChanges([]int{1}),
+		fmt.Sprintf(timeBudgetWords, 5*time.Minute, "standard") + "; " + possiblyDone([]int{0}) + timeBudgetNext,
 		"AGENT_LOST: by VAULT-1", fmt.Sprintf(agentLostWords, TakeUpWindow),
 	} {
 		if DispatchReason(reason) {

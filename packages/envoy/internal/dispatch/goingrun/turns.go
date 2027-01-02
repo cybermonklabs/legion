@@ -13,9 +13,9 @@ import (
 // EarlierTurn is one run that a run continues, directly or through others: the words asked, what
 // the bar replied, whether what it asked for stands, and whether the person dropped its plan, by
 // rejecting it or by undoing all that it changed. A plan that made some of its changes and no new
-// issue, and failed at others, does not count as standing: planning it again finds the rest. A change
-// whose Undo kept any of its fields still stands. Question says that the run took its words as a
-// question and answered it, so that they asked for no change.
+// issue, and failed at others or does not know whether it made them, does not count as standing:
+// planning it again finds the rest. A change whose Undo kept any of its fields still stands. Question
+// says that the run took its words as a question and answered it, so that they asked for no change.
 type EarlierTurn struct {
 	ID, Words, Reply           string
 	Changed, Dropped, Question bool
@@ -62,7 +62,7 @@ func EarlierTurns(ctx context.Context, q store.Queryer, id string, caller model.
 		    where e.run_id = r.id and e.name = 'reply' and jsonb_typeof(e.data->'text') = 'string' and e.data->>'text' <> ''), ''),
 		  exists (select from going_plan_landings l where l.run_id = r.id and `+landingStands+`
 		    and (l.effect->>'kind' = 'create' or not exists (select from going_plan_rows p
-		      where p.run_id = r.id and p.plan = l.plan and p.state in ('failed', 'approved')))),
+		      where p.run_id = r.id and p.plan = l.plan and p.state in ('failed', 'approved', 'unknown')))),
 		  coalesce((select p.state = 'rejected' from going_plans p where p.run_id = r.id order by p.plan desc limit 1), false)
 		    or (exists (select from going_plan_landings l where l.run_id = r.id and l.reversal is not null)
 		      and not exists (select from going_plan_landings l where l.run_id = r.id and `+landingStands+`)),

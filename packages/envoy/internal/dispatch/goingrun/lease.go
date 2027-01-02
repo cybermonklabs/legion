@@ -559,11 +559,11 @@ func HoldClaim(ctx context.Context, pool *store.Pool, id, token string, hold tim
 
 const countKillQuery = `update going_runs set kills = kills + 1 where id = $1::uuid returning kills`
 
-func unmadeRows(ctx context.Context, tx pgx.Tx, id string) ([]int, error) {
+func unmadeRows(ctx context.Context, tx pgx.Tx, id, state string) ([]int, error) {
 	rows, err := tx.Query(ctx, `select r.row from going_plan_rows r
-		where r.run_id = $1::uuid and r.state = 'approved'
+		where r.run_id = $1::uuid and r.state = $2
 		  and r.plan = (select max(p.plan) from going_plans p where p.run_id = $1::uuid)
-		order by r.row`, id)
+		order by r.row`, id, state)
 	if err != nil {
 		return nil, err
 	}
@@ -571,25 +571,43 @@ func unmadeRows(ctx context.Context, tx pgx.Tx, id string) ([]int, error) {
 }
 
 func withUnmadeChanges(ctx context.Context, tx pgx.Tx, id, reason string) (string, error) {
-	unmade, err := unmadeRows(ctx, tx, id)
-	if err != nil || len(unmade) == 0 {
+	unmade, err := unmadeRows(ctx, tx, id, "approved")
+	if err != nil {
 		return reason, err
 	}
-	return reason + "; " + unmadeChanges(unmade), nil
+	unknown, err := unmadeRows(ctx, tx, id, "unknown")
+	if err != nil {
+		return reason, err
+	}
+	if len(unmade) != 0 {
+		reason += "; " + unmadeChanges(unmade)
+	}
+	if len(unknown) != 0 {
+		reason += "; " + possiblyDone(unknown)
+	}
+	return reason, nil
 }
 
 func unmadeChanges(rows []int) string {
+	if len(rows) == 0 {
+		return "the work on this run stopped three times"
+	}
+	return approvedChanges(rows, "was not made", "were not made")
+}
+
+func possiblyDone(rows []int) string {
+	return approvedChanges(rows, "is possibly done", "are possibly done")
+}
+
+func approvedChanges(rows []int, one, several string) string {
 	names := make([]string, len(rows))
 	for i, row := range rows {
 		names[i] = strconv.Itoa(row + 1)
 	}
-	switch len(names) {
-	case 0:
-		return "the work on this run stopped three times"
-	case 1:
-		return "approved change " + names[0] + " was not made"
+	if len(names) == 1 {
+		return "approved change " + names[0] + " " + one
 	}
-	return "approved changes " + strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1] + " were not made"
+	return "approved changes " + strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1] + " " + several
 }
 
 // ReleaseInstance gives back the runs this instance holds, and answers how many and whether it

@@ -24,16 +24,17 @@ const (
 	timeBudgetWords = "TIME_BUDGET: this run's agent stopped, and no agent took it up within the %s a %s run may work"
 	timeBudgetNext  = "; Continue starts a follow-up with a new budget"
 	unmadeWords     = `approved change [0-9]+ was not made|approved changes [0-9]+(?:, [0-9]+)* and [0-9]+ were not made`
+	unmadeTail      = `(?:; (?:` + unmadeWords + `))?(?:; (?:approved change [0-9]+ is possibly done|approved changes [0-9]+(?:, [0-9]+)* and [0-9]+ are possibly done))?`
 )
 
 var dispatchReasons = regexp.MustCompile(`^(?:` + strings.Join([]string{
 	regexp.QuoteMeta(planRejected), regexp.QuoteMeta(historyTooLarge),
-	`(?:` + regexp.QuoteMeta(killedUnended) + `|` + regexp.QuoteMeta(killedAlone) + `)(?:; (?:` + unmadeWords + `))?`,
+	`(?:` + regexp.QuoteMeta(killedUnended) + `|` + regexp.QuoteMeta(killedAlone) + `)` + unmadeTail,
 	`CALL_FAILED: (?:the work on this run stopped three times|` + unmadeWords + `)`,
 	strings.Replace(regexp.QuoteMeta(timeBudgetWords), "%s a %s", `[0-9hms.]+ a (?:fast|standard|deep)`, 1) +
 		`(?:; (?:` + unmadeWords + `))?` + regexp.QuoteMeta(timeBudgetNext),
 	strings.Replace(regexp.QuoteMeta(agentLostWords), "%s", `[0-9hms.]+`, 1) +
-		`(?:; (?:` + unmadeWords + `))?` + regexp.QuoteMeta(agentLostNext),
+		unmadeTail + regexp.QuoteMeta(agentLostNext),
 }, "|") + `)$`)
 
 // DispatchReason is true where reason is one that this package writes when it ends a run itself.
