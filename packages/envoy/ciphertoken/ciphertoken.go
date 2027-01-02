@@ -52,6 +52,9 @@ func NewAccountToken(setting, path string) *AccountToken {
 
 func Presented(r *http.Request) (string, bool) { return internal.Presented(r) }
 
+// PresentedIn is Presented for the headers of a request.
+func PresentedIn(headers http.Header) (string, bool) { return internal.PresentedIn(headers) }
+
 func ValidFor(answer Introspection) (time.Duration, error) { return internal.ValidFor(answer) }
 
 func Exhausted(answer Introspection) error { return internal.Exhausted(answer) }
