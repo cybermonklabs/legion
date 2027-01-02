@@ -8,10 +8,12 @@ import (
 
 func documentOf(route core.ApiRoute) int { return int(route.Version) }
 
-func documentRoutes(version int) []core.ApiRoute { return openAPIRoutes(core.ApiVersion(version)) }
+func documentRoutes(version int, composed []core.Route) []core.ApiRoute {
+	return openAPIRoutes(core.ApiVersion(version), composed)
+}
 
 func stateTestHook(core.ApiRoute, map[string]any) {}
 
-func withOpenAPIHooks(files []OpenAPIFile) ([]OpenAPIFile, error) { return files, nil }
+func withOpenAPIHooks(files []OpenAPIFile, _ []core.Route) ([]OpenAPIFile, error) { return files, nil }
 
 func (s *server) servedOpenAPIRoutes(routes []core.ApiRoute) []core.ApiRoute { return routes }

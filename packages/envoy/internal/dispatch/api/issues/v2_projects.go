@@ -1,7 +1,6 @@
 package issues
 
 import (
-	"fmt"
 	"net/http"
 	"slices"
 	"time"
@@ -15,12 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
-
-var priorityMissingRefusal = apicode.Refusal{Condition: apicode.PriorityMissing, Code: apicode.PriorityNotFound}
 
 type nearCopyChecksV2Query struct {
 	core.PageQuery `dispatch:"private"`
@@ -88,19 +84,6 @@ func (s *Server) listNearCopyChecksV2(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, core.NewPage(checks, total, query.PageQuery))
 }
 
-// refused with the same code by the store itself (refusePriorityWrite).
-func (s *Server) requirePriorityV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	_, held, err := prioritystore.Read(r.Context(), s.Deps.Store.Pool, id)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return false
-	}
-	if !held {
-		core.WriteError(w, r, apicode.PriorityNotFound, fmt.Sprintf("no priority of the id %q", id))
-	}
-	return held
-}
-
 type priorityActsV2Query struct {
 	core.PageQuery `dispatch:"private"`
 	Sort           routing.QuerySort `query:"sort" enum:"at" default:"-at"`
@@ -108,7 +91,8 @@ type priorityActsV2Query struct {
 
 func (s *Server) listPriorityActsV2(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !s.requirePriorityV2(w, r, id) {
+	if err := s.priorityHeld(r.Context(), id); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	query := core.V2Query[priorityActsV2Query](r)

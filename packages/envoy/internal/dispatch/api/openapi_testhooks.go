@@ -25,11 +25,11 @@ func documentOf(route core.ApiRoute) int {
 	return int(route.Version)
 }
 
-func documentRoutes(version int) []core.ApiRoute {
+func documentRoutes(version int, composed []core.Route) []core.ApiRoute {
 	if version == 0 {
-		return openAPIHookRoutes()
+		return openAPIHookRoutes(composed)
 	}
-	return openAPIRoutes(core.ApiVersion(version))
+	return openAPIRoutes(core.ApiVersion(version), composed)
 }
 
 func stateTestHook(route core.ApiRoute, extensions map[string]any) {
@@ -38,16 +38,17 @@ func stateTestHook(route core.ApiRoute, extensions map[string]any) {
 	}
 }
 
-func openAPIHookRoutes() []core.ApiRoute {
-	hooked := &server{Server: &core.Server{Deps: EveryRouteDeps()}}
-	return slices.DeleteFunc(hooked.routes(), func(route core.ApiRoute) bool { return !route.TestHook.Marked() })
+func openAPIHookRoutes(composed []core.Route) []core.ApiRoute {
+	deps := EveryRouteDeps()
+	deps.Routes = composed
+	return slices.DeleteFunc(tableRowsAmong(deps), func(route core.ApiRoute) bool { return !route.TestHook.Marked() })
 }
 
 // OpenAPITestHooksDocumentPath is the ignored aggregate output for the test hooks, which this build alone renders.
 const OpenAPITestHooksDocumentPath = "packages/contracts/schemas/dispatch-openapi-test-hooks.json"
 
-func withOpenAPIHooks(files []OpenAPIFile) ([]OpenAPIFile, error) {
-	emitter, spec, err := emitOpenAPIDocument(core.ApiV2, openAPIHookRoutes(), openAPIHooksInfo(), apicode.HookCodes())
+func withOpenAPIHooks(files []OpenAPIFile, composed []core.Route) ([]OpenAPIFile, error) {
+	emitter, spec, err := emitOpenAPIDocument(core.ApiV2, openAPIHookRoutes(composed), openAPIHooksInfo(), apicode.HookCodes())
 	if err != nil {
 		return nil, fmt.Errorf("emit the test hooks' OpenAPI document: %w", err)
 	}

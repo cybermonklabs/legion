@@ -2,6 +2,7 @@ package api
 
 import (
 	"cmp"
+	"reflect"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -33,15 +34,17 @@ func mountedRoutes(routes []core.ApiRoute) []MountedRoute {
 	return slices.Compact(out)
 }
 
-// DryRunRoutes is each declared route whose query takes dry_run, so that a request can only try what
-// the route does.
-func DryRunRoutes() []MountedRoute {
+// DryRunRoutes is each of routes, the composed routes of a server, whose query takes dry_run, so that a
+// request can only try what the route does.
+func DryRunRoutes(routes []core.Route) []MountedRoute {
 	var out []MountedRoute
-	for _, route := range (&server{Server: &core.Server{Deps: EveryRouteDeps()}}).routes() {
-		if query, err := core.CompileV2Query(route.Query); err == nil {
-			if _, takes := query.Field("dry_run"); takes {
-				out = append(out, MountedRoute{Method: route.Method, Pattern: route.Pattern})
-			}
+	for _, route := range composedRoutes(routes, nil) {
+		query, err := core.CompileV2Query(route.Query)
+		if err != nil {
+			query = routing.QueryKeys(reflect.TypeOf(route.Query))
+		}
+		if _, takes := query.Field("dry_run"); takes {
+			out = append(out, MountedRoute{Method: route.Method, Pattern: route.Pattern})
 		}
 	}
 	return out

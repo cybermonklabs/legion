@@ -11,6 +11,9 @@ import (
 // them.
 func DeclaredRoutes() []api.MountedRoute { return api.DeclaredRoutes(composed(api.EveryRouteDeps())) }
 
+// DryRunRoutes is api.DryRunRoutes over the module list, with the test hooks of a build that has them.
+func DryRunRoutes() []api.MountedRoute { return api.DryRunRoutes(composed(api.EveryRouteDeps())) }
+
 // RouteDeclarations is api.RouteDeclarations over the module list.
 func RouteDeclarations() []requestkit.RouteDeclaration {
 	return api.RouteDeclarations(composed(core.Deps{}))

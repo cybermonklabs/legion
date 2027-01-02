@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -833,7 +834,7 @@ func requireInvocationHeaders(t *testing.T, document map[string]any, routes []co
 
 func testInvocationRequestHeaders(t *testing.T, version core.ApiVersionForTest, document map[string]any) {
 	t.Helper()
-	requireInvocationHeaders(t, document, api.OpenAPIRoutesForTest(version))
+	requireInvocationHeaders(t, document, requestkit.ServedAtForTest(version, apptest.Table(false)))
 	if version != core.ApiV2ForTest {
 		return
 	}
