@@ -101,6 +101,7 @@
           "^packages/dispatch/web/src/features/conversation/ConversationCards\\.tsx$",
           "^packages/dispatch/web/src/features/conversation/ConversationTab\\.tsx$",
           "^packages/dispatch/web/src/features/conversation/DeliveryRecipient\\.tsx$",
+          "^packages/dispatch/web/src/features/conversation/DiscardDraftPrompt\\.tsx$",
           "^packages/dispatch/web/src/features/conversation/HandoffTurn\\.tsx$",
           "^packages/dispatch/web/src/features/conversation/KeptDraftOffers\\.tsx$",
           "^packages/dispatch/web/src/features/conversation/KeptReply\\.tsx$",
