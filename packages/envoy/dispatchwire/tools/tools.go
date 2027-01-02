@@ -79,21 +79,53 @@ type Operand struct {
 
 // Command is one path of the dispatch tree that runs a tool. Path holds its words, such as
 // ["issue", "view"]. Operands bind its positional operands, and Fixed sets the tool arguments that
-// the path implies, each value as JSON.
+// the path implies, each value as JSON. Targets are the flags, written with their dashes, that send
+// a call of a path that several tools share to this tool, such as --session for the agent post of
+// comment create; they are empty for the one tool that takes a shared path's other calls. Examples
+// are whole command lines, each starting with dispatch and the path.
 type Command struct {
 	Path     []string                   `json:"path"`
 	Operands []Operand                  `json:"operands,omitempty"`
 	Fixed    map[string]json.RawMessage `json:"fixed,omitempty"`
+	Targets  []string                   `json:"targets,omitempty"`
+	Examples []string                   `json:"examples"`
 }
 
+// Going is a tool's entry in the server's going catalogue. Excluded holds the reason that the
+// catalogue leaves the tool out, and is empty for a tool that it holds.
+type Going struct {
+	Excluded string `json:"excluded,omitempty"`
+}
+
+// The rights that a command can need: the scopes that Dispatch reports for a credential
+// (model.Scope* of the server), or RightNone.
+const (
+	// RightNone declares that the command needs no right beyond a credential that Dispatch takes.
+	RightNone = "none"
+	// RightPerson is the right to act as the credential's person.
+	RightPerson = "person"
+	// RightApprove is the right to settle what a person settles: an approval, an ask's answer.
+	RightApprove = "approve"
+	// RightSettings is the right to write Dispatch settings.
+	RightSettings = "settings"
+)
+
+// Rights lists each right that a declaration may name.
+func Rights() []string { return []string{RightNone, RightPerson, RightApprove, RightSettings} }
+
 // Declaration is the declaration of one tool spec. Tool is the spec's name, such as dispatch_read.
-// Right is the right that its commands need, or none. Going is the tool's entry in the going
-// catalogue, or its exclusion from it, as JSON.
+// Commands are the paths that run it; a tool that rows v8 merges into another command's path lists
+// that path with its targets. Policy names the tool arguments that a permission rule of the server
+// reads, such as priority or status. Raw is true for the one tool that sends the caller's own method
+// and path, dispatch_api, which declares no step. Right is the right that its commands need, or
+// RightNone.
 type Declaration struct {
-	Tool     string          `json:"tool"`
-	Commands []Command       `json:"commands"`
-	Going    json.RawMessage `json:"going,omitempty"`
-	Steps    []Step          `json:"steps"`
-	Guards   []Guard         `json:"guards,omitempty"`
-	Right    string          `json:"right"`
+	Tool     string    `json:"tool"`
+	Commands []Command `json:"commands"`
+	Going    Going     `json:"going"`
+	Policy   []string  `json:"policy,omitempty"`
+	Raw      bool      `json:"raw,omitempty"`
+	Steps    []Step    `json:"steps"`
+	Guards   []Guard   `json:"guards,omitempty"`
+	Right    string    `json:"right"`
 }

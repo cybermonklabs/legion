@@ -818,7 +818,11 @@ func (c *HTTPClient) messageBody(ctx context.Context, key, id string) (noticePos
 		noticePost
 		Replies []noticePost `json:"replies"`
 	}
-	if err := c.request(ctx, http.MethodGet, "/api/v2/messages/"+url.PathEscape(id), nil, &thread); err != nil {
+	err := c.request(ctx, http.MethodGet, "/api/v2/messages/"+url.PathEscape(id), nil, &thread)
+	if routeEnded(err) {
+		return c.commentBody(ctx, key, id)
+	}
+	if err != nil {
 		return noticePost{}, fmt.Errorf("read Dispatch message %s of %s: %w", id, key, err)
 	}
 	for _, post := range append([]noticePost{thread.noticePost}, thread.Replies...) {

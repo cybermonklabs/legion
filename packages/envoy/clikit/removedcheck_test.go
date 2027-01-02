@@ -14,10 +14,16 @@ import (
 // check fails a catalogue that holds a step verdict allowed, denied or at-call, as the whole value of
 // any string member or as a member name, and a catalogue or declared request template (an operation,
 // a step or a client check, hidden commands included) that refers to POST /me/capability-checks with
-// or without /api/v2, and names the entry or template. The word allowed in prose is no verdict.
+// or without /api/v2, and names the entry or template. The word allowed in prose is no verdict. A
+// pass counts only if the program's catalogue lists a command and a request template, so the check
+// had something to refuse; otherwise the test fails UNKNOWN.
 func TestCheckRefusesTheVerdictsAndRouteOfTheRemovedCapabilityCheck(t *testing.T) {
-	if err := newTool([]string{"item", "send"}, done, declaration()).program.Check(); err != nil {
+	tl := newTool([]string{"item", "send"}, done, declaration())
+	if err := tl.program.Check(); err != nil {
 		t.Fatalf("a declaration with no verdict and no capability route fails the check: %v", err)
+	}
+	if entries, templates := catalogueReads(t, tl); entries == 0 || templates == 0 {
+		t.Fatalf("the check passed a catalogue of %d commands and %d request templates: UNKNOWN", entries, templates)
 	}
 	for _, tc := range []struct {
 		name string
@@ -79,23 +85,67 @@ func TestCheckRefusesTheVerdictsAndRouteOfTheRemovedCapabilityCheck(t *testing.T
 		decl := declaration()
 		decl.Description = "Send one item. Only the allowed items are sent; denied ones stop the call."
 		decl.Authority = "Allowed for the item's owner."
-		if err := newTool([]string{"item", "send"}, done, decl).program.Check(); err != nil {
+		tl := newTool([]string{"item", "send"}, done, decl)
+		if err := tl.program.Check(); err != nil {
 			t.Fatalf("prose that uses the words allowed and denied fails the check: %v", err)
+		}
+		if entries, _ := catalogueReads(t, tl); entries == 0 {
+			t.Fatal("the check passed a catalogue that lists no command: UNKNOWN")
 		}
 	})
 }
 
-// TestCheckOfTheRemovedCapabilityCheckThatReadsNothingIsUnknown: a program with no declared command
-// in its catalogue, or whose declarations hold no request template, fails the check with UNKNOWN,
-// since the check read no entry or no template.
-func TestCheckOfTheRemovedCapabilityCheckThatReadsNothingIsUnknown(t *testing.T) {
-	empty := &clikit.Program{Root: &cobra.Command{Use: "tool", Short: "A test tool"}, Version: "1.2.3", Settings: &clikit.Settings{}}
-	if err := empty.Check(); err == nil || !strings.Contains(err.Error(), "lists no declared command") || !strings.Contains(err.Error(), "UNKNOWN") {
-		t.Errorf("check of a program with no declared command = %v, want UNKNOWN", err)
+// TestCheckPassesAProgramWhoseCommandsMakeNoRequest: the removed capability check has nothing to
+// refuse in a program whose leaves are all local, so they declare no request template, or in a
+// program with no command, so its catalogue lists none. Check passes both.
+func TestCheckPassesAProgramWhoseCommandsMakeNoRequest(t *testing.T) {
+	local := declaration()
+	local.Operation, local.Marks = "", clikit.Marks{}
+	t.Run("only local leaves", func(t *testing.T) {
+		tl := newTool([]string{"item", "view"}, done, local)
+		note := &cobra.Command{Use: "note", Short: "Group note"}
+		view := &cobra.Command{Use: "view ITEM", Short: "View one note.", RunE: done}
+		clikit.AddOutputFlags(view)
+		note.AddCommand(view)
+		tl.root.AddCommand(note)
+		tl.program.Declare(view, local)
+		if err := tl.program.Check(); err != nil {
+			t.Errorf("check of a program whose leaves make no request = %v, want nil", err)
+		}
+		if entries, templates := catalogueReads(t, tl); entries != 2 || templates != 0 {
+			t.Errorf("the catalogue lists %d commands and %d request templates, want 2 and 0", entries, templates)
+		}
+	})
+	t.Run("no command", func(t *testing.T) {
+		empty := &clikit.Program{Root: &cobra.Command{Use: "tool", Short: "A test tool"}, Version: "1.2.3", Settings: &clikit.Settings{}}
+		if err := empty.Check(); err != nil {
+			t.Errorf("check of a program with no command = %v, want nil", err)
+		}
+	})
+}
+
+func catalogueReads(t *testing.T, tl *tool) (entries, templates int) {
+	t.Helper()
+	doc, _ := catalogue(t, tl)
+	var commands []struct {
+		Path      []string          `json:"path"`
+		Kind      clikit.Kind       `json:"kind"`
+		Operation string            `json:"operation"`
+		Steps     []json.RawMessage `json:"steps"`
+		Checks    []json.RawMessage `json:"checks"`
 	}
-	decl := declaration()
-	decl.Operation = ""
-	if err := newTool([]string{"item", "send"}, done, decl).program.Check(); err == nil || !strings.Contains(err.Error(), "no request template") || !strings.Contains(err.Error(), "UNKNOWN") {
-		t.Errorf("check of a program whose declarations hold no request template = %v, want UNKNOWN", err)
+	if err := json.Unmarshal(doc["commands"], &commands); err != nil {
+		t.Fatal(err)
 	}
+	for _, command := range commands {
+		if command.Kind == clikit.Group || len(command.Path) == 0 || command.Path[0] == "help" || command.Path[0] == "completion" {
+			continue
+		}
+		entries++
+		templates += len(command.Steps) + len(command.Checks)
+		if command.Operation != "" {
+			templates++
+		}
+	}
+	return entries, templates
 }

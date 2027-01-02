@@ -90,6 +90,7 @@ paths:
   - packages/envoy/emptydisk
   - packages/envoy/envoybus
   - packages/envoy/envoyjsontest
+  - packages/envoy/eventstoreaccess
   - packages/envoy/fileerr
   - packages/envoy/fixtureenv
   - packages/envoy/githubauthorityevents

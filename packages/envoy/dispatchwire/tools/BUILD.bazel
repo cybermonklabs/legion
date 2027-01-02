@@ -1,8 +1,18 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "tools",
-    srcs = ["tools.go"],
+    srcs = [
+        "catalogue.go",
+        "tools.go",
+        "validate.go",
+    ],
     importpath = "github.com/sjawhar/envoy/dispatchwire/tools",
     visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "tools_test",
+    srcs = ["validate_test.go"],
+    embed = [":tools"],
 )

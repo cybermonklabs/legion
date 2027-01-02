@@ -34,10 +34,13 @@ type AddGroup func(Registrar)
 
 // Registrar is the frame as a group sees it while the program is built. Add registers cmd under
 // parent and declares it. Group returns the group command of that name under the root, made once.
-// Program, Root and Frame serve the launcher group, which registers its leaves itself.
+// Migrate appends the group's rows to the program's migration table, so a group's one line in the
+// registration list carries its rows too. Program, Root and Frame serve the launcher group, which
+// registers its leaves itself.
 type Registrar interface {
 	Add(parent, cmd *cobra.Command, c Command)
 	Group(name, short string) *cobra.Command
+	Migrate(rows ...clikit.MigrationRow)
 	Program() *clikit.Program
 	Root() *cobra.Command
 	Frame() Frame

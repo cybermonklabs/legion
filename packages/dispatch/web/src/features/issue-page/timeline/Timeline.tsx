@@ -23,10 +23,10 @@ import { issueMilestonesQuery, issueTimelineQuery } from "../../../api/queries";
 import { focusLost } from "../../../components/focus-place";
 import { LoadingLine } from "../../../components/LoadingLine";
 import { SegmentedControl } from "../../../components/SegmentedControl";
+import { useMediaQuery } from "../../../hooks/useDialog";
+import { ENTRY_CONTROLS } from "../../../lib/roving";
 import { pageGanttPlanned } from "../../../theme/classes";
 import { useReadAgainFocus } from "../../doc/read-again-focus";
-import { ENTRY_CONTROLS } from "../../shell/roving";
-import { useMediaQuery } from "../../shell/useDialog";
 import { pageChrome } from "../page-marks";
 import { GanttChart, type GanttPart } from "../plan-filter/GanttChart";
 import { useMinute } from "../plan-filter/gantt-clock";
@@ -1165,9 +1165,10 @@ function TimelineChart({
           {TIMELINE_WORDS.time_shown}
           <SegmentedControl
             label={TIMELINE_WORDS.time_shown}
+            narrow={narrow}
             onChange={setZoom}
             parts={ZOOM_PARTS}
-            size="compact"
+            size="page"
             value={zoom}
           />
         </span>
@@ -1182,7 +1183,7 @@ function TimelineChart({
             narrow={narrow}
             onChange={setSince}
             parts={SINCE_PARTS}
-            size="compact"
+            size="page"
             value={since}
           />
         </span>
