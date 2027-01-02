@@ -465,19 +465,12 @@ export function AgentConversationPage({
     return turns;
   }, [againReads, sends.pending]);
   const runSwitch = useCallback(
-    (request: SwitchRequest, typed?: string) => {
-      const putBack = () => {
-        if (typed !== undefined && views.draft(sessionId) === "") views.setDraft(sessionId, typed);
-      };
+    (request: SwitchRequest) => {
       void sessionSwitch
-        .run(request, async () => {
-          const answer = await switchWrite.mutateAsync({ request, session: sessionId });
-          if (answer !== null && "outcome" in answer && answer.outcome === "refused") putBack();
-          return answer;
-        })
-        .catch(putBack);
+        .run(request, () => switchWrite.mutateAsync({ request, session: sessionId }))
+        .catch(() => {});
     },
-    [sessionId, sessionSwitch, switchWrite, views]
+    [sessionId, sessionSwitch, switchWrite]
   );
   const settable = settings.reported ? settings.settings.settable : undefined;
   const onPick = useCallback(
@@ -494,7 +487,7 @@ export function AgentConversationPage({
           sessionSwitch.say(typed.notOffered);
           if (again === undefined) views.setDraft(sessionId, body);
         } else {
-          runSwitch(typed, again === undefined ? body : undefined);
+          runSwitch(typed);
         }
         return;
       }
