@@ -893,6 +893,25 @@ func testReturnParallelCopyReplacement(t *testing.T) {
 		composedProcessOf(*live.Locator) != composedProcessOf(prior) {
 		t.Fatalf("A's live claim %+v did not name predecessor locator %+v", live, prior)
 	}
+	requireReplacementStarts := func(want int, generation uint64) {
+		t.Helper()
+		starts := 0
+		for _, call := range pods.Calls() {
+			if call.Spec.Claim != returned.start.Claim || call.Spec.Generation <= returned.start.Generation ||
+				(call.Method != "Spawn" && call.Method != "Resume") {
+				continue
+			}
+			if call.Spec.Generation != generation || call.Method != "Resume" {
+				t.Fatalf("A's replacement used %s at generation %d, want Resume at %d", call.Method, call.Spec.Generation, generation)
+			}
+			starts++
+		}
+		if starts != want {
+			t.Fatalf("A's claim made %d later starts, want %d", starts, want)
+		}
+	}
+	requireReplacementStarts(0, 0)
+	composedCapture(t, "parallel-copy-no-successor-before-exit.json", true)
 	if err := pods.StopTaskScope(ctx, prior, returned.start.Generation); err != nil {
 		t.Fatalf("end the exact predecessor process: %v", err)
 	}
@@ -910,8 +929,8 @@ func testReturnParallelCopyReplacement(t *testing.T) {
 	composedCapture(t, "parallel-copy-replacement-connected.json", true)
 	r.observeStart("a", replacement.start)
 	if replacement.start.Attempt != returned.start.Attempt || replacement.start.Claim != returned.start.Claim ||
-		replacement.start.Session != returned.start.Session || replacement.start.Launch <= returned.start.Launch ||
-		replacement.start.PID == a.start.PID || replacement.start.Generation <= a.start.Generation ||
+		replacement.start.Session != returned.start.Session || replacement.start.Launch != returned.start.Launch+1 ||
+		replacement.start.PID == returned.start.PID || replacement.start.Generation <= returned.start.Generation ||
 		replacement.start.BindingID == returned.start.BindingID {
 		t.Fatalf("A did not resume the returned task in a new process: initial %+v, returned %+v, replacement %+v", a.start, returned.start, replacement.start)
 	}
@@ -1002,6 +1021,15 @@ func testReturnParallelCopyReplacement(t *testing.T) {
 			row.receipt.ID, row.receipt.Commit, row.worker.start.Attempt, row.worker.start.Launch,
 			row.worker.start.Generation, row.worker.start.PID, row.worker.start.StartTicks)
 	}
+	requireReplacementStarts(1, replacement.start.Generation)
+	attempt := attestationAttempt(t, view, returned.start.Attempt)
+	if !slices.ContainsFunc(attempt.Launches, func(launch dispatch.WorkflowLaunch) bool {
+		return launch.Number == returned.start.Launch && launch.Retired && launch.EndedAt != nil
+	}) || slices.ContainsFunc(attempt.Launches, func(launch dispatch.WorkflowLaunch) bool {
+		return launch.Number > replacement.start.Launch
+	}) {
+		t.Fatalf("Dispatch did not retire A's predecessor and keep exactly one successor: %+v", attempt.Launches)
+	}
 	t.Logf("B kept unpublished commit %s and %s in %s", localB, fileB, dirB)
 	composedCapture(t, "parallel-copy-verdict.json", map[string]any{
 		"original_a": a.start, "replacement_a": replacement.start, "b": b.start,
@@ -1012,6 +1040,7 @@ func testReturnParallelCopyReplacement(t *testing.T) {
 		"b_wrote_after_replacement": true,
 		"replacement_still_writes":  true, "stale_stop_refused": true,
 		"stale_revision_refused": true, "swapped_revision_refused": true,
+		"one_replacement_start": true,
 	})
 }
 

@@ -2362,6 +2362,57 @@ func TestTaskLaunchRejectsStaleOrAbsentAssignedPull(t *testing.T) {
 	}
 }
 
+func TestAnImplementerRelaunchKeepsItsWorktreeAtTheCurrentPullHead(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	const repo, pull = "acme/widgets", 70
+	rig.ServeRepositoryRead(repo)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
+	writeHead := func(head string) {
+		t.Helper()
+		apitest.WriteHead(t, rig.Database, repo, pull, head, "open", rig.Issue.Key)
+		apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
+	}
+	writeHead(apitest.HeadCommit)
+	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer", "workspace": "worktree",
+		"repository": repo, "pull_request": pull},
+		map[string]any{"id": "review", "role": "reviewer", "needs": []string{"work"}, "attests": []string{"work"}})
+	team := uuid.NewString()
+	attempt := rig.Take(t, "work", team)
+	one, two := "/runs/"+attempt+"/launches/1", "/runs/"+attempt+"/launches/2"
+	first := report.Binding{BindingID: uuid.NewString(), TeamRun: team, Repository: repo,
+		PullRequest: pull, Revision: apitest.HeadCommit, ReadinessRevision: rig.LaunchRevision(t, attempt)}
+	confirm := func(path string, input report.Binding) *httptest.ResponseRecorder {
+		t.Helper()
+		input.ReadinessRevision = rig.LaunchRevision(t, attempt)
+		return rig.Call(t, http.MethodPut, path+apitest.DurableReportBind, rig.Daemon, input)
+	}
+	original := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm launch 1", confirm(one, first), http.StatusOK))
+	if original.Placement == nil || original.Placement.Workspace != "worktree" || original.Placement.PlaceKey == "" ||
+		original.Placement.Revision != apitest.HeadCommit || original.Placement.RepositoryID <= 0 || original.Placement.PullID <= 0 {
+		t.Fatalf("launch 1 did not bind the identified pull in its worktree: %+v", original.Placement)
+	}
+	writeHead(apitest.LifecycleNextHead)
+	second := first
+	second.BindingID, second.Revision = uuid.NewString(), apitest.LifecycleNextHead
+	apitest.WantStatus(t, "do not start a second launch before the first ends", confirm(two, second), http.StatusConflict)
+	apitest.WantStatus(t, "retire the predecessor", rig.Call(t, http.MethodDelete, one, rig.Daemon, nil), http.StatusOK)
+	stale := second
+	stale.Revision = apitest.HeadCommit
+	apitest.WantStatus(t, "reject the predecessor's old checkout", confirm(two, stale), http.StatusConflict)
+	other := second
+	other.PullRequest++
+	apitest.WantStatus(t, "reject a different pull with this revision", confirm(two, other), http.StatusConflict)
+	for _, label := range []string{"bind the replacement", "repeat the exact binding"} {
+		got := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, label, confirm(two, second), http.StatusOK))
+		want := *original.Placement
+		want.Revision = apitest.LifecycleNextHead
+		if got.Placement == nil || *got.Placement != want {
+			t.Fatalf("%s: replacement placement %+v, want %+v", label, got.Placement, want)
+		}
+	}
+}
+
 func TestDefaultReviewRefusesAnOpeningPullFromAnUnrelatedRepository(t *testing.T) {
 	t.Parallel()
 	const issueRepo, pullRepo, pull = "acme/gadgets", "acme/widgets", 73
