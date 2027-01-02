@@ -27,6 +27,7 @@ func agentManager(t *testing.T) *manager {
 	t.Helper()
 	m := commandManager(t)
 	m.private = t.TempDir()
+	m.cfg.roleTempDir = t.TempDir()
 	m.guard = &pidGuard{}
 	return m
 }

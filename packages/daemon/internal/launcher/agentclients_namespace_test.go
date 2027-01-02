@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -95,15 +96,17 @@ func TestTheSocketOfTheClientsIsHidden(t *testing.T) {
 			}
 			state := t.TempDir()
 			settings, _, err := r.m.agentSettings(shimwire.LauncherStart{Generation: 5, Agent: &shimwire.LauncherAgentOrder{
-				Program: shimwire.AgentProgramClaudeCode, Role: r.role,
+				Program: shimwire.AgentProgramClaudeCode, Role: r.role, Beside: [][]string{{"/bin/true"}},
 				RoleTextFile: filepath.Join(generationDir(filepath.Join(r.m.cfg.fixedRoot(), RolePrivateDir), 5), "role.md"),
 			}}, []string{"XDG_STATE_HOME=" + state}, dir, "")
 			if err != nil {
 				t.Fatal(err)
 			}
 			onlyMode := filepath.Join(dir, "mode.sock")
-			beside := filepath.Join(besideStateOf(settings), "envoy.sock")
-			for _, path := range []string{settings.Clients, onlyMode, beside} {
+			program := r.m.besideEnvironment(nil, settings)
+			beside := shimwire.EnvValue(program, besideSocketVariable)
+			kept := filepath.Join(shimwire.EnvValue(program, legionacp.StateVariable), "kept.sock")
+			for _, path := range []string{settings.Clients, onlyMode, beside, kept} {
 				listener, err := net.Listen("unix", path)
 				if err != nil {
 					t.Fatal(err)
@@ -127,6 +130,8 @@ func TestTheSocketOfTheClientsIsHidden(t *testing.T) {
 				r.cover.FixedRoot, r.cover.RolesDir, state,
 				settings.Clients,
 				fmt.Sprintf("/proc/%d/root%s", os.Getpid(), settings.Clients),
+				kept,
+				shimwire.EnvValue(settings.Environment, besideSocketVariable),
 			}
 			files := fmt.Sprintf("/proc/%d/fd", os.Getpid())
 			ctx, cancel := context.WithTimeout(t.Context(), waitBound(t))
@@ -153,7 +158,7 @@ func TestTheSocketOfTheClientsIsHidden(t *testing.T) {
 			}()
 			select {
 			case text := <-said:
-				want := []string{"mode.sock opened", "envoy.sock opened", "acp.sock refused", "acp.sock refused", "fd refused"}
+				want := []string{"envoy.sock opened", "mode.sock opened", "acp.sock refused", "acp.sock refused", "kept.sock refused", "envoy.sock opened", "fd refused"}
 				if got := strings.Split(strings.TrimSpace(text), "\n"); !slices.Equal(got, want) {
 					t.Fatalf("the agent program found %q, want %q; the launcher's log: %s", got, want, r.m.log.stderr.(*lockedBuffer).String())
 				}
