@@ -86,8 +86,8 @@ func TestImageDriftKind(t *testing.T) {
 					})
 					r.step("writer-ends-without-replacing-the-unfinished-worker", func(s *upgradeStep) {
 						clearing := time.Now()
-						imageDriftWriterStatus(s, `touch /tmp/image-drift-writer-stop`, false)
-						imageDriftWriterStatus(s, `test "$(cat /tmp/image-drift-writer)" = done`, true)
+						imageDriftExec(s, "signal the plugin writer to finish", `touch /tmp/image-drift-writer-stop`, false)
+						imageDriftExec(s, "the writer's completion marker", `test "$(cat /tmp/image-drift-writer)" = done`, true)
 						observeImageDriftHold(s, kube, "unfinishedTask", "background", clearing)
 					})
 				} else {
@@ -98,12 +98,17 @@ func TestImageDriftKind(t *testing.T) {
 			r.step("due-update-keeps-original-pod-between-turns-with-an-unfinished-task", func(s *upgradeStep) {
 				observeImageDriftHold(s, kube, "unfinishedTask", "working", betweenTurns)
 			})
-			if state.budget {
+			if state.dirty {
+				r.step("start-a-process-without-declaring-a-worker-job", startImageDriftUndeclaredJob)
+			}
+			if state.budget || state.dirty {
 				r.step("arm-pod-disruption-budget", holdImageDriftBudget)
 			}
 			r.step("original-process-exits", r.exitOriginal)
-			if state.budget {
-				r.step("budget-refuses-and-daemon-retries-the-original-uid", func(s *upgradeStep) { liftImageDriftBudget(s, kube) })
+			if state.budget || state.dirty {
+				r.step("budget-refuses-and-daemon-retries-the-original-uid", func(s *upgradeStep) {
+					liftImageDriftBudget(s, kube, state.dirty)
+				})
 			}
 			r.step("kubernetes-evicts-original-before-replacement", r.awaitEviction)
 			r.step("eviction-request-names-only-the-original-uid", kube.assertEviction)
@@ -206,11 +211,17 @@ printf '%s\n' done >/tmp/image-drift-writer`}
 		s.fail("the original turn ended before the plugin could start its background writer")
 	}
 	r.awaitTurnEnd(s)
-	imageDriftWriterStatus(s, `test "$(cat /tmp/image-drift-writer)" = writing`, true)
+	imageDriftExec(s, "the writer's running marker", `test "$(cat /tmp/image-drift-writer)" = writing`, true)
 	s.note("the worker plugin started a writer in the original pod %s and ended its turn", r.pod1.UID)
 }
 
-func imageDriftWriterStatus(s *upgradeStep, command string, retry bool) {
+func startImageDriftUndeclaredJob(s *upgradeStep) {
+	imageDriftExec(s, "start an undeclared process in the original pod", `
+nohup sleep 900 </dev/null >/dev/null 2>&1 &
+printf '%s\n' "$!" >/tmp/image-drift-undeclared-pid`, false)
+}
+
+func imageDriftExec(s *upgradeStep, what, command string, retry bool) {
 	r := s.r
 	check := func() (bool, string) {
 		ctx, cancel := context.WithTimeout(r.t.Context(), 10*time.Second)
@@ -221,9 +232,9 @@ func imageDriftWriterStatus(s *upgradeStep, command string, retry bool) {
 		return err == nil, fmt.Sprintf("%v: %s", err, out)
 	}
 	if retry {
-		s.await(time.Minute, "the writer's marker in the original pod", check)
+		s.await(time.Minute, what+" in the original pod", check)
 	} else if ok, detail := check(); !ok {
-		s.fail("release the writer running in pod %s: %s", r.pod1.UID, detail)
+		s.fail("%s in pod %s: %s", what, r.pod1.UID, detail)
 	}
 }
 
@@ -467,7 +478,7 @@ func holdImageDriftBudget(s *upgradeStep) {
 	})
 }
 
-func liftImageDriftBudget(s *upgradeStep, kube *imageDriftKubernetes) {
+func liftImageDriftBudget(s *upgradeStep, kube *imageDriftKubernetes, undeclaredJob bool) {
 	r := s.r
 	s.await(3*time.Minute, "two refusals of the original UID under the disruption budget", func() (bool, string) {
 		calls := kube.evictions()
@@ -482,6 +493,12 @@ func liftImageDriftBudget(s *upgradeStep, kube *imageDriftKubernetes) {
 	pods := r.livePods(s)
 	if len(pods) != 1 || pods[0].UID != r.pod1.UID {
 		s.fail("disruption budget did not keep the original pod %s: %+v", r.pod1.UID, pods)
+	}
+	if undeclaredJob {
+		imageDriftExec(s, "observe the undeclared process after the worker exited and eviction was attempted", `
+pid=$(cat /tmp/image-drift-undeclared-pid)
+test "$(ps -p "$pid" -o args= | xargs)" = "sleep 900"`, false)
+		s.note("the undeclared process in %s was still running when the disruption budget refused eviction of the original UID", r.pod1.UID)
 	}
 	if err := r.kube.PolicyV1().PodDisruptionBudgets(roleProfileNamespace).Delete(r.t.Context(), strings.ToLower(r.issue), metav1.DeleteOptions{}); err != nil {
 		s.fail("remove the disruption budget from %s: %v", r.pod1.UID, err)
