@@ -328,6 +328,7 @@ claude-envoy is the same design for Claude Code.
   A card written during a run is not counted, because its line is written where the run makes its next request.
 
 - A Stop names a message as withdrawn only once the records hold the withdrawal of its newest attempt made up to the press, the one that Dispatch marks as not run, and no copy of that attempt has shown or still waits, since the person would otherwise read "not run" of words that the agent has.
+  On the native path no other attempt of it may have an unknown end at that Stop either, such as a side question that still runs (`namedByStop` in pi-shared's `src/stop-told.ts`).
   Dispatch marks only that attempt, so once the withdrawals are saved and the Stop is answered, the plugin tells the person of each earlier attempt that it took back that the stop withdrew it.
   Where Dispatch does not take those words, the next start sends the same ones, once, and saves nothing more.
   The same possible-repeat fact that adds the warning to a recovered card or typed Retry makes its Stop outcome `stop-not-known`.

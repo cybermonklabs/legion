@@ -1297,6 +1297,7 @@ The request worker consumes each poll response before starting another poll, wit
 A poll without an answer after 10 s (`MOD_POLL_ANSWER_MS`) goes again under its number, before the server gives the mod up, and the server hands out that number's open requests again.
 The requests of a late answer still run, each once.
 A command, a new model or effort, and a side question to the model name the session that they were sent to, and the mod refuses one that comes after a `/clear` or a resume, so it runs nothing in the next session.
+One for the session that opens waits until Claude Code names that session.
 Under `ENVOY_SESSION_ID` they name none, since that id is not Claude Code's.
 The end of a session that the server reads late ends the wait of that session's messages alone.
 The server holds a poll it has nothing to hand out for 5 s (`MOD_POLL_HOLD_MS`).
@@ -1311,6 +1312,8 @@ One without an answer after 10 s (`MOD_ANSWER_MS`) goes again under its number, 
 One that fails in another way is dropped rather than replayed, since the server can have it.
 An aborted turn is confirmed by its named `turn-complete` event, after the writer finishes any withdrawal note.
 A tmux Stop whose three seconds pass before that event cancels the armed withdrawal and waits for the mod's answer until four seconds after the press: where the mod already committed the withdrawal, it answers once the note is appended, and the Stop is answered as stopped.
+Where a person sent one message twice, the Stop's answer names it only if its newest sending was taken back and no other sending of it can still run.
+Each other sending that was taken back gets a reply of its own, and a side question that runs keeps its answer.
 
 A row of the plugin reaches the model with the next request that Claude Code composes, and stands in
 the transcript about 0.1 seconds after that request, up to 2.1.325 as soon as it is appended. A
