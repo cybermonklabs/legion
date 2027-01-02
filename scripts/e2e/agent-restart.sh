@@ -843,7 +843,7 @@ talk='
         (.to | startswith("notifications.role.") or (startswith("notifications.") | not)))] |
       group_by([.to, .key // .at])[] | ([.[] | select(took)] | first) as $taken | ($taken // .[0]) +
         {took: ($taken != null), waits: ($taken == null and any(.[]; .status == null))} |
-      {to: (.to | receiver($agents)), kind: (.payload.kind? // null), text: (.payload.reason? // .text), took, waits}];
+      {at, to: (.to | receiver($agents)), kind: (.payload.kind? // null), text: (.payload.reason? // .text), took, waits}];
   def told($published; $agents; $from): [sent($published; $agents; $from)[] | select(.took)];'
 
 # hung_reading RUN ROLE ISSUE DIR makes run.json of the readings of a run of hung-call.
@@ -1079,13 +1079,13 @@ self_test_readings() {
   restart_reading "$work" >"$work/run.json" && judge_pod_restart daemon-cut "$work/run.json"
   printf '{"task":"T","conversation":"C"}' >"$work/before.json"
   down_at=1020 up_at=1200 met=''
-  jq -c 'map(.text |= sub("Read$"; "bash"))' "$work/sent.json" >"$work/published.json"
+  jq -c 'map(if .payload.reason? then .payload.reason |= sub("Read$"; "bash") else . end)' "$work/sent.json" >"$work/published.json"
   jq -cn '[{at: 1000, kind: "call", id: "2", name: "bash", text: ": agent-restart-call; sleep 3600"}, {at: 1124, kind: "result", id: "2", name: "bash", text: "[Command cancelled]\n"},
     {at: 1124, kind: "message", name: "developer", text: "its own"},
     {at: 1125, kind: "message", name: "", text: "A turn of yours was cancelled, because one call in it did not end: the tool call `$ : agent-restart-call; sleep 3600` (a tool)"},
     {at: 1130, kind: "call", id: "3", name: "bash", text: "for"}]' >"$work/conversation.json"
   hung_reading daemon-down implementer X-1 "$work" >"$work/run.json" && judge_hung daemon-down "$work/run.json"
-  jq -c 'map(.text |= sub("bash$"; "a tool"))' "$work/published.json" >"$work/unnamed.json" && mv "$work/unnamed.json" "$work/published.json"
+  jq -c 'map(if .payload.reason? then .payload.reason |= sub("bash$"; "a tool") else . end)' "$work/published.json" >"$work/unnamed.json" && mv "$work/unnamed.json" "$work/published.json"
   hung_reading daemon-down implementer X-1 "$work" >"$work/run.json"
   says "the notice to the architect does not name bash" "$(judge_hung daemon-down "$work/run.json")"
   printf '[]' >"$work/published.json"
