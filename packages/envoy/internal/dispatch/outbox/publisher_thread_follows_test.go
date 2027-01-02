@@ -195,7 +195,7 @@ func TestASessionThatLeftAThreadIsLeftOutOfItsReplies(t *testing.T) {
 }
 
 // A writer of the issue's spec hears of a question while its newest link does not leave it, whether the recipients
-// are chosen at the publish or were recorded at the commit.
+// are chosen at the publish or were recorded at the commit. The same holds for the resolution of its own comment there.
 func TestASessionThatLeftAQuestionIsLeftOutOfItsComments(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -206,8 +206,8 @@ func TestASessionThatLeftAQuestionIsLeftOutOfItsComments(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
 			broker := events.NewBroker()
-			if recorded {
-				broker.RecordRecipients()
+			if !recorded {
+				broker.LeaveRecipients()
 			}
 			seedIssue(t, database, "T-1", nil)
 			makePrimary(t, database, seedDocument(t, database, new("T-1"), "spec", writer, []model.Actor{writer, stayer}))
@@ -223,6 +223,10 @@ func TestASessionThatLeftAQuestionIsLeftOutOfItsComments(t *testing.T) {
 				for ask, want := range map[string][]string{left: {stayer.ID}, again: {writer.ID, stayer.ID}, other: {writer.ID, stayer.ID}} {
 					checks = append(checks, recipientCheck{event: appendCommentEvent(t, database, broker, eventType, alice, model.Comment{ID: uuid.NewString(), AskID: &ask}), want: want})
 				}
+			}
+			for ask, want := range map[string][]string{left: nil, again: {writer.ID}, other: {writer.ID}} {
+				own := seedAskComment(t, database, "T-1", ask, writer)
+				checks = append(checks, recipientCheck{event: appendCommentEvent(t, database, broker, "comment.resolved", alice, model.Comment{ID: own, AskID: &ask}), want: want})
 			}
 			checkSessionRecipients(t, database, checks)
 		})
