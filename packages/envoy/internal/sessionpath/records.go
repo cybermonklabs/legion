@@ -283,7 +283,7 @@ func (r *Records) Refused(sessionID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	held, now := r.sessions[sessionID], r.clock.Now()
-	if held == nil || held.ended.IsZero() || now.Sub(held.ended) <= LateAfter {
+	if held == nil || held.ended.IsZero() {
 		return
 	}
 	if !held.asksLate(now) {

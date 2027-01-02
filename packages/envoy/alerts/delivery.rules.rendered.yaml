@@ -2,7 +2,7 @@ groups:
   - name: envoy_delivery
     rules:
       - alert: envoy_registration_refused
-        expr: sum by (cause) (increase(envoy_registrations_refused_total{cause!="path_elsewhere"}[10m])) > 100
+        expr: sum by (cause) (increase(envoy_registrations_refused_total[10m])) > 100
         for: 0s
         annotations:
           summary: Listeners refused more registrations of one cause in 10 minutes than the threshold allows.

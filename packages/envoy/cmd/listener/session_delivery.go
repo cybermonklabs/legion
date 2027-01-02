@@ -754,7 +754,6 @@ func (m *sessionDelivery) register(ctx context.Context, d *listenerDeps, body li
 		m.afterRegisterFilter()
 	}
 	if refused != nil && (refused.Reason == refusal.PathElsewhere || refused.Reason == refusal.PathTooOld) && m != nil && m.paths != nil {
-		m.paths.Refused(body.SessionID)
 	}
 	return outcome, refused, unlock
 }
