@@ -329,10 +329,10 @@ self_test() {
   }
   local no2='{"code":"REPORT_DENIED","error":"wrong repository"}'
   local longer='{"code":"REPORT_INVALID","error":"no head on branch"}'
-  local punct='{"code":"REPORT_INVALID","error":"bad } branch\n\"one\""}'
+  local punct='{"code":"REPORT_INVALID","error":"bad } branch\n\"one\" "}'
   local why="does not give Dispatch's reason" first='dispatch report: refused (400): '
   local prompt='A report that you saved was refused. The answer has the status 400: '
-  shown() { jq -r --arg first "$first" '"\($first)\(.code): \(.error | gsub("\n"; ""))"' <<<"$1"; }
+  shown() { jq -r --arg first "$first" '"\($first)\(.code): \(.error | gsub("\n"; "") | sub(" $"; ""))"' <<<"$1"; }
   told() { jq -cn --args '{worker: $ARGS.positional}' "$@"; }
   local both
   both="[$(report k "$no"),$(report l "$no2")]"
@@ -460,9 +460,21 @@ self_test() {
   same "what a command printed in the background" \
     "$(talked "$(said result 1 "$job"),$(said result 2 "first lines"$'\n'"${job/dispatch-report/dispatch-report-2}"),$(late 3 "$ended"$'\n'"1 $kept"),$(late 4 "$ended"$'\n'"again $kept"),$(late 5 "── Job dispatch-report-2 (x) ──"$'\n'"2 $kept")" printed_in | jq -r 'map(split("\n")[1]) | join(" and ")')" \
     "1 $kept and 2 $kept"
+  local both_ended=$'2 background jobs have completed.\n\n── Job dispatch-report-2 (x) ──\n'"${first}no head"$'\n\n── Job dispatch-report (y) ──\nsaved'
+  same "two commands in one message" \
+    "$(talked "$(said result 1 "$job"),$(said result 2 "${job/dispatch-report/dispatch-report-2}"),$(late 3 "$both_ended")" told_in | jq -c '.worker | map(contains("no head"))')" '[true]'
+  same "a name of a job that came again" "$(talked "$(said result 1 "$job"),$(said result 2 "$job"),$(late 3 "$ended"$'\n'"$first$no")" told_in | jq '.worker | length')" 1
+  same "a refusal before the background" "$(talked "$(said result 1 "$first$no"$'\n'"$job")" told_in | jq -c .worker)" "$(told "$first$no" | jq -c .worker)"
   same "what came from elsewhere" "$(talked "$(late 1 "$ended $kept"),$(said result 2 "$job"),$(late 3 "$ended $kept" envoy-message),$(late 4 "Background job dispatch-report-2 (x) $kept"),$(said call 5 "$kept"),$(said answer 6 "$kept")" printed_in | jq -c .)" '[]'
   same "a refusal in the background" "$(talked "$(said result 1 "$job"),$(late 2 "$ended"$'\n'"$first$no")" told_in | jq '.worker | length')" 1
-  talked_start() { if talked "$1" got_task; then echo yes; else echo no; fi; }
+  talked_start() {
+    local conversation="[$1]" issue=T-1
+    staging() { [ "$*" = "read T-1 conversation" ] && printf '%s' "$conversation"; }
+    if began; then echo yes; else echo no; fi
+  }
+  waited() { said result "$1" $'## Completed (1)\n\n### dispatch-report [bash] — completed\nIntent: x\n```\n'"$2"$'\n```\n'; }
+  same "a refusal that the agent waited for" "$(talked "$(said result 1 "$job"),$(waited 2 "$first$no")" told_in | jq '.worker | length')" 1
+  same "a start that the agent waited for" "$(talked_start "$ask,$(said result 1 "$job"),$(waited 2 "Do it.")")" yes
   same "a start in the background" "$(talked_start "$ask,$(said result 1 "$job")")" no
   same "a start in the background with its result" "$(talked_start "$ask,$(said result 1 "$job"),$(late 2 "$ended"$'\n'"Do it.")")" yes
   same "the agent runs" "$(for each in "omp omp" " omp" "omp claude-code" "claude-code claude-code"; do disk_of "${each% *}" "${each#* }" <<<'{"pod":"p","reports":[]}'; done | jq -s -c 'map(.agent)')" '[true,false,false,true]'
