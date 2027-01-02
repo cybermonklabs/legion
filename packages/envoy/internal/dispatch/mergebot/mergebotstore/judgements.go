@@ -34,7 +34,7 @@ func (s *Store) LandingObservations(ctx context.Context, repo string, numbers []
 			and h.state='open' and h.checked_at is not null and claim.issue_key is not null
 			and not exists (select from pull_request_link_reads l where l.repo=lower(h.repo) and l.number=h.number)
 			and f.github_readiness->>'head'=f.head_sha and f.github_readiness->>'base_ref'=h.base_ref
-			and f.closed_head is distinct from f.head_sha and f.draft is not true
+			and h.closed_seen_head_sha is distinct from f.head_sha and f.draft is not true
 			and not exists (select 1 from merge_window_repositories w where w.repo=f.repo
 				and w.default_branch=f.github_readiness->>'base_ref'
 				and w.base_sha is distinct from f.github_readiness->>'base')`, repo, numbers)

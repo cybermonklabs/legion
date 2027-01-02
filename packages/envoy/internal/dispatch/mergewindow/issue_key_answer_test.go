@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -68,9 +69,7 @@ func (r *keyAnswerRig) open(t *testing.T, pull keyAnswerPull) {
 	}
 	r.attribute(t)
 	if r.claims {
-		r.h.Exec(`insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
-			select repo, number, head_sha, event_at, $2, true from pull_request_heads where repo = $1 and number = 1`,
-			mergewindowtest.Repo, pull.claim)
+		storetest.StoreNamedIssue(t, r.h.Store.Pool, mergewindowtest.Repo, 1, pull.claim)
 	}
 }
 

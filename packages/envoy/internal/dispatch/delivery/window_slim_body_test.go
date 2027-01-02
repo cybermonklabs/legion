@@ -117,7 +117,7 @@ func serveSlimBody(t *testing.T, event string, body []byte) []contracts.Envelope
 // TestTheMergeWindowReadsTheSameFactsFromAnOwnEnvelopesCutBody: the merge window reads from the
 // github_body of a GitHub delivery's own envelope, cut to the fields it takes, the facts it reads
 // from the delivery's whole body: among them a synchronize's previous head, a draft, a dequeue's
-// reason, a stack, a fork's deleted head repository, a review's state, and whether a push owes the
+// reason, a stack, a review's state, and whether a push owes the
 // branch's code owners.
 func TestTheMergeWindowReadsTheSameFactsFromAnOwnEnvelopesCutBody(t *testing.T) {
 	t.Parallel()
@@ -147,7 +147,7 @@ func TestTheMergeWindowReadsTheSameFactsFromAnOwnEnvelopesCutBody(t *testing.T) 
 		}},
 		{"a pull request opened", "pull_request", opened, map[string]string{
 			"action": "opened", "number": "2", "state": "open", "draft": "false", "head_ref": "changes", "base_ref": "master",
-			"head_repo": "scrubbed-login-1/Hello-World", "additions": "1", "deletions": "1", "changed_files": "1", "sender": "scrubbed-login-1",
+			"additions": "1", "deletions": "1", "changed_files": "1", "sender": "scrubbed-login-1",
 			"updated_at": "2019-05-15T15:20:33Z",
 		}},
 		{"a pull request closed", "pull_request", slimBodyRecorded(t, "pull_request-closed.json"), map[string]string{

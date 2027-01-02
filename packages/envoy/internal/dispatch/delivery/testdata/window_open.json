@@ -2,7 +2,7 @@
   "about": "GitHub's first page of open pull requests, captured on 2026-12-06 by TestWindowReconcileLive (DISPATCH_WINDOW_LIVE=1) through gh using the role's GitHub App credential, not the fixture's installation token. Non-default branch names are replaced consistently by neutral branch-N names. Other response fields are unchanged. The test serves this page as the last page; the original pageInfo is retained here.",
   "command": ["gh", "api", "graphql", "--include", "--input", "-"],
   "request": {
-    "query": "query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner pullRequests(states:OPEN,first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{number state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft stack{number baseRefName} latestOpinionatedReviews(first:20,writersOnly:true){pageInfo{hasNextPage endCursor} nodes{databaseId state submittedAt author{login} commit{oid}}}}}}rateLimit{cost}}",
+    "query": "query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner pullRequests(states:OPEN,first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{number state updatedAt headRefOid headRefName baseRefName isDraft stack{number baseRefName} latestOpinionatedReviews(first:20,writersOnly:true){pageInfo{hasNextPage endCursor} nodes{databaseId state submittedAt author{login} commit{oid}}}}}}rateLimit{cost}}",
     "variables": {
       "cursor": null,
       "name": "legion",
@@ -22,7 +22,6 @@
               "baseRefName": "main",
               "headRefName": "branch-1",
               "headRefOid": "b7d42db4effef8bc7ef4b232e3720251b1f6ef1d",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -52,7 +51,6 @@
               "baseRefName": "main",
               "headRefName": "branch-2",
               "headRefOid": "8a1b95e5451615a0549146cfe3f17cfcf78f78d5",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -93,7 +91,6 @@
               "baseRefName": "main",
               "headRefName": "branch-3",
               "headRefOid": "25dd787a263eb20f411d0c4b86a4079b2122bb4f",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -123,7 +120,6 @@
               "baseRefName": "main",
               "headRefName": "branch-4",
               "headRefOid": "0351a020ef322022f7dc3196e7f6e048debb3846",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -153,7 +149,6 @@
               "baseRefName": "main",
               "headRefName": "branch-5",
               "headRefOid": "9819785f16d3bec486e461dd47c233bf888e64c8",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -183,7 +178,6 @@
               "baseRefName": "main",
               "headRefName": "branch-6",
               "headRefOid": "d806232f8b34deb96bd12b8fc2097d07479585f6",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -213,7 +207,6 @@
               "baseRefName": "main",
               "headRefName": "branch-7",
               "headRefOid": "c5bcc4f6aa68c748f0617be1728aed6374caecf3",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -243,7 +236,6 @@
               "baseRefName": "main",
               "headRefName": "branch-8",
               "headRefOid": "7837abb79bf34b4bad9ef886b8fe742e32dbc562",
-              "isCrossRepository": true,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -261,7 +253,6 @@
               "baseRefName": "main",
               "headRefName": "branch-9",
               "headRefOid": "7ae901ba80e3d6d4cbc763eaad28700742d36564",
-              "isCrossRepository": true,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -279,7 +270,6 @@
               "baseRefName": "main",
               "headRefName": "branch-10",
               "headRefOid": "88f1819b0f2c63b8992fefc311e1ffd82ffa1de8",
-              "isCrossRepository": true,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -297,7 +287,6 @@
               "baseRefName": "main",
               "headRefName": "branch-11",
               "headRefOid": "bfb83f5f64236cefec756991d38593f22843b1ff",
-              "isCrossRepository": true,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -315,7 +304,6 @@
               "baseRefName": "main",
               "headRefName": "branch-12",
               "headRefOid": "af49a41265e2dc5a9fe1b3bc16dabad645df30ee",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -356,7 +344,6 @@
               "baseRefName": "main",
               "headRefName": "branch-13",
               "headRefOid": "c9f4ad5cc7bfe313fdd0dc275e70cc37c470db05",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -386,7 +373,6 @@
               "baseRefName": "main",
               "headRefName": "branch-14",
               "headRefOid": "2dfbaa38fc86f48db0e37db8c041bfa3988d11bd",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -416,7 +402,6 @@
               "baseRefName": "main",
               "headRefName": "branch-15",
               "headRefOid": "620b3f95a6a28e67483ec334f6db8862abf524b5",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -434,7 +419,6 @@
               "baseRefName": "main",
               "headRefName": "branch-16",
               "headRefOid": "c6a6d5666582d11bac4514ef24a326e89da89117",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -464,7 +448,6 @@
               "baseRefName": "main",
               "headRefName": "branch-17",
               "headRefOid": "3ce34cd3a46342dfa508d4f851fc500a8cefd290",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -494,7 +477,6 @@
               "baseRefName": "main",
               "headRefName": "branch-18",
               "headRefOid": "4140a2f6b682e93cb319c1a90d858943e2a63241",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -524,7 +506,6 @@
               "baseRefName": "main",
               "headRefName": "branch-19",
               "headRefOid": "b780300cad6763bd9d90736badb00e575f6c61fa",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -542,7 +523,6 @@
               "baseRefName": "main",
               "headRefName": "branch-20",
               "headRefOid": "727c4356811040a0b2fe109bbaf28f2e0d6d9dfa",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -572,7 +552,6 @@
               "baseRefName": "main",
               "headRefName": "branch-21",
               "headRefOid": "bb13dbf88a0a13572109513cb1eee87da644310b",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -590,7 +569,6 @@
               "baseRefName": "main",
               "headRefName": "branch-22",
               "headRefOid": "8e525111aa30f88b313715d5184532328cec84bd",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -620,7 +598,6 @@
               "baseRefName": "main",
               "headRefName": "branch-23",
               "headRefOid": "70c4a73307489852859967dfccaa8205a5287578",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -638,7 +615,6 @@
               "baseRefName": "main",
               "headRefName": "branch-24",
               "headRefOid": "cd26f220b0cd85d2f64596d921a059a8383f9359",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -668,7 +644,6 @@
               "baseRefName": "main",
               "headRefName": "branch-25",
               "headRefOid": "da1f093586ac7b2db4ba2342fc827750791f0783",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -698,7 +673,6 @@
               "baseRefName": "main",
               "headRefName": "branch-26",
               "headRefOid": "f28f44f60d62331ca2a0983e378437787d2e180f",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -739,7 +713,6 @@
               "baseRefName": "main",
               "headRefName": "branch-27",
               "headRefOid": "53a07a90516db95f81e709a891ada330f563f0cd",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -769,7 +742,6 @@
               "baseRefName": "main",
               "headRefName": "branch-28",
               "headRefOid": "c27d91fb412add7c66b2c751b1cfebf564ff3714",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -787,7 +759,6 @@
               "baseRefName": "main",
               "headRefName": "branch-29",
               "headRefOid": "79fe4b75be8574b52d91e981143f0c488501ba56",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -805,7 +776,6 @@
               "baseRefName": "main",
               "headRefName": "branch-30",
               "headRefOid": "a5d781a250ad61f03555cb668cb74468e1775a35",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -846,7 +816,6 @@
               "baseRefName": "main",
               "headRefName": "branch-31",
               "headRefOid": "c09874911bc9d6159fe21df2a6ef4ec85923b036",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -864,7 +833,6 @@
               "baseRefName": "main",
               "headRefName": "branch-32",
               "headRefOid": "7fea3e48dca54e630820132eacabe2c0470c8d9f",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -905,7 +873,6 @@
               "baseRefName": "branch-32",
               "headRefName": "branch-33",
               "headRefOid": "138dbee41c2885b74c08606558a54277ad67e777",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -935,7 +902,6 @@
               "baseRefName": "main",
               "headRefName": "branch-34",
               "headRefOid": "f483a9147160931aaef9fcb32b738a3104e3c20d",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -965,7 +931,6 @@
               "baseRefName": "branch-32",
               "headRefName": "branch-35",
               "headRefOid": "4078e107cbe7704af3ce2cbef304726954db2bfb",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -995,7 +960,6 @@
               "baseRefName": "main",
               "headRefName": "branch-36",
               "headRefOid": "b48c6fefa37071980cbcc22e879372fb882d7e6d",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -1025,7 +989,6 @@
               "baseRefName": "main",
               "headRefName": "branch-37",
               "headRefOid": "7f035bfa41bf5b3b90134192b9859ddfbb78a946",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -1055,7 +1018,6 @@
               "baseRefName": "main",
               "headRefName": "branch-38",
               "headRefOid": "ed772a7e0d5f763a54bf0c024a35c43addea27b7",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -1085,7 +1047,6 @@
               "baseRefName": "main",
               "headRefName": "branch-39",
               "headRefOid": "b2b7a3137ce62083fd7328435fa895bf0a92a120",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -1115,7 +1076,6 @@
               "baseRefName": "main",
               "headRefName": "branch-40",
               "headRefOid": "7f96168d65de40aea3fdcb7da4b2297f5cd14134",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -1145,7 +1105,6 @@
               "baseRefName": "main",
               "headRefName": "branch-41",
               "headRefOid": "470936431cba9d7d78f8c0b3f70173061b3ef389",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -1175,7 +1134,6 @@
               "baseRefName": "branch-43",
               "headRefName": "branch-42",
               "headRefOid": "e555ec6edfc2ecf9cbdb76469625fc9ed38adadb",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -1205,7 +1163,6 @@
               "baseRefName": "branch-42",
               "headRefName": "branch-44",
               "headRefOid": "a64c6ff910e6ecaac5131e574af9c22a21a70612",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -1235,7 +1192,6 @@
               "baseRefName": "branch-46",
               "headRefName": "branch-45",
               "headRefOid": "c445152e93c13e2a12aa98d0921ea54dcf274aac",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -1265,7 +1221,6 @@
               "baseRefName": "main",
               "headRefName": "branch-47",
               "headRefOid": "8d3592bee187129e0b9a3f58035ec98bcf8c5221",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -1283,7 +1238,6 @@
               "baseRefName": "branch-45",
               "headRefName": "branch-48",
               "headRefOid": "bd6e60a725ee5aaa19d0f7fb83509eb493f170f1",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -1313,7 +1267,6 @@
               "baseRefName": "branch-45",
               "headRefName": "branch-49",
               "headRefOid": "c453ca762909b0da289bcaeaf12f8ba98d194956",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -1343,7 +1296,6 @@
               "baseRefName": "main",
               "headRefName": "branch-50",
               "headRefOid": "7e20492b625d6b015944d04549663706d23ded23",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -1373,7 +1325,6 @@
               "baseRefName": "main",
               "headRefName": "branch-51",
               "headRefOid": "d4dd44ab16dbeb4547083ce46ddc28ed10255db3",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -1403,7 +1354,6 @@
               "baseRefName": "branch-45",
               "headRefName": "branch-43",
               "headRefOid": "fe0087b89bdb3a4cc8609040a74a06460e6c3247",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -1433,7 +1383,6 @@
               "baseRefName": "main",
               "headRefName": "branch-52",
               "headRefOid": "f8b583dfce6593e1d5b964bbb27847466386c07d",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -1463,7 +1412,6 @@
               "baseRefName": "main",
               "headRefName": "branch-53",
               "headRefOid": "ff3c2dc3d960ad1ea62eac2c96ac381c57820023",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -1481,7 +1429,6 @@
               "baseRefName": "main",
               "headRefName": "branch-54",
               "headRefOid": "d39c542098bff303557ba579c67e92cae2f4fb7e",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -1511,7 +1458,6 @@
               "baseRefName": "main",
               "headRefName": "branch-55",
               "headRefOid": "c9ac1b177bfc5c0d16751d59689a722ae4208b2b",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -1541,7 +1487,6 @@
               "baseRefName": "main",
               "headRefName": "branch-56",
               "headRefOid": "3f6d7fe7231b6d0cdddec6d5eefb7ff7f81a795b",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -1559,7 +1504,6 @@
               "baseRefName": "main",
               "headRefName": "branch-57",
               "headRefOid": "7747e7671c3f1c420e29cad0a9d31dc58dbf4c5b",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -1577,7 +1521,6 @@
               "baseRefName": "main",
               "headRefName": "branch-58",
               "headRefOid": "d2da66d7eef2c0e9861b4b7599b4e81712d0bdc1",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -1595,7 +1538,6 @@
               "baseRefName": "main",
               "headRefName": "branch-59",
               "headRefOid": "df40decadf9eac6ea77c04b76bcb17c183635fa7",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -1613,7 +1555,6 @@
               "baseRefName": "main",
               "headRefName": "branch-60",
               "headRefOid": "aaf28da71812e5c4ee8d1b3d9e19f3b3048ab06a",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -1631,7 +1572,6 @@
               "baseRefName": "main",
               "headRefName": "branch-61",
               "headRefOid": "97c620377c81ac460fb8faae6f206bef03bc17b8",
-              "isCrossRepository": false,
               "isDraft": true,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -1649,7 +1589,6 @@
               "baseRefName": "main",
               "headRefName": "branch-62",
               "headRefOid": "493eccd0bbd7ac51e7903d0401a7e9a317ec2ad4",
-              "isCrossRepository": false,
               "isDraft": true,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -1667,7 +1606,6 @@
               "baseRefName": "main",
               "headRefName": "branch-63",
               "headRefOid": "aa41fbe125a937ad4bf5bad0c764c22060dabae2",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -1685,7 +1623,6 @@
               "baseRefName": "main",
               "headRefName": "branch-64",
               "headRefOid": "4a2fe0a04282e5b547ce05c48c10c85ef36225e3",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -1703,7 +1640,6 @@
               "baseRefName": "branch-66",
               "headRefName": "branch-65",
               "headRefOid": "32371f8943fad31af15a87eb7bcec5ed21bcfc49",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -1721,7 +1657,6 @@
               "baseRefName": "main",
               "headRefName": "branch-67",
               "headRefOid": "d95cb518dc14cb84d6982da94b29967bb46b8b73",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -1751,7 +1686,6 @@
               "baseRefName": "main",
               "headRefName": "branch-68",
               "headRefOid": "439c866a9c677509534a75d9d0fb40cfae5ff82c",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -1781,7 +1715,6 @@
               "baseRefName": "main",
               "headRefName": "branch-69",
               "headRefOid": "947174c2bce29fe6a8c208e24694c2e7258b3412",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -1822,7 +1755,6 @@
               "baseRefName": "main",
               "headRefName": "branch-70",
               "headRefOid": "c4ad044303399b6a9c878d191f41bcec79f93080",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -1852,7 +1784,6 @@
               "baseRefName": "branch-70",
               "headRefName": "branch-71",
               "headRefOid": "60d42f7f3be46239250caef0547702c0f3aa8a63",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -1882,7 +1813,6 @@
               "baseRefName": "main",
               "headRefName": "branch-72",
               "headRefOid": "bf61aab704ba45805fddd2adc13fd829a53bbfc0",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -1912,7 +1842,6 @@
               "baseRefName": "main",
               "headRefName": "branch-73",
               "headRefOid": "05b849c153d8a3a27c574c57a4c28d8205bd780f",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -1942,7 +1871,6 @@
               "baseRefName": "main",
               "headRefName": "branch-74",
               "headRefOid": "f4264502f94bea4fb32591ee2a89c535ab120da3",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -1972,7 +1900,6 @@
               "baseRefName": "main",
               "headRefName": "branch-75",
               "headRefOid": "a64552af1adeadb41859dcc45ffd5d83e52e701b",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -2002,7 +1929,6 @@
               "baseRefName": "branch-27",
               "headRefName": "branch-76",
               "headRefOid": "5f05204599c2b1594dcf09f4c70a8241084013d8",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -2032,7 +1958,6 @@
               "baseRefName": "main",
               "headRefName": "branch-77",
               "headRefOid": "306d482c5ed0122c0575d7536aa625bd1b6a29a4",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -2062,7 +1987,6 @@
               "baseRefName": "main",
               "headRefName": "branch-78",
               "headRefOid": "cb19159e7e85345a9674c88d2a5d6fc345f96d36",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -2080,7 +2004,6 @@
               "baseRefName": "main",
               "headRefName": "branch-79",
               "headRefOid": "e13e91c14bf1293ccf3438f09d346b7bbe2a1140",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -2110,7 +2033,6 @@
               "baseRefName": "main",
               "headRefName": "branch-80",
               "headRefOid": "908486b8c2e07a094f53b72eab21b336efe26efd",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -2140,7 +2062,6 @@
               "baseRefName": "main",
               "headRefName": "branch-81",
               "headRefOid": "8bc3ca4f9ac906c078d98d77401875d289c0513d",
-              "isCrossRepository": false,
               "isDraft": true,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -2158,7 +2079,6 @@
               "baseRefName": "main",
               "headRefName": "branch-82",
               "headRefOid": "c8e2a689b56966ebf2b48b235a6146a52076d860",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -2188,7 +2108,6 @@
               "baseRefName": "branch-68",
               "headRefName": "branch-83",
               "headRefOid": "c950652fef992098ec627b809bec0524a80dc8aa",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -2218,7 +2137,6 @@
               "baseRefName": "main",
               "headRefName": "branch-84",
               "headRefOid": "7f788c27413db2dac8ba16a51249557145fea18c",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -2259,7 +2177,6 @@
               "baseRefName": "main",
               "headRefName": "branch-85",
               "headRefOid": "9a1eb51e98ff7c3192ee23bd894de3b4b172599d",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -2289,7 +2206,6 @@
               "baseRefName": "branch-87",
               "headRefName": "branch-86",
               "headRefOid": "7a09f10e604baca4ded9cb569cfb0539f7d723a4",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -2307,7 +2223,6 @@
               "baseRefName": "branch-85",
               "headRefName": "branch-88",
               "headRefOid": "7a7b998ace4cfab4448b0392450ef9be1460be5d",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -2337,7 +2252,6 @@
               "baseRefName": "branch-90",
               "headRefName": "branch-89",
               "headRefOid": "6c9085c0f447e36d3d8f3e6e4225ce515367aca1",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -2355,7 +2269,6 @@
               "baseRefName": "branch-87",
               "headRefName": "branch-91",
               "headRefOid": "6f788a1f50bec59c7bce17c1a133ec4e2b03d7a8",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -2373,7 +2286,6 @@
               "baseRefName": "branch-85",
               "headRefName": "branch-92",
               "headRefOid": "20c22ad39bc889f00977d0da8d0a7bf98c9f5022",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [
@@ -2403,7 +2315,6 @@
               "baseRefName": "branch-91",
               "headRefName": "branch-93",
               "headRefOid": "679f90b68bf0340f9866b912994da8dd53bb972f",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -2421,7 +2332,6 @@
               "baseRefName": "main",
               "headRefName": "branch-94",
               "headRefOid": "0e1c253d222f0fe8f288ff74496e9eba2e3bbe9d",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -2439,7 +2349,6 @@
               "baseRefName": "main",
               "headRefName": "branch-95",
               "headRefOid": "d4b5323bd1b944f6424b2b61eb97844f7fa5dfaa",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -2457,7 +2366,6 @@
               "baseRefName": "branch-90",
               "headRefName": "branch-96",
               "headRefOid": "6f5333eeaf3d0a6166b7258fd3d8d7e469b58126",
-              "isCrossRepository": false,
               "isDraft": true,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -2475,7 +2383,6 @@
               "baseRefName": "main",
               "headRefName": "branch-97",
               "headRefOid": "0ef9912110b7ae22d22b23497d15660585db904d",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -2493,7 +2400,6 @@
               "baseRefName": "main",
               "headRefName": "branch-98",
               "headRefOid": "8a7a6c14151beeb3b9744b30f27c0c3a27ebd5a0",
-              "isCrossRepository": false,
               "isDraft": true,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -2511,7 +2417,6 @@
               "baseRefName": "main",
               "headRefName": "branch-99",
               "headRefOid": "b0573b74ac8e5e6fd92d543ccb37b8a6100aca65",
-              "isCrossRepository": false,
               "isDraft": true,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -2529,7 +2434,6 @@
               "baseRefName": "main",
               "headRefName": "branch-100",
               "headRefOid": "99ecfcb0f28313639f325e06bf98037bcbc3c482",
-              "isCrossRepository": false,
               "isDraft": false,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -2547,7 +2451,6 @@
               "baseRefName": "main",
               "headRefName": "branch-101",
               "headRefOid": "edd65433a754d98bfae0183b4c4508fc5707a7ef",
-              "isCrossRepository": false,
               "isDraft": true,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -2565,7 +2468,6 @@
               "baseRefName": "main",
               "headRefName": "branch-102",
               "headRefOid": "825a99b4b521deea03e15861a51f49dfd4316cd3",
-              "isCrossRepository": false,
               "isDraft": true,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -2583,7 +2485,6 @@
               "baseRefName": "main",
               "headRefName": "branch-103",
               "headRefOid": "6e5f36e4be8f2f1e413e844923e34c9b64da554a",
-              "isCrossRepository": false,
               "isDraft": true,
               "latestOpinionatedReviews": {
                 "nodes": [],
@@ -2601,7 +2502,6 @@
               "baseRefName": "branch-103",
               "headRefName": "branch-104",
               "headRefOid": "1215b58334ae573fd0f5ef31c24d84851abfe06e",
-              "isCrossRepository": false,
               "isDraft": true,
               "latestOpinionatedReviews": {
                 "nodes": [],

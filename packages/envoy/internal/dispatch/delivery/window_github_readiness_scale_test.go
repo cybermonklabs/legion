@@ -33,8 +33,9 @@ func (c censusPacingClock) Sleep(ctx context.Context, d time.Duration) error {
 
 func seedCensusHeads(t *testing.T, r *WindowReconcile, repo string, bases []string) {
 	t.Helper()
-	if _, err := r.pool.Exec(t.Context(), `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state)
-		select $1, n, 'head-' || n, 'branch-' || n, base_ref, 'open'
+	if _, err := r.pool.Exec(t.Context(), `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state,
+			verified_head_repository, verified_repository_head_sha)
+		select $1, n, 'head-' || n, 'branch-' || n, base_ref, 'open', $1, 'head-' || n
 		from unnest($2::text[]) with ordinality as p(base_ref, n)
 		on conflict (repo, number) do update set base_ref=excluded.base_ref`, repo, bases); err != nil {
 		t.Fatal(err)

@@ -18,6 +18,9 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
+	if err := lockWindowHead(ctx, tx, repo.full, p.Number); err != nil {
+		return false, err
+	}
 	inserted, err := tx.Exec(ctx, windowFactsInsert, repo.full, p.Number, p.Head)
 	if err != nil {
 		return false, err
@@ -62,6 +65,16 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 	if decision == "" {
 		decision = "NONE"
 	}
+	var closedSeen *string
+	if !open {
+		closedSeen = &p.Head
+	}
+	if _, err := tx.Exec(ctx, `
+		update pull_request_heads set closed_seen_head_sha = $3
+		where lower(repo) = lower($1) and number = $2 and closed_seen_head_sha is distinct from $3`,
+		repo.full, p.Number, closedSeen); err != nil {
+		return false, err
+	}
 	resetCounts := ""
 	if factsHeadChanged {
 		resetCounts = "changed_files = null, additions = null, deletions = null,"
@@ -75,24 +88,15 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 			stack_base = case when $6 then stack_base else $7 end,
 			stack_number = case when $6 then stack_number else $8 end,
 			stack_base_ref = case when $6 then stack_base_ref else $9 end,
-			queue_request = case when $13 then nextval('merge_window_queue_requests') else queue_request end,
-			cross_repository = coalesce($10, cross_repository),
-			closed_head = case when $14 then null else $3 end,
-			review_decision = case when $14 then $16 else review_decision end,
-			review_decision_head = case when $14 then $3 else review_decision_head end,
-			labels = coalesce($17::text[], labels),
-			`+unreadSet("$11", "$12", "$15")+`
+			queue_request = case when $12 then nextval('merge_window_queue_requests') else queue_request end,
+			review_decision = case when $13 then $15 else review_decision end,
+			review_decision_head = case when $13 then $3 else review_decision_head end,
+			labels = coalesce($16::text[], labels),
+			`+unreadSet("$10", "$11", "$14")+`
 		from stamp where repo = $1 and number = $2`,
-		repo.full, p.Number, p.Head, p.Draft, p.UpdatedAt, keepStack, p.BaseRef, number, trunk, p.Cross, add, clear, refreshQueue, open,
+		repo.full, p.Number, p.Head, p.Draft, p.UpdatedAt, keepStack, p.BaseRef, number, trunk, add, clear, refreshQueue, open,
 		causes, decision, p.Labels.names()); err != nil {
 		return false, err
-	}
-	if p.Cross != nil {
-		repositoryID, pullID := p.readinessPullIDs()
-		if err := recordWindowRepositoryObservation(ctx, tx, repo.full, p.Number, p.Head,
-			pullIdentity{repositoryID: repositoryID, pullID: pullID}, p.UpdatedAt, started, *p.Cross); err != nil {
-			return false, err
-		}
 	}
 	if err := writeWindowMergeableRead(ctx, tx, repo.full, p.Number, p.Head, p.BaseRef, p.Mergeable, started); err != nil {
 		return false, err
@@ -106,6 +110,18 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 }
 
 const windowFactsInsert = `insert into pull_request_window_facts (repo, number, head_sha) values ($1, $2, $3) on conflict do nothing`
+
+const windowHeadLock = `select from pull_request_heads where lower(repo) = lower($1) and number = $2 for no key update`
+
+func lockWindowHead(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	if tag, err := store.ExecLockWaitTag(ctx, tx, windowHeadLock, repo, number); err != nil || tag.RowsAffected() > 0 {
+		return err
+	}
+	if err := LockPullRequestHead(ctx, tx, repo, number); err != nil {
+		return err
+	}
+	return store.ExecLockWait(ctx, tx, windowHeadLock, repo, number)
+}
 
 const windowFactsLock = `select from pull_request_window_facts where repo = $1 and number = $2 for update`
 

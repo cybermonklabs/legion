@@ -681,7 +681,7 @@ func callPastPageRetries(t *testing.T, r *WindowReconcile, call func() error, sp
 
 func seedWindowHead(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, base string) {
 	t.Helper()
-	head := PullRequestHead{Repo: repo, Number: number, HeadSHA: fmt.Sprintf("head-%d", number), HeadRef: fmt.Sprintf("branch-%d", number), BaseRef: base, State: "open"}
+	head := PullRequestHead{Repo: repo, Number: number, HeadSHA: fmt.Sprintf("head-%d", number), HeadRef: fmt.Sprintf("branch-%d", number), VerifiedHeadRepository: repo, BaseRef: base, State: "open"}
 	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
 		t.Fatalf("seed the head row of %s#%d: %v", repo, number, err)
 	}
@@ -1032,7 +1032,7 @@ func TestAPullRequestNoEventReachedGetsItsHeadRow(t *testing.T) {
 		"number": 11, "title": "an approved change", "body": "", "html_url": "https://github.com/acme/widgets/pull/11",
 		"state": "open", "merged": false, "updated_at": "2026-03-01T00:00:00Z",
 		"head": map[string]any{"ref": "branch-11", "sha": "head-11", "repo": map[string]any{"full_name": "acme/widgets"}},
-		"base": map[string]any{"ref": "main"},
+		"base": windowRESTBase("main"),
 	}
 	fake.mu.Unlock()
 	if err := r.Pass(t.Context()); err != nil {
@@ -1068,7 +1068,7 @@ func TestWindowPassCountsEachAnswer(t *testing.T) {
 		"number": 11, "title": "an approved change", "html_url": "https://github.com/acme/widgets/pull/11",
 		"state": "open", "updated_at": "2026-03-01T00:00:00Z",
 		"head": map[string]any{"ref": "branch-11", "sha": "head-11", "repo": map[string]any{"full_name": "acme/widgets"}},
-		"base": map[string]any{"ref": "main"},
+		"base": windowRESTBase("main"),
 	}
 	var logs logtest.Buffer
 	r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
@@ -1435,6 +1435,7 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 		values ('cybermonklabs/legion', $1, 'old', '{"head":"old","base_ref":"main","review":"APPROVED"}')`, merged); err != nil {
 		t.Fatal(err)
 	}
+	seedWindowHead(t, ctx, pool, "cybermonklabs/legion", merged, "main")
 	r := NewWindowReconcile(pool, fake.newTestClient(), &windowTestCI{present: true}, []string{"cybermonklabs/legion"}, nil)
 	r.clock = clocktest.New(windowTestStart)
 	if err := r.Pass(ctx); err != nil {
@@ -1478,7 +1479,7 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 		t.Fatalf("the repository = %+v; the pass records no rules, so it records them unread", recorded.Repository)
 	}
 	var closed *string
-	if err := pool.QueryRow(ctx, `select closed_head from pull_request_window_facts where repo = 'cybermonklabs/legion' and number = $1`, merged).Scan(&closed); err != nil || closed == nil || *closed == "" {
+	if err := pool.QueryRow(ctx, `select closed_seen_head_sha from pull_request_heads where repo = 'cybermonklabs/legion' and number = $1`, merged).Scan(&closed); err != nil || closed == nil || *closed == "" {
 		t.Fatalf("the merged #%d has no persisted closed head: %v, %v", merged, closed, err)
 	}
 	if err := r.Pass(ctx); err != nil {

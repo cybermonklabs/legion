@@ -1262,6 +1262,7 @@ func TestAMissingRepositoryReviewHoldsTheMergeForAnAddedReviewer(t *testing.T) {
 		    'conflict', 'MERGEABLE', 'review', 'REVIEW_REQUIRED', 'open_review_requests', 0,
 		    'read_at', clock_timestamp(), 'repository_id', $5::bigint, 'pull_id', $6::bigint))`,
 		apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, currentBase, repositoryID, pullID)
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil)
 
 	generated := generatedRoleSlots(f.Workflow(t), "work", "test")
 	at := slices.IndexFunc(generated, func(slot workflowstore.TaskSlot) bool { return slot.Role == "merger" && slot.Ready })

@@ -1,6 +1,7 @@
 package issues
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"math"
@@ -194,8 +195,11 @@ func bindTaskPullRequests(ctx context.Context, tx pgx.Tx, broker *events.Broker,
 	if err := reads.lockItemSources(ctx, tx); err != nil {
 		return nil, err
 	}
+	tasks := slices.SortedFunc(slices.Values(plan.Tasks), func(a, b workflowstore.PlanTask) int {
+		return cmp.Or(strings.Compare(refs.RepoKey(a.Repository), refs.RepoKey(b.Repository)), cmp.Compare(a.PullRequest, b.PullRequest))
+	})
 	var appended []model.Event
-	for _, task := range plan.Tasks {
+	for _, task := range tasks {
 		if task.PullRequest == 0 {
 			continue
 		}

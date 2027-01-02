@@ -85,14 +85,16 @@ func (s *verdictSeed) fill(t *testing.T, numbers []int) {
 	for _, statement := range []string{
 		`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key,
 			attribution_source, attribution_rule, title, url, checked_at, facts_at, attribution_complete,
-			pull_repository_id, pull_request_id, base_sha_ref, base_sha_head, verified_repository_head_sha)
+			pull_repository_id, pull_request_id, base_sha_ref, base_sha_head, verified_head_repository, verified_repository_head_sha,
+			verified_repository_pull_repository_id, verified_repository_pull_request_id)
 		select p.repo, n, head, 'b' || n, 'main', 'open', issue, '', p.attribution_rule, 'feat: pull request ' || n, pulls.url,
 			p.checked_at + shift, p.facts_at + shift, true, p.pull_repository_id,
-			p.pull_repository_id * 1000000000 + n, 'main', head, head
+			p.pull_repository_id * 1000000000 + n, 'main', head, p.verified_head_repository, head,
+			p.verified_repository_pull_repository_id, p.verified_repository_pull_repository_id * 1000000000 + n
 		from pulls cross join pull_request_heads p where p.repo = $3 and p.number = $2 order by n`,
-		`insert into pull_request_window_facts (repo, number, head_sha, draft, cross_repository, unread_causes, updated_at,
+		`insert into pull_request_window_facts (repo, number, head_sha, draft, unread_causes, updated_at,
 			github_readiness_fence, github_readiness_invalidated_at)
-		select f.repo, n, head, false, false, '{}', f.updated_at + shift,
+		select f.repo, n, head, false, '{}', f.updated_at + shift,
 			jsonb_set(f.github_readiness_fence, '{head}', to_jsonb(head), false), f.github_readiness_invalidated_at + shift
 		from pulls cross join pull_request_window_facts f where f.repo = $3 and f.number = $2 order by n`,
 		`insert into issue_external_links (issue_key, url, kind)
@@ -340,6 +342,7 @@ func (s *verdictSeed) shape(t *testing.T, table string, number int, shift *time.
 			match(row, "url", url)
 			match(row, "title", "feat: pull request "+n)
 			match(row, "pull_request_id", json.Number(strconv.FormatInt(mergewindowtest.PullRequestID(number), 10)))
+			match(row, "verified_repository_pull_request_id", json.Number(strconv.FormatInt(mergewindowtest.PullRequestID(number), 10)))
 			moveTime(row, "checked_at")
 			moveTime(row, "facts_at")
 		case "public.pull_request_items":

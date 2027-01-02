@@ -383,6 +383,29 @@ func TestARepairReadAnEventFencedOffKeepsItsDebt(t *testing.T) {
 	}
 }
 
+func TestTheRepairOfAClosedPullRequestWithNoHeadRowEnds(t *testing.T) {
+	t.Parallel()
+	r, fake, _ := windowRepairTestRig(t)
+	ctx := t.Context()
+	if err := oweWindowRepair(ctx, r.pool, "acme/widgets", 9, windowRepairMarker); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	fake.direct[9] = windowTestPull(9, "main")
+	fake.direct[9]["state"] = "CLOSED"
+	fake.mu.Unlock()
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the repair pass: %v", err)
+	}
+	var heads, owed int
+	if err := r.pool.QueryRow(ctx, `select (select count(*) from pull_request_heads where number = 9), (select count(*) from merge_window_repairs where number = 9)`).Scan(&heads, &owed); err != nil {
+		t.Fatal(err)
+	}
+	if heads != 0 || owed != 0 {
+		t.Errorf("after the read of closed #9 there are %d head rows and %d reads owed, want none", heads, owed)
+	}
+}
+
 // An event that only owes a read fences nothing off, so a repair read already under way can hold
 // an answer older than the event. That debt outlasts the read, and a debt made again keeps its
 // place in the line, or a busy pull request would never have its turn.

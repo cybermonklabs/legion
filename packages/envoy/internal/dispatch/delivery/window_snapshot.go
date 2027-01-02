@@ -27,7 +27,7 @@ var windowIssueFactsQuery = `
 	` + refs.IssuePriorityJoin + `
 	where i.key = any($1)`
 
-const windowClaimedHeads = `select c.repo, c.number, c.head_sha, h.head_ref, c.checked_at, c.event_at, c.in_repo
+const windowClaimedHeads = `select c.repo, c.number, c.head_sha, h.head_ref, c.checked_at, c.event_at, not c.in_repo
 	from merge_bot_claimed_heads($1, $2, $3::int[], $4) c
 	join pull_request_heads h on h.repo = c.repo and h.number = c.number
 	order by c.number`
@@ -49,7 +49,7 @@ func MergeBotClaimedHeads(ctx context.Context, q store.Queryer, repo, issue stri
 	var heads []AttributedHead
 	for rows.Next() {
 		h := AttributedHead{Open: true}
-		if err := rows.Scan(&h.Repo, &h.Number, &h.HeadSHA, &h.HeadRef, &h.CheckedAt, &h.EventAt, &h.InRepo); err != nil {
+		if err := rows.Scan(&h.Repo, &h.Number, &h.HeadSHA, &h.HeadRef, &h.CheckedAt, &h.EventAt, &h.FromFork); err != nil {
 			return nil, err
 		}
 		heads = append(heads, h)
@@ -202,7 +202,7 @@ func dispatchClaimKeyOf(lines iter.Seq[string]) string {
 func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	pr := mergewindow.PullRequest{
 		Number: p.Head.Number, Head: p.Head.HeadSHA, StoredHeadRef: p.Head.HeadRef, BaseRef: p.Head.BaseRef,
-		CrossRepository: p.cross != nil && *p.cross,
+		CrossRepository: p.cross != nil && *p.cross, HeadRepositoryUnread: p.cross == nil,
 	}
 	if p.SelectedLayer {
 		pr.HeadRef = p.Head.HeadRef

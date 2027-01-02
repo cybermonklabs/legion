@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -12,17 +13,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p windowGitHubPull, open, wrote bool, cost *windowPassCost) (bool, error) {
 	var differs, linkOwed bool
 	needsClaim := open && r.attributor.readsMergeBotClaims(repo.full)
+	ownName := strings.EqualFold(repo.full, repo.gitHubName())
 	err := r.pool.QueryRow(ctx, `
 		select `+windowHeadDisagrees+`,
 			exists (select from pull_request_link_reads l where l.repo = lower($1) and l.number = $2)
 		from pull_request_heads h
 		where lower(h.repo) = lower($1) and h.number = $2 and h.state = 'open'
-		limit 1`, repo.full, p.Number, p.Head, p.HeadRef, p.BaseRef, needsClaim, p.LastEditedAt).Scan(&differs, &linkOwed)
+		limit 1`, repo.full, p.Number, p.Head, p.HeadRef, p.BaseRef, needsClaim, p.LastEditedAt, ownName).Scan(&differs, &linkOwed)
 	stored := err == nil
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -53,7 +56,7 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 			defer cancel()
 			if needsClaim {
 				if _, claimErr := duty.ExecFenced(writeCtx, r.pool, windowClaimRetryOwed, repo.full, p.Number, p.Head, p.HeadRef,
-					p.BaseRef, needsClaim, p.LastEditedAt, windowLinkRetryAfter, mergewindow.MergeWindowChannel); claimErr != nil {
+					p.BaseRef, needsClaim, p.LastEditedAt, ownName, windowLinkRetryAfter, mergewindow.MergeWindowChannel); claimErr != nil {
 					return false, errors.Join(failure, claimErr)
 				}
 			}
@@ -115,19 +118,20 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 }
 
 const windowHeadDisagrees = `h.head_sha <> $3 or h.head_ref <> $4 or h.base_ref <> $5
-			or ($6 and merge_bot_claimed_issue(h, $7::timestamptz) is null)`
+			or ($6 and merge_bot_claimed_issue(h, $7::timestamptz) is null)
+			or ($8 and (` + store.HeadCrossRepository + `) is null)`
 
 const windowClaimRetryOwed = `
 	with owed as (
 		insert into pull_request_link_reads (repo, number, generation, due_at)
-		select lower($1), $2, nextval('pull_request_link_read_generations'), clock_timestamp() + $8::interval
+		select lower($1), $2, nextval('pull_request_link_read_generations'), clock_timestamp() + $9::interval
 		where exists (
 			select from pull_request_heads h
 			where lower(h.repo) = lower($1) and h.number = $2 and h.state = 'open' and (` + windowHeadDisagrees + `))
 		on conflict (repo, number) do update set generation = excluded.generation
 		returning repo
 	)
-	select pg_notify($9, '') from owed`
+	select pg_notify($10, '') from owed`
 
 func (r *WindowReconcile) answerState(ctx context.Context, repo windowRepo, number int) error {
 	_, err := duty.ExecFenced(ctx, r.pool, `

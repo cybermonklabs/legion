@@ -93,7 +93,7 @@ const windowReviewArgs = `first:20,writersOnly:true`
 
 const windowReviewPageInfo = `pageInfo{hasNextPage endCursor}`
 
-const windowCorePullSelection = `number ` + windowReadinessPullIDs + ` state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft lastEditedAt mergeable reviewDecision stack{number baseRefName} labels(first:100){pageInfo{hasNextPage} nodes{name}}`
+const windowCorePullSelection = `number state updatedAt headRefOid headRefName baseRefName isDraft lastEditedAt mergeable reviewDecision stack{number baseRefName} labels(first:100){pageInfo{hasNextPage} nodes{name}}`
 
 type windowPage struct {
 	HasNextPage bool   `json:"hasNextPage"`
@@ -140,7 +140,6 @@ type windowGitHubPull struct {
 	Head           string          `json:"headRefOid"`
 	HeadRef        string          `json:"headRefName"`
 	BaseRef        string          `json:"baseRefName"`
-	Cross          *bool           `json:"isCrossRepository"`
 	Draft          bool            `json:"isDraft"`
 	Mergeable      string          `json:"mergeable"`
 	ReviewDecision json.RawMessage `json:"reviewDecision"`

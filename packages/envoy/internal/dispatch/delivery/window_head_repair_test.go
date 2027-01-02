@@ -38,7 +38,7 @@ func seedWindowSubject(t *testing.T, ctx context.Context, pool *store.Pool, numb
 	read := time.Now()
 	row := PullRequestHead{
 		Repo: "acme/widgets", Number: number, HeadSHA: head, HeadRef: fmt.Sprintf("branch-%d", number), BaseRef: base,
-		State: "open", IssueKey: &issue, AttributionSource: string(sourceTitleBody), AttributionComplete: true,
+		VerifiedHeadRepository: "acme/widgets", State: "open", IssueKey: &issue, AttributionSource: string(sourceTitleBody), AttributionComplete: true,
 		Title: issue + ": the work", URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number), CheckedAt: &read,
 	}
 	if err := UpsertPullRequestHead(ctx, pool, nil, withTestHeadIDs(row)); err != nil {

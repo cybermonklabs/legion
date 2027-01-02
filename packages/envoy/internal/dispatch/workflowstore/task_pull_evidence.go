@@ -159,8 +159,8 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 // reported commit and that closed later than the report ($8) stands for it (rank 1), and else one of
 // the task branch that closed later than the report (rank 2), as closing a pull request drops what
 // its pushes replaced: a tester of the work then settles on the closure as it does for a named pull request.
-// Its head is not known to be in another repository, and its attribution to the issue is complete.
-// The newest observation comes first.
+// Its head is known to be in its own repository at the present commit, and its attribution to the
+// issue is complete. The newest observation comes first.
 var branchPullsQuery = `
 	select r.attempt, h.repo, h.number, coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0),
 		case when h.state <> 'closed' then 0 when h.head_sha = r.head then 1 else 2 end as tier
@@ -169,12 +169,11 @@ var branchPullsQuery = `
 	join pull_request_heads h on h.issue_key = $1
 		and case when r.repository_id > 0 and coalesce(h.pull_repository_id, 0) > 0 then h.pull_repository_id = r.repository_id
 			else lower(h.repo) = r.repo end
-		and (r.number = 0 and h.head_ref = r.branch or r.number > 0 and h.number = r.number)` +
-	store.PullRequestRepositoryProofJoins + `
+		and (r.number = 0 and h.head_ref = r.branch or r.number > 0 and h.number = r.number)
 	where h.attribution_complete
 	  and (h.state in ('open', 'merged') and (h.head_sha = r.head or public.pull_request_left_commit(h.repo, h.number, r.head))
 	    or h.state = 'closed' and h.closed_at > r.reported_at and (h.head_sha = r.head or r.number = 0))
-	  and pull_request_head_in_repo(h.repo, h.number) and (` + store.PullRequestRepositoryProof + `) is not false
+	  and coalesce((` + store.PullRequestRepositoryProof + `), ` + store.LegacyOwnRepositoryObservation + `)
 	order by r.attempt, h.event_at desc nulls last, h.checked_at desc nulls last, h.repo collate "C", h.number`
 
 // bindBranchPulls gives each producing task's report among attempts that names no pull request,
@@ -648,7 +647,7 @@ var taskPullEvidenceQuery = `
 	       ` + taskPullUnownedJoin + `,
 	       case when proof.own then h.repo else '' end,
 	       coalesce(s.original_author, ''), coalesce(s.original_branch, ''),
-	       case when pull_request_head_in_repo(h.repo, h.number) then coalesce(h.head_ref, '') else '' end,
+	       case when not ` + store.HeadFromFork + ` then coalesce(h.head_ref, '') else '' end,
 	       coalesce(h.read_via, h.repo),
 	       array(select c.receipt_id::text from workflow_task_carried_heads c
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
@@ -730,7 +729,7 @@ var taskPullEvidenceQuery = `
 			    or (s.pull_id is not null and p.pull_request_id is distinct from s.pull_id))
 			  and p.attribution_complete and (p.issue_key = $1 or p.issue_key is null)
 			order by p.event_at desc nulls last, p.checked_at desc nulls last, p.repo collate "C" limit 1)
-	) h` + store.PullRequestRepositoryProofJoins + `
+	) h
 	cross join lateral (select
 		(s.repository_id is not null and h.pull_repository_id is distinct from s.repository_id) or
 		(s.pull_id is not null and h.pull_request_id is distinct from s.pull_id) as named_only
@@ -773,7 +772,7 @@ var taskPullOtherObservationsQuery = `
 	       coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0),
 	       case when h.state = 'merged' then coalesce(h.merged_at, h.event_at) else h.event_at end,
 	       case when h.state = 'merged' then h.merged_at end
-	from pull_request_heads h` + store.PullRequestRepositoryProofJoins + `
+	from pull_request_heads h
 	cross join lateral (
 		select (` + store.PullRequestRepositoryProof + `) is true and not exists (
 			select from held s where s.repository_id = h.pull_repository_id and s.pull_id = h.pull_request_id

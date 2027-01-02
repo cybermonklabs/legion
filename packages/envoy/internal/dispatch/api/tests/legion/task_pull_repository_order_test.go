@@ -27,12 +27,8 @@ func knowsHead(t *testing.T, rig testserver.TaskWorkflowRig, repo string, number
 	} else {
 		apitest.WriteHead(t, rig.Database, repo, number, apitest.TaskWorkflowHead, state, "")
 	}
-	apitest.SeedExec(t, rig.Database, "record the head's source repository", `
-		insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo,
-			verified_pull_repository_id, verified_pull_request_id)
-		select repo, number, head_sha, event_at, $3, true, pull_repository_id, pull_request_id
-		from pull_request_heads where repo=$1 and number=$2`,
-		repo, number, rig.Issue.Key)
+	storetest.StoreNamedIssue(t, rig.Database.Pool, repo, number, rig.Issue.Key)
+	storetest.StoreHeadRepository(t, rig.Database.Pool, repo, number, repo)
 	return map[string]any{"id": strings.TrimPrefix(repo, "acme/") + "-" + state, "role": "reviewer", "repository": repo, "pull_request": number}
 }
 
