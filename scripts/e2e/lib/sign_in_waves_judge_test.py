@@ -89,17 +89,20 @@ class Judge(unittest.TestCase):
 
     def test_a_run_qualifies_only_with_a_commit_measured_at_each_round_and_the_end(self):
         rows = commits(450)
-        without = {name: value for name, value in rows[2].items() if name != "floor_us"}
-        for left, missing in (
-            (rows[:-1], "end"),
-            (rows[:2] + rows[3:], "round 2"),
-            (rows[:2] + [without] + rows[3:], "round 2"),
-            ([], "round 0, round 1, round 2, round 3, round 4, end"),
+
+        def without(name):
+            return rows[:2] + [{key: value for key, value in rows[2].items() if key != name}] + rows[3:]
+
+        for left, says in (
+            (rows[:-1], "no commit was measured for end"),
+            (rows[:2] + rows[3:], "no commit was measured for round 2"),
+            (without("floor_us"), "the record has no floor_us for round 2"),
+            (without("beside_us"), "the record has no beside_us for round 2"),
+            ([], "no commit was measured for round 0, round 1, round 2, round 3, round 4, end"),
         ):
-            with self.subTest(missing):
+            with self.subTest(says):
                 result = judge.judge(evidence(commit_us=450) + [{"kind": "database", "one_commit_us": 300}] + left)
-                says = [f"no commit with a shortest time of its write was measured for {missing}"]
-                self.assertEqual((result["passed"], result["qualifies"], result["unlike_production"]), (True, False, says))
+                self.assertEqual((result["passed"], result["qualifies"], result["unlike_production"]), (True, False, [says]))
         self.assertEqual(result["commits"], "one commit took 300 to 300 us, and 600 are wanted")
 
     def test_each_limit_is_held_at_its_edge(self):

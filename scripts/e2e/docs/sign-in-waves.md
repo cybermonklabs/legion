@@ -240,7 +240,7 @@ It writes the verdict into the second file, prints the table and each missed lim
   The script prints each of these lines at once, after the word `WAVES`, so the output of a run that was cut off still has its finished waves.
 
   With `--commit-us` a line `commit` before each round says how long a commit took before (`before_us`), the shortest time of a write that was set then (`floor_us`), and how long a commit, the write in it and the rest of it take since (`one_commit_us`, `write_us`, `beside_us`).
-  The rest is the average commit less the average write in each 20 commits, and the middle one of these differences.
+  The rest is the time of a commit less its own write, and the middle one of all commits that made one write of their own.
   `settled` says whether that is 30 to 90 µs more than wanted.
   Where it is not and a write takes clearly longer than `floor_us`, the disk was the slow part.
   The last one stands at the end of the run.
