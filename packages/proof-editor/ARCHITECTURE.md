@@ -75,6 +75,12 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   Where it finds no such space, or a piece reads otherwise, it takes the whole block.
   `tests/engine-piece.test.ts` holds the two against each other.
 
+- Words of a long paragraph can be read and written without the rest of it (`src/stretch.ts`).
+  The caller cuts them out at blanks, and says which signs and marks stand in the rest of the paragraph.
+  They stand alone only where their stored text reads as their stored nodes and no sign in them can pair with one outside them, so what is read and written is what the whole paragraph gives.
+  Where that is not sure there is no answer, and the caller hands over the block: a doubt costs time, and never another text.
+  `src/upload-stretches.ts` is the operation for words that are sent, and `tests/stretch.test.ts` holds it against the whole block.
+
 - The block-id plugin and the Go document service keep a duplicated block id by one rule, which the shared corpus (`packages/envoy/internal/dispatch/pmdoc/testdata/block-id-corpus.json`) holds: `tests/block-id-corpus.test.ts` runs each of its browser forms as real editor transactions, and Go's docs package runs its Go forms, each side making the change with its own edits and reading the same answer.
   A change to the rule changes the corpus and both runners in one change.
 
