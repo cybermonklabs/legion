@@ -169,24 +169,25 @@ func TestTheNewServersGiveNothingOfTheOldWay(t *testing.T) {
 	questions := []string{"envoy.sessions.v1.roles.dispatch.>", "envoy.sends.v1.resolve.dispatch.>"}
 	handOvers := []string{"envoy.roles.v1.pass.send", "envoy.roles.v1.pass.read"}
 	for _, row := range []struct {
-		kind                string
-		lost, kept, unheard []string
+		kind                       string
+		lost, kept, unheard, heard []string
 	}{
 		{natsgrant.KindDispatch,
 			slices.Concat(lost, []string{"_INBOX_envoy.dispatch.*.endpoints.>", "$KV.legion_agents.>", "$KV.envoy_dpop_proofs.>"}),
 			slices.Concat(kept, []string{
 				"notifications.dispatch.>", "notifications.github.>", "$KV.envoy_private_projects.>",
 				"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events", "envoy.roles.v1.send.dispatch.>",
-			}), questions},
+			}), questions, nil},
 		{natsgrant.KindDispatchListener,
-			slices.Concat(lost, []string{"_INBOX_envoy.dispatch.*.endpoints.>", "$JS.API.STREAM.INFO.KV_envoy_role_leases"}),
+			slices.Concat(lost, []string{"$JS.API.STREAM.INFO.KV_envoy_role_leases"}),
 			[]string{
+				"_INBOX_envoy.dispatch.*.endpoints.>",
 				"$KV.legion_agents.>", "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", "notifications.agent.>", "notifications.dispatch.*.*.*",
 				"$JS.API.STREAM.MSG.GET.KV_envoy_presence", "$JS.API.STREAM.INFO.KV_envoy_private_projects", "envoy.roles.v1.send.listener.>",
-			}, questions},
-		{natsgrant.KindListener, lostByListeners, keptByListeners, handOvers},
+			}, handOvers, questions},
+		{natsgrant.KindListener, lostByListeners, keptByListeners, handOvers, nil},
 		{natsgrant.KindWebhookListener, lostByListeners,
-			slices.Concat(keptByListeners, []string{"notifications.github.>", "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-ci-repairs"}), handOvers},
+			slices.Concat(keptByListeners, []string{"notifications.github.>", "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-ci-repairs"}), handOvers, nil},
 	} {
 		t.Run(row.kind, func(t *testing.T) {
 			t.Parallel()
@@ -201,7 +202,7 @@ func TestTheNewServersGiveNothingOfTheOldWay(t *testing.T) {
 				for _, subject := range slices.Concat(row.lost, row.kept) {
 					require.NotEmpty(t, rightsOn(user.Pub.Allow, user.Pub.Deny, subject), "may not send to %s from a server tagged %q", subject, tags)
 				}
-				for _, subject := range row.unheard {
+				for _, subject := range slices.Concat(row.unheard, row.heard) {
 					require.NotEmpty(t, rightsOn(user.Sub.Allow, user.Sub.Deny, subject), "does not hear %s from a server tagged %q", subject, tags)
 				}
 				require.Equal(t, whole, decision.Grant, "from a server tagged %q", tags)
@@ -214,6 +215,9 @@ func TestTheNewServersGiveNothingOfTheOldWay(t *testing.T) {
 			}
 			for _, subject := range row.unheard {
 				require.Empty(t, rightsOn(user.Sub.Allow, user.Sub.Deny, subject), "hears %s on the new servers", subject)
+			}
+			for _, subject := range row.heard {
+				require.NotEmpty(t, rightsOn(user.Sub.Allow, user.Sub.Deny, subject), "does not hear %s on the new servers", subject)
 			}
 			for _, subject := range row.kept {
 				require.NotEmpty(t, rightsOn(user.Pub.Allow, user.Pub.Deny, subject), "may not send to %s on the new servers", subject)

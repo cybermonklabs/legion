@@ -242,6 +242,19 @@ func (j *judge) heardByAnother(o natslayout.Occupant, subject string) bool {
 	})
 }
 
+// The listener beside Dispatch writes to the log and answers Dispatch. It drops a request that names another
+// address than one of these, so Dispatch alone, which may ask it, cannot have an answer stored.
+const answersToDispatch = natsgrant.ReplyRoot + ".dispatch.*.endpoints.>"
+
+func (j *judge) askedByDispatchAlone(grant natsgrant.Permissions) bool {
+	return !slices.ContainsFunc(j.occupants(), func(asker occupant) bool {
+		return asker.Kind != natsgrant.KindDispatch && slices.ContainsFunc(grant.Subscribe, func(heard string) bool {
+			question, queue, _ := strings.Cut(heard, " ")
+			return queue == bus.DispatchEndpointsQueue && publishes(asker.grant, question)
+		})
+	})
+}
+
 func writesAndAnswers(j *judge) {
 	if !j.onNewServers() {
 		return
@@ -258,6 +271,9 @@ func writesAndAnswers(j *judge) {
 		}
 		for _, entry := range o.grant.Publish {
 			if slices.Contains(o.grant.Subscribe, entry) && !j.heardByAnother(o.Occupant, entry) {
+				continue
+			}
+			if o.Kind == natsgrant.KindDispatchListener && subjectUnder(entry, answersToDispatch) && j.askedByDispatchAlone(o.grant) {
 				continue
 			}
 			if first, _, _ := strings.Cut(entry, "."); strings.HasPrefix(first, "_INBOX") || first == "*" || first == ">" {
