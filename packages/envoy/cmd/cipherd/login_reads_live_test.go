@@ -530,3 +530,57 @@ func TestACallerThatHangsUpDuringAReadRaisesNoCount(t *testing.T) {
 	}
 	s.requireCounted(t, "the caller that hung up", counted, map[string]float64{})
 }
+
+func TestScratchTokenRequestsAfterAnOutage(t *testing.T) {
+	t.Parallel()
+	for _, atOnce := range []int{1, 4} {
+		for copy := range 12 {
+			t.Run(fmt.Sprintf("at_once_%d/%d", atOnce, copy), func(t *testing.T) {
+				t.Parallel()
+				through, address, database := awayFrom(t, storetest.DatabaseURL(t))
+				capped, err := url.Parse(address)
+				if err != nil {
+					t.Fatal(err)
+				}
+				query := capped.Query()
+				query.Set("pool_max_conns", "4")
+				capped.RawQuery = query.Encode()
+				through.route(database)
+				s := newPathStandOn(t, capped.String(), pathBuild("7s"))
+				s.start(t, []string{offersNative, startsOnNative})
+				p := s.session(t, "ses_on_native")
+				token, _, _ := p.token(t, s.brokers[0])
+				p.admitted(t, token, "native").Close()
+				ask := func() (failed int) {
+					answers := make(chan error, atOnce)
+					for range atOnce {
+						go func() {
+							_, _, err := p.askForAToken(p.tokenRequest(t.Context(), t, p.brokers[0]))
+							answers <- err
+						}()
+					}
+					for range atOnce {
+						if err := <-answers; err != nil {
+							t.Logf("SCRATCH answer: %v", err)
+							failed++
+						}
+					}
+					return failed
+				}
+				before := ask()
+				began := time.Now()
+				through.takeAway(false)
+				p.refused(t, token, "during the outage")
+				through.route(database)
+				p.awaitAdmitted(t, token)
+				took := time.Since(began)
+				t.Logf("SCRATCH at_once=%d before=%d after=%d again=%d outage=%s", atOnce, before, ask(), ask(), took)
+				for _, line := range strings.Split(s.brokers[0].Output.String(), "\n") {
+					if strings.Contains(line, "OAuth request failed") {
+						t.Logf("SCRATCH cause: %s", line)
+					}
+				}
+			})
+		}
+	}
+}
