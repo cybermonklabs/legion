@@ -55,7 +55,7 @@ test("a stored base whose database changed at the same size is not attached: cow
   assert.equal(sha256(db), entry.raw.sha256, "the store holds the bucket's verified bytes again");
 });
 
-test("a same-size change that keeps the recorded identity (mtime put back) is attached unread: the identity stands for the verified bytes", async () => {
+test("a same-size change that keeps the recorded identity (mtime put back) is attached without a re-read", async () => {
   const e = cowEnv();
   const { dir, commits } = repo(HISTORY);
   assert.equal(publish(e, dir, commits[1]).code, 0);

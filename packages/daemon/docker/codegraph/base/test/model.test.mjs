@@ -12,7 +12,9 @@ import {
   runReceiptName,
   usableEntries,
   validGeneration,
+  validJobName,
 } from "../lib/model.mjs";
+import { jobName } from "../trigger.mjs";
 import { HERE } from "./helpers.mjs";
 import { unknownMembers } from "./s2names.mjs";
 
@@ -40,6 +42,57 @@ test("names objects as s2 does", () => {
   assert.throws(() => objectNames("github.com/a/../b", 1, E, G), /repository/);
   assert.ok(validGeneration(G));
   assert.ok(!validGeneration("0000"));
+});
+
+// A Job name's shape: a DNS-1123 subdomain of at most 63 characters (Kubernetes, "Writing a Job spec":
+// https://kubernetes.io/docs/concepts/workloads/controllers/job/#writing-a-job-spec; the subdomain format of
+// k8s.io/apimachinery pkg/util/validation), and a pod UID's: a lowercase UUID, as k8s.io/apimachinery pkg/util/uuid
+// writes it (github.com/google/uuid String()).
+test("a Job name is a DNS-1123 subdomain of at most 63 characters, and a pod UID a lowercase UUID (review 3, pass 4)", () => {
+  for (const [label, name] of [
+    ["a trailing '-'", "cgb-1146927990-1-"],
+    ["a trailing '.'", "cgb-1146927990-1."],
+    ["a leading '-'", "-cgb-1146927990-1"],
+    ["a leading '.'", ".cgb-1146927990-1"],
+    ["an uppercase letter", "cgb-1146927990-A"],
+    ["an underscore", "cgb_1146927990-1"],
+    ["an empty label", "cgb..1"],
+    ["a label led by '-'", "cgb.-1"],
+    ["a label that ends in '-'", "cgb-.1"],
+    ["64 characters", "a".repeat(64)],
+    ["254 characters", "a".repeat(254)],
+    ["no characters", ""],
+  ])
+    assert.equal(validJobName(name), false, `${label} is refused: ${name.slice(0, 70)}`);
+  const trigger = [1, 12].map((attempt) =>
+    jobName({ repositoryId: 1146927990, engine: E, commit: "b".repeat(40), attempt })
+  );
+  for (const [label, name] of [
+    ["63 characters", `cgb-${"1".repeat(59)}`],
+    ["labels joined by '.'", "cgb.x-1.y"],
+    ["the default", "cgb-manual"],
+    ["the trigger's first attempt", trigger[0]],
+    ["the trigger's twelfth attempt", trigger[1]],
+  ])
+    assert.equal(validJobName(name), true, `${label} is accepted: ${name}`);
+  assert.equal(
+    `cgb-${"1".repeat(59)}`.length,
+    63,
+    "CONTROL: the long accepted name has 63 characters"
+  );
+  for (const uid of [
+    "11111111-2222-4333-8444-555555555555",
+    "0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d",
+  ])
+    assert.equal(validGeneration(uid), true, `a pod UID is accepted: ${uid}`);
+  for (const [label, uid] of [
+    ["uppercase", "0A1B2C3D-4E5F-6A7B-8C9D-0E1F2A3B4C5D"],
+    ["no dashes", "11111111222243338444555555555555"],
+    ["35 characters", "11111111-2222-4333-8444-55555555555"],
+    ["37 characters", "11111111-2222-4333-8444-5555555555555"],
+    ["braces", "{11111111-2222-4333-8444-555555555555}"],
+  ])
+    assert.equal(validGeneration(uid), false, `a pod UID with ${label} is refused: ${uid}`);
 });
 
 // A code that errorReason prints (lib/reason.mjs): one token.

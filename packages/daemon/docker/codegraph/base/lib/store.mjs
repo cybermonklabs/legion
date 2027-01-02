@@ -2,15 +2,16 @@
 // compare-and-swap updates.
 //
 // A backend has:
-//   stat(bucket, name, { generation }) -> { generation, size, crc32c } | null      (the live object without generation)
-//   read(bucket, name, { generation }) -> { data: Buffer, generation } | null      (the live object without generation)
+//   stat(bucket, name, { generation, signal }) -> { generation, size, crc32c } | null   (the live object without
+//                                                                                       generation)
+//   read(bucket, name, { generation, signal }) -> { data: Buffer, generation } | null   (the same)
 //   download(bucket, name, generation, dest) -> { size, sha256 }                  (exactly that generation)
 //   upload(bucket, name, { data } | { file }, { ifGenerationMatch }) -> { generation, size, crc32c }
 //   remove(bucket, name, { generation })
 //   list(bucket, prefix, { versions }) -> [{ name, generation, size, crc32c, timeCreated }]   (by name, then generation;
 //                                          the live version of each name, or every version; timeCreated in ms)
 // Generations are numbers; ifGenerationMatch 0 means "only when no live object exists". A failed precondition throws
-// PreconditionFailed.
+// PreconditionFailed. An abort of a stat's or read's signal (an AbortSignal) ends it, and its request with it.
 
 import { PreconditionFailed } from "./errors.mjs";
 import { createFileBackend } from "./file-backend.mjs";
@@ -27,9 +28,10 @@ export function openBackend(spec, env = process.env) {
   });
 }
 
-// The live JSON object at name with the generation it was read at, or null when there is none.
-export async function readJson(backend, bucket, name) {
-  const got = await backend.read(bucket, name);
+// The live JSON object at name with the generation it was read at, or null when there is none. An abort of signal
+// ends the read.
+export async function readJson(backend, bucket, name, { signal } = {}) {
+  const got = await backend.read(bucket, name, { signal });
   if (!got) return null;
   return { value: JSON.parse(got.data.toString("utf8")), generation: got.generation };
 }

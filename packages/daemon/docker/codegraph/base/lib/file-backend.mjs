@@ -7,7 +7,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { digestBytes, digestFile } from "./digest.mjs";
-import { PreconditionFailed } from "./errors.mjs";
+import { Diagnostic, PreconditionFailed } from "./errors.mjs";
 
 const LOCK_WAIT_MS = 60_000;
 const LOCK_STALE_MS = 120_000;
@@ -16,9 +16,15 @@ function sleep(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+// A name the backend refuses: fixed words and a code, never the name, which can come from a record (an index entry)
+// and be an absolute path.
+function invalid(what, code) {
+  return Object.assign(new Error(`invalid ${what}`), { code });
+}
+
 export function createFileBackend(root) {
   const bucketDir = (bucket) => {
-    if (!/^[a-z0-9][a-z0-9._-]*$/.test(bucket)) throw new Error(`invalid bucket name ${bucket}`);
+    if (!/^[a-z0-9][a-z0-9._-]*$/.test(bucket)) throw invalid("bucket name", "invalid-bucket-name");
     return path.join(root, bucket);
   };
   const objectDir = (bucket, name) => {
@@ -27,7 +33,7 @@ export function createFileBackend(root) {
       name.startsWith("/") ||
       name.split("/").some((part) => part === "" || part === "." || part === "..")
     )
-      throw new Error(`invalid object name ${name}`);
+      throw invalid("object name", "invalid-object-name");
     return path.join(bucketDir(bucket), "objects", name);
   };
   const generations = (bucket, name) => {
@@ -77,7 +83,9 @@ export function createFileBackend(root) {
           if (Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS) fs.rmdirSync(lock);
         } catch {}
         if (Date.now() > deadline)
-          throw new Error(`file backend: bucket ${bucket} stayed locked for ${LOCK_WAIT_MS} ms`);
+          throw new Diagnostic(
+            `file backend: bucket ${bucket} stayed locked for ${LOCK_WAIT_MS} ms`
+          );
         sleep(5);
       }
     }
@@ -122,7 +130,9 @@ export function createFileBackend(root) {
   return {
     kind: "file",
     root,
-    async stat(bucket, name, { generation } = {}) {
+    // A read or stat is synchronous, so a signal can end it only before it starts.
+    async stat(bucket, name, { generation, signal } = {}) {
+      signal?.throwIfAborted();
       const want = generation ?? live(bucket, name);
       if (!want || !fs.existsSync(versionPath(bucket, name, want))) return null;
       try {
@@ -132,7 +142,8 @@ export function createFileBackend(root) {
         throw error;
       }
     },
-    async read(bucket, name, { generation } = {}) {
+    async read(bucket, name, { generation, signal } = {}) {
+      signal?.throwIfAborted();
       const want = generation ?? live(bucket, name);
       if (!want) return null;
       try {

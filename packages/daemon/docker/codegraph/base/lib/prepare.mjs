@@ -11,6 +11,7 @@ import zlib from "node:zlib";
 import { alignStats, contentCheck, differences, forceReindex } from "./check.mjs";
 import { bucketOrder, loadConfig } from "./config.mjs";
 import { cowAttach, cowChildEnv, cowEnabled, openDatabase } from "./cow.mjs";
+import { withDeadline } from "./deadline.mjs";
 import { copyDigest, digestFile } from "./digest.mjs";
 import { codegraphCli, engineRoot, loadEngine, readEngine } from "./engine.mjs";
 import { ensureGcLoop } from "./gc.mjs";
@@ -30,7 +31,6 @@ import {
   claimCandidate,
   forgetReader,
   forgetReadersIn,
-  holdReadBases,
   recordReader,
   removeTree,
   removeUnreadBase,
@@ -41,7 +41,7 @@ import {
   withLock,
 } from "./podstore.mjs";
 import { pointedContainer, reapContainers } from "./pointer.mjs";
-import { markReader } from "./reader.mjs";
+import { markReader, readBase } from "./reader.mjs";
 import { errorReason } from "./reason.mjs";
 import { openBackend, readJson } from "./store.mjs";
 import { pausePoint } from "./testhooks.mjs";
@@ -118,20 +118,17 @@ const LIST_LOCK_WAIT_S = 10;
 const validList = (list) =>
   Boolean(list) && Number.isSafeInteger(list.revision) && Array.isArray(list.sources);
 
-// v1/sources.json of bucket within timeoutMs: the list, or null when it is missing, unreadable, late or malformed.
+// v1/sources.json of bucket within timeoutMs: the list, or null when it is missing, unreadable, late or malformed. A
+// late read is aborted, with its storage request.
 async function readList(backend, bucket, timeoutMs) {
-  let timer;
-  const late = new Promise((resolve) => {
-    timer = setTimeout(() => resolve(null), timeoutMs);
-    // Not unref'd: a read that never answers must still end in null, not in an empty event loop.
-  });
   try {
-    const got = await Promise.race([readJson(backend, bucket, SOURCES_NAME), late]);
+    const got = await withDeadline(
+      (signal) => readJson(backend, bucket, SOURCES_NAME, { signal }),
+      timeoutMs
+    );
     return validList(got?.value) ? got.value : null;
   } catch {
     return null;
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -574,79 +571,129 @@ const STAGING_OWNER = ".owner.lock";
 
 const SIDECARS = ["-wal", "-shm", "-journal"];
 
-// Puts the staged index into the index directory and leaves the directory's other files as they are (the .gitignore,
-// the write holder, a daemon's files, a user's files): it folds any write-ahead log of the staged database into it,
-// checks that the receipt can take its path (no directory holds it), sets the old database's sidecars aside, renames
-// the database into place (one atomic rename over the old one), then the receipt. When a step after the check fails,
-// the index directory gets back what it held: the old database (which a hard link in the staging directory keeps
-// until then), its sidecars and its receipt, or no database when it had none. So it never holds a database that its
-// receipt does not name. The index directory and the write holder in it stay at their paths throughout. A shared-page
-// index (cow.mjs) is a pointer that names its container: the container, with its SQLite files and .base link, moves in
-// first under its own names, so the pointer in place always names a container that is there. After the rename, the
-// containers that the new codegraph.db does not name are removed as the layer removes them, except one that a handle
-// still reads, and their reader records go; a shared-page index that names its base by path gets its base-reader file
-// (reader.mjs).
-async function publishIndex(staging, indexDir, env) {
-  const db = path.join(staging, "codegraph.db");
-  if (fs.existsSync(`${db}-wal`)) {
-    // Through the layer: a pointer needs it, and plain SQLite would apply a container's log over its header.
-    const handle = openDatabase(db, {}, env);
+// The sidecars that can hold what the database file does not: a write-ahead log and a rollback journal.
+const LOGS = ["-wal", "-journal"];
+
+// Folds the logs of the database at file into it: when it exists and has a write-ahead log or a rollback journal,
+// opens it, reads it (which rolls a hot journal back) and checkpoints its write-ahead log into it (TRUNCATE), then
+// requires both logs to be absent or empty. So no committed row is only in a file that publication sets aside. Throws
+// an Outcome error with reason when the database does not open or a log stays. It opens the database through the
+// layer (openDatabase): a pointer needs it, and plain SQLite would apply a container's log over its header.
+function foldLog(file, reason, env) {
+  if (!fs.existsSync(file) || !LOGS.some((suffix) => fs.existsSync(`${file}${suffix}`))) return;
+  try {
+    const handle = openDatabase(file, {}, env);
     try {
+      handle.prepare("SELECT count(*) FROM sqlite_master").get();
       handle.exec("PRAGMA wal_checkpoint(TRUNCATE)");
     } finally {
       handle.close();
     }
-    if (fs.existsSync(`${db}-wal`) && fs.statSync(`${db}-wal`).size > 0)
-      throw new Outcome("error", { reason: "the staged database's log did not fold into it" });
+  } catch {
+    throw new Outcome("error", { reason });
   }
-  const target = path.join(indexDir, "codegraph.db");
-  const receiptPath = path.join(indexDir, "base-receipt.json");
-  let occupied = false;
-  try {
-    occupied = fs.lstatSync(receiptPath).isDirectory();
-  } catch {}
-  if (occupied) throw new Outcome("error", { reason: "a directory holds the receipt's path" });
-  const receipt = JSON.parse(fs.readFileSync(path.join(staging, "base-receipt.json"), "utf8"));
-  await pausePoint("publish", env);
-  // The replaced index's base stays held until the pointer is final: a rollback puts its pointer back, and gc drops the
-  // record of a container that no pointer names (PRCReview at 633fb11b).
-  // A path-mode index gets its base-reader file before its pointer moves in, so a prepare killed between the pointer
-  // and receipt renames still leaves the launcher a file to refresh the record from after a move (PRCReview at
-  // 7225c75f). A rollback leaves it naming a record the refresh does not find, which removes it.
-  if (pathMode(receipt)) markReader(indexDir, receipt);
-  const previous = pointedContainer(target);
-  const releasePrevious = previous
-    ? await holdReadBases(
-        storeRoot(env),
-        receipt.repo,
-        receipt.repositoryId,
-        path.join(indexDir, previous)
-      )
-    : async () => {};
-  try {
-    await switchIndex(staging, indexDir, env, { db, target, receiptPath, receipt });
-  } finally {
-    await releasePrevious();
+  for (const suffix of LOGS) {
+    const log = `${file}${suffix}`;
+    if (fs.existsSync(log) && fs.statSync(log).size > 0) throw new Outcome("error", { reason });
   }
 }
 
-// publishIndex's switch, with the replaced index's base held.
-async function switchIndex(staging, indexDir, env, { db, target, receiptPath, receipt }) {
+// The receipt's name in the index directory.
+const RECEIPT = "base-receipt.json";
+
+// The identity of the database file at file that a receipt names: its device and inode numbers, as decimal strings
+// (exact past 2^53). A rename keeps both, so the staged database's identity is the published database's.
+function databaseId(file) {
+  const stat = fs.lstatSync(file, { bigint: true });
+  return { dev: String(stat.dev), ino: String(stat.ino) };
+}
+
+// The receipt of the index in indexDir: the record in its base-receipt.json that names the device and inode of
+// indexDir's codegraph.db, without its previous field; else null. The file holds the receipt and, until the receipt's
+// publication commits, the receipt it replaces (previous, one level): between the receipt's rename and the database's,
+// the database in place is still the one that previous names. So the committed database's receipt is read, and no
+// receipt of another database: not that of a publication that stopped before its commit (it names the staged
+// database), nor one of a database that a new file replaced since, as a CodeGraph rebuild does (a new inode; a reused
+// inode number aside). Read the receipt through this, never from the file alone.
+export function receiptFor(indexDir) {
+  try {
+    const file = JSON.parse(fs.readFileSync(path.join(indexDir, RECEIPT), "utf8"));
+    const live = databaseId(path.join(indexDir, "codegraph.db"));
+    const names = (record) =>
+      record?.database?.dev === live.dev && record.database.ino === live.ino;
+    const record = names(file) ? file : names(file?.previous) ? file.previous : null;
+    if (record === null) return null;
+    const { previous: _, ...receipt } = record;
+    return receipt;
+  } catch {
+    return null;
+  }
+}
+
+// Puts the staged index into the index directory with receipt and leaves the directory's other files as they are (the
+// .gitignore, the write holder, a daemon's files, a user's files): it folds the logs of the staged database into it
+// (foldLog), checks that the receipt can take its path (no directory holds it), folds the logs of the database in
+// place into it, so setting its sidecars aside loses none of its rows, writes the receipt with the staged database's
+// identity (databaseId) and, as previous, the receipt of the database in place (receiptFor), renames the receipt into
+// place, sets the old database's sidecars aside, and renames the database into place (one atomic rename over the old
+// one). That last rename is the one commit point: before it, receiptFor reads the old database's receipt (the one in
+// place, or previous in the new one); after it, the new database's. It then writes the receipt again without
+// previous, so the file names no database but the one in place. So wherever a kill stops publication, receiptFor
+// gives the receipt of the database in place or null, never a receipt of another base, and the database in place
+// holds all its committed rows. When a rename fails, the old receipt (which a hard link in the staging directory
+// keeps until then) and the old database's sidecars go back. The index directory and the write holder in it stay at
+// their paths throughout. A shared-page index (cow.mjs) is a pointer that names its container: the container, with
+// its SQLite files and .base link, moves in first under its own names, so the pointer in place always names a container
+// that is there. After the commit, the containers that the new codegraph.db does not name are removed as the layer
+// removes them, except one that a handle still reads, and their reader records go. A shared-page index that names its
+// base by path gets its base-reader file (reader.mjs) before its pointer moves in.
+async function publishIndex(staging, indexDir, receipt, env) {
+  const db = path.join(staging, "codegraph.db");
+  foldLog(db, "the staged database's log did not fold into it", env);
+  const target = path.join(indexDir, "codegraph.db");
+  const placed = path.join(indexDir, RECEIPT);
+  let occupied = false;
+  try {
+    occupied = fs.lstatSync(placed).isDirectory();
+  } catch {}
+  if (occupied) throw new Outcome("error", { reason: "a directory holds the receipt's path" });
+  foldLog(target, "the index in place did not fold its log into it", env);
+  const staged = path.join(staging, RECEIPT);
+  const record = { ...receipt, database: databaseId(db) };
+  const prior = receiptFor(indexDir);
+  fs.writeFileSync(staged, `${JSON.stringify(prior ? { ...record, previous: prior } : record)}\n`);
+  fsyncPath(staged);
+  await pausePoint("publish", env);
+  // A path-mode index gets its base-reader file before its pointer moves in, so every kill after the pointer's rename
+  // leaves the launcher the file that starts the refresh after a move (PRCReview at 7225c75f). A kill before it, or a
+  // rollback, leaves the file beside an index with no path-mode container: after a move, one refresh finds none and
+  // writes the new path in it.
+  if (pathMode(receipt)) markReader(indexDir, true);
+  // The pointer's rename is the commit and the last step that can fail: until it, the replaced index's pointer stays in
+  // place and names its container, so that container's reader record stays live for gc, and no rollback puts a pointer
+  // back. The replaced container's base is read from its header now (reader.mjs readBase), since reapContainers may
+  // remove the container after the commit.
+  const previous = pointedContainer(target);
+  const replaced = previous ? readBase(target, env) : null;
   // A container moved in before a failed rename stays unnamed; the next publish removes it (reapContainers).
   for (const name of fs.readdirSync(staging))
     if (name.startsWith("codegraph.db.cgcow-"))
       fs.renameSync(path.join(staging, name), path.join(indexDir, name));
+  const oldReceipt = path.join(staging, `${RECEIPT}.old`);
   const old = path.join(staging, "codegraph.db.old");
   let kept = false;
-  let replaced = false;
+  let renamed = false;
   const aside = [];
   try {
     try {
-      fs.linkSync(target, old);
+      fs.linkSync(placed, oldReceipt);
       kept = true;
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
     }
+    fs.renameSync(staged, placed);
+    renamed = true;
+    await pausePoint("between-renames", env);
     for (const suffix of SIDECARS) {
       try {
         fs.renameSync(`${target}${suffix}`, `${old}${suffix}`);
@@ -655,16 +702,27 @@ async function switchIndex(staging, indexDir, env, { db, target, receiptPath, re
         if (error.code !== "ENOENT") throw error;
       }
     }
+    await pausePoint("sidecars-aside", env);
     fs.renameSync(db, target);
-    replaced = true;
-    fs.renameSync(path.join(staging, "base-receipt.json"), receiptPath);
   } catch (error) {
-    if (replaced && kept) fs.renameSync(old, target);
-    else if (replaced) fs.rmSync(target, { force: true });
     for (const suffix of aside) fs.renameSync(`${old}${suffix}`, `${target}${suffix}`);
+    if (renamed && kept) fs.renameSync(oldReceipt, placed);
+    else if (renamed) fs.rmSync(placed, { force: true });
     throw error;
   }
+  await pausePoint("database-renamed", env);
+  // Committed, and durable once the directory is synced. Then the receipt again without previous, which names a
+  // database no longer in place. That rewrite is best effort: where it fails, the publication stands, and receiptFor
+  // reads the receipt itself first, which names the database in place (review pass 4).
   fsyncPath(indexDir);
+  if (prior) {
+    try {
+      fs.writeFileSync(staged, `${JSON.stringify(record)}\n`);
+      fsyncPath(staged);
+      fs.renameSync(staged, placed);
+      fsyncPath(indexDir);
+    } catch {}
+  }
   reapContainers(indexDir);
   const current = pointedContainer(target);
   forgetReadersIn(
@@ -674,7 +732,10 @@ async function switchIndex(staging, indexDir, env, { db, target, receiptPath, re
     indexDir,
     current && path.join(indexDir, current)
   );
-  markReader(indexDir, pathMode(receipt) ? receipt : null);
+  // The replaced container's record, in the repository its header names: after a publish for another repository (the
+  // checkout's origin changed), forgetReadersIn does not see it.
+  if (replaced) forgetReader(replaced.repoDir, replaced.container);
+  markReader(indexDir, pathMode(receipt));
 }
 
 // Runs stock sync on the staged index directory name (CODEGRAPH_DIR), with the shared-page layer preloaded where it is
@@ -714,11 +775,7 @@ async function staged(indexDir, env, fill) {
     fs.renameSync(init, staging);
     const result = await fill(staging, name);
     if (result.receipt) {
-      fs.writeFileSync(
-        path.join(staging, "base-receipt.json"),
-        `${JSON.stringify(result.receipt)}\n`
-      );
-      await publishIndex(staging, indexDir, env);
+      await publishIndex(staging, indexDir, result.receipt, env);
       await pausePoint("published", env);
     }
     return result;

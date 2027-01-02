@@ -101,80 +101,59 @@ export function forgetReader(repoDir, container) {
   fs.rmSync(recordFile(repoDir, container), { force: true });
 }
 
-// The records of container, under every engine of the repository: [{ repoDir, file, record }]. A container's file name
-// holds the layer's random id for it, so every record of that name, at any path, is this container's, and its
-// generation is the base prepare attached it to. The index directory's receipt can name another base: a prepare
-// killed between the pointer and receipt renames leaves the older receipt beside the newer pointer.
-function containerRecords(root, repo, repositoryId, container) {
-  const found = [];
-  for (const engineHash of engineHashes(root)) {
-    const repoDir = repositoryDir(root, engineHash, repo, repositoryId);
-    for (const entry of readerRecords(repoDir))
-      if (
-        typeof entry.record?.container === "string" &&
-        path.basename(entry.record.container) === path.basename(container)
-      )
-        found.push({ repoDir, ...entry });
-  }
-  return found;
+// The stored base at basePath, the path of a base's database in a store (<root>/<engine hash>/<host>/<owner>/<name>/
+// <repository ID>/bases/<generation>/codegraph.db), as a path-mode container's header names it: { root, repo,
+// repositoryId, repoDir, generation }, or null for a path of another shape. A container's header is the one record of
+// its base that no rename of prepare's replaces, so the reader refresh and publishIndex take the store, the repository
+// and the generation from it, never from a receipt or the base-reader file (PagesLead, PRCReview at 7a317207: a kill
+// between two renames left those naming another repository or base).
+export function baseOfPath(basePath) {
+  if (typeof basePath !== "string" || !path.isAbsolute(basePath)) return null;
+  const parts = path.normalize(basePath).split(path.sep);
+  if (parts.length < 10) return null;
+  const [engineHash, host, owner, name, id, bases, generation, file] = parts.slice(-8);
+  if (
+    !ENGINE_HASH.test(engineHash) ||
+    !/^[0-9]+$/.test(id) ||
+    bases !== "bases" ||
+    file !== "codegraph.db" ||
+    !generation ||
+    generation.startsWith(".")
+  )
+    return null;
+  const root = parts.slice(0, -8).join(path.sep) || path.sep;
+  const repo = [host, owner, name].join("/");
+  const repositoryId = Number(id);
+  const repoDir = repositoryDir(root, engineHash, repo, repositoryId);
+  if (path.join(basesDir(repoDir), generation, "codegraph.db") !== path.normalize(basePath))
+    return null;
+  return { root, repo, repositoryId, repoDir, generation };
 }
 
-// Rewrites the records of container at its current path after its checkout moved, each with its own generation
-// (containerRecords), under the repository's store lock, which gc holds while it reads the records and deletes: a pass
-// sees the old record or the new one, never neither (PRCReview at 23523518). A wait that runs out rewrites nothing; the
-// old record keeps the base for the grace period, and the next read tries again. Returns whether a record names the
-// container.
-export async function refreshReader(
-  root,
-  repo,
-  repositoryId,
-  container,
-  { waitSeconds = 10 } = {}
-) {
+// Rewrites the record of container, a path-mode container at its current path after its checkout moved, for base
+// (baseOfPath of its header's base path), under the repository's store lock, which gc holds while it reads the records
+// and deletes: a pass sees the old record or the new one, never neither (PRCReview at 23523518). It writes the new
+// record first, then deletes the container's records at other paths (its file name holds the layer's random id for
+// it). It writes none when the base is gone. A wait that runs out rewrites nothing; the old record keeps the base for
+// the grace period, and the next read tries again. Returns whether a record names the container.
+export async function refreshReader(container, base, { waitSeconds = 10 } = {}) {
   return withLockFile(
-    storeLockPath(root, repo, repositoryId),
+    storeLockPath(base.root, base.repo, base.repositoryId),
     () => {
-      const own = containerRecords(root, repo, repositoryId, container);
-      for (const { repoDir, record } of own)
-        if (record.container !== container)
-          recordReader(repoDir, { generation: record.generation, container });
-      for (const { file, record } of own)
-        if (record.container !== container) fs.rmSync(file, { force: true });
-      return own.length > 0;
+      if (!fs.existsSync(path.join(basesDir(base.repoDir), base.generation, "codegraph.db")))
+        return false;
+      recordReader(base.repoDir, { generation: base.generation, container });
+      for (const { file, record } of readerRecords(base.repoDir))
+        if (
+          typeof record?.container === "string" &&
+          record.container !== container &&
+          path.basename(record.container) === path.basename(container)
+        )
+          fs.rmSync(file, { force: true });
+      return true;
     },
     { waitSeconds }
   );
-}
-
-// Takes a command hold on each base that container reads by its records (containerRecords): publishIndex holds the
-// replaced index's base until its pointer is final, since a rollback puts that pointer back and gc drops the record of
-// a container that no pointer names. The holds are taken under the repository's store lock, as claimCandidate takes
-// its own, so no gc pass samples the base unheld and then its record unread (PRCReview at 23523518). Returns release().
-export async function holdReadBases(root, repo, repositoryId, container) {
-  const holds = [];
-  const release = async () => {
-    for (const hold of holds) await hold.release();
-  };
-  try {
-    await withLockFile(
-      storeLockPath(root, repo, repositoryId),
-      async () => {
-        for (const { repoDir, record } of containerRecords(root, repo, repositoryId, container)) {
-          const hold = await lockFile(holdPath(repoDir, record.generation), {
-            shared: true,
-            waitSeconds: 10,
-          });
-          if (!hold) throw new Error("cannot hold the replaced index's base");
-          holds.push(hold);
-        }
-      },
-      { waitSeconds: STORE_LOCK_WAIT_SECONDS }
-    );
-  } catch (error) {
-    await release();
-    throw error;
-  }
-  return release;
 }
 
 // Deletes the stored base of generation in repoDir unless a reader record reads it, under the repository's store lock
@@ -208,16 +187,15 @@ export function forgetReadersIn(root, repo, repositoryId, indexDir, keep = null)
 }
 
 // The reader records of a repository and engine: [{ file, record }], record null where the file does not parse.
+// The readers directory is read as the store's other directories are (storeNames): never through a link, and one it
+// cannot read throws; a record that is no regular file reads as null.
 function readerRecords(repoDir) {
-  let names = [];
-  try {
-    names = fs.readdirSync(readersDir(repoDir));
-  } catch {}
-  return names
+  return (storeNames(readersDir(repoDir)) ?? [])
     .filter((name) => !name.startsWith(".") && name.endsWith(".json"))
     .map((name) => {
       const file = path.join(readersDir(repoDir), name);
       try {
+        if (!fs.lstatSync(file).isFile()) return { file, record: null };
         return { file, record: JSON.parse(fs.readFileSync(file, "utf8")) };
       } catch {
         return { file, record: null };
@@ -263,6 +241,60 @@ function dropReaders(repoDir) {
   }
 }
 
+// gc, the census and the pod step never enumerate, or delete, through a symbolic link at any level under the store root
+// (the root itself may be one): a link there can name a directory outside the store (FastBaseLead, review pass 4).
+function isRealDir(dir) {
+  try {
+    return fs.lstatSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+// Whether every directory from the store root down to dir is a directory and no link: false when one is not there, a
+// link or no directory. Any other error (a directory it cannot search) throws, so the repository fails, never reads
+// as absent (review pass 4).
+function realStoreDir(root, dir) {
+  let at = root;
+  for (const part of path.relative(root, dir).split(path.sep)) {
+    at = path.join(at, part);
+    let stat;
+    try {
+      stat = fs.lstatSync(at);
+    } catch (error) {
+      if (error.code === "ENOENT") return false;
+      throw error;
+    }
+    if (!stat.isDirectory()) return false;
+  }
+  return true;
+}
+
+// The names in dir, a directory of the store: null when dir is a link or no directory, which is never enumerated; []
+// when it is not there. Any other error throws, so a census or gc that cannot read a directory names the repository as
+// failed, with the error's code, and never counts a partial read (review pass 4).
+function storeNames(dir) {
+  let stat;
+  try {
+    stat = fs.lstatSync(dir);
+  } catch (error) {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  }
+  if (!stat.isDirectory()) return null;
+  try {
+    return fs.readdirSync(dir);
+  } catch (error) {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+// Deletes the hold file of name, only when the holds directory is a directory and no link.
+function removeHold(repoDir, name) {
+  if (isRealDir(path.join(repoDir, "holds"))) fs.rmSync(holdPath(repoDir, name), { force: true });
+}
+
 // The store lock of a repository: one file for all of its engines, since the limit counts them all.
 export function storeLockPath(root, repo, repositoryId) {
   return path.join(root, "locks", ...repo.split("/"), `${repositoryId}.lock`);
@@ -273,23 +305,38 @@ export async function withLock(lockPath, fn, { waitSeconds = 900 } = {}) {
   return withLockFile(lockPath, fn, { waitSeconds });
 }
 
+// Whether record, the parsed entry.json of the base directory named generation, is a record prepare writes: an entry of
+// that generation with the raw size R19's limit reads (a safe integer), a run sequence that orders it (a safe integer,
+// when there is one), and the bucket it was verified from.
+function validRecord(record, generation) {
+  const entry = record?.entry;
+  return (
+    typeof entry === "object" &&
+    entry !== null &&
+    entry.generation === generation &&
+    Number.isSafeInteger(entry.raw?.size) &&
+    entry.raw.size >= 0 &&
+    (entry.runSequence === undefined || Number.isSafeInteger(entry.runSequence)) &&
+    typeof record.bucket === "string" &&
+    record.bucket !== ""
+  );
+}
+
 // The bases in the store of one repository and engine, as { generation, dir, db, entry, bucket } with the index entry
-// each was verified against.
+// each was verified against. A base is a directory (not a link to one) holding a valid record and a database file.
 export function storedBases(repoDir) {
   const dir = basesDir(repoDir);
-  let names;
-  try {
-    names = fs.readdirSync(dir);
-  } catch {
-    return [];
-  }
+  const names = storeNames(dir);
+  if (!names) return [];
   const bases = [];
   for (const generation of names) {
     if (generation.startsWith(".")) continue;
     const base = path.join(dir, generation);
     try {
+      if (!fs.lstatSync(base).isDirectory()) continue;
       const record = JSON.parse(fs.readFileSync(path.join(base, "entry.json"), "utf8"));
-      if (!fs.statSync(path.join(base, "codegraph.db")).isFile()) continue;
+      if (!validRecord(record, generation)) continue;
+      if (!fs.lstatSync(path.join(base, "codegraph.db")).isFile()) continue;
       bases.push({
         generation,
         dir: base,
@@ -302,16 +349,15 @@ export function storedBases(repoDir) {
   return bases;
 }
 
-// The entries of a repository's bases directory that are no base: no readable entry.json, or no database. A base comes
-// into place whole (prepare renames its staging directory after it writes and syncs entry.json), so such an entry is
-// damage, never a base being written.
+// The entries of a repository's bases directory that are no base: no valid entry.json, no database, or no directory (a
+// link). A base comes into place whole (prepare renames its staging directory after it writes and syncs entry.json),
+// so such an entry is damage, never a base being written. A bases directory that is a link is itself such an entry,
+// and nothing under it is read.
 function unreadableEntries(repoDir, bases) {
   const dir = basesDir(repoDir);
   const valid = new Set(bases.map((b) => b.generation));
-  let names = [];
-  try {
-    names = fs.readdirSync(dir);
-  } catch {}
+  const names = storeNames(dir);
+  if (names === null) return [{ name: "bases", dir }];
   return names
     .filter((name) => !name.startsWith(".") && !valid.has(name))
     .map((name) => ({ name, dir: path.join(dir, name) }));
@@ -334,14 +380,20 @@ export function newerFirst(a, b) {
   );
 }
 
-// Deletes a base or staging directory, whose database is read-only.
+// Deletes a base or staging directory. Its database is read-only, but deleting a file needs write access to its
+// directory only, so no file's mode changes (a hard link there can name a file outside the store). An entry that is no
+// directory (a link, a file) is unlinked and never followed, so nothing outside the store changes.
 export function removeTree(dir) {
+  let stat;
   try {
-    for (const name of fs.readdirSync(dir)) {
-      const entry = path.join(dir, name);
-      if (fs.lstatSync(entry).isFile()) fs.chmodSync(entry, 0o600);
-    }
-  } catch {}
+    stat = fs.lstatSync(dir);
+  } catch {
+    return;
+  }
+  if (!stat.isDirectory()) {
+    fs.rmSync(dir, { force: true });
+    return;
+  }
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
@@ -385,24 +437,45 @@ function sameVolume(a, b, env) {
   return fs.statSync(nearest(a)).dev === fs.statSync(nearest(b)).dev;
 }
 
-// The engines that have a directory in the store.
+// The engines that have a directory in the store (a directory, no link). A root that cannot be read throws, and a name
+// whose lstat fails for another reason than absence is kept, so the walk that reads it fails and names the error: an
+// unreadable store never reads as empty (review pass 4).
 function engineHashes(root) {
+  let names;
   try {
-    return fs.readdirSync(root).filter((name) => ENGINE_HASH.test(name));
-  } catch {
-    return [];
+    names = fs.readdirSync(root);
+  } catch (error) {
+    if (error.code === "ENOENT") return [];
+    throw error;
   }
+  return names.filter((name) => {
+    if (!ENGINE_HASH.test(name)) return false;
+    try {
+      return fs.lstatSync(path.join(root, name)).isDirectory();
+    } catch (error) {
+      return error.code !== "ENOENT";
+    }
+  });
 }
 
-// The repositories that have a directory in the store, under any engine: [{ repo, repositoryId }], by name and ID.
-export function storeRepositories(root) {
+// The repositories that have a directory in the store, under any engine: [{ repo, repositoryId }], by name and ID. A
+// directory of the walk that cannot be read (other than one that is not there), the root included, adds its error's
+// code to errors, so the census and gc name what discovery could not see (review pass 4).
+export function storeRepositories(root, { errors = [] } = {}) {
   const found = new Map();
-  for (const engine of engineHashes(root)) {
+  let engines = [];
+  try {
+    engines = engineHashes(root);
+  } catch (error) {
+    errors.push(errorReason(error));
+  }
+  for (const engine of engines) {
     const walk = (dir, parts) => {
       let names;
       try {
         names = fs.readdirSync(dir, { withFileTypes: true });
-      } catch {
+      } catch (error) {
+        if (error.code !== "ENOENT") errors.push(errorReason(error));
         return;
       }
       for (const d of names) {
@@ -430,13 +503,11 @@ function stagingOf(repoDir) {
     if (!m || byName.has(name)) return;
     byName.set(name, { name, generation: m[1], pid: Number(m[2]) });
   };
-  for (const dir of [basesDir(repoDir), path.join(repoDir, "holds")]) {
-    let names = [];
-    try {
-      names = fs.readdirSync(dir);
-    } catch {}
-    for (const name of names) add(name.endsWith(".lock") ? name.slice(0, -".lock".length) : name);
-  }
+  // A bases directory that is a link is damage (unreadableEntries); a staging directory in it is never reached.
+  if (!isRealDir(basesDir(repoDir))) return [];
+  for (const dir of [basesDir(repoDir), path.join(repoDir, "holds")])
+    for (const name of storeNames(dir) ?? [])
+      add(name.endsWith(".lock") ? name.slice(0, -".lock".length) : name);
   return [...byName.values()].map((s) => {
     const dir = path.join(basesDir(repoDir), s.name);
     const lock = holdPath(repoDir, s.name);
@@ -448,7 +519,8 @@ function stagingOf(repoDir) {
       reserved = Number(JSON.parse(text).bytes) || 0;
     } catch {}
     const live = hasLock ? isHeld(lock) : processAlive(s.pid);
-    return { ...s, dir, lock, reserved, live, bytes: treeBytes(dir) };
+    // entryBytes reads dir without following it: a staging entry that is a link counts nothing (review pass 4).
+    return { ...s, dir, lock, reserved, live, bytes: entryBytes(dir) };
   });
 }
 
@@ -473,7 +545,7 @@ export function repositoryState(
   const unreadable = [];
   for (const engineHash of engineHashes(root)) {
     const repoDir = repositoryDir(root, engineHash, repo, repositoryId);
-    if (!isDir(repoDir)) continue;
+    if (!realStoreDir(root, repoDir)) continue;
     const mine = storedBases(repoDir).sort((a, b) => newerFirst(a.entry, b.entry));
     const withdrawn = new Set(
       mine
@@ -567,7 +639,7 @@ export function collectLocked(
       continue;
     }
     removeTree(base.dir);
-    fs.rmSync(holdPath(base.repoDir, base.generation), { force: true });
+    removeHold(base.repoDir, base.generation);
     deleted.push({ engineHash: base.engineHash, generation: base.generation, bytes: base.bytes });
   }
   // An entry of a bases directory that is no base (unreadable), which no hold or reader record covers.
@@ -575,7 +647,7 @@ export function collectLocked(
   for (const u of state.unreadable) {
     if (u.held) continue;
     removeTree(u.dir);
-    fs.rmSync(holdPath(u.repoDir, u.name), { force: true });
+    removeHold(u.repoDir, u.name);
     unreadableDeleted++;
   }
   let stagingDeleted = 0;
@@ -586,7 +658,7 @@ export function collectLocked(
       continue;
     }
     removeTree(s.dir);
-    fs.rmSync(s.lock, { force: true });
+    removeHold(s.repoDir, s.name);
     stagingDeleted++;
   }
   // Spec v46 R5's exception: while the store is over R19's limit, the bases of engines other than gc's own that no
@@ -605,7 +677,7 @@ export function collectLocked(
     for (const base of others) {
       if (usage <= limit()) break;
       removeTree(base.dir);
-      fs.rmSync(holdPath(base.repoDir, base.generation), { force: true });
+      removeHold(base.repoDir, base.generation);
       deleted.push({
         engineHash: base.engineHash,
         generation: base.generation,
@@ -620,11 +692,9 @@ export function collectLocked(
   // The hold files of generations that are gone and that nobody holds, and the reader records that keep nothing.
   for (const engineHash of engineHashes(root)) {
     const repoDir = repositoryDir(root, engineHash, repo, repositoryId);
+    if (!realStoreDir(root, repoDir)) continue;
     dropReaders(repoDir);
-    let names = [];
-    try {
-      names = fs.readdirSync(path.join(repoDir, "holds"));
-    } catch {}
+    const names = storeNames(path.join(repoDir, "holds")) ?? [];
     for (const name of names) {
       if (name.startsWith(".") || !name.endsWith(".lock")) continue;
       const generation = name.slice(0, -".lock".length);
@@ -669,7 +739,8 @@ export async function storeState(root, { isWithdrawn, waitSeconds } = {}) {
   if (!isDir(root)) return { state: "no-store", repositories: [], failed: [] };
   const repositories = [];
   const failed = [];
-  for (const { repo, repositoryId } of storeRepositories(root))
+  const discovery = [];
+  for (const { repo, repositoryId } of storeRepositories(root, { errors: discovery }))
     try {
       const s = await withLockFile(
         storeLockPath(root, repo, repositoryId),
@@ -709,6 +780,8 @@ export async function storeState(root, { isWithdrawn, waitSeconds } = {}) {
     } catch (error) {
       failed.push({ repo, repositoryId, error: errorReason(error) });
     }
+  // A store directory discovery could not read: repositories there may be missing from this census.
+  for (const error of discovery) failed.push({ repo: null, repositoryId: null, error });
   const state = failed.length > 0 ? "partial" : repositories.length === 0 ? "empty" : "ok";
   return { state, repositories, failed };
 }
@@ -819,7 +892,7 @@ export async function claimCandidate({
       }
       for (const b of evict) {
         removeTree(b.dir);
-        fs.rmSync(holdPath(b.repoDir, b.generation), { force: true });
+        removeHold(b.repoDir, b.generation);
       }
       const name = `.staging-${generation}-${process.pid}`;
       const writerLock = holdPath(repoDir, name);

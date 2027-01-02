@@ -44,7 +44,7 @@ P=packages/daemon/docker/codegraph
 LAYER_FILES="cgcow/build.sh cgcow/cgcow.c cgcow/preload.cjs cgcow/vendor/sqlite3.h cgcow/vendor/sqlite3ext.h"
 BASE_FILES="base/codegraph-base base/codegraph-base.mjs base/config.json base/intercept base/trigger.mjs
 base/lib/build.mjs base/lib/check.mjs base/lib/config.mjs base/lib/count.mjs base/lib/cow.mjs base/lib/crc32c.mjs
-base/lib/digest.mjs base/lib/engine.mjs base/lib/errors.mjs base/lib/file-backend.mjs base/lib/gc.mjs base/lib/gcs.mjs
+base/lib/deadline.mjs base/lib/digest.mjs base/lib/engine.mjs base/lib/errors.mjs base/lib/file-backend.mjs base/lib/gc.mjs base/lib/gcs.mjs
 base/lib/holds.mjs base/lib/identity.mjs base/lib/intercept.mjs base/lib/model.mjs base/lib/origin.mjs
 base/lib/podstore.mjs base/lib/pointer.mjs base/lib/prepare.mjs base/lib/reader.mjs base/lib/reason.mjs
 base/lib/store.mjs base/lib/testhooks.mjs

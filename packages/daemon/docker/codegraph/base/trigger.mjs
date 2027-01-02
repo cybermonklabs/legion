@@ -12,6 +12,7 @@
 // codes alone: no server text, no path and no token.
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
+import { withDeadline } from "./lib/deadline.mjs";
 import { indexName, usableEntries, validRepo } from "./lib/model.mjs";
 
 export const BUILDER_LABEL = "builds.theorem.dev/codegraph-base-builder";
@@ -185,9 +186,15 @@ const finished = (job) =>
     (c) => c.status === "True" && (c.type === "Complete" || c.type === "Failed")
   );
 
+// The longest one index read of the build path may take. A storage read can wait far longer (lib/gcs.mjs), as long as
+// the CronJob's own deadline; a read past this one is aborted and counts as a read error.
+export const READ_DEADLINE_MS = 60_000;
+
 // One pass over the listed repositories and engines. Each (repository, engine) stands alone: an unreadable tip, Job
 // list or create counts one error and creates nothing for it; an unreadable bucket counts one error and reads as one
-// that lacks the tip, since the builder publishes to each bucket on its own.
+// that lacks the tip, since the builder publishes to each bucket on its own. newestUsable(bucket, source, engine,
+// { signal }) reads a bucket's newest usable entry within readDeadlineMs; past it, the signal is aborted and the
+// bucket is unreadable.
 export function createTrigger({
   sources,
   engines,
@@ -197,6 +204,7 @@ export function createTrigger({
   kube,
   log,
   sourceBrokers = {},
+  readDeadlineMs = READ_DEADLINE_MS,
 }) {
   async function forEngine(source, tip, engine) {
     const repo = source.repo;
@@ -207,8 +215,11 @@ export function createTrigger({
     let current = true;
     for (const bucket of [productionBuckets.west, productionBuckets.central]) {
       try {
-        if ((await newestUsable(bucket, source, engine.hash))?.commit !== tip.commit)
-          current = false;
+        const newest = await withDeadline(
+          (signal) => newestUsable(bucket, source, engine.hash, { signal }),
+          readDeadlineMs
+        );
+        if (newest?.commit !== tip.commit) current = false;
       } catch (error) {
         log({ event: "bucket-unreadable", ...at, bucket, ...failure(error) });
         errors++;
@@ -426,19 +437,20 @@ export function readHead({ repo, profile, env = process.env }) {
 }
 
 // The newest entry of (repository, engine) in bucket whose manifest and database are live at the generations it
-// names, or null. A bucket's read error throws.
+// names, or null. A bucket's read error throws; an abort of signal ends each storage read it makes.
 export function createIndexReader({ backend, readJson }) {
-  return async (bucket, source, engine) => {
+  return async (bucket, source, engine, { signal } = {}) => {
     const index = await readJson(
       backend,
       bucket,
-      indexName(source.repo, source.repositoryId, engine)
+      indexName(source.repo, source.repositoryId, engine),
+      { signal }
     );
     if (!index) return null;
     for (const entry of usableEntries(index.value).reverse()) {
       let live = true;
       for (const object of [entry.manifest, entry.database]) {
-        const found = object?.object ? await backend.stat(bucket, object.object) : null;
+        const found = object?.object ? await backend.stat(bucket, object.object, { signal }) : null;
         if (!found || String(found.generation) !== String(object.objectGeneration)) live = false;
       }
       if (live) return entry;

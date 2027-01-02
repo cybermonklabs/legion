@@ -11,6 +11,7 @@ import zlib from "node:zlib";
 import { loadConfig } from "./config.mjs";
 import { digestFile } from "./digest.mjs";
 import { codegraphCli, engineRoot, readEngine } from "./engine.mjs";
+import { Diagnostic } from "./errors.mjs";
 import {
   BROKER_PROFILE,
   brokerTarget,
@@ -51,17 +52,12 @@ function lineCount(text) {
   return text.split("\n").filter(Boolean).length;
 }
 
-// What the build prints of an error. An error the tool threw itself, with no code (an Error, a Cloud Storage status
-// error, PreconditionFailed), keeps its text: fixed words with bucket and object names, generations, HTTP statuses, exit
-// codes and counts, such as "git fetch exited 128 (3 lines on stderr, not shown)". No such text holds a value a caller
-// gave: the build refuses a Job name or pod UID that is not one before it starts (review 3-7), and a name check of
-// model.mjs throws with a code. Any other error, whose message can name a path (a system error names its file), gives
-// errorReason: its code or name.
-function buildReason(error) {
-  return error?.code === undefined &&
-    (error?.name === "Error" || error instanceof PreconditionFailed)
-    ? error.message
-    : errorReason(error);
+// What the build prints of an error: the text of a Diagnostic (errors.mjs), which the tool composed of fixed words and
+// the values the log rule allows, such as "git fetch exited 128 (3 lines on stderr, not shown)", a failed precondition,
+// or a Cloud Storage status error's "GCS GET: HTTP 403"; and of any other error, whose message can name a path (a system
+// error names its file, the file backend an object name an index entry gave), errorReason: its code or name.
+export function buildReason(error) {
+  return error instanceof Diagnostic ? error.diagnostic : errorReason(error);
 }
 
 function fileBackend(opts) {
@@ -263,9 +259,9 @@ function sourceStep(label, command, args, env) {
     stdio: ["ignore", "pipe", "pipe"],
     maxBuffer: 1 << 30,
   });
-  if (result.error) throw new Error(`${label} could not run (${result.error.code})`);
+  if (result.error) throw new Diagnostic(`${label} could not run (${errorReason(result.error)})`);
   if (result.status !== 0)
-    throw new Error(
+    throw new Diagnostic(
       `${label} exited ${result.status ?? result.signal} (${lineCount(result.stderr)} lines on stderr, not shown)`
     );
   return result.stdout.trim();
@@ -322,7 +318,7 @@ async function fetchTip({ dir, url, branch, broker, repo, env }) {
   sourceGit("git fetch", ["-C", dir, ...fetch], { broker, repo, genv });
   const commit = git("rev-parse", "--verify", "FETCH_HEAD^{commit}");
   if (!/^[0-9a-f]{40}$/.test(commit))
-    throw new Error("the default branch fetch returned no full commit");
+    throw new Diagnostic("the default branch fetch returned no full commit");
   git("checkout", "--quiet", "--detach", commit);
   return {
     commit,
@@ -377,16 +373,17 @@ function seal(db) {
   try {
     handle.exec("PRAGMA wal_checkpoint(TRUNCATE)");
     const mode = handle.prepare("PRAGMA journal_mode=DELETE").get();
-    if (Object.values(mode)[0] !== "delete") throw new Error("the database kept its WAL journal");
+    if (Object.values(mode)[0] !== "delete")
+      throw new Diagnostic("the database kept its WAL journal");
     const check = handle.prepare("PRAGMA quick_check").get();
     if (Object.values(check)[0] !== "ok")
-      throw new Error("quick_check of the built database failed");
+      throw new Diagnostic("quick_check of the built database failed");
   } finally {
     handle.close();
   }
   for (const suffix of ["-wal", "-shm"])
     if (fs.existsSync(db + suffix))
-      throw new Error(`the sealed database still has its ${suffix} file`);
+      throw new Diagnostic(`the sealed database still has its ${suffix} file`);
   fs.chmodSync(db, 0o400);
 }
 
@@ -424,7 +421,7 @@ async function compress(source, dest) {
     stdio: "ignore",
   });
   if (zstd.status === 0) return;
-  if (zstd.error?.code !== "ENOENT") throw new Error(`zstd exited ${zstd.status}`);
+  if (zstd.error?.code !== "ENOENT") throw new Diagnostic(`zstd exited ${zstd.status}`);
   await pipeline(
     fs.createReadStream(source),
     zlib.createZstdCompress({ params: { [zlib.constants.ZSTD_c_compressionLevel]: 9 } }),
@@ -530,7 +527,7 @@ export async function build(args, env = process.env) {
   const podUID = opts.podUID || env.POD_UID || crypto.randomUUID();
   if (!validJobName(job))
     return refuse(
-      "--job (else POD_JOB_NAME) must be a Kubernetes Job name: lowercase letters, digits, '-' and '.', led by a letter or digit"
+      "--job (else POD_JOB_NAME) must be a Kubernetes Job name: at most 63 lowercase letters, digits, '-' and '.', each part between dots led and ended by a letter or digit"
     );
   if (!validGeneration(podUID))
     return refuse("--pod-uid (else POD_UID) must be a pod UID: a lowercase UUID");
@@ -641,7 +638,7 @@ export async function build(args, env = process.env) {
         })
       );
       if (built.status !== 0)
-        throw new Error(
+        throw new Diagnostic(
           `stock codegraph init exited ${built.status} (${built.stderrLines} lines on stderr, not shown)`
         );
       result.fullBuildMs = built.wallMs;
@@ -871,7 +868,7 @@ export async function publish({
     { ifGenerationMatch: 0 }
   );
   if (manifestPut.size !== manifestDigest.size || databasePut.size !== packed.size)
-    throw new Error("an uploaded object's size differs");
+    throw new Diagnostic("an uploaded object's size differs");
   const entry = {
     repositoryId: opts.repositoryId,
     generation,
@@ -928,7 +925,7 @@ export async function publish({
     // Objects written more than ORPHAN_GRACE_MS / 2 ago go unlisted: a retention step that fenced the index before this
     // read may delete them as orphans (retain). Left unlisted, they go as orphans; the trigger builds the tip again.
     if (at - writesFrom > ORPHAN_GRACE_MS / 2)
-      throw new Error(
+      throw new Diagnostic(
         `its objects were written ${Math.round((at - writesFrom) / 60_000)} min before the index write, over half the orphan grace; the index does not list them`
       );
     return applyRetention(next, at).index;

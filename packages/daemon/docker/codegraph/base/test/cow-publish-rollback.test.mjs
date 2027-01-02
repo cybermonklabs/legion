@@ -1,5 +1,6 @@
-// publishIndex's rollback (#22265 review 3-8) with shared pages: a gc pass between the pointer rename and a failed
-// receipt rename keeps the replaced index's base, so the restored pointer still reads (PRCReview at 633fb11b).
+// publishIndex's rollback (#22265 review 3-8 and 4) with shared pages: a gc pass between the receipt's rename and a
+// failed rename of the pointer, the commit, leaves the index in place readable, since its pointer never left and names
+// its container (PRCReview at 633fb11b).
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -8,7 +9,7 @@ import { pathEnv, query } from "./cow.mjs";
 import { HISTORY, publish } from "./flow-helpers.mjs";
 import { checkoutAt, repo, run, TOOL, tmpdir } from "./helpers.mjs";
 
-test("receipt rollback restores a queryable path-mode index when GC ran during publication", () => {
+test("a failed pointer rename leaves a queryable path-mode index and its receipt when GC ran during publication", () => {
   const env = pathEnv();
   const { dir, commits } = repo(HISTORY);
   assert.equal(publish(env, dir, commits[0]).code, 0);
@@ -24,6 +25,7 @@ test("receipt rollback restores a queryable path-mode index when GC ran during p
   const marker = path.join(tmpdir(), "gc.json");
   const injector = `${marker}.cjs`;
   const original = fs.readFileSync(target);
+  const originalReceipt = fs.readFileSync(receipt, "utf8");
   fs.writeFileSync(
     injector,
     `
@@ -32,11 +34,11 @@ test("receipt rollback restores a queryable path-mode index when GC ran during p
     const rename = fs.renameSync;
     let installed = false;
     fs.renameSync = (from, to) => {
-      if (to === ${JSON.stringify(receipt)} && installed) {
-        throw Object.assign(new Error('injected receipt rename error'), { code: 'EIO' });
+      if (to === ${JSON.stringify(target)} && installed) {
+        throw Object.assign(new Error('injected pointer rename error'), { code: 'EIO' });
       }
       rename(from, to);
-      if (to === ${JSON.stringify(target)} && !installed) {
+      if (to === ${JSON.stringify(receipt)} && !installed) {
         installed = true;
         const gc = spawnSync(process.execPath, [${JSON.stringify(TOOL)}, 'gc'], {
           encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '', CODEGRAPH_BASES_STORE_LOCK_WAIT_SECONDS: '0.1' },
@@ -48,12 +50,9 @@ test("receipt rollback restores a queryable path-mode index when GC ran during p
   );
   const failed = run(["prepare", checkout], { ...env, NODE_OPTIONS: `--require="${injector}"` });
   assert.equal(failed.code, 2, failed.stdout + failed.stderr);
-  assert.ok(fs.existsSync(marker), "control: GC was called after the pointer replacement");
-  assert.deepEqual(
-    fs.readFileSync(target),
-    original,
-    "control: rollback restored the original pointer"
-  );
+  assert.ok(fs.existsSync(marker), "control: GC ran after the receipt's rename");
+  assert.deepEqual(fs.readFileSync(target), original, "control: the original pointer stayed");
+  assert.equal(fs.readFileSync(receipt, "utf8"), originalReceipt, "rollback restored the receipt");
   const after = query(checkout);
   assert.equal(
     after.code,

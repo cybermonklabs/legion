@@ -1,12 +1,17 @@
 // The reader refresh after a move (codegraph-base reader), PRCReview at 23523518: it keeps the base a gc pass may run
-// beside it, and it registers the container the pointer names against that container's own base, not the receipt's.
+// beside it. That it registers the container against the base its header names, not the receipt's, at every kill
+// point of prepare, is cow-kill-points. And a prepare that commits in the same checkout while the refresh runs
+// (PRCReview): the refresh leaves no record of the container the prepare replaced, and does not remove the base-reader
+// file the prepare wrote.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { pointedContainer } from "../lib/pointer.mjs";
 import { pathEnv, query, readerRecords } from "./cow.mjs";
 import { ENGINE, HISTORY, ID, publish } from "./flow-helpers.mjs";
-import { checkoutAt, repo, run, TOOL, tmpdir } from "./helpers.mjs";
+import { checkoutAt, git, repo, run, TOOL, tmpdir } from "./helpers.mjs";
+import { pauseAt, reached, release } from "./pause.mjs";
 import { seedDirect, start } from "./store-helpers.mjs";
 
 test("GC during a moved reader refresh keeps the base while the record changes path", async () => {
@@ -61,67 +66,81 @@ test("GC during a moved reader refresh keeps the base while the record changes p
   );
 });
 
-test("moving an index after an interrupted pointer replacement retains the generation the pointer actually reads", async () => {
+// The refresh of the moved checkout at index, stopped after it read the pointer and the container's header, while
+// prepare publishes in the checkout: { refresh, published }.
+async function refreshDuringPrepare(env, moved, index) {
+  const pause = pauseAt("reader-read");
+  const refresh = start(["reader", index], { ...env, ...pause.env });
+  await reached(pause.dir, "reader-read");
+  const published = run(["prepare", moved], env);
+  release(pause.dir, "reader-read");
+  return { refresh: await refresh.done, published };
+}
+
+test("a prepare that replaces the pointer during a moved refresh leaves no record of the replaced container", async () => {
+  const env = pathEnv();
+  const { dir, commits } = repo(HISTORY);
+  assert.equal(publish(env, dir, commits[0]).code, 0);
+  const checkout = checkoutAt(dir, commits[0]);
+  const first = run(["prepare", checkout], env);
+  assert.equal(first.code, 0, first.stdout + first.stderr);
+  assert.equal(first.json.baseRef, "path");
+  const replaced = pointedContainer(path.join(checkout, ".codegraph", "codegraph.db"));
+  const next = publish(env, dir, commits[1]);
+  assert.equal(next.code, 0, next.stderr);
+  git(checkout, "checkout", "--quiet", "--detach", commits[3]);
+  const moved = path.join(tmpdir(), "moved");
+  fs.renameSync(checkout, moved);
+  const index = path.join(moved, ".codegraph");
+  const { refresh, published } = await refreshDuringPrepare(env, moved, index);
+  assert.equal(published.code, 0, published.stdout + published.stderr);
+  assert.equal(
+    published.json.generation,
+    next.json.generation,
+    "control: prepare replaced the base"
+  );
+  assert.notEqual(pointedContainer(path.join(index, "codegraph.db")), replaced);
+  assert.equal(refresh.code, 0, refresh.stdout + refresh.stderr);
+  const records = readerRecords(env, ENGINE, ID);
+  assert.deepEqual(
+    records.filter((record) => path.basename(record.container) === replaced),
+    [],
+    "no record names the replaced container"
+  );
+  assert.ok(
+    records.some((record) => record.container.startsWith(`${index}/`)),
+    "a record names the new container"
+  );
+  assert.equal(fs.readFileSync(path.join(index, "base-reader"), "utf8"), `${index}\n`);
+  assert.equal(query(moved).code, 0);
+});
+
+test("a refresh that found no path-mode index keeps the base-reader file that a prepare publishing beside it wrote", async () => {
   const env = pathEnv();
   const { dir, commits } = repo(HISTORY);
   assert.equal(publish(env, dir, commits[0]).code, 0);
   const checkout = checkoutAt(dir, commits[3]);
-  const first = run(["prepare", checkout], env);
-  assert.equal(first.code, 0, first.stdout + first.stderr);
-  const second = publish(env, dir, commits[1]);
-  assert.equal(second.code, 0, second.stderr);
   const index = path.join(checkout, ".codegraph");
-  const script = path.join(tmpdir(), "kill-before-receipt.cjs");
-  fs.writeFileSync(
-    script,
-    `
-    const fs = require('node:fs');
-    const rename = fs.renameSync;
-    fs.renameSync = (from, to) => {
-      rename(from, to);
-      if (to === ${JSON.stringify(path.join(index, "codegraph.db"))})
-        process.kill(process.pid, 'SIGKILL');
-    };
-  `
-  );
-  const replacement = await start(["prepare", checkout], {
-    ...env,
-    NODE_OPTIONS: `--require="${script}"`,
-  }).done;
-  assert.equal(replacement.signal, "SIGKILL", replacement.stdout + replacement.stderr);
-  assert.equal(
-    JSON.parse(fs.readFileSync(path.join(index, "base-receipt.json"), "utf8")).generation,
-    first.json.generation,
-    "control: the receipt still names the original base"
-  );
-  const newReader = readerRecords(env, ENGINE, ID).find(
-    (record) => record.generation === second.json.generation
-  );
-  assert.ok(newReader);
+  // A first publish killed between its receipt's rename and its pointer's: the base-reader file and no pointer.
+  const kill = pauseAt("between-renames");
+  const killed = start(["prepare", checkout], { ...env, ...kill.env });
+  process.kill(await reached(kill.dir, "between-renames"), "SIGKILL");
+  assert.equal((await killed.done).signal, "SIGKILL");
   assert.ok(
-    fs
-      .readFileSync(path.join(index, "codegraph.db"), "latin1")
-      .includes(path.basename(newReader.container))
+    fs.existsSync(path.join(index, "base-reader")),
+    "control: the killed prepare wrote the file"
   );
-
+  assert.equal(pointedContainer(path.join(index, "codegraph.db")), null, "control: no pointer");
   const moved = path.join(tmpdir(), "moved");
   fs.renameSync(checkout, moved);
-  const reader = run(["reader", path.join(moved, ".codegraph")], env);
-  assert.equal(reader.code, 0, reader.stdout + reader.stderr);
-  assert.equal(query(moved).code, 0, "control: the moved checkout reads before GC");
-  const third = publish(env, dir, commits[2]);
-  assert.equal(third.code, 0, third.stderr);
-  await seedDirect(env, third.json.generation, env.CODEGRAPH_BASES_STORE);
-  const gc = run(["gc"], env);
-  assert.equal(gc.code, 0, gc.stdout + gc.stderr);
-  const result = query(moved);
-  const records = readerRecords(env, ENGINE, ID).map((record) => ({
-    base: record.generation === second.json.generation ? "replacement" : "original",
-    moved: record.container.startsWith(`${moved}/`),
-  }));
+  const movedIndex = path.join(moved, ".codegraph");
+  const { refresh, published } = await refreshDuringPrepare(env, moved, movedIndex);
+  assert.equal(published.code, 0, published.stdout + published.stderr);
+  assert.equal(published.json.baseRef, "path", "control: a path-mode publish");
+  assert.equal(refresh.code, 0, refresh.stdout + refresh.stderr);
   assert.equal(
-    result.code,
-    0,
-    `reader records: ${JSON.stringify(records)}; collected: ${gc.json.deleted}; query: ${result.out.trim()}`
+    fs.readFileSync(path.join(movedIndex, "base-reader"), "utf8"),
+    `${movedIndex}\n`,
+    "the base-reader file stays"
   );
 });
