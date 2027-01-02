@@ -7,16 +7,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 type snippetAtBothAddresses struct {
@@ -189,14 +187,9 @@ func TestTheSnippetReadsDeclareEachQueryKeyThatTheyRefuseARequestWithout(t *test
 		"/api/v2/repositories/{owner}/{repo}/snippet": ofRepository,
 		"/api/v2/snippets": apitest.SnippetsTarget(apitest.SnippetRepository, apitest.SnippetCommit, "main.go", 10, 12),
 	}
-	routes := api.ServerRoutesForTest(testserver.DirectServer(rig.Deps))
 	for pattern, target := range targets {
 		t.Run(pattern, func(t *testing.T) {
-			at := slices.IndexFunc(routes, func(route core.ApiRoute) bool { return route.Method == http.MethodGet && route.Pattern == pattern })
-			if at < 0 {
-				t.Fatal("the server serves no such route")
-			}
-			query, err := core.CompileV2Query(routes[at].Query)
+			query, err := apptest.TableRoute(t, "GET "+pattern).QuerySchema()
 			if err != nil {
 				t.Fatal(err)
 			}

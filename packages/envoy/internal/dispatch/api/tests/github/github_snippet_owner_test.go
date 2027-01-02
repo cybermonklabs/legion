@@ -18,10 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	githubrows "github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -49,20 +51,19 @@ func processUnderRowSecurity(t *testing.T, rig *testserver.SnippetRig) (http.Han
 	t.Helper()
 	deps := rig.Deps
 	deps.Store = storetest.Request(t, rig.Database)
-	served := testserver.DirectServer(deps)
+	composed, mux := http.NewServeMux(), http.NewServeMux()
+	served := apptest.RegisterModules(composed, t.Context(), deps)
+	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
 	(*core.GitHubSnippetFilesNowForTest(api.ServerGithubSnippetsForTest(served))) = snippetClock
-	mux := http.NewServeMux()
-	for _, route := range api.ServerRoutesForTest(served) {
-		if route.Pattern != "/api/v2/snippets" && !strings.HasSuffix(route.Pattern, "/repositories/{owner}/{repo}/snippet") {
-			continue
-		}
-		handler := api.ServerRouteHandlerForTest(served, route)
-		mux.HandleFunc(route.Method+" "+route.Pattern, func(w http.ResponseWriter, r *http.Request) {
+	for _, pattern := range []string{
+		"GET /api/v1/repositories/{owner}/{repo}/snippet", "GET /api/v2/repositories/{owner}/{repo}/snippet", "GET /api/v2/snippets",
+	} {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			viewer, err := access.Resolve(r.Context(), rig.Database.Pool, model.BrowserActor(r.Header.Get("X-Dispatch-User")))
 			if err != nil {
 				t.Errorf("resolve the reader of %s: %v", r.URL.Path, err)
 			}
-			handler(w, r.WithContext(store.WithViewer(r.Context(), store.Viewer{Sees: viewer.Sees, Person: viewer.Person, Open: viewer.Open})))
+			composed.ServeHTTP(w, r.WithContext(store.WithViewer(r.Context(), store.Viewer{Sees: viewer.Sees, Person: viewer.Person, Open: viewer.Open})))
 		})
 	}
 	return mux, served

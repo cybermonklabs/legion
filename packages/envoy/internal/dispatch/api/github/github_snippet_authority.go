@@ -14,23 +14,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (s *Server) snippetReader(w http.ResponseWriter, r *http.Request, caller model.Actor, human bool) (dispatchgithub.Reader, githubapp.Credential, error) {
+func (s *Server) snippetReader(ctx context.Context, w http.ResponseWriter, caller snippetCaller) (dispatchgithub.Reader, githubapp.Credential, error) {
 	var reader dispatchgithub.Reader
-	if !human || s.Deps.GitHubConnections == nil {
+	if !caller.human || s.Deps.GitHubConnections == nil {
 		return reader, githubapp.Credential{}, nil
 	}
-	c, found, err := s.linkedConnection(r, caller)
+	c, found, err := s.linkedConnection(ctx, caller)
 	if err != nil || !found {
 		return reader, githubapp.Credential{}, err
 	}
 	if c.State == dispatchgithub.Connected && accessExpired(c) && s.Deps.GitHubOAuth != nil {
 		httpanswer.DeclareReadBound(w, snippetRefreshReadBound)
 		endWait := s.TimeGitHubSnippetWait(snippetWaitRefresh)
-		c, err = s.Deps.GitHubConnections.Refresh(r.Context(), c, declaringProvider{s.Deps.GitHubOAuth, w})
+		c, err = s.Deps.GitHubConnections.Refresh(ctx, c, declaringProvider{s.Deps.GitHubOAuth, w})
 		endWait()
 		if err != nil {
 			slog.Warn("dispatch: a linked GitHub account's token was not refreshed",
@@ -41,8 +40,8 @@ func (s *Server) snippetReader(w http.ResponseWriter, r *http.Request, caller mo
 	if c.State != dispatchgithub.Connected || accessExpired(c) {
 		return reader, githubapp.Credential{}, nil
 	}
-	stop := core.AuthTimeOf(r.Context()).Span()
-	token, err := s.Deps.GitHubConnections.AccessToken(r.Context(), c)
+	stop := core.AuthTimeOf(ctx).Span()
+	token, err := s.Deps.GitHubConnections.AccessToken(ctx, c)
 	stop()
 	if err != nil {
 		return reader, githubapp.Credential{}, err
@@ -70,13 +69,13 @@ func accessExpired(c dispatchgithub.Connection) bool {
 	return !c.AccessExpiresAt.IsZero() && !c.Now.Before(c.AccessExpiresAt)
 }
 
-func (s *Server) linkedConnection(r *http.Request, caller model.Actor) (dispatchgithub.Connection, bool, error) {
-	defer core.AuthTimeOf(r.Context()).Span()()
-	principal, found, _, err := s.BrowserPrincipal(r, caller.ID)
+func (s *Server) linkedConnection(ctx context.Context, caller snippetCaller) (dispatchgithub.Connection, bool, error) {
+	defer core.AuthTimeOf(ctx).Span()()
+	principal, found, err := caller.principal()
 	if err != nil || !found {
 		return dispatchgithub.Connection{}, false, err
 	}
-	c, err := s.Deps.GitHubConnections.Account(r.Context(), principal)
+	c, err := s.Deps.GitHubConnections.Account(ctx, principal)
 	return c, err == nil, err
 }
 

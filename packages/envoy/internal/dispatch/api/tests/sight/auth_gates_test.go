@@ -519,7 +519,7 @@ func snippetGateRows(t *testing.T, gates *testserver.GateReads) []apitest.GateRo
 		}
 	}
 	return []apitest.GateRow{
-		{What: "a person's snippet of a repository no project they see names", Gate: "github.(*Server).getGitHubSnippet", Status: http.StatusOK, Send: read("bob")},
+		{What: "a person's snippet of a repository no project they see names", Gate: "github.(*Server).readSnippet", Status: http.StatusOK, Send: read("bob")},
 		{What: "a person's snippet through their linked account", Gate: "github.(*Server).linkedConnection", Status: http.StatusOK, Send: read("alice")},
 		{What: "their linked account's token", Gate: "github.(*Server).snippetReader", Status: http.StatusOK, Send: read("alice")},
 		{What: "their linked account, read again", Gate: "github.(*Server).currentSnippetReader", Status: http.StatusOK, Send: read("alice")},
