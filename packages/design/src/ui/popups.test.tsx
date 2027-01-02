@@ -268,7 +268,7 @@ test("final focus lost to the page's body asks Base UI for its default return", 
   expect(view.result.current()).toBe(true);
 });
 
-test("final focus still on the opener, as in a combobox's input, takes the caller's target", () => {
+test("final focus still on the opener, as in a text box under a `keepSelection` menu, takes the caller's target", () => {
   const opening = scene();
   const view = opened(opening, () => opening.target);
   expect(view.result.current()).toBe(opening.target);

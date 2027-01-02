@@ -430,7 +430,7 @@ func TestEachPerSessionFormReachesOnlyTheSessionItNames(t *testing.T) {
 		t.Cleanup(client.Close)
 		harness := newListenerDeliveryHarnessOn(t, client)
 		ctx := testwait.Context(t)
-		agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1))
+		agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
 		if err != nil {
 			t.Fatalf("open the legion agent registry: %v", err)
 		}

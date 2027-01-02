@@ -217,7 +217,7 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 	if pair == nil {
 		lane = storetest.Empty(t)
 	} else {
-		database := openBuiltByProcesses(t, soloMigrationTemplate(t, current))
+		database := soloMigrationTemplate(t, current).open(t)
 		lane = databaseURLOf(t, database)
 		database.Pool.Close()
 		if err := clearCopiedLaneSteps(ctx, lane, current.stamp); err != nil {
