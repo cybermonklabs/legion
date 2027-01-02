@@ -165,6 +165,15 @@ func (g *Gateway) Delta(session uuid.UUID, turn, step int, thought bool, text st
 	g.offer(session, live{turn: turn, step: step, thought: thought, text: text})
 }
 
+// ToolInput hands every connection streaming session a snapshot of the arguments of the tool call
+// callID while the model at turn and step writes them, as a tool_call_update with rawInput. It is
+// live only: the log never holds it, so session/load replays none, and the call's committed
+// tool_call carries its final arguments. A newer snapshot of a call replaces one a slow client
+// has not been sent yet.
+func (g *Gateway) ToolInput(session uuid.UUID, turn, step int, callID, name string, snapshot json.RawMessage) {
+	g.offer(session, live{turn: turn, step: step, call: &liveCall{id: callID, name: name, rawInput: snapshot}})
+}
+
 // AttemptFailed says the model's attempt at turn and step stopped part way and the next listed
 // model answers instead. ACP cannot take back text a client already shows, so the client is told
 // before the next model's text.

@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"runtime/debug"
@@ -34,9 +35,25 @@ type live struct {
 	text       string
 	failed     bool
 	waitUntil  *time.Time
+	call       *liveCall
 	more       []string
 	moreBytes  int
 	charge     int64
+}
+
+// liveCall is a snapshot of a tool call's arguments while the model writes them: the call's id,
+// its tool's name and the arguments so far.
+type liveCall struct {
+	id, name string
+	rawInput json.RawMessage
+}
+
+func (l *live) size() int {
+	n := len(l.text) + l.moreBytes
+	if l.call != nil {
+		n += len(l.call.id) + len(l.call.name) + len(l.call.rawInput)
+	}
+	return n
 }
 
 type stream struct {
@@ -103,6 +120,10 @@ func (s *stream) kickState() {
 }
 
 func (s *stream) offerLive(l live) {
+	if l.call != nil {
+		s.offerToolInput(l)
+		return
+	}
 	s.mu.Lock()
 	if s.ended {
 		s.mu.Unlock()
@@ -146,8 +167,53 @@ func (s *stream) offerLive(l live) {
 	}
 }
 
+// offerToolInput queues a snapshot of a tool call's arguments. A client needs only a call's newest
+// snapshot, so one replaces the snapshot of the same call still queued last. Past the live buffer
+// the snapshot is dropped and nothing else is marked: the call's committed tool_call carries its
+// final arguments, and the reply's text is not affected.
+func (s *stream) offerToolInput(l live) {
+	size := l.size()
+	s.mu.Lock()
+	if s.ended {
+		s.mu.Unlock()
+		return
+	}
+	n := len(s.queued)
+	if !s.liveBoundary && n != 0 && s.queued[n-1].sameCall(l) {
+		last := &s.queued[n-1]
+		l.charge = int64(size) + 128
+		if s.liveBytes-last.size()+size <= liveBufferBytes && s.c.reserveLive(l.charge) {
+			s.c.releaseLive(last.charge)
+			s.liveCharge += l.charge - last.charge
+			s.liveBytes += size - last.size()
+			*last = l
+		}
+		s.mu.Unlock()
+		return
+	}
+	l.charge = int64(size) + 128
+	if s.livePackets != 0 && s.liveBytes+size > liveBufferBytes || s.livePackets == liveBuffer || !s.c.reserveLive(l.charge) {
+		s.mu.Unlock()
+		return
+	}
+	s.liveCharge += l.charge
+	s.queued = append(s.queued, l)
+	s.livePackets++
+	s.liveBytes += size
+	s.liveBoundary = false
+	s.mu.Unlock()
+	select {
+	case s.lived <- struct{}{}:
+	default:
+	}
+}
+
+func (l *live) sameCall(next live) bool {
+	return l.call != nil && next.call != nil && l.call.id == next.call.id && l.turn == next.turn && l.step == next.step
+}
+
 func (l *live) canExtend(next live) bool {
-	return !l.failed && !next.failed && l.waitUntil == nil && next.waitUntil == nil &&
+	return !l.failed && !next.failed && l.waitUntil == nil && next.waitUntil == nil && l.call == nil && next.call == nil &&
 		l.turn == next.turn && l.step == next.step && l.thought == next.thought &&
 		len(l.more)+1 < liveBatchPieces && len(l.text)+l.moreBytes+len(next.text) <= liveBatchBytes
 }
@@ -388,13 +454,16 @@ func (s *stream) sendLive(ctx context.Context, l live) {
 	switch {
 	case l.failed:
 		delete(s.streamed, key)
-	case l.waitUntil == nil:
+	case l.waitUntil == nil && l.call == nil:
 		s.streamed[key] = true
 	}
 	meta := updateMeta{delta: &legionacp.Delta{After: s.next - 1, Turn: l.turn, Step: l.step, Failed: l.failed, WaitUntil: l.waitUntil}}
 	s.mu.Unlock()
 	update := acp.UpdateAgentMessageText(l.text)
 	switch {
+	case l.call != nil:
+		update = acp.UpdateToolCall(acp.ToolCallId(l.call.id), acp.WithUpdateName(l.call.name), acp.WithUpdateTitle(l.call.name),
+			acp.WithUpdateKind(toolKind(l.call.name)), acp.WithUpdateRawInput(l.call.rawInput))
 	case l.failed:
 		update = acp.UpdateAgentMessageText(attemptFailedText(l.text))
 	case l.waitUntil != nil:
@@ -405,7 +474,7 @@ func (s *stream) sendLive(ctx context.Context, l live) {
 	s.notify(ctx, update, meta)
 	s.mu.Lock()
 	s.livePackets--
-	s.liveBytes -= len(l.text)
+	s.liveBytes -= l.size()
 	s.liveCharge -= l.charge
 	s.c.releaseLive(l.charge)
 	s.mu.Unlock()

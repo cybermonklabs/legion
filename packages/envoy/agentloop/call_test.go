@@ -168,6 +168,84 @@ func TestACallReturnsTheToolCallsUnrun(t *testing.T) {
 	}
 }
 
+// A Call hands OnToolInput each tool call's arguments while they stream: the provider's id for the
+// call, the tool's name, and the arguments so far as JSON. Each call of a recorded reply gets at
+// least two snapshots, in the order its calls stream, none repeating the one before, and its last
+// snapshot is, byte for byte, the arguments the Step holds. So it is for the input_json_delta
+// events of anthropic-messages and of azure-anthropic, which speaks the same stream, and for the
+// function_call_arguments.delta events of openai-responses. An OnToolInput that fails ends the
+// call with its error. Control: a caller that never calls OnToolInput hands over no snapshot.
+func TestCallOnToolInput(t *testing.T) {
+	t.Parallel()
+	rows := []struct {
+		kind      Kind
+		recording string
+	}{
+		{AnthropicMessages, claudeToolCalls},
+		{AzureAnthropic, claudeToolCalls},
+		{OpenAIResponses, gptToolCall},
+	}
+	for _, c := range rows {
+		t.Run(string(c.kind), func(t *testing.T) {
+			t.Parallel()
+			s := newStandIn(t, reply{body: recording(t, c.recording)})
+			req := callRequest(t, s, c.kind)
+			var order []string
+			snapshots := map[string][]string{}
+			req.OnToolInput = func(callID, name string, snapshot json.RawMessage) error {
+				if !json.Valid(snapshot) {
+					t.Errorf("call %s's snapshot %s is not JSON", callID, snapshot)
+				}
+				if _, seen := snapshots[callID]; !seen {
+					order = append(order, callID)
+				}
+				snapshots[callID] = append(snapshots[callID], name+" "+string(snapshot))
+				return nil
+			}
+			result, err := Call(context.Background(), req)
+			if err != nil || result.Fault != "" {
+				t.Fatalf("Call answered %+v, %v; want a reply", result, err)
+			}
+			var calls []Block
+			var ids []string
+			for _, block := range result.Step.Blocks {
+				if block.Kind == ToolCallBlock {
+					calls = append(calls, block)
+					ids = append(ids, block.ToolCallID)
+				}
+			}
+			if len(calls) == 0 || !slices.Equal(order, ids) {
+				t.Fatalf("OnToolInput was given snapshots of the calls %q, want the reply's calls %q in order", order, ids)
+			}
+			for _, call := range calls {
+				got := snapshots[call.ToolCallID]
+				if len(got) < 2 {
+					t.Errorf("call %s got the snapshots %q, want at least two as its arguments grew", call.ToolCallID, got)
+					continue
+				}
+				for i, snapshot := range got {
+					if !strings.HasPrefix(snapshot, call.Name+" ") || i > 0 && snapshot == got[i-1] {
+						t.Errorf("call %s's snapshot %d is %s, want tool %s and arguments other than the snapshot before", call.ToolCallID, i+1, snapshot, call.Name)
+					}
+				}
+				if last, want := got[len(got)-1], call.Name+" "+string(call.Input); last != want {
+					t.Errorf("call %s's last snapshot is %s, want the tool and the Step's arguments %s", call.ToolCallID, last, want)
+				}
+			}
+		})
+	}
+	t.Run("error", func(t *testing.T) {
+		t.Parallel()
+		s := newStandIn(t, reply{body: recording(t, claudeToolCalls)})
+		req := callRequest(t, s, AnthropicMessages)
+		stopped := errors.New("the draft's reader went away")
+		req.OnToolInput = func(string, string, json.RawMessage) error { return stopped }
+		if _, err := Call(context.Background(), req); !errors.Is(err, stopped) {
+			t.Fatalf("Call returned %v, want OnToolInput's error", err)
+		}
+	})
+}
+
 func TestChatCallKeepsNativeChunksByteForByte(t *testing.T) {
 	wire := chatStream("stop", chatUsage{Prompt: 2, Completion: 3}, "Visible ", "answer.")
 	s := newStandIn(t, wire)

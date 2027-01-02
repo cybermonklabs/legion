@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -90,6 +91,10 @@ func (s *session) callModel(e core.CallModel) error {
 		}
 		req.OnText = func(text string) error {
 			live.Delta(sid, turn, step, false, text)
+			return nil
+		}
+		req.OnToolInput = func(callID, name string, snapshot json.RawMessage) error {
+			live.ToolInput(sid, turn, step, firstSessionCallID(e.Turn, e.Step, callID), name, snapshot)
 			return nil
 		}
 		req.OnWait = func(until time.Time) {

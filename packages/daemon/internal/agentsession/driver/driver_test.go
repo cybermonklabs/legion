@@ -1964,6 +1964,69 @@ func TestAnEventWhoseReadBackFailedStillReachesTheLiveSink(t *testing.T) {
 	}
 }
 
+// A model call's tool arguments reach the live sink while they stream, under the id the session
+// gives the call: every snapshot comes before the reply commits, the last is the arguments the
+// tool_planned records, and the log holds none of the partial ones. Control: a driver that hands
+// the sink no snapshot leaves it none.
+func TestToolInputReachesTheLiveSinkUnderTheSessionCallID(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agent("coder", "You code.")
+	snapshots := []string{`{}`, `{"text":"kee"}`, `{"text":"keep this"}`}
+	final := snapshots[len(snapshots)-1]
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if len(req.results()) > 0 {
+			return say("noted"), nil
+		}
+		for _, snapshot := range snapshots {
+			if req.onToolInput == nil {
+				break
+			}
+			if err := req.onToolInput("toolu.01", "notes", json.RawMessage(snapshot)); err != nil {
+				return agentloop.CallResult{}, err
+			}
+		}
+		return calls(toolCall{"toolu.01", "notes", final}), nil
+	}
+	live := &liveRecord{}
+	_, stop := r.start("driver", nil, WithLiveSink(live))
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"notes"}})
+	r.send(sid, "d1", "take a note")
+	if b := decode[event.TurnEnded](t, r.await(sid, "turn 1 to end", turnEnded(1))); b.Code != event.CodeDone {
+		t.Fatalf("turn 1 ended %+v, want done", b)
+	}
+	stop()
+	var planned []event.ToolPlanned
+	for _, ev := range r.events(sid) {
+		if bytes.Contains(ev.Body, []byte(`kee"`)) || bytes.Contains(ev.Body, []byte(`kee\"`)) {
+			t.Errorf("the log's %s event at seq %d holds a partial snapshot: %s", ev.Kind, ev.Seq, ev.Body)
+		}
+		if ev.Kind == event.KindToolPlanned {
+			planned = append(planned, decode[event.ToolPlanned](t, ev))
+		}
+	}
+	var args, want any
+	if len(planned) == 1 {
+		_ = json.Unmarshal(planned[0].Args, &args)
+	}
+	_ = json.Unmarshal([]byte(final), &want)
+	if len(planned) != 1 || planned[0].CallID != "t1s1_toolu_01" || !reflect.DeepEqual(args, want) {
+		t.Fatalf("the turn planned %+v, want the one call t1s1_toolu_01 with the arguments %s", planned, final)
+	}
+	live.mu.Lock()
+	got := slices.Clone(live.toolInputs)
+	live.mu.Unlock()
+	if len(got) != len(snapshots) {
+		t.Fatalf("the live sink was handed %d snapshots %+v, want the model's %d", len(got), got, len(snapshots))
+	}
+	for i, in := range got {
+		want := liveToolInput{session: sid, turn: 1, step: 1, callID: planned[0].CallID, name: "notes", snapshot: snapshots[i]}
+		if in != want {
+			t.Errorf("snapshot %d reached the live sink as %+v, want %+v, before the reply committed", i+1, in, want)
+		}
+	}
+}
+
 // A cancel request read while a model call runs stops the call: the driver records no reply, writes
 // cancel_applied and ends the turn cancelled. Control: a driver that does not read the log during a
 // model call waits for the model's late reply and ends the turn done.

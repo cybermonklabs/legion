@@ -5,6 +5,7 @@ package modelcall
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -40,6 +41,7 @@ type Request struct {
 	MaxOutputTokens int
 	Time            time.Duration
 	OnText          func(delta string) error
+	OnToolInput     func(callID, name string, snapshot json.RawMessage) error
 	OnWait          func(until time.Time)
 }
 
@@ -280,6 +282,7 @@ func (c Client) attempt(ctx context.Context, tracer trace.Tracer, call Caller, r
 		ReplyLimit:   maxReplyBytes,
 		Time:         req.Time,
 		OnText:       req.OnText,
+		OnToolInput:  req.OnToolInput,
 		OnWait:       req.OnWait,
 	})
 	a := Attempt{Route: route, Result: result, Err: err, ReplayHead: req.HeadDigest}

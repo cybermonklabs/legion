@@ -249,7 +249,7 @@ func sessionCallIDs(blocks []agentloop.Block, turn, step int64) []agentloop.Bloc
 			}
 			seen[exact] = true
 			own := callIDChars.ReplaceAllString(b.ToolCallID, "_")
-			id := prefix + own[:min(len(own), maxWireCallID-len(prefix))]
+			id := firstSessionCallID(turn, step, b.ToolCallID)
 			for n := 2; used[id]; n++ {
 				suffix := "_" + strconv.Itoa(n)
 				id = prefix + own[:min(len(own), maxWireCallID-len(prefix)-len(suffix))] + suffix
@@ -280,6 +280,14 @@ func sessionCallIDs(blocks []agentloop.Block, turn, step int64) []agentloop.Bloc
 		}
 	}
 	return out
+}
+
+// firstSessionCallID is the id sessionCallIDs gives the first call at turn and step whose provider
+// id is own; a later call of that step with the same provider id gets a suffix.
+func firstSessionCallID(turn, step int64, own string) string {
+	prefix := fmt.Sprintf("t%ds%d_", turn, step)
+	own = callIDChars.ReplaceAllString(own, "_")
+	return prefix + own[:min(len(own), maxWireCallID-len(prefix))]
 }
 
 func corePlacement(p event.Placement) core.Placement {
