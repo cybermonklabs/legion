@@ -64,6 +64,14 @@ func TestPrivateProjectsNeedTheAuthService(t *testing.T) {
 		want      string
 	}{
 		{
+			name: "beside a session user", who: `the session user "example-fallback"`,
+			edit: func(a *envoyaws.AuthorizationArgs) {
+				a.Users = append(a.Users, exampleAuthorization().Users[2])
+				a.NoAuthUser = "example-fallback"
+			},
+			want: "authorization: noAuthUser beside callout lets in a client that presents no credential",
+		},
+		{
 			name: "beside a client user with a seed", who: `the user "example-listener", whose seed its host stores`,
 			edit: func(a *envoyaws.AuthorizationArgs) { a.Users = append(a.Users, exampleAuthorization().Users[0]) },
 			want: `privateProjects: users[1] "example-listener": a stored client seed while a project is private`,
