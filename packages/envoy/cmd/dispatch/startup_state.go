@@ -179,6 +179,7 @@ type startupWakes struct {
 	embeddings, settings, legionSettings, gitHubReads <-chan struct{}
 	ciServing                                         <-chan struct{}
 	gitHubAuthority                                   <-chan struct{}
+	authorityRetry                                    <-chan struct{}
 	excerpts, editNotices, events, checkStates        <-chan struct{}
 	leftBlockIndexes                                  *docs.LeftBlockIndexes
 	blockIndexTest                                    blockIndexTestWake

@@ -832,6 +832,32 @@ func TestAGrantReadsARefusedSourceFiveMinutesAfterTheRefusal(t *testing.T) {
 	}
 }
 
+func TestAWorkerWithoutTheAppMarksAnArchitectureGrantForTheAppWorker(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	fake := &fakeSource{t: t, files: validFiles(), installationStatus: http.StatusNotFound}
+	importer, database := newImporterFixture(t, fake)
+	if answer := syncCore(ctx, importer); answer.err == nil {
+		t.Fatalf("the denied source sync answered %+v", answer)
+	}
+	fake.installationStatus = 0
+	before := countsOf(fake)
+	marker := NewImporter(database, nil, events.NewBroker())
+	t.Cleanup(marker.Close)
+	grantReaches(t, marker, database, 11, "")
+	if !grantMarked(t, database, archRepo) || countsOf(fake) != before {
+		t.Fatal("the worker without the App did not leave a grant mark with no GitHub read")
+	}
+	ageSync(t, database, "5 minutes")
+	drainOwed(t, importer)
+	if got := recordedImport(t, database); got != commitOne || grantMarked(t, database, archRepo) {
+		t.Fatalf("the App worker stored %q after the grant, want %q with the mark cleared", got, commitOne)
+	}
+	if got := countsOf(fake).since(before); got != (gitHubCounts{installations: 1, heads: 1, trees: 2, blobs: len(validFiles())}) {
+		t.Fatalf("the App worker's read took %+v GitHub calls", got)
+	}
+}
+
 // A source whose access GitHub keeps refusing is read only after a grant, and 5 minutes or more
 // after its last answer: with no grant a claim reads nothing, a grant reads it once, and a second
 // grant within 5 minutes of that read's refusal waits for those 5 minutes.

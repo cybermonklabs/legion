@@ -131,7 +131,7 @@ definitions text | each explanation of words that a person asked the model for
 delivery_changes event | each recent change of a pull request, a CI run, an evaluation or another fact that an open delivery page shows | until no release reads or writes the delivery record, then INFRA-10519 deletes it
 delivery_changes_pending duty | the changes of facts about issues and evaluations that still wait for their place in delivery_changes | until no release reads or writes the delivery record, then INFRA-10519 deletes it
 delivery_intents delivery | each sending of a comment, message or broadcast that is committed with the post, with its tries and how it ended at Envoy | until one table holds every delivery of a post, then INFRA-10505 deletes it
-delivery_owed_envelopes duty | the events of GitHub about pull requests, pushes, checks and workflow runs whose facts could not be stored yet, kept whole for another try
+delivery_owed_envelopes duty | each whole GitHub event kept for another try, including grants awaiting their first mark and exhausted access events kept with their last error for operator recovery
 delivery_pull_requests observation | each merged pull request that the delivery view counts: its title, author, times, size, issue, sessions and deploy | until no release reads or writes the delivery record, then INFRA-10519 deletes it | into pull_request_heads
 delivery_rank_issue_revisions duty | a number for each issue that rises when something changes that decides its place in the delivery order
 delivery_rank_order_wakes duty | the projects whose delivery order a write may have changed, until the worker has published the new order
