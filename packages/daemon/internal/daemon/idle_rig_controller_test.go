@@ -413,6 +413,9 @@ func (c *idleRigController) relayed(msg *nats.Msg) {
 		return
 	}
 	c.reply(msg, idleRigRelayReceived)
+	if strings.HasPrefix(item.PayloadSummary, "The CI job for check") {
+		time.Sleep(time.Second)
+	}
 	c.mu.Lock()
 	if !c.recorded[sequence] {
 		c.recorded[sequence] = true

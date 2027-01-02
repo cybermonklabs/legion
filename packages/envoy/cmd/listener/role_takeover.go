@@ -578,6 +578,11 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 			item := frame.Envelope()
 			keep := takenFrameKeep(message.Keep, item, message.Time)
 			_, err = keepTakenRoleFrame(copyCtx, cfg, originCopyTakeover, frame.Role(), item, message.Sequence, keep)
+			if err == nil {
+				again := item
+				again.DedupeKey += "-planted"
+				_, err = keepTakenRoleFrame(copyCtx, cfg, originCopyTakeover, frame.Role(), again, message.Sequence, keep)
+			}
 			if copyTooLarge(err) || errors.Is(err, bus.ErrInvalidKeptIdentity) {
 				ended := endedOriginCopy{path: originCopyTakeover, role: frame.Role(), origin: keep.Origin, subject: message.Subject, sequence: message.Sequence, item: item, refusal: err}
 				err = ended.end(copyCtx, cfg)
