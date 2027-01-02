@@ -22,10 +22,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const ciBackfillUserAgent = "envoy-dispatch-ci-backfill"
+
+// A run stands beside every server, and a deployment reserves this many of the database's connections for it.
+const ciBackfillConnections = 5
 
 var backfillHeadPattern = regexp.MustCompile(`^(` + refs.GitHubOwnerPattern + `/` + refs.GitHubNamePattern + `)@(.+)$`)
 
@@ -147,7 +151,7 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 		fmt.Fprintf(errOut, "ci-backfill: load NATS configuration: %v\n", err)
 		return 1
 	}
-	database, err := store.Open(ctx, databaseURL)
+	database, err := store.Open(ctx, databaseURL, store.WithRoles(roles.API), store.WithPoolSizes(store.PoolSizes{Shared: new(ciBackfillConnections)}))
 	if err != nil {
 		fmt.Fprintf(errOut, "ci-backfill: open database: %v\n", err)
 		return 1
