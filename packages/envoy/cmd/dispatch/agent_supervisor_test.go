@@ -422,7 +422,7 @@ func TestAStoppedAgentIsKilledAndStartedAgain(t *testing.T) {
 	t.Parallel()
 	listener := newStandInListener(t, standInServes)
 	bounds := standInBounds()
-	bounds.renewalLimit = 3 * time.Second
+	bounds.renewalLimit = 20 * time.Millisecond
 	run := superviseStandIn(t, listener, nil, bounds, clock.Real())
 	first := listener.awaitHello(t)
 	awaitCondition(t, "the first renewal", 10*time.Second, func() bool { return !listener.LastRenewal().IsZero() })
