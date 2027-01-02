@@ -3423,7 +3423,7 @@ To raise the hub to level 5, deploy the `envoy-infra` release that holds its rec
 A hub below level 5 can run the intake with the current Dispatch grant.
 Its login policy can still admit an older auth service whose grants lack the durable's protections.
 
-An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-8`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
+An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-9`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
 The label also names the broker setting that a level needs.
 An image without the label offers level 0 alone.
 An auth service follows the hub without a restart of its own.
@@ -3441,6 +3441,14 @@ The order in which the session watch goes live, this raise included, is in [the 
 The watch's grant, `natsgrant.SessionWatch()`, is: create and read one named durable that filters `notifications.legion.wake`, plus a lookup of the private-projects list (STREAM.INFO and STREAM.MSG.GET on KV_envoy_private_projects), and nothing else.
 The lookup is there because a session whose token lists a private project is not suspended until the watch can read that project's private wakes.
 How the watch reads a key, and when its list is complete, is in [the auth service's README](../../cmd/cipherd/README.md).
+
+Level 9 is level 8 with the deny of the holder markers, `notifications.envoy.holder.>`, added.
+A holder marker says that a role's holder moves, and the listener stores a review copy for a role only while the marker it read is still the role's last one.
+Only the listeners, Dispatch, the edge listener and the role service's storage login are exempt.
+Below level 9 the user that a host's sessions share can publish on that subject,
+so a session there can store a marker that names a holder which lost the role, and a review copy can then reach that holder.
+To raise a hub to level 9, deploy the `envoy-infra` release that holds record 9 and an auth service that offers level 9 on each deployment that answers the hub,
+then raise the level by the steps below.
 
 **Before you raise the level,** check these:
 
@@ -3524,6 +3532,9 @@ Below that level the hub can sign in an auth service without the kind, a release
 On a hub that has ENVOY_NOTIFICATIONS, the check always fails for a step from level 4 or higher to a level below 4 and for a step from any level to 0.
 Never take one there.
 A step over several levels has the conditions and the costs of each step between them.
+From level 9 to 8 it fails on a hub whose ENVOY_NOTIFICATIONS is at stream generation 12 or later:
+that stream captures `notifications.envoy.holder.>`, and the listener's own list of the stream's subjects holds it, but level 8 does not deny it.
+Never take that step there.
 From level 8 to 7 it passes, since both deny the same subjects.
 Below level 8 an auth service of an earlier release can answer a sign-in again.
 It refuses the topology step the consumer `catchup-old-mail`, and the read service each of its consumers.
