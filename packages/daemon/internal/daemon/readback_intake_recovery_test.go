@@ -62,7 +62,7 @@ func TestReadbackRetriesWhileTheSnapshotLags(t *testing.T) {
 	readbackRecovery(t, "snapshot")
 }
 
-func TestReadbackRetriesWhileBothReadsLag(t *testing.T) {
+func TestReadbackRetriesWhileBothReadsLagRenamed(t *testing.T) {
 	t.Parallel()
 	readbackRecovery(t, "both")
 }
