@@ -2,6 +2,7 @@ package legion
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
@@ -24,44 +26,86 @@ type workflowWaitRequest struct {
 	TaskWait    *report.TaskWaitDeclaration `json:"task_wait,omitempty"`
 }
 
-func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, end report.TaskWaitEnd, declaration *report.TaskWaitDeclaration) {
-	issue := r.PathValue("key")
-	if !s.RequireIssueV2(w, r, issue) {
-		return
+// waitTarget is the wait that a request names, with the writer that it proves. key and body are its
+// Idempotency-Key and its body as sent, which a worker's own declaration is stored and answered under.
+type waitTarget struct {
+	issue, id string
+	writer    func() (core.IssueWriter, error)
+	key       func() (key core.ParsedRequestKey, present bool, err error)
+	body      []byte
+}
+
+// waitAnswer is the answer of a write on a wait. A worker's declaration is answered with reply, the
+// bytes that Dispatch keeps for its repeats, and with key, the Idempotency-Key that it echoes.
+type waitAnswer struct {
+	wait     workflowstore.WorkflowWait
+	reply    []byte
+	key      *core.ParsedRequestKey
+	replayed bool
+}
+
+func (s *Server) waitTargetOf(r *http.Request) waitTarget {
+	return waitTarget{
+		issue: r.PathValue("key"), id: r.PathValue("id"),
+		writer: func() (core.IssueWriter, error) { return s.RequestWriter(r, nil) },
+		key:    func() (core.ParsedRequestKey, bool, error) { return core.RequestKeyHeader(r) },
+		body:   core.V2BodyBytes(r),
 	}
-	id, err := core.RunReportUUID("wait id", r.PathValue("id"))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+}
+
+func (s *Server) answerWait(w http.ResponseWriter, r *http.Request, answer waitAnswer, err error) {
+	if answer.key != nil {
+		answer.key.Echo(w)
 	}
-	writer, err := s.RequestWriter(r, nil)
 	if err != nil {
 		s.WriteAuthenticationError(w, r, err)
 		return
 	}
-	if declaration != nil && !writer.ProvesProjectDaemon(writer.CallerProject.Key()) {
-		s.writeWorkerTaskWait(w, r, issue, id, writer, *declaration, false)
+	if answer.reply == nil {
+		routing.WriteJSON(w, http.StatusOK, answer.wait)
 		return
 	}
-	ctx := r.Context()
+	if answer.replayed {
+		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	if _, err := w.Write(answer.reply); err != nil {
+		slog.Warn("dispatch: write task wait reply failed", "error", err)
+	}
+}
+
+func (s *Server) writeTaskWorkflowWait(ctx context.Context, target waitTarget, end report.TaskWaitEnd, declaration *report.TaskWaitDeclaration) (waitAnswer, error) {
+	issue := target.issue
+	if err := s.RefuseMissingIssueV2(ctx, issue); err != nil {
+		return waitAnswer{}, err
+	}
+	id, err := core.RunReportUUID("wait id", target.id)
+	if err != nil {
+		return waitAnswer{}, err
+	}
+	target.id = id
+	writer, err := target.writer()
+	if err != nil {
+		return waitAnswer{}, err
+	}
+	if declaration != nil && !writer.ProvesProjectDaemon(writer.CallerProject.Key()) {
+		return s.writeWorkerTaskWait(ctx, target, writer, *declaration, false)
+	}
 	tx, err := s.Begin(ctx)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return waitAnswer{}, err
 	}
 	defer tx.Rollback(ctx)
 	if _, err := s.LockIssue(ctx, tx, issue); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return waitAnswer{}, err
 	}
 	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return waitAnswer{}, err
 	}
 	if err := authorizeTaskWait(ctx, tx, workflow, writer, end.TaskWaitProof, declaration != nil); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return waitAnswer{}, err
 	}
 	now := s.Clock().Now().UTC().Truncate(time.Microsecond)
 	var wait report.TaskWait
@@ -70,31 +114,26 @@ func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, e
 		wait, changed, err = workflow.EndTaskWait(ctx, tx, id, end, now)
 	} else {
 		if err := normalizeTaskWait(declaration, now); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return waitAnswer{}, err
 		}
 		wait, changed, err = workflow.DeclareTaskWait(ctx, tx, id, *declaration, now)
 	}
 	if err != nil {
-		s.WriteHandlerError(w, r, legionkit.TaskWriteError(err))
-		return
+		return waitAnswer{}, legionkit.TaskWriteError(err)
 	}
 	if changed {
 		event, err := s.Deps.Events.Append(ctx, tx, model.WorkflowTaskChanged.New(core.IssueOwner(issue).Event(writer.Actor), writer.Actor, report.TaskChanged{Task: end.Task}))
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return waitAnswer{}, err
 		}
 		if err := tx.Commit(ctx); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return waitAnswer{}, err
 		}
 		s.Publish(ctx, event)
 	} else if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return waitAnswer{}, err
 	}
-	routing.WriteJSON(w, http.StatusOK, workflowstore.WorkflowWait{ID: id, Current: wait.Current, TaskWait: &wait})
+	return waitAnswer{wait: workflowstore.WorkflowWait{ID: id, Current: wait.Current, TaskWait: &wait}}, nil
 }
 
 func normalizeTaskWait(declaration *report.TaskWaitDeclaration, now time.Time) error {
