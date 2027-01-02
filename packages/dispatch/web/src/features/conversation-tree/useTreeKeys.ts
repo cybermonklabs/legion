@@ -51,8 +51,12 @@ function onOwnControl(): boolean {
   return active instanceof HTMLElement && active.matches(OWN_CONTROL);
 }
 
-function inAnswer(): boolean {
+function inAnswerForm(): boolean {
   return document.activeElement?.closest(IN_ANSWER) != null;
+}
+
+function inAnswer(): boolean {
+  return inAnswerForm() && document.activeElement?.matches(BODY_LINKS) !== true;
 }
 
 const ROW = `[${ROW_ATTRIBUTE}]`;
@@ -183,6 +187,7 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
         if (selected === null || !tree.rows.has(selected)) return;
         moveRow(selected, "indent");
       },
+      when: () => !inAnswerForm(),
     },
     {
       effect: "moves nothing",
@@ -195,6 +200,7 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
         if (selected === null || !tree.rows.has(selected)) return;
         moveRow(selected, "outdent");
       },
+      when: () => !inAnswerForm(),
     },
     {
       effect: "moves the reader",

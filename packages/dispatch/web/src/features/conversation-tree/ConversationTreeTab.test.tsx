@@ -3082,6 +3082,63 @@ test("f reaches a link in the description of an option of an answered question, 
   });
 });
 
+test("f comes back from a link in an option of a question the reader can answer, and the tree's keys still act from that link", async () => {
+  const given = server(
+    conversationPage(
+      sampleNodes().map((node) =>
+        node.id === IDS.q2
+          ? {
+              ...node,
+              text: "See [the body guide](https://example.com/body).",
+              text_tree: undefined,
+            }
+          : node
+      )
+    )
+  );
+  given.asks = sampleAsks(given.page.nodes).map((ask) =>
+    ask.id === IDS.q2
+      ? {
+          ...ask,
+          options: [
+            {
+              description:
+                "See [the option guide](https://example.com/option) and [its source](https://example.com/source).",
+              label: "Narrow",
+            },
+          ],
+        }
+      : ask
+  );
+  await withTree(given, async ({ row, user }) => {
+    const question = row(`ask/${IDS.q2}`);
+    await pick(user, question);
+    const body = await linkIn(question, `a[href="https://example.com/body"]`);
+    const option = await linkIn(
+      question,
+      `[data-tree-answering] a[href="https://example.com/option"]`
+    );
+    await user.keyboard("f");
+    expect(document.activeElement).toBe(body);
+    await user.keyboard("f");
+    expect(document.activeElement).toBe(option);
+    const source = await linkIn(
+      question,
+      `[data-tree-answering] a[href="https://example.com/source"]`
+    );
+    await user.keyboard("{Tab}");
+    expect(document.activeElement, "Tab goes on in the answer's form").toBe(source);
+    await user.keyboard("{Shift>}{Tab}{/Shift}");
+    expect(document.activeElement, "Shift+Tab goes back in the answer's form").toBe(option);
+    expect(given.sent, "Tab in the answer's form moved the question").toEqual([]);
+    await user.keyboard("ff");
+    expect(document.activeElement, "after the option's last link f comes back").toBe(body);
+    await user.keyboard("f");
+    await user.keyboard("j");
+    await waitFor(() => expect(question.getAttribute("aria-selected")).toBe("false"));
+  });
+});
+
 test("f moves the focus through the links of the focused row, its decision lines among them, and Enter on a line opens that row", async () => {
   const page = citingTheFirstRule();
   const given = server({
