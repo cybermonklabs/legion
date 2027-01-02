@@ -20,7 +20,10 @@ go_library(
         exclude = ["*_test.go"],
     ),  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apicode",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/contracts",

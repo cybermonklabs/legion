@@ -586,12 +586,21 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   An unsubscribe does not read the list first, since one that waits can be overtaken by a stop, a move or a newer follow: it ends at once what the process holds, and the other process takes that over at its next read.
   So where the other process has followed a topic that this one has not read yet, an unsubscribe of it here leaves it in both, and the answer names it only where this one was following it too.
   Where the other process was asked by name for a topic that this one holds only through its wide form, and this one has not read that yet, an unsubscribe of the wide form here ends the topic in both.
+  The answer of that unsubscribe names the topic, so the agent can ask for it again; on the native path Envoy is asked to end it too.
   Each of the two can happen for at most one heartbeat while the list can be read, and while it cannot, until it answers again.
   A follow asked for after the other one's unsubscribe wins, whichever is saved first.
-  An unsubscribe that waits for an older save of its list counts from the end of that save.
+  An unsubscribe counts from its ask too, also where it waits for an older save of its list.
+  Where the other process ends a topic between a follow here and its answer, that answer refuses the topic and says why, so no agent reads that it follows a topic that is gone.
   A start and a heartbeat read the list once more after the listener's row, so a topic that the other process followed in between is not taken off.
-  A topic that is taken over has the follow time of the process that was asked for it first, or a message from between the two follows would be answered and not shown.
-  That process saves the topic before the time, so until the time is there, the other one judges by the time of the topic's saved line, and leaves the topic out of each position that it saves.
+
+- On the relay, a removal by Dispatch can reach one process after the agent asked the other one for the topic again.
+  That second follow saves no line there, so the process that carries the removal out cannot see it, and takes the topic off the listener's row until the other process's next heartbeat, at most 90 seconds later.
+  Where such a removal reaches the other process too, or the next start, the topic ends, and the agent reads of the removal there.
+  Where it reaches one process and both end before the next start, the topic ends as well, and only the process that the removal reached told the agent.
+
+- A topic that one process of a session takes over from another has the follow time of the process that was asked for it first, or a message from between the two follows would be answered and not shown.
+  Where this process was asked first and the other one saved its later follow before, this one counts from its own ask, but the saved time stays that of the other one, and the next start counts from it.
+  That process saves the topic before the time, so until the time is there, the other one counts its mail from the time of the topic's saved line, and leaves the topic out of each position that it saves.
   While the list cannot be read, a process that runs or starts registers what it has in memory, and takes off the row only what it still owes an unsubscribe for.
   A message on a topic that it does not follow then waits as each followed message does, and a stop or a move to another session gives it back to the listener.
   While the native path stands, the process makes none of these reads, since each registration reads the list there itself (`takeSaved` in `src/native-channel.ts`).
@@ -603,7 +612,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Both processes follow each topic, so the one that saves a message first shows it, and where both save it at the same moment it can show in both terminals.
   A message whose line the first process had written before it ended, with nothing after that line, shows in the other one only after its own next request.
   A session without host records has no such list: each process writes its whole replay file, so the last one to write decides what the next start follows.
-  Another loss is open: an unsubscribe of one process that is on its way while the other one follows the same topic takes the topic off the row until that one's next heartbeat, and a message from that gap is mostly lost.
+  Another loss is open: an unsubscribe of one process that is on its way while the other one is asked for the same topic takes the topic off the row until the next heartbeat of either process.
+  The messages of that time are lost without a word to the agent, for at most 90 s, and for longer only while heartbeats fail.
 
 - Each session of a process has its own outage of the records (`recordsOutage`), and hears of it only while it is the open one.
   A fork that cannot save its follows has no relay to show whether a message waits, so its refused save counts as a start that failed.
@@ -702,7 +712,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The mod writes one event once, so a card goes to it under the event ID of its identity, which is a new one where an operator gives the message again.
   A card that the relay kept as a debt (`owed`) still shows first at a start on either path.
   The records decide what a person hears of a Stop (`untoldStops` in pi-shared's `src/stop-told.ts`).
-  The answer to a Stop names what Claude Code gave back within 1.5 s (`WITHDRAWAL_SAVE_MS`), and a withdrawal that is known later is told to its person.
+  The answer to a Stop names each message whose newest attempt Claude Code gave back within 1.5 s (`WITHDRAWAL_SAVE_MS`), and a withdrawal that is known later is told to its person.
   The mod takes back one message by its event and never says `withdrawn` on a guess: a message that it cannot place ends as `stop-not-known`, and its person is told at once, or at a later heartbeat or start while Dispatch does not answer.
   The mod gives some messages up before it writes the Stop's note, so where Claude Code refuses that note, each of those still ends, as `withdrawn` or as `stop-not-known` (`giveUp` in `src/placed.ts`), and the others stay for the next request.
   A person's message that comes while the Stop runs ends the same way where the mod gives it up, and its person is told at once.

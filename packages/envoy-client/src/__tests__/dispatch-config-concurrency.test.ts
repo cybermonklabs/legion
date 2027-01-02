@@ -17,6 +17,8 @@ test("config list reads each real path once concurrently and preserves order and
         ];
         return { status: 200, payload: { items, total: 1, limit: 200, offset: 0 } };
       }
+      if (path.startsWith("/api/v2/projects/CORE/spec-sources?"))
+        return { status: 200, payload: { items: [], total: 0, limit: 200, offset: 0 } };
       return { status: 200, payload: path };
     },
   };
@@ -30,9 +32,9 @@ test("config list reads each real path once concurrently and preserves order and
   const rows = JSON.parse(result.text) as { setting: string; value?: unknown; error?: string }[];
   expect(started).toBe(6);
   expect(paths.sort()).toEqual([
-    "/api/v1/projects/CORE/spec-sources",
     "/api/v2/projects/CORE/architecture-sources?limit=200&offset=0",
     "/api/v2/projects/CORE/legion/daemon",
+    "/api/v2/projects/CORE/spec-sources?limit=200&offset=0",
     "/api/v2/projects?include=default_assignee&limit=200&offset=0",
     "/api/v2/projects?limit=200&offset=0",
     "/api/v2/settings/new-issue",
@@ -48,6 +50,7 @@ test("config list reads each real path once concurrently and preserves order and
     "new-issue",
   ]);
   expect(rows.find((row) => row.setting === "architecture-sources")?.error).toBe("probe refused");
+  expect(rows.find((row) => row.setting === "spec-sources")?.value).toEqual([]);
   expect(rows.find((row) => row.setting === "new-issue")?.value).toBe("/api/v2/settings/new-issue");
 });
 

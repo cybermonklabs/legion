@@ -1,4 +1,4 @@
-import type { ComponentPropsWithRef } from "react";
+import type { ComponentPropsWithRef, ReactNode } from "react";
 import {
   APP_FLOOR_OFF,
   BAR_FACE,
@@ -17,21 +17,25 @@ import { useTooltipsOn } from "./TooltipsOff";
 
 export type ChipTone = "danger" | "muted" | "neutral";
 export type StatedTone = ChipTone | "refused" | "success" | "waiting";
-type TextTone = StatedTone | "draft";
+type TextTone = StatedTone | "draft" | "label" | "status";
 export type ChoiceTone = "danger" | "neutral" | "question";
 
-const RESTING = "border-border bg-surface-hover text-ink-muted-strong";
+interface Look {
+  readonly colours: string;
+  readonly edge?: string;
+}
 
+const QUIET = "bg-surface-hover text-ink-muted-strong";
 const CHOSEN_DANGER = "border-transparent bg-badge-danger-raised text-badge-danger-ink";
 const RESTING_CHOICE = "border-border-strong bg-surface text-text-muted";
 
-const SELECTED: Readonly<Partial<Record<Look["tone"], string>>> = {
+const SELECTED: Readonly<Record<ChipTone, string>> = {
   danger: CHOSEN_DANGER,
   muted: "border-transparent bg-surface-hover text-text-muted",
   neutral: "border-border-strong bg-surface-muted-strong text-text-muted",
-} satisfies Record<ChipTone, string>;
+};
 
-const PAGE_CHOICE: Readonly<Partial<Record<Look["tone"], { chosen: string; resting: string }>>> = {
+const PAGE_CHOICE: Readonly<Record<ChoiceTone, { chosen: string; resting: string }>> = {
   danger: { chosen: CHOSEN_DANGER, resting: RESTING_CHOICE },
   neutral: {
     chosen: "border-primary bg-primary text-on-primary",
@@ -41,49 +45,97 @@ const PAGE_CHOICE: Readonly<Partial<Record<Look["tone"], { chosen: string; resti
     chosen: "border-page-question bg-page-question text-page-paper",
     resting: "border-page-question bg-surface text-page-question",
   },
-} satisfies Record<ChoiceTone, unknown>;
-const PAGE_STATED: Readonly<Partial<Record<Look["tone"], string>>> = {
-  danger: "border-border bg-surface-hover text-danger",
-  draft: "border-dashed border-border-strong bg-transparent text-text-muted",
-  muted: RESTING,
-  neutral: "border-transparent bg-surface-muted-strong text-text-muted",
-  refused: "border-danger bg-transparent text-danger",
-  success: "border-success bg-transparent text-success",
-  waiting: "border-warning-line bg-attention-tint text-attention-text",
-} satisfies Record<TextTone, string>;
+};
+const STATED: Readonly<Record<StatedTone, Look>> = {
+  danger: { colours: "bg-surface-hover text-danger", edge: "border-border" },
+  muted: { colours: QUIET, edge: "border-border" },
+  neutral: { colours: "bg-surface-muted-strong text-text-muted" },
+  refused: { colours: "bg-transparent text-danger", edge: "border-danger" },
+  success: { colours: "bg-transparent text-success", edge: "border-success" },
+  waiting: { colours: "bg-attention-tint text-attention-text", edge: "border-warning-line" },
+};
+const TEXT_LOOKS: Readonly<Record<TextTone, Look>> = {
+  ...STATED,
+  draft: {
+    colours: "bg-transparent text-text-muted",
+    edge: "border-dashed border-border-strong",
+  },
+  label: { colours: QUIET },
+  status: { colours: "bg-surface-hover text-status-pill-ink" },
+};
+
+function coloursOf({ colours, edge = "border-transparent" }: Look): string {
+  return `${edge} ${colours}`;
+}
 
 const BOX = "inline-flex max-w-full items-center justify-center gap-1";
 const SHAPE = `${BOX} rounded-full border`;
 const ONE_LINE = "shrink-0 whitespace-nowrap";
-const WRAPPING = "min-w-0 text-left wrap-anywhere";
+const WRAPPED_WORDS = "text-left wrap-anywhere";
+const WRAPPING = `min-w-0 ${WRAPPED_WORDS}`;
 const WRAPPED = `min-h-9 py-1 md:min-h-7 ${WRAPPING}`;
-const CHOICE_WRAPPED = "min-h-9! min-w-0! py-0.5 text-left wrap-anywhere md:min-h-7!";
-const IN_LINE = `${BOX} rounded-xl border px-2`;
+const CHOICE_WRAPPED = `min-h-9! min-w-0! py-0.5 ${WRAPPED_WORDS} md:min-h-7!`;
+const IN_LINE = `${BOX} rounded-xl`;
 const CHOICE_WORDS = "px-3 text-sm";
 const SMALL_ON_PHONE = "px-2 text-xs md:px-3 md:text-sm";
 const STATED_WORDS = "px-2 text-xs font-medium";
 
-interface Look {
-  readonly selected: boolean | undefined;
-  readonly size: BarSize | "page";
-  readonly smallOnPhone?: boolean;
-  readonly tone: TextTone | "question";
-  readonly wrap: boolean;
+function pageFace(wrap: boolean): string {
+  return wrap ? WRAPPED : `${ONE_LINE} ${CONTROL_FACE}`;
 }
 
-function lookOf({ selected, size, smallOnPhone = false, tone, wrap }: Look): string {
-  const edge = selected ? CHOSEN_EDGE : "";
-  if (size !== "page") {
-    return `${ONE_LINE} ${BAR_FACE[size]} text-xs font-medium ${edge} ${selected ? SELECTED[tone] : RESTING}`;
+function lineBox(tone: TextTone): string {
+  return TEXT_LOOKS[tone].edge === undefined ? IN_LINE : `${IN_LINE} border`;
+}
+
+type ChipLook =
+  | {
+      readonly removable?: boolean;
+      readonly selected?: boolean;
+      readonly sign?: never;
+      readonly size?: BarSize;
+      readonly smallOnPhone?: never;
+      readonly tone?: ChipTone;
+      readonly value?: never;
+      readonly wrap?: never;
+    }
+  | {
+      readonly removable?: never;
+      readonly selected: boolean;
+      readonly sign?: SignName | undefined;
+      readonly size: "page";
+      readonly smallOnPhone?: boolean;
+      readonly tone?: ChoiceTone | undefined;
+      readonly value?: MarkedValue | undefined;
+      readonly wrap?: boolean;
+    }
+  | ({
+      readonly selected?: never;
+      readonly sign?: never;
+      readonly size: "page";
+      readonly smallOnPhone?: never;
+      readonly tone?: StatedTone;
+      readonly wrap?: boolean;
+    } & (
+      | { readonly removable?: never; readonly value?: MarkedValue | undefined }
+      | { readonly removable: { readonly title: string }; readonly value?: never }
+    ));
+
+function lookOf(look: ChipLook): string {
+  const edge = look.selected ? CHOSEN_EDGE : "";
+  if (look.size !== "page") {
+    const { selected, size = "comfortable", tone = "neutral" } = look;
+    return `${ONE_LINE} ${BAR_FACE[size]} text-xs font-medium ${edge} ${selected ? SELECTED[tone] : coloursOf(STATED.muted)}`;
   }
-  const face = wrap ? WRAPPED : `${ONE_LINE} ${CONTROL_FACE}`;
-  if (selected === undefined) {
-    return `${face} ${STATED_WORDS} ${PAGE_STATED[tone]}`;
+  if (look.selected === undefined) {
+    const { tone = "neutral", wrap = false } = look;
+    return `${pageFace(wrap)} ${STATED_WORDS} ${coloursOf(STATED[tone])}`;
   }
+  const { selected, smallOnPhone = false, tone = "neutral", wrap = false } = look;
   const words = smallOnPhone ? SMALL_ON_PHONE : CHOICE_WORDS;
-  const colours = PAGE_CHOICE[tone]?.[selected ? "chosen" : "resting"];
-  const choiceFace = wrap ? CHOICE_WRAPPED : `${face} ${APP_FLOOR_OFF}`;
-  return `${choiceFace} ${words} font-semibold ${edge} ${colours}`;
+  const colours = PAGE_CHOICE[tone][selected ? "chosen" : "resting"];
+  const face = wrap ? CHOICE_WRAPPED : `${pageFace(false)} ${APP_FLOOR_OFF}`;
+  return `${face} ${words} font-semibold ${edge} ${colours}`;
 }
 
 interface WordsProps {
@@ -110,37 +162,71 @@ function Words({ label, title, value, wrap }: WordsProps) {
   );
 }
 
-export interface ChipTextProps {
-  readonly label: string;
-  readonly size?: "line" | "page";
+export type ChipTextProps = {
+  readonly marks?: Readonly<Record<`data-${string}`, string>>;
+  readonly title?: string | undefined;
   readonly tone?: TextTone;
-  readonly value?: MarkedValue | undefined;
   readonly wrap?: boolean;
-}
+} & (
+  | { readonly size?: "line"; readonly tight?: boolean }
+  | { readonly size: "page"; readonly tight?: never }
+) &
+  (
+    | {
+        readonly children?: never;
+        readonly label: string;
+        readonly value?: MarkedValue | undefined;
+      }
+    | { readonly children: ReactNode; readonly label?: never; readonly value?: never }
+  );
 
 export function ChipText({
+  children,
   label,
+  marks,
   size = "line",
+  tight = false,
+  title,
   tone = "neutral",
   value,
   wrap = false,
 }: ChipTextProps) {
-  const look =
-    size === "page"
-      ? `${SHAPE} ${lookOf({ selected: undefined, size, tone, wrap })}`
-      : `${IN_LINE} ${wrap ? `py-1 ${WRAPPING}` : `min-h-6 ${ONE_LINE}`} text-xs font-medium ${PAGE_STATED[tone]}`;
+  const palette = usePaletteMark();
+  const tooltips = useTooltipsOn();
+  const face =
+    size === "line"
+      ? `${lineBox(tone)} ${tight ? "" : "px-2"} ${wrap ? `py-1 ${WRAPPING}` : `min-h-6 min-w-0 ${ONE_LINE}`}`
+      : `${SHAPE} px-2 ${pageFace(wrap)}`;
+  const weight = tone === "status" ? "font-semibold" : "font-medium";
   return (
-    <span {...usePaletteMark()} className={look}>
-      <Words label={label} value={value} wrap={wrap} />
+    <span
+      data-chip=""
+      {...marks}
+      {...palette}
+      className={`${face} text-xs ${weight} ${coloursOf(TEXT_LOOKS[tone])}`}
+      title={tooltips ? title : undefined}
+    >
+      {label === undefined ? (
+        <span className={wrap ? "min-w-0" : "truncate"}>{children}</span>
+      ) : (
+        <Words label={label} value={value} wrap={wrap} />
+      )}
     </span>
   );
 }
 
-export function ChipSize({ label }: { readonly label: string }) {
+export type ChipSizeProps = { readonly label: string } & (
+  | { readonly size?: "page"; readonly tone?: never }
+  | { readonly size: "line"; readonly tone: TextTone }
+);
+
+export function ChipSize({ label, size = "page", tone = "label" }: ChipSizeProps) {
+  const box =
+    size === "line" ? `${lineBox(tone)} min-h-6` : `${SHAPE} ${CONTROL_FACE} border-transparent`;
   return (
     <span
       aria-hidden="true"
-      className={`invisible ${SHAPE} ${ONE_LINE} ${CONTROL_FACE} ${STATED_WORDS} border-transparent before:content-[attr(data-chip-size)]`}
+      className={`invisible ${box} ${ONE_LINE} ${STATED_WORDS} before:content-[attr(data-chip-size)]`}
       data-chip-size={label}
     />
   );
@@ -159,56 +245,25 @@ export type ChipProps = Omit<
 > & {
   readonly "aria-disabled"?: boolean;
   readonly label: string;
-} & (
-    | {
-        readonly removable?: boolean;
-        readonly selected?: boolean;
-        readonly sign?: never;
-        readonly size?: BarSize;
-        readonly smallOnPhone?: never;
-        readonly tone?: ChipTone;
-        readonly value?: never;
-        readonly wrap?: never;
-      }
-    | {
-        readonly removable?: never;
-        readonly selected: boolean;
-        readonly sign?: SignName | undefined;
-        readonly size: "page";
-        readonly smallOnPhone?: boolean;
-        readonly tone?: ChoiceTone | undefined;
-        readonly value?: MarkedValue | undefined;
-        readonly wrap?: boolean;
-      }
-    | ({
-        readonly selected?: never;
-        readonly sign?: never;
-        readonly size: "page";
-        readonly smallOnPhone?: never;
-        readonly tone?: StatedTone;
-        readonly wrap?: boolean;
-      } & (
-        | { readonly removable?: never; readonly value?: MarkedValue | undefined }
-        | { readonly removable: { readonly title: string }; readonly value?: never }
-      ))
-  );
+} & ChipLook;
 
-export function Chip({
-  "aria-disabled": held,
-  label,
-  onClick,
-  onKeyDown,
-  removable = false,
-  selected,
-  sign,
-  size = "comfortable",
-  smallOnPhone = false,
-  title,
-  tone = "neutral",
-  value,
-  wrap = false,
-  ...props
-}: ChipProps) {
+export function Chip(chip: ChipProps) {
+  const {
+    "aria-disabled": held,
+    label,
+    onClick,
+    onKeyDown,
+    removable = false,
+    selected,
+    sign,
+    size,
+    smallOnPhone,
+    title,
+    tone,
+    value,
+    wrap = false,
+    ...props
+  } = chip;
   const palette = usePaletteMark();
   const tooltips = useTooltipsOn();
   const press = typeof removable === "object" ? removable.title : undefined;
@@ -219,7 +274,8 @@ export function Chip({
       aria-description={press ?? props["aria-description"]}
       aria-disabled={held}
       aria-pressed={removable ? undefined : selected}
-      className={`${CONTROL_TARGET} any-pointer-coarse:before:h-[calc(100%+2px)] any-pointer-coarse:before:w-[calc(100%+2px)] ${SHAPE} *:relative cursor-pointer not-disabled:not-aria-disabled:hover:border-accent disabled:cursor-default aria-disabled:cursor-default ${lookOf({ selected, size, smallOnPhone, tone, wrap })}`}
+      className={`${CONTROL_TARGET} any-pointer-coarse:before:h-[calc(100%+2px)] any-pointer-coarse:before:w-[calc(100%+2px)] ${SHAPE} *:relative cursor-pointer not-disabled:not-aria-disabled:hover:border-accent disabled:cursor-default aria-disabled:cursor-default ${lookOf(chip)}`}
+      data-chip=""
       data-design-focus=""
       onClick={held ? undefined : onClick}
       onKeyDown={pressOnce(onKeyDown)}

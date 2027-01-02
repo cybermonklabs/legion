@@ -1,0 +1,26 @@
+# Check-in for ACME-1391: The egress proxy: replace Envoy and roxy-proxy with a proxy of its own for each sandbox
+# Write after each colon. Lines that start with # are from Dispatch, and it ignores them.
+# Deadline: 1 Jan. Forecast from the estimates: 3 Jan 12:00Z, later than the deadline. 3 of 23 tasks done.
+Overall: The estimate is 3 January at midday UTC, about 36 hours late. The remaining features and proofs depend on approval of statements about what the proxy must do.
+# Finished since your last check-in (1 Jan 03:43Z), by Dispatch's record: no task.
+Finished: The merged comparison with Envoy covers how both proxies handle 1,395 requests.
+Doing: Hawk’s one full test is under way, with the test setup available until 06:00 UTC on 2 January. Work continues on the proxy for our sandbox and a container that teams can run without Hawk.
+# One line for each thing that cannot go on: "Blocked <task or thing>: <what it waits for, who must act>". If nothing: "Blocked: nothing".
+Blocked Rules that change requests, traffic limits and monitors: We must finish writing what each feature must guarantee. Each needs your approval before coding starts.
+Blocked Proxy in our sandbox: The sandbox team must finish reviewing its design before you can approve it.
+# What Pat must decide or do now, with your recommendation; or "nothing now" and what comes; or "nothing".
+From you: Nothing now. Review the first proof statements once we check the final edits and send you the summary.
+
+# One line for each task under way. Dispatch shows the task's name and these facts above your line.
+# gateway: "Make the seL4 program carry the whole engine, so that a guest's proxy can run it"
+#   implement, open since 31 Dec 21:28Z · 7.3 h of 12 h expected · never sent back · PRs: #338 merged, #339 merged, #426 merged, #428 closed, #2028 merged, #2032 open
+Task gateway: The full proxy passed tests in an emulator. It still needs review and a test on a real machine.
+# hawk: "Put our Linux program in the place of Hawk's Envoy"
+#   test, open since 1 Jan 03:31Z · 11.9 h of 12 h expected · never sent back · PRs: #323 merged, #1969 open
+Task hawk: A small trial passed in our private Hawk. We still need to confirm that the speed fix cuts processor time on decrypted traffic.
+# logkinds: "Build the log verifier's new kinds of entry, and make check v-log-bucket run on the Linux program's build for the tests, with the store that gateway builds"
+#   implement, open since 1 Jan 00:11Z · 4.6 h of 5 h expected · never sent back · PRs: #319 merged, #321 merged, #324 merged, #332 merged, #2033 merged, #2035 merged
+Task logkinds: Linux retries cut-short name lookups. The log checker still needs to read the new entries and reject endings with no matching start.
+# statements: "Write the statements that this product proves, with no proof, for a person to review"
+#   implement, open since 31 Dec 20:28Z · 8.3 h of 8 h expected · never sent back · PRs: #2012 open
+Task statements: The first draft covers which sites the proxy may reach and what it must log. A third review found small fixes to make before handoff.

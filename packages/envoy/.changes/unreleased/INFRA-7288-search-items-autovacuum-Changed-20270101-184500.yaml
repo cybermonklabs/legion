@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  PostgreSQL vacuums `search_items`, the table that a search reads, after 2 % of its rows have changed, and no longer after the default of 20 %. So most of the space of replaced entries in the table and its indexes is used again about once a day, in a store of 1.5 million rows with 30,000 changes a day. The migration `20270101235000_search_items_autovacuum` sets this. It also sets `autovacuum_vacuum_insert_threshold = -1`, so that new rows alone start no vacuum, and `vacuum_index_cleanup = on`, with which each vacuum cleans the indexes however few pages hold the replaced rows. Each vacuum reads the indexes whole, and the first one can start soon after the migration.
+time: 2027-01-01T18:45:00Z
+custom:
+  Issue: INFRA-7288

@@ -83,7 +83,7 @@ func TestAWriteRefusedForADeleteSinceItsReadIsAnswered409(t *testing.T) {
 		{err: docs.ErrEarlierPageRefused, code: "EARLIER_PAGE_REFUSED", words: docs.EarlierPageRefusedMessage},
 		{err: docs.ErrDocumentDeletedSinceRead, code: "DOCUMENT_DELETED_SINCE_READ", words: docs.DocumentDeletedSinceReadMessage},
 	} {
-		request := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/0193b4c2-7d1e-7a00-8000-000000000001/rebuild", nil)
+		request := httptest.NewRequest(http.MethodPost, "/api/v2/artifacts/0193b4c2-7d1e-7a00-8000-000000000001/rebuilds", nil)
 		response := httptest.NewRecorder()
 		api.ServerWriteHandlerErrorForTest((&api.ServerForTest{Server: &core.Server{}}), response, request, fmt.Errorf("rebuild the document: %w", refusal.err))
 		code, text := testserver.RefusalOf(t, response)
@@ -99,7 +99,7 @@ func TestAWriteRefusedForADeleteSinceItsReadIsAnswered409(t *testing.T) {
 // count: the document need not have been deleted, so the words are not those of a delete since.
 func TestAnEarlierPageNamingACountAboveTheDocumentsIsAnswered409(t *testing.T) {
 	t.Parallel()
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/0193b4c2-7d1e-7a00-8000-000000000001/rebuild", nil)
+	request := httptest.NewRequest(http.MethodPost, "/api/v2/artifacts/0193b4c2-7d1e-7a00-8000-000000000001/rebuilds", nil)
 	response := httptest.NewRecorder()
 	api.ServerWriteHandlerErrorForTest((&api.ServerForTest{Server: &core.Server{}}), response, request, fmt.Errorf("rebuild the document: %w", docs.ErrEarlierPageCountNotRead))
 	code, text := testserver.RefusalOf(t, response)
@@ -118,7 +118,7 @@ func TestAnEarlierPageNamingACountAboveTheDocumentsIsAnswered409(t *testing.T) {
 func TestAWriteNamingACountAboveTheDocumentsIsAnswered400(t *testing.T) {
 	t.Parallel()
 	for _, refusal := range []docs.DeleteCountNotReadError{{Sent: 1, Document: 0}, {Sent: 2, Document: 1}} {
-		request := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/0193b4c2-7d1e-7a00-8000-000000000001/rebuild", nil)
+		request := httptest.NewRequest(http.MethodPost, "/api/v2/artifacts/0193b4c2-7d1e-7a00-8000-000000000001/rebuilds", nil)
 		response := httptest.NewRecorder()
 		api.ServerWriteHandlerErrorForTest((&api.ServerForTest{Server: &core.Server{}}), response, request, fmt.Errorf("rebuild the document: %w", refusal))
 		code, text := testserver.RefusalOf(t, response)

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `GET /api/v2/me/answers` lists and counts answers and replies only while the caller's credential
+  can read the ask's project. This also applies to full members who lose access to a private
+  project and to personal tokens that exclude that project. A page past the end still gives the
+  total number of answers and replies the caller can read.
+time: 2026-12-28T14:46:09Z
+custom:
+  Issue: INFRA-9398

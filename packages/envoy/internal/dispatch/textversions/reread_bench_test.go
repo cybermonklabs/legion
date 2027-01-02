@@ -44,7 +44,7 @@ func BenchmarkTheRulesReRead(b *testing.B) {
 		b.Fatalf("keep the seeded keyword rows: %v", err)
 	}
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool,
-		`analyze events; analyze search_text_versions; analyze comments; analyze messages; analyze post_body_history`); err != nil {
+		`analyze events; analyze search_text_versions; analyze comments; analyze post_body_history`); err != nil {
 		b.Fatalf("keep the seeded keyword rows: %v", err)
 	}
 	rereadPlanLogged.Do(func() { logRereadPlan(b, database) })
@@ -221,9 +221,9 @@ func seedRereadLog(b *testing.B, database *store.Store, eventCount, postCount in
 	}
 	again := 0
 	for index := range 2 * postCount {
-		kind, table, column := kindComment, "comments", "comment_id"
+		kind := kindComment
 		if index%2 == 1 {
-			kind, table, column = kindMessage, "messages", "message_id"
+			kind = kindMessage
 		}
 		issue := fmt.Sprintf("%s-%d", textversionstest.Project, index%rereadBenchIssues+1)
 		id := uuid.NewString()
@@ -233,13 +233,13 @@ func seedRereadLog(b *testing.B, database *store.Store, eventCount, postCount in
 		}
 		textversionstest.Commit(b, database, func(tx pgx.Tx) {
 			if _, err := tx.Exec(ctx, `
-				insert into `+table+` (id, issue_key, author, body, deleted_at, deleted_by)
-				values ($1::uuid, $2, '{"kind":"user","id":"alice"}', '', now(), '{"kind":"user","id":"alice"}')
-			`, id, issue); err != nil {
+				insert into comments (id, issue_key, author, body, deleted_at, deleted_by, moved)
+				values ($1::uuid, $2, '{"kind":"user","id":"alice"}', '', now(), '{"kind":"user","id":"alice"}', $3)
+			`, id, issue, kind == kindMessage); err != nil {
 				b.Fatalf("insert %s %s: %v", kind, id, err)
 			}
 			if _, err := tx.Exec(ctx, `
-				insert into post_body_history (`+column+`, body, edited_by)
+				insert into post_body_history (comment_id, body, edited_by)
 				select $1::uuid, body, '{"kind":"user","id":"alice"}' from unnest($2::text[]) with ordinality as h (body, n) order by n
 			`, id, []string{first, second}); err != nil {
 				b.Fatalf("keep the bodies of %s %s: %v", kind, id, err)

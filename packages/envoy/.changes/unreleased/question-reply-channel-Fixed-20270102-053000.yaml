@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A question that an Envoy service asks the NATS servers no longer takes 512 KiB of memory for its one answer.
+  Each confirmed request, each read of the record of a session's move and each stored forward made room for
+  65,536 answers, and now makes room for 8. In the read service under many sessions, making and clearing that
+  room took about half of the processor time.
+time: 2027-01-02T05:30:00Z
+custom:
+  Issue: INFRA-8632

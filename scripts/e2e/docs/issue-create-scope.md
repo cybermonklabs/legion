@@ -19,7 +19,7 @@ The operator stops A's controller, and the controller keeper launches it again i
 Project B's daemon runs with the controller session age limit (`controller_session_max_age_hours`) set to one second.
 When the operator stops B's controller, the keeper's age rule launches it in a new session, and B's controller then creates in B.
 The first relaunch must keep the session; the second must have a different one.
-For writes from the pods, a client using the same broker library as `dispatch` sends the exact v1 and v2 requests, rather than letting the CLI select the API version.
+For writes from the pods, a client using the same broker library as `dispatch` sends the exact `POST /api/v2/issues` request, rather than letting the CLI select the API version.
 Each create event for these sessions must record a proven actor.
 
 The [receiver launcher](issue-create-receiver.md) drives (7), (8) and (10) in `--scope` mode on real Dispatch and broker processes backed by the hosted runner's loopback PostgreSQL service.

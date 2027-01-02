@@ -82,14 +82,15 @@ func seedRecords(t *testing.T, database *store.Store) seeded {
 	comment(otherActor, "Another agent's comment.", nil, nil, nil, at(-4*time.Hour))
 	root := comment(samiActor, "Why this region?", nil, nil, `{"artifact_id":"`+s.notes+`","quote":"the quiet one"}`, at(-6*time.Hour))
 	comment(writerActor, "It has the least load.", nil, root, nil, at(-5*time.Hour-30*time.Minute))
-	message := func(author, body string, issue, target, inReplyTo any, written time.Time) string {
-		return exec(`insert into messages (issue_key, target, author, body, in_reply_to, created_at) values ($1, $2, $3, $4, $5, $6) returning id`,
-			issue, target, author, body, inReplyTo, written)
+	message := func(author, body string, issue, session, replyTo any, written time.Time) string {
+		return exec(`insert into comments (issue_key, direct_session_id, author, body, reply_to, answers, created_at, moved)
+			values ($1, $2, $3, $4, $5, $5, $6, true) returning id`,
+			issue, session, author, body, replyTo, written)
 	}
 	message(writerActor, "Status: the tests pass.", "PRJ-1", nil, nil, at(-4*time.Hour-30*time.Minute))
 	message(writerActor, "A message written after the text.", "PRJ-1", nil, nil, at(2*time.Hour))
-	first := message(samiActor, "Can you explain the store?", nil, "session:s-writer", nil, at(-2*time.Hour))
-	message(writerActor, "The store is the database.", nil, "user:sami", first, at(-time.Hour))
+	first := message(samiActor, "Can you explain the store?", nil, "s-writer", nil, at(-2*time.Hour))
+	message(writerActor, "The store is the database.", nil, "s-writer", first, at(-time.Hour))
 
 	for i, use := range []store.DefineUse{
 		{Person: "sami", Words: []string{"Store"}, At: at(-48 * time.Hour)},
