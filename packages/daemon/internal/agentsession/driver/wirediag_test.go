@@ -615,12 +615,21 @@ func diagProjections(t *testing.T, ctx context.Context, dsn string, sid uuid.UUI
 	}
 	lo, hi := r.seqs[0], r.seqs[len(r.seqs)-1]
 	proxy, received := testdb.Counted(t, dsn)
-	conn, err := pgx.Connect(ctx, proxy)
+	// The URL holds pool settings such as pool_max_conns, which only pgxpool reads. One connection is
+	// acquired once and held, so no pool health check runs between a measured run's counter reads.
+	pool, err := pgxpool.New(ctx, proxy)
 	if err != nil {
-		t.Errorf("projections: connect: %v", err)
+		t.Errorf("projections: pool: %v", err)
 		return nil
 	}
-	defer conn.Close(context.Background())
+	defer pool.Close()
+	held, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Errorf("projections: acquire: %v", err)
+		return nil
+	}
+	defer held.Release()
+	conn := held.Conn()
 	kinds := []event.Kind{event.KindInput, event.KindTurnStarted, event.KindModelReply, event.KindModelCharge, event.KindToolPlanned,
 		event.KindLaunchReserved, event.KindToolStarted, event.KindToolResult, event.KindCancelRequested, event.KindCompactRequested,
 		event.KindWorkspaceSet, event.KindCancelApplied, event.KindCompactionFailed, event.KindTurnEnded, event.KindCheckpoint,
