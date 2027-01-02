@@ -238,7 +238,18 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	resultsBy := t.resultReadLimit(jobs, seen)
 	readResult := func(j *buildJobState, need []string) (buildJobResult, string, error) {
 		result, why, err := t.readJobResult(ctx, s, j, need, &budget)
-		if err == nil || ctx.Err() != nil || now.Before(resultsBy) {
+		by := resultsBy
+		// Under MaxRunningParts a run with parts left to send can wait long after its last Job
+		// ended, so a refused read of its plan loses the run only end_grace after the first refused
+		// read of the plan since the last good one, as well.
+		if j.role == BuildRolePlan && t.Settings.MaxRunningParts > 0 && ctx.Err() == nil {
+			if err == nil {
+				t.planReadAnswered(key)
+			} else if since := t.planReadRefused(key, now).Add(t.Settings.EndGrace); since.After(by) {
+				by = since
+			}
+		}
+		if err == nil || ctx.Err() != nil || now.Before(by) {
 			return result, why, err
 		}
 		events, journalErr := t.Journal.BuildEvents(ctx, s.Repo, s.ID, push.N)
@@ -248,8 +259,8 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		if _, decided := replayResult(events); decided || len(foldBuildEvents(events).parts()) != len(parts) {
 			return result, why, err
 		}
-		return buildJobResult{}, fmt.Sprintf("the bucket still refused to read the Job's results at %s, the limit for the ended run: %v",
-			resultsBy.UTC().Format(time.RFC3339), err), nil
+		return buildJobResult{}, fmt.Sprintf("the bucket still refused to read the Job's results at %s, the run's limit for refused reads: %v",
+			by.UTC().Format(time.RFC3339), err), nil
 	}
 	planRead, err := t.readPlan(s, plan, readResult)
 	if err != nil {
