@@ -1,42 +1,40 @@
 package platform
 
 import (
-	"fmt"
+	"context"
 
-	"net/http"
-
+	"github.com/sjawhar/envoy/dispatchops/requestkeys"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-type requestKeyReceived struct {
-	Received int64 `json:"received"`
-	Length   int64 `json:"length"`
+// RequestKeyOperations binds the reads of the request keys to handlers that run on the server that
+// server answers.
+func RequestKeyOperations(server func() *core.Server) []routing.Binding {
+	received := func(_ context.Context, in *requestkeys.ReceivedInput) (*requestkeys.ReceivedAnswer, error) {
+		return readRequestKeyReceived(server(), in)
+	}
+	return []routing.Binding{routing.Bind(requestkeys.Received, received, routing.Hooks{})}
 }
 
-var (
-	requestKeyMalformedRefusal    = apicode.Refusal{Condition: apicode.RequestKeyMalformed, Code: apicode.KeyInvalid}
-	requestKeyNotReceivingRefusal = apicode.Refusal{Condition: apicode.RequestKeyNotReceiving, Code: apicode.KeyNotReceiving}
-)
-
-func (s *Server) getRequestKeyReceived(w http.ResponseWriter, r *http.Request) {
-	actor, human, ok := s.AdmittedCaller(w, r)
+func readRequestKeyReceived(s *core.Server, in *requestkeys.ReceivedInput) (*requestkeys.ReceivedAnswer, error) {
+	caller, human, err := in.Callers().Admitted()
+	if err != nil {
+		return nil, err
+	}
+	if !core.RequestKeyPattern.MatchString(in.Key) {
+		return nil, apicode.Refuse(apicode.KeyInvalid, "the key must be 1 to %d letters, digits, '.', '_', ':' or '-'",
+			contracts.IdempotencyKeyMax)
+	}
+	read, length, ok := s.Receiving.Received(core.ReceivingKey{Login: core.RequestKeyLogin(caller.(model.Actor), human), Key: in.Key})
 	if !ok {
-		return
+		return nil, apicode.Refuse(apicode.KeyNotReceiving, "this Dispatch process is reading no body of yours under that key")
 	}
-	key := r.PathValue("key")
-	if !core.RequestKeyPattern.MatchString(key) {
-		core.WriteError(w, r, apicode.KeyInvalid, fmt.Sprintf("the key must be 1 to %d letters, digits, '.', '_', ':' or '-'",
-			contracts.IdempotencyKeyMax))
-		return
-	}
-	w.Header().Set("Cache-Control", "private, no-store")
-	read, length, ok := s.Receiving.Received(core.ReceivingKey{Login: core.RequestKeyLogin(actor, human), Key: key})
-	if !ok {
-		core.WriteError(w, r, apicode.KeyNotReceiving, "this Dispatch process is reading no body of yours under that key")
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, requestKeyReceived{Received: read, Length: length})
+	return &requestkeys.ReceivedAnswer{
+		CacheControl: "private, no-store",
+		Body:         requestkeys.RequestKeyReceived{Received: read, Length: length},
+	}, nil
 }
