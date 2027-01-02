@@ -7,12 +7,14 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func waitsForMilestones(refs ...string) map[string]any {
@@ -164,4 +166,78 @@ func TestMilestoneCrossIssueWaitRefusesVisibleCircleAndHidesPrivatePath(t *testi
 	if row = crossIssueMilestone(t, read(a.Key, "alice"), "work"); !slices.Equal(row.WaitsFor.Milestones, []string{secretRef}) {
 		t.Fatalf("replacing visible waits dropped a private one: %+v", row.WaitsFor)
 	}
+}
+
+func TestMilestoneCrossIssueWaitReplayHidesAFormerlyVisibleTarget(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	owner, targetProject := tour.Issue(t), tour.Project(t)
+	target := tour.IssueIn(t, targetProject)
+	targetPath := "/api/v2/issues/" + target.Key
+	ownerPath := "/api/v2/issues/" + owner.Key
+	const secret = "A target that becomes private"
+	const hiddenTime = "2039-12-10T01:00:00Z"
+	milestoneChange(t, apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, targetPath, milestonePatch("review",
+		map[string]any{"name": secret, "expected_at": hiddenTime}), "alice"), "review")
+	body := milestonePatch("publish", map[string]any{"name": "Publish", "waits_for": waitsForMilestones(target.Key + "/review")})
+	send := func() *httptest.ResponseRecorder {
+		return apitest.KeyedRequest(t, tour.Handler, http.MethodPatch, ownerPath, body, "bob", "write-before-target-becomes-private")
+	}
+	before := crossIssueMilestone(t, send(), "publish")
+	if before.WaitsUntil == nil || before.WaitsUntil.Format(time.RFC3339) != hiddenTime {
+		t.Fatalf("expected a visible target before it became private: %+v", before)
+	}
+	testserver.MakeDependencyNoticeProjectPrivate(t, tour, targetProject)
+	replay := send()
+	if !apitest.Replayed(replay) {
+		t.Fatalf("expected a saved reply: %s", replay.Body)
+	}
+	read := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, ownerPath+milestoneInclude, nil, "bob")
+	for _, response := range []*httptest.ResponseRecorder{read, replay} {
+		row := crossIssueMilestone(t, response, "publish")
+		if row.WaitsFor.OmittedMilestones != 1 || row.WaitsUntil != nil ||
+			len(row.WaitsFor.Milestones) != 0 || len(row.WaitsFor.MilestoneDetails) != 0 {
+			t.Errorf("expected just one omitted wait: %+v", row)
+		}
+		for _, value := range []string{target.Key, secret, hiddenTime} {
+			if strings.Contains(response.Body.String(), value) {
+				t.Errorf("hidden target data remained in the response: %s", response.Body)
+			}
+		}
+	}
+}
+
+func TestMilestoneCrossIssueWaitConcurrentWritesCannotCloseACircle(t *testing.T) {
+	t.Parallel()
+	gate := newStatementGate("insert into workflow_tuples")
+	tour := testserver.NewRouteTourTracing(t, gate)
+	a, b := tour.Issue(t), tour.Issue(t)
+	patch := func(key string, fields map[string]any) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v2/issues/"+key, milestonePatch("work", fields), "alice")
+	}
+	for _, key := range []string{a.Key, b.Key} {
+		milestoneChange(t, patch(key, map[string]any{"name": "Work"}), "work")
+	}
+	first, second := make(chan *httptest.ResponseRecorder, 1), make(chan *httptest.ResponseRecorder, 1)
+	release := sync.OnceFunc(func() { close(gate.release) })
+	defer release()
+	gate.armed.Store(true)
+	go func() { first <- patch(a.Key, map[string]any{"waits_for": waitsForMilestones(b.Key + "/work")}) }()
+	select {
+	case <-gate.started:
+	case early := <-first:
+		t.Fatalf("first write was refused before it could store a wait: %d %s", early.Code, early.Body)
+	case <-time.After(10 * time.Second):
+		t.Fatal("first write did not reach storage")
+	}
+	go func() { second <- patch(b.Key, map[string]any{"waits_for": waitsForMilestones(a.Key + "/work")}) }()
+	select {
+	case early := <-second:
+		t.Fatalf("second write answered before the first could commit: %d %s", early.Code, early.Body)
+	case <-time.After(500 * time.Millisecond):
+	}
+	release()
+	apitest.WantStatus(t, "first concurrent wait", testwait.Receive(t, "the first wait", first), http.StatusOK)
+	refused := testwait.Receive(t, "the second wait", second)
+	apitest.RequireRefused(t, refused, http.StatusConflict, "ISSUE_CYCLE")
 }
