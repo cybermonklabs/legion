@@ -1760,7 +1760,11 @@ async function selfTest() {
   const madeBy = join(copyFiles, "manifest.json");
   const printer = join(copyFiles, "dispatch");
   writeFileSync(madeBy, '{"issue":"T-1","target":{"mode":"scratch"}}');
-  writeFileSync(printer, '#!/bin/sh\necho "$DISPATCH_TOKEN|$AGENT_SECRETS_URL|$DISPATCH_TOKEN_FILE"\n', { mode: 0o755 });
+  writeFileSync(
+    printer,
+    '#!/bin/sh\necho "$DISPATCH_TOKEN|$AGENT_SECRETS_URL|$DISPATCH_TOKEN_FILE"\n',
+    { mode: 0o755 }
+  );
   const before = { ...process.env };
   delete process.env.AGENT_STAGING_DISPATCH_HOST;
   const asTarget = async (target: string) => {
