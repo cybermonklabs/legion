@@ -161,12 +161,6 @@ select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext(:
 select 'project-issue-dependencies', 'exclusive', 'transaction', 'project=' || :'project', * from fixture_advisory_locks;
 rollback;
 
--- internal/dispatch/api/issue_parent.go:209
-begin;
-select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0) \g /dev/null
-select 'deployment-issue-dependencies', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
-rollback;
-
 -- internal/dispatch/api/issue_rank.go:20
 begin;
 select pg_advisory_xact_lock(hashtext('issue-rank:' || :'project')) \g /dev/null
@@ -714,13 +708,6 @@ select pg_try_advisory_lock(0x44414E4E4F554E43) \g /dev/null
 \echo '# captured at 1baa9b820e920b4a1055433da5def41c98ac07cb (internal/dispatch/startup/started.go:430)'
 select 'build-announce', 'tried', 'session', '', * from fixture_advisory_locks;
 select pg_advisory_unlock(0x44414E4E4F554E43) \g /dev/null
-
--- 4a975a39f108 internal/dispatch/api/core/issue_parent.go:120, the deployment's dependency lock, shared
-begin;
-select pg_advisory_xact_lock_shared(hashtext('dispatch-issue-dependencies-deployment'), 0) \g /dev/null
-\echo '# captured at 4a975a39f108 (source: internal/dispatch/api/core/issue_parent.go:120, which takes the key exclusive; standalone SQL capture on an isolated database)'
-select 'deployment-issue-dependencies', 'shared', 'transaction', '', * from fixture_advisory_locks;
-rollback;
 
 -- 4a975a39f108, the lock of one issue tree, named by its root, which that commit's code does not take
 begin;

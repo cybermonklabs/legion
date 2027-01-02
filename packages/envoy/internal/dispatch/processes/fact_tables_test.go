@@ -132,7 +132,7 @@ func registerOlder(t *testing.T, database *store.Store, id string) {
 		if _, err := tx.Exec(ctx, olderAdmitFence, id); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, olderAdmit, id, "older", "build-older", fingerprints(t, "K0"), 3, 3, "", false,
+		_, err := tx.Exec(ctx, olderAdmit, id, "older", "build-older", fingerprints(t, "K0"), 25, 25, "", false,
 			store.OwnerLockProtocol, 1, 1, 2, 1, 1, SessionRecording)
 		return err
 	})
@@ -226,7 +226,7 @@ func TestTheDatabaseKeepsTheFactTablesOfAProcessForOlderBuilds(t *testing.T) {
 
 	unstored := uuid.NewString()
 	rolledBack(t, database, func(tx pgx.Tx) {
-		if refusal, err := admit(ctx, tx, unstored, Instance{SigningKeys: fingerprints(t, "K0")}); refusal != nil || err != nil {
+		if refusal, err := admit(ctx, tx, unstored, Instance{SchemaVersion: 25, SigningKeys: fingerprints(t, "K0")}); refusal != nil || err != nil {
 			t.Fatalf("admit in the transaction to roll back: refusal=%v err=%v", refusal, err)
 		}
 		requireFactTables(t, tx, unstored, "inside an uncommitted admission", true, nil)
