@@ -262,6 +262,13 @@ func short(title string) string {
 	return title
 }
 
+// Choice is a setting that a client chose. The program forgets it at its end. Request is what the program got.
+// Without a Setting it is the mode of session/set_mode.
+type Choice struct {
+	Setting string          `json:"setting,omitempty"`
+	Request json.RawMessage `json:"request"`
+}
+
 // Held is a background job of the agent whose end the conversation does not show yet. The journal keeps no
 // result of it: after a restart, the launcher can only say that the result may be lost. Name is cut at 200
 // characters. HeldWorkspace is no job: its Name is what the agent still has to hear of its new workspace.
@@ -411,30 +418,6 @@ func open(dir string, now func() time.Time, flock func(fd, how int) error, fsync
 	return j, nil
 }
 
-// Look gives what the journal in dir held at its last save, also while another one has it open: it takes no lock and
-// changes nothing on the disk. It refuses each change, as a closed journal does.
-func Look(dir string) (*Journal, error) {
-	dir = filepath.Clean(dir)
-	j := &Journal{path: filepath.Join(dir, fileName), now: time.Now, closed: true}
-	parent, err := rolefile.OpenDir(dir)
-	if err == nil {
-		j.dir = parent
-		j.data, err = j.read()
-		err = errors.Join(err, parent.Close())
-		j.dir = nil
-	}
-	if errors.Is(err, os.ErrNotExist) {
-		return j, nil
-	}
-	if err == nil {
-		j.state, err = decode(j.data)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("look at the journal %s: %w", j.path, err)
-	}
-	return j, nil
-}
-
 // Close waits for a save that runs and gives the lock back, so that the journal can be opened again, in
 // this process or in another one. After it, each change is refused with os.ErrClosed, and the journal
 // still answers from what it had. A second Close does nothing.
@@ -477,12 +460,12 @@ func (j *Journal) Conversation() (Conversation, bool) {
 }
 
 // SetConversation records the conversation that the agent is in now. An open turn keeps the
-// conversation that it started in. Another conversation drops what Hold recorded. A message about a cancelled
+// conversation that it started in. Another conversation drops what Hold and Choose recorded. A message about a cancelled
 // call stays as it is, for the time when its conversation is back.
 func (j *Journal) SetConversation(conversation Conversation) error {
 	return j.change(func(s *state, _ time.Time) error {
 		if conversation.ID != s.Conversation.ID {
-			s.Held, s.Halted = nil, false
+			s.Held, s.Choices, s.Halted = nil, nil, false
 			for id, m := range s.Messages {
 				m.Inside, m.Words = m.Inside && m.Cancelled != nil, nil
 				s.Messages[id] = m
@@ -491,6 +474,22 @@ func (j *Journal) SetConversation(conversation Conversation) error {
 		s.Conversation = conversation
 		return nil
 	})
+}
+
+// Choose records a setting that a client chose, in the place of an earlier choice of the same setting.
+func (j *Journal) Choose(choice Choice) error {
+	return j.change(func(s *state, _ time.Time) error {
+		earlier := func(c Choice) bool { return c.Setting == choice.Setting }
+		s.Choices = append(slices.DeleteFunc(s.Choices, earlier), choice)
+		return nil
+	})
+}
+
+// Choices gives what Choose recorded in this conversation, the last one last.
+func (j *Journal) Choices() []Choice {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return slices.Clone(j.state.Choices)
 }
 
 // Hold records these jobs, each in the place of one with the same ID.
@@ -726,6 +725,18 @@ func (j *Journal) Blocks(sent string) int {
 		}
 	}
 	return 0
+}
+
+// Unproven gives the messages that went into this conversation and have no proof.
+func (j *Journal) Unproven(conversation string) (messages []string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for id, m := range j.state.Messages {
+		if m.Proof == "" && len(m.Sent) > 0 && m.Conversation == conversation {
+			messages = append(messages, id)
+		}
+	}
+	return messages
 }
 
 // Into saves that the end of a job of this actor, with this number of blocks, goes into the turn that runs, before the
