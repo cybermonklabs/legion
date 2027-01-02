@@ -577,7 +577,7 @@ The processes whose roles include `worker` write every bm25 index of `search_ite
 A step takes up to 15 minutes, and the notes of all saves gather meanwhile.
 pg_textsearch ends such a write-out with a join where one is due, unless the index has the option below.
 Each statement of a write-out has 4 minutes (`store.searchIndexWriteOutTimeout`), so that join can be cut off, and no process ends it for an index build that waits.
-With `steps` the job `search index write-out` (`search.RunSearchIndexWriteOut`) does it beside the steps, at 1,000 notes, under the lease `search-index-write-out`.
+With `steps` the job `search index write-out` (`search.RunSearchIndexWriteOut`) does it beside the steps, at 250 notes, under the lease `search-index-write-out`.
 Before each of its passes the job `search index compaction` then sets the option `compaction` to `manual` on each bm25 index that lacks it, under the lease of the steps, so an index that was built anew gets it without a hand. Until then nothing is written out.
 Back at `writes` the option stays, and the steps make every join. A person takes it off with `alter index <name> reset (compaction)`.
 A server of an earlier release, from `legion-envoy-v74.1.0` on, leaves the option as it is and joins by its steps; an older one takes such an index for another one and builds it again, so reset the option before a roll that far back.
