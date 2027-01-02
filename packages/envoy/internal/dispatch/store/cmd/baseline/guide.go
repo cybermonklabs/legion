@@ -606,7 +606,7 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
          gcloud storage cat "$(grep -ao 'gs://[^ ,]*/artifacts.tar.gz' "$log" | tail -1)" |
            tar -xzO --wildcards '*/test.log' | grep -ao 'cold migration: .* blocks on an empty database'
      - the count of blocks after the cut: {{.blocks}}
-     - each line of the cut with the words "for the reviewer of a cut", if it printed one. The same commit gives them. The reviewer reads in the file that the line names if the function is gone, or if the file takes the same right from its new form
+     - each line of the cut with the words "for the reviewer of a cut", if it printed one. The same commit gives them. The reviewer reads in the file that the line names, and in the migration that you wrote beside it, if the object is gone or if one of them takes the same right again
 {{- if or .statements .calibratedOn}}
      - your decision on each file that step 2 names, and its reason
 {{- end}}
