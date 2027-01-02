@@ -49,6 +49,12 @@ type liveProof struct {
 	project string
 }
 
+var diagStart = time.Now()
+
+func diagNote(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "DIAG go %s +%.3fs %s\n", time.Now().UTC().Format("15:04:05.000"), time.Since(diagStart).Seconds(), fmt.Sprintf(format, args...))
+}
+
 func newLiveProof(t *testing.T, script string) liveProof {
 	t.Helper()
 	natsURL := os.Getenv(liveNATSURLEnv)
@@ -69,7 +75,9 @@ func newLiveProofWith(t *testing.T, natsURL string, createStream, migrate bool) 
 		cfg := workflowConfigWith(t, testConfigOn(t, testdb.Database(t, "legion_daemon_upgrade")), natsURL, workflowDispatch)
 		return newLiveProofWithConfig(t, cfg, createStream, migrate)
 	}
-	return newLiveProofWithConfig(t, workflowConfig(t, natsURL), createStream, migrate)
+	cfg := workflowConfig(t, natsURL)
+	diagNote("workflowConfig done")
+	return newLiveProofWithConfig(t, cfg, createStream, migrate)
 }
 
 func newLiveProofWithConfig(t *testing.T, cfg config.Config, createStream, migrate bool) liveProof {
@@ -101,7 +109,9 @@ func newLiveProofThrough(t *testing.T, cfg config.Config, js jetstream.JetStream
 	if !migrate {
 		return p
 	}
+	diagNote("store opened")
 	migrateTestStore(t, ctx, p.cfg.PostgresDSN, p.st)
+	diagNote("migrateTestStore done")
 	return p
 }
 
