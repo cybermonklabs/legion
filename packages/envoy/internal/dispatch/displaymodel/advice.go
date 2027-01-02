@@ -74,8 +74,7 @@ type SupersededApproval struct {
 
 type SupersededApprovalGate struct {
 	Issue string `json:"issue"`
-	// kept for one release: steps-write-admits
-	Step string `json:"step" enum:"decisions,criteria,spec"`
+	Step  string `json:"step" enum:"criteria,spec"`
 }
 
 type MovedApprovalRequest struct {

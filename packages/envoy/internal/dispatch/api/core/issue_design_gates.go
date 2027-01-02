@@ -1,8 +1,7 @@
 package core
 
 type IssueDesignGate struct {
-	// kept for one release: steps-write-admits
-	Step       string `json:"step" enum:"decisions,criteria,spec"`
+	Step       string `json:"step" enum:"criteria,spec"`
 	ArtifactID string `json:"artifact_id"`
 	Holds      *bool  `json:"holds"`
 }

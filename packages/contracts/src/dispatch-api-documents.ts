@@ -20,11 +20,7 @@ export const VersionSchema = /* @__PURE__ */ lazySchema("VersionSchema", () =>
   z.strictObject(versionFields).readonly()
 );
 
-export const DocumentRoleSchema = /* @__PURE__ */ lazySchema("DocumentRoleSchema", () =>
-  z.enum(["verification", "plan"])
-);
-
-export type DocumentRole = z.output<typeof DocumentRoleSchema>;
+export type DocumentRole = "verification" | "plan";
 
 export const ArtifactReviewKindSchema = /* @__PURE__ */ lazySchema("ArtifactReviewKindSchema", () =>
   z.enum(["person", "plan_review", "parent_owner"])
