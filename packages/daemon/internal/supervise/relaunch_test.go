@@ -136,6 +136,39 @@ func TestARelaunchSentenceSaysTheTasksTurnOnlyInFrontOfTheTaskTakenBack(t *testi
 	}
 }
 
+func TestARelaunchSentenceWaitsForTheImportedTaskItsRosterHolds(t *testing.T) {
+	t.Parallel()
+	for _, held := range []bool{false, true} {
+		t.Run("held "+strconv.FormatBool(held), func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.deps.ImportedTaskPending = func(_ context.Context, c Claim) (bool, error) { return held && c.State == StateReady, nil }
+			h.reach(StateReady)
+			h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
+			h.must(StreamTurnStart{Claim: testToken})
+			h.must(StreamTurnEnd{Claim: testToken})
+			h.reportActivity("subagent")
+			h.observe(runtime.Gone)
+			h.relaunched()
+			ended := h.claim().EndedWork
+			if !ended.Tells() {
+				t.Fatalf("the death recorded %+v, want an untold record", ended)
+			}
+			p := h.claim().Pending
+			if held {
+				if p != nil {
+					t.Fatalf("the relaunched claim holds %+v while its roster holds an imported task, want nothing of its own", p)
+				}
+				h.wantPrompts(1)
+				return
+			}
+			if p == nil || !relaunchTask(p.ID) || p.Task != RelaunchSentence(ended) {
+				t.Fatalf("the relaunched claim holds %+v, want the daemon's own delivery of the relaunch's sentence", p)
+			}
+		})
+	}
+}
+
 func TestARelaunchSentenceIsTheWholeOfTheRelaunchDelivery(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

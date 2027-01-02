@@ -337,6 +337,7 @@
 ["TestARelaunchSentenceOfTheFreshProcessFollowsTheAbandonedSentence"]	300
 ["TestARelaunchSentenceSaysTheTasksTurnOnlyInFrontOfTheTaskTakenBack"]	300
 ["TestARelaunchSentenceStaysToldWhenTheTurnThatReadItIsInterrupted"]	300
+["TestARelaunchSentenceWaitsForTheImportedTaskItsRosterHolds"]	300
 ["TestARelaunchTheLaunchCheckRefusesWithAWaitLogsTheWaitOnceAtInfo"]	300
 ["TestARelaunchTheLaunchCheckRefusesWithAWaitThatIsNotRoutineIsLoggedAtWarn"]	300
 ["TestARelaunchTheLaunchCheckRefusesWithTheReleasesWaitJoinedToAFaultIsLoggedAtWarnAndAnswered"]	300

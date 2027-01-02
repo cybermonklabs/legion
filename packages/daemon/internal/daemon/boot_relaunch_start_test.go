@@ -511,6 +511,10 @@ func TestAnUnconfirmedImportedDeliveryWaitsForItsTaskLaunchAtBoot(t *testing.T) 
 	})
 }
 
+func holdImportedStarts(p *pacedLaunchRig) {
+	p.sup.deps.TaskSessionOwed, p.sup.deps.ImportedTaskPending = p.st.TaskSessionOwed, p.st.HoldsImportedTaskDelivery
+}
+
 func checkImportedDeliveryAtBoot(t *testing.T, cut string) {
 	t.Helper()
 	const session = "ses-tester"

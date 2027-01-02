@@ -890,8 +890,8 @@ func TestAnImportedStartRefusedAfterItsAdoptionIsDeliveredOnce(t *testing.T) {
 	p.refuseBeforeTheProcess(staleLaunch)
 	p.deliverSettled()
 	p.waiting(1, staleLaunch.Code)
-	if c := p.stored(); c.Pending == nil || c.Pending.ID != p.queued.ID || c.Pending.TaskLaunch == nil {
-		t.Fatalf("the refused start's claim holds %+v, want the imported delivery bound to the launch", c.Pending)
+	if c := p.stored(); c.Pending == nil || c.Pending.ID != p.queued.ID || c.Pending.TaskLaunch != nil || !c.Pending.DeliveredAt.IsZero() {
+		t.Fatalf("the refused start's claim holds %+v, want the imported delivery kept unsent and unbound until its process is ready", c.Pending)
 	}
 	p.nextPacedRead(2)
 	p.waiting(2, staleLaunch.Code)
