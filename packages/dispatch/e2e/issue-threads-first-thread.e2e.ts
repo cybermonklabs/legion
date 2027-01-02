@@ -310,11 +310,14 @@ for (const under of PAGES) {
     const seeded = await seed();
     await page.setViewportSize({ height: 900, width: 1440 });
     const { promise: released, resolve: release } = Promise.withResolvers<void>();
-    await page.route(/\/api\/v1\/issues\/[^/]+\/(?:comments|messages|asks)\?/, async (route) => {
-      if (route.request().method() !== "GET") return route.fallback();
-      await released;
-      return route.fallback();
-    });
+    await page.route(
+      /\/api\/v[12]\/issues\/[^/]+\/(?:comments|messages|ask-threads)\?/,
+      async (route) => {
+        if (route.request().method() !== "GET") return route.fallback();
+        await released;
+        return route.fallback();
+      }
+    );
     const searched = `${under.address(seeded.key)}&q=Bravo`;
     await page.goto(searched);
     await sleep(2_000);

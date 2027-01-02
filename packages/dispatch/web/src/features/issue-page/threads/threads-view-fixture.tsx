@@ -85,7 +85,8 @@ export function answerThreads(pages: PageAnswers = {}): SentReads {
     }),
     http.get("/api/v2/issues/:key/ask-threads", () => {
       sent.asks += 1;
-      return askThreadsAnswer(pages.asks?.() ?? asksThreadBody);
+      const page = (pages.asks?.() ?? asksThreadBody) as Parameters<typeof askThreadsAnswer>[0];
+      return askThreadsAnswer(page);
     }),
     http.get("/api/v1/issues/:key/events", () => Response.json(eventsBody)),
     http.get("/api/v1/me/replies", ({ request }) => {

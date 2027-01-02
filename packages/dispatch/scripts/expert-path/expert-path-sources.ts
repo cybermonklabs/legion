@@ -555,7 +555,9 @@ async function dispatchReadOptions(): Promise<RequestInit & { proxy?: false }> {
   };
 }
 
-async function readAskIssues(
+const ASK_PAGE = 200;
+
+export async function readAskIssues(
   origin: string,
   issues: ReadOptions["issues"],
   request: RequestInit & { proxy?: false },
@@ -563,13 +565,18 @@ async function readAskIssues(
 ): Promise<ReadonlyMap<string, string>> {
   const askIssues = new Map<string, string>();
   for (const issue of issues) {
-    const url = new URL(`/api/v1/issues/${issue}/asks?state=all`, origin);
-    addIssueAskAttribution(
-      await readAPI(url, request, "Dispatch issue ask list"),
-      issue,
-      askIssues
-    );
-    queries.push(`- Issue ask attribution: GET ${url.href}. Used only \`id\` and \`issue_key\`.`);
+    let total = 1;
+    for (let offset = 0; offset < total; offset += ASK_PAGE) {
+      const url = new URL(
+        `/api/v2/issues/${issue}/asks?state=all&limit=${ASK_PAGE}&offset=${offset}`,
+        origin
+      );
+      const page = record(await readAPI(url, request, "Dispatch issue ask list"));
+      if (typeof page?.total !== "number") fail("Dispatch did not return an issue ask list.");
+      total = page.total;
+      addIssueAskAttribution(page.items, issue, askIssues);
+      queries.push(`- Issue ask attribution: GET ${url.href}. Used only \`id\` and \`issue_key\`.`);
+    }
   }
   return askIssues;
 }

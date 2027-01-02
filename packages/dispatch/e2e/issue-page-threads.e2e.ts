@@ -717,7 +717,7 @@ test("Mine, Waiting on me and Agents each list their own threads from their own 
     const authored = reads.requests
       .filter((sent) => sent.method === "GET")
       .map((sent) => new URL(sent.path, "http://dispatch"))
-      .filter((url) => /\/(comments|asks)$/.test(url.pathname));
+      .filter((url) => /\/(comments|ask-threads)$/.test(url.pathname));
     expect(
       authored.length > 0 && authored.every((url) => url.searchParams.get("author") === READER),
       "Mine reads a page with no author="
@@ -746,7 +746,7 @@ test("Mine, Waiting on me and Agents each list their own threads from their own 
     ).toBe(true);
     expect(
       routes.filter(
-        (url) => /\/asks$/.test(url.pathname) && url.searchParams.get("person") === "none"
+        (url) => /\/ask-threads$/.test(url.pathname) && url.searchParams.get("person") === "none"
       ),
       "a read of asks carries person=none"
     ).toEqual([]);
@@ -3224,9 +3224,8 @@ test("a write that lands while Threads is open is drawn with no reload, and the 
 
 const THREADS_READS = {
   asks: (url: URL, key: string) =>
-    url.pathname === `/api/v1/issues/${key}/asks` &&
-    url.searchParams.get("order") === "activity" &&
-    url.searchParams.get("thread") === "1" &&
+    url.pathname === `/api/v2/issues/${key}/ask-threads` &&
+    url.searchParams.get("include") === "thread" &&
     url.searchParams.get("limit") === "20" &&
     !url.searchParams.has("before") &&
     !url.searchParams.has("author"),

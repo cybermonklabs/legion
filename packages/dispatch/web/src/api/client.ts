@@ -1202,10 +1202,8 @@ export function statesOfList(
     });
 }
 
-// Only a read at a past time leaves these words out.
 type PresentAsk = AskV2 & Required<Pick<AskV2, "multiple" | "options" | "question" | "urgency">>;
 
-// A row that names its owner is read as an Inbox row.
 function askRow({
   document: _document,
   issue: _issue,

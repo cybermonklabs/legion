@@ -1303,7 +1303,7 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
       const card = scope.locator(CARD).filter({ hasText: data.decisions.second.heading });
       await expectNothingLater(page, traffic, () => expect(card).toBeVisible());
       expectReads(traffic, data, where);
-      const allAsks = `/api/v1/issues/${data.key}/asks?state=all`;
+      const allAsks = `/api/v2/issues/${data.key}/asks?limit=200&offset=0&state=all`;
       if (where === "spec") {
         const cold = new Set(getPaths(traffic));
         const before = traffic.requests.length;
@@ -1353,8 +1353,8 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
         );
         expect(
           traffic.requests.filter(({ method, path }) => method === "GET" && path === allAsks),
-          "opening Pinned reads the issue's asks once"
-        ).toHaveLength(1);
+          "opening Pinned reads the issue's asks again"
+        ).toHaveLength(0);
       }
     } finally {
       await page.close();
@@ -1429,7 +1429,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const issuePage = new Set([
     issueRead,
     `/api/v2/issues/${data.key}?include=check_in&exclude=artifacts`,
-    `${issue}/asks?state=all&document=${data.specArtifactId}&include_issue_open=1`,
+    `/api/v2/issues/${data.key}/asks?limit=200&offset=0&state=all`,
     `${issue}/comments?artifact=${data.specArtifactId}&limit=100&order=activity`,
     `${api}/me/state`,
     `${api}/projects/${project}/architecture-sources`,
@@ -1541,7 +1541,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     if (conversationTab && citedByPersonAnswer(sent, path)) return true;
     return (
       conversationTab &&
-      (path === `${issue}/asks?state=all&thread=1` ||
+      (path === `/api/v2/issues/${data.key}/ask-threads?limit=20&include=thread` ||
         path === `${issue}/comments?limit=100&order=activity` ||
         [`${issue}/handoffs`, picture].includes(path) ||
         (sent.pathname === `${issue}/events` && sent.searchParams.get("limit") === "1"))

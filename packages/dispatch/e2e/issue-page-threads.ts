@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import type {
   Actor,
   Agent,
-  AskThreadPage,
   CommentThreadPage,
   CommentWithTrees,
   DispatchEvent,
@@ -11,7 +10,7 @@ import type {
 } from "@legion/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { routeUrl } from "../web/src/api/paths";
+import { type Result, routeUrl } from "../web/src/api/paths";
 import { agentRoleWord } from "../web/src/features/issue-page/agent-role";
 import { isViewer } from "../web/src/features/refs/actor";
 import { mentionOptions, stoppedRoleOptions } from "../web/src/features/refs/party-options";
@@ -857,14 +856,21 @@ export async function readRoutePage(
       }),
     };
   }
-  const page = await readAs<AskThreadPage>(
-    routeUrl("/api/v1/issues/{key}/asks", { key }, { ...shared, thread: "1" }),
+  const { items, total } = await readAs<Result<"/api/v2/issues/{key}/ask-threads", "get">>(
+    routeUrl(
+      "/api/v2/issues/{key}/ask-threads",
+      { key },
+      { author: query.author, before: query.before, include: "thread", limit: shared.limit }
+    ),
     reader
   );
+  const asks = items ?? [];
+  const last = asks.at(-1);
+  const remaining = total - asks.length;
   return {
-    before: page.before,
-    remaining: page.remaining,
-    threads: (page.threads ?? []).map((row) => {
+    before: remaining > 0 && last !== undefined ? `${last.last_activity_at},${last.id}` : null,
+    remaining,
+    threads: asks.map((row) => {
       const thread = { id: row.id, lastActivity: row.last_activity_at, route };
       const root: Entry = {
         answers: null,

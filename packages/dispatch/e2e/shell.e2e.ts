@@ -463,10 +463,7 @@ test("an issue page asks for its spec's questions while the code of its margin, 
   });
   try {
     const questions = page.waitForRequest((request) => {
-      const url = new URL(request.url());
-      return (
-        url.pathname === `/api/v1/issues/${issue.key}/asks` && url.searchParams.has("document")
-      );
+      return new URL(request.url()).pathname === `/api/v2/issues/${issue.key}/asks`;
     });
     await page.goto(`/issues/${issue.key}`, { waitUntil: "commit" });
     await questions;

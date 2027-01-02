@@ -658,7 +658,7 @@ async function deferAskQuote(
   activateRetry: (retry: Locator) => Promise<void> = (retry) => retry.click()
 ) {
   const targetPath = `/api/v1/asks/${seed.askId}`;
-  const asksPath = `/api/v1/issues/${seed.issueKey}/asks`;
+  const asksPath = `/api/v2/issues/${seed.issueKey}/ask-threads`;
   const followerId = `e2e-quote-recovery-${randomUUID()}`;
   let phase: "pass" | "fail" | "hold" = "pass";
   let failedReads = 0;

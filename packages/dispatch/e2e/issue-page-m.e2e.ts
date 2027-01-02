@@ -7,13 +7,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import {
-  type DispatchEvent,
-  HANDOFF_BODIES_MAX_IDS,
-  type IssueAskThreadRow,
-  type LegionRole,
-} from "@legion/contracts";
+import { type DispatchEvent, HANDOFF_BODIES_MAX_IDS, type LegionRole } from "@legion/contracts";
 
+import type { Result } from "../web/src/api/paths";
 import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
 import { KEY_REPORTS } from "../web/src/features/issue-page/page-structure";
 import {
@@ -5584,14 +5580,13 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
         const url = new URL(response.url());
         if (
           response.request().method() === "GET" &&
-          url.pathname === `/api/v1/issues/${seeded.key}/asks` &&
-          url.searchParams.get("thread") === "1"
+          url.pathname === `/api/v2/issues/${seeded.key}/ask-threads`
         ) {
           threadReads.push(
             response
               .json()
-              .then((rows: IssueAskThreadRow[]) =>
-                rows.some((row) => row.id === seeded.ask && row.thread != null)
+              .then(({ items }: Result<"/api/v2/issues/{key}/ask-threads", "get">) =>
+                (items ?? []).some((row) => row.id === seeded.ask && row.thread !== undefined)
               )
           );
         }

@@ -697,7 +697,7 @@ test("Dashboard sends only the reads R8 names", async ({ context, page }) => {
   await expectNothingLater(page, reads, () => expect(itemsOf(waiting)).toHaveCount(5));
   const shellRoutes = shellRoutesOf(shell);
   const dashboards = beyondShell(reads.requests, shellRoutes, shellPolls);
-  const openAsks = `/api/v1/issues/${seed.key}/asks?state=open`;
+  const openAsks = `/api/v2/issues/${seed.key}/asks?limit=200&offset=0&state=open`;
   expect(
     dashboards.filter(({ method, path }) => method === "GET" && path === openAsks),
     "Dashboard reads its open asks once"

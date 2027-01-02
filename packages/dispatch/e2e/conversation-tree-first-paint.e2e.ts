@@ -84,7 +84,7 @@ test("with the questions' read answering after the tree's, the tree's first pain
     treeAnswered.resolve();
   });
   await page.route(
-    (url) => url.pathname === `/api/v1/issues/${key}/asks`,
+    (url) => url.pathname === `/api/v2/issues/${key}/asks`,
     async (route) => {
       load.asks += 1;
       const rowDrawn = page
@@ -227,7 +227,7 @@ test("a reader who opens Edit title with the keyboard while the tree waits for i
     await route.continue();
   });
   await page.route(
-    (url) => url.pathname === `/api/v1/issues/${key}/asks`,
+    (url) => url.pathname === `/api/v2/issues/${key}/asks`,
     async (route) => {
       held += 1;
       await letGo.promise;

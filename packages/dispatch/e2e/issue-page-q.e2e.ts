@@ -894,7 +894,7 @@ test("a late Decisions foot after a reader act and a live focus loss keeps focus
     const release = Promise.withResolvers<void>();
     let held = 0;
     await page.route(
-      (url) => url.pathname === `/api/v1/issues/${issue.key}/asks`,
+      (url) => url.pathname === `/api/v2/issues/${issue.key}/asks`,
       async (route) => {
         if (route.request().method() === "GET") {
           held += 1;
@@ -945,7 +945,7 @@ async function lateDecisionRow(browser: Browser, addressed: boolean): Promise<vo
     const released = Promise.withResolvers<void>();
     let requests = 0;
     await page.route(
-      (url) => url.pathname === `/api/v1/issues/${issue.key}/asks`,
+      (url) => url.pathname === `/api/v2/issues/${issue.key}/asks`,
       async (route) => {
         requests += 1;
         await released.promise;

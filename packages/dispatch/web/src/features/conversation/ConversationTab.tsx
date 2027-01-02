@@ -113,10 +113,12 @@ function usePagesReadOn(
     hasNextPage,
     isFetching,
     isFetchNextPageError,
-  }: Pick<
-    UseInfiniteQueryResult,
-    "fetchNextPage" | "hasNextPage" | "isFetching" | "isFetchNextPageError"
-  >,
+  }: {
+    readonly fetchNextPage: (options: { cancelRefetch: boolean }) => Promise<unknown>;
+    readonly hasNextPage: boolean;
+    readonly isFetchNextPageError: boolean;
+    readonly isFetching: boolean;
+  },
   queryKey: QueryKey
 ): void {
   const queryClient = useQueryClient();

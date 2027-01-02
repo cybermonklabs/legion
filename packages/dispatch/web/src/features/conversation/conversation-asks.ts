@@ -5,7 +5,6 @@ import { type AskThreadPageWithThreads, api } from "../../api/client";
 import { pageRetry } from "../../api/query-client";
 import { EVENT_FRESH } from "../refs/reference-queries";
 
-// The most questions that a page holds when each comes with its thread.
 const ASKS_PAGE = 20;
 
 type AskThread = AskThreadPageWithThreads["threads"][number];
@@ -20,9 +19,6 @@ interface ConversationAskPage extends Omit<AskThreadPageWithThreads, "threads"> 
 
 export type ConversationAskPages = InfiniteData<ConversationAskPage>;
 
-// The pages are cut by a thread's last activity, which moves while they are read: forward with a
-// reply, and back when a question opens again and its answer is no entry any more. So one read of
-// the pages can hold a question twice, and the read after it can miss one.
 function eachAskOnce(previous: unknown, next: unknown): unknown {
   const before = previous as ConversationAskPages | undefined;
   const after = next as ConversationAskPages;
@@ -31,8 +27,8 @@ function eachAskOnce(previous: unknown, next: unknown): unknown {
     before.pages.flatMap(({ threads }) => threads.map((ask) => [ask.id, ask] as const))
   );
   const listed = new Set<string>();
-  const pages = after.pages
-    .toReversed()
+  const pages = [...after.pages]
+    .reverse()
     .map((page) => ({
       ...page,
       threads: page.threads.flatMap((ask) => {
@@ -43,7 +39,7 @@ function eachAskOnce(previous: unknown, next: unknown): unknown {
         return [held === undefined ? ask : replaceEqualDeep(held, ask)];
       }),
     }))
-    .toReversed();
+    .reverse();
   pages
     .at(-1)
     ?.threads.push(...[...unlisted.values()].map((ask) => ({ ...ask, carried: true as const })));

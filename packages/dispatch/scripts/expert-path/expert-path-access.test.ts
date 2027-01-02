@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { projectLogLine, projectRequest } from "./expert-path-inputs";
+import { readAskIssues } from "./expert-path-sources";
 
 const time = "2026-12-18T10:00:01.25Z";
 const agent = 'probe status=500 elapsed_ms=9000 caller="another@example.com"';
@@ -57,6 +58,36 @@ test("expert-path reads a structured stderr line through the file scanner projec
     elapsed: 17,
     db: 3,
   });
+});
+
+test("expert-path names the issue of every question on every page of an issue's list", async () => {
+  const issue = "CORE-1";
+  const ids = Array.from({ length: 201 }, () => crypto.randomUUID());
+  const sent: string[] = [];
+  const server = Bun.serve({
+    fetch: (asked) => {
+      const url = new URL(asked.url);
+      sent.push(`${url.pathname} ${url.searchParams.get("state")}`);
+      const limit = Number(url.searchParams.get("limit"));
+      const offset = Number(url.searchParams.get("offset"));
+      return Response.json({
+        items: ids.slice(offset, offset + limit).map((id) => ({ id, issue_key: issue })),
+        limit,
+        offset,
+        total: ids.length,
+      });
+    },
+    port: 0,
+  });
+  try {
+    const queries: string[] = [];
+    const read = await readAskIssues(server.url.origin, [issue], {}, queries);
+    expect([...read]).toEqual(ids.map((id) => [id, issue]));
+    expect(sent).toEqual(Array(2).fill(`/api/v2/issues/${issue}/asks all`));
+    expect(queries).toHaveLength(2);
+  } finally {
+    await server.stop(true);
+  }
 });
 
 test("expert-path rejects the previous-token warning in either encoding", () => {

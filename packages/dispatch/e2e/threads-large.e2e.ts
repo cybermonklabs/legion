@@ -1,4 +1,6 @@
-import type { AskThreadPage, CommentThreadPage } from "@legion/contracts";
+import type { CommentThreadPage } from "@legion/contracts";
+
+import type { Result } from "../web/src/api/paths";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { type LargeConversation, seedLargeConversation } from "./conversation-large-seed";
 import { nextFrames } from "./frames";
@@ -73,8 +75,16 @@ async function pageOf(read: ListRead, response: Response) {
     const answer: CommentThreadPage = await response.json();
     return { ids: (answer.threads ?? []).map((row) => row.comment.id), next: answer.before };
   }
-  const answer: AskThreadPage = await response.json();
-  return { ids: (answer.threads ?? []).map((ask) => ask.id), next: answer.before };
+  const answer: Result<"/api/v2/issues/{key}/ask-threads", "get"> = await response.json();
+  const asks = answer.items ?? [];
+  const last = asks.at(-1);
+  return {
+    ids: asks.map((ask) => ask.id),
+    next:
+      answer.total > asks.length && last !== undefined
+        ? `${last.last_activity_at},${last.id}`
+        : null,
+  };
 }
 
 async function watchPage(page: Page, key: string): Promise<Watch> {
@@ -101,9 +111,13 @@ async function watchPage(page: Page, key: string): Promise<Watch> {
   const pages: Promise<ListPage>[] = [];
   page.on("response", (response) => {
     const url = new URL(response.url());
-    const read = LIST_READS.find(
-      (name) => url.pathname === `/api/v1/issues/${encodeURIComponent(key)}/${name}`
-    );
+    const issue = encodeURIComponent(key);
+    const read =
+      url.pathname === `/api/v2/issues/${issue}/ask-threads`
+        ? "asks"
+        : url.pathname === `/api/v1/issues/${issue}/comments`
+          ? "comments"
+          : undefined;
     if (
       read === undefined ||
       response.request().method() !== "GET" ||

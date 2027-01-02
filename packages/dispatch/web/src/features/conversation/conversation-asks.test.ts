@@ -118,7 +118,6 @@ const drawn = () =>
 
 const turn = (id: string) => document.querySelector<HTMLElement>(`[data-turn="ask:${id}"]`);
 
-/** Holds the read of the page before `cursor` until the returned call. */
 function holdPage(cursor: string): () => void {
   const held = Promise.withResolvers<void>();
   const others = answering;
@@ -173,7 +172,7 @@ test("a question that moves while its pages are read stays on the page, once", a
   questions = [asked(7), asked(5), asked(4), asked(2), asked(1)];
   await act(async () => release());
   await screen.findByText("Question 2?");
-  expect(drawn().toSorted()).toEqual(everyAsk);
+  expect([...drawn()].sort()).toEqual(everyAsk);
 
   const releaseAgain = holdPage("q5");
   act(() => void client.invalidateQueries({ queryKey: ["asks", "CORE-1"] }));
@@ -182,11 +181,11 @@ test("a question that moves while its pages are read stays on the page, once", a
       `${at(5)},q5`
     )
   );
-  expect(drawn().toSorted()).toEqual(everyAsk);
+  expect([...drawn()].sort()).toEqual(everyAsk);
   questions = [replied(asked(4), 9), asked(7), asked(5), asked(2), asked(1)];
   await act(async () => releaseAgain());
   await waitFor(() => expect(client.isFetching({ queryKey: ["asks", "CORE-1"] })).toBe(0));
-  expect(drawn().toSorted()).toEqual(everyAsk);
+  expect([...drawn()].sort()).toEqual(everyAsk);
 
   await act(async () => client.invalidateQueries({ queryKey: ["asks", "CORE-1"] }));
   await waitFor(() => expect(drawn()).toEqual(["ask:q4", "ask:q7", "ask:q5", "ask:q2", "ask:q1"]));

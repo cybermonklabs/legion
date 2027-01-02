@@ -36,7 +36,7 @@ import {
   signedIn,
   stateOf,
 } from "../issue-state";
-import { type AskThread, type Issue, issuesOf, type World } from "../world";
+import { type AskThread, type Issue, type World } from "../world";
 import { issueTabReads } from "./issue-tabs";
 import { issueThreadReads } from "./issue-threads";
 import { issueAskRow, repliesOf } from "./threads";
@@ -44,8 +44,6 @@ import { issueAskRow, repliesOf } from "./threads";
 type IssueMark = Result<"/api/v1/me/issues/{key}/state", "put">;
 
 const issueMarks = new WeakMap<World, Map<string, IssueMark>>();
-
-const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 
 function byText(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
@@ -158,10 +156,6 @@ function patchAnswer(world: World, issue: Issue, state: IssueState) {
 
 function progressOf(issue: Issue) {
   return { children: null, tasks: tasksOf(issue.spec?.text) };
-}
-
-function oldestFirst(left: IssueAskRow, right: IssueAskRow): number {
-  return compareTimestamps(left.created_at, right.created_at) || byText(left.id, right.id);
 }
 
 function threadsOf(world: World, key: string): AskThread[] {
@@ -491,69 +485,36 @@ const myIssueMark: Endpoint = {
 
 const ASK_STATES = ["all", "answered", "open"];
 
-export function issueAsksRead(
-  asksOf: (world: World, key: string) => readonly IssueAskRow[] | undefined
-): Endpoint {
-  const endpoint: Endpoint = {
-    answer: (world, ask) => {
-      const state = ask.query.get("state") || "all";
-      if (!ASK_STATES.includes(state)) {
-        return refusal("INVALID_ASK_STATE", "state must be all, open, or answered", 400);
-      }
-      const documents = ask.query.getAll("document");
-      const [document] = documents;
-      if (documents.length > 1 || (document !== undefined && !CANONICAL_UUID.test(document))) {
-        return refusal(
-          "INVALID_QUERY",
-          "document must be one full document ID without thread pagination",
-          400
-        );
-      }
-      const issueOpen = ask.query.getAll("include_issue_open");
-      const withOpen = issueOpen.length > 0;
-      if (
-        withOpen &&
-        (issueOpen.length !== 1 ||
-          issueOpen[0] !== "1" ||
-          document === undefined ||
-          state !== "all")
-      ) {
-        return refusal(
-          "INVALID_QUERY",
-          "include_issue_open=1 requires document and state=all",
-          400
-        );
-      }
-      const key = named(endpoint, ask).key ?? "";
-      const rows = asksOf(world, key);
-      if (rows === undefined) throw new UnmodelledRequest("issue absent from the fixture");
-      const held =
-        document === undefined ||
-        issuesOf(world).find((issue) => issue.key === key)?.spec?.id === document;
-      return answers(
-        [...rows]
-          .filter(
-            (row) =>
-              document === undefined ||
-              (held && (row.artifact_id === document || (withOpen && row.state === "open")))
-          )
-          .filter((row) => state === "all" || row.state === state)
-          .sort(oldestFirst) satisfies Result<"/api/v1/issues/{key}/asks", "get">
-      );
-    },
-    method: "GET",
-    path: "/api/v1/issues/{key}/asks",
-    queries: ["document", "include_issue_open", "state"],
-  };
-  return endpoint;
-}
+const ASKS_PER_PAGE = 50;
 
-const threadAsks = issueAsksRead((world, key) =>
-  scenarioIssue(world, key) === undefined
-    ? undefined
-    : world.threads
-        .filter((thread) => thread.issue.key === key)
-        .map((thread) => issueAskRow(thread, world))
+const issueAsks: Endpoint = getEndpoint(
+  "/api/v2/issues/{key}/asks",
+  (world, ask) => {
+    const key = named(issueAsks, ask).key ?? "";
+    const issue = scenarioIssue(world, key);
+    if (issue === undefined) throw new UnmodelledRequest("issue absent from the fixture");
+    const state = singleQuery(ask, "state") ?? "all";
+    if (!ASK_STATES.includes(state)) throw new UnmodelledQuery(`state ${state} is not modelled`);
+    const limit = Number(singleQuery(ask, "limit") ?? ASKS_PER_PAGE);
+    const offset = Number(singleQuery(ask, "offset") ?? 0);
+    const rows = threadsOf(world, key)
+      .map((thread) => issueAskRow(thread, world))
+      .filter((row) => state === "all" || row.state === state);
+    return {
+      items: rows.slice(offset, offset + limit).map((row) => ({
+        ...row,
+        document: null,
+        issue: { assignee: null, key, title: issue.title },
+        opened_event_id: 1,
+        priority: null,
+        ref: `dispatch://${key}/ask/${row.id}`,
+      })),
+      limit,
+      offset,
+      total: rows.length,
+    };
+  },
+  ["limit", "offset", "state"]
 );
 
 const issueSubscribers: Endpoint = getEndpoint(
@@ -573,7 +534,7 @@ export const issueEndpoints: readonly Endpoint[] = [
   issueStatusWrite,
   myState,
   myIssueMark,
-  threadAsks,
+  issueAsks,
   issueSubscribers,
   ...issueThreadReads,
   ...issueTabReads(specOf),
