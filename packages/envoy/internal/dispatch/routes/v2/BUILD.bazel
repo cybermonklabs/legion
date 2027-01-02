@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags testhooks
+
+# keep
+filegroup(
+    name = "v2_routes",
+    srcs = glob([
+        "ended/**",
+        "going/**",
+        "refusalfaults/**",
+    ]) + ["going-allowed.txt"],
+    visibility = ["//packages/envoy/internal/dispatch/api/tests/routes:__pkg__"],
+)
+
+go_library(
+    name = "v2",
+    srcs = ["v2.go"],
+    embedsrcs = glob([
+        "ended/**",
+        "going/**",
+    ]),  # keep
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/routes/v2",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "v2_test",
+    size = "small",
+    srcs = ["v2_test.go"],
+    embed = [":v2"],
+)
