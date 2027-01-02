@@ -118,7 +118,6 @@ begin
   end if;
   perform set_config('dispatch.verification_owing_dependents', 'on', true);
   perform verification_owe(dependent) from verification_dependents(array[new.issue_key]) dependent;
-  perform set_config('dispatch.verification_owing_dependents', 'off', true);
   return null;
 end
 $$;
