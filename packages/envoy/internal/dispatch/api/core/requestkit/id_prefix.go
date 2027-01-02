@@ -91,7 +91,7 @@ func (s *Server) resolveShortIDs(
 	ctx context.Context,
 	q core.Queryer,
 	entry routing.IDRoute,
-	hook func(ctx context.Context, path routing.PathValues, hole, prefix string) (string, error),
+	hook func(ctx context.Context, viewer any, path routing.PathValues, hole, prefix string) (string, error),
 	path core.PathValues,
 	set func(name, value string),
 	id, blockID string,
@@ -100,7 +100,7 @@ func (s *Server) resolveShortIDs(
 ) (*apicode.Refused, error) {
 	wholeID := func(name, kind string, scope refs.Scope, prefix string) (string, error) {
 		if hook != nil {
-			return hook(ctx, path, name, prefix)
+			return hook(ctx, viewer.Projects, path, name, prefix)
 		}
 		return s.WholeID(ctx, q, kind, scope, prefix, caller, viewer)
 	}

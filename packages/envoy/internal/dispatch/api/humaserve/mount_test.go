@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -77,6 +78,7 @@ func sameAnswer(a, b *httptest.ResponseRecorder) bool {
 	return a.Code == b.Code && a.Body.String() == b.Body.String() && maps.EqualFunc(a.Header(), b.Header(), slices.Equal)
 }
 
+// sentPaint is a request as the server's decoder leaves it: query is decoded where the decoder reads it.
 type sentPaint struct {
 	why      string
 	name     string
@@ -98,7 +100,7 @@ func sentToEachForm() map[routing.OperationRef][]sentPaint {
 	)
 	return map[routing.OperationRef][]sentPaint{
 		scratchops.ReadPaint.Ref(): {
-			{why: "a typed read", name: "red%20&%20blue", decoded: &core.V2Request{Query: scratchops.PaintQuery{Shade: "dark"}}, status: http.StatusOK,
+			{why: "a typed read", name: "red%20&%20blue", query: "?shade=dark", status: http.StatusOK,
 				starting: `{"name":"red \u0026 blue","shade":"dark",`},
 		},
 		scratchops.CreatePaint.Ref(): {
@@ -110,11 +112,11 @@ func sentToEachForm() map[routing.OperationRef][]sentPaint {
 			written("a generated write that its handler refuses", scratchops.NewPaint{}, http.StatusBadRequest, unnamed),
 		},
 		scratchops.ReadPalette.Ref(): {
-			{why: "JSON bytes", name: "dusk", decoded: &core.V2Request{Query: scratchops.PaletteQuery{}}, status: http.StatusOK,
+			{why: "JSON bytes", name: "dusk", status: http.StatusOK,
 				starting: "{ \"hues\": [\"red & <blue>\"] }\n"},
-			{why: "a file", name: "dusk", decoded: &core.V2Request{Query: scratchops.PaletteQuery{Download: true}}, status: http.StatusOK,
+			{why: "a file", name: "dusk", query: "?download=true", status: http.StatusOK,
 				starting: "red & <blue>\n"},
-			{why: "a missing palette", name: scratchhandlers.Missing, decoded: &core.V2Request{Query: scratchops.PaletteQuery{}}, status: http.StatusNotFound,
+			{why: "a missing palette", name: scratchhandlers.Missing, status: http.StatusNotFound,
 				starting: `{"code":"NOT_FOUND",`},
 		},
 		scratchops.WatchCoats.Ref(): {
@@ -123,15 +125,15 @@ func sentToEachForm() map[routing.OperationRef][]sentPaint {
 			{why: "a stream of a missing paint", name: scratchhandlers.Missing, status: http.StatusNotFound, starting: `{"code":"NOT_FOUND",`},
 		},
 		scratchops.ApplyCoat.Ref(): {
-			{why: "one arm of a union", decoded: &core.V2Request{
-				Query: scratchops.CoatQuery{Tags: []string{"a", "b"}}, Body: scratchops.WetCoat{State: "wet", Name: "red"}, BodyRead: true,
+			{why: "one arm of a union", query: "?tags=a,b", decoded: &core.V2Request{
+				Body: scratchops.WetCoat{State: "wet", Name: "red"}, BodyRead: true,
 			}, status: http.StatusCreated, starting: `{"state":"wet","name":"red","finish":{"gloss":false},"hours":0,"tags":["a","b"],`},
 			{why: "the other arm, refused", decoded: &core.V2Request{
-				Query: scratchops.CoatQuery{}, Body: scratchops.DryCoat{State: "dry", Hours: -1}, BodyRead: true,
+				Body: scratchops.DryCoat{State: "dry", Hours: -1}, BodyRead: true,
 			}, status: http.StatusBadRequest, starting: `{"code":"INVALID_BODY",`},
 		},
 		scratchops.ListPaints.Ref(): {
-			{why: "a list", decoded: &core.V2Request{Query: scratchops.ListPaintsQuery{Limit: 2, Sort: routing.QuerySort{Field: "name"}}}, status: http.StatusOK,
+			{why: "a list", status: http.StatusOK,
 				starting: `{"items":[{"name":"ACME blue","shade":"light","issue":"ACME-2"},{"name":"ACME green",`},
 		},
 		scratchops.AddSwatch.Ref(): {
@@ -146,7 +148,7 @@ func sentToEachForm() map[routing.OperationRef][]sentPaint {
 			{why: "a read that its reader refuses", query: "?hours=soon", status: http.StatusBadRequest, starting: `{"code":"INVALID_QUERY",`},
 		},
 		scratchops.RecallPaint.Ref(): {
-			{why: "the present", decoded: &core.V2Request{Query: scratchops.RecallQuery{}}, status: http.StatusOK,
+			{why: "the present", status: http.StatusOK,
 				starting: `{"name":"ACME red","at":"","viewers":2}`},
 		},
 		scratchops.StripPaints.Ref(): {
@@ -155,13 +157,35 @@ func sentToEachForm() map[routing.OperationRef][]sentPaint {
 	}
 }
 
-// TestEachFormAnswersAsItsRowDoes serves each operation of the scratch module on Huma, and the same
-// operation as the handler that a row of the route table would have. The two answer one request alike
+func decodedQuery(t *testing.T, facts routing.OperationFacts, r *http.Request) any {
+	t.Helper()
+	if facts.Query == nil || facts.Policy.Undecoded {
+		return nil
+	}
+	schema, err := routing.CompileQuery(reflect.TypeOf(facts.Query))
+	if err != nil {
+		t.Fatal(err)
+	}
+	given, value := r.URL.Query(), reflect.New(schema.Type).Elem()
+	for _, field := range schema.Fields {
+		if _, refusal := field.Decode(given[field.Key], given.Has(field.Key), value.FieldByIndex(field.Index), facts.Policy.List); refusal != nil {
+			t.Fatal(refusal)
+		}
+	}
+	return value.Interface()
+}
+
+// TestEachFormAnswersAsItsRowDoes serves each operation of the scratch module that a row could serve on
+// Huma, and the same operation as the handler that the row would have. The two answer one request alike
 // at both versions: its status, its headers and its bytes.
 func TestEachFormAnswersAsItsRowDoes(t *testing.T) {
 	t.Parallel()
 	server := &core.Server{}
-	forms := scratchhandlers.Forms(routing.Hooks{})
+	forms := slices.DeleteFunc(scratchhandlers.Forms(routing.Hooks{}), func(form scratchhandlers.Form) bool { return form.Row == nil })
+	bindings := make([]routing.Binding, len(forms))
+	for index, form := range forms {
+		bindings[index] = form.Binding.AtServedAddress()
+	}
 	operations := mount(t, server, func(facts routing.OperationFacts, next http.Handler) http.Handler {
 		unversioned := facts
 		unversioned.Huma.Path = facts.Ref.Path
@@ -170,7 +194,7 @@ func TestEachFormAnswersAsItsRowDoes(t *testing.T) {
 			t.Errorf("%s %s is mounted, and RouteAt serves it at no such version", facts.Huma.Method, facts.Huma.Path)
 		}
 		return versioned(facts, humaserve.Handler(route, facts, next))
-	}, scratchhandlers.Bindings(routing.Hooks{}))
+	}, bindings)
 	rows := http.NewServeMux()
 	each := sentToEachForm()
 	alice := core.ResolvedCaller{Actor: model.Actor{Kind: "user", ID: "alice", Credential: &model.Credential{Scopes: []string{model.ScopePerson}}}, Human: true}
@@ -195,9 +219,12 @@ func TestEachFormAnswersAsItsRowDoes(t *testing.T) {
 					for name, value := range sent.headers {
 						request.Header.Set(name, value)
 					}
+					decoded := core.V2Request{}
 					if sent.decoded != nil {
-						request = request.WithContext(context.WithValue(request.Context(), core.V2RequestKey{}, sent.decoded))
+						decoded = *sent.decoded
 					}
+					decoded.Query = decodedQuery(t, facts, request)
+					request = request.WithContext(context.WithValue(request.Context(), core.V2RequestKey{}, &decoded))
 					response := httptest.NewRecorder()
 					handler.ServeHTTP(response, request)
 					return response

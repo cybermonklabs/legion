@@ -11,7 +11,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 )
 
-type windowInput = In[struct{}, struct{}]
+type windowInput struct{ Chain }
 
 type windowOutput struct {
 	Body struct {
@@ -73,7 +73,7 @@ func TestTheCompositionRefusesAReaderThatDoesNotMatchTheDecoder(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			config := huma.DefaultConfig("routing test", "1")
 			config.OpenAPIPath, config.DocsPath, config.SchemasPath = "", "", ""
-			err := Compose(humago.New(http.NewServeMux(), config), testLayer(nil, func(*http.Request) *Request { return &Request{} }, nil), []Binding{c.binding})
+			err := Compose(humago.New(http.NewServeMux(), config), testLayer(nil, func(*http.Request) *Request { return &Request{} }, nil), served([]Binding{c.binding}))
 			if err == nil || !strings.Contains(err.Error(), c.names) {
 				t.Errorf("the composition answered %v, want a refusal naming %s", err, c.names)
 			}

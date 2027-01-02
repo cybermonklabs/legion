@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/humaserve"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc"
 	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc/humadoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops"
@@ -30,13 +31,20 @@ import (
 // a place that humadoc lists. The emitter writes every other type in the published document, so
 // there only the pass's rules for null are held, over the members they touch.
 //
-// It leaves out what a listed module's type states in a Schema or TransformSchema method: the whole
+// It leaves out an operation at an address that nothing served before, whose types no row ever stated, and
+// what a listed module's type states in a Schema or TransformSchema method: the whole
 // schema of a type with one, and each member whose type has one. The emitter reads no such method,
 // so it cannot say which form is right. The comparison with the base's document holds them
 // (envoy-dispatch openapi --against).
 func TestTheRegistryKeepsTodaysSchemas(t *testing.T) {
 	t.Parallel()
-	for _, difference := range differencesFromEmitted(t, operationsOf(humadoc.Sets())) {
+	var operations []routing.OperationFacts
+	for _, route := range app.Build(app.Modules(), core.Deps{}).Routes {
+		if binding := route.Binding; binding != nil && route.Route.Route.Version == core.ApiV2 {
+			operations = append(operations, binding.Facts())
+		}
+	}
+	for _, difference := range differencesFromEmitted(t, operations) {
 		t.Error(difference)
 	}
 }
@@ -59,22 +67,17 @@ func (loanedPaint) SchemaName() (string, reflect.Type) {
 func TestAListedModuleNeedsNoRow(t *testing.T) {
 	t.Parallel()
 	loans := routing.NewSet("loans", routing.Policy{Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightDeployment, Resource: "loans"})
-	routing.Declare(loans, routing.Operation[struct{}, struct{}]{
-		Huma:    huma.Operation{Method: http.MethodGet, Path: "/loans", Description: "Read the paint on loan."},
-		Policy:  routing.Policy{Kind: routing.KindItem, Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory}},
-		Answers: routing.AnswerSet{Status: http.StatusOK, Response: loanedPaint{}},
+	routing.Declare(loans, routing.Operation[struct{}, struct{ Body loanedPaint }]{
+		Huma:   huma.Operation{Method: http.MethodGet, Path: "/loans", Description: "Read the paint on loan."},
+		Policy: routing.Policy{Kind: routing.KindItem, Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory}},
 	})
-	for _, difference := range differencesFromEmitted(t, operationsOf(append(humadoc.Sets(), scratchops.Operations, loans))) {
+	operations := slices.Concat(scratchops.Operations.Operations(), loans.Operations())
+	for index, facts := range operations {
+		operations[index].ServedBefore = facts.Ref != scratchops.CreateTint.Ref()
+	}
+	for _, difference := range differencesFromEmitted(t, operations) {
 		t.Error(difference)
 	}
-}
-
-func operationsOf(sets []*routing.Set) []routing.OperationFacts {
-	var operations []routing.OperationFacts
-	for _, set := range sets {
-		operations = append(operations, set.Operations()...)
-	}
-	return operations
 }
 
 func differencesFromEmitted(t *testing.T, moved []routing.OperationFacts) []string {
@@ -84,7 +87,7 @@ func differencesFromEmitted(t *testing.T, moved []routing.OperationFacts) []stri
 	var routes []core.ApiRoute
 	taken := map[string]bool{}
 	for _, each := range moved {
-		if registered, served := each.Registration(2); served {
+		if registered, served := each.Registration(2); served && each.ServedBefore {
 			operation := humaserve.StampedOperation{Facts: each, Version: core.ApiV2}
 			facts, operations, routes = append(facts, each), append(operations, operation), append(routes, operation.Route())
 			taken[registered.Method+" "+registered.Path] = true
@@ -248,14 +251,16 @@ type lentPaint struct {
 	Lender *scratchops.Finish `json:"lender"`
 }
 
+type lentPaintOutput struct{ Body lentPaint }
+
 // TestAMovedTypeIsHeldToEveryDifference gives the scratch module's types a document that differs
 // from the registry in one place: while no listed set reaches the type, a number's format passes and
 // a null does not, and once one does, neither passes.
 func TestAMovedTypeIsHeldToEveryDifference(t *testing.T) {
 	t.Parallel()
 	lent := routing.NewSet("lent", routing.Policy{})
-	routing.Declare(lent, routing.Operation[struct{}, struct{}]{
-		Huma: huma.Operation{Method: "GET", Path: "/lent", Description: "Read a lent paint."}, Answers: routing.AnswerSet{Status: 200, Response: lentPaint{}},
+	routing.Declare(lent, routing.Operation[struct{}, lentPaintOutput]{
+		Huma: huma.Operation{Method: "GET", Path: "/lent", Description: "Read a lent paint."},
 	})
 	same := map[string]json.RawMessage{}
 	for name, schema := range registryOf([]any{lentPaint{}}, routing.SchemaSets{}).Map() {

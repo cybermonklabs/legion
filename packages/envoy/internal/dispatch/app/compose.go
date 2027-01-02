@@ -118,7 +118,8 @@ func (c Composition) serverDeps() core.Deps {
 // route a line serves that is another module's, a route with no handler, a route whose policy
 // leaves its read class or its write scope undecided, a /api/v1 declaration whose approve or
 // delegation policy names a /api/v2 route that no module serves, an operation that a set of
-// humadoc.Sets declares and no module binds, and an operation that states an internal address alone. Of a route with cases it judges the entries.
+// humadoc.Sets declares and no module binds, an operation that states an internal address alone, and a
+// served address of a line that no operation of it has. Of a route with cases it judges the entries.
 func Build(modules []Module, deps core.Deps) Composition {
 	return BuildSets(modules, humadoc.Sets(), deps)
 }
@@ -126,10 +127,12 @@ func Build(modules []Module, deps core.Deps) Composition {
 // BuildSets is Build over sets in place of humadoc.Sets, for a test that serves a module of its own.
 func BuildSets(modules []Module, sets []*routing.Set, deps core.Deps) Composition {
 	composition := Composition{deps: deps, sets: sets}
-	for _, module := range modules {
-		composition.built = append(composition.built, module.Build(deps))
-	}
 	var faults []string
+	for _, module := range modules {
+		built, unserved := module.build(deps)
+		composition.built = append(composition.built, built)
+		faults = append(faults, unserved...)
+	}
 	composedBy := map[string]string{}
 	compose := func(module string, route core.Route) {
 		entry := ComposedRoute{Module: module, Route: route}
