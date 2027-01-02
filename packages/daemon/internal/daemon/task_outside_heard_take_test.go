@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -157,36 +158,51 @@ func TestATakeHeardTwiceAcrossAPauseAndARestartStartsOnce(t *testing.T) {
 
 // A task that the architect took and the daemon cannot start goes back open once, and the architect
 // is told once why. That holds also where the team has no slot, and where Dispatch fails the first
-// close and the daemon could start the task by the next read.
+// close and the daemon could start the task by the next read. A take that the daemon reads only after
+// the team's run ended, or for a run that no team of the daemon holds, goes back open once with no
+// notice, also where Dispatch fails the first close or the first open.
 func TestATakeTheDaemonCannotStartGoesBackOpenOnceAndIsToldOnce(t *testing.T) {
 	t.Parallel()
-	for name, tc := range map[string]struct {
-		noSlot, closeFailsFirst bool
-		lack                    string
-	}{
-		"the worker pod lacks the role's image": {lack: "the worker pod lacks the image of implementer"},
-		"the team holds no slot":                {noSlot: true, lack: custodyTestIssue + " holds no slot of the project"},
-		"the first close fails":                 {closeFailsFirst: true, lack: "the worker pod lacks the image of implementer"},
+	const image = "the worker pod lacks the image of implementer"
+	for name, tc := range map[string]heardTakeGoesBack{
+		"the worker pod lacks the role's image":          {lack: image},
+		"the team holds no slot":                         {noSlot: true, lack: custodyTestIssue + " holds no slot of the project"},
+		"the first close fails":                          {closeFailsFirst: true, lack: image},
+		"the team's run ended":                           {teamEnded: true},
+		"the team's run ended and the first close fails": {teamEnded: true, closeFailsFirst: true},
+		"the team's run ended and the first open fails":  {teamEnded: true, openFailsFirst: true},
+		"no team of the daemon holds the run":            {foreignRun: true},
+		"no team holds the run and the first open fails": {foreignRun: true, openFailsFirst: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			checkHeardTakeGoesBack(t, tc.noSlot, tc.closeFailsFirst, tc.lack)
+			checkHeardTakeGoesBack(t, tc)
 		})
 	}
 }
 
-func checkHeardTakeGoesBack(t *testing.T, noSlot, closeFailsFirst bool, lack string) {
+type heardTakeGoesBack struct {
+	noSlot, closeFailsFirst, openFailsFirst, teamEnded, foreignRun bool
+	lack                                                           string
+}
+
+func checkHeardTakeGoesBack(t *testing.T, tc heardTakeGoesBack) {
 	t.Helper()
 	ctx := t.Context()
 	st, take := heardTakeTeam(t)
-	if noSlot {
+	if tc.noSlot {
 		if _, err := st.Pool().Exec(ctx, `delete from slots where issue = $1`, custodyTestIssue); err != nil {
 			t.Fatal(err)
 		}
 	}
+	team := heardTakeTeamSnapshot(take.TeamRun)
+	team.Open = !tc.teamEnded
+	if tc.foreignRun {
+		take.TeamRun = "5d0c9a4e-3b7f-4c21-8e6a-9f1b2c3d4e5f"
+	}
 	var mu sync.Mutex
 	var closed *dispatch.TaskRelease
-	var closes, opens int
+	var closes, openTries, opens int
 	snapshot := func() dispatch.WorkflowSnapshot {
 		source := outsideBeforeReservationSnapshot(take, true)
 		source.Repository = new(pacedLaunchRepo)
@@ -207,7 +223,7 @@ func checkHeardTakeGoesBack(t *testing.T, noSlot, closeFailsFirst bool, lack str
 		case "GET /api/v2/issues/" + take.Issue + "/workflow":
 			writeOutsideTaskTestJSON(t, w, snapshot())
 		case "GET /api/v2/issues/" + custodyTestIssue + "/workflow":
-			writeOutsideTaskTestJSON(t, w, heardTakeTeamSnapshot(take.TeamRun))
+			writeOutsideTaskTestJSON(t, w, team)
 		case "POST " + path + "close":
 			var request dispatch.TaskReleaseClose
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Attempt != custodyTestAttempt || request.TeamRun != take.TeamRun {
@@ -215,7 +231,7 @@ func checkHeardTakeGoesBack(t *testing.T, noSlot, closeFailsFirst bool, lack str
 				w.WriteHeader(http.StatusConflict)
 				return
 			}
-			if closes++; closeFailsFirst && closes == 1 {
+			if closes++; tc.closeFailsFirst && closes == 1 {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
@@ -226,6 +242,10 @@ func checkHeardTakeGoesBack(t *testing.T, noSlot, closeFailsFirst bool, lack str
 			}
 			writeOutsideTaskTestJSON(t, w, closed)
 		case "POST " + path + "open":
+			if openTries++; tc.openFailsFirst && openTries == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			opens++
 			writeOutsideTaskTestJSON(t, w, dispatch.TaskRelease{Task: take.Task, ReleaseID: closed.ReleaseID, Launches: []dispatch.TaskLaunchEnd{}})
 		default:
@@ -249,7 +269,8 @@ func checkHeardTakeGoesBack(t *testing.T, noSlot, closeFailsFirst bool, lack str
 		defer mu.Unlock()
 		return snapshot()
 	}
-	if err := work.applyOutsideTasks(ctx, read(), client, nil); err != nil && !closeFailsFirst {
+	failsFirst := tc.closeFailsFirst || tc.openFailsFirst
+	if err := work.applyOutsideTasks(ctx, read(), client, nil); err != nil && !failsFirst {
 		t.Fatal(err)
 	}
 	for range 2 {
@@ -260,13 +281,52 @@ func checkHeardTakeGoesBack(t *testing.T, noSlot, closeFailsFirst bool, lack str
 	mu.Lock()
 	gotOpens := opens
 	mu.Unlock()
-	notices, takes, launches := heardTakeCounts(t, st, lack+". The daemon gave the task back")
-	wantChecks := int32(1)
-	if noSlot {
+	told := tc.lack != ""
+	notices, takes, launches := heardTakeCounts(t, st, tc.lack+". The daemon gave the task back")
+	if !told {
+		notices, _, _ = heardTakeCounts(t, st, "The daemon gave the task back")
+	}
+	var released int
+	if err := st.Pool().QueryRow(ctx, `select count(*) from task_outside_grants where issue = $1 and attempt = $2::uuid and release_id is not null`,
+		take.Issue, custodyTestAttempt).Scan(&released); err != nil {
+		t.Fatal(err)
+	}
+	wantChecks, wantNotices, wantReleased := int32(1), 1, 1
+	if tc.noSlot || !told {
 		wantChecks = 0
 	}
-	if gotOpens != 1 || notices != 1 || takes != 0 || launches != 0 || checks.Load() != wantChecks {
-		t.Fatalf("the take the daemon cannot start made %d opens, %d notices naming %q, %d saved takes, %d launches and %d checks; want 1, 1, 0, 0 and %d",
-			gotOpens, notices, lack, takes, launches, checks.Load(), wantChecks)
+	if !told {
+		wantNotices = 0
+	}
+	if tc.foreignRun {
+		wantReleased = 0
+	}
+	if gotOpens != 1 || notices != wantNotices || takes != 0 || launches != 0 || checks.Load() != wantChecks || released != wantReleased {
+		t.Fatalf("the take the daemon cannot start made %d opens, %d notices naming %q, %d saved takes, %d launches, %d checks and %d saved releases; want 1, %d, 0, 0, %d and %d",
+			gotOpens, notices, tc.lack, takes, launches, checks.Load(), released, wantNotices, wantChecks, wantReleased)
+	}
+}
+
+// The notice that a held task waits for the end of a pause goes out only with the saved take: where
+// the take cannot be saved, the architect hears nothing.
+func TestTheNoticeThatATakeWaitsGoesOutOnlyWithTheSavedTake(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, take := heardTakeTeam(t)
+	if _, _, err := st.Pause(ctx, store.PauseRequest{Project: "LEGION", By: pauseOperator, Reason: "the model provider is down",
+		At: time.Now(), StopRow: pause.StopRow}); err != nil {
+		t.Fatal(err)
+	}
+	stale := take
+	stale.TeamRun = "5d0c9a4e-3b7f-4c21-8e6a-9f1b2c3d4e5f"
+	source := outsideBeforeReservationSnapshot(stale, true)
+	work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatchProject: "LEGION",
+		projectID: "legion", log: quietLogger(), now: time.Now, life: ctx}
+	kept, err := work.receiveOutsideTask(ctx, nil, source, source.Tasks[0], source.Attempts[0], true, false)
+	if !errors.Is(err, store.ErrTaskCustodyChanged) || kept {
+		t.Fatalf("receiving a take of a run that the team no longer holds = %t, %v; want ErrTaskCustodyChanged", kept, err)
+	}
+	if notices, takes, _ := heardTakeCounts(t, st, "The task starts when the pause ends."); notices != 0 || takes != 0 {
+		t.Fatalf("a take that could not be saved left %d notices that it waits and %d saved takes, want none", notices, takes)
 	}
 }
