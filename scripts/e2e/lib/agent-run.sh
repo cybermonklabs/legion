@@ -29,10 +29,13 @@ others_in() {
   jq -r '[.attempts[] | select(.definition.role != "implementer") | .id as $id | .launches[].session | values | ., $id] | unique | join("|")' "$1"
 }
 
-works_now() { staging read "$issue" work >"$dir/work.json" && agents=$(agents_in "$dir/work.json") && [ -n "$agents" ]; }
+# The default plan can start its implementer before the architect's plan replaces it. That agent is cancelled within
+# seconds, and no case is about it.
+of_the_plan() { jq -c '.attempts |= map(select(.task_key != "default/implementer"))'; }
+works_now() { staging read "$issue" work | of_the_plan >"$dir/work.json" && agents=$(agents_in "$dir/work.json") && [ -n "$agents" ]; }
 program_now() { staging read "$issue" agents | program_in "$agents"; }
 # Before the agent program starts, other programs run in its name.
-runs() { read_program=$(program_now) && [ "$read_program" = "$program" ]; }
+runs() { works_now && read_program=$(program_now) && [ "$read_program" = "$program" ]; }
 talk() { staging read "$issue" conversation | with_late_results; }
 began() { talk | got_task; }
 

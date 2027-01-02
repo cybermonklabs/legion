@@ -109,7 +109,7 @@ export async function startBroker(settings: BrokerSettings) {
     BROKER_NATS_LEGION_PROJECTS: project,
     BROKER_NATS_LISTENER_MACHINE_IDS: Object.values(nats.machines).join(" "),
     BROKER_NATS_SERVICES: [
-      `listener/${nats.machines.listener}/*=${subject(settings.listener)}`,
+      `webhook-listener/${nats.machines.listener}/*=${subject(settings.listener)}`,
       `dispatch/${nats.machines.dispatch}/*=${subject(settings.dispatch)}`,
       `daemon/-/*=${daemon}`,
     ].join(" "),
