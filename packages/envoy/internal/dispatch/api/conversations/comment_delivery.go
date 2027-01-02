@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -117,7 +116,7 @@ func (s *Server) supersedeCommentDelivery(
 	var attempt model.CommentDelivery
 	var receipt *model.Event
 	err := s.runDeliverySettlement(ctx, comment.ID, commentDeliveryReceipt(comment, actor, bound), func(ctx context.Context, tx pgx.Tx) (err error) {
-		attempt, err = attempts.Supersede(ctx, tx, attemptKey(bound), time.Time{}, mentionSupersededText(comment, true), mentionSupersededText(comment, false))
+		attempt, err = attempts.Supersede(ctx, tx, attemptKey(bound), mentionSupersededText(comment, true), mentionSupersededText(comment, false))
 		if errors.Is(err, pgx.ErrNoRows) {
 			attempt, err = conversationkit.LoadCommentDelivery(ctx, tx, comment.ID, bound.Target, bound.Attempt)
 			return err
