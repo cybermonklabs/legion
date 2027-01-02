@@ -85,6 +85,26 @@ type Log interface {
 	// executor's, which is the process that consumed the reaper's right before the reaper
 	// existed.
 	HandoffLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, detail string, child sessionlog.Forker) error
+	// ExecFailedLaunchTicket closes a call or helper right whose clone failed to exec, with the
+	// reaper's kept reading that the clone's own call leaf, leaf, held nothing once the clone
+	// was reaped. No child identity is given for it, because Go's Start gives none.
+	ExecFailedLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, detail string, leaf uint64) error
+	// AdoptLaunchTicket closes an earlier incarnation's consumed right against the child its
+	// surviving reaper reports, proven by that reaper's own identity.
+	AdoptLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, original, attemptID, launcherID uuid.UUID, detail string, reaper, child sessionlog.Forker) error
+	// AdoptAbortLaunchTicket closes an earlier incarnation's consumed right whose surviving
+	// reaper aborted it and proved that no clone was made under it.
+	AdoptAbortLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, original, attemptID, launcherID uuid.UUID, proof string, reaper sessionlog.Forker) error
+	// AdoptExecFailedLaunchTicket closes an earlier incarnation's consumed right whose clone
+	// failed to exec, on its surviving reaper's kept reading of the clone's call leaf as empty,
+	// proven by that reaper's own identity.
+	AdoptExecFailedLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, original, attemptID, launcherID uuid.UUID, detail string, reaper sessionlog.Forker, leaf uint64) error
+	// OpenLaunchTickets lists an incarnation's rights the log does not hold as closed. Any one
+	// of them keeps that incarnation's evidence owed.
+	OpenLaunchTickets(ctx context.Context, sid uuid.UUID, executorID string, incarnation uuid.UUID) ([]sessionlog.OpenTicket, error)
+	// LaunchRight reads one attempt's right in the session, open or closed, with the epoch of its
+	// reservation. It answers sessionlog.ErrNoTicket when the session holds no right for it.
+	LaunchRight(ctx context.Context, sid, attempt uuid.UUID) (sessionlog.LaunchRight, error)
 	// StopStatus reads the session's pending stop and what still owes evidence for it.
 	StopStatus(ctx context.Context, sid uuid.UUID) (sessionlog.StopStatus, error)
 	// ConfirmDrained issues the challenge a trusted observer must hold before it reads
@@ -170,7 +190,17 @@ type Executor struct {
 	namespaceNotice string
 	told            map[uuid.UUID]struct{}
 
+	// skipResultSettle is set by tests only. It is the control for settleBeforeResult: a follower
+	// that sends its result without settling the call's launch right first.
+	skipResultSettle bool
+	// resultSettleBound, when set by a test, replaces resultSettleBound for this executor's
+	// followers.
+	resultSettleBound time.Duration
+
 	directoryFallback sync.Once
+	// incarnationMu guards incarnation for credential, which work New starts in the background,
+	// the follower and the settle of a kept proof, may read before BindRegistration sets it.
+	incarnationMu sync.Mutex
 
 	// generationsMu guards the per-session generation state. A session's own lock inside it
 	// serialises opening that session's generation, so one admission happens at a time and the
@@ -186,6 +216,10 @@ type Executor struct {
 	watching         map[callKey]bool
 	activeNamespaces map[callKey]toolwrap.Record
 	lostErr          error
+
+	// closes holds the launch rights whose handoff or abort the log has not yet taken, so the
+	// next EndProcesses closes them before it reports on this incarnation.
+	closes ticketCloses
 }
 
 type callKey struct {
@@ -600,7 +634,11 @@ func (e *Executor) observe(s *session, sid uuid.UUID, epoch int64) error {
 }
 
 // BindRegistration installs this process's registry incarnation before serving commands.
-func (e *Executor) BindRegistration(incarnation uuid.UUID) { e.incarnation = incarnation.String() }
+func (e *Executor) BindRegistration(incarnation uuid.UUID) {
+	e.incarnationMu.Lock()
+	defer e.incarnationMu.Unlock()
+	e.incarnation = incarnation.String()
+}
 
 // Run starts a planned call: a starting record, toolwrap with the tool held at its gate, the
 // fenced tool_started, and only then the tool. If the fenced write fails, the tool never runs and
@@ -711,9 +749,7 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 		// it, and it must not replace an earlier Run's attempt that carries one.
 		kept = callAttempt{Dir: r.Dir, Attempt: attempt, Launcher: launcher}
 		if keepErr := e.keepAttempt(r.Session, r.Call, kept); keepErr != nil {
-			return e.refuseStart(ctx, r, spec.Output, &sessionlog.NotStartedAttempt{AttemptID: attempt, LauncherID: launcher,
-				Proof: "the executor could not keep its attempt, so it did not ask the reaper to fork: " + keepErr.Error()},
-				fmt.Errorf("%w: %w", ErrNoFork, keepErr))
+			return e.refuseUnkept(ctx, r, spec.Output, gen, attempt, launcher, keepErr)
 		}
 	}
 	if err != nil {
@@ -740,7 +776,7 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 		return e.refuseStart(ctx, r, spec.Output, &sessionlog.NotStartedAttempt{AttemptID: attempt, LauncherID: launcher,
 			Proof: "the log refused the fork right before the reaper was asked to fork: " + err.Error()}, err)
 	}
-	sup, err := e.startToolwrap(ctx, &spec, gen, attempt)
+	sup, err := e.startToolwrap(ctx, &spec, gen, attempt, launcher)
 	if err != nil {
 		// Two shapes, told apart by proof rather than by where the failure happened. A failure
 		// carrying ErrNoFork cloned nothing, so there is nothing to release and the call ends as
@@ -771,7 +807,12 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 		if closed := e.closed(); closed != nil {
 			// The executor closed while the write was in flight. The Run leaves the held tool,
 			// its record and its kept attempt as they stand, as a process that stopped here
-			// would, and the next executor resumes the call from them.
+			// would, and the next executor resumes the call from them. A process that stops
+			// closes its end of the gate with it, so this Run closes that end too: toolwrap then
+			// reads the end of its input, records the call not started and ends, and a
+			// reconciliation or the next executor settles it. Left open, the gate would hold the
+			// tool for as long as this process lives.
+			_ = sup.in.Close()
 			return fmt.Errorf("%w: tool_started for %s: %w", closed, r.Call, err)
 		}
 		// The tool was held at its gate. Whether it stayed there is read from toolwrap's own
@@ -863,24 +904,58 @@ type supervisor struct {
 	attempt uuid.UUID
 	answers chan toolwrap.Ready
 	exited  chan struct{}
+	// handoff closes the call's launch right against the child the reaper made, once. The right
+	// became that child when the reaper named it, whatever the helper does next, so every end of
+	// the supervisor hands it off: a release that answers the tool runs, after the fenced
+	// tool_started, so the close adds no round trip between the plan and the start, and an abort,
+	// which shuts the gate first. A call that ends not_started has its right handed off too. The
+	// log never closes a consumed right on the gate's proof, which is this executor's word; the
+	// handoff owes the drain's evidence that the child is gone, as any handoff does, and the stop
+	// completes on that evidence. A Run that stops before either keeps its right consumed for the
+	// next executor's adoption, the drain or a fence.
+	handoff func()
+}
+
+// handOff runs the supervisor's handoff, if it has one.
+func (s *supervisor) handOff() {
+	if s.handoff != nil {
+		s.handoff()
+	}
 }
 
 // startToolwrap starts the call's helper and follows it. The helper is forked by this
 // generation's reaper, never by this process: the fork right admitted for the call is the
 // reaper's, and the reaper is what waits for the child, because it is the parent.
-func (e *Executor) startToolwrap(ctx context.Context, spec *toolwrap.Spec, gen *generation, attempt uuid.UUID) (*supervisor, error) {
+//
+// The right is closed here, once the launch has an answer: handed off against the child the
+// reaper made, or aborted with the reaper's proof that nothing was cloned. A right left consumed
+// keeps the incarnation's evidence owed, so a stop could never complete after this call.
+func (e *Executor) startToolwrap(ctx context.Context, spec *toolwrap.Spec, gen *generation, attempt, launcher uuid.UUID) (*supervisor, error) {
 	if gen == nil || gen.launcher == nil {
 		return nil, ErrNoReaperLaunch
 	}
+	launch := ticketClose{session: spec.Session, gen: gen, attempt: attempt, launcher: launcher, what: "call " + spec.Call}
+	// refused closes the right of a launch this process gave up on before the reaper was asked
+	// to clone anything. Only the reaper's abort and its proof that nothing was cloned let the
+	// launch be answered as one that forked nothing. Without that proof the right stays consumed,
+	// its close is kept, and the launch is not said to have cloned nothing.
+	refused := func(err error) (*supervisor, error) {
+		launch.refused = err
+		if closeErr := e.tryClose(ctx, launch); closeErr != nil && !errors.Is(closeErr, sessionlog.ErrNoTicket) {
+			e.closeFailed(launch, closeErr)
+			return nil, fmt.Errorf("executor: the launch was refused (%v), and its reaper did not prove that nothing was cloned: %v", err, closeErr)
+		}
+		return nil, fmt.Errorf("%w: %w", ErrNoFork, err)
+	}
 	inR, inW, err := os.Pipe()
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrNoFork, err)
+		return refused(err)
 	}
 	defer inR.Close()
 	outR, outW, err := os.Pipe()
 	if err != nil {
 		_ = inW.Close()
-		return nil, fmt.Errorf("%w: %w", ErrNoFork, err)
+		return refused(err)
 	}
 	defer func() {
 		if outR != nil {
@@ -891,7 +966,7 @@ func (e *Executor) startToolwrap(ctx context.Context, spec *toolwrap.Spec, gen *
 	if err != nil {
 		_ = inW.Close()
 		_ = outW.Close()
-		return nil, fmt.Errorf("%w: %w", ErrNoFork, err)
+		return refused(err)
 	}
 	defer stderr.Close()
 	argv := []string{e.cfg.Toolwrap}
@@ -913,13 +988,24 @@ func (e *Executor) startToolwrap(ctx context.Context, spec *toolwrap.Spec, gen *
 		// a not_started written on it would be a true outcome resting on a false proof.
 		_ = inW.Close()
 		if reaper.RefusedBeforeFork(err) {
-			return nil, fmt.Errorf("%w: launch toolwrap through the reaper: %w", ErrNoFork, err)
+			return refused(fmt.Errorf("launch toolwrap through the reaper: %w", err))
 		}
+		// Whether a clone was made is the reaper's record to say, not this answer's: the close
+		// reads it, and hands the right off or aborts it with proof accordingly.
+		e.closeLaunch(ctx, launch)
 		return nil, fmt.Errorf("launch toolwrap through the reaper: %w", err)
 	}
-	// Past this line a process exists. No failure below may claim nothing was cloned.
+	// Past this line a process exists. No failure below may claim nothing was cloned. The right
+	// is handed off against that process when the helper is released, or when it is aborted,
+	// whatever it then answers: a call that ends not_started has its right handed off too, and
+	// the drain's evidence that the child is gone settles the handoff. A Run that stops before
+	// either leaves the right consumed for the next executor's adoption, the drain or a fence.
+	// While the right is consumed, or handed off without that evidence, the incarnation's
+	// evidence stays owed, as it must while the child may live.
+	launch.child = &child
 	sup := &supervisor{in: inW, pid: child.PID, attempt: attempt,
-		answers: make(chan toolwrap.Ready, 2), exited: make(chan struct{})}
+		answers: make(chan toolwrap.Ready, 2), exited: make(chan struct{}),
+		handoff: sync.OnceFunc(func() { e.closeLaunch(ctx, launch) })}
 	key := callKey{session: spec.Session, call: spec.Call}
 	if e.namespaced {
 		spec.NamespacePID = child.PID
@@ -1011,11 +1097,14 @@ func (s *supervisor) answer(ctx context.Context) (toolwrap.Ready, error) {
 	}
 }
 
-// abort shuts the gate and, if the helper outlives its grace, signals it. The helper is the
-// reaper's child, so this signals the pid rather than waiting on a process this executor does
-// not own: the ending still comes from the reaper's record, through s.exited.
+// abort shuts the gate, hands the right off to the helper the reaper made, and, if the helper
+// outlives its grace, signals it. The helper is the reaper's child, so this signals the pid rather
+// than waiting on a process this executor does not own: the ending still comes from the reaper's
+// record, through s.exited. The handoff comes before the wait, so the right's close does not wait
+// out the grace.
 func (s *supervisor) abort(grace time.Duration) {
 	_ = s.in.Close()
+	s.handOff()
 	select {
 	case <-s.exited:
 	case <-time.After(grace + toolwrap.KillBound):
@@ -1035,6 +1124,9 @@ func (s *supervisor) release() error {
 	r, err := s.answer(context.Background())
 	if err == nil && (r.Error != "" || !r.Running) {
 		err = fmt.Errorf("executor: toolwrap: %s", r.Error)
+	}
+	if err == nil {
+		s.handOff()
 	}
 	return err
 }

@@ -529,6 +529,12 @@ func (o *output) finish(rec *toolwrap.Record) error {
 		o.e.removeCall(o.sid, o.call, rec.Output)
 		return nil
 	}
+	// No result of a call reaches the log while this incarnation holds the call's launch right
+	// open: the right is handed off, or closed some other way, first. The not_started end above
+	// closes the right in its own transaction.
+	if err := o.settleBeforeResult(); err != nil {
+		return err
+	}
 	var receipt int64
 	fileResult := rec.File && status == event.StatusOK
 	single := false

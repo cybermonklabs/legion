@@ -12,14 +12,18 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/reaper"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -34,18 +38,22 @@ import (
 // recorded, as far as the log knows, the cgroup it was itself in, shared with other work, so the
 // replacement neither retires nor kills it, whether its reaper answers or not; nor one whose
 // evidence is unknown. One that registered reaper evidence recorded a leaf of its own, and the
-// replacement recovers it: it retires it, kills it through the pinned descriptor, reads it empty,
-// and the stop completes. That case is the control for the refusals: the fixture does reach the
-// kill, so the refusals come from the evidence rather than from a path the fixture never took.
+// replacement recovers it: it retires it, kills it through the pinned descriptor and reads it
+// empty. That case is the control for the refusals: the fixture does reach the kill, so the
+// refusals come from the evidence rather than from a path the fixture never took.
 //
-// After a stop the session goes on, and it must be able to launch again on this machine. The
-// recovered instance is retired, and the log refuses any launch that names it, so the
-// replacement's generation must be a new cgroup. The recovered leaf stays where it was, empty:
-// an overlapping request may still be working from an older reading of the log, and a leaf
-// removed under it could never be pinned again. Keeping it also makes the relaunch a real
-// control, since a launch that reused the old name would find the old directory and its retired
-// identity. Where the new tool runs is read from the kernel, from inside the tool, and not from
-// what the executor recorded. The recovered case proves all of it.
+// In each delegated case the stop owes the earlier incarnation before the replacement acts. When
+// that incarnation released its call it handed the call's right off to the tool, so what the stop
+// owes for the right is evidence that the tool's processes are gone. In the adopted case the
+// adopted reaper's reading of its own instance, under the drain challenge, is that evidence, and
+// the stop completes. In the recovered case the replacement's reading of the retired instance is
+// that evidence: the stop completes, and the session then launches in a new cgroup. In the third
+// delegated case the log refused the handoff, so the call's right is still consumed, and the
+// earlier incarnation's reaper is gone. A reading of an instance whose reaper no longer answers
+// discharges no consumed right, so that stop keeps owing on the right until an adoption or a
+// fence closes it. The recovered leaf stays where it was, empty: an overlapping request may still
+// be working from an older reading of the log, and a leaf removed under it could never be pinned
+// again.
 //
 // Lost recovery acts only on an incarnation that registered from this host and this boot: a
 // kernel identity names nothing on another machine, and a reboot reuses identities. A prior that
@@ -71,6 +79,13 @@ import (
 // generation 1 under its own key, and what the earlier incarnation still owes stays as it was. A
 // stop report the log refuses leaves the sealed generation out of every lookup but the stop's
 // own, so no call or helper is handed a generation that can no longer admit one.
+//
+// An earlier incarnation that closed while a call still ran, as a crash leaves one, keeps its
+// launch rights open in the log, and each one keeps that incarnation owing. Its reaper outlives
+// it, since its child lives, and the replacement closes those rights through that reaper before it
+// ends anything: a call's right against the child the reaper recorded for it, and a helper's right
+// that was consumed but never launched with the reaper's kept abort and its proof that nothing was
+// cloned. Only then can the stop complete.
 //
 // Every cgroup here is one this test makes under its own subtree of the delegated root, and the
 // only processes in one are a sentinel and the executor's own reapers and tools. No live shared
@@ -119,7 +134,7 @@ func TestLostIncarnationRecovery(t *testing.T) {
 		f.requireUntouched(t)
 	})
 	t.Run("a_prior_from_another_host_or_boot_is_refused", func(t *testing.T) {
-		f := newLostFixtureOn(t, root, EvidenceReaper, true, "host:other-machine:other-boot")
+		f := newLostFixtureOn(t, root, EvidenceReaper, true, "host:other-machine:other-boot", false)
 		outcomes, err := f.r.e.EndProcesses(testwait.Context(t), command.EndProcesses{Session: f.r.sid, RequestSeq: f.request})
 		if err != nil {
 			t.Fatalf("EndProcesses: %v", err)
@@ -130,6 +145,12 @@ func TestLostIncarnationRecovery(t *testing.T) {
 	t.Run("a_delegated_prior_whose_reaper_answers_is_ended_through_it", func(t *testing.T) {
 		f := newLostFixture(t, root, EvidenceReaper, false)
 		ctx := testwait.Context(t)
+		// The hold: the earlier incarnation handed its call's right off to its tool, so the stop
+		// owes that incarnation a drain of its generation and the log refuses to complete it.
+		if rights := f.r.log.LaunchTicketsForTest(t, ctx, f.r.sid, "one"); len(rights) != 1 || rights[0] != "closed/handoff" {
+			t.Fatalf("call one's rights are %v; this case needs its one right handed off", rights)
+		}
+		f.requireOwed(t)
 		outcomes, err := f.r.e.EndProcesses(ctx, command.EndProcesses{Session: f.r.sid, RequestSeq: f.request})
 		if err != nil {
 			t.Fatalf("EndProcesses: %v", err)
@@ -158,6 +179,13 @@ func TestLostIncarnationRecovery(t *testing.T) {
 	t.Run("a_delegated_prior_is_recovered_and_the_session_launches_in_a_new_cgroup", func(t *testing.T) {
 		f := newLostFixture(t, root, EvidenceReaper, true)
 		ctx := testwait.Context(t)
+		// The hold: the earlier incarnation handed its call's right off to its tool, so the stop
+		// owes that incarnation evidence that the tool's processes are gone, and the log refuses
+		// to complete it.
+		if rights := f.r.log.LaunchTicketsForTest(t, ctx, f.r.sid, "one"); len(rights) != 1 || rights[0] != "closed/handoff" {
+			t.Fatalf("call one's rights are %v; this case needs its one right handed off", rights)
+		}
+		f.requireOwed(t)
 		outcomes, err := f.r.e.EndProcesses(ctx, command.EndProcesses{Session: f.r.sid, RequestSeq: f.request})
 		if err != nil {
 			t.Fatalf("EndProcesses: %v", err)
@@ -202,7 +230,7 @@ func TestLostIncarnationRecovery(t *testing.T) {
 		if res.Status != event.StatusOK {
 			t.Fatalf("the session could not launch after the recovery: %+v", res)
 		}
-		gen := f.r.e.currentGeneration(f.r.sid)
+		gen := f.r.e.openGenerationOf(f.r.sid)
 		started, ok := f.r.log.started(t, f.r.sid, "two")
 		switch {
 		case gen == nil || gen.scope != scopeDelegated:
@@ -259,6 +287,144 @@ func TestLostIncarnationRecovery(t *testing.T) {
 		t.Parallel()
 		sealedGenerationIsHiddenAfterAFailedStopReport(t, root)
 	})
+	t.Run("a_delegated_prior_is_recovered_and_the_stop_owes_its_open_call_right", func(t *testing.T) {
+		f := newLostFixtureOn(t, root, EvidenceReaper, true, "host:lost-recovery", true)
+		ctx := testwait.Context(t)
+		outcomes, err := f.r.e.EndProcesses(ctx, command.EndProcesses{Session: f.r.sid, RequestSeq: f.request})
+		if err != nil {
+			t.Fatalf("EndProcesses: %v", err)
+		}
+		// The processes are ended and the evidence is written, but the call's right is still
+		// open, so the earlier incarnation is reported as still owing, not ended.
+		if len(outcomes) != 1 || outcomes[0].Incarnation != f.prior || outcomes[0].Status != command.OutcomeUnknown {
+			t.Fatalf("EndProcesses answered %+v; want the earlier incarnation %s still owing on its open right", outcomes, f.prior)
+		}
+		testwait.Eventually(t, "the sentinel in the recovered cgroup to be gone", func() bool { return gone(f.sentinel) })
+		if gone(f.outside) {
+			t.Fatalf("the process %d outside the recovered cgroup was ended", f.outside)
+		}
+		if retired := f.kinds(t)[event.KindCgroupRetired]; retired != 1 {
+			t.Fatalf("the log holds %d cgroup retirements; want the recovered cgroup's one", retired)
+		}
+		procs, err := os.ReadFile(filepath.Join(f.cgroup, "cgroup.procs"))
+		if err != nil {
+			t.Fatalf("the recovered leaf %s is gone after its evidence (%v); it must stay for an overlapping request to pin", f.cgroup, err)
+		}
+		if len(strings.TrimSpace(string(procs))) != 0 {
+			t.Fatalf("the recovered leaf %s still holds %q after the stop", f.cgroup, procs)
+		}
+		f.requireOwingOnOpenRight(t)
+		if gone(f.outside) {
+			t.Fatalf("the process %d outside every cgroup of the session was ended", f.outside)
+		}
+	})
+	t.Run("a_delegated_prior_whose_call_still_runs_is_adopted_and_ended", func(t *testing.T) {
+		f := newLiveLostFixture(t, root, true, nil)
+		// The control: the log was made to refuse the call's handoff, so the earlier incarnation
+		// left the call's right consumed, and its reaper holds the child that right became. A
+		// right already closed here would let the stop complete whatever the replacement did.
+		if f.refused.Load() == 0 {
+			t.Fatal("the earlier incarnation never asked the log to hand off its call's right")
+		}
+		if ticket, ok := ticketOf(f.openTickets(t), f.attempt); !ok || ticket.State != "consumed" {
+			t.Fatalf("the log holds the call's right %s as %+v, %v; want it consumed", f.attempt, ticket, ok)
+		}
+		if at := f.reaperAttempt(t, f.attempt); at.State != reaper.StateStarted || !at.Live {
+			t.Fatalf("the earlier reaper holds the call's attempt as %+v; want it started with a live child", at)
+		}
+		f.requireOwed(t)
+
+		f.endUntilSettled(t)
+		if ticket, ok := ticketOf(f.openTickets(t), f.attempt); ok {
+			t.Fatalf("the log still holds the call's right %s as %q after the earlier incarnation settled", f.attempt, ticket.State)
+		}
+		// The right closed through the adoption, against the child the earlier reaper recorded,
+		// not only through the drain's later discharge of whatever was left open.
+		if reason := f.r.log.adoptedAs(f.attempt); reason != "handoff" {
+			t.Fatalf("the log took the adoption of the call's right %s as %q; want a handoff", f.attempt, reason)
+		}
+		testwait.Eventually(t, "the earlier incarnation's call to be gone", func() bool {
+			return !toolwrap.Alive(f.call.PID, f.call.Start)
+		})
+		if gone(f.outside) {
+			t.Fatalf("the process %d outside every cgroup of the session was ended", f.outside)
+		}
+		// The incarnation was adopted through its reaper, not recovered as lost: the reaper read
+		// its own instance under the challenge, and nothing was retired.
+		if retired := f.kinds(t)[event.KindCgroupRetired]; retired != 0 {
+			t.Fatalf("the log holds %d cgroup retirements; an adopted incarnation is not recovered as lost", retired)
+		}
+		ended := f.processesEnded(t)
+		if len(ended) != 1 || ended[0].Incarnation.Incarnation != f.prior || ended[0].CgroupID != f.instance ||
+			ended[0].RequestSeq != f.request || ended[0].DrainID == nil {
+			t.Fatalf("the log holds the evidence %+v; want one reading of the adopted instance %d for request %d", ended, f.instance, f.request)
+		}
+		// The log completes no stop while a call is open. The replacement follows the call's
+		// record, so once the stop ended the call, its result is the replacement's to write.
+		if res := f.r.result(liveCall); res.Status == event.StatusOK {
+			t.Fatalf("a sleep of 300 s reported ok after the stop ended it: %+v", res)
+		}
+		if err := f.r.completeStop(t, f.request); err != nil {
+			t.Fatalf("the stop did not complete after the adopted call's right closed: %v", err)
+		}
+	})
+	t.Run("a_helper_admitted_before_a_crash_is_aborted_through_its_reaper", func(t *testing.T) {
+		var helper uuid.UUID
+		f := newLiveLostFixture(t, root, false, func(f *liveLostFixture) {
+			// The executor crashes between the consume of a helper's right and its launch: the
+			// reaper holds the claim, the log holds the right consumed, and nothing was cloned.
+			attempt, _, err := f.r.e.admitHelper(testwait.Context(t), f.r.sid, f.r.epoch, "crashed", f.gen)
+			if err != nil {
+				t.Fatalf("admit the helper: %v", err)
+			}
+			helper = attempt
+		})
+		// The control: the helper's right is consumed in the log and only claimed in the reaper,
+		// which proves nothing of it yet. The call's right was handed off, so the helper's is the
+		// one the replacement must close.
+		open := f.openTickets(t)
+		if ticket, ok := ticketOf(open, helper); !ok || ticket.State != "consumed" || ticket.LaunchKind != "helper" {
+			t.Fatalf("the log holds the helper's right %s as %+v, %v; want a consumed helper right", helper, ticket, ok)
+		}
+		if ticket, ok := ticketOf(open, f.attempt); ok {
+			t.Fatalf("the log holds the call's right %s as %q; its handoff should have closed it", f.attempt, ticket.State)
+		}
+		if at := f.reaperAttempt(t, helper); at.State != reaper.StateClaimed || at.Cloned {
+			t.Fatalf("the earlier reaper holds the helper's attempt as %+v; want it claimed and never cloned", at)
+		}
+		if proved, err := f.gen.launcher.NoFork(helper); err != nil || proved {
+			t.Fatalf("the earlier reaper answered %v, %v for the helper before anything aborted it; want no proof yet", proved, err)
+		}
+		f.requireOwed(t)
+
+		f.endUntilSettled(t)
+		if open := f.openTickets(t); len(open) != 0 {
+			t.Fatalf("the log still holds the earlier incarnation's rights %+v after it settled", open)
+		}
+		// The right was closed as an abort through the adoption: the log took the adopted abort,
+		// and the reaper kept an abort of the attempt and now proves that nothing was cloned.
+		if reason := f.r.log.adoptedAs(helper); reason != "abort" {
+			t.Fatalf("the log took the adoption of the helper's right %s as %q; want an abort", helper, reason)
+		}
+		if at := f.reaperAttempt(t, helper); at.State != reaper.StateAborted || at.Cloned {
+			t.Fatalf("the earlier reaper holds the helper's attempt as %+v; want it aborted and never cloned", at)
+		}
+		if proved, err := f.gen.launcher.NoFork(helper); err != nil || !proved {
+			t.Fatalf("the earlier reaper answered %v, %v for the helper after the stop; want its proof that nothing was cloned", proved, err)
+		}
+		testwait.Eventually(t, "the earlier incarnation's call to be gone", func() bool {
+			return !toolwrap.Alive(f.call.PID, f.call.Start)
+		})
+		if gone(f.outside) {
+			t.Fatalf("the process %d outside every cgroup of the session was ended", f.outside)
+		}
+		if res := f.r.result(liveCall); res.Status == event.StatusOK {
+			t.Fatalf("a sleep of 300 s reported ok after the stop ended it: %+v", res)
+		}
+		if err := f.r.completeStop(t, f.request); err != nil {
+			t.Fatalf("the stop did not complete after the helper's right was aborted: %v", err)
+		}
+	})
 }
 
 // lostFixture is one replacement executor, a stop it owes for an earlier incarnation of itself,
@@ -279,11 +445,14 @@ type lostFixture struct {
 // Both register the same host, as an executor restarted on one machine does.
 func newLostFixture(t *testing.T, root, evidence string, reaperGone bool) *lostFixture {
 	t.Helper()
-	return newLostFixtureOn(t, root, evidence, reaperGone, "host:lost-recovery")
+	return newLostFixtureOn(t, root, evidence, reaperGone, "host:lost-recovery", false)
 }
 
-// newLostFixtureOn is newLostFixture with the host the earlier incarnation registered from.
-func newLostFixtureOn(t *testing.T, root, evidence string, reaperGone bool, priorHost string) *lostFixture {
+// newLostFixtureOn is newLostFixture with the host the earlier incarnation registered from. When
+// refuseHandoff is set the log refuses the call's handoff, so the earlier incarnation leaves the
+// call's right consumed: its follower holds the result while the right is open, and the
+// incarnation closes with the tool exited and the result unsent.
+func newLostFixtureOn(t *testing.T, root, evidence string, reaperGone bool, priorHost string, refuseHandoff bool) *lostFixture {
 	t.Helper()
 	r := newRigWithCgroup(t, root)
 	subtree := r.e.cfg.CgroupRoot
@@ -296,8 +465,21 @@ func newLostFixtureOn(t *testing.T, root, evidence string, reaperGone bool, prio
 	if err != nil {
 		t.Fatal(err)
 	}
+	if refuseHandoff {
+		r.log.setFailClose(func(reason, detail string) error {
+			if reason == "handoff" && strings.HasPrefix(detail, "call ") {
+				return errors.New("test: the log does not take this handoff")
+			}
+			return nil
+		})
+	}
 	r.run("one", `true`)
-	if res := r.result("one"); res.Status != event.StatusOK {
+	if refuseHandoff {
+		testwait.Eventually(t, "the earlier incarnation's tool to exit", func() bool {
+			rec, err := toolwrap.ReadRecord(recordPath(r.dir, r.sid, "one"))
+			return err == nil && rec != nil && rec.State == toolwrap.StateExited
+		})
+	} else if res := r.result("one"); res.Status != event.StatusOK {
 		t.Fatalf("the earlier incarnation's tool did not run: %+v", res)
 	}
 	gen := r.e.currentGeneration(r.sid)
@@ -312,6 +494,7 @@ func newLostFixtureOn(t *testing.T, root, evidence string, reaperGone bool, prio
 		_, _ = reaperProcess.Wait()
 	}
 	_ = r.e.Close()
+	r.log.setFailClose(nil)
 
 	f.sentinel = startInCgroup(t, f.cgroup)
 	f.outside = startProcess(t, "/bin/sleep", "300")
@@ -321,6 +504,184 @@ func newLostFixtureOn(t *testing.T, root, evidence string, reaperGone bool, prio
 	r.e.cfg.CgroupRoot = subtree
 	f.request = r.requestStop(t)
 	return f
+}
+
+// liveLostFixture is a lostFixture whose earlier incarnation closed while a call of its
+// generation still ran, so that generation's reaper outlives it with a live child, as a crash
+// leaves one.
+type liveLostFixture struct {
+	lostFixture
+	// gen is the earlier incarnation's own generation. Its client to the reaper stays open after
+	// that incarnation closes, so the test can ask the reaper what became of an attempt, and the
+	// reaper, holding a client, stays to be asked.
+	gen *generation
+	// call is the record of the call that still runs, and attempt is its launch right.
+	call    *toolwrap.Record
+	attempt uuid.UUID
+	// refused counts the call handoffs the log was made to refuse.
+	refused atomic.Int32
+}
+
+// liveCall is the call the earlier incarnation leaves running.
+const liveCall = "long"
+
+// newLiveLostFixture runs a call that does not end under an earlier incarnation that registered
+// reaper evidence from this host, and closes that incarnation without waiting for the call. When
+// refuseHandoff is set the log refuses the call's handoff, so the earlier incarnation leaves the
+// call's right consumed. crash, when set, acts for the earlier incarnation just before it closes.
+// The replacement then opens on the same directory and delegated root, from the same host, and a
+// stop is requested.
+func newLiveLostFixture(t *testing.T, root string, refuseHandoff bool, crash func(f *liveLostFixture)) *liveLostFixture {
+	t.Helper()
+	r := newRigWithCgroup(t, root)
+	subtree := r.e.cfg.CgroupRoot
+	_ = r.e.Close()
+
+	r.evidence, r.hostRef = EvidenceReaper, "host:lost-recovery"
+	r.e = r.open()
+	r.e.cfg.CgroupRoot = subtree
+	prior, err := uuid.Parse(r.e.incarnation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &liveLostFixture{lostFixture: lostFixture{r: r, prior: prior}}
+	if refuseHandoff {
+		r.log.setFailClose(func(reason, detail string) error {
+			if reason == "handoff" && strings.HasPrefix(detail, "call ") {
+				f.refused.Add(1)
+				return errors.New("test: the log does not take this handoff")
+			}
+			return nil
+		})
+	}
+	r.run(liveCall, `exec sleep 300`)
+	started, ok := r.log.started(t, r.sid, liveCall)
+	if !ok || started.AttemptID == nil {
+		t.Fatalf("the log started call %s as %+v, %v; want it under an attempt", liveCall, started, ok)
+	}
+	f.attempt = *started.AttemptID
+	f.call = r.record(liveCall)
+	if f.call == nil || !toolwrap.Alive(f.call.PID, f.call.Start) {
+		t.Fatalf("the earlier incarnation's call %s is not running: %+v; %s", liveCall, f.call, whyNotAlive(r, f.call))
+	}
+	// The stop ends the call. A case that fails before then must not leave it running.
+	pid, start := f.call.PID, f.call.Start
+	t.Cleanup(func() {
+		if toolwrap.Alive(pid, start) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+	f.gen = r.e.openGenerationOf(r.sid)
+	if f.gen == nil || f.gen.scope != scopeDelegated || f.gen.instance == nil || f.gen.reaper == nil || f.gen.launcher == nil {
+		t.Fatalf("the earlier incarnation's generation is %+v; this fixture needs its own leaf and reaper", f.gen)
+	}
+	f.instance = f.gen.cgroupID
+	reaperProcess := f.gen.reaper.Process
+	t.Cleanup(func() { _ = reaperProcess.Kill(); _, _ = reaperProcess.Wait() })
+	if crash != nil {
+		crash(f)
+	}
+	_ = r.e.Close()
+
+	f.outside = startProcess(t, "/bin/sleep", "300")
+	r.e = r.open()
+	r.e.cfg.CgroupRoot = subtree
+	f.request = r.requestStop(t)
+	return f
+}
+
+// whyNotAlive says what is known of a call whose recorded tool does not read alive: the kernel's
+// own line for its pid, the record once toolwrap stops calling it running (or after two seconds),
+// and what the tool wrote.
+func whyNotAlive(r *rig, rec *toolwrap.Record) string {
+	if rec == nil {
+		return "no record"
+	}
+	stat, statErr := os.ReadFile("/proc/" + strconv.Itoa(rec.PID) + "/stat")
+	path := recordPath(r.dir, r.sid, rec.Call)
+	testwait.Holds(2*time.Second, testwait.Poll, func() bool {
+		later, err := toolwrap.ReadRecord(path)
+		return err == nil && later != nil && later.State == toolwrap.StateRunning
+	})
+	later, laterErr := toolwrap.ReadRecord(path)
+	output, outputErr := os.ReadFile(rec.Output)
+	return fmt.Sprintf("/proc/%d/stat is %q (%v); the record later reads %+v (%v); the tool wrote %q (%v)",
+		rec.PID, stat, statErr, later, laterErr, output, outputErr)
+}
+
+// requireOwed says the stop owes exactly the earlier incarnation, and that the log refuses to
+// complete it, so a later reading that owes nothing and a completion are a change the
+// replacement made, not a stop that never owed.
+func (f *lostFixture) requireOwed(t *testing.T) {
+	t.Helper()
+	status, err := f.r.log.StopStatus(testwait.Context(t), f.r.sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if owed := owedHere(status, f.r.e.cfg.ID); len(owed) != 1 || owed[0].Incarnation.Incarnation != f.prior {
+		t.Fatalf("the stop owes %+v; want exactly the earlier incarnation %s", owed, f.prior)
+	}
+	err = f.r.completeStop(t, f.request)
+	if err == nil {
+		t.Fatal("the stop completed while the earlier incarnation still owed evidence")
+	}
+	if !strings.Contains(err.Error(), "evidence") {
+		t.Fatalf("the stop was refused for %v; want a refusal naming the evidence still owed", err)
+	}
+}
+
+// endUntilSettled asks the replacement to end the earlier incarnation's processes until the log
+// says it owes nothing. The reaper's kill is asynchronous: a reading that still finds a call leaf
+// populated writes no evidence and is asked again. An error is never an answer here.
+func (f *lostFixture) endUntilSettled(t *testing.T) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	testwait.Eventually(t, "the earlier incarnation to owe no evidence", func() bool {
+		if _, err := f.r.e.EndProcesses(ctx, command.EndProcesses{Session: f.r.sid, RequestSeq: f.request}); err != nil {
+			t.Fatalf("EndProcesses: %v", err)
+		}
+		status, err := f.r.log.StopStatus(ctx, f.r.sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(owedHere(status, f.r.e.cfg.ID)) == 0
+	})
+}
+
+// openTickets lists the launch rights the log still holds open for the earlier incarnation.
+func (f *lostFixture) openTickets(t *testing.T) []sessionlog.OpenTicket {
+	t.Helper()
+	open, err := f.r.log.OpenLaunchTickets(testwait.Context(t), f.r.sid, f.r.e.cfg.ID, f.prior)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return open
+}
+
+// ticketOf finds one attempt's right among the open ones.
+func ticketOf(open []sessionlog.OpenTicket, attempt uuid.UUID) (sessionlog.OpenTicket, bool) {
+	i := slices.IndexFunc(open, func(ticket sessionlog.OpenTicket) bool { return ticket.AttemptID == attempt })
+	if i < 0 {
+		return sessionlog.OpenTicket{}, false
+	}
+	return open[i], true
+}
+
+// reaperAttempt is the earlier generation's reaper's own record of one attempt, asked over the
+// earlier incarnation's client.
+func (f *liveLostFixture) reaperAttempt(t *testing.T, attempt uuid.UUID) reaper.Attempt {
+	t.Helper()
+	held, err := f.gen.launcher.Attempts()
+	if err != nil {
+		t.Fatalf("ask the earlier reaper for its attempts: %v", err)
+	}
+	for _, at := range held {
+		if at.AttemptID == attempt {
+			return at
+		}
+	}
+	t.Fatalf("the earlier reaper holds no record of attempt %s: %+v", attempt, held)
+	return reaper.Attempt{}
 }
 
 // cgroupPath finds the child of the delegated root whose kernel identity is instance, the way
@@ -343,6 +704,24 @@ func (f *lostFixture) requireOwing(t *testing.T, outcomes []command.IncarnationO
 	}
 	if err := f.r.completeStop(t, f.request); err == nil || !strings.Contains(err.Error(), "evidence") {
 		t.Fatalf("the stop was completed or refused for another reason (%v); it still owes the earlier incarnation's evidence", err)
+	}
+}
+
+// requireOwingOnOpenRight says the stop cannot complete yet, and why: call one's right is still
+// consumed, because the log refused its handoff and the reaper that could account for it is gone.
+// A consumed right keeps its incarnation owing whatever evidence was read
+// (agentsession_settle_reaper counts every right that is not closed), and only an adoption or a
+// fence closes this one, so the stop completion is refused. The right must read exactly
+// "consumed": a right that closed some other way would not show that hold.
+func (f *lostFixture) requireOwingOnOpenRight(t *testing.T) {
+	t.Helper()
+	rights := f.r.log.LaunchTicketsForTest(t, testwait.Context(t), f.r.sid, "one")
+	if len(rights) != 1 || rights[0] != "consumed" {
+		t.Fatalf("call one's rights are %v; want exactly one, consumed: the log refused its handoff and nothing else here may close it", rights)
+	}
+	err := f.r.completeStop(t, f.request)
+	if err == nil || !strings.Contains(err.Error(), "stop completion still needs evidence") {
+		t.Fatalf("the stop completion answered %v; want it refused while call one's right is consumed", err)
 	}
 }
 

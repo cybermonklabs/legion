@@ -104,10 +104,18 @@ func writeGeneration(path string, record generationRecord) error {
 	if err != nil {
 		return fmt.Errorf("reaper: generation record: %w", err)
 	}
+	return replaceDurably(path, body, "generation record")
+}
+
+// replaceDurably writes body as the whole of path: a temporary file beside it is written and
+// fsynced, renamed over path, and the directory is fsynced, so a crash leaves either the old file
+// or the new one, never a torn file and never nothing. what names the record in its errors. The
+// generation record and the seal share it.
+func replaceDurably(path string, body []byte, what string) error {
 	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, generationName+".*")
+	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".*")
 	if err != nil {
-		return fmt.Errorf("reaper: generation record: %w", err)
+		return fmt.Errorf("reaper: %s: %w", what, err)
 	}
 	written := func() error {
 		if _, err := tmp.Write(append(body, '\n')); err != nil {
@@ -120,19 +128,22 @@ func writeGeneration(path string, record generationRecord) error {
 	}()
 	if err := errors.Join(written, tmp.Close()); err != nil {
 		_ = os.Remove(tmp.Name())
-		return fmt.Errorf("reaper: generation record: %w", err)
+		return fmt.Errorf("reaper: %s: %w", what, err)
 	}
 	if err := os.Rename(tmp.Name(), path); err != nil {
 		_ = os.Remove(tmp.Name())
-		return fmt.Errorf("reaper: generation record: %w", err)
+		return fmt.Errorf("reaper: %s: %w", what, err)
 	}
 	return syncDir(dir)
 }
 
+// syncDir makes the directory's entries durable, so a file created or renamed in it survives a
+// crash by name as well as by content. The generation record, the seal and the attempts journal
+// share it.
 func syncDir(path string) error {
 	d, err := os.Open(path)
 	if err != nil {
-		return fmt.Errorf("reaper: generation record: %w", err)
+		return fmt.Errorf("reaper: sync %s: %w", path, err)
 	}
 	return errors.Join(d.Sync(), d.Close())
 }

@@ -44,6 +44,9 @@ var (
 	// ErrNoProgram is a launch whose program could not be opened. It is raised before anything
 	// is recorded or cloned, so it is one of the refusals that prove a call never started.
 	ErrNoProgram = errors.New("reaper: the program cannot be opened, so nothing was cloned")
+	// ErrNotRecorded is a launch whose clone could not first be recorded durably. Nothing is
+	// cloned without that record, so it is one of the refusals that precede the fork.
+	ErrNotRecorded = errors.New("reaper: the clone could not be recorded, so nothing was cloned")
 )
 
 // RefusedBeforeFork says whether an error from a launch is one of this reaper's refusals, every
@@ -52,7 +55,7 @@ var (
 // child — leaves a process that may have existed, and must be reconciled rather than settled.
 func RefusedBeforeFork(err error) bool {
 	for _, refusal := range []error{
-		ErrNoProgram, ErrNoClaim, ErrAborted, ErrNotSealed, ErrNoInstance, ErrRights, ErrGeneration,
+		ErrNoProgram, ErrNotRecorded, ErrNoClaim, ErrAborted, ErrNotSealed, ErrNoInstance, ErrRights, ErrGeneration,
 	} {
 		if errors.Is(err, refusal) {
 			return true
@@ -61,14 +64,18 @@ func RefusedBeforeFork(err error) bool {
 	return false
 }
 
-// State is where one attempt's fork right stands. The transitions are claimed → aborted and
-// claimed → started, and both ends are final.
+// State is where one attempt's fork right stands. The transitions are claimed → aborted,
+// claimed → started and claimed → failed, and each end is final. An abort may also come first,
+// before any claim, as a tombstone: the attempt is then aborted and can never be claimed.
 type State string
 
 const (
 	StateClaimed State = "claimed"
 	StateAborted State = "aborted"
 	StateStarted State = "started"
+	// StateFailed is a clone whose exec failed inside the child. A process existed and was reaped
+	// by this reaper before Start returned, so it is never a proof that nothing was cloned.
+	StateFailed State = "failed"
 )
 
 // Child is a tracked tool process: its pid and the start time that tells it from a later process
@@ -86,13 +93,41 @@ type Child struct {
 // and cgroup namespaces it was placed in.
 func consumeIdentity(pid int) Child {
 	child := Child{PID: pid}
-	child.Start, _ = procreap.StartTime(pid)
+	child.Start = startTicks(pid)
 	if boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id"); err == nil {
 		child.BootID = trimLine(string(boot))
 	}
 	child.PIDNS = namespaceInode(pid, "pid")
 	child.CgroupNS = namespaceInode(pid, "cgroup")
 	return child
+}
+
+// startTicks is pid's start time in clock ticks since boot, read whatever state the process is
+// in, or zero when /proc cannot say. The reaper reads it just after the clone and before it
+// waits, so the pid still names the reaper's own child — a zombie at worst, whose pid the kernel
+// cannot give to another process until this reaper reaps it. procreap.StartTime answers no start
+// time for a zombie, so a tool that exited at once would be answered with no start time, and the
+// client refuses a launch answered with no child.
+func startTicks(pid int) uint64 {
+	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return 0
+	}
+	// The command name is in parentheses and may hold anything, so the fields are counted from
+	// the last closing one. The state is the first of them, and the start time the twentieth.
+	end := bytes.LastIndexByte(data, ')')
+	if end < 0 {
+		return 0
+	}
+	fields := strings.Fields(string(data[end+1:]))
+	if len(fields) < 20 {
+		return 0
+	}
+	start, err := strconv.ParseUint(fields[19], 10, 64)
+	if err != nil {
+		return 0
+	}
+	return start
 }
 
 func namespaceInode(pid int, kind string) uint64 {
@@ -106,24 +141,69 @@ func namespaceInode(pid int, kind string) uint64 {
 func trimLine(s string) string { return strings.TrimSpace(s) }
 
 // Attempt is one attempt's fork right as the reaper still holds it, for an executor that
-// reconnects after its own restart.
+// reconnects after its own restart, or one that adopts this reaper's generation.
 type Attempt struct {
 	AttemptID uuid.UUID `json:"attempt_id"`
 	State     State     `json:"state"`
 	Child     Child     `json:"child,omitzero"`
 	Live      bool      `json:"live"`
+	// Cloned says a clone was made, or begun, under this right. A cloned attempt never proves
+	// that no process of it existed, whatever its state.
+	Cloned bool `json:"cloned,omitempty"`
+	// ExecError is why a failed attempt's exec failed inside its clone.
+	ExecError string `json:"exec_error,omitempty"`
+	// LeafID is the kernel id of the call leaf the clone was made into, zero when the reaper
+	// made none, as a standalone reaper does not.
+	LeafID uint64 `json:"leaf_id,omitempty"`
+	// LeafEmpty says a failed attempt's leaf, LeafID, read populated 0 once Start had reaped
+	// its clone, and that the reading is on disk. It proves that no process of the attempt runs,
+	// not that none existed: it closes a right as a failed exec, never as a right never used.
+	// startWithEnv says why the reading covers every process the attempt could have made.
+	LeafEmpty bool `json:"leaf_empty,omitempty"`
 }
 
 type attempt struct {
 	state State
 	child Child
-	// cloned says a clone was attempted for this attempt, set before the call that makes it.
-	// A start that fails inside the child — an exec refused, a cgroup that would not take it —
-	// leaves state short of StateStarted, so state alone cannot prove that nothing was cloned.
+	// cloned says a clone was attempted for this attempt, set durably before the call that makes
+	// it. A start that fails inside the child — an exec refused, a cgroup that would not take
+	// it — leaves a process that existed, so state alone cannot prove that nothing was cloned.
 	cloned bool
+	// abortKept says the abort is on disk. Only a kept abort proves no fork: an abort this
+	// process holds only in memory would be forgotten by a restart, and a later claim could
+	// then open the right again.
+	abortKept bool
+	// execError is why a failed attempt's exec failed.
+	execError string
+	// leafID is the kernel id of the leaf the clone was made into, kept on the cloned line
+	// before the clone. Zero is no leaf.
+	leafID uint64
+	// leafEmpty says the failed line kept that leafID read populated 0 after the clone was
+	// reaped. A reading the journal did not take proves nothing, as an unkept abort does not.
+	leafEmpty bool
 	// leaf is this call's own cgroup, which the tool was cloned into. The reaper is never in it,
 	// so ending it cannot end the reaper.
 	leaf *Instance
+	// leafGone says a restarted reaper found the leaf this attempt cloned into removed: nothing
+	// is at the leaf's path, or a cgroup with another kernel id is. Cgroup v2 removes a cgroup
+	// only while it is unpopulated, and it has no rename, so the leaf held no process when it
+	// went, and a cgroup later made at its name is another one, never read or killed as this
+	// attempt's. A leaf read empty is the same cover; this is that cover kept by the kernel.
+	leafGone bool
+	// leafUnread is why a restarted reaper could not read the leaf this attempt cloned into. An
+	// attempt whose leaf cannot be read is never covered: it may still hold the clone.
+	leafUnread error
+	// inFlight says the cloned mark is on disk and Start has not yet returned: the clone may be
+	// made at any moment, and no reading of the attempt can yet cover the process it makes. It is
+	// held in memory only. An attempt read back from the journal is never in flight, because the
+	// process that was about to clone for it is gone.
+	inFlight bool
+	// flightLeaf is the leaf a launch in flight clones into, and after a failed exec the same leaf
+	// until dropLeaf retires it or makes it leaf. It lets KillCalls kill and callsEnded read a leaf
+	// the launch still owns. It is a second reference, never an owner: nothing closes it through
+	// this field, and it is cleared under mu, with the leaves write lock held, before the owner's
+	// handle is closed or handed on.
+	flightLeaf *Instance
 }
 
 // Supervisor owns one generation's attempts and children.
@@ -133,6 +213,7 @@ type Supervisor struct {
 	reportsPath    string
 	generationPath string
 	exitsPath      string
+	attemptsPath   string
 	// bookkeeping counts the per-child goroutines that write an exit record and retire a leaf,
 	// so Close can wait for them rather than leaving writes behind it.
 	bookkeeping sync.WaitGroup
@@ -160,9 +241,31 @@ type Supervisor struct {
 	// sealed closes admission: no new call may be launched into this generation after it, so
 	// the set of calls an emptiness reading covers is fixed before anything is counted.
 	sealed bool
+	// sealPath is the durable record of the seal, beside the socket. A restarted reaper reads it
+	// back before it serves, so it is as sealed as the reaper that sealed.
+	sealPath string
+	// attemptsSynced says the attempts journal's directory was synced after the journal was
+	// first written, so its name is as durable as its lines. The caller of keepAttempt holds mu.
+	attemptsSynced bool
+	// journalBroken is why the attempts journal can take no more lines: an append failed and the
+	// journal could not be cut back to where it was. Every later keepAttempt fails with it, so no
+	// transition is acted on whose line could land after a torn one. The caller of keepAttempt
+	// holds mu.
+	journalBroken error
+	// writeJournal, when set, replaces the write of one journal line. It exists for the tests of
+	// a failed or short append; it is set before the append and never by a production reaper.
+	writeJournal func(f *os.File, line []byte) (int, error)
 	// trustReadOnlyUnmapped is the test sandbox's opt-in to trustedPath's one exception. It is
 	// set before Serve and never after, so the launches that read it need no lock.
 	trustReadOnlyUnmapped bool
+	// beforeClone, when set, runs after a launch's checks and its leaf, just before the checks
+	// are taken again under the lock and the clone is made. It exists for the tests of that
+	// window; it is set before the launch and never by a production reaper.
+	beforeClone func(uuid.UUID)
+	// afterCloneMark, when set, runs after the cloned mark is on disk and mu is released, just
+	// before the clone. It exists for the tests of a launch in flight; it is set before the
+	// launch and never by a production reaper.
+	afterCloneMark func(uuid.UUID)
 }
 
 // logf writes the reaper's own failures where its operator can see them. A reaper that cannot
@@ -173,14 +276,24 @@ func (s *Supervisor) logf(format string, args ...any) {
 
 // Listen captures a socket for generation and owns it until Close. It reads back what an earlier
 // reaper on this socket recorded: the cgroup instance this generation is bound to, the drain
-// reports it already answered, and what became of the children it reaped, so a restart answers
-// from the record rather than afresh.
+// reports it already answered, what became of the children it reaped, every attempt it held, and
+// whether it sealed admission, so a restart answers from the record rather than afresh. The seal
+// is read before the socket is served: a restarted reaper of a sealed generation refuses every
+// claim and launch from its first request, as the reaper that sealed it did.
 func Listen(socket string, generation int64) (*Supervisor, error) {
 	kept, asked, err := readReports(reportsPath(socket))
 	if err != nil {
 		return nil, err
 	}
 	ended, err := readExits(exitsPath(socket))
+	if err != nil {
+		return nil, err
+	}
+	held, err := readAttempts(attemptsPath(socket))
+	if err != nil {
+		return nil, err
+	}
+	sealed, err := readSeal(sealPath(socket))
 	if err != nil {
 		return nil, err
 	}
@@ -214,19 +327,23 @@ func Listen(socket string, generation int64) (*Supervisor, error) {
 		_ = l.Close()
 		return nil, fmt.Errorf("reaper: socket mode: %w", err)
 	}
+	repinLeaves(pinned, held)
 	return &Supervisor{
 		generation:       generation,
 		listener:         l,
 		reportsPath:      reportsPath(socket),
 		generationPath:   generationPath(socket),
 		exitsPath:        exitsPath(socket),
-		attempts:         map[uuid.UUID]*attempt{},
+		attemptsPath:     attemptsPath(socket),
+		attempts:         held,
 		since:            time.Now(),
 		reports:          kept,
 		asked:            asked,
 		exits:            ended,
 		generationRecord: bound,
 		instance:         pinned,
+		sealed:           sealed,
+		sealPath:         sealPath(socket),
 	}, nil
 }
 
@@ -477,8 +594,9 @@ func (s *Supervisor) do(req request) response {
 	case "kill":
 		return fail(s.KillOwn())
 	case "seal":
-		s.Seal()
-		return response{}
+		// A seal that could not be kept is refused, never answered as done: a caller told it
+		// sealed would read an emptiness that a restart of this reaper could no longer hold.
+		return fail(s.Seal())
 	case "instance":
 		instance, err := s.Instance()
 		if err != nil {
@@ -503,33 +621,65 @@ func fail(err error) response {
 }
 
 // Claim takes the attempt's one fork right. A second claim is refused, so no retry and no
-// replacement launcher can fork again.
+// replacement launcher can fork again. The claim is on disk before it is granted, so a reaper
+// that restarts still holds it.
+//
+// An aborted attempt answers ErrAborted, a tombstone included: an attempt aborted before this
+// reaper ever saw its claim can never be claimed afterwards, so a claim that arrives late cannot
+// open a right the abort closed.
+//
+// A new claim in a sealed generation is refused with ErrNotSealed, before anything is kept: the
+// seal fixed the calls a drain covers, so no new right may be opened after it. A right claimed
+// before the seal still answers ErrClaimed, and its launch is what the seal refuses.
 func (s *Supervisor) Claim(id uuid.UUID) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, held := s.attempts[id]; held {
+	if at, held := s.attempts[id]; held {
+		if at.state == StateAborted {
+			return ErrAborted
+		}
 		return ErrClaimed
+	}
+	if s.sealed {
+		return fmt.Errorf("%w: this generation is sealed", ErrNotSealed)
+	}
+	if err := s.keepAttempt(attemptLine{AttemptID: id, Op: opClaim}); err != nil {
+		return err
 	}
 	s.attempts[id] = &attempt{state: StateClaimed}
 	return nil
 }
 
 // Abort gives up the attempt's fork right for good. It is idempotent, and it refuses to undo a
-// start: a tracked child is evidence of a process, not a right to abandon.
+// clone: a clone made or begun, started or failed, is evidence of a process, not a right to
+// abandon.
+//
+// An attempt this reaper never saw is aborted too, as a tombstone, so no claim of it can follow.
+// That is sound only because every claim is on disk before it is granted: a reaper that has no
+// record of an attempt never claimed it, and so never cloned for it.
+//
+// The abort is on disk before it is answered. When it cannot be written, the attempt is still
+// aborted in this process, so nothing more is cloned for it here, but it proves nothing: NoFork
+// answers false until an abort is kept, and Abort may be asked again to keep it.
 func (s *Supervisor) Abort(id uuid.UUID) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	at, held := s.attempts[id]
-	if !held {
-		return ErrNoClaim
-	}
-	switch at.state {
-	case StateStarted:
+	switch {
+	case !held:
+		at = &attempt{state: StateAborted}
+		s.attempts[id] = at
+	case at.state == StateStarted || at.state == StateFailed || at.cloned:
 		return ErrStarted
-	default:
-		at.state = StateAborted
+	case at.state == StateAborted && at.abortKept:
 		return nil
 	}
+	at.state = StateAborted
+	if err := s.keepAttempt(attemptLine{AttemptID: id, Op: opAbort}); err != nil {
+		return err
+	}
+	at.abortKept = true
+	return nil
 }
 
 // Start forks the attempt's process and tracks it. It refuses an unclaimed attempt, an aborted
@@ -586,7 +736,8 @@ func (s *Supervisor) startWithEnv(id uuid.UUID, argv []string, dir string, env [
 	case at.state == StateAborted:
 		s.mu.Unlock()
 		return Child{}, ErrAborted
-	case at.state == StateStarted:
+	case at.state == StateStarted || at.state == StateFailed || at.cloned:
+		// A second start, or one racing a clone another launch of this attempt already began.
 		s.mu.Unlock()
 		return Child{}, ErrStarted
 	case s.generationRecord == nil:
@@ -633,14 +784,109 @@ func (s *Supervisor) startWithEnv(id uuid.UUID, argv []string, dir string, env [
 		cmd.SysProcAttr.UseCgroupFD = true
 		cmd.SysProcAttr.CgroupFD = leaf.FD()
 	}
-	// From here a clone is attempted, so this attempt can no longer prove that none happened.
-	// Start clones and execs inside the child: when it fails, a process may have existed and
-	// been reaped here, and only this flag — set before the call, not after it — keeps a later
-	// reader from reading the failure as a call that never started.
+	if s.beforeClone != nil {
+		s.beforeClone(id)
+	}
+	// The checks above were made under a lock this launch has since let go of, to check the
+	// path and make the leaf. An abort or a seal in that gap answers NoFork true and fixes the
+	// calls a drain covers, so the clone must not follow it: the checks are taken again under
+	// the lock that marks the clone, and the mark is on disk before the clone is made.
+	//
+	// From the mark on, this attempt can no longer prove that no clone happened. Start clones
+	// and execs inside the child: when it fails, a process may have existed and been reaped
+	// here, and only this mark — kept before the call, not after it — keeps a later reader,
+	// a restarted reaper among them, from reading the failure as a call that never started.
+	//
+	// The mark names the leaf the clone is made into, so a failed exec's later reading of that
+	// leaf can be tied to this clone and to no other cgroup.
+	//
+	// The same critical section marks the launch in flight, so no drain can read this attempt
+	// between the durable mark and the clone and find nothing of it: until Start returns, the
+	// clone may be made at any moment, and callsEnded answers that the calls have not ended. The
+	// leaf is kept where KillCalls reaches it, as a second reference; this launch still owns it.
+	//
+	// A launch that finds the attempt already cloned by another launch of it answers ErrStarted
+	// before the seal is looked at: the clone that did happen is the true answer, and the leaf
+	// directory is that other launch's too, so it must not be retired here.
+	var leafID uint64
+	if leaf != nil {
+		leafID = leaf.KernelID
+	}
 	s.mu.Lock()
-	at.cloned = true
+	var refused error
+	switch {
+	case at.state == StateStarted || at.state == StateFailed || at.cloned:
+		refused = ErrStarted
+	case s.sealed:
+		refused = fmt.Errorf("%w: this generation was sealed before the clone", ErrNotSealed)
+	case at.state == StateAborted:
+		refused = ErrAborted
+	default:
+		if err := s.keepAttempt(attemptLine{AttemptID: id, Op: opCloned, LeafID: leafID}); err != nil {
+			refused = fmt.Errorf("%w: %w", ErrNotRecorded, err)
+		} else {
+			at.cloned, at.leafID = true, leafID
+			at.inFlight, at.flightLeaf = true, leaf
+		}
+	}
 	s.mu.Unlock()
+	if refused != nil {
+		if errors.Is(refused, ErrStarted) {
+			// The leaf is the other launch's too: this handle goes, the directory stays.
+			if leaf != nil {
+				_ = leaf.Close()
+			}
+		} else {
+			s.dropLeaf(at, leaf)
+		}
+		return Child{}, refused
+	}
+	if s.afterCloneMark != nil {
+		s.afterCloneMark(id)
+	}
 	if err := cmd.Start(); err != nil {
+		// The clone was made and its exec failed inside the child, which Start has already
+		// reaped. Go's Start reports no pid for it, so the record keeps what is known: a clone
+		// happened, it is gone, and why its exec failed. No pid is invented for it.
+		//
+		// What the record can also keep is a proof that nothing of the attempt runs, and the
+		// call leaf is what gives it. The clone is made with CLONE_INTO_CGROUP into this leaf,
+		// made and pinned for this attempt alone, and Go does not fall back to a plain clone when
+		// that one fails: the child is in the leaf from its first instruction, or it was never
+		// made. When Start fails, either no child was made — an argument Go could not convert, a
+		// clone the kernel refused — or the child reported its own failure through Go's status
+		// pipe before its exec took effect, and Start waited for it to exit. Either way nothing
+		// ran in the child but Go's pre-exec code, which neither forks nor moves any process to
+		// another cgroup. A process the child had made would have inherited the leaf, and the
+		// leaf's populated counts every live process in it and beneath it. So populated 0, read
+		// through the pinned descriptor now that Start has returned, says no process of this
+		// attempt is alive anywhere. It is the reading the drain trusts for a call leaf whose
+		// tool did run.
+		//
+		// A leaf that reads populated, or cannot be read, proves nothing, and a standalone
+		// reaper's clone has no leaf to read: those attempts are kept as failed with no proof,
+		// and their rights stay owed.
+		leafEmpty := false
+		if leaf != nil {
+			empty, readErr := leaf.Empty()
+			if readErr != nil {
+				s.logf("reaper: read the call leaf of the failed exec of %s: %v", id, readErr)
+			}
+			leafEmpty = readErr == nil && empty
+		}
+		// Start has returned, so the launch is no longer in flight. Its leaf stays where the
+		// drain reaches it, as flightLeaf, until dropLeaf retires it or makes it the attempt's.
+		s.mu.Lock()
+		at.inFlight = false
+		at.state, at.execError = StateFailed, err.Error()
+		line := attemptLine{AttemptID: id, Op: opFailed, ExecError: at.execError, LeafID: leafID, LeafEmpty: leafEmpty}
+		if keepErr := s.keepAttempt(line); keepErr != nil {
+			s.logf("reaper: keep the failed exec of %s: %v", id, keepErr)
+		} else {
+			at.leafEmpty = leafEmpty && leafID != 0 && leafID == at.leafID
+		}
+		s.mu.Unlock()
+		s.dropLeaf(at, leaf)
 		return Child{}, fmt.Errorf("reaper: start: %w", err)
 	}
 	child := consumeIdentity(cmd.Process.Pid)
@@ -649,8 +895,17 @@ func (s *Supervisor) startWithEnv(id uuid.UUID, argv []string, dir string, env [
 	// leaf goes only once nothing is left in it: a call that returns while leaving a process
 	// behind keeps its leaf, so KillCalls still ends it and callsEnded still reads it. Dropping
 	// it on the child's exit alone would make the drain report ended while that process ran.
+	//
+	// The leaf passes from the launch in flight to the attempt in one critical section, so a
+	// drain reads it in one place or the other, never in neither.
 	s.mu.Lock()
 	at.state, at.child, at.leaf = StateStarted, child, leaf
+	at.inFlight, at.flightLeaf = false, nil
+	if err := s.keepAttempt(attemptLine{AttemptID: id, Op: opStarted, Child: &child}); err != nil {
+		// The clone mark is already on disk, so a restart still refuses to read this attempt as
+		// one that never forked; what it loses is the child's identity, and the log says so.
+		s.logf("reaper: keep the child of %s: %v", id, err)
+	}
 	s.bookkeeping.Add(1)
 	s.mu.Unlock()
 	go func() {
@@ -682,9 +937,10 @@ func (s *Supervisor) startWithEnv(id uuid.UUID, argv []string, dir string, env [
 }
 
 // NoFork answers whether this attempt's right proves no process of it can exist: the right was
-// claimed and never consumed, or it was irreversibly aborted. A started attempt is never such a
-// proof, whatever became of its child. An attempt this reaper never held is refused rather than
-// answered, so a caller cannot read silence as a proof.
+// aborted, the abort is on disk, and no clone was ever made or begun under it. A claimed right
+// proves nothing yet, since a launch may still use it; a started or failed attempt is never
+// such a proof, whatever became of its child. An attempt this reaper never held is refused
+// rather than answered, so a caller cannot read silence as a proof.
 func (s *Supervisor) NoFork(id uuid.UUID) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -693,10 +949,43 @@ func (s *Supervisor) NoFork(id uuid.UUID) (bool, error) {
 		return false, ErrNoClaim
 	}
 	// The proof is that no clone was ever attempted under this right, not that the attempt
-	// failed to reach StateStarted: a clone whose exec fails leaves exactly that state behind,
-	// and a process did exist. ImplA9 measured one against a build where this answered from the
-	// state alone — strace showed the clone, the ENOENT, and this reaper's own wait4.
-	return !at.cloned, nil
+	// failed to reach StateStarted: a clone whose exec fails leaves a process that existed.
+	// ImplA9 measured one against a build where this answered from the state alone — strace
+	// showed the clone, the ENOENT, and this reaper's own wait4.
+	return at.state == StateAborted && at.abortKept && !at.cloned, nil
+}
+
+// dropLeaf retires the leaf of a launch that left no child behind in it: a launch refused after
+// its leaf was made, or a clone whose exec failed and which Start already reaped. A leaf that
+// cannot be retired stays pinned under its attempt, so the drain still kills and reads it.
+//
+// A failed exec's leaf is also the attempt's flightLeaf until here. That second reference is
+// cleared in the critical section that decides the leaf's owner, with the leaves write lock held
+// throughout, so no reader takes it after the handle is closed, and a leaf is never in neither
+// place while it may still hold a process.
+func (s *Supervisor) dropLeaf(at *attempt, leaf *Instance) {
+	if leaf == nil {
+		return
+	}
+	s.leaves.Lock()
+	defer s.leaves.Unlock()
+	retired, err := retireCallLeaf(leaf)
+	if err != nil {
+		s.logf("reaper: %v", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if at.flightLeaf == leaf {
+		at.flightLeaf = nil
+	}
+	if retired {
+		return
+	}
+	if at.leaf == nil {
+		at.leaf = leaf
+		return
+	}
+	_ = leaf.Close()
 }
 
 // Report answers the drain's observation of the instance. The first answer for a DrainID is kept
@@ -782,6 +1071,7 @@ func (s *Supervisor) report(c Challenge, generation, requestSeq int64, observe f
 
 // Attempts is every attempt this reaper still owns, for an executor that reconnects after its
 // own restart. Live says whether a started attempt's child is the process the reaper recorded.
+// LeafEmpty is answered only for a failed attempt whose leaf reading the journal holds.
 func (s *Supervisor) Attempts() []Attempt {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -789,7 +1079,9 @@ func (s *Supervisor) Attempts() []Attempt {
 	for id, at := range s.attempts {
 		found = append(found, Attempt{
 			AttemptID: id, State: at.state, Child: at.child,
-			Live: at.state == StateStarted && procreap.Alive(at.child.PID, at.child.Start),
+			Live:   at.state == StateStarted && procreap.Alive(at.child.PID, at.child.Start),
+			Cloned: at.cloned, ExecError: at.execError,
+			LeafID: at.leafID, LeafEmpty: at.state == StateFailed && at.leafEmpty,
 		})
 	}
 	return found
@@ -808,6 +1100,15 @@ func (s *Supervisor) Live() bool {
 }
 
 // Client talks to one generation's captured socket.
+//
+// The socket is one stream with no request ids: an answer is matched to its request only by
+// its place in the stream. So once an exchange fails part way — a write that failed, a read that
+// failed, a deadline that passed — the stream can no longer be trusted: the reaper may still
+// answer the request given up on, and that late answer would be read as the answer to the next
+// request. The client then closes the connection, and no later call reads from that stream. The
+// next call dials the same socket again, with the same checks as Dial, and goes on over the new
+// stream: the reaper answers each connection on its own, so a late answer on the closed one is
+// never read. A call whose dial fails is refused with ErrBroken, and so is every call after Close.
 type Client struct {
 	// Deadline bounds every ask. A reaper that cannot answer within it, because it was stopped
 	// or is wedged, is refused with ErrNoAnswer rather than waited for: the executor turns that
@@ -815,39 +1116,96 @@ type Client struct {
 	Deadline time.Duration
 
 	generation int64
-	conn       *net.UnixConn
-	lines      *bufio.Reader
-	enc        *json.Encoder
-	mu         sync.Mutex
+	// socket is the path Dial reached, dialled again after a broken stream.
+	socket string
+	conn   *net.UnixConn
+	lines  *bufio.Reader
+	enc    *json.Encoder
+	mu     sync.Mutex
+	// broken is the failure that ended this client's stream, nil while the stream is sound. It
+	// is guarded by mu.
+	broken error
+	// connMu guards conn and closed between a call that swaps in a new stream and Close. A call
+	// holds mu and then connMu to swap; Close takes only connMu, so it still ends a call's read
+	// at once.
+	connMu sync.Mutex
+	// closed is set by Close, after which the client never dials again.
+	closed bool
 }
 
 // AskDeadline is how long a client waits for an answer before refusing.
 const AskDeadline = 5 * time.Second
 
+// ErrBroken is a call on a client whose connection failed before and could not be dialled again,
+// or that was closed: a write or read failed, or a deadline passed, and the client closed the
+// connection rather than read a late answer as the answer to another request. Nothing was sent
+// for the call.
+var ErrBroken = errors.New("reaper: the client's connection failed earlier and was closed, and the reaper could not be dialled again")
+
+// ErrNoChild is a launch the reaper answered with no error and no child: no pid, or no start
+// time to tell the child from a later process given the same pid. It is not a refusal that
+// precedes the fork, so the attempt's right is reconciled from the reaper's record, never closed
+// as never started on this answer.
+var ErrNoChild = errors.New("reaper: the reaper answered the launch with no child")
+
 // Dial reaches the reaper of generation on socket, and refuses a reaper of another generation.
 // It also refuses a socket served by a process of another user: the reaper is its executor's own
 // child and never changes its credentials, so a server running as anyone else is not it.
 func Dial(socket string, generation int64) (*Client, error) {
-	conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: socket, Net: "unix"})
-	if err != nil {
-		return nil, fmt.Errorf("reaper: dial: %w", err)
-	}
-	if err := samePeer(conn); err != nil {
-		_ = conn.Close()
-		return nil, err
-	}
-	c := &Client{
-		Deadline:   AskDeadline,
-		generation: generation,
-		conn:       conn,
-		lines:      bufio.NewReader(conn),
-		enc:        json.NewEncoder(conn),
-	}
-	if _, err := c.ask(request{Op: "hello"}); err != nil {
-		_ = conn.Close()
+	c := &Client{Deadline: AskDeadline, generation: generation, socket: socket}
+	if err := c.connect(); err != nil {
 		return nil, err
 	}
 	return c, nil
+}
+
+// connect dials the client's socket, checks the server's user, and greets the reaper of the
+// client's generation over the new stream. Only then does the new stream replace the old one.
+// The caller holds mu, or is Dial.
+func (c *Client) connect() error {
+	conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: c.socket, Net: "unix"})
+	if err != nil {
+		return fmt.Errorf("reaper: dial: %w", err)
+	}
+	if err := samePeer(conn); err != nil {
+		_ = conn.Close()
+		return err
+	}
+	lines, enc := bufio.NewReader(conn), json.NewEncoder(conn)
+	if err := hello(conn, lines, enc, c.generation, c.Deadline); err != nil {
+		_ = conn.Close()
+		return err
+	}
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+	if c.closed {
+		_ = conn.Close()
+		return fmt.Errorf("reaper: dial: the client was closed: %w", net.ErrClosed)
+	}
+	c.conn, c.lines, c.enc, c.broken = conn, lines, enc, nil
+	return nil
+}
+
+// hello asks a fresh stream's reaper to answer for generation, within deadline when it is set.
+func hello(conn *net.UnixConn, lines *bufio.Reader, enc *json.Encoder, generation int64, deadline time.Duration) error {
+	if deadline > 0 {
+		if err := conn.SetDeadline(time.Now().Add(deadline)); err != nil {
+			return fmt.Errorf("reaper: hello: %w", err)
+		}
+		defer func() { _ = conn.SetDeadline(time.Time{}) }()
+	}
+	if err := enc.Encode(request{Op: "hello", Generation: generation}); err != nil {
+		return noAnswer("hello", err)
+	}
+	line, err := lines.ReadBytes('\n')
+	if err != nil {
+		return noAnswer("hello", err)
+	}
+	var res response
+	if err := json.Unmarshal(line, &res); err != nil {
+		return fmt.Errorf("reaper: decode hello: %w", err)
+	}
+	return named(res.Error)
 }
 
 // ErrPeer is a reaper socket whose server runs as another user than this process.
@@ -876,28 +1234,70 @@ func samePeer(conn *net.UnixConn) error {
 	return nil
 }
 
-func (c *Client) Close() error { return c.conn.Close() }
+// Close closes the connection. Closing a client that is already closed, by a caller or by the
+// failure that broke it, is not an error.
+func (c *Client) Close() error {
+	c.connMu.Lock()
+	c.closed = true
+	conn := c.conn
+	c.connMu.Unlock()
+	if err := conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+		return err
+	}
+	return nil
+}
+
+// usable makes a call on a broken client go over a new stream, dialled before anything is
+// written, or refuses it. The caller holds c.mu.
+func (c *Client) usable(op string) error {
+	if c.broken == nil {
+		return nil
+	}
+	c.connMu.Lock()
+	closed := c.closed
+	c.connMu.Unlock()
+	if closed {
+		return fmt.Errorf("%w: %s: the client was closed after: %v", ErrBroken, op, c.broken)
+	}
+	if err := c.connect(); err != nil {
+		return fmt.Errorf("%w: %s: the earlier failure was: %v; dialling again: %v", ErrBroken, op, c.broken, err)
+	}
+	return nil
+}
+
+// breakOff ends the stream after a failed exchange: it closes the connection, so no late answer
+// can be read from it, and keeps why, so the next call dials a new stream first. It answers err.
+// The caller holds c.mu.
+func (c *Client) breakOff(err error) error {
+	c.broken = err
+	_ = c.conn.Close()
+	return err
+}
 
 func (c *Client) ask(req request) (response, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if err := c.usable(req.Op); err != nil {
+		return response{}, err
+	}
 	req.Generation = c.generation
 	if c.Deadline > 0 {
 		if err := c.conn.SetDeadline(time.Now().Add(c.Deadline)); err != nil {
-			return response{}, fmt.Errorf("reaper: %s: %w", req.Op, err)
+			return response{}, c.breakOff(fmt.Errorf("reaper: %s: %w", req.Op, err))
 		}
 		defer func() { _ = c.conn.SetDeadline(time.Time{}) }()
 	}
 	if err := c.enc.Encode(req); err != nil {
-		return response{}, noAnswer(req.Op, err)
+		return response{}, c.breakOff(noAnswer(req.Op, err))
 	}
 	line, err := c.lines.ReadBytes('\n')
 	if err != nil {
-		return response{}, noAnswer(req.Op, err)
+		return response{}, c.breakOff(noAnswer(req.Op, err))
 	}
 	var res response
 	if err := json.Unmarshal(line, &res); err != nil {
-		return response{}, fmt.Errorf("reaper: decode %s: %w", req.Op, err)
+		// A line that is not an answer says the stream is not the one this client thinks it is.
+		return response{}, c.breakOff(fmt.Errorf("reaper: decode %s: %w", req.Op, err))
 	}
 	return res, named(res.Error)
 }
@@ -931,9 +1331,9 @@ func named(text string) error {
 	case ErrNoInstance.Error():
 		return ErrNoInstance
 	}
-	// A rights, seal or challenge refusal carries what was wrong with it, so each is matched by prefix
-	// rather than by the whole text and still answers errors.Is against its sentinel.
-	for _, sentinel := range []error{ErrRights, ErrNotSealed, ErrChallengeBinding} {
+	// A rights, seal, challenge or record refusal carries what was wrong with it, so each is matched
+	// by prefix rather than by the whole text and still answers errors.Is against its sentinel.
+	for _, sentinel := range []error{ErrRights, ErrNotSealed, ErrChallengeBinding, ErrNotRecorded} {
 		if after, found := strings.CutPrefix(text, sentinel.Error()); found {
 			return fmt.Errorf("%w%s", sentinel, after)
 		}
@@ -952,8 +1352,20 @@ func (c *Client) Abort(id uuid.UUID) error {
 }
 
 func (c *Client) Start(id uuid.UUID, argv []string, dir string) (Child, error) {
-	res, err := c.ask(request{Op: "start", Attempt: id, Argv: argv, Dir: dir})
-	return res.Child, err
+	return launched(c.ask(request{Op: "start", Attempt: id, Argv: argv, Dir: dir}))
+}
+
+// launched is a launch's answer as the caller gets it: the reaper's refusal, or the child it
+// made. An answer with neither is ErrNoChild, never a zero Child with no error, which a caller
+// would otherwise read as a launch that started a process it cannot name.
+func launched(res response, err error) (Child, error) {
+	if err != nil {
+		return Child{}, err
+	}
+	if res.Child.PID <= 0 || res.Child.Start == 0 {
+		return Child{}, fmt.Errorf("%w: pid %d, start time %d", ErrNoChild, res.Child.PID, res.Child.Start)
+	}
+	return res.Child, nil
 }
 
 func (c *Client) Live() (bool, error) {

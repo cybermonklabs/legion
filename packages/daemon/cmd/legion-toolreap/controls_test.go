@@ -53,12 +53,22 @@ func TestAStoppedReaperIsRefusedNotWaitedFor(t *testing.T) {
 		t.Fatal("the caller waited on a reaper that cannot answer")
 	}
 
-	// Continued, it answers again: the refusal was of that ask, not a condemnation of the reaper.
+	// The client that gave up is broken: the reaper may still answer the ask it abandoned, and
+	// that late answer must never be read as the answer to another, so it sends nothing more.
+	if _, err := client.Attempts(); !errors.Is(err, reaper.ErrBroken) {
+		t.Fatalf("the client that gave up answered %v; want ErrBroken", err)
+	}
+	// Continued, the reaper answers again on a new connection: the refusal was of that ask, not
+	// a condemnation of the reaper.
 	if err := cmd.Process.Signal(syscall.SIGCONT); err != nil {
 		t.Fatal(err)
 	}
-	client.Deadline = 5 * time.Second
-	if _, err := client.Attempts(); err != nil {
+	again, err := reaper.Dial(filepath.Join(dir, "reap.sock"), 7)
+	if err != nil {
+		t.Fatalf("the reaper did not answer a new connection after being continued: %v", err)
+	}
+	defer again.Close()
+	if _, err := again.Attempts(); err != nil {
 		t.Fatalf("the reaper did not answer after being continued: %v", err)
 	}
 }

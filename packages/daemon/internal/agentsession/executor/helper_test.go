@@ -101,12 +101,23 @@ func TestAPoolCannotReuseAHelperAfterTheSessionStops(t *testing.T) {
 	}
 }
 
-// helperStdio is three descriptors a helper can take while the test holds the other ends.
+// helperStdio is three descriptors a helper can take while the test holds the other ends. Its
+// stdin is a pipe whose write end the test keeps open until cleanup, so a helper that reads a line
+// is still running when the reaper reads its identity: with /dev/null it read end of file at once,
+// and it could exit before the read, which answers no start time for a process that has exited.
 func helperStdio(t *testing.T) [3]*os.File {
 	t.Helper()
-	var files [3]*os.File
-	for i := range files {
-		f, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	in, hold, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = hold.Close()
+		_ = in.Close()
+	})
+	files := [3]*os.File{in}
+	for i := 1; i < len(files); i++ {
+		f, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 		if err != nil {
 			t.Fatal(err)
 		}

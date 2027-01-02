@@ -57,12 +57,6 @@ type idleWork struct {
 	due     time.Time
 }
 
-type launchTickets interface {
-	OpenGenerationTickets(ctx context.Context, sid, incarnation uuid.UUID, generation int64) (int, error)
-}
-
-var _ launchTickets = (*sessionlog.PG)(nil)
-
 type idleDrains interface {
 	ConfirmIdle(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, generation int64) (sessionlog.Drain, error)
 }
@@ -660,10 +654,6 @@ func (e *Executor) answerIdle(session uuid.UUID, reporter sessionlog.ExecutorCre
 }
 
 func (e *Executor) idleByLog(session uuid.UUID, gen *generation) error {
-	tickets, ok := e.cfg.Log.(launchTickets)
-	if !ok {
-		return fmt.Errorf("%w: this log cannot count the generation's open launch rights", errGenerationBusy)
-	}
 	reporter, err := e.credential()
 	if err != nil {
 		return err
@@ -683,12 +673,18 @@ func (e *Executor) idleByLog(session uuid.UUID, gen *generation) error {
 	if recorded := head.Reapers[reporter.ExecutorID+"/"+reporter.Incarnation.String()].Generation; recorded != gen.number {
 		return fmt.Errorf("%w: the log records generation %d, and this executor holds %d", errGenerationBusy, recorded, gen.number)
 	}
-	open, err := tickets.OpenGenerationTickets(e.ctx, session, reporter.Incarnation, gen.number)
+	open, err := e.cfg.Log.OpenLaunchTickets(e.ctx, session, reporter.ExecutorID, reporter.Incarnation)
 	if err != nil {
 		return err
 	}
-	if open > 0 {
-		return fmt.Errorf("%w: %d launch rights of generation %d are open", errGenerationBusy, open, gen.number)
+	held := 0
+	for _, t := range open {
+		if t.Generation == gen.number {
+			held++
+		}
+	}
+	if held > 0 {
+		return fmt.Errorf("%w: %d launch rights of generation %d are open", errGenerationBusy, held, gen.number)
 	}
 	return nil
 }

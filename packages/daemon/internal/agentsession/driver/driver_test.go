@@ -1118,6 +1118,19 @@ func TestAnUnconfirmedKillIsRetriedAndEndsTheTurn(t *testing.T) {
 			}
 			r.await(sid, "the cancelled turn to end", turnEnded(1))
 			if stopSession {
+				// The kill was never confirmed and the rig has no delegated cgroup, so the stop
+				// waits for this executor's evidence until a reboot's fence. A reboot ends the tool
+				// that the kill could not, so the fixture ends it before it claims the new boot.
+				r.await(sid, "the driver to ask for evidence", kind(event.KindEvidenceAsked))
+				path := filepath.Join(r.execDir, sid.String(), decode[event.ToolStarted](t, started).CallID+".json")
+				var rec toolwrap.Record
+				if data, err := os.ReadFile(path); err != nil || json.Unmarshal(data, &rec) != nil || rec.PGID <= 0 {
+					t.Fatalf("the unkilled call's record %s reads %+v (%v); want its tool's group", path, rec, err)
+				}
+				_ = syscall.Kill(rec.Supervisor, syscall.SIGKILL)
+				_ = syscall.Kill(-rec.PGID, syscall.SIGKILL)
+				testwait.Eventually(t, "the unkilled tool to end", func() bool { return toolwrap.GroupGone(rec.PGID) })
+				r.fenceByNewBoot(sid)
 				r.await(sid, "the session stop to complete", kind(event.KindStopComplete))
 			}
 		})
@@ -1371,8 +1384,11 @@ func TestATurnRunsAToolAndTheDriverLetsTheSessionGo(t *testing.T) {
 		t.Fatalf("turn 1 ended %+v, want done by m1", b)
 	}
 	evs := r.events(sid)
+	// The executor reserves a right for the generation's reaper and one for the call before the
+	// fenced tool_started; on the base branch the rig's Run failed before either, at the cgroup pin.
 	want := []event.Kind{event.KindInput, event.KindCheckpoint, event.KindTurnStarted, event.KindModelReply, event.KindToolPlanned,
-		event.KindToolStarted, event.KindToolResult, event.KindModelReply, event.KindTurnEnded}
+		event.KindLaunchReserved, event.KindLaunchReserved, event.KindToolStarted, event.KindToolResult, event.KindModelReply,
+		event.KindTurnEnded}
 	if got := kinds(evs); !slices.Equal(got, want) {
 		t.Fatalf("the log holds %v, want %v", got, want)
 	}
@@ -1381,7 +1397,7 @@ func TestATurnRunsAToolAndTheDriverLetsTheSessionGo(t *testing.T) {
 			t.Errorf("seq %d (%s by %s) has epoch %d, want the one lease's %d", ev.Seq, ev.Kind, ev.Author, ev.Epoch, end.Epoch)
 		}
 	}
-	if res := decode[event.ToolResult](t, evs[6]); res.Status != event.StatusOK || res.Result.Content[0].Text != "hello" {
+	if res := decode[event.ToolResult](t, evs[8]); res.Status != event.StatusOK || res.Result.Content[0].Text != "hello" {
 		t.Fatalf("the result is %+v, want ok with hello", res)
 	}
 	seen := r.model.seen()

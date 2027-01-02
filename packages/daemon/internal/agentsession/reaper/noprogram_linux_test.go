@@ -9,8 +9,8 @@ import (
 	"github.com/google/uuid"
 )
 
-// A launch whose program cannot be opened is refused before anything is cloned, and the right it
-// was granted still proves that nothing ran.
+// A launch whose program cannot be opened is refused before anything is cloned, and once its
+// right is aborted, the right proves that nothing ran.
 //
 // The pair below is the point. Both cases fail to start a tool and neither leaves a process, but
 // only the first can honestly say nothing was cloned: Go's Start clones and then execs inside the
@@ -19,6 +19,9 @@ import (
 // reaper's own wait4 — against a build where NoFork answered from the attempt's state, which both
 // of these leave short of StateStarted. A durable not_started written on the second would be a
 // true outcome resting on a false proof, so the second must not be reported as one.
+//
+// The refusal alone proves nothing yet: the claim still stands, and a later launch could use it.
+// Only the abort, kept on disk, makes the proof final, so NoFork answers false until it.
 func TestAMissingProgramIsRefusedBeforeAnythingIsCloned(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -35,12 +38,18 @@ func TestAMissingProgramIsRefusedBeforeAnythingIsCloned(t *testing.T) {
 	if !RefusedBeforeFork(err) {
 		t.Fatalf("%v is not classified as a refusal that precedes the fork", err)
 	}
+	if proof, err := s.NoFork(id); err != nil || proof {
+		t.Fatalf("NoFork answered %v, %v for a right still claimed; a later launch could use it", proof, err)
+	}
+	if err := s.Abort(id); err != nil {
+		t.Fatalf("the refused attempt could not be aborted: %v", err)
+	}
 	proof, err := s.NoFork(id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !proof {
-		t.Fatal("the right was granted and never used, and NoFork did not prove it")
+		t.Fatal("the right was aborted and never used, and NoFork did not prove it")
 	}
 }
 
@@ -77,6 +86,23 @@ func TestAProgramThatFailsToExecIsNotProofNothingWasCloned(t *testing.T) {
 	}
 	if proof {
 		t.Fatal("NoFork proved nothing was cloned for an attempt whose child was cloned and reaped")
+	}
+	// The record says what happened: a clone, an exec that failed, and why. An abort cannot
+	// turn it into a right never used.
+	var found *Attempt
+	for _, a := range s.Attempts() {
+		if a.AttemptID == id {
+			found = &a
+		}
+	}
+	if found == nil || found.State != StateFailed || !found.Cloned || found.ExecError == "" {
+		t.Fatalf("the failed exec is recorded as %+v; want failed, cloned, with its exec error", found)
+	}
+	if err := s.Abort(id); !errors.Is(err, ErrStarted) {
+		t.Fatalf("an attempt whose clone was made was aborted: %v", err)
+	}
+	if proof, err := s.NoFork(id); err != nil || proof {
+		t.Fatalf("after the refused abort NoFork answered %v, %v; want false", proof, err)
 	}
 }
 
