@@ -46,20 +46,6 @@ const (
 	BlockSupertag = "block"
 )
 
-// BlockRefKindsSQL is a select of every kind of link the block index writes into text_links, one
-// row each: a
-// block's mention (blockPairs) and the name of every `block[]` attribute the store's type nodes
-// declare, the kind of each pointer that attribute makes (pointerPairs: a pointer's kind is its
-// attribute's name as a document writes it, pmdoc.BlockPointer's Attribute, and never its
-// store_name). It reads the store's attribute nodes rather than the schema a process installed,
-// so it answers the same for every build reading one store: a build older than the store installs
-// no attribute whose `since` is above it (pmdoc.Install), and an attribute node stated gone is
-// installed by none, while the links of its kind stand until a version re-indexes their
-// documents. So an attribute node is read at any state.
-const BlockRefKindsSQL = `select 'mentions'
-		union select attribute.attributes->>'name' from graph_nodes attribute
-		where attribute.kind = 'attribute' and attribute.attributes->>'kind' = '` + string(pmdoc.BlockAttributeBlockList) + `'`
-
 // BlockIndex is what a document's block index holds: each block's row - the sha256 of its text,
 // when the row was written and whether it names the block's node - by block id; the links its
 // blocks hold, each with the block types it points at, when its row was written, the source

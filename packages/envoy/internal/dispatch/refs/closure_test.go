@@ -831,7 +831,6 @@ func TestTheReferencesReadListsTheIssueOfARetiredDocumentOnce(t *testing.T) {
 	insertReference(t, tx, "comment", comment, "artifact", decisionsKey)
 	insertReference(t, tx, "artifact", decisions, "issue", "CORE-1")
 	insertReference(t, tx, "artifact", notes, "issue", "CORE-1")
-	stateTheLinks(t, tx)
 
 	references, err := Closure(ctx, tx, model.ServerReader, "CORE-1", text.Origins{})
 	if err != nil {

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -89,7 +91,7 @@ func TestAnOldPlaceOfALinkRefusesANewValue(t *testing.T) {
 			values ('block', 'OLD/a-md#b1', 'mentions', 'issue', 'OLD-1', now(), '{"kind":"user","id":"alice"}', 0)`,
 	} {
 		_, err := database.Pool.Exec(t.Context(), insert)
-		if store.ReadSQLState(err) != "55000" || !strings.Contains(err.Error(), place) {
+		if !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), place) {
 			t.Errorf("a new link in %s: %v, want a refusal that names it", place, err)
 		}
 	}

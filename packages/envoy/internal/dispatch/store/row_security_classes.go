@@ -52,7 +52,6 @@ var (
 	tupleLostSource = unknownSource +
 		noneOf(from{issueOfAdvances}) + " and " + noneOf(from{rowOf("graph_nodes", "p.kind = t.from_kind and p.id = t.from_id")})
 	priorityTupleLostSource = noneOf(from{rowOf("issues", "t.from_kind = 'issue' and p.key = t.from_id"), rowOf("priority_nodes", "p.kind = t.from_kind and p.id = t.from_id")})
-	referenceLostSource     = noneOf(itemNamed("from_kind", "from_id"))
 	textOfLink              = from{
 		rowOf("artifacts", "t.from_kind = 'artifact' and p.id = t.from_id"),
 		rowOf("asks", "t.from_kind = 'ask' and p.id = t.from_id"),

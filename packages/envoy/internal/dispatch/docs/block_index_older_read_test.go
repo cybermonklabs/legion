@@ -1163,3 +1163,8 @@ func blockStandRow(t *testing.T, database *store.Store, document string) string 
 	}
 	return row
 }
+
+func (s *Service) indexedRead(ctx context.Context, artifactID string) (markdown string, blocks []pmdoc.BlockOffset, hasState bool, err error) {
+	rendered, hasState, err := s.indexedDocument(ctx, artifactID)
+	return rendered.markdown, rendered.offsets, hasState, err
+}
