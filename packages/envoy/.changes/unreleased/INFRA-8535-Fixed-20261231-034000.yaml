@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Two tries of one role message that run at the same time no longer contradict each other. `envoy-role-service` refused each later repeat of a message that lay in the mailbox if one of the tries had found no holder. The sender now hears that the message is stored. A slow try that stores the message again after the holder refused it or it expired takes its copy back, so the holder does not get it again.
+time: 2026-12-31T03:40:00Z
+custom:
+  Issue: INFRA-8535

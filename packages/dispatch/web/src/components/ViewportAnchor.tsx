@@ -2,7 +2,7 @@ import { Component, type ReactNode, type RefObject } from "react";
 import { AnchoringHold } from "../lib/native-anchoring";
 import {
   moveTheBox,
-  scrollportHeight,
+  theBrowserPulledItBack,
   thePageShowedPartOf,
   thePagesOwnScrollCount,
   whereTheReaderIs,
@@ -305,15 +305,9 @@ export class ViewportAnchor extends Component<
     const held = this.held;
     if (held === null || !this.carryToBox(held)) return null;
     const unmoved =
-      held.offset === whereTheReaderIs(held.box) || this.pulledBack(held.offset, held.box);
+      held.offset === whereTheReaderIs(held.box) || theBrowserPulledItBack(held.offset, held.box);
     const holds = held.id === id && held.group === group && unmoved;
     return holds ? held.top : null;
-  }
-
-  private pulledBack(savedAt: number, scroller: HTMLElement | null): boolean {
-    const scrollTop = whereTheReaderIs(scroller);
-    const scrollHeight = (scroller ?? document.documentElement).scrollHeight;
-    return scrollTop < savedAt && scrollTop >= scrollHeight - scrollportHeight(scroller) - 1;
   }
 
   private restampHeld(id: string, from: number, to: number): void {
@@ -393,7 +387,7 @@ export class ViewportAnchor extends Component<
         return;
       }
       const held = this.held;
-      if (held !== null && scroller !== null && this.pulledBack(held.offset, scroller)) {
+      if (held !== null && scroller !== null && theBrowserPulledItBack(held.offset, scroller)) {
         this.contentResized();
         const hostRow = this.held?.hostRow ?? null;
         if (hostRow !== null) {
@@ -412,7 +406,7 @@ export class ViewportAnchor extends Component<
     this.contentResized();
     const held = this.held;
     if (held !== null && held.offset === whereTheReaderIs(scroller)) return;
-    if (!reader || (held !== null && this.pulledBack(held.offset, scroller))) {
+    if (!reader || (held !== null && theBrowserPulledItBack(held.offset, scroller))) {
       this.rebaseHeld();
       return;
     }
@@ -439,7 +433,7 @@ export class ViewportAnchor extends Component<
     const scroller = held.box;
     if (this.groupOf(element) !== held.group) return;
     const offset = whereTheReaderIs(scroller);
-    const holds = held.offset === offset || this.pulledBack(held.offset, scroller);
+    const holds = held.offset === offset || theBrowserPulledItBack(held.offset, scroller);
     if (!holds && this.owns === null) return;
     const at = element.getBoundingClientRect();
     const own = inner === null ? at : inner.element.getBoundingClientRect();

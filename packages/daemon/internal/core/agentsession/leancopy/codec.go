@@ -4,7 +4,7 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession"
-	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy/leancodec"
+	"github.com/sjawhar/legion/daemon/internal/core/lean/leancodec"
 )
 
 // The type numbers of the copy's round trip (Cores/AgentSession/Link.lean), then the numbers that

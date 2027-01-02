@@ -42,7 +42,7 @@ func (s *Service) reloadReplacedRoom(ctx context.Context, room string, state *ro
 		leftOpen("the room's generation moved since the settlement read it, and what moved it settles the document")
 		return
 	}
-	if state.pendingUpdates > 0 || state.durableAppends.Load() > 0 {
+	if state.pendingUpdates.Load() > 0 || state.durableAppends.Load() > 0 {
 		s.scheduleSettleLocked(room, state)
 		s.unlockState(room, state)
 		leftOpen("an update of this room's has not been stored yet; the settlement is armed again")
@@ -112,13 +112,11 @@ func (s *Service) reserveRoomCloseLocked(room string, state *roomState, live *cr
 	}
 	state.reloading = true
 	state.reservedFor = live
-	state.roomGeneration = s.nextRoomGeneration()
-	state.settleFailures = 0
 	return roomCloseReservation{
 		room:           room,
 		state:          state,
 		live:           live,
-		owesSettlement: s.takeOverSettlementLocked(state),
+		owesSettlement: s.supersedeSettlementLocked(state),
 	}, true
 }
 
@@ -392,9 +390,7 @@ func (s *Service) evictFailed(room string, state *roomState) error {
 func (s *Service) invalidateForEviction(room string) *roomState {
 	state := s.lockExistingState(room)
 	if state != nil {
-		state.roomGeneration = s.nextRoomGeneration()
-		state.settleFailures = 0
-		s.stopSettleTimer(state.settle)
+		s.supersedeSettlementLocked(state)
 		s.unlockState(room, state)
 	}
 	return state

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -174,6 +175,9 @@ func TestIssueStatePublishesOneRankOrderChangeOfAProject(t *testing.T) {
 	defer unsubscribe()
 	apitest.RequireTaken(t, "close the tree", apitest.DispatchRequest(t, rig.Handler, http.MethodPut, apitest.IssueStatePath(parent),
 		map[string]any{"state": "done", "include_children": true}, "alice"), http.StatusOK)
+	if err := api.ServerPublishRankOrdersForTest(testserver.DirectServer(rig.Deps), t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	if got := apitest.CountRows(t, rig.Database, changes, apitest.RuleProject) - before; got != 1 {
 		t.Errorf("a close of three issues stored %d changes of the project's rank order, want 1", got)
 	}

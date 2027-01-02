@@ -22,8 +22,7 @@ body: |-
   - A query that cannot be read, such as `?session=%zz`, and the query key `session` given twice are
     `400 INVALID_INPUT`. They were `INVALID_QUERY`.
   - A body that gives a member twice is refused. Before, the last one counted.
-  - A member whose name differs from the documented one in upper or lower case is passed over, as
-    any unknown member is. Before, it was taken.
+  - A member whose name differs from the documented one in upper or lower case is no longer taken.
   - `null` for a member of a parent's approval counts as left out. Before, it was refused.
   - The published document no longer says that a plan review requires `version`. A review without it
     is still `400 INVALID_REVIEW`.

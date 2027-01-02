@@ -195,6 +195,7 @@ The native clock proof carries a whole tree of this repository with `bazel_forma
 ## Make a move
 
 1. Write the map, with a split's splitter and the joiner it names beside it, and commit them alone.
+   Biome leaves `manifest.json` in the layout you write so the merged map can retain its exact bytes.
 
 2. Make the moved files with the map: `legion-carry apply <id>`, then commit what it left (`git commit`, or `jj describe` and `jj new`).
 

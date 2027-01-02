@@ -367,7 +367,7 @@ func TestACreateWhoseSubscribeIsLeftAtNatsLockWasNotSent(t *testing.T) {
 		create.Answers(nil, err)
 		return err
 	})
-	awaitLeftIn(t, call, ".SubscribeSync(", "sync.(*RWMutex).")
+	awaitLeftIn(t, call, ".ChanSubscribe(", "sync.(*RWMutex).")
 	cancel()
 	err := answeredWhileHeld(t, conn, "a create whose subscribe waits for nats.go's lock as its caller cancels it", call)
 	var unsent notSent

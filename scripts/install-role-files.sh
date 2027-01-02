@@ -34,7 +34,8 @@ done
 [ -n "$role" ] || refuse "missing --role"
 [ -n "$host" ] || refuse "missing --host"
 
-repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+script_dir="$(dirname "${BASH_SOURCE[0]}")"
+repo_root="$(cd "$script_dir/.." && pwd -P)"
 [ -n "$skills_source" ] || skills_source="$repo_root/skills"
 [ -n "$roles_source" ] || roles_source="$repo_root/.legion/roles"
 
@@ -52,7 +53,11 @@ fi
 [ -n "$skill_table" ] || skill_table="$repo_root/packages/pi-shared/src/role-skills.json"
 [ -f "$skill_table" ] || refuse "role-skills.json not found at $skill_table"
 
-row=$(jq -e --arg role "$role" '.[$role] // empty' "$skill_table" 2>/dev/null) ||
+row_skills=$(jq -r --arg role "$role" '
+  .[$role] // empty
+  | ("legion", "superpowers", "compound-engineering") as $key
+  | [$key, (.[$key] // [] | .[])] | join(" ")
+' "$skill_table" 2>/dev/null) && [ -n "$row_skills" ] ||
   refuse "role \"$role\" not found in $skill_table"
 
 # model_invoked says whether Legion's prompts tell the model to load the skill, as MODEL_INVOKED in
@@ -74,53 +79,65 @@ allow_model_invocation() {
   printf '%s\n' "$text" > "$file"
 }
 
-install_skill() {
-  local source_key=$1 name=$2 source_dir
-  case "$source_key" in
-    legion) source_dir="$skills_source/$name" ;;
-    *)
-      local root="${community_roots[$source_key]:-}"
-      [ -n "$root" ] || refuse "no community root for $source_key; use --community-root $source_key=<dir>"
-      source_dir="$root/$name"
-      ;;
-  esac
+skill_keys=()
+skill_names=()
+skill_sources=()
+installed=()
+while read -r source_key listed; do
+  for name in $listed; do
+    case "$source_key" in
+      legion) source_dir="$skills_source/$name" ;;
+      *)
+        root="${community_roots[$source_key]:-}"
+        [ -n "$root" ] || refuse "no community root for $source_key; use --community-root $source_key=<dir>"
+        source_dir="$root/$name"
+        ;;
+    esac
 
-  [ -d "$source_dir" ] || refuse "$source_key skill \"$name\" not found at $source_dir"
-  [ -f "$source_dir/SKILL.md" ] || refuse "$source_dir/SKILL.md is missing"
-
-  local dest="$target_dir/$name"
-  mkdir -p "$dest"
-  cp -R "$source_dir/." "$dest/"
-  chmod -R a+rX,go-w "$dest"
-  if model_invoked "$source_key" "$name"; then
-    allow_model_invocation "$dest/SKILL.md"
-  fi
-
-  if [ "$host" = "codex" ]; then
-    local transform_script
-    local script_dir
-    script_dir="$(dirname "${BASH_SOURCE[0]}")"
-    if [ -f "$script_dir/codex-skill-transform.js" ]; then
-      transform_script="$script_dir/codex-skill-transform.js"
-    elif [ -f "$script_dir/codex-skill-transform.ts" ]; then
-      transform_script="$script_dir/codex-skill-transform.ts"
-    elif [ -f "$repo_root/scripts/codex-skill-transform.ts" ]; then
-      transform_script="$repo_root/scripts/codex-skill-transform.ts"
-    else
-      refuse "codex-skill-transform not found beside install-role-files or in $repo_root/scripts"
-    fi
-    bun "$transform_script" "$dest"
-  fi
-
-  echo "$me: installed $name to $dest"
-}
-
-for source_key in legion superpowers compound-engineering; do
-  names=$(jq -r --arg key "$source_key" '.[$key] // [] | .[]' <<< "$row")
-  for name in $names; do
-    install_skill "$source_key" "$name"
+    [ -d "$source_dir" ] || refuse "$source_key skill \"$name\" not found at $source_dir"
+    [ -f "$source_dir/SKILL.md" ] || refuse "$source_dir/SKILL.md is missing"
+    skill_keys+=("$source_key")
+    skill_names+=("$name")
+    skill_sources+=("$source_dir")
+    installed+=("$target_dir/$name")
   done
-done
+done <<< "$row_skills"
+
+if [ "${#installed[@]}" -gt 0 ]; then
+  mkdir -p "${installed[@]}"
+  for source_key in legion superpowers compound-engineering; do
+    copies=()
+    declare -A copied=()
+    for i in "${!skill_keys[@]}"; do
+      [ "${skill_keys[i]}" = "$source_key" ] || continue
+      [ -z "${copied[${skill_names[i]}]:-}" ] || continue
+      copied[${skill_names[i]}]=1
+      copies+=("${skill_sources[i]}")
+    done
+    [ "${#copies[@]}" -eq 0 ] || cp -RH "${copies[@]}" "$target_dir/"
+  done
+  chmod -R a+rX,go-w "${installed[@]}"
+
+  for i in "${!skill_names[@]}"; do
+    if model_invoked "${skill_keys[i]}" "${skill_names[i]}"; then
+      allow_model_invocation "${installed[i]}/SKILL.md"
+    fi
+    echo "$me: installed ${skill_names[i]} to ${installed[i]}"
+  done
+fi
+
+if [ "$host" = "codex" ] && [ "${#installed[@]}" -gt 0 ]; then
+  if [ -f "$script_dir/codex-skill-transform.js" ]; then
+    transform_script="$script_dir/codex-skill-transform.js"
+  elif [ -f "$script_dir/codex-skill-transform.ts" ]; then
+    transform_script="$script_dir/codex-skill-transform.ts"
+  elif [ -f "$repo_root/scripts/codex-skill-transform.ts" ]; then
+    transform_script="$repo_root/scripts/codex-skill-transform.ts"
+  else
+    refuse "codex-skill-transform not found beside install-role-files or in $repo_root/scripts"
+  fi
+  bun "$transform_script" "${installed[@]}"
+fi
 
 role_file="$roles_source/$role.md"
 if [ -f "$role_file" ]; then
