@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "intakelogs",
+    srcs = ["logs.go"],
+    importpath = "github.com/sjawhar/envoy/infra/internal/intakelogs",
+    visibility = ["//packages/envoy/infra:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/intake/delivery",
+        "//packages/envoy/internal/intake/intaketest",
+        "//packages/envoy/internal/intake/queue",
+        "//packages/envoy/internal/intake/reader",
+        "//packages/envoy/internal/intake/receiver",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_stretchr_testify//require",
+    ],
+)

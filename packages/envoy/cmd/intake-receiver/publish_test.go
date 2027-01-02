@@ -203,8 +203,41 @@ func TestReceiverLogsUnconfirmedPubSubPublishForTheDelivery(t *testing.T) {
 	require.Equal(t, "other", unknown["lane"])
 	if rpcStatus, received := unknown["grpc_status"]; received {
 		require.Equal(t, "DeadlineExceeded", rpcStatus)
-		require.Contains(t, unknown["error"], "code = DeadlineExceeded")
-	} else {
-		require.Equal(t, context.DeadlineExceeded.Error(), unknown["error"])
 	}
+	require.NotContains(t, unknown, "error")
+}
+
+func TestReceiverLogsOnlyApprovedFieldsForAnUnconfirmedPublish(t *testing.T) {
+	t.Parallel()
+	const privateText = "fixture-only provider text copied from an Authorization header and body"
+	var attempts atomic.Int32
+	fixture := queuetest.NewPubSub(t, func(_ context.Context, operation, _ string) error {
+		if operation == "Publish" && attempts.Add(1) == 1 {
+			return status.Error(codes.Unavailable, privateText)
+		}
+		return nil
+	})
+	process, public, observations := shortBoundsProcess(t, fixture)
+	awaitCLIHealth(t, process, observations, "/readyz", http.StatusOK)
+	request := intaketest.GitHubRequest(t, public+"/webhook/github", "push", "safe-publish-id", []byte(`{}`), nil)
+	require.Equal(t, http.StatusOK, intaketest.Send(t, request))
+	var diagnostic map[string]any
+	require.Eventually(t, func() bool {
+		for line := range strings.Lines(process.Output.String()) {
+			var record map[string]any
+			if json.Unmarshal([]byte(line), &record) == nil && record["msg"] == "intake Pub/Sub publish unconfirmed" {
+				diagnostic = record
+				return true
+			}
+		}
+		return false
+	}, time.Second, 5*time.Millisecond, "the uncertain attempt must produce its diagnostic")
+	require.NotContains(t, process.Output.String(), privateText)
+	require.NotEmpty(t, diagnostic["time"])
+	delete(diagnostic, "time")
+	require.Equal(t, map[string]any{
+		"level": "WARN", "msg": "intake Pub/Sub publish unconfirmed",
+		"delivery_id": "safe-publish-id", "lane": "other", "grpc_status": "Unavailable",
+	}, diagnostic)
+	require.EqualValues(t, 2, attempts.Load())
 }

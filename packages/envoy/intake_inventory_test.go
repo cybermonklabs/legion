@@ -18,12 +18,10 @@ import (
 )
 
 const receiverEntrypoint = "/usr/local/bin/envoy-intake-receiver"
-const trialReaderEntrypoint = "/usr/local/bin/envoy-intake-trial-reader"
 
 var (
-	intakeImageArchive       = flag.String("intake-image-archive", "", "receiver image archive built by the release job")
-	intakeTrialReaderArchive = flag.String("intake-trial-reader-image-archive", "", "trial-reader image archive")
-	intakeImageArch          = flag.String("intake-image-arch", runtime.GOARCH, "architecture the image and its executable must have")
+	intakeImageArchive = flag.String("intake-image-archive", "", "receiver image archive built by the release job")
+	intakeImageArch    = flag.String("intake-image-arch", runtime.GOARCH, "architecture the image and its executable must have")
 )
 
 func TestIntakeImageInventoryExcludesTheListener(t *testing.T) {
@@ -50,16 +48,6 @@ func TestIntakeImageInventory(t *testing.T) {
 	}
 	image.AssertExecutableEntrypoint(t)
 	testimage.AssertStatic(t, image.Path(t, receiverEntrypoint), *intakeImageArch)
-}
-
-func TestIntakeTrialReaderImageEntrypoint(t *testing.T) {
-	if *intakeTrialReaderArchive == "" {
-		t.Skip("provide -intake-trial-reader-image-archive to check a trial-reader archive")
-	}
-	image := testimage.Open(t, *intakeTrialReaderArchive)
-	assertIntakeImageConfig(t, image, trialReaderEntrypoint)
-	image.AssertExecutableEntrypoint(t)
-	testimage.AssertStatic(t, image.Path(t, trialReaderEntrypoint), *intakeImageArch)
 }
 
 func intakeImage(t *testing.T) *testimage.Image {
