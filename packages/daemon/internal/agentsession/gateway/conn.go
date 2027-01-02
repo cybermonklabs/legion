@@ -373,6 +373,9 @@ func (c *conn) NewSession(ctx context.Context, params acp.NewSessionRequest) (_ 
 	case !named && params.Cwd != "" && c.g.opts.Executor != "":
 		spec.Workspace = &event.WorkspaceRef{ExecutorID: c.g.opts.Executor, Dir: params.Cwd}
 	}
+	if err := c.budgetKey(params.Meta, actor, &spec, definition); err != nil {
+		return acp.NewSessionResponse{}, err
+	}
 	sid, err := c.g.log.Create(ctx, actor, spec)
 	if err != nil {
 		return acp.NewSessionResponse{}, logError(sid, err)

@@ -55,6 +55,7 @@ type Options struct {
 	Agent              string
 	Agents             func(name string) (body []byte, path string, err error)
 	Deployment         agentdef.Deployment
+	Budgets            agentdef.Budgets
 	SkillDirs          []string
 	Rules              []string
 	Executor           string

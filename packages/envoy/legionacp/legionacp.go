@@ -51,6 +51,10 @@ const (
 	KeyAgentDefinition = Namespace + "/agentDefinition"
 	KeyWorkspace       = Namespace + "/workspace"
 	KeyTools           = Namespace + "/tools"
+	// KeyBudgetKey, read from session/new, names the daily budget (harness.budgets) whose day's
+	// spend a workspace-free root's model calls, and its children's, count against. Only the
+	// service dispatch may set it.
+	KeyBudgetKey = Namespace + "/budgetKey"
 	// KeyToken carries the gateway token in an authenticate request of AuthMethodToken.
 	KeyToken = Namespace + "/token"
 	// KeyActingFor names the person or session a service is relaying a request for.
