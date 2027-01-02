@@ -1,6 +1,5 @@
 import type { Actor, MessageDelivery, MessageWithTrees } from "@legion/contracts";
-import { type Endpoint, getEndpoint, named } from "../endpoint";
-import { type AgentConversation, conversationSession, type World } from "../world";
+import { type Endpoint, getEndpoint } from "../endpoint";
 import { tree } from "./threads";
 
 export interface SessionMessageInput {
@@ -47,16 +46,13 @@ export function sessionMessage(given: SessionMessageInput): MessageWithTrees {
   };
 }
 
-export type ConversationRead = AgentConversation;
+export type ConversationRead = {
+  readonly message: MessageWithTrees;
+  readonly replies: readonly MessageWithTrees[];
+};
 
-export function agentConversation(reads: (world: World) => readonly ConversationRead[]): Endpoint {
-  const endpoint: Endpoint = getEndpoint("/api/v1/agents/{session_id}/messages", (world, ask) => {
-    const session = named(endpoint, ask).session_id;
-    return reads(world)
-      .filter((read) => conversationSession(read) === session)
-      .map(({ message, replies }) => ({ message, replies: [...replies] }));
-  });
-  return endpoint;
+export function agentConversation(reads: () => readonly ConversationRead[]): Endpoint {
+  return getEndpoint("/api/v1/agents/{session_id}/messages", () =>
+    reads().map(({ message, replies }) => ({ message, replies: [...replies] }))
+  );
 }
-
-export const worldConversations = agentConversation((world) => world.conversations);

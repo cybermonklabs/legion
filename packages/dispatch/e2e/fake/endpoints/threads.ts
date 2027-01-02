@@ -2,7 +2,6 @@ import type { Actor, AskRead, CommentWithTrees, IssueAskRow, MyReplyRow } from "
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import type { MeInbox, MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
 import { hasContainerDirective } from "@legion/proof-editor/markdown-directives";
-import { INBOX_WAITING_ON_ANYONE, INBOX_WAITING_ON_ME } from "../../../web/src/api/inbox-one-read";
 import type { Result } from "../../../web/src/api/paths";
 import { compareTimestamps, isTimestamp } from "../../../web/src/lib/timestamps";
 import {
@@ -17,15 +16,7 @@ import {
   UnmodelledRequest,
 } from "../endpoint";
 import { closeWithdrawal, scenarioIssue } from "../issue-state";
-import {
-  type AgentConversation,
-  type AskThread,
-  canonicalLogin,
-  conversationSession,
-  replyStore,
-  type ThreadReply,
-  type World,
-} from "../world";
+import { type AskThread, canonicalLogin, replyStore, type ThreadReply, type World } from "../world";
 import { agentStates } from "./agents";
 
 export function tree(text: string) {
@@ -76,9 +67,7 @@ function laterOf(left: string | null, right: string | undefined): string | null 
   return compareTimestamps(right, left) > 0 ? right : left;
 }
 
-type ThreadRow = MyReplyRow & NonNullable<MeInboxEntry["thread"]>;
-
-function row(world: World, thread: AskThread, login: string): ThreadRow | undefined {
+function row(world: World, thread: AskThread, login: string) {
   const marked = readMarks.get(world)?.get(thread.id);
   if (thread.answer === null) return undefined;
   const answer = {
@@ -148,62 +137,13 @@ function row(world: World, thread: AskThread, login: string): ThreadRow | undefi
   } satisfies MyReplyRow;
 }
 
-function agentRow(world: World, conversation: AgentConversation): ThreadRow | undefined {
-  const last = conversation.replies.at(-1);
-  if (last === undefined) return undefined;
-  const id = conversationSession(conversation);
-  const name = world.agentSessions.find((session) => session.session_id === id)?.title ?? id;
-  const firstLine = previewLine(last.body);
-  return {
-    kind: "agent",
-    priority_from: null,
-    read_through: last.created_at,
-    ref: `/agents/${id}/live`,
-    reply: {
-      author: last.author,
-      created_at: last.created_at,
-      first_line: firstLine,
-      first_line_tree: tree(firstLine),
-      id: last.id,
-      kind: "reply",
-    },
-    resolved_priority: null,
-    session: { id, name },
-    subject: conversation.message.body,
-    subject_tree: tree(conversation.message.body),
-    thread_id: conversation.message.id,
-    unread: false,
-    unread_count: 0,
-    unread_reply_ids: [],
-    version: conversation.replies.length,
-  } satisfies MyReplyRow;
-}
-
-interface InboxThread {
-  readonly labels: readonly string[];
-  readonly row: ThreadRow;
-  readonly type: MeInboxEntry["type"];
-}
-
-function inboxThreads(world: World, issue?: string): InboxThread[] {
+function replyRows(world: World, issue?: string) {
   const login = canonicalLogin(world.signedInAs.login);
-  const asks = world.threads
+  return world.threads
     .filter((thread) => issue === undefined || thread.issue.key === issue)
-    .flatMap((thread): InboxThread[] => {
-      const found = row(world, thread, login);
-      return found === undefined
-        ? []
-        : [{ labels: thread.issue.labels ?? [], row: found, type: "question" }];
-    });
-  const agents = (issue === undefined ? world.conversations : []).flatMap(
-    (conversation): InboxThread[] => {
-      const found = agentRow(world, conversation);
-      return found === undefined ? [] : [{ labels: [], row: found, type: "thread" }];
-    }
-  );
-  return [...asks, ...agents].sort((left, right) =>
-    compareTimestamps(right.row.reply.created_at, left.row.reply.created_at)
-  );
+    .map((thread) => row(world, thread, login))
+    .filter((row) => row !== undefined)
+    .sort((left, right) => compareTimestamps(right.reply.created_at, left.reply.created_at));
 }
 
 export const myReplies = getEndpoint(
@@ -223,10 +163,9 @@ export const myReplies = getEndpoint(
       throw new UnmodelledQuery(`invalid reply limit: ${rawLimit}`);
     }
     const issue = singleQuery(ask, "issue");
-    const rows = inboxThreads(world, issue)
-      .map(({ row }) => row)
-      .filter((row) => kinds.includes(row.kind === "agent" ? "agent" : "reply"))
-      .filter((row) => state === "inbox" || row.unread);
+    const rows = kinds.includes("reply")
+      ? replyRows(world, issue).filter((row) => state === "inbox" || row.unread)
+      : [];
     return {
       as_of: world.at,
       limit,
@@ -244,30 +183,26 @@ export const myInbox: Endpoint = {
     if (shape !== "list" && shape !== "counts") {
       throw new UnmodelledQuery(`unknown Inbox shape: ${shape}`);
     }
-    const waitingOn = singleQuery(ask, "waiting_on") ?? INBOX_WAITING_ON_ME;
-    if (waitingOn !== INBOX_WAITING_ON_ME && waitingOn !== INBOX_WAITING_ON_ANYONE) {
-      throw new UnmodelledQuery(`waiting_on=${waitingOn} names one person, whom no world holds`);
-    }
-    const threads = inboxThreads(world);
-    const unread = threads.filter(({ row }) => row.unread);
+    const rows = replyRows(world);
+    const threadsUnread = rows.filter((thread) => thread.unread).length;
     const byType: Record<string, number> = {};
-    for (const { type } of unread) byType[type] = (byType[type] ?? 0) + 1;
+    if (threadsUnread > 0) byType.question = threadsUnread;
     const counts = {
       asks_waiting: world.asksWaiting,
       by_type: byType,
-      needs_you: world.asksWaiting + unread.length,
-      threads_unread: unread.length,
+      needs_you: world.asksWaiting + threadsUnread,
+      threads_unread: threadsUnread,
     };
     const items: MeInboxEntry[] =
       shape === "counts"
         ? []
-        : threads.map(
-            ({ labels, row, type }): MeInboxEntry => ({
-              at: row.reply.created_at,
+        : rows.map(
+            (thread): MeInboxEntry => ({
+              at: thread.reply.created_at,
               kind: "thread",
-              labels: [...labels],
-              thread: row,
-              type,
+              labels: [],
+              thread,
+              type: "question",
             })
           );
     const body: MeInbox = { counts, items, ...(shape === "list" ? { total: items.length } : {}) };
@@ -275,7 +210,7 @@ export const myInbox: Endpoint = {
   },
   method: "GET",
   path: "/api/v2/me/inbox",
-  queries: ["shape", "waiting_on"],
+  queries: ["shape"],
 };
 
 function answerOf(thread: AskThread) {
