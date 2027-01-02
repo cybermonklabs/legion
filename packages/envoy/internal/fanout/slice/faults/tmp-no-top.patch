@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/own_mail.go b/packages/envoy/internal/fanout/slice/own_mail.go
+--- a/packages/envoy/internal/fanout/slice/own_mail.go
++++ b/packages/envoy/internal/fanout/slice/own_mail.go
+@@ -189,7 +189,7 @@
+ 		newest = nil
+ 	}
+ 	top := newest
+-	if m.Seq >= list && m.Seq-list <= w.reach && n.count > uint64(len(newest)) {
++	if false && m.Seq >= list && m.Seq-list <= w.reach && n.count > uint64(len(newest)) {
+ 		top = nil
+ 		for next := list; next <= n.last; {
+ 			if len(top) == topLimit {

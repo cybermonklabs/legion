@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/oldlog/history.go b/packages/envoy/internal/fanout/oldlog/history.go
+--- a/packages/envoy/internal/fanout/oldlog/history.go
++++ b/packages/envoy/internal/fanout/oldlog/history.go
+@@ -246,7 +246,7 @@
+ 		}
+ 		w.above = before
+ 	}
+-	return 0, ErrListAged
++	return 0, nil
+ }
+ 
+ func (w *walk) readKnown(ctx context.Context) error {

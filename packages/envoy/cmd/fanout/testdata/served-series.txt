@@ -201,6 +201,7 @@ envoy_fanout_partition_faults_total{partition="0",fault="no_border"}
 envoy_fanout_partition_faults_total{partition="0",fault="older_row"}
 envoy_fanout_partition_faults_total{partition="0",fault="other"}
 envoy_fanout_partition_faults_total{partition="0",fault="place_lost"}
+envoy_fanout_partition_faults_total{partition="0",fault="search_unanswered"}
 envoy_fanout_partition_faults_total{partition="1",fault="copy_impossible"}
 envoy_fanout_partition_faults_total{partition="1",fault="copy_not_found"}
 envoy_fanout_partition_faults_total{partition="1",fault="damaged_copy"}
@@ -209,6 +210,7 @@ envoy_fanout_partition_faults_total{partition="1",fault="no_border"}
 envoy_fanout_partition_faults_total{partition="1",fault="older_row"}
 envoy_fanout_partition_faults_total{partition="1",fault="other"}
 envoy_fanout_partition_faults_total{partition="1",fault="place_lost"}
+envoy_fanout_partition_faults_total{partition="1",fault="search_unanswered"}
 envoy_fanout_partition_faults_total{partition="2",fault="copy_impossible"}
 envoy_fanout_partition_faults_total{partition="2",fault="copy_not_found"}
 envoy_fanout_partition_faults_total{partition="2",fault="damaged_copy"}
@@ -217,6 +219,7 @@ envoy_fanout_partition_faults_total{partition="2",fault="no_border"}
 envoy_fanout_partition_faults_total{partition="2",fault="older_row"}
 envoy_fanout_partition_faults_total{partition="2",fault="other"}
 envoy_fanout_partition_faults_total{partition="2",fault="place_lost"}
+envoy_fanout_partition_faults_total{partition="2",fault="search_unanswered"}
 envoy_fanout_partition_faults_total{partition="3",fault="copy_impossible"}
 envoy_fanout_partition_faults_total{partition="3",fault="copy_not_found"}
 envoy_fanout_partition_faults_total{partition="3",fault="damaged_copy"}
@@ -225,6 +228,7 @@ envoy_fanout_partition_faults_total{partition="3",fault="no_border"}
 envoy_fanout_partition_faults_total{partition="3",fault="older_row"}
 envoy_fanout_partition_faults_total{partition="3",fault="other"}
 envoy_fanout_partition_faults_total{partition="3",fault="place_lost"}
+envoy_fanout_partition_faults_total{partition="3",fault="search_unanswered"}
 envoy_fanout_partition_faults_total{partition="4",fault="copy_impossible"}
 envoy_fanout_partition_faults_total{partition="4",fault="copy_not_found"}
 envoy_fanout_partition_faults_total{partition="4",fault="damaged_copy"}
@@ -233,6 +237,7 @@ envoy_fanout_partition_faults_total{partition="4",fault="no_border"}
 envoy_fanout_partition_faults_total{partition="4",fault="older_row"}
 envoy_fanout_partition_faults_total{partition="4",fault="other"}
 envoy_fanout_partition_faults_total{partition="4",fault="place_lost"}
+envoy_fanout_partition_faults_total{partition="4",fault="search_unanswered"}
 envoy_fanout_partition_faults_total{partition="5",fault="copy_impossible"}
 envoy_fanout_partition_faults_total{partition="5",fault="copy_not_found"}
 envoy_fanout_partition_faults_total{partition="5",fault="damaged_copy"}
@@ -241,6 +246,7 @@ envoy_fanout_partition_faults_total{partition="5",fault="no_border"}
 envoy_fanout_partition_faults_total{partition="5",fault="older_row"}
 envoy_fanout_partition_faults_total{partition="5",fault="other"}
 envoy_fanout_partition_faults_total{partition="5",fault="place_lost"}
+envoy_fanout_partition_faults_total{partition="5",fault="search_unanswered"}
 envoy_fanout_partition_faults_total{partition="6",fault="copy_impossible"}
 envoy_fanout_partition_faults_total{partition="6",fault="copy_not_found"}
 envoy_fanout_partition_faults_total{partition="6",fault="damaged_copy"}
@@ -249,6 +255,7 @@ envoy_fanout_partition_faults_total{partition="6",fault="no_border"}
 envoy_fanout_partition_faults_total{partition="6",fault="older_row"}
 envoy_fanout_partition_faults_total{partition="6",fault="other"}
 envoy_fanout_partition_faults_total{partition="6",fault="place_lost"}
+envoy_fanout_partition_faults_total{partition="6",fault="search_unanswered"}
 envoy_fanout_partition_faults_total{partition="7",fault="copy_impossible"}
 envoy_fanout_partition_faults_total{partition="7",fault="copy_not_found"}
 envoy_fanout_partition_faults_total{partition="7",fault="damaged_copy"}
@@ -257,6 +264,7 @@ envoy_fanout_partition_faults_total{partition="7",fault="no_border"}
 envoy_fanout_partition_faults_total{partition="7",fault="older_row"}
 envoy_fanout_partition_faults_total{partition="7",fault="other"}
 envoy_fanout_partition_faults_total{partition="7",fault="place_lost"}
+envoy_fanout_partition_faults_total{partition="7",fault="search_unanswered"}
 envoy_fanout_partition_faults_total{partition="other",fault="copy_impossible"}
 envoy_fanout_partition_faults_total{partition="other",fault="copy_not_found"}
 envoy_fanout_partition_faults_total{partition="other",fault="damaged_copy"}
@@ -265,6 +273,7 @@ envoy_fanout_partition_faults_total{partition="other",fault="no_border"}
 envoy_fanout_partition_faults_total{partition="other",fault="older_row"}
 envoy_fanout_partition_faults_total{partition="other",fault="other"}
 envoy_fanout_partition_faults_total{partition="other",fault="place_lost"}
+envoy_fanout_partition_faults_total{partition="other",fault="search_unanswered"}
 envoy_fanout_partition_lag_seconds{partition="0"}
 envoy_fanout_partition_lag_seconds{partition="1"}
 envoy_fanout_partition_lag_seconds{partition="2"}

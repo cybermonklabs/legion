@@ -56,6 +56,9 @@ func (l *Life) Context() context.Context { return l.ctx }
 // run no timer yet. Ask it right before each use.
 func (l *Life) Valid() bool { return l.ctx.Err() == nil && l.clock.Now().Before(l.until) }
 
+// Left is how long the connections still stand.
+func (l *Life) Left() time.Duration { return l.until.Sub(l.clock.Now()) }
+
 // Servers are the two connections to the NATS servers of a store. Write receives nothing but the
 // answers to what it sent, so no delivery delays one.
 type Servers struct{ Write, Read jetstream.JetStream }

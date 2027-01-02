@@ -170,7 +170,7 @@ func (c *core) send(s *session) {
 	c.tellStood(s)
 	for s.sent == nil && len(s.open) > 0 && c.maySend(s) {
 		o := s.open[0]
-		if o.unjudged || s.starting() != nil && !o.own && !o.stood || !c.ready(s) {
+		if o.unjudged || !s.starting().mayPass(o) || !c.ready(s) {
 			return
 		}
 		if o.stale && slices.Contains([]finding{absent, hidden}, c.finds(s, o)) {
@@ -447,7 +447,7 @@ func (c *core) rowOwed(s *session, d due) {
 }
 
 func (c *core) writeRow(s *session) {
-	if s.writing || len(s.waiting) == 0 || !c.ready(s) || s.gapFirst {
+	if s.writing || len(s.waiting) == 0 || !c.ready(s) || s.gapFirst || s.startsBelowRow() {
 		return
 	}
 	if c.rowsOpen >= c.cfg.RowWrites {

@@ -104,7 +104,7 @@ func TestSubagentMailBeforeTheParentsListIsToldAndHidesNoDirectMail(t *testing.T
 				rig.capMailboxes(-1)
 			}
 			last := rig.mail(parent, "after its first list")
-			rig.untilEntries(parent, native.FanoutGapSubagentMailBeforeList, jsonNumber(direct), jsonNumber(reply), jsonNumber(later), jsonNumber(last))
+			rig.untilEntries(parent, native.FanoutGapSubagentMailBeforeList, jsonNumber(direct), jsonNumber(last))
 			gaps := gapsOf(t, rig, parent)
 			if len(gaps) != 1 || gaps[0].LastLostLogSeq != 0 || gaps[0].Since != uint64(note.StoredAt/1e6) {
 				t.Errorf("the gaps are %+v, want one without a number that counts from the first reply", gaps)

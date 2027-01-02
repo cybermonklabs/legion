@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/oldlog/history.go b/packages/envoy/internal/fanout/oldlog/history.go
+--- a/packages/envoy/internal/fanout/oldlog/history.go
++++ b/packages/envoy/internal/fanout/oldlog/history.go
+@@ -282,9 +282,6 @@
+ func (w *walk) counts(e Listed) bool { return first(e) <= w.at && e.Entry.Seq != w.at }
+ 
+ func (w *walk) start(e Listed, before *Listed) (uint64, bool) {
+-	if taken := w.row.FromListLogSeq; taken != 0 && (taken < first(e) || taken > e.Entry.Seq) {
+-		return 0, false
+-	}
+ 	if e.From.LogID == "" || e.Entry.Seq == w.at || w.row.FromChange != e.Entry.Change || before != nil && before.Entry.Change == e.Entry.Change {
+ 		return 0, false
+ 	}

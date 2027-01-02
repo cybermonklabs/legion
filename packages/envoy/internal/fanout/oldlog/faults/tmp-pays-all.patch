@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/oldlog/own.go b/packages/envoy/internal/fanout/oldlog/own.go
+--- a/packages/envoy/internal/fanout/oldlog/own.go
++++ b/packages/envoy/internal/fanout/oldlog/own.go
+@@ -84,7 +84,7 @@
+ 		return nil
+ 	}
+ 	seq := own.mail[at]
+-	if seq+sameBlock < own.list && (own.paid == 0 || seq > own.paid+sameBlock) {
++	if seq > 0 {
+ 		if err := p.block(ctx); err != nil {
+ 			return err
+ 		}

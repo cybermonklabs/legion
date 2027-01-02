@@ -55,7 +55,7 @@ func (c *core) owing() Owing {
 	}
 	for _, s := range c.sessions {
 		if s.behind != nil {
-			o.takeMark(s.behind.mark)
+			o.takeMark(s.behind.mark, s.behind.compared)
 			continue
 		}
 		if s.starting() != nil {
@@ -70,8 +70,11 @@ func (c *core) owing() Owing {
 	return o
 }
 
-func (o *Owing) takeMark(mark native.FanoutBehind) {
+func (o *Owing) takeMark(mark native.FanoutBehind, searched bool) {
 	from := look.Known{LogID: mark.LogID, Seq: mark.LogSeq, StoredAt: mark.LogAt}
+	if mark.NewSession != nil && !searched {
+		from.Seq, from.StoredAt = mark.ListLogSeq, 0
+	}
 	older(&o.Owed, from)
 	if mark.Reason == native.FanoutBehindCopiesInLine || mark.Reason == native.FanoutBehindRightsNotReadable {
 		older(&o.Late, from)
@@ -94,7 +97,7 @@ func (s *Start) tell(d Takeover, cause string) {
 	}
 	for _, mark := range s.Behind {
 		if mark.LogID == o.LogID {
-			o.takeMark(mark)
+			o.takeMark(mark, false)
 		} else {
 			o.Partial = true
 		}
