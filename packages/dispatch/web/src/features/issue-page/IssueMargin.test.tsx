@@ -1313,7 +1313,7 @@ test("Details' Blocks draws the new title of an issue that waits on this one onc
   }
 });
 
-test("Details' Blocks keeps the titles it drew while the names read of a changed set is out, until that read fails", async () => {
+test("Details' Blocks keeps the titles it drew while the names read of a changed set is out, when it gets no answer and while its Retry runs", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
@@ -1355,8 +1355,8 @@ test("Details' Blocks keeps the titles it drew while the names read of a changed
     expect(blocksRow().getByRole("alert")).toHaveTextContent(TITLES_READ_FAILED);
     expect(
       detailsRow(PROPERTY_LABELS.blocks),
-      "Blocks drew a title its failed read holds no answer for"
-    ).not.toHaveTextContent("Ship the release");
+      "a read with no answer took a title that Blocks had read"
+    ).toHaveTextContent("Ship the release");
 
     const retried = Promise.withResolvers<ReferenceTargets>();
     titles.mockImplementationOnce(() => retried.promise);
@@ -1372,8 +1372,8 @@ test("Details' Blocks keeps the titles it drew while the names read of a changed
     );
     expect(
       detailsRow(PROPERTY_LABELS.blocks),
-      "Blocks drew the titles of the set before while the read Retry sent is out"
-    ).not.toHaveTextContent("Ship the release");
+      "Retry took a title that Blocks had read"
+    ).toHaveTextContent("Ship the release");
 
     await act(async () =>
       retried.resolve(
@@ -1394,55 +1394,72 @@ test("Details' Blocks keeps the titles it drew while the names read of a changed
   }
 });
 
-test("Blocked by keeps the titles it drew while the names read of a changed list is out", async () => {
-  const { getIssue, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"], needs: ["CORE-3"] });
-  const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
-  const blocker = buildDispatchReference({ key: "CORE-3", kind: "issue" });
-  const added = buildDispatchReference({ key: "CORE-4", kind: "issue" });
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
-    node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
-  });
-  const held = Promise.withResolvers<ReferenceTargets>();
-  const titles = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) =>
-    refs.includes(added) ? held.promise : issueNames(refs, { "CORE-3": "Fix the build" })
-  );
-  const { queryClient, unmount } = renderDetails(undefined, OPEN_DRAWER);
-  const blockedBy = () => within(detailsRow(PROPERTY_LABELS.blocked_by));
-
-  try {
-    await waitFor(() =>
-      expect(detailsRow(PROPERTY_LABELS.blocked_by)).toHaveTextContent("Fix the build")
-    );
-
-    drawIssue(getIssue, queryClient, {
-      ...issue,
-      blocked_by: ["CORE-3", "CORE-4"],
-      needs: ["CORE-3", "CORE-4"],
+test.each([
+  ["when it gets no answer", 503, true],
+  ["until Dispatch refuses it", 403, false],
+] as const)(
+  "Blocked by keeps the titles it drew while the names read of a changed list is out, and %s",
+  async (_end, status, stays) => {
+    const { getIssue, restore } = stubIssueApi();
+    getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"], needs: ["CORE-3"] });
+    const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
+    const blocker = buildDispatchReference({ key: "CORE-3", kind: "issue" });
+    const added = buildDispatchReference({ key: "CORE-4", kind: "issue" });
+    const getReferences = spyOn(api, "getReferences").mockResolvedValue({
+      edges: [],
+      node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
     });
-    await blockedBy().findByRole("link", { name: "CORE-4" });
-    await waitFor(() => expect(titleReads(titles, added)).toBe(1));
-    expect(
-      detailsRow(PROPERTY_LABELS.blocked_by),
-      "Blocked by drew CORE-3 by its key alone while the names read of the new list is out"
-    ).toHaveTextContent("Fix the build");
+    const held = Promise.withResolvers<ReferenceTargets>();
+    const titles = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) =>
+      refs.includes(added) ? held.promise : issueNames(refs, { "CORE-3": "Fix the build" })
+    );
+    const { queryClient, unmount } = renderDetails(undefined, OPEN_DRAWER);
+    const blockedBy = () => within(detailsRow(PROPERTY_LABELS.blocked_by));
 
-    await act(async () =>
-      held.resolve(
-        issueNames([blocker, added], { "CORE-3": "Fix the build", "CORE-4": "Pin the toolchain" })
-      )
-    );
-    await waitFor(() =>
-      expect(detailsRow(PROPERTY_LABELS.blocked_by)).toHaveTextContent("Pin the toolchain")
-    );
-  } finally {
-    unmount();
-    titles.mockRestore();
-    getReferences.mockRestore();
-    restore();
+    try {
+      await waitFor(() =>
+        expect(detailsRow(PROPERTY_LABELS.blocked_by)).toHaveTextContent("Fix the build")
+      );
+
+      drawIssue(getIssue, queryClient, {
+        ...issue,
+        blocked_by: ["CORE-3", "CORE-4"],
+        needs: ["CORE-3", "CORE-4"],
+      });
+      await blockedBy().findByRole("link", { name: "CORE-4" });
+      await waitFor(() => expect(titleReads(titles, added)).toBe(1));
+      expect(
+        detailsRow(PROPERTY_LABELS.blocked_by),
+        "Blocked by drew CORE-3 by its key alone while the names read of the new list is out"
+      ).toHaveTextContent("Fix the build");
+
+      await act(async () =>
+        held.reject(new ApiError(status, { code: "FAILED", error: "the titles were not read" }))
+      );
+      expect(await blockedBy().findByRole("alert")).toHaveTextContent(TITLES_READ_FAILED);
+      expect(blockedBy().queryByText("Fix the build") !== null, "CORE-3 has its title").toBe(stays);
+      expect(blockedBy().getByRole("link", { name: "CORE-4" })).toBeInTheDocument();
+
+      titles.mockImplementation(async (refs) =>
+        issueNames(refs, { "CORE-3": "Fix the build", "CORE-4": "Pin the toolchain" })
+      );
+      await act(async () =>
+        refreshQueries(queryClient, [
+          { queryKey: referenceTargetsQuery([blocker, added]).queryKey },
+        ])
+      );
+      await waitFor(() =>
+        expect(detailsRow(PROPERTY_LABELS.blocked_by)).toHaveTextContent("Pin the toolchain")
+      );
+      expect(detailsRow(PROPERTY_LABELS.blocked_by)).toHaveTextContent("Fix the build");
+    } finally {
+      unmount();
+      titles.mockRestore();
+      getReferences.mockRestore();
+      restore();
+    }
   }
-});
+);
 
 test("Details' Blocks says nothing while its read is out, and None once it answers with none", async () => {
   const { restore } = stubIssueApi();

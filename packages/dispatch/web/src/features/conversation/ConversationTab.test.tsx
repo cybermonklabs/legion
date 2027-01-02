@@ -2640,8 +2640,8 @@ test("questions, comments and handoffs that get no answer again each say so in a
     for (const list of lists) (list as Mock<() => Promise<never>>).mockRejectedValue(noAnswer());
     await act(() => client.invalidateQueries());
     expect(screen.getAllByRole("alert").map((line) => line.textContent)).toEqual([
-      `${failedRefresh("questions")}Retry`,
       `${failedRefresh("comments")}Retry`,
+      `${failedRefresh("questions")}Retry`,
       `${failedRefresh("handoffs")}Retry`,
     ]);
     expect(screen.getByText("Message A")).toBeInTheDocument();

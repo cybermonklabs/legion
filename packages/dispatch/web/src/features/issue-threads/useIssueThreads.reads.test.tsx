@@ -468,6 +468,7 @@ function aSaveLands(): void {
 
 test("Waiting on me that is refused after a save gives the focus of its row to the list's controls, and moves no focus with no save", async () => {
   const replies = spyOn(api, "listMyReplies").mockRejectedValue(refusal());
+  const opened = spyOn(api, "getComment").mockImplementation(async (id) => rootOf(id));
   const stopFocusFixup = emulateChromiumFocusFixup();
   try {
     for (const saves of [false, true]) {
@@ -488,9 +489,15 @@ test("Waiting on me that is refused after a save gives the focus of its row to t
     }
   } finally {
     stopFocusFixup();
+    opened.mockRestore();
     replies.mockRestore();
   }
 });
+
+function rootOf(id: string): CommentRead {
+  const read = commentBody as unknown as CommentRead;
+  return { ...read, comment: { ...read.comment, id, issue_key: ISSUE.key } };
+}
 
 function answered(id: string): AskRead {
   const read = askBody as unknown as AskRead;
@@ -639,7 +646,6 @@ function stubThreadsReads(failing: readonly ThreadsRead[], replies: readonly MyR
     await (attempt === 2 ? second.promise : own.promise);
     return answer;
   }
-  const root = commentBody as unknown as CommentRead;
   restores.push(
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
     spyOn(api, "getInbox").mockImplementation(() => read("inbox", [])),
@@ -667,9 +673,7 @@ function stubThreadsReads(failing: readonly ThreadsRead[], replies: readonly MyR
     ),
     spyOn(api, "listAskThreads").mockImplementation(() => read("asks", NO_THREADS)),
     spyOn(api, "getAsk").mockImplementation((id) => read("ask root", answered(id))),
-    spyOn(api, "getComment").mockImplementation((id) =>
-      read("comment root", { ...root, comment: { ...root.comment, id, issue_key: ISSUE.key } })
-    )
+    spyOn(api, "getComment").mockImplementation((id) => read("comment root", rootOf(id)))
   );
   return {
     answerThird: (name: ThreadsRead) => act(async () => third.get(name)?.resolve()),
@@ -747,7 +751,7 @@ const RETRIES: ThreadsRetry[] = [
     during: [],
     failing: ["comments", "asks"],
     half: ["reply:only-comment"],
-    message: "Couldn't load some of this issue's threads.",
+    message: "Couldn't load this issue's threads.",
     name: "All list",
     replies: [],
     search: "",
@@ -777,7 +781,7 @@ const RETRIES: ThreadsRetry[] = [
     during: [],
     failing: ["handoffs", "comments"],
     half: ["handoff:handoff-back"],
-    message: "Couldn't load some of this issue's threads.",
+    message: "Couldn't load this issue's threads.",
     name: "Agents list",
     replies: [],
     search: "&section=agents",

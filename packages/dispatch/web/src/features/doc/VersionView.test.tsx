@@ -414,7 +414,9 @@ for (const [name, stored, unread] of [
         expect(view.queryAllByText("Could not load this document version.")).toHaveLength(unread)
       );
       expect(view.queryAllByLabelText("Document version 1")).toHaveLength(1 - unread);
-      expect(queryClient.getQueryData<object>(key)).toEqual({ ...fileVersion(1), ...text });
+      expect(queryClient.getQueryData<object>(key)).toEqual(
+        unread === 1 ? undefined : { ...fileVersion(1), ...text }
+      );
     } finally {
       view.unmount();
     }

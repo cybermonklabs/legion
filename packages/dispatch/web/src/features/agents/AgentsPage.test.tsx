@@ -6610,7 +6610,7 @@ test("an agent's session ending under the focus hands it to no other agent's row
 });
 
 test.each([
-  ["the messages", ["agents", "planner-session", "messages"]],
+  ["the comments", ["agents", "planner-session", "comments"]],
   ["the reader's own state", ["user-agent-state"]],
 ] as const)(
   "an agent's exchanges hand the focus to their error's place when Dispatch refuses %s after a save",

@@ -23,6 +23,7 @@ import { IssueOutlinePage } from "../issue-page/IssueOutlinePage";
 import { MarginSlotProvider, useMarginDrawerState } from "../issue-page/margin-slot";
 import { AppProviders, stubReads, stubViewRowReads } from "../issue-page/slots/stage-fixtures";
 import { DocumentList } from "../project/DocumentList";
+import { DocumentsHeadEnd } from "../project/ProjectPage";
 import { Margin } from "./Margin";
 import { issue, specArtifact } from "./margin-fixture";
 
@@ -137,7 +138,15 @@ export function openWholePage(
     <>
       <main>
         <Routes>
-          <Route element={<DocumentList project="CORE" />} path="/projects/:key/documents" />
+          <Route
+            element={
+              <>
+                <DocumentsHeadEnd blockedOnYou={undefined} project="CORE" />
+                <DocumentList project="CORE" />
+              </>
+            }
+            path="/projects/:key/documents"
+          />
           <Route element={<DocumentPage />} path="/projects/:key/documents/:slug" />
           <Route
             element={page === "the new issue page" ? <IssueOutlinePage /> : <IssuePage />}

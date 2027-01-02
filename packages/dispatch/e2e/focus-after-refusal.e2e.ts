@@ -610,6 +610,7 @@ test("Enter on the Retry of the margin's comments, while a live event's read hol
 interface FailedPlace {
   readonly at: string;
   readonly back: Locator;
+  readonly drawnAnew?: Locator;
   readonly error: Locator;
   readonly open?: () => Promise<void>;
   readonly read: string;
@@ -657,6 +658,7 @@ const PRESSED_THEN_REFUSED: Record<string, (page: Page) => Promise<FailedPlace>>
     return {
       at: `/issues/${issueKey}/threads?threads=1`,
       back: tab.locator(`[data-ask-card="${askId}"]`).filter({ visible: true }),
+      drawnAnew: tab.getByRole("region", { exact: true, name: "Question body" }),
       error: tab.getByRole("alert").filter({ hasText: "Could not load this thread." }),
       open: () =>
         tab.locator(`[data-inbox-row="${askId}"] time[data-list-part="age"]`).first().click(),
@@ -686,7 +688,7 @@ for (const [place, seed] of Object.entries(PRESSED_THEN_REFUSED)) {
   test(`Retry of ${place}, pressed with Enter, goes once Dispatch refuses its read and hands the focus on, comes again after a read with no answer, and the return to the tab brings the place back`, async ({
     page,
   }) => {
-    const { at, back, error, open, read } = await seed(page);
+    const { at, back, drawnAnew, error, open, read } = await seed(page);
     const held = Promise.withResolvers<void>();
     let answer: 200 | 403 | 503 = 503;
     await page.route(
@@ -712,7 +714,15 @@ for (const [place, seed] of Object.entries(PRESSED_THEN_REFUSED)) {
       timeout: 1000,
     });
     held.resolve();
-    await expectHandedOn(error);
+    if (drawnAnew === undefined) await expectHandedOn(error);
+    else {
+      await expect(error).toBeVisible();
+      await expect(retry).toHaveCount(0);
+      await expectFocus(drawnAnew, {
+        message: "the pane that the refusal draws anew takes the focus",
+        timeout: 5000,
+      });
+    }
 
     answer = 503;
     await returnToTab(page);
@@ -854,6 +864,7 @@ for (const width of [WINDOW_WIDTH, 390]) {
 }
 
 const SETTINGS_FRAME = /^\/api\/v1\/(projects|me\/state|me\/preferences|config)$/;
+const DAEMONS_FAILED = "Couldn't load the Legion daemons.";
 const SETTINGS_READS = /^\/api\/(v1\/|v2\/(projects$|settings\/))/;
 
 async function openBrokenSettings(
@@ -901,7 +912,7 @@ test("the last Retry of Settings hands its focus on when the sections above it f
   const daemon = (path: string) => path.endsWith("/legion/daemon");
   const reads = await openBrokenSettings(page, (path) => !SETTINGS_FRAME.test(path), daemon);
   const errors = page.getByRole("alert");
-  const last = errors.filter({ hasText: "Couldn't load the Legion daemons." });
+  const last = errors.filter({ hasText: DAEMONS_FAILED });
   const retry = last.getByRole("button", { name: /^Retry/ });
   await expect(retry).toBeVisible({ timeout: 20_000 });
   await retry.focus();
@@ -1014,12 +1025,25 @@ async function refuseDaemonAfterSave(page: Page, held?: Promise<void>) {
   return reads;
 }
 
-async function saveDaemon(page: Page): Promise<Locator> {
+async function saveDaemon(page: Page) {
   const part = page.getByRole("region", { exact: true, name: "Legion" });
   await pickFromList(listTrigger(part, "Legion project"), /^CORE · /);
-  await part.getByLabel("Legion daemon state URL").fill(DAEMON_URL);
+  const url = part.getByLabel("Legion daemon state URL");
+  await url.fill(DAEMON_URL);
   await page.keyboard.press("Enter");
-  return part;
+  const row = part.getByRole("row").filter({ hasText: DAEMON_URL });
+  return { error: part.getByRole("alert").filter({ hasText: DAEMONS_FAILED }), part, row, url };
+}
+
+async function expectKeysWriteNothing(page: Page): Promise<void> {
+  const written: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET") written.push(`${request.method()} ${request.url()}`);
+  });
+  await page.keyboard.press("Space");
+  await page.keyboard.press("Enter");
+  await untilRoutesSeeRequests(page);
+  expect(written, "what the next keys wrote").toEqual([]);
 }
 
 async function wheelOutOfSight(page: Page, control: Locator, by: number): Promise<void> {
@@ -1065,7 +1089,7 @@ for (const { by, scrolls } of [
   { by: JUST_OUT_OF_SIGHT, scrolls: "after the error" },
 ] as const) {
   // SLOW(>=2s): A load of Settings, each of whose sections reads its own settings, and a save.
-  test(`a reader who saved a Legion daemon and scrolled ${scrolls}${by === FAR ? ", far" : ""}: the focus is handed on without a scroll, when Dispatch refuses the read after the save, and no key acts there`, async ({
+  test(`a reader who saved a Legion daemon and scrolled ${scrolls}${by === FAR ? ", far" : ""}: the form stays with the focus on its URL, without a scroll, when Dispatch refuses the read after the save, and no key writes there`, async ({
     page,
   }) => {
     await page.setViewportSize({ height: 500, width: WINDOW_WIDTH });
@@ -1073,7 +1097,8 @@ for (const { by, scrolls } of [
     const reread = Promise.withResolvers<void>();
     const reads = await refuseDaemonAfterSave(page, reread.promise);
     await page.goto("/settings");
-    const part = await saveDaemon(page);
+    const { error, part, row, url } = await saveDaemon(page);
+    await expect(row).toHaveCount(1);
     await expect
       .poll(() => reads.asked, { message: "the daemon is read after the save" })
       .toBe(true);
@@ -1081,9 +1106,10 @@ for (const { by, scrolls } of [
       scrolls === "before the error" ? await readPast(page, part.locator("form"), by) : undefined;
     let before = await topOfWhatIsRead?.();
     reread.resolve();
-    const error = page.getByRole("alert").filter({ hasText: "Couldn't load the Legion daemons." });
-    await expectHandedOn(error);
-    if (topOfWhatIsRead === undefined) await expect(error).toBeInViewport({ ratio: 1 });
+    await expect(error).toBeVisible();
+    await expect(row).toHaveCount(0);
+    await expectFocus(url, { message: "the form's URL keeps the focus", timeout: 1000 });
+    if (topOfWhatIsRead === undefined) await expect(url).toBeInViewport();
     else expect(await topOfWhatIsRead(), "what the reader reads stays where it is").toBe(before);
     if (scrolls === "after the error") {
       topOfWhatIsRead = await readPast(page, error, by);
@@ -1093,29 +1119,16 @@ for (const { by, scrolls } of [
     reads.down = false;
     await returnToTab(page);
     await expect(error).toHaveCount(0);
-    if (topOfWhatIsRead === undefined) {
-      await expectFocusKept(page);
-      return;
-    }
-    await expectFocus(part, { message: "the form's own section has the focus", timeout: 5000 });
-    await expect(part).toHaveCSS("outline-style", "none");
-    expect(await topOfWhatIsRead(), "what the reader reads stays where it is").toBe(before);
-    await page.evaluate(() => {
-      const note = () => document.body.setAttribute("data-e2e-clicked", "");
-      document.addEventListener("click", note, true);
-    });
-    await page.keyboard.press("Space");
-    await page.keyboard.press("Enter");
-    await expect(page.locator("body[data-e2e-clicked]")).toHaveCount(0);
-    await page.keyboard.press("Tab");
-    await expect(
-      part.getByRole("button", { name: "Remove the Legion daemon of CORE" })
-    ).toBeFocused();
+    await expect(row).toHaveCount(1);
+    await expectFocus(url, { message: "the form's URL keeps the focus", timeout: 1000 });
+    if (topOfWhatIsRead !== undefined)
+      expect(await topOfWhatIsRead(), "what the reader reads stays where it is").toBe(before);
+    await expectKeysWriteNothing(page);
   });
 }
 
 // SLOW(>=2s): A load of Settings, each of whose sections reads its own settings, and a save.
-test("the refused read of the Legion daemons leaves the focus on no control that acts at the next key, when the sections above it fill in first", async ({
+test("the refused read of the Legion daemons leaves the focus on the form's URL, where the next key writes nothing, when the sections above it fill in first", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 500, width: WINDOW_WIDTH });
@@ -1130,24 +1143,18 @@ test("the refused read of the Legion daemons leaves the focus on no control that
   );
   const reads = await refuseDaemonAfterSave(page);
   await page.goto("/settings");
-  const part = await saveDaemon(page);
-  const error = page.getByRole("alert").filter({ hasText: "Couldn't load the Legion daemons." });
-  await expectHandedOn(error);
+  const { error, url } = await saveDaemon(page);
+  await expect(error).toBeVisible();
+  await expectFocus(url, { message: "the form's URL keeps the focus", timeout: 1000 });
   above.resolve();
   await expect(page.getByRole("button", { name: "New token" })).toBeAttached();
-  await expectHandedOn(error);
+  await expectFocus(url, { message: "the form's URL keeps the focus", timeout: 1000 });
 
   reads.down = false;
   await returnToTab(page);
   await expect(error).toHaveCount(0);
-  await expectNothingActsAtOnce(part);
-  const written: string[] = [];
-  page.on("request", (request) => {
-    if (request.method() !== "GET") written.push(`${request.method()} ${request.url()}`);
-  });
-  await page.keyboard.press("Space");
-  await untilRoutesSeeRequests(page);
-  expect(written).toEqual([]);
+  await expectFocus(url, { message: "the form's URL keeps the focus", timeout: 1000 });
+  await expectKeysWriteNothing(page);
 });
 
 // SLOW(>=2s): Open the issue page, save, scroll through a long spec, and wait for the refused read.

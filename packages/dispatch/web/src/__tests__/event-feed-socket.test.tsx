@@ -1763,7 +1763,7 @@ test("a gap with a complete replay forgets no read, and one that is not complete
 test.each(
   [
     { name: "a list", queryKey: ["handoffs", "CORE-1"] },
-    { name: "a pinned message", queryKey: ["issue-message", "CORE-1", "message-1"] },
+    { name: "a pinned comment", queryKey: ["comment", "comment-1"] },
   ].flatMap((read) =>
     (
       [

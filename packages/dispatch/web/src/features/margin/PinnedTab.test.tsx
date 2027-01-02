@@ -814,7 +814,7 @@ function readAgainLater(): void {
 const PINNED_KINDS = [
   { family: "events", kind: "event", pin: `event:${messageEvent.id}`, words: PINNED_WORDS.event },
   {
-    family: "issue-message",
+    family: "comment",
     kind: "message",
     pin: `message:${PINNED_MESSAGE}`,
     words: PINNED_WORDS.message,
