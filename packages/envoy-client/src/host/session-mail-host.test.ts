@@ -102,6 +102,7 @@ const ONE = "2026-12-27T13:00:00Z";
 const ROLE = { role: "deployer", project: "project-a" };
 const OWN_TOPIC = `notifications.agent.${SESSION}`;
 const OTHER_POST = "6b1f0c7e-2d3a-4c4b-9e5f-6a7b8c9d0e1f";
+const LAST_POST = "7b1f0c7e-2d3a-4c4b-9e5f-6a7b8c9d0e1f";
 const LATER_GAP = "f".repeat(32);
 const IN_ANOTHER_LOG = { logId: "log-b", listSeq: 3n, write: "write-b" };
 
@@ -3404,6 +3405,25 @@ describe("a person's message", () => {
       await stopping;
       expect(world.askedBackForStop).toEqual([isStop]);
     }
+  });
+
+  test("a Stop that the harness does not answer for a message that it has takes back the one behind it", async () => {
+    const world = new World();
+    const process = await world.start();
+    world.isBusy = true;
+    process.give(personsMessage("m-1", "look"));
+    const behind = process.give(personsMessage("m-2", "and here", {}, { post: OTHER_POST }));
+    await world.settle();
+    const lost = Promise.reject(new Error("the harness gave no answer"));
+    lost.catch(() => undefined);
+    world.takingBack = lost;
+    const stopping = process.mail.stop();
+    await world.settle();
+    expect((await stopping).map(({ delivery, end }) => [delivery.id, end])).toEqual([
+      [POST, "not-known"],
+      [OTHER_POST, "not-run"],
+    ]);
+    expect(process.answerTo(behind)).toBe("handled");
   });
 
   test("a Stop takes back both copies of one message, and tells of it once", async () => {
@@ -6754,7 +6774,7 @@ describe("a list's answer that names a loss or a move", () => {
 });
 
 describe("a person's message that the program still holds from the path before", () => {
-  const behindASlowOne = async (takesBack: TakenBack) => {
+  const behindASlowOne = async (takesBack: TakenBack | Error) => {
     const world = new World();
     const asked: (boolean | undefined)[] = [];
     const written = Promise.withResolvers<DurableEffect>();
@@ -6765,6 +6785,7 @@ describe("a person's message that the program still holds from the path before",
             effect: written.promise,
             async takeBack(forStop) {
               asked.push(forStop);
+              if (takesBack instanceof Error) throw takesBack;
               return takesBack;
             },
           }
@@ -6808,6 +6829,21 @@ describe("a person's message that the program still holds from the path before",
       );
     }
   );
+
+  test("a Stop at which the program fails to answer for one message does not know of that one, and takes back those before and behind it", async () => {
+    const { world, process } = await behindASlowOne(new Error("the program gave no answer"));
+    const last = process.give(personsMessage("m-3", "last", {}, { post: LAST_POST }));
+    await world.settle();
+    const stopping = process.mail.stop();
+    await world.settle();
+    expect((await stopping).map(({ delivery, end }) => [delivery.id, end])).toEqual([
+      [POST, "not-run"],
+      [OTHER_POST, "not-known"],
+      [LAST_POST, "not-run"],
+    ]);
+    expect(process.answerTo(last)).toBe("handled");
+    expect(world.logged.join("\n")).toContain("the program gave no answer");
+  });
 
   test.each(["taken", "seen"] as const)(
     "a move back to the relay asks for it too, and waits for its end only where the program keeps it: %s",
