@@ -41,11 +41,16 @@ type upgradeFacts struct {
 	Generation                                  uint64
 	Process                                     bool
 	Old                                         upgradeMessage
+	Paused, Drained, Unstarted                  bool
+	PauseID                                     int64
+	PauseState                                  string
+	PauseStops, Startable                       []string
 }
 
 type upgradeMessage struct {
 	ID, Text, Where                                  string
 	Delivered, Confirmed, Prompted, ReachedOldWorker bool
+	AfterPause                                       string
 }
 
 type liveWorker struct {
@@ -68,6 +73,7 @@ const (
 	takeOldTextArrives  = 45 * time.Second
 	takeOwnTurnCounted  = 15 * time.Second
 	takeArchitectServed = 30 * time.Second
+	takePausedWatch     = 8 * time.Second
 )
 
 type takeRow struct {
@@ -150,6 +156,7 @@ type takeRun struct {
 	settled   bool
 	frozen    bool
 	every     func(*stepClaimant, takePrompt)
+	resumed   time.Duration
 }
 
 func TestUpgradeTake(t *testing.T) {
@@ -170,6 +177,13 @@ func TestUpgradeTake(t *testing.T) {
 		{name: "11 no process, no model recorded, old message delivered and never confirmed, role file, reports", store: "role", strip: true, queued: true, fileModel: planProberModel, watch: 75 * time.Second, run: takeFresh(planProberModel)},
 		{name: "12 worker in a turn, unsent old message, plan role with no file, reports", store: "busyrole", watch: 60 * time.Second, run: takeKept},
 		{name: "13 built-in role, as row 1, then its pull request merges and the issue asks for its close", store: "builtin", watch: 45 * time.Second, run: closeMoved},
+		{name: "14 launch in flight at the pause, old message delivered and never confirmed, reports", store: "builtinp", watch: 75 * time.Second, run: takeOld},
+		{name: "15 launch in flight at the pause, its task still in the outbox, reports", store: "earlyp", watch: 90 * time.Second, run: takeOnce},
+		{name: "16 worker in a turn at the pause, unsent old message, reports", store: "busyp", watch: 75 * time.Second, run: takeKept},
+		{name: "17 live worker holds a delivered task it never started, reports", store: "kept", watch: 60 * time.Second, run: takeHeld},
+		{name: "18 live worker holds a delivered task it never started, at the pause, reports", store: "keptp", watch: 75 * time.Second, run: takeHeld},
+		{name: "19 as row 6, held to one start in the original conversation", store: "early", watch: 75 * time.Second, run: takeOnce},
+		{name: "20 plan role, launch in flight at the pause, old message delivered and never confirmed, reports", store: "rolep", watch: 75 * time.Second, run: takeOld},
 	} {
 		id, _, _ := strings.Cut(row.name, " ")
 		t.Run(id, func(t *testing.T) {
@@ -178,6 +192,7 @@ func TestUpgradeTake(t *testing.T) {
 			k.note("SCENARIO %s", row.name)
 			k.boot()
 			k.connectLive()
+			k.resumeThePause()
 			row.run(k)
 			k.finish()
 		})
@@ -192,6 +207,41 @@ func takeOld(k *takeRun) {
 	k.check("saved-old-text-once", len(texts) == 1 && texts[0].class == "old" && k.kept(texts[0]) && k.target(texts[0]),
 		"%s, want the saved message %s once in %s", k.textsText(), k.facts.Old.ID, k.facts.Session)
 	k.checkReport()
+}
+
+func takeOnce(k *takeRun) {
+	k.observe()
+	starts, texts := k.starts(), k.texts()
+	k.check("one-resume-of-the-original-conversation", len(starts) == 1 && starts[0].method == "Resume" && starts[0].session == k.facts.Session &&
+		starts[0].spec.Claim == claim.Token(k.facts.Token) && starts[0].outcome == "served" && starts[0].seen >= k.resumed, "%s, want one Resume of %s in %s, not before +%s", k.startsText(), k.facts.Token, k.facts.Session, tenths(k.resumed))
+	k.check("one-text-in-the-original-conversation", len(texts) == 1 && k.kept(texts[0]) && k.target(texts[0]),
+		"%s, want the message %s or the brief of attempt %s once in %s", k.textsText(), k.facts.Old.ID, k.facts.Attempt, k.facts.Session)
+	k.checkReport()
+}
+
+func takeHeld(k *takeRun) {
+	k.observe()
+	starts, texts := k.starts(), k.texts()
+	k.check("no-needless-start", len(starts) == 0 || len(starts) == 1 && starts[0].method == "Resume" && starts[0].session == k.facts.Session && k.contract != api.DaemonAPIVersion(),
+		"%s; the old process speaks plugin contract %d and the daemon %d; want no start, or one Resume of the kept session for that difference", k.startsText(), k.contract, api.DaemonAPIVersion())
+	k.check("one-text-in-the-kept-session", len(texts) == 1 && k.kept(texts[0]) && k.target(texts[0]),
+		"%s, want the message %s or the brief of attempt %s once in %s", k.textsText(), k.facts.Old.ID, k.facts.Attempt, k.facts.Session)
+	k.checkReport()
+}
+
+func (k *takeRun) resumeThePause() {
+	if !k.facts.Paused {
+		return
+	}
+	k.note("PAUSE %d of the old daemon stands at the boot: drained %t; stops %q; could still start %q; message after the pause: %s", k.facts.PauseID, k.facts.Drained, k.facts.PauseStops, k.facts.Startable, k.facts.Old.AfterPause)
+	k.until(takePausedWatch, func() bool { return false })
+	k.check("nothing-while-paused", len(k.starts()) == 0 && len(k.texts()) == 0, "%s; %s, while the pause stood", k.startsText(), k.textsText())
+	status, body := k.r.d.request(http.MethodPost, "/legion/v1/operator/project/resume", nil, true)
+	k.resumed = k.since()
+	k.note("RESUME the operator's resume at +%s = %d %.600s", tenths(k.resumed), status, body)
+	if status != http.StatusOK {
+		k.t.Fatalf("the operator's resume = %d %s", status, body)
+	}
 }
 
 func closeMoved(k *takeRun) {
@@ -621,7 +671,11 @@ func (k *takeRun) sameAsLeft(pool *store.Pool) {
 		message = `select 'outbox:' || id from outbox where kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = $1 and payload->>'task' = $2`
 		whose = facts.Role
 	}
-	same("the old message", textRows(k.t, pool, message, whose, facts.Old.Text), facts.Old.ID)
+	if facts.Paused && strings.HasPrefix(facts.Old.AfterPause, "gone") {
+		k.note("LEFT the old message %s is gone after the pause: %s", facts.Old.ID, facts.Old.AfterPause)
+	} else {
+		same("the old message", textRows(k.t, pool, message, whose, facts.Old.Text), facts.Old.ID)
+	}
 	k.note("LEFT %s %s in %s at generation %d, process %t; message %s in %s for attempt %s: delivered %t, confirmed %t, received by the old worker %t", facts.Token, facts.State, facts.Session,
 		facts.Generation, facts.Process, facts.Old.ID, facts.Old.Where, facts.Attempt, facts.Old.Delivered, facts.Old.Confirmed, facts.Old.ReachedOldWorker)
 }
@@ -630,9 +684,13 @@ func (k *takeRun) connectLive() {
 	r := k.r
 	for _, held := range k.facts.Live {
 		token := claim.Token(held.Token)
+		open := held.Open
+		if held.Token == k.facts.Token && k.facts.Unstarted {
+			open = nil
+		}
 		c := &stepClaimant{r: r.stepRecordsRig, token: token, issue: r.key, tree: held.Tree, role: claim.Role(held.Role), session: held.Session,
 			secret: held.Secret, model: held.Model, setModel: held.SetModel, bootToken: held.BootToken, prompts: make(chan shimwire.Prompt, 8),
-			open: held.Open, inTurn: len(held.Open) > 0, counts: held.Counts, read: held.Read, outsideForm: held.OutsideForm, overflowed: held.Overflowed}
+			open: open, inTurn: len(open) > 0, counts: held.Counts, read: held.Read, outsideForm: held.OutsideForm, overflowed: held.Overflowed}
 		stored, found, err := r.st.ReadClaim(context.Background(), token)
 		if err != nil || !found {
 			k.t.Fatalf("read the claim of the live worker %s: found %t, %v", token, found, err)
