@@ -4,18 +4,15 @@
 # must fail: TestOnlyASessionAndDispatchReachTheACPRelay
 --- a/packages/envoy/natsgrant/native_session.go
 +++ b/packages/envoy/natsgrant/native_session.go
-@@ -1,6 +1,9 @@
- package natsgrant
+@@ -3,6 +3,7 @@
+ import (
+ 	"slices"
  
--import "github.com/sjawhar/envoy/listenerwire/native"
-+import (
 +	"github.com/sjawhar/envoy/internal/bus"
-+	"github.com/sjawhar/envoy/listenerwire/native"
-+)
+ 	"github.com/sjawhar/envoy/listenerwire/native"
+ )
  
- var sessionServiceVerbs = []string{
- 	native.HeartbeatVerb, native.SessionCallVerbList, native.SessionCallVerbMail,
-@@ -28,7 +31,7 @@
+@@ -32,7 +33,7 @@
  	if err != nil {
  		return Permissions{}, err
  	}

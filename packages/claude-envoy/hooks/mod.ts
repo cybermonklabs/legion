@@ -70,6 +70,7 @@ import {
   RECOVERY_MARKER_PREFIX,
 } from "./mod-protocol"
 import { createMessageWriter, type RowClaim, type RowStamp, type WriterHost } from "./mod-writer"
+import { cutText, tailStart } from "./text-cut"
 
 function isWatchedDoor(door: SessionAppendDoor): door is ModAppendDoor {
   const watched: readonly string[] = MOD_APPEND_DOORS
@@ -121,7 +122,10 @@ function shortened(_key: string, value: unknown): unknown {
   if (typeof value !== "string") return value
   const cut = value.length - LONG_TEXT_HEAD_CHARS - LONG_TEXT_TAIL_CHARS
   if (cut <= 0) return value
-  return `${value.slice(0, LONG_TEXT_HEAD_CHARS)}\n${leftOut(cut)}\n${value.slice(-LONG_TEXT_TAIL_CHARS)}`
+  const head = cutText(value, LONG_TEXT_HEAD_CHARS)
+  const tailFrom = tailStart(value, value.length - LONG_TEXT_TAIL_CHARS)
+  const tail = value.slice(tailFrom)
+  return `${head}\n${leftOut(value.length - head.length - tail.length)}\n${tail}`
 }
 
 function smallerForms(event: ModEvent, chars: number): readonly ModEvent[] {
@@ -199,7 +203,7 @@ interface SessionLink {
 
 function errorText(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error)
-  return message.slice(0, 500)
+  return cutText(message, 500)
 }
 
 function readPoll(text: string): ModRequestsBody {

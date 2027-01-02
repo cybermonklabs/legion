@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -152,9 +151,7 @@ func TestAPlanHoldersWritesWaitForTheHoldersIssueWithNoConnection(t *testing.T) 
 	rig := newPlanHolderRig(t, strings.Join([]string{"The original plan.", replaced, rejected, deleted}, "\n\n"))
 	documents := testserver.RoutedDocuments(t, rig.Served)
 	insertion := func(mark, author, words string) map[string]any {
-		apitest.WriteBrowserMark(t, rig.Database, documents, rig.plan.ID, docs.MarkSpec{
-			Kind: docs.MarkSuggestion, ID: mark, Attrs: apitest.BrowserSuggestionAttrs(mark, author, "insert"),
-		}, words)
+		apitest.WriteCraftedMark(t, rig.Database, documents, rig.plan.ID, apitest.BrowserSuggestion(mark, author, "insert"), words)
 		return map[string]any{
 			"body": "Add these words.", "anchor": map[string]string{"artifact": rig.plan.Slug, "mark_id": mark},
 			"suggestion": map[string]string{"replace_with": words},

@@ -143,10 +143,9 @@ func newAccessCaseWorld(t *testing.T) *accessCaseWorld {
 	reads := &apitest.AccessCaseReads{}
 	stand := modeltest.New(t, modeltest.Rule{Contains: apitest.DefineMarker, Reply: modeltest.Reply{Text: accessCaseDefinition}})
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{
-		Register:           apptest.RegisterModules,
-		RecipientsAtCommit: true,
-		Store:              storetest.TracedStore(t, storetest.Open(t), reads),
-		RewriteDefine:      requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		Register:      apptest.RegisterModules,
+		Store:         storetest.TracedStore(t, storetest.Open(t), reads),
+		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
 	world := &accessCaseWorld{PrivateDocumentRig: rig, reads: reads}
 	world.absent = accessCasePlace{
@@ -484,7 +483,7 @@ func accessCaseNamesHidden(statement apitest.SentStatement, names []string) (str
 func (world *accessCaseWorld) handlerReads(t *testing.T, method, pattern string, request *http.Request) (*httptest.ResponseRecorder, []apitest.SentStatement) {
 	t.Helper()
 	name := method + " " + pattern
-	for _, route := range testserver.ServedRoutes(world.Served) {
+	for _, route := range core.RoutesAndEntries(testserver.ServedRoutes(world.Served)) {
 		if route.Method+" "+route.Pattern != name {
 			continue
 		}

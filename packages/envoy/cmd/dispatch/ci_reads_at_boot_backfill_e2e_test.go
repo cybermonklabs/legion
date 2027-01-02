@@ -344,6 +344,7 @@ func bootReadsBackfillStep(t *testing.T) {
 	}
 	logOutputOnFailureEvent(t, "envoy-dispatch, the test-hooks build of the backfill step", process)
 	process.waitHealthy(t)
+	process.awaitLoggedLine(t, logLine("dispatch architecture: marked each source no answer of GitHub reached for a day", "sources", "0"))
 	bootReadsAwaitBound(t, js, database.Pool)
 	seed(9)
 	seed(12)
@@ -460,7 +461,7 @@ func bootReadsBackfillStep(t *testing.T) {
 	run := func(backfill func(...string) (string, int), args ...string) (string, []githubtest.Request, uint64) {
 		t.Helper()
 		from, seen := lastSeq(), len(github.counter.Requests())
-		output, code := backfill(args...)
+		output, code := backfill(append(args, "--no-event-store")...)
 		t.Logf("envoy-dispatch ci-backfill %s exited %d:\n%s", strings.Join(args, " "), code, output)
 		if code != 0 {
 			t.Fatalf("envoy-dispatch ci-backfill %s exited %d", strings.Join(args, " "), code)
@@ -687,7 +688,7 @@ func bootReadsBackfillStep(t *testing.T) {
 	bootReadsBackfillLine(t, "the third run", thirdOutput, thirdRequests, 11, -1)
 
 	passes.awaitEachLoop(t)
-	t.Run("each loop ended a pass after the second activation, and the CI reconcile took up every open head", func(t *testing.T) {
+	t.Run("each periodic loop ended a pass after the second activation, and the CI reconcile took up every open head", func(t *testing.T) {
 		passes.assert(t, github.counter.Requests(), heads)
 	})
 	t.Run("the server of the backfill step runs its three test settings, and no other", func(t *testing.T) {
@@ -739,7 +740,7 @@ func (p *bootReadsBackfillPasses) ended(ctx context.Context) (map[string]int, er
 		return nil, fmt.Errorf("count the CI reconcile's passes: %w", err)
 	}
 	ended[cireconcile.Lease] = reconciles
-	for _, lease := range []string{"delivery-reconcile", "merge-window-reconcile", "architecture-import"} {
+	for _, lease := range []string{"delivery-reconcile", "merge-window-reconcile"} {
 		var passes int
 		if err := p.pool.QueryRow(ctx, `select count(*) from duty_passes where lease = $1 and boundary > $2`, lease, p.from).Scan(&passes); err != nil {
 			return nil, fmt.Errorf("count the passes of %s: %w", lease, err)
@@ -751,7 +752,7 @@ func (p *bootReadsBackfillPasses) ended(ctx context.Context) (map[string]int, er
 
 func (p *bootReadsBackfillPasses) awaitEachLoop(t *testing.T) {
 	t.Helper()
-	testwait.Until(t, "each of the server's loops to end a pass that began after the second activation", func() (string, bool) {
+	testwait.Until(t, "each periodic loop to end a pass that began after the second activation", func() (string, bool) {
 		ended, err := p.ended(context.Background())
 		if err != nil {
 			return err.Error(), false

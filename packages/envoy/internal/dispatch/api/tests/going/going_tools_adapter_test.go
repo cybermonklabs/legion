@@ -5,9 +5,11 @@ package going_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -90,7 +92,7 @@ func TestGoingPeopleCandidatesReadEveryPage(t *testing.T) {
 	}
 }
 
-func candidateReadAs(t *testing.T, server *api.ServerForTest, handler http.Handler, tool string, arguments map[string]string) agentwire.CallAnswer {
+func candidateReadAs(t *testing.T, server *api.ServerForTest, handler http.Handler, tool string, arguments any) agentwire.CallAnswer {
 	t.Helper()
 	raw, err := json.Marshal(arguments)
 	if err != nil {
@@ -251,8 +253,7 @@ func TestGoingCandidateReadsUsePersonRoutes(t *testing.T) {
 		"/api/v2/issues/TEST-1/artifacts?include_deleted=true&limit=200&offset=0&slug=notes",
 		"/api/v2/artifacts/" + id + "?include=blocks",
 		"/api/v2/search-results?kind=document&limit=1&offset=9007199254740992&q=harbour",
-		"/api/v2/artifacts/" + id,
-		"/api/v2/artifacts/" + id + "/versions/2",
+		"/api/v2/artifacts/" + id + "?include=text&version=2",
 		"/api/v2/users?limit=200&offset=0",
 	}
 	doer := candidateTestDoer(func(r *http.Request) (*http.Response, error) {
@@ -266,6 +267,8 @@ func TestGoingCandidateReadsUsePersonRoutes(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/v2/issues/TEST-1/artifacts":
 			body = `{"items":[{"id":"` + id + `","slug":"notes","name":"notes.md","kind":"doc"}],"total":1,"limit":200,"offset":0}`
+		case "/api/v2/artifacts/" + id:
+			body = `{"id":"` + id + `","kind":"doc","markdown":"Second.","selected_version":{"number":2}}`
 		case "/api/v2/users":
 			body = `{"items":[{"login":"ada@example.test","name":"Ada Lovelace"},{"login":"byron@example.test","name":"Ada Byron"},{"login":"grace@example.test","name":"Grace Hopper"}],"total":3,"limit":200,"offset":0}`
 		}
@@ -286,6 +289,41 @@ func TestGoingCandidateReadsUsePersonRoutes(t *testing.T) {
 	if err != nil || got.Cut || !strings.Contains(string(got.Body), "ada@example.test") || !strings.Contains(string(got.Body), "byron@example.test") || strings.Contains(string(got.Body), "grace@example.test") || len(want) != 0 {
 		t.Fatalf("people candidates: %+v, %v; remaining reads %v", got, err, want)
 	}
+}
+
+// TestGoingCandidateReadOfAVersionHoldsWhatTheVersionsAddressAnswers: the read of a version
+// answers the artifact's row beside it, and a run is told the version alone.
+func TestGoingCandidateReadOfAVersionHoldsWhatTheVersionsAddressAnswers(t *testing.T) {
+	t.Parallel()
+	handler, _, _, server := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	issue := testserver.CreateTestIssue(t, handler, "QUAY", "Inspect the ferry manifest")
+	notes := testserver.UploadIssueDocument(t, handler, issue, "notes.md", "First.\n").ID
+	testserver.UploadIssueDocument(t, handler, issue, "notes.md", "Second.\n")
+	for _, arguments := range []map[string]any{
+		{"artifact": notes, "version": 1}, {"issue": issue, "artifact": "notes-md", "version": 1}, {"artifact": notes, "version": 2}, {"artifact": notes, "version": 3},
+	} {
+		want := apitest.DispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/v2/artifacts/%s/versions/%d", notes, arguments["version"]), nil, "alice")
+		got := candidateReadAs(t, server, handler, "dispatch_doc_read", arguments)
+		if got.Status != want.Code {
+			t.Errorf("%v: %d %s, want %d", arguments, got.Status, got.Body, want.Code)
+			continue
+		}
+		if want.Code != http.StatusOK {
+			continue
+		}
+		if held, wanted := decodedJSON(t, got.Body), decodedJSON(t, want.Body.Bytes()); !reflect.DeepEqual(held, wanted) {
+			t.Errorf("%v: a run is told %v, want %v as the version's own address answers", arguments, held, wanted)
+		}
+	}
+}
+
+func decodedJSON(t *testing.T, body []byte) any {
+	t.Helper()
+	var held any
+	if err := json.Unmarshal(body, &held); err != nil {
+		t.Fatalf("decode %s: %v", body, err)
+	}
+	return held
 }
 
 func TestGoingCandidateReadKeepsThePersonsProjectBoundary(t *testing.T) {
@@ -355,8 +393,10 @@ func TestGoingCandidateReadKeepsThePersonsProjectBoundary(t *testing.T) {
 func TestGoingCandidateBindingsAreMountedReads(t *testing.T) {
 	t.Parallel()
 	mounted := map[string]bool{}
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
-		if route.Method == http.MethodGet && route.Read.Writes == core.ReadWritesNothingForTest {
+	for _, route := range servedRoutes() {
+		if route.Method == http.MethodGet && !slices.ContainsFunc(core.RoutesAndEntries([]core.ApiRouteForTest{route}), func(answering core.ApiRouteForTest) bool {
+			return answering.Read.Writes != core.ReadWritesNothingForTest
+		}) {
 			mounted[route.Pattern] = true
 		}
 	}

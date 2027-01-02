@@ -172,7 +172,6 @@ func (rig *servedRig) age(t *testing.T, by time.Duration) {
 	`, by)
 	rig.exec(t, `update delivery_intents set created_at = created_at - $1::interval, first_tried_at = first_tried_at - $1::interval`, by)
 	rig.exec(t, `update comment_deliveries set created_at = created_at - $1::interval`, by)
-	rig.exec(t, `update message_deliveries set created_at = created_at - $1::interval`, by)
 }
 
 func (rig *servedRig) now() time.Time { return time.Now().Add(rig.aged) }
@@ -191,8 +190,16 @@ func (rig *servedRig) comment(t *testing.T) sentPost {
 
 func (rig *servedRig) message(t *testing.T) sentPost {
 	t.Helper()
-	return sentPost{"message", createdID(t, "the message", dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+"/messages",
+	return sentPost{"comment", createdID(t, "the message", dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+"/messages",
 		map[string]any{"body": "For the role.", "target": "role:" + rig.mention, "delivery": "steer"}))}
+}
+
+func (rig *servedRig) carriedMessage(t *testing.T) sentPost {
+	t.Helper()
+	post := rig.message(t)
+	post.kind = "message"
+	rig.exec(t, ofAMessage+` where post_id = $1`, post.id)
+	return post
 }
 
 func (rig *servedRig) event(t *testing.T) model.Event {
@@ -254,12 +261,12 @@ func (rig *servedRig) requireTold(t *testing.T, what string, asked func() int, s
 
 func (rig *servedRig) requirePostTold(t *testing.T, post sentPost, says ...string) {
 	t.Helper()
-	reference := "the " + post.kind + " dispatch://" + relayIssue + "/" + post.kind + "/" + post.id
+	reference := "the comment dispatch://" + relayIssue + "/comment/" + post.id
 	body := rig.requireTold(t, reference, func() int { return len(rig.askedFor(post)) }, append(says, reference, "`"+rig.mention+"`")...)
 	rig.requireTimes(t, reference, body, rig.firstTried(t, post))
 }
 
-var toldTimes = regexp.MustCompile(`It was first tried at (.+? UTC), and Dispatch stopped at (.+? UTC): `)
+var toldTimes = regexp.MustCompile(`It was first tried at (.+? UTC), and Dispatch stopped at (.+? UTC)[:.] `)
 
 func (rig *servedRig) requireTimes(t *testing.T, what, body string, first time.Time) {
 	t.Helper()
@@ -302,6 +309,8 @@ const (
 	noReadSeen   = "No read of "
 	sendAgain    = "send it the work again"
 	lookFirst    = rolesend.MayHaveArrivedAdvice
+
+	inTheServersLog = "The details are in the server's log"
 )
 
 func TestEachEndOfARoleSendIsTold(t *testing.T) {
@@ -339,7 +348,7 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 				t.Errorf("the requests of %s are %+v, want one that names its project and the other issue's", eventType, asked)
 			}
 			rig.requireTold(t, eventType, func() int { return len(sent()) },
-				notDelivered+"an event to the role `"+rig.route+"`. The details are in the server's log.")
+				notDelivered+"an event to the role `"+rig.route+"`. "+inTheServersLog+".")
 		}
 	})
 
@@ -388,7 +397,7 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newRigSending(t, func(rig *servedRig) rolesend.Sender { return rig.told })
-			for _, write := range []func(*testing.T) sentPost{rig.comment, rig.message} {
+			for _, write := range []func(*testing.T) sentPost{rig.comment, rig.message, rig.carriedMessage} {
 				post := row.firstTry(t, rig, write)
 				rig.told.tell(stored)
 				rig.pass(t)
@@ -565,7 +574,7 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 		{"expired", noReadSeen, "was recorded", lookFirst},
 		{"recipient_refused", notDelivered, "the session that held the role could not take it", sendAgain},
 		{rolesend.TooLarge, mayBeThere, "it is too large for Envoy", lookFirst},
-		{"a_later_word", mayBeThere, "`a_later_word`", lookFirst},
+		{"a_later_word", mayBeThere, inTheServersLog, lookFirst},
 	} {
 		t.Run("ended, "+row.word, func(t *testing.T) {
 			t.Parallel()
@@ -613,10 +622,13 @@ func TestTheEndOfARetrySaysWhatAnEarlierAttemptLeftOpen(t *testing.T) {
 			rig.pass(t)
 			rig.requirePostTold(t, post, doubt...)
 		}, "steer", doubt},
-		{"its answer was lost, and the Retry is in another mode", []func(*servedRig, *testing.T) sentPost{message}, func(t *testing.T, rig *servedRig, post sentPost) {
+		{"its answer was lost, and an older build replaced it in another mode", []func(*servedRig, *testing.T) sentPost{message}, func(t *testing.T, rig *servedRig, post sentPost) {
 			rig.told.tell(lost)
 			rig.pass(t)
-			rig.exec(t, `update message_deliveries set claimed_at = claimed_at - interval '5 minutes' where message_id = $1`, post.id)
+			rig.exec(t, `update comment_deliveries set state = 'failed', claimed_at = null, error = $2 where comment_id = $1`,
+				post.id, model.MessageSupersededByModeChange)
+			rig.exec(t, ofAMessage+`, state = 'failed', settled_at = now(), last_error = $2 where post_id = $1`,
+				post.id, model.MessageSupersededByModeChange)
 		}, "aside", doubt},
 		{"a session got it and reported an error", []func(*servedRig, *testing.T) sentPost{comment, message}, func(t *testing.T, rig *servedRig, post sentPost) {
 			const reader = "ses_reported_an_error"
@@ -681,7 +693,7 @@ func (rig *servedRig) requireNewAttempt(t *testing.T, post sentPost) {
 	t.Helper()
 	var states []string
 	if err := rig.database.Pool.QueryRow(t.Context(), `
-		select array_agg(state order by attempt) from `+post.kind+`_deliveries where `+post.kind+`_id = $1
+		select array_agg(state order by attempt) from comment_deliveries where comment_id = $1
 	`, post.id).Scan(&states); err != nil {
 		t.Fatalf("read the attempts of the %s: %v", post.kind, err)
 	}

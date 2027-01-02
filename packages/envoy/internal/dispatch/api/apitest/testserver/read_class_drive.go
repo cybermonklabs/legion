@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -75,7 +76,7 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v1/references/questions": {Target: "/api/v1/references/questions?kind=artifact&id=$spec", Statement: apitest.StatementOf(`\bfrom\s+\(values\s+\(\$1::uuid\)\)\s+d\s+\(id\)`)},
 	"GET /api/v1/reference-targets":    {Target: "/api/v1/reference-targets?ref=$issueRef&ref=$specRef", Statement: apitest.StatementOf(`\ba\.ref_key,\s*a\.issue_key\b`)},
 	"GET /api/v1/block-links":          {Target: "/api/v1/block-links?from=$linksRef&to=$specRef", Statement: apitest.StatementOf(`\bblock_refs\b`)},
-	"GET /api/v1/lenses":               {Target: "/api/v1/lenses?on=$issueRef", Statement: apitest.StatementOf(`\bt\.to_kind\s*=\s*\$1\s+and\s+t\.to_id\s*=\s*\$2\s+and\s+t\.kind\s*=\s*'part_of'\s+and\s+t\.from_kind\s*=\s*'lens'`)},
+	"GET /api/v1/lenses":               {Target: "/api/v1/lenses?on=$issueRef", Statement: apitest.StatementOf(`\bt\.to_kind\s*=\s*any\(\$1\)\s+and\s+t\.to_id\s*=\s*any\(\$2\)\s+and\s+t\.kind\s*=\s*'part_of'\s+and\s+t\.from_kind\s*=\s*'lens'`)},
 	"GET /api/v1/issues/{key}/subscribers": {Target: "/api/v1/issues/$issue/subscribers",
 		Statement: apitest.StatementOf(`\bselect\s+i\.project_key,\s*p\.visibility\s*=\s*'private'\s+from\s+(public\.)?issues\s+i\s+join\s+(public\.)?projects\b`)},
 	"GET /api/v1/issues/{key}/artifacts": {Target: "/api/v1/issues/$issue/artifacts", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+issue_key\s*=\s*\$1\s+and\s+artifact_deletions\.deleted_at\s+is\s+null\s+and\s+not\s+exists\s*\(\s*select\s+1\s+from\s+artifact_retirements\b`)},
@@ -86,8 +87,8 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 			{Path: "checks.*.pass_stands.subjects.*.basis.learned_at.at", Reason: "the same moment, on the basis each subject's pass stands at"},
 		}},
 	"GET /api/v1/issues/{key}/coverage":      {Target: "/api/v1/issues/$issue/coverage", Statement: apitest.StatementOf(`\bt\.type\s*=\s*'requirement'`)},
-	"GET /api/v1/issues/{key}/messages":      {Target: "/api/v1/issues/$issue/messages", Statement: apitest.StatementOf(`\bfrom\s+messages\s+where\s+issue_key\s*=\s*\$1\s+and\s+in_reply_to\s+is\s+null\b`)},
-	"GET /api/v1/issues/{key}/messages/{id}": {Target: "/api/v1/issues/$issue/messages/$message", Statement: apitest.StatementOf(`\bfrom\s+messages\s+where\s+id\s*=\s*\$1\s+and\s+issue_key\s*=\s*\$2\b`)},
+	"GET /api/v1/issues/{key}/messages":      {Target: "/api/v1/issues/$issue/messages", Statement: apitest.IssueMessageRootsStatement},
+	"GET /api/v1/issues/{key}/messages/{id}": {Target: "/api/v1/issues/$issue/messages/$message", Statement: apitest.MessageThreadStatement},
 	"GET /api/v1/issues/{key}/handoffs":      {Target: "/api/v1/issues/$issue/handoffs", Statement: apitest.StatementOf(`\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+order\s+by\b`)},
 	"GET /api/v1/issues/{key}/handoffs/bodies": {Target: "/api/v1/issues/$issue/handoffs/bodies?ids=$handoff",
 		Statement: apitest.StatementOf(`\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+and\s+id\s*=\s*any\b`)},
@@ -98,17 +99,17 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v1/issues/{key}/proposed":     {Target: "/api/v1/issues/$issue/proposed", Statement: apitest.StatementOf(`\bfrom\s+graph_nodes\s+held\s+where\s+held\.state\s*=\s*'proposed'`)},
 	"GET /api/v1/issues/{key}/role-holders": {Target: "/api/v1/issues/$issue/role-holders", Statement: apitest.StatementOf(`\bleft\s+join\s+issue_role_session_holders\b`)},
 	"GET /api/v1/handoffs/{id}":             {Target: "/api/v1/handoffs/$handoff", Statement: apitest.StatementOf(`\bfrom\s+handoffs\s+where\s+id\s*=\s*\$1\b`)},
-	"GET /api/v1/messages/{id}":             {Target: "/api/v1/messages/$message", Statement: apitest.StatementOf(`\bwith\s+recursive\s+thread\s+as\b`)},
-	"GET /api/v1/messages/{id}/blocks":      {Target: "/api/v1/messages/$message/blocks", Statement: apitest.StatementOf(`\bfrom\s+messages\s+m\s+left\s+join\s+message_bl`)},
+	"GET /api/v1/messages/{id}":             {Target: "/api/v1/messages/$message", Statement: apitest.MessageThreadStatement},
+	"GET /api/v1/messages/{id}/blocks":      {Target: "/api/v1/messages/$message/blocks", Statement: apitest.StatementOf(`\bleft\s+join\s+comment_block_state\b`)},
 	"GET /api/v1/messages/{id}/history":     {Target: "/api/v1/messages/$correctedMessage/history", Statement: apitest.StatementOf(apitest.PostHistoryStatement)},
 	"GET /api/v1/inbox": {Target: "/api/v1/inbox", Statement: apitest.StatementOf(`\bfrom\s+ask_follows\s+f\s+where\s+f\.ask_id\s*=\s*any\b`),
-		AlsoStatement: apitest.GateVersionProbe},
+		AlsoStatements: []*regexp.Regexp{apitest.GateVersionProbe}},
 	"GET /api/v1/me/answers":    {Target: "/api/v1/me/answers", Statement: apitest.StatementOf(`\bfrom\s+person_answers\b`)},
-	"GET /api/v1/me/agreements": {Target: "/api/v1/me/agreements", Statement: apitest.StatementOf(`\bfrom\s+answer_agreements\s+g\b`)},
+	"GET /api/v1/me/agreements": {Target: "/api/v1/me/agreements", Statement: apitest.StatementOf(`\bfrom\s+agreements\s+where\s+ask_id\s+is\s+not\s+null\)\s+g\b`)},
 	"GET /api/v1/me/reviews":    {Target: "/api/v1/me/reviews", Statement: apitest.StatementOf(`\bfrom\s+artifact_reviews\s+review\b`)},
 	"GET /api/v1/me/replies": {Target: "/api/v1/me/replies?state=inbox", Statement: apitest.StatementOf(`\bfrom\s+user_threads\s+u\b`),
-		AlsoStatement: apitest.GateVersionProbe,
-		Volatile:      []apitest.VolatileMember{{Path: "as_of", Reason: apitest.ReadTime}}},
+		AlsoStatements: []*regexp.Regexp{apitest.GateVersionProbe},
+		Volatile:       []apitest.VolatileMember{{Path: "as_of", Reason: apitest.ReadTime}}},
 	"GET /api/v1/search": {Target: "/api/v1/search?q=drive", Statement: searchEngineReadingStatement,
 		Volatile: []apitest.VolatileMember{{Path: "took_ms", Reason: apitest.SearchTook}, {Path: "search_id", Reason: apitest.SearchRecorded}}},
 	"GET /api/v1/search/results": {Target: "/api/v1/search/results?q=drive", Statement: searchEngineReadingStatement,
@@ -118,13 +119,13 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v1/agents":                               {Target: "/api/v1/agents", Statement: apitest.StatementOf(`\ba\.author->>'kind'\s*=\s*'session'`)},
 	"GET /api/v1/agents/known":                         {Target: "/api/v1/agents/known?id=$session", Statement: apitest.StatementOf(`\bfrom\s+unnest\(\$1::text\[\]\)\s+with\s+ordinality\s+as\s+asked\b`)},
 	"GET /api/v1/agents/{session_id}/answers":          {Target: "/api/v1/agents/$session/answers?since=$answersSince", Statement: apitest.StatementOf(`\bwith\s+` + regexp.QuoteMeta(access.LimitedPeopleCTE) + `,\s+reached_by_destination\s+as\b`)},
-	"GET /api/v1/agents/{session_id}/messages":         {Target: "/api/v1/agents/$session/messages", Statement: apitest.StatementOf(`\bwith\s+recursive\s+direct_roots\s+as\b`)},
+	"GET /api/v1/agents/{session_id}/messages":         {Target: "/api/v1/agents/$session/messages", Statement: apitest.StatementOf(`\bwith\s+direct_roots\s+as\s*\(\s*select\s+c\.id\s+as\s+root_id\b`)},
 	"GET /api/v1/agents/{session_id}/artifacts":        {Target: "/api/v1/agents/$session/artifacts", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+session_id\s*=\s*\$1\b`)},
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}": {Target: "/api/v1/agents/$session/artifacts/$fileSlug", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+ref_key\s*=\s*\$1\b`)},
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": {Target: "/api/v1/agents/$session/artifacts/$fileSlug/versions/1",
 		Statement: apitest.StatementOf(`\bselect\s+content,\s*mime,\s*sha256,\s*size\b.*?\bfrom\s+artifact_versions\b`)},
 	"GET /api/v1/issues/{key}/asks":      {Target: "/api/v1/issues/$issue/asks?thread=1", Statement: apitest.StatementOf(`\bfrom\s+ask_follows\s+f\s+where\s+f\.ask_id\s*=\s*any\b`)},
-	"GET /api/v1/issues/{key}/decisions": {Target: "/api/v1/issues/$issue/decisions", Statement: apitest.StatementOf(`\bfrom\s+decision_keeps\b`)},
+	"GET /api/v1/issues/{key}/decisions": {Target: "/api/v1/issues/$issue/decisions", Statement: apitest.StatementOf(`\bfrom\s+agreements\b`)},
 	"GET /api/v1/asks/open": {
 		Target:    "/api/v1/asks/open?project=$project",
 		Statement: apitest.StatementOf(`\bmine\s+as\s*\(\s*select\s+a\.id,`),
@@ -170,7 +171,7 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v1/projects/{key}/artifacts/{slug}/blocks": {Target: "/api/v1/projects/$project/artifacts/$guideSlug/blocks",
 		Statement: apitest.StatementOf(`\bselect\s+anchor_block_id,\s*count\(\*\)`)},
 	"GET /api/v1/me/state":                 {Target: "/api/v1/me/state", Statement: apitest.StatementOf(`\bfrom\s+user_issue_state\s+where\s+login\b`)},
-	"GET /api/v1/me/agents/state":          {Target: "/api/v1/me/agents/state", Statement: apitest.StatementOf(`\bwith\s+recursive\s+direct_roots\s+as\b`)},
+	"GET /api/v1/me/agents/state":          {Target: "/api/v1/me/agents/state", Statement: apitest.StatementOf(`\bwith\s+direct_roots\s+as\s*\(\s*select\s+id\s+as\s+root_id,\s*direct_session_id\s+as\s+session_id\b`)},
 	"GET /api/v1/me/documents/{id}/read":   {Target: "/api/v1/me/documents/$notes/read", Statement: apitest.StatementOf(`\bfrom\s+user_document_reads\b`)},
 	"GET /api/v1/events/log":               {Target: "/api/v1/events/log?after=0", Statement: apitest.StatementOf(`\bselect\s+e\.id,\s*e\.issue_key,\s*e\.artifact_id::text\b`)},
 	"GET /api/v1/credential-requests":      {Target: "/api/v1/credential-requests?approver=me", FromMemory: apitest.NoBroker},
@@ -312,7 +313,7 @@ func (w *DriveWorld) DriveRead(t *testing.T, name string, drive apitest.RowDrive
 func (w *DriveWorld) driveReadTarget(t *testing.T, name, row, path string, drive apitest.RowDrive, tally *apitest.DriveTally, checkAnswer func(*testing.T, string, *httptest.ResponseRecorder)) {
 	t.Helper()
 	target := w.Fill(t, path)
-	pattern := strings.TrimPrefix(name, http.MethodGet+" ")
+	pattern := strings.TrimPrefix(cmp.Or(drive.Address, name), http.MethodGet+" ")
 	if !apitest.SendsItsRow(w.Rows, pattern, target) {
 		t.Fatalf("the filled target %s is no request of %s", target, name)
 	}
@@ -362,9 +363,11 @@ func (w *DriveWorld) drivePair(t *testing.T, name, row, target string, drive api
 		t.Errorf("%s: the window holds no statement matching %s among %d: the tracer did not see the handler's read:\n%s",
 			what, drive.Statement, len(statements), apitest.StatementList(statements))
 	}
-	if drive.AlsoStatement != nil && !apitest.HoldsStatement(statements, drive.AlsoStatement) {
-		t.Errorf("%s: the window holds no statement matching %s among %d: the tracer did not see the handler's additional read:\n%s",
-			what, drive.AlsoStatement, len(statements), apitest.StatementList(statements))
+	for _, also := range drive.AlsoStatements {
+		if !apitest.HoldsStatement(statements, also) {
+			t.Errorf("%s: the window holds no statement matching %s among %d: the tracer did not see the handler's additional read:\n%s",
+				what, also, len(statements), apitest.StatementList(statements))
+		}
 	}
 	if drive.ProvenDaemon {
 		if answer.Code != status {

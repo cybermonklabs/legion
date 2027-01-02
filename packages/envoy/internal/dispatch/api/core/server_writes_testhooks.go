@@ -5,6 +5,8 @@ package core
 import (
 	"sync/atomic"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type writesTestHooks struct {
@@ -29,8 +31,8 @@ func (h *writesTestHooks) WaitOfNextAttempt(drawn time.Duration) time.Duration {
 	return drawn
 }
 
-func (h *writesTestHooks) RunAfterWriteConflict(route string, err error) {
-	if h.WriteConflicted != nil {
+func (h *writesTestHooks) RunAfterWriteConflict(route string, attempt *store.Attempt, err error) {
+	if h.WriteConflicted != nil && !attempt.ConflictFired() {
 		h.WriteConflicted(route, err)
 	}
 }

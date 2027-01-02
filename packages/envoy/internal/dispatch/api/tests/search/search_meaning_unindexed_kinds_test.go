@@ -67,12 +67,12 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 	apitest.EmbedWindowsAs(t, w.database, w.embedder, "document_block", notes.ID, apitest.AngledVector(0.95, 4))
 	ask := apitest.CreateSearchAsk(t, w.handler, w.issue, "Which sextant do we keep?", "Brass")
 	apitest.EmbedWindowsAs(t, w.database, w.embedder, "ask_part", "ask/"+ask, apitest.AngledVector(0.8, 5))
-	message := w.Message(t, "The mast needs new rope.")
-	w.embedPost(t, "message", message, apitest.AngledVector(0.8, 6))
+	message := w.MovedPost(t, "The mast needs new rope.")
+	w.embedPost(t, "comment", message, apitest.AngledVector(0.95, 6))
 	apitest.ProcessAllPending(t, w.database, w.embedder)
 	cut := w.Cut(t)
 
-	want := map[string][]string{"issue": {w.issue}, "ask": {ask}, "message": {message}}
+	want := map[string][]string{"issue": {w.issue}, "ask": {ask}}
 	end := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
 	v1 := func(query url.Values) string { return "/api/v1/search/results?" + query.Encode() }
 	v2 := func(query url.Values) string { return "/api/v2/search-results?" + query.Encode() }
@@ -122,12 +122,12 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 	if at.Degraded != "" {
 		t.Fatalf("the search at the cut answered degraded %q: its meaning statement did not answer", at.Degraded)
 	}
-	for _, hit := range [][2]string{{"issue", w.issue}, {"ask", ask}, {"message", message}} {
+	for _, hit := range [][2]string{{"issue", w.issue}, {"ask", ask}} {
 		if at.hit(hit[0], hit[1]) == nil {
 			t.Errorf("the mixed search at the cut misses the %s %s by meaning: %+v", hit[0], hit[1], at.Results)
 		}
 	}
-	for _, hit := range [][2]string{{"comment", comment}, {"document", notes.ID}} {
+	for _, hit := range [][2]string{{"comment", comment}, {"comment", message}, {"document", notes.ID}} {
 		if at.hit(hit[0], hit[1]) != nil {
 			t.Errorf("the mixed search at the cut finds the %s %s without matching words: %+v", hit[0], hit[1], at.Results)
 		}
@@ -157,16 +157,18 @@ func TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(
 	})
 	testcleanup.Add(t, sync.OnceFunc(func() { close(held.release) }))
 	startHeldSearches(t, handler, held, make(chan *httptest.ResponseRecorder, 5))
+	comments := slices.Sorted(slices.Values([]string{corpus.commentID, corpus.messageID}))
 	for _, row := range []struct {
 		target string
 		want   map[string][]string
 	}{
-		{"/api/v1/search/results?q=astrolabe&kind=comment", map[string][]string{"comment": {corpus.commentID}}},
+		{"/api/v1/search/results?q=astrolabe&kind=comment", map[string][]string{"comment": comments}},
 		{"/api/v1/search?q=astrolabe&kind=document", map[string][]string{"document": {corpus.primaryArtifactID}}},
 		{"/api/v2/search-results?q=astrolabe&kind=comment&kind=document",
-			map[string][]string{"comment": {corpus.commentID}, "document": {corpus.primaryArtifactID}}},
+			map[string][]string{"comment": comments, "document": {corpus.primaryArtifactID}}},
 	} {
 		answer := searchUnindexedKinds(t, handler, row.target)
+		slices.Sort(answer.hits["comment"])
 		if answer.degraded != "" || !maps.EqualFunc(answer.hits, row.want, slices.Equal[[]string]) {
 			t.Errorf("%s, every meaning slot held, answered %v, degraded %q, want %v and no mark", row.target, answer.hits, answer.degraded, row.want)
 		}
@@ -197,7 +199,7 @@ func TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(
 			control, answer.Results, answer.Degraded, corpus.issueKey, contracts.SearchDegradedEmbedderUnavailable)
 	}
 	requireNoEmbedding(t, held, control, "astrolabe")
-	requireKeywordBusyRecord(t, served, database, control, busyID, core.SearchOutcomeOKForTest)
+	requireKeywordBusyRecord(t, served, database, control, busyID, core.SearchOutcomeOK)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -224,13 +226,14 @@ func TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot(t *te
 	if waited := time.Since(started); waited < searchkit.SearchEmbedBudgetForTest {
 		t.Errorf("%s answered after %v, want no sooner than its wait for the embedding, %v", target, waited, searchkit.SearchEmbedBudgetForTest)
 	}
-	if want := map[string][]string{"comment": {corpus.commentID}}; answer.degraded != contracts.SearchDegradedEmbedderUnavailable ||
+	slices.Sort(answer.hits["comment"])
+	if want := map[string][]string{"comment": slices.Sorted(slices.Values([]string{corpus.commentID, corpus.messageID}))}; answer.degraded != contracts.SearchDegradedEmbedderUnavailable ||
 		!maps.EqualFunc(answer.hits, want, slices.Equal[[]string]) {
 		t.Errorf("%s answered %v, degraded %q, want %v marked %q", target, answer.hits, answer.degraded, want, contracts.SearchDegradedEmbedderUnavailable)
 	}
 	api.ServerDetachedForTest(served).Wait()
-	if record := oneSearchRecord(t, database, "id = $1::uuid", answer.record); core.DerefForTest(record.FallbackReason) != searchkit.SearchFallbackEmbedTimeoutForTest {
-		t.Errorf("%s records the fallback reason %q, want %q", target, core.DerefForTest(record.FallbackReason), searchkit.SearchFallbackEmbedTimeoutForTest)
+	if record := oneSearchRecord(t, database, "id = $1::uuid", answer.record); core.DerefForTest(record.FallbackReason) != searchkit.SearchFallbackEmbedTimeout {
+		t.Errorf("%s records the fallback reason %q, want %q", target, core.DerefForTest(record.FallbackReason), searchkit.SearchFallbackEmbedTimeout)
 	}
 }
 
@@ -241,11 +244,11 @@ func TestAPastTimeCommentOnlySearchUsesWordsWithoutEmbedding(t *testing.T) {
 	w.embedder.Vectors[query] = apitest.QueryVector()
 	comment := w.Comment(t, "The theodolite needs recalibration before the survey.")
 	document := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "survey.md", "# Notes\n\nThe theodolite needs recalibration before the survey.\n")
-	message := w.Message(t, "The tripod legs need tightening.")
+	ask := apitest.CreateSearchAsk(t, w.handler, w.issue, "Do the tripod legs need tightening?")
 	testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.served)))
 	w.embedPost(t, "comment", comment, apitest.AngledVector(0.9, 2))
 	apitest.EmbedWindowsAs(t, w.database, w.embedder, "document_block", document.ID, apitest.AngledVector(0.9, 3))
-	w.embedPost(t, "message", message, apitest.AngledVector(0.85, 4))
+	apitest.EmbedWindowsAs(t, w.database, w.embedder, "ask_part", "ask/"+ask, apitest.AngledVector(0.85, 4))
 	apitest.ProcessAllPending(t, w.database, w.embedder)
 	cut := w.Cut(t)
 	w.Fill(t, cut)
@@ -326,12 +329,12 @@ func TestAPastTimeCommentOnlySearchUsesWordsWithoutEmbedding(t *testing.T) {
 	w.embedder.CallsMu.Lock()
 	before := w.embedder.Calls
 	w.embedder.CallsMu.Unlock()
-	mixed := w.searchAt(t, url.Values{"q": {query}, "kind": {"comment", "document", "message"}}, cut)
+	mixed := w.searchAt(t, url.Values{"q": {query}, "kind": {"comment", "document", "ask"}}, cut)
 	w.embedder.CallsMu.Lock()
 	calls := w.embedder.Calls - before
 	w.embedder.CallsMu.Unlock()
-	if calls != queryEmbeddingCalls || mixed.Degraded != "" || mixed.hit("message", message) == nil {
-		t.Fatalf("the mixed-kind control made %d embedding calls, degraded %q, hits %+v; want one query embedding, %d calls, and the message by meaning",
+	if calls != queryEmbeddingCalls || mixed.Degraded != "" || mixed.hit("ask", ask) == nil {
+		t.Fatalf("the mixed-kind control made %d embedding calls, degraded %q, hits %+v; want one query embedding, %d calls, and the ask by meaning",
 			calls, mixed.Degraded, mixed.Results, queryEmbeddingCalls)
 	}
 	for _, hit := range [][2]string{{"comment", comment}, {"document", document.ID}} {
@@ -344,10 +347,10 @@ func TestAPastTimeCommentOnlySearchUsesWordsWithoutEmbedding(t *testing.T) {
 		t.Errorf("the mixed-kind control records shape %q, want %q", record.Shape, searchkit.SearchShapeMeaningAsOfForTest)
 	}
 
-	absentTarget := testserver.WithAsOf(t, "/api/v1/search/results?"+url.Values{"q": {query}, "kind": {"comment", "document", "message"}}.Encode(), cut)
+	absentTarget := testserver.WithAsOf(t, "/api/v1/search/results?"+url.Values{"q": {query}, "kind": {"comment", "document", "ask"}}.Encode(), cut)
 	absent := searchUnindexedKinds(t, withoutHandler, absentTarget)
-	if absent.degraded != contracts.SearchDegradedEmbedderUnavailable || len(absent.hits["message"]) != 0 {
-		t.Errorf("the absent-embedder mixed-kind control answers %v, degraded %q, want keyword hits marked %q and no message",
+	if absent.degraded != contracts.SearchDegradedEmbedderUnavailable || len(absent.hits["ask"]) != 0 {
+		t.Errorf("the absent-embedder mixed-kind control answers %v, degraded %q, want keyword hits marked %q and no ask",
 			absent.hits, absent.degraded, contracts.SearchDegradedEmbedderUnavailable)
 	}
 	api.ServerDetachedForTest(withoutServer).Wait()
@@ -360,12 +363,12 @@ func TestAPastTimeCommentOnlySearchUsesWordsWithoutEmbedding(t *testing.T) {
 		w.embedder.CallsMu.Lock()
 		before := w.embedder.Calls
 		w.embedder.CallsMu.Unlock()
-		mixed := w.searchAt(t, url.Values{"q": {query}, "kind": {"comment", "document", "message"}}, cut)
+		mixed := w.searchAt(t, url.Values{"q": {query}, "kind": {"comment", "document", "ask"}}, cut)
 		w.embedder.CallsMu.Lock()
 		calls := w.embedder.Calls - before
 		w.embedder.CallsMu.Unlock()
-		if calls != 0 || mixed.Degraded != contracts.SearchDegradedEmbedderUnavailable || mixed.hit("message", message) != nil {
-			t.Errorf("the held-slot mixed-kind control made %d embedding calls, degraded %q, hits %+v; want keyword fallback marked %q and no message",
+		if calls != 0 || mixed.Degraded != contracts.SearchDegradedEmbedderUnavailable || mixed.hit("ask", ask) != nil {
+			t.Errorf("the held-slot mixed-kind control made %d embedding calls, degraded %q, hits %+v; want keyword fallback marked %q and no ask",
 				calls, mixed.Degraded, mixed.Results, contracts.SearchDegradedEmbedderUnavailable)
 		}
 		for _, hit := range [][2]string{{"comment", comment}, {"document", document.ID}} {
@@ -373,9 +376,11 @@ func TestAPastTimeCommentOnlySearchUsesWordsWithoutEmbedding(t *testing.T) {
 				t.Errorf("the held-slot mixed-kind control answers the %s as %+v, want its keyword hit without a block", hit[0], got)
 			}
 		}
-		requireKeywordBusyRecord(t, w.served, w.database, "the held-slot mixed-kind control", mixed.SearchID, core.SearchOutcomeOKForTest)
+		requireKeywordBusyRecord(t, w.served, w.database, "the held-slot mixed-kind control", mixed.SearchID, core.SearchOutcomeOK)
 	})
 }
+
+const cutMeaningStatementMarker = "meaning_ask_candidates"
 
 func TestAPastTimeDocumentKeywordSearchReadsItsNewestVersionsDate(t *testing.T) {
 	t.Parallel()

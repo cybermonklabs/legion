@@ -620,12 +620,8 @@ export function createModUserTurnRouter<Effort>(
   ): Promise<void> => {
     if (body === undefined) return
     const outcome = final?.outcome
-    const posting = () =>
-      post(
-        delivery,
-        { body, ...(outcome === undefined ? {} : { command_outcome: outcome }) },
-        final?.acceptingSessionId,
-      )
+    const result = { body, ...(outcome === undefined ? {} : { command_outcome: outcome }) }
+    const posting = () => post(delivery, result, final?.acceptingSessionId)
     try {
       await writes.answer(
         posting,
@@ -635,7 +631,7 @@ export function createModUserTurnRouter<Effort>(
       )
     } catch (error) {
       warn(replyWarning(delivery.id, error))
-      if (final !== undefined) lost.tell(delivery, { body }, final.acceptingSessionId, error)
+      if (final !== undefined) lost.tell(delivery, result, final.acceptingSessionId, error)
     }
   }
 

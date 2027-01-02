@@ -35,6 +35,7 @@ type SightFixture struct {
 	WalkReadAs                map[string]TourCaller
 	RunReport                 SightRunReport
 	Planted                   []SightPlanted
+	Shown                     []string
 	PlantedIDs                map[string][]string
 	DriveValues               map[string]string
 	WalkCalls                 map[string][]apitest.SightCall
@@ -47,6 +48,16 @@ type SightFixture struct {
 	nobodysAgents             int
 	HiddenNoLonger            func(t *testing.T)
 	kinds                     map[string][]string
+	t                         *testing.T
+	listing                   sync.Once
+	table                     []core.ApiRouteForTest
+}
+
+// At is a request of a walk over core.RoutesAndEntries for target, an address of route, as a client
+// sends it to the fixture's server.
+func (f *SightFixture) At(route core.ApiRouteForTest, target string, body any) Asked {
+	f.listing.Do(func() { f.table = ServedRoutes(f.Rig.Served) })
+	return AtPublicAddress(f.t, f.table, route, target, body)
 }
 
 type SightPlanted struct{ Word, What, Where string }
@@ -68,16 +79,18 @@ func (f *SightFixture) Plant(word, what, where string) string {
 	return " Hidden words " + word
 }
 
-func (f *SightFixture) PlantOf(kind, word, what, where string) string {
-	f.IsOf(kind, word)
-	return f.Plant(word, what, where)
+func (f *SightFixture) show(word, _, _ string) string {
+	word = "shown" + strings.TrimPrefix(word, "planted")
+	f.Shown = append(f.Shown, word)
+	return " Visible words " + word
 }
 
-func (f *SightFixture) IsOf(kind string, words ...string) {
+func (f *SightFixture) PlantOf(kind, word, what, where string) string {
 	if f.kinds == nil {
 		f.kinds = map[string][]string{}
 	}
-	f.kinds[kind] = append(f.kinds[kind], words...)
+	f.kinds[kind] = append(f.kinds[kind], word)
+	return f.Plant(word, what, where)
 }
 
 // HiddenAgents is each hidden agent of the fixture. OfKind leaves out of its agents those that did nothing on a visible thing.
@@ -143,18 +156,19 @@ func SightFixtureWhilePublicOn(t *testing.T, rig *BrokerTokenRig, seed func(*Sig
 
 func sightFixtureOn(t *testing.T, rig *BrokerTokenRig, seed func(*SightFixture), private bool) *SightFixture {
 	t.Helper()
-	fixture := &SightFixture{Rig: rig, HiddenSession: apitest.SightHiddenSession, WalkValues: map[string]string{}, seenValues: map[string]string{},
+	fixture := &SightFixture{t: t, Rig: rig, HiddenSession: apitest.SightHiddenSession, WalkValues: map[string]string{}, seenValues: map[string]string{},
 		PlantedIDs: map[string][]string{}, DriveValues: map[string]string{}, WalkCalls: map[string][]apitest.SightCall{}}
 	plant := func(string, string, string) string { return "" }
+	show := plant
 	file := "HIDDEN.png"
 	if seed != nil {
-		plant = fixture.Plant
+		plant, show = fixture.Plant, fixture.show
 		file = "HIDDEN planted04file.png"
 		fixture.Plant("planted04file", "the name of a file of the hidden agent's conversation", "artifacts, session "+apitest.SightHiddenSession)
 		SeedMember(t, rig.Database, rig.Deps, apitest.SightOutsider, "full", "")
 		SeedMember(t, rig.Database, rig.Deps, apitest.SightControl, "full", "")
 	}
-	fixture.Seen = SeedProject(t, rig, apitest.SightSeen, "Seen")
+	fixture.Seen = seedProjectWith(t, rig, apitest.SightSeen, "Seen", show)
 	fixture.Hidden = seedCheckResultWith(t, rig, seedProjectWith(t, rig, apitest.SightHidden, "Hidden", plant), plant)
 	fixture.HiddenChild = apitest.CreatedIssue(t, "file HIDDEN's child of SEEN's issue", rig.AsPerson(t, http.MethodPost, "/api/v2/issues",
 		map[string]any{"project": apitest.SightHidden, "title": "A HIDDEN child" + plant("planted11child", "the title of a hidden child of a visible issue", "a HIDDEN issue under SEEN's first issue"), "parent": fixture.Seen.Issue, "force": true})).Key

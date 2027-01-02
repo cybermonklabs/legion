@@ -82,7 +82,7 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			}
 			r = requestkit.WithInvocation(r, invocation)
 		}
-		if route.Unkeyed && requestkit.InvocationOf(r) != nil {
+		if route.Unkeyed && !route.NeverKeyed && requestkit.InvocationOf(r) != nil {
 			route = base
 		}
 		if !present {
@@ -141,10 +141,6 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			return
 		case prepared.Size > mounted.BodyLimit.Bytes:
 			s.RefuseKeyed(w, r, route, core.BodyLimitRefusal(mounted.BodyLimit), nil)
-			return
-		}
-		if err := core.CheckCommentAfterBody(r); err != nil {
-			s.RefuseKeyed(w, r, route, err, nil)
 			return
 		}
 		if err := prepared.RestoreBody(r); err != nil {
@@ -457,7 +453,7 @@ func (s *Server) answerHeldKey(
 			}
 		}
 		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-		route.Replay(requestkit.RecoveryReplayAnswer{ResponseWriter: w}, r, held, stored)
+		route.Replay(w, r, held, stored)
 	case core.KeyAnswered:
 		s.replayAnswer(w, r, route, held)
 	case core.KeyInFlight:
@@ -507,10 +503,6 @@ func (s *Server) answerFromKeyAlone(
 		s.RefuseKeyed(w, r, route, core.BodyLimitRefusal(mounted.BodyLimit), nil)
 		return
 	}
-	if err := core.CheckCommentAfterBody(r); err != nil {
-		s.RefuseKeyed(w, r, route, err, nil)
-		return
-	}
 	key.Echo(w)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), core.KeyedBookkeeping)
 	defer cancel()
@@ -545,6 +537,13 @@ func (s *Server) writeUnjudgedKeyInFlight(w http.ResponseWriter, r *http.Request
 func (s *Server) replayAnswer(w http.ResponseWriter, r *http.Request, route core.KeyedRoute, held core.HeldRequestKey) {
 	if route.Reread != nil {
 		if id := requestkit.KeyedAnswerPost(held.StoredSuccess()); id != "" {
+			if route.AuthorizeStoredSuccess != nil {
+				judged, allowed := route.AuthorizeStoredSuccess(w, r, held.Response)
+				if !allowed {
+					return
+				}
+				held.Response = judged
+			}
 			w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 			core.RecordStoredSuccessorValues(r, held.LinkValues)
 			core.CopyAnswerHeaders(w.Header(), held.Headers)

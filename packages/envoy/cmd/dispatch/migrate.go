@@ -83,7 +83,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 	if err := events.RaiseIDs(ctx, database.Pool); err != nil {
 		return fmt.Errorf("raise event ids: %w", err)
 	}
-	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
+	if err := store.CheckTextTreesPartitioned(ctx, database.Pool); err != nil {
 		return err
 	}
 	if err := ensureTextTreePartitionAtBoot(ctx, database.Pool, pmdoc.DisplayTreeVersionNow(), textTreePartitionBootWindow); err != nil {
@@ -97,7 +97,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 	if err != nil {
 		return err
 	}
-	broker := newBroker(boot)
+	broker := newBroker(boot.RecipientsByLookup)
 	env := releasePassEnv{
 		Database: database, Build: build,
 		ProjectOwnerFallback: boot.ProjectOwnerFallback,
@@ -150,6 +150,20 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 		return fmt.Errorf("write the release completion message: %w", err)
 	}
 	return nil
+}
+
+func copyMovedPosts(ctx context.Context, database *store.Store) error {
+	done, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{})
+	if err != nil || done {
+		return err
+	}
+	if _, err := docs.DrainCopiedBlockTexts(ctx, database.Pool); err != nil {
+		return err
+	}
+	if _, err := database.FileMovedPosts(ctx); err != nil {
+		return err
+	}
+	return store.MarkMovedPostsCopyDone(ctx, database.Pool)
 }
 
 func migrateWait(ctx context.Context, env settingValues, timeout time.Duration, stderr io.Writer) int {

@@ -25,6 +25,7 @@ import type { ReactNode } from "react";
 import { Link, MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
+import { pictureDocument } from "../../__tests__/document-rows";
 import { fixture } from "../../__tests__/pmdoc-fixtures";
 import { ApiError, api } from "../../api/client";
 import { AgentThread } from "../agent-view/AgentThread";
@@ -612,7 +613,7 @@ test("the broadcasts list shows each broadcast's first line formatted", async ()
 
 const PICTURE = "The broken layout: ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)";
 
-const PICTURE_SRC = "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1";
+const PICTURE_SRC = "/api/v2/artifacts/artifact-shot-png/versions/1";
 
 const PICTURE_WORDS = "The broken layout: shot.png";
 
@@ -664,9 +665,11 @@ async function expectThumbnail(
 
 const STORED_ID = "3f0c6f3e-6f0a-4f43-9d7c-0d5c6f1c2b7a";
 
+const OLD_ADDRESS = "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1";
+
 const OLD_ADDRESSES = [
-  `![by slug](${PICTURE_SRC}) and ![by id](/api/v2/artifacts/${STORED_ID}/versions/2)`,
-  `[the page](${PICTURE_SRC}) and [the bytes](/api/v2/artifacts/${STORED_ID}/versions/2)`,
+  `![by slug](${OLD_ADDRESS}) and ![by id](/api/v2/artifacts/${STORED_ID}/versions/2)`,
+  `[the page](${OLD_ADDRESS}) and [the bytes](/api/v2/artifacts/${STORED_ID}/versions/2)`,
 ].join("\n\n");
 
 const OLD_ADDRESS_TEXTS: readonly (readonly [string, ReactNode])[] = [
@@ -737,7 +740,10 @@ describe("a Dispatch picture on every surface", () => {
   beforeEach(() => {
     pageBefore = window.location.href;
     testWindow.happyDOM.setURL("https://dispatch.test/issues/CORE-1/conversation");
-    getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+    getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+      ...issue,
+      documents: [pictureDocument("shot-png")],
+    });
     whoAmI = spyOn(api, "whoAmI").mockRejectedValue(
       new ApiError(401, { code: "NO_IDENTITY", error: "no identity" })
     );

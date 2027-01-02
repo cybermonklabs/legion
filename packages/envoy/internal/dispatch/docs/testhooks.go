@@ -54,6 +54,31 @@ func (s *Service) InjectSchemaInvalidForTest(ctx context.Context, artifactID str
 	})
 }
 
+// WriteBrowserMarkForTest puts mark over quote in the caller's transaction. A browser's editor writes
+// marks that MarkQuote never makes: a suggestion to insert or to delete, and an author of any length.
+func (s *Service) WriteBrowserMarkForTest(ctx context.Context, artifactID string, mark pmdoc.Mark, quote string) error {
+	if mark.Type == string(MarkComment) {
+		ctx = commentMarkOperation(ctx)
+	}
+	return s.applyLive(ctx, artifactID, model.Actor{}, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+		valid, err := startTree(current, doc)
+		if err != nil {
+			return err
+		}
+		at, err := valid.QuoteFinder().FindPlain(quote, nil)
+		if err != nil {
+			return err
+		}
+		// A transaction holds the document's lock, which GetXmlFragment takes.
+		fragment := doc.GetXmlFragment(fragmentName)
+		var markErr error
+		transact(func(txn *crdt.Transaction) {
+			markErr = pmdoc.MarkRange(txn, fragment, at, mark)
+		})
+		return markErr
+	})
+}
+
 // HoldRoomReadForTest loads room and holds it as one read of its stored updates does, until release.
 func (s *Service) HoldRoomReadForTest(ctx context.Context, room string) (release func(), err error) {
 	if err := s.warmLiveDocument(ctx, room); err != nil {
@@ -930,6 +955,16 @@ func (s *Service) OnColdForkDecodedForTest(hook func(room string)) {
 		return
 	}
 	s.commitHooks.afterColdForkDecoded.Store(&hook)
+}
+
+// OnDifferenceTakenForTest sets the hook differenceFrom runs once it has what an edit's copy lacks of
+// the open document, with the size of it. nil clears it.
+func (s *Service) OnDifferenceTakenForTest(hook func(room string, bytes int)) {
+	if hook == nil {
+		s.commitHooks.afterDifferenceTaken.Store(nil)
+		return
+	}
+	s.commitHooks.afterDifferenceTaken.Store(&hook)
 }
 
 // OnReadPointDrainForTest sets the hook drainReadPoint runs once a read of the room at an exact

@@ -56,7 +56,7 @@ func namesOfStoredRows(t *testing.T, database *store.Store) (names []string) {
 	if err := database.Pool.QueryRow(t.Context(), `select array_agg(name) from (
 		select key from projects union all select key from issues union all select title from issues
 		union all select id::text from artifacts union all select id::text from asks
-		union all select id::text from comments union all select body from comments
+		union all select unnest(array[id::text, body]) from comments where issue_key is not null or artifact_id is not null
 	) stored(name) where length(name) > 3`).Scan(&names); err != nil {
 		t.Fatalf("read the names that an answer may not hold: %v", err)
 	}
@@ -76,9 +76,13 @@ func isKeptAnswer(answer *httptest.ResponseRecorder, status int) bool {
 
 var stepsSentByAToken = []string{
 	"PATCH /api/v2/agents/{session_id}",
+	"PATCH /api/v2/issues/{key}: its design gates alone",
 	"PATCH /api/v2/projects/{key}: its gated steps, by the deployment's daemon",
+	"POST /api/v2/artifacts/{id}/asks: dry run",
+	"POST /api/v2/comments/{id}/direct-replies",
 	"POST /api/v2/comments/{id}/replies",
 	"POST /api/v2/going-runs",
+	"POST /api/v2/issues/{key}/asks: dry run",
 	"POST /api/v2/issues/{key}/check-in/reminders",
 	"POST /api/v2/issues/{key}/handoffs",
 	"POST /api/v2/issues/{key}/notice-comments",
@@ -86,11 +90,13 @@ var stepsSentByAToken = []string{
 	"POST /api/v2/issues/{key}/role-failures",
 	"POST /api/v2/issues/{key}/role-failures: a failure the issue holds",
 	"POST /api/v2/issues/{key}/tasks/{task}/release/open",
+	"POST /api/v2/issues/{key}/tasks/{task}/release/open: with the hand-back act",
 	"POST /api/v2/messages/{id}/replies",
 	"POST /api/v2/messages/{id}/replies: a follow-up",
 	"POST /api/v2/projects/{key}/legion-outages",
 	"POST /api/v2/projects/{key}/spec-check-results",
 	"PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report",
+	"PUT /api/v2/comments/{id}/deliveries/{attempt}/state",
 	"PUT /api/v2/going-runs/{id}/plan-review",
 	"PUT /api/v2/going-runs/{id}/reversal",
 	"PUT /api/v2/going-runs/{id}/state",
@@ -683,14 +689,14 @@ func TestAKeptRefusalOfAHiddenItemAnswersAsForAMissingOne(t *testing.T) {
 		map[string]any{"text": "That way."}, apitest.BrokerTestPerson), http.StatusOK)
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, repeatsHidden)
 	person, other := personAtSignIn(rig.Handler), agentOfThePerson(t, rig, "an agent with a token for another project", repeatsOpen)
-	reply := map[string]any{"body": "Words.", "reply_to": open.Comment}
+	answer := map[string]any{"body": "Words.", "ask_id": open.Ask}
 	for _, write := range []struct {
 		name, path string
 		body       map[string]any
 	}{
 		{"a rewrite of a closed question", "/api/v2/asks/" + hidden.Ask + "/instructed-rewrites", map[string]any{"instructions": "Shorter."}},
-		{"a reply to a comment of another issue on v1", "/api/v1/issues/" + hidden.Issue + "/comments", reply},
-		{"a reply to a comment of another issue on v2", "/api/v2/issues/" + hidden.Issue + "/comments", reply},
+		{"an answer to a question of another issue on v1", "/api/v1/issues/" + hidden.Issue + "/comments", answer},
+		{"an answer to a question of another issue on v2", "/api/v2/issues/" + hidden.Issue + "/comments", answer},
 	} {
 		t.Run(write.name, func(t *testing.T) {
 			key := uuid.NewString()

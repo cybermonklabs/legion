@@ -35,10 +35,12 @@ function comment(id: string, body: string, overrides: Partial<Comment> = {}): Co
     ask_id: null,
     author: { id: "alice", kind: "user" },
     body,
+    broadcast_id: null,
     created_at: "2026-10-12T00:00:00Z",
     deleted_at: null,
     deleted_by: null,
     deliveries: [],
+    direct_session_id: null,
     edited_at: null,
     id,
     issue_key: "CORE-1",
@@ -106,6 +108,14 @@ async function drawnPane(withinIssue?: string): Promise<HTMLElement> {
     spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails)
   );
   const container = drawn(<ThreadPane thread={THREAD} withinIssue={withinIssue} />);
+  const line = await waitFor(() => {
+    const drawnLine = container.querySelector<HTMLElement>(
+      '[data-foot-conversation="line"] [data-foot-line]'
+    );
+    if (drawnLine === null) throw new Error("the pane draws no closed conversation line");
+    return drawnLine;
+  });
+  await userEvent.setup().click(line);
   await screen.findByText("Agreed.", { selector: "[data-inbox-thread-turn] *" });
   return container;
 }
