@@ -7,7 +7,7 @@ const CONTROLS = "a[href], button, input, select, textarea, [role='button']";
 function controlsUnder(card: Element, note: HTMLElement): Element[] {
   const box = note.getBoundingClientRect();
   return [...card.querySelectorAll(CONTROLS)].filter((control) => {
-    if (control.closest("[data-ask-card-head], [data-ask-more-menu]") !== null) return false;
+    if (control.closest("[data-ask-card-head]") !== null) return false;
     const rect = control.getBoundingClientRect();
     return (
       rect.width > 0 &&

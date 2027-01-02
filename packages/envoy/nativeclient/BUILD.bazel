@@ -54,6 +54,7 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/nativeclient",
     visibility = [
+        "//packages/envoy/cmd/envoy-follow/follow:__pkg__",
         "//packages/envoy/cmd/envoy-probe/probe:__pkg__",
         "//packages/envoy/internal/fanout/fanouttest/driver:__pkg__",
         "//packages/envoy/nativeclient:__pkg__",
@@ -278,6 +279,7 @@ go_test(
         "//packages/envoy/internal/sessionmail",
         "//packages/envoy/internal/sessionmailruns",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testnats/ownmail",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/visible",

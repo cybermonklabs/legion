@@ -34,8 +34,12 @@ func TestAStoreLessServerAnswersDatabaseUnavailable(t *testing.T) {
 
 	t.Run("the index answers 200 with its printed routes", func(t *testing.T) {
 		t.Parallel()
+		routes := slices.Concat(api.Bindings(core.Deps{}), api.V1LegacyBindings(core.Deps{}))
+		if faults := api.StampRoutes(routes); len(faults) > 0 {
+			t.Fatal(strings.Join(faults, "; "))
+		}
 		var printed strings.Builder
-		if err := api.WriteRouteIndexOf(&printed, int(core.ApiV2ForTest), slices.Concat(api.Bindings(core.Deps{}), api.V1LegacyBindings(core.Deps{}))); err != nil {
+		if err := api.WriteRouteIndexOf(&printed, int(core.ApiV2ForTest), routes); err != nil {
 			t.Fatal(err)
 		}
 		response := httptest.NewRecorder()
