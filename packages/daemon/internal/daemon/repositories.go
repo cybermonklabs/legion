@@ -2139,7 +2139,7 @@ func (w *workflowRuntime) withAncestry(ctx context.Context, issue intake.Dispatc
 			root.Outdates(record.ReadSeq, shown.LastSeq) {
 			continue
 		}
-		parent := intake.ParentKey(shown.Parent)
+		parent := intake.ParentKey(root.Parent)
 		chain, err := w.chainOf(ctx, walk, root.Key, parent)
 		if err != nil {
 			w.log.Warn("workflow: a queued root's Dispatch chain was not read again, so its record keeps the one it has",
