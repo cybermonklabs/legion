@@ -589,6 +589,10 @@ func TestTheEndOfBackgroundWorkIsAnEventAndEndsItsSubagent(t *testing.T) {
 		person("d1", "Background job Read finished after 1.0s: Read"),
 		told("n2", "Background job Read finished after 1.0s: Read\nSo says the note."),
 		told("n3", "Background job Lint-2 was cancelled: Lint"),
+		// The rest of a note stays on its event; a person's message under the same ID is a message of its own.
+		told("n4", "Background job Nap finished after 2.0s: nap"),
+		told("n4", "More."),
+		person("n4", "Go on."),
 		said("m1", "Done."),
 	)
 	v.waitFor("the reply after the lines", page, func() bool { return strings.Contains(page.text(), "Done.") })
@@ -613,6 +617,12 @@ func TestTheEndOfBackgroundWorkIsAnEventAndEndsItsSubagent(t *testing.T) {
 		if !strings.Contains(page.text(), want) {
 			t.Errorf("the page does not show\n%s\nbut\n%s", want, page.text())
 		}
+	}
+	if strings.Contains(page.text(), "Unknown writer)\n  text: More.") || !strings.Contains(page.text(), "More.") {
+		t.Errorf("the rest of a job's note is not on its event:\n%s", page.text())
+	}
+	if want := "user (message n4) (user ana@example.com)\n  text: Go on."; !strings.Contains(page.text(), want) || strings.Count(page.text(), "Go on.") != 1 {
+		t.Errorf("the person's message is not a row of its own:\n%s", page.text())
 	}
 	for id := range page.rows {
 		if strings.HasPrefix(id, "e:") && !strings.HasPrefix(id, "e:omp:") {
