@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 type scratchInput struct{}
@@ -56,44 +58,9 @@ func TestTheSetSealsOnItsFirstRead(t *testing.T) {
 	}
 }
 
-func TestAModuleDefaultFillsOnlyWhatAnOperationLeavesOut(t *testing.T) {
-	defaults := Policy{Caller: Caller{Kind: CallerPerson}, Scope: WriteScope("project"), Freshness: 2}
-	set := NewSet("scratch", defaults)
-	declared := Declare(set, scratchOperation(http.MethodPost, "/scratch", Policy{Scope: WriteScope("issue")}))
-	policy := set.Operations()[0].Policy
-	if policy.Caller.Kind != CallerPerson || policy.Freshness != 2 {
-		t.Errorf("the stored policy is %+v, want the module's caller and freshness where the operation sets none", policy)
-	}
-	if policy.Scope != WriteScope("issue") {
-		t.Errorf("the stored scope is %q, want the operation's own issue over the module's project", policy.Scope)
-	}
-	if declared.Policy.Scope != WriteScope("issue") || declared.Policy.Caller.Kind != CallerPerson {
-		t.Errorf("Declare returned %+v, want the stored policy", declared.Policy)
-	}
-}
-
-// The composition refuses a module default that only an operation's own declaration may state, so
-// it reads the defaults apart from the policy they filled.
-func TestAnOperationCarriesItsModulesDefaultsApartFromItsPolicy(t *testing.T) {
-	defaults := Policy{Caller: Caller{Kind: CallerPerson}, Scope: WriteScope("project")}
-	set := NewSet("scratch", defaults)
-	declared := Declare(set, scratchOperation(http.MethodPost, "/scratch", Policy{Scope: WriteScope("issue")}))
-	binding := Bind(Declare(set, boundOperation("/bound")), nil, Hooks{})
-	for name, facts := range map[string]OperationFacts{"the set": set.Operations()[0], "the operation": declared.Facts(), "its binding": binding.Facts()} {
-		if !reflect.DeepEqual(facts.Defaults, defaults) {
-			t.Errorf("%s gives the defaults %+v, want the module's own, %+v", name, facts.Defaults, defaults)
-		}
-	}
-	undeclared := scratchOperation(http.MethodPost, "/scratch", Policy{Scope: WriteScope("issue")})
-	if got := undeclared.Facts().Defaults; !reflect.DeepEqual(got, Policy{}) {
-		t.Errorf("an operation no set holds gives the defaults %+v, want none", got)
-	}
-}
-
 func TestAnOperationStatesNoFieldThatIsOverwritten(t *testing.T) {
 	for field, state := range map[string]func(*huma.Operation){
 		"MaxBodyBytes":         func(op *huma.Operation) { op.MaxBodyBytes = 1 },
-		"SkipValidateBody":     func(op *huma.Operation) { op.SkipValidateBody = true },
 		"Responses":            func(op *huma.Operation) { op.Responses = map[string]*huma.Response{"200": {}} },
 		"OperationID":          func(op *huma.Operation) { op.OperationID = "read" },
 		"Hidden":               func(op *huma.Operation) { op.Hidden = true },
@@ -142,6 +109,63 @@ func TestAHeaderOfAnOutputIsInTheDocument(t *testing.T) {
 	unstated.Answers.Headers = map[string]string{"Location": "Where it is."}
 	if said := refusalOf(func() { unstated.Facts() }); said != "" {
 		t.Errorf("a header that the operation's Answers describe is refused: %s", said)
+	}
+}
+
+func TestAModuleDefaultFillsOnlyWhatAnOperationLeavesOut(t *testing.T) {
+	defaults := Policy{Caller: Caller{Kind: CallerPerson}, Scope: WriteScope("project"), Freshness: 2}
+	set := NewSet("scratch", defaults)
+	declared := Declare(set, scratchOperation(http.MethodPost, "/scratch", Policy{Scope: WriteScope("issue")}))
+	policy := set.Operations()[0].Policy
+	if policy.Caller.Kind != CallerPerson || policy.Freshness != 2 {
+		t.Errorf("the stored policy is %+v, want the module's caller and freshness where the operation sets none", policy)
+	}
+	if policy.Scope != WriteScope("issue") {
+		t.Errorf("the stored scope is %q, want the operation's own issue over the module's project", policy.Scope)
+	}
+	if declared.Policy.Scope != WriteScope("issue") || declared.Policy.Caller.Kind != CallerPerson {
+		t.Errorf("Declare returned %+v, want the stored policy", declared.Policy)
+	}
+}
+
+// The composition refuses a module default that only an operation's own declaration may state, so
+// it reads the defaults apart from the policy they filled.
+func TestAnOperationCarriesItsModulesDefaultsApartFromItsPolicy(t *testing.T) {
+	defaults := Policy{Caller: Caller{Kind: CallerPerson}, Scope: WriteScope("project")}
+	set := NewSet("scratch", defaults)
+	declared := Declare(set, scratchOperation(http.MethodPost, "/scratch", Policy{Scope: WriteScope("issue")}))
+	binding := Bind(Declare(set, boundOperation("/bound")), nil, Hooks{})
+	for name, facts := range map[string]OperationFacts{"the set": set.Operations()[0], "the operation": declared.Facts(), "its binding": binding.Facts()} {
+		if !reflect.DeepEqual(facts.Defaults, defaults) {
+			t.Errorf("%s gives the defaults %+v, want the module's own, %+v", name, facts.Defaults, defaults)
+		}
+	}
+	undeclared := scratchOperation(http.MethodPost, "/scratch", Policy{Scope: WriteScope("issue")})
+	if got := undeclared.Facts().Defaults; !reflect.DeepEqual(got, Policy{}) {
+		t.Errorf("an operation no set holds gives the defaults %+v, want none", got)
+	}
+}
+
+// TestDeclareAddsTheRefusalOfAnUndeclaredQueryKey: /api/v1 leaves such a key alone, and a module that reads
+// the request itself decides about it.
+func TestDeclareAddsTheRefusalOfAnUndeclaredQueryKey(t *testing.T) {
+	own := apicode.Refusal{Condition: apicode.LimitOutOfBounds, Code: apicode.InvalidLimit}
+	undeclared := apicode.Refusal{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown}
+	for name, test := range map[string]struct {
+		policy Policy
+		want   []apicode.Refusal
+	}{
+		"/api/v2 alone":                {Policy{Versions: OnlyV2}, []apicode.Refusal{undeclared, own}},
+		"/api/internal alone":          {Policy{Versions: OnlyInternal}, []apicode.Refusal{undeclared, own}},
+		"both versions":                {Policy{}, []apicode.Refusal{own}},
+		"a request the module reads":   {Policy{Versions: OnlyV2, Undecoded: true}, []apicode.Refusal{own}},
+		"a test hook of /api/v2 alone": {Policy{Versions: OnlyV2, TestHook: true}, []apicode.Refusal{own}},
+	} {
+		test.policy.Refusals = []apicode.Refusal{own}
+		declared := Declare(NewSet("scratch", Policy{}), scratchOperation(http.MethodGet, "/scratch", test.policy))
+		if got := declared.Policy.Refusals; !reflect.DeepEqual(got, test.want) {
+			t.Errorf("%s: the declared operation states the refusals %v, want %v", name, got, test.want)
+		}
 	}
 }
 
