@@ -110,6 +110,7 @@ func step3Told(err error) string {
 
 type step3Search struct {
 	n      int
+	record string
 	row    string
 	failed bool
 	target string
@@ -490,7 +491,7 @@ const step3OlderFrom = 1000
 
 // step3BatchFrom is how far apart the numbers of two batches of searches lie, and step3AddedFrom is the number after which the
 // added searches are counted, whichever batches ran.
-const step3BatchFrom, step3AddedFrom = 500, 400
+const step3BatchFrom, step3AddedFrom, step3BatchGroups = 500, 400, 100
 
 // step3FewPages is less than any search reads once the cache is empty: its indexes alone are more.
 const step3FewPages = 50
@@ -499,6 +500,28 @@ const step3FewPages = 50
 // every round turns the order around.
 func step3Ordered(search step3Search, round int) []step3Form {
 	return step3Turned(step3Forms, search.place+round)
+}
+
+// draw writes down which recorded searches the batches hold, and the group of each where eight run at a time.
+func (b *step3Bench) draw(batches [][]step3Search, directory string) {
+	b.t.Helper()
+	lines := []string{"search,record,row,failed,group"}
+	for _, searches := range batches {
+		if len(searches) == 0 {
+			continue
+		}
+		mixed := step3Mixed(searches)
+		for at, group := range b.groups(mixed) {
+			for _, search := range group {
+				lines = append(lines, fmt.Sprintf("%d,%s,%s,%t,%d", search.n, search.record, search.row, search.failed, step3BatchGroups*(search.n/step3BatchFrom)+at))
+			}
+		}
+	}
+	text := strings.Join(lines, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(directory, "draw.csv"), []byte(text), 0o600); err != nil {
+		b.t.Fatal(step3Told(err))
+	}
+	b.t.Logf("the draw: %d searches, sha256 of its list %x", len(lines)-1, sha256.Sum256([]byte(text)))
 }
 
 // groups deals the searches once into groups of about 16, each with searches of all rows, finished and failed. They stay the same in
@@ -600,7 +623,7 @@ func (b *step3Bench) aloneCold(searches []step3Search, round int) {
 func (b *step3Bench) eight(searches []step3Search, round int, cold bool, only ...int) {
 	b.t.Helper()
 	started, before, running := time.Now(), len(b.runs), time.Duration(0)
-	from := 100 * (searches[0].n / step3BatchFrom)
+	from := step3BatchGroups * (searches[0].n / step3BatchFrom)
 	for at, group := range b.groups(searches) {
 		if only != nil && !slices.ContainsFunc(group, func(s step3Search) bool { return slices.Contains(only, s.n) }) {
 			continue
@@ -1465,7 +1488,7 @@ func step3Recorded(b *step3Bench, batch, finished, failed int) []step3Search {
 	}
 	return step3Drawn(b, step3Fitted+`,
 		turns as (select *, row_number() over (partition by how, failed order by md5(id::text)) as turn from told where id not in (select id from fitted))
-		select $7::int + (row_number() over (order by turn, how, failed))::int, how, failed, words, filters, keywords_only, page_limit, page_offset, total, embed_ms from turns cross join lateral (select case when failed then $6::int else $5::int end as each) c
+		select $7::int + (row_number() over (order by turn, how, failed))::int, how, failed, words, filters, keywords_only, page_limit, page_offset, total, embed_ms, id::text from turns cross join lateral (select case when failed then $6::int else $5::int end as each) c
 		where turn > $8::int * each and turn <= ($8::int + 1) * each order by 1`, fitted.n, fitted.ms, fitted.age, finished, failed, (batch-1)*step3BatchFrom, batch-1)
 }
 
@@ -1504,7 +1527,7 @@ func step3Older(b *step3Bench, each int, named step3Named) []step3Search {
 	}
 	return step3Drawn(b, step3OlderNamed+`,
 		turns as (select *, row_number() over (partition by n, case when n is null then how end order by md5(id::text || ' five at once')) as turn from found)
-		select case when n is null then $6::int + (row_number() over (partition by n is null order by turn, how))::int else 2 * $6::int + n end, how, failed, words, filters, keywords_only, page_limit, page_offset, total, embed_ms from turns
+		select case when n is null then $6::int + (row_number() over (partition by n is null order by turn, how))::int else 2 * $6::int + n end, how, failed, words, filters, keywords_only, page_limit, page_offset, total, embed_ms, id::text from turns
 		where turn <= case when n is null then $5::int else 1 end order by 1`, named.n, named.ms, named.age, each, step3OlderFrom)
 }
 
@@ -1529,7 +1552,7 @@ func step3Drawn(b *step3Bench, sql string, args ...any) []step3Search {
 		var keywords bool
 		var limit int
 		var offset int64
-		if err = row.Scan(&search.n, &search.row, &search.failed, &search.words, &filters, &keywords, &limit, &offset, &search.found, &search.embed); err != nil {
+		if err = row.Scan(&search.n, &search.row, &search.failed, &search.words, &filters, &keywords, &limit, &offset, &search.found, &search.embed, &search.record); err != nil {
 			return search, err
 		}
 		values := url.Values{"q": {search.words}, "limit": {strconv.Itoa(limit)}, "offset": {strconv.FormatInt(offset, 10)}, "as_of": {filters.AsOf}}
@@ -2177,10 +2200,14 @@ func step3Measure(t *testing.T) (address string) {
 	} else {
 		batches = append(batches, searches)
 	}
+	directory := cmp.Or(os.Getenv("STEP3_OUT"), t.TempDir())
+	b.draw(batches, directory)
+	if os.Getenv("STEP3_DRAW") == "only" {
+		return address
+	}
 	b.bound(database, searches)
 	before := b.standingRows()
 	t.Log("rows at the start: " + before)
-	directory := cmp.Or(os.Getenv("STEP3_OUT"), t.TempDir())
 	if b.out, err = os.Create(filepath.Join(directory, "runs.csv")); err != nil {
 		t.Fatal(step3Told(err))
 	}
