@@ -47,7 +47,7 @@ const (
 // but for those of the deployment's programs. A token that may not send adds nothing. A message to a role is none
 // of these: the role service stores it.
 func SessionSends(rights native.TokenAnswer) Permissions {
-	if !rights.MaySendToTeams() {
+	if !rights.StoresOwnSends() {
 		return Permissions{}
 	}
 	grant := Permissions{Publish: []string{SessionTeamSends}, PublishDeny: []string{native.ProgramTopicPrefix + ">"}}

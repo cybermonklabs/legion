@@ -266,7 +266,7 @@ func (s SessionSender) stored(said SessionSendText, names SessionSendNames, proj
 // looks for a mode, so it is taken whatever it says. AgentSend cannot know whether the agent takes a mode that
 // can be read. An agent that does not drops the message too, and the sender hears nothing of it.
 func AgentSend(sender SessionSender, to AgentSendTarget, said SessionSendText, names SessionSendNames) (SessionSend, error) {
-	if err := sender.check(); err != nil {
+	if err := sender.storesOwnSends(); err != nil {
 		return SessionSend{}, err
 	}
 	key, err := names.key()
@@ -300,24 +300,33 @@ func IsTeamTopic(topic string) bool {
 	return ok && !refused && !strings.HasPrefix(topic, ProgramTopicPrefix)
 }
 
-// MaySendToTeams reports whether the authority lets a session write to a team's topic: only whoever may
-// follow one.
-func (a TokenAnswer) MaySendToTeams() bool {
+// StoresOwnSends reports whether the authority lets a session store its messages to agents and to teams in the
+// log itself. Only a full member's session that may send does: the log's answer says more of other projects than
+// a limited member may know. The servers' right, the word in the token's answer and both forms of such a message
+// ask this. Every other session sends them through the listener, and a message to a role asks MaySend alone.
+func (a TokenAnswer) StoresOwnSends() bool {
 	return a.MaySend() && a.Member == TokenMemberFull
+}
+
+func (s SessionSender) storesOwnSends() error {
+	if err := s.check(); err != nil {
+		return err
+	}
+	if !s.Rights.StoresOwnSends() {
+		return refuseSend(SessionSendRefusalNotAllowed, "only the session of a full member stores its own messages")
+	}
+	return nil
 }
 
 // TeamSend is a message to all who follow topic, which the session stores in the log itself. The topic is a
 // team's, notifications.team.<name> with more parts behind it where the team has them. A subagent sends to
 // none. AgentSendOutcome reads the answer, and the size is bound as in AgentSend.
 func TeamSend(sender SessionSender, topic string, said SessionSendText, names SessionSendNames) (SessionSend, error) {
-	if err := sender.check(); err != nil {
+	if err := sender.storesOwnSends(); err != nil {
 		return SessionSend{}, err
 	}
 	if sender.Subagent != "" {
 		return SessionSend{}, refuseSend(SessionSendRefusalSender, "a subagent sends to no team")
-	}
-	if !sender.Rights.MaySendToTeams() {
-		return SessionSend{}, refuseSend(SessionSendRefusalNotAllowed, "the token gives no right to send to a team's topic")
 	}
 	key, err := names.key()
 	if err != nil {

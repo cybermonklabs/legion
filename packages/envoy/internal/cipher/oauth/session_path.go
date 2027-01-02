@@ -98,7 +98,7 @@ func (p *Provider) tellPath(ctx context.Context, request oauth2.AccessRequester,
 	if told.Path != "" {
 		response.SetExtra(oauthwire.ExtraPath, string(told.Path))
 	}
-	if p.paths.OwnSends && told.Path == sessionpath.Native && told.Problem == "" && oauthwire.StatedRights(claims, request.GetGrantedScopes()).MaySendToTeams() {
+	if p.paths.OwnSends && told.Path == sessionpath.Native && told.Problem == "" && storesOwnSends(claims, request.GetGrantedScopes()) {
 		response.SetExtra(oauthwire.ExtraSends, oauthwire.SendsOwn)
 	}
 	if told.Place != nil {
@@ -237,6 +237,11 @@ func (p *Provider) listProblem(ctx context.Context, session string, list session
 		return sessionpath.AnotherList, differs, nil
 	}
 	return "", nil, nil
+}
+
+func storesOwnSends(claims oauthwire.Claims, scopes []string) bool {
+	rights, err := oauthwire.StatedRights(claims, scopes)
+	return err == nil && rights.StoresOwnSends()
 }
 
 func registrationRecord(kind, holder, session string) string {

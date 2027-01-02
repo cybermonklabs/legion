@@ -153,6 +153,17 @@ function checkSender(sender: SessionSender): void {
   if (!roleScopeMaySend(sender.rights)) refused("not_allowed", "the token gives no right to send");
 }
 
+export function storesOwnSends(rights: CanonicalScope): boolean {
+  return roleScopeMaySend(rights) && rights.member === "full";
+}
+
+function checkOwnSender(sender: SessionSender): void {
+  checkSender(sender);
+  if (!storesOwnSends(sender.rights)) {
+    refused("not_allowed", "only the session of a full member stores its own messages");
+  }
+}
+
 function keyOf(names: SessionSendNames): string {
   if (!isRandomId(names.id)) refused("id", "the id is not 32 lowercase hexadecimal digits");
   const key = names.key ?? names.id;
@@ -281,7 +292,7 @@ export function agentSend(
   said: SessionSendText,
   names: SessionSendNames
 ): SessionSend {
-  checkSender(sender);
+  checkOwnSender(sender);
   const key = keyOf(names);
   const project = projectOf(sender.rights, to.project);
   const target = to.session;
@@ -308,21 +319,14 @@ export function isTeamTopic(topic: string): boolean {
   );
 }
 
-export function maySendToTeams(rights: CanonicalScope): boolean {
-  return roleScopeMaySend(rights) && rights.member === "full";
-}
-
 export function teamSend(
   sender: SessionSender,
   topic: string,
   said: SessionSendText,
   names: SessionSendNames
 ): SessionSend {
-  checkSender(sender);
+  checkOwnSender(sender);
   if (sender.subagent !== undefined) refused("sender", "a subagent sends to no team");
-  if (!maySendToTeams(sender.rights)) {
-    refused("not_allowed", "the token gives no right to send to a team's topic");
-  }
   const key = keyOf(names);
   if (!isTeamTopic(topic)) refused("target", "the topic is no team's");
   return storedSend(sender, said, names, NO_PROJECT, topic, `publish.${key}`);

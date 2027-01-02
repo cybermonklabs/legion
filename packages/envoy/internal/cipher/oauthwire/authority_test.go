@@ -1,6 +1,7 @@
 package oauthwire_test
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -63,8 +64,12 @@ func TestTheAuthorityOfEachKindOfToken(t *testing.T) {
 			if err != nil || string(authority) != row.want {
 				t.Fatalf("Authority = %s, %v, want %s", authority, err, row.want)
 			}
-			if _, err := native.DecodeTokenAnswer(authority); err != nil {
+			read, err := native.DecodeTokenAnswer(authority)
+			if err != nil {
 				t.Errorf("a client refuses %s: %v", authority, err)
+			}
+			if stated, err := oauthwire.StatedRights(row.claims, row.scopes); err != nil || !reflect.DeepEqual(stated, read) {
+				t.Errorf("StatedRights = %+v, %v, and a client reads %+v", stated, err, read)
 			}
 		})
 	}
@@ -76,15 +81,19 @@ func TestAnAuthorityOutsideTheFormIsRefused(t *testing.T) {
 		claims oauthwire.Claims
 		scopes []string
 	}{
-		"a machine login's own":     {oauthwire.Claims{Operator: "ada@example.com"}, []string{"machine"}},
-		"an owner out of its form":  {oauthwire.Claims{Person: "ada@example.com", ProjectScope: "named", Owner: "Example.Session", BindingGeneration: 1}, nil},
-		"a negative generation":     {oauthwire.Claims{Person: "ada@example.com", ProjectScope: "named", BindingGeneration: -1}, nil},
-		"projects that are no list": {oauthwire.Claims{Person: "ada@example.com", ProjectScope: "public", Projects: []string{"PRIVB", "PRIVA"}}, nil},
-		"a word of Dispatch's own":  {oauthwire.Claims{Person: "ada@example.com", ProjectScope: "named", Member: "restricted"}, nil},
+		"a machine login's own":                        {oauthwire.Claims{Operator: "ada@example.com"}, []string{"machine"}},
+		"an owner out of its form":                     {oauthwire.Claims{Person: "ada@example.com", ProjectScope: "named", Owner: "Example.Session", BindingGeneration: 1}, nil},
+		"a negative generation":                        {oauthwire.Claims{Person: "ada@example.com", ProjectScope: "named", BindingGeneration: -1}, nil},
+		"projects that are no list":                    {oauthwire.Claims{Person: "ada@example.com", ProjectScope: "public", Projects: []string{"PRIVB", "PRIVA"}}, nil},
+		"a word of Dispatch's own":                     {oauthwire.Claims{Person: "ada@example.com", ProjectScope: "named", Member: "restricted"}, nil},
+		"a full member whose name is no visible ASCII": {oauthwire.Claims{Person: "ad\u00e9@example.com", ProjectScope: "named", Member: "full"}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if authority, err := oauthwire.Authority(row.claims, row.scopes); err == nil {
 				t.Errorf("Authority = %s, want an error", authority)
+			}
+			if rights, err := oauthwire.StatedRights(row.claims, row.scopes); err == nil || rights.StoresOwnSends() {
+				t.Errorf("StatedRights = %+v, %v, want an error and no right", rights, err)
 			}
 		})
 	}

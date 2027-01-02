@@ -13,13 +13,13 @@
  	if !answered {
  		return nil
  	}
-@@ -101,9 +104,6 @@
- 	if p.paths.OwnSends && told.Path == sessionpath.Native && told.Problem == "" {
- 		response.SetExtra(oauthwire.ExtraSends, oauthwire.SendsOwn)
+@@ -100,9 +103,6 @@
  	}
+ 	if p.paths.OwnSends && told.Path == sessionpath.Native && told.Problem == "" && storesOwnSends(claims, request.GetGrantedScopes()) {
+ 		response.SetExtra(oauthwire.ExtraSends, oauthwire.SendsOwn)
+-	}
 -	if told.Place != nil {
 -		response.SetExtra(oauthwire.ExtraPathPlace, *told.Place)
--	}
+ 	}
  	if told.Problem != "" {
  		response.SetExtra(oauthwire.ExtraPathProblem, string(told.Problem))
- 	}
