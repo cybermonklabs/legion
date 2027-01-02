@@ -4400,6 +4400,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A limited member reads all that became of an attempt to reach an agent only if the agent is their own (`access.AddressedAgents`): their own session, or one whose newest sign-in names them.
   Of a message to another agent that they may write to they read that it arrived, without the agent's title; until then, and for every other agent, it reads as waiting (`frameprojects.KeptForRole`).
   A failed mention of an agent that is not their own reads as a failed mention of an id that nobody has (`frameprojects.FailedToNobody`).
+  The answer to a direct message, the answer to its repeat and each read of the conversation follow the same rule: to a limited member, an attempt at an agent that is not their own stands as it was committed until the message arrived (`core.WithholdAttempts`).
+  An event that does not say whom its message was for goes by the message's own recipient (`core.ReadReceiptRules`).
+  Where neither says it, only a full member and the session that the message reached read the event.
   Where a read that decides this fails, the cut hides every reason and every delivery that it asked for and logs the failure: the write behind the answer can be done already.
   Where the handler of a read makes a tag itself, and the declared shape of the read can hold a delivery, or can name an agent and is never a file, a reader from whom rows are hidden gets the hash of the text after the cuts in its place, and the layer compares it with `If-None-Match`: a tag made before them changes with a reason that the reader does not see, and stays when an agent becomes hidden.
   A read that can answer a file keeps its handler's tag, since the layer passes a file on without holding it and so could not compare a tag again.

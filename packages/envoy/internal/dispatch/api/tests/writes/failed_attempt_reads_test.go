@@ -284,8 +284,8 @@ func TestTheAnswerToADirectMessageTellsALimitedMemberNothingOfSomebodyElsesAgent
 				t.Errorf("%s: the repeat of a message that failed for somebody else's agent answers\n%s\nand of one to an id that nobody has\n%s", route, got, want)
 			}
 			for login, agent := range map[string]string{limited: attemptsOwn, rigHuman: running} {
-				if first, _ := settledRepeat(login, agent); !strings.Contains(first.Body.String(), reason) {
-					t.Errorf("%s: the answer to %s, who writes to %s, does not hold %q: %s", route, login, agent, reason, first.Body)
+				if _, again := settledRepeat(login, agent); !strings.Contains(again.Body.String(), reason) {
+					t.Errorf("%s: the answer to the repeat of %s, who writes to %s, does not hold %q: %s", route, login, agent, reason, again.Body)
 				}
 			}
 		}

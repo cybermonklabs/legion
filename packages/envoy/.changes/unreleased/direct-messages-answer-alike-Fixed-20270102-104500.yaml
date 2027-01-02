@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The answer to a direct message, and the answer to the same request sent again, now has the same form for a
+  limited member whichever agent they write to, unless the agent signed in for them. Once the message arrived at
+  an agent of their project, they read that it did. An older event that does not name whom its message was for
+  goes by the message itself.
+time: 2027-01-02T10:45:00Z
+custom:
+  Issue: INFRA-7181
