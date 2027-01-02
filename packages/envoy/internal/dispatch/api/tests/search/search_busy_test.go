@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -237,7 +236,7 @@ func TestSearchWithEverySlotHeldAnswersByKeywordsMarkedKeywordOnly(t *testing.T)
 
 	stageDeadline, endStage := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer endStage()
-	local := api.ServerRelatedMeaningStageForTest(srv, stageDeadline, nil, "", "astrolabe", nil, apitest.EveryProjectViewer, nil, nil, false)
+	local := api.ServerRelatedMeaningStageForTest(srv, stageDeadline, nil, "", "astrolabe", apitest.EveryProjectViewer, nil, nil, false)
 	if searchkit.RelatedStageReasonForTest(&local) != searchkit.RelatedReasonMeaningTimeout {
 		t.Errorf("related stage returned %q with all four slots held until its deadline, want %q", searchkit.RelatedStageReasonForTest(&local), searchkit.RelatedReasonMeaningTimeout)
 	}
@@ -454,7 +453,7 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		answered <- api.ServerRelatedMeaningStageForTest(srv, core.WithHeldViewerForTest(t.Context(), apitest.EveryProjectViewer), nil, "SLOT", "astrolabe", nil, apitest.EveryProjectViewer, pick, nil, false)
+		answered <- api.ServerRelatedMeaningStageForTest(srv, core.WithHeldViewerForTest(t.Context(), apitest.EveryProjectViewer), nil, "SLOT", "astrolabe", apitest.EveryProjectViewer, pick, nil, false)
 	}()
 	releaseAll := sync.OnceFunc(func() { close(e.release) })
 	testcleanup.Add(t, func() { <-stopped })
@@ -503,9 +502,10 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 	requireMeaningSlotsFree(t, srv, "every search and the stage had answered")
 }
 
-// One document edit's five new questions share the internal places: three meaning stages run at
-// once, an interactive search still takes the fourth slot, and the other two stages wait for a
-// place, so all five search by meaning. Each query embedding sends queryEmbeddingCalls calls under
+// The dispatch command asks for a check by meaning of each new question of an edit, all at once. Five
+// such checks share the internal places: three meaning stages run at once, an interactive search
+// still takes the fourth slot, and the other two stages wait for a place, so all five search by
+// meaning. Each query embedding sends queryEmbeddingCalls calls under
 // its one slot or place, so three stages in the embedder are three questions with that many calls
 // each, and the search's calls come next. The held clock keeps their allowances live: this test
 // checks place ownership and ordering, not allowance expiration. The checks run on the test's
@@ -514,34 +514,31 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 	t.Parallel()
 	e := newHeldSearchEmbedder()
-	handler, _, _, srv := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
 		SearchTestOptions: apitest.SearchTestOptions{Embedder: e},
 		Clock:             clocktest.Held(),
 	})
 	apitest.CreateSuggestionProject(t, handler, "FANO")
-	document := testserver.CreateProjectDocument(t, handler, "FANO", "plan.md", "# Plan\n\nLedger notes for the quarter.\n")
 	releaseAll := sync.OnceFunc(func() { close(e.release) })
-	blocks := []docs.AddedAskBlock{
-		{ID: "rounding", Question: "Should ledger totals round down?"},
-		{ID: "window", Question: "Which ledger window closes the quarter?"},
-		{ID: "owner", Question: "Who owns the ledger export?"},
-		{ID: "format", Question: "Which format does the ledger export use?"},
-		{ID: "audit", Question: "When does the ledger audit run?"},
+	questions := map[string]bool{
+		"Should ledger totals round down?":         true,
+		"Which ledger window closes the quarter?":  true,
+		"Who owns the ledger export?":              true,
+		"Which format does the ledger export use?": true,
+		"When does the ledger audit run?":          true,
 	}
-	questions := map[string]bool{}
-	for _, block := range blocks {
-		questions[block.Question] = true
+	checked := make(chan *httptest.ResponseRecorder, len(questions))
+	var checks sync.WaitGroup
+	for question := range questions {
+		request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/projects/FANO/related-searches?include=other_projects",
+			map[string]any{"text": question}, "alice").WithContext(t.Context())
+		checks.Go(func() {
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			checked <- response
+		})
 	}
-	checked := make(chan []displaymodel.DecisionBlockCheck, 1)
-	finished := make(chan struct{})
-	go func() {
-		defer close(finished)
-		checked <- api.ServerDecisionBlockChecksForTest(srv, core.WithRequestViewerForTest(t.Context(), model.BrowserActor("alice")), model.Artifact{ID: document.ID, Project: "FANO"}, blocks,
-			model.Actor{Kind: "user", ID: "alice"}, api.ServerClockForTest(srv).Now(), func(ctx context.Context) (model.Viewer, error) {
-				return api.ServerViewerOfForTest(srv, ctx, model.BrowserActor("alice"))
-			})
-	}()
-	testcleanup.Add(t, func() { <-finished })
+	testcleanup.Add(t, checks.Wait)
 	testcleanup.Add(t, releaseAll)
 	running := map[string]int{}
 	for range 3 * queryEmbeddingCalls {
@@ -573,11 +570,10 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 	if response := testwait.Receive(t, "the interactive search to answer once released", searched); response.Code != http.StatusOK {
 		t.Fatalf("the interactive search answered %d %s once released, want 200", response.Code, response.Body)
 	}
-	checks := testwait.Receive(t, "the edit's checks to answer", checked)
-	for _, check := range checks {
-		if check.Suggestions == nil || check.Suggestions.Search != searchkit.RelatedMeaningAndKeywords {
-			t.Errorf("block %s answered %+v, want a search by meaning and keywords: its stage should wait for a place within its allowance",
-				check.BlockID, check.Suggestions)
+	for range questions {
+		response := testwait.Receive(t, "each question's check to answer", checked)
+		if check := apitest.CrossRouteSuggestions(t, "the check of a question", response); check.Search != searchkit.RelatedMeaningAndKeywords {
+			t.Errorf("a question's check answered %+v, want a search by meaning and keywords: its stage should wait for a place within its allowance", check)
 		}
 	}
 }
@@ -675,7 +671,7 @@ func TestRelatedLegQueuedBehindLaterQuestionsSaysItWaitedForASlot(t *testing.T) 
 	testcleanup.Add(t, running.Wait)
 	answered := make(chan searchkit.RelatedStage, 1)
 	running.Go(func() {
-		answered <- api.ServerRelatedMeaningStageForTest(srv, stageRead, legRead, "QUEUE", relatedLegQuestion, nil, apitest.EveryProjectViewer, pickedRelatedTerms(), nil, false)
+		answered <- api.ServerRelatedMeaningStageForTest(srv, stageRead, legRead, "QUEUE", relatedLegQuestion, apitest.EveryProjectViewer, pickedRelatedTerms(), nil, false)
 	})
 	requireEntered(t, e, "the question's embedding, in the last internal place", relatedLegQuestion)
 	later := make(chan error, 1)
@@ -723,7 +719,7 @@ func TestRelatedLegCutInItsReadSaysItsReadDidNotAnswer(t *testing.T) {
 	defer endMeaning()
 	stageRead, legRead := concurrentReads(t, meaning)
 
-	stage := api.ServerRelatedMeaningStageForTest(srv, stageRead, legRead, "READ", relatedLegQuestion, nil, apitest.EveryProjectViewer, pickedRelatedTerms(), nil, false)
+	stage := api.ServerRelatedMeaningStageForTest(srv, stageRead, legRead, "READ", relatedLegQuestion, apitest.EveryProjectViewer, pickedRelatedTerms(), nil, false)
 	if searchkit.RelatedStageReasonForTest(&stage) != "" || searchkit.RelatedStageCrossForTest(&stage) == nil {
 		t.Fatalf("the stage answered reason %q, leg started %t, want its meaning statement's answer and its leg started",
 			searchkit.RelatedStageReasonForTest(&stage), searchkit.RelatedStageCrossForTest(&stage) != nil)

@@ -20,7 +20,6 @@ import (
 const (
 	relatedCheckAllowance       = 5 * time.Second
 	relatedMeaningAllowance     = 3 * time.Second
-	relatedWriteSearchBudget    = 200 * time.Millisecond
 	relatedRecordTimeout        = time.Second
 	RelatedRecordRetryTimeout   = 30 * time.Second
 	relatedRecordRetryLimit     = 4
@@ -60,6 +59,7 @@ const (
 	RelatedSearchFailedMissing = "the search behind it failed"
 	relatedCancelledMissing    = "the request that ran it ended before the check finished"
 	relatedAccessTimedOut      = "the read of the caller's access did not answer within "
+	relatedWriteWaits          = "this write, which does not wait for it"
 )
 
 var errRelatedAllowanceEnded = errors.New("the related-item check's allowance ended")
@@ -116,10 +116,9 @@ type RelatedInput struct {
 	ExcludeIssue  string                                      `json:"-" dispatch:"private"`
 	ExcludeIssues []string                                    `json:"-" dispatch:"private"`
 	KeywordsOnly  bool                                        `json:"-" dispatch:"private"`
+	AtOnce        bool                                        `json:"-" dispatch:"private"`
 	Question      bool                                        `json:"-" dispatch:"private"`
 	Record        bool                                        `json:"-" dispatch:"private"`
-	MeaningBy     time.Time                                   `json:"-" dispatch:"private"`
-	Embedding     *RelatedEmbedding                           `json:"-" dispatch:"private"`
 	Trees         bool                                        `json:"-" dispatch:"private"`
 	Viewer        func(context.Context) (model.Viewer, error) `json:"-" dispatch:"private"`
 }
@@ -288,9 +287,8 @@ func (s *Server) RunRelatedCheck(
 	}
 
 	meaningAllowance := min(cmp.Or(s.MeaningBound, relatedMeaningAllowance), allowance)
-	defer input.Embedding.End()
 	var meaning chan RelatedStage
-	var meaningCtx, meaningWait context.Context
+	var meaningCtx context.Context
 	endMeaning := context.CancelFunc(func() {})
 	reason := ""
 	var crossRefused bool
@@ -299,15 +297,11 @@ func (s *Server) RunRelatedCheck(
 		reason = RelatedReasonKeywordsRequested
 	case s.Deps.Embedder == nil:
 		reason = RelatedReasonNoEmbedder
+	case input.AtOnce:
+		reason = RelatedReasonMeaningTimeout
 	default:
 		meaningCtx, endMeaning = clk.WithDeadline(bounded, started.Add(meaningAllowance))
 		defer endMeaning()
-		meaningWait = meaningCtx
-		if !input.MeaningBy.IsZero() {
-			var endWait context.CancelFunc
-			meaningWait, endWait = clk.WithDeadline(meaningCtx, input.MeaningBy)
-			defer endWait()
-		}
 		meaningRead, err := poolguard.ForConcurrentRead(meaningCtx)
 		if err != nil {
 			reason = RelatedReasonMeaningFailed
@@ -325,7 +319,7 @@ func (s *Server) RunRelatedCheck(
 		}
 		meaning = make(chan RelatedStage, 1)
 		if !s.GoReadWorker(ctx, func() {
-			stage := s.RelatedMeaningStage(meaningRead, crossRead, project, input.Text, input.Embedding, viewer, pick, excluded, input.Trees)
+			stage := s.RelatedMeaningStage(meaningRead, crossRead, project, input.Text, viewer, pick, excluded, input.Trees)
 			stage.took = clk.Now().Sub(stagesStarted)
 			meaning <- stage
 		}) {
@@ -352,11 +346,8 @@ func (s *Server) RunRelatedCheck(
 
 	var answer RelatedStage
 	answered := false
-	var early *RelatedStage
 	if meaning != nil {
-		var stage RelatedStage
-		var got bool
-		stage, got, early = awaitRelatedMeaning(meaningCtx, meaningWait, !input.MeaningBy.IsZero(), meaning, keyword)
+		stage, got := awaitRelatedMeaning(meaningCtx, meaning)
 		if got {
 			record.meaningMS = Milliseconds(stage.took)
 			if stage.reason == "" {
@@ -370,7 +361,7 @@ func (s *Server) RunRelatedCheck(
 		}
 	}
 	if answered && answer.cross != nil {
-		results, leg := s.AwaitCrossProject(meaningWait, answer.cross, answer.leg)
+		results, leg := s.AwaitCrossProject(meaningCtx, answer.cross, answer.leg)
 		answer.otherProjects = slices.DeleteFunc(results, func(result displaymodel.SearchResult) bool {
 			return !answer.viewer.Reads(result.Owner.Project)
 		})
@@ -380,7 +371,6 @@ func (s *Server) RunRelatedCheck(
 		record.crossProject = &asks.CrossProject{DropReason: CrossProjectNoConnection}
 	}
 	endMeaning()
-	input.Embedding.End()
 	if callerGone(bounded) {
 		return notMade(RelatedReasonCancelled, relatedCancelledMissing)
 	}
@@ -392,35 +382,26 @@ func (s *Server) RunRelatedCheck(
 			record.Reason = RelatedReasonSearchFailed
 		}
 		fillOtherProjectItems(input, answer.otherProjects, suggestions)
-		if early == nil {
-			select {
-			case stage := <-keyword:
-				early = &stage
-			default:
-			}
-		}
-		if early != nil {
-			record.keywordMS = Milliseconds(early.took)
+		select {
+		case stage := <-keyword:
+			record.keywordMS = Milliseconds(stage.took)
+		default:
 		}
 	} else {
-		if early == nil {
-			select {
-			case stage := <-keyword:
-				early = &stage
-			case <-bounded.Done():
-				return ended(timedOut)
-			}
+		select {
+		case answer = <-keyword:
+		case <-bounded.Done():
+			return ended(timedOut)
 		}
-		record.keywordMS = Milliseconds(early.took)
-		if early.err != nil {
-			return searchFailed(early.err)
+		record.keywordMS = Milliseconds(answer.took)
+		if answer.err != nil {
+			return searchFailed(answer.err)
 		}
-		answer = *early
 		chosen = clk.Now()
 		suggestions.Search = RelatedKeywordsOnly
 		waited := meaningAllowance.String()
-		if !input.MeaningBy.IsZero() {
-			waited = "the write's " + s.relatedWriteBudget().String() + " search budget"
+		if input.AtOnce {
+			waited = relatedWriteWaits
 		}
 		suggestions.SearchNote = relatedKeywordsOnlyNote(reason, waited)
 		record.Reason = reason

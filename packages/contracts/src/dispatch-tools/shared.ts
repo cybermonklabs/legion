@@ -1390,7 +1390,7 @@ export const DOC_EDIT_OPS = [
 
 const RELATED_CHECK_RESULT =
   "After creating the item, Dispatch waits up to five seconds for the related-item check. " +
-  "If its search by meaning runs out of time, the dispatch command runs the check once more, for up to five seconds and writing nothing, and shows that list if it was searched by meaning. " +
+  "That check searches by keywords only, so the dispatch command then runs it once more by meaning, for up to five seconds and writing nothing, and shows that list if it was searched by meaning. " +
   "The result lists matches, says none were found, or explains why the check could not run and suggests a dispatch search. Use dispatch related to check without writing.";
 
 const BLOCK_INDEX_OWED_RULE =

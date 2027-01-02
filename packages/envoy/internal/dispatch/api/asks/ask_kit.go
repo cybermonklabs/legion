@@ -139,16 +139,12 @@ func (k AskKit) Trees(ctx context.Context, wanted bool) *texttrees.Reader {
 	return k.ReadDisplayTrees(ctx, wanted)
 }
 
-func (k AskKit) Offer(r *http.Request, question string) (offered func(asks.Ask, time.Time) *displaymodel.Suggestions, end func()) {
-	embedding := searchkit.Of(k.Server).StartRelatedEmbedding(r.Context(), question)
-	return func(ask asks.Ask, committed time.Time) *displaymodel.Suggestions {
-		source := searchkit.SuggestionSource{Kind: "ask", AskID: ask.ID, Actor: ask.Author, IssueKey: core.Deref(ask.IssueKey), ArtifactID: core.Deref(ask.ArtifactID)}
-		suggestions, _ := searchkit.Of(k.Server).RelatedCheckOf(r, searchkit.RelatedInput{
-			Text: ask.Question, Title: ask.Question, Source: source, Question: true, Record: true,
-			MeaningBy: searchkit.Of(k.Server).WriteMeaningDeadline(committed, 0), Embedding: embedding,
-		})
-		return suggestions
-	}, embedding.End
+func (k AskKit) Offer(r *http.Request, ask asks.Ask) *displaymodel.Suggestions {
+	source := searchkit.SuggestionSource{Kind: "ask", AskID: ask.ID, Actor: ask.Author, IssueKey: core.Deref(ask.IssueKey), ArtifactID: core.Deref(ask.ArtifactID)}
+	suggestions, _ := searchkit.Of(k.Server).RelatedCheckOf(r, searchkit.RelatedInput{
+		Text: ask.Question, Title: ask.Question, Source: source, Record: true, AtOnce: true,
+	})
+	return suggestions
 }
 
 func (k AskKit) Stream(r *http.Request, read draftstream.Source) (*http.Request, draftstream.Source) {

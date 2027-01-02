@@ -840,7 +840,7 @@ no run-wait notice.
 The check an upload runs first of a Markdown `--path` file has its own bound, whatever the file's
 size: it asks once, within five seconds, and the file goes up unchecked when that ask gets no
 answer.
-The related-item check that `dispatch issue`, `dispatch ask` and `dispatch doc-edit` run again when the write's search by meaning ran out of time has the same bound: it asks once, within five seconds, and the write's own list stays when that ask gets no answer by meaning.
+The related-item check that `dispatch issue`, `dispatch ask` and `dispatch doc-edit` run again by meaning has the same bound: it asks once, within five seconds, and the write's own list stays when that ask gets no answer by meaning.
 `dispatch ask` leaves that second check out when more than 11 seconds have passed since it started, because comparing the question with earlier answers can take 15 seconds.
 Every Dispatch that carries `b1c42d1d7d` judges the key on its `POST` and `PATCH` routes,
 except read-only computations declared `NoRequestKey`, such as delivery rank.

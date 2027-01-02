@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  The related-item check of a write (an issue create, an ask create, a new ask block of a document
+  edit) answers by keywords at once. It no longer waits up to 200 ms for the meaning search and no
+  longer calls the model provider. Its answer has `search: keywords_only`, its `search_note` is
+  `meaning search did not answer within this write, which does not wait for it`, and its
+  `related_checks` row has the reason `meaning_timeout` and no `meaning_ms`. The `dispatch` command
+  then asks the related route once by meaning, as it does after a meaning search that ran out of
+  time. A `dispatch` command of a release without that second check gets the related items by
+  keywords only, as in 99 of 100 checks before this change.
+  A write's check offers no answered question of another project any more: the second check does.
+  The access-log line of an issue create no longer has `related_embed_ms`.
+  The related routes that write nothing, and the search page, wait for the meaning search as before.
+time: 2027-01-02T04:45:00Z
+custom:
+    Issue: INFRA-7302

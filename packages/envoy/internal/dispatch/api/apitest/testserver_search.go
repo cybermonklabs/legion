@@ -27,7 +27,6 @@ type SearchTestOptions struct {
 	SlotWait                  time.Duration
 	MeaningSlots              int
 	EmbedBudget               time.Duration
-	WriteSearchBudget         time.Duration
 	CutStatementBound         time.Duration
 	RelatedBound              time.Duration
 	MeaningVectorArms         bool

@@ -42,7 +42,7 @@ const CREATED = {
     suggestions: {
       outcome: "none",
       search: "keywords_only",
-      search_note: "meaning search did not answer within the write's 200ms search budget",
+      search_note: "meaning search did not answer within this write, which does not wait for it",
       related: [],
     },
   },
