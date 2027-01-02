@@ -433,7 +433,9 @@ func (c *Client) readStoredDuplicate(ctx context.Context, session string, effect
 		Sequence uint64 `json:"seq"`
 	}{Sequence: held.Sequence}, leaderReadTry)
 	if err != nil {
-		return StoredAck{}, errors.Join(refusal, err)
+		// The stream holds a message under the effect's id that cannot be read now: it may be this
+		// message, from an earlier write, so the outcome is not known.
+		return StoredAck{}, errors.Join(ErrUnacknowledged, refusal, err)
 	}
 	header, err := nats.DecodeHeadersMsg(stored.HeaderBlock)
 	if err != nil || stored.MsgID != messageID {
