@@ -1,0 +1,10 @@
+docs(claude-envoy): say how long two opposite requests can lose a topic (INFRA-9352)
+
+Where one of two live processes of a session is asked to unsubscribe a
+topic and the other one to subscribe to it before the first call has
+landed, the topic is off Envoy's row for a while. The guide now says that
+the next heartbeat of either process ends that time, that it is at most
+90 s while heartbeats succeed, and that the agent hears nothing of it.
+
+Legion-Role: implementer
+Omp-Session: 01a2930b-b989-70dd-8c09-660fc34961f5

@@ -1,0 +1,16 @@
+fix(envoy-client): tell the agent of a topic that an old request ended (INFRA-9352)
+
+A person's request in Dispatch to remove a topic reaches a session as a
+message, which the relay keeps for 72 hours. A session that was away for
+longer learns of the request only from Dispatch's list of open requests.
+It then ended the topic and said nothing to the agent, on Oh My Pi and on
+Claude Code.
+
+Where the list brings a request that is older than 72 hours or has no
+time, the agent is now told which of its topics the request ended. In the
+first 72 hours the list stays silent, since the message itself still
+comes. A topic that the session had left itself, or followed again after
+the request, is not named.
+
+Legion-Role: implementer
+Omp-Session: 01a2930b-b989-70dd-8c09-660fc34961f5
