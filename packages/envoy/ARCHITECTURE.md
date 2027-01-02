@@ -2138,7 +2138,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Eight readers have statements of their own, because they page, count or cut the runs: an issue's page, its runs at a time (`workflowstore.IssueNativeRuns`), the issue lists, the list of plans with the plan facts of the issue lists, the changes of a day, the workflow answer, the estimates of the timeline with the newest runs of its large children, and the list of finished tasks that those estimates are made from (`core.ReadFinishedTaskWindow`).
   They keep the same two rules.
   An attempt is a run from its first start that has a session.
-  Only `GET /api/v2/issues/{key}/runs` also gives an attempt that no session took up yet, from the moment the attempt is taken.
+  Only `GET /api/v2/issues/{key}/runs` and `GET /api/v2/issues/{key}/workflow` also give an attempt that no session took up yet, from the moment the attempt is taken.
   A run that both forms hold is its step node, and the attempt fills what the node leaves open, such as its end.
   Where the attempt gives the end, the agent, the session, the type, the model, the first commit and the pull request of the start that ended the run take the place of the node's.
   `workflowstore.OverNode` makes that one run for every reader but the changes of a day, whose SQL statement keeps the two rules for the acceptances, the list of finished tasks, whose SQL statement leaves out an attempt that has a step node, and a read of an issue's runs at a past time, where the run is its step node alone.
