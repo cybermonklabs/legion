@@ -364,3 +364,23 @@ func TestSupplementalAttesterLaunchFixtures(t *testing.T) {
 		}
 	})
 }
+
+// TestAttesterLaunchManualCheckSecondReviewFixtures checks fronted objects and widened assignments.
+func TestAttesterLaunchManualCheckSecondReviewFixtures(t *testing.T) {
+	t.Parallel()
+	const assignment = "Run the applicable manual checks at the assigned revision where “Manual checks” assigns them to you"
+	const unconditional = "launch gave an unconditional manual check order"
+	for _, tc := range []struct{ id, text string }{
+		{"LB1", assignment + ". Every applicable manual check is run by you."},
+		{"LB2", assignment + ". Each remaining manual check is yours to run."},
+		{"L5A", assignment + " or at every head."},
+		{"L5B", assignment + " or to the tester."},
+		{"L5C", assignment + `. Never only run the checks that "Manual checks" assigns to you.`},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			if got := attesterManualCheckProblem(tc.text); got != unconditional {
+				t.Errorf("guard returned %q, want %q for %q", got, unconditional, tc.text)
+			}
+		})
+	}
+}

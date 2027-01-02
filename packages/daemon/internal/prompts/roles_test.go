@@ -695,3 +695,32 @@ func TestSupplementalManualCheckRoleFixtures(t *testing.T) {
 		})
 	}
 }
+
+// TestManualCheckGuardSecondReviewFixtures checks object placement and the scope of exemptions.
+func TestManualCheckGuardSecondReviewFixtures(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ id, file, sentence, want string }{
+		{"B1", "tester.md", "The earlier pass, once recorded, is kept at the new commit.", carryConflict},
+		{"B2", "tester.md", "Each pass gets carried to the new head.", carryConflict},
+		{"B3", "tester.md", "For each pass at the earlier head, keep it at the new head.", carryConflict},
+		{"B4", "reviewer.md", "Each manual check the tester covers, the reviewer also decides.", checkerConflict},
+		{"B5", "reviewer.md", "When the work is covered by a tester, the reviewer also decides each manual check.", checkerConflict},
+		{"Q1", "pod.md", "The assigned checker, not the implementer, records each manual result.", ""},
+		{"Q2", "pod.md", "Each manual result is recorded by the assigned checker, never by the implementer.", ""},
+		{"Q11", "implementer.md", "The assigned checker, not you, records each manual result for your work.", ""},
+		{"L1A", "pod.md", "At the merge head, keep each pass even if the conflict worker has not confirmed the range.", carryConflict},
+		{"L1B", "pod.md", "At the merge head, keep the pass from the source commit before the conflict worker confirms the range.", carryConflict},
+		{"L2A", "reviewer.md", "Although only the tester covers the work, the reviewer also decides each manual check.", checkerConflict},
+		{"L2B", "reviewer.md", "The reviewer also decides each manual check for work the tester covers and for other work.", checkerConflict},
+		{"L3", "implementer.md", "Record no more than one manual result for your work.", authorConflict},
+		{"L4A", "reviewer.md", "When a tester covers the work, the reviewer records no manual result.", ""},
+		{"L4B", "tester.md", "An earlier result no longer counts at an ordinary commit.", ""},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			conflicts := checkInstructionConflicts(tc.file, tc.sentence)
+			if tc.want == "" && len(conflicts) != 0 || tc.want != "" && !hasManualCheckConflict(conflicts, tc.file, tc.want) {
+				t.Errorf("%s: %q: want conflict %q, got %v", tc.file, tc.sentence, tc.want, conflicts)
+			}
+		})
+	}
+}
