@@ -95,13 +95,15 @@ func openBefore(version int) func(*testing.T) *store.Store {
 	}
 }
 
-<<<<<<< e5652a2777c3dac7b50789089055249bfac2e463
 func openBeforeUpkeepSwitch(t *testing.T) *store.Store {
 	t.Helper()
 	earlier := storetest.OpenWithout(t, upkeepSwitchFunctions)
 	if _, err := earlier.BuildSearchIndexes(t.Context()); err != nil {
 		t.Fatalf("build the search indexes of the schema without %d: %v", upkeepSwitchFunctions, err)
-=======
+	}
+	return earlier
+}
+
 func openWithout(lacks []int) func(*testing.T) *store.Store {
 	return func(t *testing.T) *store.Store {
 		t.Helper()
@@ -118,9 +120,7 @@ func openWithout(lacks []int) func(*testing.T) *store.Store {
 			t.Fatalf("build the search indexes of the schema without %v: %v", lacks, err)
 		}
 		return earlier
->>>>>>> 6c8b15dd490049a83a0ca3590daa42c4bd5de522
 	}
-	return earlier
 }
 
 func recordedOf(t *testing.T, db *store.Store, versions []int) []int {
