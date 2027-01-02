@@ -1,4 +1,5 @@
 ["TestTesterFillAtFullPace"]	2900
 ["TestTesterFillAtProductionPace"]	2900
 ["TestTesterMigrationLandsInARunningFill"]	2900
+["TestTesterOldPlacesGoBesideLiveAgreements"]	2900
 ["TestTesterRollbackInAPausedFill"]	2900

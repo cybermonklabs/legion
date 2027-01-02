@@ -377,11 +377,14 @@ func (w *fillWorld) someDocs() []string {
 func (w *fillWorld) keylessRows(t *testing.T) map[string]int {
 	t.Helper()
 	counts := map[string]int{}
+	old := fillRead[bool](t, w, oldPlacesStand)
 	for table, keyless := range map[string]string{"artifacts": "subject_project is null and owner is null", "asks": "project_key is null",
 		"agreements": "project_key is null and owner is null", "decision_keeps": "project_key is null and owner is null",
 		"graph_tuples": "project_key is null and owner is null", "events": "subject_project is null and owner is null",
 		"document_blocks": "project_key is null and owner is null", "comments": "project_key is null and owner is null"} {
-		counts[table] = fillRead[int](t, w, `select count(*)::int from `+table+` where `+keyless)
+		if table != "decision_keeps" || old {
+			counts[table] = fillRead[int](t, w, `select count(*)::int from `+table+` where `+keyless)
+		}
 	}
 	return counts
 }
@@ -631,14 +634,19 @@ func (w *fillWorld) checkEnd(t *testing.T, when, bulk string, servers ...*dispat
 	} else {
 		t.Logf("%s: agreements holds the %d live agreements that the writes gave, each with its person, text and time", when, len(w.log))
 	}
-	if apart := fillRead[string](t, w, decisionsApartFromTheirAgreements); apart != "" {
+	old := fillRead[bool](t, w, oldPlacesStand)
+	if !old {
+		t.Logf("%s: the old places are gone", when)
+	} else if apart := fillRead[string](t, w, testerDecisionsApart); apart != "" {
 		t.Errorf("FAULT %s: decisions stand apart from their agreements:\n%.3000s", when, apart)
 	} else {
 		t.Logf("%s: each of the %d rows of decision_keeps equals the newest agreement with its words", when, fillRead[int](t, w, `select count(*)::int from decision_keeps`))
 	}
-	if apart := fillRead[int](t, w, `select count(*)::int from (select login, ask_id, answer_event_id, answer_at, agreed_at from agreements where ask_id is not null
-		except select login, ask_id, answer_event_id, answer_at, agreed_at from answer_agreements) x`); apart != 0 {
-		t.Errorf("FAULT %s: %d answers are not in answer_agreements", when, apart)
+	if old {
+		if apart := fillRead[int](t, w, `select count(*)::int from (select login, ask_id, answer_event_id, answer_at, agreed_at from agreements where ask_id is not null
+			except select login, ask_id, answer_event_id, answer_at, agreed_at from answer_agreements) x`); apart != 0 {
+			t.Errorf("FAULT %s: %d answers are not in answer_agreements", when, apart)
+		}
 	}
 	if now := fillRead[string](t, w, fillBulkSum); now != bulk {
 		t.Errorf("FAULT %s: the bulk agreements changed: %s, want %s", when, now, bulk)
@@ -918,5 +926,147 @@ func rollOutInARunningFill(t *testing.T, step string) {
 	t.Logf("RUN 3 %s RESULT: %d writes refused, %d writes over 3 s, %d deadlocks, %d steps open at the handover, fill ended %t", step, refused, slow, found, open, ended)
 	if refused > 0 || slow > 0 || found > 0 || !ended || step == "agreements" && open == 0 {
 		t.Errorf("FAULT run 3 %s: refused %d, slow %d, deadlocks %d, open at the handover %d, ended %t", step, refused, slow, found, open, ended)
+	}
+}
+
+const oldPlacesStand = `select to_regclass('public.decision_keeps') is not null`
+
+const testerDecisionsApart = `
+	select coalesce(string_agg(format('%s: the old row is %s, and the newest agreement with its words is %s',
+		thing.block_id, coalesce(k::text, 'missing'), coalesce(newest::text, 'missing')), e'\n'), '')
+	from (select artifact_id, block_id from decision_keeps union select artifact_id, block_id from agreements where artifact_id is not null) thing
+	left join decision_keeps k on k.artifact_id = thing.artifact_id and k.block_id = thing.block_id
+	left join lateral (
+		select g.text_sha256, g.changed_version, g.login, g.agreed_at from agreements g
+		where g.artifact_id = thing.artifact_id and g.block_id = thing.block_id
+		order by (g.text_sha256 is not distinct from k.text_sha256) desc, g.agreed_at desc, g.id desc limit 1) newest on true
+	where (k.text_sha256, k.changed_version, k.kept_by, k.kept_at) is distinct from (newest.text_sha256, newest.changed_version, newest.login, newest.agreed_at)`
+
+// TestTesterOldPlacesGoBesideLiveAgreements deletes the old places of an agreement under the server of the release before, while
+// people use it and its key fill runs.
+func TestTesterOldPlacesGoBesideLiveAgreements(t *testing.T) {
+	t.Parallel()
+	b := unmigratedPair(t, openReleaseBeforeBuild(t))
+	dispatchSlots.reserve(t, 3)
+	w := newFillWorldOn(t, b, b.startPrevious)
+	bulk := w.bulk(t, 5000, 100, 5000)
+	deadlocks := fillRead[int64](t, w, agreementDeadlocks)
+	keeper := fillRead[string](t, w, `select min(artifact_id::text || ' ' || block_id) from decision_keeps where kept_by = 'bulk2'`)
+	document, block, _ := strings.Cut(keeper, " ")
+	setKeeper := func(login string) {
+		if err := pgx.BeginFunc(context.Background(), b.database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(context.Background(), `set local session_replication_role = replica`); err != nil {
+				return err
+			}
+			_, err := tx.Exec(context.Background(), `update decision_keeps set kept_by = $1 where artifact_id = $2 and block_id = $3`, login, document, block)
+			return err
+		}); err != nil {
+			t.Fatalf("set who the old row names: %v", err)
+		}
+	}
+	older := b.startPrevious(t, fillQuick("tester older"))
+	logs := map[string]*dispatchProcess{"the release before": older}
+	always := func(*dispatchProcess) bool { return true }
+	refused, slow := 0, 0
+	phase := func(name string, from, to time.Time, counted bool) {
+		r, s := w.report(t, name, from, to)
+		if counted {
+			refused, slow = refused+r, slow+s
+		}
+	}
+	read := func(p *dispatchProcess) func() {
+		stopped := make(chan struct{})
+		var readers sync.WaitGroup
+		for n := range 4 {
+			readers.Go(func() {
+				by := agreer{login: fmt.Sprintf("client%d", n)}
+				for i := n; ; i++ {
+					select {
+					case <-stopped:
+						return
+					default:
+					}
+					began := time.Now()
+					var into map[string]any
+					err := by.write(p, http.MethodGet, "/api/v1/issues/"+w.issues[i%len(w.issues)]+"/decisions", nil, &into)
+					w.note("read the decisions of an issue", began, err)
+				}
+			})
+		}
+		return sync.OnceFunc(func() { close(stopped); readers.Wait() })
+	}
+	page := lanePage(t)
+	tuples := func() int {
+		return fillRead[int](t, w, `select count(*)::int from graph_tuples where kind in ('kept_by', 'kept_text_sum')`)
+	}
+	migrate := func(name string, want int) {
+		from := time.Now()
+		run := startLaneMigrate(t, b.executable, b.databaseURL(t), page, nil)
+		finishLaneMigrate(t, run, want)
+		to := time.Now()
+		t.Logf("%s: %s ended with %d, as it must, after %s; the old places stand: %t, links and values: %d; %s", to.Format("15:04:05.000"), name, want, to.Sub(from).Round(time.Millisecond), fillRead[bool](t, w, oldPlacesStand), tuples(), w.fillState(t))
+		for line := range strings.Lines(run.Output.String()) {
+			if regexp.MustCompile(`(?i)differ for|again|retry|lock|attempt|20270102062`).MatchString(line) {
+				t.Logf("  migrate says: %.500s", line)
+			}
+		}
+		phase("RUN 4, during "+name, from, to, false)
+	}
+
+	setKeeper("mallory")
+	began := time.Now()
+	load, unread := w.start(t, "client", always, older), read(older)
+	time.Sleep(time.Second)
+	w.exec(t, `update key_fill_control set duty = 0.25, wal_bytes_per_second = 2097152, paused = false`)
+	migrate("the migration with one decision apart", 1)
+	if !fillRead[bool](t, w, oldPlacesStand) || tuples() == 0 {
+		t.Errorf("FAULT: the refused migration took the old places away")
+	}
+	time.Sleep(2 * time.Second)
+	setKeeper("bulk2")
+	for deadline := time.Now().Add(5 * time.Minute); fillRead[int](t, w, `select count(*)::int from key_fills where table_name = 'agreements' and started_at is not null and next_block > 0 and done_at is null`) == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the fill never stood in agreements: %s", w.fillState(t))
+		}
+	}
+	migrate("the migration once all is the same", 0)
+	if fillRead[bool](t, w, oldPlacesStand) || tuples() != 0 {
+		t.Errorf("FAULT: the old places are still there, with %d links and values", tuples())
+	}
+	time.Sleep(10 * time.Second)
+	unread()
+	load.end()
+	phase("RUN 4, the release before alone, before, during and after both migrations", began, time.Now(), true)
+	w.checkEnd(t, "with the release before alone, after the deletion", bulk, older)
+
+	newer := b.startCurrent(t, fillQuick("tester newer"))
+	logs["this tree"] = newer
+	began = time.Now()
+	load = w.start(t, "both", always, older, newer)
+	time.Sleep(20 * time.Second)
+	load.end()
+	phase("RUN 4, both releases", began, time.Now(), true)
+	w.checkEnd(t, "with both releases up", bulk, older, newer)
+	open := fillRead[int](t, w, fillOpenSteps)
+	began = time.Now()
+	load = w.start(t, "alone", always, newer)
+	stop(t, older)
+	t.Logf("the release before stopped with %d steps of the fill open", open)
+	w.exec(t, `update key_fill_control set duty = 1, wal_bytes_per_second = 1099511627776`)
+	ended := w.awaitFill(t, 15*time.Minute)
+	time.Sleep(5 * time.Second)
+	load.end()
+	phase("RUN 4, this tree alone", began, time.Now(), true)
+	w.checkEnd(t, "at the end", bulk, newer)
+	w.logKeyless(t, "at the end")
+	if left := tuples(); left != 0 {
+		t.Errorf("FAULT at the end: %d links and values of the old places came back", left)
+	}
+	stop(t, newer)
+	w.readLogs(t, logs)
+	found := w.deadlocksAfter(t) - deadlocks
+	t.Logf("RUN 4 RESULT: %d writes refused, %d writes over 3 s, %d deadlocks, fill ended %t", refused, slow, found, ended)
+	if refused > 0 || slow > 0 || found > 0 || !ended {
+		t.Errorf("FAULT run 4: refused %d, slow %d, deadlocks %d, ended %t", refused, slow, found, ended)
 	}
 }
