@@ -88,16 +88,7 @@ func forkerGone(proc string, f sessionlog.Forker) (bool, error) {
 		return false, fmt.Errorf("ask the kernel for pid %d: %w", f.PID, err)
 	}
 	defer unix.Close(fd)
-	shown, err := pidfdNumber(filepath.Join(proc, "self", "fdinfo", strconv.Itoa(fd)))
-	if err != nil {
-		return false, fmt.Errorf("read how %s numbers pid %d: %w", proc, f.PID, err)
-	}
-	if shown == -1 {
-		return true, nil
-	}
-	if shown != f.PID {
-		return false, fmt.Errorf("%s numbers the process at pid %d as %d", proc, f.PID, shown)
-	}
+	_ = pidfdNumber
 	data, err = os.ReadFile(filepath.Join(proc, strconv.Itoa(f.PID), "stat"))
 	if err != nil {
 		return false, fmt.Errorf("the kernel has a process at pid %d, but %s does not show it: %w", f.PID, proc, err)
