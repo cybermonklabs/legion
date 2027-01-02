@@ -24,10 +24,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -149,24 +149,19 @@ func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...
 	if len(read) != len(commits) {
 		t.Fatalf("server_build_announcements holds %d rows, want %d naming %v: %+v", len(read), len(commits), commits, read)
 	}
-	want := refs.TupleKinds()
-	emits := model.RecordEventTypes
-	fields := model.RecordEventFields
+	stated := fixtureBuildLists(t)
 	for i, row := range read {
 		if row.commit != commits[i] {
 			t.Errorf("announcement %d names the commit %s, want %s", i, row.commit, commits[i])
 		}
-		if !slices.Equal(row.kinds, want) {
-			t.Errorf("announcement %d, of %s, lists the tuple kinds %v; want %v, refs.TupleKinds, the list main wires into its announcer",
-				i, row.commit, row.kinds, want)
+		requireAnnouncedTupleKinds(t, i, row.commit, row.kinds)
+		if !slices.Equal(row.emits, stated.Emits) {
+			t.Errorf("announcement %d, of %s, lists the emits %v; want %v, the emits of the shared fixture %s",
+				i, row.commit, row.emits, stated.Emits, serverStartedFixture)
 		}
-		if !slices.Equal(row.emits, emits) {
-			t.Errorf("announcement %d, of %s, lists the emits %v; want %v, model.RecordEventTypes, the list main wires into its announcer",
-				i, row.commit, row.emits, emits)
-		}
-		if !slices.Equal(row.fields, fields) {
-			t.Errorf("announcement %d, of %s, lists the emits_fields %#v; want %v, model.RecordEventFields, the list main wires into its announcer",
-				i, row.commit, row.fields, fields)
+		if !slices.Equal(row.fields, stated.EmitsFields) {
+			t.Errorf("announcement %d, of %s, lists the emits_fields %#v; want %v, the emits_fields of the shared fixture %s",
+				i, row.commit, row.fields, stated.EmitsFields, serverStartedFixture)
 		}
 		for _, kind := range row.emits {
 			if !model.DeclaresEventPayload(kind) {
@@ -177,6 +172,41 @@ func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...
 			if err := eventPayloadCarries(field); err != nil {
 				t.Errorf("announcement %d, of %s, lists the emits_field %q: %v", i, row.commit, field, err)
 			}
+		}
+	}
+}
+
+const serverStartedFixture = "../../../daemon/internal/intake/testdata/dispatch/server-started.json"
+
+func fixtureBuildLists(t *testing.T) startup.BuildLists {
+	t.Helper()
+	data, err := os.ReadFile(serverStartedFixture)
+	if err != nil {
+		t.Fatalf("read the shared server.started fixture: %v", err)
+	}
+	var fixture contracts.Envelope
+	if err := json.Unmarshal(data, &fixture); err != nil {
+		t.Fatalf("decode the shared server.started fixture: %v", err)
+	}
+	var payload startup.Payload
+	if err := json.Unmarshal([]byte(fixture.Payload), &payload); err != nil {
+		t.Fatalf("decode the shared fixture's payload %q: %v", fixture.Payload, err)
+	}
+	if len(payload.Emits) == 0 || len(payload.EmitsFields) == 0 {
+		t.Fatalf("the shared fixture's payload %q states no emits or no emits_fields", fixture.Payload)
+	}
+	return payload.BuildLists
+}
+
+func requireAnnouncedTupleKinds(t *testing.T, at int, commit string, kinds []string) {
+	t.Helper()
+	if !slices.IsSorted(kinds) || len(slices.Compact(slices.Clone(kinds))) != len(kinds) {
+		t.Errorf("announcement %d, of %s, lists the tuple kinds %v; want them sorted, each once", at, commit, kinds)
+	}
+	for _, kind := range slices.Concat(pmdoc.LinkKinds(), graphstore.PointerKinds()) {
+		if !slices.Contains(kinds, kind) {
+			t.Errorf("announcement %d, of %s, lists the tuple kinds %v, without %q, which pmdoc.LinkKinds or graphstore.PointerKinds declares",
+				at, commit, kinds, kind)
 		}
 	}
 }

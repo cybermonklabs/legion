@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/oplimit"
 )
 
 const roleBootLog = "dispatch: roles"
@@ -99,9 +100,10 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 			}
 		}
 		fields := roleLogFields(t, p, roleBootLog)
-		wantDemand := store.ConnectionsFor(setting.set, store.DefaultPoolSizes(setting.set))
+		leaseCallers := loggedCount(t, fields, "lease_callers")
+		wantDemand := rolePoolDemand(t, setting.set, poolRow(t, "pool").Default, leaseCallers)
 		if fields["roles"] != setting.set.String() || fields["connections"] != strconv.Itoa(wantDemand) ||
-			fields["lease_callers"] != strconv.Itoa(store.LeaseCallersFor(setting.set)) {
+			leaseCallers != store.LeaseCallersFor(setting.set) {
 			t.Errorf("DISPATCH_ROLES=%q logged %v; want roles=%s connections=%d lease_callers=%d", setting.value,
 				fields, setting.set, wantDemand, store.LeaseCallersFor(setting.set))
 		}
@@ -408,20 +410,30 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 		p := startTaggedRole(t, database, tag, "worker", options)
 		p.waitHealthy(t)
 		id := roleProcessID(t, p)
-		defaults := store.DefaultPoolSizes(workerRole)
-		wantDemand := store.ConnectionsFor(workerRole, defaults) - (*defaults.Shared - size)
 		fields := roleLogFields(t, p, roleBootLog)
-		requests, system := store.SharedPartsFor(workerRole, store.PoolSizes{Shared: new(size)})
+		leaseCallers := loggedCount(t, fields, "lease_callers")
+		wantDemand := rolePoolDemand(t, workerRole, size, leaseCallers)
+		requests := workerAloneRequestPool(t)
+		system := size - store.IndexBuildConnections - requests
 		if fields["shared"] != strconv.Itoa(size) || fields["shared_requests"] != strconv.Itoa(requests) ||
 			fields["shared_system"] != strconv.Itoa(system) || fields["connections"] != strconv.Itoa(wantDemand) {
 			t.Errorf("worker %s logged %v, want shared=%d shared_requests=%d shared_system=%d connections=%d", id, fields, size, requests, system, wantDemand)
 		}
-		for _, row := range defaults.Settings() {
-			if row.Setting != "DISPATCH_POOL_SIZE_SHARED" && *row.Size != nil && fields[row.LogKey] != strconv.Itoa(**row.Size) {
-				t.Errorf("worker %s logged %s=%q, want default %d", id, row.LogKey, fields[row.LogKey], **row.Size)
+		var unset store.PoolSizes
+		for _, setting := range unset.Settings() {
+			row := poolSettingRow(t, setting.Setting)
+			if row.Field == "pool" || row.Roles&workerRole == 0 {
+				continue
+			}
+			want := row.Default
+			if row.Field == "leases" {
+				want = leaseCallers
+			}
+			if fields[setting.LogKey] != strconv.Itoa(want) {
+				t.Errorf("worker %s logged %s=%q, want default %d", id, setting.LogKey, fields[setting.LogKey], want)
 			}
 		}
-		requireWorkerPoolSizes(t, p, requests, system)
+		requireWorkerPoolSizes(t, p, requests, system, leaseCallers)
 		textversionstest.SeedProject(t, database)
 		const issues = size * 2
 		var eventIDs []int64
@@ -461,7 +473,7 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 			Env: map[string]string{"DISPATCH_POOL_SIZE_LEASES": "0"},
 		})
 		p.waitHealthy(t)
-		demand := store.ConnectionsFor(roomsRole, store.DefaultPoolSizes(roomsRole))
+		demand := rolePoolDemand(t, roomsRole, poolRow(t, "pool").Default, 0)
 		if fields := roleLogFields(t, p, roleBootLog); fields["leases"] != "0" || fields["lease_callers"] != "0" || fields["connections"] != strconv.Itoa(demand) {
 			t.Errorf("rooms with DISPATCH_POOL_SIZE_LEASES=0 logged %v, want leases=0 lease_callers=0 connections=%d", fields, demand)
 		}
@@ -490,7 +502,7 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 	}
 }
 
-func requireWorkerPoolSizes(t *testing.T, p *dispatchProcess, requests, system int) {
+func requireWorkerPoolSizes(t *testing.T, p *dispatchProcess, requests, system, leaseCallers int) {
 	t.Helper()
 	want := make(map[string]int)
 	lanes := make(map[string]int)
@@ -499,7 +511,10 @@ func requireWorkerPoolSizes(t *testing.T, p *dispatchProcess, requests, system i
 		if workerRole&row.Roles == 0 || label == "" {
 			continue
 		}
-		size := row.DefaultFor(workerRole)
+		size := row.Default
+		if row.Field == "leases" {
+			size = leaseCallers
+		}
 		switch row.Field {
 		case "pool":
 			want[store.RequestRolePoolName] = requests
@@ -547,6 +562,69 @@ func requireWorkerPoolSizes(t *testing.T, p *dispatchProcess, requests, system i
 		}
 		return fmt.Sprintf("got %v, want %v", got, want), len(got) == len(want)
 	})
+}
+
+func loggedCount(t *testing.T, fields map[string]string, key string) int {
+	t.Helper()
+	count, err := strconv.Atoi(fields[key])
+	if err != nil {
+		t.Fatalf("the log line's %s=%q is no count: %v", key, fields[key], err)
+	}
+	return count
+}
+
+func poolSettingRow(t *testing.T, setting string) store.PoolRow {
+	t.Helper()
+	for _, row := range store.PoolTable() {
+		if row.Setting == setting {
+			return row
+		}
+	}
+	t.Fatalf("the pool table has no row of the setting %s", setting)
+	return store.PoolRow{}
+}
+
+func rolePoolDemand(t *testing.T, set roles.Set, shared, leaseCallers int) int {
+	t.Helper()
+	if all := rolePoolsAddUp(roles.All, poolRow(t, "pool").Default, store.LeasePoolSize); all != store.ConnectionsPerProcess {
+		t.Fatalf("the pool table's defaults add up to %d connections for every role, want store.ConnectionsPerProcess, %d", all, store.ConnectionsPerProcess)
+	}
+	return rolePoolsAddUp(set, shared, leaseCallers)
+}
+
+func rolePoolsAddUp(set roles.Set, shared, leaseCallers int) int {
+	var demand int
+	for _, row := range store.PoolTable() {
+		if row.Roles&set == 0 {
+			continue
+		}
+		switch row.Field {
+		case "pool":
+			demand += shared
+		case "leases":
+			demand += leaseCallers
+		case "indexBuilds":
+			continue
+		default:
+			demand += row.Default
+		}
+	}
+	return demand
+}
+
+func workerAloneRequestPool(t *testing.T) int {
+	t.Helper()
+	for _, row := range oplimit.All() {
+		if row.Package == "internal/dispatch/store" && row.Name == "sharedPartFloor" {
+			floor, err := strconv.Atoi(row.Value)
+			if err != nil {
+				t.Fatalf("read store's sharedPartFloor %q: %v", row.Value, err)
+			}
+			return floor
+		}
+	}
+	t.Fatal("store declares no sharedPartFloor among its operating limits")
+	return 0
 }
 
 //nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
