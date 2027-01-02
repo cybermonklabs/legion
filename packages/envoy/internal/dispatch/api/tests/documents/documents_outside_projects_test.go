@@ -39,6 +39,18 @@ func TestADocumentOutsideTheCallersProjectsAnswersAsNone(t *testing.T) {
 		{http.MethodDelete, "", nil},
 		{http.MethodDelete, "", map[string]any{"actor": 1}},
 		{http.MethodDelete, "?number=1", nil},
+		{http.MethodGet, "/changes?version_from=1&version_to=2", nil},
+		{http.MethodGet, "/changes?version_from=x&version_to=2", nil},
+		{http.MethodGet, "/changes?version_from=1", nil},
+		{http.MethodGet, "/changes?number=1", nil},
+		{http.MethodGet, "/blocks/nothing", nil},
+		{http.MethodGet, "/blocks/cd34ab12", nil},
+		{http.MethodGet, "/blocks/nothing?number=1", nil},
+		{http.MethodGet, "/blocks/nothing?%zz", nil},
+		{http.MethodPost, "/rebuilds", map[string]any{}},
+		{http.MethodPost, "/rebuilds", map[string]any{"markdown": "Rebuilt.\n"}},
+		{http.MethodPost, "/rebuilds", map[string]any{"markdown": 1}},
+		{http.MethodPost, "/rebuilds?number=1", map[string]any{}},
 	} {
 		send := func(id, login string) *httptest.ResponseRecorder {
 			return f.Send(t, request.method, "/api/v2/artifacts/"+id+request.rest, request.body, login)
@@ -53,7 +65,7 @@ func TestADocumentOutsideTheCallersProjectsAnswersAsNone(t *testing.T) {
 						held.Code, held.Header(), held.Body.String(), missing.Code, missing.Header(), missing.Body.String())
 				}
 			}
-			if owned := send(hidden, apitest.AccessOwner); owned.Code == http.StatusNotFound {
+			if owned := send(hidden, apitest.AccessOwner); strings.Contains(owned.Body.String(), "ARTIFACT_NOT_FOUND") {
 				t.Errorf("%s %s%s with the body %v as the project's owner: %d %s, want an answer of the document", request.method, hidden, request.rest, request.body,
 					owned.Code, owned.Body.String())
 			}
