@@ -4,6 +4,7 @@ package bus
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -130,6 +132,83 @@ func TestARequestWithoutAdmissionKeepsItsWatchAcrossAReconnectBeforeSend(t *test
 	}
 	if ctx.Err() != nil || conn.Stats().Reconnects == before {
 		t.Fatalf("control: the caller ended (%v) or the pre-send reconnect never completed", ctx.Err())
+	}
+}
+
+type drainedOnceSent struct {
+	context.Context
+	sent  func() bool
+	drain func()
+}
+
+func (c drainedOnceSent) Err() error {
+	if c.sent() {
+		c.drain()
+	}
+	return c.Context.Err()
+}
+
+// Each connection is drained once its question's answer has come and before the question reads it.
+func TestAQuestionReadsTheAnswerThatADrainLeftUnread(t *testing.T) {
+	t.Parallel()
+	const answer = `{"stream":"test_drain","seq":7}`
+	checked := func(reply *nats.Msg, err error) error {
+		if err == nil && string(reply.Data) != answer {
+			return fmt.Errorf("the answer is %q", reply.Data)
+		}
+		return err
+	}
+	for question, ask := range map[string]func(ctx context.Context, client *Client, subject string, drain func()) error{
+		"a confirmed request": func(ctx context.Context, client *Client, subject string, drain func()) error {
+			client.replyWaitBegins.Store(&drain)
+			defer client.replyWaitBegins.Store(nil)
+			return checked(client.requestConfirmed(ctx, subject, nil))
+		},
+		"a request on its own reply": func(ctx context.Context, client *Client, subject string, drain func()) error {
+			conn := client.Connection()
+			before := conn.Stats().OutMsgs
+			sent := func() bool { return conn.Stats().OutMsgs > before }
+			return checked(askOnce(drainedOnceSent{ctx, sent, drain}, conn, TransferReplyPrefix, &nats.Msg{Subject: subject}))
+		},
+		"a stored forward": func(ctx context.Context, client *Client, subject string, drain func()) error {
+			forward, err := client.StartRequestStoredWithin(ctx, subject, contracts.Envelope{EventID: "evt-drained", Topic: subject}, "drained", Keep{})
+			if err != nil {
+				return err
+			}
+			drain()
+			stored, err := forward.Wait()
+			if err == nil && stored.Sequence != 7 {
+				return fmt.Errorf("the forward is stored at %d", stored.Sequence)
+			}
+			return err
+		},
+	} {
+		for name, want := range map[string]error{"is answered": nil, "asks a subject that nobody serves": nats.ErrNoResponders} {
+			t.Run(question+" that "+name, func(t *testing.T) {
+				t.Parallel()
+				client, responder := requestCoreClient(t)
+				subject, responded := "test.drained."+rand.Text(), make(chan error, 1)
+				if want == nil {
+					if _, err := responder.Subscribe(subject, func(msg *nats.Msg) {
+						responded <- errors.Join(msg.Respond([]byte(answer)), responder.Flush())
+					}); err != nil {
+						t.Fatalf("serve the subject: %v", err)
+					}
+					flushConn(t, "the responder's subscription", responder)
+				}
+				drain := sync.OnceFunc(func() {
+					if want == nil {
+						if err := testwait.Receive(t, "the answer to reach the server", responded); err != nil {
+							t.Fatalf("answer the question: %v", err)
+						}
+					}
+					drainToItsEnd(t, client.Connection())
+				})
+				if err := ask(testwait.Context(t), client, subject, drain); !errors.Is(err, want) || (err == nil) != (want == nil) {
+					t.Fatalf("the question = %v, want %v", err, want)
+				}
+			})
+		}
 	}
 }
 

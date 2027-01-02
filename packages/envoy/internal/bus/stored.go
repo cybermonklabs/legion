@@ -1332,9 +1332,8 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	if err := requestLineFits(request); err != nil {
 		return nil, err
 	}
-	replies, subscribed, err := subscribedWithin(requestCtx, func() (*nats.Subscription, error) {
-		return subscribeReplies(conn, inbox, make(chan *nats.Msg, nats.RequestChanLen))
-	})
+	arrived := make(chan *nats.Msg, nats.RequestChanLen)
+	replies, subscribed, err := subscribedWithin(requestCtx, func() (*nats.Subscription, error) { return SubscribeReplies(conn, inbox, arrived) })
 	if !subscribed {
 		return nil, c.endedBeforeSend(ctx, conn, msg.Subject)
 	}
@@ -1348,7 +1347,7 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 		wentOut, err = c.publishConfirmedNoting(ctx, requestCtx, watch, request)
 		published = published || wentOut
 		if wait != again || errors.Is(err, ErrRequestLostWithConnection) {
-			if reply, refused := readyReply(replies); reply != nil || refused != nil {
+			if reply, refused := readyReply(replies, arrived); reply != nil || refused != nil {
 				return reply, refused
 			}
 		}
@@ -1356,14 +1355,14 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 			return nil, err
 		}
 		replyCtx, stopHearing := endedByRefusal(requestCtx, conn, err)
-		reply, unanswered, waitErr := c.nextReply(replyCtx, replies, wait)
+		reply, unanswered, waitErr := c.nextReply(replyCtx, replies, arrived, wait)
 		refused := refusalThatEnded(replyCtx)
 		stopHearing()
 		if waitErr != nil && refused != nil {
 			return nil, refused
 		}
 		if unanswered {
-			if reply, waitErr = readyReply(replies); reply == nil && waitErr == nil {
+			if reply, waitErr = readyReply(replies, arrived); reply == nil && waitErr == nil {
 				continue
 			}
 		}
@@ -1378,7 +1377,7 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 			if !named {
 				return nil, maybeSent{waitErr}
 			}
-			if reply, err = readyReply(replies); reply == nil {
+			if reply, err = readyReply(replies, arrived); reply == nil {
 				return nil, cmp.Or(err, fmt.Errorf("bus: request to %q: %w", msg.Subject, lost))
 			}
 		}
@@ -1387,20 +1386,21 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	}
 }
 
-func (c *Client) nextReply(ctx context.Context, replies *nats.Subscription, wait time.Duration) (reply *nats.Msg, unanswered bool, err error) {
+func (c *Client) nextReply(ctx context.Context, replies *nats.Subscription, arrived <-chan *nats.Msg, wait time.Duration) (reply *nats.Msg, unanswered bool, err error) {
 	if wait == 0 {
 		c.replyWaitBeginsForTest()
-		reply, err = replies.NextMsgWithContext(ctx)
+		reply, err = NextReply(ctx, replies, arrived)
 		return reply, false, err
 	}
 	try, cancel := clock.WithShownTimeout(c.ownClock(), ctx, wait)
 	defer cancel()
 	c.replyWaitBeginsForTest()
-	reply, err = replies.NextMsgWithContext(try)
+	reply, err = NextReply(try, replies, arrived)
 	return reply, err != nil && errors.Is(err, try.Err()) && ctx.Err() == nil, err
 }
 
-func subscribeReplies(conn *nats.Conn, address string, arrived chan *nats.Msg) (*nats.Subscription, error) {
+// SubscribeReplies subscribes address for the answers of one question, which wait in arrived until NextReply reads them.
+func SubscribeReplies(conn *nats.Conn, address string, arrived chan *nats.Msg) (*nats.Subscription, error) {
 	replies, err := conn.ChanSubscribe(address, arrived)
 	if err != nil {
 		return nil, err
@@ -1410,9 +1410,35 @@ func subscribeReplies(conn *nats.Conn, address string, arrived chan *nats.Msg) (
 	return replies, nil
 }
 
-func readyReply(replies *nats.Subscription) (*nats.Msg, error) {
+// NextReply waits for an answer to a subscription that SubscribeReplies made with arrived.
+func NextReply(ctx context.Context, replies *nats.Subscription, arrived <-chan *nats.Msg) (*nats.Msg, error) {
+	reply, err := replies.NextMsgWithContext(ctx)
+	return orLeftByADrain(reply, err, arrived)
+}
+
+// orLeftByADrain reads the answer that a drain left unread: nats.go's drain counts no message in a channel that it did
+// not make, and so ends the subscription while the answer waits there.
+func orLeftByADrain(reply *nats.Msg, err error, arrived <-chan *nats.Msg) (*nats.Msg, error) {
+	if !errors.Is(err, nats.ErrBadSubscription) {
+		return reply, err
+	}
+	select {
+	case left := <-arrived:
+		if left == nil {
+			return nil, err
+		}
+		if len(left.Data) == 0 && left.Header.Get("Status") == "503" {
+			return nil, nats.ErrNoResponders
+		}
+		return left, nil
+	default:
+		return nil, err
+	}
+}
+
+func readyReply(replies *nats.Subscription, arrived <-chan *nats.Msg) (*nats.Msg, error) {
 	reply, err := replies.NextMsg(0)
-	if errors.Is(err, nats.ErrNoResponders) {
+	if reply, err = orLeftByADrain(reply, err, arrived); errors.Is(err, nats.ErrNoResponders) {
 		return nil, err
 	}
 	return reply, nil
