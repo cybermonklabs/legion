@@ -206,6 +206,8 @@ func (w *forcedWalkWorld) related(t *testing.T) (*displaymodel.Suggestions, []fo
 
 const forcedWalkAlterEmbeddings = `alter table public.embeddings add column if not exists kind text`
 
+const forcedWalkAlterCopies = `alter table public.meaning_vectors add column if not exists kind text`
+
 func (w *forcedWalkWorld) searchAheadOf(t *testing.T, target, statement string) *httptest.ResponseRecorder {
 	t.Helper()
 	locked, proceed := make(chan struct{}), make(chan struct{})
@@ -340,7 +342,7 @@ func TestAColdGraphsWalkEndsAtItsShare(t *testing.T) {
 		w.served.Hooks.MeaningQueueHelpers = 1
 		w.served.MeaningColdBudget = searchkit.MeaningArmsLockWaitForTest / 2
 		answer := apitest.WantStatus(t, "the search whose cold walk waits in its parse",
-			w.searchAheadOf(t, target, forcedWalkAlterEmbeddings), http.StatusOK).Body.String()
+			w.searchAheadOf(t, target, forcedWalkAlterCopies), http.StatusOK).Body.String()
 		home, degraded, cause := marked(t, w, answer)
 		if home || !strings.Contains(answer, `"SIDE-`) || degraded != contracts.SearchDegradedMeaningPartial || cause != searchkit.SearchCauseGraphCold {
 			t.Errorf("the search whose cold walk ended in its parse answered HOME's issues %t and SIDE's %t, marked %q with cause %q, want SIDE's alone, meaning_partial and graph_cold",

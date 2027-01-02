@@ -110,6 +110,10 @@ func (q *meaningQueue) aroundItemSQL(sql string) string {
 	return q.s.Hooks.MeaningItemRewrite(sql)
 }
 
+func (q *meaningQueue) aroundCutFirst(cutFirst bool) bool {
+	return cutFirst && !q.s.Hooks.MeaningTestsFirst
+}
+
 func (q *meaningQueue) aroundWalkSettings(settings []core.MeaningSetting) []core.MeaningSetting {
 	return append(settings, q.s.Hooks.MeaningWalkSettings...)
 }
