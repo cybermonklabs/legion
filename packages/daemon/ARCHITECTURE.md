@@ -756,6 +756,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
   So the issue gets back the admission slot that it gave up for the wait, and the start of the retry, which lifts the stop, can need that slot.
   The word of a wait that ended just before the stop stays in the outbox until then.
 
+- A new session gives a blocked issue no leave to start: a stopped or ended worker whose step needs an admission slot, and that is retried in a fresh session, waits until its issue holds one, as a retry in its own session does.
+  A worker whose step needs no slot, or that has no open step, starts at once.
+  The retry leaves the old session behind at once, so the new session hears nothing of a wait that the old one declared.
+
 - A turn is no work of the agent when it is a compaction or when its program asks the model nothing in it, such as `/context`, which Claude Code answers itself.
   The agent hears nothing of such a turn, so a declared wait stands and still wakes the agent, and the time since which the issue is quiet goes on.
   The launcher says so with `unasked` in its state and in the end of the turn, and says the state again without it at the first request to the model.
