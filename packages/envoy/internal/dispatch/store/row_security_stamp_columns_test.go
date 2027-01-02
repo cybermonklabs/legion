@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -312,6 +313,33 @@ func everyPlace(int) bool { return true }
 func stampProblems(t *testing.T, database *Store, table string, everyColumn bool, writes func(place int) bool, batchTrials bool) (wrong, unmoved, putBack, left []string) {
 	t.Helper()
 	ctx := t.Context()
+	type phase struct {
+		calls int
+		total time.Duration
+	}
+	clocks := map[string]phase{}
+	observed := strings.HasPrefix(t.Name(), "TestAStampListWithoutOneColumnLeavesOtherKeys/")
+	clock := func(name string) func() {
+		if !observed {
+			return func() {}
+		}
+		started := time.Now()
+		return func() {
+			last := clocks[name]
+			clocks[name] = phase{last.calls + 1, last.total + time.Since(started)}
+		}
+	}
+	if observed {
+		defer func() {
+			var phases []string
+			for _, name := range []string{"setup", "state", "current_read", "trial", "batch"} {
+				timing := clocks[name]
+				phases = append(phases, fmt.Sprintf("%s=%d,%d", name, timing.calls, timing.total.Nanoseconds()))
+			}
+			t.Logf("STORE_STAMP_TRIAL name=%s %s", t.Name(), strings.Join(phases, " "))
+		}()
+	}
+	endSetup := clock("setup")
 	metadata := rowSecurityMetadataOf(t, table)
 	protection, _ := rowSecurityStoredProtection(t, database, table)
 	stored, expected := make([]string, len(metadata.Columns)), make([]string, len(metadata.Columns))
@@ -360,9 +388,11 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 				table + " t where" + held
 		}
 		read := func(q pgx.Tx, column, kind string, value *string) (stampedRow, error) {
+			defer clock("current_read")()
 			return readStampedRow(q.QueryRow(ctx, readSQL(kind), column, value))
 		}
 
+		endSetup()
 		states := append([]string{""}, stampStates[table]...)
 		if RowSecurityClasses[table].HasTargets() {
 			states = append(states, "copied_owner_required = true")
@@ -372,6 +402,7 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 		}
 		moved, stood, replaced, failed, tried := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]int{}
 		for _, state := range states {
+			endState := clock("state")
 			err := pgx.BeginFunc(ctx, tx, func(formed pgx.Tx) error {
 				if state != "" {
 					for step := range strings.SplitSeq(state, " then ") {
@@ -420,11 +451,14 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 					updateSQL := "update public." + table + " t set " + assignment + " where" + held
 					trialReadSQL := readSQL(column.kind)
 					for _, value := range written {
+						endTrial := clock("trial")
 						err := pgx.BeginFunc(ctx, formed, func(try pgx.Tx) error {
 							var after stampedRow
 							var err error
 							if batchTrials {
+								endBatch := clock("batch")
 								after, err = tryStampWriteBatch(ctx, try, updateSQL, trialReadSQL, column.name, value)
+								endBatch()
 							} else {
 								tag, updateErr := try.Exec(ctx, updateSQL, value)
 								if updateErr != nil || tag.RowsAffected() != 1 {
@@ -445,6 +479,7 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 							}
 							return errStampTried
 						})
+						endTrial()
 						if !errors.Is(err, errStampTried) && ReadSQLState(err).PgError() == nil {
 							return fmt.Errorf("write %s.%s = %s after %q: %w", table, column.name, shownValue(value), state, err)
 						}
@@ -455,6 +490,7 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 				}
 				return errStampTried
 			})
+			endState()
 			if err != nil && !errors.Is(err, errStampTried) {
 				if ReadSQLState(err).PgError() == nil {
 					return err
@@ -674,9 +710,22 @@ func requireWritesStamp(t *testing.T, tables []string, writes func(place int) bo
 // that the stamp missed shows as a column that moves nothing.
 func TestAStampListWithoutOneColumnLeavesOtherKeys(t *testing.T) {
 	t.Parallel()
+	phaseStart := time.Now()
+	var phases []string
+	phase := func(name string) {
+		now := time.Now()
+		phases = append(phases, fmt.Sprintf("%s=%d", name, now.Sub(phaseStart).Nanoseconds()))
+		phaseStart = now
+	}
+	t.Cleanup(func() {
+		phase("cleanup")
+		t.Logf("STORE_CUT_PHASES name=%s %s", t.Name(), strings.Join(phases, " "))
+	})
 	database := openTestStore(t)
+	phase("open_head")
 	facts.LetRowsDiffer(t, database.Pool)
 	seedStampSources(t, database)
+	phase("seed")
 	for _, removed := range []struct{ holds, table, column string }{
 		{"parent", "handoffs", "issue_key"},
 		{"writer", "messages", "author"},
@@ -684,10 +733,22 @@ func TestAStampListWithoutOneColumnLeavesOtherKeys(t *testing.T) {
 		{"protection", "handoffs", "project_key"},
 	} {
 		t.Run(removed.holds, func(t *testing.T) {
+			phaseStart := time.Now()
+			var phases []string
+			phase := func(name string) {
+				now := time.Now()
+				phases = append(phases, fmt.Sprintf("%s=%d", name, now.Sub(phaseStart).Nanoseconds()))
+				phaseStart = now
+			}
+			t.Cleanup(func() {
+				phase("cleanup")
+				t.Logf("STORE_CUT_PHASES name=%s %s", t.Name(), strings.Join(phases, " "))
+			})
 			named := func(problem string) bool {
 				return strings.HasPrefix(problem, removed.table+"."+removed.column+" ")
 			}
 			wrong, unmoved, _, _ := stampProblems(t, database, removed.table, false, everyPlace, true)
+			phase("whole_list")
 			if len(wrong) != 0 || slices.ContainsFunc(unmoved, named) {
 				t.Fatalf("the whole list already leaves other keys, or keys that %s does not move: %v %v", removed.column, wrong, unmoved)
 			}
@@ -699,7 +760,9 @@ func TestAStampListWithoutOneColumnLeavesOtherKeys(t *testing.T) {
 			}
 			changeRow(t, database, "create or replace trigger zz_row_security_stamp before insert or update of "+strings.Join(listed, ", ")+
 				" on public."+removed.table+" for each row execute function public."+removed.table+"_row_security_stamp()")
+			phase("omit_column")
 			wrong, unmoved, _, _ = stampProblems(t, database, removed.table, false, everyPlace, true)
+			phase("reduced_list")
 			if !slices.ContainsFunc(slices.Concat(wrong, unmoved), named) {
 				t.Errorf("without %s in its list, %s keeps the expected keys: %v %v", removed.column, removed.table, wrong, unmoved)
 			}
@@ -708,8 +771,10 @@ func TestAStampListWithoutOneColumnLeavesOtherKeys(t *testing.T) {
 				t.Fatal(err)
 			}
 			changeRow(t, database, stamp)
+			phase("restore_list")
 		})
 	}
+	phase("column_controls")
 }
 
 // The expected keys read the stored writer, so they cannot show that a write failed to record who made it.
