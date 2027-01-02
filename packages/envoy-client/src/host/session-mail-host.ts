@@ -87,12 +87,13 @@ import { savedFollows } from "./saved-follows";
 import type { SessionGiven, SessionMailHost, SessionMailOptions } from "./session-mail";
 import {
   changedOnRelay,
-  changeOfNames,
+  linesOfNames,
+  linesOfWishes,
   lostProjectsNotice,
   type NativeStep,
+  type OwnAsks,
   savedListOf,
   stepOfNews,
-  stepOfWishes,
   topicOrder,
   wholeListStep,
 } from "./session-mail-news";
@@ -356,6 +357,7 @@ type NewRecord = {
   [Kind in HostRecordKind]: {
     readonly kind: Kind;
     readonly payload: HostRecordPayloads[Kind];
+    readonly at?: number | undefined;
   };
 }[HostRecordKind];
 type GapGiven = Extract<NewsGiven, { readonly kind: "gap" }>;
@@ -597,8 +599,8 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   };
 
   const append = async (...news: readonly NewRecord[]): Promise<void> => {
-    const saved = news.map(({ kind, payload }) =>
-      hostRecord(binding, kind, payload, now(), newId())
+    const saved = news.map(({ kind, payload, at = now() }) =>
+      hostRecord(binding, kind, payload, at, newId())
     );
     await ask(savesOnce(records, binding, saved));
   };
@@ -2171,16 +2173,26 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     await Promise.allSettled([...queued].map((placed) => placed.takeBack()));
     await Promise.allSettled(writes);
   };
-  const change: OpenSessionMail["change"] = (wanted, handOn) =>
-    inOrder(async () => {
+  const ownAsks = (names: readonly string[], topics = names): OwnAsks => {
+    const asks = new Map(topics.map((topic) => [topic, setup.removals?.lastAskAt(topic)]));
+    return { names, askedAt: (topic) => asks.get(topic) };
+  };
+  const change: OpenSessionMail["change"] = (wanted, handOn) => {
+    const asks = ownAsks(
+      setup.removals?.followed.asked() ?? [],
+      wanted.map(({ topic }) => topic)
+    );
+    return inOrder(async () => {
       const wishes = wanted.filter(({ topic }) => topic !== "");
       const refused = wanted.flatMap(({ topic }) => (topic === "" ? [topic] : []));
       if (wishes.length === 0) return { refused };
-      const { step, changes } = stepOfWishes(await view(), wishes, newId);
-      await keep(step);
+      const { lines, changes } = linesOfWishes(await view(), wishes, newId, asks);
+      await append(...lines);
+      showOwed();
       handOn(changes);
       return { refused };
     });
+  };
   if (setup.removals !== undefined) {
     const { handOn, ...removalHost } = setup.removals;
     removals = createNativeRemovals(removalHost, {
@@ -2272,12 +2284,14 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     options,
     removals,
     change,
-    saveAsked: (asked) =>
-      inOrder(async () => {
-        const payload = changeOfNames(await view(), asked, askedBefore);
-        if (payload !== undefined) await append({ kind: "follow-change", payload });
+    saveAsked(asked) {
+      const asks = ownAsks(asked);
+      return inOrder(async () => {
+        const lines = linesOfNames(await view(), asks, askedBefore);
+        if (lines.length > 0) await append(...lines);
         askedBefore = asked;
-      }),
+      });
+    },
     releaseRole: roles.release,
     tellGrant: roles.tellGrant,
     claimUnderWay: roles.claimUnderWay,

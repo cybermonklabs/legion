@@ -17,7 +17,15 @@ import {
   type NativeSessionPayload,
   type Notice,
 } from "./records-native";
-import { followChange, type SavedFollows, savedFollows } from "./saved-follows";
+import {
+  type AskedAt,
+  asksAlone,
+  type FollowLine,
+  followChange,
+  linesByAsk,
+  type SavedFollows,
+  savedFollows,
+} from "./saved-follows";
 import type { SessionMailOptions, SessionNews, SessionWord } from "./session-mail";
 import {
   addedBackWords,
@@ -110,7 +118,7 @@ function followStep(
   return { operation: "replace", ...state, ...(names.length === 0 ? {} : { asked: names }) };
 }
 
-export function changeOfNames(
+function changeOfNames(
   view: RecordView,
   asked: readonly string[],
   askedBefore: readonly string[]
@@ -425,6 +433,44 @@ export function stepOfWishes(
     ),
     changes,
   };
+}
+
+export interface OwnAsks {
+  readonly names: readonly string[];
+  readonly askedAt: AskedAt;
+}
+
+export type NativeLine = NativeStep & { readonly at?: number | undefined };
+
+const lineOf = ({ change, askedAt }: FollowLine): NativeLine => ({
+  kind: "follow-change",
+  payload: change,
+  at: askedAt,
+});
+
+export function linesOfWishes(
+  view: RecordView,
+  wanted: readonly Pick<TopicChange, "topic" | "kind">[],
+  newId: () => string,
+  { names, askedAt }: OwnAsks
+): { readonly lines: readonly NativeLine[]; readonly changes: readonly TopicChange[] } {
+  const { step, changes } = stepOfWishes(view, wanted, newId);
+  const wished = changes.flatMap(({ topic, kind }) => (kind === "follow" ? [topic] : []));
+  const asked = names.filter((name) => wished.includes(name));
+  if (step.kind === "native-session" || step.payload.operation === "replace")
+    return { lines: [step, ...asksAlone(wished, asked, askedAt).map(lineOf)], changes };
+  const { payload } = step;
+  const change = { ...payload, added: { ...payload.added, asked } };
+  return { lines: linesByAsk(change, askedAt).map(lineOf), changes };
+}
+
+export function linesOfNames(
+  view: RecordView,
+  { names, askedAt }: OwnAsks,
+  askedBefore: readonly string[]
+): readonly NativeLine[] {
+  const change = changeOfNames(view, names, askedBefore);
+  return change === undefined ? [] : linesByAsk(change, askedAt).map(lineOf);
 }
 
 const normalized = (topics: Iterable<string>): ReadonlySet<string> =>

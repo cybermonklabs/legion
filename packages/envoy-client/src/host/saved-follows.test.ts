@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { type FollowPayload, hostRecord } from "./records";
+import { type FollowPayload, type HostRecord, hostRecord } from "./records";
 import { savedFollows, takeFollowsOfEnvoyAgent } from "./saved-follows";
 
 const KEPT = "notifications.team.kept";
@@ -318,14 +318,14 @@ describe("the time of the agent's last ask for a topic", () => {
   const wish = (topic: string) => ({
     native: { changes: [{ id: `follow ${topic}`, topic, kind: "follow" as const }] },
   });
-  const askTimesAt = (...lines: readonly (readonly [at: number, change: FollowPayload])[]) => {
-    const records = lines.map(([at, payload]) => ({
-      raw: "",
-      record: hostRecord(BINDING, "follow-change", payload, at),
-    }));
-    const { lastAskAt } = savedFollows({ records });
+  const askTimesIn = (...records: readonly HostRecord[]) => {
+    const { lastAskAt } = savedFollows({ records: records.map((record) => ({ raw: "", record })) });
     return [ISSUE, WIDE, FULL].map((topic) => lastAskAt.get(topic));
   };
+  const lineAt = (at: number, payload: FollowPayload) =>
+    hostRecord(BINDING, "follow-change", payload, at);
+  const askTimesAt = (...lines: readonly (readonly [at: number, change: FollowPayload])[]) =>
+    askTimesIn(...lines.map(([at, payload]) => lineAt(at, payload)));
   const askTimes = (...changes: readonly FollowPayload[]) =>
     askTimesAt(...changes.map((change, at) => [at + 1, change] as const));
   const asked = [
@@ -347,6 +347,40 @@ describe("the time of the agent's last ask for a topic", () => {
     ["a whole list", { operation: "replace", topics: [WIDE], asked: [WIDE] }],
   ] as const)("is not there for %s", (_what, line) => {
     expect(askTimes(line)).toEqual([undefined, undefined, undefined]);
+  });
+
+  test("is that of the line also for a topic that was asked for without a name, in either spelling", () => {
+    expect(askTimes(change({ topics: [WIDE], unnamed: [WIDE] }))).toEqual([undefined, 1, 1]);
+  });
+
+  const leaves = (...topics: readonly string[]) => ({
+    changes: topics.map((topic) => ({ id: `leave ${topic}`, topic, kind: "unfollow" as const })),
+  });
+  const dropped = change({ unfollowed: [ISSUE, WIDE] }, { topics: [ISSUE, WIDE] });
+
+  test.each([
+    ["the relay", {}, [undefined, undefined, undefined]],
+    [
+      "the agent or a person on the native path",
+      leaves(ISSUE, WIDE),
+      [undefined, undefined, undefined],
+    ],
+    ["such an unfollow in the other spelling", leaves(FULL), [2, undefined, undefined]],
+    ["Envoy's list", { answered: [] }, [2, 2, 2]],
+  ] as const)(
+    "goes with the topic where that left by %s, and not where Envoy's list lacks it",
+    (by, native, times) => {
+      const line = by === "the relay" ? dropped : { ...dropped, native };
+      expect(askTimes(...asked, line)).toEqual([...times]);
+    }
+  );
+
+  test("goes also by an unfollow while Envoy's list lacks the topic", () => {
+    const records = [...asked, { ...dropped, native: { answered: [] } }].map((line, at) =>
+      lineAt(at + 1, line)
+    );
+    const left = hostRecord(BINDING, "native-session", leaves(ISSUE, WIDE), 4);
+    expect(askTimesIn(...records, left)).toEqual([undefined, undefined, undefined]);
   });
 
   test("is the latest one where a later line has the time of an earlier ask", () => {

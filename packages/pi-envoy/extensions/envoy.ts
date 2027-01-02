@@ -5940,9 +5940,7 @@ function installDelivery(
   const followSaved = (subject: string, saved: SavedFollows | undefined): void => {
     const since = saved?.position?.follows[subject] ?? 0;
     followOnly(subject, since);
-    const askedAt = saved?.lastAskAt.get(subject);
-    if (askedAt !== undefined)
-      topicTurns.follow([subject], Math.max(since, Math.min(askedAt, Date.now())));
+    topicTurns.restoreAsk(subject, saved?.lastAskAt.get(subject), since);
   };
   const followNew = (topic: string): readonly string[] =>
     expandSubscriptionTopics([topic]).filter((subject) => followOnly(subject));
@@ -6107,12 +6105,18 @@ function installDelivery(
       ? removalRequest(frame, vars.sessionID, (line) => logger.warn(`envoy: ${line}`))
       : undefined;
 
+  const asksOfSubagents = (topic: string): readonly number[] =>
+    openTargets().flatMap(({ topics }) =>
+      topicForms(topic).flatMap((form) => topics.get(form)?.askedAt ?? [])
+    );
+
   const nativeRemovals = (id: string): NativeRemovalHost => ({
     dispatch: (timeoutMs) => timedDispatchClient(timeoutMs, () => id),
     followed,
     turns: topicTurns,
     isFollowed: (topic) => parentTopicHeld(topic) || childTopicHeld(topic),
-    isFollowedAfter: (topic, askedAt) => topicTurns.isFollowedAfter(topic, askedAt),
+    lastAskAt: (topic) =>
+      Math.max(topicTurns.lastAskAt(topic) ?? 0, ...asksOfSubagents(topic)) || undefined,
     async takeOut(topics, named, askedAt) {
       for (const topic of topics) dropFollow(topic);
       for (const target of openTargets()) {
@@ -6155,6 +6159,7 @@ function installDelivery(
     followsBack: Promise<void>
   ): RemovalHost => ({
     ...nativeRemovals(id),
+    lastAskAt: topicTurns.lastAskAt,
     sessionID: id,
     signal,
     followsBack,
@@ -9610,7 +9615,8 @@ function installSessionWays(
     serverClock,
     sendNotice,
     within,
-    followNew,
+    topicTurns,
+    followOnly,
     dropFollow,
     drainingFollows,
     childTopicHeld,
@@ -9655,6 +9661,7 @@ function installSessionWays(
       manager,
       log: (message, detail) => logger.warn(message, detail),
       outage: outageOf(host),
+      lastAskAt: topicTurns.lastAskAt,
     });
     const isFirstStart = (): boolean => !manager.getEntries().some(isConversation);
     let startsFirst: boolean | undefined;
@@ -9781,7 +9788,9 @@ function installSessionWays(
         clock: systemClock,
         began: (topics) =>
           changedElsewhere(() => {
-            for (const topic of topics) if (!childTopicHeld(topic)) followNew(topic);
+            for (const topic of expandSubscriptionTopics(topics)) {
+              if (!childTopicHeld(topic)) followOnly(topic, 0);
+            }
           }),
         ended: (topics) =>
           changedElsewhere(() => {
@@ -13452,7 +13461,10 @@ function installEnvoyToolExecute(
           }
           const asked = topicTurns.askToUnfollow();
           const native = nativeOf(vars);
-          if (native !== undefined) await native.registry.sync();
+          if (native !== undefined) {
+            await native.registry.sync();
+            await native.registry.forgetAsks(named ?? []);
+          }
           const target = vars.sessionID;
           const inbox = legacyAgentSubject(target);
           const candidates =
