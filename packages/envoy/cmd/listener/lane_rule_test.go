@@ -369,7 +369,7 @@ type laneServer struct {
 
 func startLaneServer(t *testing.T) *laneServer {
 	t.Helper()
-	grants := []natsgrant.Permissions{natsgrant.Host("lane-box"), natsgrant.Daemon(), natsgrant.Listener("lane-writer", storeWords)}
+	grants := []natsgrant.Permissions{natsgrant.ListenerHost("lane-box", storeWords), natsgrant.Daemon(), natsgrant.Listener("lane-writer", storeWords)}
 	seeds := make([]string, len(grants))
 	users := make([]testnats.GrantedUser, len(grants))
 	for i, grant := range grants {
@@ -391,7 +391,7 @@ func startLaneServer(t *testing.T) *laneServer {
 		return js
 	}
 	srv.host = testnats.Connect(t, server.URL(), testnats.SeedOption(t, seeds[0]))
-	srv.hostJS = jetStream(srv.host, "the host's user")
+	srv.hostJS = jetStream(srv.host, "the host listener's user")
 	daemon, err := testnats.ConnectSeed(t, server.URL(), seeds[1], natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
 		select {
 		case srv.refused <- err:
@@ -481,7 +481,7 @@ func (s *laneStorer) hostKey(t *testing.T, topic, msgID string) (string, string)
 	msg.Header.Set(natsgo.MsgIdHdr, msgID)
 	msg.Data = data
 	if _, err := s.srv.hostJS.PublishMsg(msg); err != nil {
-		t.Fatalf("write %s as the host's user: %v", key, err)
+		t.Fatalf("write %s as the host listener's user: %v", key, err)
 	}
 	return key, item.EventID
 }

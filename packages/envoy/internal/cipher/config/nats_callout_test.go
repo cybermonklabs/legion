@@ -757,7 +757,6 @@ func TestProtectedConsumerConfigReadsBothLists(t *testing.T) {
 	}{
 		{"a listener's machine id that the list omits", "listener/" + seeds[0] + "/*", "BROKER_NATS_SERVICES entry 2 ", false},
 		{"an edge listener's machine id that the list omits", "edge-listener/" + seeds[0] + "/INFRA", "BROKER_NATS_SERVICES entry 2 ", false},
-		{"a proof-frontier project", "proof-frontier/-/" + seeds[0], "BROKER_NATS_SERVICES entry 2 ", false},
 		{"an edge listener's project", "edge-listener/example-machine/" + seeds[0], "BROKER_NATS_SERVICES entry 2 ", false},
 		{"a listener's entry with no hub", "listener/" + seeds[0] + "/*", "BROKER_NATS_SERVICES entry 2 ", true},
 		{"an edge listeners' list with the auth service off", "edge-listener/" + seeds[0] + "/INFRA", "BROKER_NATS_SERVICES entry 2 ", true},
@@ -786,33 +785,15 @@ func TestProtectedConsumerConfigReadsBothLists(t *testing.T) {
 			}
 		})
 	}
-	for _, row := range []struct {
-		kind    string
-		refused bool
-	}{{"proof-frontier/-", true}, {"edge-listener/example-machine", false}} {
-		t.Run("a project the list lacks in "+row.kind, func(t *testing.T) {
-			e := full()
-			e["BROKER_NATS_SERVICES"] = row.kind + "/INFRA,OTHER=system:serviceaccount:example-ns:example-service"
-			e["BROKER_K8S_OIDC_ISSUER"], e["BROKER_K8S_OIDC_AUDIENCE"] = "https://issuer.example", "example-broker"
-			e["BROKER_NATS_K8S_AUDIENCE"] = "example-nats"
-			_, err := Load(env(e))
-			if !row.refused {
-				if err != nil {
-					t.Fatalf("the entry was refused: %v", err)
-				}
-				return
-			}
-			for _, word := range []string{"BROKER_NATS_LEGION_PROJECTS", "BROKER_NATS_SERVICES", "OTHER"} {
-				if err == nil || !strings.Contains(err.Error(), word) {
-					t.Fatalf("want refusal naming %s, got %v", word, err)
-				}
-			}
-			e["BROKER_NATS_LEGION_PROJECTS"] += " OTHER"
-			if _, err := Load(env(e)); err != nil {
-				t.Fatalf("the listed project was refused: %v", err)
-			}
-		})
-	}
+	t.Run("a project the list lacks in edge-listener/example-machine", func(t *testing.T) {
+		e := full()
+		e["BROKER_NATS_SERVICES"] = "edge-listener/example-machine/INFRA,OTHER=system:serviceaccount:example-ns:example-service"
+		e["BROKER_K8S_OIDC_ISSUER"], e["BROKER_K8S_OIDC_AUDIENCE"] = "https://issuer.example", "example-broker"
+		e["BROKER_NATS_K8S_AUDIENCE"] = "example-nats"
+		if _, err := Load(env(e)); err != nil {
+			t.Fatalf("the entry was refused: %v", err)
+		}
+	})
 	for _, variables := range [][]string{
 		{"BROKER_NATS_LEGION_PROJECTS"},
 		{"BROKER_NATS_LISTENER_MACHINE_IDS"},

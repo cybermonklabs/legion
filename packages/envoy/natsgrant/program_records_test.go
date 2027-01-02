@@ -221,7 +221,7 @@ func TestNoRecordStandsForAnAccountOfEnvoysOwnServices(t *testing.T) {
 		{natsgrant.KindDaemon, true}, {natsgrant.KindListener, true}, {natsgrant.KindEdgeListener, true}, {natsgrant.KindOperator, true},
 		{natsgrant.KindTopology, true}, {natsgrant.KindFanout, true}, {natsgrant.KindCatchupStore, true}, {natsgrant.KindRoleService, true},
 		{"a-kind-of-a-later-release", true},
-		{natsgrant.KindProofFrontier, false}, {natsgrant.KindOSSVFind, false}, {natsgrant.KindSessionWatch, false},
+		{natsgrant.KindSessionWatch, false}, {natsgrant.KindConsumerAge, false}, {natsgrant.KindConsumerDrill, false},
 	} {
 		_, err := natsgrant.ParseProgramRecords([]byte(billingFile("")), []natsgrant.Service{{Kind: row.kind, Account: billingAccount}}, storeWords)
 		if !row.refused {

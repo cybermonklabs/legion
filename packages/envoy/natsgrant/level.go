@@ -89,7 +89,7 @@ func builderOwner(name, key string) ConsumerOwner {
 		return SessionListenerOwner(key)
 	case "WebhookListener", "WebhookListenerHost":
 		return WebhookListenerOwner(key)
-	case "Edge", "Host", "DispatchListener":
+	case "Edge", "DispatchListener":
 		return ListenerPairOwner(key)
 	case "Dispatch":
 		return DispatchOwner(key)
@@ -99,12 +99,6 @@ func builderOwner(name, key string) ConsumerOwner {
 		return OperatorOwner(OperatorPhaseHeld)
 	case "ClickHouse":
 		return ClickHouseOwner()
-	case "ProofFrontier":
-		return ProofFrontierOwner([]string{key})
-	case "OSSVFind":
-		return OSSVFindOwner()
-	case "OSSVFindConsumers":
-		return OSSVFindConsumersOwner()
 	case "Topology":
 		return TopologyOwner()
 	case writerFanout:

@@ -219,8 +219,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 	add("WebhookListenerHost", listener(natsgrant.WebhookListenerHost(machine, storeWords)))
 	add("Dispatch", natsgrant.FamilyDeny(natsgrant.Dispatch(machine, storeWords), natsgrant.FamilyGrantDispatch))
 	add("DispatchListener", natsgrant.FamilyDeny(natsgrant.DispatchListener(machine, storeWords), natsgrant.FamilyGrantDispatchListener))
-	add("Host", natsgrant.FamilyDeny(natsgrant.Host(machine), natsgrant.FamilyGrantHost))
-	built := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch", "DispatchListener", "Host"}
+	built := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch", "DispatchListener"}
 	inboxes := map[string]string{
 		"Operator(prepare)": natsgrant.OperatorInbox, "Operator(released)": natsgrant.OperatorInbox, "Operator(held)": natsgrant.OperatorInbox, "OperatorHeldIn": natsgrant.OperatorInbox,
 		"kind:" + natsgrant.KindBrokerWake: bus.BrokerWakeInbox, "kind:" + natsgrant.KindRoleStorage: natsgrant.RoleStorageInbox, "kind:" + natsgrant.KindCatchupStore: natsgrant.CatchupStoreInbox,
@@ -288,7 +287,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 		}
 	}
 
-	for _, name := range []string{"Host", "ListenerHost", "WebhookListenerHost"} {
+	for _, name := range []string{"ListenerHost", "WebhookListenerHost"} {
 		conn, _ := intakeSeedConnection(t, server.URL(), seeds[name])
 		heard, err := conn.SubscribeSync("notifications.>")
 		require.NoError(t, err)

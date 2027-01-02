@@ -161,8 +161,9 @@ func liveHubArgs(keys liveHubKeys) *gcp.ClusteredNatsHubArgs {
 			Publish:   nats.RulesArgs{Allow: []string{">"}, Deny: core.RequiredDenySubjects()},
 			Subscribe: nats.RulesArgs{Allow: []string{">"}, Deny: []string{"$SYS.>"}},
 		}},
-		{Name: "live-host", NKey: keys.hostKey, MachineID: pulumi.StringRef("live-host")},
+		{Name: "live-host", NKey: keys.hostKey, ListenerMachineID: pulumi.StringRef("live-host")},
 	}
+	args.ProtectedConsumers.ListenerMachineIDs = append(args.ProtectedConsumers.ListenerMachineIDs, "live-host")
 	args.SessionUser = &gcp.SessionUserArgs{Name: "live-sessions", NKey: keys.sessionKey}
 	return args
 }
@@ -1145,7 +1146,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, r.keys.hostKey, s.authorizedUser(t, conn))
 		conn.Close()
-		t.Logf("(a) the keyed user live-host (core.HostPermissions) connected to %s as %s", s.name, r.keys.hostKey)
+		t.Logf("(a) the keyed user live-host (core.ListenerHostPermissions) connected to %s as %s", s.name, r.keys.hostKey)
 	}
 	session := core.SessionPermissions().Publish.Allow
 	allowed := strings.NewReplacer("*", "live", ">", "live").Replace(session[0])

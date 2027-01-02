@@ -94,7 +94,16 @@ LEVEL_FOLLOW = [
 LEVEL_MOVES = ["TestLoginLevelHubChangesALevel"]
 
 # keep
-LEVEL_ROLLS = anchored(LEVEL_MOVES) + "/^level_"
+# Each raise by one level has a target of its own, so a new level makes no target slower.
+# natscallout_level_moves_test runs a raise that has none.
+LEVEL_RAISES = {
+    "natscallout_level_raise_to_%d_test" % level: "%s/^level_%d_to_%d$$" % (
+        anchored(LEVEL_MOVES),
+        level - 1,
+        level,
+    )
+    for level in range(2, 10)
+}
 
 # keep
 # The moves that turn the judge's queue on or off, which natscallout_level_judge_moves_test runs and
@@ -199,7 +208,6 @@ ROLES_AND_LONGEST = [
     "TestOnlyAnAllProjectListenerTakesAHandOver",
     "TestOnlyTheReadServicesTokenGetsItsLoginsAndNoOther",
     "TestOnlyTheRoleServicesUserAndAccountGetItsGrant",
-    "TestProofFrontierServicePullsAndAcknowledgesItsNamedDispatchDurable",
     "TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore",
     "TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject",
     "TestTheHandOverGrantsNoLaterOperation",
@@ -320,12 +328,10 @@ go_test(
         "operator_role_stores_test.go",
         "operator_test.go",
         "operator_unknown_test.go",
-        "ossv_find_test.go",
         "path_refusal_log_test.go",
         "placement_test.go",
         "private_projects_test.go",
         "programs_test.go",
-        "proof_frontier_test.go",
         "protected_test.go",
         "publishers_test.go",
         "queue_test.go",
@@ -1088,7 +1094,7 @@ go_test_part(
         "-test.run",
         anchored(LEVEL_MOVES),
         "-test.skip",
-        LEVEL_ROLLS + "|" + LEVEL_JUDGE_MOVES,
+        "|".join(LEVEL_RAISES.values() + [LEVEL_JUDGE_MOVES]),
         "-test.parallel=4",
     ],
     data = ["//packages/envoy/infra/core:login_level_goldens"],
@@ -1110,18 +1116,20 @@ go_test_part(
 )
 
 # keep
-go_test_part(
-    name = "natscallout_level_rolls_test",
-    size = "small",
-    of = "natscallout_test",
-    args = [
-        "-test.run",
-        LEVEL_ROLLS,
-        "-test.parallel=16",
-    ],
-    data = ["//packages/envoy/infra/core:login_level_goldens"],
-    race = "on",
-)
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        of = "natscallout_test",
+        args = [
+            "-test.run",
+            raised,
+        ],
+        data = ["//packages/envoy/infra/core:login_level_goldens"],
+        race = "on",
+    )
+    for name, raised in LEVEL_RAISES.items()
+]
 
 # keep
 go_test_part(

@@ -34,24 +34,24 @@ import (
 // containment cut, the last two as the declaration renders them. Each client is the one its
 // deployment connects: a listener, a webhook listener, an edge listener, Dispatch, the listener
 // beside it and the move tool through the auth service, a listener host, a webhook listener host and
-// a host as a static user. The move tool makes a record where the leader lists none, writes it again
+// the daemon as a static user. The move tool makes a record where the leader lists none, writes it again
 // on the revision it read, is refused on an older one, and reads each store that a move is decided
 // on. The built command then moves a session under the tool's login, with a stand-in for the sign-in
 // service. Each of the six listeners and Dispatch reads the record and scans the bucket at the
-// leader, while the host listens on each subject that it may subscribe to and hears neither a record
-// nor the address of an answer. Each of the eight is refused a put of the record, and the host each
+// leader, while the daemon listens on each subject that it may subscribe to and hears neither a record
+// nor the address of an answer. Each of the eight is refused a put of the record, and the daemon each
 // read of it. The move tool is refused a put in each other bucket, the delete of a consumer and each
 // way to read a mailbox, and the consumer stays.
 //
 // NATS checks no client's right to the reply address of its request. So where the accounts stand
-// apart, each of the eight also sends a get of a stored value whose reply address is the record's key,
+// apart, each of the seven also sends a get of a stored value whose reply address is the record's key,
 // a direct get, or a stored-message get for the edge listener, which holds no direct get: the value
 // comes back into CLIENTS under that subject, and the record is as it was. A client of CLIENTS that
 // may publish every subject has its put of the record answered by no responders. The accounts of today
 // are one account, where no crossing keeps an answer from the bucket: that is a known limit, and no
 // row here claims it is held.
 //
-// After the containment cut the eight and that client also aim the republish of a new stream, the
+// After the containment cut the seven and that client also aim the republish of a new stream, the
 // republish of a bucket and the delivery of a consumer at the record's key, each on the messages of a
 // bucket that stands in the records' account and whose keys cross into CLIENTS. The new stream mirrors
 // that bucket, since the server stores no republished message of a stream that sources one. A client
@@ -128,7 +128,7 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone(t *t
 			fromConfig := func(name string) *rigClient { return static(t, r.s.url, name, r.hub.seeds[name]) }
 			tool := fromCallout(natsgrant.KindSessionMove)
 			require.Equal(t, toolAccount, r.s.account(t, tool.Conn), "the move tool's account")
-			host := fromConfig(rigHost)
+			daemon := fromConfig(rigDaemon)
 			readers := map[string]*rigClient{
 				"listener":              fromCallout(natsgrant.KindListener),
 				"listener-host":         fromConfig(rigListenerHost),
@@ -218,9 +218,9 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone(t *t
 				}
 			})
 
-			watch := fromConfig(rigHost)
+			watch := fromConfig(rigDaemon)
 			var ears []*natsgo.Subscription
-			for _, allow := range natsgrant.Host(rigHost).Subscribe {
+			for _, allow := range natsgrant.Daemon().Subscribe {
 				subject, queue, _ := strings.Cut(allow, " ")
 				ear, err := watch.QueueSubscribeSync(subject, queue)
 				require.NoError(t, err)
@@ -270,7 +270,7 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone(t *t
 					require.Equal(t, seeds[stream], first.Message.Subject, "the first record of a scan")
 				})
 			}
-			t.Run("host-hears-no-read", func(t *testing.T) {
+			t.Run("daemon-hears-no-read", func(t *testing.T) {
 				heard := func() []string {
 					require.NoError(t, watch.Flush())
 					var all []string
@@ -293,22 +293,22 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone(t *t
 				require.NoError(t, err, "no answer to the listener's read")
 				for _, msg := range heard() {
 					for _, secret := range append(addresses, address, "$KV."+bucket) {
-						require.NotContains(t, msg, secret, "the host heard a read of the records")
+						require.NotContains(t, msg, secret, "the daemon heard a read of the records")
 					}
 				}
 				require.NoError(t, readers["listener"].PublishRequest("$JS.API.STREAM.MSG.GET."+stream, "_INBOX.heard", storedGet(key)))
-				testwait.Eventually(t, "the host hears a read that asks on the ordinary inbox", func() bool {
+				testwait.Eventually(t, "the daemon hears a read that asks on the ordinary inbox", func() bool {
 					return slices.ContainsFunc(heard(), func(msg string) bool { return strings.HasPrefix(msg, "_INBOX.heard ") && strings.Contains(msg, key) })
 				})
 			})
-			t.Run("host-reads-refused", func(t *testing.T) {
-				requireRefusedPublish(t, host, "$JS.API.STREAM.MSG.GET."+stream, host.NewInbox(), storedGet(key))
-				requireRefusedPublish(t, host, "$JS.API.STREAM.INFO."+stream, host.NewInbox(), nil)
-				requireRefusedPublish(t, host, "$JS.API.DIRECT.GET."+stream+"."+key, host.NewInbox(), nil)
-				before := host.LastError()
-				_, err := host.SubscribeSync(bus.TransferReplyPrefix + ">")
+			t.Run("daemon-reads-refused", func(t *testing.T) {
+				requireRefusedPublish(t, daemon, "$JS.API.STREAM.MSG.GET."+stream, daemon.NewInbox(), storedGet(key))
+				requireRefusedPublish(t, daemon, "$JS.API.STREAM.INFO."+stream, daemon.NewInbox(), nil)
+				requireRefusedPublish(t, daemon, "$JS.API.DIRECT.GET."+stream+"."+key, daemon.NewInbox(), nil)
+				before := daemon.LastError()
+				_, err := daemon.SubscribeSync(bus.TransferReplyPrefix + ">")
 				require.NoError(t, err)
-				requireNewViolation(t, host, before, "Subscription", bus.TransferReplyPrefix+">")
+				requireNewViolation(t, daemon, before, "Subscription", bus.TransferReplyPrefix+">")
 			})
 			t.Run("move-tool-moves-a-session", func(t *testing.T) {
 				const session, identity, followed = "ses_moved", "log-one", "notifications.example.mail"
@@ -349,9 +349,9 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone(t *t
 				require.Equal(t, &native.TransferStart{Seq: 1, Source: native.StartSourceNote, Log: identity, Topics: []string{followed}}, record.Change.Start)
 			})
 
-			writers := maps.Clone(readers)
-			writers["host"] = host
-			for name, c := range writers {
+			nonWriters := maps.Clone(readers)
+			nonWriters["daemon"] = daemon
+			for name, c := range nonWriters {
 				t.Run(name+"-write-refused", func(t *testing.T) {
 					requireRefusedPublish(t, c, key, c.NewInbox(), []byte("refused"))
 					requireKept(t)
@@ -370,7 +370,7 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone(t *t
 			require.NoError(t, err)
 			require.NoError(t, watcher.Flush())
 			known := kvStream(bus.KnownSessionBucket)
-			for name, c := range writers {
+			for name, c := range readers {
 				t.Run(name+"-answer-aimed-at-the-record", func(t *testing.T) {
 					get, body := "$JS.API.DIRECT.GET."+known+"."+seeds[known], []byte(nil)
 					if name == "edge-listener" {
@@ -434,7 +434,7 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone(t *t
 				} {
 					before := lastNumber()
 					if step == natslayout.StepContainment {
-						for _, c := range writers {
+						for _, c := range readers {
 							require.NoError(t, c.PublishRequest(try.call, c.NewInbox(), try.body))
 							require.NoError(t, c.Flush())
 						}

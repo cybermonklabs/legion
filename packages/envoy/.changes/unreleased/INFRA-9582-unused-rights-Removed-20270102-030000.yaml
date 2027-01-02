@@ -20,7 +20,7 @@ body: |-
   moves. Each server restarts once where the deployment adds the denies itself, with
   `natsgrant.FamilyDeny` or `ProtectedConsumers.Deny`, since the user then loses some of them. Take the
   module and the component in one update, which is then one restart. A user that has
-  `natsgrant.Listener` alone never had these denies, so the hub reloads.
+  `natsgrant.Listener` alone never had these denies, so a clustered hub without accounts reloads.
   Take this release in the order listeners, auth service, hub. Any order works, since no program sends
   a call that goes, but in this one the restart of the servers gives each connection the smaller
   grant. A connection that the auth service admitted keeps its grant until it connects again.

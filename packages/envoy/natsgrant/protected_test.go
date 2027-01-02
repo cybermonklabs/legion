@@ -144,12 +144,6 @@ func protectedTestKeeps(owner, key string, name protectedTestName, call string, 
 		return call == "delete" && (name.family == "dispatch-ci" || name.family == "retention" && name.generation < current)
 	case "clickhouse":
 		return name.family == "clickhouse" && (call == "pull" || call == "ack")
-	case "proof-frontier":
-		return name.family == "proof-frontier" && slices.Contains(strings.Split(key, ","), name.key) && (call == "create" || call == "pull" || call == "ack")
-	case "ossv-find":
-		return name.family == "ossv-find" && (call == "pull" || call == "ack")
-	case "ossv-find-consumers":
-		return name.family == "ossv-find" && call == "create"
 	case "topology":
 		return slices.Contains([]string{"provisioned", "fanout", "catchup-old-mail"}, name.family) && call == "create"
 	case "fanout":
@@ -248,10 +242,6 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 				owner, kind = natsgrant.DaemonOwner(), "daemon"
 			case "ClickHouse()":
 				owner, kind = natsgrant.ClickHouseOwner(), "clickhouse"
-			case "OSSVFind()":
-				owner, kind = natsgrant.OSSVFindOwner(), "ossv-find"
-			case "OSSVFindConsumers()":
-				owner, kind = natsgrant.OSSVFindConsumersOwner(), "ossv-find-consumers"
 			case "Topology()":
 				owner, kind = natsgrant.TopologyOwner(), "topology"
 			case "Fanout()":
@@ -260,8 +250,6 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 				owner, kind = natsgrant.CatchupStoreOwner(), "catchup-store"
 			case "SessionWatch()":
 				owner, kind = natsgrant.SessionWatchOwner(), "session-watch"
-			case "ProofFrontier(AB2, INFRA)":
-				owner, kind, key = natsgrant.ProofFrontierOwner([]string{"AB2", "INFRA"}), "proof-frontier", "AB2,INFRA"
 			case "Operator(held)", "OperatorHeldIn(ENVOY_NOTIFICATIONS)":
 				owner, kind = natsgrant.OperatorOwner(natsgrant.OperatorPhaseHeld), "held"
 			case "Operator(prepare)", "HeldClientsOperator()":
@@ -278,7 +266,7 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 						owner, kind, key = natsgrant.SessionListenerOwner(machine), "session-listener", machine
 					case "WebhookListener(" + machine + ")", "WebhookListenerHost(" + machine + ")":
 						owner, kind, key = natsgrant.WebhookListenerOwner(machine), "webhook-listener", machine
-					case "Host(" + machine + ")", "Edge(" + machine + ", AB2, INFRA)":
+					case "Edge(" + machine + ", AB2, INFRA)":
 						owner, kind, key = natsgrant.ListenerPairOwner(machine), "listener-pair", machine
 					case "Dispatch(" + machine + ")":
 						owner, kind, key = natsgrant.DispatchOwner(machine), "dispatch", machine
@@ -319,21 +307,7 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 		got := pc.Deny(grant, natsgrant.ConsumerOwner{})
 		require.Equal(t, protectedTestExpected(grant, "", "", current), got.PublishDeny)
 	}
-	for _, project := range []string{"INFRA", "AB2"} {
-		grant, err := natsgrant.ProofFrontier([]string{project})
-		require.NoError(t, err)
-		create := "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-" + project + ".notifications.dispatch.issue." + project + ".>"
-		var creates []string
-		for _, subject := range grant.Publish {
-			if strings.HasPrefix(subject, "$JS.API.CONSUMER.CREATE.") || strings.HasPrefix(subject, "$JS.API.CONSUMER.DURABLE.CREATE.") {
-				creates = append(creates, subject)
-			}
-		}
-		require.Equal(t, []string{create}, creates)
-		require.Empty(t, pc.Deny(grant, natsgrant.ProofFrontierOwner([]string{project})).PublishDeny)
-	}
 	all := natsgrant.Permissions{Publish: []string{">"}}
-	require.Equal(t, protectedTestExpected(all, "proof-frontier", "INFRA", current), pc.Deny(all, natsgrant.ProofFrontierOwner([]string{"INFRA"})).PublishDeny)
 	for _, row := range []struct {
 		kind, key string
 		owner     natsgrant.ConsumerOwner
@@ -348,8 +322,6 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 		{"", "", natsgrant.OperatorOwner(natsgrant.OperatorPhaseReleased)},
 		{"", "", natsgrant.OperatorOwner("unknown")},
 		{"clickhouse", "", natsgrant.ClickHouseOwner()},
-		{"ossv-find", "", natsgrant.OSSVFindOwner()},
-		{"ossv-find-consumers", "", natsgrant.OSSVFindConsumersOwner()},
 		{"topology", "", natsgrant.TopologyOwner()},
 		{"fanout", "", natsgrant.FanoutOwner()},
 		{"catchup-store", "", natsgrant.CatchupStoreOwner()},
@@ -487,11 +459,6 @@ func TestProtectedConsumerGrantsRefuseAListTheyCannotName(t *testing.T) {
 	withExisting := natsgrant.Permissions{Publish: []string{">"}, PublishDeny: []string{preexisting}}
 	wantExisting := append([]string{preexisting}, protectedTestExpected(withExisting, "", "", protectedTestGeneration(t, bus.RetentionDurable))...)
 	require.Equal(t, wantExisting, pc.Deny(withExisting, natsgrant.ConsumerOwner{}).PublishDeny)
-	ownerProjects := []string{"INFRA"}
-	owner := natsgrant.ProofFrontierOwner(ownerProjects)
-	ownerProjects[0] = "AB2"
-	all := natsgrant.Permissions{Publish: []string{">"}}
-	require.Equal(t, protectedTestExpected(all, "proof-frontier", "INFRA", protectedTestGeneration(t, bus.RetentionDurable)), pc.Deny(all, owner).PublishDeny)
 }
 
 func TestThePrivateWakeFamilyTakesTheSubjectOfAPrivateProjectsWakes(t *testing.T) {
@@ -499,19 +466,4 @@ func TestThePrivateWakeFamilyTakesTheSubjectOfAPrivateProjectsWakes(t *testing.T
 	require.NoError(t, err)
 	require.True(t, bus.TokensContain(strings.Split(bus.PrivateLegionWakeSubjects(), "."), strings.Split(subject, ".")),
 		"%s does not take %s", bus.PrivateLegionWakeSubjects(), subject)
-}
-
-func TestHostWakeLaneGrantDeniesEachProjectsLane(t *testing.T) {
-	grant := natsgrant.Host("hub-a")
-	require.Contains(t, grant.PublishDeny, "notifications.legion.*.wake")
-	require.Contains(t, grant.PublishDeny, bus.PrivateLegionWakeSubjects())
-	for _, private := range []bool{false, true} {
-		subject, err := listenerwire.ProjectWakeSubject("INFRA", private)
-		require.NoError(t, err)
-		every := strings.NewReplacer("INFRA", "*", "infra", "*").Replace(subject)
-		require.True(t, natsgrant.PassesFamily(grant, every), "Host publishes a subject of %s", every)
-	}
-	for _, deny := range grant.PublishDeny {
-		require.False(t, natsserver.SubjectMatchesFilter("notifications.legion.wake", deny), "%s", deny)
-	}
 }

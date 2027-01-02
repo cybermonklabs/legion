@@ -36,9 +36,7 @@ const (
 	consumerTopicHashBytes = 16
 )
 
-var otherTeamsKinds = []string{
-	KindProofFrontier, KindOSSVFind, KindOSSVFindConsumers, KindSessionWatch, KindConsumerAge, KindConsumerDrill,
-}
+var otherTeamsKinds = []string{KindSessionWatch, KindConsumerAge, KindConsumerDrill}
 
 // Service is an entry of BROKER_NATS_SERVICES as ParseProgramRecords reads it: its kind, its machine id, and
 // the address of the account that it admits.

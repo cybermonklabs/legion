@@ -88,7 +88,6 @@ func TestAWakeThatNamesAPrivateProjectStaysOffTheSharedSubject(t *testing.T) {
 		err     error
 	}{
 		{name: "the session's project is private", store: wakeStore{private: listed}, project: wakeProject{token: "vault"}, want: []string{vault}},
-		{name: "a host's listener too", store: wakeStore{sharedOnly: true, private: listed}, project: wakeProject{token: "vault"}, want: []string{vault}},
 		{name: "a role of a private project that is no Legion role", store: wakeStore{private: listed}, project: noRole, role: "VAULT.lead", want: []string{vault}},
 		{name: "a role of a private project under another project's Legion role name", store: wakeStore{private: listed}, project: public, role: vaultsRole, want: []string{vault}},
 		{name: "a role of no project", store: wakeStore{private: unread}, project: noRole, role: "lead", want: shared},

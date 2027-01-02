@@ -49,7 +49,7 @@ func everythingIn(account string) *rigStatic {
 }
 
 // At the first hold the hub's operations work through CLIENTS: the listener's, Dispatch's, the
-// webhook listener's, a host's and a daemon's static users and the released operator sit in
+// webhook listener's and a daemon's static users and the released operator sit in
 // CLIENTS, and their key writes (Dispatch's redelivery write among them), stored publishes with
 // their acknowledgement, a durable's create, pull and ack, a stored-message get and a stream info
 // each cross into JETSTREAM; a role-lane core publish reaches another CLIENTS subscriber; and
@@ -64,7 +64,7 @@ func TestTodaysOperationsWorkThroughCLIENTS(t *testing.T) {
 	h, s := r.hub, r.s
 	side := static(t, s.url, sides[bus.Stream].name, sides[bus.Stream].seed)
 	clients := map[string]*rigClient{}
-	for _, name := range []string{rigListener, rigListenerHost, rigWebhook, rigDispatch, rigHost, rigDaemon} {
+	for _, name := range []string{rigListener, rigListenerHost, rigWebhook, rigDispatch, rigDaemon} {
 		clients[name] = static(t, s.url, name, h.seeds[name])
 		require.Equal(t, natslayout.ClientsAccount, s.account(t, clients[name].Conn), name)
 	}
@@ -748,7 +748,7 @@ func TestNoUserIsLeftInG(t *testing.T) {
 	t.Parallel()
 	r := startStepRig(t, natslayout.StepFirstHold, nil, "held")
 	var conns []*rigClient
-	for _, name := range []string{rigListener, rigListenerHost, rigWebhook, rigDispatch, rigHost, rigDaemon} {
+	for _, name := range []string{rigListener, rigListenerHost, rigWebhook, rigDispatch, rigDaemon} {
 		conns = append(conns, static(t, r.s.url, name, r.hub.seeds[name]))
 	}
 	conns = append(conns, mustConnect(t, r.s.url, rigSessions))

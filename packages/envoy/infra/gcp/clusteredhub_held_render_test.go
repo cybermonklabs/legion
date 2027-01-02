@@ -19,7 +19,7 @@ func heldRenderArgs() *gcp.ClusteredNatsHubArgs {
 
 // heldRender set renders the held render into the hub's auth.conf: its marker line, the held
 // session grant for the session user, the held daemon grant for the daemon user and HeldAPI of
-// example-operator's rules, which publish >, while the host's, Dispatch's, the listener host's and
+// example-operator's rules, which publish >, while Dispatch's, the two listener hosts' and
 // the hub's own listener's users keep theirs. The held render's pod template carries
 // core.HeldRenderAnnotation and the release render's does not, so applying either rolls the pods;
 // each carries its own text's deny digest, and the two differ, since example-operator's held grant

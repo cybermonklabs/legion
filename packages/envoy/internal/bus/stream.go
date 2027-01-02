@@ -343,9 +343,7 @@ const DeliveryExceptionDedupePrefix = "envoy.exception."
 // announcements. Only Dispatch's NATS user may publish directly under it, and the listener beside
 // Dispatch the copies for one session that Dispatch's sends ask of it, since the Legion daemon
 // trusts an event there as Dispatch's (packages/envoy/natsgrant: listenerGrant's publish deny, which
-// a hub's users and the auth service's answers both carry, and DispatchListener). A session on a
-// host user it shares with the host's listener can still have a message stored under it, by a stream
-// update that adds a subject transform, until the host's sessions connect through the auth service.
+// a hub's users and the auth service's answers both carry, and DispatchListener).
 const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 
 // The writer hold's stream barriers: the message the held operator stores in the notification
@@ -389,8 +387,7 @@ const (
 // on: a message published to a role topic with no live holder, a message sent to the agent
 // subject of a session that is gone, a message published on a topic a gone session follows, and
 // the listener's own `listener_ready`. A report of a known project goes on that project's wake
-// subject too, notifications.legion.<token>.wake (contracts.LegionWakeSubject), except from a
-// listener under ENVOY_LISTENER_ROLE=host, which stores the shared copy alone. Each is a leaf
+// subject too, notifications.legion.<token>.wake (contracts.LegionWakeSubject). Each is a leaf
 // under notifications.legion.>, which the stream already carries, so it is retained with no stream
 // change and no new grant. Only the listener sees these, and it does not know which daemon owns a
 // session: every Legion daemon consumes the topic on a durable of its own and acts only on a
@@ -435,8 +432,7 @@ func PrivateLegionWakeSubjects() string {
 // notifications.legion.>, which the stream already carries. A shared listener's grant publishes
 // every project's report subject. An edge listener's grant publishes the report subjects of the
 // projects it serves (natsgrant.Edge). No session's grant publishes any (natsgrant.Session).
-// A host user its sessions share can also publish reports, as it can publish wakes. The listener's
-// publish route refuses report subjects to every caller (IsLegionReportSubject).
+// The listener's publish route refuses report subjects to every caller (IsLegionReportSubject).
 func LegionReportSubject(project string) string {
 	return contracts.LegionNoticeTopicPrefix + project + ".reports"
 }

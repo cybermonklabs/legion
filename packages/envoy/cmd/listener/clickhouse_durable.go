@@ -11,8 +11,8 @@ type clickHouseDurableCreator interface {
 	EnsureClickHouseDurable(ctx context.Context) error
 }
 
-func ensureClickHouseDurable(ctx context.Context, logger *slog.Logger, edge *edgeGrant, host bool, holds func(context.Context) (bool, error), client clickHouseDurableCreator) (asked, unread bool) {
-	if edge != nil || host {
+func ensureClickHouseDurable(ctx context.Context, logger *slog.Logger, edge *edgeGrant, holds func(context.Context) (bool, error), client clickHouseDurableCreator) (asked, unread bool) {
+	if edge != nil {
 		return false, false
 	}
 	asking, cancel := context.WithTimeout(ctx, bus.RequestTimeout)

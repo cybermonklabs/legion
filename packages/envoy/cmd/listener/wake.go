@@ -142,16 +142,15 @@ type wakeProject struct {
 }
 
 type wakeStore struct {
-	sharedOnly bool
-	private    *privateProjects
+	private *privateProjects
 }
 
 func (cfg listenerDeliveryHandlerConfig) wakeStore() wakeStore {
-	return wakeStore{sharedOnly: cfg.wakesSharedOnly, private: cfg.private}
+	return wakeStore{private: cfg.private}
 }
 
 func (s wakeStore) projectSubject(project wakeProject) string {
-	if project.token == "" || s.sharedOnly {
+	if project.token == "" {
 		return ""
 	}
 	return contracts.LegionWakeSubject(project.token)

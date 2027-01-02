@@ -72,10 +72,6 @@ func DaemonPermissions() Permissions {
 	return rules(natsgrant.Daemon())
 }
 
-func HostPermissions(machineID string) Permissions {
-	return rules(natsgrant.Host(machineID))
-}
-
 func overlapsJetStream(entry string) bool {
 	return natsgrant.SubjectsOverlap(entry, jsAPIPrefix+">") || natsgrant.SubjectsOverlap(entry, "$JS.ACK.>")
 }
@@ -95,7 +91,7 @@ func (u User) heldGrant() (Permissions, bool) {
 			Publish: u.Publish.Allow, PublishDeny: u.Publish.Deny,
 			Subscribe: u.Subscribe.Allow, SubscribeDeny: u.Subscribe.Deny,
 		})), true
-	case KindListener, KindListenerHost, KindHost, KindDispatch, KindClickHouse:
+	case KindListener, KindListenerHost, KindDispatch, KindClickHouse:
 		return kept, true
 	}
 	return Permissions{}, false
