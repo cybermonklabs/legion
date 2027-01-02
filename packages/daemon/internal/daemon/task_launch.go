@@ -1289,6 +1289,11 @@ func taskBindingRoleType(task dispatch.WorkflowTask, roleType string) string {
 }
 
 func taskJoinedRevision(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) string {
+	if len(attempt.Inputs) != 0 && !slices.ContainsFunc(attempt.Inputs, func(input dispatch.WorkflowInput) bool {
+		return input.Attempt == attempt.JoinedInputAttempt
+	}) {
+		return ""
+	}
 	joining, ok := taskAttemptOf(snapshot, attempt.JoinedInputAttempt)
 	if !ok || joining.Report == nil || !preparedCommit(joining.Report.Commit) {
 		return ""
@@ -1397,6 +1402,9 @@ func attestedTaskRevision(snapshot dispatch.WorkflowSnapshot, check dispatch.Wor
 		return input, true
 	}
 	if revision, covered := report.CoveringInputRevision(check.Inputs, repository, lookup); covered {
+		return revision, nil
+	}
+	if revision, covered := repositoryJoinRevision(check.Inputs, repository, lookup); covered {
 		return revision, nil
 	}
 
