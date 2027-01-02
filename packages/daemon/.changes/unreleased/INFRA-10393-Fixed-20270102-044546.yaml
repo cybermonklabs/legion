@@ -1,0 +1,12 @@
+kind: Fixed
+body: >-
+  When a person approves a new version of a design, the daemon no longer queues a news-only start
+  for a worker whose claim holds an active task launch. The task workflow owns that worker's step,
+  so the start duplicated the step and could stall it. The worker's told row stays owed: the worker
+  hears the news at its claim's next start that carries news, or when the approval-only sender
+  delivers what is still owed. A worker whose launches have all ended keeps its news-only start, a
+  worker with no launch still gets none, and the architect and the merger keep their news-only
+  start.
+time: 2027-01-02T04:45:46Z
+custom:
+  Issue: INFRA-10393

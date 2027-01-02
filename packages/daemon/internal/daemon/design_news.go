@@ -304,8 +304,9 @@ func (n newsRecorded) change(item record.NewsItem) (workflow.NewsChange, bool) {
 }
 
 const (
-	newsTaskOwnedLine   = "outbox design_changes queued no news-only start of a worker the task workflow owns"
-	newsTaskOwnedReason = "the task path holds no launch of the claim; its news waits for the claim's next start"
+	newsTaskOwnedLine         = "outbox design_changes queued no news-only start of a worker the task workflow owns"
+	newsTaskOwnedReason       = "the task path holds no launch of the claim; its news waits for the claim's next start"
+	newsTaskClaimApprovalLine = "outbox design_changes queued no news-only start of a worker whose claim holds an active task binding; the told row stays owed"
 )
 
 // taskClaimHeldTx reports whether the task path holds a launch of the claim (store.TaskClaimHeld).
