@@ -71,7 +71,6 @@ func (s hubService) validate(name string) error {
 	return refuseServiceTag(s.baseTags)
 }
 
-// newHubService registers comp, whose inputs are args, and runs the service that serviceOf makes of them.
 func newHubService[A any](ctx *pulumi.Context, typ, name string, comp pulumi.ComponentResource, args *A,
 	serviceOf func(A) (hubService, error), opts []pulumi.ResourceOption,
 ) (hubServiceMade, error) {
@@ -177,8 +176,6 @@ func (s hubService) run(ctx *pulumi.Context, name string, comp pulumi.Resource) 
 	}, nil
 }
 
-// oneMoreTask is the percentage of tasks that lets an update start one more than the service has.
-// ECS rounds the number of tasks down.
 func oneMoreTask(tasks int) int { return 100 + (100+tasks-1)/tasks }
 
 func (s hubService) tokenContainer() string { return s.container + "-nats-token" }
@@ -214,8 +211,6 @@ func (s hubService) containers(natsURLs []string, logGroup, region string) (stri
 	return core.PyJSON([]core.Object{service, writer}, core.PyJSONOptions{EnsureASCII: true}), nil
 }
 
-// health holds a new task back until the service has been ready for settleSeconds, and then asks only
-// whether the process answers, because a restart brings no lost message server back.
 func (s hubService) health() string {
 	return fmt.Sprintf(`u=http://127.0.0.1:%d; `+
 		`if [ -e /tmp/has-served ]; then curl -sf "$u/healthz" || exit 1; exit 0; fi; `+
