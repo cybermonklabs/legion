@@ -46,3 +46,4 @@ Check sha256 00d6b10705e8de232119c4b59048918e2ae21a2928a609c66e5344e39f0b37fb. B
 ## Notes on stability
 - The rig gives its issues random keys (for example T1E9AC9142-1); no Expect names a key and the subtest names are stable.
 - Two runs outside the patches ended with SIGTERM before `go test` wrote anything (an old-head control 11 run and an old-head base of the rig's Sandbox subtest); both were done again at 77c6d4c33d74 and completed.
+- Control 6 on the build cluster, Bazel (daemon_test_shard_39, the row's filter, patch on a throwaway ref since deleted): FAILED in 86 s; go_cases reads all three named subtests red at the Expect line, package end FAIL, no crash line.
