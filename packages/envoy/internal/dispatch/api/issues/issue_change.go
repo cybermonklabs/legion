@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
+
 	ops "github.com/sjawhar/envoy/dispatchops/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -175,7 +177,7 @@ func (s *Server) patchIssueClose(ctx context.Context, in *ops.ChangeInput) (any,
 	body, callers := in.Body, in.Callers()
 	input := core.IssueCloseInput{ExpectedRevision: body.ExpectedRevision, Reason: body.CancelReason, ReasonMember: closeReasonMember}
 	if body.RequestID != nil {
-		input.RequestID = *body.RequestID
+		input.RequestID = uuid.NewString()
 	}
 	admitted, human, err := callers.Admitted()
 	if err != nil {
