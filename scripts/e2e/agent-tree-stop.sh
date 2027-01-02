@@ -195,12 +195,13 @@ processes() {
   fi
 }
 
-# agents NAME prints the agents of the issue that run, one on each line.
+# agents NAME prints the agents of the issue that run, one on each line. Nobody can enter a pod that starts or ends.
 agents() {
-  local running
-  if ! running=$(staging "$1" agents 2>>"$evidence/errors") || ! jq -c '.[]' <<<"$running"; then
-    unknown "nobody can read which agents of ${issue[$1]} run; see $evidence/errors"
-  fi
+  local running until=$((SECONDS + 180))
+  until running=$(staging "$1" agents 2>>"$evidence/errors") && jq -c '.[]' <<<"$running"; do
+    [ "$SECONDS" -lt "$until" ] || unknown "nobody can read which agents of ${issue[$1]} run; see $evidence/errors"
+    sleep 3
+  done
 }
 runs() {
   local running
@@ -331,9 +332,9 @@ jq -n --argjson limit "$limit" \
   --argjson turn "$([ "$(lines outside.turn)" -gt "$outside_turn" ] && echo true || echo false)" \
   --argjson job "$([ "$(lines outside.job)" -gt "$outside_job" ] && echo true || echo false)" \
   '{limit: $limit, tree: {}, outside: {turn: $turn, job: $job}, startedInBacklog: []}' >"$record"
-note() { jq "$@" "$record" >"$record.new" && mv "$record.new" "$record"; }
+amend() { jq "$@" "$record" >"$record.new" && mv "$record.new" "$record"; }
 for name in "${tree[@]}"; do
-  note --arg name "$name" --argjson ended "${ended[$name]:-null}" \
+  amend --arg name "$name" --argjson ended "${ended[$name]:-null}" \
     --argjson turn "$(seconds_after "$(tail -n 1 "$evidence/$name.turn")" "$stopped")" \
     --argjson job "$(seconds_after "$(tail -n 1 "$evidence/$name.job")" "$stopped")" \
     '.tree[$name] = {turn: $turn, job: $job, ended: $ended}'
@@ -342,7 +343,7 @@ until=$((SECONDS + 60))
 while [ "$SECONDS" -lt "$until" ]; do
   for name in "${tree[@]}"; do
     running=$(agents "$name")
-    [ -z "$running" ] || note --arg name "$name" '.startedInBacklog |= (. + [$name] | unique)'
+    [ -z "$running" ] || amend --arg name "$name" '.startedInBacklog |= (. + [$name] | unique)'
   done
   sleep 5
 done
@@ -352,12 +353,12 @@ if [ "$case" = backlog ]; then
   echo "$(date -u +%FT%TZ) the person moved the root back"
   back=false
   within 900 "an agent of the root runs again" runs root && back=true
-  note --argjson back "$back" '.rootResume = {root: $back, child: false, grandchild: false}'
+  amend --argjson back "$back" '.rootResume = {root: $back, child: false, grandchild: false}'
   until=$((SECONDS + quiet))
   while [ "$SECONDS" -lt "$until" ]; do
     for name in child grandchild; do
       running=$(agents "$name")
-      [ -z "$running" ] || note --arg name "$name" '.rootResume[$name] = true'
+      [ -z "$running" ] || amend --arg name "$name" '.rootResume[$name] = true'
     done
     sleep 5
   done
@@ -368,11 +369,11 @@ if [ "$case" = backlog ]; then
   echo "$(date -u +%FT%TZ) the person moved the child to Backlog and back"
   back=false
   within 900 "an agent of the child runs again" runs child && back=true
-  note --argjson back "$back" '.childResume = {child: $back, grandchild: false}'
+  amend --argjson back "$back" '.childResume = {child: $back, grandchild: false}'
   until=$((SECONDS + 60))
   while [ "$SECONDS" -lt "$until" ]; do
     running=$(agents grandchild)
-    [ -z "$running" ] || note '.childResume.grandchild = true'
+    [ -z "$running" ] || amend '.childResume.grandchild = true'
     sleep 5
   done
 fi
