@@ -58,36 +58,34 @@ func (s *Server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var frame agentstream.Frame
-	err = agentstream.ErrNoResponder
 	if seen {
 		ctx, cancel := s.Clock().WithTimeout(WithSocketRequestReader(r.Context(), s.RequestReader(r)), agentStreamReplayTimeout)
 		defer cancel()
 		frame, err = source.History(ctx, sessionID, before)
 	}
-	switch {
-	case r.Context().Err() != nil:
+	if r.Context().Err() != nil {
 		return
-	case errors.Is(err, agentstream.ErrNoResponder) || errors.Is(err, context.DeadlineExceeded):
+	}
+	if seen && resolved {
+		ctx, viewer, unread := s.ViewerAfterWait(r.Context())
+		if unread == nil {
+			seen, unread = s.readsSessionContent(ctx, viewer, sessionID)
+		}
+		if unread != nil {
+			s.WriteHandlerError(w, r, unread)
+			return
+		}
+	}
+	switch {
+	case !seen || errors.Is(err, agentstream.ErrNoResponder) || errors.Is(err, context.DeadlineExceeded):
 	case err != nil:
 		core.WriteError(w, r, apicode.StreamUnavailable, "the agent conversation relay could not request history")
 		return
 	case agentstream.ValidHistoryPage(frame, sessionID):
-		if resolved {
-			ctx, viewer, err := s.ViewerAfterWait(r.Context())
-			if err == nil {
-				seen, err = s.readsSessionContent(ctx, viewer, sessionID)
-			}
-			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-		}
-		if seen {
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Cache-Control", "private, no-store")
-			_, _ = w.Write(frame)
-			return
-		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "private, no-store")
+		_, _ = w.Write(frame)
+		return
 	}
 	if before == contracts.AgentStreamHistoryProbe && optsInToUnsupportedProbe(r) {
 		supported := false
