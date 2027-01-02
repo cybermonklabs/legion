@@ -93,6 +93,15 @@ func ResolveShortIDs(
 	return setWholeID(set, "block_id", "block", blockID, named, prefixNotFound{code: entry.BlockNotFound}), nil
 }
 
+// ShortIDNotFound is what ResolveShortIDs answers for the short ids of path where no row has them.
+func ShortIDNotFound(entry routing.IDRoute, path core.PathValues) *apicode.Refused {
+	id, blockID := ShortIDs(entry, path)
+	if id != "" {
+		return setWholeID(nil, "id", entry.Kind, id, "", itemNotFound(entry, id))
+	}
+	return setWholeID(nil, "block_id", "block", blockID, "", prefixNotFound{code: entry.BlockNotFound})
+}
+
 func (s *Server) ResolveStepPrefixes(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep) (readable bool, err error) {
 	route := step.Route
 	if route.IDs == nil {

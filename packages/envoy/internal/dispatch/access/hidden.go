@@ -19,6 +19,11 @@ func Hide(ctx context.Context, ids, issues []string) context.Context {
 	})
 }
 
+// WithHiddenOf is ctx with the marks of from in the place of its own.
+func WithHiddenOf(ctx, from context.Context) context.Context {
+	return context.WithValue(ctx, hiddenKey{}, from.Value(hiddenKey{}))
+}
+
 // HidesID is whether the id was marked.
 func HidesID(ctx context.Context, id string) bool {
 	held, _ := ctx.Value(hiddenKey{}).(hiddenNames)

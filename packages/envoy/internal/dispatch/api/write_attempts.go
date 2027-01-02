@@ -48,11 +48,20 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *usecases
 	s.WriteAttemptsRetried.Declare(route)
 	s.WriteConflicts.Declare(route)
 	return func(w http.ResponseWriter, r *http.Request) {
+		prepared := requestkit.PreparedKeyedRequestOf(r)
+		body := newAttemptBody(r, prepared)
+		defer body.close()
+		if route, mounted := core.MountedRoute(r.Context()); mounted {
+			body.arrive(route.BodyLimit.Bytes)
+		}
+		r, stands := s.CallerAfterBody(w, r)
+		if !stands {
+			return
+		}
 		ctx := r.Context()
 		client := requestClientOf(ctx)
 		until := s.Clock().Now().Add((&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
 		var keyed *core.KeyedAttempts
-		prepared := requestkit.PreparedKeyedRequestOf(r)
 		if prepared != nil {
 			keyed = prepared.Attempts
 		}
@@ -62,8 +71,6 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *usecases
 		}
 		links, _ := ctx.Value(core.SuccessorValuesKey{}).(*core.SuccessorValues)
 		putBackCharged, putBackNamed := accesslog.KeepCaller(ctx), core.KeepHeldCaller(ctx)
-		body := newAttemptBody(r, prepared)
-		defer body.close()
 		traces := s.traceWriteAttempts(r)
 		for number := 1; ; number++ {
 			answer.Reset()
@@ -179,9 +186,15 @@ func (b *attemptBody) restore(r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		r.Body = io.NopCloser(io.MultiReader(kept, b.arriving))
+		r.Body = io.NopCloser(io.MultiReader(kept, bytes.NewReader(b.arriving.unkept), b.arriving))
 	}
 	return nil
+}
+
+func (b *attemptBody) arrive(limit int64) {
+	if b.arriving != nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(b.arriving, limit+1))
+	}
 }
 
 func (b *attemptBody) lost() error {
@@ -200,6 +213,7 @@ func (b *attemptBody) close() {
 type arrivingBody struct {
 	source  io.Reader
 	kept    core.KeyedBody
+	unkept  []byte
 	keepErr error
 	err     error
 }
@@ -212,6 +226,8 @@ func (b *arrivingBody) Read(p []byte) (int, error) {
 	b.err = err
 	if b.keepErr == nil {
 		b.keepErr = b.keep(p[:n])
+	} else {
+		b.unkept = append(b.unkept, p[:n]...)
 	}
 	return n, err
 }
@@ -225,10 +241,12 @@ func (b *arrivingBody) keep(p []byte) error {
 	if b.kept.Spill == nil {
 		spill, err := os.CreateTemp("", "dispatch-keyed-body-*")
 		if err != nil {
+			b.unkept = append(b.unkept, p...)
 			return err
 		}
 		b.kept.Spill = spill
 	}
-	_, err := b.kept.Spill.Write(p)
+	n, err := b.kept.Spill.Write(p)
+	b.unkept = append(b.unkept, p[n:]...)
 	return err
 }

@@ -79,6 +79,13 @@ type RouteLayerFieldsForTest struct {
 
 type RouteLayerForTest = routeLayer
 
+func RouteLayerViewerForTest(v *routeLayer) viewerLayer { return v.viewer }
+
+func RouteLayerWrappedForTest(v routeLayer, wrap func(*server, core.ApiRoute, http.HandlerFunc) http.HandlerFunc) routeLayer {
+	v.wrap = wrap
+	return v
+}
+
 var RouteRefusalPolicyForTest = routeRefusalPolicy
 
 var ServerAdmittedCallerForTest = (*server).AdmittedCaller
@@ -227,4 +234,13 @@ var ServerFenceDaemonWritesForTest = func(s *server, route apicore.ApiRoute, han
 var (
 	UnstatedKeptAnswersForTest   = unstatedKeptAnswers
 	RecoveredNamingWritesForTest = recoveredNamingWrites
+)
+
+type ViewerLayerForTest = viewerLayer
+
+const (
+	ViewerNoneForTest       = viewerNone
+	ViewerBeforeBodyForTest = viewerBeforeBody
+	ViewerAfterBodyForTest  = viewerAfterBody
+	ViewerRepeatedForTest   = viewerRepeated
 )

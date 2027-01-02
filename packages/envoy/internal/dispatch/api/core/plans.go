@@ -68,6 +68,9 @@ func (s *Server) gateIssuePlan(route ApiRoute, next http.HandlerFunc) http.Handl
 			}
 			LogUndeclaredMembers(r, &input, body)
 			r.Body = io.NopCloser(bytes.NewReader(data))
+			if r, ok = s.CallerAfterBody(w, r); !ok {
+				return
+			}
 			r = r.WithContext(context.WithValue(r.Context(), AdmittedPlanBodyKey{}, input))
 		}
 		key := r.PathValue("key")

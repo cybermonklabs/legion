@@ -129,11 +129,15 @@ func (s *Server) GateDelegatedWrite(route core.ApiRoute, decoder *V2Decoder, nex
 			return
 		}
 		var delivery *requestkit.DelegatedDelivery
+		var ok bool
 		if decoder != nil {
 			r = requestkit.MarkedDelegated(r)
 			data, err := decoder.readJSONBytes(r)
 			if err != nil {
 				requestkit.Of(s.Server).WriteV2DecodeError(w, r, err)
+				return
+			}
+			if r, ok = s.CallerAfterBody(w, r); !ok {
 				return
 			}
 			decoded, found, decodeErr, err := s.delegatedWriteRefusal(r.Context(), s.Database(), covers.Key(), actor.ID, &route, r, data)
@@ -150,6 +154,9 @@ func (s *Server) GateDelegatedWrite(route core.ApiRoute, decoder *V2Decoder, nex
 			body, err := readDelegatedV1Body(r, route)
 			if err != nil {
 				s.WriteHandlerError(w, r, err)
+				return
+			}
+			if r, ok = s.CallerAfterBody(w, r); !ok {
 				return
 			}
 			if delivery, err = s.delegatedTargetRefusal(r.Context(), s.Database(), covers.Key(), actor.ID, &route, r, body); err != nil {

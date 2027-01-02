@@ -478,6 +478,10 @@ var ServerRepairIssueAsksForTest = func(s *server, arg0 apicontext.Context, arg1
 
 func ServerRepeatFoundInFlightForTest(v *server) *func() { return &v.Hooks.RepeatFoundInFlight }
 
+func ServerAgeOfCallerReadForTest(v *server) *func(time.Duration) time.Duration {
+	return &v.Hooks.AgeOfCallerRead
+}
+
 func ServerRequestKeyLeaseForTest(v *server) *time.Duration { return &v.RequestKeyLease }
 
 func ServerRequestKeyRenewalForTest(v *server) *time.Duration { return &v.RequestKeyRenewal }

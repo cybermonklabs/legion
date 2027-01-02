@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  In Dispatch, a write whose body takes long to arrive reads its caller again before it writes. Where three seconds or more passed since Dispatch read what the caller may see, it reads that once more when the whole body is there, and the checks that go by it judge the write again. A body that arrives sooner costs no further read.
+time: 2027-01-02T12:00:00Z
+custom:
+  Issue: INFRA-10018
