@@ -1405,6 +1405,28 @@ func readTaskResultRetraction(ctx context.Context, read func(context.Context, st
 	return TaskCloseObservation{}, nil
 }
 
+// ReadStandingTaskClose reads the close after revision after at which issue stands at revision through.
+func ReadStandingTaskClose(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (TaskCloseObservation, error) {
+	var standing TaskCloseObservation
+	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
+		if event.Type != "issue.closed" && event.Type != "issue.updated" {
+			return nil
+		}
+		fact, err := taskCloseFactOf(event)
+		if err != nil {
+			return err
+		}
+		switch {
+		case event.Type == "issue.closed":
+			standing = TaskCloseObservation{Event: event.ID, Fact: fact}
+		case fact.(DispatchIssue).StatusChanged:
+			standing = TaskCloseObservation{}
+		}
+		return nil
+	})
+	return standing, err
+}
+
 // ReadUnobservedTaskClose checks every revision between local verification and the current todo fact.
 func ReadUnobservedTaskClose(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (TaskCloseObservation, error) {
 	var verified TaskCloseObservation
