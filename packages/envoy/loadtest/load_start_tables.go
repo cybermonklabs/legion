@@ -20,7 +20,6 @@ const (
 	loadStartBlocks     = 200
 	loadStartBlocksMin  = 10
 	loadStartReadLimit  = 30 * time.Second
-	loadStartSlowUs     = 500
 )
 
 type loadStartTables struct {
@@ -38,12 +37,11 @@ type loadStartReads struct {
 }
 
 type loadStartRelation struct {
-	Name      string  `json:"name"`
-	Bytes     int64   `json:"bytes"`
-	MedianUs  int64   `json:"median_us"`
-	P95Us     int64   `json:"p95_us"`
-	Over500Us int     `json:"over_500_us"`
-	TimesUs   []int64 `json:"times_us,omitempty"`
+	Name     string  `json:"name"`
+	Bytes    int64   `json:"bytes"`
+	MedianUs int64   `json:"median_us"`
+	P95Us    int64   `json:"p95_us"`
+	TimesUs  []int64 `json:"times_us,omitempty"`
 
 	oid uint32
 }
@@ -170,8 +168,6 @@ func (r *loadStartRelation) summarize() {
 	}
 	slices.Sort(r.TimesUs)
 	r.MedianUs, r.P95Us = nearestRank(r.TimesUs, 0.5), nearestRank(r.TimesUs, 0.95)
-	first, _ := slices.BinarySearch(r.TimesUs, loadStartSlowUs+1)
-	r.Over500Us = len(r.TimesUs) - first
 }
 
 func (t *loadStartTables) text() string {
@@ -184,7 +180,7 @@ func (t *loadStartTables) text() string {
 	}
 	s += fmt.Sprintf("; read %d blocks of search_items in %.1f s", t.Reads.Blocks, t.Reads.TookS)
 	for _, r := range t.Reads.Relations {
-		s += fmt.Sprintf("; %s: %d blocks, median %d us, p95 %d us, %d over %d us", r.Name, len(r.TimesUs), r.MedianUs, r.P95Us, r.Over500Us, loadStartSlowUs)
+		s += fmt.Sprintf("; %s: %d blocks, median %d us, p95 %d us", r.Name, len(r.TimesUs), r.MedianUs, r.P95Us)
 	}
 	if t.Reads.Unread != "" {
 		s += " (" + t.Reads.Unread + ")"
