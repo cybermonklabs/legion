@@ -32,9 +32,6 @@ func (g *generation) childExited(exited func(int) (bool, error)) (bool, error) {
 	}
 	g.collectMu.Lock()
 	defer g.collectMu.Unlock()
-	if g.collected {
-		return false, fmt.Errorf("the reaper %d is collected or being collected, so its pid may name another process", pid)
-	}
 	return exited(pid)
 }
 
