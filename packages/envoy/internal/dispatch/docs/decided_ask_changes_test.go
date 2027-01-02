@@ -925,7 +925,6 @@ func newChangedAskRig(t *testing.T) *changedAskRig {
 		service.settle = time.Hour
 		holdRoomsResident(t, service)
 	}
-	createDocument(t, database, "# The issue of the comments")
 	return rig
 }
 

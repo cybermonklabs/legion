@@ -42,6 +42,7 @@ var BackgroundStepNames = []string{
 // step's wait at a lock in Postgres out of TurnLimits.Places: it is for a step that locks many owners in
 // one call and for a pass that runs once, not for a loop that runs one step at a time.
 //
+// Begin, where it is set, runs first in each transaction that the step opens, before its first lock.
 // Opening does what BeginInTurn's opening does. most is how many owners it may lock, and zero is as
 // many as it wants. It shrinks each time the step does not get all its locks, so a step that can
 // leave owners to its next run does so, and one that cannot ignores it. Work does the rest. It may
@@ -55,6 +56,7 @@ type BackgroundStep struct {
 	Wait          time.Duration
 	OutsidePlaces bool
 	Options       pgx.TxOptions
+	Begin         func(ctx context.Context, tx pgx.Tx) error
 	Opening       func(ctx context.Context, tx pgx.Tx, most int) error
 	Work          func(ctx context.Context, tx pgx.Tx) error
 }
@@ -123,7 +125,7 @@ func backgroundPassOf(ctx context.Context) *backgroundPass {
 // A step that keeps its locks for Hold ends with a HoldEndedError, unless it has begun to commit. A
 // step that keeps them for longer than TurnLimits.Hold is logged and counted, whatever its own Hold is.
 //
-// Once it has ended, nothing keeps what Opening and Work hold: pgx keeps the context of a connection's
+// Once it has ended, nothing keeps what Begin, Opening and Work hold: pgx keeps the context of a connection's
 // last statement for as long as the connection is idle, and that context can lead to the step.
 func (p *Pool) InBackground(ctx context.Context, step BackgroundStep) error {
 	if !slices.Contains(BackgroundStepNames, step.Name) {
@@ -135,7 +137,12 @@ func (p *Pool) InBackground(ctx context.Context, step BackgroundStep) error {
 	watchInTurn(p)
 	turnRepeatOf(ctx).leavePlace()
 	w := &turnWriter{pool: p, queue: p.turns, limits: p.TurnLimits(), options: step.Options, step: &stepWait{step: step, pass: backgroundPassOf(ctx)}}
-	w.start = func(ctx context.Context, _ pgx.Tx) (context.Context, func(), error) {
+	w.start = func(ctx context.Context, tx pgx.Tx) (context.Context, func(), error) {
+		if begin := w.step.step.Begin; begin != nil {
+			if err := begin(ctx, tx); err != nil {
+				return nil, nil, err
+			}
+		}
 		bounded, end := context.WithCancelCause(ctx)
 		w.step.limit = &holdLimit{end: end}
 		return bounded, func() { end(nil) }, nil
@@ -165,7 +172,7 @@ func (p *Pool) InBackground(ctx context.Context, step BackgroundStep) error {
 func (w *turnWriter) forgetStep() {
 	w.queue.mu.Lock()
 	defer w.queue.mu.Unlock()
-	w.opening, w.step.step.Opening, w.step.step.Work = nil, nil, nil
+	w.opening, w.step.step.Begin, w.step.step.Opening, w.step.step.Work = nil, nil, nil, nil
 }
 
 func (w *turnWriter) runStep(ctx context.Context, tx *turnTx) error {
