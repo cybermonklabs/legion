@@ -208,13 +208,13 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 		{
 			Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/comments",
 			Path:      map[string]string{"key": "issue"},
-			Relations: []string{"owned_by", "anchored_to", "answers", "replies_to", "mentions"},
+			Relations: []string{"owned_by", "anchored_to", "replies_to", "mentions"},
 			Members:   commentMembers,
 		},
 		{
 			Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/comments",
 			Path:      map[string]string{"id": "artifact"},
-			Relations: []string{"owned_by", "anchored_to", "answers", "replies_to", "mentions"},
+			Relations: []string{"owned_by", "anchored_to", "replies_to", "mentions"},
 			Members:   commentMembers,
 		},
 	},
