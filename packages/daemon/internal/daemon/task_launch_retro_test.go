@@ -37,7 +37,13 @@ func TestGeneratedRetroLaunchDeliversItsExactTaskToItsAuthenticatedWorker(t *tes
 
 func TestRetainedRetroLaunchIgnoresACollidingRepositoryRole(t *testing.T) {
 	t.Parallel()
-	checkRetroDelivery(t, launchRetro(t, nil, "converted-original-retrospective", true))
+	r := launchRetro(t, nil, "converted-original-retrospective", true)
+	checkRetroDelivery(t, r)
+	for _, kind := range r.client.roleTypes {
+		if kind != "" {
+			t.Fatalf("a retrospective launch conveyed task type %q to Dispatch", kind)
+		}
+	}
 }
 
 func TestRetainedAliasNeedsDispatchRetrospectiveAuthorityAfterClose(t *testing.T) {
@@ -265,9 +271,11 @@ type retroLaunchAuthority struct {
 	waits     []report.TaskWait
 	declared  []report.TaskWaitDeclaration
 	ended     []report.TaskWaitEnd
+	roleTypes []string
 }
 
 func (c *retroLaunchAuthority) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
+	c.roleTypes = append(c.roleTypes, binding.RoleType)
 	answer, err := c.taskConfirmationTestClient.ConfirmTaskLaunch(ctx, issue, attempt, number, binding)
 	if err == nil {
 		c.placement = answer.Placement

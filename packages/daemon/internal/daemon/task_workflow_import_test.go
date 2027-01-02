@@ -1233,7 +1233,7 @@ func TestTaskWorkflowImportWaitsForOriginalRetroStepWrites(t *testing.T) {
 	}}
 	var queued []int64
 	for _, input := range []struct{ issue, run string }{
-		{"LEGION-210", work}, {issue, source.Runs[2].Record.ID}, {issue, retro}, {issue, work},
+		{"LEGION-210", work}, {issue, source.Runs[2].Record.ID}, {issue, retro}, {issue, work}, {issue, retro},
 	} {
 		var id int64
 		if err := st.Pool().QueryRow(ctx, `insert into outbox (issue,kind,payload,attempts,next_at,last_error)
@@ -1242,7 +1242,7 @@ func TestTaskWorkflowImportWaitsForOriginalRetroStepWrites(t *testing.T) {
 		}
 		queued = append(queued, id)
 	}
-	for i, want := range []string{retro, work, ""} {
+	for i, want := range []string{retro, work, retro, ""} {
 		if pending, err := store.FirstPendingRetrospectiveStep(ctx, st.Pool(), issue, source); err != nil || pending != want {
 			t.Fatalf("the import waits for %q, want %q: %v", pending, want, err)
 		}
@@ -1250,6 +1250,7 @@ func TestTaskWorkflowImportWaitsForOriginalRetroStepWrites(t *testing.T) {
 			if _, err := st.Pool().Exec(ctx, `delete from outbox where id = $1`, queued[i+2]); err != nil {
 				t.Fatal(err)
 			}
+			source.Runs[0].State = "ended"
 		}
 	}
 }
@@ -1292,7 +1293,10 @@ func TestTaskWorkflowImportBindsEarlierRetroToItsOriginalResult(t *testing.T) {
 		{"earlier duty has a confirmed delivery", "work", "open", "", "confirmed", first.Add(3 * time.Second), true},
 		{"earlier duty has only its original confirmed binding", "work", "open", "", "binding", first.Add(3 * time.Second), true},
 		{"earlier duty has only a retired binding", "work", "open", "", "retired", first.Add(3 * time.Second), true},
-		{"earlier duty already reported", "work", "ended", "passed", "", first.Add(3 * time.Second), true},
+		{"earlier duty completed in Dispatch", "work", "ended", "passed", "", first.Add(3 * time.Second), true},
+		{"earlier duty ended without a Dispatch Step", "work", "ended", "", "", first.Add(3 * time.Second), false},
+		{"earlier duty has a stopped Dispatch Step", "work", "ended", "stopped", "", first.Add(3 * time.Second), false},
+		{"earlier duty cannot use another Step", "work", "ended", "other-step", "", first.Add(3 * time.Second), false},
 		{"earlier duty has a queued delivery", "work", "open", "", "queued", first.Add(3 * time.Second), true},
 		{"a confirmed delivery of the later run cannot bind this one", "work", "open", "", "other", first.Add(3 * time.Second), true},
 		{"later run cannot provide earlier authority", "work", "open", "", "", first.Add(-time.Second), false},
@@ -1303,10 +1307,17 @@ func TestTaskWorkflowImportBindsEarlierRetroToItsOriginalResult(t *testing.T) {
 			t.Parallel()
 			retro := store.LegacyTaskRun{Generation: 1, Task: tc.task, BlockID: "work-block", Kind: "retro",
 				Starts: 1, Role: "implementer", Claim: worker, State: tc.state, StartedAt: &tc.when, PRRepo: "acme/widgets", PRNumber: 42}
-			retro.Record.ID, retro.Record.Result = retroID, tc.result
+			retro.Record.ID = retroID
+			var steps []report.StepRecord
 			if tc.result != "" {
-				retro.Record.EndedAt = new(tc.when.Add(time.Second))
-				retro.Record.Session = session
+				step := report.StepRecord{ID: retroID, Issue: issue, Task: tc.task, Generation: 1, Kind: "retro",
+					Role: "implementer", Agent: worker, Session: session, StartedAt: &tc.when,
+					EndedAt: new(tc.when.Add(time.Second)), Result: tc.result}
+				if tc.result == "other-step" {
+					step.ID, step.Result = later, "passed"
+				}
+				retro.EndedAt = step.EndedAt
+				steps = []report.StepRecord{step}
 			}
 			source := legacyTaskWorkflow{LegacyTaskSource: store.LegacyTaskSource{Runs: []store.LegacyTaskRun{
 				pass(earlier, "work", 1, first), pass(original, "work", 1, first.Add(2*time.Second)),
@@ -1333,7 +1344,8 @@ func TestTaskWorkflowImportBindsEarlierRetroToItsOriginalResult(t *testing.T) {
 					source.Deliveries = []store.LegacyTaskDelivery{held}
 				}
 			}
-			converted, err := convertTaskWorkflow(issue, stage, team, source, bindings)
+			converted, err := convertTaskWorkflowReadingSteps(issue, stage, team, source, bindings,
+				func() ([]report.StepRecord, error) { return steps, nil }, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1351,6 +1363,12 @@ func TestTaskWorkflowImportBindsEarlierRetroToItsOriginalResult(t *testing.T) {
 			if tc.result == "passed" && (duty.Report == nil || duty.Decision != "pass" ||
 				duty.Report.Session != session || duty.Report.Run != retroID || duty.Report.Status != report.Applied) {
 				t.Fatalf("the earlier reported duty lost its receipt: %+v", duty.Report)
+			}
+			if tc.result == "passed" {
+				producer := findImportAttempt(converted.Attempts, original)
+				if producer == nil || producer.Current || producer.Result {
+					t.Fatalf("a finished retrospective made the earlier producer current again: %+v", producer)
+				}
 			}
 			if tc.deliveryMode == "retired" && (len(duty.Launches) != 1 || !duty.Launches[0].Retired || duty.Launches[0].BindingID != binding) {
 				t.Fatalf("the reported retirement was not kept on the original launch: %+v", duty.Launches)
@@ -1373,6 +1391,52 @@ func TestTaskWorkflowImportBindsEarlierRetroToItsOriginalResult(t *testing.T) {
 				}
 			} else if len(procs) != 0 {
 				t.Fatalf("a different or unconfirmed delivery bound the old retrospective: %+v", procs)
+			}
+		})
+	}
+}
+
+func TestRetrospectiveKeepsAStaleSourceWithoutRestoringItsCredit(t *testing.T) {
+	t.Parallel()
+	const issue, workID, retroID = "LEGION-209", "the-original-work", "the-original-retro"
+	const head = "e322e40000000000000000000000000000000000"
+	end := time.Unix(600, 0).UTC()
+	work := store.LegacyTaskRun{Task: "work", Kind: "step", Role: "implementer", Generation: 1, Starts: 1, EndCommit: head}
+	work.Record.ID, work.Record.Session, work.Record.Result, work.Record.EndedAt = workID, "original-worker", "passed", &end
+	retro := store.LegacyTaskRun{Task: "work", Kind: "retro", Generation: 1, Starts: 1, State: "open", StartedAt: new(end.Add(time.Second))}
+	retro.Record.ID = retroID
+	task := legacyTaskDefinition{WorkflowTask: dispatch.WorkflowTask{ID: "work", Role: "implementer", Merges: new(true)}}
+	rows := []importedTaskRun{{run: work, task: task, historical: true}, {run: retro}}
+	for _, tc := range []struct {
+		name                  string
+		current, result, duty bool
+	}{
+		{"proved history", false, false, true},
+		{"current stale source", true, false, false},
+		{"stale source credited as result", false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := dispatch.TaskWorkflowImport{Plan: &dispatch.TaskImportPlan{}, Attempts: []dispatch.TaskImportAttempt{
+				{ID: workID, Task: "work", Decision: "stale", Current: tc.current, Result: tc.result,
+					Report: &report.Receipt{Status: report.Applied, Session: "original-worker", Facts: report.Facts{Verdict: "pass", Commit: head}}},
+				{ID: retroID, Task: "converted-retro"},
+			}}
+			if err := (legacyTaskWorkflow{}).attachImportedRetros(issue, &input, rows); err != nil {
+				t.Fatal(err)
+			}
+			duty := findImportAttempt(input.Attempts, retroID)
+			if !tc.duty {
+				if duty != nil {
+					t.Fatalf("stale current credit granted retrospective authority: %+v", duty)
+				}
+				return
+			}
+			if duty == nil || !duty.Current || duty.Result || len(duty.Inputs) != 1 || duty.Inputs[0].Attempt != workID {
+				t.Fatalf("did not keep the original retrospective and historical source: %+v", duty)
+			}
+			original := findImportAttempt(input.Attempts, workID)
+			if original == nil || original.Current || original.Result || original.Decision != "stale" {
+				t.Fatalf("restored stale work's credit: %+v", original)
 			}
 		})
 	}

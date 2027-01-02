@@ -73,6 +73,7 @@ type LegacyTaskRun struct {
 	StartedAt       *time.Time `json:"started_at"`
 	StartCommit     string     `json:"start_commit"`
 	EndCommit       string     `json:"end_commit"`
+	EndedAt         *time.Time `json:"ended_at"`
 	PRRepo          string     `json:"pr_repo"`
 	PRNumber        int        `json:"pr_number"`
 	GivenPullKnown  bool       `json:"given_pull_known"`
@@ -919,11 +920,63 @@ func (s *Store) PendingTaskWorkflowImports(ctx context.Context, project string) 
 	})
 }
 
+func (r LegacyTaskRun) awaitsRetrospectiveCompletion() bool {
+	return r.Kind == "retro" && r.Place == 0 && r.Entry == 0 && r.Counted() &&
+		r.State == "ended" && r.Record.Result == ""
+}
+
+// WithRetrospectiveCompletions restores the end recorded by Dispatch, not an inferred pass from a local exit.
+func (s LegacyTaskSource) WithRetrospectiveCompletions(issue string, readSteps func() ([]report.StepRecord, error)) (LegacyTaskSource, error) {
+	if readSteps == nil || !slices.ContainsFunc(s.Runs, LegacyTaskRun.awaitsRetrospectiveCompletion) {
+		return s, nil
+	}
+	steps, err := readSteps()
+	if err != nil {
+		return s, err
+	}
+	var reported map[string]*report.StepRecord
+	for i := range steps {
+		step := &steps[i]
+		if step.Issue != issue || step.Kind != "retro" || step.Step != 0 || step.Result != "passed" ||
+			step.StartedAt == nil || step.EndedAt == nil || step.EndedAt.Before(*step.StartedAt) || step.ReturnedTo != nil {
+			continue
+		}
+		if reported == nil {
+			reported = make(map[string]*report.StepRecord)
+		}
+		reported[step.ID] = step
+	}
+	var restored []LegacyTaskRun
+	for i, run := range s.Runs {
+		if !run.awaitsRetrospectiveCompletion() {
+			continue
+		}
+		step := reported[run.ID(issue)]
+		if step == nil || step.Generation != run.Generation || step.Task != run.Task || step.Role != run.Role ||
+			step.Agent != run.Claim || !sameLegacyTime(step.StartedAt, run.StartedAt) ||
+			run.EndedAt != nil && !sameLegacyTime(step.EndedAt, run.EndedAt) || legacyText(step.EndCommit) != run.EndCommit ||
+			run.Record.Session != "" && run.Record.Session != step.Session {
+			continue
+		}
+		if restored == nil {
+			restored = slices.Clone(s.Runs)
+		}
+		run.Record.EndedAt, run.Record.Result, run.Record.EndCommit = step.EndedAt, step.Result, legacyText(step.EndCommit)
+		run.Record.Session, run.Record.Model, run.Record.Report = step.Session, step.Model, legacyText(step.Report)
+		restored[i] = run
+	}
+	if restored != nil {
+		s.Runs = restored
+	}
+	return s, nil
+}
+
 // FirstPendingRetrospectiveStep names an undelivered Step write that can prove a retained retrospective or its producer.
 func FirstPendingRetrospectiveStep(ctx context.Context, pool TxPool, issue string, source LegacyTaskSource) (string, error) {
 	var ids []string
 	for _, retro := range source.Runs {
-		if retro.Kind != "retro" || !source.OpenRetrospectiveForImport(retro) && retro.Record.Result != "passed" {
+		if retro.Kind != "retro" || !source.OpenRetrospectiveForImport(retro) &&
+			!retro.awaitsRetrospectiveCompletion() && retro.Record.Result != "passed" {
 			continue
 		}
 		ids = append(ids, retro.ID(issue))

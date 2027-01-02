@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -412,7 +413,14 @@ func convertTaskWorkflowReadingSteps(issue string, stage store.TaskWorkflowImpor
 		}
 		return ""
 	}
+	if readSteps != nil {
+		readSteps = sync.OnceValues(readSteps)
+	}
 	normalized, err := source.WithDeliveredWork(issue, stage.Generation, selectedWork, readSteps, bindings, confirmedRename)
+	if err != nil {
+		return dispatch.TaskWorkflowImport{}, err
+	}
+	normalized, err = normalized.WithRetrospectiveCompletions(issue, readSteps)
 	if err != nil {
 		return dispatch.TaskWorkflowImport{}, err
 	}
@@ -631,7 +639,7 @@ func originalRetroSource(retro *store.LegacyTaskRun, rows []importedTaskRun, att
 		if !run.CountedWorkStep() || run.Task != retro.Task || run.Generation != retro.Generation ||
 			retro.BlockID != "" && run.BlockID != retro.BlockID || run.Record.EndedAt == nil ||
 			retro.StartedAt != nil && run.Record.EndedAt.After(*retro.StartedAt) ||
-			bound == nil || a.Decision != string(report.TaskPass) || bound.Status != report.Applied ||
+			bound == nil || !originalRetroPass(a, run) || bound.Status != report.Applied ||
 			bound.Verdict != "pass" || bound.ReturnTo != nil || len(bound.FailedTasks) != 0 ||
 			!commitid.Valid(bound.Commit) || commitid.Zero(bound.Commit) || row.task.ChildIssue != "" ||
 			row.task.Merges != nil && !*row.task.Merges {
@@ -652,6 +660,13 @@ func originalRetroSource(retro *store.LegacyTaskRun, rows []importedTaskRun, att
 		return nil
 	}
 	return best
+}
+
+func originalRetroPass(attempt *dispatch.TaskImportAttempt, run *store.LegacyTaskRun) bool {
+	return attempt.Decision == string(report.TaskPass) ||
+		attempt.Decision == string(report.TaskStale) && !attempt.Current && !attempt.Result &&
+			run.Record.Result == "passed" && run.Record.Session != "" && run.Record.Session == attempt.Report.Session &&
+			cmp.Or(run.EndCommit, run.Record.EndCommit) == attempt.Report.Commit
 }
 
 func (s legacyTaskWorkflow) latestTaskWork(generation int64, selected func(task, block string) string) map[string]int64 {
