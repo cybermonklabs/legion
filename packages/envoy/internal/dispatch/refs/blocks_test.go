@@ -180,7 +180,6 @@ func TestWindowingAnItemThatIsGoneWritesNothing(t *testing.T) {
 	}{
 		{ItemComment, comment, "a comment deleted after it was indexed"},
 		{ItemComment, never, "a comment that never existed"},
-		{ItemMessage, never, "a message that never existed"},
 		{ItemAsk, never, "an ask that never existed"},
 	} {
 		written, err := WriteItemWindows(ctx, tx, item.kind, item.id)

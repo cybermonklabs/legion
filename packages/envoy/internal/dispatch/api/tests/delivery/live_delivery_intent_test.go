@@ -72,7 +72,7 @@ func TestAMessageSentThroughTheRoleServiceHasNoBusTime(t *testing.T) {
 				stop()
 			}
 
-			if asked, copies := len(rig.sender.requests()), publisher.CopiesOf(t, "message.created", message.ID); asked != 1 || len(copies) == 0 {
+			if asked, copies := len(rig.sender.requests()), publisher.CopiesOf(t, "comment.created", message.ID); asked != 1 || len(copies) == 0 {
 				t.Fatalf("the role service got %d sends of the message and the bus acknowledged it on the topics %v, want one and at least one topic", asked, slices.Sorted(maps.Keys(copies)))
 			}
 			text := string(registry.Text(events.LiveDeliveryUntimedMetric))

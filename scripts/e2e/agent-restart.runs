@@ -22,3 +22,6 @@ alone agent-restart.sh --program claude-code --case daemon-restart --run daemon-
 alone agent-restart.sh --program claude-code --case daemon-restart --run daemon-rollout --spec-file agent-restart-texts/daemon-rollout.md
 agent-restart.sh --program claude-code --case daemon-restart --run daemon-cut --spec-file agent-restart-texts/daemon-cut.md
 agent-restart.sh --program claude-code --case daemon-restart --run pod-ends --spec-file agent-restart-texts/pod-ends.md
+agent-restart.sh --program claude-code --case frozen-pod --run paused --spec-file agent-restart-texts/paused.md
+agent-restart.sh --program claude-code --case frozen-pod --run tool-call --spec-file agent-restart-texts/tool-call.md
+alone agent-restart.sh --program claude-code --case frozen-pod --run no-daemon --spec-file agent-restart-texts/no-daemon.md

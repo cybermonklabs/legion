@@ -29,12 +29,14 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts do ISSUE kill agent|envoy-agent|launcher [ROLE]
   agent-staging.ts do ISSUE kill-after turn|message|start|wait|report|end agent|envoy-agent|launcher|daemon [ROLE]
   agent-staging.ts do ISSUE end-pod|lose-pod|lose-saved
+  agent-staging.ts do ISSUE pause-pod
   agent-staging.ts do ISSUE copy-saved agent|daemon
   agent-staging.ts do ISSUE say TEXT [ROLE]
   agent-staging.ts do ISSUE daemon stop|start|restart|pause|resume|kill
   agent-staging.ts do ISSUE restart CLAIM N
   agent-staging.ts read ISSUE work|pod|agents|conversation|saved|sent|published|log|setting [ROLE]
   agent-staging.ts read ISSUE starts|reports|daemon
+  agent-staging.ts read ISSUE daemon-pods|pods|claims
   agent-staging.ts read ISSUE records CLAIM
   agent-staging.ts read ISSUE commit SHA
   agent-staging.ts read ISSUE turns [ROLE]
@@ -612,12 +614,20 @@ type PodItem = {
     uid: string;
     labels?: Record<string, string>;
     deletionTimestamp?: string;
+    deletionGracePeriodSeconds?: number;
   };
-  spec?: { nodeName?: string };
+  spec?: {
+    nodeName?: string;
+    containers?: {
+      name: string;
+      readinessProbe?: { periodSeconds?: number; failureThreshold?: number };
+    }[];
+  };
   status?: {
     podIP?: string;
     phase?: string;
     containerStatuses?: { name: string; ready: boolean; restartCount: number }[];
+    conditions?: { type: string; status: string; lastTransitionTime?: string }[];
   };
 };
 type Pod = {
@@ -649,9 +659,27 @@ function podFrom(item: PodItem): Pod {
       !["Succeeded", "Failed"].includes(item.status?.phase ?? ""),
   };
 }
+async function itemsWith(selector: string): Promise<PodItem[]> {
+  return JSON.parse(await kubectl("get", "pods", "--selector", selector, "--output", "json")).items;
+}
 async function podsWith(selector: string): Promise<Pod[]> {
-  const list = JSON.parse(await kubectl("get", "pods", "--selector", selector, "--output", "json"));
-  return (list.items as PodItem[]).map(podFrom);
+  return (await itemsWith(selector)).map(podFrom);
+}
+
+function lookAt(item: PodItem) {
+  const { name, uid, node, phase, ready, restarts } = podFrom(item);
+  const probe = item.spec?.containers?.find((each) => each.name === "roles")?.readinessProbe;
+  const answers = item.status?.conditions?.find(({ type }) => type === "ContainersReady");
+  const { deletionTimestamp: gone = "", deletionGracePeriodSeconds: grace = 0 } = item.metadata;
+  return {
+    ...{ name, uid, node, phase, ready, restarts },
+    probe: probe ? { period: probe.periodSeconds, failures: probe.failureThreshold } : null,
+    unready:
+      !ready && answers?.status === "False"
+        ? Date.parse(answers.lastTransitionTime ?? "") / 1000
+        : null,
+    ending: gone === "" ? null : Date.parse(gone) / 1000 - grace,
+  };
 }
 
 async function podOf(issue: string): Promise<Pod | undefined> {
@@ -1012,6 +1040,8 @@ type Claim = {
   inTurn: boolean;
   session: string;
   sessionFile?: string;
+  lastDeathCause?: string;
+  lastStartFailure?: string;
   locator?: { sandbox?: { podUid: string } };
 };
 const findConfig = `f=''; for c in /proc/[0-9]*/cmdline; do a=$(tr '\\0' '\\n' 2>/dev/null <"$c") || continue
@@ -1025,6 +1055,16 @@ function operator(...words: string[]): Promise<string> {
 }
 async function claimsOf(...only: string[]): Promise<Claim[]> {
   return JSON.parse(await operator("claims", "list", "--json", ...only)).claims;
+}
+
+function claimSaid(claim: Claim) {
+  const { token, role, state, generation } = claim;
+  return {
+    ...{ agent: token, role, state, generation },
+    pod: claim.locator?.sandbox?.podUid ?? null,
+    died: claim.lastDeathCause ?? null,
+    failed: claim.lastStartFailure ?? null,
+  };
 }
 
 function slotOf(claim: Claim, issue: string): string | undefined {
@@ -1145,6 +1185,51 @@ async function startsOf(issue: string) {
 
 function freeze(pids: string, seconds = 30): string {
   return `{ sleep ${seconds}; kill -CONT ${pids}; } >/dev/null 2>&1 & kill -STOP ${pids}`;
+}
+
+function pauseTree(top: number) {
+  const { readdirSync, readFileSync } = require("node:fs") as typeof import("node:fs");
+  const stopped = new Set<number>();
+  const running = () => {
+    const found = new Map<number, { parent: number; state: string; name: string }>();
+    for (const pid of readdirSync("/proc").filter((name) => /^\d+$/.test(name)))
+      try {
+        const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+        const end = stat.lastIndexOf(")");
+        const [state, parent] = stat.slice(end + 2).split(" ");
+        const name = stat.slice(stat.indexOf("(") + 1, end);
+        found.set(Number(pid), { parent: Number(parent), state, name });
+      } catch {}
+    const tree = [top];
+    for (const pid of tree)
+      for (const [child, { parent }] of found) if (parent === pid) tree.push(child);
+    return tree.flatMap((pid) => {
+      const { state = "X", name = "" } = found.get(pid) ?? {};
+      if (state === "T") stopped.add(pid);
+      return "TZX".includes(state) ? [] : [{ pid, name }];
+    });
+  };
+  let left = running();
+  for (let tries = 0; left.length > 0 && tries < 100; tries++) {
+    for (const { pid } of left)
+      try {
+        process.kill(pid, "SIGSTOP");
+      } catch {}
+    Bun.sleepSync(50);
+    left = running();
+  }
+  console.log(JSON.stringify({ stopped: stopped.size, left }));
+}
+function pausing(top: number): string {
+  return `(${pauseTree})(${top})`;
+}
+type Paused = { stopped: number; left: { pid: number; name: string }[] };
+function pausedOf({ stopped, left }: Paused): number {
+  if (stopped === 0 || left.length > 0)
+    throw new Error(
+      `not each process of the pod is paused: ${left.map(({ pid, name }) => `${pid} (${name})`).join(", ") || "none was found"}`
+    );
+  return stopped;
 }
 
 async function restart(issue: string, token: string, generation: number) {
@@ -1692,6 +1777,10 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
       const { name, uid, node, phase, ready, restarts } = pod;
       return { name, uid, node, phase, ready, restarts };
     }
+    case "pods":
+      return (await itemsWith(`legion.dev/issue=${issue}`)).map(lookAt);
+    case "claims":
+      return (await claimsOf("--issue", issue)).map(claimSaid);
     case "agents": {
       const [pod, work] = await Promise.all([podOf(issue), workOf(issue)]);
       if (!pod) return [];
@@ -1757,6 +1846,10 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
       return reportsOf(issue);
     case "daemon":
       return daemonNow();
+    case "daemon-pods":
+      return (await podsWith(selectorOf(await deploymentOfDaemon())))
+        .filter(({ live }) => live)
+        .map(({ uid }) => uid);
     case "records":
       return recordsOf(issue, role);
     case "commit":
@@ -2031,6 +2124,8 @@ async function call(argv: string[]): Promise<unknown> {
         if (!/^[1-9]\d*$/.test(role)) throw new Error("restart wants the number of a start");
         return restart(issue, who, Number(role));
       }
+      if (what === "pause-pod")
+        return pausedOf(JSON.parse(await inPod(await needPod(issue), "bun", "-e", pausing(1))));
       if (what !== "end-pod" && what !== "lose-pod") throw new Error(`nothing is called ${what}`);
       const at = what === "lose-pod" ? ["--grace-period=0", "--force"] : [];
       await kubectl("delete", "pod", (await needPod(issue)).name, "--wait=false", ...at);
@@ -2598,6 +2693,123 @@ async function selfTest() {
   same("and stops the other", await stopped(true), true);
   same("which goes on by itself", await stopped(false), false);
   stays.kill("SIGKILL");
+
+  const parent = Bun.spawn(["sh", "-c", "sleep 900 & sleep 900 & wait"], { detached: true });
+  const beside = await asleep({});
+  const family = async () => {
+    const listed = processesIn(await run(["bun", "-e", listing]));
+    return listed.filter((each) => [each.pid, each.parent].includes(parent.pid));
+  };
+  while ((await family()).filter(({ name }) => name === "sleep").length < 2) await Bun.sleep(10);
+  const states = async () =>
+    [...(await family()).map(({ pid }) => pid), beside.pid].map(
+      (pid) => readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1][0] === "T"
+    );
+  const pause = async (top: number) => JSON.parse(await run(["bun", "-e", pausing(top)]));
+  same("a pause", await pause(parent.pid), { stopped: 3, left: [] });
+  same("who is paused", await states(), [true, true, true, false]);
+  for (const { pid } of await family()) process.kill(pid, "SIGKILL");
+  await parent.exited;
+  beside.kill();
+  same("a pause of nobody", await pause(parent.pid), { stopped: 0, left: [] });
+  same("a whole pause", pausedOf({ stopped: 3, left: [] }), 3);
+  for (const half of [
+    { stopped: 0, left: [] },
+    { stopped: 2, left: [{ pid: 1, name: "legion" }] },
+  ])
+    try {
+      pausedOf(half);
+      same("a pause in part", "taken", "refused");
+    } catch {}
+
+  const item = (more: Partial<PodItem>): PodItem => ({
+    metadata: { name: "p", uid: "u" },
+    spec: {
+      nodeName: "n",
+      containers: [
+        { name: "other", readinessProbe: { periodSeconds: 1, failureThreshold: 1 } },
+        { name: "roles", readinessProbe: { periodSeconds: 10, failureThreshold: 30 } },
+      ],
+    },
+    status: {
+      phase: "Running",
+      containerStatuses: [{ name: "roles", ready: true, restartCount: 1 }],
+      conditions: [
+        { type: "ContainersReady", status: "True", lastTransitionTime: "1970-01-01T00:01:00Z" },
+      ],
+    },
+    ...more,
+  });
+  const well = { name: "p", uid: "u", node: "n", phase: "Running", ready: true, restarts: 1 };
+  const probe = { period: 10, failures: 30 };
+  same("a pod that answers", lookAt(item({})), { ...well, probe, unready: null, ending: null });
+  same(
+    "a pod that the daemon ends",
+    lookAt(
+      item({
+        metadata: {
+          name: "p",
+          uid: "u",
+          deletionTimestamp: "1970-01-01T00:02:10Z",
+          deletionGracePeriodSeconds: 30,
+        },
+        status: {
+          phase: "Running",
+          containerStatuses: [{ name: "roles", ready: false, restartCount: 1 }],
+          conditions: [
+            { type: "Ready", status: "False", lastTransitionTime: "1970-01-01T00:00:01Z" },
+            {
+              type: "ContainersReady",
+              status: "False",
+              lastTransitionTime: "1970-01-01T00:01:30Z",
+            },
+          ],
+        },
+      })
+    ),
+    { ...well, ready: false, probe, unready: 90, ending: 100 }
+  );
+  same("a pod without a probe", lookAt(item({ spec: {} })).probe, null);
+
+  const agent = {
+    token: "x-t-1-implementer",
+    role: "implementer",
+    generation: 2,
+    state: "running",
+  };
+  same(
+    "the claims",
+    [
+      {
+        ...agent,
+        inTurn: true,
+        session: "s",
+        lastDeathCause: "no answer",
+        locator: { sandbox: { podUid: "u" } },
+      },
+      { ...agent, inTurn: false, session: "", lastStartFailure: "no pod" },
+    ].map(claimSaid),
+    [
+      {
+        agent: agent.token,
+        role: "implementer",
+        state: "running",
+        generation: 2,
+        pod: "u",
+        died: "no answer",
+        failed: null,
+      },
+      {
+        agent: agent.token,
+        role: "implementer",
+        state: "running",
+        generation: 2,
+        pod: null,
+        died: null,
+        failed: "no pod",
+      },
+    ]
+  );
   const tree = (
     pid: number,
     parent: number,
