@@ -13,6 +13,7 @@ go_library(
         "modules.go",
         "modules_testhooks.go",
         "openapi.go",
+        "session_moves.go",
         "sets.go",
         "table_testhooks.go",
     ],
@@ -20,6 +21,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/access",
         "//packages/envoy/internal/dispatch/api/allroutes",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/app/docbuild",
