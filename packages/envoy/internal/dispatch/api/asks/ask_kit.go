@@ -45,7 +45,9 @@ func (k AskKit) Refuse(w http.ResponseWriter, r *http.Request, err error) {
 	k.WriteHandlerError(w, r, err)
 }
 
-func (k AskKit) UnreadableBody(r *http.Request, err error) error { return core.UnreadableBody(r, err) }
+func (k AskKit) ReadBody(r *http.Request) ([]byte, error) {
+	return core.ReadBounded(r, core.BodyLimitOf(core.MaxJSONRequestBytes, core.ErrJSONTooLarge))
+}
 
 func (k AskKit) Caller(r *http.Request) (askroutes.Caller, error) {
 	actor, human, ok := core.AdmittedCallerOf(r)

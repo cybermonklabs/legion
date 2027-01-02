@@ -45,6 +45,7 @@ A step can also have these fields:
 | --- | --- |
 | `pause` | the seconds before the answer |
 | `times` | how many times in a row the step is given |
+| `until` | a pattern on the words that came last, which ends the `times` of the step |
 | `when` | a pattern on the words that came last: the result of a command or a new message. Without a match the step is skipped, or `else` takes its place. |
 | `take` | names with a pattern each, filled from the words that came before the step |
 | `save` | names with a pattern each, filled from the result of the step |

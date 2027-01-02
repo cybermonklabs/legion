@@ -118,6 +118,7 @@ type config struct {
 	Providers map[string]provider `json:"model_providers,omitempty"`
 	Approval  string              `json:"approval_policy"`
 	Sandbox   string              `json:"sandbox_mode"`
+	Profiles  bool                `json:"allow_login_shell"`
 	Updates   bool                `json:"check_for_update_on_startup"`
 	Features  features            `json:"features"`
 	Tools     tools               `json:"tools"`
@@ -169,9 +170,10 @@ type enabled struct {
 // Command starts the adapter, which starts Codex. Codex takes the role's text in place of its own instructions,
 // because it reads that setting at each start. A text that is added to its instructions counts only for a
 // conversation that begins with it, so after an upgrade the conversation would keep the earlier text. Codex uses
-// each tool without a question, and the model has no tool that asks a person. Codex runs the second version of its
-// subagents with each model: with the first one, it gives the model only the first result of a subagent (jobs). The
-// adapter keeps no log of its own, which would hold the environment of each tool server.
+// each tool without a question, and the model has no tool that asks a person. Codex runs no command in a login
+// shell: Debian's /etc/profile sets PATH again, and the shell then finds none of the role's own commands. Codex runs
+// the second version of its subagents with each model: with the first one, it gives the model only the first result
+// of a subagent (jobs). The adapter keeps no log of its own, which would hold the environment of each tool server.
 func (c *Codex) Command() agentrun.Command {
 	chosen := config{RoleText: c.settings.RoleText, Model: c.settings.Model, Effort: c.settings.Effort, Approval: "never", Sandbox: "danger-full-access",
 		Features: features{CodeMode: true, Subagents: subagents{Enabled: true, WaitForAgent: true}}}

@@ -412,15 +412,14 @@ func (f *QuoteFinder) stepMatches(step quoteStep, kept matchFilter) (matches []q
 	if !f.inOneTextblock {
 		return keptMatches(kept, f.doc, f.whole(), step.match(f.whole())), false
 	}
-	parts := f.blocks()
-	held := parts.holding(step.form, step.needle)
-	if !held.across || !strings.HasSuffix(step.needle, " ") {
-		matches = matchesIn(parts.textblockPlaces(held.textblocks), step, kept)
+	held := f.blocks().holding(step.form, step.needle)
+	if !held.pastText {
+		matches = matchesIn(textblockPlaces(held.textblocks), step, kept)
 		if len(matches) > 0 || !held.across {
 			return matches, false
 		}
 	}
-	matches = matchesIn(parts.blockPlaces(held.blocks), step, kept)
+	matches = matchesIn(f.blocks().blockPlaces(held.blocks), step, kept)
 	inside := make([]quoteMatch, 0, len(matches))
 	for _, match := range matches {
 		if match.place.inOneTextblock(match.Range) {

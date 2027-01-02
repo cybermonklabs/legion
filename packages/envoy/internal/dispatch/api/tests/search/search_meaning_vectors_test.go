@@ -479,7 +479,7 @@ func TestAProjectWithNoWarmGraphKeepsItsMeaningHalfBesideOneWithIt(t *testing.T)
 
 // TestAWalkedCandidateTheVectorArmCannotFindKeepsItsOwnWindowsMeaning holds the own-window legs to
 // giving a keyword candidate of a walked project the meaning of its own windows exactly where its
-// kind's vector arm cannot find it (searchOwnWindowLegs), and to one meaning row for it either way.
+// kind's vector arm does not list it (searchOwnWindowLegs), and to one meaning row for it either way.
 // The comment and the notes hold the query's words, and their windows mean the query. Before any
 // change the arm finds both, and each has one meaning row, the arm's: the legs give neither one. In
 // "text changed" their windows' text changes after they were embedded, which hides no owner, so the

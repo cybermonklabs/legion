@@ -109,7 +109,7 @@ DISPATCH_WEB = 'packages/dispatch'
 DISPATCH_TEST_INPUTS = {
     'bazel/sh': {'browser_cover_pod_test'},
     'packages/contracts': {
-        'e2e_cross_build_roster', 'expert_path_access_test', 'fake_broker_pane_sessions_test', 'harness_restart_test',
+        'e2e_cross_build_roster', 'expert_path_access_test', 'harness_restart_test',
         'heavy_bodies_digests_test', 'hookless_reset_test', 'local_instance_support_test', 'preview_copy_test',
         'preview_first_word_timing_test', 'preview_links_seed_test', 'referenced_by_reading_test',
         'stub_recordings_test',
@@ -121,7 +121,7 @@ DISPATCH_TEST_INPUTS = {
     'packages/design': {'route_budget_test'},
     'packages/envoy/scripts': {'pg_url_test', 'release_smoke_test'},
     'packages/test-fixtures': {
-        'fake_broker_pane_sessions_test', 'fake_github_pull_ids_test', 'harness_restart_test',
+        'fake_github_pull_ids_test', 'harness_restart_test',
         'hookless_reset_test', 'listening_addr_test', 'preview_links_seed_test', 'release_smoke_test',
         'run_server_test', 'stub_recordings_test',
     },

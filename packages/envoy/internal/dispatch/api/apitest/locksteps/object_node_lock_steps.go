@@ -150,7 +150,7 @@ func (r *StoreWriterRig) DocumentRemoval() apitest.StoreWriter {
 		Ready: func(t *testing.T, _ context.Context) apitest.StoreWriterRun {
 			document := apitest.EmptyDocument(t, r.Handler, r.Issue, r.fresh("Lock steps removal")+".md")
 			return apitest.StoreWriterRun{Write: func() error {
-				return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil, "alice"),
+				return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodDelete, "/api/v2/artifacts/"+document.ID, nil, "alice"),
 					http.StatusNoContent)
 			}}
 		},
@@ -195,7 +195,7 @@ func (r *StoreWriterRig) LensedDocumentRemoval() apitest.StoreWriter {
 			}
 			refKey, lens, finding = document.RefKey, invoked.ID, invoked.Findings[0].ID
 			return apitest.StoreWriterRun{Write: func() error {
-				return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil, "alice"),
+				return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodDelete, "/api/v2/artifacts/"+document.ID, nil, "alice"),
 					http.StatusNoContent)
 			}}
 		},

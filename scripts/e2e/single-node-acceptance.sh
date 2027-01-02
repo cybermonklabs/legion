@@ -1206,11 +1206,11 @@ if [ "$model_route" = key-file ]; then
   rm -f "$secrets/agent-model-key"
 fi
 write_role_apps
-bun_bin=$(pinned_bun "the run starts this checkout's fake secrets broker, packages/dispatch/e2e/fake-broker.ts, on it") || exit 1
+bun_bin=$(pinned_bun "the run starts this checkout's scripts/e2e/lib/single-node-dispatch-github.ts and scripts/e2e/lib/github-relay.ts on it") || exit 1
 # pinned_bun prints an absolute path. Spelling its leading / out lets the source scan of
 # scripts/e2e/lib/start-settings.test.ts see that "$bun_bin" cannot name `source`.
 bun_bin=/${bun_bin#/}
-if [ ! -r "$root/packages/dispatch/node_modules/@legion/contracts/package.json" ]; then
+if [ ! -r "$root/scripts/node_modules/@nats-io/jetstream/package.json" ]; then
   (cd "$root" && exec "$bun_bin" install --frozen-lockfile --ignore-scripts) >"$evidence/logs/driver-dependencies.log" 2>&1 ||
     fail "could not install the driver's Bun dependencies; see logs/driver-dependencies.log"
 fi

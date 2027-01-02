@@ -64,8 +64,11 @@ import {
   issueTimelineQuery,
   referenceTargetsQuery,
 } from "../../api/queries";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
+import { useKeymapScope } from "../../hooks/keymap";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { focusPageMain } from "../../lib/roving";
 import { pageFocusedRow } from "../../theme/classes";
 import { createEditor, type EditorHandle } from "../doc/editor";
 import { compiledBlockSchema } from "../doc/schema";
@@ -80,9 +83,6 @@ import {
 } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { useKeymapScope } from "../shell/keymap";
-import { focusPageMain } from "../shell/roving";
 import { writesOf } from "../writes/useWrites";
 import { decisionsRead, issueDetails } from "./decisions-filter/decisions-fixtures";
 import {

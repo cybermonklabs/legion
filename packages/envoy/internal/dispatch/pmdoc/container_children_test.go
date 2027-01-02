@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"runtime"
@@ -43,7 +44,7 @@ func TestAContainersChangedChildrenAnswerForItsDocument(t *testing.T) {
 		}
 		sources = append(sources, doc)
 	}
-	containers, refused, taken, operations, whole, known, checked := 0, 0, 0, 0, 0, 0, 0
+	containers, refused, taken, operations, whole, known, checked, inPart := 0, 0, 0, 0, 0, 0, 0, 0
 	for index, source := range sources {
 		EnsureBlockIDs(source)
 		held := slices.DeleteFunc(slices.Clone(source.Children), func(block *Node) bool { return block.Type == "frontmatter" })
@@ -57,6 +58,9 @@ func TestAContainersChangedChildrenAnswerForItsDocument(t *testing.T) {
 			} else if index%8 == 5 {
 				held[0].Children = []*Node{{Type: "text"}}
 			}
+		}
+		if index%6 == 2 && len(held) > 0 {
+			held[len(held)/2].Attrs.BlockID = Attr[string]{}
 		}
 		doc := containerBeside(t, editor.mint, kind, held)
 		if err := doc.Validate(); err != nil {
@@ -83,6 +87,9 @@ func TestAContainersChangedChildrenAnswerForItsDocument(t *testing.T) {
 					names = append(names, "code that names an empty language")
 				}
 				after.Children[at], kinds = &next, names
+				if answersForTheWholeOfEach(t, fmt.Sprintf("source %d, a %s, step %d, %v", index, kind, step, kinds), before.Tree.Children[at], &next) {
+					inPart++
+				}
 			}
 			if beside < 2 {
 				added := parsedDoc(t, "Added beside the container.\n").Children[0]
@@ -125,46 +132,84 @@ func TestAContainersChangedChildrenAnswerForItsDocument(t *testing.T) {
 			before = end
 		}
 	}
-	t.Logf("%d containers: %d operations taken, %d of them by their changed children, and %d refused; %d documents read back as written, %d of them by their changed children; %d edits checked after their operation", containers, taken, operations, refused, whole, known, checked)
-	if containers < 200 || taken < 500 || 2*operations < taken || 3*known < whole || refused < 10 || checked < 300 {
+	t.Logf("%d containers: %d operations taken, %d of them by their changed children, and %d refused; %d documents read back as written, %d of them by their changed children; %d edits checked after their operation; %d pairs of containers read in part", containers, taken, operations, refused, whole, known, checked, inPart)
+	if containers < 200 || taken < 500 || 2*operations < taken || 3*known < whole || refused < 40 || checked < 300 || inPart < 100 {
 		t.Error("too few containers, operations, refusals or answers by the changed children to compare")
 	}
 }
 
+func answersForTheWholeOfEach(t *testing.T, name string, before, after *Node) (inPart bool) {
+	t.Helper()
+	inPart = true
+	readBefore, readAfter := ReadBackBlockPair(before, after, &NodeReads{}, func(block *Node) BlockReadBack {
+		inPart = false
+		return ReadBackBlock(block)
+	})
+	for _, side := range []struct {
+		block *Node
+		read  BlockReadBack
+	}{{before, readBefore}, {after, readAfter}} {
+		whole := ReadBackBlock(side.block)
+		if (side.read.Read == nil) != (whole.Read == nil) || (side.read.Shape == nil) != (whole.Shape == nil) {
+			t.Errorf("%s: the pair answers %+v for a container, and the whole container %+v", name, side.read, whole)
+		}
+	}
+	return inPart
+}
+
 //nolint:paralleltest // it reads what the whole process allocates, which a parallel test would add to.
-func TestLaterOperationsCopyNoTextOfAnEarlierPlace(t *testing.T) {
-	first := strings.Repeat("The first child of the callout. ", 6000) + "End."
-	rest := strings.Repeat("A long paragraph after the callout. ", 14000) + "End."
-	markdown := "Before.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\n" + first + "\n\nMiddle.\n\nLast.\n:::\n\n" + rest + "\n\nAfter.\n"
-	start, rendered := readWhole(t, "the document", parsedDoc(t, markdown))
-	if !rendered || !start.Layout.reading.Known() {
-		t.Fatal("the document does not read back as written")
-	}
-	allocated := func(operations int) int {
-		added := parsedDoc(t, strings.Repeat("Added.\n\n", operations)).Children
-		doc, kept := start.Tree, ReadBacksOf(start.Tree, start)
-		var before, after runtime.MemStats
-		runtime.ReadMemStats(&before)
-		for index, block := range added {
-			at := len(doc.Children)
-			if index == 0 {
-				at = 1
+func TestLaterOperationsCopyNothingOfAnEarlierPlace(t *testing.T) {
+	long := strings.Repeat("A long child of the callout. ", 7000) + "End."
+	for _, test := range []struct{ name, beside string }{
+		{"a callout with a long first child", ":::callout{#c1 kind=\"note\" title=\"\"}\n" + long + "\n\nMiddle.\n\nLast.\n:::\n\n"},
+		{"a callout with a long marked child before its last list", ":::callout{#c1 kind=\"note\" title=\"\"}\nFirst.\n\n" + long + "\n\n- last\n:::\n\n"},
+		{"a table of many rows", "| a | b |\n| --- | --- |\n" + strings.Repeat("| one | two |\n", 4000) + "\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			rest := strings.Repeat("A long paragraph after the block. ", 16000) + "End."
+			doc := parsedDoc(t, "Before.\n\n"+test.beside+rest+"\n\nAfter.\n")
+			Walk(doc, func(node *Node) bool {
+				for index, child := range node.Children {
+					if child.Type == "text" && child.Text == long {
+						comment := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("m1"), By: Some("user:alice")}}}
+						node.Children = slices.Replace(node.Children, index, index+1,
+							&Node{Type: "text", Text: long[:7], Marks: []Mark{comment}}, &Node{Type: "text", Text: long[7:]})
+						break
+					}
+				}
+				return true
+			})
+			start, rendered := readWhole(t, "the document", doc)
+			if !rendered || !start.Layout.reading.Known() {
+				t.Fatal("the document does not read back as written")
 			}
-			next := *doc
-			next.Children = slices.Insert(slices.Clone(doc.Children), at, block)
-			if err := RefuseMisreadWrite(doc, &next, kept); err != nil {
-				t.Fatal(err)
+			allocated := func(operations int) int {
+				added := parsedDoc(t, strings.Repeat("Added.\n\n", operations)).Children
+				doc, kept := start.Tree, ValidDocument{doc: start.Tree}.ReadBacksOf(start)
+				var before, after runtime.MemStats
+				runtime.ReadMemStats(&before)
+				for index, block := range added {
+					at := len(doc.Children)
+					if index == 0 {
+						at = 1
+					}
+					next := *doc
+					next.Children = slices.Insert(slices.Clone(doc.Children), at, block)
+					if err := RefuseMisreadWrite(doc, &next, kept); err != nil {
+						t.Fatal(err)
+					}
+					doc = &next
+				}
+				runtime.ReadMemStats(&after)
+				if kept.Tree != nil {
+					t.Fatal("an operation has read the whole text, want its blocks alone")
+				}
+				return int(after.TotalAlloc - before.TotalAlloc)
 			}
-			doc = &next
-		}
-		runtime.ReadMemStats(&after)
-		if kept.Tree != nil {
-			t.Fatal("an operation has read the whole text, want its blocks alone")
-		}
-		return int(after.TotalAlloc - before.TotalAlloc)
-	}
-	if few, many := allocated(10), allocated(40); many-few > 2*len(first) {
-		t.Errorf("10 operations after an edit beside a callout allocate %d bytes, and 40 %d, want at most twice the %d bytes of its first child more", few, many, len(first))
+			if few, many := allocated(10), allocated(40); many-few > 30*32<<10 {
+				t.Errorf("10 operations after an edit beside the block allocate %d bytes, and 40 %d, want at most 32 KiB for each", few, many)
+			}
+		})
 	}
 }
 
@@ -221,6 +266,10 @@ func TestWhichChildrenOfAContainerAreRead(t *testing.T) {
 		{"nothing between two lists of different kinds", strings.Replace(lists, "- b", "1. b", 1), nothing, []int{0, 7, 8}},
 		{"a child between two lists", lists, word(5), []int{0, 4, 5, 6, 7, 8}},
 		{"nothing before two lists of one kind at the end", last, nothing, []int{0, 6, 7, 8}},
+		{"a child emptied between two lists at the end", "First.\n\nSecond.\n\nThird.\n\nFourth.\n\nFifth.\n\nSixth.\n\n- a\n\nEighth.\n\n* b", func(children []*Node) []*Node {
+			children[7] = &Node{Type: "paragraph", Attrs: children[7].Attrs}
+			return children
+		}, []int{0, 5, 6, 7, 8}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -232,7 +281,7 @@ func TestWhichChildrenOfAContainerAreRead(t *testing.T) {
 			after.Children = test.edit(slices.Clone(before.Children))
 
 			container := blockSpan{0, 1}
-			parted := partedBlocks(changedWindow{old: container, next: container}, []*Node{before}, []*Node{&after})
+			parted := partedBlocks(changedWindow{old: container, next: container}, []*Node{before}, []*Node{&after}, nil)
 
 			if (len(parted) == 1) != (test.want != nil) {
 				t.Fatalf("the container is read in part: %t, want %t", len(parted) == 1, test.want != nil)
@@ -262,7 +311,7 @@ func TestWhichRowsOfATableAreRead(t *testing.T) {
 		}
 	}
 	through := func(first, end int, more ...int) []int {
-		return append(appendSpan(nil, blockSpan{first, end}), more...)
+		return append(appendSpan([]int{0}, blockSpan{first, end}), more...)
 	}
 	for _, test := range []struct {
 		name string
@@ -272,10 +321,10 @@ func TestWhichRowsOfATableAreRead(t *testing.T) {
 		{"two rows added apart", func(children []*Node) []*Node {
 			added := rowsOf(2)
 			return slices.Insert(slices.Insert(children, 140, added[0]), 5, added[1])
-		}, []int{5, 6, 141}},
+		}, []int{0, 5, 6, 141}},
 		{"a row added and one deleted further on", func(children []*Node) []*Node {
 			return slices.Delete(slices.Insert(children, 5, rowsOf(1)[0]), 140, 141)
-		}, []int{5}},
+		}, []int{0, 5}},
 		{"more rows added than the search reaches over", func(children []*Node) []*Node {
 			return slices.Insert(children, 5, rowsOf(100)...)
 		}, through(5, 106)},
@@ -290,7 +339,7 @@ func TestWhichRowsOfATableAreRead(t *testing.T) {
 			after := *table
 			after.Children = test.edit(slices.Clone(table.Children))
 
-			_, read, ok := partsToRead(table, &after)
+			_, read, ok := partsToRead(table, &after, nil)
 
 			if !ok || !slices.Equal(read, test.want) {
 				t.Errorf("the rows %v are read in part: %t, want %v", read, ok, test.want)
@@ -328,5 +377,41 @@ func TestAChildThatIsNotReadHasTheTextItHadBefore(t *testing.T) {
 		if got := before.ReadChanges(&as, before.RunsTo(edited), nil); got.Known() != test.known {
 			t.Errorf("%s: the changed children answer for the text: %t, want %t", name, got.Known(), test.known)
 		}
+	}
+}
+
+func TestAContainerIsReadWholeWhereAChildHasNoID(t *testing.T) {
+	t.Parallel()
+	doc := parsedDoc(t, "Before.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nFirst.\n\n> One.\n>\n> Two.\n\nThird.\n\nFourth.\n\nFifth.\n\nSixth.\n\nSeventh.\n:::\n\nAfter.\n\n"+strings.Repeat("A paragraph that no edit changes.\n\n", 10))
+	EnsureBlockIDs(doc)
+	quote, third := doc.Children[1].Children[1], doc.Children[1].Children[2]
+	quote.Attrs.BlockID, third.Attrs.BlockID = Attr[string]{}, Attr[string]{}
+	before, ok := readWhole(t, "before the edit", doc)
+	if !ok || !before.Layout.reading.Known() {
+		t.Fatal("the document does not read back as written")
+	}
+	edited := cloneNode(doc)
+	edited.Children[1].Children[4].Children[0].Text = "Changed."
+	after, ok := readWhole(t, "after the edit", edited)
+	if !ok {
+		t.Fatal("the edited document has no rendering")
+	}
+	if reading := before.ReadChanges(after, before.RunsTo(edited), nil); !reading.Known() || reading != after.Layout.reading {
+		t.Errorf("the changed blocks say %+v of the document, the whole document %+v", reading, after.Layout.reading)
+	}
+}
+
+func TestAContainerIsReadWholeWhereAnUnreadChildHoldsLinesOfHTML(t *testing.T) {
+	t.Parallel()
+	before := parsedDoc(t, ":::callout{#c1 kind=\"note\" title=\"\"}\nFirst.\n\nSecond.\n\nThird.\n\nFourth.\n\nFifth.\n\nSixth.\n:::\n").Children[0]
+	wide := "<i>\n\n" + strings.TrimSuffix(tablePaddingBomb(350), "\n")
+	before.Children[4].Children = append(before.Children[4].Children, &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(wide)}}})
+	after := cloneNode(before)
+	after.Children[1].Children[0].Text = "Changed."
+	if whole := ReadBackBlock(after); !errors.Is(whole.Read, ErrTablePadding) {
+		t.Fatalf("the whole container reads back as %+v, want %v", whole, ErrTablePadding)
+	}
+	if _, read := ReadBackBlockPair(before, after, &NodeReads{}, ReadBackBlock); !errors.Is(read.Read, ErrTablePadding) {
+		t.Errorf("the changed children answer %+v, want %v", read, ErrTablePadding)
 	}
 }
