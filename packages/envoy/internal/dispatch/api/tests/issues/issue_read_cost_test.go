@@ -79,21 +79,6 @@ func readArtifactVersionStats(t *testing.T, pool *store.Pool) artifactVersionSta
 	return got
 }
 
-func documentRowsRead(t *testing.T, pool *store.Pool) int64 {
-	t.Helper()
-	ctx := context.Background()
-	if _, err := pool.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
-		t.Fatalf("flush connection statistics: %v", err)
-	}
-	var rows int64
-	if err := pool.QueryRow(ctx, `
-		select seq_tup_read + coalesce(idx_tup_fetch, 0) from pg_stat_user_tables where relname = 'artifacts'
-	`).Scan(&rows); err != nil {
-		t.Fatalf("read artifacts statistics: %v", err)
-	}
-	return rows
-}
-
 func (after artifactVersionStats) sub(before artifactVersionStats) artifactVersionStats {
 	return artifactVersionStats{
 		indexEntries: after.indexEntries - before.indexEntries,
@@ -953,11 +938,11 @@ func TestTheBootReadReadsNoMoreDocumentsOfALargerIssue(t *testing.T) {
 		handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: single, DocumentClock: clocktest.Held()})
 		read := func(key string) int64 {
 			t.Helper()
-			before := documentRowsRead(t, single.Pool)
+			before := apitest.TableRowsRead(t, single, "artifacts")
 			if resp := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"?exclude=artifacts", nil, "alice"); resp.Code != http.StatusOK {
 				t.Fatalf("the boot read of %s with %s: status=%d body=%s", key, statement, resp.Code, resp.Body.String())
 			}
-			return documentRowsRead(t, single.Pool) - before
+			return apitest.TableRowsRead(t, single, "artifacts") - before
 		}
 		read(forms[0].small)
 		for _, form := range forms {
