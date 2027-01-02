@@ -112,7 +112,7 @@ func (s *Server) writeOutsideSchemaText(w http.ResponseWriter, r *http.Request, 
 }
 
 func (s *Server) artifactTextBody(r *http.Request, artifactID string, withBlocks bool) (documentkit.ArtifactText, error) {
-	return documentkit.Of(s.Server).DocumentText(r.Context(), artifactID, "", withBlocks, !documentkit.ReadsAsks(r))
+	return documentkit.Of(s.Server).DocumentText(r.Context(), artifactID, "", withBlocks, !documentkit.ReadsAsks(r.Header))
 }
 
 func (s *Server) documentDeleteCount(ctx context.Context, artifactID string) (*int64, error) {
