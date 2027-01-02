@@ -541,17 +541,47 @@ The input also needs `roles` with an api entry, and it is refused beside `iapAud
 Identity-Aware Proxy already signs every person in, and under `clusterOnly`.
 
 The frontend's pod is the api entry's pod: the same image, command, resources, volumes, init
-containers, service account and probes, and the same environment, with four changes.
+containers, service account and probes, and the same environment, with these changes.
 `DISPATCH_SIGNIN_CLIENT_SECRET`, `DISPATCH_SIGNIN_ISSUER`, `DISPATCH_SIGNIN_CLIENT_ID` and
 `DISPATCH_SIGNIN_GROUP` take the place of the api entry's Google sign-in block, so
 `DISPATCH_SIGNIN_DOMAIN` and `DISPATCH_SIGNIN_WORKSPACE_DOMAINS` are not rendered.
 `DISPATCH_SERVED_ORIGINS` is the frontend's own origin alone.
 `DISPATCH_ROLES` is `api`.
+No `DISPATCH_COMMAND_BAR_MODEL_*` and no `DISPATCH_DECISION_MODEL*` setting is rendered, so the
+frontend runs no command bar and no change planner.
+The change planner claims the command-bar run of any person and confirms that person's sign-in
+with its own process's issuer.
+At the frontend that issuer is the frontend's, which refuses a Google refresh token, and the
+refusal ends every session of the person.
+A stack that adds those settings to the frontend's Deployment, for example with a transform,
+turns that path on again: keep them off the frontend.
 `DISPATCH_SERVER_URL` stays the deployment's canonical address, so a link the frontend writes
-points at the ordinary frontend, and a write whose `Origin` header is the canonical origin is
-accepted at the frontend.
-A session cookie the frontend writes is host-only at its own origin, and Dispatch accepts it at
-the ordinary frontend for as long as the session lives, up to one hour.
+points at the ordinary frontend.
+A browser write that carries a session cookie and whose `Origin` header is the canonical origin is
+refused at the frontend: for a request to the frontend's host, Dispatch compares the `Origin`
+header with the frontend's own origin, not with the canonical origin.
+
+A session cookie the frontend writes is host-only at the frontend's origin, so a browser sends it
+to the frontend alone.
+Dispatch accepts that cookie at the ordinary frontend too, while the session lives and the test
+person's membership was confirmed less than an hour before, by either frontend.
+The frontend confirms the membership again at its issuer when it finds it an hour old, so the
+ordinary frontend can accept the cookie for longer than an hour.
+When a process of the ordinary deployment finds the membership an hour old, it ends the test
+person's sign-in at both frontends, since that sign-in recorded no Google account to confirm.
+This harms test persons alone, who then sign in again at the frontend.
+
+A real person's session cookie presented at the frontend makes the frontend confirm that person's
+membership with the frontend's issuer once the confirmation is an hour old.
+The frontend then sends the person's Google refresh token to that issuer, which refuses it, and
+the refusal ends every session of the person.
+A browser never sends that cookie to the frontend, since the cookie is host-only at the ordinary
+frontend's origin.
+The NetworkPolicy admits only the namespaces in `signInFrontend.allowNamespaces`, so only a client
+in those namespaces that holds the cookie can do this.
+The frontend also serves the whole API, not only sign-in: it accepts every bearer credential the
+ordinary frontend accepts, from those namespaces, without the front door.
+Keep `signInFrontend.allowNamespaces` narrow.
 
 `signInFrontend.issuer` must be an https URL with a host and no user, query or fragment.
 The component refuses Google's issuer `accounts.google.com`, every host under `googleapis.com`,
@@ -561,6 +591,16 @@ Those issuers name agents, pods, service accounts and brokers, and none of them 
 person.
 `signInFrontend.group` is the group the issuer's tokens must name; Dispatch's group rule accepts
 any email address in that group, so the issuer alone decides who can sign in.
+Dispatch reads the claims of Amazon Cognito's ID token, so the issuer's ID tokens must carry them:
+`cognito:groups`, a list of group names that holds the group; `identities`, a list of objects
+whose `providerName` names an identity provider; and `cognito:username`, one of those provider
+names, an underscore and the person's email address, which becomes the person's login.
+A refreshed ID token must carry them too: each confirmation reads them again, and ends the
+sign-in when they no longer name the same address in the group.
+A Keycloak realm issues none of these claims by default, so its client needs a claim mapper for
+each, and every login is refused until it has them.
+The mapper of `cognito:username` decides which email address signs in: build it from an attribute
+that no user can change.
 
 Give the client's secret with `signInFrontend.clientSecret`, which the component writes to its own
 Secret `<hostname>-dispatch` under the key `DISPATCH_SIGNIN_FRONTEND_CLIENT_SECRET`, or name an
