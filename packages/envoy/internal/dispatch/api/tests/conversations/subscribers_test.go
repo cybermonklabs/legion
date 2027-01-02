@@ -693,6 +693,82 @@ func TestAnUnsubscribeStoresOneRequestAndTheListKeepsTheSessionMarked(t *testing
 	}
 }
 
+func TestAPersonCanRequestOnlyTheNamedGitHubPullRequestFollows(t *testing.T) {
+	t.Parallel()
+	tokens := ciphertokentest.NewStubBroker(t)
+	rig := newUnsubscribeRig(t, testserver.TestServerOptions{BrokerTokens: apitest.StubBrokerTokens(t, tokens)})
+	place := rig.removals[0]
+	session := apitest.BrokerTestSession
+	rig.register(session, "Pull request follower", 200)
+	const prefix = "notifications.github.example.widgets."
+	removed := []string{prefix + "pr.12", prefix + "pr.12.>", prefix + "pr_workflow.12.*.completed", prefix + "stream.12.events"}
+	kept := []string{prefix + "pr.13.checks", prefix + "pr.>", place.topic}
+	rig.Follow(session, append(slices.Clone(kept), removed[:3]...)...)
+	personToken := testserver.PersonalTokenOwnedBy(t, rig.database, "alice", model.ScopePerson)
+	path := place.removePath + "/" + session
+	body := map[string]any{"topics": append(slices.Clone(removed), removed[0])}
+	const requestKey = "github-pr-follows"
+	remove := func(token string, payload map[string]any) *httptest.ResponseRecorder {
+		return apitest.TokenRequest(t, rig.handler, http.MethodDelete, path, payload, token, requestKey)
+	}
+	taken := remove(personToken, body)
+	rig.requireUnsubscribeTaken(t, "remove named PR follows", place, session, taken)
+	request := rig.requireRequests(t, place, session, removed)[0]
+	if got := rig.follows(session); !slices.Equal(got, kept) {
+		t.Fatalf("topics after the listener removed the requested ones = %v, want %v", got, kept)
+	}
+	if rows := rig.rowsOf(t, place, session); len(rows) != 1 || rows[0].UnsubscribeRequested {
+		t.Fatalf("a GitHub removal changes the issue subscriber row: %+v", rows)
+	}
+
+	repeated := remove(personToken, body)
+	if repeated.Code != http.StatusAccepted || apitest.RequestNamedBy(t, "replay", repeated) != request.ID || rig.attempts() != 1 {
+		t.Fatalf("replayed request = %d %s with %d listener writes", repeated.Code, repeated.Body.String(), rig.attempts())
+	}
+	for _, invalid := range [][]string{
+		nil, {}, {prefix + "pr.*.checks"}, {prefix + "pr.0"}, {prefix + "pr.12.>.checks"},
+		{prefix + "pr.12..checks"}, {prefix + "pr.12.chec ks"}, {prefix + "pr_workflow.12"}, {prefix + "stream.12"},
+		{"notifications.github.*.widgets.pr.12"}, {prefix + "pr.12", place.topic},
+	} {
+		refused := apitest.TokenRequest(t, rig.handler, http.MethodDelete, path, map[string]any{"topics": invalid}, personToken, "")
+		if refused.Code != http.StatusBadRequest {
+			t.Errorf("topics %v: status = %d %s, want 400", invalid, refused.Code, refused.Body.String())
+		}
+	}
+	caller := testserver.NewBrokerCaller(t)
+	const sessionToken = "unsubscribe-pr-session-token"
+	tokens.Says(sessionToken, apitest.LiveNamedToken(caller.Jkt))
+	sendAsSession := func(method, target string, payload any) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		rig.handler.ServeHTTP(response, caller.Presenting(t, method, target, sessionToken, payload))
+		return response
+	}
+	if denied := sendAsSession(http.MethodDelete, path, body); denied.Code != http.StatusForbidden {
+		t.Fatalf("a session-only credential requested GitHub removals: %d %s, want 403", denied.Code, denied.Body.String())
+	}
+	if got := rig.Stored(t, place, session); len(got) != 1 || rig.attempts() != 1 {
+		t.Fatalf("refusals left %d events and %d listener writes, want one each", len(got), rig.attempts())
+	}
+	list := "/api/v2/agents/" + session + "/unsubscribe-requests"
+	response := sendAsSession(http.MethodGet, list, nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("open requests: %d %s", response.Code, response.Body.String())
+	}
+	page := apitest.DecodeBody[core.PageForTest[access.UnsubscribeRequestForTest]](t, response)
+	eventID := fmt.Sprintf("dispatch-%d", request.ID)
+	if len(page.Items) != 1 || page.Items[0].EventID != eventID || !slices.Equal(page.Items[0].Topics, removed) {
+		t.Fatalf("open requests = %+v, want %s with %v", page.Items, eventID, removed)
+	}
+	report := sendAsSession(http.MethodPut, list+"/"+eventID+"/report", nil)
+	if report.Code != http.StatusNoContent {
+		t.Fatalf("report: %d %s", report.Code, report.Body.String())
+	}
+	after := sendAsSession(http.MethodGet, list, nil)
+	if got := apitest.DecodeBody[core.PageForTest[access.UnsubscribeRequestForTest]](t, after); after.Code != http.StatusOK || len(got.Items) != 0 {
+		t.Fatalf("open requests after reporting: %d %s", after.Code, after.Body.String())
+	}
+}
+
 func TestASessionThatTheReaderMayNotSeeIsNoSubscriber(t *testing.T) {
 	t.Parallel()
 	tokens := ciphertokentest.NewStubBroker(t)
