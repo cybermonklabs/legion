@@ -2144,8 +2144,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   `wait only for a slot` counts no such parent, since its next start waits on its open children.
 
   The last sentence names the first issue of the waiting line that waits for a slot and for nothing else.
-  A holder counts when the order the daemon goes by puts it below this issue.
-  A holder without a place in that order does not count.
+  A holder counts when the order the daemon goes by puts it below this issue, or gives it no place.
   It reads `The count of holders below the first waiting issue waits for Dispatch's delivery rank decision.` while the daemon has no order, and `--json` then carries no `belowFirstWaiting`.
   Otherwise it reads `No issue waits for a slot.` when no issue of the line waits for a slot alone.
   `--json` carries the same reading as `admission.slots`, with the number of P0 holders as `p0`, and each holder's state and the moment it entered it on its slot (`state`, `since`).
