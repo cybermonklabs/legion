@@ -12,7 +12,7 @@
 
 As before, two cases mark a reply as read unseen: the person opened the agent's page or cleared the agent at a later time than the reply has, or they answered the agent while the reply was being stored. The four cases in which a person sees something new are in [version 12 of INFRA-10505's spec](dispatch://INFRA-10505/spec@v12), which is approved.
 
-**This is one commit for three parts.** It replaces #22997 (snoozes and pinned items) and #23020 (marks on agents), which close after it.
+**This is one commit for three parts.** Replaces #22997 (snoozes and pinned items). Replaces #23020 (marks on agents). Both close after it.
 
 **Proven by:** two built servers on one database, release 107.0.0 (`856ecea9a76b`) and this change, driven through the API before, across and after the migrations (`c-two-builds`), and the tests of `store`, `marks` and the routes. The runs are under "Verification".
 
@@ -35,6 +35,7 @@ Each one that locks a table waits at most 500 ms, and the runner then tries it a
 | `20270102112002_conversations_stand_in_user_threads` | adds `agent_session_id` and `uncovered`; `project_key` may be empty | ACCESS EXCLUSIVE on `user_threads`, which the new constraint reads once |
 | `20270102112003`, `20270102112004` | two indexes, built concurrently | no write waits |
 | `20270102112005_conversations_agree` | copies the dismissals, compares, then adds the triggers | SHARE ROW EXCLUSIVE on `user_agent_comment_thread_dismissed` and `user_threads`, both at once or none |
+| `20270102112006_user_threads_login_thread_in_project` | index of a person's threads without their conversations, built concurrently, so a page of thread marks passes over threads alone | no write waits |
 
 **Order of the rollout:** the migrations run before the new servers take traffic, and both builds then run side by side.
 
@@ -69,8 +70,10 @@ Searches: `git grep` over this repository for each old and each new name, and Gi
 
 The name in brackets is the run on the build cluster.
 
-- **Build, vet and generated files**, at `3ee11ef35cc7`, after which only tests changed: the build, `go vet` with `testhooks` and with `twobuild`, `go generate`, the OpenAPI files, the architecture notes and `./checks/...` pass, and the generator changes no file (`20270102T123911Z-3ee11ef35cc7-1c20`).
+- **Build, vet and generated files**, at `@@HEAD12@@`: the build, `go vet` with `testhooks` and with `twobuild`, `go generate`, the OpenAPI files, the architecture notes and `./checks/...` pass, and the generator changes no file (`@@GEN@@`).
 - **The access rule is asked once for all agents.** `TestTheMarksOfMessagesAndAgentsAreThoseThatTheAccessRulePasses` passes at `9d487d543b6b` (`20270102T121120Z-9d487d543b6b-21fe`). When the program judges the agents one by one, it fails and counts 70 for each of three viewers.
+
+- **No stored reply changes from unread to read.** A dismissal now covers each reply that it does not name. On 2 January at 14:18Z, production on release 107.0.0 held no unread reply that a dismissal covers, for any person.
 
 **Controls.** Each of these fails when the thing that it proves is taken away:
 
@@ -81,22 +84,18 @@ The name in brackets is the run on the build cluster.
 - Without the line that names a reply under the agent of its conversation, `TestAReadReplyOfASecondAgentStaysReadOnBothBuilds` fails. Without the rule that a dismissal covers each reply that it does not name, `TestOnlyTheAnswersThatADismissalLeavesOutCountAsUnread` and `TestADismissalThatLeavesAnAnswerOutEnds` fail (`20270102T123918Z-7af5f8c30461-6b56`).
 - `TestACopyThatChangesADismissalStopsTheMigration` changes one dismissal during the copy, and the migration stops.
 - The test of the two lists of unread replies after a Clear passes at `887b84ebfba3`. It fails when either of the two lists is changed alone (`08ae78690d49`, `5ce3e325afc5`).
-- Without the column lists of the triggers, or without the field `Leaving`, the key fill of the release before stops at a table that leaves it.
+- The key fill of the release before stops at `user_ask_snooze`, at `user_issue_state` or at `user_agent_read` when our trigger there names no columns (`TestTheFillOfTheReleaseBeforeEndsPastTheMarks`, `TestTheKeyFillOfTheReleaseBeforeEndsPastAgentMarks`). The triggers of conversations name their columns and also write only a row that differs. Each of the two guards is enough alone. Without both, in either direction, the fill stops and names the other table (`TestTheFillOfTheReleaseBeforeEndsPastConversations`, `20270102T135819Z-0e406cd6ffc2-5e26`). Without the field `Leaving`, the fill fails at a table that a later release drops.
+- With `muted: true` in the newer build's mark of a migrated thread, `TestConversationMarksOfTheReleaseBeforeCrossTheMigration` fails (`20270102T131342Z-774c2e95c2c9-6572`).
+- Five breaks of the program each fail a test that passes without them (`20270102T134715Z-0e406cd6ffc2-46cd`): a mark takes no lock on the conversations of the agent; two replies of the same time count one by one; a Clear that moved back leaves replies unread; a read by id marks nothing; a second dismissal of the same conversation counts as a change.
+- `TestTheStateOfAnAgentLooksOnceForEachConversationOfThePerson` counts the looks for a person's rows: one for each of their conversations, however many replies it has, and none for the conversations of other people. It fails with a look for each reply, with a left join, and with the look before the check of the first post (`@@REPAIR@@`).
+- `TestASecondMentionKeepsHowFarThePersonRead` fails when a second mention moves the time up to which the person read.
+- With a database that drops the dismissals of one person, `TestBothBuildsMarkConversationsAtOnce` fails: each of the 25 writes of that person's one client finds its mark lost (`20270102T135026Z-4f4528e6a189-5be5`).
 
 **Times.** The limit is 5 ms, or 5 percent where a read takes more than 150 ms. Median, in milliseconds:
 
-| Read | Before | With this change |
-|---|---|---|
-| All agents, 412 agents | 3.7 | 4.5 |
-| All agents, 412 agents, one private project | 30.1 | 28.2 |
-| All agents, 10,000 agents | 1,898 | 99 |
-| All agents, 10,000 agents, one private project | 2,436 | 658 |
-| 50 marks, 1,230 conversations, 415 of them dismissed and answered later | 1,029 | 1,070 |
-| 50 marks, two conversations of 2,000 hidden answers each | 973 | 1,003 |
-| 50 marks, 1,230 conversations of mixed kinds | 123 | 128 |
-
 @@TIMES@@
 
+- One press that dismisses 1,000 conversations ends within its limit of 3 s (`20270102T130759Z-649392f0880b-1437`).
 - 16 writers at once for 30 s on two servers, one of each build, made 6,082 writes of snoozes, pins and comments. None was refused, and the slowest took 0.45 s.
 - The median of a snooze on one busy issue went from 0.06 s to 0.10 s, that of a comment from 0.06 s to 0.09 s, and that of a pin from 0.06 s to 0.01 s. A snooze of a question and that person's comment on it now write the same row.
 
