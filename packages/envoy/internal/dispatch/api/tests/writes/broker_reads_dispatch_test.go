@@ -55,12 +55,12 @@ func (f judgeDispatchFixture) accountExchange(t *testing.T, path, person string,
 
 func (f judgeDispatchFixture) personExchange(t *testing.T, person string) brokerExchange {
 	t.Helper()
-	return f.accountExchange(t, "/api/v2/access/person", person, readMembers{"member_kind": nil, "held": nil, "as_of": nil, "not_held_until": nil})
+	return f.accountExchange(t, "/api/internal/access/person", person, readMembers{"member_kind": nil, "held": nil, "as_of": nil, "not_held_until": nil})
 }
 
 func (f judgeDispatchFixture) membershipExchange(t *testing.T, project, person string) brokerExchange {
 	t.Helper()
-	return f.accountExchange(t, "/api/v2/projects/"+project+"/membership", person, readMembers{
+	return f.accountExchange(t, "/api/internal/projects/"+project+"/membership", person, readMembers{
 		"project": nil, "visibility": nil, "owner": nil, "person": nil, "member_kind": nil, "visible": nil, "slack_channels": nil,
 	})
 }
@@ -129,6 +129,30 @@ func TestDispatchAnswersTheBrokersProjectReads(t *testing.T) {
 	const member, restricted, stranger = "another-member@example.com", "restricted-reader@example.com", "nobody-here@example.com"
 	f.rig.MakePrivate(t)
 	apitest.SeedExec(t, f.rig.Database, "add a restricted member", `insert into people (email, member_kind) values ($1, 'restricted')`, restricted)
+	account := f.issuer.MintMethod(t, apitest.ServiceTokenAudience)
+	answer := func(path string) (int, map[string]any) {
+		response := apitest.AgentRequest(t, f.rig.Handler, http.MethodGet, path, nil, account)
+		body := apitest.DecodeBody[map[string]any](t, response)
+		if response.Code != http.StatusOK {
+			return response.Code, map[string]any{"code": body["code"]}
+		}
+		delete(body, "as_of")
+		return response.Code, body
+	}
+	people := []string{apitest.BrokerTestPerson, restricted, stranger}
+	var paths []string
+	for _, person := range people {
+		paths = append(paths, "/access/person?person="+person)
+		for _, project := range []string{apitest.BrokerTestProject, apitest.PrivateTestProject, "NOSUCH"} {
+			paths = append(paths, "/projects/"+project+"/membership?person="+person)
+		}
+	}
+	for _, path := range append(paths, "/projects/"+apitest.PrivateTestProject+"/membership") {
+		newStatus, now := answer("/api/internal" + path)
+		if publicStatus, public := answer("/api/v2" + path); publicStatus != newStatus || !reflect.DeepEqual(public, now) {
+			t.Errorf("GET %s answers %d %v on /api/internal, want %d %v as on /api/v2", path, newStatus, now, publicStatus, public)
+		}
+	}
 
 	f.addMember(t, apitest.BrokerTestPerson)
 	f.addMember(t, member)
@@ -156,7 +180,7 @@ func TestDispatchAnswersTheBrokersReadsOfAProjectsRepositories(t *testing.T) {
 			('PRIV-2', 'PRIV', 2, 'Names another', 'todo', 'Other/Thing', '{"kind":"user","id":"alice"}', 'U2'),
 			('PRIV-3', 'PRIV', 3, 'Takes the default', 'todo', null, '{"kind":"user","id":"alice"}', 'U3')`)
 	exchange := func(project, token string) brokerExchange {
-		path := "/api/v2/access/projects/" + project + "/repositories"
+		path := "/api/internal/projects/" + project + "/repositories"
 		return brokerExchangeOf(t, "project-access", path, apitest.AgentRequest(t, rig.Handler, http.MethodGet, path, nil, token), nil)
 	}
 	reader, unlisted := issuer.MintAs(t, apitest.ProjectRepositoryReader), issuer.MintMethod(t, apitest.ServiceTokenAudience)
