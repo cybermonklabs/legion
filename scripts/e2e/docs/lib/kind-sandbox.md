@@ -136,6 +136,11 @@ Each item below names a function, then what it does.
   installs gVisor's dated release, pinned by sha512, into the node's containerd as the `runsc` handler with a `gvisor` RuntimeClass, and fails unless a `runtimeClassName: gvisor` pod's `dmesg` says `Starting gVisor`.
   The pod's whole log is read before it is matched: kubectl writes a log in several writes, so under the caller's `pipefail` a `grep -q` that exits at its first match lets kubectl die of `SIGPIPE` and fails the check on a log that holds the line
 
+- `kind_sandbox_memory_volumes_as_gke`
+
+  gives each later gVisor pod that has annotations gVisor's own mount annotations for its `emptyDir` volumes, as GKE's admission does, and fails unless such a pod's memory volume is a tmpfs inside it.
+  Without them gVisor serves these volumes over its file server, which reports two links for every socket, and Claude Code then loads no mod, so no message reaches its model.
+
 - `kind_sandbox_load_image IMAGE`
 
   pulls `IMAGE`, which must be named by digest, into the node's containerd, so a pod's start never waits on a registry
@@ -202,6 +207,8 @@ Each Docker, kind, kubectl and curl command of the functions above runs under `k
   300 for each `docker cp` and for the `docker exec` that restarts containerd;
   180 for the node's readiness wait and 240 for the check pod's, whose own timeouts are 120 and 180;
   60 for `runsc --version`, and 120 for each other `kubectl` call.
+
+- `kind_sandbox_memory_volumes_as_gke`: 30 for each of up to 60 questions whether the policy is in force, 240 for the check pod's wait, whose own timeout is 180, and 120 for each other `kubectl` call.
 
 - `kind_sandbox_load_image`: 1800 for `crictl pull`, and 120 for `crictl inspecti`.
 
