@@ -17,9 +17,10 @@ import (
 
 // A consumed launch right keeps its incarnation's evidence owed until it is closed, so a stop can
 // never complete on a right that is still open. This executor closes each right it took as soon
-// as the launch has an answer: handed off against the child the reaper made, or aborted with the
-// reaper's proof that no clone was made. A close the log or the reaper cannot take yet is kept,
-// and tried again before this executor reports on a stop.
+// as the launch has an answer: handed off against the child the reaper made, aborted with the
+// reaper's proof that no clone was made, or closed as a failed exec with the reaper's kept reading
+// that the clone's own call leaf held nothing once the clone was reaped. A close the log or the
+// reaper cannot take yet is kept, and tried again before this executor reports on a stop.
 
 // closeTimeout bounds one close. A close runs after the launch it closes, whatever became of the
 // caller's context, so it needs a bound of its own.
@@ -95,7 +96,7 @@ func (e *Executor) retryCloses(ctx context.Context, session uuid.UUID) {
 
 // tryClose closes one right against what became of its launch. When the launch itself did not
 // say, the reaper's own record does: it is kept before every clone, so it never reads a launch
-// that cloned as one that did not.
+// that cloned as one that did not, and a failed exec is closed only on its leaf's kept reading.
 func (e *Executor) tryClose(ctx context.Context, c ticketClose) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
 	defer cancel()
@@ -117,16 +118,20 @@ func (e *Executor) tryClose(ctx context.Context, c ticketClose) error {
 	if err != nil {
 		return err
 	}
+	if leaf, proved := emptyLeafOf(at); proved {
+		return e.cfg.Log.ExecFailedLaunchTicket(ctx, c.session, reporter, c.attempt, c.launcher,
+			execFailedDetail(c.what, at), leaf)
+	}
 	switch {
 	case at.State == reaper.StateStarted && at.Child.PID > 0:
 		return e.cfg.Log.HandoffLaunchTicket(ctx, c.session, reporter, c.attempt, c.launcher, c.what, forkerOf(at.Child))
 	case at.State == reaper.StateStarted || at.State == reaper.StateFailed || at.Cloned:
-		// A clone was made and the reaper names no child for it: its exec failed inside the
-		// clone, which the reaper reaped before the launch answered, and Go's Start gives no pid
-		// for such a clone. No identity is invented for it. The right stays open, and the
-		// incarnation keeps owing, until a durable proof that nothing of the clone runs can
-		// close it.
-		return fmt.Errorf("executor: attempt %s cloned (%s, exec error %q) and the reaper names no child to hand the right off to", c.attempt, at.State, at.ExecError)
+		// A clone was made and the reaper names no child for it, and no empty reading of the
+		// clone's call leaf either: a standalone reaper makes no leaf, and a leaf that still
+		// held a process, or could not be read, proves nothing. Go's Start gives no pid for a
+		// clone whose exec failed, and no identity is invented for it. The right stays open, and
+		// the incarnation keeps owing, until evidence that nothing of the clone runs closes it.
+		return fmt.Errorf("executor: attempt %s cloned (%s, exec error %q) and the reaper names no child to hand the right off to, nor an empty leaf", c.attempt, at.State, at.ExecError)
 	default:
 		proof, err := noForkProof(c.gen.launcher, c.attempt, c.what+" was never cloned by the reaper")
 		if err != nil {
@@ -134,6 +139,25 @@ func (e *Executor) tryClose(ctx context.Context, c ticketClose) error {
 		}
 		return e.cfg.Log.AbortLaunchTicket(ctx, c.session, reporter, c.attempt, c.launcher, proof)
 	}
+}
+
+// emptyLeafOf answers the call leaf whose empty reading proves that nothing of a failed clone
+// runs, when the reaper kept one: the attempt failed its exec, the reaper names no child for it,
+// and it kept on disk that the leaf it cloned into read populated 0 once the clone was reaped.
+// The reaper's startWithEnv says why that reading covers every process the clone could have
+// made. Anything less, a standalone clone with no leaf above all, answers false.
+func emptyLeafOf(at reaper.Attempt) (uint64, bool) {
+	if at.State != reaper.StateFailed || !at.Cloned || at.Child.PID != 0 || !at.LeafEmpty || at.LeafID == 0 {
+		return 0, false
+	}
+	return at.LeafID, true
+}
+
+// execFailedDetail names a failed exec's close. It is built from the reaper's record alone, so
+// it is the same on every try, and a close the log took whose answer was lost is taken again.
+func execFailedDetail(what string, at reaper.Attempt) string {
+	return fmt.Sprintf("%s: its clone's exec failed (%s), and the reaper read its call leaf %d empty once the clone was reaped",
+		what, at.ExecError, at.LeafID)
 }
 
 // noForkProof aborts the attempt in its reaper and asks the reaper to prove that no clone was made

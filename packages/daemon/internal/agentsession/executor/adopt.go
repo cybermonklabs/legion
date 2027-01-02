@@ -98,11 +98,13 @@ func delegatedPath(instance *reaper.Instance, scope cgroupScope) string {
 // of each one:
 //
 //   - a started attempt is handed off against the child the reaper recorded for it;
+//   - a failed exec whose call leaf the reaper kept as read empty once the clone was reaped is
+//     closed as a failed exec on that reading, which proves nothing of the clone runs;
 //   - an attempt the reaper holds that never cloned is aborted there, and closed with the
 //     reaper's proof that no clone was made;
-//   - an attempt the reaper does not hold, or one whose clone it cannot name, stays open, and
-//     the incarnation keeps owing. Nothing is aborted for an attempt the reaper does not hold:
-//     the abort would be read as proof where there is only an absence.
+//   - an attempt the reaper does not hold, or one whose clone it can neither name nor prove
+//     empty, stays open, and the incarnation keeps owing. Nothing is aborted for an attempt the
+//     reaper does not hold: the abort would be read as proof where there is only an absence.
 //
 // The log checks each close against this reaper's identity, which must be the forker the right
 // was consumed with, so only the process that held the right can account for it.
@@ -142,6 +144,7 @@ func (e *Executor) adoptTickets(ctx context.Context, reporter sessionlog.Executo
 		}
 		detail := what + ", adopted from incarnation " + original.String() + " through its reaper"
 		at, listed := byAttempt[t.AttemptID]
+		leaf, emptied := emptyLeafOf(at)
 		switch {
 		case !listed:
 			owed = append(owed, fmt.Errorf("%s: the adopted reaper holds no record of attempt %s", what, t.AttemptID))
@@ -149,10 +152,14 @@ func (e *Executor) adoptTickets(ctx context.Context, reporter sessionlog.Executo
 		case at.State == reaper.StateStarted && at.Child.PID > 0:
 			err = e.cfg.Log.AdoptLaunchTicket(ctx, session, reporter, original, t.AttemptID, t.LauncherID,
 				detail, forkerOf(identity), forkerOf(at.Child))
+		case emptied:
+			err = e.cfg.Log.AdoptExecFailedLaunchTicket(ctx, session, reporter, original, t.AttemptID, t.LauncherID,
+				execFailedDetail(detail, at), forkerOf(identity), leaf)
 		case at.State == reaper.StateStarted || at.State == reaper.StateFailed || at.Cloned:
-			// A clone was made, and the reaper names no child for it: the log's adoption needs
-			// one, and no abort can be proved. The right stays open.
-			owed = append(owed, fmt.Errorf("%s: attempt %s cloned and its reaper names no child for it", what, t.AttemptID))
+			// A clone was made, and the reaper names no child for it and no empty reading of its
+			// leaf: the log's adoption needs one or the other, and no abort can be proved. The
+			// right stays open.
+			owed = append(owed, fmt.Errorf("%s: attempt %s cloned and its reaper names no child for it, nor an empty leaf", what, t.AttemptID))
 			continue
 		default:
 			var proof string

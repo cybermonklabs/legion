@@ -85,12 +85,20 @@ type Log interface {
 	// executor's, which is the process that consumed the reaper's right before the reaper
 	// existed.
 	HandoffLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, detail string, child sessionlog.Forker) error
+	// ExecFailedLaunchTicket closes a call or helper right whose clone failed to exec, with the
+	// reaper's kept reading that the clone's own call leaf, leaf, held nothing once the clone
+	// was reaped. No child identity is given for it, because Go's Start gives none.
+	ExecFailedLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, detail string, leaf uint64) error
 	// AdoptLaunchTicket closes an earlier incarnation's consumed right against the child its
 	// surviving reaper reports, proven by that reaper's own identity.
 	AdoptLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, original, attemptID, launcherID uuid.UUID, detail string, reaper, child sessionlog.Forker) error
 	// AdoptAbortLaunchTicket closes an earlier incarnation's consumed right whose surviving
 	// reaper aborted it and proved that no clone was made under it.
 	AdoptAbortLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, original, attemptID, launcherID uuid.UUID, proof string, reaper sessionlog.Forker) error
+	// AdoptExecFailedLaunchTicket closes an earlier incarnation's consumed right whose clone
+	// failed to exec, on its surviving reaper's kept reading of the clone's call leaf as empty,
+	// proven by that reaper's own identity.
+	AdoptExecFailedLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, original, attemptID, launcherID uuid.UUID, detail string, reaper sessionlog.Forker, leaf uint64) error
 	// OpenLaunchTickets lists an incarnation's rights the log does not hold as closed. Any one
 	// of them keeps that incarnation's evidence owed.
 	OpenLaunchTickets(ctx context.Context, sid uuid.UUID, executorID string, incarnation uuid.UUID) ([]sessionlog.OpenTicket, error)
