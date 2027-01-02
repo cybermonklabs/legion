@@ -3410,10 +3410,10 @@ body and sets the two subject headers from it.
 
 | Family | What the roles decide | List it replaces |
 | --- | --- | --- |
-| `powers` | the power of a named caller: `introspect`, `session-serve`, `decision-relay`, `grant-log`, `group-set`, `github-app`, `github-app-read` | `BROKER_API_ACCOUNTS` |
+| `powers` | the power of a named caller: `introspect`, `session-serve`, `decision-relay`, `grant-log`, `group-set`, `github-app`, `github-app-read`; a `github-app-read` caller names only the repositories `BROKER_GITHUB_APP_REPOSITORIES` gives its account, and none where it gives none | `BROKER_API_ACCOUNTS` |
 | `registrars` | who registers a pod's session (`pod-register`), and that the pod holds one `exchange-<project>` role that the registrar holds too | `BROKER_POD_REGISTRARS` registrars (its pairs still hold) |
-| `services` | the service of a token login and of a service route (`service-<name>`); a pod's enrollment is held to its roles beside `BROKER_SERVICES` | `BROKER_SERVICE_LOGINS` |
-| `exchange` | a pod's token exchange: `read-only`, `jobs-<project>`, `exchange-<project>`, `issue-create`, `pod-register` | `BROKER_EXCHANGE_ACCOUNTS` and its siblings |
+| `services` | the service of a token login and of a service route (`service-<name>`); every pod's enrollment carries the subject headers, and its service role must match `BROKER_SERVICES` where that names the pod | `BROKER_SERVICE_LOGINS` |
+| `exchange` | a pod's token exchange: `read-only`, `jobs-<project>`, `exchange-<project>`, `issue-create` (for an `exchange-<project>` worker alone), `pod-register`; a mapped pod's enrollment is held to its project roles | `BROKER_EXCHANGE_ACCOUNTS` and its siblings |
 | `vm` | a VM's token exchange is held to its `service-<name>` role beside its entry | `BROKER_VM_SERVICES` (still read) |
 
 A request that a family decides and that has no roles header, has it twice, or has an entry that
@@ -3425,11 +3425,14 @@ Under the exchange family a pod's session name comes from `X-Theorem-Subject-Pri
 of the principal's name after `BROKER_ROLE_PRINCIPAL_PREFIX`, or the whole part before `@` for a
 principal outside that prefix. A `read-only` or `jobs-<project>` pod trades under that one session.
 A pod with `exchange-<project>` and `pod-register` is that project's daemon, `legion-daemon:<PROJECT>`.
+A person's pod holds no role: the front sends it an empty `X-Theorem-Subject-Roles`, and the broker
+refuses the pod when that header is missing.
 
 Under enforce, whatever the families, the broker refuses a Google-issued credential whose account
 is a workload principal: a VM's or a signing-in machine's token at the exchange, and an API or NATS
-caller's Google identity token. A workload principal acts only through the front's mapping of its
-projected Kubernetes token.
+caller's Google identity token. It refuses a token of a `BROKER_OIDC_ISSUERS` issuer whose account
+claim names one too. A workload principal acts only through the front's mapping of its projected
+Kubernetes token.
 
 ## Network and trust
 

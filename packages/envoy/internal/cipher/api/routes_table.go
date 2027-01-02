@@ -146,6 +146,9 @@ type Account struct {
 	// githubAppOperations (AccountFor), the name its strongest App role gives under an enforcing
 	// role front (roleAccount), and "" for a caller that makes none.
 	app string
+	// appScoped is a caller whose App role reads only inside Repositories (roleApps): with none,
+	// every App operation that names a repository is refused.
+	appScoped bool
 }
 
 // may reports whether this caller holds p. noPower is held by nobody, so a route that declares
@@ -241,7 +244,10 @@ var rolePowers = map[string]power{
 // row of appOperations and whose BROKER_GITHUB_APP_OPERATIONS binding its operations then take:
 // github-app Dispatch's, every operation, and github-app-read the daemons', the four reads alone.
 // A caller holding both takes github-app's, whose operations hold the other's.
-var roleApps = []struct{ role, app string }{{"github-app", "dispatch"}, {"github-app-read", "legion-daemond"}}
+var roleApps = []struct {
+	role, app string
+	scoped    bool
+}{{"github-app", "dispatch", false}, {"github-app-read", "legion-daemond", true}}
 
 // roleAccount is the caller a broker whose role front enforces answers for a caller whose own
 // token verified as address and whose request's header gives roles: named address, which a
@@ -257,7 +263,7 @@ func roleAccount(address string, roles rolefront.Roles) Account {
 	}
 	for _, row := range roleApps {
 		if roles.Holds(row.role) {
-			account.app = row.app
+			account.app, account.appScoped = row.app, row.scoped
 			break
 		}
 	}
