@@ -9,16 +9,22 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -39,6 +45,7 @@ func newHandingRig(t *testing.T, handle func(handedRun)) *testserver.KeyedRig {
 	rig = testserver.NewWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, _ testserver.RigWrite) {
 		handle(handedRun{t: t, rig: rig, run: run, w: w, r: r, sent: map[string]int32{"run": run}})
 	})
+	(*api.ServerRequestKeyRenewalForTest(rig.Server)) = apitest.PastTheRun
 	return rig
 }
 
@@ -66,6 +73,26 @@ func (h handedRun) commit(tx pgx.Tx) {
 	if err := tx.Commit(h.r.Context()); err != nil {
 		h.t.Errorf("run %d commits: %v", h.run, err)
 	}
+}
+
+func (h handedRun) handOverAs(w http.ResponseWriter, tx pgx.Tx, answer core.WriteAnswer) {
+	h.t.Helper()
+	if err := core.HandOver(w, h.r, tx, answer); err != nil {
+		h.t.Errorf("run %d hands its answer over: %v", h.run, err)
+	}
+}
+
+func (h handedRun) named(handle http.HandlerFunc) { h.rig.Server.NameWriteRecipients(handle)(h.w, h.r) }
+
+func (h handedRun) event(tx pgx.Tx) model.Event {
+	h.t.Helper()
+	stored, err := h.rig.Server.Deps.Events.Append(h.r.Context(), tx, model.Event{
+		Type: model.PriorityUpdatedEventType, Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.PriorityEventPayload{ID: "rig"},
+	})
+	if err != nil {
+		h.t.Errorf("run %d appends an event: %v", h.run, err)
+	}
+	return stored
 }
 
 func (h handedRun) answer() { core.WriteJSON(h.w, http.StatusCreated, h.sent) }
@@ -450,9 +477,16 @@ func TestACommitWithoutItsAnswerIsReported(t *testing.T) {
 					h.commit(tx)
 					h.answer()
 				})
+				logged, logger := apitest.ServerLog()
+				api.ServerDepsForTest(rig.Server).Logger = logger
 				first := rig.Send(t, "a", nil, "alice", "no-answer")
 				if !slices.Equal(problems, []string{core.CommitWithoutAnswer}) {
 					t.Fatalf("the broken rules of the request are %q, want %q", problems, core.CommitWithoutAnswer)
+				}
+				if route := fmt.Sprintf("route=%q", http.MethodPost+" "+apitest.KeyedRigPattern); !slices.ContainsFunc(strings.Split(logged.String(), "\n"), func(line string) bool {
+					return strings.Contains(line, "level=ERROR") && strings.Contains(line, core.CommitWithoutAnswer) && strings.Contains(line, route)
+				}) {
+					t.Fatalf("the server logged %s, want an error that names the %s and says %q", logged, route, core.CommitWithoutAnswer)
 				}
 				if !reported {
 					if first.Code != http.StatusInternalServerError {
@@ -503,5 +537,160 @@ func TestAnAnswerThatDiffersFromTheHandedOverOneIsNotGiven(t *testing.T) {
 				requireWrites(t, rig, 1)
 			})
 		}
+	}
+}
+
+func TestTheAnswerOfAKeyedWriteNamesEachEventThatItsTransactionStored(t *testing.T) {
+	t.Parallel()
+	type events struct{ first, second model.Event }
+	both := func(stored events) []model.Event { return []model.Event{stored.first, stored.second} }
+	first := func(stored events) []model.Event { return []model.Event{stored.first} }
+	for _, tc := range []struct {
+		name           string
+		handed         func(events) []model.Event
+		named, unnamed func(events) []model.Event
+		reported       bool
+	}{
+		{name: "each named", handed: both, named: both},
+		{name: "one left out on purpose", handed: first, named: first, unnamed: func(stored events) []model.Event { return []model.Event{stored.second} }},
+		{name: "one left out of the answer alone", handed: first, named: both, reported: true},
+		{name: "one forgotten after the commit too", handed: first, named: first, reported: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var problems []string
+			rig := newHandingRig(t, func(h handedRun) {
+				core.ReportBrokenHandOverForTest(h.r, reportTo(&problems))
+				h.named(func(w http.ResponseWriter, r *http.Request) {
+					tx := h.written(r.Context())
+					stored := events{h.event(tx), h.event(tx)}
+					h.handOverAs(w, tx, core.WriteAnswer{Status: http.StatusCreated, Body: h.sent, Events: tc.handed(stored)})
+					h.commit(tx)
+					h.rig.Server.Publish(r.Context(), tc.named(stored)...)
+					if tc.unnamed != nil {
+						h.rig.Server.PublishUnnamed(r.Context(), tc.unnamed(stored)...)
+					}
+					core.WriteJSON(w, http.StatusCreated, h.sent)
+				})
+			})
+			if answered := rig.Send(t, "a", nil, "alice", "events"); answered.Code != http.StatusCreated {
+				t.Fatalf("the write answers %d %s", answered.Code, answered.Body.String())
+			}
+			if reported := len(problems) != 0; reported != tc.reported {
+				t.Fatalf("the broken rules of the request are %q, want one: %v", problems, tc.reported)
+			}
+		})
+	}
+}
+
+func TestTheFirstAnswerNamesTheEventsOfALaterStep(t *testing.T) {
+	t.Parallel()
+	eventsOf := func(answered *httptest.ResponseRecorder) []int64 {
+		if answered.Code != http.StatusCreated {
+			t.Fatalf("the write answers %d %s", answered.Code, answered.Body.String())
+		}
+		return apitest.DecodeBody[struct {
+			Recipients model.WriteRecipients `json:"write_recipients"`
+		}](t, answered).Recipients.EventIDs
+	}
+	var first, second model.Event
+	var atCommit *httptest.ResponseRecorder
+	rig := newHandingRig(t, func(h handedRun) {
+		h.named(func(w http.ResponseWriter, r *http.Request) {
+			tx := h.written(r.Context())
+			first = h.event(tx)
+			h.handOverAs(w, tx, core.WriteAnswer{Status: http.StatusCreated, Body: h.sent, Events: []model.Event{first}, Later: []string{core.LaterEvents}})
+			h.commit(tx)
+			expireLease(h.t, h.rig, "more-events")
+			atCommit = h.rig.Send(h.t, "a", nil, "alice", "more-events")
+			beside, err := h.rig.Database.Pool.Begin(store.AsideFromRequest(r.Context()))
+			if err != nil {
+				h.t.Errorf("begin the later step: %v", err)
+				return
+			}
+			second = h.event(beside)
+			h.commit(beside)
+			h.rig.Server.Publish(r.Context(), first, second)
+			core.WriteJSON(w, http.StatusCreated, h.sent)
+		})
+	})
+	if answered, want := eventsOf(rig.Send(t, "a", nil, "alice", "more-events")), []int64{first.ID, second.ID}; !slices.Equal(answered, want) {
+		t.Fatalf("the answer names the events %v, want %v", answered, want)
+	}
+	if left := eventsOf(atCommit); !slices.Equal(left, []int64{first.ID}) {
+		t.Fatalf("the commit left the events %v, want the event %d", left, first.ID)
+	}
+}
+
+func keepUnsettledAnswers(t *testing.T, database *store.Store) func(key string) []string {
+	t.Helper()
+	apitest.SeedExec(t, database, "keep a copy of each answer that a later step replaces", `
+		create table unsettled_answers (idempotency_key text, answer text, unique (idempotency_key, answer));
+		create function copy_unsettled_answer() returns trigger language plpgsql as $$ begin
+			insert into unsettled_answers values (new.idempotency_key,
+				convert_from(decode(new.recovery->'unsettled_answer'->>'response', 'base64'), 'utf8')) on conflict do nothing;
+			return null;
+		end $$;
+		create trigger copy_unsettled_answer after update on request_keys for each row
+			when (new.recovery ? 'unsettled_answer') execute function copy_unsettled_answer()`)
+	return func(key string) []string {
+		t.Helper()
+		rows, err := database.Pool.Query(t.Context(), `select answer from unsettled_answers where idempotency_key = $1`, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answers, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return answers
+	}
+}
+
+func TestACommitStoresThatItsRelatedItemChecksAreNotMade(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clocktest.Held()})
+	apitest.CreateSuggestionProject(t, handler, "LATER")
+	storedByCommit := keepUnsettledAnswers(t, database)
+	committed := func(target, key string, body map[string]any, status int, answer, stored any) {
+		t.Helper()
+		answered := apitest.WantStatus(t, key, apitest.KeyedRequest(t, handler, http.MethodPost, target, body, "alice", key), status)
+		kept := storedByCommit(key)
+		if len(kept) != 1 {
+			t.Fatalf("the commit of the %s stored the answers %q for a later step to replace, want one", key, kept)
+		}
+		for text, into := range map[string]any{answered.Body.String(): answer, kept[0]: stored} {
+			if err := json.Unmarshal([]byte(text), into); err != nil {
+				t.Fatalf("decode %s: %v", text, err)
+			}
+		}
+	}
+
+	type created struct {
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+		Advice            struct {
+			Suggestions *displaymodel.Suggestions `json:"suggestions"`
+		} `json:"advice"`
+	}
+	notMade := searchkit.ReplayedSuggestions()
+	var issue, storedIssue created
+	committed("/api/v1/issues", "create", map[string]any{"project": "LATER", "title": "Quarterly planning", "spec": "# Spec\n"}, http.StatusCreated, &issue, &storedIssue)
+	if live := issue.Advice.Suggestions; live == nil || live.Outcome == notMade.Outcome || !reflect.DeepEqual(storedIssue.Advice.Suggestions, notMade) {
+		t.Fatalf("the create answers the check %+v and its commit stored %+v, want a check that was made, and %+v", live, storedIssue.Advice.Suggestions, notMade)
+	}
+
+	type edited struct {
+		LostOps []int `json:"lost_ops"`
+		Advice  struct {
+			Checks []displaymodel.DecisionBlockCheck `json:"decision_block_checks"`
+		} `json:"advice"`
+	}
+	var edit, storedEdit edited
+	committed("/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", "edit",
+		apitest.InsertAtEnd(":::ask{#rounding}\nShould ledger totals round down?\n:::"), http.StatusOK, &edit, &storedEdit)
+	want := []displaymodel.DecisionBlockCheck{{BlockID: "rounding", Question: "Should ledger totals round down?", Suggestions: notMade}}
+	if live := edit.Advice.Checks; len(live) != 1 || live[0].Suggestions == nil || live[0].Suggestions.Outcome == notMade.Outcome ||
+		edit.LostOps == nil || storedEdit.LostOps != nil || !reflect.DeepEqual(storedEdit.Advice.Checks, want) {
+		t.Fatalf("the edit answers %+v and its commit stored %+v, want a check that was made, and %+v with lost_ops not known", edit, storedEdit, want)
 	}
 }
