@@ -94,13 +94,9 @@ type mergeBotMainRunV2 struct {
 type mergeBotBuildRunV2 struct {
 	Jobs   []mergeBotBuildJobV2   `json:"jobs" nullable:"false"`
 	Result *mergeBotBuildResultV2 `json:"result"`
-	// Held is the run's last parts_held event, where no part Job's intent and no result follows it
-	// and the staging has not ended.
-	Held *mergeBotBuildHeldV2 `json:"held,omitempty"`
+	Held   *mergeBotBuildHeldV2   `json:"held,omitempty"`
 }
 
-// mergeBotBuildHeldV2 says that the run holds part Jobs back because the tester's running part
-// Jobs fill max_running_parts: since when, the count the hold read, the cap and the parts left.
 type mergeBotBuildHeldV2 struct {
 	At              time.Time `json:"at"`
 	Running         int       `json:"running"`

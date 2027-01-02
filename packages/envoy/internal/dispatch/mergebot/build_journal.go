@@ -49,13 +49,21 @@ const (
 	// BuildPartsHeld says that the run starts to hold part Jobs back because the tester's running
 	// part Jobs fill MaxRunningParts: the count it read, the cap and the parts left to send.
 	BuildPartsHeld = "parts_held"
+	// BuildPlanningReadRefused says that the bucket refused a read of the objects of a held run's
+	// planning Job of Role, its plan Job or its inventory Job, and that no refused read of that Job's
+	// objects since their last good read came before it: the count from which refused reads lose
+	// the run EndGrace later starts at its time.
+	BuildPlanningReadRefused = "planning_read_refused"
+	// BuildPlanningReadAnswered says that a read of the objects of the run's planning Job of Role
+	// answered after a refused read, in any process, and ends that Job's count.
+	BuildPlanningReadAnswered = "planning_read_answered"
 )
 
 // BuildEventKinds is every kind the journal stores, which its column's check lists.
 var BuildEventKinds = []string{
 	BuildJobIntent, BuildJobCreated, BuildJobUnknown, BuildJobAdmitted, BuildJobWorker,
 	BuildPodSeen, BuildPodEnd, BuildJobLost, BuildJobRefused, BuildJobDeleted, BuildRefusal, BuildResult, BuildEvidence, BuildMainIntent,
-	BuildPartsHeld,
+	BuildPartsHeld, BuildPlanningReadRefused, BuildPlanningReadAnswered,
 }
 
 // BuildStartKinds are the kinds that show that a Job of a push started: the manager admitted it, or
@@ -129,11 +137,8 @@ type BuildEvent struct {
 	FailedTargetsURL   string `json:",omitempty"`
 	MainFailureWritten bool   `json:",omitempty"`
 
-	// PlanParts, on a part Job's intent, is the number of parts of the plan it belongs to.
-	PlanParts int             `json:"plan_parts,omitempty"`
-	Platforms *BuildPlatforms `json:"platforms,omitempty"`
-	// Running, MaxRunningParts and Waiting, on parts_held, are the tester's running part Jobs that
-	// the hold counted, the cap and the run's parts left to send.
+	PlanParts       int             `json:"plan_parts,omitempty"`
+	Platforms       *BuildPlatforms `json:"platforms,omitempty"`
 	Running         int             `json:"running,omitempty"`
 	MaxRunningParts int             `json:"max_running_parts,omitempty"`
 	Waiting         int             `json:"waiting,omitempty"`
@@ -194,9 +199,8 @@ type buildJobState struct {
 	workerPods                       map[string][]buildObservedPod
 	lost                             string
 	deleted                          bool
-	// planParts is the number of parts of the plan a part Job belongs to, where its intent says.
-	planParts int
-	platforms *BuildPlatforms
+	planParts                        int
+	platforms                        *BuildPlatforms
 }
 
 func (j *buildJobState) submittedPlatforms(settings BuildSettings) BuildPlatforms {
@@ -212,16 +216,14 @@ type buildObservedPod struct {
 }
 
 type buildRunState struct {
-	jobs   map[string]*buildJobState
-	order  []string
-	lost   string
-	lostAt time.Time
-	// held says that the run's last parts_held event follows its last part Job's intent.
-	held bool
+	jobs              map[string]*buildJobState
+	order             []string
+	lost              string
+	lostAt            time.Time
+	held              bool
+	planningRefusedAt map[string]time.Time
 }
 
-// buildPartsLeft says whether the plan may have parts that the run's part Jobs leave out: where a
-// part's intent gives the plan's number of parts, whether the run holds fewer part Jobs.
 func buildPartsLeft(parts []*buildJobState) bool {
 	for _, j := range parts {
 		if j.planParts > 0 {
@@ -264,8 +266,20 @@ func foldBuildEvents(events []BuildEvent) buildRunState {
 		if e.Kind == BuildRefusal || e.Kind == BuildResult || e.Kind == BuildEvidence {
 			continue
 		}
-		if e.Kind == BuildPartsHeld {
+		switch e.Kind {
+		case BuildPartsHeld:
 			r.held = true
+			continue
+		case BuildPlanningReadRefused:
+			if r.planningRefusedAt == nil {
+				r.planningRefusedAt = map[string]time.Time{}
+			}
+			if _, refused := r.planningRefusedAt[e.Role]; !refused {
+				r.planningRefusedAt[e.Role] = e.At
+			}
+			continue
+		case BuildPlanningReadAnswered:
+			delete(r.planningRefusedAt, e.Role)
 			continue
 		}
 		j := r.jobs[e.Job]

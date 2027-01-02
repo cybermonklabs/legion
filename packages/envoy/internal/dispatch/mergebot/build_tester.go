@@ -30,7 +30,6 @@ type BuildTester struct {
 
 	mu      sync.Mutex
 	watched buildWatched
-	sending sync.Mutex
 }
 
 func (t *BuildTester) Kind() string { return TesterBuild }
@@ -236,10 +235,26 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		result, why, err := t.readJobResult(ctx, s, j, need, &budget)
 		by := resultsBy
 		if (j.role == BuildRolePlan || j.role == BuildRoleInventory) && t.Settings.MaxRunningParts > 0 && ctx.Err() == nil {
-			if err == nil {
-				t.planReadAnswered(key, j.role)
-			} else if since := t.planReadRefused(key, j.role, now).Add(t.Settings.EndGrace); since.After(by) {
-				by = since
+			refusedAt, refused := run.planningRefusedAt[j.role]
+			switch {
+			case err == nil && refused:
+				if appendErr := t.append(ctx, s, push.N, BuildEvent{Kind: BuildPlanningReadAnswered, Role: j.role, At: now}); appendErr != nil {
+					return result, why, appendErr
+				}
+				delete(run.planningRefusedAt, j.role)
+			case err != nil:
+				if !refused {
+					if appendErr := t.append(ctx, s, push.N, BuildEvent{Kind: BuildPlanningReadRefused, Role: j.role, Reason: err.Error(), At: now}); appendErr != nil {
+						return result, why, errors.Join(err, appendErr)
+					}
+					if run.planningRefusedAt == nil {
+						run.planningRefusedAt = map[string]time.Time{}
+					}
+					run.planningRefusedAt[j.role], refusedAt = now, now
+				}
+				if since := refusedAt.Add(t.Settings.EndGrace); since.After(by) {
+					by = since
+				}
 			}
 		}
 		if err == nil || ctx.Err() != nil || now.Before(by) {
@@ -365,8 +380,6 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	return read, nil
 }
 
-// buildHold is what a read held back for MaxRunningParts: running counts the tester's part Jobs
-// that run on the manager with the ones the read sent, and waiting the run's parts it left unsent.
 type buildHold struct {
 	running, waiting int
 }
@@ -378,13 +391,6 @@ func (t *BuildTester) sendBusy(key string, moved bool) BuildRead {
 
 var errBuildSendBusy = errors.New("another process sends part Jobs")
 
-// sendParts creates the Jobs of the plan's parts that the run's journal holds no Job of, in the
-// plan's order. It renders every part it has not sent before it sends any, and a part that cannot
-// be rendered sends nothing and gives the reason the plan is refused. Where MaxRunningParts is set,
-// it sends only while fewer than that many of the tester's part Jobs run on the manager, across
-// every run and staging (BUILD's load cap, INFRA-7964), and hold gives the parts it left unsent.
-// Each part's intent records the plan's number of parts, so a later read knows from the journal
-// whether any part is left.
 func (t *BuildTester) sendParts(ctx context.Context, s Staging, push StagingPush, planJob string, pr buildPlanRead, parts []*buildJobState, now time.Time) (sent bool, hold buildHold, rejected string, err error) {
 	created := make(map[int]bool, len(parts))
 	for _, j := range parts {
@@ -414,8 +420,6 @@ func (t *BuildTester) sendParts(ctx context.Context, s Staging, push StagingPush
 		}
 		return len(prepared) > 0, buildHold{}, "", nil
 	}
-	t.sending.Lock()
-	defer t.sending.Unlock()
 	took, err := t.Journal.TryBuildSend(ctx, func(ctx context.Context) error {
 		sent, hold, err = t.sendWithinCap(ctx, s, push, prepared, now)
 		return err
@@ -447,6 +451,11 @@ func (t *BuildTester) sendWithinCap(ctx context.Context, s Staging, push Staging
 	free := min(max(t.Settings.MaxRunningParts-running, 0), len(unsent))
 	hold = buildHold{running: running + free, waiting: len(unsent) - free}
 	for i := range unsent[:free] {
+		if deadline, limited := ctx.Deadline(); limited && time.Until(deadline) < BuildManagerCallLimit {
+			t.log().Info("merge bot: the send of build part Jobs stops before its limit; the next read sends the parts left",
+				"repo", s.Repo, "staging", s.ID, "push", push.N, "sent", i, "left", len(unsent)-i)
+			return true, buildHold{running: running + i}, nil
+		}
 		if err := t.launch(ctx, s, push.N, &unsent[i], now); err != nil {
 			return false, hold, err
 		}
@@ -454,11 +463,6 @@ func (t *BuildTester) sendWithinCap(ctx context.Context, s Staging, push Staging
 	return len(unsent) < len(prepared) || free > 0, hold, nil
 }
 
-// recordHold journals parts_held, and logs one line with the count, the cap and the parts left,
-// when the read starts to hold parts back: when it sent parts and left others, or when the run's
-// journal does not yet say that it holds them. A read that holds the same parts again writes
-// nothing, so a held run, which each end of a Job reads again, says so once per hold, also after
-// a restart.
 func (t *BuildTester) recordHold(ctx context.Context, s Staging, push int, run buildRunState, sent bool, hold buildHold, now time.Time) error {
 	if hold.waiting == 0 || run.held && !sent {
 		return nil
@@ -496,13 +500,6 @@ func (t *BuildTester) runningParts(ctx context.Context) (int, error) {
 	return running, nil
 }
 
-// sendHeldParts sends the plan's next parts while the run waits for its Jobs, where
-// MaxRunningParts held them back. It counts from the journal and the manager's Jobs alone, so a
-// new process holds the same parts back. Where the run's journal holds a Job of each of the plan's
-// parts, it reads nothing. Otherwise it reads the results of the plan and inventory Jobs, which
-// ended before any part was sent, again; where a result or the plan is not accepted, it sends
-// nothing, and the read after the run's Jobs end judges the plan. hold gives the parts left unsent
-// because the tester's part Jobs fill MaxRunningParts.
 func (t *BuildTester) sendHeldParts(ctx context.Context, s Staging, push StagingPush, plan, inventory *buildJobState, parts []*buildJobState, seen map[string]BuildJob, now time.Time) (sent bool, hold buildHold, err error) {
 	limit := t.Settings.MaxRunningParts
 	if limit == 0 || len(parts) == 0 || len(parts) > t.Settings.Parts || !buildPartsLeft(parts) || !t.ended(seen, plan) || !t.ended(seen, inventory) {
@@ -760,9 +757,6 @@ func (t *BuildTester) abandon(ctx context.Context, s Staging, push int, jobs []*
 	return BuildRead{State: BuildNoResult, Moved: true, Reason: reason}, t.deleteUnended(ctx, s, push, jobs)
 }
 
-// deleteUnended deletes each of the run's Jobs that Dispatch created and that has not ended on
-// the manager, by the own-Jobs rules of DeleteOwnJob, which refuse and journal any Job of the
-// name that is not Dispatch's create.
 func (t *BuildTester) deleteUnended(ctx context.Context, s Staging, push int, jobs []*buildJobState) error {
 	var cleanupErrors []error
 	for _, j := range jobs {

@@ -1271,7 +1271,7 @@ It reads each object at the generation that the manifest gives and takes the bui
 Each object read has a time limit of five minutes.
 While reads fail, the bot reads the run again at each step, until `end_grace` (default 15 minutes) after the last Job completed, or `end_grace` after a Job's `deadline` where the manager gives no completion time.
 A read that fails after that makes the run lost, with the bucket's error as its reason, unless the journal then holds a result or another number of part Jobs: another Dispatch process stepped the run while the read waited, and the bot reads the run again.
-With `max_running_parts`, a run that the cap holds back reads its plan and its inventory again when a slot frees, which can be long after its planning Jobs ended. So there a failed read of the plan Job's objects or of the inventory Job's makes the run lost only if `end_grace` has also passed since the first failed read of that Job's objects after their last good read. Each of the two Jobs has its own time, so good reads of the plan do not reset the count of failed reads of `all-targets.json`. Dispatch keeps those times in memory, so a restarted process counts from its own first failed read.
+With `max_running_parts`, a run that the cap holds back reads its plan and its inventory again when a slot frees, which can be long after its planning Jobs ended. So there a failed read of the plan Job's objects or of the inventory Job's makes the run lost only if `end_grace` has also passed since the first failed read of that Job's objects after their last good read. Each of the two Jobs has its own time, so good reads of the plan do not reset the count of failed reads of `all-targets.json`. The journal holds those times (below), so every Dispatch process counts from the same ones.
 After a lost run, the bot tests a staging again. It does not repeat a landed commit's full run, and goes on to the next one.
 A failed manager Job, a manager Job marked for deletion before it completed or removed before the watch saw it complete, or a worker's copy of the Job deleted before it completed while no pod it owns succeeded (its phase is `Succeeded`, or its `test` container exited 0 and its phase is not `Failed`) and the manager's Job is not complete, yields a lost run.
 Dispatch's identity needs to create, read, list, watch and delete Jobs and list Workloads in the namespace on the manager, and to list and watch Jobs and pods there on each worker.
@@ -1327,9 +1327,17 @@ verdict.
 The count and the creates run under the claim `merge-bot-build-send`, a row of `duty_holds` that one
 Dispatch process at a time holds, after a new read of the run's journal: a run that has its result or
 is lost sends nothing. A process that finds the claim held sends nothing and reads the run again at
-its next step. The claim holds no database connection while the send runs. It lasts 2 minutes 15
-seconds from its take, 15 seconds more than a send may run, so a process that stops in a send keeps
-the others from sending for that long at most.
+its next step. The claim holds no database connection while the send runs. A send may run 2
+minutes, counted from before the take, and starts no create with less than 60 seconds left, the
+limit of one call to the manager's API server. The claim lasts 2 minutes 15 seconds from its take.
+A send that returns in time ends the claim at once. A send that its limit or a stop cuts off leaves
+the claim to run out, so a create still under way lands before another process counts the running
+parts, and a process that stops in a send keeps the others from sending for that long at most.
+A refused read of the plan Job's or the inventory Job's objects of a run that the cap holds back
+loses the run only once `end_grace` has passed since the first refused read of that Job's objects
+after their last good read, as well as since the run's last Job ended. The tester journals that first
+refused read as `planning_read_refused` and the next good read as `planning_read_answered`, each with
+the Job's role, so every Dispatch process counts from the same time for each Job.
 The plan asks Bazel which targets run on the native parts' platform and which of the rest run on `arm_platform`, whose default is the repository's `//bazel/remote:linux_arm64`; the Arm part tests on it. That platform names an arm64 Linux host and no cgo setting, so cgo targets build with cgo as on an arm64 host; rules_go's `@rules_go//go/toolchain:linux_arm64` names `cgo_off`.
 Without `native_platform`, the plan's query and the native parts' tests pass no `--platforms`, so they use Bazel's default platform, the one main's full suite tests on.
 The tester records in the intent of a run's plan Job the platforms it submits that Job with, the settings' `native_platform` and `arm_platform`, and submits the run's inventory Job with the same platforms, also after a restart whose settings give others. The plan records the platforms it read in `plan.json` (`platforms.native`, empty for Bazel's default, and `platforms.arm`), and the tester sends each part Job with those platforms, not with the settings of that moment: where `native_platform` or `arm_platform` changes after the plan, the run's parts still test on the plan's platforms. A plan that names no Arm platform, or other platforms than its Job's intent records, gives the run no result.

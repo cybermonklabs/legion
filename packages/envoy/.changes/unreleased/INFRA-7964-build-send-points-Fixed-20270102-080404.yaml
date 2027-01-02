@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  The merge bot's build-service tester no longer passes `max_running_parts` by one when a send of
+  part Jobs runs long, and no longer loses a held run because another Dispatch process read its
+  plan or its inventory well. A send starts no create with less than 60 seconds of its 2 minutes
+  left, and a send that its limit or a stop cuts off leaves the claim `merge-bot-build-send` to run
+  out, so a create still under way lands before another process counts the running parts. The first
+  refused read of a held run's plan Job's or inventory Job's objects since their last good read, and
+  the good read after it, are journaled as `planning_read_refused` and `planning_read_answered` with
+  the Job's role, so every process counts the `end_grace` that loses the run from the same time. The
+  migration `20270102080404_merge_bot_build_planning_read` adds the two kinds to the journal's kind
+  check.
+time: 2027-01-02T08:04:04Z
+custom:
+  Issue: INFRA-7964

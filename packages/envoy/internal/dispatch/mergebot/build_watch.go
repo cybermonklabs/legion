@@ -27,7 +27,6 @@ type buildWatched struct {
 	restoreGone map[string]map[string]bool
 	reads       map[string]buildReadMark
 	ends        int
-	refused     map[string]map[string]time.Time
 }
 
 type buildSeen struct {
@@ -64,7 +63,7 @@ func (t *BuildTester) watchedLocked() *buildWatched {
 	if t.watched.tokens == nil {
 		t.watched = buildWatched{tokens: map[string]bool{}, runs: map[string]map[string]bool{}, changed: map[string]bool{},
 			worker: map[string]map[string]*buildSeen{}, manager: map[string]map[string]BuildJob{},
-			reads: map[string]buildReadMark{}, refused: map[string]map[string]time.Time{}}
+			reads: map[string]buildReadMark{}}
 	}
 	return &t.watched
 }
@@ -433,7 +432,6 @@ func (w *buildWatched) forgetLocked(key string) {
 		w.retired[key] = true
 	}
 	delete(w.reads, key)
-	delete(w.refused, key)
 	for token := range w.runs[key] {
 		w.dropLocked(token)
 	}
@@ -459,7 +457,6 @@ func (t *BuildTester) forgetEarlierPushes(s Staging) {
 	}
 }
 
-// forgetStaging drops the watch state of the ended staging's runs. It reads nothing.
 func (t *BuildTester) forgetStaging(s Staging) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -469,12 +466,6 @@ func (t *BuildTester) forgetStaging(s Staging) {
 	}
 }
 
-// retire runs once, where the bot commits the end of a staging (Bot.retireBuild). It forgets the
-// ended staging's runs, then deletes the plan, inventory and part Jobs that have not ended of each
-// run with no result, by the own-Jobs rules of DeleteOwnJob, so they free MaxRunningParts' slots.
-// It forgets first, so the watch sees each delete as the end of a Job that no run tracks, which
-// makes a run that the cap holds due. A main build's run is not the staging's to end. A read or
-// delete that fails is logged, and the Job runs to its deadline.
 func (t *BuildTester) retire(ctx context.Context, s Staging) {
 	t.forgetStaging(s)
 	for _, push := range s.Pushes {
@@ -535,27 +526,6 @@ func (t *BuildTester) hold(key string) {
 		mark.held = true
 		w.reads[key] = mark
 	}
-}
-
-func (t *BuildTester) planReadRefused(key, role string, now time.Time) time.Time {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	w := t.watchedLocked()
-	if w.refused[key] == nil {
-		w.refused[key] = map[string]time.Time{}
-	}
-	first, ok := w.refused[key][role]
-	if !ok {
-		w.refused[key][role] = now
-		first = now
-	}
-	return first
-}
-
-func (t *BuildTester) planReadAnswered(key, role string) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	delete(t.watchedLocked().refused[key], role)
 }
 
 func (w *buildWatched) holdsLocked() bool {

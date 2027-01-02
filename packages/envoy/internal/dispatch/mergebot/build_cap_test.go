@@ -12,13 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// capRun is one staging's run on a rig whose tester holds the runs of two stagings.
 type capRun struct {
 	s    Staging
 	push StagingPush
 }
 
-// capRuns gives the rig's staging and a second one, each with one push, for one tester.
 func capRuns(r *buildRig) (first, second capRun) {
 	first = capRun{s: r.s, push: r.push}
 	first.s.Pushes = []StagingPush{r.push}
@@ -30,8 +28,6 @@ func capRuns(r *buildRig) (first, second capRun) {
 
 func (r *buildRig) on(c capRun) { r.s, r.push = c.s, c.push }
 
-// startParts reads the run until its plan Job ended and the read after it sent parts, and gives
-// the run's part Jobs.
 func (r *buildRig) startParts(c capRun) []string {
 	r.t.Helper()
 	r.on(c)
@@ -41,7 +37,6 @@ func (r *buildRig) startParts(c capRun) []string {
 	return r.jobsOf(BuildRolePart)
 }
 
-// endStaging ends the run's staging because its first member is no longer ready, as the bot does.
 func (r *buildRig) endStaging(c capRun) {
 	r.t.Helper()
 	b, _ := r.bot()
@@ -77,7 +72,6 @@ func TestBuildEndedStagingDeletesItsUnendedJobs(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("read part 2's Job: %t, %v", found, err)
 	}
-	// Another sender's Job takes part 2's name: the manager deletes Dispatch's Job, then creates it.
 	r.mgr.changed(foreign, true)
 	foreign.UID = "uid-other-sender"
 	r.mgr.put(foreign)

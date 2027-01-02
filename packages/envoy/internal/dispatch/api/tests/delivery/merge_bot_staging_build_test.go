@@ -135,7 +135,6 @@ func TestMergeBotStagingShowsTheInventoryJob(t *testing.T) {
 	if len(jobs) != 2 || jobs[1].Role != mergebot.BuildRoleInventory || jobs[1].Run != "mbb-x-1-a-inventory" || jobs[1].ManagerUID != "uid-i" {
 		t.Fatalf("the run's Jobs project as %+v; want the plan Job and then the inventory Job with its role", jobs)
 	}
-	// Only MergeBotBuildJobV2 is decoded: an enum of another schema can hold numbers.
 	var document struct {
 		Components struct {
 			Schemas map[string]json.RawMessage `json:"schemas"`
