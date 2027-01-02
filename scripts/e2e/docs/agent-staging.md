@@ -47,10 +47,9 @@ A `refuse` there also cuts the connections that are open.
 `--seconds N` ends the effect N seconds after the first request that the fault met.
 `--instead NOBODY-1` puts the fault on that issue, which does not exist, for a control that must meet nothing.
 
-`met ISSUE` prints for each fault, in the order of their start, `requests`, `first`, `last`, `same`, `most` and `answers`.
+`met ISSUE` prints for each fault, in the order of their start, `requests`, `first`, `last`, `same` and `most`.
 `first` and `last` are the times of the first and the last of these requests, in seconds since 1970.
 `same` is how often one idempotency key came, and `most` is how often `--body` was found in one request.
-`answers` is how often each answer came to a request that `count` alone met: the status, and for a refusal also the words of the service.
 A fault with 0 `requests` shows nothing about the agents, so the result of such a run is unknown and not passed.
 
 ## The orders
