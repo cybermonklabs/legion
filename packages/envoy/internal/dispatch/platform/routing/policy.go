@@ -61,6 +61,9 @@ const (
 	KeptUnstated KeptAnswer = iota
 	// KeptIssue names the issue of the answer's member key.
 	KeptIssue
+	// KeptUnderParent names what the written thing stands under: the issue of the answer's member issue or
+	// issue_key, or the document of its artifact_id where it names no issue.
+	KeptUnderParent
 	// KeptProject names the project of the answer's member key.
 	KeptProject
 	// KeptQuestion names the project that a question was asked of, in the member project, or none.
