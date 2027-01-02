@@ -921,15 +921,18 @@ function processesIn(text: string): Process[] {
   });
 }
 
+// The launcher runs these in the name of the agent, also while the agent itself does not run.
+const besideAgent = new Set(["envoy-agent", "agent-secrets"]);
 function programsIn(processes: Process[]) {
   const agents = new Map<string, Process[]>();
   for (const each of processes)
     if (each.agent !== "") agents.set(each.agent, [...(agents.get(each.agent) ?? []), each]);
-  return [...agents].map(([agent, own]) => {
+  return [...agents].flatMap(([agent, own]) => {
     const below = (parent: number): Process[] => own.filter((each) => each.parent === parent);
     const tops = own.filter(
-      (each) => each.name !== "envoy-agent" && !own.some(({ pid }) => pid === each.parent)
+      (each) => !besideAgent.has(each.name) && !own.some(({ pid }) => pid === each.parent)
     );
+    if (tops.length === 0) return [];
     const claude = own.some((each) => each.claude);
     const leadsToOmp = (each: Process): boolean =>
       each.name === "omp" || below(each.pid).some(leadsToOmp);
@@ -2957,6 +2960,17 @@ async function selfTest() {
   );
   const ended = launched({ agent_key: "a", session: "s1", ended_at: "x" }, { agent_key: "a" });
   same("no agent of a task runs", sessionsOf(ended, ["a"]), { all: ["s1"], runs: false });
+  const ofClaude = (pid: number, name: string): Process => ({
+    ...{ pid, parent: 1, name, word: "", hidden: false },
+    ...{ role: "implementer", generation: 1, agent: "a", claude: true },
+  });
+  same(
+    "the program of an agent beside the one that renews its secrets",
+    [[ofClaude(7, "agent-secrets")], [ofClaude(7, "agent-secrets"), ofClaude(8, "claude")]].map(
+      (processes) => programsIn(processes).map(({ program, pids }) => [program, pids])
+    ),
+    [[], [["claude-code", [8]]]]
+  );
   const open = { agent_key: "a", session: "s1" };
   const over = { agent_key: "b", session: "s2", ended_at: "x" };
   same(
