@@ -273,7 +273,7 @@ func (a *AgentListener) tryOf(ctx context.Context, request agentwire.CallRequest
 	}
 	var tries int
 	err := a.markGoingCall(ctx, request, request.Row.Plan, request.Row.Row, func(ctx context.Context, tx pgx.Tx, run string, plan, row int) (err error) {
-		tries, err = goingplan.CountTry(ctx, tx, run, plan, row)
+		tries, err = goingplan.CountTry(ctx, tx, run, plan, row, request.Tool, request.Arguments)
 		return err
 	})
 	spent := errors.Is(err, goingplan.ErrNoTryLeft)
