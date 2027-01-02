@@ -490,14 +490,16 @@ func (s *Service) writeBlockBatch(ctx context.Context, tx pgx.Tx, owner artifact
 	if err != nil {
 		return batchResult{}, err
 	}
-	indexing, due, err := planBlockBatch(ctx, tx, s.markingRule, planned, refs.BlockBatch{Size: size, Most: most, Newest: newest})
+	indexing, next, err := planBlockBatch(ctx, tx, s.markingRule, planned, refs.BlockBatch{
+		Size: size, Most: most, Newest: newest, Alone: s.blockPasses.of(artifactID).size != 0,
+	})
 	switch {
 	case errors.Is(err, refs.ErrTextAgesMoved):
 		result.outcome = batchOvertaken
 		return result, nil
 	case err != nil:
 		return batchResult{}, err
-	case due:
+	case next == refs.EarlyBatch:
 		result.writes = indexing.Writes()
 		result.event, err = s.writeEarlyBatch(ctx, tx, pass, indexing)
 		return result, err
@@ -510,9 +512,10 @@ func (s *Service) writeBlockBatch(ctx context.Context, tx pgx.Tx, owner artifact
 		result.owedSince = since
 	}
 	rendered.planned = &planned
-	// A stop here would only repeat the hold at the next try, since the last batch cannot be halved.
-	if err := store.LiftHold(tx); err != nil {
-		return batchResult{}, err
+	if next == refs.LastBatchAlone {
+		if err := store.LiftHold(tx); err != nil {
+			return batchResult{}, err
+		}
 	}
 	result.outcome = batchLast
 	for _, block := range pass.blocks {
@@ -527,22 +530,22 @@ func (s *Service) writeBlockBatch(ctx context.Context, tx pgx.Tx, owner artifact
 	return result, err
 }
 
-func planBlockBatch(ctx context.Context, tx pgx.Tx, rule int, version refs.VersionBlocks, batch refs.BlockBatch) (refs.BlockIndexing, bool, error) {
+func planBlockBatch(ctx context.Context, tx pgx.Tx, rule int, version refs.VersionBlocks, batch refs.BlockBatch) (refs.BlockIndexing, refs.NextBatch, error) {
 	index, err := heldBlockIndex(ctx, tx, version.ArtifactID)
 	if err != nil {
-		return refs.BlockIndexing{}, false, err
+		return refs.BlockIndexing{}, refs.LastBatch, err
 	}
 	// The last batch plans against the same read.
 	recordBlockIndex(ctx, tx, version.ArtifactID, index)
 	now, err := transactionNow(ctx, tx)
 	if err != nil {
-		return refs.BlockIndexing{}, false, err
+		return refs.BlockIndexing{}, refs.LastBatch, err
 	}
-	indexing, due, err := refs.PlanBlockBatch(ctx, tx, versions.HeadForm, index, rule, now, version, batch)
-	if err != nil || !due {
-		return refs.BlockIndexing{}, false, err
+	indexing, next, err := refs.PlanBlockBatch(ctx, tx, versions.HeadForm, index, rule, now, version, batch)
+	if err != nil || next != refs.EarlyBatch {
+		return refs.BlockIndexing{}, next, err
 	}
-	return indexing, true, indexing.KeepRespelled(ctx, tx)
+	return indexing, next, indexing.KeepRespelled(ctx, tx)
 }
 
 // writeEarlyBatch writes a part of the version's blocks and links. The references of the document

@@ -3121,7 +3121,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Its work waits for nothing outside the database, and as for each step, Dispatch logs and counts it when it has kept its locks for more than 5 s.
   The write of a head's CI records (`ci-head-records`) may keep the head of its pull request for 70 s: 10 s to check it, and a minute to send one record after another to NATS.
   A step that states no limit has 5 s, and its loop tries again: the block index and the marking of stale excerpts then do half as much at a time.
-  Two steps lift the limit at their end (`store.LiftHold`): one that has begun to close an open document, and the last batch of a document's block index, since no later try has less to write.
+  One step lifts the limit at its end (`store.LiftHold`): the last batch of a document's block index, once it has only what no earlier batch may write, such as the blocks that the issue tree lists, since no later try has less to write.
+  The close of an open document that has begun goes on past the limit without that, because the ygo library ends a close although its context has ended.
   A step of many owners works on its first rows whose owners it got (`store.OwnersOfFirst`), and leaves the rest owed.
   A pass that runs one step after another lets the writes go first for 5 s in all, not at each step (`store.WithBackgroundPass`), so an item behind several busy ones waits for them only once.
   The attach of a project's partition of the meaning vectors lets them go first for 1 s and waits for its turn for at most 5 s, since the same pass takes away the partition of a project that became private.
@@ -5378,6 +5379,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The server writes the block index of a document in batches, each a commit of its own under the owner's lock (`runBlockPass` in `internal/dispatch/docs/block_index_pass.go`), so between two of them the rows of the document are of two versions.
   The last batch alone writes the blocks of the types that the issue tree lists (`refs.IssueTreeBlockTypes`) with their links, the position of a block that only moved, the references of the document, and the version at which the index stands (`document_block_versions`).
+  A last batch that still has writes of an earlier one stays under the time limit, and once a batch of the document was stopped there, earlier batches take all that they may before the last one comes.
   A reader that takes only those blocks, as coverage and the lists of the tree do, sees the index of one version and asks nothing first.
   A reader that needs every row, as the Plan list does, asks first whether the index stands at the newest version.
   A type whose blocks a reader takes for a complete list belongs in `refs.IssueTreeBlockTypes`.

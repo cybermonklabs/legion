@@ -77,8 +77,13 @@ func holdIssue(t *testing.T, database *store.Store, issue string) (release func(
 // limitedPass is a document whose passes run in a process with quickHold.
 func limitedPass(t *testing.T, slug string, paragraphs int) (*batchedDocument, *loadsThen, *metrics.Registry) {
 	t.Helper()
+	return limitedPassOf(t, slug, strings.Repeat("A paragraph.\n\n", paragraphs))
+}
+
+func limitedPassOf(t *testing.T, slug, markdown string) (*batchedDocument, *loadsThen, *metrics.Registry) {
+	t.Helper()
 	database, writer := batchService(t)
-	d := newBatchedDocument(t, database, writer, slug, strings.Repeat("A paragraph.\n\n", paragraphs))
+	d := newBatchedDocument(t, database, writer, slug, markdown)
 	passing, loads, _, _ := passingService(t, database)
 	passing.reads = newDocumentReads(0)
 	loads.document = d.id
@@ -205,10 +210,18 @@ func TestThreeEndsInARowForOneDocumentRaiseTheSecondCount(t *testing.T) {
 	})
 }
 
-func TestTheLastBatchIsNotStoppedAtTheLimit(t *testing.T) {
+func requirements(count int) string {
+	var text strings.Builder
+	for number := range count {
+		fmt.Fprintf(&text, ":::requirement{#r%d}\nIt holds.\n:::\n\n", number)
+	}
+	return text.String()
+}
+
+func TestALastBatchOfListedBlocksAloneIsNotStoppedAtTheLimit(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	d, _, counts := limitedPass(t, "slow-last-batch", 12)
+	d, _, counts := limitedPassOf(t, "slow-last-batch", requirements(12))
 	d.passing.blockBatchSize = 8
 	tries := 0
 	d.passing.afterBlockIndexWrite = func(_ string, _ int, last bool) error {
@@ -226,6 +239,43 @@ func TestTheLastBatchIsNotStoppedAtTheLimit(t *testing.T) {
 	const passed = "envoy_dispatch_background_holds_passed_total"
 	if served := string(counts.Text(passed)); !strings.Contains(served, passed+"{step=\"block-index\"} 1\n") {
 		t.Fatalf("the metrics do not count the one long hold:\n%s", linesHolding(served, "block-index"))
+	}
+}
+
+func TestALastBatchThatAnEarlyOneCanShortenIsStoppedAndThenSplit(t *testing.T) {
+	t.Parallel()
+	for _, document := range []struct {
+		name, markdown string
+		listed         int
+	}{
+		{"plain blocks alone", strings.Repeat("A paragraph.\n\n", 12), 0},
+		{"listed blocks and plain ones", requirements(6) + strings.Repeat("A paragraph.\n\n", 6), 6},
+	} {
+		t.Run(document.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			d, _, counts := limitedPassOf(t, "split-last-batch", document.markdown)
+			d.passing.blockBatchSize = 64
+			var last []int
+			d.passing.afterBlockIndexWrite = func(_ string, writes int, isLast bool) error {
+				if isLast {
+					last = append(last, writes)
+				}
+				if isLast && writes > document.listed {
+					pastTheLimit(t)
+				}
+				return nil
+			}
+			d.requireStopped(ctx, t, "a pass that is one slow last batch")
+			if d.batches != 0 || len(last) != 1 {
+				t.Fatalf("the first try wrote %d batches after last batches of %v writes, want it stopped in its last batch", d.batches, last)
+			}
+			d.requirePass(ctx, t, "the next try")
+			if d.batches != 2 || len(last) != 2 || last[1] != document.listed {
+				t.Errorf("the next try wrote %d batches, and the last ones had %v writes, want an early batch and then the %d listed blocks alone", d.batches, last, document.listed)
+			}
+			requireHoldEnds(t, counts, "block-index", 1, 0)
+		})
 	}
 }
 
