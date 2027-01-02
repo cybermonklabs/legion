@@ -175,11 +175,7 @@ type Corpus struct {
 	Open     int           `json:"open"`
 	Events   int           `json:"events"`
 
-	LargestProject  string `json:"largest_project"`
-	ProjectOf2243   string `json:"project_of_2243,omitempty"`
-	ProjectOf108    string `json:"project_of_108,omitempty"`
-	ProjectOf12To49 string `json:"project_of_12_to_49,omitempty"`
-	OneIssueProject string `json:"one_issue_project,omitempty"`
+	LargestProject string `json:"largest_project"`
 
 	LargestSubtree       string `json:"largest_subtree,omitempty"`
 	LargestSubtreeIssues int    `json:"largest_subtree_issues,omitempty"`
@@ -190,20 +186,18 @@ type Corpus struct {
 	ThreeBelowRoot       string `json:"three_below_root,omitempty"`
 	Leaf                 string `json:"leaf"`
 
-	Priorities       []PriorityList `json:"priorities"`
-	OpenListPriority string         `json:"open_list_priority,omitempty"`
+	Priorities []PriorityList `json:"priorities"`
 
-	Keys             []string  `json:"keys"`
-	ChangedAfter     int64     `json:"changed_after"`
-	AfterEveryUpdate time.Time `json:"after_every_update"`
-	UpdatedWindow    Window    `json:"updated_window"`
-	ClosedWindow     Window    `json:"closed_window"`
-	PinnedBy         string    `json:"pinned_by"`
-	Pinned           int       `json:"pinned"`
-	OpenAsks         int       `json:"open_asks,omitempty"`
-	ReadMarks        int       `json:"read_marks,omitempty"`
-	CheckInSession   string    `json:"check_in_session,omitempty"`
-	CheckIns         int       `json:"check_ins,omitempty"`
+	Keys           []string `json:"keys"`
+	ChangedAfter   int64    `json:"changed_after"`
+	UpdatedWindow  Window   `json:"updated_window"`
+	ClosedWindow   Window   `json:"closed_window"`
+	PinnedBy       string   `json:"pinned_by"`
+	Pinned         int      `json:"pinned"`
+	OpenAsks       int      `json:"open_asks,omitempty"`
+	ReadMarks      int      `json:"read_marks,omitempty"`
+	CheckInSession string   `json:"check_in_session,omitempty"`
+	CheckIns       int      `json:"check_ins,omitempty"`
 
 	Root                 string `json:"root,omitempty"`
 	AboveHidden          string `json:"above_hidden,omitempty"`

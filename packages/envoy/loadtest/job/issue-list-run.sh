@@ -33,7 +33,7 @@
 #                 (5 requests a second, which the mix's header names), 1,000 sessions, writes at
 #                 20.6 a second (ten times production's ~177,700 a day), a 5-minute warm-up and a
 #                 30-minute window, and loadgen accesslog -judge over the window with the step's
-#                 summary.json and samples.json (-expect-head on the head side). It records select
+#                 summary.json and samples.json. It records select
 #                 version() and the extensions of the running database, the container's CPU and
 #                 memory (its cgroup, at the start and at the end of the step), both commits and
 #                 the runtime, which report.md's head names: the Go release that built Dispatch's
@@ -1903,7 +1903,6 @@ run_load() {
   from=$(jq -er .window_start "$step/meta.json") || fail "the step's meta.json names no window_start"
   to=$(jq -er .window_end "$step/meta.json") || fail "the step's meta.json names no window_end"
   judge=(-log "$step/dispatch.log" -from "$from" -to "$to" -mix "$mix" -summary "$step/summary.json" -samples "$step/samples.json" -judge)
-  [ "$side" != head ] || judge+=(-expect-head)
   logged report "$lt/stack.sh" loadgen accesslog "${judge[@]}" || verdict=$?
   {
     report_head c-limits " ($from to $to)"

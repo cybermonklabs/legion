@@ -62,8 +62,7 @@ Events, delivery and requests
       commit rows were not read. [count; events.issue_topic_receipts,
       events.expected_issue_topic_receipts]
   req/s target / sent: The target rate, then the requests scheduled in the window that were sent,
-      divided by the window. The reads of a mix's slow readers (readers=<n>) count as sent too, and
-      they have no schedule. "0" when the target is 0. The target is --requests times the schedule's
+      divided by the window. "0" when the target is 0. The target is --requests times the schedule's
       time-weighted mean factor (1 without --schedule). Of a route mix whose rows run in groups
       (group=<n>), sent counts the judged part of each group's span alone, so it is below the target
       by design. The mark (below 95%) follows when the sent rate is below 95% of

@@ -86,7 +86,7 @@ func TestTheAccessLogReaderReadsEveryShapeOfLine(t *testing.T) {
 		sizes[l.Bytes] = l
 	}
 	for _, n := range []int64{1772, 3971, 424284, 3681594, 6729489, 47} {
-		if l, ok := sizes[n]; !ok || l.Route != "/api/v1/issues" || l.Status != 200 || l.Streamed || l.FirstByte || l.Held {
+		if l, ok := sizes[n]; !ok || l.Route != "/api/v1/issues" || l.Status != 200 || l.StreamFetches != 0 || l.FirstByte {
 			t.Errorf("issue-list-production.txt's answer of %d bytes read as %+v", n, l)
 		}
 	}
@@ -103,19 +103,18 @@ func TestTheAccessLogReaderReadsEveryShapeOfLine(t *testing.T) {
 	if len(shapes) != 6 {
 		t.Fatalf("issue-list-new-shapes.txt read %d lines, want 6", len(shapes))
 	}
-	if l := shapes[0]; !l.Streamed || l.StreamFetches != 3 || !l.Held || l.StreamHoldStartMs != 3 || l.StreamHoldMs != 810 ||
-		!l.FirstByte || l.FirstByteMs != 34 || l.ElapsedMs != 813 || l.QueryKeys != "project" || l.StreamEnd != "" || l.Aborted || l.UserAgent != "dispatch-cli/1.0" {
+	if l := shapes[0]; l.StreamFetches != 3 || !l.FirstByte || l.FirstByteMs != 34 || l.ElapsedMs != 813 || l.QueryKeys != "project" || l.StreamEnd != "" || l.Aborted || l.UserAgent != "dispatch-cli/1.0" {
 		t.Errorf("the whole stream read as %+v", l)
 	}
 	for i, end := range []string{"database", "write", "timeout"} {
-		if l := shapes[i+1]; l.StreamEnd != end || !l.Aborted || l.Status != 200 || l.StreamFetches != 2 || l.StreamHoldMs != 808 || l.FirstByteMs != 34 {
+		if l := shapes[i+1]; l.StreamEnd != end || !l.Aborted || l.Status != 200 || l.StreamFetches != 2 || l.FirstByteMs != 34 {
 			t.Errorf("the stream that ended early by %s read as %+v", end, l)
 		}
 	}
-	if l := shapes[4]; l.Status != accesslog.StatusClientClosed || l.Aborted || l.StreamEnd != "" || !l.Streamed {
+	if l := shapes[4]; l.Status != accesslog.StatusClientClosed || l.Aborted || l.StreamEnd != "" || l.StreamFetches == 0 {
 		t.Errorf("the stream its client closed read as %+v", l)
 	}
-	if l := shapes[5]; l.Route != "/api/v2/issues" || l.QueryKeys != "ancestor,changed_after,key" || l.Streamed || l.Held || l.FirstByte {
+	if l := shapes[5]; l.Route != "/api/v2/issues" || l.QueryKeys != "ancestor,changed_after,key" || l.StreamFetches != 0 || l.FirstByte {
 		t.Errorf("the /api/v2 line with query_keys read as %+v", l)
 	}
 

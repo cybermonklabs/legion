@@ -33,11 +33,6 @@ func filterRow(filter string) string { return filter + "=" }
 
 var queryHoleKeys = map[string]string{"{il_keys_100}": "key"}
 
-const (
-	dispatchSharedPool            = 42
-	dispatchIndexBuildConnections = 6
-)
-
 const unmeasured = "unmeasured: the log holds no line of it"
 
 type listForm struct {
@@ -109,7 +104,6 @@ type issueListRow struct {
 	FirstByteMs     percentiles
 	ElapsedMs       percentiles
 	DBMs            percentiles
-	Streamed        bool
 	Pager           *cursorSummary
 	PageCount       int
 	LastOffset      int64
@@ -134,45 +128,9 @@ func issueListRowOf(name string, lines []accessLine, offered int) issueListRow {
 			r.ToFirstByte++
 		}
 		elapsed[i], db[i] = l.ElapsedMs, l.DBMs
-		r.Streamed = r.Streamed || l.Streamed
 	}
 	r.FirstByteMs, r.ElapsedMs, r.DBMs = percentilesOf(firstByte), percentilesOf(elapsed), percentilesOf(db)
 	return r
-}
-
-type streamHolds struct {
-	Lines     int
-	Most      int
-	LongestMs int64
-}
-
-type lineSpan struct{ from, to time.Time }
-
-func mostAtOnce(spans []lineSpan) int {
-	slices.SortFunc(spans, func(a, b lineSpan) int { return a.from.Compare(b.from) })
-	most := 0
-	var open []time.Time
-	for _, s := range spans {
-		open = slices.DeleteFunc(open, func(end time.Time) bool { return !end.After(s.from) })
-		open = append(open, s.to)
-		most = max(most, len(open))
-	}
-	return most
-}
-
-func streamHoldsOf(lines []accessLine) streamHolds {
-	var holds []lineSpan
-	var s streamHolds
-	for _, l := range lines {
-		if !l.Held {
-			continue
-		}
-		from := l.started().Add(time.Duration(l.StreamHoldStartMs) * time.Millisecond)
-		holds = append(holds, lineSpan{from, from.Add(time.Duration(l.StreamHoldMs) * time.Millisecond)})
-		s.LongestMs = max(s.LongestMs, l.StreamHoldMs)
-	}
-	s.Lines, s.Most = len(holds), mostAtOnce(holds)
-	return s
 }
 
 const postgresProcess = "postgres"
@@ -227,10 +185,8 @@ type issueListReport struct {
 	Routes       []issueListRow
 	Forms        []issueListRow
 	Values       []issueListRow
-	Holds        streamHolds
 	Cores        *postgresCores
 	CoresWhy     string
-	SharedPool   int
 	V2Forms      bool
 	Last         *issueListReport
 	LastFrom     time.Time
@@ -324,7 +280,7 @@ func issueListReportOf(lines []accessLine, mix *routeMix, offered map[string]int
 		}
 		return n
 	}
-	rep := issueListReport{Holds: streamHoldsOf(lines)}
+	var rep issueListReport
 	names := slices.Clone(issueListRoutes)
 	for _, filter := range issueListFilters {
 		names = append(names, filterRow(filter))
@@ -720,7 +676,7 @@ func (rep *issueListReport) recovery() (bool, string) {
 		allVisibleShare(start), start.RelAllVisible, start.RelPages, bound(visible), recoveryAllVisiblePercent)
 }
 
-func (rep *issueListReport) judgeRows(head bool) int {
+func (rep *issueListReport) judgeRows() int {
 	failed := 0
 	for i := range rep.Routes {
 		rep.Routes[i].judge()
@@ -730,9 +686,6 @@ func (rep *issueListReport) judgeRows(head bool) int {
 		r.Failures = nil
 		if rep.V2Forms {
 			r.judge()
-		}
-		if head && r.Streamed && r.Left > 0 {
-			r.Failures = append(r.Failures, fmt.Sprintf("%d answers of a streamed form were 499 at the head, where no client of the run closes a request", r.Left))
 		}
 	}
 	for i := range rep.Values {
@@ -812,12 +765,10 @@ func writeIssueListRows(md *markdown, title, about string, rows, last []issueLis
 	}
 }
 
-func (rep *issueListReport) writeStreams(md *markdown) {
-	md.line("\n## The streams' cost\n")
-	md.line("A streamed answer holds one connection of Dispatch's shared pool from its request's start (its line's time less `elapsed_ms`) plus `stream_hold_start_ms`, for `stream_hold_ms`; %d lines carry a hold. Postgres's cores are from the in-window samples of samples.json.\n", rep.Holds.Lines)
-	md.header("measure", "the run", "budget")
-	md.row("most streams held at one time", strconv.Itoa(rep.Holds.Most), "the shared pool's "+sharedPoolText(rep.SharedPool))
-	md.row("longest `stream_hold_ms`", strconv.FormatInt(rep.Holds.LongestMs, 10), "-")
+func (rep *issueListReport) writeCores(md *markdown) {
+	md.line("\n## Postgres's cores\n")
+	md.line("Postgres's cores are from the in-window samples of samples.json.\n")
+	md.header("measure", "the run")
 	mean, minute := "-", "-"
 	if c := rep.Cores; c != nil {
 		mean = fmt.Sprintf("%.2f over %d samples", c.Mean, c.Samples)
@@ -825,8 +776,8 @@ func (rep *issueListReport) writeStreams(md *markdown) {
 			minute = fmt.Sprintf("%.2f over %d whole minutes", c.HighestMinute, c.Minutes)
 		}
 	}
-	md.row("Postgres cores, mean over the window", mean, "-")
-	md.row("Postgres cores, highest 1-minute mean", minute, "-")
+	md.row("Postgres cores, mean over the window", mean)
+	md.row("Postgres cores, highest 1-minute mean", minute)
 	if rep.CoresWhy != "" {
 		md.line("\nPostgres's cores are not known: %s.", rep.CoresWhy)
 	}
@@ -887,20 +838,20 @@ func (rep *issueListReport) writeV2Forms(md *markdown, t v2FormTitles, judge boo
 	}
 }
 
-func issueListVerdict(w io.Writer, rep *issueListReport, judge, head, offersKnown bool) error {
+func issueListVerdict(w io.Writer, rep *issueListReport, judge, offersKnown bool) error {
 	var md markdown
 	var verdict error
 	failed, lastFailed := 0, 0
 	groupFailed := make([][2]int, len(rep.Groups))
 	var unpaged []string
 	if judge {
-		failed = rep.judgeRows(head)
+		failed = rep.judgeRows()
 		if rep.Last != nil {
-			lastFailed = rep.Last.judgeRows(head)
+			lastFailed = rep.Last.judgeRows()
 		}
 		for i := range rep.Groups {
 			g := &rep.Groups[i].Report
-			groupFailed[i] = [2]int{g.judgeRows(head), g.Last.judgeRows(head)}
+			groupFailed[i] = [2]int{g.judgeRows(), g.Last.judgeRows()}
 		}
 		if rep.V2Forms && rep.PagersKnown {
 			unpaged = rep.judgePagers()
@@ -937,10 +888,10 @@ func issueListVerdict(w io.Writer, rep *issueListReport, judge, head, offersKnow
 	} else {
 		writeIssueListRows(&md, "The issue list's routes and filters", "Each /api/v2 route of the issue list, and each new filter of the /api/v2 issue list over its lines of both /api/v2 routes (a form by its template, any other line by `query_keys`). A line is judged to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise; `≥ 1 s` counts the judged times of 1,000 ms or more, and `5xx` the lines of status 500 or more and those with `aborted=true`.", rep.Routes, nil, judge, false, false)
 		if len(rep.Forms) > 0 {
-			writeIssueListRows(&md, "The forms", "Each form of the mix, by the `User-Agent` loadgen-issue-list/<form> its requests carry, at the base and at the head alike. A form is reported and fails only when unmeasured or, at the head, on a `499` of a form whose answers streamed.", rep.Forms, nil, judge, false, false)
+			writeIssueListRows(&md, "The forms", "Each form of the mix, by the `User-Agent` loadgen-issue-list/<form> its requests carry, at the base and at the head alike. A form is reported and fails only when unmeasured.", rep.Forms, nil, judge, false, false)
 		}
 	}
-	rep.writeStreams(&md)
+	rep.writeCores(&md)
 	if rep.Visibility != nil {
 		rep.writeVisibility(&md)
 	}
@@ -980,7 +931,7 @@ func issueListVerdict(w io.Writer, rep *issueListReport, judge, head, offersKnow
 		case rep.V2Forms:
 			md.line("\nPASS: every one of %d rows of the /api/v2 issue list meets the read limits%s (each /api/v2 route, each filter and each form of the mix, a line judged to its first byte where it carries one)", rep.rows(), both)
 		default:
-			md.line("\nPASS: every one of %d rows of the issue list meets the read limits (each route and each filter within them, a line judged to its first byte where it carries one; each form measured, and at the head a streamed form with no 499)", rep.rows())
+			md.line("\nPASS: every one of %d rows of the issue list meets the read limits (each route and each filter within them, a line judged to its first byte where it carries one; each form measured)", rep.rows())
 		}
 		each, it := "in the window", "in the window"
 		if len(rep.Groups) > 0 {

@@ -15,8 +15,7 @@ import (
 // The forms of an issue list's advances filter that its line names as advances_form
 // (NoteAdvancesForm).
 const (
-	// AdvancesFormOne is one priority id alone: the list of one priority, which the load harness's
-	// report reads a row of its own for.
+	// AdvancesFormOne is one priority id alone: the list of one priority.
 	AdvancesFormOne     = "one"
 	advancesFormKeyword = "keyword"
 	advancesFormSeveral = "several"

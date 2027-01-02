@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
 
 const (
@@ -28,47 +27,39 @@ const (
 )
 
 type accessLine struct {
-	At                time.Time
-	Method            string
-	Route             string
-	Path              string
-	CallerKind        string
-	Caller            string
-	UserAgent         string
-	Status            int
-	ElapsedMs         int64
-	Bytes             int64
-	DBMs              int64
-	DBCalls           int64
-	DBWaitMs          int64
-	RosterWaitMs      int64
-	Credential        string
-	SearchKey         string
-	SearchShape       string
-	QueryKeys         string
-	Streamed          bool
-	StreamFetches     int64
-	Held              bool
-	StreamHoldStartMs int64
-	StreamHoldMs      int64
-	FirstByte         bool
-	FirstByteMs       int64
-	ToLastByte        bool
-	StreamEnd         string
-	Aborted           bool
-	PageKnown         bool
-	PageOffset        int64
-	PageTotal         int64
-	PageLimit         int64
+	At            time.Time
+	Method        string
+	Route         string
+	Path          string
+	CallerKind    string
+	Caller        string
+	UserAgent     string
+	Status        int
+	ElapsedMs     int64
+	Bytes         int64
+	DBMs          int64
+	DBCalls       int64
+	DBWaitMs      int64
+	RosterWaitMs  int64
+	Credential    string
+	SearchKey     string
+	SearchShape   string
+	QueryKeys     string
+	StreamFetches int64
+	FirstByte     bool
+	FirstByteMs   int64
+	ToLastByte    bool
+	StreamEnd     string
+	Aborted       bool
+	PageKnown     bool
+	PageOffset    int64
+	PageTotal     int64
+	PageLimit     int64
 }
 
 func (l accessLine) routeKey() string { return l.Method + " " + l.Route }
 
 func (l accessLine) toFirstByte() bool { return l.FirstByte && !l.ToLastByte }
-
-func (l accessLine) started() time.Time {
-	return l.At.Add(-time.Duration(l.ElapsedMs) * time.Millisecond)
-}
 
 func (l accessLine) judgedMs() int64 {
 	if l.toFirstByte() {
@@ -83,13 +74,13 @@ func parseAborted(value string) (bool, error) { return strconv.ParseBool(value) 
 
 func isJSONLine(line string) bool { return strings.HasPrefix(strings.TrimSpace(line), "{") }
 
-func jsonFields(line, message string) (map[string]string, error) {
+func jsonFields(line string) (map[string]string, error) {
 	read, err := dispatchlog.CloudLineOrPayload(line)
 	if err != nil {
 		if older, olderErr := dispatchlog.SlogJSONLine(line); olderErr == nil {
 			return fieldsOf(older), nil
 		}
-		if whole := read.Raw != ""; !whole || read.Message == message {
+		if whole := read.Raw != ""; !whole || read.Message == accesslog.Message {
 			return nil, err
 		}
 	}
@@ -109,7 +100,7 @@ func fieldsOf(read dispatchlog.Line) map[string]string {
 
 func looseLineFields(line string) (map[string]string, error) {
 	if isJSONLine(line) {
-		return jsonFields(strings.TrimSpace(line), accesslog.Message)
+		return jsonFields(strings.TrimSpace(line))
 	}
 	fields := openDocsParseLogfmt(line)
 	if fields["msg"] != accesslog.Message && dispatchlog.HasRawMessage(line, accesslog.Message) {
@@ -118,10 +109,10 @@ func looseLineFields(line string) (map[string]string, error) {
 	return fields, nil
 }
 
-func lineFields(line, message string) (map[string]string, error) {
+func lineFields(line string) (map[string]string, error) {
 	line = strings.TrimSpace(line)
 	if isJSONLine(line) {
-		return jsonFields(line, message)
+		return jsonFields(line)
 	}
 	read, err := dispatchlog.TextLine(line)
 	if err != nil {
@@ -134,7 +125,7 @@ func parseAccessLine(line string) (accessLine, bool, error) {
 	if !strings.Contains(line, `"`+accesslog.Message+`"`) {
 		return accessLine{}, false, nil
 	}
-	fields, err := lineFields(line, accesslog.Message)
+	fields, err := lineFields(line)
 	if err != nil {
 		return accessLine{}, false, err
 	}
@@ -172,12 +163,8 @@ func parseAccessLine(line string) (accessLine, bool, error) {
 			return accessLine{}, false, fmt.Errorf("a request line whose aborted %q does not read", value)
 		}
 	}
-	_, l.Streamed = fields["stream_fetches"]
 	_, l.FirstByte = fields["first_byte_ms"]
 	l.ToLastByte = l.routeKey() == "GET /api/v1/projects/{key}/artifacts"
-	_, holdStart := fields["stream_hold_start_ms"]
-	_, hold := fields["stream_hold_ms"]
-	l.Held = holdStart && hold
 	return l, true, nil
 }
 
@@ -192,8 +179,6 @@ var accessLineNumbers = []struct {
 	{"db_wait_ms", func(l *accessLine) *int64 { return &l.DBWaitMs }},
 	{"roster_wait_ms", func(l *accessLine) *int64 { return &l.RosterWaitMs }},
 	{"stream_fetches", func(l *accessLine) *int64 { return &l.StreamFetches }},
-	{"stream_hold_start_ms", func(l *accessLine) *int64 { return &l.StreamHoldStartMs }},
-	{"stream_hold_ms", func(l *accessLine) *int64 { return &l.StreamHoldMs }},
 	{"first_byte_ms", func(l *accessLine) *int64 { return &l.FirstByteMs }},
 }
 
@@ -201,57 +186,6 @@ func logScanner(r io.Reader) *bufio.Scanner {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 	return scanner
-}
-
-func sharedPoolOf(logPath string, to time.Time) (connections int, err error) {
-	f, err := os.Open(logPath)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = f.Close() }()
-	var newest time.Time
-	scanner := logScanner(f)
-	for n := 1; scanner.Scan(); n++ {
-		if !strings.Contains(scanner.Text(), `"`+accesslog.RolesMessage+`"`) {
-			continue
-		}
-		fields, err := lineFields(scanner.Text(), accesslog.RolesMessage)
-		if err != nil {
-			return 0, fmt.Errorf("%s: line %d: %w", logPath, n, err)
-		}
-		if fields["msg"] != accesslog.RolesMessage {
-			continue
-		}
-		at, err := time.Parse(time.RFC3339Nano, fields["time"])
-		if err != nil {
-			return 0, fmt.Errorf("%s: line %d: a process's start whose time %q does not read: %w", logPath, n, fields["time"], err)
-		}
-		if at.Before(newest) || (!to.IsZero() && at.After(to)) {
-			continue
-		}
-		started, err := roles.Parse(fields["roles"])
-		if err != nil {
-			return 0, fmt.Errorf("%s: line %d: a process's start whose roles do not read: %w", logPath, n, err)
-		}
-		if !started.Has(roles.API) {
-			continue
-		}
-		newest = at
-		if connections, err = strconv.Atoi(fields["shared"]); err != nil {
-			return 0, fmt.Errorf("%s: line %d: a process's start whose shared pool %q does not read", logPath, n, fields["shared"])
-		}
-		if started.Has(roles.Worker) {
-			connections -= dispatchIndexBuildConnections
-		}
-	}
-	return connections, scanner.Err()
-}
-
-func sharedPoolText(connections int) string {
-	if connections == 0 {
-		return fmt.Sprintf("%d connections by default: the log names no size", dispatchSharedPool)
-	}
-	return fmt.Sprintf("%d connections", connections)
 }
 
 func readAccessLog(r io.Reader, from, to time.Time) ([]accessLine, error) {
@@ -501,8 +435,8 @@ func runAccessLog(args []string) error {
 	mixPath := fs.String("mix", "", "the route mix whose routes the report gives, each Dispatch route once, with the log's other routes named and counted under it (default: every route of the log); a mix that names a form of the issue list (a line with an encoding, routes-INFRA-7548.txt) gives the issue list's report")
 	summaryPath := fs.String("summary", "", "the step's summary.json, whose requests.routes.<route name>.count, every request the generator sent on a line of the mix in the window, is what that line offered its Dispatch route and, in the issue list's report, its form and its filter; with -v2-forms, its requests.routes.<route name>.cursor is what each form's answers did to its pager over the window (default: offers and pagers not known)")
 	samplesPath := fs.String("samples", "", "the step's samples.json, whose in-window CPU ticks of Postgres give the issue list's report the stack's Postgres cores: their mean over the window and their highest mean over a whole minute (default: not known); the issue list's report alone reads it")
-	issueList := fs.Bool("issue-list", false, "give the issue list's report (dispatch://INFRA-7548) with no mix of its forms, as over production's log: its routes, its filters by query_keys and the streams")
-	expectHead := fs.Bool("expect-head", false, "judge the issue list's run as the head's: a form whose answers streamed (stream_fetches) fails on any 499, since no client of the run closes a request (default: the base's, whose 499 answers are counted and not judged)")
+	issueList := fs.Bool("issue-list", false, "give the issue list's report (dispatch://INFRA-7548) with no mix of its forms, as over production's log: its routes and its filters by query_keys")
+	expectHead := fs.Bool("expect-head", false, "with -visibility, judge the run as the head's: under -judge, refuse a skipped start state, since the head's run judges the recovery from it (default: the base's, whose skipped start state is reported and its recovery not judged)")
 	v2Forms := fs.Bool("v2-forms", false, "give the issue list's report of a -mix of /api/v2 forms alone (routes-INFRA-7548-v2-tenfold.txt, c-v2-tenfold): the /api/v2 routes, the filters and the forms, each row over the whole window and, beside it, over the window's last 5 minutes alone (to -to, or to the log's last line), with -summary each form's pages, last pages and pager faults over the whole window, and under -judge each form judged on the read limits as a route is over both, but for the served share over the last 5 minutes, whose offers summary.json does not count, and with -summary failed where its pager reached no last page in the window")
 	groupWarmup := fs.Duration("group-warmup", 0, "with -v2-forms and a -mix whose rows run in groups (a row's group=<n>), each group's warm-up, as loadgen run -group-warmup ran it: -from and -to are the measured window, from group 1's judged start to the last group's judged end, and each group's judged minutes are the window less the later groups' warm-ups, over the groups, each after its warm-up; no line of a warm-up counts on any row, each route, filter and form with no group is judged over the groups' judged minutes together and over the window's last 5 minutes, and each form of a group over its group's judged minutes and their last 5 minutes, in a table of its own (default 0)")
 	visibilityPath := fs.String("visibility", "", "with -v2-forms, the readings of the all-visible share of issues right after the start state's updates (or where the base side skipped them: the reading \""+visibilitySkipped+"\"), at the window's start and at its end, one JSON line each (job/issue-list-run.sh's visibility/readings.jsonl: reading, at, relpages, relallvisible, autovacuum_count and tries, the tries its analyze of issues took), which the report gives with the autovacuum runs on issues from the first reading to the window's start and in the window, and under -judge the visibility recovery of issues as a verdict of its own: at least 50% of its heap pages not all-visible at the reading after the updates, at least one autovacuum of issues from that reading to the window's start, and at least 90% of its heap pages all-visible at the window's start, which a skipped start state is not judged on. Under -judge it refuses a reading at the window's start whose analyze took more than one try, since it waited for an autovacuum, or that gives no tries, and, under -expect-head, a skipped start state (default: none)")
@@ -540,11 +474,14 @@ func runAccessLog(args []string) error {
 		mix = &m
 	}
 	listReport := *issueList || mixNamesAForm(mix)
-	if !listReport && (*samplesPath != "" || *expectHead || *v2Forms) {
-		return errors.New("-samples, -expect-head and -v2-forms are read by the issue list's report alone: give -issue-list, or a -mix that names a form of the issue list")
+	if !listReport && (*samplesPath != "" || *v2Forms) {
+		return errors.New("-samples and -v2-forms are read by the issue list's report alone: give -issue-list, or a -mix that names a form of the issue list")
 	}
 	if *visibilityPath != "" && !*v2Forms {
 		return errors.New("-visibility is read by the /api/v2 forms' report alone: give -v2-forms")
+	}
+	if *expectHead && *visibilityPath == "" {
+		return errors.New("-expect-head is read with the readings of the all-visible share alone: give -visibility")
 	}
 	if *groupWarmup != 0 && (!*v2Forms || mix == nil || mix.groupCount() == 0) {
 		return errors.New("-group-warmup is read by the /api/v2 forms' report of a -mix whose rows run in groups alone: give -v2-forms and such a -mix")
@@ -611,12 +548,9 @@ func runAccessLog(args []string) error {
 				}
 			}
 		}
-		if rep.SharedPool, err = sharedPoolOf(*logPath, to); err != nil {
-			return err
-		}
 		rep.coresFrom(samples, *samplesPath != "")
 		fmt.Printf("Dispatch's access log %s, %s: %d request lines\n\n", *logPath, window, len(lines))
-		return issueListVerdict(os.Stdout, &rep, *judge, *expectHead, offered != nil)
+		return issueListVerdict(os.Stdout, &rep, *judge, offered != nil)
 	}
 	rows := accessReport(lines, mix, offered)
 	if *judge && (len(rows) == 0 || len(lines) == 0) {

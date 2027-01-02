@@ -208,7 +208,7 @@ func TestTheAccessLogJudgeJudgesAStreamedFormToItsFirstByte(t *testing.T) {
 			{withFields(streamed, slow, "first_byte_ms"), "p95 5000 ms is over 300 ms"},
 		} {
 			rep := reportOf(t, linesOf(t, slices.Repeat([]string{c.line}, 100)...), mix, nil)
-			rep.judgeRows(true)
+			rep.judgeRows()
 			route := rowNamed(t, rep.Routes, issueListV2Route)
 			if failures := strings.Join(route.Failures, "; "); (c.fail == "") != (failures == "") || !strings.Contains(failures, c.fail) {
 				t.Fatalf("100 streams of 5 s judged %q, want %q (first byte %t)", failures, c.fail, c.fail == "")
@@ -242,7 +242,7 @@ func TestTheAccessLogJudgeFailsAnIssueListRouteOverItsLimit(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			rep := reportOf(t, run(c.firstByte), nil, nil)
 			var out strings.Builder
-			err := issueListVerdict(&out, &rep, true, true, false)
+			err := issueListVerdict(&out, &rep, true, false)
 			text := out.String()
 			for _, route := range rep.Routes {
 				want := ""
@@ -280,8 +280,8 @@ func TestTheAccessLogJudgeFailsAnIssueListRouteOverItsLimit(t *testing.T) {
 // TestTheAccessLogJudgeCountsAnAbortedStreamAsAFault holds a line with aborted=true, which every
 // early end of a stream writes whatever status it had sent (stream_end of each cause, the
 // new-shapes fixture's lines), to one 5xx, so two in 1,000 fail the route and one passes; a
-// client's close to a 499 and no 5xx, which at the head fails a form whose answers streamed and at
-// the base is counted alone; and production's aborted download to a 5xx too.
+// client's close to a 499 and no 5xx, which is counted and fails no form; and production's aborted
+// download to a 5xx too.
 func TestTheAccessLogJudgeCountsAnAbortedStreamAsAFault(t *testing.T) {
 	shapes := fixtureText(t, "issue-list-new-shapes.txt")
 	for i := range shapes {
@@ -304,7 +304,7 @@ func TestTheAccessLogJudgeCountsAnAbortedStreamAsAFault(t *testing.T) {
 	}{{1, ""}, {2, "2 5xx in 1000 is over 1 in 1000"}} {
 		lines := append(slices.Repeat([]string{whole}, 1000-c.aborted), slices.Repeat([]string{database}, c.aborted)...)
 		rep := reportOf(t, linesOf(t, lines...), nil, nil)
-		rep.judgeRows(false)
+		rep.judgeRows()
 		route := rowNamed(t, rep.Routes, issueListV2Route)
 		if failures := strings.Join(route.Failures, "; "); failures != c.fail {
 			t.Fatalf("%d early ends in 1,000 judged %q, want %q", c.aborted, failures, c.fail)
@@ -314,16 +314,10 @@ func TestTheAccessLogJudgeCountsAnAbortedStreamAsAFault(t *testing.T) {
 	tagged := func(line string) string {
 		return withFields(line, map[string]string{"user_agent": formAgent("v2-big-project")})
 	}
-	for _, c := range []struct {
-		head bool
-		fail string
-	}{{false, ""}, {true, "1 answers of a streamed form were 499 at the head"}} {
-		rep := reportOf(t, linesOf(t, tagged(whole), tagged(closed)), mix, nil)
-		rep.judgeRows(c.head)
-		form := rowNamed(t, rep.Forms, "v2-big-project")
-		if failures := strings.Join(form.Failures, "; "); (c.fail == "") != (failures == "") || !strings.Contains(failures, c.fail) || form.Faults != 0 {
-			t.Fatalf("a streamed form with one client's close (head %t) judged %q with %d 5xx, want %q and none", c.head, failures, form.Faults, c.fail)
-		}
+	closedOnce := reportOf(t, linesOf(t, tagged(whole), tagged(closed)), mix, nil)
+	closedOnce.judgeRows()
+	if form := rowNamed(t, closedOnce.Forms, "v2-big-project"); len(form.Failures) != 0 || form.Faults != 0 || form.Left != 1 {
+		t.Fatalf("a form with one client's close judged %q with %d 5xx and %d 499, want no failure, none and 1", form.Failures, form.Faults, form.Left)
 	}
 }
 
@@ -355,7 +349,7 @@ func TestTheAccessLogJudgeFailsAnUnmeasuredForm(t *testing.T) {
 			}
 		}
 		rep := reportOf(t, kept, mix, nil)
-		rep.judgeRows(true)
+		rep.judgeRows()
 		return rep
 	}
 	unmeasuredRows := func(rep issueListReport) []string {
@@ -403,7 +397,7 @@ func TestTheAccessLogJudgeFailsAnUnmeasuredForm(t *testing.T) {
 	}
 	t.Run("production's lines carry no filter", func(t *testing.T) {
 		rep := reportOf(t, readFixture(t, "issue-list-production.txt"), nil, nil)
-		rep.judgeRows(false)
+		rep.judgeRows()
 		for _, filter := range issueListFilters {
 			if r := rowNamed(t, rep.Routes, filterRow(filter)); !slices.Equal(r.Failures, []string{unmeasured}) {
 				t.Errorf("the filter %s over production's lines judged %q, want it unmeasured", filter, r.Failures)
@@ -415,49 +409,76 @@ func TestTheAccessLogJudgeFailsAnUnmeasuredForm(t *testing.T) {
 	})
 }
 
-func heldLine(t *testing.T, start time.Time, holdStart, hold, elapsed int64) string {
-	t.Helper()
-	return withFields(v2ListLine(fixtureText(t, "issue-list-new-shapes.txt")[0]), map[string]string{
-		"time":                 lineTime(start.Add(time.Duration(elapsed) * time.Millisecond)),
-		"elapsed_ms":           strconv.FormatInt(elapsed, 10),
-		"stream_hold_start_ms": strconv.FormatInt(holdStart, 10),
-		"stream_hold_ms":       strconv.FormatInt(hold, 10),
-	})
+func postgresSamples(cores func(i int) float64) []sample {
+	at := time.Date(2026, 12, 3, 14, 0, 0, 0, time.UTC)
+	ticks := 0.0
+	var ss []sample
+	for i := range 37 {
+		if i > 0 {
+			ticks += cores(i-1) * 5 * clkTck
+		}
+		ss = append(ss, sample{At: at.Add(time.Duration(i) * 5 * time.Second), InWindow: true, CPUTicks: map[string]float64{postgresProcess: ticks}})
+	}
+	return ss
 }
 
-// TestTheAccessLogJudgeCountsTheMostStreamsHeldAtOnce holds the most holds open at one time to
-// each line's own hold interval: the request's start (the line's time less elapsed_ms) plus
-// stream_hold_start_ms, for stream_hold_ms. Two holds that overlap are two; two one after the
-// other are one, though the first answer's trailer ends after the second hold begins, so the
-// lines' own spans overlap; a hold that begins as the other ends is one beside it; a line with no
-// hold holds none.
-func TestTheAccessLogJudgeCountsTheMostStreamsHeldAtOnce(t *testing.T) {
-	at := time.Date(2026, 12, 3, 14, 16, 20, 0, time.UTC)
-	ms := func(n int64) time.Time { return at.Add(time.Duration(n) * time.Millisecond) }
-	unheld := withFields(fixtureText(t, "issue-list-new-shapes.txt")[5], map[string]string{"time": lineTime(ms(150))})
+func TestTheIssueListReportGivesThePostgresCores(t *testing.T) {
+	dir := t.TempDir()
+	spikePath, sustainedPath := filepath.Join(dir, "spike.json"), filepath.Join(dir, "sustained.json")
+	writeFixtureJSON(t, spikePath, postgresSamples(func(i int) float64 { return map[bool]float64{true: 8, false: 1}[i == 18] }))
+	writeFixtureJSON(t, sustainedPath, postgresSamples(func(i int) float64 { return map[bool]float64{true: 2, false: 1}[i >= 12 && i < 24] }))
+	readSamplesOf := func(path string) []sample {
+		t.Helper()
+		ss, err := readSamples(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ss
+	}
+	report := func(samplesPath string) (issueListReport, string) {
+		t.Helper()
+		rep := reportOf(t, nil, nil, nil)
+		var ss []sample
+		if samplesPath != "" {
+			ss = readSamplesOf(samplesPath)
+		}
+		rep.coresFrom(ss, samplesPath != "")
+		var out strings.Builder
+		if err := issueListVerdict(&out, &rep, false, false); err != nil {
+			t.Fatal(err)
+		}
+		return rep, out.String()
+	}
+	spike, spikeText := report(spikePath)
+	sustained, sustainedText := report(sustainedPath)
 	for _, c := range []struct {
-		name    string
-		lines   []string
-		most    int
-		longest int64
-	}{
-		{"two holds that overlap", []string{heldLine(t, at, 3, 900, 1000), heldLine(t, ms(500), 3, 900, 1000)}, 2, 900},
-		{"one hold after the other, the first answer's trailer ending after the second hold begins",
-			[]string{heldLine(t, at, 3, 100, 500), heldLine(t, ms(200), 3, 120, 200)}, 1, 120},
-		{"a hold that begins as the other ends", []string{heldLine(t, at, 3, 100, 500), heldLine(t, ms(100), 3, 50, 200)}, 1, 100},
-		{"three at once beside a line that holds none",
-			[]string{heldLine(t, at, 3, 400, 450), heldLine(t, ms(100), 3, 400, 450), heldLine(t, ms(200), 3, 400, 450), unheld}, 3, 400},
+		name          string
+		cores         *postgresCores
+		mean, highest float64
+	}{{"a spike", spike.Cores, 215.0 / 180, 95.0 / 60}, {"a sustained minute", sustained.Cores, 240.0 / 180, 2}} {
+		if c.cores == nil || c.cores.Samples != 37 || c.cores.Minutes != 3 ||
+			fmt.Sprintf("%.4f %.4f", c.cores.Mean, c.cores.HighestMinute) != fmt.Sprintf("%.4f %.4f", c.mean, c.highest) {
+			t.Fatalf("%s read Postgres's cores %+v, want a mean of %.4f and a highest minute of %.4f over 37 samples", c.name, c.cores, c.mean, c.highest)
+		}
+	}
+	if spike.Cores.HighestMinute >= sustained.Cores.HighestMinute {
+		t.Fatalf("a spike's highest minute %.2f is not below a sustained minute's %.2f", spike.Cores.HighestMinute, sustained.Cores.HighestMinute)
+	}
+	if p, q := summarizeResources(readSamplesOf(spikePath), 0, 180).CPUCoresPeak5s[postgresProcess], summarizeResources(readSamplesOf(sustainedPath), 0, 180).CPUCoresPeak5s[postgresProcess]; p != 8 || q != 2 {
+		t.Fatalf("the 5-second peaks read %g and %g, want 8 for the spike and 2 for the sustained minute", p, q)
+	}
+	for text, rows := range map[string][]string{
+		spikeText:     {"| Postgres cores, mean over the window | 1.19 over 37 samples |", "| Postgres cores, highest 1-minute mean | 1.58 over 3 whole minutes |"},
+		sustainedText: {"| Postgres cores, mean over the window | 1.33 over 37 samples |", "| Postgres cores, highest 1-minute mean | 2.00 over 3 whole minutes |"},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			rep := reportOf(t, linesOf(t, c.lines...), nil, nil)
-			held := len(c.lines)
-			if slices.Contains(c.lines, unheld) {
-				held--
+		for _, row := range rows {
+			if !strings.Contains(text, row) {
+				t.Errorf("the report holds no row %q:\n%s", row, text)
 			}
-			if rep.Holds.Most != c.most || rep.Holds.LongestMs != c.longest || rep.Holds.Lines != held {
-				t.Fatalf("the holds read %+v, want the most %d, the longest %d ms over %d lines", rep.Holds, c.most, c.longest, held)
-			}
-		})
+		}
+	}
+	if _, text := report(""); !strings.Contains(text, "| Postgres cores, mean over the window | - |") || !strings.Contains(text, "Postgres's cores are not known: no samples.json was given.") {
+		t.Fatalf("a report with no samples.json does not say its cores are not known:\n%s", text)
 	}
 }
 
@@ -520,7 +541,7 @@ func TestTheV2FormsJudgeHoldsEachFormToTheReadLimits(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			lines := logWith(c.form, c.ms, c.faults)
 			plain := reportOf(t, lines, &mix, nil)
-			plain.judgeRows(true)
+			plain.judgeRows()
 			if form := rowNamed(t, plain.Forms, c.form); len(form.Failures) != 0 {
 				t.Fatalf("without -v2-forms the form %s judged %q, want it measured and not failed", c.form, form.Failures)
 			}
@@ -530,7 +551,7 @@ func TestTheV2FormsJudgeHoldsEachFormToTheReadLimits(t *testing.T) {
 				t.Fatal(err)
 			}
 			var out strings.Builder
-			verdict := issueListVerdict(&out, &rep, true, true, false)
+			verdict := issueListVerdict(&out, &rep, true, false)
 			var names []string
 			for _, r := range rep.Routes {
 				names = append(names, r.Route)
@@ -649,7 +670,7 @@ func TestTheV2FormsJudgeJudgesTheWindowsLastFiveMinutesAlone(t *testing.T) {
 				t.Fatal(err)
 			}
 			var out strings.Builder
-			verdict := issueListVerdict(&out, &rep, true, true, false)
+			verdict := issueListVerdict(&out, &rep, true, false)
 			text := out.String()
 			if !rep.LastFrom.Equal(spanFrom) || !rep.LastTo.Equal(end) || rep.Last == nil || len(rep.Last.Routes) != len(rep.Routes) || len(rep.Last.Forms) != len(rep.Forms) {
 				t.Fatalf("the last span is %v to %v with %v, want %v to %v with the whole window's rows", rep.LastFrom, rep.LastTo, rep.Last, spanFrom, end)
@@ -829,7 +850,7 @@ func TestTheV2FormsJudgeJudgesEachGroupsFormsOverTheirGroupsSpan(t *testing.T) {
 				t.Fatal(err)
 			}
 			var out strings.Builder
-			verdict := issueListVerdict(&out, &rep, true, true, false)
+			verdict := issueListVerdict(&out, &rep, true, false)
 			text := out.String()
 			if len(rep.Groups) != len(spans) {
 				t.Fatalf("the report holds %d groups, want %d:\n%s", len(rep.Groups), len(spans), text)
@@ -955,7 +976,7 @@ func TestTheV2FormsReportGivesTheAllVisibleShareAfterTheUpdatesAndAtTheWindowsSt
 			return "", err
 		}
 		var out strings.Builder
-		if err := issueListVerdict(&out, &rep, false, true, false); err != nil {
+		if err := issueListVerdict(&out, &rep, false, false); err != nil {
 			t.Fatal(err)
 		}
 		return out.String(), nil
@@ -1092,7 +1113,7 @@ func TestTheV2FormsJudgeFailsAStartStateWhoseVisibilityDidNotRecover(t *testing.
 				t.Fatal(err)
 			}
 			var out strings.Builder
-			verdict := issueListVerdict(&out, &rep, true, true, false)
+			verdict := issueListVerdict(&out, &rep, true, false)
 			text := out.String()
 			if rows := fmt.Sprintf("PASS: every one of %d rows of the /api/v2 issue list meets the read limits", rep.rows()); !strings.Contains(text, rows) {
 				t.Fatalf("the report lacks the rows' %q:\n%s", rows, text)
@@ -1131,7 +1152,7 @@ func TestTheV2FormsReportJudgesNoRecoveryOfASkippedStartState(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out strings.Builder
-	verdict := issueListVerdict(&out, &rep, true, false, false)
+	verdict := issueListVerdict(&out, &rep, true, false)
 	text := out.String()
 	if verdict != nil {
 		t.Fatalf("the verdict is %v, want the rows' pass alone:\n%s", verdict, text)
@@ -1159,7 +1180,8 @@ func TestTheV2FormsReportJudgesNoRecoveryOfASkippedStartState(t *testing.T) {
 // no tries; and under -expect-head a start state whose updates were skipped, since the head's run
 // judges its recovery. A reading at the window's start of one try taken 5 s after -from, a skipped
 // start state of the base side and the start state's updates at the head are judged. Without
-// -judge the command gives the readings it would refuse, and refuses none.
+// -judge the command gives the readings it would refuse, and refuses none. It refuses -expect-head
+// with no -visibility.
 func TestTheV2FormsJudgeRefusesReadingsItCannotJudge(t *testing.T) {
 	for _, c := range []struct {
 		name       string
@@ -1216,6 +1238,12 @@ func TestTheV2FormsJudgeRefusesReadingsItCannotJudge(t *testing.T) {
 			t.Fatalf("loadgen accesslog answered %v, want the refusal of the reading at the window's start", err)
 		}
 	})
+	t.Run("the command refuses -expect-head without the readings", func(t *testing.T) {
+		_, err := accessLogOutput(t, []string{"-log", log, "-mix", issueListV2TenfoldMixName, "-v2-forms", "-judge", "-expect-head"})
+		if err == nil || !strings.Contains(err.Error(), "give -visibility") {
+			t.Fatalf("loadgen accesslog answered %v, want the refusal of -expect-head with no -visibility", err)
+		}
+	})
 	t.Run("without -judge the command gives the readings and refuses none", func(t *testing.T) {
 		out, err := accessLogOutput(t, []string{"-log", log, "-mix", issueListV2TenfoldMixName, "-v2-forms", "-visibility", retried, "-expect-head"})
 		if err != nil {
@@ -1249,38 +1277,6 @@ func accessLogOutput(t *testing.T, args []string) (string, error) {
 		t.Fatal(err)
 	}
 	return string(out), runErr
-}
-
-// TestTheIssueListReportNamesTheSharedPoolOfTheProcessThatServedTheStep: the report's budget of
-// streams is the shared pool of the newest process that serves requests and started by the window's
-// end, as its "dispatch: roles" line gives it, in text or in JSON, less the index builds'
-// connections where the process runs every role. A worker's line, a later process's and a later
-// role's that this build does not know are not read.
-//
-//nolint:paralleltest // it replaces os.Stdout of the whole process
-func TestTheIssueListReportNamesTheSharedPoolOfTheProcessThatServedTheStep(t *testing.T) {
-	from := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
-	var log strings.Builder
-	start := func(at time.Time, roles string, shared int) {
-		fmt.Fprintf(&log, "time=%s level=INFO msg=\"dispatch: roles\" roles=%s shared=%d rooms=4 connections=139 process=a-process\n", lineTime(at), roles, shared)
-	}
-	fmt.Fprintf(&log, `{"time":%q,"severity":"INFO","message":"dispatch: roles","roles":"api,rooms","shared":51,"rooms":4,"connections":139,"process":"a-process"}`+"\n", lineTime(from.Add(-time.Minute)))
-	start(from.Add(-2*time.Minute), "all", 48)
-	start(from.Add(-30*time.Second), "worker", 12)
-	start(from.Add(time.Hour), "api", 60)
-	start(from.Add(2*time.Hour), "a-later-build's-role", 60)
-	log.WriteString(withFields(fixtureText(t, "issue-list-production.txt")[6], map[string]string{"time": lineTime(from.Add(5 * time.Second))}) + "\n")
-	path := filepath.Join(t.TempDir(), "dispatch.log")
-	if err := os.WriteFile(path, []byte(log.String()), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := accessLogOutput(t, []string{"-log", path, "-to", from.Add(8 * time.Second).Format(time.RFC3339), "-issue-list"}); err != nil ||
-		!strings.Contains(out, "the shared pool's 51 connections |") {
-		t.Errorf("the report does not name the 51 connections of the process that served the step: %v\n%s", err, out)
-	}
-	if connections, err := sharedPoolOf(path, from.Add(-90*time.Second)); err != nil || connections != 42 {
-		t.Errorf("a process of every role whose setting is 48 reads as a shared pool of %d connections, %v; want 42, the setting less the index builds' 6", connections, err)
-	}
 }
 
 // TestTheV2TenfoldRenderRefusesASkippedStartStateAtTheHead holds job/issue-list-run.sh render
@@ -1429,7 +1425,7 @@ func TestTheV2FormsJudgeFailsAFormWhosePagerReachedNoLastPage(t *testing.T) {
 	}
 	rep.withPagers(&mix, pagers)
 	var out strings.Builder
-	verdict := issueListVerdict(&out, &rep, true, true, true)
+	verdict := issueListVerdict(&out, &rep, true, true)
 	text := out.String()
 	if want := "2 forms of the /api/v2 issue list reached no last page of their answer in the window: v2-plain, v2-open"; verdict == nil || verdict.Error() != want {
 		t.Fatalf("the verdict is %v, want %q:\n%s", verdict, want, text)
@@ -1465,7 +1461,7 @@ func TestTheV2FormsJudgeFailsAFormWhosePagerReachedNoLastPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.Reset()
-	if err := issueListVerdict(&out, &plain, true, true, true); err != nil || strings.Contains(out.String(), "pager") {
+	if err := issueListVerdict(&out, &plain, true, true); err != nil || strings.Contains(out.String(), "pager") {
 		t.Fatalf("with no pager known the verdict is %v, want a pass that names no pager:\n%s", err, out.String())
 	}
 }
@@ -1503,8 +1499,8 @@ func TestTheV2FormsJudgeSeparatesValueLatencyAndMissingValues(t *testing.T) {
 			if err := rep.withLastSpan(lines, &mix, end); err != nil {
 				t.Fatal(err)
 			}
-			whole := rep.judgeRows(true)
-			last := rep.Last.judgeRows(true)
+			whole := rep.judgeRows()
+			last := rep.Last.judgeRows()
 			if aggregate := rowNamed(t, rep.Forms, "v2-priority"); aggregate.P95Ms != 40 || len(aggregate.Failures) != 0 {
 				t.Fatalf("aggregate should pass while siblings hide the defect: %+v", aggregate)
 			}
@@ -1538,7 +1534,7 @@ func TestTheV2FormsJudgeSeparatesValueLatencyAndMissingValues(t *testing.T) {
 				t.Errorf("%d rows fail over the whole window and %d over the last span; want %d and %d: a value set counts over the whole window alone", whole, last, wantWhole, others(rep.Last))
 			}
 			var out strings.Builder
-			_ = issueListVerdict(&out, &rep, true, true, false)
+			_ = issueListVerdict(&out, &rep, true, false)
 			if !strings.Contains(out.String(), "| `v2-priority/none` |") {
 				t.Fatalf("report omitted consumer-visible value row:\n%s", out.String())
 			}
@@ -1585,7 +1581,7 @@ func TestTheV2ValueCoverageRejectsMissingPagesAndReportsOffsetQuarters(t *testin
 			rep.withPagers(&mix, pagers)
 			failed := rep.judgePagers()
 			var out strings.Builder
-			_ = issueListVerdict(&out, &rep, false, true, true)
+			_ = issueListVerdict(&out, &rep, false, true)
 			failures := ""
 			for _, row := range rep.Values {
 				failures += strings.Join(row.Failures, "; ")

@@ -143,7 +143,7 @@ Seed in this order:
    It waits for meaning search only with `-url` and `-token-file` as well.
 
 `stack.sh seed` gives the baseline issues lists of more than one page with `seed-refs`, which these steps leave out.
-So two rows of its mix, 5.7 of 126.7 requests, read first pages that no reader asks for: such a step is close to one with those lists, and not equal to it.
+So two rows of its mix, 5.7 of 123.7 requests, read first pages that no reader asks for: such a step is close to one with those lists, and not equal to it.
 
 A step at factor f adds f times the loop's load (3.5 writes, 38.5 reads and 1.75 unit sessions a second) to production's own 4 writes and 60 reads a second.
 At factor 2 that is:

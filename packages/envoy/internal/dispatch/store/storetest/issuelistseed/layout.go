@@ -687,7 +687,6 @@ func (l *layout) count() {
 	}
 	l.corpus.Events = len(l.events)
 	l.corpus.UpdatedWindow, l.corpus.ClosedWindow = newestTenth(updated), newestTenth(closed)
-	l.corpus.AfterEveryUpdate = l.corpus.UpdatedWindow.To
 	for k, index := range open {
 		if spread(k, min(pinsPerProfile, len(open)), len(open)) {
 			l.pins = append(l.pins, index)
@@ -701,12 +700,6 @@ func (l *layout) count() {
 		l.corpus.Priorities = append(l.corpus.Priorities, PriorityList{ID: p.id, Issues: p.issues, Open: p.open})
 	}
 	slices.SortStableFunc(l.corpus.Priorities, func(a, b PriorityList) int { return b.Issues - a.Issues })
-	for _, p := range l.corpus.Priorities {
-		if p.Open >= 100 && p.Open <= 600 {
-			l.corpus.OpenListPriority = p.ID
-			break
-		}
-	}
 }
 
 func newestTenth(moments []time.Time) Window {
@@ -788,22 +781,9 @@ func groupedProjects(sizes []int) []project {
 }
 
 func productionLayout() *layout {
-	projects := groupedProjects(productionSizes)
-	l, roles, largest := groupedLayout("production", projects, productionGroups, "priority-", productionSwapEvery)
+	l, roles, largest := groupedLayout("production", groupedProjects(productionSizes), productionGroups, "priority-", productionSwapEvery)
 	l.corpus.Profile = Production.String()
 	l.derivedInBatches = true
-	for _, p := range projects {
-		switch {
-		case p.issues == 2243 && l.corpus.ProjectOf2243 == "":
-			l.corpus.ProjectOf2243 = p.key
-		case p.issues == 108 && l.corpus.ProjectOf108 == "":
-			l.corpus.ProjectOf108 = p.key
-		case p.issues >= 12 && p.issues <= 49 && l.corpus.ProjectOf12To49 == "":
-			l.corpus.ProjectOf12To49 = p.key
-		case p.issues == 1 && l.corpus.OneIssueProject == "":
-			l.corpus.OneIssueProject = p.key
-		}
-	}
 	l.nameTrees(roles, largest)
 	return l
 }

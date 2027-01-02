@@ -52,7 +52,7 @@ func isRequestLine(line string) bool {
 	if !dispatchlog.HasRawMessage(line, accesslog.Message) {
 		return false
 	}
-	fields, err := lineFields(line, accesslog.Message)
+	fields, err := lineFields(line)
 	return err != nil || fields["msg"] == accesslog.Message
 }
 
@@ -91,7 +91,7 @@ func stepMs(value string) (*int64, error) {
 
 func parseRequestLine(line string) (requestLine, error) {
 	var r requestLine
-	fields, err := lineFields(line, accesslog.Message)
+	fields, err := lineFields(line)
 	if err != nil {
 		r.at = damagedLineTime(line)
 		return r, err
