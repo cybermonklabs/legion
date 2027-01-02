@@ -409,6 +409,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		log.Info("legion daemon state events on", "project", cfg.Project, "run", runID, "schemaVersion", workflow.bootSchemaVersion)
 		st.PublishRoleHolders(workflow.wakeRoleHolders)
 		st.ReleaseLeftSessionClaims(workflow.wakeClaimRelease)
+		st.PublishTaskLaunchExecutions(workflow.wakeTaskLaunchExecution)
 		plan.providerErrorRunReached = workflow.providerErrorRunReached
 		plan.roleFailed = workflow.roleFailed
 		pauses, err := newProjectPause(cfg, st, workflow, plan.clock, log, plan.pauseFlag)

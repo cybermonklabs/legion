@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -216,6 +217,117 @@ func TestOutsideTaskLaunchExecutionUsesExactObservedEvidenceAndRetries(t *testin
 	}
 	if !reflect.DeepEqual(got, wants) {
 		t.Fatalf("wire source/launch/team/observation = %+v, want %+v", got, wants)
+	}
+}
+
+func TestARecordedTaskLaunchEndReachesDispatchBeforeTheNextOutboxSweep(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, source string
+	}{
+		{name: "the scope end of an outside task", source: "SOURCE-11"},
+		{name: "the process exit of an own task", source: custodyTestIssue},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			st := taskCustodyTestStore(t)
+			r := newIssueRig(t)
+			r.sup.store, r.sup.deps.Store = st, st
+			r.sup.deps.Runtime = &scopeEndRuntime{Runtime: r.rt}
+			life, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const task = "build"
+			take, err := func() (store.SavedTaskTake, error) {
+				if row.source == custodyTestIssue {
+					return st.ReserveTaskTake(ctx, custodyTestIssue, task, 1)
+				}
+				if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, custodyTestIssue); err != nil {
+					return store.SavedTaskTake{}, err
+				}
+				team, err := st.ReserveTaskTake(ctx, custodyTestIssue, "@plan", 1)
+				if err != nil {
+					return store.SavedTaskTake{}, err
+				}
+				basis, err := json.Marshal(dispatch.TaskTake{TeamIssue: custodyTestIssue,
+					Capability: &dispatch.TaskCapability{Repository: "owner/repository", Role: "implementer"}})
+				if err != nil {
+					return store.SavedTaskTake{}, err
+				}
+				return st.ReserveOutsideTaskTake(ctx, custodyTestIssue, team.TeamRun, row.source, task, 7, string(basis))
+			}()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+				t.Fatal(err)
+			}
+			worker, machine, _ := readyExecutionWorker(t, r, life.Epoch, "ending-worker")
+			c := machine.Claim()
+			key := claim.TaskLaunch{Issue: row.source, Task: task, Attempt: custodyTestAttempt, Launch: 1}
+			launch, err := st.ReserveTaskLaunch(ctx, key, take.TeamRun, worker)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := errors.Join(st.RecordTaskSession(ctx, launch, c.Session), st.BindTaskProcess(ctx, launch, c.Generation)); err != nil {
+				t.Fatal(err)
+			}
+			saved, err := st.ReadTaskLaunch(ctx, key, take.TeamRun)
+			if err != nil || saved.ProcessLocator == nil || saved.Session != c.Session {
+				t.Fatalf("the bound launch is %+v (%v), want the worker's process and session", saved, err)
+			}
+
+			sent := make(chan report.LaunchExecution, 4)
+			server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+				var execution report.LaunchExecution
+				want := fmt.Sprintf("/api/v2/issues/%s/runs/%s/launches/%d/execution", key.Issue, key.Attempt, key.Launch)
+				if req.Method != http.MethodPut || req.URL.Path != want || json.NewDecoder(req.Body).Decode(&execution) != nil {
+					t.Errorf("Dispatch received %s %s, want the PUT of %s", req.Method, req.URL.Path, want)
+					http.Error(rw, "not the launch's execution", http.StatusBadRequest)
+					return
+				}
+				sent <- execution
+				writeOutsideTaskTestJSON(t, rw, report.LaunchExecutionReceipt{ScopeEnd: execution.ScopeEnd})
+			}))
+			t.Cleanup(server.Close)
+			clock := &heldClock{at: time.Now().UTC().Add(time.Hour)}
+			runner := &outbox{pool: st.Pool(), records: record.NewStore(), dispatchProject: "LEGION", project: "legion", log: quietLogger(),
+				dispatch: dispatch.New(server.URL, api.DaemonAPIVersion(), server.Client().Transport), supervisor: r.sup, sweepEvery: time.Hour,
+				runs: func(lane record.OutboxLane) bool { return lane == record.LaneRecord }, owedDelivered: tellCoreNothing,
+				corePoint: refuseCorePoint, coreNow: time.Now}
+			w := &workflowRuntime{pool: st.Pool(), bootStore: st, outbox: runner, dispatchProject: "LEGION", log: quietLogger()}
+			w.outboxWake.Store(runner)
+			st.PublishTaskLaunchExecutions(w.wakeTaskLaunchExecution)
+			runLanes(t, runner, clock)
+
+			if err := w.recordObservedTaskLaunchExit(ctx, saved, runtime.Observation{Locator: *saved.ProcessLocator, Kind: runtime.Gone, At: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+			var execution report.LaunchExecution
+			if !testwait.Holds(time.Second, 10*time.Millisecond, func() bool {
+				select {
+				case execution = <-sent:
+					return true
+				default:
+					return false
+				}
+			}) {
+				var queued, attempts int
+				err := st.Pool().QueryRow(ctx, `select count(*), coalesce(max(attempts), 0) from outbox where kind = $1 and issue = $2`,
+					taskExecutionKind, custodyTestIssue).Scan(&queued, &attempts)
+				t.Fatalf("Dispatch received no execution of %s within a second of its recorded end, with the outbox sweep an hour away: "+
+					"%d rows queued for %s, %d attempts (%v)", key.Issue, queued, custodyTestIssue, attempts, err)
+			}
+			ended := execution.EndedAt != nil
+			if row.source != custodyTestIssue {
+				ended = execution.ScopeEnd != nil && execution.ScopeEnd.Kind == report.TaskScopeStopped && execution.ScopeEnd.Session == c.Session
+			}
+			if execution.BindingID != saved.BindingID || execution.TeamRun != take.TeamRun || !ended {
+				t.Fatalf("Dispatch received the execution %+v, want the end of binding %s of team run %s", execution, saved.BindingID, take.TeamRun)
+			}
+		})
 	}
 }
 

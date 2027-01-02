@@ -229,3 +229,7 @@ func (w *workflowRuntime) wakeRoleHolders(issue string) {
 func (w *workflowRuntime) wakeClaimRelease(issue string) {
 	w.wakeOutbox(issue, record.OutboxKindClaimRelease)
 }
+
+func (w *workflowRuntime) wakeTaskLaunchExecution(issue string) {
+	w.wakeOutbox(issue, record.OutboxKindTaskLaunchExecution)
+}

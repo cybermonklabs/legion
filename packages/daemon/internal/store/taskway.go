@@ -84,7 +84,7 @@ func (s *Store) SaveTurnEnd(ctx context.Context, token claim.Token, ended shimwi
 		}
 		saved = true
 		for _, launch := range ended.End.Launches {
-			if err := recordTurnModel(ctx, tx, token, launch, ended.End.Model); err != nil {
+			if err := s.recordTurnModel(ctx, tx, token, launch, ended.End.Model); err != nil {
 				return err
 			}
 		}
@@ -98,7 +98,7 @@ func (s *Store) SaveTurnEnd(ctx context.Context, token claim.Token, ended shimwi
 
 // recordTurnModel writes the model of a turn to a launch that the turn worked on, when that launch has
 // none yet, and queues it for Dispatch.
-func recordTurnModel(ctx context.Context, tx pgx.Tx, worker claim.Token, launch shimwire.LauncherTaskLaunch, model string) error {
+func (s *Store) recordTurnModel(ctx context.Context, tx pgx.Tx, worker claim.Token, launch shimwire.LauncherTaskLaunch, model string) error {
 	if !steprecord.AgentTextHolds(model) {
 		return nil
 	}
@@ -113,7 +113,7 @@ func recordTurnModel(ctx context.Context, tx pgx.Tx, worker claim.Token, launch 
 	if err != nil {
 		return err
 	}
-	return queueTaskLaunchExecution(ctx, tx, teamIssue, workerevent.TaskLaunchExecution{SourceIssue: launch.Issue, Attempt: launch.Attempt,
+	return s.queueTaskLaunchExecution(ctx, tx, teamIssue, workerevent.TaskLaunchExecution{SourceIssue: launch.Issue, Attempt: launch.Attempt,
 		Launch: launch.Launch, Execution: report.LaunchExecution{BindingID: launch.BindingID, TeamRun: team, ExecutionModel: &model}})
 }
 

@@ -1163,7 +1163,7 @@ func (s *Store) RecordTaskProcessExit(ctx context.Context, saved SavedTaskLaunch
 	})
 }
 
-func saveTaskClaimProcess(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error) {
+func (s *Store) saveTaskClaimProcess(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error) {
 	adopting := supervise.TaskProcessAdoption(ctx)
 	if adopting != nil {
 		var held claim.Token
@@ -1181,7 +1181,7 @@ func saveTaskClaimProcess(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bo
 		return false, err
 	}
 	if a := c.TaskModelAnswer; a != nil {
-		if err := recordTaskExecutionModel(ctx, tx, c.Token, *a); err != nil {
+		if err := s.recordTaskExecutionModel(ctx, tx, c.Token, *a); err != nil {
 			return false, err
 		}
 	}
@@ -1230,14 +1230,14 @@ func saveTaskClaimProcess(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bo
 		if session == "" {
 			session = c.Abandoned.Session
 		}
-		if err := recordTaskExecutionEnd(ctx, tx, c.Token, session, c.ProcessEnded.Generation, c.ProcessEnded.Incarnation, ended); err != nil {
+		if err := s.recordTaskExecutionEnd(ctx, tx, c.Token, session, c.ProcessEnded.Generation, c.ProcessEnded.Incarnation, ended); err != nil {
 			return false, err
 		}
 	}
 	return over, nil
 }
 
-func recordTaskExecutionModel(ctx context.Context, tx pgx.Tx, worker claim.Token, a supervise.TaskModelAnswer) error {
+func (s *Store) recordTaskExecutionModel(ctx context.Context, tx pgx.Tx, worker claim.Token, a supervise.TaskModelAnswer) error {
 	var teamIssue string
 	err := tx.QueryRow(ctx, `update task_agent_launches l set execution_model = $10
 		from task_issue_custody t where l.team_run = t.team_run
@@ -1252,11 +1252,11 @@ func recordTaskExecutionModel(ctx context.Context, tx pgx.Tx, worker claim.Token
 	if err != nil {
 		return err
 	}
-	return queueTaskLaunchExecution(ctx, tx, teamIssue, workerevent.TaskLaunchExecution{SourceIssue: a.Issue, Attempt: a.Attempt, Launch: a.Launch,
+	return s.queueTaskLaunchExecution(ctx, tx, teamIssue, workerevent.TaskLaunchExecution{SourceIssue: a.Issue, Attempt: a.Attempt, Launch: a.Launch,
 		Execution: report.LaunchExecution{BindingID: a.BindingID, TeamRun: a.TeamRun, ExecutionModel: &a.Model}})
 }
 
-func recordTaskExecutionEnd(ctx context.Context, tx pgx.Tx, worker claim.Token, session string, generation uint64, incarnation string, ended time.Time) error {
+func (s *Store) recordTaskExecutionEnd(ctx context.Context, tx pgx.Tx, worker claim.Token, session string, generation uint64, incarnation string, ended time.Time) error {
 	ended = ended.UTC().Truncate(time.Microsecond)
 	if session == "" {
 		return nil
@@ -1285,24 +1285,43 @@ func recordTaskExecutionEnd(ctx context.Context, tx pgx.Tx, worker claim.Token, 
 		return err
 	}
 	for _, q := range queued {
-		if err := queueTaskLaunchExecution(ctx, tx, q.teamIssue, q.payload); err != nil {
+		if err := s.queueTaskLaunchExecution(ctx, tx, q.teamIssue, q.payload); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func queueTaskLaunchExecution(ctx context.Context, tx pgx.Tx, teamIssue string, payload workerevent.TaskLaunchExecution) error {
+// PublishTaskLaunchExecutions wakes the outbox lane of the executing team's issue after each commit that
+// queues the execution of one of its task launches for Dispatch.
+func (s *Store) PublishTaskLaunchExecutions(woken func(issue string)) {
+	if woken == nil {
+		woken = func(string) {}
+	}
+	s.executionsQueued.Store(&woken)
+}
+
+func (s *Store) queueTaskLaunchExecution(ctx context.Context, tx pgx.Tx, teamIssue string, payload workerevent.TaskLaunchExecution) error {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ($1, $2, $3::jsonb, 0, now(), '')`, workerevent.TaskLaunchExecutionKind, teamIssue, string(body))
-	return err
+	if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ($1, $2, $3::jsonb, 0, now(), '')`, workerevent.TaskLaunchExecutionKind, teamIssue, string(body)); err != nil {
+		return err
+	}
+	woken := s.executionsQueued.Load()
+	switch {
+	case woken == nil:
+	case pg.CommitScoped(ctx):
+		pg.OnCommit(ctx, func() { (*woken)(teamIssue) })
+	default:
+		(*woken)(teamIssue)
+	}
+	return nil
 }
 
-func recordOutsideTaskScopeEnd(ctx context.Context, tx pgx.Tx, saved SavedTaskLaunch, session string, ended time.Time) error {
+func (s *Store) recordOutsideTaskScopeEnd(ctx context.Context, tx pgx.Tx, saved SavedTaskLaunch, session string, ended time.Time) error {
 	proof := &report.TaskScopeEnd{
 		Kind: report.TaskScopeStopped, Session: session, Generation: saved.ProcessGeneration,
 		At: ended.UTC().Truncate(time.Microsecond),
@@ -1322,7 +1341,7 @@ func recordOutsideTaskScopeEnd(ctx context.Context, tx pgx.Tx, saved SavedTaskLa
 	if err != nil {
 		return err
 	}
-	return queueTaskLaunchExecution(ctx, tx, teamIssue, workerevent.TaskLaunchExecution{
+	return s.queueTaskLaunchExecution(ctx, tx, teamIssue, workerevent.TaskLaunchExecution{
 		SourceIssue: saved.Issue, Attempt: saved.Attempt, Launch: saved.Launch,
 		Execution: report.LaunchExecution{TeamRun: saved.TeamRun, BindingID: saved.BindingID, ScopeEnd: proof},
 	})
@@ -1363,7 +1382,7 @@ func (s *Store) RecordPreparedTaskExit(ctx context.Context, saved SavedTaskLaunc
 		if err != nil || session == "" {
 			return err
 		}
-		return recordTaskExecutionEnd(ctx, tx, saved.Claim, session, saved.ProcessGeneration, loc.Incarnation, observed.At)
+		return s.recordTaskExecutionEnd(ctx, tx, saved.Claim, session, saved.ProcessGeneration, loc.Incarnation, observed.At)
 	})
 }
 
@@ -1407,10 +1426,10 @@ func (s *Store) recordObservedTaskExit(ctx context.Context, saved SavedTaskLaunc
 			return err
 		}
 		if scopeProven {
-			return recordOutsideTaskScopeEnd(ctx, tx, saved, session, observed.At)
+			return s.recordOutsideTaskScopeEnd(ctx, tx, saved, session, observed.At)
 		}
 		if observed.Kind == runtime.Gone && !observed.Displaced && session != "" {
-			return recordTaskExecutionEnd(ctx, tx, saved.Claim, session, saved.ProcessGeneration, observed.Locator.Incarnation, observed.At)
+			return s.recordTaskExecutionEnd(ctx, tx, saved.Claim, session, saved.ProcessGeneration, observed.Locator.Incarnation, observed.At)
 		}
 		return nil
 	})
