@@ -115,6 +115,7 @@ type backgroundLoopDef struct {
 	name, unit     string
 	tables         []string
 	count          string
+	countInState   string
 	parts          []backgroundCountDef
 	consumers      []backgroundConsumer
 	keys           *backgroundKeys
@@ -522,9 +523,16 @@ func countBackground(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 }
 
 func countBackgroundParts(ctx context.Context, conn loopQuerier, def backgroundLoopDef) (int64, []backgroundCount, error) {
+	count := def.count
+	if def.countInState != "" {
+		var err error
+		if count, err = byEventDelivery(ctx, conn, def.count, def.countInState); err != nil {
+			return 0, nil, err
+		}
+	}
 	if len(def.parts) == 0 {
 		var n int64
-		err := conn.QueryRow(ctx, def.count).Scan(&n)
+		err := conn.QueryRow(ctx, count).Scan(&n)
 		return n, nil, err
 	}
 	parts := make([]backgroundCount, len(def.parts))
@@ -533,7 +541,7 @@ func countBackgroundParts(ctx context.Context, conn loopQuerier, def backgroundL
 		parts[i] = backgroundCount{Name: part.name, Unit: part.unit}
 		dest[i] = &parts[i].Owed
 	}
-	if err := conn.QueryRow(ctx, def.count).Scan(dest...); err != nil {
+	if err := conn.QueryRow(ctx, count).Scan(dest...); err != nil {
 		return 0, nil, err
 	}
 	var total int64
