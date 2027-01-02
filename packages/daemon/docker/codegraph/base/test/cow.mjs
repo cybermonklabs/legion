@@ -8,6 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { ENGINE, HISTORY, ID, publish } from "./flow-helpers.mjs";
 import { checkoutAt, env, FAKE_CLI, HERE, repo, run, tmpdir } from "./helpers.mjs";
+import { newest, seedDirect } from "./store-helpers.mjs";
 
 const SOURCE = path.join(HERE, "..", "..", "cgcow");
 export const POINTER_MAGIC = "CGCOW-POINTER-1\n";
@@ -100,13 +101,21 @@ export function readerRecords(e, engine, id) {
     : [];
 }
 
-// Three bases, one checkout of each; the first two prepares keep their bases, the third would retire the oldest.
-export function retentionWorld(e) {
+// Puts the newest published base into the store, as another pod step's download leaves it: in path mode a base that a
+// reader record pins counts against the store limit (R19), so a pod step there takes a stored copy rather than
+// download the newest. Returns its generation.
+export async function seedNewest(e) {
+  return seedDirect(e, (await newest(e)).generation, e.CODEGRAPH_BASES_STORE);
+}
+
+// Three bases, one checkout of each, the oldest first. With seed, each base is in the store before its prepare.
+export async function retentionWorld(e, { seed = false } = {}) {
   const { dir, commits } = repo(HISTORY);
   const generations = [];
   const checkouts = [];
   for (const at of [0, 1, 2]) {
     assert.equal(publish(e, dir, commits[at]).code, 0);
+    if (seed) await seedNewest(e);
     const checkout = checkoutAt(dir, commits[3]);
     const result = run(["prepare", checkout], e);
     assert.equal(result.code, 0, result.stderr);

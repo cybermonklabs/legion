@@ -27,6 +27,7 @@ import { classify } from "./origin.mjs";
 import {
   basesDir,
   claimCandidate,
+  forgetReader,
   recordReader,
   removeTree,
   repositoryDir,
@@ -571,15 +572,17 @@ function checkCounts(check) {
 
 // Cow mode: the staged codegraph.db becomes a pointer to a container over the stored base (cgcow_attach), and
 // alignStats and stock sync run through the layer. A container that names its base by the store path (the checkout and
-// the store on two filesystems) gets a reader record, so retention keeps that base. The content check is a gate (spec
-// v41 R8): when it fails, the rows of the files it names get modified_at 0 and stock sync runs again; when the check
-// fails again, { fallback, forced } sends prepare to the full copy with those files forced. Otherwise { receipt }.
+// the store on two filesystems) gets a reader record, so gc keeps that base (podstore's isRead); a fallback deletes it.
+// The content check is a gate (spec v41 R8): when it fails, the rows of the files it names get modified_at 0 and stock
+// sync runs again; when the check fails again, { fallback, forced } sends prepare to the full copy with those files
+// forced. Otherwise { receipt }.
 async function cowInstall({ generation, where, env, t, root, indexDir, repoDir, d, finish }, staging, name) {
   const db = path.join(staging, "codegraph.db");
-  const fail = (reason, forced = new Set()) => ({
-    fallback: { from: "cow", reason, forced: forced.size },
-    forced,
-  });
+  let recorded = null;
+  const fail = (reason, forced = new Set(), fields = {}) => {
+    if (recorded) forgetReader(repoDir, recorded);
+    return { fallback: { from: "cow", reason, forced: forced.size, ...fields }, forced };
+  };
   let engine;
   let attached;
   let aligned;
@@ -589,11 +592,10 @@ async function cowInstall({ generation, where, env, t, root, indexDir, repoDir, 
   } catch {
     return fail("attach");
   }
-  if (attached.base_ref === "path")
-    recordReader(repoDir, {
-      generation,
-      container: path.join(indexDir, attached.container),
-    });
+  if (attached.base_ref === "path") {
+    recorded = path.join(indexDir, attached.container);
+    recordReader(repoDir, { generation, container: recorded });
+  }
   try {
     aligned = await t.step("install", () => alignStats({ db, root, differences: d }));
     const first = await stockSync({ env, t, root, name });
@@ -606,18 +608,10 @@ async function cowInstall({ generation, where, env, t, root, indexDir, repoDir, 
       if ((await stockSync({ env, t, root, name })).status !== 0) return fail("sync", named);
       const still = new Set();
       check = await t.step("check", () => contentCheck({ db, root, engine, named: still }));
-      if (!check.ok) {
-        const forced = new Set([...named, ...still]);
-        return {
-          fallback: {
-            from: "cow",
-            reason: "content-check",
-            forced: forced.size,
-            contentCheck: checkCounts(check),
-          },
-          forced,
-        };
-      }
+      if (!check.ok)
+        return fail("content-check", new Set([...named, ...still]), {
+          contentCheck: checkCounts(check),
+        });
     }
     return {
       receipt: finish({

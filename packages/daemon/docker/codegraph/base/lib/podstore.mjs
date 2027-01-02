@@ -6,6 +6,7 @@
 //                                                           holds/<generation>.lock  a hold: held shared by each reader
 //                                                           holds/.staging-<generation>-<pid>.lock  the writer's lock,
 //                                                                 holding the bytes it reserved (JSON)
+//                                                           readers/<sha256 of a container path>.json  a reader record
 //   <root>/locks/<host>/<owner>/<name>/<repository ID>.lock  the store lock of a repository, over all engines
 //
 // R5: a base is unused when it is not the store's newest of its repository and engine and no hold covers it; gc deletes
@@ -13,6 +14,8 @@
 // to the end of its copy. R19: a repository's bases and downloads in progress, of all engines, use at most twice the raw
 // size of its largest base; a pod step reserves the bytes of a download under the store lock before it stages, and a
 // pod step with no usable base may download one above the limit. Holds are taken and tested only under the store lock.
+// A shared-page container that names its base by the store path (base_ref "path") has a reader record, which covers
+// that base as a hold does while the container is in place; a container with a .base hard link needs none.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -73,6 +76,49 @@ export function recordReader(repoDir, { generation, container }) {
   const tmp = path.join(dir, `.${name}.${process.pid}.tmp`);
   fs.writeFileSync(tmp, `${JSON.stringify({ generation, container })}\n`);
   fs.renameSync(tmp, path.join(dir, name));
+}
+
+// Deletes the record of container: prepare's shared-page install fell back, so the container never moved into place.
+export function forgetReader(repoDir, container) {
+  const name = `${crypto.createHash("sha256").update(container).digest("hex")}.json`;
+  fs.rmSync(path.join(readersDir(repoDir), name), { force: true });
+}
+
+// The reader records of a repository and engine: [{ file, record }], record null where the file does not parse.
+function readerRecords(repoDir) {
+  let names = [];
+  try {
+    names = fs.readdirSync(readersDir(repoDir));
+  } catch {}
+  return names
+    .filter((name) => !name.startsWith(".") && name.endsWith(".json"))
+    .map((name) => {
+      const file = path.join(readersDir(repoDir), name);
+      try {
+        return { file, record: JSON.parse(fs.readFileSync(file, "utf8")) };
+      } catch {
+        return { file, record: null };
+      }
+    });
+}
+
+// Whether a reader record names generation for a container that is in place. The store serves the checkouts of one pod
+// (or one host), so each container path means the same file to gc as to the pod step that recorded it.
+function isRead(repoDir, generation) {
+  return readerRecords(repoDir).some(
+    ({ record }) => record?.generation === generation && fs.existsSync(record.container)
+  );
+}
+
+// Deletes the reader records whose container is not in place and whose generation nobody holds; the caller holds the
+// store lock. A pod step writes its record before it moves the container into place, and holds the generation until
+// then, so a record is not deleted in that interval.
+function dropReaders(repoDir) {
+  for (const { file, record } of readerRecords(repoDir)) {
+    if (record && (fs.existsSync(record.container) || isHeld(holdPath(repoDir, record.generation))))
+      continue;
+    fs.rmSync(file, { force: true });
+  }
 }
 
 // The store lock of a repository: one file for all of its engines, since the limit counts them all.
@@ -269,7 +315,7 @@ export function repositoryState(root, repo, repositoryId, { isWithdrawn = notWit
         bytes: treeBytes(b.dir),
         newest: b.generation === newest,
         withdrawn: withdrawn.has(b.generation),
-        held: isHeld(holdPath(repoDir, b.generation)),
+        held: isHeld(holdPath(repoDir, b.generation)) || isRead(repoDir, b.generation),
       });
     }
     for (const s of stagingOf(repoDir)) {
@@ -316,9 +362,10 @@ export function collectLocked(root, repo, repositoryId, { isWithdrawn = notWithd
     fs.rmSync(s.lock, { force: true });
     stagingDeleted++;
   }
-  // The hold files of generations that are gone and that nobody holds.
+  // The hold files of generations that are gone and that nobody holds, and the reader records that keep nothing.
   for (const engineHash of engineHashes(root)) {
     const repoDir = repositoryDir(root, engineHash, repo, repositoryId);
+    dropReaders(repoDir);
     let names = [];
     try {
       names = fs.readdirSync(path.join(repoDir, "holds"));
