@@ -1232,6 +1232,16 @@ func TestBacklogStopTheOwedPassReadOffersNoIssueThatStillWorks(t *testing.T) {
 		{name: "a close, which its own event applies with who verified it", path: func(t *testing.T, rig *backlogStopRig) {
 			rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo(record.DoneStatus))
 		}},
+		{name: "the label taken off a child that waits to start, which its own event stops", path: func(t *testing.T, rig *backlogStopRig) {
+			withBacklogStopChild(t, rig, 10)
+			if _, err := rig.w.pool.Exec(t.Context(), `update issues set phase = $2, status = 'todo', dispatch_status = 'todo' where key = $1`,
+				backlogStopChild, string(phase.Admitted)); err != nil {
+				t.Fatalf("bring %s back to todo: %v", backlogStopChild, err)
+			}
+			rig.client.move(t, backlogStopChild, "labels", backlogStopPerson, func(summary *dispatch.IssueSummary) {
+				summary.Status, summary.HandedOver, summary.Labels = "todo", false, nil
+			})
+		}},
 		{name: "a stop the record already took", path: func(t *testing.T, rig *backlogStopRig) {
 			rig.receive(t, rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog")))
 		}},
