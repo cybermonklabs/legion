@@ -21,22 +21,23 @@
 - No migration, table or column goes.
 
 **Proven by:**
-The head is `f5eb1bb6055a`, which has main `cdfe8c97f2a1` joined. The last column says why a run at another commit still counts.
+The head is `7035bd41b89a`, which has main `378f70814524` joined. The last column says why a run at another commit still counts.
 
 | Run | What it tests | At | Result | Why it counts for the head |
 | --- | --- | --- | --- | --- |
-| `m48a` | what the last join changed by hand, and the files that main and this branch both changed | `f5eb1bb6055a` | **RESULT OPEN (m48a)** | it is the head |
+| `m48a` | both `go vet`, the type checks of the web page and of `envoy-client`, and the tests that the last join changed by hand | `7035bd41b89a` | **RESULT OPEN (m48a)** | it is the head |
+| `m48b` to `m48i` | the targets of every other test file that main and this branch both changed; the whole sight walk; 22 targets of `tests/search`; the browser tests of GitHub lines and accounts; the three tests that ran out of time in `m46g` | `7035bd41b89a` | **RESULT OPEN (m48rest)** | it is the head |
 | `m46c` | the four caller targets `caller_reads` 2, 4, 7 and 9, and `read_class_drive_test` | `f5eb1bb6055a` | 5 of 5 tests pass | carries |
 | `m46w` | six parts of the sight walk, and `checks:settle_stops_test` | `f5eb1bb6055a` | 7 of 7 tests pass | carries |
-| `m46t`, `m46v`, `m47e` | `tests/search`, every part | `f5eb1bb6055a` | **RESULT OPEN (search)** | carries |
-| `m46g` | small packages that import edited code, and the tests of `cmd/dispatch` that start the server and that this change edits | `f5eb1bb6055a` | **RESULT OPEN (m46g)** | carries |
-| `m47e`, `m47f` | the API test packages with no edited file | `f5eb1bb6055a` | **RESULT OPEN (m47)** | carries |
+| `m46t`, `m46v`, `m47g` | `tests/search`, 69 of its 83 targets; the 14 others are in `m48d` and `m48g` | `f5eb1bb6055a` | 67 of 69 targets pass; the two others are below | carries |
+| `m46g` | small packages that import edited code, and the tests of `cmd/dispatch` that start the server and that this change edits | `f5eb1bb6055a` | 104 of 107 tests pass; the three others are below | carries |
+| `m47g`, `m47h` | the API test packages with no edited file | `f5eb1bb6055a` | all 77 targets pass: 39 in `m47g`, 38 in `m47h` | carries |
 | `m45n` | `first_commits` 2 and 6, three parts of the sight walk, `caller_reads_4_test`, `read_class_drive_test` | `2a5027a13d0d` | 6 of 7 tests pass; the other is below | carries |
 | `m45a` | `tests/checks`, `tests/rest:rest_test`, the caller table, three type checks, the lint and both `go vet` | `2a5027a13d0d` | 51 of 54 tests pass; the three others are below | carries |
 | `m45r` | the sight walk, `tests/sight:sight_test`, and tests in `routes`, `requests`, `asks` and `conversations` that main changed too | `2a5027a13d0d` | 16 of 27 tests pass; the 11 others are below | carries |
 | `m45x` | the smaller packages with an edited file | `2a5027a13d0d` | 68 of 69 tests pass; the other is below | carries |
 | `m43b` | `tests/routes`, 40 targets | `d0c51968931c` | 40 of 40 tests pass | carries |
-| `m43s`, `m43s2` | `tests/search`, 25 other targets | `d0c51968931c` | 25 of 25 tests pass: 21 in `m43s`, and the four that ran out of time there pass in `m43s2`, alone | carries |
+| `m43s`, `m43s2` | `tests/search`, 25 targets | `d0c51968931c` | 25 of 25 tests pass: 21 in `m43s`, and the four that ran out of time there pass in `m43s2`, alone | carries |
 | `m42a` | the files that the joins before the last changed by hand, the browser tests of GitHub lines and accounts, types, format, dead code, the changelog check | `d0c51968931c` | 51 of 52 tests pass; the other is below | carries |
 | `m39h` | `tests/sight`, 35 targets | `c57127059262` | 36 of 36 tests pass | carries |
 | `m39a` | 58 targets: access, requests, asks, rest, writes, issues, routes, GitHub, the OpenAPI checks | `c57127059262` | 146 of 148 tests pass; the two others are below | carries |
@@ -44,15 +45,15 @@ The head is `f5eb1bb6055a`, which has main `cdfe8c97f2a1` joined. The last colum
 *Carries* means: since that commit, this branch changed by hand only what a later run in this table tests. `2a5027a13d0d` is a scratch commit that is not in this branch: `f5eb1bb6055a` and one commit more, which moved four marker files of the caller test and no code. The caller targets that it moved them between ran again at `f5eb1bb6055a`, in `m46c`. Main's own commits came in between, and a run that carries does not test those together with this change.
 
 **The failures above:**
-- Out of time, with no wrong answer: `caller_reads_9_test` in `m39a` and `m42a`; `caller_reads_4_test`, `read_class_drive_test` and `checks:settle_stops_test` in `m45a`; `first_commits_2_test` and the parts 1, 2, 3, 5, 6, 8, 9, 10 and 11 of the sight walk in `m45r`. Each shared 16 CPUs with many other heavy tests. Each passes in a small run of the same code (`m45n`, `m46c`, `m46w`), none in more than 28 seconds.
+- Out of time, with no wrong answer: `caller_reads_9_test` in `m39a` and `m42a`; `caller_reads_4_test`, `read_class_drive_test` and `checks:settle_stops_test` in `m45a`; `first_commits_2_test` and the parts 1, 2, 3, 5, 6, 8, 9, 10 and 11 of the sight walk in `m45r`; `outbox_role_orders_messages_test`, `outbox_role_orders_ended_route_lost_test` and one of the 19 parts of `dispatch_twobuild_same_test` in `m46g`; `one_list_main_issues_test` and `cut_copies_answers_test` in `m46t` and `m47g`. Each shared 16 CPUs with many other heavy tests. **RESULT OPEN (later)**
 - `tests/routes:first_commits_6_test`, in `m45r` and `m45n`: main's own failure. At main `cdfe8c97f2a1`, without this change, the same line fails: a stop that withdraws a message also marks `event_recipients_written`. #22157 repaired main. At the head: **RESULT OPEN (fc6)**.
-- `tests/legion:legion_test`, part 2, in `m45x`: `TestASyncThatADeposedDaemonStartedAnswersNoOtherCaller` counted the mark that each sync writes on `architecture_sources` since #15120. **RESULT OPEN (legionpr)** repaired main. At the head: **RESULT OPEN (legion)**.
+- `tests/legion:legion_test`, part 2, in `m45x`: `TestASyncThatADeposedDaemonStartedAnswersNoOtherCaller` counted the mark that each sync writes on `architecture_sources` since #15120. #22215 repaired main. At the head: **RESULT OPEN (legion)**.
 - `tests/rest:rest_test`, part 2, in `m39a`: main's own failure. `TestEachCodeKeepsItsRenderedBytes` missed three files of the `MILESTONE_*` codes, which main had added without them. #22014 repaired main. Since then it passes (`m45a`).
 
 **What single tests hold:**
 - Each of the 14 answers 410 with the exact words for its row, and so do the six routes that ended earlier: `TestAnAPIV1AddressNoRouteServesSaysWhereToGo`. Each file of `routes/v1/ended/` names a route that Dispatch serves: `TestEachFileOfAnEndedAPIV1RouteIsTold`.
 - Control: without the file of `GET /people`, the first of these tests fails on `GET /api/v1/people` and on no other address (scratch commit `d40efcb09379`).
-- A token that may only approve sends the secrets broker its person as the approver, for `approved` and for `denied` on `/api/v2`: `TestAnApproveOnlyTokenDecidesACredentialRequestAndDismissesNone`. Before, it checked this for the `/api/v1` addresses alone. Control, a server that names no approver (scratch commit `9324e013cacd`): **RESULT OPEN (ctl43)**.
+- A token that may only approve sends the secrets broker its person as the approver, for `approved` and for `denied` on `/api/v2`: `TestAnApproveOnlyTokenDecidesACredentialRequestAndDismissesNone`. Before, it checked this for the `/api/v1` addresses alone. Control, a server that names no approver (scratch commit `9324e013cacd`): 5 of 6 tests pass, only this test fails, and only on `/api/v2`.
 
 **Not run here:** 55 targets of `cmd/dispatch`, 42 of `loadtest` and 24 of `cmd/cipherd`, counted at `c57127059262`. Their packages import code that this change edits. None of them holds an edited test file or calls one of the 14. `go_vet_linux` compiles them.
 
@@ -90,7 +91,7 @@ Every `/api/v2` address in this table is served today. Most are to end later too
 **Who reads that text:** a person or an agent who typed the address, through `dispatch api`. No program of this repository reads it: its words stand only in the code and the tests of `packages/envoy/internal/dispatch/routes`. Programs read the code `API_V1_ENDED`: the web page (`web/src/api/client.ts`) and the browser check of two builds (`e2e/two-builds-answers.ts`). A page gets another text, which tells it to reload.
 
 **The searches**, each for the address as text (with any prefix or variable before it), as a list of its parts, and in the table of settings that `dispatch config` reads (`DISPATCH_SETTINGS`):
-- this repository at `d8278861ef6b`, every tracked file (62,862 files), then what each later join of main brought, up to main `cdfe8c97f2a1`;
+- this repository at `d8278861ef6b`, every tracked file (62,862 files), then what each later join of main brought, up to main `378f70814524`;
 - theorem-labs/agent-infra at `76e8758cee04`, every tracked file (31,941 files);
 - the dotfiles repository of one user at `7a3f2ef70a70`, every tracked file (1,066 files);
 - theorem-labs/proof-evals at `1056ab9bd500`, every tracked file (8,837 files);
@@ -116,4 +117,4 @@ Such a call gets the 410 now.
 
 ## Verification
 
-Checks: `dispatch results --issue INFRA-10470` at f5eb1bb6055a9b4f1e1c084403ddf8782170fa64
+Checks: `dispatch results --issue INFRA-10470` at 7035bd41b89ad22e11e6d245877b32d47bd5c5f6

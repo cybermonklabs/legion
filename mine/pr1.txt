@@ -1,0 +1,32 @@
+feat(dispatch): decide a credential request at PATCH /api/v2/me/credential-requests/{id}
+
+A person approves, denies or dismisses a machine login or a sign-in with `PATCH /api/v2/me/credential-requests/{id}`. The body names the state: `approved`, `denied` or `dismissed`. Huma reads the request.
+
+`PUT /api/v2/credential-requests/{id}/state` stays and answers as before. No client moves in this pull request.
+
+**Who may call it: the same callers as at the old address.** An approval and a denial need the scopes `person` and `approve`; a dismissal needs `person` alone. An approve-only token may approve and deny, and may not dismiss. The secrets broker still decides whether this person may settle this request.
+
+**The answer has four members:** `record_id`, `state`, `decided_at` and `credential_id`.
+
+## What differs from the old address
+
+| Request | `PUT …/state` | `PATCH /me/credential-requests/{id}` |
+|---|---|---|
+| No `state`, or one that is none of the three | `400 STATE_INVALID` | `400 INVALID_INPUT` |
+| `{"state":"denied","scopes":["person"]}` | `400 INVALID_BODY` | `400 INVALID_INPUT` |
+| A body that is not one JSON value, such as `{"state":"denied"}]` | `400 INVALID_JSON` | `400 INVALID_INPUT` |
+| An approval with a code | the whole record, read from the broker a second time | the four members, from the broker's answer to the decision. `decided_at` is `null`, because that answer has no time |
+| A dismissal | everything that the broker said, with `dismissed_by` | the four members. It does not name who dismissed the request |
+| The broker answers one of the seven codes below | that code | `502 AGENT_SECRETS_REFUSAL_UNDECLARED` |
+
+**The broker's own bytes do not reach the caller.** Dispatch decodes the broker's answer and writes the four members, and a refusal has Dispatch's own message for its code. This is finding F-dispatch-server-234; `TestADecisionAnswersInItsDeclaredMembersAlone` covers it for this route.
+
+**Seven codes of the broker are not declared here, because no caller can cause them:**
+
+- `APPROVER_REQUIRED`, `APPROVER_IS_GROUP`, `APPROVER_ACCOUNT_INPUT`: Dispatch names the approver from the caller's login, and sends no account.
+- `INVALID_DECISION`, `INVALID_DISMISSAL`, `INVALID_LOOKUP`: the broker answers them to a body that it cannot decode, and Dispatch encodes each of these bodies itself.
+- `SCOPES_ON_DENIAL`: Dispatch refuses scopes beside a denial before it asks the broker.
+
+## Tests
+
+<the run at the final head: targets, passed and failed>

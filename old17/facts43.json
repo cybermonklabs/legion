@@ -1,4 +1,7 @@
 {
  "legionpr": "#22215",
- "ctl43": "5 of 6 tests pass, only this test fails, and only on `/api/v2`"
+ "ctl43": "5 of 6 tests pass, only this test fails, and only on `/api/v2`",
+ "search": "67 of 69 targets pass; the two others are below",
+ "m46g": "104 of 107 tests pass; the three others are below",
+ "m47": "all 77 targets pass: 39 in `m47g`, 38 in `m47h`"
 }
