@@ -511,9 +511,11 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 	for _, result := range []struct{ check, commit string }{
 		{"k1", apitest.HeadCommit}, {"k4", apitest.BaseMergeCommit}, {"k4", apitest.IntegrationCommit}, {"k5", apitest.MergeCommit},
 	} {
-		if recorded := testserver.RecordResult(t, w.Rig.Handler, issue.Key, apitest.ResultBody(result.check, "pass", result.commit, nil)); recorded.Code != http.StatusCreated {
+		recorded := testserver.RecordResult(t, w.Rig.Handler, issue.Key, apitest.ResultBody(result.check, "pass", result.commit, nil))
+		if recorded.Code != http.StatusCreated {
 			t.Fatalf("record %s at %s: status=%d body=%s", result.check, result.commit, recorded.Code, recorded.Body.String())
 		}
+		w.Values["result"] = apitest.DecodeBody[apitest.RecordedResult](t, recorded).Result.ID
 	}
 	if w.ResultIssues == nil {
 		w.ResultIssues = map[string]string{}

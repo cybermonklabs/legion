@@ -34,6 +34,15 @@ func ciResultRoleRefused(result *displaymodel.CheckResult) bool {
 	return result.CIAbsent && (result.Role == "" || result.Role == workflowstore.RoleAcceptance)
 }
 
+// RoleNotCounted is why result counts for nothing, where its row alone decides that: its check's CI job did not run,
+// and its role decides no check then. It is empty for each other result.
+func RoleNotCounted(result displaymodel.CheckResult) string {
+	if ciResultRoleRefused(&result) {
+		return notCIResultRole
+	}
+	return ""
+}
+
 func annotateCIAttesters(ctx context.Context, q store.Queryer, results map[string][]displaymodel.CheckResult) error {
 	_, atCut := asof.CutFrom(ctx)
 	var plans map[string]ciAttesterPlan

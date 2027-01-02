@@ -2,11 +2,12 @@ package checkkit
 
 import (
 	"context"
-
+	"maps"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func withholdUnseenResults(ctx context.Context, check *displaymodel.CheckBlock, compared comparison) {
@@ -33,4 +34,20 @@ func withholdUnseenResults(ctx context.Context, check *displaymodel.CheckBlock, 
 	for index := range whole.Subjects {
 		whole.Subjects[index] = core.EvidenceAmong(whole.Subjects[index], among.Subjects[index], withheld)
 	}
+}
+
+// WithheldResultsOf are the ids of the results of a document's checks that core.SeenResults leaves out.
+func WithheldResultsOf(ctx context.Context, q store.Queryer, artifactID string) (map[string]bool, error) {
+	if !core.ViewerHidesRows(ctx) {
+		return nil, nil
+	}
+	results, err := loadCheckResultRows(ctx, q, artifactID, core.CheckResultSelectWithoutObserved)
+	if err != nil {
+		return nil, err
+	}
+	withheld := map[string]bool{}
+	for _, ofCheck := range results {
+		maps.Copy(withheld, core.WithheldResults(ctx, ofCheck))
+	}
+	return withheld, nil
 }

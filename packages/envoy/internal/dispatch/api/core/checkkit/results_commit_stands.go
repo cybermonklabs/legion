@@ -30,6 +30,9 @@ func (c *ComparisonReader) prefetchBranchComparisons(ctx context.Context, checks
 			continue
 		}
 		for _, result := range check.Results {
+			if c.leavesOut(result) {
+				continue
+			}
 			if _, decided := c.standsWithoutBranch(ctx, *check, compared, result); decided {
 				continue
 			}

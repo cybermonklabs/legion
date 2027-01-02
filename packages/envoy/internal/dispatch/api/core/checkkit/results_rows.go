@@ -61,7 +61,26 @@ func collectCheckResults(ctx context.Context, q store.Queryer, artifactID, query
 	return results, nil
 }
 
+func loadCheckResultRows(ctx context.Context, q store.Queryer, artifactID, selected string) (results map[string][]displaymodel.CheckResult, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) (err error) {
+		results, err = readCheckResultRows(ctx, q, artifactID, selected)
+		return err
+	})
+	return results, err
+}
+
 func readCheckResults(ctx context.Context, q store.Queryer, artifactID, selected string) (map[string][]displaymodel.CheckResult, error) {
+	results, err := readCheckResultRows(ctx, q, artifactID, selected)
+	if err != nil {
+		return nil, err
+	}
+	if err := annotateCIAttesters(ctx, q, results); err != nil {
+		return nil, err
+	}
+	return results, nil
+}
+
+func readCheckResultRows(ctx context.Context, q store.Queryer, artifactID, selected string) (map[string][]displaymodel.CheckResult, error) {
 	every, err := collectCheckResults(ctx, q, artifactID, selected+`
 		where check_artifact_id = $1::uuid
 		order by check_block_id, coalesce(check_results.recorded_at, check_results.created_at) desc, id desc
@@ -72,9 +91,6 @@ func readCheckResults(ctx context.Context, q store.Queryer, artifactID, selected
 	results := map[string][]displaymodel.CheckResult{}
 	for _, result := range every {
 		results[result.CheckBlockID] = append(results[result.CheckBlockID], result)
-	}
-	if err := annotateCIAttesters(ctx, q, results); err != nil {
-		return nil, err
 	}
 	return results, nil
 }

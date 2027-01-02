@@ -35,6 +35,10 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 		{Name: "an at that is no commit", Change: refusalQuery("at", "not-a-commit"), Code: apicode.InvalidQuery},
 		{Name: "an empty check", Change: refusalQuery("check", ""), Code: apicode.InvalidQuery},
 	},
+	"GET /api/v2/results": {
+		{Name: "an empty check", Change: refusalQuery("check", ""), Code: apicode.InvalidInput},
+		{Name: "a commit that is no commit", Change: refusalQuery("commit", "not-a-commit"), Code: apicode.InvalidInput},
+	},
 	"GET /api/v2/projects/{key}/spec-check-results": {
 		{Name: "a commit that is no commit", Change: refusalQueryReplaced("commit", "main"), Code: apicode.InvalidQuery},
 	},

@@ -46,7 +46,7 @@ type AsOfWorld struct {
 	openQuestion, handbookAsk, deletedComment, deletedMessage string
 	resolved                                                  string
 	Hidden                                                    string
-	startedStep                                               string
+	startedStep, result                                       string
 	parentOwner                                               model.SearchOwner
 }
 
@@ -94,6 +94,7 @@ func SeedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *A
 	if recordedResult.Code != http.StatusCreated {
 		t.Fatalf("record the check's result: status=%d body=%s", recordedResult.Code, recordedResult.Body.String())
 	}
+	w.result = apitest.DecodeBody[apitest.RecordedResult](t, recordedResult).Result.ID
 	w.Removed = apitest.AsOfUpload(t, handler, "/api/v1/issues/"+w.Parent, "Scratch", "").ID
 
 	w.threadRoot = apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.Parent+"/comments",
@@ -269,6 +270,7 @@ func (w *AsOfWorld) WriteAfterTheCut(t *testing.T, database *store.Store, handle
 	if recorded := RecordResult(t, handler, w.Parent, apitest.ResultBody("k1", "fail", apitest.NewHeadCommit, map[string]any{"failed": 1})); recorded.Code != http.StatusCreated {
 		t.Fatalf("record a result after the cut: status=%d body=%s", recorded.Code, recorded.Body.String())
 	}
+	apitest.AsOfWrite(t, handler, http.MethodPut, "/api/v2/results/"+w.result+"/state", map[string]any{"state": "retracted", "reason": "It read another commit."}, "alice")
 	daemon := apitest.DaemonSessionOf(apitest.AsOfProject)
 	apitest.PutStepOK(t, handler, w.Parent, w.startedStep, apitest.ImplementerEnd(daemon, "passed", apitest.StepEnd))
 	apitest.PutStepOK(t, handler, w.Parent, uuid.NewString(), apitest.ImplementerStart(daemon))

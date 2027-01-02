@@ -51,8 +51,13 @@ func newBranchNewestRig(t *testing.T) branchNewestRig {
 
 func newBranchNewestRigAt(t *testing.T, commit string) branchNewestRig {
 	t.Helper()
+	return newBranchNewestRigOf(t, branchNewestChecks, commit)
+}
+
+func newBranchNewestRigOf(t *testing.T, verification, commit string) branchNewestRig {
+	t.Helper()
 	rig := testserver.NewAfterMergeRig(t)
-	issue := rig.Issue(t, "A check of the deploy", branchNewestChecks)
+	issue := rig.Issue(t, "A check of the deploy", verification)
 	rig.Github.Carry("main", commit, branchNewestX, branchNewestY, branchNewestZ)
 	rig.Github.Hold(commit, branchNewestX, branchNewestY, branchNewestZ)
 	rig.Github.Fail(branchNewestW)

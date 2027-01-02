@@ -30,6 +30,7 @@ var filteredSights = map[string]string{
 	"GET /api/v2/reference-row-count":                 filteredBefore,
 	"GET /api/v2/reference-rows":                      filteredBefore,
 	"GET /api/v2/repositories/{owner}/{repo}/snippet": filteredBefore,
+	"GET /api/v2/results":                             "it leaves out the results that the reader does not see, and answers for an issue that they do not see as for one that nobody has",
 	"GET /api/v2/search-coverage":                     filteredBefore,
 	"GET /api/v2/search-records":                      filteredBefore,
 	"GET /api/v2/search-results":                      filteredBefore,
