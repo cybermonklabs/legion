@@ -242,7 +242,9 @@ func TestTheFirstEndOfASendingStands(t *testing.T) {
 	}
 	r.wants("the second end", first, r.row(attempt))
 
-	r.in(func(ctx context.Context, tx pgx.Tx) error { return attempts.NextTry(ctx, tx, attempt, "late", time.Minute) })
+	r.in(func(ctx context.Context, tx pgx.Tx) error {
+		return attempts.NextTry(ctx, tx, attempt, "late", time.Minute)
+	})
 	if _, ok := r.begin(attempt, attempts.Tried{}, attempts.Tried{}); ok {
 		t.Error("a try began after the end")
 	}

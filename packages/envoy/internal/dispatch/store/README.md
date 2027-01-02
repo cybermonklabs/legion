@@ -1806,9 +1806,9 @@ End the savepoint of a failed statement with `store.RollbackAndRelease`, because
 
 ## The locks of a delivery attempt
 
-An attempt to deliver a post is a row of `comment_deliveries`.
-Its row in `delivery_intents` queues it for the relay, and a row of `kept_delivery_expiries` records that a copy kept for a role ran out.
-Each write of them takes its locks in this order, and skips those that it does not need:
+An attempt to deliver a post is a row of `comment_deliveries`, which also holds its place in the queue that the relay sends from.
+Only the package `internal/dispatch/attempts` writes it.
+Each write takes its locks in this order, and skips those that it does not need:
 
 1. the issue or document of the post (`LockOwners`)
 
@@ -1816,25 +1816,21 @@ Each write of them takes its locks in this order, and skips those that it does n
 
 3. the attempt, and several attempts in the order of post, target and number
 
-4. the attempt's row in `delivery_intents`, or the notice in `kept_delivery_expiries`
-
-5. the publisher hold's row in `duty_holds`
+4. the publisher hold's row in `duty_holds`
 
 The post comes before the attempt because a Stop of a session locks its posts first (`lockWithdrawnPosts`).
 
-- A write of a row in `delivery_intents` or of a notice locks the attempt also where it leaves the attempt as it is, where the attempt has ended, and where a transaction before it deleted the attempt: the lock then finds no row, and the write goes on.
-  The transaction that opens an attempt holds it already.
-
-- Take the lock in a statement of its own, such as `lockIntentAttemptTx` and `LockRoleAttempts` do.
+- A write of an attempt takes its lock in a statement of its own.
   A statement that waits for a row reads that row anew and every other row as it was before the wait, so a lock inside the write would judge what the holder left by the old rows.
+  In the opening of a write that takes its turn, `LockRows` only tries the lock and the opening runs again, so the end of a kept copy holds no issue while it waits for an attempt.
 
-- A statement that writes attempts of several issues holds the lock of each issue, or writes one attempt for each commit, as the renewal of claims does (`renewPendingIntentClaims`).
+- A write that takes several attempts locks them all first, and then writes each in a statement of its own.
   At the commit, each change of an attempt writes its issue's row of `comment_watermarks` (`comment_deliveries_watermark`), in an order that the order of the attempts does not decide.
+  So such a write also holds the lock of each issue, or it writes one attempt for each commit, as the renewal of claims does (`attempts.Renew`).
 
-- The rule is for the statements of the Go code.
-  A trigger of the database that writes either table does not lock the attempt: `comments_row_security_propagate`, for one, passes a post's keys on to its notices behind the lock of the post alone.
-
-- `PruneKeptDeliveryExpiries` takes no lock of an attempt: it deletes only notices that no attempt can need any more.
+- The triggers that keep `delivery_intents` and `kept_delivery_expiries` right for a process of the build before run behind the lock of the attempt, and write their row after it.
+  A process of that build locks the attempt before it writes either table, so the two never wait for each other in a circle.
+  `comments_row_security_propagate` passes a post's keys on to its rows behind the lock of the post alone.
 
 ## Event delivery state
 

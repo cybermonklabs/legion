@@ -91,25 +91,29 @@ type Hold struct {
 
 const lockSQL = `select 1 from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update`
 
-// Lock locks the attempt until tx ends. It answers no error where the attempt is gone.
+// Lock locks the attempt until tx ends. It answers no error where the attempt is gone. In the opening of a write that
+// takes its turn it only tries (store.LockRows), so that the write holds no issue while it waits.
 func Lock(ctx context.Context, tx pgx.Tx, attempt Key) error {
-	return store.ExecLockWait(ctx, tx, lockSQL, attempt.PostID, attempt.Target, attempt.Number)
+	_, err := store.LockRows(ctx, tx, lockSQL, attempt.PostID, attempt.Target, attempt.Number)
+	return err
 }
 
-// LockRole locks each attempt to deliver the post to the role, in the order of their numbers.
+// LockRole locks each attempt to deliver the post to the role, in the order of their numbers, as Lock does.
 func LockRole(ctx context.Context, tx pgx.Tx, postID, role string) error {
-	return store.ExecLockWait(ctx, tx, `
+	_, err := store.LockRows(ctx, tx, `
 		select 1 from comment_deliveries where comment_id = $1 and target = 'role:' || $2
 		order by attempt for update`, postID, role)
+	return err
 }
 
 func lockAll(ctx context.Context, tx pgx.Tx, attempts []Key) error {
 	posts, targets, numbers := columnsOf(attempts)
-	return store.ExecLockWait(ctx, tx, `
+	_, err := store.LockRows(ctx, tx, `
 		select 1 from comment_deliveries d
 		join unnest($1::uuid[], $2::text[], $3::int[]) as wanted(post, target, number)
 		  on d.comment_id = wanted.post and d.target = wanted.target and d.attempt = wanted.number
 		order by d.comment_id, d.target, d.attempt for update of d`, posts, targets, numbers)
+	return err
 }
 
 func columnsOf(attempts []Key) (posts, targets []string, numbers []int) {
