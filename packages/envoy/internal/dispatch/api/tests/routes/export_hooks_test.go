@@ -12,5 +12,5 @@ import (
 // EveryResolvingIDRouteAnswersTheNotFoundItNames is
 // TestEveryResolvingIDRouteAnswersTheNotFoundItNames's walk.
 func EveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, hooked []core.Route) {
-	everyResolvingIDRouteAnswersTheNotFoundItNames(t, api.ComposedRoutesForTest(hooked, nil))
+	everyResolvingIDRouteAnswersTheNotFoundItNames(t, api.ComposedRoutesForTest(hooked))
 }

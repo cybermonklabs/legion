@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func hookForms(hooks routing.Hooks) []Form {
-	return []Form{{routing.Bind(scratchops.StripPaints, stripPaints, hooks), stripPaintsRow}}
-}
-
 func stripPaints(_ context.Context, in *scratchops.StripPaintsInput) (*scratchops.PaintOutput, error) {
 	return output(bare(in.Version()), nil)
 }

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 // Package scratchhandlers handles the scratch module's operations (package scratchops).
 package scratchhandlers
 
@@ -24,7 +26,7 @@ type Form struct {
 
 // Forms is each scratch operation, with hooks.
 func Forms(hooks routing.Hooks) []Form {
-	return append([]Form{
+	return []Form{
 		{routing.Bind(scratchops.ReadPaint, readPaint, hooks), readPaintRow},
 		{routing.Bind(scratchops.CreatePaint, createPaint, hooks), createPaintRow},
 		{routing.Bind(scratchops.CreateTint, createTint, hooks), nil},
@@ -36,7 +38,8 @@ func Forms(hooks routing.Hooks) []Form {
 		{routing.Bind(scratchops.AddSwatch, addSwatch, hooks), addSwatchRow},
 		{routing.Bind(scratchops.ReadDrying, readDrying, hooks).WithInputReader(dryingWindowOf), readDryingRow},
 		{routing.Bind(scratchops.RecallPaint, recallPaint, hooks), recallPaintRow},
-	}, hookForms(hooks)...)
+		{routing.Bind(scratchops.StripPaints, stripPaints, hooks), stripPaintsRow},
+	}
 }
 
 // Bindings binds each scratch operation to its handler, with hooks.

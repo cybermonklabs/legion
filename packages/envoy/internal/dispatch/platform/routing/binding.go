@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"mime"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -18,8 +17,6 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
-
-	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 // Request is what the chain read of one request before the operation's handler, from which the
@@ -83,16 +80,6 @@ func WithRequest(ctx context.Context, request *Request) context.Context {
 func RequestOf(ctx context.Context) (*Request, bool) {
 	request, ok := ctx.Value(requestKey{}).(*Request)
 	return request, ok
-}
-
-// LeaveOut names members of the answer, as JSON Pointers, that the records at a past time cannot
-// give: the answer omits each and lists it in Dispatch-As-Of-Absent. The operation's policy declares
-// them (Policy.AbsentFields), and a handler calls it before it writes its status. An answer of the
-// present gives every member.
-func LeaveOut(ctx context.Context, members ...string) {
-	if request, ok := RequestOf(ctx); ok && request.LeaveOut != nil {
-		request.LeaveOut(members...)
-	}
 }
 
 // Callers resolves the request's caller in each form a handler asks for. Each value is whatever
@@ -234,17 +221,6 @@ func Bind[I, O any](op Operation[I, O], h func(context.Context, *I) (*O, error),
 			return handle(ctx, input, shape.complete)
 		}, func(ctx context.Context) (*O, error) {
 			return handle(ctx, new(I), shape.fill)
-		})
-	}}
-}
-
-// BindHandler binds a generated operation to a handler that takes the request and the writer the
-// chain gives it, and reads its input with Operation.Input; Huma's own read and write steps never run.
-func BindHandler[I, O any](op Operation[I, O], h http.HandlerFunc, hooks Hooks) Binding {
-	facts, shape := op.Facts(), op.input()
-	return Binding{facts: facts, shape: shape, output: reflect.TypeFor[O](), hooks: hooks, handled: h != nil, handler: h, register: func(api huma.API, facts OperationFacts) {
-		register[I, O](api, facts, shape, nil, func(context.Context) (*O, error) {
-			return nil, fmt.Errorf("%s %s: Huma reached the handler step of a generated operation", facts.Ref.Method, facts.Ref.Path)
 		})
 	}}
 }
@@ -483,23 +459,6 @@ type Raw struct {
 	Body               []byte
 }
 
-// RawOrJSON is an answer that is JSON or bytes by request: Body holds a T, which Huma writes through its
-// JSON format, or a []byte, which Huma writes as it is.
-type RawOrJSON[T any] struct {
-	JSONOf[T]
-	Status             int
-	ContentType        string `header:"Content-Type" hidden:"true"`
-	ETag               string `header:"ETag"`
-	CacheControl       string `header:"Cache-Control"`
-	ContentDisposition string `header:"Content-Disposition"`
-	Body               any
-}
-
-// JSONOf names the type of an answer's JSON where the output's Body is an any. An output embeds it.
-type JSONOf[T any] struct{}
-
-func (JSONOf[T]) jsonType() reflect.Type { return reflect.TypeFor[T]() }
-
 // answerType is the type that output answers as JSON, or nil where it answers bytes, a stream or
 // nothing.
 func answerType(output reflect.Type) (typ reflect.Type, err error) {
@@ -520,114 +479,3 @@ func answerType(output reflect.Type) (typ reflect.Type, err error) {
 // Stream is an answer whose body function sets its headers and status, then writes and flushes
 // each frame through the Huma context's BodyWriter.
 type Stream = huma.StreamResponse
-
-// Answer is one decoded answer of an operation: its status and headers, and its output, whose
-// body is the JSON answer decoded into the output type's Body, or a raw answer's bytes; for a
-// stream, its frames. WriteRecipients is the write_recipients member that the server adds to a
-// write's answer, as its JSON, which no output type states; it is nil where the answer holds none.
-type Answer[O any] struct {
-	Status          int
-	Header          http.Header
-	Output          *O
-	Frames          [][]byte
-	WriteRecipients json.RawMessage
-}
-
-// Decode decodes one answer of op: a refusal (status 400 and above) as a *Problem error; a JSON
-// answer into O's Body, refusing a member that Body's type lacks, but for the recipients of a
-// write; a raw answer's bytes into a Body of []byte with its content type; a Body of either by its
-// content type; a stream into its frames, each ending at a blank line. An answer 204 or 304 has no
-// body, and the output's stays empty.
-func (op Operation[I, O]) Decode(status int, header http.Header, body []byte) (Answer[O], error) {
-	return op.decode(status, header, body, true)
-}
-
-func (op Operation[I, O]) decode(status int, header http.Header, body []byte, strict bool) (Answer[O], error) {
-	answer := Answer[O]{Status: status, Header: header}
-	if status >= http.StatusBadRequest {
-		var refusal refusalform.ErrorBody
-		if err := json.Unmarshal(body, &refusal); err != nil {
-			return answer, fmt.Errorf("%s %s answered %d with no refusal body: %w", op.Huma.Method, op.Huma.Path, status, err)
-		}
-		return answer, NewProblem(status, refusal.Code, refusal.Error, json.RawMessage(body), header)
-	}
-	output := new(O)
-	value := reflect.ValueOf(output).Elem()
-	if field := value.FieldByName("Status"); field.IsValid() && field.Kind() == reflect.Int {
-		field.SetInt(int64(status))
-	}
-	if field := value.FieldByName("ContentType"); field.IsValid() && field.Kind() == reflect.String {
-		field.SetString(header.Get("Content-Type"))
-	}
-	bodyField := value.FieldByName("Body")
-	decodeInto := func(into any) error {
-		stated := body
-		if op.Huma.Method != http.MethodGet {
-			stated, answer.WriteRecipients = splitRecipients(body)
-		}
-		decoder := json.NewDecoder(bytes.NewReader(stated))
-		if strict {
-			decoder.DisallowUnknownFields()
-		}
-		if err := decoder.Decode(into); err != nil {
-			return fmt.Errorf("%s %s: decode its %d answer into %T: %w", op.Huma.Method, op.Huma.Path, status, into, err)
-		}
-		return nil
-	}
-	switch {
-	case !bodyField.IsValid(), status == http.StatusNoContent, status == http.StatusNotModified:
-	case bodyField.Kind() == reflect.Func:
-		answer.Frames = splitFrames(body)
-	case bodyField.Type() == reflect.TypeFor[[]byte]():
-		bodyField.SetBytes(body)
-	case bodyField.Kind() == reflect.Interface:
-		media, _, _ := mime.ParseMediaType(header.Get("Content-Type"))
-		typ, err := answerType(value.Type())
-		if err != nil {
-			return answer, err
-		}
-		if media != "application/json" {
-			bodyField.Set(reflect.ValueOf(body))
-			break
-		}
-		decoded := reflect.New(typ)
-		if err := decodeInto(decoded.Interface()); err != nil {
-			return answer, err
-		}
-		bodyField.Set(decoded.Elem())
-	default:
-		if err := decodeInto(bodyField.Addr().Interface()); err != nil {
-			return answer, err
-		}
-	}
-	answer.Output = output
-	return answer, nil
-}
-
-func splitRecipients(body []byte) (stated, recipients []byte) {
-	var members map[string]json.RawMessage
-	if json.Unmarshal(body, &members) != nil || members[RecipientsMember] == nil {
-		return body, nil
-	}
-	recipients = members[RecipientsMember]
-	delete(members, RecipientsMember)
-	stated, err := json.Marshal(members)
-	if err != nil {
-		return body, nil
-	}
-	return stated, recipients
-}
-
-func splitFrames(body []byte) [][]byte {
-	var frames [][]byte
-	for len(body) > 0 {
-		end := bytes.Index(body, []byte("\n\n"))
-		if end < 0 {
-			frames = append(frames, body)
-			break
-		}
-		frames = append(frames, body[:end+2])
-		body = body[end+2:]
-	}
-	return frames
-}
