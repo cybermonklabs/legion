@@ -2610,7 +2610,7 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 			continue
 		}
 		if life != nil && life.Change.Reopened && life.Issue.Parent != "" && snapshot.Parent != nil && !held && !took {
-			if root && local.Phase == phase.Done && local.Status == record.DoneStatus &&
+			if false && root && local.Phase == phase.Done && local.Status == record.DoneStatus &&
 				life.Issue.UnderParentOfItsProject() && snapshot.Parent.Issue == life.Issue.Parent &&
 				i+1 < len(missed) {
 				if notice := missed[i+1].Notice; notice != nil && notice.Fact.Cause == record.StopLabelRemoved && notice.Fact.By != local.Key {
