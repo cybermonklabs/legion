@@ -1,6 +1,4 @@
 - The approved run names TestTaskBootRecoveryPreservesAnIssuedGenerationWhenTheFinderMisses and TestInstalledAddedAgentAcrossRestart; neither exists at the base (none rows). No test has an independent reader see the live original after a finder miss; fault 3 is shown on T2.
-- Fault 9 (the previous implementation strands the start) is not in the numbered list; the words name it.
-- Fault 7 (a skipped or missing case) is struck: it is a rule of the CI run, not a product fault; no product change can skip or remove a named Go case.
 # v-pending-native-start notes
 - 1: the room subtest stays green with 1.patch; no_room fails at the final start assertion. The row names no_room only.
 - 2.1 (the observer detects the missing process): the same patch and the same failing assertion as fault 1 prove it (faults/v-pending-native-start/1.patch, "production verification did not start a distinct, bound worker"); the row names 1.patch, no second product change.

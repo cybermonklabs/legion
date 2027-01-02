@@ -15,3 +15,5 @@ Approved text (v160 sha 262234bd...): "The reports show which required tests ran
 ## Patch side effects
 - Fault 2's patch also turns `//:check_ci_workflow_steps` red, because `.github/workflows/main-cache.yaml` must hold ci.yaml's steps verbatim. That target is in no row of this check, and the named test still fails for its own assertion.
 - Fault 5's patch also turns `TestOneJobsResultIsPublishedWhileAnotherJobRuns` red (subtests at_the_current_head and at_a_former_head), which is the same fault on the same product line.
+- Fault 2 is shown with the package-part job of the required tests skipped (ci.yaml's Build and test refuses it). The other reading, a Bazel-skipped target, stays green: no case on main plants a Bazel-skipped test with a well-formed event.
+- The guard sentence has no test on main: #19996 removed the guard, so this check's rows count only at the head of #11516.
