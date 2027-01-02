@@ -17,10 +17,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: routing.SightFiltered, OnRequestPool: true,
 		Read: core.ReadNoHistory,
 		Description: "The activity of one project in a window, a row for each issue of the scope. project names the " +
-			"project, by the grouping: issue or experiment. by=issue with state=open and by=issue with view=hours are " +
-			"the readers this server holds, and every other combination of by, state and view that Dispatch knows, " +
-			"by=experiment among them, is 404 NOT_FOUND and reads nothing; a value that is no value of its member is " +
-			"400 INVALID_INPUT naming that member. from and to are RFC 3339 " +
+			"project, by the grouping: issue or experiment. This server holds three readers: by=issue with state=open, " +
+			"by=issue with view=hours, and by=experiment while the server's setting DISPATCH_ACTIVITY_EXPERIMENTS is on. " +
+			"Every other combination of by, state and view that Dispatch knows, and by=experiment while the setting is " +
+			"off, is 404 NOT_FOUND and reads nothing; a value that is no value of its member is 400 INVALID_INPUT naming " +
+			"that member. from and to are RFC 3339 " +
 			"times, both required: the window is half-open, from included and to excluded, from before to and at most " +
 			activity.MaxWindowText + " long, and a window that breaks one of these is 400 INVALID_INPUT naming the member. " +
 			"root=<issue key> takes the issue's tree with the issue itself as the scope, and no root every issue of " +
@@ -73,6 +74,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"whatever the scope, the reader or the data, and a page shows it as \"not all agents are counted\". " +
 			"view=hours lists each open issue of the scope and each issue with agent data in the window, the most " +
 			"agent hours first. " +
+			"by=experiment lists each experiment label (experiment:<id>) that an issue of the project carries, a row " +
+			"for each with its issues; label, include and change_at go with by=experiment alone. label=experiment:<id>, " +
+			"once or twice with two labels, selects those experiments, and a label no issue of the project carries is " +
+			"404 NOT_FOUND. include=numbers, with a label, adds each experiment's numbers in the window: merged pull " +
+			"requests, cost, agent time by role and part, tool time and the hourly rows, and the comparison of the two " +
+			"experiments, or with change_at, the exact middle of the window and one label, of the window's halves; a " +
+			"comparison window is at most 168 hours. The agent figures come from the event store, and a figure it " +
+			"cannot give, for a private project, a store that refuses, a session the viewer may not see or a window " +
+			"before the store's complete rows, is null beside the reason. include=sessions is 404 NOT_FOUND. " +
 			"limit 1 to 200 (default 50) and offset page the rows in the page's order; total counts every row of the " +
 			"scope, and is null beside total_unknown when an issue may be missing.",
 		Handler:  (&server{Server: s}).readActivity,

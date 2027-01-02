@@ -346,6 +346,18 @@ var plainTextFields = []plainTextField{
 	{activity.OpenRoot{}, "Title", plainIssueTitle},
 	{activity.TimelineMark{}, "Label", plainProgramWords},
 	{activity.Unknown{}, "Reason", plainFixedWord},
+	{activity.PartUnknown{}, "Reason", plainFixedWord},
+	{activity.ExperimentRow{}, "Label", plainProgramWords},
+	{activity.Measure{}, "BaselineReason", plainProgramWords},
+	{activity.Measure{}, "ComparedReason", plainProgramWords},
+	{activity.Measure{}, "SpreadReason", plainProgramWords},
+	{activity.Measure{}, "Reason", plainProgramWords},
+	{activity.SelectionFigures{}, "PointsReason", plainProgramWords},
+	{activity.SelectionFigures{}, "FunctionsReason", plainProgramWords},
+	{activity.SelectionFigures{}, "MergesReason", plainProgramWords},
+	{activity.SelectionFigures{}, "WorkMsReason", plainProgramWords},
+	{activity.SelectionFigures{}, "USDReason", plainProgramWords},
+	{activity.SelectionFigures{}, "OpenMsReason", plainProgramWords},
 }
 
 func TestATitleThatIsPlainTextHasNoTreeBesideIt(t *testing.T) {

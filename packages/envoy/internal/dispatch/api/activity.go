@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/activity"
@@ -23,6 +26,9 @@ type activityQuery struct {
 	Root              string     `query:"root"`
 	State             string     `query:"state"`
 	View              string     `query:"view"`
+	Label             []string   `query:"label"`
+	Include           []string   `query:"include" enum:"numbers,sessions"`
+	ChangeAt          *time.Time `query:"change_at"`
 }
 
 func (s *server) activityReaders() activity.ReaderTable {
@@ -41,6 +47,47 @@ func activityServed(readers activity.ReaderTable) string {
 		return activitySupported + ", and by=experiment"
 	}
 	return activitySupported + " alone"
+}
+
+var experimentLabel = regexp.MustCompile(`^experiment:[a-z][a-z0-9-]{1,29}$`)
+
+const comparisonMaxWindow = 168 * time.Hour
+
+func experimentRequestOf(query activityQuery, window activity.Window) error {
+	experiment := query.By == string(activity.ByExperiment)
+	numbers := slices.Contains(query.Include, activity.IncludeNumbers)
+	switch {
+	case len(query.Label) > 0 && !experiment:
+		return core.InputErrorf("label", apicode.InvalidInput, "label goes with by=experiment alone")
+	case len(query.Include) > 0 && !experiment:
+		return core.InputErrorf("include", apicode.InvalidInput, "include goes with by=experiment alone")
+	case query.ChangeAt != nil && !experiment:
+		return core.InputErrorf("change_at", apicode.InvalidInput, "change_at goes with by=experiment alone")
+	case len(query.Label) > 2:
+		return core.InputErrorf("label", apicode.InvalidInput, "label names at most two experiments, and this request names %d", len(query.Label))
+	case len(query.Label) == 2 && query.Label[0] == query.Label[1]:
+		return core.InputErrorf("label", apicode.InvalidInput, "label names two experiments, and they must differ")
+	}
+	for _, label := range query.Label {
+		if !experimentLabel.MatchString(label) {
+			return core.InputErrorf("label", apicode.InvalidInput,
+				"label takes experiment: followed by an experiment ID (a lower-case letter, then 1 to 29 lower-case letters, digits or hyphens); %q is not one", label)
+		}
+	}
+	switch {
+	case numbers && len(query.Label) == 0:
+		return core.InputErrorf("include", apicode.InvalidInput, "include=numbers goes with one or two label values")
+	case query.ChangeAt != nil && (len(query.Label) != 1 || !numbers):
+		return core.InputErrorf("change_at", apicode.InvalidInput, "change_at goes with one label and include=numbers")
+	case query.ChangeAt != nil && !query.ChangeAt.Equal(window.From.Add(window.To.Sub(window.From)/2)):
+		return core.InputErrorf("change_at", apicode.InvalidInput, "change_at must be the middle of the window, %s",
+			window.From.Add(window.To.Sub(window.From)/2).UTC().Format(time.RFC3339Nano))
+	case numbers && (len(query.Label) == 2 || query.ChangeAt != nil) && window.To.Sub(window.From) > comparisonMaxWindow:
+		return core.InputErrorf("to", apicode.InvalidInput, "a comparison reads at most 168 hours, and this window is %s", window.To.Sub(window.From))
+	case slices.Contains(query.Include, activity.IncludeSessions):
+		return core.Errorf(apicode.NotFound, "no reader of include=sessions: this server reads include=numbers alone")
+	}
+	return nil
 }
 
 func activityRequestOf(query activityQuery) (activity.Request, error) {
@@ -65,15 +112,25 @@ func activityRequestOf(query activityQuery) (activity.Request, error) {
 	} else if err != nil {
 		return activity.Request{}, err
 	}
+	if err := experimentRequestOf(query, window); err != nil {
+		return activity.Request{}, err
+	}
+	var changeAt *time.Time
+	if query.ChangeAt != nil {
+		changeAt = new(query.ChangeAt.UTC())
+	}
 	return activity.Request{
-		Project: query.Project,
-		Window:  window,
-		By:      activity.By(query.By),
-		Root:    query.Root,
-		State:   query.State,
-		View:    query.View,
-		Limit:   query.Limit,
-		Offset:  query.Offset,
+		Project:  query.Project,
+		Window:   window,
+		By:       activity.By(query.By),
+		Root:     query.Root,
+		State:    query.State,
+		View:     query.View,
+		Labels:   query.Label,
+		Include:  query.Include,
+		ChangeAt: changeAt,
+		Limit:    query.Limit,
+		Offset:   query.Offset,
 	}, nil
 }
 
@@ -88,7 +145,11 @@ func activityNoReader(request activity.Request, served string) error {
 }
 
 func activityRefusal(err error, request activity.Request) error {
+	var label *activity.LabelNotFound
 	switch {
+	case errors.As(err, &label):
+		return core.Errorf(apicode.NotFound, "no issue of project %s that you read carries the label %s", request.Project,
+			strings.TrimSpace(label.Label))
 	case errors.Is(err, activity.ErrOutOfReach):
 		return core.ErrProjectNotFound()
 	case errors.Is(err, activity.ErrRootNotFound):

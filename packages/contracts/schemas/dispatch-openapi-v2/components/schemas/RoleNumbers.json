@@ -1,0 +1,70 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "model_calls": {
+      "type": "integer"
+    },
+    "named": {
+      "type": "integer"
+    },
+    "open_ms": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "parts": {
+      "$ref": "#/components/schemas/Parts"
+    },
+    "role": {
+      "type": "string"
+    },
+    "sessions": {
+      "type": "integer"
+    },
+    "states": {
+      "additionalProperties": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "subagents": {
+      "type": "integer"
+    },
+    "unpriced": {
+      "type": "integer"
+    },
+    "usd": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "usd_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "role",
+    "sessions",
+    "named",
+    "subagents",
+    "open_ms",
+    "states",
+    "parts",
+    "usd",
+    "usd_unknown",
+    "model_calls",
+    "unpriced"
+  ],
+  "type": "object"
+}

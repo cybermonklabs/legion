@@ -42,19 +42,21 @@ const (
 // Request is the checked query of GET /api/v2/activity. Project, Window and By are always set.
 // With ByIssue, Root names the issue whose tree is the scope, or is empty for every issue of the
 // project, and State or View selects the reader: State StateOpen, or View ViewTimeline or
-// ViewHours, never both. With ByExperiment, Labels names at most two experiment labels and Include
-// the parts of each row that cost more to read. Limit and Offset page the rows.
+// ViewHours, never both. With ByExperiment, Labels names at most two experiment labels, Include
+// the parts of each row that cost more to read, and ChangeAt, with one label, the middle of the
+// window that a before and after comparison cuts at. Limit and Offset page the rows.
 type Request struct {
-	Project string
-	Window  Window
-	By      By
-	Root    string
-	State   string
-	View    string
-	Labels  []string
-	Include []string
-	Limit   int
-	Offset  int
+	Project  string
+	Window   Window
+	By       By
+	Root     string
+	State    string
+	View     string
+	Labels   []string
+	Include  []string
+	ChangeAt *time.Time
+	Limit    int
+	Offset   int
 }
 
 // Key names the reader of a Request: its grouping and its selector.

@@ -1,0 +1,43 @@
+{
+  "request": "GET /api/v2/activity?project=EXP&from=2027-01-01T00:00:00Z&to=2027-01-01T04:00:00Z&by=experiment",
+  "answer": {
+    "items": [
+      {
+        "key": "experiment:alpha-01",
+        "title": "alpha-01",
+        "parent": null,
+        "experiment": {
+          "id": "alpha-01",
+          "label": "experiment:alpha-01",
+          "issues": 2
+        }
+      },
+      {
+        "key": "experiment:beta-01",
+        "title": "beta-01",
+        "parent": null,
+        "experiment": {
+          "id": "beta-01",
+          "label": "experiment:beta-01",
+          "issues": 1
+        }
+      }
+    ],
+    "total": 2,
+    "total_unknown": null,
+    "limit": 50,
+    "offset": 0,
+    "window": {
+      "from": "2027-01-01T00:00:00Z",
+      "to": "2027-01-01T04:00:00Z"
+    },
+    "telemetry": {
+      "state": "configured",
+      "note": null
+    },
+    "experiment": {
+      "cut": "2027-01-01T06:00:00Z",
+      "comparison": null
+    }
+  }
+}

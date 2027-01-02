@@ -4650,6 +4650,19 @@ The view runs as its definer and returns only the hours of sessions that pass th
 - `events.activity_issue_hours_public(project, since, until, claims)`: for each issue of `project`, if the project is public, each span session tied to it and each whole UTC hour from the hour that holds `since` to before `until`: the session's worker role, its agent name (empty for a root session), the hour's start in milliseconds, the milliseconds of each state in the hour, when the store wrote the session's current hour rows, and the part of the hour the tie covers (`cover_from_ms`, `cover_to_ms`: the whole hour for a span tie).
   `claims` is `Array(Tuple(String, String, DateTime64(3, 'UTC'), DateTime64(3, 'UTC')))`, one (issue, session, from, to) for each claim of an issue that Dispatch passes, `[]` for none: the view also gives the hours of each claim's session inside the claim, for an issue of `project` and a session that passes the visibility lookup, with the claim's part of each hour as the covered part, and empty roles.
 
+## The store's experiment hours view
+
+Legion does not define the view below: the event store does, and its name, parameters and columns are the store's contract with the experiment pages' read (`Reader.ActivityExperimentHours`).
+Migration `20270102090021_activity_experiment_hours_grant` grants `SELECT` on this view to `legion_dispatch_reader`, and nothing more: no other object, and nothing to `legion_reader`, which does not read it.
+A `GRANT` names an object and does not require it to exist, so the grant can apply before the store makes the view, and takes effect once it exists.
+The view runs as its definer.
+It returns the hours of a session tied to an asked issue only when the session passes the store's shared session visibility lookup.
+It returns the hours of a session of the experiment's pod only when the session claims no project and every issue of the experiment's runs stands in a project that is public and that `projects` holds; the reader passes its viewer's visible projects as `projects`, and asks only for issues its viewer may read.
+
+- `events.activity_experiment_hours_public(experiment, issues, projects, since, until)`: for the sessions the store ties to the experiment ID, and the span sessions tied to one of the asked issues of a public project, each session once, and each UTC hour from the hour that holds `since` to before `until`: the session's host and ID, its worker role, its agent name (empty for a root session), the hour's start in milliseconds, and the hour's pieces: each run of one state, each piece of a tool call (and whether the call starts in it), and each model call that started in the hour (its priced cost, or that it has no price).
+  Every row, and one row with no session that is always there, carries the time from which the store's span rows are complete and the time through which they hold every span that arrived, each null when the store gives none.
+  The row with no session also says whether the view left out a session tied to the experiment or to an asked issue in the window (`hides_sessions`); when it did, the reader gives no agent figure, since none would be a total.
+
 ## Queries
 
 Each Dispatch event of an issue, in the order Dispatch wrote them, as `legion_reader` reads them:

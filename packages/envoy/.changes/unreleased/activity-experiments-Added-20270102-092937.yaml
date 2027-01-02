@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `GET /api/v2/activity?by=experiment` answers when the new setting `DISPATCH_ACTIVITY_EXPERIMENTS` is `on`; it is off by default, and then the request is 404 as before.
+  It lists the experiment labels (`experiment:<id>`) of the project's issues. With `label` and `include=numbers` it gives each experiment's cost, agent time by role and part, tool time and hourly rows in the window, and the comparison of two experiments, or with `change_at` of the window's halves.
+  The agent figures come from the event store's view `events.activity_experiment_hours_public`, which migration `20270102090021` lets `legion_dispatch_reader` read. A figure the store cannot give is null beside its reason, never 0. The cost is null when a model call in the window has no price, and `read_short` says when the store's rows end before the window does.
+  The merged pull requests come only from the store's merge facts, which Dispatch does not read yet, so they are null beside `not_read`.
+time: 2027-01-02T09:29:37Z
+custom:
+  Issue: activity-experiments

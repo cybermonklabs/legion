@@ -1,0 +1,154 @@
+{
+  "request": "GET /api/v2/activity?project=EXP&from=2027-01-01T00:00:00Z&to=2027-01-01T04:00:00Z&by=experiment&label=experiment:alpha-01&include=numbers",
+  "answer": {
+    "items": [
+      {
+        "key": "experiment:alpha-01",
+        "title": "alpha-01",
+        "parent": null,
+        "experiment": {
+          "id": "alpha-01",
+          "label": "experiment:alpha-01",
+          "issues": 2,
+          "numbers": {
+            "sessions": null,
+            "sessions_unknown": {
+              "reason": "not_configured",
+              "detail": "the deployment sets no telemetry reader"
+            },
+            "first_seen": null,
+            "last_seen": null,
+            "data_to": null,
+            "data_to_unknown": {
+              "reason": "not_configured",
+              "detail": "the deployment sets no telemetry reader"
+            },
+            "read_short": null,
+            "delivered": {
+              "merged_pulls": null,
+              "merged_pulls_unknown": {
+                "reason": "not_read",
+                "detail": "The merge facts are never read."
+              },
+              "last_merged_at": null,
+              "points": null,
+              "points_unknown": {
+                "reason": "no_grader_data",
+                "detail": "Dispatch reads no grader count of the experiment"
+              },
+              "functions": null,
+              "functions_unknown": {
+                "reason": "no_grader_data",
+                "detail": "Dispatch reads no grader count of the experiment"
+              }
+            },
+            "cost": {
+              "usd": null,
+              "usd_unknown": {
+                "reason": "not_configured",
+                "detail": "the deployment sets no telemetry reader"
+              },
+              "model_calls": null,
+              "unpriced": null,
+              "calls_unknown": {
+                "reason": "not_configured",
+                "detail": "the deployment sets no telemetry reader"
+              }
+            },
+            "open_ms": null,
+            "open_ms_unknown": {
+              "reason": "not_configured",
+              "detail": "the deployment sets no telemetry reader"
+            },
+            "states": null,
+            "parts": {
+              "work": null,
+              "waiting": null,
+              "stalled": null,
+              "interrupted": null,
+              "outside_classifier": null,
+              "unknown": null,
+              "ci_wait": null,
+              "merge_queue_wait": null,
+              "person_wait": null
+            },
+            "parts_unknown": [
+              {
+                "part": "work",
+                "reason": "not_configured",
+                "detail": "the deployment sets no telemetry reader"
+              },
+              {
+                "part": "waiting",
+                "reason": "not_configured",
+                "detail": "the deployment sets no telemetry reader"
+              },
+              {
+                "part": "stalled",
+                "reason": "not_configured",
+                "detail": "the deployment sets no telemetry reader"
+              },
+              {
+                "part": "interrupted",
+                "reason": "not_configured",
+                "detail": "the deployment sets no telemetry reader"
+              },
+              {
+                "part": "outside_classifier",
+                "reason": "not_configured",
+                "detail": "the deployment sets no telemetry reader"
+              },
+              {
+                "part": "unknown",
+                "reason": "not_configured",
+                "detail": "the deployment sets no telemetry reader"
+              },
+              {
+                "part": "ci_wait",
+                "reason": "not_recorded",
+                "detail": "no record the reader may read gives this wait"
+              },
+              {
+                "part": "merge_queue_wait",
+                "reason": "not_recorded",
+                "detail": "no record the reader may read gives this wait"
+              },
+              {
+                "part": "person_wait",
+                "reason": "not_recorded",
+                "detail": "no record the reader may read gives this wait"
+              }
+            ],
+            "roles": [],
+            "tools": [],
+            "tools_unknown": {
+              "reason": "not_configured",
+              "detail": "the deployment sets no telemetry reader"
+            },
+            "tools_work_unknown": {
+              "reason": "not_recorded",
+              "detail": "the session hours give no tool work by class"
+            },
+            "hours": []
+          }
+        }
+      }
+    ],
+    "total": 1,
+    "total_unknown": null,
+    "limit": 50,
+    "offset": 0,
+    "window": {
+      "from": "2027-01-01T00:00:00Z",
+      "to": "2027-01-01T04:00:00Z"
+    },
+    "telemetry": {
+      "state": "not_configured",
+      "note": "The deployment sets no telemetry reader, so no agent figure is known."
+    },
+    "experiment": {
+      "cut": "2027-01-01T06:00:00Z",
+      "comparison": null
+    }
+  }
+}

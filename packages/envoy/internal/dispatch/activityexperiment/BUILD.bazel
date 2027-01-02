@@ -1,0 +1,40 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "activityexperiment",
+    srcs = [
+        "calibration.go",
+        "compare.go",
+        "numbers.go",
+        "read.go",
+        "store.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/activityexperiment",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/eventstoreaccess",
+        "//packages/envoy/internal/dispatch/activity",
+        "//packages/envoy/internal/dispatch/telemetry",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "activityexperiment_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "numbers_test.go",
+        "read_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":activityexperiment"],
+    services = ["postgres_dispatch"],
+    deps = [
+        "//packages/envoy/eventstoreaccess",
+        "//packages/envoy/internal/dispatch/activity",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+    ],
+)

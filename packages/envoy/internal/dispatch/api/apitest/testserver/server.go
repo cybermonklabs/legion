@@ -196,6 +196,7 @@ type TestServerOptions struct {
 	PushEndpointOrigins []string
 	Store               *store.Store
 	Telemetry           *telemetry.Reader
+	ActivityExperiments bool
 	Settle              time.Duration
 	// RecipientsByLookup is DISPATCH_RECIPIENTS_AT_COMMIT=off.
 	RecipientsByLookup     bool
@@ -393,6 +394,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		AgentTokens:            apitest.SharedAgentTokens(t, "agent-token"),
 		ChecksDepsInput:        checksTestInput(options.checksTestOptions),
 		Telemetry:              options.Telemetry,
+		ActivityExperiments:    options.ActivityExperiments,
 		IssuesDepsInput:        issuesTestInput(options.IssuesTestOptions),
 		DocumentsDepsInput:     documentsTestInput(t, options.DocumentsTestOptions, origins, documentService),
 		ServerURL:              apitest.TestServerURL,

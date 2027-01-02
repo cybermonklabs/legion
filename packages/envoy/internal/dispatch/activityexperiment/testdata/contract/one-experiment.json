@@ -1,0 +1,285 @@
+{
+  "request": "GET /api/v2/activity?project=EXP&from=2027-01-01T00:00:00Z&to=2027-01-01T04:00:00Z&by=experiment&label=experiment:alpha-01&include=numbers",
+  "answer": {
+    "items": [
+      {
+        "key": "experiment:alpha-01",
+        "title": "alpha-01",
+        "parent": null,
+        "experiment": {
+          "id": "alpha-01",
+          "label": "experiment:alpha-01",
+          "issues": 2,
+          "numbers": {
+            "sessions": {
+              "total": 3,
+              "named": 2,
+              "subagents": 1
+            },
+            "sessions_unknown": null,
+            "first_seen": "2027-01-01T00:00:00Z",
+            "last_seen": "2027-01-01T03:30:00Z",
+            "data_to": "2027-01-01T05:00:00Z",
+            "data_to_unknown": null,
+            "read_short": null,
+            "delivered": {
+              "merged_pulls": null,
+              "merged_pulls_unknown": {
+                "reason": "not_read",
+                "detail": "The merge facts are never read."
+              },
+              "last_merged_at": null,
+              "points": null,
+              "points_unknown": {
+                "reason": "no_grader_data",
+                "detail": "Dispatch reads no grader count of the experiment"
+              },
+              "functions": null,
+              "functions_unknown": {
+                "reason": "no_grader_data",
+                "detail": "Dispatch reads no grader count of the experiment"
+              }
+            },
+            "cost": {
+              "usd": null,
+              "usd_unknown": {
+                "reason": "unpriced_call",
+                "detail": "a model call in the window has no price"
+              },
+              "model_calls": 5,
+              "unpriced": 1,
+              "calls_unknown": null
+            },
+            "open_ms": 21600000,
+            "open_ms_unknown": null,
+            "states": {
+              "interrupted": 600000,
+              "message_wait": 2400000,
+              "model": 6600000,
+              "parked": 6300000,
+              "poll_loop": 900000,
+              "stalled": 900000,
+              "tool_work": 3300000,
+              "unknown_tool_kind": 600000
+            },
+            "parts": {
+              "work": 9900000,
+              "waiting": 9600000,
+              "stalled": 900000,
+              "interrupted": 600000,
+              "outside_classifier": 0,
+              "unknown": 600000,
+              "ci_wait": null,
+              "merge_queue_wait": null,
+              "person_wait": null
+            },
+            "parts_unknown": [
+              {
+                "part": "ci_wait",
+                "reason": "not_recorded",
+                "detail": "no record the reader may read gives this wait"
+              },
+              {
+                "part": "merge_queue_wait",
+                "reason": "not_recorded",
+                "detail": "no record the reader may read gives this wait"
+              },
+              {
+                "part": "person_wait",
+                "reason": "not_recorded",
+                "detail": "no record the reader may read gives this wait"
+              }
+            ],
+            "roles": [
+              {
+                "role": "implementer",
+                "sessions": 2,
+                "named": 1,
+                "subagents": 1,
+                "open_ms": 10800000,
+                "states": {
+                  "interrupted": 600000,
+                  "message_wait": 2400000,
+                  "model": 3900000,
+                  "tool_work": 3300000,
+                  "unknown_tool_kind": 600000
+                },
+                "parts": {
+                  "work": 7200000,
+                  "waiting": 2400000,
+                  "stalled": 0,
+                  "interrupted": 600000,
+                  "outside_classifier": 0,
+                  "unknown": 600000,
+                  "ci_wait": null,
+                  "merge_queue_wait": null,
+                  "person_wait": null
+                },
+                "usd": 4.9,
+                "usd_unknown": null,
+                "model_calls": 3,
+                "unpriced": 0
+              },
+              {
+                "role": "architect",
+                "sessions": 1,
+                "named": 1,
+                "subagents": 0,
+                "open_ms": 10800000,
+                "states": {
+                  "model": 2700000,
+                  "parked": 6300000,
+                  "poll_loop": 900000,
+                  "stalled": 900000
+                },
+                "parts": {
+                  "work": 2700000,
+                  "waiting": 7200000,
+                  "stalled": 900000,
+                  "interrupted": 0,
+                  "outside_classifier": 0,
+                  "unknown": 0,
+                  "ci_wait": null,
+                  "merge_queue_wait": null,
+                  "person_wait": null
+                },
+                "usd": null,
+                "usd_unknown": {
+                  "reason": "unpriced_call",
+                  "detail": "a model call in the window has no price"
+                },
+                "model_calls": 2,
+                "unpriced": 1
+              }
+            ],
+            "tools": [
+              {
+                "class": "lean build",
+                "ms": 1800000,
+                "starts": 1,
+                "work_ms": null
+              },
+              {
+                "class": "git",
+                "ms": 1500000,
+                "starts": 2,
+                "work_ms": null
+              },
+              {
+                "class": "shell (class not recorded)",
+                "ms": 600000,
+                "starts": 1,
+                "work_ms": null
+              }
+            ],
+            "tools_unknown": null,
+            "tools_work_unknown": {
+              "reason": "not_recorded",
+              "detail": "the session hours give no tool work by class"
+            },
+            "hours": [
+              {
+                "hour": "2027-01-01T00:00:00Z",
+                "open_ms": 5400000,
+                "states": {
+                  "message_wait": 1800000,
+                  "model": 2100000,
+                  "parked": 900000,
+                  "tool_work": 600000
+                },
+                "usd": 6.5,
+                "usd_unknown": null,
+                "model_calls": 2,
+                "unpriced": 0,
+                "merges": null,
+                "merges_unknown": {
+                  "reason": "not_read",
+                  "detail": "The merge facts are never read."
+                },
+                "sessions": 2
+              },
+              {
+                "hour": "2027-01-01T01:00:00Z",
+                "open_ms": 9000000,
+                "states": {
+                  "message_wait": 600000,
+                  "model": 2700000,
+                  "parked": 3600000,
+                  "tool_work": 2100000
+                },
+                "usd": 3.4,
+                "usd_unknown": null,
+                "model_calls": 2,
+                "unpriced": 0,
+                "merges": null,
+                "merges_unknown": {
+                  "reason": "not_read",
+                  "detail": "The merge facts are never read."
+                },
+                "sessions": 3
+              },
+              {
+                "hour": "2027-01-01T02:00:00Z",
+                "open_ms": 5400000,
+                "states": {
+                  "interrupted": 600000,
+                  "model": 1800000,
+                  "parked": 1800000,
+                  "tool_work": 600000,
+                  "unknown_tool_kind": 600000
+                },
+                "usd": null,
+                "usd_unknown": {
+                  "reason": "unpriced_call",
+                  "detail": "a model call in the window has no price"
+                },
+                "model_calls": 1,
+                "unpriced": 1,
+                "merges": null,
+                "merges_unknown": {
+                  "reason": "not_read",
+                  "detail": "The merge facts are never read."
+                },
+                "sessions": 2
+              },
+              {
+                "hour": "2027-01-01T03:00:00Z",
+                "open_ms": 1800000,
+                "states": {
+                  "poll_loop": 900000,
+                  "stalled": 900000
+                },
+                "usd": 0.0,
+                "usd_unknown": null,
+                "model_calls": 0,
+                "unpriced": 0,
+                "merges": null,
+                "merges_unknown": {
+                  "reason": "not_read",
+                  "detail": "The merge facts are never read."
+                },
+                "sessions": 1
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "total": 1,
+    "total_unknown": null,
+    "limit": 50,
+    "offset": 0,
+    "window": {
+      "from": "2027-01-01T00:00:00Z",
+      "to": "2027-01-01T04:00:00Z"
+    },
+    "telemetry": {
+      "state": "configured",
+      "note": null
+    },
+    "experiment": {
+      "cut": "2027-01-01T06:00:00Z",
+      "comparison": null
+    }
+  }
+}

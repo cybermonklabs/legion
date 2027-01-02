@@ -1,0 +1,70 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "functions": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "functions_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "last_merged_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "merged_pulls": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "merged_pulls_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "points": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "points_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "merged_pulls",
+    "merged_pulls_unknown",
+    "last_merged_at",
+    "points",
+    "points_unknown",
+    "functions",
+    "functions_unknown"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "named": {
+      "type": "integer"
+    },
+    "subagents": {
+      "type": "integer"
+    },
+    "total": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "total",
+    "named",
+    "subagents"
+  ],
+  "type": "object"
+}
