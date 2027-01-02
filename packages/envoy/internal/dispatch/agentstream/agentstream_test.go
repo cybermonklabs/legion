@@ -325,6 +325,33 @@ func TestANATSSourceIsMadeWhileItsConnectionDials(t *testing.T) {
 	testwait.Receive(t, "the source to be made while that dial has no answer", made)
 }
 
+// An agent that stores its own message names the address for the log's answer, and can name the frames of another
+// agent, which would then look alive.
+func TestALiveViewTakesOnlyFramesOfItsProtocol(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	conn := testnats.Connect(t, url)
+	frames := make(chan agentstream.Frame, 8)
+	stop, err := agentstream.NewNATS(conn).Subscribe("ses_a", func(frame agentstream.Frame) { frames <- frame })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+	const own = `{"kind":"state","v":1}`
+	for _, body := range []string{
+		`{"stream":"ENVOY_NOTIFICATIONS","seq":5}`,
+		`{"error":{"code":503,"err_code":10077,"description":"maximum messages exceeded"},"stream":"ENVOY_NOTIFICATIONS","seq":0}`,
+		`{"v":2}`, `{"v":"1"}`, `null`, `1`, ``, own,
+	} {
+		if err := conn.Publish(contracts.AgentStreamFramesSubject("ses_a"), []byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := testwait.Receive(t, "the agent's own frame", frames); string(got) != own {
+		t.Errorf("the view got %s first, want %s alone", got, own)
+	}
+}
+
 func TestANATSSourceSignalsEachLossOfItsConnection(t *testing.T) {
 	_, url := testnats.Start(t)
 	proxy := testnats.StartProxy(t, url)

@@ -2930,6 +2930,7 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - The live view of an agent reads two sets of NATS servers where `DISPATCH_NATIVE_NATS_URLS` names the second.
   `agentstream.Pair` joins one connection to each set, and nothing else in Dispatch connects to the second.
+  A view gets only messages of the stream's own protocol (`v`), because an agent that stores its own messages can aim the log's answer at another agent's frames, and that one would then look alive.
   Each question and each `watch` goes to both sets, because Dispatch does not know which set an agent is on, and an agent can move from one to the other while its page is open.
   A session's subscriptions on a set stand before that set gets an order, so the view misses no frame that follows a replay.
   "Nobody serves this session" is the answer only when both sets give it; when one gives it and the other cannot be asked, the answer is that it is not known.

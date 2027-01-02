@@ -123,6 +123,9 @@ func (n *NATS) Disconnected(string) <-chan struct{} {
 
 func (n *NATS) Subscribe(sessionID string, deliver func(Frame)) (func(), error) {
 	subscription, err := n.conn.Subscribe(contracts.AgentStreamFramesSubject(sessionID), func(message *nats.Msg) {
+		if !isFrame(message.Data) {
+			return
+		}
 		frame := make(Frame, len(message.Data))
 		copy(frame, message.Data)
 		deliver(frame)
@@ -131,6 +134,13 @@ func (n *NATS) Subscribe(sessionID string, deliver func(Frame)) (func(), error) 
 		return nil, fmt.Errorf("subscribe to agent stream: %w", err)
 	}
 	return func() { _ = subscription.Unsubscribe() }, nil
+}
+
+func isFrame(data []byte) bool {
+	var frame struct {
+		Version float64 `json:"v"`
+	}
+	return json.Unmarshal(data, &frame) == nil && frame.Version == contracts.AgentStreamProtocol
 }
 
 func (n *NATS) Replay(ctx context.Context, sessionID string) (Frame, error) {
