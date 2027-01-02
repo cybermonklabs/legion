@@ -122,7 +122,7 @@ func TestTheServerRefusesAtTheStartAnInputThatItsReaderCannotRead(t *testing.T) 
 		}](Policy{List: ListBounds{Default: 50, Whole: true}, Orders: orders("name").Orders}, BodyForm{}, nil), "its limit is a", "its limit is a"},
 		{"a default for the offset", startsWith[struct {
 			Offset int `query:"offset" minimum:"0" default:"5"`
-		}](Policy{}, BodyForm{}, nil), "its offset has a default", "its offset has a default"},
+		}](Policy{}, BodyForm{}, nil), `its offset has the default "5"`, `its offset has the default "5"`},
 		{"a number in the path of a request that its module reads", startsWith(Policy{Undecoded: true}, BodyForm{}, func(op *Operation[struct {
 			Row int `path:"row"`
 		}, struct{}]) {
