@@ -1,8 +1,9 @@
 kind: Changed
 body: |-
-  The `legion` tool sends checkers to the shared cleanup instructions before they hand off a
-  cleanup commit. For an ordinary test handoff, `implementerProof` now assesses the implementer's
-  handoff evidence separately from the checker's own results.
+  The `legion` tool points launch-bound checkers to the shared cleanup instructions before
+  handoff. Testers and reviewers in retained rounds report at the commit their brief names
+  and follow its cleanup instructions. In an ordinary test handoff, `implementerProof` now
+  assesses the implementer's handoff evidence separately from the checker's own results.
 time: 2027-01-02T12:40:41Z
 custom:
     Issue: INFRA-3570

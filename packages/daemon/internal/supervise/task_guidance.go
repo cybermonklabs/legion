@@ -17,12 +17,10 @@ const firstCommitGuidance = "\n\n**First commit.** Fetch the task branch. If the
 const outsideJobGuidance = "\n\n**CI retry.** Retry only if evidence shows a failure the code did not cause (a lost runner, a full runner disk, a network or GitHub API error). Allow one retry per job and head across all roles. " +
 	"Record the job link and failure line on the pull request. The implementer fixes failures the change causes. The merger fixes required failures reproduced on the base."
 
-const neutralCleanupGuidance = "\n\n**Verify neutral cleanup.** Check the original head first. Keep cleanup in one commit and reviewer prose deletions in a separate commit. " +
-	"Give a fresh reader each diff and the applicable non-CI checks. Keep only hunks you know cannot affect behavior, safety, authorization or a check. " +
-	"Record the cleanup commit and the independent review of its diff. Read CI at the new head. " +
-	"When Dispatch selects the cleanup commit, the assigned checker runs every applicable manual check and its negative control again and records each fresh result at that commit, even when the check's inputs are unchanged. " +
-	"In a retained round, your launch takes a report only for the commit that its brief names. After you push a cleanup, tell the architect the new head. Review or hand off the cleanup head only once a brief names it. " +
-	"Before handing off the cleanup head, follow “Neutral cleanup” in “In an issue's pod”."
+const neutralCleanupGuidance = "\n\n**Neutral cleanup.** Leave behavior-neutral edits for the implementer. Do not push cleanup in a retained round. Report the commit your brief names. " +
+	"When Dispatch selects the cleanup commit, the assigned checker runs every applicable manual check and its negative control again and records each fresh result at that commit, even when the check's inputs are unchanged."
+
+const testCleanupGuidance = " Describe each suggested cleanup in your test report."
 
 // StepGuidance says how to do the step of the task, or "" where the task names none.
 func (d Delivery) StepGuidance() string {
@@ -39,8 +37,10 @@ func (d Delivery) StepGuidance() string {
 		return workerTaskGuidance + phaseWaitGuidance
 	case phase.Implementing, phase.Merging, phase.Step:
 		return workerTaskGuidance + phaseWaitGuidance + firstCommitGuidance + outsideJobGuidance
-	case phase.Testing, phase.Reviewing:
+	case phase.Reviewing:
 		return workerTaskGuidance + phaseWaitGuidance + firstCommitGuidance + outsideJobGuidance + neutralCleanupGuidance
+	case phase.Testing:
+		return workerTaskGuidance + phaseWaitGuidance + firstCommitGuidance + outsideJobGuidance + neutralCleanupGuidance + testCleanupGuidance
 	default:
 		return ""
 	}

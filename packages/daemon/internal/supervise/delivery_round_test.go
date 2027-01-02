@@ -121,7 +121,7 @@ func TestPreviouslyStoredTasksReceiveOnlyTheirCurrentStepInstructions(t *testing
 	}{
 		{name: "implementation", at: phase.Implementing, role: claim.RoleImplementer, want: standard},
 		{name: "custom step", at: phase.Step, role: "package-worker", want: standard},
-		{name: "retained test", at: phase.Testing, role: claim.RoleTester, want: standard + neutralCleanupGuidance},
+		{name: "retained test", at: phase.Testing, role: claim.RoleTester, want: standard + neutralCleanupGuidance + testCleanupGuidance},
 		{name: "retained review", at: phase.Reviewing, role: claim.RoleReviewer, want: standard + neutralCleanupGuidance},
 		{name: "launch-bound test", at: phase.Testing, role: claim.RoleTester,
 			launch: &claim.TaskLaunch{Issue: "LEGION-208", Task: "test", Attempt: "attempt-1"}},
