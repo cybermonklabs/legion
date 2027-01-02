@@ -500,6 +500,7 @@ interface ChannelNotificationOf<Block> {
   readonly repeats?: string
   readonly cameBy?: CameBy
   readonly cameFor?: string
+  readonly attribute?: (row: string) => Promise<void>
   readonly mayWrite?: () => Promise<void>
 }
 
@@ -536,7 +537,7 @@ export function terminalNotifier(
 ): ChannelNotifier {
   return {
     notification: async (
-      { content, blocks, eventId, dispatchMessageId, mayWrite, status, cameFor },
+      { content, blocks, eventId, dispatchMessageId, attribute, mayWrite, status, cameFor },
       _relayDeliveryKey,
       checkRecipient,
     ) => {
@@ -561,6 +562,7 @@ export function terminalNotifier(
         text: content,
         ...(eventId === undefined ? {} : { eventId }),
         ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }),
+        ...(attribute === undefined ? {} : { attribute }),
         ...(mayWrite === undefined ? {} : { mayWrite }),
         ...(verified ? { serverVerifiedAbsent: true as const } : {}),
         ...(cameFor === undefined ? {} : { sessionId: cameFor }),

@@ -527,6 +527,42 @@ test.each([
   },
 )
 
+test.each(["no sending", "a sending"] as const)(
+  "a person's message that comes again as a card, while %s of this process waits for its line, takes that line only where none does",
+  async (waits) => {
+    const { session } = driven(() => ({ as: "prompt", waits: true }))
+    const delivered = { content: BLOCKS, eventId: EVENT, messageId: MESSAGE, text: WORDS }
+    if (waits === "a sending") await session.deliver(delivered)
+    const taken: string[] = []
+    const { end } = await session.show({
+      content: BLOCKS,
+      text: CARD,
+      dispatchMessageId: delivered.messageId,
+      attribute: async (row) => {
+        taken.push(row)
+      },
+    })
+    let ended = "never"
+    void end?.then((as) => {
+      ended = as
+    })
+    session.observe({
+      kind: "append",
+      uuid: "line",
+      door: "delivery",
+      origin: { kind: "plugin", name: "claude-envoy" },
+      message: { content: [{ text: WORDS, type: "text" }], role: "user", type: "user" },
+      wrote: "message",
+      dispatchMessageId: delivered.messageId,
+    })
+    session.observe({ kind: "rows-read", uuids: ["line"] })
+    await settled()
+    expect({ taken, ended }).toEqual(
+      waits === "a sending" ? { taken: [], ended: "never" } : { taken: ["line"], ended: "taken" },
+    )
+  },
+)
+
 test.each(["card", "person's message"] as const)(
   "a %s keeps its end through a session's end that is older than its request, read before or after its answer, and not through a later one",
   async (kind) => {

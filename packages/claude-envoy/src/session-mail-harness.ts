@@ -106,7 +106,7 @@ export function createMailHarness(
     note: ({ identity, text }) => line(identity, async () => noteText(text)),
     isCommand: isCommandBody,
     stopWords,
-    async accept(delivery, signal, rendered) {
+    async accept(delivery, signal, rendered, isNew) {
       const answer = await acceptUnlessStopped({
         actorId: sessionId,
         checkRecipient: () => signal.throwIfAborted(),
@@ -116,6 +116,7 @@ export function createMailHarness(
         handled: () => false,
         stoppedAt: () => undefined,
         rendered: { ...rendered, delivery },
+        ...(isCommandBody(delivery.body) ? { resumesTake: isNew } : {}),
         warn: host.warn,
       })
       if (answer === undefined) return { kind: "card" }

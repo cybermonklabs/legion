@@ -413,6 +413,7 @@ _CODEX_RECORD_TESTS = [
 
 _CODEX_NATIVE_TESTS = {
     "bun_test_codex_native_mail": [
+        "tests/codex-native-lost-accept.test.ts",
         "tests/codex-native-mail.test.ts",
         "tests/codex-native-recovery.test.ts",
     ],

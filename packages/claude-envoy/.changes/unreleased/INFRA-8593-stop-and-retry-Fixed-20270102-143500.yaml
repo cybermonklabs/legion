@@ -1,6 +1,10 @@
 kind: Fixed
 body: |-
   Where an earlier process of a session on the new message path had begun to hand the agent a person's message before it was killed, a Retry of the message now carries the line "This may be a repeat", and a Stop says that the outcome is not known, and no longer that the message was withdrawn.
+
+  On the new path in Claude Code, a person's message that still waits as a prompt while the plugin's server starts again is now confirmed once the agent reads it. Before, it stayed without a word, and Envoy sent it again and again.
+
+  On the new path in Codex, a command that Dispatch had accepted just before the plugin was killed is now answered as one that Codex does not run. Before, the agent got it as a message.
 time: 2027-01-02T14:35:00Z
 custom:
     Issue: INFRA-8593

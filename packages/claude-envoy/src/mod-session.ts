@@ -106,6 +106,7 @@ export interface ModSession extends ModStopSession {
     readonly content: readonly ModContentBlock[]
     readonly eventId?: string
     readonly dispatchMessageId?: string
+    readonly attribute?: (uuid: string) => Promise<void>
     readonly mayWrite?: () => Promise<void>
     readonly serverVerifiedAbsent?: true
     readonly sessionId?: string
@@ -206,9 +207,15 @@ interface WrittenMessage {
   readonly sessionId?: string | undefined
 }
 
+interface SentAgain {
+  readonly messageId: string
+  readonly attribute: (uuid: string) => Promise<void>
+}
+
 interface OpenMessage {
   readonly name: string | undefined
   readonly messageId?: string
+  sentAgain?: SentAgain
   readonly sessionId?: string
   token?: string
   row?: string
@@ -527,9 +534,13 @@ export function modSession(options: ModSessionOptions): ModSession {
       }
     }
     if (event.kind === "append" && event.dispatchMessageId !== undefined && event.isCard !== true) {
-      for (const message of open) {
-        if (message.messageId !== event.dispatchMessageId || message.row !== undefined) continue
-        waitForRow(message, event.uuid)
+      const waiting = [...open].filter(({ row }) => row === undefined)
+      const sent = waiting.filter(({ messageId }) => messageId === event.dispatchMessageId)
+      for (const message of sent) waitForRow(message, event.uuid)
+      const again = waiting.find(({ sentAgain }) => sentAgain?.messageId === event.dispatchMessageId)
+      if (again?.sentAgain !== undefined && sent.length === 0) {
+        again.sentAgain.attribute(event.uuid).catch((error: unknown) => fail(again, error))
+        waitForRow(again, event.uuid)
       }
     }
   }
@@ -692,7 +703,7 @@ export function modSession(options: ModSessionOptions): ModSession {
       }
     },
     async show(input) {
-      const { text, content, eventId, dispatchMessageId, mayWrite } = input
+      const { text, content, eventId, dispatchMessageId, attribute, mayWrite } = input
       const [recordName] = readCardMarks(text) ?? []
       let card: OpenMessage | undefined
       let endsBefore = 0
@@ -732,6 +743,9 @@ export function modSession(options: ModSessionOptions): ModSession {
         answer.as === "row" ? { as: "row" as const, uuid: answer.uuid } : { as: "prompt" as const }
       if (answer.waits !== true) return as
       card = opened(eventId ?? recordName, undefined, input.sessionId)
+      if (dispatchMessageId !== undefined && attribute !== undefined) {
+        card.sentAgain = { messageId: dispatchMessageId, attribute }
+      }
       card.endsBefore = endsBefore
       if (taker !== undefined) card.taker = taker
       if (answer.as === "row") waitForRow(card, answer.uuid)

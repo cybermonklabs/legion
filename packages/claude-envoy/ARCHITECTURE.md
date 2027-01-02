@@ -267,6 +267,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A person's message that has no row yet enters the running turn as a new prompt (`goesAnew`).
   Where no turn runs it goes back to Envoy, and after an Escape it waits for the person's next prompt.
   A message that had a row is written again as that row, since its server follows the first row that it heard of.
+  A copy that comes late, and so as a card, ends with the line of the message's own prompt, unless a sending of the message in this process waits for that line (`sentAgain` in `src/mod-session.ts`).
   `tests/mod-writer-server-orders.test.ts` plays every order of up to three or four events after such a change of servers, and its titles name the faults that it leaves out.
 
 - An abort during the start, or the launcher's answer that another process has the session, closes the session's records at once; otherwise only `shutdown` closes them after the start, once it has given the last saves their time.
