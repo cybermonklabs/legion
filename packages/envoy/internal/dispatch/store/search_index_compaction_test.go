@@ -1616,14 +1616,16 @@ func TestAWriteOutLeavesTheNotesWhileSearchItemsIsRebuilt(t *testing.T) {
 
 // A REINDEX CONCURRENTLY of an index ends well beside the change of its option. It holds the lock that the
 // change needs, and near its end it waits for the snapshot of each older transaction. So the change gives up
-// after a moment, and the next call makes it.
+// after a moment, and the next call makes it. It says that it did nothing also where its answer comes a second
+// after its lock timeout, as on a busy machine.
 //
-// Negative control: where the change waits for that lock as long as a step does, PostgreSQL ends the rebuild
-// or the change with "deadlock detected".
+// Negative controls: where the change waits for that lock as long as a step does, PostgreSQL ends the rebuild
+// or the change with "deadlock detected"; where the time of its answer decides, as for a step, the late answer
+// says that the change lost its work.
 func TestLeavingTheJoinsToTheStepsLetsAConcurrentReindexEnd(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	s := openTestStore(t)
+	s := openTestStoreWithPool(t, func(config *pgxpool.Config) { config.ConnConfig.Tracer = lateLockTimeouts{time.Second} })
 	is := func(condition string, args ...any) (is bool) {
 		t.Helper()
 		if err := s.Pool.QueryRow(ctx, `select `+condition, args...).Scan(&is); err != nil {
@@ -1660,6 +1662,18 @@ func TestLeavingTheJoinsToTheStepsLetsAConcurrentReindexEnd(t *testing.T) {
 	}
 	if err := s.LeaveSearchIndexJoinsToSteps(ctx); err != nil {
 		t.Errorf("after the rebuild the change answers %v", err)
+	}
+}
+
+type lateLockTimeouts struct{ by time.Duration }
+
+func (lateLockTimeouts) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (l lateLockTimeouts) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if ReadSQLState(data.Err).Is(pgerrcode.LockNotAvailable) {
+		time.Sleep(l.by)
 	}
 }
 

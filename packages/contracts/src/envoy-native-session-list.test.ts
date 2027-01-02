@@ -155,6 +155,7 @@ test("an answer is not written that its decoder refuses", () => {
   expect(refused({ came_by: 9007199254740992n })).toContain("whole number");
   expect(refused({ taken_off: new Map([["later_word", ["a"]]]) })).toBeUndefined();
   expect(refused({ taken_off: new Map([["No Right", ["a"]]]) })).toContain("a reason is not");
+  expect(refused({ taken_off: new Map([["no_\ud800", ["a"]]]) })).toContain("lone surrogate");
   expect(refused({ leaves_out: [{ topic: "a", what: ["later_word"] }] })).toBeUndefined();
   expect(refused({ leaves_out: [{ topic: "a", what: ["later_word", ""] }] })).toContain(
     "what 1 is not"
