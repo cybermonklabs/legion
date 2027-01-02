@@ -236,7 +236,7 @@ export function useTableLayout(
     }
     const { breaks, flexible, phone, wide } = pins;
     const covered = (pinned: readonly string[]) =>
-      pinned.reduce((sum, id) => sum + (widths[id] ?? 0), 0);
+      pinned.reduce((sum, id) => sum + (visibility[id] === false ? 0 : (widths[id] ?? 0)), 0);
     const divide = (pinned: readonly string[]) => {
       const last = pinned.filter((id) => visibility[id] !== false).at(-1);
       const width = last === undefined ? undefined : widths[last];

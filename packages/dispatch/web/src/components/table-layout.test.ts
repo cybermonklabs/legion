@@ -126,9 +126,13 @@ test("the line's pixel goes to the last pinned column that is shown, in both for
 
 test("a long value gives up what the next pinned column needs to stay, down to its column's own size", () => {
   const pins = HEADED.pins && { ...HEADED.pins, breaks: "key" };
-  const pinnedFor = (title: number, columns: LayoutColumns = { ...FITTED, pins }) => {
+  const pinnedFor = (
+    title: number,
+    columns: LayoutColumns = { ...FITTED, pins },
+    hidden: readonly string[] = []
+  ) => {
     const needs = { count: 76, key: 60, owner: 112, title };
-    using table = drawTable(640, needs, { columns, values: { key: 200 } });
+    using table = drawTable(640, needs, { columns, hidden, values: { key: 200 } });
     const { pinned, sizing } = table.drawn();
     return { key: sizing.key, pinned };
   };
@@ -141,6 +145,12 @@ test("a long value gives up what the next pinned column needs to stay, down to i
     key: 201,
     pinned: ["key"],
   });
+  const three = ["key", "owner", "title"];
+  const wide = pins && { ...pins, wide: { ...pins.wide, columns: three } };
+  expect(
+    pinnedFor(180, { ...FITTED, pins: wide }, ["owner"]),
+    "a hidden column takes no room"
+  ).toEqual({ key: 200, pinned: three });
 });
 
 test("a heading that is narrower in the form for a phone does not choose the form, a long value does", () => {

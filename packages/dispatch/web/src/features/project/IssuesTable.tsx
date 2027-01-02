@@ -706,7 +706,11 @@ export function IssuesTable({
   // not decide draws: every other column, and Claimed by's Nobody.
   const registryPending = wantsFree && !registry.known && !registry.isError;
   const filterCounted = (column: string, value: string) =>
-    counted && !registryPending && (column !== "claim" || value === NOBODY_FACET || registry.known);
+    counted &&
+    !registryPending &&
+    (readingMenu
+      ? openFacets.has(value) && value !== UNCLAIMED_FACET
+      : column !== "claim" || value === NOBODY_FACET || registry.known);
   const visibleColumns = table.getVisibleLeafColumns().length + (rowActions ? 1 : 0);
   // A column filter's panel hangs off its header and goes with the table: it is closed then, as
   // a panel whose anchor has left the page closes (`AnchoredPanel`), so the table coming back

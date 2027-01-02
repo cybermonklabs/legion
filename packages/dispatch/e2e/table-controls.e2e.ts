@@ -3757,11 +3757,11 @@ test("the project List's Claimed by filter draws no count of the lapsed claims b
       await route.continue();
     }
   );
-  const claimOptions = async (): Promise<string[]> => {
+  const claimOptions = async (count: number): Promise<string[]> => {
     const trigger = page.getByRole("button", { name: /^Filter Claimed by(?:: \d+ picked)?$/u });
     await trigger.click();
     const options = listOf(trigger).getByRole("option");
-    await expect(options).toHaveCount(3);
+    await expect(options).toHaveCount(count);
     const names = await options.evaluateAll((elements) =>
       elements.map((element) => element.getAttribute("aria-label") ?? "")
     );
@@ -3771,13 +3771,13 @@ test("the project List's Claimed by filter draws no count of the lapsed claims b
   };
   await page.goto("/projects/CORE/issues");
   await expect(page.locator(`[data-issue-row="${gone.key}"]`)).toBeVisible();
-  const wrong = (await claimOptions())
+  const wrong = (await claimOptions(2))
     .filter((name) => /^Nobody or lapsed, \d+ issues?$/u.test(name))
     .map((name) => `the registry's read out: Claimed by offers "${name}"`);
   await expect.poll(() => held.length).toBeGreaterThan(0);
   holding = false;
   for (const route of held.splice(0)) await route.continue();
-  await expect.poll(claimOptions).toContain("Nobody or lapsed, 2 issues");
+  await expect.poll(() => claimOptions(3)).toContain("Nobody or lapsed, 2 issues");
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
