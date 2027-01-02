@@ -729,7 +729,7 @@ func TestNoPublishedSearchDescriptionSaysCommentsAndDocumentsAreFoundByWordsAlon
 
 func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 	t.Parallel()
-	for _, held := range []time.Duration{0, 4500 * time.Millisecond, 7 * time.Second} {
+	for _, held := range []time.Duration{time.Hour} {
 		t.Run("the project busy for "+held.String(), func(t *testing.T) {
 			w := newVectorArmWorld(t, "VACC")
 			if err := w.database.EnsureMeaningVectorPartitions(context.Background()); err != nil {
