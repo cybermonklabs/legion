@@ -125,6 +125,17 @@ export class ServerWriting {
     }
   }
 
+  withFewestEscapes<
+    Written extends { readonly markdown: string },
+    Checked extends { readonly same: boolean },
+  >(write: () => Written, check: (written: Written) => Checked): Written & Checked {
+    const first = this.withEscapes("fewest", write);
+    const answer = { ...first, ...check(first) };
+    if (answer.same) return answer;
+    const tried = this.withEscapes("each tried", write);
+    return tried.markdown === first.markdown ? answer : { ...tried, ...check(tried) };
+  }
+
   settings(editor: typeof markdownWriterSettings): RemarkStringifyOptions {
     const { root, paragraph, heading } = editor.handlers;
     const words = (everyEscape: Handle, editors: Handle): Handle => {
