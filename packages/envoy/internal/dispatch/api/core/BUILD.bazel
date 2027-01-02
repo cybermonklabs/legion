@@ -7,6 +7,7 @@ exports_files(
         "route_callers.go",
         "server.go",
         "server_fence_state.go",
+        "written_route.go",
     ],
     visibility = ["//packages/envoy/internal/dispatch/legion/fencemodel:__pkg__"],
 )

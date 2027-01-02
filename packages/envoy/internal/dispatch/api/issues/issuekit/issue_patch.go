@@ -206,8 +206,8 @@ func ReadIssueWrite(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 		return core.IssueWriteRead{}, core.Errorf(apicode.InvalidIssue, "refuse_open_foreign_children goes only with status retro or done")
 	}
 	if input.Route != nil && *input.Route != "" {
-		if _, err := model.ParseRoute(*input.Route); err != nil {
-			return core.IssueWriteRead{}, core.Errorf(apicode.RouteInvalid, "invalid route")
+		if _, err := core.WrittenRoute(*input.Route, apicode.RouteInvalid, "invalid route"); err != nil {
+			return core.IssueWriteRead{}, err
 		}
 	}
 	if input.Labels != nil && input.LabelsAdd != nil {

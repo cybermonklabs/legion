@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -18,10 +17,8 @@ func checkMentionRoute(target string) error {
 	if login, person := strings.CutPrefix(target, "person:"); person && text.IsPersonLogin(login) {
 		return nil
 	}
-	if _, err := model.ParseRoute(target); err != nil {
-		return core.Errorf(apicode.MentionInput, "mention target must be role:<name>, session:<id>, or person:<login>")
-	}
-	return nil
+	_, err := core.WrittenRoute(target, apicode.MentionInput, "mention target must be role:<name>, session:<id>, or person:<login>")
+	return err
 }
 
 func commentPartiesOf(input core.CommentInput, body []text.Located) (threads.Parties, error) {
@@ -43,8 +40,14 @@ func commentPartiesOf(input core.CommentInput, body []text.Located) (threads.Par
 		}
 	}
 	parties.Named = len(input.Mentions) > 0
+	listed := len(parties.Targets)
 	if firstUnroutable, unroutable := threads.ReadParties(&parties, seen, body); unroutable {
 		return threads.Parties{}, checkMentionRoute(firstUnroutable)
+	}
+	for _, target := range parties.Targets[listed:] {
+		if err := checkMentionRoute(target); err != nil {
+			return threads.Parties{}, err
+		}
 	}
 	return parties, nil
 }
