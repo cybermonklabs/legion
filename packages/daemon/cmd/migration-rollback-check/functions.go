@@ -48,6 +48,9 @@ type schemaFunction struct {
 	// wayBack is the name of the previous release's migration whose way back creates the function
 	// again, or "" for a function of the schema.
 	wayBack string
+	// source holds the strings of the body's AS clause, which PostgreSQL reads only when the function
+	// runs, so a relation that they name is no dependency of the function.
+	source []string
 }
 
 func (f *schemaFunction) key() string {
@@ -503,6 +506,7 @@ func readFunction(create *pgquery.CreateFunctionStmt, text string) *schemaFuncti
 			}
 		}
 	}
+	f.source = body
 	switch {
 	case create.GetSqlBody() != nil:
 		// PostgreSQL resolved an SQL-standard body's names when it created the function, but not the

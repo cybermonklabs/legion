@@ -7,6 +7,7 @@ import (
 	"go/ast"
 	"go/constant"
 	"go/parser"
+	"go/scanner"
 	"go/token"
 	"go/types"
 	"maps"
@@ -85,4 +86,72 @@ func staticString(expr ast.Expr, info *types.Info) string {
 		return text
 	}
 	return ""
+}
+
+// relationNames finds, for each relation that a change of targets drops, a place where the previous
+// release names it that previousReads does not read: a string literal of its Go files other than
+// tests, such as the table of a query that it builds at run time or of a statement that queryPrefix
+// does not take, or the AS clause of a function or procedure that its migrations leave in the schema,
+// which PostgreSQL reads only when the function runs. It matches the relation's name alone, in any
+// case, so a use that a search path resolves to the dropped relation counts, and so does a use of
+// another relation of that name. A comment is not a string literal.
+func relationNames(previous string, sources map[string]string, targets []columnChange) (map[column]string, error) {
+	var dropped []column
+	patterns := map[column]*regexp.Regexp{}
+	for _, change := range targets {
+		if change.dropsRelation && patterns[change.column] == nil {
+			dropped = append(dropped, change.column)
+			patterns[change.column] = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_$])` + regexp.QuoteMeta(change.column.table) + `(?:$|[^a-z0-9_$])`)
+		}
+	}
+	named := map[column]string{}
+	if len(dropped) == 0 {
+		return named, nil
+	}
+	mark := func(text, where string) {
+		for _, c := range dropped {
+			if named[c] == "" && patterns[c].MatchString(text) {
+				named[c] = where
+			}
+		}
+	}
+	fileset := token.NewFileSet()
+	for _, filename := range slices.Sorted(maps.Keys(sources)) {
+		if !strings.HasSuffix(filename, ".go") || strings.HasSuffix(filename, "_test.go") {
+			continue
+		}
+		source := []byte(sources[filename])
+		var words scanner.Scanner
+		words.Init(fileset.AddFile(filename, -1, len(source)), source, nil, 0)
+		for {
+			at, kind, literal := words.Scan()
+			if kind == token.EOF {
+				break
+			}
+			if kind != token.STRING {
+				continue
+			}
+			if text, err := strconv.Unquote(literal); err == nil {
+				literal = text
+			}
+			mark(literal, fileset.Position(at).String())
+		}
+	}
+	files, err := previousMigrations(previous)
+	if err != nil {
+		return nil, fmt.Errorf("read the previous release's migrations at %s: %w", previous, err)
+	}
+	functions := &catalog{functions: map[string]*schemaFunction{}}
+	for _, name := range migrationOrder(slices.Collect(maps.Keys(files))) {
+		tree, err := pgquery.Parse(files[name])
+		if err != nil {
+			return nil, fmt.Errorf("parse the previous release's migration %s: %w", name, err)
+		}
+		functions.read(tree, files[name])
+	}
+	for _, key := range slices.Sorted(maps.Keys(functions.functions)) {
+		f := functions.functions[key]
+		mark(strings.Join(f.source, "\n"), "the function "+f.name)
+	}
+	return named, nil
 }
