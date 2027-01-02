@@ -585,6 +585,13 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Where that read only waits for a store, as in Claude Code and Codex, the new session waits with it.
   Where the replaced session's process has ended and its record does not answer, the new session names that session alone, and its next start reads the record again (`nameReplacedBefore`).
 
+- A person can go back to a session that another one has replaced, so the new one names it only while it has not run again.
+  Each start of a session on a host that can go native saves a new `startId` in the session's own record, and the entry of a replaced session holds the `startId` of the run that was replaced.
+  A start of the new session reads the record of each replaced session that Envoy has not answered for.
+  Where that record holds another `startId`, the new session marks that session and the ones that it had itself replaced as `returned`, and names none of them to Envoy.
+  Its records are still read for a message that Envoy gives again, since it can have handled that one before.
+  The times in those records decide nothing here, since a session that ends writes to its record after the new one has named it.
+
 - On the native path only a `save` of the library ends `wholeListAsked` (`wholeList: "over"`): by `listAskIsOver`, or by a list whose gap has `followsSlept`.
   A gap of a page does not: the session's own gaps can come on two pages, and after a stop between them the line of the second one still has to name the topics.
   Only a `save` with `listWasAsked` sets it, and `wholeList` saves the topics as changes alone.

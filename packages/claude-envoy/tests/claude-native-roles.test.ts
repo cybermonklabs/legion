@@ -424,6 +424,38 @@ test("a /resume of a session that an old note names as the next one replaces nob
   expect(envoy.requests.at(-1)?.replaces ?? []).toEqual([])
 })
 
+test.each([
+  { where: "in one process", returns: "a /resume", opens: "a /resume", replaces: undefined },
+  { where: "", returns: "a /resume", opens: "a new process", replaces: undefined },
+  { where: "", returns: "a new process", opens: "a new process", replaces: undefined },
+  { where: "", returns: "nobody", opens: "a new process", replaces: [SESSION] },
+])(
+  "a session after a /clear that Envoy has not answered, opened again by $opens $where after the one before came back by $returns, names $replaces",
+  async ({ returns, opens, replaces }) => {
+    const { envoy, machine, process } = await startNative()
+    let current = process
+    const isAsked = (count: number) => () => envoy.requests.length === count
+    const goTo = async (session: string, by: string): Promise<void> => {
+      const asked = envoy.requests.length + 1
+      if (by === "a new process") {
+        await current.kill()
+        const native = envoy.options
+        current = await claudeProcess("a terminal", machine, { native, startsAs: session })
+      } else await current.change(session, "resume")
+      await until("the session to ask for its path", isAsked(asked))
+    }
+
+    envoy.modes = { kind: "pending" }
+    await process.change(ELSEWHERE, "clear")
+    await until("the next session to name what it replaces", isAsked(2))
+    expect(envoy.requests.at(-1)?.replaces).toEqual([SESSION])
+    envoy.modes = { kind: "known", takes: ["aside", "btw", "steer"] }
+    if (returns !== "nobody") await goTo(SESSION, returns)
+    await goTo(ELSEWHERE, opens)
+    expect(envoy.requests.at(-1)?.replaces).toEqual(replaces)
+  },
+)
+
 test("a session whose note of the one before cannot be read gets its mail all the same, and keeps the note", async () => {
   const run = await startWithRoles()
   const { envoy, machine, reach, service } = run

@@ -2086,6 +2086,48 @@ test(
     expect(envoy.library.options.start.replaced).toEqual([{ session: RECORDED_SESSION }]);
   })
 );
+test.each([
+  ["a person has gone back to the one before it", true],
+  ["nobody has", false],
+])(
+  "a new conversation that Envoy has not answered, opened again after %s, names that one: not %p",
+  (_, hasReturned) =>
+    inRow(async () => {
+      const { host, envoy } = await start("went-back", new StandInEnvoy(), {
+        sessionDirectory: configDirectory,
+      });
+      const first = host.journal();
+      const keepOnDisk = (): void => {
+        const lines = first.rows.map((row) => JSON.stringify(row));
+        writeFileSync(join(configDirectory, `${RECORDED_SESSION}.jsonl`), lines.join("\n"));
+      };
+      const go = async (journal: ConfirmedJournal, reason: "new" | "resume"): Promise<void> => {
+        const asked = envoy.requests.length + 1;
+        keepOnDisk();
+        await host.switchTo(journal, reason);
+        await until(
+          "the conversation to ask for its path",
+          rowProbe(() => envoy.requests.length === asked)
+        );
+        await settle();
+      };
+      const next = new ConfirmedJournal([], NEXT_SESSION);
+      await go(next, "new");
+      expect(envoy.requests.at(-1)?.replaces).toEqual([RECORDED_SESSION]);
+      const replaces = hasReturned ? undefined : [RECORDED_SESSION];
+      if (hasReturned) {
+        await go(first, "resume");
+        await go(next, "resume");
+        expect(envoy.requests.at(-1)?.replaces).toBeUndefined();
+      }
+      keepOnDisk();
+      const { envoy: later } = await startAgain("went-back-again", host, undefined, undefined, {
+        sessionDirectory: configDirectory,
+      });
+      expect(later.requests.map((request) => request.replaces)).toEqual([replaces]);
+    })()
+);
+
 test(
   "a new conversation gets what the one before it left open or unread, and nothing that it handled",
   inRow(async () => {

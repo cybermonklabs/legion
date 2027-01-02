@@ -38,6 +38,8 @@ export type ReplacedSession = MissingMailFacts & {
   readonly session: string;
   readonly path: SessionPath;
   readonly answer?: Omit<ReplacedAnswer, "session"> | undefined;
+  readonly startId?: string | undefined;
+  readonly hasReturned?: true | undefined;
 };
 export type ReplacedAnswer = {
   readonly session: string;
@@ -65,6 +67,8 @@ export type NativeSessionPayload = {
   readonly repeats?: readonly string[] | undefined;
   readonly replaces?: readonly ReplacedSession[] | undefined;
   readonly replaced?: readonly ReplacedAnswer[] | undefined;
+  readonly startId?: string | undefined;
+  readonly returned?: readonly string[] | undefined;
   readonly projectRecord?: string | undefined;
   readonly notices?: readonly Notice[] | undefined;
   readonly gaps?: readonly string[] | undefined;
@@ -78,6 +82,8 @@ export type NativeSession = MissingMailFacts & {
   readonly recordLostAt?: number | undefined;
   readonly messageIds: ReadonlySet<string>;
   readonly replaced: readonly ReplacedSession[];
+  readonly returned: readonly ReplacedSession[];
+  readonly startId?: string | undefined;
   readonly projectRecord?: string | undefined;
   readonly notices: ReadonlyMap<string, Notice>;
   readonly noticeIds: ReadonlySet<string>;
@@ -163,11 +169,15 @@ export const NativeSessionPayloadSchema = /* @__PURE__ */ lazySchema(
                 oldestOpenStoredAt: time.optional(),
                 listConfirmedAt: time.optional(),
                 answer: z.object(answerFields).passthrough().optional(),
+                startId: text.optional(),
+                hasReturned: z.literal(true).optional(),
               })
               .passthrough()
           )
           .optional(),
         replaced: z.array(z.object({ session: text, ...answerFields }).passthrough()).optional(),
+        startId: text.optional(),
+        returned: z.array(text).optional(),
         projectRecord: z.string().optional(),
         notices: z
           .array(
@@ -203,10 +213,15 @@ export function createNativeProjection(): NativeProjection {
     messageIds,
     wholeListAsked: false,
     replaced: [],
+    returned: [],
     notices,
     noticeIds,
     gapIds,
     replays,
+  };
+  const keepReplaced = (all: readonly ReplacedSession[]): void => {
+    native.replaced = all.filter(({ hasReturned }) => hasReturned === undefined);
+    native.returned = all.filter(({ hasReturned }) => hasReturned !== undefined);
   };
   const applyNews = (news: NativeSessionPayload): void => {
     const { libraryChanges = [], changes: own = [] } = news;
@@ -232,19 +247,27 @@ export function createNativeProjection(): NativeProjection {
     }
     for (const id of news.repeats ?? []) messageIds.add(id);
     if (news.replaces !== undefined) {
-      const known = new Map(native.replaced.map((earlier) => [earlier.session, earlier]));
+      const before = [...native.replaced, ...native.returned];
+      const known = new Map(before.map((earlier) => [earlier.session, earlier]));
       const named = new Map<string, ReplacedSession>();
       for (const earlier of news.replaces) {
         const { session } = earlier;
         if (!named.has(session)) named.set(session, known.get(session) ?? earlier);
       }
-      const others = native.replaced.filter(({ session }) => !named.has(session));
-      native.replaced = [...named.values(), ...others];
+      keepReplaced([...named.values(), ...before.filter(({ session }) => !named.has(session))]);
     }
     for (const { session, ...answer } of news.replaced ?? [])
       native.replaced = native.replaced.map((earlier) =>
         earlier.session === session ? { ...earlier, answer } : earlier
       );
+    if (news.startId !== undefined) native.startId = news.startId;
+    if (news.returned !== undefined) {
+      const returned = new Set(news.returned);
+      const marked = native.replaced.map((earlier) =>
+        returned.has(earlier.session) ? { ...earlier, hasReturned: true as const } : earlier
+      );
+      keepReplaced([...marked, ...native.returned]);
+    }
     if (news.projectRecord !== undefined) native.projectRecord = news.projectRecord;
     for (const id of news.gaps ?? []) gapIds.add(id);
     for (const notice of news.notices ?? []) {
@@ -350,7 +373,8 @@ export function replacedChain(
       lastHandledStoredAt: native.lastHandledStoredAt,
       oldestOpenStoredAt: native.oldestOpenStoredAt,
       listConfirmedAt: native.listConfirmedAt,
+      startId: native.startId,
     },
-    ...native.replaced.slice(0, REPLACED_SESSIONS_KEPT - 1),
+    ...[...native.replaced, ...native.returned].slice(0, REPLACED_SESSIONS_KEPT - 1),
   ];
 }
