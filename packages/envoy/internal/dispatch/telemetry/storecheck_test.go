@@ -522,7 +522,7 @@ func TestTheStoreCheckDefinitionsAreCurrent(t *testing.T) {
 		_ = os.WriteFile(out, []byte(text), 0o644)
 	}
 	t.Fatalf("internal/dispatch/telemetry/%s is not the definitions of a fresh store with every migration applied. "+
-		"Regenerate it: bazel test //packages/envoy/internal/dispatch/telemetry:telemetry_containers_store_check_test "+
+		"Regenerate it: bazel test //packages/envoy/internal/dispatch/telemetry:telemetry_containers_store_check_definitions_test "+
 		"--test_env=%s=$PWD/packages/envoy/internal/dispatch/telemetry/%s --sandbox_writable_path=$PWD/packages/envoy/internal/dispatch/telemetry "+
 		"(or copy it from the test's outputs), then commit it. The file it should hold:\n%s", telemetry.DefinitionsFile, storeCheckDefinitionsWriteEnv, telemetry.DefinitionsFile, text)
 }
