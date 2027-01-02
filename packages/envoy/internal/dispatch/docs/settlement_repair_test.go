@@ -26,13 +26,25 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const askBlockAsDecided = ":::ask{#ask-block urgency=\"med\" multiple=\"false\"}\nShip it?\n:::\n"
+
+func answerAskAndRewordItsBlock(t *testing.T, service *Service, artifactID string) {
+	t.Helper()
+	answerBlockAsk(t, service, artifactID)
+	editAsPeer(t, service, artifactID, replaceRun("Ship it?", "Ship it now?"))
+	waitForLandedAppends(t, service, artifactID)
+	if live := residentRoomMarkdown(t, service, artifactID); !strings.Contains(live, "\nShip it now?\n") {
+		t.Fatalf("the room reads\n%s\nwant the answered question in other words, for the settlement to write back", live)
+	}
+}
+
 func TestSettlementRepairKeepsAnEditMadeAfterItsRead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext before.\n")
+	seedServiceText(t, service, artifactID, askBlockAsDecided+"\nContext before.\n")
 	service.settleRoom(artifactID, 0)
-	answer := answerBlockAsk(t, service, artifactID)
+	answerAskAndRewordItsBlock(t, service, artifactID)
 
 	var edited atomic.Bool
 	service.afterSettleReconcile = func(room string) {
@@ -45,8 +57,7 @@ func TestSettlementRepairKeepsAnEditMadeAfterItsRead(t *testing.T) {
 		t.Fatal("settlement never reached the window between its read and its repair")
 	}
 
-	want := ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\"" +
-		answer.At.Format(time.RFC3339Nano) + "\"}\nShip it?\n:::\n\nContext after.\n"
+	const want = askBlockAsDecided + "\nContext after.\n"
 	waitForDocumentText(t, service, artifactID, want)
 	waitForPersistedProofText(t, service.store, artifactID, want)
 	requireLatestVersionMarkdown(t, service, artifactID, want)
@@ -89,9 +100,9 @@ func TestSettlementWhoseRoomWasReplacedLeavesTheDocumentToTheReplacement(t *test
 		return load(ctx, room, doc)
 	}
 	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext before.\n")
+	seedServiceText(t, service, artifactID, askBlockAsDecided+"\nContext before.\n")
 	service.settleRoom(artifactID, 0)
-	answer := answerBlockAsk(t, service, artifactID)
+	answerAskAndRewordItsBlock(t, service, artifactID)
 	editAsPeer(t, service, artifactID, replaceRun("Context before.", "Context after."))
 
 	held := service.srv.GetDoc(artifactID)
@@ -120,8 +131,7 @@ func TestSettlementWhoseRoomWasReplacedLeavesTheDocumentToTheReplacement(t *test
 		t.Fatalf("the document's room failed: %v", err)
 	}
 
-	want := ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\"" +
-		answer.At.Format(time.RFC3339Nano) + "\"}\nShip it?\n:::\n\nContext after.\n"
+	const want = askBlockAsDecided + "\nContext after.\n"
 	waitForDocumentText(t, service, artifactID, want)
 	waitForPersistedProofText(t, service.store, artifactID, want)
 	requireLatestVersionMarkdown(t, service, artifactID, want)
@@ -131,9 +141,9 @@ func TestSettlementRepairCreditsTheAuthorOfAnEditItsVersionHolds(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext before.\n")
+	seedServiceText(t, service, artifactID, askBlockAsDecided+"\nContext before.\n")
 	service.settleRoom(artifactID, 0)
-	answerBlockAsk(t, service, artifactID)
+	answerAskAndRewordItsBlock(t, service, artifactID)
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	service.addConnection(artifactID, 1, bob)
 
@@ -163,9 +173,12 @@ func TestSettlementRepairCreditsNoAuthorOfAnEditMadeWhileItsVersionRenders(t *te
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext before.\n")
+	seedServiceText(t, service, artifactID, askBlockAsDecided+"\nContext.\n")
 	service.settleRoom(artifactID, 0)
-	answer := answerBlockAsk(t, service, artifactID)
+	seeded := latestVersionNumber(t, service, artifactID)
+	answerAskAndRewordItsBlock(t, service, artifactID)
+	editAsPeer(t, service, artifactID, replaceRun("Context.", "Context before."))
+	waitForLandedAppends(t, service, artifactID)
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	service.addConnection(artifactID, 1, bob)
 
@@ -179,17 +192,18 @@ func TestSettlementRepairCreditsNoAuthorOfAnEditMadeWhileItsVersionRenders(t *te
 	if !edited.Load() {
 		t.Fatal("settlement never reached the window between its version's read and its render")
 	}
-	repaired := ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\"" +
-		answer.At.Format(time.RFC3339Nano) + "\"}\nShip it?\n:::\n\n"
-	requireLatestVersionMarkdown(t, service, artifactID, repaired+"Context before.\n")
+	requireLatestVersionMarkdown(t, service, artifactID, askBlockAsDecided+"\nContext before.\n")
 	repairVersion := latestVersionNumber(t, service, artifactID)
+	if repairVersion != seeded+1 {
+		t.Fatalf("latest version = %d, want %d, the repair's", repairVersion, seeded+1)
+	}
 	if authors := latestVersionAuthors(t, service, artifactID); slices.Contains(authors, bob) {
 		t.Fatalf("version %d authors = %#v, want no bob, whose edit it lacks", repairVersion, authors)
 	}
 
 	service.afterSettleVersionRead = nil
 	settleCurrentGeneration(t, service, artifactID)
-	requireLatestVersionMarkdown(t, service, artifactID, repaired+"Context after.\n")
+	requireLatestVersionMarkdown(t, service, artifactID, askBlockAsDecided+"\nContext after.\n")
 	editVersion := latestVersionNumber(t, service, artifactID)
 	if editVersion != repairVersion+1 {
 		t.Fatalf("latest version = %d, want %d, the edit's own", editVersion, repairVersion+1)
@@ -203,9 +217,9 @@ func TestSettlementStoresAnEditItsRepairedVersionHoldsBeforeTheRepair(t *testing
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext before.\n")
+	seedServiceText(t, service, artifactID, askBlockAsDecided+"\nContext before.\n")
 	service.settleRoom(artifactID, 0)
-	answer := answerBlockAsk(t, service, artifactID)
+	answerAskAndRewordItsBlock(t, service, artifactID)
 
 	var edited atomic.Bool
 	service.afterSettleReconcile = func(room string) {
@@ -218,8 +232,7 @@ func TestSettlementStoresAnEditItsRepairedVersionHoldsBeforeTheRepair(t *testing
 	if !edited.Load() {
 		t.Fatal("settlement never reached the window between its read and its repair")
 	}
-	want := ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\"" +
-		answer.At.Format(time.RFC3339Nano) + "\"}\nShip it?\n:::\n\nContext after.\n"
+	const want = askBlockAsDecided + "\nContext after.\n"
 	requireLatestVersionMarkdown(t, service, artifactID, want)
 	versioned := latestVersionNumber(t, service, artifactID)
 	assertStoredOrder(t, service, artifactID)
@@ -235,9 +248,10 @@ func TestSettlementRepairOfAnAskAPeerDeletedWritesNothing(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext.\n")
+	seedServiceText(t, service, artifactID, askBlockAsDecided+"\nContext.\n")
 	service.settleRoom(artifactID, 0)
 	answerBlockAsk(t, service, artifactID)
+	writeEarlierReleasesAskAttributes(t, service, artifactID)
 	versionsBefore := latestVersionNumber(t, service, artifactID)
 
 	var deleted atomic.Bool
@@ -299,21 +313,20 @@ func TestSettlementThatStampsAndRepairsReleasesItsSlots(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n")
+	seedServiceText(t, service, artifactID, askBlockAsDecided)
 	service.settleRoom(artifactID, 0)
 	for round := range 3 {
 		answerBlockAsk(t, service, artifactID)
 		paragraph := fmt.Sprintf("round %d", round)
 		editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
-			tree.Children[0].Attrs.Block["state"] = "open"
-			return appendUnidentifiedBlocks(t, paragraph)(tree)
+			return appendUnidentifiedBlocks(t, paragraph)(replaceRun("Ship it?", "Ship it now?")(tree))
 		})
 		settleCurrentGeneration(t, service, artifactID)
 		if repairs := pmdoc.BlockIDRepairCount(liveTree(t, service, artifactID)); repairs != 0 {
 			t.Fatalf("round %d: settlement left %d unstamped blocks, so it never stamped", round, repairs)
 		}
-		if state := liveTree(t, service, artifactID).Children[0].Attrs.Block["state"]; state != "answered" {
-			t.Fatalf("round %d: ask block state = %v, so settlement never repaired it", round, state)
+		if live := residentRoomMarkdown(t, service, artifactID); !strings.HasPrefix(live, askBlockAsDecided) {
+			t.Fatalf("round %d: the room reads\n%s\nwant the answered question in its decided words, so settlement never repaired it", round, live)
 		}
 		requireNoSuppressedSlots(t, service, artifactID, fmt.Sprintf("round %d", round))
 		reopenBlockAsk(t, service, artifactID)

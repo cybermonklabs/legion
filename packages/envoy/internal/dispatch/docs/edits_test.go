@@ -3375,15 +3375,14 @@ func TestApplyOpsMovingAnAnsweredAskBlockKeepsItsAnswer(t *testing.T) {
 	change.Who, change.At = model.Actor{Kind: "user", ID: "alice"}, answeredAt
 	settleTheDocumentsAsk(t, service, artifactID, change)
 	const answered = `#decision state="answered" answered_by="alice" answered_at="2026-09-15T17:37:34Z" selected=["REST"]` + "\n"
-	keptBlock := strings.Replace(askFixture, `multiple="false"}`, `multiple="false" state="answered" answered_by="alice" answered_at="2026-09-15T17:37:34Z"}`, 1)
 	settle()
-	waitForDocumentText(t, service, artifactID, keptBlock+"\nContext ends with no drift.\n")
+	waitForDocumentText(t, service, artifactID, askFixture+"\nContext ends with no drift.\n")
 	waitForAgentText(t, service, artifactID, askFixture+"\nContext ends with no drift.\n", answered)
 
 	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "move", Block: "decision", After: "no drift."}}, editingSession, nil); err != nil {
 		t.Fatalf("move ask block: %v", err)
 	}
-	waitForDocumentText(t, service, artifactID, "Context ends with no drift.\n\n"+keptBlock)
+	waitForDocumentText(t, service, artifactID, "Context ends with no drift.\n\n"+askFixture)
 	settle()
 	waitForAgentText(t, service, artifactID, "Context ends with no drift.\n\n"+askFixture, answered)
 	if state, _ := askRowState(t, service, askID); state != "answered" {

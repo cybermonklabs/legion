@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -633,13 +632,7 @@ func requireRebuildResolvesAClosedIssuesAsk(t *testing.T, beforeRebuild func(*Se
 	withdrawn := withdrawnAsk(blockAskOn(t, service, artifactID, "closed-ask"), model.Actor{Kind: "user", ID: "alice"})
 	closeTestIssue(t, service)
 	breakHistory(t, service, held, artifactID)
-	resolution, err := json.Marshal(withdrawn.Resolution)
-	if err != nil {
-		t.Fatalf("encode the withdrawal: %v", err)
-	}
-	if _, err := database.Pool.Exec(context.Background(), `update asks set state = 'resolved', resolution = $2 where id = $1`, withdrawn.ID, resolution); err != nil {
-		t.Fatalf("withdraw the ask: %v", err)
-	}
+	resolveAskOnItsNode(t, service, withdrawn.ID, *withdrawn.Resolution)
 	beforeRebuild(service)
 
 	report, _, err := rebuildDocument(t, service, artifactID, nil)
@@ -650,12 +643,17 @@ func requireRebuildResolvesAClosedIssuesAsk(t *testing.T, beforeRebuild func(*Se
 	if err != nil {
 		t.Fatalf("read the document's tree: %v", err)
 	}
-	if state, _ := pmdoc.AskOf(blockByID(tree, "closed-ask")).State(); state != pmdoc.AskStateResolved {
-		t.Fatalf("the rebuilt document shows the withdrawn ask %q, want it resolved", state)
+	rebuilt, err := documentMarkdown(tree)
+	if err != nil {
+		t.Fatalf("render the rebuilt document: %v", err)
+	}
+	requireNoAskServerAttributes(t, artifactID, rebuilt)
+	if text := asAgentReadsIt(t, service, artifactID); !strings.Contains(text, `#closed-ask state="resolved"`) {
+		t.Fatalf("the rebuilt document reads:\n%s\nwant the withdrawn ask resolved", text)
 	}
 	requireCommentKept(t, service, artifactID, commentID, quote, body)
-	if text, err := documentMarkdown(tree); err != nil || !strings.Contains(text, picture) {
-		t.Errorf("the rebuilt document reads %q (%v), want its picture with the link", text, err)
+	if !strings.Contains(rebuilt, picture) {
+		t.Errorf("the rebuilt document reads %q, want its picture with the link", rebuilt)
 	}
 }
 

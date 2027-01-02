@@ -227,9 +227,11 @@ func settleReturnedAskBlockWhileClosed(t *testing.T) (*Service, string, model.Ac
 	waitForLandedAppends(t, service, artifactID)
 	stopEditTimerBeforeResumption(service, artifactID)
 	resumeReturnedAskSettlement(t, service, artifactID, fake, "closed", "the closed issue's document to settle the returned block")
-	const saved = "\n:::ask{#returning-ask urgency=\"med\" multiple=\"false\" state=\"resolved\"}\nWill it come back?\n:::\n"
-	if _, markdown, _ := latestDocumentVersion(t, service.store, artifactID); !strings.Contains(markdown, saved) {
-		t.Fatalf("the closed issue's settlement left the latest version reading:\n%s\nwant the returned block saved resolved, as its ask's node holds it:%s", markdown, saved)
+	if _, markdown, _ := latestDocumentVersion(t, service.store, artifactID); !strings.Contains(markdown, "\n"+block) {
+		t.Fatalf("the closed issue's settlement left the latest version reading:\n%s\nwant the returned block saved with no state:\n%s", markdown, block)
+	}
+	if text := asAgentReadsIt(t, service, artifactID); !strings.Contains(text, `#returning-ask state="resolved"`) {
+		t.Fatalf("after the closed issue's settlement the document reads:\n%s\nwant the returned block resolved, as its ask's node holds it", text)
 	}
 	if ask := blockAskOn(t, service, artifactID, "returning-ask"); !settlementRetracted(ask) {
 		t.Fatalf("the closed issue's settlement left the ask %s %+v, want it still retracted while DOC-1 is closed", ask.State, ask.Resolution)

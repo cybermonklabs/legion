@@ -27,35 +27,39 @@ func TestACopysIDResolvesThroughItsNodesCopiedFromWhateverItsLineHolds(t *testin
 	copied := createIssueDocument(t, service.store, 1, "# Copy")
 	seedServiceText(t, service, copied, "Record\n\n"+shipBlock)
 	settleCurrentGeneration(t, service, copied)
-	provenance := " " + copiedFrom(t, service, source.ID, original)
-	latest := latestVersionMarkdown(t, service, copied)
-	if !strings.Contains(latest, provenance) {
-		t.Fatalf("the copy's settled version reads:\n%s\nwant its opener naming its source,%s", latest, provenance)
+	want := text.Refs(text.ExtractAt("dispatch://DOC-1/ask/"+source.ID, text.Origins{}))[0]
+	requireShipResolvesToItsSource := func(version string) {
+		t.Helper()
+		meta, err := refs.QuestionMap(ctx, service.store.Pool, model.Actor{}, copied, refs.NewQuestionBlocksCache())
+		if err != nil {
+			t.Fatalf("read the question map of the copy over %s: %v", version, err)
+		}
+		if meta.HasPendingCopies() {
+			meta, err = refs.QuestionMapCopies(ctx, service.store.Pool, *model.ServerViewer, model.Actor{}, meta)
+			if err != nil {
+				t.Fatalf("read the source of the copy over %s: %v", version, err)
+			}
+		}
+		if questions := meta.Questions; questions["ship"] != want {
+			t.Fatalf("the question map of the copy over %s = %#v; want ship resolving to its source %#v through its node's copied_from", version, questions, want)
+		}
 	}
-	number := latestVersionNumber(t, service, copied) + 1
+	settled := latestVersionMarkdown(t, service, copied)
+	requireNoAskServerAttributes(t, copied, settled)
+	requireShipResolvesToItsSource("its settled version, which names no source")
+
+	const opener = `:::ask{#ship urgency="med" multiple="false"`
+	misnamed := strings.Replace(settled, opener, opener+" "+copiedFrom(t, service, "11111111-1111-4111-8111-111111111111", original), 1)
+	if misnamed == settled {
+		t.Fatalf("the copy's settled version reads:\n%s\nwant an opener %s to write another source on", settled, opener)
+	}
 	if _, err := service.store.Pool.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, markdown, authors)
 		values ($1, $2, $3, '[{"kind":"session","id":"session-0123456789abcdef"}]')
-	`, copied, number, strings.Replace(latest, provenance, "", 1)); err != nil {
-		t.Fatalf("write the upload's version of the copy: %v", err)
+	`, copied, latestVersionNumber(t, service, copied)+1, misnamed); err != nil {
+		t.Fatalf("write the version of the copy that names another source: %v", err)
 	}
-	if stored := latestVersionMarkdown(t, service, copied); strings.Contains(stored, "copied_from") {
-		t.Fatalf("the upload's version reads:\n%s\nwant no copied_from on the copy's opener", stored)
-	}
-	meta, err := refs.QuestionMap(ctx, service.store.Pool, model.Actor{}, copied, refs.NewQuestionBlocksCache())
-	if err != nil {
-		t.Fatalf("read the copy's question map: %v", err)
-	}
-	if meta.HasPendingCopies() {
-		meta, err = refs.QuestionMapCopies(ctx, service.store.Pool, *model.ServerViewer, model.Actor{}, meta)
-		if err != nil {
-			t.Fatalf("read the copy's source: %v", err)
-		}
-	}
-	questions := meta.Questions
-	if want := text.Refs(text.ExtractAt("dispatch://DOC-1/ask/"+source.ID, text.Origins{}))[0]; questions["ship"] != want {
-		t.Fatalf("the copy's question map = %#v; want ship resolving to its source %#v through its node's copied_from", questions, want)
-	}
+	requireShipResolvesToItsSource("a version that names another source")
 }
 
 func TestTheTextsAsksReadTheAnswerOffTheAsksNodeNotItsRow(t *testing.T) {

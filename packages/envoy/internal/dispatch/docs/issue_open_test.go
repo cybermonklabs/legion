@@ -2855,7 +2855,7 @@ func TestACloseDuringASettlementLosesNoQueuedEdit(t *testing.T) {
 	service.storeDelivery = time.Hour
 	service.srv.OnLastPeer = nil
 	holdRoomsResident(t, service)
-	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext.\n")
+	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\"}\nShip it?\n:::\n\nContext.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	waitForLandedAppends(t, service, artifactID)
 	onTwoBuilds := page(pmdoc.SchemaVersion(), pmdoctest.MarkdownAnswersSchemaCreatable)
@@ -2877,7 +2877,7 @@ func TestACloseDuringASettlementLosesNoQueuedEdit(t *testing.T) {
 	testcleanup.Add(t, func() { service.hooks.releasePersistenceHold(artifactID) })
 	recorded, unsubscribe := observeBrowserUpdate(t, service, artifactID, alice)
 	defer unsubscribe()
-	fragment, typeParagraph := alice.Doc.GetXmlFragment(fragmentName), appendUnidentifiedBlocks(t, typed+"\n")
+	fragment, typeParagraph, reword := alice.Doc.GetXmlFragment(fragmentName), appendUnidentifiedBlocks(t, typed+"\n"), replaceRun("Ship it?", "Ship it now?")
 	var typeErr error
 	if _, err := alice.Send(func(txn *crdt.Transaction) {
 		tree, err := treeOfTransaction(txn, fragment)
@@ -2885,7 +2885,7 @@ func TestACloseDuringASettlementLosesNoQueuedEdit(t *testing.T) {
 			typeErr = err
 			return
 		}
-		typeErr = pmdoc.Update(txn, fragment, typeParagraph(tree))
+		typeErr = pmdoc.Update(txn, fragment, typeParagraph(reword(tree)))
 	}); err != nil || typeErr != nil {
 		t.Fatalf("type into alice's browser: %v %v", err, typeErr)
 	}
@@ -2960,7 +2960,7 @@ func TestACloseDuringASettlementLosesNoQueuedEdit(t *testing.T) {
 		t.Fatalf("the edit alice's browser sent before the close is lost: the settlement ended as %d (%v), %s, and the store holds %q",
 			outcome.next, outcome.err, alice.Ending(), stored)
 	}
-	if !strings.Contains(stored, `state="answered"`) {
+	if !strings.Contains(stored, "\nShip it?\n") || strings.Contains(stored, "Ship it now?") {
 		t.Fatalf("the settlement stored no second write, so the close met no gap between two: the store holds %q", stored)
 	}
 	if outcome.next != settleEnded || outcome.err != nil {

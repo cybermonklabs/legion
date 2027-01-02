@@ -279,16 +279,19 @@ func TestACarriedApprovalCarriedAgainNamesTheVersionItWasCarriedTo(t *testing.T)
 			return tree
 		})
 	}
-	answer := func(t *testing.T, service *Service, artifactID string) {
+	holdStoredState := func(t *testing.T, service *Service, artifactID string) {
 		t.Helper()
-		answerBlockAs(t, service, artifactID, "region", "alice", []string{"East"})
+		storeEarlierReleasesVersion(t, service, artifactID)
+		if opener := askOpeningLine(latestVersionMarkdown(t, service, artifactID), "region"); !strings.Contains(opener, ` state="open"`) {
+			t.Fatalf("the latest version opens the ask block with %q, want the state an earlier release wrote, for the next version to drop", opener)
+		}
 	}
 	for _, row := range []struct {
 		name          string
 		first, second func(t *testing.T, service *Service, artifactID string)
 	}{
-		{"the marks, then the ask block's server-owned attributes", gainMarks, answer},
-		{"the ask block's server-owned attributes, then the marks", answer, gainMarks},
+		{"the marks, then the removal of the ask block's stored state", gainMarks, holdStoredState},
+		{"the removal of the ask block's stored state, then the marks", holdStoredState, gainMarks},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -316,8 +319,8 @@ func TestACarriedApprovalCarriedAgainNamesTheVersionItWasCarriedTo(t *testing.T)
 			}
 			markdown := storedVersionMarkdown(t, database, artifactID, approved+2)
 			if !strings.Contains(markdown, ":::check{#c-first "+firstCheck+gainedMarks+"}\n") ||
-				!strings.Contains(askOpeningLine(markdown, "region"), ` state="answered" answered_by="alice" answered_at="`) {
-				t.Fatalf("version %d = %q, want the check holding both marks and the ask block holding alice's answer's kept state", approved+2, markdown)
+				askOpeningLine(markdown, "region") != `:::ask{#region urgency="low" multiple="false"}` {
+				t.Fatalf("version %d = %q, want the check holding both marks and the ask block holding no state", approved+2, markdown)
 			}
 			if reviews, approvals := carriedReviews(t, database, artifactID); reviews != 3 || approvals != 2 {
 				t.Fatalf("reviews = %d, artifact.approved events = %d; want alice's approval carried to version %d and then to version %d", reviews, approvals, approved+1, approved+2)

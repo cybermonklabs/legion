@@ -49,8 +49,11 @@ func TestAnApprovedVersionHoldingARepeatedBlockIDCarriesNothing(t *testing.T) {
 		return err
 	})
 	named := latestVersionNumber(t, service, artifactID)
-	if markdown := storedVersionMarkdown(t, database, artifactID, named); named != repeated+1 || strings.Count(markdown, "#region") != 1 || !strings.Contains(markdown, `answered_by="alice"`) {
-		t.Fatalf("version %d = %q, want version %d holding the block once, answered by alice", named, markdown, repeated+1)
+	if markdown := storedVersionMarkdown(t, database, artifactID, named); named != repeated+1 || strings.Count(markdown, "#region") != 1 {
+		t.Fatalf("version %d = %q, want version %d holding the block once", named, markdown, repeated+1)
+	}
+	if text := asAgentReadsIt(t, service, artifactID); !strings.Contains(text, `#region state="answered" answered_by="alice" `) {
+		t.Fatalf("the document reads\n%s\nwant the question answered by alice, who approved", text)
 	}
 	if reviews, approvals := carriedReviews(t, database, artifactID); reviews != 1 || approvals != 0 {
 		t.Fatalf("reviews = %d, artifact.approved events = %d; want alice's approval of version %d alone and no event", reviews, approvals, repeated)

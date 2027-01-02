@@ -1245,12 +1245,9 @@ func requireCopyKeptWithReading(t *testing.T, service *Service, document, source
 	if invalid, flagged := ask.Attrs.Block["invalid"]; flagged && invalid != nil {
 		t.Errorf("%s is flagged invalid: %v", what, invalid)
 	}
-	if state, copied := ask.Attrs.Block["state"], ask.Attrs.Block["copied_from"]; state != asks.StateAnswered || copied != source {
-		t.Errorf("%s holds state %v copied from %v in the document, want what a version keeps of its source's ask: answered, copied from %s", what, state, copied, source)
-	}
-	for _, name := range []string{"selected", "answer"} {
+	for _, name := range pmdoc.ServerAttributesInMarkdown(ask.Type) {
 		if value, held := ask.Attrs.Block[name]; held {
-			t.Errorf("%s holds %s=%v in the document, want none of the answer's words", what, name, value)
+			t.Errorf("%s holds %s=%v in the document, want no state of its source there", what, name, value)
 		}
 	}
 	text, err := service.TextWithAsks(context.Background(), document, false)
@@ -1290,7 +1287,7 @@ func TestACopyFlaggedForItsReadingStaysACopyOfItsSource(t *testing.T) {
 		state  string
 		change func(t *testing.T, service *Service, original, source string)
 	}{
-		{"its source reopened", "", func(t *testing.T, service *Service, original, _ string) {
+		{"its source reopened", asks.StateOpen, func(t *testing.T, service *Service, original, _ string) {
 			reopenBlockAsk(t, service, original)
 		}},
 		{"its source declined", asks.StateResolved, func(t *testing.T, service *Service, original, source string) {
@@ -1317,17 +1314,18 @@ func TestACopyFlaggedForItsReadingStaysACopyOfItsSource(t *testing.T) {
 			if reason, flagged := ask.Attrs.Block["invalid"].(string); !flagged || reason == "" {
 				t.Fatalf("the copy's block holds invalid=%v, want it flagged for its reading, whose ask holds no answer", ask.Attrs.Block["invalid"])
 			}
-			want := map[string]any{"copied_from": source.ID, "copied_from_document": documentAddress(t, service, original)}
-			if test.state != "" {
-				want["state"] = test.state
-			}
 			for _, name := range pmdoc.ServerAttributesInMarkdown(ask.Type) {
-				if got, held := ask.Attrs.Block[name]; got != want[name] || held != (want[name] != nil) {
-					t.Errorf("the flagged copy's block holds %s=%v (held %v), want %v: what a version keeps of its source", name, got, held, want[name])
+				if value, held := ask.Attrs.Block[name]; held {
+					t.Errorf("the flagged copy's block holds %s=%v, want no state of its source in the document", name, value)
 				}
 			}
-			if opener := askOpeningLine(latestVersionMarkdown(t, service, copied), "ship"); !strings.Contains(opener, copiedFrom(t, service, source.ID, original)) {
-				t.Errorf("the copy's latest version opens its block with %q, want it naming its source, %s", opener, copiedFrom(t, service, source.ID, original))
+			requireNoAskServerAttributes(t, copied, latestVersionMarkdown(t, service, copied))
+			text, err := service.TextWithAsks(context.Background(), copied, false)
+			if err != nil {
+				t.Fatalf("read the flagged copy as an agent reads it: %v", err)
+			}
+			if want := `#ship state="` + test.state + `" ` + copiedFrom(t, service, source.ID, original) + "\n"; askLines(text.Asks) != want {
+				t.Errorf("the flagged copy shows an agent the asks %q, want it in the state of its source and naming it, %q", askLines(text.Asks), want)
 			}
 
 			ctx := context.Background()
