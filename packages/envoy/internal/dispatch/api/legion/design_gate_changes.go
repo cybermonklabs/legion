@@ -62,7 +62,7 @@ func readVisibleDay[T any](s *core.Server, w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return nil, false
 	}
-	read, err := s.Deps.Store.Pool.Query(r.Context(), statement, day, day.AddDate(0, 0, 1), access.VisibilityArgument(viewer))
+	read, err := s.StoreOf(r.Context()).Pool.Query(r.Context(), statement, day, day.AddDate(0, 0, 1), access.VisibilityArgument(viewer))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return nil, false

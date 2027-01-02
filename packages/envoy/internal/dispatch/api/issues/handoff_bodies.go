@@ -40,7 +40,8 @@ func (s *Server) getHandoffBodies(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.writeHandoffBodies(w, r, ids)
+	stored, err := s.readHandoffBodies(r.Context(), r.PathValue("key"), ids)
+	s.writeHandoffBodies(w, r, ids, stored, err)
 }
 
 func (s *Server) getHandoffBodiesV2(w http.ResponseWriter, r *http.Request) {
@@ -49,14 +50,15 @@ func (s *Server) getHandoffBodiesV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
+	key := r.PathValue("key")
+	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	s.writeHandoffBodies(w, r, ids)
+	stored, err := s.readHandoffBodies(r.Context(), key, ids)
+	s.writeHandoffBodies(w, r, ids, stored, core.IssueNotFoundOf(err, key))
 }
 
-func (s *Server) writeHandoffBodies(w http.ResponseWriter, r *http.Request, ids []string) {
-	stored, err := s.readHandoffBodies(r.Context(), r.PathValue("key"), ids)
+func (s *Server) writeHandoffBodies(w http.ResponseWriter, r *http.Request, ids []string, stored map[string]string, err error) {
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -109,7 +111,7 @@ func parseHandoffBodyIDs(values []string) ([]string, error) {
 }
 
 func (s *Server) readHandoffBodies(ctx context.Context, key string, ids []string) (map[string]string, error) {
-	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
+	tx, err := s.StoreOf(ctx).Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}

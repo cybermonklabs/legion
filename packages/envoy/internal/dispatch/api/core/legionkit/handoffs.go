@@ -21,7 +21,7 @@ const HandoffColumns = `id::text, issue_key, phase, version, author, created_at,
 
 func (s *Server) WriteHandoff(w http.ResponseWriter, r *http.Request, missing, query string, args ...any) {
 	var read documentkit.HandoffRead
-	err := s.Deps.Store.Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
+	err := s.StoreOf(r.Context()).Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
 		ctx, _, err := core.SnapshotViewerOf(r.Context(), tx)
 		if err != nil {
 			return err
