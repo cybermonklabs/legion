@@ -89,7 +89,7 @@ async function openAgents(
         unread.map((title) => [`${title.toLowerCase()}-session`, { unread_replies: 1 }])
       )
     ),
-    spyOn(api, "listAgentMessages").mockResolvedValue([]),
+    spyOn(api, "listAgentComments").mockResolvedValue([]),
     spyOn(api, "listAgentPods").mockResolvedValue([]),
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),

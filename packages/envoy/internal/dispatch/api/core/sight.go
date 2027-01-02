@@ -91,6 +91,26 @@ func WithheldIssueKeys(ctx context.Context, q store.Queryer, keys []string) func
 	return func(key string) bool { return err != nil || hidden[key] }
 }
 
+func DirectPostIDs(ctx context.Context, q store.Queryer, ids []string) (map[string]bool, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := q.Query(ctx, `select c.id::text from comments c
+		where c.id = any($1::uuid[]) and c.issue_key is null and c.artifact_id is null`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read which references are direct posts: %w", err)
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which references are direct posts: %w", err)
+	}
+	direct := make(map[string]bool, len(found))
+	for _, id := range found {
+		direct[id] = true
+	}
+	return direct, nil
+}
+
 func (s *Server) RequestViewerOf(r *http.Request) (*http.Request, model.Viewer, bool, error) {
 	if lazy, carried := r.Context().Value(RequestViewerKey{}).(*LazyViewer); carried && lazy.Read.Load() {
 		if lazy.Err != nil {
