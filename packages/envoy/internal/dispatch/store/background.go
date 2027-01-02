@@ -24,7 +24,7 @@ var BackgroundStepNames = []string{
 	"check-states", "ci-head-records", "delivery-sweep", "deploy-fan-out", "deployed-event", "edit-notices", "graph-store-copy",
 	"issue-ask-repair", "link-read-parking", "meaning-graph-first-try", "meaning-vector-attach", "merge-bot-tell", "parent-pull-request-move",
 	"project-order", "pull-request-close", "pull-request-heads", "repository-branch", "role-copies",
-	"settlement", "staging-half-retirement", "stored-attribution", "tester-wait-notices",
+	"settlement", "staging-half-retirement", "stored-attribution", "table-copies", "tester-wait-notices",
 }
 
 // BackgroundStep is one transaction of the server's own work that locks owners (Pool.InBackground).
@@ -41,7 +41,10 @@ var BackgroundStepNames = []string{
 // opening is done, the time in which it gives way included: a step that needs longer ends with
 // ErrStepWaited. Zero is no limit, and GiveWay is at most half of Wait too. OutsidePlaces takes the
 // step's wait at a lock in Postgres out of TurnLimits.Places: it is for a step that locks many owners in
-// one call and for a pass that runs once, not for a loop that runs one step at a time.
+// one call and for a pass that runs once, not for a loop that runs one step at a time. OneOwner says that
+// each try of the step locks one owner and reads in the opening which one that is, so that two tries can
+// read two owners. The step then begins its turn again and forgets the first one. Otherwise it would take
+// both, and hold up the writes of an owner for work that is none of it.
 //
 // Opening does what BeginInTurn's opening does. most is how many owners it may lock, and zero is as
 // many as it wants. It shrinks each time the step does not get all its locks, so a step that can
@@ -55,6 +58,7 @@ type BackgroundStep struct {
 	Hold          time.Duration
 	Wait          time.Duration
 	OutsidePlaces bool
+	OneOwner      bool
 	Options       pgx.TxOptions
 	Opening       func(ctx context.Context, tx pgx.Tx, most int) error
 	Work          func(ctx context.Context, tx pgx.Tx) error
@@ -314,6 +318,10 @@ func (w *turnWriter) awaitStep(ctx context.Context, elsewhere turnLock) (inLine 
 	if w.queue.hasNoNumber(w.turn) {
 		w.step.waited = true
 	}
+	if w.hasOwnerTooMany() {
+		w.beginAgain(ctx)
+		return false, nil
+	}
 	if left, ends := w.roundLeft(); ends && left <= 0 {
 		if w.hasOneOwner() {
 			w.queue.endRound(w.turn)
@@ -370,6 +378,10 @@ func (w *turnWriter) hasOneOwner() bool {
 	return w.step.most == 1 || w.queue.knownOwners(w.turn) == 1
 }
 
+func (w *turnWriter) hasOwnerTooMany() bool {
+	return w.step != nil && w.step.step.OneOwner && w.queue.knownOwners(w.turn) > 1
+}
+
 func (w *turnWriter) nextRound(ctx context.Context) {
 	asked := w.queue.knownOwners(w.turn)
 	if w.step.most > 0 {
@@ -380,6 +392,10 @@ func (w *turnWriter) nextRound(ctx context.Context) {
 	if w.step.rounds >= 3 {
 		w.queue.noteLongWait(w.step.step, w.step.rounds, w.step.busy, time.Since(w.started))
 	}
+	w.beginAgain(ctx)
+}
+
+func (w *turnWriter) beginAgain(ctx context.Context) {
 	w.endGivingWay()
 	w.queue.end(w.turn)
 	w.turn = w.joinStep(ctx)

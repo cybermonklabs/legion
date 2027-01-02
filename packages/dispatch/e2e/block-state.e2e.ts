@@ -64,7 +64,7 @@ function stateSeed(at: number): BlockSeed<{
       );
       await createComment(
         issue.key,
-        { ask_id: asked.ask.id, body: "Bob writes in the thread." },
+        { ask_id: asked.ask.id, body: `Bob writes in the thread about dispatch://${other.key}.` },
         { login: "bob" }
       );
       await createComment(
@@ -128,6 +128,7 @@ const first: {
   coverage?: string;
   created?: string;
   eventId?: number;
+  links?: string;
   replies?: string;
   ask?: string;
 } = {};
@@ -150,6 +151,12 @@ async function rebuiltRows(): Promise<{ folds: string; neverAppended: string }> 
          FROM (SELECT key FROM issues WHERE last_seq = 0) i FULL JOIN issues_never_appended n USING (key)`
     ),
   };
+}
+
+async function textLinks(): Promise<string> {
+  return await sql(
+    `SELECT coalesce(string_agg(l::text, E'\\n' ORDER BY l::text), '') FROM text_links l`
+  );
 }
 
 // SLOW(>=2s): the block is seeded, the catalog's classes are read, and the coverage waits until the
@@ -187,6 +194,9 @@ test("the first row seeds the block, and the kept tables' classes are the catalo
     folds: "0",
     neverAppended: `${unappended}/${unappended}`,
   });
+
+  first.links = await textLinks();
+  expect(first.links, "text_links holds no link of the seed").toContain(other);
 
   first.ask = JSON.stringify(await getAsk(ask));
   first.replies = await bobReplies();
@@ -231,6 +241,7 @@ test("the next row reads the seed as the snapshot holds it, with the server's ke
     await rebuiltRows(),
     "the restore left issue_folds or issues_never_appended other than its issues"
   ).toEqual({ folds: "0", neverAppended: `${unappended}/${unappended}` });
+  expect(await textLinks(), "the restore left other links in text_links").toBe(first.links);
   await expect(getIssue(first.created ?? "")).rejects.toThrow(/404|not found/iu);
 
   expect(await coverage(), "the coverage counts still hold the first row's issue").toEqual(

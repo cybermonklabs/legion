@@ -92,7 +92,8 @@ func TestAFilledPostPassesLateCopiedProtectionThroughItsCanonicalEdges(t *testin
 		"comment_blocks", "comment_deliveries", "comment_fallback_copies", "comment_mentions", "comment_send_request_keys", "comment_thread_follows",
 		"comments", "delivery_intents", "embedding_window_states", "embeddings", "events", "going_events", "going_request_posts",
 		"going_request_sources", "graph_nodes", "graph_tuples", "item_person_mentions", "kept_delivery_expiries", "post_body_history", "refs",
-		"request_keys", "search_items", "search_text_versions", "user_agent_comment_thread_dismissed", "user_threads", "workflow_tuples", "write_suggestions",
+		"request_keys", "search_items", "search_text_versions", "text_editions", "text_links", "user_agent_comment_thread_dismissed", "user_threads",
+		"workflow_tuples", "write_suggestions",
 	}
 	var canonical []string
 	for name, table := range RowSecurityClasses {

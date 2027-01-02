@@ -187,6 +187,7 @@ var stampStates = map[string][]string{
 	},
 	"question_owner_revisions": {`issue_key = null`},
 	"item_person_mentions":     {`comment_id = null`},
+	"text_editions":            {`comment_id = null`},
 	"user_threads": {
 		`login = 'stamp-thread-reader', kind = 'comment', thread_id = '` + movedComment + `'`,
 		`login = 'stamp-thread-reader', kind = 'message', thread_id = '` + movedPost + `'`,

@@ -80,7 +80,7 @@ func (l RowSecurityList) contentSQLTables() []string {
 	}
 	return slices.DeleteFunc(names, func(name string) bool {
 		table, found := l[name]
-		return !found || len(table.CustomKeyColumns) != 0
+		return !found || len(table.CustomKeyColumns) != 0 || slices.Contains(contentMadeLater, name)
 	})
 }
 

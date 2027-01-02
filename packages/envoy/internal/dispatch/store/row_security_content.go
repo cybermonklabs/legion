@@ -96,7 +96,7 @@ var contentRelations = []string{
 	"design_gate_changes", "design_gate_publications", "design_gates", "core_outage_effects", "core_outage_items",
 	"user_issue_state",
 	"issue_sessions", "spec_sources", "near_copy_checks", "related_checks",
-	"session_moves", "text_tree_rebuild", "text_trees", "text_trees_legacy",
+	"session_moves", "text_editions", "text_tree_rebuild", "text_trees", "text_trees_legacy",
 	"writing_check_events",
 	"session_projects", "session_reached_projects", "route_roster_session_projects",
 }

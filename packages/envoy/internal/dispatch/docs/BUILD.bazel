@@ -752,6 +752,7 @@ go_test(
         "marks_test.go",
         "markup_with_inside_span_test.go",
         "moved_posts_rig_test.go",
+        "moved_posts_tables_test.go",
         "moved_window_marks_test.go",
         "mutation_hooks_test.go",
         "mutation_test.go",

@@ -92,12 +92,24 @@ var ownerRunFunctions = []string{
 	"search_upkeep_queue_truncate_refused",
 	"search_upkeep_touch_slots",
 	"search_upkeep_truncated",
+	"text_editions_ask_parts",
+	"text_editions_changed",
+	"text_editions_comment_parts",
+	"text_editions_follow",
+	"text_editions_follow_ask",
+	"text_editions_follow_ask_row",
+	"text_editions_follow_comment",
+	"text_editions_follow_comment_row",
+	"text_editions_follow_once",
+	"text_links_follow",
+	"text_links_follow_row",
+	"text_links_large",
 }
 
 var (
 	sqlCommentLine = regexp.MustCompile(`(?m)^\s*--.*$`)
 	functionRights = regexp.MustCompile(`(?is)\balter function (?:public\.)?"?(\w+)"?\s*\([^)]*\)([^;]*);` +
-		`|\bcreate (?:or replace )?function (?:public\.)?"?(\w+)"?\s*\((.*?)\b(?:as \$|begin atomic\b)`)
+		`|\bcreate (?:or replace )?function (?:public\.)?"?(\w+)"?\s*\((.*?)\b(?:as \$|begin atomic\b|return\b)`)
 	runsAsOwner  = regexp.MustCompile(`(?i)\bsecurity definer\b`)
 	runsAsCaller = regexp.MustCompile(`(?i)\bsecurity invoker\b`)
 )
@@ -190,7 +202,8 @@ func TestAReplacedFunctionKeepsRunningAsItsOwner(t *testing.T) {
 			create function public.probe_lost() returns integer language sql as $$ select 1 $$;
 			create function public.probe_given_back() returns integer language sql security definer as $$ select 1 $$;`},
 		{Name: "2_rights", SQL: `alter function public.probe_kept() security definer; alter function public.probe_lost() security definer;`},
-		{Name: "3_replace", SQL: `create or replace function public.probe_kept() returns integer language sql security definer as $$ select 2 $$;
+		{Name: "3_replace", SQL: `create function public.probe_returned() returns integer language sql return 1;
+			create or replace function public.probe_kept() returns integer language sql security definer as $$ select 2 $$;
 			create or replace function public.probe_lost() returns integer language sql as $$ select 2 $$;
 			create or replace function public.probe_given_back() returns integer language sql security invoker as $$ select 2 $$;`},
 	}
@@ -198,7 +211,7 @@ func TestAReplacedFunctionKeepsRunningAsItsOwner(t *testing.T) {
 		execFixture(t, t.Context(), database, migration.Name, migration.SQL)
 	}
 	if lost := functionsWithTheirCallersRights(t, database.Pool, slices.Collect(maps.Keys(functionsGivenToTheirOwner(control)))); !slices.Equal(lost, []string{"probe_lost"}) {
-		t.Errorf("of three replaced functions %q count as lost, want probe_lost alone", lost)
+		t.Errorf("of three replaced functions and a new one %q count as lost, want probe_lost alone", lost)
 	}
 }
 

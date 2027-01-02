@@ -273,6 +273,8 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.beside = []keyFillClone{{relation: "events", row: receipt}}
 		fixture.named = []keyFillClone{{relation: "events", rows: silent, row: later}}
 		fixture.sources = 1
+	case "text_editions":
+		fixture.row = map[string]string{"place": `1000000 + n`}
 	case "item_person_mentions", "session_owners":
 		fixture.row = map[string]string{"login": `'fill-' || n`}
 	case "delivery_intents":
