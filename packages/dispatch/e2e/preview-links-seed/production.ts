@@ -1,4 +1,4 @@
-import type { GraphEdge } from "../../web/src/api/types";
+import type { GraphEdge } from "@legion/contracts";
 import { type BlockItemKind, isBlockItemKind } from "../../web/src/features/refs/block-reference";
 import { edgesBySource } from "../../web/src/features/refs/referenced-by-keys";
 import { compareTimestamps } from "../../web/src/lib/timestamps";

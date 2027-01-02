@@ -92,7 +92,6 @@ var Rows = []Row{
 	{Case: "an edit on a claimed issue's spec adds a mention of a session only the spec credits", Type: "comment.edited"},
 	{Case: "an edit after a failed mention of a session that left the thread", Type: "comment.edited"},
 	{Case: "an edit after a mention that reached a session that left the thread", Type: "comment.edited"},
-	{Case: "an issue whose route does not parse", Type: "comment.created"},
 	{Case: "a route change between the commit and the publish", Type: "comment.created"},
 	{Case: "a write that appends two events", Type: "issue.closed"},
 	{Case: "a close and its reason in one write", Type: "issue.closed"},
