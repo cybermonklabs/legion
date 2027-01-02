@@ -1,6 +1,5 @@
 import type { MyReplyRow } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
-import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { useQuery } from "@tanstack/react-query";
 import {
   createContext,
@@ -655,7 +654,7 @@ const SECTION_EMPTY: Record<ThreadsView["section"], string> = {
   agents: "No thread between agents on this issue.",
   all: "No threads on this issue yet.",
   mine: "You have not written in a thread of this issue.",
-  waiting: `${DISPATCH_NAMES.nothing_is_waiting_on_you}.`,
+  waiting: "No unread reply is waiting on you.",
 };
 
 function emptyWords(view: ThreadsView, more: boolean): string {

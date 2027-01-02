@@ -1110,9 +1110,7 @@ test("a long name ends in an ellipsis wherever a link or control truncates it @p
     await openIssueDetails(page);
     await expectEllipsis(page.getByRole("link", { name: longUrl }));
     await expectEllipsis(
-      page
-        .getByRole("navigation", { name: "Open decisions" })
-        .getByRole("link", { name: longQuestion })
+      page.getByRole("navigation", { name: "Open asks" }).getByRole("link", { name: longQuestion })
     );
     await expectEllipsis(page.locator(`button[title="${longRoute}"]`));
 

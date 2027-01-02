@@ -345,7 +345,7 @@ If a later automatic refinement fails, the first rewrite stays in place.
 To edit an ask block's options, click into its question. The option list appears for that block,
 and folds away again when you click elsewhere.
 
-When a document has open ask blocks, a link above its text, such as **2 open decisions**, jumps
+When a document has open ask blocks, a link above its text, such as **2 open asks**, jumps
 to the next one.
 
 A decision an agent made is a `decision` block in the spec's `## Decisions` part. It asks nothing.

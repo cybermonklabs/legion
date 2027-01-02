@@ -214,7 +214,7 @@ async function sessionOpenAsks(
   client: DispatchClient,
   sessionId: string | undefined
 ): Promise<readonly Pick<OpenAsk, "id" | "question">[]> {
-  if (!sessionId) throw new Error("host session id is required to read this session's open asks");
+  if (!sessionId) throw new Error("host session id is required to read your open asks");
   return (await client.openAsks(sessionId)).asks ?? [];
 }
 
@@ -253,7 +253,7 @@ async function resolveAskArgument(
       asks === undefined ? askIdShapeProblem : `${askIdShapeProblem}; ${openAskHints(asks)}`,
     ]);
   }
-  const resolved = await resolveIdPrefix(tool, "ask", id, "this session", () =>
+  const resolved = await resolveIdPrefix(tool, "ask", id, undefined, () =>
     sessionOpenAsks(client, sessionId)
   );
   const reference = stringArg(args, "ask");

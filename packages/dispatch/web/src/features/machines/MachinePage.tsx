@@ -73,7 +73,7 @@ export function MachinePage(): ReactNode {
 }
 
 function MachineView({ machine }: { machine: string }): ReactNode {
-  useDocumentTitle(`${machine} · Machines · Dispatch`);
+  useDocumentTitle(`${machine} · Dispatch`);
   const { agents, error, isError, isPending } = useAgentRows();
   const [picked] = useCappedAddressParam("window");
   const sessionCounts = useSessionAskCounts().data;

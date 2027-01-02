@@ -1,4 +1,5 @@
 import { beforeAll, expect, test } from "bun:test";
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import {
   DOMSerializer,
   type EditorView,
@@ -203,6 +204,7 @@ test("header attributes are ignored with or without requirement slots, but root,
     if (header === null || name === null || content === undefined || content === null) {
       throw new Error("the requirement view has no header, name or content hole");
     }
+    expect(name.textContent).toBe(DISPATCH_NAMES.statement);
     const paragraph = document.createElement("p");
     const words = document.createTextNode("Words.");
     paragraph.append(words);

@@ -4,6 +4,7 @@ import {
   askOpeners,
   parseBlockPointerValue,
 } from "@legion/contracts/dispatch-block-ref";
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import type { DOMOutputSpec, ProseMirrorNode } from "@legion/proof-editor/display";
 
 import type { Ask, AskOption, AskUrgency, BlockTypeSchema, TextAsk } from "../../api/types";
@@ -23,6 +24,10 @@ const BLOCK_IDENTITY_ATTRIBUTE = "blockId";
 export const TYPED_BLOCK_TYPE_ATTRIBUTE = "data-proof-block-type";
 
 const NAMED_BY_IDENTITY: Readonly<Record<string, true>> = { plan_role: true };
+
+const BLOCK_NAMES: Readonly<Record<string, string>> = {
+  requirement: DISPATCH_NAMES.statement,
+};
 
 function attributeValue(value: unknown): string {
   return Array.isArray(value) ? JSON.stringify(value) : String(value);
@@ -138,7 +143,11 @@ export function renderTypedBlock(
     [
       "header",
       { contenteditable: "false", "data-proof-block-summary": "" },
-      ["span", { "data-proof-block-name": "" }, node.type.name.replaceAll("_", " ")],
+      [
+        "span",
+        { "data-proof-block-name": "" },
+        BLOCK_NAMES[node.type.name] ?? node.type.name.replaceAll("_", " "),
+      ],
       ...naming,
       ...badge,
       ...heading,

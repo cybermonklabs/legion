@@ -492,7 +492,7 @@ test("the open-decision link names its block as encodeBlockId writes it, in its 
   try {
     await sync();
     await waitFor(() => expect(editors).toHaveLength(1));
-    const nav = await within(view.container).findByRole("navigation", { name: "Open decisions" });
+    const nav = await within(view.container).findByRole("navigation", { name: "Open asks" });
     const link = within(nav).getByRole("link", { name: "Should we ship?" });
     expect(link).toHaveAttribute("href", "/#b-ship%5Fit");
     await user.click(link);
@@ -525,7 +525,7 @@ test("the open-decision link reads its question's plain-text projection", async 
   try {
     await sync();
     await waitFor(() => expect(editors).toHaveLength(1));
-    const nav = await within(view.container).findByRole("navigation", { name: "Open decisions" });
+    const nav = await within(view.container).findByRole("navigation", { name: "Open asks" });
     const link = await within(nav).findByRole("link", { name: "Ship CORE-2 now?" });
     expect(link).toHaveAttribute("title", "Ship CORE-2 now?");
   } finally {
@@ -544,7 +544,7 @@ test("a #id in the open decision's question names the question of its document",
   try {
     await sync();
     await waitFor(() => expect(editors).toHaveLength(1));
-    const nav = await within(view.container).findByRole("navigation", { name: "Open decisions" });
+    const nav = await within(view.container).findByRole("navigation", { name: "Open asks" });
     const link = await within(nav).findByRole("link", { name: `Decide ${NAMED_QUESTION} now?` });
     expect(link).toHaveAttribute("title", `Decide ${NAMED_QUESTION} now?`);
   } finally {

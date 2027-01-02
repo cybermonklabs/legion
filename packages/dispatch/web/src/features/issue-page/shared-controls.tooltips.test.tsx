@@ -580,7 +580,7 @@ const MOUNTS: readonly Mount[] = [
     },
     outside: documentEditor,
     settle: async (view) => {
-      await within(view.container).findByRole("navigation", { name: "Open decisions" });
+      await within(view.container).findByRole("navigation", { name: "Open asks" });
       await within(view.container).findByRole("button", { name: "2 references on block" });
     },
   },

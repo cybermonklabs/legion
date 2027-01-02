@@ -55,8 +55,8 @@ test("agentWrittenAskBlockAppearsAndAnswersInPlace", async ({ browser }, testInf
     await page.goto(`/issues/${issue.key}`);
     const ask = documentEditor(page).locator('[data-dispatch-ask-block="ship-decision"]');
     await expect(ask).toContainText("Should we ship?");
-    const decisions = page.getByRole("navigation", { name: "Open decisions" });
-    await expect(decisions.getByText("1 open decision", { exact: true })).toBeVisible();
+    const decisions = page.getByRole("navigation", { name: "Open asks" });
+    await expect(decisions.getByText("1 open ask", { exact: true })).toBeVisible();
     const decisionLink = decisions.getByRole("link", { name: "Should we ship?" });
     await expect(decisionLink).toHaveAttribute("title", "Should we ship?");
     await expect(decisions).toHaveCSS("height", "28px");
@@ -327,7 +327,7 @@ test("a failed in-document decision answer reports inside the failed block and c
       });
     });
     await page.goto(`/issues/${issue.key}`);
-    await expect(page.getByRole("navigation", { name: "Open decisions" })).toBeVisible();
+    await expect(page.getByRole("navigation", { name: "Open asks" })).toBeVisible();
     const ask = documentEditor(page).locator('[data-dispatch-ask-block="failing-decision"]');
     const hosted = await expectHosted(ask);
     const errors = await alertsIn(page);
@@ -405,13 +405,13 @@ test("open decision navigation cycles through the available decisions, its link 
     const page = await alice.newPage();
     const pulses = await watchPulses(page);
     await page.goto(`/issues/${issue.key}`);
-    const decisions = page.getByRole("navigation", { name: "Open decisions" });
-    await expect(decisions.getByText("2 open decisions", { exact: true })).toBeVisible();
+    const decisions = page.getByRole("navigation", { name: "Open asks" });
+    await expect(decisions.getByText("2 open asks", { exact: true })).toBeVisible();
     const firstDecision = await decisions.getByRole("link").textContent();
     expect(firstDecision).not.toBeNull();
-    await decisions.getByRole("button", { name: "Next open decision" }).click();
+    await decisions.getByRole("button", { name: "Next open ask" }).click();
     await expect(decisions.getByRole("link")).not.toHaveText(firstDecision ?? "");
-    await decisions.getByRole("button", { name: "Next open decision" }).click();
+    await decisions.getByRole("button", { name: "Next open ask" }).click();
     await expect(decisions.getByRole("link")).toHaveText(firstDecision ?? "");
     const block = firstDecision === "Use Postgres?" ? "first-decision" : "second-decision";
     await decisions.getByRole("link").click();

@@ -521,7 +521,7 @@ If a different row holds focus, it keeps focus.
   Nothing shows until the agent reports a to-do or a subagent.
 - **Not run** means a stop removed a queued message before the agent ran it. The message keeps
   that mark when anyone opens the conversation again. **Send again** sends its text as a new
-  message in the current **Delivery mode** mode.
+  message in the current **Delivery mode**.
 
 - While an agent's program holds messages that it received and has not given to the agent, a line above the conversation says how many: `2 messages held: the agent's record cannot be saved`.
   The agent's plugin reports the count and the reason.

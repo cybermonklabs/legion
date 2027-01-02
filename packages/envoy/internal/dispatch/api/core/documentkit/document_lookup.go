@@ -270,7 +270,7 @@ func ambiguousDocumentReferenceError(target core.ArtifactTarget, reference strin
 	}
 	return core.Errorf(
 		apicode.ArtifactReferenceAmbiguous,
-		`%q names %d documents on this %s; use a slug: %s`,
+		`%q names %d artifacts on this %s; use a slug: %s`,
 		reference,
 		len(documents),
 		scope,

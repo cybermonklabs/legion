@@ -14833,7 +14833,7 @@ describe("executeDispatchTool", () => {
           return response(
             {
               code: "ARTIFACT_REFERENCE_AMBIGUOUS",
-              error: `"${reference}" names ${named.length} documents on this project; use a slug: ${choices}`,
+              error: `"${reference}" names ${named.length} artifacts on this project; use a slug: ${choices}`,
             },
             400
           );
@@ -20958,13 +20958,13 @@ describe("executeDispatchTool", () => {
         ["- none"],
       ],
       [
-        "DSP-2 reads the blocked_by edge pointing at it as blocks, and its own child_of as written",
+        "DSP-2 reads the blocked_by edge pointing at it as needed by, and its own child_of as written",
         "DSP-2",
         ["- needed by issue dispatch://DSP-3 (2026-10-22T00:00:00Z)"],
         ["- child_of issue dispatch://DSP-1 (2026-10-20T00:00:00Z)"],
       ],
       [
-        "DSP-3 reads its own blocked_by and child_of as written, and a mention, a kind with no named inverse, as mentions from",
+        "DSP-3 reads its own blocked_by as needs and its child_of as written, and a mention, a kind with no named inverse, as mentions from",
         "DSP-3",
         ["- mentions from artifact dispatch://DSP-1/spec · to issue DSP-3"],
         [
@@ -20998,7 +20998,7 @@ describe("executeDispatchTool", () => {
         "- serves from artifact dispatch://OPS/artifact/design-notes · to issue DSP-42",
       ],
       [
-        "a blocked_by, a kind with an inverse, under Referenced by as blocks",
+        "a blocked_by, a kind with an inverse, under Referenced by as needed by",
         "linked_from",
         {
           node: { kind: "issue", id: "DSP-45", ref: "dispatch://DSP-45" },
@@ -26752,9 +26752,13 @@ for (const { tool, args, writes } of askWriteTools) {
       )
     );
 
+    const error = await refusal(executeAskWrite(tool, args("deadbeef"), fetchImpl));
     await executeAskWrite(tool, args("7430fab3"), fetchImpl);
 
-    expect(requests).toEqual(["GET /api/v1/asks/open", ...writes]);
+    expect(error.problems).toEqual([
+      "ask id deadbeef matches none of your own open asks; use the full id",
+    ]);
+    expect(requests).toEqual(["GET /api/v1/asks/open", "GET /api/v1/asks/open", ...writes]);
   });
 
   test(`${tool} sends a full uuid without reading the open-ask list`, async () => {
