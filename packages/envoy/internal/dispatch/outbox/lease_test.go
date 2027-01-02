@@ -866,11 +866,16 @@ func (c *probeClock) awaitConfirmedReadFlush(t *testing.T) {
 	})
 }
 
-func (c *probeClock) flushingSince(at time.Time) bool {
+func (c *probeClock) waitsSince(at time.Time) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.startedAt.Equal(at) && c.waits >= 2
+	if !c.startedAt.Equal(at) {
+		return 0
+	}
+	return c.waits
 }
+
+func (c *probeClock) flushingSince(at time.Time) bool { return c.waitsSince(at) >= 2 }
 
 func (c *probeClock) setOutbox(t *testing.T, o *Outbox) {
 	t.Helper()
@@ -1007,9 +1012,14 @@ func TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther(t *testing.T) {
 	}
 	ackEnd := ack.Now().Add(windowAckWait)
 	ack.AwaitArmedAt(t, "the silent holder waiting for the batch acknowledgement", ackEnd)
+	scanProbes := fake.Now().Add(probeTimeout)
+	fake.AwaitArmedAt(t, "the scan's probe beside its batch", scanProbes)
+	fake.Advance(probeTimeout / 2)
 	crossDeadline(ack, ackEnd, func() { requireStillHeld("the acknowledgement wait") })
 	probeEnd := fake.Now().Add(probeTimeout)
 	fake.AwaitArmedAt(t, "the silent holder's probe after the batch sends go unanswered", probeEnd)
+	fake.Set(scanProbes)
+	waitFor(t, "the scan's probe waiting for its flush", func() bool { return probes.flushingSince(scanProbes) })
 	crossDeadline(fake, probeEnd, func() { requireStillHeld("the probe") })
 	waitFor(t, "the working process publishing the event", func() bool {
 		return working.outbox.Publishing() && publishedAt(t, database, event.ID) != nil
@@ -1110,9 +1120,10 @@ func TestAnOutboxWhoseBatchGetsNoFirstAnswerGivesThePublisherToTheOther(t *testi
 	second, _ := openBatch("T-2")
 	proxy.Freeze()
 	t.Cleanup(proxy.Restore)
+	before := probes.waitsSince(fake.Now())
 	ack.Set(firstEnd)
+	waitFor(t, "the silent holder's probe after its first batch went unanswered", func() bool { return probes.waitsSince(fake.Now()) > before })
 	probeEnd := fake.Now().Add(probeTimeout)
-	fake.AwaitArmedAt(t, "the silent holder's probe after its first batch went unanswered", probeEnd)
 	fake.Set(probeEnd)
 	waitFor(t, "the working process publishing the events of both batches", func() bool {
 		for _, event := range append(slices.Clone(first), second...) {

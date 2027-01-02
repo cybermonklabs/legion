@@ -44,11 +44,10 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"ignored. The route does not limit the number of named parties or refuse an answer because of them. " +
 		"The outbox sends the event to each named session’s topic and forwards role copies to the role " +
 		"holder. A session that also asked or follows receives one copy. The outbox records publication in " +
-		"published_destinations and retries failed sends with backoff. The outbox can keep a role copy for " +
-		fmt.Sprintf("the next session to claim an unheld role. It can keep it for %s at a time, at most %s, ",
-			core.CountInWords(core.WholeDurationUnits(roleholder.KeptRoleWindow, time.Hour), "hour"), core.CountInWords(roleholder.MaxRoleKeeps, "time")) +
-		"before it stops and says so in a comment on the ask's issue or document. If the role holder is unresponsive, delivery stays pending " +
-		"until the holder responds. A replacement answer notifies the parties its new text names. An " +
+		"published_destinations and retries failed sends with backoff. While nobody holds the role, or its " +
+		"holder is unresponsive, the role service keeps the copy for the next session to claim the role. " +
+		fmt.Sprintf("After %s without one the copy ends, and Dispatch ", core.CountInWords(core.WholeDurationUnits(roleholder.KeptRoleWindow, time.Hour), "hour")) +
+		"says so in a comment on the ask's issue or document. A replacement answer notifies the parties its new text names. An " +
 		"approve-only answer, an approval from the review route, a settlement restore or a carried approval " +
 		"does not record named_targets. A token the secrets broker minted for a person's pod acts for its " +
 		"person but does not answer or approve for them: it is 403 PERSON_POD_TOKEN and writes nothing.",

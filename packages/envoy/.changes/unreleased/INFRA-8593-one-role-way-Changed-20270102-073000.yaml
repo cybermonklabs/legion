@@ -13,7 +13,8 @@ body: |-
     name.
   - A running role service on the same NATS servers, and each listener at 95.0.0 or later.
   - The right to Dispatch's own reply prefix, `_INBOX_envoy.dispatch.<machine id>`, and to the role
-    service, which `natsgrant` of this release and of the last ones gives.
+    service, which `natsgrant` of this release and of the last ones gives. Where an auth service signs
+    Dispatch in to NATS, its entry for Dispatch comes first.
 
   `gcp:Dispatch` and `aws:Dispatch` no longer have the input `ownReplyInbox`, and `gcp:Dispatch` no longer
   has `roleDelivery`: both components always set the machine id. Take the two inputs out of the stack in
@@ -23,6 +24,9 @@ body: |-
   has. A copy that an earlier release left with a listener is still handed over by that listener, or its
   author is told that nobody got it. A copy for a role that nobody took within its hour is not sent again:
   its author is told.
+
+  A change of a feed whose controller is away when it comes reaches the controller at most 30 seconds
+  after it is back.
 time: 2027-01-02T07:30:00Z
 custom:
   Issue: INFRA-8593

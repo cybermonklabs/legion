@@ -166,7 +166,7 @@ dispatch-listener/<hostname>/*=system:serviceaccount:<namespace>:<hostname>-list
 The app gets Dispatch's grant (`natsgrant.Dispatch`).
 The listener gets what it uses (`natsgrant.DispatchListener`), with the right to read who serves a role and to call the role service in its own name.
 Neither can act as the other: the app cannot claim a role as a listener, and the listener cannot speak as Dispatch or write the list of private projects.
-Of Dispatch's lane, `notifications.dispatch.>`, the listener may publish `notifications.dispatch.agent.<project>.<session>`, on which it stores Dispatch's sends to a session with `DISPATCH_SESSION_COPY_FORM=on`.
+Of Dispatch's lane, `notifications.dispatch.>`, the listener may publish `notifications.dispatch.agent.<project>.<session>`, on which it stores the sends of a Dispatch of an earlier release that has `DISPATCH_SESSION_COPY_FORM=on`.
 The hub refuses it each other family of that lane that `contracts.SubjectProjectFamilies` names.
 Of a family that the table lacks, it refuses each subject but those with as many tokens as these copies have.
 Before you turn that setting on, read `publish.deny` under `dispatch-listener` in the `listener-grant.json` of the auth service's release: where it holds `notifications.dispatch.>`, NATS refuses each of these copies and the send answers `403`.
@@ -1147,8 +1147,8 @@ A program that sends only when something fails is not in them, so read its build
 A pod keeps the image it was made with, also while it is paused, so a new release of a writer does not reach the pods that already exist.
 Look for pods on an older image of each writer, and replace them before both waits start.
 A changed setting that moves a writer to another subject starts both waits again, as a new build does.
-Dispatch must set `DISPATCH_SESSION_COPY_FORM=on` and send its role messages by another way than the listener's role publish route, which refuses them with `400`.
-This release of Dispatch has no setting that changes that way, so the check cannot be turned on beside it yet.
+Dispatch must set `DISPATCH_SESSION_COPY_FORM=on` and be of a release that sends its role messages through the role service alone.
+The listener's role publish route, which earlier releases of Dispatch call, refuses them with `400`.
 A Dispatch message that the role service hands to a listener passes the check, which judges it on the subject that Dispatch sent it on.
 A listener of an earlier release judges it on the role's topic and answers `400`, so update every listener of the stack before you turn the check on.
 

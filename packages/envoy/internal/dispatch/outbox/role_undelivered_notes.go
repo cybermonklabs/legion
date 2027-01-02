@@ -188,7 +188,7 @@ func undeliveredMessage(window undeliveredWindow) string {
 	if len(window.notes) != 1 {
 		count = fmt.Sprintf("%d events", len(window.notes))
 	}
-	fmt.Fprintf(&body, "Dispatch did not deliver %s to role `%s`. Dispatch kept each event for the role for an hour at a time, and no session took the role:\n",
+	fmt.Fprintf(&body, "Dispatch did not deliver %s to role `%s`. Each event was kept for the role for an hour, and no session took the role:\n",
 		count, window.role)
 	first := 1
 	for _, list := range lists {

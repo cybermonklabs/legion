@@ -11,5 +11,3 @@ func IsNoHolderReason(reason string) bool {
 }
 
 const KeptRoleWindow = time.Hour
-
-const MaxRoleKeeps = 3
