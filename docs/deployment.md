@@ -1040,8 +1040,8 @@ configuration home — and tells the pane where it is
 An operator who points one pane at another copy still wins: `runtime.tmux.pane_env` and a spec's
 own `Env` are told after the resolved one, and the last value of a name is what the pane holds.
 Legion installs no check on a shared box.
-The pinned install is a pod's: the daemon reads the check at the tag the worker image carries and
-pushes it to the pod's launcher, which installs it ([Worker image](kubernetes/worker-image.md#worker-image)).
+The pinned install is an actor's: the daemon reads the check at the tag the worker image carries
+and pushes it to the actor's launcher, which installs it ([Worker image](kubernetes/worker-image.md#worker-image)).
 So a box that writes to public repositories carries the check through the check's own installer,
 run on the machine the daemon runs on.
 A daemon that resolves none tells that pane no `PUBLIC_LEAK_CHECK`.
