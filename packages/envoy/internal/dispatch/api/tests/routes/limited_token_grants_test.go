@@ -88,5 +88,6 @@ func TestAV2GrantStandsWithoutTheV1RouteFiles(t *testing.T) {
 	hooks := slices.DeleteFunc(core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()), func(declaration core.RouteDeclForTest) bool { return !declaration.TestHook.Marked() })
 	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})
 	served.RouteRegistries = testserver.WithRouteRegistry(hooks)
-	holdLimitedTokenGrantsV2(t, core.RoutesAndEntries(api.ServerRoutesForTest(served)))
+	operations := slices.DeleteFunc(apptest.Table(true), func(route core.ApiRouteForTest) bool { return !route.Ref.NamesOperation() })
+	holdLimitedTokenGrantsV2(t, core.RoutesAndEntries(slices.Concat(api.ServerRoutesForTest(served), operations)))
 }

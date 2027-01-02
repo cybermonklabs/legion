@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -41,6 +42,13 @@ func TestAJSONBodyEndsAfterItsFirstValue(t *testing.T) {
 	}
 }
 
+func brokenJSONCode(route core.ApiRouteForTest) string {
+	if route.HumaReads {
+		return apicode.InvalidInput.Name()
+	}
+	return apicode.InvalidJSON.Name()
+}
+
 func TestEachV2RouteWithAJSONBodyTakesOneJSONValue(t *testing.T) {
 	t.Parallel()
 	takesAJSONBody := func(route core.ApiRouteForTest) bool {
@@ -64,13 +72,13 @@ func TestEachV2RouteWithAJSONBodyTakesOneJSONValue(t *testing.T) {
 			_, err := usecases.V2DecoderReadBodyForTest(usecases.MustV2DecoderForTest(route), request)
 			return err
 		}
-		name := route.Method + " " + route.Pattern
+		name, want := route.Method+" "+route.Pattern, brokenJSONCode(route)
 		if err := read(body + "\n"); err != nil {
 			t.Errorf("%s with the body %s: %v, want it read", name, body, err)
 		}
 		for _, tail := range apitest.JSONBodyTails() {
-			if err := read(body + tail.Text); refusalCodeOf(err) != "INVALID_JSON" {
-				t.Errorf("%s with a %s after its body: %v, want INVALID_JSON", name, tail.Name, err)
+			if err := read(body + tail.Text); refusalCodeOf(err) != want {
+				t.Errorf("%s with a %s after its body: %v, want %s", name, tail.Name, err, want)
 			}
 		}
 		visits.Add(route)
