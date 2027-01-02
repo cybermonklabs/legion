@@ -322,6 +322,12 @@ var RowSecurityClasses = RowSecurityList{
 
 	"access_losses":                        {Class: RowSecurityServer, Holds: "a person and a project that they no longer see, for the secrets broker", Requests: true},
 	"agent_tokens":                         {Class: RowSecurityServer, Holds: "the projects that a token is held to", Requests: true},
+	"answer_callback_receipts":             {Class: RowSecurityServer, Holds: "a reply to a post of any project, with the session and the principal that wrote it and the delivery that it answers"},
+	"answer_delivery_attempts":             {Class: RowSecurityServer, Holds: "a try of a delivery of a post of any project, and the delivery whose answer it may give"},
+	"answer_grants":                        {Class: RowSecurityServer, Holds: "a delivery of a post of any project, the recipient whose one answer it waits for, and the route of that answer"},
+	"answer_original_bindings":             {Class: RowSecurityServer, Holds: "the session and the principal that first received a delivery of a post of any project"},
+	"answer_post_keys":                     {Class: RowSecurityServer, Holds: "the reply that a delivery of a post of any project keeps as its one answer"},
+	"answer_runtime_bindings":              {Class: RowSecurityServer, Holds: "the sessions and the principals that may write the answer to a delivery of a post of any project"},
 	"artifact_version_pass_owed":           {Class: RowSecurityServer, Holds: "a document whose versions a worker owes a repack", Requests: true, Surface: "content"},
 	"artifact_version_pass_sweep":          {Class: RowSecurityServer, Holds: "the document that the version pass's sweep reached, with its progress and remaining row count", Surface: "content"},
 	"question_document_removals":           {Class: RowSecurityServer, Holds: "actual removed artifact identities and their removal transactions", Surface: "content", Activated: true},

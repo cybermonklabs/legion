@@ -37,6 +37,12 @@ agent_sessions actor | the agent sessions: the project of each, the projects tha
 agent_tokens actor | the personal tokens with which a person's programs act
 agreements judgement | that a person, or an agent for them, agrees with one answer or with one decision as its text was then | replaces decision_keeps
 anchor_artifact_spelling_fill duty | how far the older places of comments and questions are brought to one spelling | until that is done in every database, then INFRA-10507 deletes it
+answer_callback_receipts event | each reply that the callback of a delivery wrote, with the try, the session and the principal that wrote it, and whether it carried an answer key | nearest answer_post_keys: that table holds one reply for each answer key, and a callback without a key has no grant there
+answer_delivery_attempts link | the original delivery, and so the answer grant, that each numbered try of a post to a target belongs to | nearest delivery_intents: an intent holds one try of a post and how it ended, and names no answer grant
+answer_grants link | for each original delivery of a post, the one place that its answer goes: the recipient, the reply route and the post or message that the answer replies to, and whether the grant was taken back | nearest delivery_intents: an intent is one try, and a grant holds for every try and every writer of the delivery
+answer_original_bindings actor | the session and the principal that first received each original delivery of an answer grant | nearest answer_runtime_bindings: that table holds each writer that a grant admits now, which a transfer changes
+answer_post_keys event | the first reply stored for each answer key, which every later post with the same key gets back in its place | nearest request_keys: a repeat key belongs to one request of one client, and an answer key belongs to a delivery and holds for every writer that its grant admits
+answer_runtime_bindings actor | the sessions and the principals that may write the one answer to each original delivery, and which of them were taken back | nearest session_owners: it says whose a session is, and not which delivery it may answer
 applied_deliveries event | the deliveries from GitHub and Envoy whose effect was applied, so that none is applied twice
 architecture_snapshots observation | the architecture notes of a repository as one commit holds them
 architecture_sources setting | the repositories from which the architecture notes are read, and the last reading of each
