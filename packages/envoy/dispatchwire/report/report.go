@@ -147,6 +147,9 @@ type Placement struct {
 
 const DurableWriteRoute = "reports"
 
+// WorkerKeyWriteRoute is a confirmation request value, not a report receiver route.
+const WorkerKeyWriteRoute = "reports-worker-key"
+
 type Confirmation struct {
 	Placement        *Placement        `json:"placement,omitempty"`
 	ReviewBase       string            `json:"review_base,omitempty"`

@@ -78,6 +78,9 @@ func TestALaunchFromBeforeTheUpgradeIsMarkedAndTheFirstRecordedBranchStands(t *t
 			t.Errorf("task %s reads %+v, want no branch and ran before the upgrade = %t", tc.saved.Task, got, tc.before)
 		}
 	}
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if held, err := st.RecordTaskLaunchBranch(ctx, after, "legion/LEGION-209.after"); err != nil || held != "legion/LEGION-209.after" {
 		t.Fatalf("the first record answers %q, %v, want legion/LEGION-209.after", held, err)
 	}
@@ -98,9 +101,6 @@ func TestALaunchFromBeforeTheUpgradeIsMarkedAndTheFirstRecordedBranchStands(t *t
 	}
 	if got := read(ran); got.Branch != nil || !got.RanBefore {
 		t.Errorf("the launch that ran before the upgrade reads %+v after a record, want no branch and the mark kept", got)
-	}
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatal(err)
 	}
 	upgraded, err := st.ReadTaskLaunch(ctx, ran.TaskLaunch, ran.TeamRun)
 	if err != nil || upgraded.BindingID != ran.BindingID || upgraded.PreparedPod != nil {

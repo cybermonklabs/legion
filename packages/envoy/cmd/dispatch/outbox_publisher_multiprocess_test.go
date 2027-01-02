@@ -4,10 +4,8 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
-	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,45 +26,8 @@ const (
 	outboxDeliveryWithin = 60 * time.Second
 	sceneWritesAtOnce    = 8
 
-	outboxLogPrefix = "dispatch outbox: "
-	tookHold        = "took the publisher hold"
-	releasedHold    = "released the publisher hold"
-	lostHold        = "lost the publisher hold"
-	sentBatch       = "sent batch"
+	sentBatch = "sent batch"
 )
-
-type healthReport struct {
-	NATS            *bool     `json:"nats"`
-	OutboxInbox     *string   `json:"outbox_inbox"`
-	MissingStreams  *[]string `json:"missing_streams"`
-	OutboxPublisher *bool     `json:"outbox_publisher"`
-}
-
-func (r healthReport) publishing() bool { return r.OutboxPublisher != nil && *r.OutboxPublisher }
-
-func (r healthReport) String() string {
-	if r.OutboxPublisher == nil {
-		return "no outbox_publisher field"
-	}
-	return fmt.Sprintf("outbox_publisher %v", *r.OutboxPublisher)
-}
-
-func (p *dispatchProcess) readHealthReport(ctx context.Context) (healthReport, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.url("/healthz"), nil)
-	if err != nil {
-		return healthReport{}, err
-	}
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		return healthReport{}, err
-	}
-	defer response.Body.Close()
-	var report healthReport
-	if err := json.NewDecoder(response.Body).Decode(&report); err != nil {
-		return healthReport{}, fmt.Errorf("decode /healthz (status %d): %w", response.StatusCode, err)
-	}
-	return report, nil
-}
 
 func (p *dispatchProcess) natsReading(ctx context.Context) (string, bool) {
 	report, err := p.readHealthReport(ctx)

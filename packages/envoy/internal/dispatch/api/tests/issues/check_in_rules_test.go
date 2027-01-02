@@ -5,6 +5,7 @@ package issues_test
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
@@ -114,6 +116,104 @@ func TestATakeoverKeepsTheCheckInsDueTime(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestATakeoverMovesALimitedMembersCheckInOnlyToAnAgentThatTheirWordsReach holds that a claim's takeover takes a limited
+// member's check-in along only to an agent of which a login named the issue's project, and removes it otherwise, so nobody
+// reminds that agent. A full member's check-in goes to any agent.
+func TestATakeoverMovesALimitedMembersCheckInOnlyToAnAgentThatTheirWordsReach(t *testing.T) {
+	t.Parallel()
+	const taker = apitest.AnswersOther
+	for _, test := range []struct {
+		name, kind, named string
+		moves             bool
+	}{
+		{"a limited member's, and no login of the agent names the project", "restricted", "{OTHER}", false},
+		{"a limited member's, and a login of the agent names the project", "restricted", "{ANS,OTHER}", true},
+		{"a full member's, and no login of the agent names the project", "full", "{OTHER}", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			f := newCheckInFixture(t)
+			f.claim(t, f.Issue, apitest.AnswersSession)
+			thread := f.thread(t, "Report here every two hours.")
+			view := f.turnOn(t, thread, apitest.AnswersSession, "bob")
+			apitest.SeedExec(t, f.Database, "the kind of member that bob is now", `
+				insert into people (email, member_kind) values ('bob', $1) on conflict (email) do update set member_kind = excluded.member_kind`, test.kind)
+			apitest.SeedExec(t, f.Database, "the projects that the logins of the next agent named", `
+				insert into agent_sessions (id, target_project_keys) values ($1, $2::text[])
+				on conflict (id) do update set target_project_keys = excluded.target_project_keys`, taker, test.named)
+			token := apitest.MintPersonalToken(t, f.Handler, "alice", "forcing", nil).Token
+			requireStatus(t, "alice forces the claim to "+taker, apitest.AgentRequest(t, f.Handler, http.MethodPost, "/api/v1/issues/"+f.Issue+"/claim",
+				map[string]any{"actor": apitest.AnswersActor(taker), "force": true}, token), http.StatusOK, "")
+
+			f.clock.Advance(2 * time.Hour)
+			change, holds := f.lastChange(t, "the takeover"), f.listOf(t, taker).CheckIns
+			reminded := f.record(t, f.Issue, view.ID, taker)
+			if test.moves {
+				if change.Change != model.CheckInChangeClaimTakeover || change.SessionID != taker || change.PreviousSessionID != apitest.AnswersSession ||
+					len(holds) != 1 || reminded.Code >= http.StatusMultipleChoices {
+					t.Errorf("the takeover wrote %+v, the next agent lists %+v and its reminder answers %d %s, want the check-in moved to it", change, holds, reminded.Code, reminded.Body)
+				}
+				return
+			}
+			if change.Change != model.CheckInChangeRemoved || change.State != model.CheckInStateRemoved || change.SessionID != apitest.AnswersSession ||
+				change.PreviousSessionID != "" || len(holds) != 0 || f.readIssue(t, f.Issue, "alice").CheckIn != nil {
+				t.Errorf("the takeover wrote %+v and the next agent lists %+v, want the check-in of %s removed", change, holds, apitest.AnswersSession)
+			}
+			if reminded.Code < http.StatusBadRequest || f.reminderEvents(t, view.ID) != 0 {
+				t.Errorf("a reminder of the next agent answers %d %s, want a refusal", reminded.Code, reminded.Body)
+			}
+		})
+	}
+}
+
+// TestALimitedMembersCheckInNamesOnlyAnAgentThatTheirWordsReach holds that a limited member turns a check-in on, and gives it to
+// another agent, only for an agent of theirs of which a login named the issue's project. Their other agent is refused as a
+// session that Dispatch does not know, and what is set stays.
+func TestALimitedMembersCheckInNamesOnlyAnAgentThatTheirWordsReach(t *testing.T) {
+	t.Parallel()
+	const guest, near, far, nobody = "bob@example.com", apitest.AnswersSession, apitest.AnswersOther, "session-nobody"
+	f := newCheckInFixture(t)
+	apitest.CreateInteractionIssue(t, f.Handler, "SIDE", "Paint the boat", "before")
+	for session, named := range map[string]string{near: "{ANS,SIDE}", far: "{SIDE}"} {
+		apitest.SeedExec(t, f.Database, "the projects that the logins of "+session+" named", `
+			insert into agent_sessions (id, target_project_keys) values ($1, $2::text[])
+			on conflict (id) do update set target_project_keys = excluded.target_project_keys`, session, named)
+		if _, err := access.TieSession(t.Context(), f.Database.Pool, session, guest, access.ProofHeld); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, project := range []string{"ANS", "SIDE"} {
+		testserver.SeedMember(t, f.Database, f.Deps, guest, "restricted", project)
+	}
+	thread := f.thread(t, "Report here every two hours.")
+	names := func(session string) *httptest.ResponseRecorder {
+		return f.setCheckIn(t, f.Issue, map[string]any{"thread_id": thread, "session_id": session}, guest)
+	}
+	holder := func() string {
+		if checkIn := f.readIssue(t, f.Issue, "alice").CheckIn; checkIn != nil {
+			return checkIn.SessionID
+		}
+		return ""
+	}
+	requireRefused := func(held string) {
+		t.Helper()
+		for _, session := range []string{far, nobody} {
+			if response := names(session); response.Code != http.StatusBadRequest || apitest.RefusalCode(response.Body.Bytes()) != "INVALID_INPUT" ||
+				!strings.Contains(response.Body.String(), "names no session Dispatch knows") {
+				t.Errorf("a check-in for %s beside one of %q: %d %s, want 400 INVALID_INPUT for a session that nobody knows", session, held, response.Code, response.Body)
+			}
+		}
+		if got := holder(); got != held {
+			t.Errorf("after the refusals the check-in names %q, want %q", got, held)
+		}
+	}
+	requireRefused("")
+	requireStatus(t, "a check-in for an agent whose login named the project", names(near), http.StatusOK, "")
+	requireRefused(near)
+	testserver.SeedMember(t, f.Database, f.Deps, guest, "full", "")
+	requireStatus(t, "the same check-in for the other agent, by a full member", names(far), http.StatusOK, "")
 }
 
 // TestACheckInTakesTheFiveIntervalsAndAPromptOfOneTo4000Characters pins the limits the route
