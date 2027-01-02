@@ -5,9 +5,9 @@
 # must fail: TestTheDeclaredStepsPass
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -497,7 +497,7 @@
+@@ -529,7 +529,7 @@
  func writerFamilies() []writerFamily {
- 	return []writerFamily{
+ 	families := []writerFamily{
  		{BrokerWakeAccount, bus.Stream, native.BrokerWakePrefix + "*"},
 -		{FanoutAccount, native.MailboxStream, native.SessionMailboxPrefix + ">"},
 +		{ClientsAccount, native.MailboxStream, native.SessionMailboxPrefix + ">"},

@@ -633,6 +633,7 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 			if !strings.Contains(out.String(), tc.wantOutput) {
 				t.Errorf("output = %q, want %q", out.String(), tc.wantOutput)
 			}
+			checkUncoveredSummary(t, out.String(), "v41.11.9")
 		})
 	}
 }
@@ -1770,6 +1771,80 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			slices.Sort(want)
 			if got := notCoveredLines(out.String()); !slices.Equal(got, want) {
 				t.Errorf("not-covered lines = %q, want exactly %q", got, want)
+			}
+			checkUncoveredSummary(t, out.String(), "v41.29.0")
+		})
+	}
+}
+
+// checkUncoveredSummary checks that a replay's output that reaches its pass counts also holds one
+// line with the count and names of each test and package output whose own line says that the replay
+// does not cover it, because it fails the same way on both schemas; the line counts 0 when there is
+// none.
+func checkUncoveredSummary(t *testing.T, out, release string) {
+	t.Helper()
+	if !strings.Contains(out, " tests passed on both schemas and used a candidate-migrated database.") {
+		return
+	}
+	lines := strings.Split(out, "\n")
+	var tests, packages []string
+	for _, line := range lines {
+		name, found := strings.CutSuffix(line, " not covered: fails on the untouched "+release+" schema")
+		switch {
+		case !found:
+		case strings.HasSuffix(name, " package"):
+			packages = append(packages, name)
+		default:
+			tests = append(tests, name)
+		}
+	}
+	names := slices.Sorted(slices.Values(tests))
+	for _, pkg := range replayPackages {
+		if slices.Contains(packages, pkg+" package") {
+			names = append(names, pkg+" package")
+		}
+	}
+	want := fmt.Sprintf("%d previous daemon tests, subtests or package outputs fail the same way on both schemas, so the replay does not cover them", len(names))
+	if len(names) == 1 {
+		want = "1 previous daemon test, subtest or package output fails the same way on both schemas, so the replay does not cover it"
+	}
+	if len(names) > 0 {
+		want += ": " + strings.Join(names, ", ")
+	}
+	if n := len(slices.DeleteFunc(slices.Clone(lines), func(line string) bool { return line != want })); n != 1 {
+		t.Errorf("output holds %d lines %q, want one:\n%s", n, want, out)
+	}
+}
+
+// TestTheReplayEndsWithTheCountAndNamesOfWhatItDoesNotCover writes the line that ends the replay's
+// comparison, with no name, one and three, off and on GitHub Actions. A parent test and its failing
+// subtest count one each, and one name takes the singular. On GitHub Actions a count above 0 also
+// becomes a warning annotation, whose text escapes the characters that GitHub reads as its own.
+func TestTheReplayEndsWithTheCountAndNamesOfWhatItDoesNotCover(t *testing.T) {
+	const many = " previous daemon tests, subtests or package outputs fail the same way on both schemas, so the replay does not cover them"
+	const one = "1 previous daemon test, subtest or package output fails the same way on both schemas, so the replay does not cover it"
+	const annotation = "::warning title=Daemon rollback replay::"
+	for _, tc := range []struct {
+		name, actions string
+		names, want   []string
+	}{
+		{"none off GitHub Actions", "", nil, []string{"0" + many}},
+		{"none on GitHub Actions", "true", nil, []string{"0" + many}},
+		{"one test off GitHub Actions", "", []string{"a/TestOne"}, []string{one + ": a/TestOne"}},
+		{"one package on GitHub Actions", "true", []string{"b package"}, []string{one + ": b package", annotation + one + ": b package"}},
+		{"a test, its subtest and a package off GitHub Actions", "", []string{"a/TestOne", "a/TestOne/lane_1", "b package"},
+			[]string{"3" + many + ": a/TestOne, a/TestOne/lane_1, b package"}},
+		{"a test, its subtest and a package on GitHub Actions", "true", []string{"a/TestOne", "a/TestOne/lane_1", "b package"},
+			[]string{"3" + many + ": a/TestOne, a/TestOne/lane_1, b package", annotation + "3" + many + ": a/TestOne, a/TestOne/lane_1, b package"}},
+		{"a name with a percent sign and a line break on GitHub Actions", "true", []string{"a/TestOne/100%\rrest\nend"},
+			[]string{one + ": a/TestOne/100%\rrest", "end", annotation + one + ": a/TestOne/100%25%0Drest%0Aend"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GITHUB_ACTIONS", tc.actions)
+			var out strings.Builder
+			reportUncovered(&out, tc.names)
+			if got := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n"); !slices.Equal(got, tc.want) {
+				t.Errorf("reportUncovered(%q) with GITHUB_ACTIONS=%q wrote %q, want %q", tc.names, tc.actions, got, tc.want)
 			}
 		})
 	}

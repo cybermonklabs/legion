@@ -58,7 +58,7 @@ test("a person's message to a role with no entry, of a project that answers, is 
     const published = await getPublishedMessages();
     expect(published).toHaveLength(1);
     expect(published[0]).toMatchObject({
-      dispatch_post: { id: message.id, kind: "message" },
+      dispatch_post: { id: message.id, kind: "comment" },
       keep: true,
       message: body,
       source: "dispatch",
@@ -116,7 +116,7 @@ test("a message to a role of a project that does not answer fails with no holder
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue}/conversation`);
-    await expect(turn(page, body)).toContainText(`Failed: no holder for role ${token}`);
+    await expect(turn(page, body)).toContainText(`failed · no holder for role ${token}`);
     await expect(turn(page, body)).not.toContainText("Kept for");
     expect(await getPublishedMessages()).toEqual([]);
     expect(await getSentMessages()).toEqual([]);

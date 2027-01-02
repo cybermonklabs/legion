@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A program that writes a record of a NATS key-value bucket takes the write for done only if the acknowledgement names that bucket's stream and a number above the revision that the write replaced. After any other acknowledgement the write ends with the error `the answer belongs to another request`, and nobody knows whether it landed. This holds for each create, update and put with a context, and for the delete by which a listener releases a role claim. The delete of a claim that the listener cannot read compares nothing. Before, only an update compared the number, and no write compared the stream. So `envoy-role-service` answers `unavailable` to a claim whose write got such an acknowledgement, and the same claim again says what the store holds.
+time: 2027-01-01T00:40:00Z
+custom:
+  Issue: INFRA-8535

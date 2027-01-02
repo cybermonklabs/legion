@@ -25,7 +25,7 @@ type NewRewriting struct {
 	AskedBy      model.Actor
 	Original     model.TextWording
 	Instructions string
-	// Question is the message that already asks the ask's author something, or nil.
+	// Question is the direct post that already asks the ask's author something, or nil.
 	Question *string
 	// Bound is how long a run that sends no heartbeat can go on.
 	Bound time.Duration
@@ -46,12 +46,12 @@ func (r Rewriting) Start(ctx context.Context, tx pgx.Tx, start NewRewriting) (ti
 	}
 	var startedAt time.Time
 	err = tx.QueryRow(ctx, `
-		insert into ask_rewrites (ask_id, run, state, asked_by, original, instructions, question_message, started_at, heartbeat_at)
+		insert into ask_rewrites (ask_id, run, state, asked_by, original, instructions, question_comment, started_at, heartbeat_at)
 		values ($1, $2, 'rewriting', $3, $4, nullif($5::text, ''), $6, statement_timestamp(), statement_timestamp())
 		on conflict (ask_id) do update
 		set run = excluded.run, state = 'rewriting', asked_by = excluded.asked_by, original = excluded.original,
 			instructions = excluded.instructions,
-			question_message = excluded.question_message, reason = null, calls = '[]', started_at = excluded.started_at, finished_at = null,
+			question_comment = excluded.question_comment, reason = null, calls = '[]', started_at = excluded.started_at, finished_at = null,
 			first_text_at = null, refined_at = null, draft = null, heartbeat_at = excluded.heartbeat_at
 		where ask_rewrites.state <> 'rewriting' or `+rows.StoppedRewrite("ask_rewrites", rows.Interval(start.Bound))+`
 		returning started_at`,
@@ -127,14 +127,14 @@ func (r Rewriting) RecordCalls(ctx context.Context, pool *store.Pool, calls []by
 // heartbeat lapsed (rows.LiveRewrite), so a read gives it as stopped.
 var ErrRunEnded = errors.New("the rewrite run no longer holds its ask's row rewriting")
 
-// QueueQuestion stores the message in which the run asks the ask's author something. It fails the
-// batch with ErrRunEnded where the run no longer holds the ask's row rewriting, so the message's
+// QueueQuestion stores the direct post in which the run asks the ask's author something. It fails the
+// batch with ErrRunEnded where the run no longer holds the ask's row rewriting, so the post's
 // transaction rolls back: the session gets no question for a run that has written its outcome,
 // that a newer run replaced, whose own press may have asked one, or that a read gave as stopped.
-func (r Rewriting) QueueQuestion(b *store.WriteBatch, messageID string) {
-	b.Queue("", `update ask_rewrites set question_message = $3
+func (r Rewriting) QueueQuestion(b *store.WriteBatch, postID string) {
+	b.Queue("", `update ask_rewrites set question_comment = $3
 		where ask_id = $1 and run = $2 and state = 'rewriting' and `+rows.LiveRewrite("ask_rewrites"),
-		r.AskID, r.Run, messageID).Exec(ranWhileRewriting)
+		r.AskID, r.Run, postID).Exec(ranWhileRewriting)
 }
 
 // QueueRewritten ends the run whose words the ask took over at a time. It fails the batch with
@@ -194,7 +194,7 @@ func RunningUnchecked(ctx context.Context, q store.Queryer, askID string) (model
 
 // SideQuestion is what a run asked the ask's author.
 type SideQuestion struct {
-	Message, Question string
+	Post, Question string
 	// Until is when the run stops waiting for the answer, by the clock of the server.
 	Until time.Time
 }
@@ -206,12 +206,12 @@ func (r *Reads) WaitingQuestionUnchecked(ctx context.Context, askID string) (*Si
 	var left float64
 	wait := rows.Interval(r.QuestionWait)
 	err := r.db.QueryRow(ctx, `
-		select m.id::text, m.body, extract(epoch from m.created_at + `+wait+` - now())::float8
-		from ask_rewrites r join messages m on m.id = r.question_message
-		where r.ask_id = $1 and m.created_at > now() - `+wait+`
-			and not exists (select 1 from messages reply where reply.in_reply_to = m.id and reply.author->>'kind' = 'session')
-			and not coalesce((select bool_and(state = 'failed') from message_deliveries where message_id = m.id), false)`,
-		askID).Scan(&asked.Message, &asked.Question, &left)
+		select c.id::text, c.body, extract(epoch from c.created_at + `+wait+` - now())::float8
+		from ask_rewrites r join comments c on c.id = r.question_comment
+		where r.ask_id = $1 and c.created_at > now() - `+wait+`
+			and not exists (select 1 from comments reply where reply.reply_to = c.id and reply.author->>'kind' = 'session')
+			and not coalesce((select bool_and(state = 'failed') from comment_deliveries where comment_id = c.id), false)`,
+		askID).Scan(&asked.Post, &asked.Question, &left)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

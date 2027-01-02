@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A repeated send of Dispatch to a role hears the event id of the message that `envoy-role-service` has stored. Dispatch gives each try an event id of its own, and the service answered with that of the repeat. Dispatch could then not match the notice that the message expired or was refused, and nobody heard of it. The answer is right also after the holder has confirmed the message. The service keeps the event id in its bucket `KV_envoy_role_outcomes`.
+time: 2027-01-01T03:00:00Z
+custom:
+  Issue: INFRA-8535
