@@ -45,7 +45,12 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "DELETE", pattern: "/api/v1/asks/{id}/followers/{session}", commands: ["unfollow"] },
   { method: "POST", pattern: "/api/v2/issues/{key}/asks", commands: ["ask"] },
   { method: "POST", pattern: "/api/v2/asks", commands: ["ask"] },
-  { method: "POST", pattern: "/api/v2/answers", commands: ["answer"] },
+  {
+    method: "POST",
+    pattern: "/api/v2/answers",
+    commands: ["answer", "review"],
+    showAllProxyCommands: true,
+  },
   { method: "PATCH", pattern: "/api/v2/asks/{id}", commands: ["edit-ask"] },
   {
     method: "PUT",

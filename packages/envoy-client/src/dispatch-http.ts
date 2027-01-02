@@ -173,6 +173,7 @@ import {
   type PrioritiesV2,
   type ProjectV2,
   type paths,
+  type ReadArtifact,
   type RecordCheckInReminderInput,
   type RecordedCheckInReminder,
   type ReferenceSummaryV2,
@@ -1574,7 +1575,7 @@ function bodyInterruption(
 const PROXY_REQUEST_NOT_ALLOWED = "REQUEST_NOT_ALLOWED";
 
 const REVIEW_NOT_IN_APPROVE_RULE =
-  ". The secrets broker's `approve` rule must hold POST /api/v2/artifacts/, and until it does, a new `dispatch review` is refused in the same way.";
+  ". The secrets broker's `approve` rule must hold POST /api/v2/answers, and until it does, a new `dispatch review` is refused in the same way.";
 
 const BROKER_TOKEN_NOT_ACTIVE = "BROKER_TOKEN_NOT_ACTIVE";
 
@@ -1866,6 +1867,12 @@ export interface DispatchClientOptions {
 export type IssueNeedsMember = "needs_add" | "needs_remove";
 
 export type DecisionWrite = WithWriteRecipients<GivenAnswer> & { readonly recorded: boolean };
+
+interface OpenApprovalRequest {
+  readonly ask: string;
+  readonly expected_edited_at: string | null;
+  readonly others: readonly ReadArtifact[];
+}
 
 export type AskOwner =
   | { readonly kind: "issue"; readonly issue: string }
@@ -2625,21 +2632,30 @@ export class DispatchClient {
   async reviewArtifact(
     artifactID: string,
     version: number,
-    input: {
-      readonly actor?: Actor;
+    input: Pick<NewAnswer, "actor" | "reason"> & {
       readonly state: "approved" | "changes_requested";
-      readonly reason?: string;
+      readonly request?: OpenApprovalRequest;
     }
-  ): Promise<WithWriteRecipients<ArtifactReview>> {
-    const path = ["api", "v2", "artifacts", artifactID, "reviews"];
-    const body = { actor: input.actor, state: input.state, reason: input.reason, version };
+  ): Promise<DecisionWrite> {
+    const { request, state, ...said } = input;
+    const review = {
+      ...said,
+      outcome: state,
+      artifacts: [{ id: artifactID, version }, ...(request?.others ?? [])],
+      ...(request === undefined
+        ? {}
+        : { ask: request.ask, expected_edited_at: request.expected_edited_at }),
+    } satisfies NewAnswer;
     try {
       const route = await this.#credential.approveRoute?.(this.#credentialSignal(this.#signal));
-      const via = route === undefined ? undefined : this.#throughProxy(route, this.#url(path));
-      return await this.#write("POST", path, WRITE_ROWS.reviewArtifact, body, { via });
+      const via =
+        route === undefined ? undefined : this.#throughProxy(route, this.#url(ANSWERS_PATH));
+      return await this.#decide(WRITE_ROWS.reviewArtifact, review, { via });
     } catch (error) {
       throw scrubError(
-        this.#refusalOfNoRoute(error, path, (route) => reviewNoRouteRefusal(this.#baseUrl, route))
+        this.#refusalOfNoRoute(error, ANSWERS_PATH, (route) =>
+          reviewNoRouteRefusal(this.#baseUrl, route)
+        )
       );
     }
   }

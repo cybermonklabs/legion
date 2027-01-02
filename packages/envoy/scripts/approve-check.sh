@@ -175,7 +175,7 @@ start_stack approve --approve
 sign_in_box
 setup_issue
 review_keys() {
-  dispatch_sql "select count(*) from request_keys where method = 'POST' and path like '/api/v2/artifacts/%/reviews' and status between 200 and 299"
+  dispatch_sql "select count(*) from request_keys where method = 'POST' and path = '/api/v2/answers' and status between 200 and 299"
 }
 keys_before="$(review_keys)"
 approved="$(session approve)"
@@ -187,7 +187,7 @@ columns="$(broker_sql "select string_agg(column_name, ',' order by ordinal_posit
 if [ "$(jq -r .recorded <<<"$approved")" = true ] && [[ "$author" == *"$PERSON"* ]] &&
   [[ "$grant" == *"|$PERSON|approve|900" ]] && [[ "$columns" != *secret* ]] && [[ "$columns" != *profile* ]] && [[ "$columns" != *approver* ]] &&
   [ "$keys_before" = 0 ] && [ "$keys_after" = 1 ]; then
-  result "1a review through the proxy" PASS "review $(jq -c '{recorded, state, version, actor}' <<<"$approved"), reviews' authors [$author], grant session|person|scopes|seconds = $grant, its columns $columns; Dispatch's answered keys on the reviews route $keys_before before the review and $keys_after after, so its Idempotency-Key reached Dispatch through the proxy"
+  result "1a review through the proxy" PASS "review $(jq -c '{recorded, outcome, version, actor}' <<<"$approved"), reviews' authors [$author], grant session|person|scopes|seconds = $grant, its columns $columns; Dispatch's answered keys on POST /api/v2/answers $keys_before before the review and $keys_after after, so its Idempotency-Key reached Dispatch through the proxy"
 else
   result "1a review through the proxy" FAIL "review $approved; reviews $reviews; grant $grant; columns $columns; answered review keys $keys_before before, $keys_after after"
 fi
@@ -195,15 +195,15 @@ state="$(cat "$STACK_DIR/state.json")"
 artifact="$(jq -r .artifact <<<"$state")"
 version="$(jq -r .version <<<"$state")"
 issue="$(jq -r .issue <<<"$state")"
-review_body="{\"state\":\"approved\",\"version\":$version}"
-keyless="$(session proxy POST "/api/v2/artifacts/$artifact/reviews" "$review_body")"
+review_body="{\"outcome\":\"approved\",\"artifacts\":[{\"id\":\"$artifact\",\"version\":$version}]}"
+keyless="$(session proxy POST /api/v2/answers "$review_body")"
 keys_keyless="$(review_keys)"
 if [[ "$(jq -r .status <<<"$keyless")" == 2?? ]] && [ "$keys_keyless" = 1 ]; then
-  result "1a control: a review with no key leaves no key row" PASS "the keyless review through the proxy answered $(jq -r .status <<<"$keyless") and the reviews route still holds $keys_keyless answered key row, 1a's"
+  result "1a control: a review with no key leaves no key row" PASS "the keyless review through the proxy answered $(jq -r .status <<<"$keyless") and POST /api/v2/answers still holds $keys_keyless answered key row, 1a's"
 else
   result "1a control: a review with no key leaves no key row" FAIL "the keyless review answered $(jq -c 'del(.body)' <<<"$keyless"); answered key rows $keys_keyless, want 1"
 fi
-box_review="$(session box POST "/api/v2/artifacts/$artifact/reviews" "$review_body")"
+box_review="$(session box POST /api/v2/answers "$review_body")"
 if [ "$(jq -r .status <<<"$box_review")" = 403 ]; then
   result "1b the box's token reviews" PASS "403 $(jq -r .code <<<"$box_review")"
 else
@@ -276,7 +276,7 @@ else
   result "1c,1d control: the refusals come from the allow list" FAIL "$(jq -c 'del(.body)' <<<"$mint")"
 fi
 if [ "$(jq -r .recorded <<<"$approved")" = true ]; then
-  result "2ii review with the allow list off" PASS "$(jq -c '{recorded, state, version, actor}' <<<"$approved")"
+  result "2ii review with the allow list off" PASS "$(jq -c '{recorded, outcome, version, actor}' <<<"$approved")"
 else
   result "2ii review with the allow list off" FAIL "$approved"
 fi
