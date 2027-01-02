@@ -85,6 +85,12 @@ const (
 	KeptAgent
 	// KeptReminder holds a receipt or a refusal for its writer alone, also where the issue is public.
 	KeptReminder
+	// KeptJudged goes to each caller that may send the write now. Only the binding can tell who that is, so its
+	// AuthorizeStoredSuccess judges the place and the actor at each repeat, before the server weighs anything else
+	// of the kept success, and refuses in the words of a new request. The server does not start with a write that
+	// states this and has no such hook, or that answers from a record too: nobody would judge that answer. A
+	// WithholdsStoredSuccess of the same route is asked after it.
+	KeptJudged
 )
 
 // Policy is every fact of one route that the chain of layers around its handler reads and that is
