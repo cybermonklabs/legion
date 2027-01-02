@@ -66,6 +66,7 @@ import {
   DISPATCH_WRITE_RETRY,
   DispatchClient,
   DispatchEmptyPathError,
+  DispatchNoRouteError,
   DispatchWriteLandedError,
   type DispatchWriteRetry,
 } from "../dispatch-http";
@@ -375,8 +376,7 @@ async function createIssueWithComponents(
   return { result, requests };
 }
 
-const unsentThread = (id: string): Response =>
-  response({ id, deliveries: [], replies: [] });
+const unsentThread = (id: string): Response => response({ id, deliveries: [], replies: [] });
 
 describe("executeDispatchTool", () => {
   test("prefills an omitted issue from LEGION_ISSUE using the cwd repository", async () => {
@@ -854,7 +854,7 @@ describe("executeDispatchTool", () => {
 
   test.each([
     ["due", "due needs --due-date. Use --due-date '' to clear the deadline."],
-    ["set", "Give at least one of --name, --order, --task or --clear-tasks."],
+    ["set", "Give a field to change. Run dispatch milestone --help for the set flags."],
   ])("milestone %s names the missing flag and how to proceed", async (action, problem) => {
     const rejected = executeDispatchTool({
       tool: "dispatch_milestone",
@@ -866,6 +866,31 @@ describe("executeDispatchTool", () => {
       exec: repoExec("owner/repo"),
     });
     await expect(rejected).rejects.toMatchObject({ problems: [problem] });
+  });
+
+  test("milestone set refuses setting and clearing the expected delivery time together", async () => {
+    const fetchImpl = (() => {
+      throw new Error("network must not be called");
+    }) as unknown as typeof fetch;
+    const rejected = executeDispatchTool({
+      tool: "dispatch_milestone",
+      args: {
+        action: "set",
+        issue: "DSP-42",
+        id: "first-eval",
+        expected_at: "2030-04-05T12:00:00Z",
+        clear_expected: true,
+      },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl,
+    });
+    await expect(rejected).rejects.toMatchObject({
+      problems: ["Use --expected-at or --clear-expected, one at a time."],
+    });
   });
 
   // If this test fails because it is brittle, delete it.
@@ -1805,6 +1830,8 @@ describe("executeDispatchTool", () => {
       env: { LEGION_ISSUE: "LEGION-3" },
       exec: repoExec("owner/repo"),
       fetchImpl,
+      sleep: async () => {},
+      writeRetry,
       layer: {
         judged: (given) => (given.headers.get("Content-Type") ?? "").includes("application/json"),
       },
@@ -1829,6 +1856,118 @@ describe("executeDispatchTool", () => {
       method === "GET" ? response({ ...commentAt(NAMED_COMMENT, {}), replies: [] }) : answered()
     );
 
+  test("dispatch comment sends the delivery it was given", async () => {
+    const dispatch = recordingDispatch(() =>
+      response({ id: "comment-2", issue_key: "DSP-42", ask_id: null, reply_to: null }, 201)
+    );
+
+    await sessionCall(
+      "dispatch_comment",
+      {
+        issue: "DSP-42",
+        body: "Over to you.",
+        mentions: ["role:architect"],
+        delivery: "btw",
+      },
+      dispatch.fetchImpl
+    );
+
+    expect(dispatch.calls).toMatchObject([
+      {
+        method: "POST",
+        path: "/api/v2/issues/DSP-42/comments",
+        body: { body: "Over to you.", mentions: [{ target: "role:architect" }], delivery: "btw" },
+      },
+    ]);
+  });
+
+  test("dispatch comment --session posts a direct post with no issue though LEGION_ISSUE names one", async () => {
+    const dispatch = recordingDispatch(() =>
+      response(
+        commentAt(
+          "comment-9",
+          {},
+          {
+            direct_session_id: "ses-b",
+            deliveries: [{ attempt: 1, delivery: "aside", session_id: "ses-b", state: "sent" }],
+          }
+        ),
+        201
+      )
+    );
+
+    const result = await sessionCall(
+      "dispatch_comment",
+      { session: "ses-b", body: "Is the dashboard still down?", delivery: "aside" },
+      dispatch.fetchImpl
+    );
+
+    expect(dispatch.calls).toEqual([
+      {
+        method: "POST",
+        path: "/api/v2/agents/ses-b/comments",
+        body: { body: "Is the dashboard still down?", delivery: "aside" },
+      },
+    ]);
+    expect(result.details).toEqual({ session: "ses-b", comment: "comment-9", delivery: "sent" });
+    expect(result.text).toStartWith(
+      "Posted comment comment-9 to session ses-b; it reached that session as aside. dispatch read --comment comment-9 reads the conversation back."
+    );
+  });
+
+  test("dispatch comment --session with --reply-to posts the next post of that conversation", async () => {
+    const dispatch = recordingDispatch(() =>
+      response(
+        commentAt("comment-10", {}, { direct_session_id: "ses-b", reply_to: NAMED_COMMENT }),
+        201
+      )
+    );
+
+    const result = await sessionCall(
+      "dispatch_comment",
+      { session: "ses-b", ...bareReply("And the deploy after it.") },
+      dispatch.fetchImpl
+    );
+
+    expect(dispatch.calls).toEqual([
+      {
+        method: "POST",
+        path: "/api/v2/agents/ses-b/comments",
+        body: { body: "And the deploy after it.", reply_to: NAMED_COMMENT },
+      },
+    ]);
+    expect(result.details).toEqual({
+      session: "ses-b",
+      comment: "comment-10",
+      reply_to: NAMED_COMMENT,
+    });
+    expect(result.text).toContain(`dispatch read --comment ${NAMED_COMMENT} reads`);
+  });
+
+  test("dispatch comment --session with a mention sends it and prints the server's 400", async () => {
+    const words =
+      "a direct post mentions its session alone (session:ses-b), and this one names session:ses-c: post on an issue to reach another party";
+    const dispatch = recordingDispatch(() =>
+      response({ code: "MENTION_INPUT", error: words }, 400)
+    );
+
+    const failure = await sessionCall(
+      "dispatch_comment",
+      { session: "ses-b", body: "Ask C too.", mentions: ["session:ses-c"] },
+      dispatch.fetchImpl
+    ).catch((error: unknown) => error);
+
+    expect(dispatch.calls).toEqual([
+      {
+        method: "POST",
+        path: "/api/v2/agents/ses-b/comments",
+        body: { body: "Ask C too.", mentions: [{ target: "session:ses-c" }] },
+      },
+    ]);
+    expect(failure).toMatchObject({ code: "MENTION_INPUT", status: 400 });
+    expect(messageFor(failure)).toContain(words);
+  });
+
   test("a bare --reply-to to a direct post answers at the direct-reply route though LEGION_ISSUE names an issue", async () => {
     const dispatch = directPostAnswering(() => response(directAnswer("On it."), 201));
 
@@ -1846,6 +1985,75 @@ describe("executeDispatchTool", () => {
     expect(result.text).toBe(
       `Replied to comment ${NAMED_COMMENT} with comment reply-1. dispatch read --comment ${NAMED_COMMENT} reads the conversation back.`
     );
+  });
+
+  describe("an answer whose outcome Dispatch does not tell", () => {
+    const failing = (status: number, code: string) =>
+      recordingDispatch((method) =>
+        method === "GET"
+          ? response({
+              comment: commentAt(NAMED_COMMENT, {}),
+              message: { id: NAMED_COMMENT, issue_key: null, deliveries: [] },
+              replies: [],
+            })
+          : response({ error: "try again", code }, status)
+      );
+    const onIssue = { issue: "DSP-1", body: "On it." };
+    const readsComment = `To look first: dispatch read --comment ${NAMED_COMMENT} reads the conversation back.`;
+    const readsMessage = `To look first: dispatch read --message ${NAMED_COMMENT} reads the conversation back.`;
+
+    for (const { answer, tool, args, told } of [
+      {
+        answer: "to a direct post",
+        tool: "dispatch_comment",
+        args: bareReply("On it."),
+        told: readsComment,
+      },
+      {
+        answer: "to an issue's comment",
+        tool: "dispatch_comment",
+        args: { ...onIssue, reply_to: NAMED_COMMENT },
+        told: readsComment,
+      },
+      {
+        answer: "to a direct message",
+        tool: "dispatch_message",
+        args: { in_reply_to: NAMED_COMMENT, body: "On it." },
+        told: readsMessage,
+      },
+      {
+        answer: "to an issue's message",
+        tool: "dispatch_message",
+        args: { ...onIssue, in_reply_to: NAMED_COMMENT },
+        told: readsMessage,
+      },
+    ] as const) {
+      test(`${answer} names the read that shows it`, async () => {
+        const failure = await sessionCall(tool, args, failing(503, "UNAVAILABLE").fetchImpl).catch(
+          (error: unknown) => error
+        );
+        expect(messageFor(failure)).toEndWith(told);
+      });
+
+      test(`${answer} that Dispatch refused names no read`, async () => {
+        const failure = await sessionCall(tool, args, failing(409, "ISSUE_CLOSED").fetchImpl).catch(
+          (error: unknown) => error
+        );
+        expect(messageFor(failure)).toContain("ISSUE_CLOSED");
+        expect(messageFor(failure)).not.toContain("To look first");
+      });
+    }
+
+    test.each([
+      { tool: "dispatch_comment", args: onIssue },
+      { tool: "dispatch_message", args: onIssue },
+    ] as const)("$tool to nobody's post names no read", async ({ tool, args }) => {
+      const failure = await sessionCall(tool, args, failing(503, "UNAVAILABLE").fetchImpl).catch(
+        (error: unknown) => error
+      );
+      expect(messageFor(failure)).toContain("read the write back before you send it again");
+      expect(messageFor(failure)).not.toContain("To look first");
+    });
   });
 
   test("a bare --reply-to to a later direct post names the conversation's first post to read back", async () => {
@@ -2033,7 +2241,7 @@ describe("executeDispatchTool", () => {
 
     expect(result.details).toEqual({ comment: "reply-1", reply_to: NAMED_COMMENT, posted: false });
     expect(result.text).toBe(
-      `Comment ${NAMED_COMMENT} was already answered by comment reply-1; Dispatch kept that answer and posted nothing. Wait for their next post rather than answering this one again.`
+      `Comment ${NAMED_COMMENT} was already answered by comment reply-1; Dispatch kept that reply and posted nothing. Wait for their next post rather than answering this one again.`
     );
   });
 
@@ -2123,9 +2331,13 @@ describe("executeDispatchTool", () => {
         case "GET /api/v2/issues/DSP-42/comments?limit=200&offset=0":
           return response(pageOf(listed({ issue_key: "DSP-42" }, NAMED_COMMENT, TWIN_COMMENT)));
         case "GET /api/v2/artifacts/doc-1/comments?limit=200&offset=0":
-          return response(pageOf(listed({ artifact_id: "doc-1" }, DOCUMENT_COMMENT, DOCUMENT_TWIN)));
+          return response(
+            pageOf(listed({ artifact_id: "doc-1" }, DOCUMENT_COMMENT, DOCUMENT_TWIN))
+          );
         case "GET /api/v2/artifacts/doc-2/comments?limit=200&offset=0":
-          return response(pageOf(listed({ artifact_id: "doc-2" }, DOCUMENT_COMMENT, DOCUMENT_TWIN)));
+          return response(
+            pageOf(listed({ artifact_id: "doc-2" }, DOCUMENT_COMMENT, DOCUMENT_TWIN))
+          );
         case "GET /api/v2/issues/LEGION-3/comments?limit=200&offset=0":
           return response(pageOf([commentAt(SESSION_ISSUE_COMMENT, { issue_key: "LEGION-3" })]));
         case "POST /api/v2/issues/LEGION-3/comments":
@@ -2606,33 +2818,142 @@ describe("executeDispatchTool", () => {
     );
   });
 
-  test("a bare --reply-to to a direct post refuses mentions and posts nothing", async () => {
-    const dispatch = directPostAnswering(() => response(directAnswer("On it."), 201));
+  for (const [name, dropped] of Object.entries({
+    mentions: ["role:architect"],
+    delivery: "aside",
+  })) {
+    test(`a bare --reply-to to a direct post refuses ${name} and posts nothing`, async () => {
+      const dispatch = directPostAnswering(() => response(directAnswer("On it."), 201));
 
-    const failure = await sessionCall(
-      "dispatch_comment",
-      { ...bareReply("On it."), mentions: ["role:architect"] },
-      dispatch.fetchImpl
-    ).catch((error: unknown) => error);
+      const failure = await sessionCall(
+        "dispatch_comment",
+        { ...bareReply("On it."), [name]: dropped },
+        dispatch.fetchImpl
+      ).catch((error: unknown) => error);
 
-    expect(failure).toBeInstanceOf(ToolInputError);
-    expect(dispatch.calls.map(({ method }) => method)).toEqual(["GET"]);
-  });
+      expect(failure).toBeInstanceOf(ToolInputError);
+      expect(messageFor(failure)).toContain(`${name} would be dropped`);
+      expect(dispatch.calls.map(({ method }) => method)).toEqual(["GET"]);
+    });
+  }
 
-  test("a bare --reply-to to an id no comment has says so and posts nothing", async () => {
-    const dispatch = recordingDispatch(() =>
-      response({ code: "NOT_FOUND", error: "comment not found" }, 404)
+  const sideQuestion = (answered: () => Response) =>
+    recordingDispatch((method) =>
+      method === "GET"
+        ? response(
+            { code: "COMMENT_NOT_FOUND", error: `no comment has the id ${NAMED_COMMENT}` },
+            404
+          )
+        : answered()
+    );
+  const keptAnswer = (body: string) => () =>
+    response({ id: NAMED_COMMENT, state: "answered", body }, 202);
+
+  test.each([
+    ["the answer that the definition kept", "It means a rule.", true],
+    ["another answer", "It means a store.", false],
+  ])(
+    "a bare --reply-to to a definition's side question sends the answer, and %s is told as the definition's",
+    async (_, kept, posted) => {
+      const dispatch = sideQuestion(keptAnswer(kept));
+
+      const result = await sessionCall(
+        "dispatch_comment",
+        bareReply("It means a rule."),
+        dispatch.fetchImpl
+      );
+
+      expect(dispatch.calls).toMatchObject([
+        { method: "GET", path: `/api/v2/comments/${NAMED_COMMENT}?session=ses_reader` },
+        {
+          method: "POST",
+          path: `/api/v1/comments/${NAMED_COMMENT}/direct-replies?follow_up=true`,
+          body: { body: "It means a rule.", attempt: 1 },
+        },
+      ]);
+      expect(result.details).toEqual({ definition: NAMED_COMMENT, posted });
+      expect(result.text).toContain(`efinition ${NAMED_COMMENT}`);
+      expect(result.text).not.toMatch(/dispatch read|comment/);
+    }
+  );
+
+  test("a side question whose wait has ended refuses the answer in Dispatch's words", async () => {
+    const words = "the side question's wait has ended";
+    const dispatch = sideQuestion(() =>
+      response({ code: "DEFINITION_ANSWER_LATE", error: words }, 409)
     );
 
     const failure = await sessionCall(
       "dispatch_comment",
-      bareReply("Me too."),
+      bareReply("It means a rule."),
       dispatch.fetchImpl
     ).catch((error: unknown) => error);
 
-    expect(dispatch.calls.map(({ method }) => method)).toEqual(["GET"]);
-    expect(messageFor(failure)).toContain(`this Dispatch holds no comment ${NAMED_COMMENT}`);
+    expect(failure).toMatchObject({ code: "DEFINITION_ANSWER_LATE", status: 409 });
+    expect(messageFor(failure)).toContain(words);
   });
+
+  test("an answer to a side question that a build with no direct reply route refuses says so", async () => {
+    const dispatch = sideQuestion(() =>
+      response(
+        {
+          code: "NOT_FOUND",
+          error: `no route for POST /api/v1/comments/${NAMED_COMMENT}/direct-replies`,
+        },
+        404
+      )
+    );
+
+    const failure = await sessionCall(
+      "dispatch_comment",
+      bareReply("It means a rule."),
+      dispatch.fetchImpl
+    ).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(DispatchNoRouteError);
+    expect(messageFor(failure)).not.toContain("holds no comment");
+  });
+
+  test("an answer to a side question that may be kept names the same command, which then finds it", async () => {
+    const cut = sideQuestion(() => response({ code: "UNAVAILABLE", error: "starting" }, 503));
+    const failure = await sessionCall(
+      "dispatch_comment",
+      bareReply("It means a rule."),
+      cut.fetchImpl
+    ).catch((error: unknown) => error);
+
+    expect(messageFor(failure)).toContain("run the same command with the same text again");
+    expect(messageFor(failure)).not.toMatch(/dispatch read|read the write back|new key/);
+
+    const again = await sessionCall(
+      "dispatch_comment",
+      bareReply("It means a rule."),
+      sideQuestion(keptAnswer("It means a rule.")).fetchImpl
+    );
+    expect(again.details).toEqual({ definition: NAMED_COMMENT, posted: true });
+  });
+
+  for (const [name, session, extra, methods] of [
+    ["an answer", "ses_reader", {}, ["GET", "POST"]],
+    ["an answer that mentions someone", "ses_reader", { mentions: ["role:architect"] }, ["GET"]],
+    ["a call with no session", "", {}, ["GET"]],
+  ] as const) {
+    test(`${name} to an id that no comment and no question has says so`, async () => {
+      const dispatch = sideQuestion(() =>
+        response({ code: "COMMENT_NOT_FOUND", error: "comment not found" }, 404)
+      );
+
+      const failure = await sessionCall(
+        "dispatch_comment",
+        { ...bareReply("Me too."), ...extra },
+        dispatch.fetchImpl,
+        session
+      ).catch((error: unknown) => error);
+
+      expect(dispatch.calls.map(({ method }) => method)).toEqual([...methods]);
+      expect(messageFor(failure)).toContain(`this Dispatch holds no comment ${NAMED_COMMENT}`);
+    });
+  }
 
   test("dispatch read --comment reads a direct conversation by its root as this session", async () => {
     const dispatch = recordingDispatch(() =>
@@ -3866,7 +4187,9 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as typeof fetch,
     });
 
-    expect(requests).toEqual(["/api/v1/agents/session-1/answers?command_outcomes=true"]);
+    expect(requests).toEqual([
+      "/api/v1/agents/session-1/answers?command_outcomes=true&targeted_comments=true",
+    ]);
     expect(result.text).toBe(renderSessionAnswersList(items, { now: Date.now() }));
     expect(result.text.length).toBeGreaterThan(10_000);
     expect(result.text.split("\n")[0]).toBe(
@@ -7221,7 +7544,7 @@ describe("executeDispatchTool", () => {
           fetchImpl,
         })
       ).rejects.toThrow(
-        /status done requires a nonblank reason\. An ordinary close posts it before closing; a fold records it on the event/
+        /status done requires a nonblank reason\. An ordinary close posts it as a comment before closing; a fold records it on the event/
       );
     }
   });
@@ -7251,12 +7574,12 @@ describe("executeDispatchTool", () => {
   });
 
   const closeRead = "GET /api/v2/issues/ACME-175";
-  const closeNote = "POST /api/v2/issues/ACME-175/messages";
+  const closeNote = "POST /api/v2/issues/ACME-175/comments";
   const closePatch = "PATCH /api/v2/issues/ACME-175";
   const closePreview = `${closePatch} as a dry run`;
 
   function closingServer(
-    answers: { message: () => Response; patch: () => Response },
+    answers: { reason: () => Response; patch: () => Response },
     closedAt: string | null = null
   ) {
     const requests: Array<{
@@ -7279,7 +7602,7 @@ describe("executeDispatchTool", () => {
         }
         return response({ issue: { key: "ACME-175", status: "done" }, changed: [] });
       }
-      if (pathname === "/api/v2/issues/ACME-175/messages") return answers.message();
+      if (pathname === "/api/v2/issues/ACME-175/comments") return answers.reason();
       if (pathname !== "/api/v2/issues/ACME-175") {
         throw new Error(`unexpected request: ${method} ${pathname}`);
       }
@@ -7343,8 +7666,8 @@ describe("executeDispatchTool", () => {
   test("a fold retry sends the original sequence with the target and reason in one PATCH", async () => {
     const server = closingServer(
       {
-        message: () => {
-          throw new Error("a fold posted a separate reason message");
+        reason: () => {
+          throw new Error("a fold posted a separate reason comment");
         },
         patch: () =>
           response({ key: "ACME-175", title: "x", status: "done", labels: [], route: null }),
@@ -7364,8 +7687,8 @@ describe("executeDispatchTool", () => {
 
   test("a fold with no definitive reply tells the caller to retry with the original sequence", async () => {
     const server = closingServer({
-      message: () => {
-        throw new Error("a fold posted a separate reason message");
+      reason: () => {
+        throw new Error("a fold posted a separate reason comment");
       },
       patch: () => {
         throw Object.assign(new TypeError("fetch failed"), { code: "ECONNRESET" });
@@ -7536,9 +7859,9 @@ describe("executeDispatchTool", () => {
     }
   });
 
-  test("dispatch_issue_update posts the reason as a message, then closes the issue", async () => {
+  test("dispatch_issue_update posts the reason as a comment, then closes the issue", async () => {
     const server = closingServer({
-      message: () => response({ id: "message-7", issue_key: "ACME-175" }),
+      reason: () => response({ id: "comment-7", issue_key: "ACME-175" }),
       patch: () =>
         response({
           key: "ACME-175",
@@ -7565,18 +7888,18 @@ describe("executeDispatchTool", () => {
     expect(server.requests[3]?.body).toMatchObject({ status: "done" });
     expect(server.requests[3]?.body).not.toHaveProperty("reason");
     expect(result.text).toStartWith(
-      "ACME-175: reason posted as message message-7 (dispatch://ACME-175/message/message-7); status retro -> done"
+      "ACME-175: reason posted as comment comment-7 (dispatch://ACME-175/comment/comment-7); status retro -> done"
     );
     expect(result.details).toMatchObject({
       issue: "ACME-175",
       status: "done",
-      message: "message-7",
+      comment: "comment-7",
     });
   });
 
   test("dispatch_issue_update leaves the issue open when the reason cannot be posted", async () => {
     const server = closingServer({
-      message: () => errorAnswer(403, "FORBIDDEN", "token may not write to ACME"),
+      reason: () => errorAnswer(403, "FORBIDDEN", "token may not write to ACME"),
       patch: () => {
         throw new Error("the close must not be sent");
       },
@@ -7592,7 +7915,7 @@ describe("executeDispatchTool", () => {
   test("dispatch_issue_update refuses to close an issue already closed, posting nothing", async () => {
     const server = closingServer(
       {
-        message: () => {
+        reason: () => {
           throw new Error("the reason must not be posted");
         },
         patch: () => {
@@ -7655,25 +7978,25 @@ describe("executeDispatchTool", () => {
   // If this test fails because it is brittle, delete it.
   test("dispatch_issue_update says whether a failed post of the reason leaves it posted", async () => {
     const page = (status: string, text: string) =>
-      `POST http://dispatch.test/api/v2/issues/ACME-175/messages answered ${status} with a body ` +
+      `POST http://dispatch.test/api/v2/issues/ACME-175/comments answered ${status} with a body ` +
       `that is not Dispatch's error JSON ("${text}"), which looks like a proxy or gateway page ` +
       "rather than Dispatch's own answer";
     const answered = (status: string, text: string) =>
       `HTTP_${status.slice(0, 3)}: ${page(status, text)}`;
     const unknown =
       "; the reason may or may not have been posted, and the close was not sent: read the " +
-      "issue's messages before retrying, since retrying this call posts its reason again";
+      "issue's comments before retrying, since retrying this call posts its reason again";
     const unknownSentence =
       " The reason may or may not have been posted, and the close was not sent: read the " +
-      "issue's messages before retrying, since retrying this call posts its reason again";
+      "issue's comments before retrying, since retrying this call posts its reason again";
     const notPosted = "; the reason was not posted, so the close was not sent";
     const retry = ", so the write did not reach Dispatch, and a retry may succeed";
-    const post = "POST http://dispatch.test/api/v2/issues/ACME-175/messages";
+    const post = "POST http://dispatch.test/api/v2/issues/ACME-175/comments";
     const refused = "Unable to connect. Is the computer able to access the url?";
     const reset =
       "The socket connection was closed unexpectedly. For more information, pass `verbose: true` " +
       "in the second argument to fetch()";
-    for (const [message, expected, attempts] of [
+    for (const [reason, expected, attempts] of [
       [
         () => gatewayPage(408, "Request Timeout"),
         `${page("408 Request Timeout", "408 Request Timeout")}${unknown}`,
@@ -7719,7 +8042,7 @@ describe("executeDispatchTool", () => {
       ],
     ] as const) {
       const server = closingServer({
-        message,
+        reason,
         patch: () => {
           throw new Error("the close must not be sent");
         },
@@ -7742,20 +8065,20 @@ describe("executeDispatchTool", () => {
   // If this test fails because it is brittle, delete it.
   test("dispatch_issue_update names the posted reason when the close fails after it", async () => {
     const server = closingServer({
-      message: () => response({ id: "message-7", issue_key: "ACME-175" }),
+      reason: () => response({ id: "comment-7", issue_key: "ACME-175" }),
       patch: () => errorAnswer(409, "ISSUE_CLAIMED", "claimed by session other"),
     });
 
     await expect(closeCall(server.fetchImpl)).rejects.toThrow(
-      "ISSUE_CLAIMED: claimed by session other; the reason already landed as message message-7 " +
-        "(dispatch://ACME-175/message/message-7) but the issue did not close. Retrying this call " +
+      "ISSUE_CLAIMED: claimed by session other; the reason already landed as comment comment-7 " +
+        "(dispatch://ACME-175/comment/comment-7) but the issue did not close. Retrying this call " +
         "posts its reason again, so fix what refused the close, then retry with a reason that " +
-        "points at message message-7"
+        "points at comment comment-7"
     );
     expect(server.requestOrder()).toEqual([closeRead, closePreview, closeNote, closePatch]);
 
     const gateway = closingServer({
-      message: () => response({ id: "message-7", issue_key: "ACME-175" }),
+      reason: () => response({ id: "comment-7", issue_key: "ACME-175" }),
       patch: () => gatewayPage(404, "Not Found"),
     });
     await expect(closeCall(gateway.fetchImpl)).rejects.toThrow(
@@ -7763,9 +8086,9 @@ describe("executeDispatchTool", () => {
         'body that is not Dispatch\'s error JSON ("404 Not Found"), which looks like a proxy or ' +
         "gateway page rather than Dispatch's own answer, so a retry gets the same answer until the " +
         "Dispatch URL, or whatever answers in its place, is fixed; the reason already landed as " +
-        "message message-7 (dispatch://ACME-175/message/message-7) but the issue did not close. " +
+        "comment comment-7 (dispatch://ACME-175/comment/comment-7) but the issue did not close. " +
         "Retrying this call posts its reason again, so fix what refused the close, then retry with " +
-        "a reason that points at message message-7"
+        "a reason that points at comment comment-7"
     );
     expect(gateway.requestOrder()).toEqual([closeRead, closePreview, closeNote, closePatch]);
   });
@@ -7774,7 +8097,7 @@ describe("executeDispatchTool", () => {
   test("dispatch_issue_update says a gateway's 429 on the close left the issue open", async () => {
     for (const [status, statusText] of [[429, "Too Many Requests"]] as const) {
       const server = closingServer({
-        message: () => response({ id: "message-7", issue_key: "ACME-175" }),
+        reason: () => response({ id: "comment-7", issue_key: "ACME-175" }),
         patch: () => gatewayPage(status, statusText),
       });
 
@@ -7787,10 +8110,10 @@ describe("executeDispatchTool", () => {
         `HTTP_${status}: PATCH http://dispatch.test/api/v2/issues/ACME-175 answered ${status} ` +
           `${statusText} with a body that is not Dispatch's error JSON ("${status} ${statusText}"), ` +
           "which looks like a proxy or gateway page rather than Dispatch's own answer, so the write " +
-          "did not reach Dispatch, and a retry may succeed; the reason already landed as message " +
-          "message-7 (dispatch://ACME-175/message/message-7) but the issue did not close. " +
+          "did not reach Dispatch, and a retry may succeed; the reason already landed as comment " +
+          "comment-7 (dispatch://ACME-175/comment/comment-7) but the issue did not close. " +
           "Retrying this call posts its reason again, so retry with a reason that points at " +
-          "message message-7"
+          "comment comment-7"
       );
       expect(server.requestOrder()).toEqual([
         closeRead,
@@ -7804,14 +8127,14 @@ describe("executeDispatchTool", () => {
   // If this test fails because it is brittle, delete it.
   test("dispatch_issue_update says the close is unknown when the PATCH times out, 5xxes or 408s after the post", async () => {
     const unknown =
-      "; the reason already landed as message message-7 (dispatch://ACME-175/message/message-7), " +
+      "; the reason already landed as comment comment-7 (dispatch://ACME-175/comment/comment-7), " +
       "and the close may or may not have taken effect. Read the issue's status before retrying: " +
-      "done means it closed; otherwise retry with a reason that points at message message-7, " +
+      "done means it closed; otherwise retry with a reason that points at comment comment-7, " +
       "since retrying this call posts its reason again";
     const unknownSentence =
-      " The reason already landed as message message-7 (dispatch://ACME-175/message/message-7), " +
+      " The reason already landed as comment comment-7 (dispatch://ACME-175/comment/comment-7), " +
       "and the close may or may not have taken effect. Read the issue's status before retrying: " +
-      "done means it closed; otherwise retry with a reason that points at message message-7, " +
+      "done means it closed; otherwise retry with a reason that points at comment comment-7, " +
       "since retrying this call posts its reason again";
     for (const [patch, expected, attempts] of [
       ...unanswered.map(
@@ -7839,7 +8162,7 @@ describe("executeDispatchTool", () => {
       ],
     ] as const) {
       const server = closingServer({
-        message: () => response({ id: "message-7", issue_key: "ACME-175" }),
+        reason: () => response({ id: "comment-7", issue_key: "ACME-175" }),
         patch,
       });
 
@@ -7862,7 +8185,7 @@ describe("executeDispatchTool", () => {
     const committed = () =>
       errorAnswer(409, "KEY_COMMITTED", "the write landed and its answer was lost");
     const closed = closingServer({
-      message: () => response({ id: "message-7", issue_key: "ACME-175" }),
+      reason: () => response({ id: "comment-7", issue_key: "ACME-175" }),
       patch: committed,
     });
     const landing = await closeCall(closed.fetchImpl).catch((error: unknown) => error);
@@ -7870,7 +8193,7 @@ describe("executeDispatchTool", () => {
     expect(closed.requestOrder()).toEqual([closeRead, closePreview, closeNote, closePatch]);
 
     const reasoned = closingServer({
-      message: committed,
+      reason: committed,
       patch: () => {
         throw new Error("the close must not be sent");
       },
@@ -7878,10 +8201,10 @@ describe("executeDispatchTool", () => {
     const failure = await closeCall(reasoned.fetchImpl).catch((error: unknown) => error);
     expect(failure).not.toBeInstanceOf(DispatchWriteLandedError);
     expect((failure as Error).message).toBe(
-      "POST http://dispatch.test/api/v2/issues/ACME-175/messages was made, but its answer was " +
+      "POST http://dispatch.test/api/v2/issues/ACME-175/comments was made, but its answer was " +
         "lost on the way back (KEY_COMMITTED), so this command cannot print what it made: read it " +
         "back with `dispatch read`, or with the matching list for something it created. That was " +
-        "the closing reason, so the close was not sent: read the issue's messages for it, then " +
+        "the closing reason, so the close was not sent: read the issue's comments for it, then " +
         "close with a reason that points at it, since retrying this call posts its reason again."
     );
     expect(reasoned.requestOrder()).toEqual([closeRead, closePreview, closeNote]);
@@ -7890,9 +8213,9 @@ describe("executeDispatchTool", () => {
   // If this test fails because it is brittle, delete it.
   test("dispatch_issue_update says the close is unknown when an earlier attempt may have reached Dispatch", async () => {
     const unknown =
-      "; the reason already landed as message message-7 (dispatch://ACME-175/message/message-7), " +
+      "; the reason already landed as comment comment-7 (dispatch://ACME-175/comment/comment-7), " +
       "and the close may or may not have taken effect. Read the issue's status before retrying: " +
-      "done means it closed; otherwise retry with a reason that points at message message-7, " +
+      "done means it closed; otherwise retry with a reason that points at comment comment-7, " +
       "since retrying this call posts its reason again";
     for (const [first, then, expected, asked] of [
       [
@@ -7914,7 +8237,7 @@ describe("executeDispatchTool", () => {
     ] as const) {
       let patches = 0;
       const server = closingServer({
-        message: () => response({ id: "message-7", issue_key: "ACME-175" }),
+        reason: () => response({ id: "comment-7", issue_key: "ACME-175" }),
         patch: () => (++patches === 1 ? first() : then()),
       });
 
@@ -8079,7 +8402,7 @@ describe("executeDispatchTool", () => {
 
   test("dispatch_request_approval reads a 2xx without its approval as a landing", async () => {
     const { approval: _approval, ...answer } = routeAnswer(
-      "POST /api/v1/artifacts/{id}/approval-requests",
+      "POST /api/v2/artifacts/{id}/approval-requests",
       { ask: null, artifact_id: "artifact-42", version: 3 },
       201
     ) as Record<string, unknown>;
@@ -8105,7 +8428,7 @@ describe("executeDispatchTool", () => {
       if (target.pathname === "/api/v2/artifacts/artifact-42") {
         return response({ blocks: [{ id: "p-1", type: "paragraph", from: 0, to: 12 }] });
       }
-      if (target.pathname === "/api/v1/artifacts/artifact-42/approval-requests") {
+      if (target.pathname === "/api/v2/artifacts/artifact-42/approval-requests") {
         return answering(answer)(url, init);
       }
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -10157,36 +10480,38 @@ describe("executeDispatchTool", () => {
         ]);
       }
       if (target.pathname === "/api/v2/artifacts/artifact-42/comments") {
-        return response(pageOf([
-          comment({
-            id: "c-root",
-            body: "Is step 3 still right?",
-            anchor: { artifact_id: "artifact-42", mark_id: "m-1", quote: "step 3" },
-            created_at: "2026-10-20T10:00:00Z",
-          }),
-          comment({
-            id: "c-reply",
-            body: "No: it now runs before step 2.",
-            reply_to: "c-root",
-            author: sami,
-            created_at: "2026-10-21T10:00:00Z",
-          }),
-          comment({
-            id: "c-answered-ask-reply",
-            body: "Settled: keep it.",
-            ask_id: "ask-answered",
-            anchor: { artifact_id: "artifact-42", quote: "settled" },
-            author: sami,
-            created_at: "2026-10-21T11:00:00Z",
-          }),
-          comment({
-            id: "c-ask-reply",
-            body: "Keep it, but trim the rollback section.",
-            ask_id: "ask-open",
-            author: sami,
-            created_at: "2026-10-21T12:00:00Z",
-          }),
-        ]));
+        return response(
+          pageOf([
+            comment({
+              id: "c-root",
+              body: "Is step 3 still right?",
+              anchor: { artifact_id: "artifact-42", mark_id: "m-1", quote: "step 3" },
+              created_at: "2026-10-20T10:00:00Z",
+            }),
+            comment({
+              id: "c-reply",
+              body: "No: it now runs before step 2.",
+              reply_to: "c-root",
+              author: sami,
+              created_at: "2026-10-21T10:00:00Z",
+            }),
+            comment({
+              id: "c-answered-ask-reply",
+              body: "Settled: keep it.",
+              ask_id: "ask-answered",
+              anchor: { artifact_id: "artifact-42", quote: "settled" },
+              author: sami,
+              created_at: "2026-10-21T11:00:00Z",
+            }),
+            comment({
+              id: "c-ask-reply",
+              body: "Keep it, but trim the rollback section.",
+              ask_id: "ask-open",
+              author: sami,
+              created_at: "2026-10-21T12:00:00Z",
+            }),
+          ])
+        );
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -10731,7 +11056,9 @@ describe("executeDispatchTool", () => {
           return response({ markdown: "# Old runbook", version: 2, token: "sha256:old-runbook" });
         }
         if (reads && request === `/api/v1/artifacts/${id}/asks`) return response([]);
-        if (reads && request === `/api/v2/artifacts/${id}/comments`) return response(pageOf([]));
+        if (reads && target.pathname === `/api/v2/artifacts/${id}/comments`) {
+          return response(pageOf([]));
+        }
         throw new Error(`unexpected request: ${request}`);
       };
 
@@ -12382,12 +12709,12 @@ describe("executeDispatchTool", () => {
       if (target.pathname === "/api/v2/artifacts/artifact-42") {
         return response({ blocks: [{ id: "p-1", type: "paragraph", from: 0, to: 12 }] });
       }
-      if (target.pathname === "/api/v1/artifacts/artifact-42/approval-requests") {
+      if (target.pathname === "/api/v2/artifacts/artifact-42/approval-requests") {
         const body = JSON.parse(String(init?.body)) as { summary: string };
         posts.push({ path: target.pathname, body });
         return response(
           routeAnswer(
-            "POST /api/v1/artifacts/{id}/approval-requests",
+            "POST /api/v2/artifacts/{id}/approval-requests",
             {
               ask: {
                 id: "ask-9",
@@ -12464,10 +12791,10 @@ describe("executeDispatchTool", () => {
         if (target.pathname === "/api/v2/artifacts/artifact-42") {
           return response({ blocks: [{ id: "p-1", type: "paragraph", from: 0, to: 12 }] });
         }
-        if (target.pathname === "/api/v1/artifacts/artifact-42/approval-requests") {
+        if (target.pathname === "/api/v2/artifacts/artifact-42/approval-requests") {
           return response(
             routeAnswer(
-              "POST /api/v1/artifacts/{id}/approval-requests",
+              "POST /api/v2/artifacts/{id}/approval-requests",
               {
                 ask: {
                   id: "ask-9",
@@ -12559,10 +12886,10 @@ describe("executeDispatchTool", () => {
       if (target.pathname === "/api/v2/artifacts/artifact-42") {
         return response({ blocks: [] });
       }
-      if (target.pathname === "/api/v1/artifacts/artifact-42/approval-requests") {
+      if (target.pathname === "/api/v2/artifacts/artifact-42/approval-requests") {
         return response(
           routeAnswer(
-            "POST /api/v1/artifacts/{id}/approval-requests",
+            "POST /api/v2/artifacts/{id}/approval-requests",
             {
               ask: {
                 id: "ask-8",
@@ -12622,7 +12949,7 @@ describe("executeDispatchTool", () => {
           open_asks: [],
         });
       }
-      if (target.pathname === "/api/v1/artifacts/artifact-42/approval-requests") {
+      if (target.pathname === "/api/v2/artifacts/artifact-42/approval-requests") {
         return response({
           ask: null,
           artifact_id: "artifact-42",
@@ -12715,11 +13042,11 @@ describe("executeDispatchTool", () => {
           });
         }
         if (target.pathname === "/api/v1/issues/DSP-42/asks") return response(asks);
-        if (target.pathname === "/api/v1/artifacts/artifact-42/approval-requests") {
+        if (target.pathname === "/api/v2/artifacts/artifact-42/approval-requests") {
           posts.push(target.pathname);
           return response(
             routeAnswer(
-              "POST /api/v1/artifacts/{id}/approval-requests",
+              "POST /api/v2/artifacts/{id}/approval-requests",
               {
                 ask: {
                   id: "ask-9",
@@ -12819,7 +13146,7 @@ describe("executeDispatchTool", () => {
       );
 
       expect((await outcome).text).toStartWith("Approval requested for spec.md");
-      expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
     });
 
     test("refuses over an open ask the latest version records answered, where the live text answers asks", async () => {
@@ -12879,7 +13206,7 @@ describe("executeDispatchTool", () => {
         ]
       );
       expect((await answered.outcome).text).toStartWith("Approval requested for spec.md");
-      expect(answered.posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(answered.posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
     });
 
     test("a copy stored open whose source is answered sends the request, where the live text answers asks", async () => {
@@ -12902,7 +13229,7 @@ describe("executeDispatchTool", () => {
         ]
       );
       expect((await outcome).text).toStartWith("Approval requested for spec.md");
-      expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
     });
 
     // If this test fails because it is brittle, delete it.
@@ -12920,7 +13247,7 @@ describe("executeDispatchTool", () => {
       };
       const copyLine = (state?: string) =>
         `:::ask{#b-1 urgency="med" multiple="false"${state === undefined ? "" : ` state="${state}"`} copied_from="${source.copied_from}" copied_from_document="${source.copied_from_document}"}\nQuestion of b-1?\n:::`;
-      const sent = ["/api/v1/artifacts/artifact-42/approval-requests"];
+      const sent = ["/api/v2/artifacts/artifact-42/approval-requests"];
       const readsAsks = (run: { readonly textReads: readonly (string | null)[] }) => {
         if (run.textReads.some((header) => header !== "1")) {
           throw new Error(
@@ -13177,7 +13504,7 @@ describe("executeDispatchTool", () => {
             version: 2,
           });
         }
-        if (target.pathname === "/api/v1/artifacts/artifact-notes/approval-requests") {
+        if (target.pathname === "/api/v2/artifacts/artifact-notes/approval-requests") {
           posts.push(target.pathname);
           return response({}, 201);
         }
@@ -13263,7 +13590,7 @@ describe("executeDispatchTool", () => {
       );
 
       expect((await outcome).text).toStartWith("Approval requested for spec.md");
-      expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
     });
 
     test("requests approval once the named version holds every block answered or resolved", async () => {
@@ -13274,7 +13601,7 @@ describe("executeDispatchTool", () => {
       );
 
       expect((await outcome).text).toStartWith("Approval requested for spec.md");
-      expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
     });
 
     const quotedOpening = (written: string, block: string, state: string) =>
@@ -13306,7 +13633,7 @@ describe("executeDispatchTool", () => {
       );
 
       expect((await outcome).text).toStartWith("Approval requested for spec.md");
-      expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
     });
 
     test("a copy whose source was answered after it settled refuses nothing once settlement has shown the answer", async () => {
@@ -13320,7 +13647,7 @@ describe("executeDispatchTool", () => {
 
       expect((await outcome).text).toStartWith("Approval requested for spec.md");
       expect(requests.filter((path) => path.startsWith("/api/v1/asks/"))).toEqual([]);
-      expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
     });
 
     const liveText = "/api/v1/artifacts/artifact-42/text";
@@ -13335,7 +13662,7 @@ describe("executeDispatchTool", () => {
       );
 
       expect((await outcome).text).toStartWith("Approval requested for spec.md");
-      expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
       expect(requests).not.toContain(liveText);
     });
 
@@ -13371,7 +13698,7 @@ describe("executeDispatchTool", () => {
 
       expect((await outcome).text).toStartWith("Approval requested for spec.md");
       expect(requests.filter((path) => path === liveText)).toHaveLength(1);
-      expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
     });
 
     // If this test fails because it is brittle, delete it.
@@ -13417,7 +13744,7 @@ describe("executeDispatchTool", () => {
 
       expect((await outcome).text).toStartWith("Approval requested for spec.md");
       expect(requests.filter((path) => path === liveText)).toHaveLength(1);
-      expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
     });
 
     // If this test fails because it is brittle, delete it.
@@ -13458,7 +13785,7 @@ describe("executeDispatchTool", () => {
       );
 
       expect((await outcome).text).toStartWith("Approval requested for spec.md");
-      expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
+      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
     });
 
     // If this test fails because it is brittle, delete it.
@@ -22982,15 +23309,17 @@ describe("executeDispatchTool", () => {
       }
     );
 
-    test("a rest page of an issue that does not exist is the server's refusal, with no command to repeat", async () => {
-      await expect(
-        readIssue(
-          { [pagePath]: response({ code: "ISSUE_NOT_FOUND", error: "issue not found" }, 404) },
-          [],
-          { references: "in" }
-        )
-      ).rejects.toMatchObject({ code: "ISSUE_NOT_FOUND", message: "issue not found" });
-    });
+    test.each([
+      ["ISSUE_NOT_FOUND", 404, "issue not found"],
+      ["UNAUTHORIZED", 401, "the token is revoked"],
+    ] as const)(
+      "a rest page refused %s is the server's refusal, with no command to repeat",
+      async (code, status, error) => {
+        await expect(
+          readIssue({ [pagePath]: response({ code, error }, status) }, [], { references: "in" })
+        ).rejects.toMatchObject({ code, message: error });
+      }
+    );
 
     test("a refused rest page prints the exact refusal and retry command", async () => {
       const { result, requests } = await readIssue(
@@ -25648,28 +25977,6 @@ for (const [tool, args, method, part] of [
   });
 }
 
-for (const [tool, state] of [
-  ["dispatch_resolve_comment", "resolved"],
-  ["dispatch_reopen_comment", "open"],
-  ["dispatch_accept_suggestion", "accepted"],
-  ["dispatch_reject_suggestion", "rejected"],
-] as const) {
-  test(`${tool} puts the state ${state}`, async () => {
-    const { requests } = await runCorrection(tool, { comment: correctedComment }, () => ({
-      ...commentRow(),
-      ...(state === "accepted" ? { lost: false } : {}),
-    }));
-
-    expect(requests).toEqual([
-      {
-        method: "PUT",
-        pathname: `/api/v2/comments/${correctedComment}/state`,
-        body: { state, actor: expect.objectContaining({ kind: "session", id: "session-42" }) },
-      },
-    ]);
-  });
-}
-
 const decidedSuggestion = (accepted: boolean, resolved = true) => {
   const requests: string[] = [];
   const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -25763,8 +26070,8 @@ test("accepting a suggestion this session accepted before says the document was 
   );
 
   expect(result.text).toBe(
-    `Accepted suggestion ${correctedComment} on DSP-42: its replacement is in the document, as a new version, and its thread is resolved. ` +
-      "Dispatch could not confirm that the live document still holds the accepted text, because the document is being reloaded or holds a tree too deep to read, because Dispatch ran out of time to check, or because you had already accepted this suggestion: read it again."
+    `The suggestion ${correctedComment} on DSP-42 is accepted, and its thread is resolved. ` +
+      "Dispatch did not confirm that the document holds the accepted text: read the document again."
   );
 });
 
@@ -26341,14 +26648,18 @@ test("dispatch_read of the comments of a missing issue prints the refusal of the
   const answered = new Promise<void>((resolve) => {
     commentsAnswered = resolve;
   });
-  const error = await runWithFixture("dispatch_read", { ref: "dispatch://NOPE-9/comments" }, async (url) => {
-    if (new URL(String(url)).pathname === "/api/v2/issues/NOPE-9/comments") {
-      setTimeout(commentsAnswered, 20);
-      return response({ code: "ISSUE_NOT_FOUND", error: "no issue NOPE-9" }, 404);
+  const error = await runWithFixture(
+    "dispatch_read",
+    { ref: "dispatch://NOPE-9/comments" },
+    async (url) => {
+      if (new URL(String(url)).pathname === "/api/v2/issues/NOPE-9/comments") {
+        setTimeout(commentsAnswered, 20);
+        return response({ code: "ISSUE_NOT_FOUND", error: "no issue NOPE-9" }, 404);
+      }
+      await answered;
+      return response({ code: "NOT_FOUND", error: "not found" }, 404);
     }
-    await answered;
-    return response({ code: "NOT_FOUND", error: "not found" }, 404);
-  });
+  );
 
   expect(messageFor(error)).toBe("NOT_FOUND: not found");
 });

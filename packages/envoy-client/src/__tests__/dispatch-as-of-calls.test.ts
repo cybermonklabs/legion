@@ -5,6 +5,7 @@ import {
   DISPATCH_AS_OF_HEADER,
   DISPATCH_AS_OF_NOT_SERVED,
   DISPATCH_INVALID_AS_OF,
+  type PostHistoryRead,
 } from "@legion/contracts";
 import type { AgentStateRow, PostCorrectionsV2 } from "@legion/contracts/dispatch-api-v2";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -138,6 +139,7 @@ const PROJECT_COMMENT = comment(DOCUMENT_COMMENT, { issue_key: null, artifact_id
 const COMMENTS = [...ISSUE_COMMENTS, PROJECT_COMMENT];
 
 const MESSAGE_ROW = { ...messageBody(), id: MESSAGE };
+const MESSAGE_READ = { message: MESSAGE_ROW, replies: [] };
 
 const EVENTS = [
   { type: "issue.created", payload: { status: "todo" } },
@@ -180,6 +182,18 @@ const HOLDER_AGENT: AgentStateRow = {
   state: "live",
   title: "Implementer",
 };
+
+const HISTORY = {
+  deleted_at: null,
+  deleted_by: null,
+  entries: [
+    {
+      body: "The words before the edit.",
+      edited_by: { kind: "session", id: HOLDER },
+      edited_at: AT,
+    },
+  ],
+} satisfies PostHistoryRead;
 
 const CORRECTIONS = {
   deleted_at: null,
@@ -329,9 +343,82 @@ const TABLE: readonly TableRow[] = [
   { routes: ["GET /api/v1/artifacts/{id}/events"], kind: "answers" },
   { routes: ["GET /api/v1/events/log"], kind: "answers" },
   {
-    routes: ["GET /api/v2/issues/{key}/comments"],
+    routes: ["GET /api/v1/issues/{key}/comments"],
     kind: "answers",
-    calledBy: [
+    calledAtACutBy: [
+      "read: an issue's comment by an id prefix",
+      "read: an issue's comments",
+      "doc-read: an issue's primary document",
+      "doc-read: an issue named owner/repo#n",
+      "doc-read: --version",
+    ],
+  },
+  {
+    routes: ["GET /api/v1/artifacts/{id}/comments"],
+    kind: "answers",
+    calledAtACutBy: [
+      "read: a project document's comment by an id prefix",
+      "doc-read: a project document",
+    ],
+  },
+  {
+    routes: ["GET /api/v1/comments/{id}"],
+    kind: "answers",
+    calledAtACutBy: [
+      "read: an issue a session claims and routes",
+      "read: an issue named owner/repo#n",
+      "read: an issue's log, with bodies its events cut",
+      "read: an issue's comment by its whole id",
+      "read: an issue's comment by an id prefix",
+      "read: a project document's comment by its whole id",
+      "read: a project document's comment by an id prefix",
+      "read: a picture at an issue address",
+      "read: a picture at a project address",
+      "read: a picture at an agent address",
+      "read: --history of a comment",
+    ],
+  },
+  {
+    routes: ["GET /api/v1/issues/{key}/messages"],
+    kind: "answers",
+    calledAtACutBy: ["read: --history of a message by an id prefix"],
+  },
+  {
+    routes: ["GET /api/v1/comments/{id}/history"],
+    kind: "answers",
+    calledAtACutBy: ["read: --history of a comment"],
+  },
+  {
+    routes: ["GET /api/v1/messages/{id}/history"],
+    kind: "answers",
+    calledAtACutBy: [
+      "read: --history of a message by its whole id",
+      "read: --history of a message by an id prefix",
+    ],
+  },
+  {
+    routes: ["GET /api/v1/issues/{key}/messages/{id}"],
+    kind: "answers",
+    calledAtACutBy: [
+      "read: an issue a session claims and routes",
+      "read: an issue named owner/repo#n",
+      "read: an issue's log, with bodies its events cut",
+      "read: an issue's message",
+    ],
+  },
+  {
+    routes: ["GET /api/v1/messages/{id}"],
+    kind: "answers",
+    calledAtACutBy: [
+      "read: --message",
+      "read: --history of a message by its whole id",
+      "read: --history of a message by an id prefix",
+    ],
+  },
+  {
+    routes: ["GET /api/v2/issues/{key}/comments"],
+    kind: "no history",
+    calledAtThePresentBy: [
       "read: an issue's comment by an id prefix",
       "read: an issue's comments",
       "doc-read: an issue's primary document",
@@ -341,16 +428,16 @@ const TABLE: readonly TableRow[] = [
   },
   {
     routes: ["GET /api/v2/artifacts/{id}/comments"],
-    kind: "answers",
-    calledBy: [
+    kind: "no history",
+    calledAtThePresentBy: [
       "read: a project document's comment by an id prefix",
       "doc-read: a project document",
     ],
   },
   {
     routes: ["GET /api/v2/comments/{id}"],
-    kind: "answers",
-    calledBy: [
+    kind: "no history",
+    calledAtThePresentBy: [
       "read: an issue a session claims and routes",
       "read: an issue named owner/repo#n",
       "read: an issue's log, with bodies its events cut",
@@ -366,26 +453,26 @@ const TABLE: readonly TableRow[] = [
   },
   {
     routes: ["GET /api/v2/issues/{key}/messages"],
-    kind: "answers",
-    calledBy: ["read: --history of a message by an id prefix"],
+    kind: "no history",
+    calledAtThePresentBy: ["read: --history of a message by an id prefix"],
   },
   {
     routes: ["GET /api/v2/comments/{id}/corrections"],
-    kind: "answers",
-    calledBy: ["read: --history of a comment"],
+    kind: "no history",
+    calledAtThePresentBy: ["read: --history of a comment"],
   },
   {
     routes: ["GET /api/v2/messages/{id}/corrections"],
-    kind: "answers",
-    calledBy: [
+    kind: "no history",
+    calledAtThePresentBy: [
       "read: --history of a message by its whole id",
       "read: --history of a message by an id prefix",
     ],
   },
   {
     routes: ["GET /api/v2/messages/{id}"],
-    kind: "answers",
-    calledBy: [
+    kind: "no history",
+    calledAtThePresentBy: [
       "read: an issue a session claims and routes",
       "read: an issue named owner/repo#n",
       "read: an issue's log, with bodies its events cut",
@@ -764,6 +851,23 @@ function answerFor(
       const limit = Number(query.get("limit") ?? 200);
       return Response.json(EVENTS.filter((event) => event.seq > after).slice(0, limit));
     }
+    case "GET /api/v1/issues/{key}/comments":
+      return Response.json(ISSUE_COMMENTS);
+    case "GET /api/v1/artifacts/{id}/comments":
+      return Response.json(id === RUNBOOK ? [PROJECT_COMMENT] : []);
+    case "GET /api/v1/comments/{id}": {
+      const found = COMMENTS.find((candidate) => candidate.id === id);
+      return answer(found === undefined ? undefined : { comment: found, replies: [] });
+    }
+    case "GET /api/v1/comments/{id}/history":
+      return answer(COMMENTS.some((candidate) => candidate.id === id) ? HISTORY : undefined);
+    case "GET /api/v1/issues/{key}/messages":
+      return Response.json([MESSAGE_READ]);
+    case "GET /api/v1/issues/{key}/messages/{id}":
+    case "GET /api/v1/messages/{id}":
+      return answer(id === MESSAGE ? MESSAGE_READ : undefined);
+    case "GET /api/v1/messages/{id}/history":
+      return answer(id === MESSAGE ? HISTORY : undefined);
     case "GET /api/v2/issues/{key}/comments":
       return Response.json({
         items: ISSUE_COMMENTS,

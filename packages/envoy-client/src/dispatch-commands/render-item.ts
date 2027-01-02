@@ -14,6 +14,7 @@ import type {
   MessageRead,
   OpenAsk,
   OpenAsksResponse,
+  PostHistoryRead,
 } from "@legion/contracts";
 import {
   actorActText,
@@ -263,16 +264,27 @@ function messageAttemptLines({
   return target === null ? [] : attemptLines(target, deliveries ?? []);
 }
 
+function olderRows(
+  posts: "comments" | "messages",
+  id: string,
+  read: PostCorrectionsV2 | PostHistoryRead
+): string {
+  if ("entries" in read) {
+    return `/api/v1/${posts}/${id}/history?before=${read.entries?.at(-1)?.edited_at}`;
+  }
+  const oldest = read.items.at(-1);
+  return `/api/v2/${posts}/${id}/corrections?before=${oldest?.edited_at},${oldest?.id}`;
+}
+
 export function postHistorySummary(
   kind: "Comment" | "Message",
   ref: string,
   id: string,
-  read: PostCorrectionsV2
+  read: PostCorrectionsV2 | PostHistoryRead
 ): string {
-  const entries = read.items ?? [];
+  const entries = ("entries" in read ? read.entries : read.items) ?? [];
   const deleted = read.deleted_at != null;
-  const oldest = entries.at(-1);
-  const route = `/api/v2/${kind === "Comment" ? "comments" : "messages"}/${id}/corrections`;
+  const posts = kind === "Comment" ? "comments" : "messages";
   return [
     `${kind} history: ${ref}`,
     ...(read.deleted_at == null ? [] : [deletedMark(read.deleted_at, read.deleted_by)]),
@@ -282,10 +294,10 @@ export function postHistorySummary(
           `${entry.edited_at} · ${actorText(entry.edited_by)}`,
           ...(deleted ? [] : [`Body: ${entry.body}`]),
         ])),
-    ...(entries.length < POST_HISTORY_PAGE_LIMIT || oldest === undefined
+    ...(entries.length < POST_HISTORY_PAGE_LIMIT
       ? []
       : [
-          `This is the newest page, and a page holds ${POST_HISTORY_PAGE_LIMIT} rows: GET ${route}?before=${oldest.edited_at},${oldest.id} reads any older rows.`,
+          `This is the newest page, and a page holds ${POST_HISTORY_PAGE_LIMIT} rows: GET ${olderRows(posts, id, read)} reads any older rows.`,
         ]),
   ].join("\n");
 }

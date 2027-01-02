@@ -1,9 +1,8 @@
+import type { Artifact, AuthenticatedUser, IssueDetails } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
-
 import { primarySpec, roleDocument } from "../../api/issue-cache";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
-import type { Artifact, AuthenticatedUser, IssueDetails } from "../../api/types";
 import { useUserPreference } from "../../hooks/userPreference";
 import { useIssuePageChoice } from "../issue-page/choice";
 import {

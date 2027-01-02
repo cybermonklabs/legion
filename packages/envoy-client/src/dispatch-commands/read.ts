@@ -16,6 +16,7 @@ import {
   readPictures,
 } from "../dispatch-picture-tools";
 import { type DatedText, picturesNewestFirst } from "../dispatch-pictures";
+import { normalizeUUID } from "../uuid";
 import { LEFT_OUT, type ReadCut } from "./as-of";
 import { readAskRef } from "./asks";
 import {
@@ -46,14 +47,7 @@ import {
 } from "./failures";
 import { mentionsViewRead } from "./mentions-view";
 import { planViewRead } from "./plan-view";
-import {
-  messageIdOf,
-  normalizeUUID,
-  refOwnerName,
-  refTarget,
-  refuseItemOffRef,
-  resolveIdPrefix,
-} from "./refs";
+import { messageIdOf, refOwnerName, refTarget, refuseItemOffRef, resolveIdPrefix } from "./refs";
 import {
   askPartNoun,
   blockLines,

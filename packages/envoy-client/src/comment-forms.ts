@@ -27,8 +27,7 @@ const isItem = <T extends Comment>(answer: T | CommentItem<T>): answer is Commen
 export function commentOf<T extends Comment>(answer: T | CommentItem<T>): T {
   if (!isItem(answer)) return answer;
   const { state, mentions, deliveries, ...comment } = answer;
-  return {
-    ...comment,
+  const members = {
     resolved: state === "resolved",
     mentions: mentions.map(({ agent, ...mention }) => ({ ...mention, session_id: agent })),
     ...(deliveries === undefined
@@ -43,5 +42,6 @@ export function commentOf<T extends Comment>(answer: T | CommentItem<T>): T {
             }))
           ),
         }),
-  } as unknown as T;
+  } satisfies Partial<Pick<Comment, "resolved" | "mentions" | "deliveries">>;
+  return { ...comment, ...members } as unknown as T;
 }

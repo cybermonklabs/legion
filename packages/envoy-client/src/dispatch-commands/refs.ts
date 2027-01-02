@@ -13,8 +13,6 @@ import { ToolInputError } from "../tool-input-errors";
 import { normalizeUUID } from "../uuid";
 import { optionalString, stringArg, type ToolArguments } from "./context";
 
-export { normalizeUUID } from "../uuid";
-
 export const askIdProblem = "ask must be a bare ask id or a dispatch://.../ask/<id> reference";
 export const answerAskIdProblem =
   "ask must be a whole ask id (uuid) or a dispatch://.../ask/<uuid> reference that holds the whole id: an answer names the one ask it answers";

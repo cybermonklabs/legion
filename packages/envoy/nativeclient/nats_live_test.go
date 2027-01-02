@@ -758,6 +758,40 @@ no_auth_user: "services"
 	}
 }
 
+func TestNATSAHostWithoutRolesNeedsNoRightToThem(t *testing.T) {
+	t.Parallel()
+	under := rights("full")
+	role, heartbeat := liveSubjects(t, under)
+	own := mySession + "." + under.Context
+	r := newLiveRig(t, fmt.Sprintf(`authorization { users = [
+  { user: "services", password: "open" }
+  { user: "someone", password: "secret", permissions: { publish: "envoy.catchup.v1.>", subscribe: [%q, %q] } }
+] }
+no_auth_user: "services"
+`, "envoy.live.session."+own, "_INBOX_envoy.session."+own+".catchup.>"))
+	r.serve(t)
+	cfg := r.config(t)
+	cfg.Servers = []string{withLogin(r.url)}
+	if _, err := liveTry(t, cfg, under); err == nil || !strings.Contains(err.Error(), "subscriptions") {
+		t.Fatalf("with roles the dial ends with %v, want that NATS does not take the subscriptions", err)
+	}
+
+	cfg.NoRoles = true
+	end := liveDial(t, cfg, under)
+	r.publish(t, "envoy.live.session."+own, nil, "a push")
+	if got := testwait.Receive(t, "a push", end.pushes); got != "a push" {
+		t.Errorf("the session is pushed %q, want a push", got)
+	}
+	if _, err := end.Send(role, nil, []byte("refused"), liveID()); err == nil {
+		t.Error("a role call is taken, although its answer could not come")
+	}
+	id := liveID()
+	pending := liveSend(t, end, heartbeat, "asked", id)
+	testwait.Receive(t, "the heartbeat", r.asked)
+	r.publish(t, "_INBOX_envoy.session."+own+".catchup."+id, nil, "answered")
+	liveWant(t, "the answer of the read service", pending, "answered")
+}
+
 func TestNATSTheServerHasTheSubscriptionsWhenTheDialReturns(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, "")

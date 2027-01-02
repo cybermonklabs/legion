@@ -1,13 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import {
   type Comment,
-  DISPATCH_AS_OF_ABSENT_HEADER,
   DISPATCH_AS_OF_HEADER,
   isIdPrefix,
   type Message,
+  POST_HISTORY_PAGE_LIMIT,
+  type PostHistoryRead,
 } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { bearerCredential } from "../bearer";
+import { postHistorySummary } from "../dispatch-commands/render-item";
 import { DispatchClient, type DispatchServiceError } from "../dispatch-http";
 import { AT, commentBody, messageBody } from "./dispatch-command-surface-responses";
 
@@ -106,9 +108,7 @@ describe("an issue's message", () => {
         problem(
           404,
           "MESSAGE_NOT_FOUND",
-          isIdPrefix(id)
-            ? `no message whose id starts with "${id}"`
-            : `no message has the id ${id}`
+          isIdPrefix(id) ? `no message whose id starts with "${id}"` : `no message has the id ${id}`
         )
       );
 
@@ -161,46 +161,12 @@ describe("an issue's message", () => {
       message: "not in this conversation",
     });
   });
-
-  test("a read of a past time names what is left out of the posts it answers, not of the others", async () => {
-    const { body: _, ...bodyless } = beside;
-    const attempt = { attempt: 1, target: "session:s1", created_at: AT };
-    const pointers = ["/replies/*/body", "/replies/*/deliveries/*/state"];
-    const leftOutOf = async (id: string) => {
-      const { client, requests } = dispatch(() =>
-        Response.json(
-          { ...root, replies: [{ ...reply, deliveries: [attempt] }, bodyless] },
-          {
-            headers: {
-              [DISPATCH_AS_OF_HEADER]: AT,
-              [DISPATCH_AS_OF_ABSENT_HEADER]: pointers.join(","),
-            },
-          }
-        )
-      );
-      const absent: string[] = [];
-      await client.getMessage("DSP-1", id, {
-        asOf: AT,
-        absent: (named) => void absent.push(...named),
-      });
-      expect(requests).toEqual([`/api/v2/messages/${id}?as_of=${encodeURIComponent(AT)}`]);
-      return absent;
-    };
-
-    expect(await leftOutOf(ROOT)).toEqual(pointers);
-    expect(await leftOutOf(REPLY)).toEqual(["/replies/*/deliveries/*/state"]);
-    expect(await leftOutOf(BESIDE)).toEqual(["/replies/*/body"]);
-  });
 });
 
-test("a direct conversation is read with its session, and says which session was replaced", async () => {
-  const { client, requests } = thread([], { ...root, replaced_session: "session-0" });
+test("a direct conversation is read with its session", async () => {
+  const { client, requests } = thread([]);
 
-  expect(await client.getMessageThread(ROOT, "session-1")).toEqual({
-    message: root,
-    replies: [],
-    replaced_session: "session-0",
-  });
+  expect(await client.getMessageThread(ROOT, "session-1")).toEqual({ message: root, replies: [] });
   expect(requests).toEqual([`/api/v2/messages/${ROOT}?session=session-1`]);
 });
 
@@ -221,21 +187,6 @@ describe("a comment", () => {
     expect(requests).toEqual([`/api/v2/comments/${ROOT}?session=session-1`]);
   });
 
-  test("a delivery's read of a comment says which session it was taken from", async () => {
-    const { client, requests } = dispatch(() =>
-      Response.json({ ...comment(ROOT, null), replies: [], replaced_session: "session-0" })
-    );
-    const delivery = { session: "session-1", target: "role:reviewer", attempt: 2 };
-
-    expect(await client.getComment(ROOT, {}, delivery)).toEqual({
-      comment: comment(ROOT, null),
-      replies: [],
-      replaced_session: "session-0",
-    });
-    expect(requests).toEqual([
-      `/api/v2/comments/${ROOT}?session=session-1&delivery_target=role%3Areviewer&delivery_attempt=2`,
-    ]);
-  });
 
   test("a comment that is not there is refused as it always was", async () => {
     const missing = (words: string) =>
@@ -289,13 +240,83 @@ test.each([
 });
 
 test("an issue that does not exist, or did not at a past time, is refused and not read as empty", async () => {
-  const { client } = dispatch(() =>
-    problem(404, "ISSUE_NOT_FOUND", "no issue DSP-9")
-  );
+  const { client } = dispatch(() => problem(404, "ISSUE_NOT_FOUND", "no issue DSP-9"));
 
   const refused = { code: "ISSUE_NOT_FOUND", status: 404, message: "no issue DSP-9" };
   for (const read of [{}, { asOf: AT }]) {
     expect(await refusalOf(client.issueMessages("DSP-9", read))).toEqual(refused);
     expect(await refusalOf(client.getComments("DSP-9", read))).toEqual(refused);
   }
+});
+
+describe("until Dispatch answers them at /api/v2, these reads stay at /api/v1", () => {
+  const first = comment(ROOT, null);
+  const past = { asOf: AT };
+  const messages = { message: root, replies: [reply] };
+  const comments = { comment: first, replies: [comment(REPLY, ROOT)] };
+  const earlier = {
+    deleted_at: null,
+    deleted_by: null,
+    entries: [{ body: "First text.", edited_by: { kind: "user", id: "alice" }, edited_at: AT }],
+  };
+
+  test.each<[string, (client: DispatchClient) => Promise<unknown>, unknown]>([
+    [`issues/DSP-1/messages/${ROOT}`, (c) => c.getMessage("DSP-1", ROOT, past), messages],
+    [
+      `messages/${ROOT}?session=session-1`,
+      (c) => c.getMessageThread(ROOT, "session-1", past),
+      messages,
+    ],
+    ["issues/DSP-1/messages", (c) => c.issueMessages("DSP-1", past), [messages]],
+    [
+      `messages/${ROOT}/history?session=session-1`,
+      (c) => c.messageHistory(ROOT, "session-1", past),
+      earlier,
+    ],
+    [`comments/${ROOT}`, (c) => c.getComment(ROOT, past), comments],
+    [`comments/${ROOT}/history`, (c) => c.commentHistory(ROOT, past), earlier],
+    ["issues/DSP-1/comments", (c) => c.getComments("DSP-1", past), [first]],
+    ["artifacts/artifact-1/comments", (c) => c.getArtifactComments("artifact-1", past), [first]],
+  ])("%s at a past time", async (path, read, answer) => {
+    const { client, requests } = dispatch(() =>
+      Response.json(answer, { headers: { [DISPATCH_AS_OF_HEADER]: AT } })
+    );
+
+    expect(await read(client)).toEqual(answer);
+    expect(requests).toEqual([
+      `/api/v1/${path}${path.includes("?") ? "&" : "?"}as_of=${encodeURIComponent(AT)}`,
+    ]);
+  });
+
+  test.each<[string, (client: DispatchClient) => Promise<unknown>, object]>([
+    [
+      `messages/${ROOT}?session=session-1`,
+      (c) => c.getDeliveredMessage(ROOT, "session-1"),
+      messages,
+    ],
+    [
+      `comments/${ROOT}?delivery_session=session-1&delivery_target=role%3Areviewer&delivery_attempt=2`,
+      (c) =>
+        c.getComment(ROOT, {}, { session: "session-1", target: "role:reviewer", attempt: 2 }),
+      comments,
+    ],
+  ])("%s, which says which session a delivery was taken from", async (path, read, answer) => {
+    const taken = { ...answer, replaced_session: "session-0" };
+    const { client, requests } = dispatch(() => Response.json(taken));
+
+    expect(await read(client)).toEqual(taken);
+    expect(requests).toEqual([`/api/v1/${path}`]);
+  });
+
+  test("a full page of earlier bodies at a past time names the address that reads the older ones", () => {
+    const entries = Array.from({ length: POST_HISTORY_PAGE_LIMIT }, () => earlier.entries[0]);
+    const summary = postHistorySummary("Comment", "DSP-1", ROOT, {
+      ...earlier,
+      entries,
+    } as PostHistoryRead);
+
+    expect(summary).toEndWith(
+      `GET /api/v1/comments/${ROOT}/history?before=${AT} reads any older rows.`
+    );
+  });
 });

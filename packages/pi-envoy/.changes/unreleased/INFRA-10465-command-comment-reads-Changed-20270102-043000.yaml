@@ -2,7 +2,9 @@ kind: Changed
 body: |-
   `dispatch read` and the plugins call Dispatch's `/api/v2` to read a comment, a message, the
   comments of an issue or of a document, an issue's conversation and the earlier bodies of a comment
-  or a message. The commands print what they printed before, with these differences. A comment named
+  or a message. A read at a past time (`--as-of`) still uses `/api/v1`, and so do the two reads by which
+  a plugin checks a request that came to a controller. The commands print what they printed before, with
+  these differences. A comment named
   by its first characters under an issue that does not exist is refused with `ISSUE_NOT_FOUND` and
   exit code 1; before, that was a usage error with exit code 2. A message named under an issue that
   does not exist, or that the caller cannot see, is refused with the code `NOT_FOUND`; before, the

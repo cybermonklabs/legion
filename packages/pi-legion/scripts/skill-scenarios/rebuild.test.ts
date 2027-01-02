@@ -3879,7 +3879,7 @@ test("rebuild answers the real dispatch CLI's reads of a planning case from its 
   const reads = await readRows(run);
   expect(reads.filter((read) => !read.captured)).toEqual([]);
   expect(reads.map((read) => read.path)).toContain(
-    `/api/v2/comments/6b1f0a52-3c4d-4e5f-8a6b-7c8d9e0f1a2b?${atTheCut}`
+    `/api/v1/comments/6b1f0a52-3c4d-4e5f-8a6b-7c8d9e0f1a2b?${atTheCut}`
   );
   const [issueRead, specRead, notesRead, , , designRead, , , plansRead] = runs;
   expect(issueRead?.stdout).toContain("Documents:\n- spec-md (spec.md, doc)\n- notes-txt");
@@ -4259,7 +4259,7 @@ test("rebuild answers a planning case's document edit and approval request", asy
   const writes = await writeRows(run);
   expect(writes.map(({ method, path, answered }) => [method, path, answered])).toEqual([
     ["POST", "/api/v2/artifacts/art-21/edits", true],
-    ["POST", "/api/v1/artifacts/art-21/approval-requests", true],
+    ["POST", "/api/v2/artifacts/art-21/approval-requests", true],
   ]);
 });
 
@@ -4550,7 +4550,7 @@ test("rebuild answers the run's own session's reads of itself as Dispatch answer
       .map(({ path: read, status, captured, from }) => ({ read, status, captured, from }));
   const cliReads = (who: string) => [
     `/api/v1/asks/open?author_session=${who}&${atTheCut}`,
-    `/api/v1/agents/${who}/answers?command_outcomes=true&${atTheCut}`,
+    `/api/v1/agents/${who}/answers?command_outcomes=true&targeted_comments=true&${atTheCut}`,
   ];
   expect(of(session)).toEqual(
     [...reads(session), ...cliReads(session)].map((read) => ({

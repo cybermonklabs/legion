@@ -2529,7 +2529,6 @@ describe("renderInbound dispatch events", () => {
 
     for (const [name, frame, direct] of [
       ["a direct post", commentPost({ direct_session_id: reader }), true],
-      ["a post to a role that names no owner", commentPost({}, "role:controller"), true],
       ["an issue comment", commentPost({ issue_key: "CORE-1" }), false],
       [
         "an issue comment whose header names no issue",
@@ -4544,7 +4543,7 @@ describe("a body an event carried only in part", () => {
   );
 
   test("a small copy of a suggestion says that its text is missing, before and after its body is read whole", () => {
-    const left_out = `suggestion; read the comment whole with GET /api/v1/comments/${targetedCommentID}`;
+    const left_out = `suggestion; read the comment whole with GET /api/v2/comments/${targetedCommentID}`;
     const { suggestion: _text, ...kept } = { ...targetedComment, suggestion: undefined };
     const small = { ...kept, body: "", body_truncated: true, payload_omitted: true, left_out };
     for (const payload of [

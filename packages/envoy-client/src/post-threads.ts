@@ -2,35 +2,23 @@ import type { CommentRead, MessageRead } from "@legion/contracts";
 import type { CommentReadV2, MessageThreadV2 } from "@legion/contracts/dispatch-api-v2";
 import { commentOf } from "./comment-forms";
 
-interface ReplacedSession {
-  readonly replaced_session?: string;
-}
-export type MessageThreadAnswer = MessageThreadV2 & ReplacedSession;
-export type CommentThreadAnswer = CommentReadV2 & ReplacedSession;
-
-const replacedOf = (session: string | undefined) =>
-  session === undefined ? {} : { replaced_session: session };
-
 export function commentReadOf({
   replies,
-  replaced_session: replaced,
   blocks: _blocks,
   suggestion_decision: _decision,
   ...comment
-}: CommentThreadAnswer): CommentRead {
+}: CommentReadV2): CommentRead {
   return {
     comment: commentOf(comment),
     replies: replies?.map(commentOf) ?? null,
-    ...replacedOf(replaced),
   };
 }
 
 export function messageReadOf({
   replies,
-  replaced_session: replaced,
   ...message
-}: MessageThreadAnswer): MessageRead {
-  return { message, replies, ...replacedOf(replaced) };
+}: MessageThreadV2): MessageRead {
+  return { message, replies };
 }
 
 export function namedMessage(thread: MessageRead, id: string): MessageRead | undefined {
@@ -47,19 +35,4 @@ export function namedMessage(thread: MessageRead, id: string): MessageRead | und
     return parent === message.id;
   };
   return { message, replies: posts.filter(isUnder) };
-}
-
-export function leavesOut({ message, replies }: MessageRead, pointer: string): boolean {
-  const members = pointer
-    .replace(/^\/replies\/[^/]+/, "")
-    .split("/")
-    .slice(1);
-  return [message, ...(replies ?? [])].some((post) => isWithout(post, members));
-}
-
-function isWithout(value: unknown, [member, ...deeper]: readonly string[]): boolean {
-  if (typeof value !== "object" || value === null || member === undefined) return false;
-  if (member === "*") return Object.values(value).some((item) => isWithout(item, deeper));
-  const held: unknown = Reflect.get(value, member);
-  return deeper.length === 0 ? held === undefined : isWithout(held, deeper);
 }

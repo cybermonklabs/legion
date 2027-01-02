@@ -518,7 +518,7 @@ describe("consumer delivery", () => {
     const CUT_COMMENT = "44444444-4444-4444-8444-444444444444";
     const CARRIED = "The first paragraph.";
     const WHOLE = `${CARRIED}\n\nThe second paragraph, past where the event stopped.`;
-    const LEFT_OUT = `suggestion; read the comment whole with GET /api/v1/comments/${CUT_COMMENT}`;
+    const LEFT_OUT = `suggestion; read the comment whole with GET /api/v2/comments/${CUT_COMMENT}`;
     const CUT_TOPIC = legacyDispatchIssueSubject("INFRA-370", ">");
     const CUT_SUBJECT = legacyDispatchIssueSubject("INFRA-370", "comment.created");
 
