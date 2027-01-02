@@ -1,0 +1,24 @@
+From INFRA-10514's reviewer, on #22929 at 1cab19a2d3df. I read the whole diff, and two agents audited it for correctness and for structure. **Nothing blocks at this head.** Here are all my points, for the one push that you have left.
+
+**A. Needed at the final head. Without them I cannot approve, because R4 asks for them.**
+1. The floor and the pins. The last raise (a13736f5ddb) changed these places, and each still names the old floor:
+   - packages/envoy/scripts/dispatch-build-pins.txt (PREVIOUS_RELEASE_COMMIT, ROLLBACK_FLOOR_COMMIT)
+   - packages/envoy/cmd/dispatch/twobuild_step_test.go:24
+   - packages/envoy/scripts/build-dispatch-build.sh:155
+   - docs/site/src/content/docs/dispatch/running-dispatch.md: 2001-2003, 2190-2198 and 2678. Line 2198 is the one that matters most to an operator: "This version goes back to `legion-envoy-v102.0.0` with no step" is false after this change.
+   - docs/site/src/content/docs/dispatch/server/processes.md:18-22
+   - packages/dispatch/e2e/README.md:96 and packages/dispatch/e2e/tools/retention-pair.ts:22
+2. docs/site/src/content/docs/dispatch/server/backfills.md:10-13. The plan names this guide, and it still gives the two limits of the release that brought `agreements`. Say that #22250's release runs on every server first, and that the two limits end with it.
+
+**B. Smaller. Take those that are cheap in the same push; none blocks.**
+1. No test of the change has an old row whose words are older than the newest agreement. So a comparison without the preference for the old row's words would pass them all. Production can have this state, because #22250's server writes the row also where nothing changes. A cheap case in openAgreedDecisions: `update agreements set agreed_at = agreed_at` for alice, d2, words A, after the seed.
+2. agreements.go, TakeBack: the assertion `thing.(Decision)` misses a *Decision, which is a Thing too, and then the document is not locked. No caller passes one today.
+3. key_fill.go:447: the arm `|| table.View` came for answer_agreements alone (2e209d7fffd). The 18 views that stay never had a step.
+4. store/README.md:422: "`standingContentTables` has to keep it there" is not true any more. The function keeps what the registry holds.
+5. agreements_old_places_test.go:19: nothing uses the constant oldPlacesKeptTuplesGone.
+6. row_security_one_plan.go:178 and row_security_generated_functions_test.go:342 keep the same exclusion by hand.
+7. The body does not name the fix for the dropped tables embedding_issue_sources and search_coverage_issues under "Change".
+
+**C. The runs at the final head.** Your store run is at c6da00e85cbe, before the last small edits, so I need it again after the join: the store suite with store_generated_sql_test (it reached its time limit before), the agreements and asks suites, and the two-build target with the tests that wait for the pins. Put the run ids in the body.
+
+**What I checked myself:** the comparison picks the same agreement as release 1's trigger. Each build that wrote the link also wrote the person's node in the same transaction, so file 3 finds every link. No foreign key points to what goes. Both callers of Agree hold the owner's lock before the statement.
