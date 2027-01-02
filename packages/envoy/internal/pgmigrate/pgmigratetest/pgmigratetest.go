@@ -58,10 +58,6 @@ type Gaps struct {
 	// records it and refuses another file of that version, so no file may take it again
 	// (cmd/edited-migrations keeps it taken too), and the next file takes the number after it.
 	Withdrawn []int
-	// Pending versions are held by a migration of a change that has not merged yet, which the owner
-	// of the set's numbers gave that number: the set may go on past one without its file, and the
-	// file may take it when that change merges.
-	Pending []int
 }
 
 // CheckNumberedOneToN holds a numbered set to the rule pgmigrate.Load states: every version from 1
@@ -75,10 +71,6 @@ func CheckNumberedOneToN(fsys fs.FS, dir string, gaps Gaps) error {
 	for _, version := range gaps.Withdrawn {
 		gone[version] = true
 	}
-	pending := make(map[int]bool, len(gaps.Pending))
-	for _, version := range gaps.Pending {
-		pending[version] = true
-	}
 	next := 1
 	for _, migration := range migrations {
 		if gone[migration.Version] {
@@ -86,7 +78,7 @@ func CheckNumberedOneToN(fsys fs.FS, dir string, gaps Gaps) error {
 				"migration %s is numbered %d, which stays taken by a migration this set withdrew: a database that ran that one records the version and refuses another file of it; take the next free number on main",
 				migration.Name, migration.Version)
 		}
-		for gone[next] || (pending[next] && migration.Version != next) {
+		for gone[next] {
 			next++
 		}
 		if migration.Version != next {

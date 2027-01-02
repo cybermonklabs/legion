@@ -6,6 +6,7 @@ import * as Y from "yjs";
 
 import type { CursorPlace, CursorReturn } from "../src/cursor-place";
 import { cursorPlace, returnCursor } from "../src/cursor-place";
+import type { ProofEditorHandle } from "../src/lib";
 import { withMarksEditor } from "./marks-editor";
 
 const FRAGMENT = "prosemirror";
@@ -29,12 +30,12 @@ function selectWords(view: EditorView, words: string): void {
 
 async function placeIn(
   markdown: string,
-  select: (view: EditorView) => void
+  select: (view: EditorView, handle: ProofEditorHandle) => void
 ): Promise<{ copy: Y.Doc; place: CursorPlace }> {
   const copy = new Y.Doc();
   let place: CursorPlace | undefined;
-  await withMarksEditor(markdown, ({ view, ydoc }) => {
-    select(view);
+  await withMarksEditor(markdown, ({ handle, view, ydoc }) => {
+    select(view, handle);
     place = JSON.parse(JSON.stringify(cursorPlace(view)));
     Y.applyUpdate(copy, Y.encodeStateAsUpdate(ydoc));
   });
@@ -229,6 +230,32 @@ test("a selected picture after a word comes back, and not as the next one once i
   const cut = await placeIn(pictures, select);
   elementAt(cut.copy, 0).delete(1, 1);
   await comesBackNowhere(cut.copy, cut.place);
+});
+
+test("a selected picture without a title, which the page read from Markdown, comes back", async () => {
+  const { copy, place } = await placeIn("old\n", (view, handle) => {
+    handle.setMarkdown("see ![One](https://example.com/1.png) end\n");
+    expect(view.state.doc.nodeAt(5)?.attrs.title).toBeNull();
+    view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, 5)));
+  });
+  await withMarksEditor(copy, ({ handle, view }) => {
+    expect(view.state.doc.nodeAt(5)?.attrs.title).toBe("");
+    expect(handle.returnCursor(place, { reveal: true })).toBe("back");
+    expect(view.state.selection.toJSON()).toEqual({ anchor: 5, type: "node" });
+  });
+});
+
+test("a selected picture that somebody moved behind the next one does not come back as that one", async () => {
+  const pictures = "see ![One](https://example.com/1.png)![Two](https://example.com/2.png) there\n";
+  const { copy, place } = await placeIn(pictures, (view) =>
+    view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, 5)))
+  );
+  await withMarksEditor(copy, ({ view }) => {
+    const one = view.state.doc.nodeAt(5);
+    if (one === null) throw new Error("the line holds no picture");
+    view.dispatch(view.state.tr.insert(7, one).delete(5, 6));
+  });
+  await comesBackNowhere(copy, place);
 });
 
 const TABLE = "| One | Two |\n| - | - |\n| a | b |\n| c | d |\n";
