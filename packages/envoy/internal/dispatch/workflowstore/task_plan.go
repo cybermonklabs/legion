@@ -666,6 +666,18 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		if err != nil {
 			return err
 		}
+		if held := previous.TaskByKey(key); held != nil &&
+			!reflect.DeepEqual(comparedExecutionDefinition(*held), comparedExecutionDefinition(task)) {
+			running, err := ReadTaskWorkflow(ctx, tx, issue)
+			if err != nil {
+				return err
+			}
+			if a := running.TaskResultAttempt(running.Slot(key)); a != nil && a.Current {
+				if l := a.LatestLaunch(); l != nil && !l.Retired && l.EndedAt == nil {
+					return refusal(ErrPlanInput, "task %s cannot change while launch %d of attempt %s runs", task.ID, l.Number, a.ID)
+				}
+			}
+		}
 		if reopened[key] || old[key] != string(body) {
 			changed = append(changed, task.ID)
 			before := previous.TaskByKey(key)
