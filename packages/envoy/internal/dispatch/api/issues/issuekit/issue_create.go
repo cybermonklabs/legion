@@ -470,8 +470,8 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	}
 	if input.External != "" {
 		if _, err := tx.Exec(r.Context(), `
-			insert into issue_external_links (issue_key, url, kind) values ($1, $2, $3)
-		`, key, external.link.URL, external.link.Kind); err != nil {
+			insert into issue_external_links (issue_key, url) values ($1, $2)
+		`, key, external.link.URL); err != nil {
 			if !IsUniqueViolation(err) {
 				s.WriteHandlerError(w, r, err)
 				return
