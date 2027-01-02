@@ -149,6 +149,82 @@ test("a follow that waits is sent although the first list of Envoy came without 
   await runtime.close()
 })
 
+const takesOffTopic = ({ library }: StandInEnvoy) =>
+  library.save({ takenOff: [{ topic: TOPIC, reason: "person" }] })
+
+const TOPIC_LISTED = {
+  list: { topics: [TOPIC], leavesOut: [], at: { logId: "log-a", listSeq: 1n, write: "a" } },
+}
+
+test.each([
+  { outcome: "ends with it", isAskedAgain: false, topics: [], asked: [] },
+  {
+    outcome: "is sent where the agent asks again after that",
+    isAskedAgain: true,
+    topics: [TOPIC],
+    asked: [`follow ${TOPIC}`],
+  },
+])(
+  "a follow from before the native path whose topic Envoy takes off between a registration's look at the list and its save $outcome",
+  async ({ isAskedAgain, topics, asked }) => {
+    const runtime = await followingRuntime()
+    let afterLook = (): void => undefined
+    let removal: Promise<void> | undefined
+    const envoy = new StandInEnvoy()
+    const followed = new Set([TOPIC])
+    const channel = channelFor(envoy, {
+      knownTopics: () => [TOPIC],
+      ended: (ended) => {
+        for (const topic of ended) followed.delete(topic)
+      },
+      asks: () => afterLook(),
+    })
+    channel.changed([TOPIC], "follow")
+    channel.waiting().savedIn([TOPIC])
+    channel.open(runtime)
+    await until("the native path to open", () => channel.stands())
+    await envoy.library.save(TOPIC_LISTED)
+    afterLook = () => {
+      removal ??= takesOffTopic(envoy).then(() => {
+        if (isAskedAgain) channel.changed([TOPIC], "follow")
+      })
+    }
+    await channel.register(() => [...followed])
+    await removal
+    expect({ followed: [...followed], asked: askedOf(envoy) }).toEqual({
+      followed: [...topics],
+      asked: [...asked],
+    })
+    expect(savedFollows(await runtime.read()).state?.topics).toEqual([...topics])
+    await channel.close()
+    await runtime.close()
+  },
+)
+
+test.each([
+  { when: "before", outcome: "is not saved", topics: [] },
+  { when: "after", outcome: "is saved", topics: [TOPIC] },
+])(
+  "a follow that waits at a stop, from $when Envoy took its topic off for a person, $outcome",
+  async ({ when, topics }) => {
+    const runtime = await followingRuntime()
+    const envoy = new StandInEnvoy()
+    const channel = channelFor(envoy)
+    channel.open(runtime)
+    await until("the native path to open", () => channel.stands())
+    await envoy.library.save(TOPIC_LISTED)
+    if (when === "before") channel.changed([TOPIC], "follow")
+    const askedAt = Date.now()
+    await until("the clock to pass the ask", () => Date.now() > askedAt)
+    await takesOffTopic(envoy)
+    if (when === "after") channel.changed([TOPIC], "follow")
+    await channel.close()
+    await channel.saveFollows(runtime)
+    expect(savedFollows(await runtime.read()).state?.topics).toEqual([...topics])
+    await runtime.close()
+  },
+)
+
 test("a follow that waits is not sent on a path that the session left during the read before it, and is sent on the next one", async () => {
   const machine = await new Machine().create()
   const records = createClaudeHostRecords({
