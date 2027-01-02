@@ -21,7 +21,10 @@ go_library(
         "table_testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/app",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/allroutes",
@@ -49,6 +52,7 @@ go_test(
         "call_test.go",
         "declared_test.go",
         "document_members_test.go",
+        "dry_run_test.go",
         "huma_test.go",
         "internal_operations_test.go",
         "list_page_test.go",
@@ -76,6 +80,9 @@ go_test(
     shared_inner = True,  # keep
     deps = [
         ":app",
+        "//packages/envoy/cipheroauth",
+        "//packages/envoy/ciphertoken",
+        "//packages/envoy/ciphertoken/ciphertokentest",
         "//packages/envoy/dispatchops/deployment",
         "//packages/envoy/dispatchops/priorities",
         "//packages/envoy/dispatchwire",

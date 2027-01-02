@@ -139,6 +139,25 @@ export function lossWords(session: string, losses: readonly Loss[], reader: GapR
   return words.join(" ");
 }
 
+const ONE_LOSS_WITHIN_MS = 60_000;
+const LOSS = /^Messages to this session since (\S+)( or earlier)? may be missing\./;
+
+function saidStart(words: string): Start | undefined {
+  const [, since, orEarlier] = LOSS.exec(words) ?? [];
+  if (since === undefined) return undefined;
+  return { since: Date.parse(since), orEarlier: orEarlier !== undefined };
+}
+
+/** @internal Whether an agent that reads `told` needs no second line for the loss that `words` tell. */
+export function tellsLoss(told: string, words: string): boolean {
+  const before = saidStart(told);
+  const start = saidStart(words);
+  if (before === undefined || start === undefined) return false;
+  return before.orEarlier
+    ? before.since <= start.since + ONE_LOSS_WITHIN_MS
+    : before.since <= start.since && !start.orEarlier;
+}
+
 export function gapWords(gap: SessionMailPageGap, sessionId: string): string {
   const { kind, session, since, to } = gap;
   switch (kind) {

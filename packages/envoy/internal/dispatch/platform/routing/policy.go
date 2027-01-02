@@ -94,7 +94,8 @@ const (
 // fields (policy), and a module's defaults fill each field a declaration leaves at its zero value
 // (WithDefaults). SharedKeysOf is an address of /api/v2, served or ended, whose Idempotency-Keys the
 // operation shares, as "PUT /api/v2/words/{id}": a write that was sent there and is repeated here under its
-// key counts once. TestHook is a route that only a server with the test-hooks flag serves, at its
+// key counts once. DryRunKey names the boolean key of a write's query that makes one request its dry run
+// (Request.DryRun). TestHook is a route that only a server with the test-hooks flag serves, at its
 // /api/v1 path and at a twin under /api/v2/_test.
 type Policy struct {
 	Caller                  Caller
@@ -119,6 +120,7 @@ type Policy struct {
 	Delegation              DelegationWrite
 	DelegationState         string
 	DelegationRead          bool
+	DryRunKey               string
 	ResultsScope            bool
 	DeploysScope            bool
 	Judge                   *JudgeAdmission

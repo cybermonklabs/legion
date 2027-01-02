@@ -57,8 +57,8 @@ func Join(file api.OpenAPIFile, composed []core.Route, sets []*routing.Set) ([]b
 	return joined, nil
 }
 
-// Part is what the document of file states of operations, some of composed. The documents whose version
-// is 0, that of /api/internal and the test hooks' own, state every schema in /api/v2's form.
+// Part is what the document of file states of operations, some of composed. The documents whose
+// version is 0, that of /api/internal and the test hooks' own, state every schema in /api/v2's form.
 func Part(file api.OpenAPIFile, composed []core.Route, operations []humaserve.StampedOperation) (humadoc.Part, error) {
 	sets, err := api.SchemaSets(file, composed, operations)
 	if err != nil {

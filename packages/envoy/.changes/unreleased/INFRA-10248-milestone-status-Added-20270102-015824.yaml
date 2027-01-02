@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Set a Dispatch milestone to not started, under way or blocked. A blocked milestone needs a
+  short reason. Dispatch records the writer and time when either changes. Clearing the status
+  or marking the milestone done clears the reason and setter information.
+time: 2027-01-02T01:58:24Z
+custom:
+  Issue: INFRA-10248

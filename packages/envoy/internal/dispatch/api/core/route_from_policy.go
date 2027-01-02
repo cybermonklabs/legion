@@ -25,7 +25,7 @@ func RouteFromPolicy(method, pattern string, p routing.Policy, query any, body r
 		Deadline: p.Deadline, StatusChangeForm: p.StatusChangeForm,
 		RefusesCut: p.RefusesCut, AbsentFields: p.AbsentFields,
 		ApproveOnly: p.ApproveOnly, ApproveStates: p.ApproveStates, ApproveApprovalAsks: p.ApproveApprovalAsks,
-		Delegation: p.Delegation, DelegationState: p.DelegationState, DelegationRead: p.DelegationRead,
+		Delegation: p.Delegation, DelegationState: p.DelegationState, DelegationRead: p.DelegationRead, DryRunKey: p.DryRunKey,
 		Judge: p.Judge, PublisherReads: p.PublisherReads, DeploysScope: p.DeploysScope, ResultsScope: p.ResultsScope,
 		TargetsPathIssue: p.TargetsPathIssue, OutsideTeam: p.OutsideTeam, OwnProjectOnly: p.OwnProjectOnly, CacheControl: p.CacheControl,
 		ProjectScopedCallers: p.ProjectScopedCallers,
