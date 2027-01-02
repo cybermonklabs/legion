@@ -121,7 +121,7 @@ func TestGoalContextRecoveryLive(t *testing.T) {
 		r.registerChangedPlan()
 		r.samePane(initial)
 		mark := r.mark()
-		pid := r.rt.killProcessGroup(*initial.Locator)
+		pid := r.rt.killProcessGroup(*locatorFromView(initial.Locator))
 		r.note("killed architect process group %d, session %s", pid, initial.Session)
 		r.await("the architect to relaunch", paneReady, func() bool {
 			return r.claim(r.token).Generation > initial.Generation
