@@ -479,7 +479,7 @@ func (s *planRefusals) state(t *testing.T) planRefusalState {
 		}
 	}
 	return planRefusalState{view: readTypedPlan(t, s.client, s.r.key), reads: s.reads.Load(), starts: starts,
-		records: s.count(t, `select count(*) from events where issue_key = $1 and type = 'plan.recorded'`, s.r.key)}
+		records: s.count(t, `select count(*) from events where type = 'plan.recorded' and payload ->> 'issue' = $1`, s.r.key)}
 }
 
 func (s *planRefusals) requireKept(t *testing.T, what string, before planRefusalState) {
