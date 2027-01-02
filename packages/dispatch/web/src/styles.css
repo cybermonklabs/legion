@@ -815,6 +815,11 @@ html[data-issue-page-drawn]
   flex-wrap: wrap;
 }
 
+:is(.dispatch-doc .milkdown, .dispatch-markdown) [data-markdown-table-columns]:empty,
+:is(.dispatch-doc .milkdown, .dispatch-markdown) [data-markdown-table-resize] {
+  display: none;
+}
+
 :is(.dispatch-doc .milkdown, .dispatch-markdown) [data-markdown-table-count] {
   color: var(--color-text-muted);
   font-size: var(--text-xs);

@@ -102,6 +102,8 @@ test("frames the table returned by a worker parse", async () => {
 
 test("frames a table attached after the first batch of a sliced paint", () => {
   const fixture = stored("table-five");
+  const { content } = fixture.latest;
+  if (!Array.isArray(content)) throw new Error("The table-five fixture has no content array.");
   const paragraphs = Array.from({ length: ATTACH_BATCH + 1 }, (_, index) => ({
     content: [{ text: `Paragraph ${index + 1}.`, type: "text" }],
     type: "paragraph",
@@ -116,7 +118,7 @@ test("frames a table attached after the first batch of a sliced paint", () => {
           finished = true;
         }}
         taskComments={WHOLE_TEXT}
-        tree={{ ...fixture.latest, content: [...paragraphs, ...(fixture.latest.content ?? [])] }}
+        tree={{ ...fixture.latest, content: [...paragraphs, ...content] }}
       />
     );
     const paragraphsInBody = () => container.querySelectorAll(".dispatch-markdown > p");

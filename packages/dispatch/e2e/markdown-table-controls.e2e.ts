@@ -24,7 +24,12 @@ import {
 import { listTrigger, pickFromList } from "./filters";
 import { engineTables } from "./read-back";
 import { isPhone } from "./reading-pane";
-import { conversationTurn, expandedComment, expectIssueReference } from "./reference-surfaces";
+import {
+  conversationTurn,
+  expandedComment,
+  expectIssueReference,
+  type NamedIssue,
+} from "./reference-surfaces";
 import { expect, type Locator, type Page, test } from "./test";
 
 function cellsOf(markdown: string): string {
@@ -906,7 +911,7 @@ function tableMarkdown(
 
 async function seedWideComment(withBoundaryColumns = false) {
   await createProject({ key: "CORE", name: "Core" });
-  const references = [];
+  const references: NamedIssue[] = [];
   for (const title of COMMENT_REFERENCE_TITLES) {
     references.push(await createIssue({ project: "CORE", title }));
   }
@@ -1003,7 +1008,7 @@ test("a comment table sorts both ways and returns to the order of the comment @p
   page,
 }) => {
   const { comment, issue, references } = await seedWideComment();
-  const stored = await getComment(comment.id);
+  const { comment: stored } = await getComment(comment.id);
   const keys = references.map(({ key }) => key);
   const keyIn = (url: string) => keys.filter((key) => new RegExp(`${key}(?![0-9])`, "u").test(url));
   const reads = new Set<string>();
@@ -1113,7 +1118,7 @@ test("a comment table sorts both ways and returns to the order of the comment @p
   } finally {
     release();
   }
-  expect(await getComment(comment.id)).toMatchObject({
+  expect((await getComment(comment.id)).comment).toMatchObject({
     body: stored.body,
     edited_at: stored.edited_at,
   });
@@ -1122,7 +1127,7 @@ test("a comment table sorts both ways and returns to the order of the comment @p
 // SLOW(>=2s): applies list and text filters over the stored 30-row comment in the browser.
 test("a comment table searches and filters at the 20-value boundary @phone", async ({ page }) => {
   const { comment, issue, references } = await seedWideComment(true);
-  const before = await getComment(comment.id);
+  const { comment: before } = await getComment(comment.id);
   const card = await openTableComment(page, issue.key, comment.id);
   const table = card.locator(POST_TABLE);
   const frame = tableFrame(table);
@@ -1216,7 +1221,7 @@ test("a comment table searches and filters at the 20-value boundary @phone", asy
   await expect(filters).toHaveCount(0);
   await expect(rows).toHaveCount(30);
   await expect(count).toHaveText("30 rows");
-  expect(await getComment(comment.id)).toMatchObject({
+  expect((await getComment(comment.id)).comment).toMatchObject({
     body: before.body,
     edited_at: before.edited_at,
   });

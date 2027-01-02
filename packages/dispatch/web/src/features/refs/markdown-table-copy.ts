@@ -1,5 +1,5 @@
 import type { DOMSerializer, ProseMirrorNode } from "@legion/proof-editor/display";
-import type { TableFrameHost } from "@legion/proof-editor/table-frame-dom";
+import { TABLE_FRAME_MARKS, type TableFrameHost } from "@legion/proof-editor/table-frame-dom";
 import {
   absoluteAddresses,
   cloneSelected,
@@ -20,7 +20,6 @@ const FORMATTING: Readonly<Record<string, true>> = {
   strike_through: true,
   strong: true,
 };
-const PROJECTED_INDEX = "data-markdown-table-row";
 
 function tableCopyContent(node: ProseMirrorNode): ProseMirrorNode {
   const marks = node.marks.filter((mark) => FORMATTING[mark.type.name] === true);
@@ -48,7 +47,7 @@ export function tableProjection(
     const element = engine.serializer.serializeNode(tableCopyContent(row), { document });
     if (!(element instanceof Element)) continue;
     removeTableBlockIds(element);
-    element.setAttribute(PROJECTED_INDEX, String(index));
+    element.setAttribute(TABLE_FRAME_MARKS.row, String(index));
     rows.append(element);
   }
   return rows;
@@ -60,7 +59,7 @@ interface ClipboardTable {
 }
 
 function isFirstPage({ frame, projected }: TableFrameHost): boolean {
-  return projected.hidden && frame.hasAttribute("data-markdown-table-first-page");
+  return projected.hidden && frame.hasAttribute(TABLE_FRAME_MARKS.firstPage);
 }
 
 function containsRange(outer: Range, inner: Range): boolean {
@@ -95,7 +94,7 @@ function clipboardTable(
       : Array.from(projected.children);
     selected = rows.flatMap((row, index) => {
       if (!range.intersectsNode(row)) return [];
-      return node.maybeChild(Number(row.getAttribute(PROJECTED_INDEX) ?? index) + 1) ?? [];
+      return node.maybeChild(Number(row.getAttribute(TABLE_FRAME_MARKS.row) ?? index) + 1) ?? [];
     });
   }
   const header = node.firstChild;
