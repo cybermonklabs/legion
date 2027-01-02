@@ -22,11 +22,12 @@ import (
 )
 
 type outageRouteStandIn struct {
-	status int
-	body   string
-	echo   bool
-	mu     sync.Mutex
-	sent   []string
+	status      int
+	body        string
+	disposition string
+	echo        bool
+	mu          sync.Mutex
+	sent        []string
 }
 
 func (s *outageRouteStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -37,6 +38,9 @@ func (s *outageRouteStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	if s.echo {
 		w.Header().Set(dispatch.IdempotencyKeyHeader, key)
+	}
+	if s.disposition != "" {
+		w.Header().Set("Dispatch-Outage-Effect-Disposition", s.disposition)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(s.status)
@@ -137,6 +141,48 @@ func TestCoreOutageRowWaitsForTheRouteAndEndsOnARefusalForGood(t *testing.T) {
 					t.Fatalf("row kept %t, %d failure lines, lines naming %s %+v; want the row ended at this run with one ERROR line naming the row and Dispatch's refusal",
 						kept, len(failed), tc.code, reasons)
 				}
+			}
+		})
+	}
+}
+
+func TestCoreOutageUsesTheDecisionOfOneDispatchWrite(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, action, body, disposition string
+		status                          int
+		dropped                         bool
+	}{
+		{name: "open join", action: "join", body: `{"issue":"LEGION-77","ended":false}`, disposition: "applied", status: http.StatusOK},
+		{name: "older join after end", action: "join", body: `{"issue":"LEGION-77","ended":true}`, status: http.StatusOK},
+		{name: "late join still records a receipt", action: "join", body: `{"issue":"LEGION-77","ended":true}`, disposition: "receipt_only", status: http.StatusOK, dropped: true},
+		{name: "duplicate join of an open outage", action: "join", body: `{"issue":"LEGION-77","ended":false}`, disposition: "already_recorded", status: http.StatusOK, dropped: true},
+		{name: "fresh end", action: "end", body: `{"issue":"LEGION-77","ended":true}`, disposition: "applied", status: http.StatusOK},
+		{name: "older end", action: "end", body: `{"issue":"LEGION-77","ended":true}`, status: http.StatusOK},
+		{name: "older empty end", action: "end", status: http.StatusNoContent},
+		{name: "late end still records a receipt", action: "end", body: `{"issue":"LEGION-77","ended":true}`, disposition: "receipt_only", status: http.StatusOK, dropped: true},
+		{name: "duplicate end", action: "end", body: `{"issue":"LEGION-77","ended":true}`, disposition: "already_recorded", status: http.StatusOK, dropped: true},
+		{name: "old response body supplies no disposition", action: "end", body: `{"issue":"LEGION-77","ended":true,"effect_disposition":"already_recorded"}`, status: http.StatusOK},
+		{name: "end before join", action: "end", body: `{"code":"OUTAGE_NOT_READY","error":"join has not opened"}`, status: http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stand := &outageRouteStandIn{status: tc.status, body: tc.body, disposition: tc.disposition, echo: true}
+			server := httptest.NewServer(stand)
+			t.Cleanup(server.Close)
+			runner := &outbox{dispatch: dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", nil))}
+			outage := record.CoreOutage{Project: "LEGION", Action: tc.action, Item: 3, Effect: 41}
+			if tc.action == "join" {
+				outage.Obligation = &record.ObligationRef{Kind: "step", Subject: "LEGION-208/default/1/implementer/1", Episode: 7}
+				outage.LastError = "launch refused"
+			}
+			row := mustOutboxRow(t, "LEGION-208", outage, time.Now())
+			drop, err := runner.effects().Run(t.Context(), row)
+			if (err == nil) != (tc.status/100 == 2) || (drop != "") != tc.dropped || runner.effects().Permanent(row, err) {
+				t.Fatalf("status %d yielded drop %q and error %v; want dropped=%t, with any refusal retryable", tc.status, drop, err, tc.dropped)
+			}
+			if sent := stand.requests(); len(sent) != 1 || sent[0] != "POST /api/internal/projects/LEGION/outages core-outage:LEGION:3:41" {
+				t.Fatalf("requests = %q; want exactly the original keyed write", sent)
 			}
 		})
 	}

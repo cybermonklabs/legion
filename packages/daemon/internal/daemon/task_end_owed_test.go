@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roundtrip"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -555,6 +558,94 @@ func TestATaskEndWhoseReplyWasLostGoesAgainToTheArchitectItWasSentTo(t *testing.
 	}
 	if _, queued := outboxRowOf(t, rig.pool, end); queued {
 		t.Fatalf("the end is still queued, want it finished on the listener's answer to the retry:\n%s", rig.logs.String())
+	}
+}
+
+func TestOutboxTaskEndReplaysToItsActualMailbox(t *testing.T) {
+	t.Parallel()
+	rig := newTaskFinishedBoundRig(t)
+	ctx := t.Context()
+	if _, err := rig.pool.Exec(ctx, `delete from outbox where id = $1`, rig.notice); err != nil {
+		t.Fatal(err)
+	}
+	const child, mark = "LEGION-2", "LEGION-2/done/child-work/run-child-work"
+	id := rig.queue(mustOutboxRow(t, child, record.Notice{Kind: record.TaskFinishedNotice, Role: claim.RoleArchitect,
+		Reason:       "Task child-work of LEGION-2 is done.",
+		TaskFinished: &record.NoticeTaskFinished{Task: "child-work", Generation: 1, Ended: "done", Mark: mark}}, rig.clock))
+	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := rig.records.MarkProcessed(ctx, tx, "dispatch-task-finished", mark)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	natsURL := workflowNATS(t)
+	sessions := &idleWakeRig{t: t, natsURL: natsURL, listener: startIdleRigListener(t, natsURL, "task-end-replay-"+randomSuffix(t))}
+	original := checkFailureSession(t, sessions, "task-end-original-"+randomSuffix(t), taskFinishedBoundIssue, claim.RoleArchitect)
+	replacement := checkFailureSession(t, sessions, "task-end-replacement-"+randomSuffix(t), child, claim.RoleArchitect)
+	sends := make(chan listenerwire.PublishRequest, 2)
+	rig.runner.notices = notify.NewWithTransport(sessions.listener.url, roundtrip.Func(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodPost || req.URL.Path != "/v1/messages/publish" {
+			return http.DefaultTransport.RoundTrip(req)
+		}
+		body, err := req.GetBody()
+		if err != nil {
+			return nil, err
+		}
+		defer body.Close()
+		var sent listenerwire.PublishRequest
+		if err := json.NewDecoder(body).Decode(&sent); err != nil {
+			return nil, err
+		}
+		response, err := http.DefaultTransport.RoundTrip(req)
+		if err != nil {
+			return nil, err
+		}
+		first := len(sends) == 0
+		select {
+		case sends <- sent:
+		default:
+			response.Body.Close()
+			return nil, fmt.Errorf("the daemon published the task end more than twice")
+		}
+		if first && response.StatusCode == http.StatusOK {
+			response.Body.Close()
+			return nil, io.ErrUnexpectedEOF
+		}
+		return response, nil
+	}), "")
+
+	summary := noticeSummary(record.TaskFinishedNotice, child)
+	rig.run("accept the task end, then cut the successful reply")
+	var saved *record.FirstPublish
+	if err := rig.pool.QueryRow(ctx, "select first_publish from outbox where id = $1", id).Scan(&saved); err != nil {
+		t.Fatalf("the lost reply did not leave a queued task end: %v", err)
+	}
+	if got := original.framesOf(summary); got != 1 {
+		t.Fatalf("after the lost reply the original mailbox has %d copies, want 1", got)
+	}
+	if saved == nil || saved.Topic != architectTopic(t, taskFinishedBoundIssue) {
+		t.Fatalf("the lost reply left saved publication %+v, want its original architect topic", saved)
+	}
+	architectClaim(t, rig.sup, child, supervise.StateWorking)
+	rig.clock = rig.rowNextAt(id)
+	rig.run("retry after the child has its own architect")
+	if _, queued := outboxRowOf(t, rig.pool, id); queued || original.framesOf(summary) != 1 || replacement.framesOf(summary) != 0 {
+		t.Fatalf("after replay: queued=%t, original copies=%d, replacement copies=%d; want false, 1, 0",
+			queued, original.framesOf(summary), replacement.framesOf(summary))
+	}
+	if len(sends) != 2 {
+		t.Fatalf("listener got %d publish calls, want the first offer and its retry", len(sends))
+	}
+	first, replay := <-sends, <-sends
+	if topic := architectTopic(t, taskFinishedBoundIssue); first.Topic != topic || replay.Topic != topic ||
+		first.DedupeKey == "" || replay.DedupeKey != first.DedupeKey {
+		t.Fatalf("published on %s and %s with keys %s and %s; want two calls to %s under one key",
+			first.Topic, replay.Topic, first.DedupeKey, replay.DedupeKey, topic)
+	}
+	if first.Payload == nil || replay.Payload == nil || *first.Payload != saved.Payload ||
+		*replay.Payload != saved.Payload || first.DedupeKey != saved.DedupeKey {
+		t.Fatal("the HTTP offers did not both carry the persisted task end bytes and key")
 	}
 }
 

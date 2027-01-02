@@ -26,19 +26,22 @@ func TestOutageWritesGoToTheDedicatedRouteUnderTheEffectKey(t *testing.T) {
 		got = append(got, sent{path: r.URL.Path, key: key, body: body})
 		w.Header().Set(IdempotencyKeyHeader, key)
 		w.Header().Set("Content-Type", "application/json")
+		if body["action"] == "end" {
+			w.Header().Set("Dispatch-Outage-Effect-Disposition", "already_recorded")
+		}
 		_, _ = w.Write([]byte(`{"project":"LEGION","item":3,"issue":"LEGION-77","ended":false}`))
 	}))
 	t.Cleanup(server.Close)
 	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
 	join := OutageJoin{Project: "LEGION", Item: 3, Effect: 41, Kind: "step", Subject: "LEGION-9/a/1/tester/1", Episode: 17, LastError: "no start error is recorded"}
 	for range 2 {
-		issue, err := client.OutageJoin(context.Background(), join)
-		if err != nil || issue != "LEGION-77" {
-			t.Fatalf("join = %q, %v; want LEGION-77", issue, err)
+		receipt, err := client.OutageJoin(context.Background(), join)
+		if err != nil || receipt != (OutageReceipt{Issue: "LEGION-77"}) {
+			t.Fatalf("join = %+v, %v; want an open outage at LEGION-77", receipt, err)
 		}
 	}
-	if err := client.OutageEnd(context.Background(), "LEGION", 3, 42); err != nil {
-		t.Fatalf("end: %v", err)
+	if receipt, err := client.OutageEnd(context.Background(), "LEGION", 3, 42); err != nil || receipt.Disposition != "already_recorded" {
+		t.Fatalf("end = %+v, %v; want the server's already-recorded disposition", receipt, err)
 	}
 	if len(got) != 3 {
 		t.Fatalf("sent %d requests, want 3", len(got))

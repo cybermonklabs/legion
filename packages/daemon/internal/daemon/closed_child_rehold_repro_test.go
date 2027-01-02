@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -233,5 +234,39 @@ func TestACopyOfAClosedChildCheckNoticeGoesOutUnderItsRowsKey(t *testing.T) {
 	if resent := rig.publishOnce(t, 2); !plain(resent) || resent.key != sent.key {
 		t.Fatalf("the copy went out as %+v under %q; want the plain closed-check-failed notice under %s, the key of the row it copies",
 			resent.payload, resent.key, sent.key)
+	}
+}
+
+func TestAClosedChildNoticeDropsItsSavedFormerAncestorBeforeExecution(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newClosedReholdRig(t)
+	rig.keepCheckFailure(t)
+	notice := record.Notice{Kind: record.ClosedCheckFailedNotice, Role: claim.RoleArchitect, Reason: closedReholdReason}
+	row := leasedOutboxRow(t, rig.pool, rig.records, mustOutboxRow(t, closedReholdChild,
+		record.ClosedChildCheckNotice{Notice: notice, Proof: closedReholdProof}, time.Now()))
+	body, err := json.Marshal(notice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		first, err := rig.records.KeepFirstPublish(ctx, tx, row.ID, row.LeaseToken, record.FirstPublish{
+			Topic: architectTopic(t, "LEGION-9"), DedupeKey: record.OutboxPublishKey(row.ID, row.CreatedAt),
+			Message: noticeSummary(notice.Kind, row.Issue), Payload: string(body),
+		}, nil)
+		row.FirstPublish = &first
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rig.runner.beforeExecute = func(row record.OutboxRow) {
+		t.Errorf("notice %d reached execution with a saved destination outside its ancestry", row.ID)
+	}
+	if err := rig.runner.execute(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	rig.runner.settle(ctx, row, nil)
+	if attempted, _ := rig.publisher.snapshot(); attempted != 0 || outboxRows(t, rig.pool) != 0 {
+		t.Fatalf("former-ancestor notice made %d publish attempts and left %d rows; want neither", attempted, outboxRows(t, rig.pool))
 	}
 }

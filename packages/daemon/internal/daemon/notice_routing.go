@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	outboxkit "github.com/sjawhar/legion/daemon/internal/outbox"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -35,19 +36,30 @@ func (r *outbox) readVerificationCloseState(ctx context.Context, issue, result s
 	return state, nil
 }
 
-func (r *outbox) readOutstandingDeliveryChecks(ctx context.Context, issue string, trigger record.OutstandingDeliveryCheckRead) error {
-	state, err := r.readVerificationCloseState(ctx, issue, trigger.Result)
+type outstandingDeliveryNotice struct {
+	delivery dispatch.CloseVerificationDelivery
+	reason   string
+}
+
+type outstandingDeliveryRead struct {
+	notices []outstandingDeliveryNotice
+	retry   error
+}
+
+func (r *outbox) validateOutstandingDeliveryChecks(ctx context.Context, row record.OutboxRow, trigger record.OutstandingDeliveryCheckRead) (outstandingDeliveryRead, outboxkit.Verdict, error) {
+	var read outstandingDeliveryRead
+	state, err := r.readVerificationCloseState(ctx, row.Issue, trigger.Result)
 	if err != nil {
-		return err
+		return read, outboxkit.Verdict{}, err
 	}
-	if state.Issue != issue || state.State != "open" {
-		return nil
+	if state.Issue != row.Issue || state.State != "open" {
+		return read, outboxkit.Verdict{Drop: "Dispatch does not report the issue as open"}, nil
 	}
 	if state.Verification == nil {
 		if trigger.OnlyWithResult {
-			return nil
+			return read, outboxkit.Verdict{Drop: "Dispatch reports no verification deliveries for the result"}, nil
 		}
-		return wait.Errorf("Dispatch has not yet supplied the verification deliveries of %s", issue)
+		return read, outboxkit.Verdict{}, wait.Errorf("Dispatch has not yet supplied the verification deliveries of %s", row.Issue)
 	}
 	matched := false
 	for _, delivery := range state.Verification.Deliveries {
@@ -58,20 +70,36 @@ func (r *outbox) readOutstandingDeliveryChecks(ctx context.Context, issue string
 		matched = true
 		if trigger.OnlyWithResult {
 			if delivery.HasResult == nil {
-				return wait.Errorf("Dispatch has not yet supplied the result coverage of %s#%d at %s", delivery.Repository, delivery.PullRequest, delivery.MergeCommit)
+				read.retry = wait.Errorf("Dispatch has not yet supplied the result coverage of %s#%d at %s", delivery.Repository, delivery.PullRequest, delivery.MergeCommit)
+				break
 			}
 			if !*delivery.HasResult {
 				continue
 			}
 		}
-		if err := queueOutstandingDeliveryChecks(ctx, r.pool, r.records, state, delivery, r.now(), r.wake); err != nil {
-			return err
+		if reason := outstandingDeliveryNoticeReason(delivery); reason != "" {
+			read.notices = append(read.notices, outstandingDeliveryNotice{delivery: delivery, reason: reason})
 		}
 	}
 	if trigger.Result == "" && !matched && !trigger.OnlyWithResult {
-		return wait.Errorf("Dispatch has not yet supplied delivery %s#%d at %s for %s", trigger.Repository, trigger.PullRequest, trigger.MergeCommit, issue)
+		return read, outboxkit.Verdict{}, wait.Errorf("Dispatch has not yet supplied delivery %s#%d at %s for %s", trigger.Repository, trigger.PullRequest, trigger.MergeCommit, row.Issue)
 	}
-	return nil
+	if len(read.notices) == 0 {
+		if read.retry != nil {
+			return read, outboxkit.Verdict{}, read.retry
+		}
+		return read, outboxkit.Verdict{Drop: "no matching delivery needs a check notice"}, nil
+	}
+	return read, outboxkit.Verdict{}, nil
+}
+
+func (r *outbox) queueOutstandingDeliveryChecks(ctx context.Context, row record.OutboxRow, _ record.OutstandingDeliveryCheckRead, read outstandingDeliveryRead) error {
+	for _, notice := range read.notices {
+		if err := enqueueOutstandingDeliveryNotice(ctx, r.pool, r.records, row.Issue, notice, r.now(), r.wake); err != nil {
+			return err
+		}
+	}
+	return read.retry
 }
 
 func (r *outbox) verificationNoticeCurrent(ctx context.Context, issue, reason string) (bool, error) {
@@ -99,7 +127,11 @@ func (w *workflowRuntime) tellOutstandingDeliveryChecks(ctx context.Context, sta
 			}
 		}
 	}
-	return queueOutstandingDeliveryChecks(ctx, w.pool, w.records, state, delivery, w.clockNow(), w.wakeOutbox)
+	reason := outstandingDeliveryNoticeReason(delivery)
+	if state.State != "open" || reason == "" {
+		return nil
+	}
+	return enqueueOutstandingDeliveryNotice(ctx, w.pool, w.records, state.Issue, outstandingDeliveryNotice{delivery: delivery, reason: reason}, w.clockNow(), w.wakeOutbox)
 }
 
 func outstandingDeliveryNoticeReason(delivery dispatch.CloseVerificationDelivery) string {
@@ -118,25 +150,22 @@ func outstandingDeliveryNoticeReason(delivery dispatch.CloseVerificationDelivery
 	return fmt.Sprintf("%s at %s still needs a passing result for %s.", pull, delivery.MergeCommit, strings.Join(slices.Compact(names), ", "))
 }
 
-func queueOutstandingDeliveryChecks(ctx context.Context, pool *store.Pool, records record.Store, state dispatch.CloseState,
-	delivery dispatch.CloseVerificationDelivery, now time.Time, wake func(string, record.OutboxKind),
+func enqueueOutstandingDeliveryNotice(ctx context.Context, pool *store.Pool, records record.Store, issue string,
+	pending outstandingDeliveryNotice, now time.Time, wake func(string, record.OutboxKind),
 ) error {
-	reason := outstandingDeliveryNoticeReason(delivery)
-	if state.State != "open" || reason == "" {
-		return nil
-	}
+	delivery := pending.delivery
 	keys := make([]string, 0, len(delivery.Checks))
 	for _, check := range delivery.Checks {
 		keys = append(keys, check.Check+"\x00"+check.ResultID)
 	}
 	slices.Sort(keys)
 	const kind = record.ProductionVerificationEndedNotice
-	source := fmt.Sprintf("%s/%s/%s/%d/%s", kind, state.Issue, strings.ToLower(delivery.Repository), delivery.PullRequest, delivery.MergeCommit)
+	source := fmt.Sprintf("%s/%s/%s/%d/%s", kind, issue, strings.ToLower(delivery.Repository), delivery.PullRequest, delivery.MergeCommit)
 	mark := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(slices.Compact(keys), "\x00"))))
 	var queued bool
 	err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		notice := record.Notice{Kind: kind, Role: claim.RoleArchitect, Reason: reason}
-		row, err := record.NewOutboxRow(state.Issue, notice, now)
+		notice := record.Notice{Kind: kind, Role: claim.RoleArchitect, Reason: pending.reason}
+		row, err := record.NewOutboxRow(issue, notice, now)
 		if err != nil {
 			return err
 		}
@@ -145,7 +174,7 @@ func queueOutstandingDeliveryChecks(ctx context.Context, pool *store.Pool, recor
 		return err
 	})
 	if err == nil && queued {
-		wake(state.Issue, record.OutboxKindNotice)
+		wake(issue, record.OutboxKindNotice)
 	}
 	return err
 }

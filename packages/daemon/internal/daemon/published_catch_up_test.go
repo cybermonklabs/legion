@@ -230,8 +230,8 @@ func (c *publishedCatchUp) sendsOnce(taken notify.Published, refused error, befo
 		return taken, refused
 	}}
 	c.runner.owedDelivered, c.runner.corePoint, c.runner.coreNow = tellCoreNothing, refuseCorePoint, c.runner.now
-	row, notice := leaseCatchUp(c.t, c.pool, c.runner.records, "INFRA-12", c.clock)
-	err := c.runner.notice(c.t.Context(), row, notice)
+	row, _ := leaseCatchUp(c.t, c.pool, c.runner.records, "INFRA-12", c.clock)
+	err := c.runner.execute(c.t.Context(), row)
 	if sends != 1 {
 		c.t.Fatalf("send the catch-up: %v, after %d publishes; want one", err, sends)
 	}
@@ -322,11 +322,7 @@ func (c *publishedCatchUp) unsent(id int64) {
 		row = leased
 		return err
 	})
-	payload, err := record.DecodeOutboxPayload(row)
-	if err != nil {
-		c.t.Fatalf("decode the catch-up of row %d: %v", id, err)
-	}
-	if err := c.runner.notice(c.t.Context(), row, payload.(record.Notice)); err != nil {
+	if err := c.runner.execute(c.t.Context(), row); err != nil {
 		c.t.Fatalf("run the catch-up of row %d: %v", id, err)
 	}
 	c.write("finish the catch-up", func(ctx context.Context, tx pgx.Tx) error {

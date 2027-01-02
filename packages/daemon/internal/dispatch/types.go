@@ -54,8 +54,8 @@ type Client interface {
 	PutPlan(ctx context.Context, key, id string, plan report.PlanWrite) error
 	PutAttestation(ctx context.Context, issue string, key AttestationKey, write report.AttestationWrite) error
 	WebhookAppInstalled(ctx context.Context, repo string) (bool, error)
-	OutageJoin(ctx context.Context, join OutageJoin) (string, error)
-	OutageEnd(ctx context.Context, project string, item, effect int64) error
+	OutageJoin(ctx context.Context, join OutageJoin) (OutageReceipt, error)
+	OutageEnd(ctx context.Context, project string, item, effect int64) (OutageReceipt, error)
 }
 
 type DesignGateDocument struct {

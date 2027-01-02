@@ -65,7 +65,7 @@ func TestASpecDecisionNobodyInItsTreeHearsIsKeptForItsTreesNextArchitect(t *test
 				runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 				row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", decision, time.Now()))
 				for attempt := range 2 {
-					if err := runner.notice(ctx, row, decision); err != nil {
+					if err := runner.execute(ctx, row); err != nil {
 						t.Fatalf("attempt %d: %v", attempt, err)
 					}
 				}
@@ -103,8 +103,15 @@ func TestTheOpeningOfACarriedGateTellsNoArchitectOfARunningTree(t *testing.T) {
 			runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			opened := record.Notice{Kind: "carried-gate-opened", Version: 3, Reason: "a human approved LEGION-9's spec", Actor: "user:alice", Ref: "dispatch://LEGION-9/spec"}
 			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", opened, time.Now()))
-			if err := runner.notice(ctx, row, opened); err != nil {
+			runner.beforeExecute = func(row record.OutboxRow) {
+				t.Errorf("the executor ran for carried-gate notice %d after its architect was already running or starting", row.ID)
+			}
+			if err := runner.execute(ctx, row); err != nil {
 				t.Fatalf("notice: %v", err)
+			}
+			runner.settle(ctx, row, nil)
+			if _, kept := outboxRowOf(t, pool, row.ID); kept {
+				t.Fatal("the carried-gate notice did not settle")
 			}
 			if attempts, delivered := publisher.snapshot(); attempts != 0 || len(delivered) != 0 {
 				t.Fatalf("%d publishes, delivered %+v; want none: the opening asks nothing of the architect", attempts, delivered)
@@ -132,7 +139,7 @@ func TestTheMachinerysNoticeToAStoppedTreeWritesNoParkedDecision(t *testing.T) {
 	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	notice := record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: "LEGION-2 is backlog"}
 	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", notice, time.Now()))
-	if err := runner.notice(ctx, row, notice); err != nil {
+	if err := runner.execute(ctx, row); err != nil {
 		t.Fatalf("notice: %v", err)
 	}
 	if queued := controllerNoticeRows(t, pool); queued != 0 {
@@ -168,7 +175,7 @@ func TestASpecDecisionThatNamesNoPersonIsNotKept(t *testing.T) {
 			publisher := &holderPublisher{}
 			runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", tc.notice, time.Now()))
-			if err := runner.notice(ctx, row, tc.notice); err != nil {
+			if err := runner.execute(ctx, row); err != nil {
 				t.Fatalf("notice: %v", err)
 			}
 			if queued := controllerNoticeRows(t, pool); queued != 0 {
@@ -220,7 +227,7 @@ func TestAChangesRequestAnApprovalWithNoSequenceFollowedIsNotKept(t *testing.T) 
 			notice := record.Notice{Kind: "design-changes-requested", Version: 3, Reason: "name the rollback path", Actor: "user:alice",
 				Ref: "dispatch://LEGION-1/spec", Review: tc.review}
 			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", notice, time.Now()))
-			if err := runner.notice(ctx, row, notice); err != nil {
+			if err := runner.execute(ctx, row); err != nil {
 				t.Fatalf("notice: %v", err)
 			}
 			kept := keptDecisions(t, pool, records, "LEGION-1")
@@ -245,7 +252,7 @@ func TestGatedStepsKeepADecisionForEachDocumentAPersonReviewed(t *testing.T) {
 	spec := record.Notice{Kind: "design-approved", Version: 4, Actor: "user:alice", Ref: "dispatch://LEGION-1/spec"}
 	for _, decision := range []record.Notice{criteria, spec} {
 		row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", decision, time.Now()))
-		if err := runner.notice(ctx, row, decision); err != nil {
+		if err := runner.execute(ctx, row); err != nil {
 			t.Fatalf("relay the approval of %s: %v", decision.Ref, err)
 		}
 	}
@@ -284,7 +291,7 @@ func TestALateChangesRequestLeavesTheNewerParkedDecision(t *testing.T) {
 	relay := func(notice record.Notice) {
 		t.Helper()
 		row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", notice, time.Now()))
-		if err := runner.notice(ctx, row, notice); err != nil {
+		if err := runner.execute(ctx, row); err != nil {
 			t.Fatalf("relay the changes request at version %d: %v", notice.Version, err)
 		}
 	}
@@ -603,7 +610,7 @@ func TestOnlyADeliveredCatchUpForgetsTheDecisionsItNamed(t *testing.T) {
 				Generation: 1, Launch: 1, Decided: "a person decided on the tree",
 				Kept: &record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: spec, At: at}}}}}
 			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", catchUp, time.Now()))
-			if err := runner.notice(ctx, row, catchUp); err != nil {
+			if err := runner.execute(ctx, row); err != nil {
 				t.Fatalf("run the catch-up: %v", err)
 			}
 			if left := keptDecisions(t, pool, records, "LEGION-1"); len(left) != tc.stillKept {

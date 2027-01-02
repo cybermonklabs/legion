@@ -20,14 +20,15 @@ func (s *Server) OutageEnd(w http.ResponseWriter, r *http.Request, project strin
 		return
 	}
 	status := "done"
+	end := &core.OutageEndWrite{Project: project, Input: input, Recovery: recovery}
 	_, err = issuekit.Of(s.Server).WriteIssue(ctx, core.IssueWriteCall{
 		Writer: writer, Key: issue, Fields: core.UpdateIssueInput{Status: &status},
 		Outliving: core.OutlivingTheClient(r), AdviceRoute: core.RouteName(ctx),
-		OutageEnd: &core.OutageEndWrite{Project: project, Issue: issue, Input: input, Recovery: recovery},
+		OutageEnd: end,
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.LegionOutageRecord{Project: project, Item: input.Item, Issue: issue, Ended: true})
+	core.WriteOutageAnswer(w, end.Answer())
 }

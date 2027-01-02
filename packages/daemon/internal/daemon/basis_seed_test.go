@@ -859,6 +859,11 @@ func TestAPendingBasisSeedNoStepWaitsOnEndsWithoutARead(t *testing.T) {
 			if tc.pending {
 				rig.pendingOnBasis(basisSeedRoot, basisSeedRootDoc)
 			}
+			rig.runner.beforeExecute = func(row record.OutboxRow) {
+				if row.Kind == record.OutboxKindPendingBasisSeed {
+					t.Errorf("the executor ran for stale pending-basis seed %d", row.ID)
+				}
+			}
 
 			runSeed(t, rig, tc.seed)
 

@@ -504,7 +504,9 @@ func TestALeftTreeStopWaitsForTheMachineOfAStoredClaimInItsTree(t *testing.T) {
 		tree, state, machineTree string
 		op                       record.SuperviseOp
 		waits, closeUnmoved      bool
+		pin                      bool
 	}{
+		{name: "a pod pinned to the tree the issue left", machineTree: rootKey, op: "end_session", pin: true},
 		{name: "a claim that may still run in the old tree", tree: rootKey, state: "ready", op: "end_session", waits: true},
 		{name: "a claim that runs nothing in the old tree", tree: rootKey, state: "queued", op: "end_session"},
 		{name: "a claim its new tree re-pointed", tree: childKey, state: "ready", op: "end_session"},
@@ -546,6 +548,9 @@ func TestALeftTreeStopWaitsForTheMachineOfAStoredClaimInItsTree(t *testing.T) {
 			}
 			payload := record.SuperviseRequest{Op: tc.op, Tree: rootKey, Role: claim.RolePlanner, Generation: 1,
 				Reason: childKey + " left tree " + rootKey}
+			if tc.pin {
+				payload.PodUID = "old-tree-pod"
+			}
 			if tc.op == "tree_close" {
 				payload.Linger = 1
 			}
@@ -555,6 +560,8 @@ func TestALeftTreeStopWaitsForTheMachineOfAStoredClaimInItsTree(t *testing.T) {
 				enqueueOutbox(t, pool, records, mustOutboxRow(t, rootKey, record.SuperviseRequest{Op: "tree_close", Tree: rootKey,
 					Role: claim.RoleArchitect, Generation: 1, Linger: 1}, futureClose))
 			}
+			executed := false
+			runner.beforeExecute = func(record.OutboxRow) { executed = true }
 			err := runner.execute(ctx, mustOutboxRow(t, childKey, payload, time.Now()))
 			if tc.waits {
 				if !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), "supervising machine of its stored claim "+string(planner)) {
@@ -562,6 +569,9 @@ func TestALeftTreeStopWaitsForTheMachineOfAStoredClaimInItsTree(t *testing.T) {
 				}
 			} else if err != nil {
 				t.Fatalf("the old tree's %s with the stored claim %q in %q = %v; want it finished, with nothing to stop", tc.op, tc.state, tc.tree, err)
+			}
+			if executed != tc.closeUnmoved {
+				t.Fatalf("the stop entered the executor = %t, want %t", executed, tc.closeUnmoved)
 			}
 			if tc.machineTree == thirdTree {
 				machine, found := sup.Machine(planner)

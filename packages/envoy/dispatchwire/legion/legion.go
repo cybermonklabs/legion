@@ -6,6 +6,16 @@ import (
 	"time"
 )
 
+// OutageEffectDispositionHeader describes a successful write's effect, not the outage item's state.
+// When a server omits it, the caller has no disposition for the effect.
+const OutageEffectDispositionHeader = "Dispatch-Outage-Effect-Disposition"
+
+const (
+	OutageApplied         = "applied"
+	OutageOnlyRecorded    = "receipt_only"
+	OutageAlreadyRecorded = "already_recorded"
+)
+
 // ProjectControllerWrite names the sessions of a project's controller, without the member actor,
 // which names its writer. Dispatch tells a null member from an absent one.
 type ProjectControllerWrite struct {

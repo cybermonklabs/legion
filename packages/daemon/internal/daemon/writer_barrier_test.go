@@ -258,8 +258,9 @@ var writerRows = []writerRow{
 		return rig.w.owedTaskDelivered(ctx, barrierClaim.Issue, 1, time.Now())
 	}),
 	onBarrierRig("outbox lane: a workflow core point at its time (deliverCorePoint, the core's runner)", withWorkflowCore, func(ctx context.Context, rig *barrierRig) error {
-		return rig.w.deliverCorePoint(ctx, barrierClaim.Issue, record.CorePoint{Core: workflowcore.Name, Project: "LEGION", ID: 1,
+		_, err := rig.w.deliverCorePoint(ctx, barrierClaim.Issue, record.CorePoint{Core: workflowcore.Name, Project: "LEGION", ID: 1,
 			Obligation: record.ObligationRef{Kind: "work", Subject: barrierClaim.Issue, Episode: 1}, Point: "due"})
+		return err
 	}),
 	{name: "outbox lane: conflictRoleMessage", prepare: deliveredConflictNotice},
 	onBarrierRig("outbox lane: dropHandover", nil, func(ctx context.Context, rig *barrierRig) error {

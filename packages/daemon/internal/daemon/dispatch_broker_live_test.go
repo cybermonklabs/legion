@@ -2115,7 +2115,10 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 			Subject: issueKey + "/task", Episode: 1, LastError: "the " + run + " run's outage join through the daemon's client"})
 		return err
 	})
-	call("OutageEnd", false, func() error { return client.OutageEnd(ctx, rigP, item, effect+1) })
+	call("OutageEnd", false, func() error {
+		_, err := client.OutageEnd(ctx, rigP, item, effect+1)
+		return err
+	})
 	call("PostRoleFailure", false, func() error {
 		return client.PostRoleFailure(ctx, issueKey, dispatch.RoleFailure{Kind: "start_failed", Role: "implementer",
 			Session: refs.session, Cause: "launch_refused", Detail: "the " + run + " run's failed start through the daemon's client",

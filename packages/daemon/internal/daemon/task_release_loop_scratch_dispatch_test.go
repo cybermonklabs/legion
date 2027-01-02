@@ -257,8 +257,8 @@ func TestCancelledPlannerReleaseDoesNotRepeatOnScratchDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if handled, err := s.runner.taskWaitDue(ctx, row, due); err != nil || !handled {
-		t.Fatalf("run the held task's deadline against Dispatch: handled %t, error %v", handled, err)
+	if err := s.runner.execute(ctx, row); err != nil {
+		t.Fatalf("run the held task's deadline against Dispatch: %v", err)
 	}
 	ready := readTypedPlan(t, s.client, s.issue)
 	if !slices.ContainsFunc(ready.TaskWaits(), func(wait report.TaskWait) bool {

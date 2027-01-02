@@ -324,27 +324,28 @@ func (w *workflowRuntime) owedTaskDelivered(ctx context.Context, issue string, i
 	return err
 }
 
-func (w *workflowRuntime) deliverCorePoint(ctx context.Context, issue string, p record.CorePoint) error {
+func (w *workflowRuntime) deliverCorePoint(ctx context.Context, issue string, p record.CorePoint) (bool, error) {
 	point, err := workflowcore.PointOf(issue, p)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if _, err := w.runner.DeliverPoint(ctx, point); err != nil {
-		return err
-	}
-	if point.Kind != "start" || point.Point != string(coredaemon.PointUntil) {
-		return nil
+	delivered, err := w.runner.DeliverPoint(ctx, point)
+	if err != nil || point.Kind != "start" || point.Point != string(coredaemon.PointUntil) {
+		return delivered, err
 	}
 	owned, err := store.ReadOnly(ctx, w.pool, "read the task workflow owner of a start point", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		return record.HasTaskWorkflowImport(ctx, tx, w.records, point.Project, issue)
 	})
 	if err != nil || !owned {
-		return err
+		return delivered, err
 	}
 	if w.taskIssues == nil {
-		return fmt.Errorf("cannot read the native task workflow of %s for start point %d", issue, point.ID)
+		return false, fmt.Errorf("cannot read the native task workflow of %s for start point %d", issue, point.ID)
 	}
-	return w.readAffectedTaskIssue(ctx, issue)
+	if err := w.readAffectedTaskIssue(ctx, issue); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (w *workflowRuntime) workflowCore(_ record.Store, engine *workflow.Engine) workflow.CoreEvents {

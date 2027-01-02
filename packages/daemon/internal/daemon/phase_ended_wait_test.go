@@ -151,6 +151,11 @@ func TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce(t *testing.T) {
 			runner, sup, pool, publisher, _, logs := unheldTesterRunner(t)
 			tc.claim(t, runner, sup, pool)
 			phaseEndedRowMadeAt(t, runner, pool, time.Now().Add(-time.Minute))
+			runner.beforeExecute = func(row record.OutboxRow) {
+				if tc.ended != "" && row.Kind == record.OutboxKindPhaseEnded {
+					t.Errorf("the executor ran for a phase end its recipient no longer owes: %d", row.ID)
+				}
+			}
 
 			drainAt(t, runner, 0, "the row's first attempt")
 			attempts, _ := publisher.snapshot()

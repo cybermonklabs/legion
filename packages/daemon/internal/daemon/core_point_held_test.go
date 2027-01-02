@@ -128,8 +128,34 @@ func TestADuePointIsDeliveredAndAPointNoRunnerTakesIsAFailure(t *testing.T) {
 		w := corePointRuntime(t, pool)
 		nativeCorePointReader(t, w, key, nil, nil)
 		logged := corePointLane(t, w, key)
-		if strings.Contains(logged, "outbox row failed") || strings.Contains(logged, "outbox row waits") {
-			t.Fatalf("the lane of %s logged %q, want its points delivered with neither line", key, logged)
+		if strings.Contains(logged, "outbox row failed") || strings.Contains(logged, "outbox row waits") ||
+			strings.Contains(logged, "the core point owes neither an event nor a task reconciliation") {
+			t.Fatalf("the lane of %s logged %q, want its current points delivered, not dropped or retried", key, logged)
+		}
+		var events int
+		if err := pool.QueryRow(t.Context(), `select count(*) from core_events
+			where core = $1 and subject = $2 and key = 'point:LEGION:1000000'`, workflowcore.Name, key).Scan(&events); err != nil || events != 1 {
+			t.Fatalf("the due point produced %d core events under its key, want 1 (read error %v)", events, err)
+		}
+	})
+	t.Run("a point with no obligation or imported work is dropped", func(t *testing.T) {
+		t.Parallel()
+		pool := isolatedOutboxPool(t)
+		const key = "LEGION-210"
+		records := record.NewStore()
+		seedWaitingPlan(t, pool, records, key)
+		due := time.Now().Add(-time.Hour).UTC()
+		enqueueOutbox(t, pool, records, mustOutboxRow(t, key, record.CorePoint{Core: workflowcore.Name, Project: "LEGION", ID: 1_000_002,
+			Due: due.UnixMilli(), Obligation: record.ObligationRef{Kind: "start", Subject: key + "/missing/1/tester/agent-wait", Episode: 91},
+			Point: "until"}, due))
+		logged := corePointLane(t, corePointRuntime(t, pool), key)
+		if !strings.Contains(logged, "the core point owes neither an event nor a task reconciliation") {
+			t.Fatalf("the stale point had no validator drop: %s", logged)
+		}
+		var applied bool
+		if err := pool.QueryRow(t.Context(), `select exists (select 1 from core_events
+			where core = $1 and subject = $2 and key = 'point:LEGION:1000002')`, workflowcore.Name, key).Scan(&applied); err != nil || applied {
+			t.Fatalf("the stale point produced a core event: %t, %v", applied, err)
 		}
 	})
 	t.Run("a point the runner refuses is a failure", func(t *testing.T) {

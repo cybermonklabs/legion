@@ -75,11 +75,11 @@ func TestAWriteOfWhatACatchUpNamesWaitsForAPassBeforeItsFirstRow(t *testing.T) {
 	t.Parallel()
 	for name, write := range map[string]func(c *publishedCatchUp) func() error{
 		"the answer that nobody read it": func(c *publishedCatchUp) func() error {
-			row, notice := leaseCatchUp(c.t, c.pool, c.runner.records, "INFRA-12", c.clock)
+			row, _ := leaseCatchUp(c.t, c.pool, c.runner.records, "INFRA-12", c.clock)
 			c.runner.notices = &answeredSend{answer: func(outboxPublish) (notify.Published, error) {
 				return notify.Published{}, &notify.EndedError{Reason: listenerwire.ReasonExpired}
 			}}
-			return func() error { return c.runner.notice(c.t.Context(), row, notice) }
+			return func() error { return c.runner.execute(c.t.Context(), row) }
 		},
 		"the narrowing of a start's task": func(c *publishedCatchUp) func() error {
 			named, err := json.Marshal(record.KeptDecisions{Decisions: []record.DecisionMark{c.answer.Mark()}})
@@ -94,11 +94,11 @@ func TestAWriteOfWhatACatchUpNamesWaitsForAPassBeforeItsFirstRow(t *testing.T) {
 			}
 		},
 		"the end of a catch-up whose holder takes no message of its kind": func(c *publishedCatchUp) func() error {
-			row, notice := leaseCatchUp(c.t, c.pool, c.runner.records, "INFRA-12", c.clock)
+			row, _ := leaseCatchUp(c.t, c.pool, c.runner.records, "INFRA-12", c.clock)
 			c.runner.notices = &answeredSend{answer: func(outboxPublish) (notify.Published, error) {
 				return notify.Published{}, notify.ErrRefusedByHolder{Holder: "ses_infra_architect"}
 			}}
-			if err := c.runner.notice(c.t.Context(), row, notice); err != nil {
+			if err := c.runner.execute(c.t.Context(), row); err != nil {
 				c.t.Fatalf("send the catch-up to a holder that takes none: %v", err)
 			}
 			return func() error { return c.runner.finish(c.t.Context(), row, nil) }

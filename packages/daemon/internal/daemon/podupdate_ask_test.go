@@ -323,6 +323,9 @@ func TestPodUpdateAskForARoundTheClaimLeftPublishesNothing(t *testing.T) {
 			publisher := &outboxPublisher{}
 			runner, logs := askRunner(t, publisher, tc.rounds)
 			row := askRow(t, runner, claim.RoleTester)
+			runner.beforeExecute = func(row record.OutboxRow) {
+				t.Errorf("the executor ran for an update ask of a superseded round: %d", row.ID)
+			}
 			if err := runner.execute(context.Background(), row); err != nil {
 				t.Fatalf("the ask of a round the claim left = %v, want the row finished", err)
 			}

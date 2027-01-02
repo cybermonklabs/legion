@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/jackc/pgx/v5"
 
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -20,6 +21,23 @@ type LegionOutageInput struct {
 	Subject   string `json:"subject"`
 	Episode   int64  `json:"episode"`
 	LastError string `json:"last_error"`
+}
+
+const (
+	OutageApplied         = legionwire.OutageApplied
+	OutageOnlyRecorded    = legionwire.OutageOnlyRecorded
+	OutageAlreadyRecorded = legionwire.OutageAlreadyRecorded
+)
+
+func OutageOpened(project string, item int64, issue string) OutageRecovery {
+	return OutageRecovery{Answer: LegionOutageRecord{Project: project, Item: item, Issue: issue}, Disposition: OutageApplied}
+}
+
+func WriteOutageAnswer(w http.ResponseWriter, point OutageRecovery) {
+	if point.Disposition != "" {
+		w.Header().Set(legionwire.OutageEffectDispositionHeader, point.Disposition)
+	}
+	WriteJSON(w, http.StatusOK, point.Answer)
 }
 
 func ReadOutageItem(ctx context.Context, q Queryer, project string, item int64) (issue string, ended, found bool, err error) {

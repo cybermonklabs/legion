@@ -55,6 +55,11 @@ func TestACapPromptToAnOverClaimEndsAtOnceHeldOrEvicted(t *testing.T) {
 			row := mustOutboxRow(t, "LEGION-208", record.CapPrompt{Role: claim.RoleTester, Claim: token, Body: "The review round cap is reached."}, time.Now())
 			row.CreatedAt = time.Now().Add(-time.Minute)
 			enqueueOutbox(t, pool, runner.records, row)
+			runner.beforeExecute = func(row record.OutboxRow) {
+				if tc.over && row.Kind == record.OutboxKindCapPrompt {
+					t.Errorf("the executor ran for a cap prompt whose claim was over: %d", row.ID)
+				}
+			}
 
 			drainAt(t, runner, 0, "the cap prompt's first attempt")
 			attempts, _ := publisher.snapshot()

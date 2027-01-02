@@ -119,6 +119,9 @@ func TestTaskImportWakesTheEarlierWorkerAtItsRetainedDeadline(t *testing.T) {
 		where issue = $1 and declared_wait->>'id' = $2`, issue, waitID).Scan(&endCause); err != nil || endCause != "its time came" {
 		t.Fatalf("the retained declaration end is %q, error %v", endCause, err)
 	}
+	runner.beforeExecute = func(row record.OutboxRow) {
+		t.Errorf("the executor ran for the already-ended retained deadline %d", row.ID)
+	}
 	if err := runner.run(ctx, row); err != nil || len(got) != 1 {
 		t.Fatalf("replaying the completed deadline returned error %v and gave %d wakes", err, len(got))
 	}

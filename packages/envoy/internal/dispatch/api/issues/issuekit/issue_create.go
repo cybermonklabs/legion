@@ -582,7 +582,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		s.PublishAt(r.Context(), ledger.CommittedAt(), *outageComment)
 	}
 	if outage != nil {
-		routing.WriteJSON(w, http.StatusOK, core.LegionOutageRecord{Project: input.Project, Item: outage.Item, Issue: key})
+		core.WriteOutageAnswer(w, core.OutageOpened(input.Project, outage.Item, key))
 		return
 	}
 	if !recordInTx {

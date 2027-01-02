@@ -8,5 +8,6 @@ type LegionOutageRecord struct {
 }
 
 type OutageRecovery struct {
-	Answer LegionOutageRecord `json:"answer"`
+	Answer      LegionOutageRecord `json:"answer"`
+	Disposition string             `json:"effect_disposition,omitempty"`
 }

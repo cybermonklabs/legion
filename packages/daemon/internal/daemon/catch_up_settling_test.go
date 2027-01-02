@@ -212,7 +212,7 @@ func TestAReadyLeavesTheCatchUpThatIsPublishingWhatItNamed(t *testing.T) {
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
 		supervisor: sup, project: "legion", now: func() time.Time { return now }, engine: wakeEngine(records, nil, func() time.Time { return now }), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
-	if err := runner.notice(ctx, leased, payload); err != nil {
+	if err := runner.execute(ctx, leased); err != nil {
 		t.Fatalf("run the publishing catch-up: %v", err)
 	}
 	publisher.ranHook(t)

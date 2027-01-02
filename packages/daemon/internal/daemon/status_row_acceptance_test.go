@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestAStatusRowWritesNothingOverAnAcceptanceTheRecordHolds(t *testing.T) {
@@ -69,6 +71,9 @@ func TestAStatusRowDroppedWhileItWaitsOnTheLockRunsNothing(t *testing.T) {
 			waiting := make(chan string, 1)
 			locks := &issuelock.Locks{Waiting: func(issue string) { waiting <- issue }}
 			runner := &outbox{pool: pool, records: records, dispatch: client, log: quietLogger(), issueLocks: locks, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+			runner.beforeExecute = func(row record.OutboxRow) {
+				t.Errorf("the executor ran for the status write whose lease was lost: %d", row.ID)
+			}
 			release := locks.Accept(tc.key)
 			done := make(chan error, 1)
 			go func() { done <- runner.execute(context.Background(), leased) }()
@@ -144,6 +149,56 @@ func TestAStatusRowWaitsForAnAcceptanceOfItsIssue(t *testing.T) {
 	}
 	if want := []string{"retro"}; !slices.Equal(client.statuses, want) {
 		t.Fatalf("Dispatch writes = %q, want %q once the acceptance ended", client.statuses, want)
+	}
+}
+
+func TestAKeptStatusRowWritesUnderTheLockItsValidatorTook(t *testing.T) {
+	t.Parallel()
+	failed := errors.New("the Dispatch status write lost its reply")
+	for _, tc := range []struct {
+		name string
+		fail error
+	}{{name: "Dispatch accepts"}, {name: "Dispatch reply is lost", fail: failed}} {
+		t.Run(tc.name, func(t *testing.T) {
+			const key = "LEGION-784"
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			putOutboxIssue(t, pool, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Project: "LEGION", Tree: key, Title: key, Phase: phase.Testing, Generation: 1, Status: "retro", DispatchStatus: "in_progress"})
+			unblock := make(chan struct{})
+			release := sync.OnceFunc(func() { close(unblock) })
+			defer release()
+			client := &blockingDispatch{issue: dispatch.Issue{Key: key, Status: "in_progress"}, entered: make(chan struct{}), release: unblock, fail: tc.fail}
+			waiting, accepted := make(chan string, 1), make(chan struct{}, 1)
+			locks := &issuelock.Locks{Waiting: func(issue string) { waiting <- issue }}
+			runner := &outbox{pool: pool, records: records, dispatch: client, log: quietLogger(), issueLocks: locks, now: time.Now}
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, key, record.OrdinaryStatusWrite("retro", "in_progress", ""), time.Now()))
+			done := make(chan error, 1)
+			go func() { done <- runner.execute(t.Context(), row) }()
+			testwait.Receive(t, "the status write to reach Dispatch", client.entered)
+			go func() {
+				unlock := locks.Accept(key)
+				defer unlock()
+				accepted <- struct{}{}
+			}()
+			select {
+			case <-accepted:
+				t.Fatal("the issue's acceptance entered while the status write was still in Dispatch")
+			case got := <-waiting:
+				if got != key {
+					t.Fatalf("the acceptance waited on %s, want %s", got, key)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the acceptance neither waited nor entered")
+			}
+			release()
+			if err := testwait.Receive(t, "the Dispatch status write to finish", done); !errors.Is(err, tc.fail) {
+				t.Fatalf("status write = %v, want %v", err, tc.fail)
+			}
+			testwait.Receive(t, "the issue's acceptance to take the released lock", accepted)
+			if client.count() != 1 {
+				t.Fatalf("made %d network writes, want one", client.count())
+			}
+		})
 	}
 }
 

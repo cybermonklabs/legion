@@ -149,7 +149,7 @@ func (w *issueWrite) answerUnchanged(ctx context.Context) (*IssueWriteResult, er
 	if !w.changing.changed {
 		if call.OutageEnd != nil {
 			if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
-				return call.OutageEnd.Queue(ctx, b)
+				return call.OutageEnd.Queue(ctx, b, false)
 			}); err != nil {
 				return nil, err
 			}
@@ -555,7 +555,7 @@ func (w *issueWrite) queueReadBacks(ctx context.Context) (*IssueWriteResult, err
 	}
 	if call.OutageEnd != nil {
 		if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
-			return call.OutageEnd.Queue(ctx, b)
+			return call.OutageEnd.Queue(ctx, b, w.decided.closing || w.decided.statusChanged)
 		}); err != nil {
 			return nil, err
 		}

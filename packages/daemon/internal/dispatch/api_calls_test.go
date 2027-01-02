@@ -428,7 +428,7 @@ var documentedCalls = map[string]documentedCall{
 	},
 	"OutageEnd": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
-			return c.OutageEnd(ctx, callProject, 1, 1)
+			return errorOf(c.OutageEnd(ctx, callProject, 1, 1))
 		},
 		dropsAnswer: true,
 		refusals:    slices.Concat(keyedRefusals, []string{dispatch.ParentContended}),

@@ -413,7 +413,7 @@ func TestStoredEndsTheSendAndTellsNobody(t *testing.T) {
 			if _, err := pool.Exec(t.Context(), `update parked_decisions set claimed_by = $1`, row.ID); err != nil {
 				t.Fatal(err)
 			}
-			if err := runner.notice(t.Context(), row, catchUp); err != nil {
+			if err := runner.execute(t.Context(), row); err != nil {
 				t.Fatalf("run the catch-up: %v", err)
 			}
 			var free int
@@ -455,7 +455,7 @@ func tellOwnerLogged(t *testing.T, r *acceptanceRig, service *rolestandin.Servic
 	step := &record.NoticeStep{Task: r.task, Kind: "step", Place: 5, Starts: 1}
 	notice := record.Notice{Kind: record.OwnerStepNotice, Role: claim.RoleArchitect, Reason: "accept the widget", OwnerStep: step}
 	row := leasedOutboxRow(t, r.pool, r.records, mustOutboxRow(t, r.issue.Key, notice, time.Now()))
-	if err := runner.notice(r.ctx, row, notice); err != nil {
+	if err := runner.execute(r.ctx, row); err != nil {
 		t.Fatalf("run the owner step's notice: %v", err)
 	}
 	if sends := service.Sends(); len(sends) != 1 {

@@ -446,6 +446,17 @@ func testReleaseBootAtStoppedAcceptance(t *testing.T, scenario releaseBootScenar
 
 	rig.sup.deps.Conns.(*fake.Conns).Register(architect.Token, fake.NewConn())
 	if scenario != releaseBootStaysInWorkflow {
+		if scenario != releaseBootBacklogBeforeProcess {
+			rig.runner.beforeExecute = func(row record.OutboxRow) {
+				if row.Issue != issue.Key || row.Kind != record.OutboxKindSupervise {
+					return
+				}
+				payload, err := record.DecodeOutboxPayload(row)
+				if request, ok := payload.(record.SuperviseRequest); err == nil && ok && request.Op == "start" {
+					t.Error("the released acceptance architect's stale start entered the executor")
+				}
+			}
+		}
 		rig.run(t)
 		shown, err := board.IssueRow(ctx, issue.Key)
 		wantStatus, wantLabel := "backlog", true

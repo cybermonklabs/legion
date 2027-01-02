@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+
+	"github.com/sjawhar/envoy/dispatchwire/legion"
 )
 
 type OutageJoin struct {
@@ -26,8 +28,9 @@ type outageBody struct {
 	LastError string `json:"last_error,omitempty"`
 }
 
-type outageAnswer struct {
-	Issue string `json:"issue"`
+type OutageReceipt struct {
+	Issue       string `json:"issue"`
+	Disposition string `json:"-"`
 }
 
 func OutageKey(project string, item, effect int64) string {
@@ -38,22 +41,25 @@ func outagePath(project string) string {
 	return internalProjectPath(project) + "/outages"
 }
 
-func (c *HTTPClient) OutageJoin(ctx context.Context, join OutageJoin) (string, error) {
-	var answer outageAnswer
-	err := c.requestKeyed(ctx, http.MethodPost, outagePath(join.Project), OutageKey(join.Project, join.Item, join.Effect), outageBody{
+func (c *HTTPClient) OutageJoin(ctx context.Context, join OutageJoin) (OutageReceipt, error) {
+	var answer OutageReceipt
+	headers, err := c.exchange(ctx, c.httpClient, http.MethodPost, outagePath(join.Project), OutageKey(join.Project, join.Item, join.Effect), outageBody{
 		Action: "join", Item: join.Item, Effect: join.Effect, Kind: join.Kind, Subject: join.Subject,
 		Episode: join.Episode, LastError: join.LastError,
 	}, &answer)
 	if err != nil {
-		return "", fmt.Errorf("join outage item %d of %s: %w", join.Item, join.Project, err)
+		return OutageReceipt{}, fmt.Errorf("join outage item %d of %s: %w", join.Item, join.Project, err)
 	}
-	return answer.Issue, nil
+	answer.Disposition = headers.Get(legion.OutageEffectDispositionHeader)
+	return answer, nil
 }
 
-func (c *HTTPClient) OutageEnd(ctx context.Context, project string, item, effect int64) error {
-	if err := c.requestKeyed(ctx, http.MethodPost, outagePath(project), OutageKey(project, item, effect),
-		outageBody{Action: "end", Item: item, Effect: effect}, nil); err != nil {
-		return fmt.Errorf("end outage item %d of %s: %w", item, project, err)
+// OutageEnd accepts older successful replies that contained no usable receipt.
+func (c *HTTPClient) OutageEnd(ctx context.Context, project string, item, effect int64) (OutageReceipt, error) {
+	headers, err := c.exchange(ctx, c.httpClient, http.MethodPost, outagePath(project), OutageKey(project, item, effect),
+		outageBody{Action: "end", Item: item, Effect: effect}, nil)
+	if err != nil {
+		return OutageReceipt{}, fmt.Errorf("end outage item %d of %s: %w", item, project, err)
 	}
-	return nil
+	return OutageReceipt{Disposition: headers.Get(legion.OutageEffectDispositionHeader)}, nil
 }

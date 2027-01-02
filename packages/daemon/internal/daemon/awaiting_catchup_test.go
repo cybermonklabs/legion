@@ -1358,7 +1358,7 @@ func TestADelayedRegistrationDoesNotStrandARootAcrossASeedAndABoot(t *testing.T)
 	})
 	ctx := context.Background()
 	runner := &outbox{pool: pool, records: w.records, dispatch: client, handlers: w.handlers, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	if err := runner.seedGate(ctx, record.OutboxRow{Issue: "CAPTURE-100"}, record.GateSeed{ArtifactID: "artifact-root", Version: 3, Generation: 1}); err != nil {
+	if err := runner.execute(ctx, mustOutboxRow(t, "CAPTURE-100", record.GateSeed{ArtifactID: "artifact-root", Version: 3, Generation: 1}, time.Now())); err != nil {
 		t.Fatalf("seed the gate at version 3: %v", err)
 	}
 	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "review-11", intake.DispatchArtifact{Key: "CAPTURE-100", ArtifactID: "artifact-root",
@@ -1369,7 +1369,7 @@ func TestADelayedRegistrationDoesNotStrandARootAcrossASeedAndABoot(t *testing.T)
 		Version: 4, DispatchVersion: 4, Since: record.EventMark{Seq: 10}}, w.handlers...); err != nil {
 		t.Fatalf("register the gate at version 4: %v", err)
 	}
-	if err := runner.seedGate(ctx, record.OutboxRow{Issue: "CAPTURE-100"}, record.GateSeed{ArtifactID: "artifact-root", Version: 4, Generation: 1}); err != nil {
+	if err := runner.execute(ctx, mustOutboxRow(t, "CAPTURE-100", record.GateSeed{ArtifactID: "artifact-root", Version: 4, Generation: 1}, time.Now())); err != nil {
 		t.Fatalf("seed the gate at version 4: %v", err)
 	}
 	if err := bootCatchUp(t, w); err != nil {
@@ -1393,7 +1393,7 @@ func TestAGateSeedAnswersAGateWaitOnlyWhenTheRequestIsWithTheAgent(t *testing.T)
 	runner := &outbox{pool: pool, records: w.records, dispatch: client, handlers: w.handlers, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	seed := func() {
 		t.Helper()
-		if err := runner.seedGate(context.Background(), record.OutboxRow{Issue: "CAPTURE-100"}, record.GateSeed{ArtifactID: "artifact-root", Version: 4, Generation: 1}); err != nil {
+		if err := runner.execute(context.Background(), mustOutboxRow(t, "CAPTURE-100", record.GateSeed{ArtifactID: "artifact-root", Version: 4, Generation: 1}, time.Now())); err != nil {
 			t.Fatalf("seed the gate: %v", err)
 		}
 	}

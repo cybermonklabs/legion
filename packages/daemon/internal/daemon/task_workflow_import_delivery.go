@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	outboxkit "github.com/sjawhar/legion/daemon/internal/outbox"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -33,41 +34,60 @@ func (r *outbox) waitRetainedTaskNotice(ctx context.Context, row record.OutboxRo
 	return err
 }
 
-func (r *outbox) retainedTaskWaitDue(ctx context.Context, row record.OutboxRow, due record.WaitDue) (bool, error) {
+type retainedWaitDelivery struct {
+	workflow dispatch.TaskWorkflowImport
+	wait     dispatch.TaskImportWait
+}
+
+func (r *outbox) readRetainedWaitDue(ctx context.Context, row record.OutboxRow, due record.WaitDue) (*retainedWaitDelivery, outboxkit.Verdict, error) {
 	stage, err := store.ReadTaskWorkflowImport(ctx, r.pool, row.Issue)
 	if err != nil || stage.ID == "" {
-		return false, err
+		return nil, outboxkit.Verdict{}, err
 	}
 	if stage.Imported {
 		var converted dispatch.TaskWorkflowImport
 		if err := json.Unmarshal(stage.Payload, &converted); err != nil {
-			return true, err
+			return nil, outboxkit.Verdict{}, err
 		}
 		if i := slices.IndexFunc(converted.Waits, func(w dispatch.TaskImportWait) bool { return w.ID == due.ID }); i >= 0 {
-			return true, r.deliverRetainedTaskWait(ctx, row, converted, converted.Waits[i])
+			held := converted.Waits[i]
+			standing, err := r.retainedTaskWaitOpen(ctx, row.Issue, held.ID, held.Session)
+			if err != nil {
+				return nil, outboxkit.Verdict{}, err
+			}
+			if !standing {
+				return nil, outboxkit.Verdict{Drop: "the original task wait no longer stands"}, nil
+			}
+			if held.WakeAt.After(r.now()) {
+				return nil, outboxkit.Verdict{}, wait.Until(held.WakeAt, "the original task wait deadline has not arrived")
+			}
+			return &retainedWaitDelivery{workflow: converted, wait: held}, outboxkit.Verdict{}, nil
 		}
 	}
 	var source store.LegacyTaskSource
 	if err := json.Unmarshal(stage.Legacy, &source); err != nil {
-		return true, err
+		return nil, outboxkit.Verdict{}, err
 	}
 	for _, run := range source.Runs {
 		if run.Wait == nil || run.Wait.ID != due.ID {
 			continue
 		}
 		if run.Wait.EndedAt != nil {
-			return true, nil
+			return nil, outboxkit.Verdict{Drop: "the original task wait ended"}, nil
 		}
 		if !stage.Imported {
-			return true, wait.Errorf("retained wait %s waits for the task import of %s", due.ID, row.Issue)
+			return nil, outboxkit.Verdict{}, wait.Errorf("retained wait %s waits for the task import of %s", due.ID, row.Issue)
 		}
 		open, err := r.retainedTaskWaitOpen(ctx, row.Issue, due.ID, run.Wait.Session)
-		if err == nil && open {
-			err = fmt.Errorf("retained wait %s is missing from the imported workflow of %s", due.ID, row.Issue)
+		if err != nil {
+			return nil, outboxkit.Verdict{}, err
 		}
-		return true, err
+		if open {
+			return nil, outboxkit.Verdict{}, fmt.Errorf("retained wait %s is missing from the imported workflow of %s", due.ID, row.Issue)
+		}
+		return nil, outboxkit.Verdict{Drop: "the original task wait no longer stands"}, nil
 	}
-	return false, nil
+	return nil, outboxkit.Verdict{}, nil
 }
 
 func (r *outbox) retainedTaskWaitOpen(ctx context.Context, issue, id, session string) (bool, error) {
@@ -80,14 +100,8 @@ func (r *outbox) retainedTaskWaitOpen(ctx context.Context, issue, id, session st
 	})
 }
 
-func (r *outbox) deliverRetainedTaskWait(ctx context.Context, row record.OutboxRow, converted dispatch.TaskWorkflowImport, held dispatch.TaskImportWait) error {
-	standing, err := r.retainedTaskWaitOpen(ctx, row.Issue, held.ID, held.Session)
-	if err != nil || !standing {
-		return err
-	}
-	if held.WakeAt.After(r.now()) {
-		return wait.Until(held.WakeAt, "the original task wait deadline has not arrived")
-	}
+func (r *outbox) deliverRetainedTaskWait(ctx context.Context, row record.OutboxRow, read *retainedWaitDelivery) error {
+	converted, held := read.workflow, read.wait
 	attempt := findImportAttempt(converted.Attempts, held.Attempt)
 	if attempt == nil || converted.Plan == nil {
 		return fmt.Errorf("retained wait %s has no imported attempt %s", held.ID, held.Attempt)
@@ -156,20 +170,26 @@ func (r *outbox) tellRetainedWorker(ctx context.Context, row record.OutboxRow, p
 	return true, nil
 }
 
-func (r *outbox) retainedWaitWord(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) (bool, error) {
+type retainedWaitStart struct {
+	plan    *dispatch.TaskImportPlan
+	attempt *dispatch.TaskImportAttempt
+	session string
+}
+
+func (r *outbox) readRetainedWaitWord(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) (*retainedWaitStart, error) {
 	if payload.Op != "start" || payload.WaitID == "" || payload.Role == claim.RoleArchitect {
-		return false, nil
+		return nil, nil
 	}
 	stage, err := store.ReadTaskWorkflowImport(ctx, r.pool, row.Issue)
 	if err != nil || stage.ID == "" {
-		return false, err
+		return nil, err
 	}
 	if !stage.Imported {
-		return true, wait.Routine(wait.Errorf("the word of wait %s waits for the task import of %s", payload.WaitID, row.Issue))
+		return nil, wait.Routine(wait.Errorf("the word of wait %s waits for the task import of %s", payload.WaitID, row.Issue))
 	}
 	var converted dispatch.TaskWorkflowImport
 	if err := json.Unmarshal(stage.Payload, &converted); err != nil {
-		return true, err
+		return nil, err
 	}
 	run, err := store.ReadOnly(ctx, r.pool, "read the run of a retained wait", func(ctx context.Context, tx pgx.Tx) (store.LegacyTaskRun, error) {
 		var run store.LegacyTaskRun
@@ -185,16 +205,26 @@ func (r *outbox) retainedWaitWord(ctx context.Context, row record.OutboxRow, pay
 		return run, err
 	})
 	if err != nil {
-		return true, err
+		return nil, err
 	}
-	var told bool
+	read := &retainedWaitStart{}
 	attempt := findImportAttempt(converted.Attempts, run.ID(row.Issue))
 	if run.Wait != nil && attempt != nil && len(attempt.Launches) != 0 && converted.Plan != nil {
-		if told, err = r.tellRetainedWorker(ctx, row, *converted.Plan, *attempt, payload.WaitID, run.Wait.Session, payload.Task); err != nil {
-			return true, err
+		read.plan, read.attempt, read.session = converted.Plan, attempt, run.Wait.Session
+	}
+	return read, nil
+}
+
+func (r *outbox) retainedWaitWord(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, read *retainedWaitStart) error {
+	var told bool
+	if read.plan != nil {
+		var err error
+		told, err = r.tellRetainedWorker(ctx, row, *read.plan, *read.attempt, payload.WaitID, read.session, payload.Task)
+		if err != nil {
+			return err
 		}
 	}
 	r.log.Info("outbox word of a wait from before the task import; nothing was started", "row", row.ID, "issue", row.Issue,
 		"wait", payload.WaitID, "role", payload.Role, "told", told)
-	return true, nil
+	return nil
 }

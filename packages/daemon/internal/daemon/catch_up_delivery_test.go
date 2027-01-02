@@ -69,7 +69,7 @@ func (d *catchUpDelivery) putSpecGate(t *testing.T, artifact string, version int
 func (d *catchUpDelivery) deliver(t *testing.T) (record.Notice, []record.Notice) {
 	t.Helper()
 	leased, queued := leaseCatchUp(t, d.pool, d.records, "LEGION-1", d.now)
-	if err := d.runner.notice(context.Background(), leased, queued); err != nil {
+	if err := d.runner.execute(context.Background(), leased); err != nil {
 		t.Fatalf("deliver the catch-up: %v", err)
 	}
 	var published []record.Notice
@@ -503,7 +503,7 @@ func TestAnUnreadCatchUpGivesNoWithheldApprovalBack(t *testing.T) {
 			ctx := context.Background()
 			w := newFillWindow(t)
 			first, queued := leaseCatchUp(t, w.pool, w.records, "LEGION-1", w.now)
-			if err := w.runner.notice(ctx, first, queued); err != nil {
+			if err := w.runner.execute(ctx, first); err != nil {
 				t.Fatalf("deliver the first catch-up: %v", err)
 			}
 			sent := w.publisher.published()[0].payload.(record.Notice)
@@ -516,8 +516,8 @@ func TestAnUnreadCatchUpGivesNoWithheldApprovalBack(t *testing.T) {
 				t.Fatal(err)
 			}
 			keptCatchUp(t, w.pool, w.records, "LEGION-1", 2, w.now)
-			second, later := leaseCatchUp(t, w.pool, w.records, "LEGION-1", w.now)
-			if err := w.runner.notice(ctx, second, later); err != nil {
+			second, _ := leaseCatchUp(t, w.pool, w.records, "LEGION-1", w.now)
+			if err := w.runner.execute(ctx, second); err != nil {
 				t.Fatalf("deliver the later catch-up: %v", err)
 			}
 			mustName(t, "the later catch-up", w.publisher.published()[1].payload.(record.Notice).CatchUp.Decided, fillWindowSentence)
@@ -558,7 +558,7 @@ func TestACatchUpWhoseFirstAnswerIsLostKeepsTheKeptApprovalItsStoredForwardWithh
 
 	leased, queued := leaseCatchUp(t, w.pool, w.records, "LEGION-1", w.now)
 	key := queued.PublishKey(leased)
-	lost := w.runner.notice(ctx, leased, queued)
+	lost := w.runner.execute(ctx, leased)
 	if lost == nil {
 		t.Fatal("the delivery whose answer was lost finished, want it to fail so that the row retries")
 	}
@@ -575,8 +575,8 @@ func TestACatchUpWhoseFirstAnswerIsLostKeepsTheKeptApprovalItsStoredForwardWithh
 	if err := w.digest(ctx); err != nil {
 		t.Fatal(err)
 	}
-	leased, queued = leaseCatchUp(t, w.pool, w.records, "LEGION-1", w.now)
-	if err := w.runner.notice(ctx, leased, queued); err != nil {
+	leased, _ = leaseCatchUp(t, w.pool, w.records, "LEGION-1", w.now)
+	if err := w.runner.execute(ctx, leased); err != nil {
 		t.Fatalf("retry the catch-up: %v", err)
 	}
 	sent := listener.sent()
@@ -646,7 +646,7 @@ func TestACatchUpComposedAgainSettlesTheKeptApprovalByTheTextDelivered(t *testin
 			}
 
 			leased, queued := leaseCatchUp(t, w.pool, w.records, "LEGION-1", w.now)
-			err := w.runner.notice(ctx, leased, queued)
+			err := w.runner.execute(ctx, leased)
 			switch {
 			case err == nil:
 				t.Fatal("the first attempt finished, want it to fail so that the row retries")
@@ -663,7 +663,7 @@ func TestACatchUpComposedAgainSettlesTheKeptApprovalByTheTextDelivered(t *testin
 			}
 			for attempt := 2; ; attempt++ {
 				leased, queued = leaseCatchUp(t, w.pool, w.records, "LEGION-1", w.now.Add(time.Minute))
-				err := w.runner.notice(ctx, leased, queued)
+				err := w.runner.execute(ctx, leased)
 				if err == nil {
 					break
 				}
