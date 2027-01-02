@@ -56,7 +56,12 @@ export default {
         }
         const owner = ownerOf(file, rule);
         for (let breach = 1; breach <= count; breach += 1) {
-          entries.push({ rule, owner, key: `${file}::${rule}#${breach}` });
+          entries.push({
+            rule,
+            owner,
+            key: `${file}::${rule}#${breach}`,
+            place: { files: [file], rest: `#${breach}` },
+          });
         }
       }
     }

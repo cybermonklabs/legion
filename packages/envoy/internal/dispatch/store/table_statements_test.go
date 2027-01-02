@@ -246,7 +246,9 @@ func statementProblems(stated, standing string, relations map[string]catalogRela
 	for _, name := range slices.Sorted(maps.Keys(relations)) {
 		if holdsRows(name) && !slices.Contains(names, name) {
 			refuse("%s has no line in %s. Look there first for a table that holds the same thing. If none does, add a line that says "+
-				"what this one holds and which table is the nearest; the head of the file gives the form%s", name, tableStatementsPath, tablesNamedLike(name, relations))
+				"what this one holds and which table is the nearest; the head of the file gives the form. Name the table in a list of "+
+				"packages/dispatch/e2e/reset.ts too, unless the reset reaches it through a foreign key: the browser test that finds it "+
+				"missing there is none of a pull request's fast checks%s", name, tableStatementsPath, tablesNamedLike(name, relations))
 		}
 	}
 

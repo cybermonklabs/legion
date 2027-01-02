@@ -17,16 +17,9 @@ type TokenSpan struct {
 
 const tokenPiece = 16 << 10
 
-func EncodeTokenJSON(n *Node, blocks *[]TokenSpan) ([]byte, error) {
-	if err := n.Validate(); err != nil {
-		return nil, err
-	}
-	return encodeTokenJSON(n, blocks)
-}
-
 func (d ValidDocument) TokenJSON(blocks *[]TokenSpan) ([]byte, error) {
 	if d.doc == nil {
-		return EncodeTokenJSON(nil, blocks)
+		return nil, (*Node)(nil).Validate()
 	}
 	return encodeTokenJSON(d.doc, blocks)
 }
@@ -41,8 +34,8 @@ func encodeTokenJSON(n *Node, blocks *[]TokenSpan) ([]byte, error) {
 	return encoded, nil
 }
 
-// WriteToken writes the JSON that EncodeTokenJSON answers for n to out, in pieces, so that the token
-// of a large document needs no buffer of the document's size.
+// WriteToken writes n's token JSON, which ValidDocument.TokenJSON answers for a document, to out in
+// pieces, so that the token of a large document needs no buffer of the document's size.
 func (n *Node) WriteToken(out io.Writer) error {
 	if err := n.Validate(); err != nil {
 		return err

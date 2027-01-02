@@ -56,6 +56,28 @@ func LingerCheckWorkers(ctx context.Context, store Store, tx pgx.Tx, issue Issue
 	return workers, nil
 }
 
+// ServesTask answers whether worker's process runs an open launch of one of issue's own tasks.
+func (s *Postgres) ServesTask(ctx context.Context, tx pgx.Tx, issue string, worker claim.Token) (bool, error) {
+	return servesTask(ctx, tx, issue, worker, "")
+}
+
+// ServesRetroTask answers whether worker's process runs an open launch of issue's own retro task.
+func (s *Postgres) ServesRetroTask(ctx context.Context, tx pgx.Tx, issue string, worker claim.Token) (bool, error) {
+	return servesTask(ctx, tx, issue, worker, claim.RetroTaskPrefix)
+}
+
+func servesTask(ctx context.Context, tx pgx.Tx, issue string, worker claim.Token, keysFrom string) (bool, error) {
+	var serves bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from task_agent_launches l
+		join task_issue_custody team on team.issue = l.issue and team.team_run = l.team_run
+		join claims c on c.token = l.claim_token and c.generation = l.process_generation
+		where l.claim_token = $1 and l.issue = $2 and starts_with(l.task_key, $3) and l.ended_at is null)`,
+		worker, issue, keysFrom).Scan(&serves); err != nil {
+		return false, fmt.Errorf("read whether %s serves a task of %s whose key starts with %q: %w", worker, issue, keysFrom, err)
+	}
+	return serves, nil
+}
+
 func LingerHolds(root Issue) bool {
 	return root.Lingers() && root.StoppedBy != "" && root.Status != DoneStatus
 }

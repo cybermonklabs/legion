@@ -253,6 +253,7 @@ marked, and `Enter` picks it.
 
 These work while the focus is in an issue's conversation tree: the Conversation tab wherever it draws the tree.
 `Enter`, the digits, `a`, `e` and `r` act on the selected row.
+The `t` chords of the [Issue](#issue) keys and the `g` chords of the [Global](#global) keys work from a row too; any other letter that the tree does not use does nothing there.
 
 | Keys | Action |
 | --- | --- |
@@ -261,10 +262,14 @@ These work while the focus is in an issue's conversation tree: the Conversation 
 | `Home` / `End` | First row / last row |
 | `←` | Fold the row, or go to the row above it |
 | `→` | Unfold the row, or go to the first row under it |
+| `o` | Fold the row, or unfold it |
+| `z` | Unfold every row you folded |
 | `Enter` | Answer the open question; on a post, write a new row beside it; on any other row, write a new row under it |
 | `Tab` / `Shift+Tab` | Put the row, or the row being written, one level in / one level out |
 | `.` / `,` | Zoom into the row / zoom back out one level |
 | `n` / `q` | Next proposal that waits for you / next open question |
+| `f` | Go to the next link in the row's words; after the last, the first again |
+| `Escape` | From a link or control in a row, go back to the row; from the row, leave the tree for the next control after it |
 | `1` – `9`, `0` | Pick a numbered option of the question |
 | `a` | Accept the proposal |
 | `e` | Edit the proposal's words in place |

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/results"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -153,8 +154,8 @@ func blockTextReads(t *testing.T, database *store.Store, document refstest.Seede
 	if err != nil {
 		t.Fatalf("resolve what alice may read: %v", err)
 	}
-	search := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: textsWords, Limit: searchkit.SearchDefaultLimitForTest, Who: caller.Recorded(), Viewer: viewer})
-	present := searchkit.SearchKindsStatementsForTest(searchkit.SearchKindsForTest(0))
+	search := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: textsWords, Limit: searchkit.SearchDefaultLimit, Who: caller.Recorded(), Viewer: viewer})
+	present := searchkit.SearchKindsStatementsForTest(searchkit.SearchKinds(0))
 	hit := func(row map[string]any) string {
 		if fmt.Sprint(row["id"]) != document.ID {
 			return ""
@@ -216,20 +217,20 @@ func blockTextReads(t *testing.T, database *store.Store, document refstest.Seede
 			Takes: takesKept,
 		},
 		{Name: "approvedCheckHistorySQL", Read: sent(approved, checkkit.ApprovedCheckHistorySQLForTest, approvedArguments...), Want: approvedWant, Takes: approvedTakes},
-		{Name: "approvedCheckIndexSQL", Read: sent(approved, issues.ApprovedCheckIndexSQLForTest, approvedArguments...), Want: approvedWant, Takes: approvedTakes},
+		{Name: "approvedCheckIndexSQL", Read: sent(approved, results.ApprovedCheckIndexSQLForTest, approvedArguments...), Want: approvedWant, Takes: approvedTakes},
 		{
 			Name: "indexedCheckBlock of a kept block",
 			Read: func(ctx context.Context, tx *explaintest.RecordedTx) (string, error) {
-				check, err := issues.IndexedCheckBlockForTest(ctx, tx, issues.CheckBlockRefForTest{ArtifactID: document.ID, BlockID: kept})
-				return fmt.Sprintf("approved at %d", issues.IndexedCheckApprovalCandidateForTest(&check)), err
+				check, err := results.IndexedCheckBlockForTest(ctx, tx, results.CheckBlockRefForTest{ArtifactID: document.ID, BlockID: kept})
+				return fmt.Sprintf("approved at %d", results.IndexedCheckApprovalCandidateForTest(&check)), err
 			},
 			Want: fmt.Sprintf("approved at %d", pin),
 		},
 		{
 			Name: "indexedCheckBlock of a dropped block",
 			Read: func(ctx context.Context, tx *explaintest.RecordedTx) (string, error) {
-				check, err := issues.IndexedCheckBlockForTest(ctx, tx, issues.CheckBlockRefForTest{ArtifactID: document.ID, BlockID: dropped})
-				return fmt.Sprintf("approved at %d", issues.IndexedCheckApprovalCandidateForTest(&check)), err
+				check, err := results.IndexedCheckBlockForTest(ctx, tx, results.CheckBlockRefForTest{ArtifactID: document.ID, BlockID: dropped})
+				return fmt.Sprintf("approved at %d", results.IndexedCheckApprovalCandidateForTest(&check)), err
 			},
 			Want: "approved at 0",
 		},

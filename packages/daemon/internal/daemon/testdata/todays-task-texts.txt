@@ -243,6 +243,8 @@ Prepared the exact input.
 CI check retry-ci failed in acme/widgets at revision 0123456789abcdef0123456789abcdef01234567 on job retry-matrix (linux).
 [Job log](https://github.com/acme/widgets/actions/runs/304/job/519)
 
+In `handoff_complete`, give `report` as JSON text with `head` set to 0123456789abcdef0123456789abcdef01234567. Without `report`, the tool names the commit your working copy stands on, and the merge of a pull request waits until each of its checks names the pull request's head.
+
 Task report identity: {"run":"attempt-7","launch":3,"binding_id":"binding-9","phase":"step","report_write_route":"reports"}
 === merger
 Work on task LEGION-209/plan-md#work@1 of LEGION-209 as merger.
@@ -362,5 +364,7 @@ Prepared the exact input.
 
 CI check retry-ci failed in acme/widgets at revision 0123456789abcdef0123456789abcdef01234567 on job retry-matrix (linux).
 [Job log](https://github.com/acme/widgets/actions/runs/304/job/519)
+
+In `handoff_complete`, give `report` as JSON text with `head` set to 0123456789abcdef0123456789abcdef01234567. Without `report`, the tool names the commit your working copy stands on, and the merge of a pull request waits until each of its checks names the pull request's head.
 
 Task report identity: {"run":"attempt-7","launch":3,"binding_id":"binding-9","phase":"step","report_write_route":"reports"}

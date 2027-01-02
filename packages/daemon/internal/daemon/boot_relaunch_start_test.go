@@ -1342,6 +1342,48 @@ func TestAnImportedQueuedLaunchStartsOnceItsProcessExitedUnlessAPersonStoppedIt(
 	}
 }
 
+func TestAnImportedTaskWithARefusedResumeRestartsInItsSavedSession(t *testing.T) {
+	t.Parallel()
+	const session, generation = "ses-implementer", 3
+	p := newImportedBehindRelaunch(t, custodyTestIssue, session, generation, func(c *supervise.Claim) {
+		c.State = supervise.StateQueued
+	})
+	search := &launchSearches{Runtime: p.rt}
+	p.sup.deps.Runtime = search
+	if err := p.importWorkflow(); err != nil {
+		t.Fatal(err)
+	}
+	imported := p.launched()
+	refused := errors.New("the launcher did not accept the resumed start")
+	p.rt.OnResume = func(context.Context) error {
+		return errors.Join(runtime.ErrTaskPreparation, refused)
+	}
+	if err := p.deliver(); !errors.Is(err, refused) {
+		t.Fatalf("the resumed start returned %v, want %v", err, refused)
+	}
+	bound := p.launched()
+	if bound.BindingID != imported.BindingID || bound.Session != session ||
+		bound.ProcessGeneration != generation+1 || bound.ProcessLocator != nil {
+		t.Fatalf("the refused resume left launch %+v, want the imported session bound without a process", bound)
+	}
+	saved, found, err := p.st.ReadClaim(p.ctx, p.worker)
+	if err != nil || !found || saved.State != supervise.StateQueued || saved.Generation != bound.ProcessGeneration {
+		t.Fatalf("the refused resume left claim %+v, found=%t error=%v", saved, found, err)
+	}
+	p.rt.OnResume = nil
+	p.restartFrom(saved)
+	p.deliverSettled()
+	recovered := p.launched()
+	if recovered.BindingID != bound.BindingID || recovered.Session != session ||
+		recovered.ProcessGeneration != bound.ProcessGeneration+1 || recovered.ProcessLocator == nil ||
+		!slices.Equal(search.searched, []uint64{bound.ProcessGeneration}) {
+		t.Fatalf("the restart left launch %+v after searches %v, want the retained session in one successor process", recovered, search.searched)
+	}
+	if resumes, spawns := len(p.rt.CallsOf("Resume")), len(p.rt.CallsOf("Spawn")); resumes != 2 || spawns != 0 {
+		t.Fatalf("the refused and successful resumes left %d resumes and %d spawns, want two resumes only", resumes, spawns)
+	}
+}
+
 type unfetchedCommitSpecs struct {
 	custodyPlacementSpecs
 	fetched atomic.Bool

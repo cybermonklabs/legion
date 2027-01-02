@@ -1,7 +1,8 @@
 import type { Message } from "@legion/contracts";
 import { api } from "../../api/client";
 import { deliveryOutcomeState, failedSendWords } from "../conversation/delivery";
-import type { Attempt, Writes } from "../writes/write-store";
+import type { Attempt } from "../writes/keyed-write";
+import type { Writes } from "../writes/write-store";
 import { press } from "./offer";
 
 function handoffBody(issue: string, block: string | undefined, words: string): string {

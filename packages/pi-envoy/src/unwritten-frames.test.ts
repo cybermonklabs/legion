@@ -712,7 +712,7 @@ describe("a replay notice", () => {
   test("sent while the host is settled is handed at once", () => {
     const { frames, notices } = harness();
 
-    expect(frames.sendNotice("retention gap")).toBeUndefined();
+    expect(frames.sendNotice("retention gap")).toBe("handed");
 
     expect(notices).toEqual(["retention gap"]);
     frames.handBackWithdrawn();
@@ -785,7 +785,7 @@ describe("a replay notice", () => {
 
   test("is answered stored only once the session file holds it", () => {
     const { frames, state } = harness();
-    expect(frames.sendNotice("handed at once")).toBeUndefined();
+    expect(frames.sendNotice("handed at once")).toBe("handed");
 
     state.settled = false;
     expect(frames.sendNotice("held and recorded")).toBe("stored");
