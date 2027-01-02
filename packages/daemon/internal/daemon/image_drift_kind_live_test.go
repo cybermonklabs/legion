@@ -23,11 +23,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -97,13 +100,20 @@ func TestImageDriftKind(t *testing.T) {
 						observeImageDriftHold(s, kube, "unfinishedTask", "background", clearing)
 					})
 				} else {
-					r.step("the-original-turn-ends", r.resume)
+					r.step("original-worker-declares-a-wait", imageDriftDeclareWait)
 				}
 			}
 			betweenTurns := time.Now()
-			r.step("due-update-keeps-original-pod-between-turns-with-an-unfinished-task", func(s *upgradeStep) {
-				observeImageDriftHold(s, kube, "unfinishedTask", "working", betweenTurns)
-			})
+			if state.published {
+				r.step("due-update-keeps-original-pod-between-turns-with-an-unfinished-task", func(s *upgradeStep) {
+					observeImageDriftHold(s, kube, "unfinishedTask", "working", betweenTurns)
+				})
+			} else {
+				r.step("due-update-keeps-original-waiting-worker", func(s *upgradeStep) {
+					observeImageDriftHold(s, kube, "unfinishedTask", "working", betweenTurns)
+					imageDriftReadWait(s)
+				})
+			}
 			if state.dirty {
 				r.step("start-a-process-without-declaring-a-worker-job", startImageDriftUndeclaredJob)
 			}
@@ -214,6 +224,43 @@ func observeImageDriftHold(s *upgradeStep, kube *imageDriftKubernetes, present, 
 	}
 	r.sameProcess(s)
 	s.note("original pod %s is held with no eviction request: %s", r.pod1.UID, line)
+}
+
+const imageDriftWaitReason = "the result of a separate check"
+
+func imageDriftDeclareWait(s *upgradeStep) {
+	r := s.r
+	wake := time.Now().UTC().Add(30 * time.Minute).Truncate(time.Second)
+	act := upgradeAction{kind: "declare-wait", declareWait: map[string]any{
+		"op": "declare_wait", "waiting_on": imageDriftWaitReason, "wake_at": wake.Format(time.RFC3339),
+	}}
+	if !r.model.let(r.heldRequest, &act) {
+		s.fail("the original turn ended before it could call the Legion wait tool")
+	}
+	r.awaitTurnEnd(s)
+	imageDriftReadWait(s)
+}
+
+func imageDriftReadWait(s *upgradeStep) {
+	r := s.r
+	records := record.NewStore()
+	s.await(30*time.Second, "the current wait recorded for the original run", func() (bool, string) {
+		var run record.Run
+		var found bool
+		err := store.TransactWith(r.t.Context(), r.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			run, found, err = records.RunOfClaim(ctx, tx, r.issue, r.generation, r.implementer)
+			return err
+		})
+		wait := run.Wait
+		if err != nil || !found || run.Ref != r.taskRef || wait == nil || wait.EndedAt != nil ||
+			wait.Session != r.session || wait.WaitingOn != imageDriftWaitReason || !wait.WakeAt.After(time.Now()) {
+			return false, fmt.Sprintf("run=%v found=%t wait=%+v error=%v", run.Ref, found, wait, err)
+		}
+		s.note("wait %s for %q is current until %s in session %s, original pod UID %s",
+			wait.ID, wait.WaitingOn, wait.WakeAt.Format(time.RFC3339), wait.Session, r.pod1.UID)
+		return true, wait.ID
+	})
 }
 
 func startImageDriftWriter(s *upgradeStep) {

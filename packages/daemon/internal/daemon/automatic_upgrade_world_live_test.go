@@ -40,6 +40,7 @@ type upgradeAction struct {
 	discardCommit string
 	command       string
 	background    bool
+	declareWait   map[string]any
 }
 
 type upgradeRequest struct {
@@ -188,6 +189,9 @@ func (m *upgradeModel) tool(r *upgradeRequest, act upgradeAction) anthropicBlock
 	m.issued[id] = act
 	r.toolUse = id
 	m.mu.Unlock()
+	if act.declareWait != nil {
+		return anthropicToolUse(id, "legion", act.declareWait)
+	}
 	input := map[string]any{"command": m.command(act)}
 	if act.background {
 		input["async"] = true
