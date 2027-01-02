@@ -159,6 +159,8 @@ func (p *parkedDecisionCase) restart(launches func() int, firstTask func() store
 	r, root := p.r, p.root.Key
 	t := r.t
 	t.Helper()
+	// E control c-routed-actions parked-early-todo-test (ported from B 03-early-todo): the root moves to todo before the person's todo.
+	r.setStatus(root, "todo")
 	r.notQueued(root, p.status, 0)
 	if p.owner.Key != root {
 		r.notQueued(p.owner.Key, p.owner.Status, 0)
