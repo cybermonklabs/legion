@@ -845,6 +845,13 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 		if err != nil {
 			return err
 		}
+		if member.Key != root.Key {
+			retros, err := record.OpenRetroWorkers(ctx, tx, member.Key)
+			if err != nil {
+				return err
+			}
+			workers = append(workers, retros...)
+		}
 		for _, worker := range workers {
 			spared[member.Key] = spareClaim(spared[member.Key], worker)
 		}
