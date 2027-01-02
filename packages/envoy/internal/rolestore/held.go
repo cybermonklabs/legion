@@ -24,8 +24,10 @@ type heldLeases struct {
 	seen    *Seen
 	watcher *kvwatch.Watcher
 
-	mu     sync.Mutex
-	leases kvwatch.Copy[lease]
+	mu         sync.Mutex
+	leases     kvwatch.Copy[lease]
+	last       uint64
+	passedOver bool
 }
 
 type lease struct {
@@ -56,6 +58,10 @@ func (h *heldLeases) end() {
 // lease that this process has seen and that is not listed. A role whose lease is spoiled, or older than the one that
 // was seen, or that the leader lists and cannot read, has a value that nobody can decode, so that it does not hide
 // the others. After any other error the next call reads only what this one could not.
+//
+// A server passes over a record that it cannot load and brings the later ones, and then the copy can name a former
+// holder. So a sequence that the watch left out has the whole bucket read again. It can also be the one of a value
+// that was replaced by three newer ones while the connection was away.
 func (h *heldLeases) All(ctx context.Context) (map[string][]byte, error) {
 	if h.watcher.Err() != nil || h.watcher.NeedsRead() {
 		if err := h.watcher.Rewatch(ctx, h.bucket.conn); err != nil {
@@ -71,6 +77,11 @@ func (h *heldLeases) All(ctx context.Context) (map[string][]byte, error) {
 	}
 	if !progress.CaughtUp {
 		return nil, errBehind
+	}
+	if h.hasPassedOver() {
+		if err := h.watcher.Rewatch(ctx, h.bucket.conn); err != nil {
+			return nil, err
+		}
 	}
 	firstRead, end := context.WithTimeout(ctx, leaderTry/2)
 	defer end()
@@ -136,6 +147,13 @@ func (h *heldLeases) BeginRead(read kvwatch.Read) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.leases.BeginRead(read)
+	h.last, h.passedOver = read.LastSeq, false
+}
+
+func (h *heldLeases) hasPassedOver() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.passedOver
 }
 
 // Apply keeps a removal as a row without a value, until somebody has read who wrote it.
@@ -146,6 +164,8 @@ func (h *heldLeases) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	_ = h.leases.Delivered(entry)
+	h.passedOver = h.passedOver || entry.Revision > h.last+1
+	h.last = max(h.last, entry.Revision)
 }
 
 func (h *heldLeases) CompleteRead(kvwatch.Read) {

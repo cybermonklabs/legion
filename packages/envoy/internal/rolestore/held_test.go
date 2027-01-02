@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
@@ -272,5 +274,53 @@ func TestTheCopyOfTheLeasesPassesNoOlderLeaseForOneThatTheLeaderCannotRead(t *te
 	})
 	if value, named := copied["ACME.reviewer"]; !named || value != nil || len(copied) != 3 {
 		t.Errorf("the copy has %q, want three roles, with no value under ACME.reviewer", copied)
+	}
+}
+
+// A server passes over a record that it cannot load and brings the later ones, so the watch has all it can bring and
+// the copy still has the lease before that record.
+func TestTheCopyOfTheLeasesNamesNoFormerHolderAfterARecordThatTheWatchPassedOver(t *testing.T) {
+	t.Parallel()
+	former, holder, other := storetest.Record("former"), storetest.Record("holder"), storetest.Record("other")
+	_, url := testnats.Start(t)
+	conn := testnats.Connect(t, url)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bus.RoleLeasesBucket, Storage: nats.FileStorage, History: rolestore.KeptValues}); err != nil {
+		t.Fatal(err)
+	}
+	rolestoretest.Put(t, conn, bus.RoleLeasesBucket, "ACME.reviewer", former)
+	leases, err := rolestore.OpenBucket(testwait.Context(t), conn, bus.RoleLeasesBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var passed atomic.Bool
+	all, end, err := rolestore.FollowPassing(testwait.Context(t), leases, func(value []byte) bool {
+		return bytes.Equal(value, holder) && passed.CompareAndSwap(false, true)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(end)
+	whole := func(want map[string][]byte) {
+		t.Helper()
+		copied := testwait.Until(t, "the copy to be whole", func() (map[string][]byte, bool) {
+			copied, err := all(testwait.Context(t))
+			return copied, err == nil
+		})
+		if !maps.EqualFunc(copied, want, bytes.Equal) {
+			t.Errorf("the copy is whole with %q, want %q", copied, want)
+		}
+	}
+	whole(map[string][]byte{"ACME.reviewer": former})
+	rolestoretest.Put(t, conn, bus.RoleLeasesBucket, "ACME.reviewer", holder)
+	rolestoretest.Put(t, conn, bus.RoleLeasesBucket, "ACME.architect", other)
+	for range 3 {
+		whole(map[string][]byte{"ACME.reviewer": holder, "ACME.architect": other})
+	}
+	if !passed.Load() {
+		t.Error("the watch passed over no record")
 	}
 }

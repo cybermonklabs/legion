@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `envoy-role-service` no longer names a former holder of a role after a NATS server could not load the
+  lease of the new one and went on with later leases. It reads the leases again where its watch of them
+  leaves one out.
+time: 2027-01-02T00:20:00Z
+custom:
+  Issue: INFRA-8535

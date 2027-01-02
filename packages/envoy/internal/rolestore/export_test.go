@@ -51,3 +51,28 @@ func FollowAfter(ctx context.Context, leases *Bucket, key string, older []byte, 
 	held.Apply(kvwatch.Entry{Key: key, Value: older, Revision: revision, Op: kvwatch.OpPut}, kvwatch.Read{})
 	return held.All, held.end, nil
 }
+
+type passing struct {
+	*heldLeases
+	over func(value []byte) bool
+}
+
+func (p passing) Apply(entry kvwatch.Entry, read kvwatch.Read) {
+	if !p.over(entry.Value) {
+		p.heldLeases.Apply(entry, read)
+	}
+}
+
+// FollowPassing is Follow with a watch that does not bring the values that over names, as a server does that passes
+// over a record it cannot load.
+func FollowPassing(ctx context.Context, leases *Bucket, over func(value []byte) bool) (all func(context.Context) (map[string][]byte, error), end func(), err error) {
+	seen := NewSeen(time.Now)
+	leases.memory = seen
+	held, err := follow(ctx, leases, seen, slog.Default())
+	if err != nil {
+		return nil, nil, err
+	}
+	held.end()
+	held.watcher = kvwatch.New("role leases", leases.kv, passing{held, over})
+	return held.All, held.end, held.watcher.Rewatch(ctx, leases.conn)
+}
