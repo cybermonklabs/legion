@@ -79,8 +79,8 @@ import type {
   CheckInInput,
   CommentBodyInput,
   CommentBodyV2,
+  ListOfArtifactV2,
   MeInbox,
-  PageOfArtifactV2,
 } from "@legion/contracts/dispatch-api-v2";
 import { everyRow, type ListPage } from "@legion/contracts/whole-list";
 import {
@@ -606,35 +606,23 @@ type IssueOrProject = { issue: string } | { project: string };
 
 export type ArtifactOwner = IssueOrProject | { session: string };
 
-export type ArtifactFilters<Owner extends ArtifactOwner> = Owner extends { issue: string }
-  ? Query<"/api/v2/issues/{key}/artifacts", "get">
-  : Owner extends { project: string }
-    ? Omit<Query<"/api/v2/projects/{key}/artifacts", "get">, "issue">
-    : Query<"/api/v2/agents/{session_id}/artifacts", "get">;
+export type ArtifactFilters = Omit<
+  Query<"/api/v2/artifacts", "get">,
+  "agent" | "ids" | "issue" | "page_token" | "project"
+>;
+
+function ownerQuery(owner: ArtifactOwner) {
+  if ("issue" in owner) return { issue: owner.issue };
+  return "project" in owner ? { project: owner.project } : { agent: owner.session };
+}
 
 /** The one place that knows the address of the list that holds an owner's documents and files. */
-export function artifactListRead<Owner extends ArtifactOwner>(
-  owner: Owner,
-  filters: ArtifactFilters<Owner>
-): { readonly params: object; readonly pattern: PathsOf<"get">; readonly query: object } {
-  if ("issue" in owner) {
-    return {
-      params: { key: owner.issue },
-      pattern: "/api/v2/issues/{key}/artifacts",
-      query: filters,
-    };
-  }
-  if ("project" in owner) {
-    return {
-      params: { key: owner.project },
-      pattern: "/api/v2/projects/{key}/artifacts",
-      query: { issue: "none", ...filters },
-    };
-  }
+export function artifactListRead(owner: ArtifactOwner, filters: ArtifactFilters) {
+  const unlinked = "project" in owner ? { issue: "none" } : {};
   return {
-    params: { session_id: owner.session },
-    pattern: "/api/v2/agents/{session_id}/artifacts",
-    query: filters,
+    params: {},
+    pattern: "/api/v2/artifacts" as const,
+    query: { ...ownerQuery(owner), ...unlinked, ...filters },
   };
 }
 
@@ -1001,7 +989,7 @@ type BrowserArtifactUploadInput = CreateArtifactInput &
 
 function artifactUploadBody(
   input: BrowserArtifactUploadInput
-): Body<"/api/v2/issues/{key}/artifacts", "post"> | FormData {
+): Body<"/api/v2/artifacts", "post"> | FormData {
   if (input.file === undefined) {
     return {
       actor: input.actor,
@@ -2481,12 +2469,14 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/handoffs/bodies", { key }, { ids: [...ids].join(",") });
   }
 
-  async listArtifacts<Owner extends ArtifactOwner>(
-    owner: Owner,
-    filters: ArtifactFilters<Owner>
-  ): Promise<PageOfArtifactV2> {
+  listArtifacts(owner: ArtifactOwner, filters: ArtifactFilters) {
     const { params, pattern, query } = artifactListRead(owner, filters);
-    return this.json(routeUrl(pattern, params, query));
+    return this.read(pattern, params, query);
+  }
+
+  /** The page that a list of artifacts names as its `next`. */
+  nextArtifacts(next: string) {
+    return this.json<ListOfArtifactV2>(next);
   }
 
   /** The row alone. The list answers each document that the name can mean, and with texts asked
@@ -2512,17 +2502,9 @@ export class DispatchApiClient {
   }
 
   uploadArtifact(owner: ArtifactOwner, input: BrowserArtifactUploadInput, bounds: WriteBounds) {
-    const body = artifactUploadBody(input);
-    if ("issue" in owner) {
-      return this.post("/api/v2/issues/{key}/artifacts", { key: owner.issue }, body, bounds);
-    }
-    if ("project" in owner) {
-      return this.post("/api/v2/projects/{key}/artifacts", { key: owner.project }, body, bounds);
-    }
-    return this.post(
-      "/api/v2/agents/{session_id}/artifacts",
-      { session_id: owner.session },
-      body,
+    const request = writeRequest("post", "/api/v2/artifacts", {}, artifactUploadBody(input));
+    return this.send(
+      { ...request, path: routeUrl("/api/v2/artifacts", {}, ownerQuery(owner)) },
       bounds
     );
   }

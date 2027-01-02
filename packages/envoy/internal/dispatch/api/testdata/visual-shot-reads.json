@@ -37,6 +37,7 @@
     "/api/v1/whoami",
     "/api/v2/agents/pods",
     "/api/v2/agents/states",
+    "/api/v2/artifacts",
     "/api/v2/artifacts/{id}",
     "/api/v2/artifacts/{id}/subscribers",
     "/api/v2/artifacts/{id}/versions",
@@ -44,7 +45,6 @@
     "/api/v2/broadcasts/{id}",
     "/api/v2/credential-grants",
     "/api/v2/issues/{key}",
-    "/api/v2/issues/{key}/artifacts",
     "/api/v2/issues/{key}/subscribers",
     "/api/v2/me",
     "/api/v2/me/agent-tokens",
@@ -56,7 +56,6 @@
     "/api/v2/priorities",
     "/api/v2/priorities/{id}/acts",
     "/api/v2/projects",
-    "/api/v2/projects/{key}/artifacts",
     "/api/v2/reference-reads",
     "/api/v2/settings/credential-broker"
   ],

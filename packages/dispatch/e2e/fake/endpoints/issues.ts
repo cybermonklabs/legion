@@ -270,16 +270,17 @@ const issueCheckIn: Endpoint = getEndpoint(
 );
 
 const issueArtifacts: Endpoint = getEndpoint(
-  "/api/v2/issues/{key}/artifacts",
+  "/api/v2/artifacts",
   (world, ask) => {
-    if (singleQuery(ask, "limit") !== "200" || singleQuery(ask, "offset") !== "0") {
-      throw new UnmodelledQuery("expected limit=200&offset=0");
+    const key = singleQuery(ask, "issue");
+    if (key === undefined || singleQuery(ask, "limit") !== "200") {
+      throw new UnmodelledQuery("expected issue= and limit=200");
     }
-    const spec = specOf(world, heldIssue(world, named(issueArtifacts, ask).key));
+    const spec = specOf(world, heldIssue(world, key));
     const items = spec === undefined ? [] : [listedRow(spec)];
-    return { items, limit: 200, offset: 0, total: items.length };
+    return { items, next: null, total: items.length };
   },
-  ["limit", "offset"]
+  ["issue", "limit"]
 );
 
 const issueReferenceCounts: Endpoint = {

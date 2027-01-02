@@ -7,7 +7,7 @@ import type {
   IssueReferenceSummaryDocument,
   ReferenceQuestions,
 } from "@legion/contracts";
-import type { ArtifactV2, PageOfArtifactV2 } from "@legion/contracts/dispatch-api-v2";
+import type { ArtifactV2, ListOfArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   type FetchStatus,
   type QueryClient,
@@ -220,15 +220,15 @@ export const issueSummaryQuery = (key: string | undefined) =>
     refetchOnWindowFocus: refetchFailedOnFocus,
   });
 
-function listedDocumentRead<Owner extends ArtifactOwner>(
-  owner: Owner,
-  filters: ArtifactFilters<Owner> & { readonly slug: string },
+function listedDocumentRead(
+  owner: ArtifactOwner,
+  filters: ArtifactFilters & { readonly slug: string },
   marks?: Pick<SingleReadMarks, "unannounced">
 ) {
   const { params, pattern, query } = artifactListRead(owner, filters);
   const [name = ""] = Object.values(owner);
   const row = (list: unknown): ArtifactV2 =>
-    documentAt((list as PageOfArtifactV2).items ?? [], filters.slug, name);
+    documentAt((list as ListOfArtifactV2).items, filters.slug, name);
   return singleRead(pattern, params, query, { ...marks, row });
 }
 
@@ -258,7 +258,7 @@ export const agentArtifactsQuery = (session: string | undefined) =>
         { session: session ?? "" },
         { limit: AGENT_FILES_LISTED, sort: "-created_at" }
       );
-      return items ?? [];
+      return items;
     },
   });
 

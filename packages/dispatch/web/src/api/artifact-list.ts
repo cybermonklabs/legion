@@ -1,17 +1,19 @@
-import type { ArtifactV2, PageOfArtifactV2 } from "@legion/contracts/dispatch-api-v2";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 
 import { api } from "./client";
-import { LARGEST_PAGE, wholeList } from "./whole-list";
-
-const wholeArtifactList = wholeList<PageOfArtifactV2, ArtifactV2>({
-  keyOf: ({ id }) => id,
-  limit: LARGEST_PAGE,
-  rowsJoinAtEnd: true,
-  rowsOf: ({ items }) => items,
-});
+import { sameRead } from "./read-purpose";
+import { LARGEST_PAGE } from "./whole-list";
 
 /** Every document and file that the issue holds, oldest first. */
 export async function issueArtifacts(issue: string): Promise<ArtifactV2[]> {
-  const { rows } = await wholeArtifactList((page) => api.listArtifacts({ issue }, page));
+  const same = sameRead();
+  const first = await api.listArtifacts({ issue }, { limit: LARGEST_PAGE });
+  const rows = [...first.items];
+  for (let { next } = first; next !== null; ) {
+    const address = next;
+    const page = await same(() => api.nextArtifacts(address));
+    rows.push(...page.items);
+    next = page.next;
+  }
   return rows;
 }

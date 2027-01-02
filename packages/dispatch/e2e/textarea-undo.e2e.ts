@@ -930,8 +930,8 @@ for (const box of ["comment", "agent live composer", "ask answer", "ask reply"] 
     await field.pressSequentially(typed);
     const path =
       box === "agent live composer"
-        ? `/api/v2/agents/${SESSION.session_id}/artifacts`
-        : `/api/v2/issues/${world.host}/artifacts`;
+        ? `/api/v2/artifacts?agent=${SESSION.session_id}`
+        : `/api/v2/artifacts?issue=${world.host}`;
     const held = await holdPosts(page, `**${path}`);
     const picture = box === "comment" || box === "agent live composer";
     const name = picture ? "undo-shot.png" : "undo-notes.md";
@@ -974,7 +974,7 @@ for (const focus of ["another control", "none"] as const) {
     await expect(field).toBeVisible();
     await expect(field).toHaveValue("");
     const { undo } = await chords(page);
-    const held = await holdPosts(page, `**/api/v2/agents/${SESSION.session_id}/artifacts`);
+    const held = await holdPosts(page, `**/api/v2/artifacts?agent=${SESSION.session_id}`);
     try {
       await field.focus();
       await pastePicture(field, "background.png");
@@ -1023,7 +1023,7 @@ test("staged row's ask answer: an attachment append after a press on the box mov
   const holds = browserName !== "chromium";
   if (holds) await expect(field).toBeFocused();
   const { redo, undo } = await chords(page);
-  const held = await holdPosts(page, "**/api/v2/issues/CORE-1/artifacts");
+  const held = await holdPosts(page, "**/api/v2/artifacts?issue=CORE-1");
   try {
     await pasteFile(field, "staged-notes.md", "Notes for the review.\n");
     await expect.poll(held.posts).toBe(1);

@@ -7,11 +7,12 @@ const PROJECT_DOCUMENT_PAGE_ROWS = 50;
 export function projectDocumentsQuery(project: string) {
   return infiniteQueryOptions({
     queryKey: ["project", project, "artifacts"] as const,
-    initialPageParam: 0,
+    initialPageParam: null as string | null,
     queryFn: ({ pageParam }) =>
-      api.listArtifacts({ project }, { limit: PROJECT_DOCUMENT_PAGE_ROWS, offset: pageParam }),
-    getNextPageParam: ({ limit, offset, total }) =>
-      offset + limit < total ? offset + limit : undefined,
+      pageParam === null
+        ? api.listArtifacts({ project }, { limit: PROJECT_DOCUMENT_PAGE_ROWS })
+        : api.nextArtifacts(pageParam),
+    getNextPageParam: ({ next }) => next,
   });
 }
 

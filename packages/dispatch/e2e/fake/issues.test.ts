@@ -145,7 +145,7 @@ test("the issue check-in read leaves unsupported forms in the fake report", asyn
   }
 });
 
-const documentsOf = (key: string) => `/api/v2/issues/${key}/artifacts?limit=200&offset=0`;
+const documentsOf = (key: string) => `/api/v2/artifacts?issue=${key}&limit=200`;
 
 test("the issue document panel lists the visible Spec of each known issue", async () => {
   const running = documentPanelFake();
@@ -160,7 +160,7 @@ test("the issue document panel lists the visible Spec of each known issue", asyn
       version_count: 1,
     });
     const listed = await call(running, "GET", documentsOf(key));
-    expect(listed).toMatchObject({ body: { limit: 200, offset: 0, total: 1 }, status: 200 });
+    expect(listed).toMatchObject({ body: { next: null, total: 1 }, status: 200 });
     const [row] = (listed.body as { items: ArtifactV2[] }).items;
     const [version] = artifacts[0]?.versions ?? [];
     expect(row).toMatchObject({
@@ -174,7 +174,7 @@ test("the issue document panel lists the visible Spec of each known issue", asyn
     });
   }
   expect(await call(running, "GET", documentsOf("CORE-41"))).toEqual({
-    body: { items: [], limit: 200, offset: 0, total: 0 },
+    body: { items: [], next: null, total: 0 },
     status: 200,
   });
   expect(await report(running)).toEqual({ checked: 5, offContract: [], unanswered: [] });
@@ -195,7 +195,7 @@ test("the issue document panel reads reference counts and reports deliberately u
 
   const unserved = [
     documentsOf("CORE-999999"),
-    "/api/v2/issues/CORE-12/artifacts?limit=200&offset=200",
+    "/api/v2/artifacts?issue=CORE-12&limit=200&page_token=second",
     "/api/v1/issues/CORE-999999/references?counts=only&versions=latest",
     "/api/v1/issues/CORE-12/references?direction=in&versions=latest",
   ];

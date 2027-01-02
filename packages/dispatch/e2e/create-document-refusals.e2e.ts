@@ -6,6 +6,7 @@
 import { writeFile } from "node:fs/promises";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
+import type { Result } from "../web/src/api/paths";
 import {
   createIssue,
   createIssueArtifact,
@@ -192,7 +193,7 @@ const MOST_DOCUMENT_ROWS = Math.ceil(WINDOW_VIEWPORT.height / DOCUMENT_ROW_FLOOR
 async function openEntries(
   page: Page,
   count: number
-): Promise<{ readonly loaded: string[]; readonly offsets: string[] }> {
+): Promise<{ readonly loaded: string[]; readonly pages: () => string[] }> {
   await createProject({ key: "CORE", name: "Core" });
   await sql(`
     insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
@@ -201,20 +202,24 @@ async function openEntries(
       from generate_series(1, ${count}) n
   `);
   const loaded: string[] = [];
-  const offsets: string[] = [];
+  const reads: { readonly address: string; readonly next: string | null }[] = [];
   page.on("response", async (response) => {
-    const url = new URL(response.url());
-    if (url.pathname !== "/api/v2/projects/CORE/artifacts") return;
-    const offset = url.searchParams.get("offset");
-    if (offset === null || response.request().method() !== "GET") return;
-    offsets.push(offset);
-    const body = (await response.json()) as { items: { id: string }[] };
-    loaded.push(...body.items.map(({ id }) => id));
+    const { pathname, search, searchParams } = new URL(response.url());
+    if (pathname !== "/api/v2/artifacts" || response.request().method() !== "GET") return;
+    if (searchParams.has("reference")) return;
+    const { items, next } = (await response.json()) as Result<"/api/v2/artifacts", "get">;
+    reads.push({ address: `${pathname}${search}`, next });
+    loaded.push(...items.map(({ id }) => id));
   });
+  const pages = () =>
+    reads.map(({ address }, read) => {
+      if (address === "/api/v2/artifacts?project=CORE&issue=none&limit=50") return "first";
+      return address === reads[read - 1]?.next ? "next" : address;
+    });
   await page.setViewportSize(WINDOW_VIEWPORT);
   await page.goto("/projects/CORE/documents");
   await expect(page.getByRole("list", { name: `${count} project documents` })).toBeVisible();
-  return { loaded, offsets };
+  return { loaded, pages };
 }
 
 function scrollToEnd(page: Page): Promise<void> {
@@ -225,20 +230,20 @@ function scrollToEnd(page: Page): Promise<void> {
 test("a project's Documents mounts one window of a thousand documents, and refuses a title held beyond the loaded ones", async ({
   page,
 }) => {
-  const { loaded, offsets } = await openEntries(page, 1_000);
+  const { loaded, pages } = await openEntries(page, 1_000);
   const rows = { key: "data-window-row", rows: '[aria-label="1000 project documents"] > li' };
   await expect.poll(() => loaded.length).toBe(DOCUMENT_PAGE_ROWS);
   await expectMountedRows(page, { ...rows, max: MOST_DOCUMENT_ROWS, order: loaded });
-  expect(offsets).toEqual(["0"]);
+  expect(pages()).toEqual(["first"]);
 
-  for (const pages of [2, 3]) {
+  for (const count of [2, 3]) {
     await scrollToEnd(page);
-    await expect.poll(() => loaded.length).toBe(pages * DOCUMENT_PAGE_ROWS);
-    const firstOfPage = loaded[(pages - 1) * DOCUMENT_PAGE_ROWS];
+    await expect.poll(() => loaded.length).toBe(count * DOCUMENT_PAGE_ROWS);
+    const firstOfPage = loaded[(count - 1) * DOCUMENT_PAGE_ROWS];
     await expect(page.locator(`[data-window-row="${firstOfPage}"]`)).toBeAttached();
     await expectMountedRows(page, { ...rows, max: MOST_DOCUMENT_ROWS, order: loaded });
   }
-  expect(offsets).toEqual(["0", "50", "100"]);
+  expect(pages()).toEqual(["first", "next", "next"]);
 
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.getByRole("button", { name: "New document" }).click();
@@ -254,12 +259,12 @@ test("a project's Documents mounts one window of a thousand documents, and refus
 test("a document deleted while the reader is in Documents hides no other document", async ({
   page,
 }) => {
-  const { offsets } = await openEntries(page, 55);
+  const { pages } = await openEntries(page, 55);
   await sql("delete from artifacts where project_key = 'CORE' and slug = 'entry-1'");
   await scrollToEnd(page);
   await expect(page.getByRole("list", { name: "54 project documents" })).toBeVisible();
   await expect(page.getByRole("link", { exact: true, name: "Entry 51" })).toBeVisible();
-  expect(offsets).toEqual(["0", "50", "0", "50"]);
+  await expect.poll(pages).toEqual(["first", "next", "first", "next"]);
 });
 
 // SLOW(>=2s): a second page read, and a document made while the page is open

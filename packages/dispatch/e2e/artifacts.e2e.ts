@@ -281,7 +281,9 @@ test("artifacts upload, version, references, and phone layout @phone", async ({
 
 function readOfName(issue: string, name: string): (url: URL) => boolean {
   return ({ pathname, searchParams }) =>
-    pathname === `/api/v2/issues/${issue}/artifacts` && searchParams.get("slug") === name;
+    pathname === "/api/v2/artifacts" &&
+    searchParams.get("issue") === issue &&
+    searchParams.get("slug") === name;
 }
 
 function uploadedBase(request: Request): unknown {
@@ -301,7 +303,7 @@ test("an upload over a document carries the token the page read, and says what a
 
   const bases: unknown[] = [];
   let changeUnderTheUpload: (() => Promise<unknown>) | null = null;
-  await page.route(`**/api/v2/issues/${issue.key}/artifacts`, async (route) => {
+  await page.route(`**/api/v2/artifacts?issue=${issue.key}`, async (route) => {
     if (route.request().method() !== "POST") return route.fallback();
     bases.push(uploadedBase(route.request()));
     const change = changeUnderTheUpload;
@@ -399,7 +401,7 @@ test("a long word in an upload's refusal stays inside its line on a phone's widt
   const issue = await createIssue({ project: "CORE", title: "A long refusal" });
   const word = "x".repeat(400);
   await page.setViewportSize({ height: 844, width: 390 });
-  await page.route(`**/api/v2/issues/${issue.key}/artifacts`, (route) =>
+  await page.route(`**/api/v2/artifacts?issue=${issue.key}`, (route) =>
     route.request().method() === "POST"
       ? route.fulfill({ json: { code: "PRECONDITION_FAILED", error: word }, status: 409 })
       : route.fallback()

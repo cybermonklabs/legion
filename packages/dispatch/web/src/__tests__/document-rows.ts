@@ -8,7 +8,7 @@ import type {
 import type {
   ArtifactReadV2,
   ArtifactV2,
-  PageOfArtifactV2,
+  ListOfArtifactV2,
   PageOfVersion,
 } from "@legion/contracts/dispatch-api-v2";
 import { http, type RequestHandler } from "msw";
@@ -50,11 +50,11 @@ export function namedRow(
 }
 
 /** The list of an owner's documents and files, as Dispatch answers it in one page. */
-export function pageOfRows(...rows: readonly ArtifactV2[]): PageOfArtifactV2 {
-  return { items: [...rows], limit: 200, offset: 0, total: rows.length };
+export function pageOfRows(...rows: readonly ArtifactV2[]): ListOfArtifactV2 {
+  return { items: [...rows], next: null, total: rows.length };
 }
 
-export function listedRows(...documents: readonly Artifact[]): PageOfArtifactV2 {
+export function listedRows(...documents: readonly Artifact[]): ListOfArtifactV2 {
   return pageOfRows(...documents.map(documentRow));
 }
 

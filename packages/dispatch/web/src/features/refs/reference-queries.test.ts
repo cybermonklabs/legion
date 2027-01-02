@@ -11,20 +11,19 @@ test("an agent's files are its newest hundred, the newest first, in one request"
   );
   const asked: string[] = [];
   answerRequests(
-    http.get("/api/v2/agents/ses-1/artifacts", ({ request }) => {
+    http.get("/api/v2/artifacts", ({ request }) => {
       const { search, searchParams } = new URL(request.url);
       asked.push(search);
       const limit = Number(searchParams.get("limit") ?? 50);
-      const offset = Number(searchParams.get("offset") ?? 0);
       const sorted = searchParams.get("sort") === "-created_at" ? [...files].reverse() : files;
-      const items = sorted.slice(offset, offset + limit);
-      return Response.json({ items, limit, offset, total: files.length });
+      const items = sorted.slice(0, limit);
+      return Response.json({ items, next: "/api/v2/artifacts?page_token=more", total: files.length });
     })
   );
 
   const listed = await new QueryClient().fetchQuery(agentArtifactsQuery("ses-1"));
 
-  expect(asked).toEqual(["?limit=100&sort=-created_at"]);
+  expect(asked).toEqual(["?agent=ses-1&limit=100&sort=-created_at"]);
   expect(listed.map(({ id }) => id)).toEqual(
     Array.from({ length: 100 }, (_, index) => `file-${205 - index}`)
   );

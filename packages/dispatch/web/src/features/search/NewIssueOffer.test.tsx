@@ -338,7 +338,7 @@ test.each(lateEndings)(
     const bar = openBar({ label: "from-the-bar", session: "sess-1" });
     try {
       bar.uploadArtifact.mockRejectedValue(
-        new NetworkError("/api/v2/issues/CORE-7/artifacts", new TypeError("Failed to fetch"))
+        new NetworkError("/api/v2/artifacts?issue=CORE-7", new TypeError("Failed to fetch"))
       );
       const row = await offerFor(user);
       jest.useFakeTimers();

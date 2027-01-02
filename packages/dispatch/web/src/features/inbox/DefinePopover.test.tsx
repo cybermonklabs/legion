@@ -185,10 +185,10 @@ test("a meaning that cites a part of an issue's document names the part, from th
     asked.push(`${pathname}${search}`);
   };
   answerRequests(
-    http.get("/api/v2/issues/CORE-2/artifacts", ({ request }) => {
+    http.get("/api/v2/artifacts", ({ request }) => {
       noteRequest(request);
       const document = { id: "artifact-9", kind: "doc", name: "Notes", slug: "notes-md" };
-      return Response.json({ items: [document], limit: 50, offset: 0, total: 1 });
+      return Response.json({ items: [document], next: null, total: 1 });
     }),
     http.get("/api/v2/artifacts/artifact-9", ({ request }) => {
       noteRequest(request);
@@ -228,7 +228,7 @@ test("a meaning that cites a part of an issue's document names the part, from th
     "/issues/CORE-2/artifacts/notes-md#b-intro"
   );
   expect(asked).toEqual([
-    "/api/v2/issues/CORE-2/artifacts?include_deleted=true&slug=notes-md",
+    "/api/v2/artifacts?issue=CORE-2&include_deleted=true&slug=notes-md",
     "/api/v2/artifacts/artifact-9?include=text&include=blocks",
   ]);
 });

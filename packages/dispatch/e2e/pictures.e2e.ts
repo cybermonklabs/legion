@@ -57,10 +57,10 @@ async function expectFullSize(page: Page, caption: string, src: string): Promise
 }
 
 function posted(page: Page, path: string) {
-  return page.waitForResponse(
-    (response) =>
-      response.request().method() === "POST" && new URL(response.url()).pathname === path
-  );
+  return page.waitForResponse((response) => {
+    const { pathname, search } = new URL(response.url());
+    return response.request().method() === "POST" && `${pathname}${search}` === path;
+  });
 }
 
 async function expectSucceeded(answer: Promise<Response>): Promise<Response> {
@@ -70,10 +70,7 @@ async function expectSucceeded(answer: Promise<Response>): Promise<Response> {
 }
 
 async function storedPicture(answer: Promise<Response>): Promise<string> {
-  const { artifact } = (await (await expectSucceeded(answer)).json()) as Result<
-    "/api/v2/issues/{key}/artifacts",
-    "post"
-  >;
+  const { artifact } = (await (await expectSucceeded(answer)).json()) as Result<"/api/v2/artifacts", "post">;
   return versionPath(artifact);
 }
 
@@ -90,7 +87,7 @@ test("a picture pasted into an issue message shows inline in the conversation", 
     const field = composer.getByRole("textbox", { name: "Comment" });
     await field.fill("The broken layout:");
 
-    const uploaded = posted(page, `/api/v2/issues/${issue.key}/artifacts`);
+    const uploaded = posted(page, `/api/v2/artifacts?issue=${issue.key}`);
     await pastePicture(field, "shot.png");
     const src = await storedPicture(uploaded);
     const syntax = `![shot.png](dispatch://${issue.key}/artifact/shot-png@v1)`;
@@ -134,7 +131,7 @@ test("a picture pasted into an ask's answer shows inline in the answer", async (
     const card = page.getByTestId(`ask-${ask.id}`);
     const answer = card.getByLabel("Your answer");
 
-    const uploaded = posted(page, `/api/v2/issues/${issue.key}/artifacts`);
+    const uploaded = posted(page, `/api/v2/artifacts?issue=${issue.key}`);
     await pastePicture(answer, "screen.png");
     const src = await storedPicture(uploaded);
     const syntax = `![screen.png](dispatch://${issue.key}/artifact/screen-png@v1)`;
@@ -174,7 +171,7 @@ test("a picture pasted into a direct message on the Agents page shows inline and
     await row.getByRole("button", { exact: true, name: "Planner" }).click();
     const field = row.getByRole("textbox", { name: "Comment" });
 
-    const uploaded = posted(page, `/api/v2/agents/${planner.session_id}/artifacts`);
+    const uploaded = posted(page, `/api/v2/artifacts?agent=${planner.session_id}`);
     await pastePicture(field, "shot.png");
     const src = await storedPicture(uploaded);
     const syntax = `![shot.png](dispatch://agent/${planner.session_id}/artifact/shot-png@v1)`;
@@ -221,7 +218,7 @@ test("a picture written into a spec draws in the editor and in a past version, w
     const field = page
       .getByRole("form", { name: "Comment composer" })
       .getByRole("textbox", { name: "Comment" });
-    const uploaded = posted(page, `/api/v2/issues/${issue.key}/artifacts`);
+    const uploaded = posted(page, `/api/v2/artifacts?issue=${issue.key}`);
     await pastePicture(field, "shot.png");
     const src = await storedPicture(uploaded);
     await expect(field).toHaveValue(syntax);

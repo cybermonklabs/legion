@@ -47,7 +47,7 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Requests: `api/client.ts`, which holds deadlines, idempotency keys, headers and the refusal body.
 
-- Lists that come in pages: `api/whole-list.ts`, which reads every page and gives one complete array, for a priority's issues, a document's issue query, the priorities and an issue's documents.
+- Lists that come in pages: `api/whole-list.ts`, which reads every page and gives one complete array, for a priority's issues, a document's issue query and the priorities.
   A concurrent change can shift offset pages, so neighbouring pages overlap by one row.
   The reader accepts a walk only if that row is the same on both pages and if every page's total is the number of rows it holds.
   After a full last page it reads one page more, because a route can count its rows in another statement than the one that lists them.
@@ -56,13 +56,13 @@ Each concern goes through one module (paths under `web/src/`):
   When a row moves from a later page to an earlier one while another leaves and a third joins, the walk lacks the row that moved and holds the one that left.
   When a row joins among the rows already read while another of them leaves, the walk lacks the one that joined and holds the one that left.
   When the row that two pages share moves down while another leaves and a third joins, the walk lacks a row that did not change.
-  An issue's documents come oldest first, so none of them moves and a new one comes last.
-  Their walk therefore counts when it holds as many rows as its first page's total, so that documents an agent adds during it never make it start again.
-  After three walks that deletions disturbed, the read of the documents gives its last walk instead of failing, since the event of the last deletion makes the page read the issue's list again.
   A person can move a priority, and its route has no other order to ask for, so a walk of the priorities that took more than one page counts only when the next walk gives the same rows in the same order.
   When only that second reading is missing after three walks, a fourth walk gives it, so one change alone never makes the read fail.
   All paged reads of a priority's issues and of the documents' issue queries in a tab share four page slots, which bounds what one tab asks of the server.
   Each read of another list has four of its own, so that reads which get no answer hold up no later one.
+
+- An issue's documents and files: `api/artifact-list.ts`, which sends each page's `next` as it stands until a page names none.
+  A `next` names the last row that its page held, so a document that comes or goes during the read moves no other row, and the read never starts again.
 
 - A project's done issues: `api/done-issues.ts`, which `features/project/done-issues-data.ts` reads in one of two ways.
   In the view's own order, newest close first with no narrowing but a Closed window, the server pages, and each row brings the facts of its plan.

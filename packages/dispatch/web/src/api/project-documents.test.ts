@@ -34,19 +34,19 @@ function entries(count: number): ArtifactV2[] {
 function serve(rows: readonly ArtifactV2[]): URLSearchParams[] {
   const reads: URLSearchParams[] = [];
   answerRequests(
-    http.get("/api/v2/projects/CORE/artifacts", ({ request }) => {
+    http.get("/api/v2/artifacts", ({ request }) => {
       const asked = new URL(request.url).searchParams;
-      reads.push(asked);
+      reads.push(new URLSearchParams(asked));
       const reference = asked.get("reference");
       const matching = rows.filter(
         ({ id, name, slug }) => reference === null || [id, name, slug].includes(reference)
       );
-      const limit = Number(asked.get("limit"));
-      const offset = Number(asked.get("offset") ?? 0);
+      const start = Number(asked.get("page_token") ?? 0);
+      const end = start + Number(asked.get("limit"));
+      asked.set("page_token", String(end));
       return Response.json({
-        items: matching.slice(offset, offset + limit),
-        limit,
-        offset,
+        items: matching.slice(start, end),
+        next: end < matching.length ? `/api/v2/artifacts?${asked}` : null,
         total: matching.length,
       });
     })
@@ -63,9 +63,9 @@ test("the project's documents are read 50 at a time, and the last page names no 
   const last = await observer.fetchNextPage();
 
   expect(reads.map((asked) => Object.fromEntries(asked))).toEqual([
-    { issue: "none", limit: "50", offset: "0" },
-    { issue: "none", limit: "50", offset: "50" },
-    { issue: "none", limit: "50", offset: "100" },
+    { issue: "none", limit: "50", project: "CORE" },
+    { issue: "none", limit: "50", page_token: "50", project: "CORE" },
+    { issue: "none", limit: "50", page_token: "100", project: "CORE" },
   ]);
   expect(last.data?.pages.map(({ items }) => items?.length)).toEqual([50, 50, 3]);
   expect(last.hasNextPage).toBe(false);
@@ -95,6 +95,7 @@ test("the server says which document holds a title, by its name or its slug", as
   expect(Object.fromEntries(reads[0] ?? [])).toEqual({
     issue: "none",
     limit: "2",
+    project: "CORE",
     reference: "Entry 99",
   });
 });
