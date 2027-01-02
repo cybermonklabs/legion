@@ -712,7 +712,9 @@ func TestASuspendWaitsForTheLockOfItsActor(t *testing.T) {
 // A cleanup and a rescued delete of an actor that a quiet suspend left suspended resume it for their checks: its
 // launchers connect again, the open that the record owes goes out, and each launcher is read once it has connected
 // again, also a role launcher that connects late. A quiet suspend keeps each agent's process, so the checks find the
-// tester's generation running and hold the actor, which now runs; once the tester stops, the delete goes on.
+// tester's generation running and hold the actor, which now runs; once the tester stops, the delete goes on. The late
+// launchers tell their first state 300 ms after the tester's open, which the resume waits for: a delete that reads
+// the launchers right after its resume reads them before that.
 //
 // Controls (run first): a delete that does not resume the actor finds its launcher not connected and holds the actor
 // for that, not for the tester's generation; a delete that reads the launchers without waiting for each role's
@@ -732,11 +734,18 @@ func TestADeleteResumesASuspendedActorForItsChecks(t *testing.T) {
 			if len(slots) < 2 || slots[0] == claim.Agent(claim.RoleTester) {
 				t.Fatalf("the actor's slots are %v: the test needs a slot read before the tester's, or it cannot see a late launcher: UNKNOWN", slots)
 			}
+			release := make(chan struct{})
+			var opened sync.Once
+			q.launchers.OnOrder(func(order quiettest.Order) {
+				if order.Token == q.tester.Token && order.Op == shimwire.AdmissionOpOpen {
+					opened.Do(func() { time.AfterFunc(300*time.Millisecond, func() { close(release) }) })
+				}
+			})
 			q.mu.Lock()
-			q.late = map[claim.Agent]time.Duration{}
+			q.late = map[claim.Agent]<-chan struct{}{}
 			for _, slot := range slots {
 				if slot != claim.Agent(claim.RoleTester) {
-					q.late[slot] = 500 * time.Millisecond
+					q.late[slot] = release
 				}
 			}
 			q.mu.Unlock()

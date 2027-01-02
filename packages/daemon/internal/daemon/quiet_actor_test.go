@@ -497,11 +497,14 @@ func TestAQuietActorSuspendsAndAMessageResumesTheSameActor(t *testing.T) {
 }
 
 // v-no-restart-release, run 2, as the daemon runs it: a message to the tester that comes during the release, before
-// SuspendActor, calls the suspend off: the wake's transaction writes the record, so the suspend's record of its call
-// fails, and the decision takes the wake too. The actor keeps running, and the tester's gate opens again, so the
-// agent takes the message.
+// SuspendActor, calls the suspend off: the wake's transaction writes the record, so the runtime's read of the record
+// after the release, and its record of the call at the revision the close read, each call the suspend off, and the
+// decision takes the wake too. The actor keeps running, and the tester's gate opens again, so the agent takes the
+// message. The actor runtime's tests take each of these signs alone (TestAWakeDuringTheReleaseKeepsTheActorRunning,
+// TestAWakeRecordedBeforeTheSuspendsRecordCallsItOff).
 //
-// Control (run first): a build that drops a wake during the release suspends the actor, and the case fails.
+// Control (run first): a build whose wake neither writes the record nor reaches the decision (issueWake returns at
+// once) suspends the actor, and the case fails.
 func TestAMessageDuringTheReleaseCallsTheSuspendOff(t *testing.T) {
 	t.Parallel()
 	q := newQuietActors(t)

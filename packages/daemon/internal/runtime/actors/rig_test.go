@@ -173,9 +173,10 @@ type rig struct {
 	// actor resumes (running).
 	admit   runtime.AgentAdmitter
 	running map[claim.Token]uint64
-	// late delays the first state of each role launcher of the slot that says hello from then on, as a launcher that
-	// connects again late after its actor resumes: until that state, the daemon does not count it connected.
-	late map[claim.Agent]time.Duration
+	// late holds the first state of each role launcher of the slot that says hello from then on until the channel
+	// closes, as a launcher that connects again late after its actor resumes: until that state, the daemon does not
+	// count it connected.
+	late map[claim.Agent]<-chan struct{}
 }
 
 type alertSpy struct {
@@ -476,8 +477,12 @@ func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent)
 		if running != 0 {
 			first.Child = &shimwire.LauncherChild{Generation: running, PID: 42}
 		}
-		if late > 0 {
-			time.Sleep(late)
+		if late != nil {
+			select {
+			case <-late:
+			case <-g.ctx.Done():
+				return
+			}
 		}
 		_ = writer.WriteFrame(withAgent(first))
 		for {
