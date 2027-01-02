@@ -633,14 +633,7 @@ func (a *AgentListener) unmadeCallOutcome(ctx context.Context, q core.Queryer, r
 	if err != nil {
 		return unknown, "unknown"
 	}
-	sent, err := goingplan.ResolveCreates(row, goingCreatedRecords(plan.Number, landings))
-	if err != nil {
-		return failed, "failed"
-	}
-	if _, operation, err := Of(a.S).goingRowCall(sent); err != nil || !operation.Keyed {
-		return failed, "failed"
-	}
-	committed, running, err := requestkit.Of(a.S).RequestKeysHeld(ctx, q, login, goingplan.CallKey(request.Run, plan.Number, sent))
+	committed, running, err := a.goingCallKeyHeld(ctx, q, login, request.Run, plan.Number, row, landings)
 	switch {
 	case err == nil && committed:
 		body, _ := json.Marshal(map[string]string{"message": goingAnswerLostWords})
@@ -649,6 +642,17 @@ func (a *AgentListener) unmadeCallOutcome(ctx context.Context, q core.Queryer, r
 		return unknown, "unknown"
 	}
 	return failed, "failed"
+}
+
+func (a *AgentListener) goingCallKeyHeld(ctx context.Context, q core.Queryer, login, run string, plan int, row goingplan.Row, landings []goingplan.Landing) (committed, running bool, err error) {
+	sent, err := goingplan.ResolveCreates(row, goingCreatedRecords(plan, landings))
+	if err != nil {
+		return false, false, nil
+	}
+	if _, operation, err := Of(a.S).goingRowCall(sent); err != nil || !operation.Keyed {
+		return false, false, nil
+	}
+	return requestkit.Of(a.S).RequestKeysHeld(ctx, q, login, goingplan.CallKey(run, plan, sent))
 }
 
 func (a *AgentListener) keepCallLanding(ctx context.Context, request agentwire.CallRequest, landing goingplan.Landing, state string) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {

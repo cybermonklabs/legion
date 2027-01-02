@@ -212,12 +212,20 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	if plan.State == "approved" && row.State == "unknown" && goingplan.IsCall(row.Tool) {
 		return a.finishUnknownCall(ctx, request, goingplan.Landing{Plan: plan.Number, Row: row.Number, Step: request.Step, Call: request.Call}, goingRowUnknownWords)
 	}
-	if err := goingplan.CheckVisibility(ctx, backend.Lookups, row); err != nil {
-		return unless(err, "the row's target is no longer available")
-	}
 	landings, err := goingplan.Landings(ctx, pool, request.Run)
 	if err != nil {
 		return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+	}
+	var committed bool
+	if goingplan.IsCall(row.Tool) && !row.Kept() {
+		if committed, _, err = a.goingCallKeyHeld(ctx, pool, model.CanonicalLogin(caller.Actor.ID), request.Run, plan.Number, row, landings); err != nil {
+			return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+		}
+	}
+	if !committed {
+		if err := goingplan.CheckVisibility(ctx, backend.Lookups, row); err != nil {
+			return unless(err, "the row's target is no longer available")
+		}
 	}
 	for _, l := range landings {
 		sameRow := l.Plan == plan.Number && l.Row == row.Number
@@ -305,7 +313,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	if err != nil {
 		return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
-	if !goingplan.SameSinceShown(backend.Lookups.Catalogue, row, before, *plan, landings) {
+	if !committed && !goingplan.SameSinceShown(backend.Lookups.Catalogue, row, before, *plan, landings) {
 		return none, a.refreshGoingRow(ctx, request, backend.viewer, *plan, row.Number, before)
 	}
 	if observe := a.S.AfterGoingObserve.Load(); observe != nil {
@@ -333,6 +341,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		return a.refreshGoingRow(ctx, request, reader.viewer, *plan, row.Number, fresh)
 	}
 	if goingplan.IsCall(row.Tool) && !row.Kept() {
+		shown := resolved.Observation
 		resolved.Observation = before
 		if !goingplan.SameValue(resolved.Arguments, row.Arguments) {
 			if resolved.Observation, err = backend.Observe(ctx, resolved.Change()); err != nil {
@@ -341,6 +350,9 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		}
 		call := calls[0]
 		call.IfMatch = resolved.Observation.Tag
+		if committed {
+			resolved.Observation = shown
+		}
 		var guard *goingWordsGuard
 		if worded {
 			guard = a.goingWordsGuard(caller.Actor, request.Run)
