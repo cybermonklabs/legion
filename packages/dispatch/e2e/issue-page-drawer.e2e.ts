@@ -653,7 +653,7 @@ test(ROWS.retries, async ({ page }) => {
 
   await test.step("the collaborators' read", async () => {
     const row = property(page, "Collaborators");
-    await row.getByRole("button", { exact: true, name: "Count them" }).click();
+    await row.getByRole("button", { exact: true, name: "Collaborators Count them" }).click();
     const alert = row.getByRole("alert");
     await expect(alert, "a refused read of the collaborators draws no line").toHaveText(
       "Couldn't load who worked this issue.",

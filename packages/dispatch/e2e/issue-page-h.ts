@@ -79,7 +79,7 @@ export function rowValue(row: Locator): Locator {
 export function countControl(page: Page, label: "collaborators"): Locator {
   const words = PROPERTY_LABELS[label];
   return detailsRow(page, words).getByRole("button", {
-    name: new RegExp(`^(${CONTROL_LABELS.count_them}|${words} \\d+)$`),
+    name: new RegExp(`^${words} (${CONTROL_LABELS.count_them}|\\d+)$`),
   });
 }
 
