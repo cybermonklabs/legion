@@ -28,7 +28,7 @@ import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh
 import type { DispatchEvent } from "../../api/types";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { listed } from "../refs/agent-name-fixture";
-import { AgentRegistryPoller } from "../refs/agent-registry";
+import { AGENT_REGISTRY_POLL_MS, AgentRegistryPoller } from "../refs/agent-registry";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { openIssueStatuses } from "./board-model";
 import { ProjectPage } from "./ProjectPage";
@@ -300,6 +300,66 @@ test("a search for the name of an agent says that the names are still being read
 
   act(() => goTo("/projects/CORE/issues?view=done&q=zebra"));
   expect(await screen.findByText("No issues match these filters.")).toBeVisible();
+});
+
+test("once a search by a name is gone, the page asks only for the agents that its rows drew", async () => {
+  await inABrowser(() =>
+    onFakeClock(async () => {
+      const { issues, named } = byAgents(120);
+      answerDoneReads({ issues });
+      openProject("/projects/CORE/issues?view=done&q=aardvark");
+      await onRealTurns(() => keysShown()[0] === "CORE-3", "the search has its issue");
+      expect(named.size).toBe(120);
+
+      act(() => goTo("/projects/CORE/issues?view=done"));
+      await onRealTurns(() => keysShown()[0] === "CORE-120", "the page is drawn");
+      const drawn = keysShown().map((key) => key?.replace("CORE", "agent-of"));
+      await tick(AGENT_REGISTRY_POLL_MS);
+      named.clear();
+      await tick(AGENT_REGISTRY_POLL_MS);
+      await onRealTurns(() => named.size > 0, "the agents are read again");
+      expect([...named].filter((id) => id !== "agent-of-3" && !drawn.includes(id))).toEqual([]);
+    })
+  );
+});
+
+test("a search still reads names while one of its two reads is out and the other has failed", async () => {
+  await inABrowser(() =>
+    onFakeClock(async () => {
+      const slow = Promise.withResolvers<void>();
+      const { issues } = byAgents(120);
+      answerDoneReads({ issues });
+      let refused = 0;
+      answerRequests(
+        http.get("/api/v1/agents/states", async ({ request }) => {
+          if (!new URL(request.url).searchParams.getAll("id").includes("agent-of-3")) {
+            refused += 1;
+            return Response.json({ code: "INVALID_QUERY", error: "no names" }, { status: 400 });
+          }
+          await slow.promise;
+          const items = [
+            {
+              role_state: null,
+              roles: [],
+              session_id: "agent-of-3",
+              state: "live",
+              title: "Aardvark",
+            },
+          ];
+          return Response.json({ items, limit: 100, offset: 0, total: 1 });
+        })
+      );
+      openProject("/projects/CORE/issues?view=done&q=aardvark");
+      await onRealTurns(() => refused > 0, "the second read is refused");
+      await tick(5_000);
+      await onRealTurns(() => refused === 3, "the second read has failed for good");
+      await tick(1_000);
+      expect(screen.getByText("Reading the agents' names…")).toBeVisible();
+
+      slow.resolve();
+      await onRealTurns(() => keysShown()[0] === "CORE-3", "the search has its issue");
+    })
+  );
 });
 
 test("a search says that nothing matches once the read of the agents' names has failed", async () => {

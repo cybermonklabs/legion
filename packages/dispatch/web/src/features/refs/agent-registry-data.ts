@@ -145,6 +145,7 @@ export interface AgentRegistry {
   readonly titles: ReadonlyMap<string, string>;
   readonly rows: readonly AgentRow[] | undefined;
   readonly known: boolean;
+  readonly settled: boolean;
   readonly isError: boolean;
   readonly failure: Error | undefined;
   readonly refilling: boolean;

@@ -1,9 +1,9 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import { issueListingQuery, listingFirstPageQuery } from "../../api/queries";
-import type { IssueSummary } from "../../api/types";
+import type { Actor, IssueSummary } from "../../api/types";
 import { claimIsTakeable } from "../../components/list/holder";
-import { actorLabelText, useAgentText } from "../refs/AgentName";
+import { actorLabelText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { openIssueStatuses } from "./board-model";
 import { claimHolders } from "./issue-filters";
@@ -108,10 +108,12 @@ export function useIssueTableItems(
   const listingError =
     wantsDone && everyIssue.isError ? everyIssue : issues.isError ? issues : undefined;
   const all = useMemo(() => issues.data ?? [], [issues.data]);
-  const text = useAgentText(all, readsNames);
-  const label = readsNames ? text.label : actorLabelText;
   const agents = useMemo(() => (readsNames ? agentsOf(all) : []), [all, readsNames]);
-  const names = useAgentRegistry({ sessions: agents }, readsNames);
+  const names = useAgentRegistry({ sessions: agents }, readsNames, { keep: false });
+  const label = useCallback(
+    (actor: Actor) => actorLabelText(actor, readsNames ? names : undefined),
+    [names, readsNames]
+  );
   const holders = useMemo(() => (readsRegistry ? claimHolders(all) : []), [all, readsRegistry]);
   const registry = useAgentRegistry({ sessions: holders }, readsRegistry);
   const allItems = useMemo(
@@ -127,7 +129,7 @@ export function useIssueTableItems(
   );
   return {
     allItems,
-    awaitsNames: !names.known && !names.isError,
+    awaitsNames: !names.settled,
     doneLoaded,
     everyIssue,
     issues,
