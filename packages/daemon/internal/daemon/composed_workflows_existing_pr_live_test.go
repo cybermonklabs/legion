@@ -63,8 +63,9 @@ func composedExistingPullRequest(t *testing.T) {
 	authored := r.issueFor(bump, "Bump x to its next release")
 	bump.issue = authored.Key
 	review := composedTaskAs("review", "reviewer")
+	review["repository"], review["pull_request"], review["merges"] = composedSourceRepo, bump.number, true
 	accept := composedTaskAs(composedReviewOwner, "acceptance", "review")
-	accept["agent"], accept["repository"], accept["pull_request"], accept["merges"] = "owner", composedSourceRepo, bump.number, true
+	accept["agent"], accept["attests"] = "owner", []string{"review"}
 	if status, answer := r.selectOwnerPlan("authored-plan", authored.Key, f.document(authored.Key, "review", composedReviewOwner), review, accept); status != http.StatusOK {
 		t.Fatalf("Dispatch refused the owner's plan of a review and an owner acceptance with no implementer: HTTP %d %s", status, answer)
 	}
@@ -105,26 +106,26 @@ func composedExistingPullRequest(t *testing.T) {
 	}
 
 	r.requireAttributed(person)
-	reviewer := r.check(authored.Key, claim.RoleReviewer, "review", composedSourceRepo, bump)
+	reviewer := r.check(authored.Key, claim.RoleReviewer, "review", composedSourceRepo, bump, true)
 	r.requireContributorRound(fix.Key, person)
 
 	var accepted []report.Receipt
 	for _, pull := range []composedPull{second, third} {
-		tester := r.check(pull.issue, claim.RoleTester, "tester", composedSourceRepo, pull)
-		technical := r.check(pull.issue, claim.RoleReviewer, "reviewer", composedSourceRepo, pull)
+		tester := r.check(pull.issue, claim.RoleTester, "tester", composedSourceRepo, pull, true)
+		technical := r.check(pull.issue, claim.RoleReviewer, "reviewer", composedSourceRepo, pull, true)
 		if tester.Session == technical.Session {
 			t.Fatalf("the default run of %s took its test and review from one session %s", pull.issue, tester.Session)
 		}
-		accepted = append(accepted, r.accept(pull, "acceptance", owners[pull.issue]))
+		accepted = append(accepted, r.accept(pull, "acceptance", owners[pull.issue], true))
 	}
-	ownerPass := r.accept(bump, composedReviewOwner, owners[authored.Key])
+	ownerPass := r.accept(bump, composedReviewOwner, owners[authored.Key], false)
 	if ownerPass.Session == reviewer.Session {
 		t.Fatalf("the owner's acceptance of %s came from the reviewer's session %s", authored.Key, reviewer.Session)
 	}
 
 	later := r.push(third)
 	f.landDeliveryPull(r.listener, "later-head-merge", later, true)
-	r.requireDelivery(bump, composedReviewOwner, ownerPass, f.landDeliveryPull(r.listener, "authored-merge", bump, true))
+	r.requireDelivery(bump, "review", reviewer, f.landDeliveryPull(r.listener, "authored-merge", bump, true), ownerPass.Run)
 	r.requireDelivery(second, "acceptance", accepted[0], f.landDeliveryPull(r.listener, "default-merge", second, true))
 	r.requireNothingDelivered(later)
 
@@ -256,7 +257,7 @@ func (r *existingRun) snapshot(label, issue string) dispatch.WorkflowSnapshot {
 
 func existingSlot(view dispatch.WorkflowSnapshot, id string) dispatch.WorkflowTaskSlot {
 	for _, slot := range view.Tasks {
-		if slot.ID == id {
+		if slot.ID == id || strings.HasSuffix(slot.Key, "/"+id) {
 			return slot
 		}
 	}
@@ -281,8 +282,9 @@ func existingPlacement(attempt dispatch.WorkflowAttempt, launch uint64, session 
 	return nil
 }
 
-func existingPlacedOn(p *report.Placement, repo string, pull composedPull) bool {
-	return p != nil && strings.EqualFold(p.Repository, repo) && p.PullRequest == pull.number && p.Revision == pull.head
+func existingPlacedOn(p *report.Placement, repo string, pull composedPull, named bool) bool {
+	return p != nil && strings.EqualFold(p.Repository, repo) && p.Revision == pull.head &&
+		(p.PullRequest == pull.number || !named && p.PullRequest == 0)
 }
 
 func (r *existingRun) requireDefaultStart(pull composedPull) {
@@ -326,7 +328,7 @@ func (r *existingRun) requireDefaultStart(pull composedPull) {
 	}
 }
 
-func (r *existingRun) check(issue string, role claim.Role, task, repo string, pull composedPull) report.Receipt {
+func (r *existingRun) check(issue string, role claim.Role, task, repo string, pull composedPull, named bool) report.Receipt {
 	t := r.t
 	t.Helper()
 	w := r.worker(r.home, issue, role)
@@ -335,7 +337,7 @@ func (r *existingRun) check(issue string, role claim.Role, task, repo string, pu
 	if w.start.Task != slot.Key || w.start.Attempt != slot.Attempt {
 		t.Fatalf("the %s of %s received %+v, want the task %s attempt %s", role, issue, w.start, slot.Key, slot.Attempt)
 	}
-	if placed := existingPlacement(existingAttempt(view, w.start.Attempt), w.start.Launch, w.start.Session); !existingPlacedOn(placed, repo, pull) {
+	if placed := existingPlacement(existingAttempt(view, w.start.Attempt), w.start.Launch, w.start.Session); !existingPlacedOn(placed, repo, pull, named) {
 		t.Fatalf("the %s of %s started on %+v, want %s#%d at %s", role, issue, placed, repo, pull.number, pull.head)
 	}
 	r.starts = append(r.starts, w.start)
@@ -392,7 +394,7 @@ func (r *existingRun) requireContributorRound(issue string, person composedPull)
 	if len(round) != 1 {
 		t.Fatalf("the round of %s reads pull requests beside the reported one %s#%d: %+v", issue, existingContributorRepo, reported.number, round)
 	}
-	review := r.check(issue, claim.RoleReviewer, "review", existingContributorRepo, reported)
+	review := r.check(issue, claim.RoleReviewer, "review", existingContributorRepo, reported, false)
 	if review.Session == built.Session {
 		t.Fatalf("the review of %s came from its implementer's session %s", issue, built.Session)
 	}
@@ -458,7 +460,7 @@ func (r *existingRun) ownerPrompts(issue string) <-chan composedOwnerAcceptance 
 	return acceptance
 }
 
-func (r *existingRun) accept(pull composedPull, task string, prompts <-chan composedOwnerAcceptance) report.Receipt {
+func (r *existingRun) accept(pull composedPull, task string, prompts <-chan composedOwnerAcceptance, named bool) report.Receipt {
 	t := r.t
 	t.Helper()
 	owner := r.home.architects[pull.issue]
@@ -479,7 +481,7 @@ func (r *existingRun) accept(pull composedPull, task string, prompts <-chan comp
 	if launch.Task != slot.Key || launch.Attempt != slot.Attempt {
 		t.Fatalf("the owner of %s received the task %s attempt %s, want the acceptance %s attempt %s", pull.issue, launch.Task, launch.Attempt, slot.Key, slot.Attempt)
 	}
-	if placed := existingPlacement(existingAttempt(view, launch.Attempt), launch.Launch, owner.session); !existingPlacedOn(placed, composedSourceRepo, pull) {
+	if placed := existingPlacement(existingAttempt(view, launch.Attempt), launch.Launch, owner.session); !existingPlacedOn(placed, composedSourceRepo, pull, named) {
 		t.Fatalf("the owner's acceptance of %s started on %+v, want %s#%d at %s", pull.issue, placed, composedSourceRepo, pull.number, pull.head)
 	}
 	status, body := r.home.d.request(http.MethodPost, "/legion/v1/claims/task", claim.TaskDeliveryRequest{
@@ -513,7 +515,7 @@ func (r *existingRun) accept(pull composedPull, task string, prompts <-chan comp
 	return receipt
 }
 
-func (r *existingRun) requireDelivery(pull composedPull, task string, accepted report.Receipt, merged composedFinalization) {
+func (r *existingRun) requireDelivery(pull composedPull, task string, accepted report.Receipt, merged composedFinalization, alongside ...string) {
 	t := r.t
 	t.Helper()
 	var view dispatch.WorkflowSnapshot
@@ -522,20 +524,20 @@ func (r *existingRun) requireDelivery(pull composedPull, task string, accepted r
 		slot := existingSlot(view, task)
 		return existingAttempt(view, accepted.Run).Delivered && slot.DeliveryReady != nil && *slot.DeliveryReady
 	}) {
-		t.Fatalf("the merge of %s#%d at the accepted head %s did not deliver the acceptance %s of %s", composedSourceRepo, pull.number, pull.head, accepted.Run, pull.issue)
+		t.Fatalf("the merge of %s#%d at the accepted head %s did not deliver the task %s attempt %s of %s", composedSourceRepo, pull.number, pull.head, task, accepted.Run, pull.issue)
 	}
 	for _, attempt := range view.Attempts {
-		if attempt.Delivered && attempt.ID != accepted.Run {
+		if attempt.Delivered && attempt.ID != accepted.Run && !slices.Contains(alongside, attempt.ID) {
 			t.Fatalf("the merge of %s#%d also delivered the attempt %s of %s", composedSourceRepo, pull.number, attempt.ID, attempt.TaskKey)
 		}
 	}
 	for _, slot := range view.Tasks {
-		if slot.ID != task && slot.DeliveryReady != nil && *slot.DeliveryReady {
+		if slot.ID != task && !slices.Contains(alongside, slot.Attempt) && slot.DeliveryReady != nil && *slot.DeliveryReady {
 			t.Fatalf("the merge of %s#%d made the task %s of %s delivery ready", composedSourceRepo, pull.number, slot.ID, pull.issue)
 		}
 	}
 	if held := existingAttempt(view, accepted.Run).Report; held == nil || held.ID != accepted.ID || held.Commit != pull.head {
-		t.Fatalf("the delivered acceptance of %s holds the report %+v, want %s at %s", pull.issue, held, accepted.ID, pull.head)
+		t.Fatalf("the delivered task %s of %s holds the report %+v, want %s at %s", task, pull.issue, held, accepted.ID, pull.head)
 	}
 	if len(view.PullRequests) != 1 || view.PullRequests[0].Number != pull.number || view.PullRequests[0].Head != pull.head ||
 		view.PullRequests[0].Merge != merged.Merge || view.PullRequests[0].State != "merged" || !view.PullRequests[0].Protected {
