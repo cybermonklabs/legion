@@ -1135,6 +1135,18 @@ func (p *recordingProxy) count() int {
 	return len(p.records)
 }
 
+func (p *recordingProxy) unanswered(mark int, method, route string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	waiting := 0
+	for index := range p.inFlight {
+		if record := p.records[index]; index >= mark && record.Method == method && record.Route == route {
+			waiting++
+		}
+	}
+	return waiting
+}
+
 func (p *recordingProxy) tokensFrom(index int) ([]string, int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

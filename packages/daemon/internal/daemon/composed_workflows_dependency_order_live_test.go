@@ -177,6 +177,7 @@ func (f *composedOutside) racePlanTakes(source scratchIssue, revision int64, fir
 	if _, err := lock.Exec(ctx, `select pg_advisory_xact_lock(x'4F574E52'::int, hashtext($1))`, "issue:"+source.Key); err != nil {
 		f.t.Fatal(err)
 	}
+	mark, path := f.proxy.count(), "/api/v2/issues/"+source.Key+"/tasks/"+url.PathEscape(composedPlanTask)+"/take"
 	teams := []composedTeam{first, second}
 	pending := make([]chan composedPlanResponse, len(teams))
 	requests := make([]map[string]any, len(teams))
@@ -191,7 +192,6 @@ func (f *composedOutside) racePlanTakes(source scratchIssue, revision int64, fir
 		if err != nil {
 			f.t.Fatal(err)
 		}
-		path := "/api/v2/issues/" + source.Key + "/tasks/" + url.PathEscape(composedPlanTask) + "/take"
 		request, err := http.NewRequestWithContext(ctx, http.MethodPost, f.origin+path, bytes.NewReader(data))
 		if err != nil {
 			f.t.Fatal(err)
@@ -199,20 +199,7 @@ func (f *composedOutside) racePlanTakes(source scratchIssue, revision int64, fir
 		request.Header.Set("Content-Type", "application/json")
 		pending[i] = make(chan composedPlanResponse, 1)
 		go (composedPlanWrite{request: request, client: f.clients[team.rig]}).send(pending[i])
-		testwait.Eventually(f.t, "the take for "+team.issue+" to wait on the original issue lock", func() bool {
-			select {
-			case early := <-pending[i]:
-				f.t.Fatalf("take bypassed the original issue lock: HTTP %d %s (%v)", early.status, early.body, early.err)
-			default:
-			}
-			var waiting int
-			if err := pool.QueryRow(ctx, `select count(*) from pg_locks where locktype = 'advisory' and not granted
-				and database = (select oid from pg_database where datname = current_database())
-				and classid = x'4F574E52'::int::oid and objid = hashtext($1)::oid`, "issue:"+source.Key).Scan(&waiting); err != nil {
-				f.t.Fatal(err)
-			}
-			return waiting == i+1
-		})
+		f.awaitTakesAtTheOwnerLock(pool, team.issue, pending[i], mark, path, source.Key, i+1)
 	}
 	if err := lock.Commit(ctx); err != nil {
 		f.t.Fatal(err)
