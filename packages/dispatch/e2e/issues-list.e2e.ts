@@ -345,6 +345,18 @@ test("on a phone a swipe moves nothing, a press-and-hold drag and the up arrows 
     const swipe = await grabPoint(rows.nth(3));
     await touchDrag(phone, swipe, { x: swipe.x, y: swipe.y - 320 }, 0);
     await expect.poll(scrolled).toBeGreaterThan(0);
+    let resting = -1;
+    await expect
+      .poll(
+        async () => {
+          const now = await scrolled();
+          const still = now === resting;
+          resting = now;
+          return still;
+        },
+        { intervals: [300], message: "the swipe's scroll comes to rest" }
+      )
+      .toBe(true);
     await toTop();
     await expect.poll(scrolled).toBe(0);
 
