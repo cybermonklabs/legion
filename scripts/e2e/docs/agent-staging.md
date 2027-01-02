@@ -53,6 +53,7 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
 ## The orders
 
 - `do ISSUE kill agent|envoy-agent|launcher [ROLE]` kills a process of the issue's pod, and prints its ID.
+  While the daemon is down, an agent in a place of the pod is found by the task that it started itself, and not before it started one.
   `agent` is the agent program of the role, `implementer` when none is named, without the processes that it started.
   The launcher is the first process of its container and gets no SIGKILL from inside, so it gets SIGABRT, which ends it without an orderly end.
 
