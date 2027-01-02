@@ -57,21 +57,21 @@ func (s *server) withKeyedHooks(route core.ApiRoute) core.ApiRoute {
 }
 
 func (s *server) keyedByRule(route core.ApiRoute, rule routing.KeyedRule) core.KeyedRoute {
-	keyed := s.withRecovery(core.KeyedRoute{Unkeyed: rule.Unkeyed, NeverKeyed: !rule.KeyedInInvocation}, route, rule.Recovery)
-	keyed.Resumes, keyed.Fault = rule.Resumes, ruleFault(route, rule)
-	if check := rule.ReadsRow; check != nil {
+	keyed := s.withRecovery(core.KeyedRoute{}, route, nil)
+	keyed.Fault = ruleFault(route, rule)
+	if check := rule.ReadsRow; check != nil && rule.Unkeyed {
 		keyed.ReadsRow = func(w http.ResponseWriter, r *http.Request) bool {
 			return humaserve.Authorize(s.Server, &core.ReplayedRefusal{ResponseWriter: w}, r, check, s.answersBrokerLookup)
 		}
 	}
-	if check := rule.AuthorizeStoredSuccess; check != nil {
+	if check := rule.AuthorizeStoredSuccess; check != nil && rule.Unkeyed {
 		keyed = keyed.JudgingKeptSuccess(s.judgesStoredSuccess(check))
 	}
 	return keyed
 }
 
 func ruleFault(route core.ApiRoute, rule routing.KeyedRule) error {
-	if namesKept(route) && (rule.Recovery != nil || rule.AuthorizeStoredSuccess != nil) {
+	if namesKept(route) && rule.Unkeyed && (rule.Recovery != nil || rule.AuthorizeStoredSuccess != nil) {
 		return fmt.Errorf("the rule that KeyedFor selected answers a repeat of %s %s itself, past the check of what its KeptAnswer names",
 			route.Method, route.Pattern)
 	}
