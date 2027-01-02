@@ -442,7 +442,7 @@ func TestSettingsShowTheLaunchPrefixWithoutItsArguments(t *testing.T) {
 	t.Parallel()
 	const token = "madeUpLaunchToken0123456789"
 	cfg := minimalSettingsConfig(t)
-	cfg.OmpLaunchPrefix = []string{"/usr/bin/env", "OMP_TOKEN=" + token, "secrets"}
+	cfg.OmpLaunchPrefix = []string{"/usr/bin/env", "OMP_TOKEN=" + token, "agent-secrets"}
 	encoded, err := json.Marshal(SettingsOf(cfg))
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
