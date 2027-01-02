@@ -127,7 +127,7 @@ func TestTheSessionUsersAllowListsAreRefusedEmptyOrMalformed(t *testing.T) {
 		publish, subscribe []string
 		want               string
 	}{
-		{"an empty publish list", nil, sessionAllowSubscribe, "publish.allow must name at least one entry"},
+		{"an empty publish list", nil, sessionAllowSubscribe, "its publish rules admit"},
 		{"an empty subscribe list", sessionAllowPublish, []string{}, "subscribe.allow must name at least one entry"},
 		{"an entry that is no subject pattern", []string{"_EXAMPLE..publish"}, sessionAllowSubscribe, `publish.allow[0] "_EXAMPLE..publish" is neither a subject pattern`},
 		{"a seed", sessionAllowPublish, []string{seed}, "subscribe.allow[0] holds an nkey seed (not echoed)"},
