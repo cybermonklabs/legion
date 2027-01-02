@@ -20,6 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"With a worker built before base_merges_only was added, base_merges_only is false. " +
 			"read=false with reason means access, resolution or worker failure, including an older worker with no inventory; a valid false verdict is read=true. " +
 			"from and to are whole commits of " + commitid.Words + ", whose clone the worker makes in that object format. " +
+			"A repository that only projects hidden from the caller name answers as one that the App is not installed on. " +
 			"This read retries nothing and changes no approval or workflow state.",
 		Handler:  (&Server{Server: s}).getForwardMerges,
 		Resource: "forward-merge", Kind: routing.KindSingleton,

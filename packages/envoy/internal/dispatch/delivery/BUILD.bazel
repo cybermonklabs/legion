@@ -98,6 +98,7 @@ go_library(
         "reconcile_testhooks.go",
         "repository_branches.go",
         "repository_identity.go",
+        "repository_use.go",
         "settings_cache.go",
         "store.go",
         "store_testhooks.go",

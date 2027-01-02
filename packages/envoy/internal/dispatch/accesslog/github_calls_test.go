@@ -59,7 +59,7 @@ func TestTheAccessLineCountsTheRequestsGitHubCalls(t *testing.T) {
 	}{
 		{name: "a request that sends two, one through each client",
 			serve: func(t *testing.T, ctx context.Context, app *githubapp.Client, link *githuboauth.Client) {
-				if _, status, _, err := app.ReadConditionalWithin(ctx, token, pull, etag, limit); err != nil || status != http.StatusNotModified {
+				if _, status, _, _, err := app.ReadConditionalWithin(ctx, token, pull, etag, limit); err != nil || status != http.StatusNotModified {
 					t.Errorf("the revalidation answered %d, %v; want 304", status, err)
 				}
 				if user, err := link.User(ctx, "ghu_accesslog"); err != nil || user.Login != "octocat" {
@@ -71,7 +71,7 @@ func TestTheAccessLineCountsTheRequestsGitHubCalls(t *testing.T) {
 			serve: func(*testing.T, context.Context, *githubapp.Client, *githuboauth.Client) {}},
 		{name: "a read run on a context Detached masks",
 			serve: func(t *testing.T, ctx context.Context, app *githubapp.Client, _ *githuboauth.Client) {
-				if _, status, _, err := app.ReadConditionalWithin(accesslog.Detached(ctx), token, pull, "", limit); err != nil || status != http.StatusOK {
+				if _, status, _, _, err := app.ReadConditionalWithin(accesslog.Detached(ctx), token, pull, "", limit); err != nil || status != http.StatusOK {
 					t.Errorf("the read answered %d, %v; want 200", status, err)
 				}
 			},

@@ -4180,7 +4180,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A reader for whom everything is public is read again only at a `project.created` that does not say `public`, because a project that the database had lost is made again as a private one (`access.RestorePrivate`).
 
 - The GitHub proxy (`/api/github/rest/`, `internal/dispatch/githubapi`) answers a path that names something hidden with the bytes that GitHub gives for something that does not exist, and a path in a repository that is hidden whole as it does where the App is not installed (`answeredUnseen`).
-  It judges a pull request or an issue before it asks GitHub and again by GitHub's answer (`answeredSightOfNumber`): GitHub answers the old name of a renamed repository, and the old number of a transferred issue, with what stands under the new one.
+  It judges each read before it asks GitHub, and again by the address that answered (`redirectedSight`): GitHub sends a read under the old name of a repository, or under the old number of a transferred issue, on to the new one.
+  A failure or an empty list from that address tells of it too, so this comes before the proxy looks at the answer, a kept one included.
+  GitHub's redirect names a repository by its id alone, so the proxy reads its name, and a repository that GitHub does not name counts as hidden.
+  A pull request or an issue is judged once more by the title and the branch that GitHub gives it (`answeredSightOfNumber`).
+
+- The forward-merge read answers for a repository that only hidden projects name as for one without the App (`delivery.HidesRepository`), before it asks for a token, so it asks neither GitHub nor the conflict worker.
+  A repository that no live link names is read, and so is one that a project in the caller's sight names.
 
 - While no project is private, all readers with no limit of their own share one live view of a Legion board or issue (`legion`, `legion_issue`; `deliveryLiveSpec.forReader`, `internal/dispatch/api/core/delivery_live_hub.go`).
   While one is private, and always for a limited member or a credential for some projects, each person or credential has a view of its own, which all its pages share.

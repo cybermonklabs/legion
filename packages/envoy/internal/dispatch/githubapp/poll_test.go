@@ -105,7 +105,7 @@ func TestReadConditionalWithinSendsTheETagAndReadsA304(t *testing.T) {
 	})
 	ctx := context.Background()
 
-	body, status, header, err := client.ReadConditionalWithin(ctx, "installation-token", "/repos/acme/web", `"v1"`, PollResponseLimit)
+	body, status, header, _, err := client.ReadConditionalWithin(ctx, "installation-token", "/repos/acme/web", `"v1"`, PollResponseLimit)
 	if err != nil {
 		t.Fatalf("conditional read with the ETag: %v", err)
 	}
@@ -119,7 +119,7 @@ func TestReadConditionalWithinSendsTheETagAndReadsA304(t *testing.T) {
 		t.Fatalf("If-None-Match sent = %q (present=%v), want %q", sent.ifNoneMatch, sent.sent, `"v1"`)
 	}
 
-	body, status, _, err = client.ReadConditionalWithin(ctx, "installation-token", "/repos/acme/web", "", PollResponseLimit)
+	body, status, _, _, err = client.ReadConditionalWithin(ctx, "installation-token", "/repos/acme/web", "", PollResponseLimit)
 	if err != nil || status != http.StatusOK || string(body) != `{"full_name":"acme/web"}` {
 		t.Fatalf("unconditional read: status=%d body=%q err=%v, want GitHub's whole 200", status, body, err)
 	}

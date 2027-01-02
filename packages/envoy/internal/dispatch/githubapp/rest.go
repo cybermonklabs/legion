@@ -36,6 +36,7 @@ type restOptions struct {
 	limit                  int64
 	pastHold, raw, oneTrip bool
 	wantStatus             int
+	final                  *string
 }
 
 type restCallKey struct{}
@@ -470,8 +471,14 @@ func (c *Client) buildREST() error {
 			req = req.Clone(req.Context())
 			req.Header.Del("Authorization")
 		}
-		response, err := shared.RoundTrip(req)
 		call, _ := req.Context().Value(restCallKey{}).(*restCall)
+		if call != nil && call.final != nil {
+			*call.final = req.URL.String()
+			if c.isAPIOrigin(req.URL) {
+				*call.final = strings.TrimPrefix(req.URL.EscapedPath(), prefix)
+			}
+		}
+		response, err := shared.RoundTrip(req)
 		if call == nil || err != nil || call.answer == nil && call.readErr == nil {
 			return response, err
 		}
