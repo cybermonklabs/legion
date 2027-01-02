@@ -3864,6 +3864,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The topology step makes the two buckets with the records of the role groups, and writes the first record of each group, only where a person says that the hub gets them for the first time (`first:envoy_role_groups` in `ENVOY_COPIED_BUCKET_REPAIR`) and no other store of the role service stands.
   After a group has moved to the role service, a new record that names the listener gives its roles a second holder, so a loss of both must never pass for a first time.
   A run over one set of servers therefore makes the other stores only once the records are written: a store that stands without the two shows that they are lost, and the word can stay set.
+  A run that makes the two looks for all of the others for that, also those that its `--set` leaves out.
   On a hub with two sets the run for today's servers sees only the two, so there the word is taken out after the first run.
   Until the records are written, `KV_envoy_role_groups` carries `topology.RoleGroupKeysMetadataKey`, since a listener takes a store without it and without a record for a lost one and serves no role.
 

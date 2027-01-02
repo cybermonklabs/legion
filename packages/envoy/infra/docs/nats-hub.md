@@ -53,7 +53,7 @@ Go in this order:
    With `--set one` it can stay.
 
 **Why the two buckets need the variable.** They hold the record of each role group, which says who serves its roles.
-With the variable, a run that finds none of the stores in its row of the table makes the two buckets first and writes the first record of each group, which names the listener.
+With the variable, a run that finds no store of the role service on its servers makes the two buckets first and writes the first record of each group, which names the listener.
 Only then it makes the other stores of its row.
 Without the variable, such a run makes none of them, prints a line that says so and ends with exit code 0, and so does `check`.
 A run with `--set native` needs no variable, since the two buckets are not on its servers.
@@ -61,8 +61,8 @@ A run with `--set native` needs no variable, since the two buckets are not on it
 After a group has moved to the role service, a new record that names the listener gives each of its roles a second holder.
 So no run may take a loss of both buckets for a first time:
 
-- **With `--set one`,** both buckets are there before any other of the nine.
-  Where another one stands without them, they are lost: a run makes neither, with or without the variable, names the two and ends with exit code 1.
+- **On one set of servers,** a run with `--set one` makes both buckets before any other of the nine.
+  Where another one stands without them, they are lost: a run makes neither, with or without the variable and whatever its `--set` is, names the two and ends with exit code 1.
   Where all nine are lost, no record of a role is left, and a run with the variable makes them as on a new hub.
 - **With two sets,** the run for today's servers finds no other store of the role service there, and cannot tell the two apart.
   So there a person says which it is, and takes the variable out after the first run.

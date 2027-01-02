@@ -42,15 +42,13 @@ func TestAFirstRunOnOneServerKeepsOneCopyOfEachRoleStore(t *testing.T) {
 		stream.Replicas = 1
 		rows[i].Stream, rows[i].MaxBytesCap = &stream, 64<<20
 	}
-	beside, err := storesBesideGroups(oneSet)
-	require.NoError(t, err)
 	first, err := readFirstGroups("create," + firstGroups)
 	require.NoError(t, err)
 	apply := func() ([]reconcile.Change, error) {
 		start := time.Unix(0, 0).UTC()
 		clk := clocktest.New(start)
 		wait := &grantWait{
-			clock: clk, end: start, stderr: io.Discard, stores: rows, besideGroups: beside, firstGroups: first,
+			clock: clk, end: start, stderr: io.Discard, stores: rows, firstGroups: first,
 			admit: func(ctx context.Context, bounded bool) (*attempt, error) {
 				return admitted(ctx, clk, server, seedFile, nil, 0, start, io.Discard, bounded)
 			},

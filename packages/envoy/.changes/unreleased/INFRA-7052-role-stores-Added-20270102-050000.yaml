@@ -19,8 +19,8 @@ body: |-
 
   **On a hub with two sets of servers, take the variable out before you move a group to the role service.** If
   both buckets were lost later, a run with it would hand moved roles back to the listeners while the role service
-  still serves them. With `--set one` the variable can stay: where another of the nine stands without the two
-  buckets, no run makes them again, and the run ends with exit code 1.
+  still serves them. On one set of servers the variable can stay: where another of the nine stands without the
+  two buckets, no run makes them again, whatever its `--set` is, and the run ends with exit code 1.
 
   A hub that needs no role service can leave the variable unset. Each run with `--set native` makes its seven
   stores all the same. They add 27.41 GiB of file store on each of these servers, and the two buckets add

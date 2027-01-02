@@ -56,12 +56,6 @@ func splitRoleStores(rows []topology.Store) (groups, beside, rest []topology.Sto
 	return groups, beside, rest
 }
 
-func storesBesideGroups(set string) ([]topology.Store, error) {
-	own, _, err := divideRows(set, topology.Declared())
-	_, beside, _ := splitRoleStores(own)
-	return beside, err
-}
-
 type groupsState int
 
 const (
@@ -70,7 +64,8 @@ const (
 	groupsLost
 )
 
-func readGroups(ctx context.Context, conn reconcile.Requester, groups, beside []topology.Store) (groupsState, error) {
+func readGroups(ctx context.Context, conn reconcile.Requester, groups []topology.Store) (groupsState, error) {
+	_, beside, _ := splitRoleStores(topology.Declared())
 	for _, found := range []struct {
 		rows  []topology.Store
 		state groupsState
@@ -88,7 +83,7 @@ func (g *grantWait) applyRoleStores(groups, others []topology.Store) ([]reconcil
 	if len(groups) == 0 {
 		return reconcile.Apply(g.held.work, g.held, others)
 	}
-	state, err := readGroups(g.held.work, g.held, groups, g.besideGroups)
+	state, err := readGroups(g.held.work, g.held, groups)
 	if err != nil {
 		return nil, err
 	}

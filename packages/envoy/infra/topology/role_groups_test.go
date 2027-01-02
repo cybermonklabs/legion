@@ -183,7 +183,8 @@ func TestARunWithoutTheWordWritesNoRecordOfTheRoleGroups(t *testing.T) {
 }
 
 // On one set of servers the word can stand in every run: once another store of the role service stands, no run makes
-// the lost groups again, since a new record would give the roles of a moved group a second holder.
+// the lost groups again, since a new record would give the roles of a moved group a second holder. That holds also for
+// a run without --set, which has no row of the others.
 //
 //nolint:paralleltest // it sets the environment, and each three-member cluster runs alone in the shared issue pod.
 func TestARunOverOneSetMakesLostRoleGroupsNeverAgain(t *testing.T) {
@@ -204,6 +205,16 @@ func TestARunOverOneSetMakesLostRoleGroupsNeverAgain(t *testing.T) {
 		require.Equal(t, setRun{code: 1, stdout: []string{"stream " + groupsStream + " is missing", "stream " + groupsCopy + " is missing"}}, h.run(t, "check", "--set", "one"))
 		h.requireNoStream(t, groupsStream)
 		h.requireNoStream(t, groupsCopy)
+
+		for _, run := range []string{"apply", "check"} {
+			got := h.run(t, run)
+			require.Equal(t, 1, got.code, "%s without --set", run)
+			said := strings.Join(got.stdout, "\n") + got.stderr
+			require.Contains(t, said, "stream "+groupsStream+" is missing", "%s without --set", run)
+			require.Contains(t, said, "stream "+groupsCopy+" is missing", "%s without --set", run)
+			h.requireNoStream(t, groupsStream)
+			h.requireNoStream(t, groupsCopy)
+		}
 	}
 
 	h.without(t, besideGroups()...)

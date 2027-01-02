@@ -69,16 +69,16 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     lane that the stream lacks as a difference. Unset or empty, neither looks at that stream's lanes.
     Set it only once the hub's login level denies these lanes to every login but their writers.
   ENVOY_COPIED_BUCKET_REPAIR=first:envoy_role_groups says that the hub gets its first role service.
-    Where it holds no store of the role service that the run's set has, apply then makes
-    KV_envoy_role_groups and KV_envoy_role_groups_copy before the others and writes the first record
-    of each role group, which leaves its roles with the listener. Without it, apply makes none of them
-    there, and apply and check print a line that says so and are not failed by it. With --set one it
-    can stay: where another store of the role service stands without these two, they are lost, and a
-    run makes neither and exits 1. With --set today take it out after the first run: a hub that has
-    lost both stores looks the same there, and a new record gives the roles of a group that the role
-    service serves a second holder. Where one of the two stands, apply makes the other with or without
-    it. The word can also stand last in a list behind a comma. Any other value that holds first: ends
-    the command with exit code 2 before it connects.
+    Where it holds no store of the role service, apply then makes KV_envoy_role_groups and
+    KV_envoy_role_groups_copy before the others and writes the first record of each role group, which
+    leaves its roles with the listener. Without it, apply makes none of them there, and apply and check
+    print a line that says so and are not failed by it. On one set of servers it can stay: where another
+    store of the role service stands without these two, they are lost, and a run makes neither and
+    exits 1, whatever its --set is. With two sets take it out after the first run on today's servers: a
+    hub that has lost both stores looks the same there, and a new record gives the roles of a group
+    that the role service serves a second holder. Where one of the two stands, apply makes the other
+    with or without it. The word can also stand last in a list behind a comma. Any other value that
+    holds first: ends the command with exit code 2 before it connects.
   Where a run takes fan-out's readers, it also looks for the stream ENVOY_CI_REVISIONS, a leftover of
     earlier releases. apply deletes it if it was never used, and prints a line that says so or why it
     stays: a message was once stored in it, a program waits on its consumer dispatch-ci-revisions, or
@@ -285,11 +285,6 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 	if 0 < *maxStoreBytes && *maxStoreBytes < topology.WebhookHandledMaxBytes && slices.ContainsFunc(rows, isWebhookHandledStore) {
 		return usage(fmt.Sprintf("--max-store-bytes %d is below the %d bytes that the listener needs in KV_envoy_webhook_handled", *maxStoreBytes, topology.WebhookHandledMaxBytes))
 	}
-	besideGroups, err := storesBesideGroups(*set)
-	if err != nil {
-		stderrf(stderr, "%s: %v\n", program, err)
-		return 1
-	}
 	for i := range rows {
 		rows[i].MaxBytesCap = *maxStoreBytes
 	}
@@ -316,7 +311,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		return held, nil
 	}
 	if word == "apply" {
-		wait := &grantWait{admit: admit, clock: c, bound: *admitWait, end: end, stderr: stderr, stores: rows, readers: readers, lanes: lanes, firstGroups: first, besideGroups: besideGroups}
+		wait := &grantWait{admit: admit, clock: c, bound: *admitWait, end: end, stderr: stderr, stores: rows, readers: readers, lanes: lanes, firstGroups: first}
 		defer wait.close()
 		changes, err := applyWhileMomentary(ctx, c, stderr, *placementWait, wait.apply)
 		var printErr error
@@ -352,7 +347,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 	var groupsLeft bool
 	if groups, _, rest := splitRoleStores(rows); len(groups) > 0 {
 		var state groupsState
-		state, err = readGroups(held.work, held, groups, besideGroups)
+		state, err = readGroups(held.work, held, groups)
 		if groupsLeft = err == nil && state == groupsNone; groupsLeft {
 			rows = rest
 		}
@@ -505,21 +500,20 @@ func (a *attempt) refused() (string, bool) {
 }
 
 type grantWait struct {
-	admit        func(context.Context, bool) (*attempt, error)
-	clock        waitClock
-	bound        time.Duration
-	end          time.Time
-	stderr       io.Writer
-	held         *attempt
-	lastSubject  string
-	lastRefusal  error
-	stores       []topology.Store
-	readers      []topology.FixedReader
-	lanes        []string
-	denied       bool
-	firstGroups  bool
-	besideGroups []topology.Store
-	groupsLeft   bool
+	admit       func(context.Context, bool) (*attempt, error)
+	clock       waitClock
+	bound       time.Duration
+	end         time.Time
+	stderr      io.Writer
+	held        *attempt
+	lastSubject string
+	lastRefusal error
+	stores      []topology.Store
+	readers     []topology.FixedReader
+	lanes       []string
+	denied      bool
+	firstGroups bool
+	groupsLeft  bool
 }
 
 func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
