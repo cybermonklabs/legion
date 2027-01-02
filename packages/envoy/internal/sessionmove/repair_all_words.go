@@ -74,6 +74,7 @@ func (a *everyone) wouldGive() Result {
 		code = ExitRefused
 		fmt.Fprintf(&text, "  %s needs --without: its newest change goes to the old path, which has ended, so nobody knows what came after\n", printable(session))
 	}
+	text.WriteString(wouldSetAside(a.Without))
 	return Result{code, fmt.Sprintf("would set %s while nobody may sign in. Nothing was written.\n%s", counted(sum, "session"), text.String())}
 }
 
@@ -125,6 +126,14 @@ func asideWords(aside []asideOne) (unmarked int, words string) {
 	return unmarked, left.String() + text.String()
 }
 
+func wouldSetAside(sessions []string) string {
+	var text strings.Builder
+	for _, session := range sessions {
+		fmt.Fprintf(&text, "  would set aside %s: its record then says unknown, also where it is in order, and neither side serves it\n", printable(session))
+	}
+	return text.String()
+}
+
 func (a *everyone) repairedAll(broken []*oneOfAll, aside []asideOne) Result {
 	var left, would, toTell strings.Builder
 	done, told, open, lefts, code := 0, 0, false, 0, ExitDone
@@ -157,6 +166,9 @@ func (a *everyone) repairedAll(broken []*oneOfAll, aside []asideOne) Result {
 		}
 	}
 	unmarked, words := asideWords(aside)
+	if a.Check {
+		words = wouldSetAside(a.Without)
+	}
 	lefts, open = lefts+unmarked, open || unmarked > 0
 	if code == ExitDone && open {
 		code = ExitOpen

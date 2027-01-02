@@ -315,9 +315,7 @@ func (r records) Write(_ context.Context, record native.Transfer, revision uint6
 
 func (r records) Writable(_ context.Context, _ string) (err error) {
 	lost := r.call("ask for the right to write", func() {
-		if err = r.unreadable; err == nil && errors.Is(r.unwritten, sessionmove.ErrDenied) {
-			err = r.unwritten
-		}
+		err = cmp.Or(r.unreadable, r.unwritten)
 	})
 	return cmp.Or(lost, err)
 }

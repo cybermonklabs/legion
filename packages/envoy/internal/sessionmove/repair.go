@@ -71,6 +71,8 @@ type evidence struct {
 	entry   Entry
 	found   reading
 	old     OldState
+
+	oldPathEnded bool
 }
 
 func (e evidence) isLost() bool {
@@ -283,22 +285,32 @@ func (e evidence) untold(record native.Transfer) []native.TransferLoss {
 	return mayMiss(e.path.newest())
 }
 
-func isOwing(record native.Transfer, now time.Time) bool {
+func isOwing(record native.Transfer, last *ListEntry, now time.Time) bool {
 	change := record.Change
-	if record.State != native.TransferClosed || change == nil || change.Side != native.SideLegacy || change.Start == nil || change.Start.Back == nil {
+	if record.State != native.TransferClosed || change == nil || change.Side != native.SideLegacy || change.Start == nil {
 		return false
 	}
 	back := change.Start.Back
-	return back.EndOwed != nil || back.Places != nil && now.Before(back.Places.Until)
+	return lacksEnd(last, change) || back != nil && (back.EndOwed != nil || back.Places != nil && now.Before(back.Places.Until))
+}
+
+func lacksEnd(last *ListEntry, change *native.TransferChange) bool {
+	return !hasEnded(last) && last.stay() < change.Place
 }
 
 func (e evidence) leavesMailOnLegacy() bool {
-	return e.path.newest() == nil && !isOldPath(e.path.Path) && (!e.isLost() || e.oldSideHasPlace())
+	getsNative := !isOldPath(e.path.Path) || e.oldPathEnded && e.path.Path == PathNone
+	return e.path.newest() == nil && getsNative && (!e.isLost() || e.oldSideHasPlace())
 }
 
 func (e evidence) letterMayBeOwed() bool {
-	place := e.old.Place
-	return e.path.newest() == nil && isOldPath(e.path.Path) && place != nil && place.Stay > 0 && e.old.Told.Stay != place.Stay
+	if e.path.newest() != nil || !isOldPath(e.path.Path) {
+		return false
+	}
+	if place := e.old.Place; place != nil {
+		return place.Stay > 0 && e.old.Told.Stay != place.Stay
+	}
+	return errors.Is(e.old.PlaceErr, ErrChanging)
 }
 
 func hasEnded(last *ListEntry) bool {
