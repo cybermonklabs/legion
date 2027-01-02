@@ -888,7 +888,9 @@ func (s *Store) wholeListing(listing HeadListing) func(*State) bool {
 func (w *Writer) recordOtherSpellings(ctx context.Context, head contracts.CIHead, listing HeadListing) error {
 	s := w.store
 	own := Key(head.Owner, head.Repo, head.Number, head.SHA)
-	keys, err := headKeys(ctx, s.clock, s.kv(), head.Number, head.SHA, own)
+	keys, err := underLock(ctx, s.kv(), func() ([]string, error) {
+		return headKeys(ctx, s.clock, s.kv(), head.Number, head.SHA, own)
+	})
 	if err != nil {
 		return fmt.Errorf("cistore: list the CI records of %s/%s#%s at %s under other spellings: %w", head.Owner, head.Repo, head.Number, head.SHA, err)
 	}
@@ -897,7 +899,7 @@ func (w *Writer) recordOtherSpellings(ctx context.Context, head contracts.CIHead
 		if key == own {
 			continue
 		}
-		entry, err := s.kv().GetListedFromLeader(ctx, key)
+		entry, err := underLock(ctx, s.kv(), func() (nats.KeyValueEntry, error) { return s.kv().GetListedFromLeader(ctx, key) })
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			continue
 		}
@@ -2915,14 +2917,14 @@ func (s *Store) casRecord(ctx context.Context, kv bus.KeyValue, key string, upda
 	deadline := s.clock.Now().Add(recordBudget)
 	fromLeader := false
 	for attempt := 0; ; attempt++ {
-		var entry nats.KeyValueEntry
-		var err error
-		if fromLeader {
-			entry, err = kv.GetListedFromLeader(ctx, key)
-		} else {
-			entry, err = kv.Get(key)
+		entry, err := underLock(ctx, kv, func() (nats.KeyValueEntry, error) {
+			if fromLeader {
+				return kv.GetListedFromLeader(ctx, key)
+			}
+			entry, err := kv.Get(key)
 			eventline.APIError("Store.casRecord", "DIRECT.GET", err)
-		}
+			return entry, err
+		})
 		if errors.Is(err, nats.ErrKeyNotFound) && !fromLeader {
 			fromLeader = true
 			continue
@@ -2967,7 +2969,7 @@ func (s *Store) casRecord(ctx context.Context, kv bus.KeyValue, key string, upda
 			}
 		}
 		s.testHooks.beforeSwap(key)
-		revision, err := update(key, buf, entry.Revision())
+		revision, err := underLock(ctx, kv, func() (uint64, error) { return update(key, buf, entry.Revision()) })
 		if err == nil && refused != nil {
 			s.logger.Error("ci record refused a settlement's mark past its bound",
 				slog.String("owner", state.Owner),

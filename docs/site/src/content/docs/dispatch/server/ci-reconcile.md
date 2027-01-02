@@ -21,6 +21,8 @@ The reconcile pass runs only in legacy serving ([CI lane controls](/legion/dispa
 
 - **A former head.**
   NATS can apply a write after Dispatch stopped waiting for it, so a late write can land on a former head after Dispatch released the lock on the pull request's head.
+  No write under that lock waits for NATS to reconnect, because the wait would hold every push of the pull request (`delivery.LockPullRequestHead`).
+  A write that meets its NATS connection down ends the pass or the verify turn, and the next pass reads the head from GitHub again and writes it whole.
 
 - **A pull request whose head Dispatch does not know.**
   The reconcile pass takes up only the heads that Dispatch stores, and GitHub sent the App no event when a pull request opened before the App was installed.
@@ -185,6 +187,7 @@ The reconcile pass runs only in legacy serving ([CI lane controls](/legion/dispa
 - A pass that records itself in `ci_reconcile_passes` writes its start and its end on contexts of their own, because the pass's context can have expired when the pass ends, and a write on it would record nothing.
   A start write that a shutdown cancelled could also lose the id of a row that Postgres had already committed.
   The outcome `cancelled` keeps a later reader from taking a pass that a shutdown cut short for a finished one.
+  A pass that a write under a pull request's head lock ended, because the write met its NATS connection down, also records `cancelled`; its WARN line tells it from a shutdown.
   No one signal shows that a pass with no end still runs: a killed process counts as live for a while, a session that the database has not closed still holds the lease, and neither shows that a later pass has started.
 
 - A pass also records in that row what it owed before it read any head: the event time of the oldest pull request head that still needed a CI read, and the number of such heads with no event time.

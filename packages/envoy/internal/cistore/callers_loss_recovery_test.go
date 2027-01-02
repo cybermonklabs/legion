@@ -32,25 +32,33 @@ func newCILossRig(t *testing.T) *ciLossRig {
 	store := openStore(t, direct)
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
 	t.Cleanup(hold.Restore)
-	client, err := bus.Connect([]string{hold.URL()}, bus.WithReconnectWait(10*time.Millisecond))
-	if err != nil {
-		t.Fatalf("connect through the hold: %v", err)
-	}
-	t.Cleanup(client.Close)
+	client := bustest.HeldClient(t, hold.URL(), bus.WithReconnectWait(10*time.Millisecond))
 	return &ciLossRig{hold: hold, conn: client.Connection(), ctx: testwait.Context(t), store: store}
 }
 
 func (r *ciLossRig) lose(t *testing.T, prefix string, call func() error) error {
 	t.Helper()
-	held := r.hold.Hold(prefix)
+	armed := make(chan *testnats.HeldReplies, 1)
+	armed <- r.hold.Hold(prefix)
+	return r.loseArmed(t, prefix, armed, call)
+}
+
+func (r *ciLossRig) loseArmed(t *testing.T, prefix string, armed <-chan *testnats.HeldReplies, call func() error) error {
+	t.Helper()
 	answered := make(chan error, 1)
 	go func() { answered <- call() }()
-	select {
-	case <-held.Withheld():
-	case err := <-answered:
-		t.Fatalf("the call answered %v before the hold withheld a reply on %s", err, prefix)
-	case <-r.ctx.Done():
-		t.Fatalf("wait for a withheld reply on %s: %v", prefix, r.ctx.Err())
+	var withheld <-chan struct{}
+	for waiting := true; waiting; {
+		select {
+		case held := <-armed:
+			withheld = held.Withheld()
+		case <-withheld:
+			waiting = false
+		case err := <-answered:
+			t.Fatalf("the call answered %v before the hold withheld a reply on %s", err, prefix)
+		case <-r.ctx.Done():
+			t.Fatalf("wait for a withheld reply on %s: %v", prefix, r.ctx.Err())
+		}
 	}
 	r.hold.Cut()
 	err := testwait.Receive(t, "the answer of the call whose reply on "+prefix+" the drop lost", answered)
@@ -123,6 +131,29 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 				t.Fatalf("the read made again once the connection was back kept %d ms (%v), want the bucket's hour", w.store.maxAge.Load(), err)
 			}
 		}},
+		{"Reader.bucketMaxAge under a settler's Reader.Head", func(t *testing.T, r *ciLossRig) {
+			recorded(t, r.store)
+			js, err := r.conn.JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatalf("jetstream: %v", err)
+			}
+			reader, err := OpenReader(r.ctx, r.conn, js, WithSettlerLookup())
+			if err != nil {
+				t.Fatalf("open a settler's reader: %v", err)
+			}
+			read := func() error {
+				_, _, err := reader.Head(r.ctx, h.owner, h.repo, h.number, h.sha)
+				return err
+			}
+			requireLost(t, "a settler's read whose read of the bucket's age the drop lost", r.lose(t, ciStreamRead, read))
+			if !reader.maxAgeAt.IsZero() {
+				t.Fatalf("after the lost read the reader keeps the age %s, want none", reader.maxAge)
+			}
+			if _, found, err := reader.Head(r.ctx, h.owner, h.repo, h.number, h.sha); err != nil || !found || reader.maxAge != time.Hour {
+				t.Fatalf("the read made again once the connection was back answered found %v and kept the age %s (%v), want the record and the bucket's hour",
+					found, reader.maxAge, err)
+			}
+		}},
 		{"Store.requestRead", func(t *testing.T, r *ciLossRig) {
 			w := dispatchWriter(t, r.conn)
 			requireLost(t, "a read request whose create the drop lost", r.lose(t, ciWrites+readKeyPrefix+".", func() error {
@@ -181,6 +212,17 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 			}))
 			if carriage, err := w.CarriesHead(h.owner, h.repo, h.number, h.sha); err != nil || !carriage.Carried {
 				t.Fatalf("the record read made again once the connection was back answered %+v (%v), want the head carried", carriage, err)
+			}
+		}},
+		{"Writer.ReadHead's record read", func(t *testing.T, r *ciLossRig) {
+			recorded(t, r.store)
+			w := dispatchWriter(t, r.conn)
+			requireLost(t, "a record read whose reply the drop lost", r.lose(t, ciGet(h.key()), func() error {
+				_, err := w.ReadHead(h.owner, h.repo, h.number, h.sha)
+				return err
+			}))
+			if record, err := w.ReadHead(h.owner, h.repo, h.number, h.sha); err != nil || !record.Found {
+				t.Fatalf("the read made again once the connection was back answered found %v (%v), want the record found", record.Found, err)
 			}
 		}},
 		{"Writer.DoneReading", func(t *testing.T, r *ciLossRig) {

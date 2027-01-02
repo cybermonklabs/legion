@@ -82,13 +82,13 @@ const (
 )
 
 func (s *Store) keepExpiry(ctx context.Context) {
-	timer := time.NewTimer(0)
+	timer := s.clock.NewTimer(0)
 	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-timer.C:
+		case <-timer.C():
 		}
 		if err := s.learnMaxAge(); err != nil {
 			if s.maxAge.Load() == 0 {
@@ -711,10 +711,12 @@ func settlementRefused(err error) bool {
 	return errors.Is(err, bus.ErrRefused) && !errors.Is(err, bus.ErrUnacknowledged)
 }
 
-func (z *summarizer) release(logger *logging.Logger, key, sha string, generation uint64, claimID string, claimedAt int64) {
+func (z *summarizer) release(logger *logging.Logger, key, sha string, generation uint64, claimID string, claimedAt int64) bool {
 	if _, err := z.store.ReleaseClaim(key, generation, claimID, claimedAt); err != nil {
 		logger.Warn("checks release failed", slog.String("error", err.Error()), slog.String("sha", sha))
+		return false
 	}
+	return true
 }
 
 func (s *Store) sendSettlement(pub Publisher, env contracts.Envelope, verified bool) (confirmed bool, err error) {

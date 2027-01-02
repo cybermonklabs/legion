@@ -18,6 +18,7 @@ type counts struct {
 	answered     int
 	held         int
 	deadline     bool
+	disconnected bool
 	firstHead    headName
 	lastHead     headName
 	owed         *owedRead

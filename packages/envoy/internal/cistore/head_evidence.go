@@ -54,8 +54,10 @@ func (w *Writer) RecordHeadEvidence(ctx context.Context, head contracts.CIHead, 
 	defer cancel()
 	b := batch{pending: pending, changed: make([]bool, len(pending)), fitHeadEvidence: true}
 	err := s.write(ctx, State{Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA, RunsWhole: true}, &b)
-	if b.mayHaveCreated {
-		s.takePendingJobs(ctx, head.Owner, head.Repo, head.Number, head.SHA)
+	if b.mayHaveCreated || b.short && err == nil {
+		if lost := s.takePendingJobs(ctx, head.Owner, head.Repo, head.Number, head.SHA); lost != nil && err == nil && bus.LockHeld(ctx) {
+			err = lost
+		}
 	}
 	return (err == nil || b.written) && slices.Contains(b.changed, true), errors.Join(invalid, err)
 }

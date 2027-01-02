@@ -22,7 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"what it did (counts) and where it left the cursor, which is " +
 			"where the pass after it takes the order up (cursor); both are " +
 			"null until the pass ends. state is running, complete, deadline (its own five-minute bound cut it " +
-			"short), rate_limit (a shared GitHub limit ended it), cancelled (its process shut down under it) or " +
+			"short), rate_limit (a shared GitHub limit ended it), cancelled (its process shut down under it, or NATS went down under one of its writes) or " +
 			"ended_without_completing, a pass whose process died before it could record its end: a pass with no end " +
 			"reads running only while its process is live, the lease is held and it is the newest pass of all, " +
 			"inside the window or not. limit 1 to 200 (default 50) and offset.",

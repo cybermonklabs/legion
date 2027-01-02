@@ -52,7 +52,10 @@ func TestTheRecordsOfAHeadWaitForItWithNoConnection(t *testing.T) {
 					writes[index] = func(ctx context.Context) error {
 						wrote, err := r.writeUnderHeadLock(ctx, head.Repo, head.Number, head.HeadSHA, func(ctx context.Context, tx pgx.Tx) (bool, error) {
 							return r.stillCurrent(ctx, tx, unreadHead{repo: head.Repo, number: head.Number, sha: head.HeadSHA})
-						}, func(context.Context) { written.Add(1) })
+						}, func(context.Context) error {
+							written.Add(1)
+							return nil
+						})
 						if err == nil && !wrote {
 							err = errors.New("the records of a head that did not move are not written")
 						}

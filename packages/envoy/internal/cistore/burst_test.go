@@ -840,6 +840,19 @@ func TestTheOldestCallWithAWholeWriteBudgetLeftLeadsNext(t *testing.T) {
 	}
 }
 
+func TestACallHandedBackToAVacantRecordLeadsItAlone(t *testing.T) {
+	t.Parallel()
+	s := &Store{clock: clocktest.New(writeStart), combiners: map[string]*keyCombiner{}}
+	handedBack := &pendingMutation{end: writeStart.Add(RecordWait), done: make(chan combineOutcome, 1)}
+	c := &keyCombiner{vacant: true, out: 1, queue: []*pendingMutation{handedBack}}
+	s.combiners["a record"] = c
+	s.handOverLocked("a record", c)
+	if len(handedBack.done) != 1 || c.vacant {
+		t.Fatalf("the hand-over gave the handed-back call the lead %t and left the record vacant %t, want the lead given and the record held, so the next call waits its turn and does not write beside it",
+			len(handedBack.done) == 1, c.vacant)
+	}
+}
+
 func TestACallWhoseCreateLandedWithoutAnAnswerIsARepeatAtItsNextTry(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

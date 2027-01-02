@@ -191,6 +191,16 @@ func gapsOf(st State, runs map[string][]*Check) []suiteGap {
 	return gaps
 }
 
+func shortOfItsReRun(st State) bool {
+	runs := suiteRuns(st, "")
+	for id, suite := range st.Suites {
+		if n := newestAttemptOf(st, id, runs[id]); n > 1 && suite.Status == "completed" && heldInAttempt(st, id, n, runs[id]) < suite.LatestRuns {
+			return true
+		}
+	}
+	return false
+}
+
 func shortReruns(gaps []suiteGap) []string {
 	var suites []string
 	for _, gap := range gaps {

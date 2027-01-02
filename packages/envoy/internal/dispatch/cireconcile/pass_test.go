@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -2385,6 +2386,34 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 		}
 		h.requireMarks(mark, map[string]int{behindIssue: 1}, "the passes up to the read of the expired head behind them")
 		t.Logf("the head behind the 501 was read in pass %d", passes)
+	})
+
+	t.Run("a look whose stream read the drop of its connection lost is made again once its new deadline has passed", func(t *testing.T) {
+		t.Parallel()
+		d := newDropHarness(t, false)
+		d.besideAListenerThatMarksRecords()
+		due := head(2700)
+		run := runAt(due, 1, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z")
+		d.github.setCheckRuns(gitHubRepository, due.sha, run)
+		d.post("check_run", webhookFor("check_run", run, due.number), "probe-loss")
+		d.storeHeads(gitHubRepository, due.number, due.number, true, `now() - interval '1 second'`)
+		carry := newLossGate(t, d, "$JS.API.STREAM.INFO.KV_"+bus.CIStateBucket)
+		d.gate(t, &gatedWriter{carry: carry})
+
+		carry.lose(t, "the expiry look's stream read", d.pass)
+		if lines := d.lines("ci reconcile did not read whether a head's CI record is still in the bucket"); len(lines) != 1 || lines[0]["level"] != "WARN" ||
+			!strings.Contains(lines[0]["error"].(string), bus.ErrRequestLostWithConnection.Error()) {
+			t.Fatalf("checkExpired logged %v, want one WARN naming %q", lines, bus.ErrRequestLostWithConnection)
+		}
+		if row := d.ciRow(gitHubRepository, due.number); !row.expiresWithin(Interval-time.Minute, Interval+time.Minute) {
+			t.Fatalf("after the lost look the head's row is %+v, want its deadline an Interval on", row)
+		}
+
+		d.exec(`update pull_request_heads set ci_record_expires_at = now() - interval '1 second' where repo = $1 and number = $2`, gitHubRepository, due.number)
+		d.pass()
+		if row := d.ciRow(gitHubRepository, due.number); !row.expiresWithin(55*time.Minute, 65*time.Minute) {
+			t.Fatalf("the pass once the new deadline had passed left the head's row %+v, want the record's expiry", row)
+		}
 	})
 }
 

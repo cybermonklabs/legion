@@ -271,7 +271,7 @@ func IsStreamChanged(err error) bool {
 func (w *Writer) checkStream(ctx context.Context, kv bus.KeyValue, stream int64) (bus.StreamState, error) {
 	read, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
-	state, err := kv.ReadStreamState(read)
+	state, err := underLock(read, kv, func() (bus.StreamState, error) { return kv.ReadStreamState(read) })
 	eventline.APIError("Writer.checkStream", "STREAM.INFO", err)
 	if err != nil {
 		return bus.StreamState{}, err
@@ -470,6 +470,7 @@ type verifyWait struct {
 	retryAt    int64
 	recovering bool
 	prepared   bool
+	givingUp   string
 }
 
 func waitFor(state State, now int64) verifyWait {
@@ -557,6 +558,9 @@ func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *log
 	st, cached := z.store.cached(key)
 	if !cached || !claimHeldFor(st, wait) {
 		z.dropWait(ctx, key, wait)
+		if cached && wait.givingUp != "" && stopLanded(st, wait) {
+			logGaveUp(logger, st.CIHead, st.VerifiedRev, st.VerifyStops, st.VerifyRetryAt, wait, now, wait.givingUp)
+		}
 		return
 	}
 	ttl := z.store.ttl
@@ -572,8 +576,12 @@ func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *log
 			z.keepWait(key, wait)
 			return
 		}
+		if !z.release(logger, key, st.SHA, wait.generation, wait.claimID, wait.claimedAt) {
+			wait.retryAt = now + authorizationRetry.Milliseconds()
+			z.keepWait(key, wait)
+			return
+		}
 		z.dropWait(ctx, key, wait)
-		z.release(logger, key, st.SHA, wait.generation, wait.claimID, wait.claimedAt)
 		return
 	}
 	retaken := false
@@ -675,7 +683,7 @@ func (z *summarizer) giveUp(ctx context.Context, logger *logging.Logger, key str
 	stopped, marked, err := z.store.stopVerify(key, wait.generation, wait.hash, wait.claimID, wait.claimedAt, now)
 	if err != nil {
 		logger.Warn("checks verify give-up not written", slog.String("sha", st.SHA), slog.String("error", err.Error()))
-		wait.retryAt = now + authorizationRetry.Milliseconds()
+		wait.retryAt, wait.givingUp = now+authorizationRetry.Milliseconds(), reason
 		z.keepWait(key, wait)
 		return
 	}
@@ -683,20 +691,28 @@ func (z *summarizer) giveUp(ctx context.Context, logger *logging.Logger, key str
 	if !marked {
 		return
 	}
+	logGaveUp(logger, stopped.head(), stopped.VerifiedRev, stopped.VerifyStops, stopped.VerifyRetryAt, wait, now, reason)
+}
+
+func stopLanded(st cachedRecord, wait verifyWait) bool {
+	return st.Claim == nil && st.Generation == wait.generation+1 && st.stopped && st.Hash() == wait.hash
+}
+
+func logGaveUp(logger *logging.Logger, head contracts.CIHead, verified uint64, stops int, retryAt int64, wait verifyWait, now int64, reason string) {
 	next := "at its next observation"
-	if stopped.VerifyRetryAt != 0 {
-		next = "in " + (time.Duration(stopped.VerifyRetryAt-now) * time.Millisecond).String() + " or at its next observation"
+	if retryAt != 0 {
+		next = "in " + (time.Duration(retryAt-now) * time.Millisecond).String() + " or at its next observation"
 	}
 	logger.Error("checks verify gave up; the head is not announced until Dispatch answers a later episode",
-		slog.String("owner", st.Owner),
-		slog.String("repo", st.Repo),
-		slog.String("number", st.Number),
-		slog.String("sha", st.SHA),
+		slog.String("owner", head.Owner),
+		slog.String("repo", head.Repo),
+		slog.String("number", head.Number),
+		slog.String("sha", head.SHA),
 		slog.String("reason", reason),
 		slog.Uint64("request", wait.requested),
-		slog.Uint64("verified", st.VerifiedRev),
+		slog.Uint64("verified", verified),
 		slog.String("waited", (time.Duration(now-wait.since)*time.Millisecond).String()),
-		slog.Int("given_up", stopped.VerifyStops),
+		slog.Int("given_up", stops),
 		slog.String("next_episode", next))
 }
 

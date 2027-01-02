@@ -24,6 +24,8 @@ import (
 
 const pendingJobsKind = "pending-jobs"
 
+const pendingJobsNote = "pending job attempts"
+
 const pendingJobsCap = 1000
 
 const pendingJobsAttempts = 20
@@ -48,6 +50,19 @@ func pendingJobsKey(owner, repo, sha string) string {
 }
 
 func (s *Store) notePending(ctx context.Context, job contracts.JobAttempt) error {
+	deadline := s.clock.Now().Add(recordBudget)
+	for attempt := 0; ; attempt++ {
+		err := s.tryNotePending(ctx, job)
+		if !IsConnectionDown(err) && !errors.Is(err, errKVRewatched) || s.clock.Now().After(deadline) {
+			return err
+		}
+		if !s.reconnected(ctx, deadline, err) && s.clock.Sleep(ctx, casBackoff(attempt)) != nil || s.clock.Now().After(deadline) {
+			return err
+		}
+	}
+}
+
+func (s *Store) tryNotePending(ctx context.Context, job contracts.JobAttempt) error {
 	ctx = bus.ShareLeaderAsks(ctx)
 	key := pendingJobsKey(job.Owner, job.Repo, job.SHA)
 	id := checkRunID(job.JobID)
@@ -60,7 +75,7 @@ func (s *Store) notePending(ctx context.Context, job contracts.JobAttempt) error
 			}
 		}
 		rewatched, kv := s.currentHandle()
-		entry, err := kvCall(ctx, s.logger, rewatched, func() (nats.KeyValueEntry, error) { return kv.GetListedFromLeader(ctx, key) })
+		entry, err := lockedCall(ctx, s, rewatched, kv, func() (nats.KeyValueEntry, error) { return kv.GetListedFromLeader(ctx, key) })
 		pending := pendingJobs{Kind: pendingJobsKind, Owner: job.Owner, Repo: job.Repo, SHA: job.SHA}
 		var rev uint64
 		switch {
@@ -92,7 +107,7 @@ func (s *Store) notePending(ctx context.Context, job contracts.JobAttempt) error
 			return err
 		}
 		s.testHooks.beforeSwap(key)
-		_, err = kvCall(ctx, s.logger, rewatched, func() (uint64, error) {
+		_, err = lockedCall(ctx, s, rewatched, kv, func() (uint64, error) {
 			if rev == 0 {
 				return kv.CreateWithin(ctx, key, buf)
 			}
@@ -109,37 +124,37 @@ func (s *Store) notePending(ctx context.Context, job contracts.JobAttempt) error
 	return fmt.Errorf("cistore: the pending jobs of %s lost every race for the entry", key)
 }
 
-func (s *Store) takePendingJobs(ctx context.Context, owner, repo, number, sha string) {
+func (s *Store) takePendingJobs(ctx context.Context, owner, repo, number, sha string) (lost error) {
 	ctx, cancel := s.clock.WithTimeout(context.WithoutCancel(ctx), RecordWait)
 	defer cancel()
 	pending, err := s.readPending(ctx, owner, repo, sha)
-	if err != nil {
-		s.logger.Error("ci record did not take in the pending job attempts of its commit", slog.String("key", pendingJobsKey(owner, repo, sha)),
-			slog.String("number", number), slog.String("error", err.Error()))
-		return
-	}
-	if len(pending.Jobs) == 0 {
-		return
-	}
-	mutate := func(st *State) bool {
-		changed := false
-		for _, id := range slices.Sorted(maps.Keys(pending.Jobs)) {
-			if _, placed := st.JobAttempts[id]; placed {
-				continue
+	if err == nil && len(pending.Jobs) > 0 {
+		mutate := func(st *State) bool {
+			changed := false
+			for _, id := range slices.Sorted(maps.Keys(pending.Jobs)) {
+				if _, placed := st.JobAttempts[id]; placed {
+					continue
+				}
+				if st.JobAttempts == nil {
+					st.JobAttempts = map[checkRunID]int{}
+				}
+				st.JobAttempts[id] = pending.Jobs[id]
+				changed = true
 			}
-			if st.JobAttempts == nil {
-				st.JobAttempts = map[checkRunID]int{}
-			}
-			st.JobAttempts[id] = pending.Jobs[id]
-			changed = true
+			return changed
 		}
-		return changed
+		_, err = s.updateWith(ctx, owner, repo, number, sha,
+			&pendingMutation{mutate: s.marked(byHeld, mutate), note: pendingJobsNote, heldOnly: true, done: make(chan combineOutcome, 1)})
 	}
-	if _, err := s.updateWith(ctx, owner, repo, number, sha,
-		&pendingMutation{mutate: s.marked(byHeld, mutate), note: "pending job attempts", heldOnly: true, done: make(chan combineOutcome, 1)}); err != nil {
-		s.logger.Error("ci record did not take in the pending job attempts of its commit", slog.String("key", pendingJobsKey(owner, repo, sha)),
-			slog.String("number", number), slog.String("error", err.Error()))
+	if err == nil {
+		return nil
 	}
+	s.logger.Error("ci record did not take in the pending job attempts of its commit", slog.String("key", pendingJobsKey(owner, repo, sha)),
+		slog.String("number", number), slog.String("error", err.Error()))
+	if IsConnectionDown(err) {
+		return err
+	}
+	return nil
 }
 
 func (s *Store) readPending(ctx context.Context, owner, repo, sha string) (pendingJobs, error) {
@@ -147,7 +162,9 @@ func (s *Store) readPending(ctx context.Context, owner, repo, sha string) (pendi
 	key := pendingJobsKey(owner, repo, sha)
 	for tries := 0; ; {
 		rewatched, kv := s.currentHandle()
-		entry, err := kvCall(ctx, s.logger, rewatched, func() (nats.KeyValueEntry, error) { return kv.GetListedFromLeader(ctx, key) })
+		entry, err := kvCall(ctx, s.logger, rewatched, func() (nats.KeyValueEntry, error) {
+			return underLock(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.GetListedFromLeader(ctx, key) })
+		})
 		if err == nil {
 			var pending pendingJobs
 			if err := json.Unmarshal(entry.Value(), &pending); err != nil {
@@ -158,7 +175,7 @@ func (s *Store) readPending(ctx context.Context, owner, repo, sha string) (pendi
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			return pendingJobs{}, nil
 		}
-		if errors.Is(err, bus.ErrUnreadableSubject) {
+		if errors.Is(err, bus.ErrUnreadableSubject) || IsConnectionDown(err) && bus.LockHeld(ctx) {
 			return pendingJobs{}, err
 		}
 		pause := recordBackoffCap

@@ -20,6 +20,7 @@ type cachedRecord struct {
 	Claim            *SettlementClaim
 	VerifiedRev      uint64
 	VerifyRetryAt    int64
+	VerifyStops      int
 	VerifyHeldRev    uint64
 	VerifyHeldStream int64
 	VerifyHeldAt     int64
@@ -67,6 +68,7 @@ func rowFrom(st State, read runsRead, revision uint64, verdictApp string) cached
 		Claim:            st.Claim,
 		VerifiedRev:      st.VerifiedRev,
 		VerifyRetryAt:    st.VerifyRetryAt,
+		VerifyStops:      st.VerifyStops,
 		VerifyHeldRev:    st.VerifyHeldRev,
 		VerifyHeldStream: st.VerifyHeldStream,
 		VerifyHeldAt:     st.VerifyHeldAt,

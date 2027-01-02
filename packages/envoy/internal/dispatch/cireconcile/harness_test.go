@@ -69,8 +69,9 @@ var verdictAppID = strconv.Itoa(fixtureVerdictApp)
 var harnessStart = time.Date(2026, time.November, 5, 3, 0, 0, 0, time.UTC)
 
 const (
-	listenerDebounce = 5 * time.Second
-	listenerTick     = time.Second
+	listenerDebounce    = 5 * time.Second
+	listenerTick        = time.Second
+	listenerExpirySweep = time.Hour
 )
 
 type harness struct {
@@ -79,6 +80,7 @@ type harness struct {
 	github         *fakeGitHub
 	pool           *store.Pool
 	bus            *envoybustest.Client
+	listenerBus    *envoybustest.Client
 	listener       *cirecordtest.Store
 	webhook        http.HandlerFunc
 	logs           *syncBuffer
@@ -92,6 +94,7 @@ type harness struct {
 	defaults       int
 	bound          *clocktest.Fake
 	ciClock        *clocktest.Fake
+	sweepAt        time.Time
 	summary        *summaryWitness
 	ci             envoybustest.KeyValue
 	giveUp         context.Context
@@ -172,6 +175,7 @@ func newHarnessOn(t *testing.T, verdict, uri string, options ...envoybustest.Con
 		giveUp:     testwait.Context(t),
 		natsGiveUp: testnats.Context(t),
 	}
+	h.listenerBus = client
 	h.reconciler.Open = h.openWriter(h.ciClock.Now)
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -239,7 +243,7 @@ func (h *harness) startListenerWithPublisher(publisher cirecordtest.Publisher, o
 	options = append([]cirecordtest.Option{cirecordtest.WithReplicas(1), cirecordtest.WithTTL(time.Hour),
 		cirecordtest.WithClock(clocktest.TimeoutsAtGiveUp(h.t, h.ciClock)), cirecordtest.WithVerify(h.verify),
 		observedBy(h.t, h.summary), cirecordtest.WithMergeWindowApp(h.mergeWindowApp), cirecordtest.WithVerdictApp(h.verdict)}, options...)
-	listener := cirecordtest.OpenStore(h.t, envoybustest.Fixture(h.bus.Conn), options...)
+	listener := cirecordtest.OpenStore(h.t, envoybustest.Fixture(h.listenerBus.Conn), options...)
 	ci, err := envoybustest.OpenKeyValue(h.giveUp, h.bus.Conn, h.bus.JS(), cievidence.BucketName)
 	if err != nil {
 		h.t.Fatalf("open the CI bucket: %v", err)
@@ -251,12 +255,14 @@ func (h *harness) startListenerWithPublisher(publisher cirecordtest.Publisher, o
 	loop, endLoop := context.WithCancel(h.ctx)
 	h.t.Cleanup(endLoop)
 	h.loopLogs = &syncBuffer{}
+	h.sweepAt = h.ciClock.Now().Add(listenerExpirySweep)
 	ended := cirecordtest.StartSummaryLoop(loop, listener, publisher, listenerDebounce, listenerTick,
 		metrics.New().NewGauge("held", ""), logging.NewWithWriter("loop", h.loopLogs))
 	h.stopLoop = func() {
 		endLoop()
 		<-ended
 	}
+	h.ciClock.AwaitArmedAt(h.t, "the listener's expiry sweep's next read of the bucket's MaxAge", h.sweepAt)
 	h.listener = listener
 	h.webhook = webhooktest.GitHubHandler(webhookSecret, "@legion", h.verdict, h.bus, listener)
 }
@@ -264,14 +270,32 @@ func (h *harness) startListenerWithPublisher(publisher cirecordtest.Publisher, o
 func (h *harness) driveLoop(until time.Time) bool {
 	h.t.Helper()
 	ended := h.summary.passEnd()
+	var at time.Time
+	var swept, passed bool
 	_, moved := h.ciClock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
 		if len(armed) == 0 || armed[0].After(until) {
 			return now, false
 		}
-		return armed[0], true
+		at = armed[0]
+		due := 0
+		for _, deadline := range armed {
+			if deadline.Equal(at) {
+				due++
+			}
+		}
+		swept = at.Equal(h.sweepAt)
+		passed = !swept || due > 1
+		return at, true
 	})
 	if !moved {
 		return false
+	}
+	if swept {
+		h.sweepAt = at.Add(listenerExpirySweep)
+		h.ciClock.AwaitArmedAt(h.t, "the listener's expiry sweep's read after the one at "+at.String(), h.sweepAt)
+	}
+	if !passed {
+		return true
 	}
 	testwait.Receive(h.t, "the end of the summary loop's pass at the moment its clock was moved to", ended)
 	if err := h.bus.Conn.FlushWithContext(h.natsGiveUp); err != nil {

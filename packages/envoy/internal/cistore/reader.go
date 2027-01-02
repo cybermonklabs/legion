@@ -148,12 +148,6 @@ func (e headReadTimeout) Timeout() bool { return true }
 func (e headReadTimeout) Unwrap() error { return e.error }
 
 func (r *ClientReader) bind(ctx context.Context) (*Reader, error) {
-	select {
-	case r.binding <- struct{}{}:
-		defer func() { <-r.binding }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -179,20 +173,49 @@ func (r *ClientReader) bind(ctx context.Context) (*Reader, error) {
 }
 
 func (r *ClientReader) open(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext) (reader *Reader, nameMissing bool, err error) {
-	if r.reader != nil && r.conn == conn {
-		return r.reader, false, nil
+	if reader, err := r.boundTo(ctx, conn); reader != nil || err != nil {
+		return reader, false, err
 	}
 	reader, err = OpenReader(ctx, conn, js, r.opts...)
+	if taken := r.take(ctx); taken != nil {
+		return nil, false, taken
+	}
+	defer r.free()
 	if err != nil {
 		return nil, bus.BucketMissing(err) && r.missing.Due(r.clock.Now(), 0), err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
+	if r.reader != nil && r.conn == conn {
+		return r.reader, false, nil
+	}
 	r.missing.End()
 	r.conn, r.reader = conn, reader
 	return reader, false, nil
 }
+
+func (r *ClientReader) boundTo(ctx context.Context, conn *nats.Conn) (*Reader, error) {
+	if err := r.take(ctx); err != nil {
+		return nil, err
+	}
+	defer r.free()
+	if r.conn != conn {
+		return nil, nil
+	}
+	return r.reader, nil
+}
+
+func (r *ClientReader) take(ctx context.Context) error {
+	select {
+	case r.binding <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (r *ClientReader) free() { <-r.binding }
 
 // Head waits for the CI record within ctx. A canceled read-only lookup may finish later;
 // no caller work runs in that lookup.
