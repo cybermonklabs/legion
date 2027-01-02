@@ -55,7 +55,10 @@ exports_files(
         "docker/Dockerfile",
         "docker/rds-global-bundle.pem",
     ],
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
 )
 
 # keep
@@ -85,6 +88,7 @@ exports_files(
     ["go.mod"],
     visibility = [
         "//:__pkg__",
+        "//dispatch:__subpackages__",
         "//packages/envoy:__subpackages__",
         "//tools/models/internal/manifest:__pkg__",
     ],

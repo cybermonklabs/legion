@@ -66,7 +66,10 @@ go_library(
     ],
     embedsrcs = ["task_readmission.sql"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/workflowstore",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cicase",
