@@ -93,7 +93,7 @@ func rolePostEnvelope(d resolvedDelivery, role string) contracts.Envelope {
 }
 
 func (m ResolvedMention) lacksMode() bool {
-	return m.ResolveError == modeRefusalText(m.attemptSessionID, m.title, m.Delivery)
+	return m.ResolveError == contracts.ModeRefusal(m.attemptSessionID, m.title, m.Delivery)
 }
 
 // answerLost says that the role service may have taken this try. The attempt then names the holder that

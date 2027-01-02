@@ -359,6 +359,9 @@ func (s *Server) recipientsShown(ctx context.Context, gathered []gatheredRecipie
 			if attempt.SessionID != nil {
 				agents = append(agents, agent(*attempt.SessionID))
 			}
+			if attempt.RefusedBy != "" {
+				agents = append(agents, agent(attempt.RefusedBy))
+			}
 		}
 	}
 	hides, err := s.HiddenAgents(ctx, viewer, agents)
@@ -380,6 +383,7 @@ func (s *Server) recipientsShown(ctx context.Context, gathered []gatheredRecipie
 	}
 	addressed, unaddressed := access.ReadAddressedAgents(asof.WithoutCut(ctx), s.Database(), ids, viewer)
 	err = errors.Join(err, unaddressed)
+	unseen := func(session string) bool { return hides(agent(session)) || !addressed.Own(session) }
 	shown := make([]gatheredRecipient, 0, len(gathered))
 	for _, item := range gathered {
 		untold := func(session *string) bool {
@@ -390,7 +394,7 @@ func (s *Server) recipientsShown(ctx context.Context, gathered []gatheredRecipie
 			continue
 		}
 		unnamed := func(session *string) bool {
-			return session != nil && (hidden || untold(session) || hides(agent(*session)) || !addressed.Own(*session))
+			return session != nil && (hidden || untold(session) || unseen(*session))
 		}
 		if unnamed(item.SessionID) {
 			item.SessionID = nil
@@ -400,7 +404,8 @@ func (s *Server) recipientsShown(ctx context.Context, gathered []gatheredRecipie
 		}
 		for index := range item.Attempts {
 			attempt := &item.Attempts[index]
-			if untold(attempt.SessionID) || attempt.OfMessage && !access.ReadsMessageDelivery(viewer, attempt.Target, Deref(attempt.SessionID), attempt.State, addressed) {
+			if untold(attempt.SessionID) || s.Deps.RolesAtService && attempt.RefusedBy != "" && unseen(attempt.RefusedBy) ||
+				attempt.OfMessage && !access.ReadsMessageDelivery(viewer, attempt.Target, Deref(attempt.SessionID), attempt.State, addressed) {
 				attempt.State, attempt.Kept = model.DeliveryStateQueued, true
 			}
 			if unnamed(attempt.SessionID) {
@@ -443,17 +448,21 @@ func (s *Server) AddRecordedWriteRecipients(ctx context.Context, event model.Eve
 			}
 			filter, args = " and target = $2 and attempt = $3", []any{commentID, target, post.Attempt}
 		}
-		rows, err := s.Deps.Store.Pool.Query(ctx, `select target, session_id, state, attempt, delivery, queues_unknown_session from comment_deliveries where comment_id = $1`+filter+` order by target, attempt`, args...)
+		rows, err := s.Deps.Store.Pool.Query(ctx, `select target, session_id, state, attempt, delivery, queues_unknown_session, coalesce(error, '') from comment_deliveries where comment_id = $1`+filter+` order by target, attempt`, args...)
 		if err != nil {
 			return err
 		}
 		for rows.Next() {
 			attempt := model.WriteRecipientAttempt{ItemID: commentID}
-			if err := rows.Scan(&attempt.Target, &attempt.SessionID, &attempt.State, &attempt.Attempt, &attempt.Delivery, &attempt.OfMessage); err != nil {
+			var reason string
+			if err := rows.Scan(&attempt.Target, &attempt.SessionID, &attempt.State, &attempt.Attempt, &attempt.Delivery, &attempt.OfMessage, &reason); err != nil {
 				rows.Close()
 				return err
 			}
 			attempt.Kept = attempt.State == "queued"
+			if strings.HasPrefix(attempt.Target, "role:") {
+				attempt.RefusedBy = contracts.RefusingHolder(reason)
+			}
 			recipient := model.WriteRecipient{Kind: "session", ID: strings.TrimPrefix(attempt.Target, "session:"), State: "attempted", Attempts: []model.WriteRecipientAttempt{attempt}}
 			if role, ok := strings.CutPrefix(attempt.Target, "role:"); ok {
 				recipient.Kind, recipient.ID, recipient.SessionID = "role", role, attempt.SessionID

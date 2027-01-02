@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -101,7 +102,13 @@ func (s *server) withoutHiddenDeliveries(ctx context.Context, header http.Header
 		agent, direct := strings.CutPrefix(attempt.target, "session:")
 		return attempt.state == model.DeliveryStateFailed && direct && !owns(agent)
 	}
-	hidesReasons, unasked := s.hiddenReasons(ctx, readers, owns, slices.DeleteFunc(slices.Clone(attempts), waits))
+	unseen, unasked := s.unseenAgents(ctx, readers, owns, slices.DeleteFunc(slices.Clone(attempts), waits))
+	hidesReasons := func(attempt answeredAttempt) bool {
+		if session := attempt.agent(); session != "" {
+			return unseen(session)
+		}
+		return attempt.target == ""
+	}
 	if err := errors.Join(unread, untargeted, unaddressed, unsorted, unasked); err != nil {
 		s.Log().WarnContext(ctx, "dispatch: an answer leaves without what became of its deliveries, since it could not be read which agents or which roles its caller sees",
 			append([]any{"operation", core.RouteName(ctx)}, apirefusal.LogFields(err)...)...)
@@ -120,6 +127,12 @@ func (s *server) withoutHiddenDeliveries(ctx context.Context, header http.Header
 		switch {
 		case waits(attempt):
 			if err := replace(attempt, keptForRole); err != nil {
+				return nil, err
+			}
+		case attempt.refusedRole() && unseen(attempt.refuser):
+			if err := replace(attempt, func(members map[string]json.RawMessage) {
+				frameprojects.RefusedByNobody(members, attempt.target, noSession(members), s.Deps.RolesAtService)
+			}); err != nil {
 				return nil, err
 			}
 		case failedForAnother(attempt):
@@ -150,18 +163,23 @@ func reformed(attempt []byte, form func(members map[string]json.RawMessage)) ([]
 }
 
 func keptForRole(members map[string]json.RawMessage) {
-	none := `null`
+	frameprojects.KeptForRole(members, noSession(members))
+}
+
+func noSession(members map[string]json.RawMessage) string {
 	if _, ofMessage := members["message_id"]; ofMessage {
-		none = `""`
+		return `""`
 	}
-	frameprojects.KeptForRole(members, none)
+	return `null`
 }
 
 func (s *server) addressedAgents(ctx context.Context, readers []model.Viewer, attempts []answeredAttempt) ([]access.AddressedAgents, error) {
 	var named []string
 	for _, attempt := range attempts {
-		if attempt.session != "" {
-			named = append(named, attempt.session)
+		for _, session := range [...]string{attempt.session, attempt.refuser} {
+			if session != "" {
+				named = append(named, session)
+			}
 		}
 		if agent, direct := strings.CutPrefix(attempt.target, "session:"); direct {
 			named = append(named, agent)
@@ -174,42 +192,46 @@ func (s *server) addressedAgents(ctx context.Context, readers []model.Viewer, at
 	return agents, errors.Join(failed...)
 }
 
-func (s *server) hiddenReasons(
+func (s *server) unseenAgents(
 	ctx context.Context, readers []model.Viewer, owns func(agent string) bool, attempts []answeredAttempt,
-) (func(answeredAttempt) bool, error) {
+) (func(session string) bool, error) {
 	var sessions []string
 	for _, attempt := range attempts {
-		if session := attempt.agent(); session != "" && len(attempt.reasons) != 0 {
-			sessions = append(sessions, session)
+		for _, session := range [...]string{attempt.agent(), attempt.refuser} {
+			if session != "" && len(attempt.reasons) != 0 {
+				sessions = append(sessions, session)
+			}
 		}
 	}
 	seen, failed := make([]map[string]bool, len(readers)), make([]error, len(readers))
 	for index, reader := range readers {
 		seen[index], failed[index] = s.ProjectVisibleSessions(ctx, s.Database(), sessions, reader)
 	}
-	return func(attempt answeredAttempt) bool {
-		if session := attempt.agent(); session != "" {
-			return !owns(session) || slices.ContainsFunc(seen, func(visible map[string]bool) bool { return !visible[session] })
-		}
-		return attempt.target == ""
+	return func(session string) bool {
+		return !owns(session) || slices.ContainsFunc(seen, func(visible map[string]bool) bool { return !visible[session] })
 	}, errors.Join(failed...)
 }
 
 const hiddenReasonJSON = `"` + contracts.HiddenDeliveryCause + `"`
 
 // answeredAttempt is one delivery that an answer holds, or one mention of a role that names the session which held it. message is the id
-// of its message as long as its target is not read, and comment the id of its comment.
+// of its message as long as its target is not read, comment the id of its comment, and refuser the session that its reason names as the
+// role's holder (contracts.RefusingHolder).
 type answeredAttempt struct {
-	session, target, message, comment, state string
-	ofMessage                                bool
-	span                                     jsonSpan
-	reasons                                  []jsonSpan
+	session, target, message, comment, state, refuser string
+	ofMessage                                         bool
+	span                                              jsonSpan
+	reasons                                           []jsonSpan
 }
 
 type jsonSpan struct{ start, end int }
 
 func (attempt answeredAttempt) untargeted() bool {
 	return attempt.target == "" && attempt.message != ""
+}
+
+func (attempt answeredAttempt) refusedRole() bool {
+	return attempt.refuser != "" && strings.HasPrefix(attempt.target, "role:")
 }
 
 func (attempt answeredAttempt) asCommitted() bool {
@@ -356,7 +378,7 @@ func (r *attemptReader) object() error {
 			held.target, held.message = own.target, ""
 		}
 	}
-	mention := mode && !attempt && own.session != "" && strings.HasPrefix(own.target, "role:")
+	mention := mode && !attempt && (own.session != "" || own.refuser != "") && strings.HasPrefix(own.target, "role:")
 	if attempt && envelope || mention {
 		own.span.end = int(r.decoder.InputOffset())
 		r.attempts = append(r.attempts, own)
@@ -386,6 +408,11 @@ func (r *attemptReader) reason(of *answeredAttempt) error {
 	if len(text) > len(`""`) && string(text) != hiddenReasonJSON {
 		end := int(r.decoder.InputOffset())
 		of.reasons = append(of.reasons, jsonSpan{start: end - len(text), end: end})
+		var reason string
+		if err := json.Unmarshal(text, &reason); err != nil {
+			return err
+		}
+		of.refuser = cmp.Or(of.refuser, contracts.RefusingHolder(reason))
 	}
 	return nil
 }

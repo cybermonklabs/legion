@@ -155,7 +155,7 @@ func (s *Server) judgedHolder(
 	}
 	found.namesNobody, found.title = true, ""
 	if found.ResolveError != "" {
-		found.ResolveError = unheldRoleText(role)
+		found.ResolveError = contracts.NoRoleHolder(role)
 	}
 	return found, nil
 }
@@ -182,7 +182,7 @@ func (s *Server) SendResolvedDelivery(ctx context.Context, d PreparedDelivery) S
 	case outcome.failure == "":
 		outcome.queued, outcome.reached = true, ""
 	case !retryableDeliveryFailure(outcome.failure) || strings.HasPrefix(outcome.failure, contracts.NoLiveSession):
-		outcome.failure, outcome.refused = unheldRoleText(routeRole(d.route)), nil
+		outcome.failure, outcome.refused = contracts.NoRoleHolder(routeRole(d.route)), nil
 	}
 	return outcome
 }

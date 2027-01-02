@@ -2,6 +2,7 @@ package frameprojects
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,6 +31,7 @@ type Reader struct {
 	seesListed      func(session string) bool
 	readsDeliveryOf func(target, session, state string) bool
 	ownsAgent       func(session string) bool
+	keepsUnheld     bool
 }
 
 func (r Reader) seesUnplaced() bool { return r.SeesUnplaced != nil && r.SeesUnplaced() }
@@ -50,12 +52,15 @@ func (r Reader) knowsSession(id string) bool {
 // event from the listener, with these differences: a hidden session is blank where Cut leaves the member out, a list of sessions keeps
 // those that seesSession takes, a delivery keeps the ids of its session and its envelope and loses its title and its errors alone, also
 // where ownsAgent refuses its session. One to a role that names no session loses its title, which can be that of any session that holds
-// the role. One that readsDelivery (access.ReadsDelivery, access.ReadsMessageDelivery) refuses reads as KeptForRole, and a failed one of
-// a comment to an agent that ownsAgent refuses as FailedToNobody. The authors of the event are not its to judge.
+// the role. One that readsDelivery (access.ReadsDelivery, access.ReadsMessageDelivery) refuses reads as KeptForRole. One to
+// a role whose holder refused it, and is a session that seesSession or ownsAgent refuses, reads as RefusedByNobody, where keepsUnheld says
+// what Dispatch does with one that nobody holds the role for. A failed one of a comment to an agent that ownsAgent refuses reads as
+// FailedToNobody. The authors of the event are not its to judge.
 func HideSessions(
-	kind string, payload map[string]json.RawMessage, sees, seesSession, ownsAgent func(string) bool, readsDelivery func(target, session, state string) bool,
+	kind string, payload map[string]json.RawMessage, sees, seesSession, ownsAgent func(string) bool, keepsUnheld bool,
+	readsDelivery func(target, session, state string) bool,
 ) (bool, error) {
-	reader := Reader{Sees: sees, seesListed: seesSession, readsDeliveryOf: readsDelivery}
+	reader := Reader{Sees: sees, seesListed: seesSession, readsDeliveryOf: readsDelivery, keepsUnheld: keepsUnheld}
 	sessionsHidden, err := reader.hideSessions(kind, payload)
 	if err != nil {
 		return false, err
@@ -455,8 +460,14 @@ func (r Reader) hideDeliveries(kind string, payload map[string]json.RawMessage) 
 		if kind == "comment.delivery" {
 			none = `null`
 		}
-		failed := r.failedToNobody(payload, kind, target)
-		return r.hideDelivery(payload, target, none) || failed, nil
+		refused, failed := r.refusedUnseen(payload, target), r.failedToNobody(payload, kind, target)
+		switch {
+		case refused && r.keepsUnheld:
+			keptReceipt(payload, none)
+		case refused:
+			RefusedByNobody(payload, target, none, false)
+		}
+		return r.hideDelivery(payload, target, none) || refused || failed, nil
 	case !strings.HasPrefix(kind, "comment.") && !strings.HasPrefix(kind, "suggestion.") && !strings.HasPrefix(kind, "message."):
 		return false, nil
 	}
@@ -486,6 +497,9 @@ func (r Reader) hideDeliveries(kind string, payload map[string]json.RawMessage) 
 	hide := func(delivery map[string]json.RawMessage, target, none string) bool {
 		if !r.readsDelivery(target, roleframe.JSONText(delivery["session_id"]), roleframe.JSONText(delivery["state"])) {
 			return KeptForRole(delivery, none)
+		}
+		if r.refusedUnseen(delivery, target) {
+			return RefusedByNobody(delivery, target, none, r.keepsUnheld)
 		}
 		failed := r.failedToNobody(delivery, kind, target)
 		return r.hideDelivery(delivery, target, none) || failed
@@ -559,13 +573,7 @@ var writtenOfDelivery = []string{"comment_id", "message_id", "target", "attempt"
 // `""` for a delivery of a message, and `null` for one of a comment, which has no accepted_at and no accepted_as until a session takes
 // it. A member that it doesn't know is left out. It reports whether that changed delivery.
 func KeptForRole(delivery map[string]json.RawMessage, none string) bool {
-	waiting := map[string]string{
-		"state": `"queued"`, "session_id": none, "envelope_id": `null`, "duplicate": `false`, "error": `null`, "resolve_error": `null`,
-		"reply_id": `null`,
-	}
-	if none != `null` {
-		waiting["accepted_at"], waiting["accepted_as"] = `null`, `null`
-	}
+	waiting := waitingForRole(none)
 	changed := false
 	for member, raw := range delivery {
 		kept, stays := waiting[member]
@@ -604,6 +612,55 @@ func FailedToNobody(delivery map[string]json.RawMessage) bool {
 		}
 	}
 	return changed
+}
+
+func waitingForRole(none string) map[string]string {
+	waiting := map[string]string{
+		"state": `"queued"`, "session_id": none, "envelope_id": `null`, "duplicate": `false`, "error": `null`, "resolve_error": `null`,
+		"reply_id": `null`,
+	}
+	if none != `null` {
+		waiting["accepted_at"], waiting["accepted_as"] = `null`, `null`
+	}
+	return waiting
+}
+
+// RefusedByNobody gives a delivery to the role of target that the role's holder refused, or a mention of the role, the form of one to a
+// role that nobody holds, so that it doesn't tell that somebody does. kept says that Dispatch sends to roles through the role service, which
+// keeps what nobody holds the role for, and the listener refuses it. none is as for KeptForRole. It reports whether that changed delivery.
+func RefusedByNobody(delivery map[string]json.RawMessage, target, none string, kept bool) bool {
+	if kept {
+		return KeptForRole(delivery, none)
+	}
+	unheld, _ := json.Marshal(contracts.NoRoleHolder(strings.TrimPrefix(target, "role:")))
+	changed := false
+	for member, nobodys := range map[string]string{
+		"session_id": none, "envelope_id": `null`, "duplicate": `false`, "reply_id": `null`, "title": `""`,
+		"error": string(unheld), "resolve_error": string(unheld),
+	} {
+		raw, held := delivery[member]
+		if reason := strings.HasSuffix(member, "error"); held && string(raw) != nobodys && (!reason || roleframe.JSONText(raw) != "") {
+			delivery[member], changed = json.RawMessage(nobodys), true
+		}
+	}
+	return changed
+}
+
+func keptReceipt(payload map[string]json.RawMessage, none string) {
+	for member, kept := range waitingForRole(none) {
+		if _, held := payload[member]; held {
+			payload[member] = json.RawMessage(kept)
+		}
+	}
+	delete(payload, "error")
+}
+
+func (r Reader) refusedUnseen(delivery map[string]json.RawMessage, target string) bool {
+	if r.seesListed == nil || !strings.HasPrefix(target, "role:") {
+		return false
+	}
+	refuser := contracts.RefusingHolder(cmp.Or(roleframe.JSONText(delivery["error"]), roleframe.JSONText(delivery["resolve_error"])))
+	return refuser != "" && !r.knowsSession(refuser)
 }
 
 func (r Reader) seesDelivery(session, target string) bool {

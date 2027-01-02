@@ -3,7 +3,6 @@ package conversations
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -40,13 +39,9 @@ func (s *Server) ResolveDeliveryTarget(ctx context.Context, route model.Route, d
 	case target.State == dispatchenvoy.StateGone:
 		found.resolveError = contracts.NoLiveSession + " " + target.SessionID
 	case !apiaccess.AdvertisesDelivery(target, delivery):
-		found.resolveError = modeRefusalText(target.SessionID, target.Title, delivery)
+		found.resolveError = contracts.ModeRefusal(target.SessionID, target.Title, delivery)
 	}
 	return found
-}
-
-func modeRefusalText(sessionID, title, delivery string) string {
-	return fmt.Sprintf("session %s (%s) does not advertise %s", sessionID, title, delivery)
 }
 
 type DeliveryTarget struct {
@@ -80,9 +75,6 @@ func unheldRoleTarget(roleToken string, err error) DeliveryTarget {
 	}
 	return DeliveryTarget{nobodyHolds: true, redirect: &handoffRedirect[DeliveryTarget]{keepForRole: roleToken, listenerAnswer: answer}}
 }
-
-// unheldRoleText is what the listener answers for a role that no session holds.
-func unheldRoleText(role string) string { return "no holder for role " + role }
 
 const listenerNotConfiguredText = "envoy listener: ENVOY_URL is not configured"
 

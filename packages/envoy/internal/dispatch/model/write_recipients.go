@@ -25,6 +25,8 @@ type WriteRecipientAttempt struct {
 	Attempt   int     `json:"attempt"`
 	Delivery  string  `json:"delivery"`
 	OfMessage bool    `json:"-" dispatch:"private"`
+	// RefusedBy is the session that the reason of a failed attempt at a role names as the role's holder.
+	RefusedBy string `json:"-" dispatch:"private"`
 }
 
 type WriteEventDestinations struct {

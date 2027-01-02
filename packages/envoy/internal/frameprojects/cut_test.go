@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -399,9 +400,74 @@ func TestADeliveryToARoleOfAHiddenProjectReadsAsKept(t *testing.T) {
 		{"a mention that reached somebody else's agent", "comment.created", "", "deliveries", ofAnother + sent, ofAnother + sent, false},
 	} {
 		payload := map[string]json.RawMessage{"target": json.RawMessage(strconv.Quote(row.target)), row.member: json.RawMessage("[" + row.entries + "]")}
-		changed, err := HideSessions(row.kind, payload, only("ACME").Sees, func(string) bool { return true }, owns, reads)
+		changed, err := HideSessions(row.kind, payload, only("ACME").Sees, func(string) bool { return true }, owns, true, reads)
 		if err != nil || changed != row.changed || string(payload[row.member]) != "["+row.want+"]" {
 			t.Errorf("%s: changed %t, %v, and the %s are\n%s\nwant %t and\n[%s]", row.name, changed, err, row.member, payload[row.member], row.changed, row.want)
 		}
 	}
+}
+
+func TestARefusalOfARoleByAHiddenSessionReadsAsOfARoleThatNobodyHolds(t *testing.T) {
+	t.Parallel()
+	const (
+		role     = `"target":"role:reviewer","attempt":1,"delivery":"steer",`
+		unheld   = `"no holder for role reviewer"`
+		refusal  = `"session ses_v (Builds PRIV-2) does not advertise steer"`
+		lapse    = `"role reviewer holder ses_v lapsed; claim retained (last seen 42)"`
+		attempt  = `{"comment_id":"c1",` + role + `"envelope_id":null,"state":"failed",`
+		kept     = `{"comment_id":"c1",` + role + `"envelope_id":null,"state":"queued","session_id":null,"error":null,"resolve_error":null}`
+		receipt  = `{"comment_id":"c1","ask_id":null,` + role + `"reply_id":null,"state":"failed",`
+		keptRow  = `{"comment_id":"c1","ask_id":null,` + role + `"reply_id":null,"state":"queued","session_id":null}`
+		message  = `{"message_id":"m1",` + role + `"state":"failed",`
+		keptPost = `{"message_id":"m1",` + role + `"state":"queued","session_id":"","title":""}`
+	)
+	nobody, holder := `"session_id":null,`, `"session_id":"ses_v",`
+	failedFor := func(reason string) string { return `"error":` + reason + `,"resolve_error":` + reason + `}` }
+	type row struct{ name, kind, payload, kept, refused string }
+	var rows []row
+	for what, reason := range map[string]string{"a mode that it does not take": refusal, "a lapsed hold": lapse} {
+		for named, session := range map[string]string{"names nobody": nobody, "names the session": holder} {
+			name := what + ", " + named + ": "
+			ofMessage := strings.Replace(session, "null", `""`, 1)
+			rows = append(rows,
+				row{name + "a comment with its attempt", "comment.created", `{"deliveries":[` + attempt + session + failedFor(reason) + `]}`,
+					`{"deliveries":[` + kept + `]}`, `{"deliveries":[` + attempt + nobody + failedFor(unheld) + `]}`},
+				row{name + "the receipt of a comment", "comment.delivery", receipt + session + `"error":` + reason + `}`,
+					keptRow, receipt + nobody + `"error":` + unheld + `}`},
+				row{name + "the receipt of a message", "message.delivery", message + ofMessage + `"title":"","error":` + reason + `}`,
+					keptPost, message + `"session_id":"","title":"","error":` + unheld + `}`},
+			)
+		}
+	}
+	for _, row := range rows {
+		for _, reads := range []struct {
+			name         string
+			hidden, kept bool
+			want         string
+		}{
+			{"out of sight, where the role service serves the roles", true, true, row.kept},
+			{"out of sight, where the listener does", true, false, row.refused},
+			{"in sight", false, false, row.payload},
+		} {
+			var payload, wanted map[string]json.RawMessage
+			if err := errors.Join(json.Unmarshal([]byte(row.payload), &payload), json.Unmarshal([]byte(reads.want), &wanted)); err != nil {
+				t.Fatal(err)
+			}
+			_, err := HideSessions(row.kind, payload, only("ACME").Sees, func(string) bool { return !reads.hidden }, func(string) bool { return true }, reads.kept,
+				func(string, string, string) bool { return true })
+			got, _ := json.Marshal(payload)
+			if expected, _ := json.Marshal(wanted); err != nil || !jsonEqual(t, got, expected) {
+				t.Errorf("%s, the holder %s: %v\n%s\nwant\n%s", row.name, reads.name, err, got, expected)
+			}
+		}
+	}
+}
+
+func jsonEqual(t *testing.T, left, right []byte) bool {
+	t.Helper()
+	var one, other any
+	if err := errors.Join(json.Unmarshal(left, &one), json.Unmarshal(right, &other)); err != nil {
+		t.Fatal(err)
+	}
+	return reflect.DeepEqual(one, other)
 }

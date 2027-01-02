@@ -61,6 +61,7 @@ type EventNames struct {
 	Answered    map[string]bool
 	Cited       map[string]bool
 	Attempts    map[string]int
+	KeepsUnheld bool
 }
 
 func (names EventNames) seesSession(session string) bool {
@@ -75,7 +76,7 @@ func (s *Server) ReadablePosts(ctx context.Context, q Queryer, viewer model.View
 	answered, unasked := s.readableAnsweredMessages(ctx, q, viewer, cuts)
 	cited, unplaced := s.readableCitedItems(ctx, q, viewer, cuts)
 	attempts, uncounted := attemptsSeen(ctx, q, viewer, cuts)
-	return EventNames{AttemptRules: rules, Results: results, Answered: answered, Cited: cited, Attempts: attempts}, errors.Join(unruled, unread, unasked, unplaced, uncounted)
+	return EventNames{AttemptRules: rules, Results: results, Answered: answered, Cited: cited, Attempts: attempts, KeepsUnheld: s.Deps.RolesAtService}, errors.Join(unruled, unread, unasked, unplaced, uncounted)
 }
 
 func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts []EventCut) error {
@@ -113,7 +114,7 @@ func SessionsNamedIn(cuts []EventCut) ([]string, error) {
 		return true
 	}
 	for _, cut := range cuts {
-		if _, err := frameprojects.HideSessions(cut.event.Type, maps.Clone(cut.payload), func(string) bool { return true }, name, name, func(target, _, _ string) bool {
+		if _, err := frameprojects.HideSessions(cut.event.Type, maps.Clone(cut.payload), func(string) bool { return true }, name, name, true, func(target, _, _ string) bool {
 			if agent, direct := strings.CutPrefix(target, "session:"); direct {
 				name(agent)
 			}
@@ -153,7 +154,7 @@ func (cut EventCut) apply(viewer model.Viewer, seesEveryProject func() bool, nam
 	if err != nil {
 		return err
 	}
-	sessionsHidden, err := frameprojects.HideSessions(kind, cut.payload, sees, names.seesSession, names.Agents.Own, func(target, session, state string) bool {
+	sessionsHidden, err := frameprojects.HideSessions(kind, cut.payload, sees, names.seesSession, names.Agents.Own, names.KeepsUnheld, func(target, session, state string) bool {
 		if names.isMessage(cut.event.Type, cut.text("id"), target) {
 			return access.ReadsMessageDelivery(viewer, target, session, state, names.Agents)
 		}
