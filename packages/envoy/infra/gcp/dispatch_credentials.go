@@ -18,6 +18,9 @@ func refuseDispatchNATSCredential(args *DispatchArgs) error {
 		return core.InputErrorf("natsAudience", "natsAudience is set beside natsSeedSecret: the app and the listener each connect to NATS as one identity, "+
 			"the projected ServiceAccount token for natsAudience or the seed's user, and with natsAudience nothing of the seed is mounted or granted; unset natsSeedSecret, or natsAudience")
 	}
+	if err := core.RefuseNativeNATSURLLogins(args.NativeNatsUrls); err != nil {
+		return err
+	}
 	return checkNatsAudience("natsAudience", args.NatsAudience)
 }
 

@@ -157,6 +157,31 @@ func TestDispatchServiceIdentityRefusals(t *testing.T) {
 	requireInputError(t, err, "natsUrl")
 }
 
+func TestDispatchRefusesALoginInAnAddressBesideItsServiceAccount(t *testing.T) {
+	t.Parallel()
+	const withLogin = "nats://legacy:fixture-password@example-hub.example-tailnet.ts.net:4222"
+	for _, row := range []struct {
+		field string
+		edit  func(*gcp.DispatchArgs)
+	}{
+		{"natsUrl", func(a *gcp.DispatchArgs) { a.NatsUrl = pulumi.String(withLogin) }},
+		{"nativeNatsUrls", func(a *gcp.DispatchArgs) { a.NativeNatsUrls = []string{withLogin} }},
+	} {
+		t.Run(row.field, func(t *testing.T) {
+			args := dispatchArgs()
+			row.edit(args)
+			_, err := runDispatch(t, args, true)
+			require.NoError(t, err, "a Dispatch without natsAudience signs in with the address's login")
+			args = dispatchServiceIdentityArgs()
+			row.edit(args)
+			_, err = runDispatch(t, args, true)
+			require.ErrorContains(t, err, row.field)
+			require.ErrorContains(t, err, "without URL credentials")
+			require.NotContains(t, err.Error(), "fixture-password")
+		})
+	}
+}
+
 func TestDispatchRefusesAnAudienceAnotherAudienceShares(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

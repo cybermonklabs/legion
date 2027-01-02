@@ -284,8 +284,19 @@ func RefuseNATSURLLogin(input, named, address string) error {
 		address = "nats://" + address
 	}
 	parsed, err := url.Parse(address)
-	if err != nil || parsed.Hostname() == "" || parsed.User != nil {
+	if err != nil || parsed.Hostname() == "" || parsed.User != nil || natsurl.UserinfoPastHost(parsed) {
 		return InputErrorf(input, "%s must name a NATS server without URL credentials when the service signs in with a token", named)
+	}
+	return nil
+}
+
+// RefuseNativeNATSURLLogins refuses each of nativeNatsUrls that holds a login, for a Dispatch that signs in with a
+// token.
+func RefuseNativeNATSURLLogins(urls []string) error {
+	for i, u := range urls {
+		if err := RefuseNATSURLLogin("nativeNatsUrls", fmt.Sprintf("nativeNatsUrls[%d]", i), u); err != nil {
+			return err
+		}
 	}
 	return nil
 }

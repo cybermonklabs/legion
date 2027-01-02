@@ -289,6 +289,9 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 		if err := checkListenerAudience("natsAudience", args.NatsAudience); err != nil {
 			return dispatchSettings{}, err
 		}
+		if err := core.RefuseNativeNATSURLLogins(args.NativeNatsUrls); err != nil {
+			return dispatchSettings{}, err
+		}
 	}
 	if err := core.RefuseDispatchProjectOwnerFallback(args.ProjectOwnerFallback); err != nil {
 		return dispatchSettings{}, err
@@ -296,13 +299,6 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 	nativeNATSURLs, err := core.DispatchNativeNATSURLs(args.NativeNatsUrls)
 	if err != nil {
 		return dispatchSettings{}, err
-	}
-	if args.NatsAudience != "" {
-		for i, u := range args.NativeNatsUrls {
-			if err := core.RefuseNATSURLLogin("nativeNatsUrls", fmt.Sprintf("nativeNatsUrls[%d]", i), u); err != nil {
-				return dispatchSettings{}, err
-			}
-		}
 	}
 	if args.DatabaseTls != "" && args.DatabaseTls != "verify" && args.DatabaseTls != "require" {
 		return dispatchSettings{}, core.InputErrorf("databaseTls", "databaseTls must be verify or require")
