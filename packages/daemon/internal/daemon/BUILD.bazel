@@ -564,6 +564,25 @@ go_test_part(
 )
 
 # keep
+go_test_part(
+    name = "daemon_tree_removal_22939_test",
+    of = "daemon_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestAParentStopUsesDispatchWhenBothChildrenChangedTrees",
+            "TestTheStopWalkUsesTheParentAtTheStopAfterBothIssuesMove",
+        ]),
+    ],
+    deadline = 120,
+    shared = True,
+    tools = [
+        "jj",
+        "tmux",
+    ],
+)
+
+# keep
 go_tagged_inner(
     name = "rig_binary",
     of = "daemon_test",
