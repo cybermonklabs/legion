@@ -1,12 +1,26 @@
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useState } from "react";
+
+import { dispatchNow, subscribeDispatchClock } from "../../../api/dispatch-clock";
 
 const MINUTE_MS = 60_000;
 
-export function useMinute(): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), MINUTE_MS);
-    return () => window.clearInterval(timer);
-  }, []);
+/** Now on the clock of the server's answers, or on the page's own clock until one has come. */
+function readNow(): number {
+  return dispatchNow() ?? Date.now();
+}
+
+export function useMinute(ticking = true): number {
+  const [now, setNow] = useState(readNow);
+  useLayoutEffect(() => {
+    if (!ticking) return;
+    const tick = () => setNow(readNow());
+    tick();
+    const timer = window.setInterval(tick, MINUTE_MS);
+    const stop = subscribeDispatchClock(tick);
+    return () => {
+      window.clearInterval(timer);
+      stop();
+    };
+  }, [ticking]);
   return now;
 }

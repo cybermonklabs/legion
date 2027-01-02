@@ -294,15 +294,14 @@ export const PLAN_ORDER_MINUTES = 30;
 export function planOrderDocument(
   issueKey: string,
   holdsGone: boolean,
-  { sized = false }: { readonly sized?: boolean } = {}
+  { sized = [] }: { readonly sized?: readonly string[] } = {}
 ): string {
   const task = (id: string) => `dispatch://${issueKey}/artifact/plan-md#b-${id}`;
   const T = PLAN_ORDER_TASKS;
-  const sizedTasks: readonly string[] = sized ? [T.first, T.second, T.third, T.loose] : [];
   const block = (id: string, serves: string, needs?: string, alsoServes?: string) =>
     `:::plan_task{#${id} serves="${specBlockRef(issueKey, serves)}` +
     `${alsoServes === undefined ? "" : ` ${specBlockRef(issueKey, alsoServes)}`}"` +
-    `${sizedTasks.includes(id) ? ` size="${PLAN_ORDER_MINUTES}"` : ""}` +
+    `${sized.includes(id) ? ` size="${PLAN_ORDER_MINUTES}"` : ""}` +
     `${needs === undefined ? "" : ` needs="${task(needs)}"`}}\n` +
     `Task ${id} of the redesign is one step of the build.\n:::`;
   const blocks = [

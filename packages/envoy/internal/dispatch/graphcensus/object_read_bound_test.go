@@ -16,10 +16,10 @@ func TestTheObjectPassReadsUnderItsOwnBound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	var messages objectKind
+	var asks objectKind
 	for _, kind := range objectKinds {
-		if kind.kind == graphstore.KindMessage {
-			messages = kind
+		if kind.kind == graphstore.KindAsk {
+			asks = kind
 		}
 	}
 	if timeout, readOnly := objectReadSettings(t, database.Pool, "on the pool before the read"); timeout != store.RoleStatementTimeout || readOnly {
@@ -28,7 +28,7 @@ func TestTheObjectPassReadsUnderItsOwnBound(t *testing.T) {
 	}
 
 	var remaining int64
-	batch := objectRead(`select count(*) from (`+messages.read+`) as remaining`, []any{messages.start, nil, lastUUID}, func(rows pgx.Rows) error {
+	batch := objectRead(`select count(*) from (`+asks.read+`) as remaining`, []any{asks.start, nil, lastUUID}, func(rows pgx.Rows) error {
 		var err error
 		remaining, err = pgx.CollectExactlyOneRow(rows, pgx.RowTo[int64])
 		return err
@@ -39,10 +39,10 @@ func TestTheObjectPassReadsUnderItsOwnBound(t *testing.T) {
 		return scanObjectReadSettings(row, &timeout, &readOnly)
 	})
 	if err := database.Pool.SendBatch(ctx, batch).Close(); err != nil {
-		t.Fatalf("count the messages their marker does not mark: %v", err)
+		t.Fatalf("count the asks their marker does not mark: %v", err)
 	}
 	if remaining != 0 {
-		t.Fatalf("%d messages their marker does not mark on an empty store, want 0", remaining)
+		t.Fatalf("%d asks their marker does not mark on an empty store, want 0", remaining)
 	}
 	if timeout != objectReadStatementTimeout || !readOnly {
 		t.Fatalf("statement_timeout = %s and transaction_read_only = %t where the object pass's read ran, want its own bound, %s, read-only",

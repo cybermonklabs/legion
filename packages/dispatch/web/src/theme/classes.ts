@@ -173,7 +173,6 @@ export const CARD_HOVER_ACCENT = THEME_COLORS["accent-soft"];
 export const CONTROL_HOVER_ACCENT = THEME_COLORS.accent;
 
 export const borderStrongHover = "hover:border-line-strong";
-export const focusBorder = "focus:border-focus";
 export const focusWithinBorder = "focus-within:border-focus";
 export const focusRing = "focus:ring-focus";
 export const focusWithinRing = "focus-within:ring-focus";
@@ -696,7 +695,7 @@ export const dsLinkText = "text-page-question";
 export const pageWordsText = "text-page-words";
 export const pageGuideLineBg = "bg-page-line";
 export const pageFocusedRow =
-  "bg-page-pane shadow-[0_0_0_1px_var(--color-page-hair),inset_3px_0_0_var(--color-page-muted)]";
+  "bg-page-pane shadow-[0_0_0_1px_var(--color-page-hair),inset_3px_0_0_var(--color-page-muted)] forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid forced-colors:outline-[CanvasText]";
 export const pageOwnWordsRule = "shadow-[inset_2px_0_0_var(--color-page-ink)] pl-2.5";
 export const pageFoldedHalo = "shadow-[0_0_0_4px_var(--color-page-hair)]";
 export const pagePointRing = "outline-[1.5px] outline-offset-2 outline-page-quiet";
@@ -769,12 +768,25 @@ export const pageMenu =
 export const pageMenuItem = "cursor-default! rounded-[7px]! font-medium";
 
 export const pageGanttPlanned = "border-page-step bg-page-step-tint";
-export const pageGanttActual = "bg-page-step forced-colors:bg-[CanvasText]";
-export const pageGanttOverrun = "bg-page-waiting forced-colors:bg-[Highlight]";
 export const pageGanttNow = "bg-page-ink forced-colors:bg-[CanvasText]";
-export const pageGanttLink = "stroke-page-quiet";
-export const pageGanttLinkFocused = "stroke-page-step";
-export const pageGanttLinkWarning = "stroke-page-waiting forced-colors:stroke-[Highlight]";
+export const pageGanttLink = "stroke-page-quiet forced-colors:stroke-[CanvasText]";
+export const pageGanttLinkFocused = "stroke-page-step forced-colors:stroke-[CanvasText]";
+export const pageTimelineClosed = "bg-page-passed forced-colors:bg-[CanvasText]";
+export const pageTimelineDocument = "bg-page-muted forced-colors:bg-[CanvasText]";
+export const pageTimelineLate = "bg-page-failed forced-colors:bg-[Highlight]";
+export const pageTimelineExpected =
+  "border-[1.5px] border-solid border-page-muted bg-page-paper forced-colors:border-[CanvasText]";
+export const pageTimelineExpectedLate =
+  "border-[1.5px] border-solid border-page-failed bg-page-paper forced-colors:border-[Highlight]";
+export const pageTimelineMeter =
+  "bg-page-mark forced-colors:border forced-colors:border-[CanvasText]";
+export const pageTimelinePullOpen = "bg-page-decision forced-colors:bg-[LinkText]";
+export const pageTimelinePullWaits = "border border-page-decision forced-colors:border-[LinkText]";
+export const pageTimelineQuietLine = "bg-page-quiet forced-colors:bg-[CanvasText]";
+export const pageTimelineRun = "forced-colors:bg-[CanvasText]";
+export const pageTimelineSentBack =
+  "border-b-[3px] border-page-failed forced-colors:border-[Highlight]";
+export const pageTimelineUsed = "bg-page-step forced-colors:bg-[CanvasText]";
 
 for (const ground of ["page-paper", "page-pane"] as const) {
   for (const ink of ["page-ink", "page-words", "page-muted", "page-quiet"] as const) {

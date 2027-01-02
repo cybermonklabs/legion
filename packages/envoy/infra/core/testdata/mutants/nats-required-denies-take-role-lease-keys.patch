@@ -1,14 +1,14 @@
-# nats-required-denies-take-role-lease-keys: RequiredDenySubjects gains the three role-lease keys, so a user with the four denies admits a required subject and the hub would refuse it over the keys.
+# nats-required-denies-take-role-lease-keys: RequiredDenySubjects gains the three role-lease keys, so a user with every deny admits a required subject and the hub would refuse it over the keys.
 # package: ./infra/core/
-# must fail: TestAdmittedRequiredDenySubjects/all-four-denies
+# must fail: TestAdmittedRequiredDenySubjects/every-deny
 --- a/packages/envoy/infra/core/protected.go
 +++ b/packages/envoy/infra/core/protected.go
-@@ -14,7 +14,7 @@
- // store that every login level's record denies (natsgrant.FlowControlDenyForms). Each call returns
- // a list of its own.
+@@ -15,7 +15,7 @@
+ // each stream of role mail (natsgrant.RoleMailBarriers). Only the held operator publishes a barrier.
+ // Each call returns a list of its own.
  func RequiredDenySubjects() []string {
--	return append([]string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier}, natsgrant.FlowControlDenyForms()...)
-+	return slices.Concat([]string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier}, natsgrant.FlowControlDenyForms(), natsgrant.RoleLeaseKeys())
+-	return slices.Concat([]string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier}, natsgrant.FlowControlDenyForms(), natsgrant.RoleMailBarriers())
++	return slices.Concat([]string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier}, natsgrant.FlowControlDenyForms(), natsgrant.RoleMailBarriers(), natsgrant.RoleLeaseKeys())
  }
  
  // AdmittedRequiredDenySubjects is each required subject (RequiredDenySubjects) that publish admits,

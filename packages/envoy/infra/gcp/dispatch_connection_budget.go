@@ -59,7 +59,7 @@ func newDispatchConnectionBudget(b *DispatchConnectionBudgetArgs, s dispatchSett
 	for _, key := range dispatchConnectionRoles(b.PreviousReplicas) {
 		if !keys[key] {
 			return nil, core.InputErrorf("connectionBudget.previousReplicas",
-				"connectionBudget.previousReplicas.%s names no workload: its keys are server, for the single app or the api entry, and the name of each other role entry", key)
+				"connectionBudget.previousReplicas.%s names no workload: its keys are server, for the single app or the api entry, the name of each other role entry, and signInFrontend's name", key)
 		}
 	}
 	var instanceHeld, value big.Int
@@ -86,7 +86,7 @@ func newDispatchConnectionBudget(b *DispatchConnectionBudgetArgs, s dispatchSett
 		}
 		budget, ok := b.Roles[key]
 		if !ok {
-			return nil, core.InputErrorf("connectionBudget.roles", "connectionBudget.roles.%s is required for role entry %q", key, term.Name)
+			return nil, core.InputErrorf("connectionBudget.roles", "connectionBudget.roles.%s is required for %s", key, w.subject)
 		}
 		if held := term.held(); held.Cmp(big.NewInt(int64(budget))) > 0 {
 			if legacy {
@@ -99,8 +99,8 @@ func newDispatchConnectionBudget(b *DispatchConnectionBudgetArgs, s dispatchSett
 				processes += fmt.Sprintf(" and %d migrate Jobs", dispatchMigrateJobs)
 			}
 			return nil, core.InputErrorf("connectionBudget.roles",
-				"connectionBudget.roles.%s %d is under the %d connections role entry %q can hold with %s at one time: %s; raise roles.%s to at least %d",
-				key, budget, held, term.Name, processes, account(), key, held)
+				"connectionBudget.roles.%s %d is under the %d connections %s can hold with %s at one time: %s; raise roles.%s to at least %d",
+				key, budget, held, w.subject, processes, account(), key, held)
 		}
 		budgets[term.Name] = dispatchConnectionBudget{budget: budget, processes: w.processes()}
 	}
@@ -121,7 +121,7 @@ func dispatchConnectionBudgetAccount(b *DispatchConnectionBudgetArgs, s dispatch
 		for i, term := range terms {
 			parts[i] = term.String()
 		}
-		workload := fmt.Sprintf("role entry %q: ", w.term.Name)
+		workload := w.subject + ": "
 		if len(s.roles) == 0 {
 			workload = "the server's "
 		}

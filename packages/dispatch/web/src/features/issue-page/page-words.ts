@@ -13,6 +13,7 @@ import { NO_GITHUB_READER_REASON, NO_PULL_REQUEST_ON_BRANCHES_REASON } from "./c
 import { freeze, HELP_LINES, KEY_REPORTS, MARGIN_SECTION_NAMES } from "./page-structure";
 import { joinWords, PART_ANSWER_SOURCES, PART_UNASKED_SOURCES } from "./page-words-parts";
 import { NO_VALUE_WORD, PROPERTY_LABELS } from "./property-labels";
+import { TIMELINE_WORDS } from "./timeline/timeline-words";
 
 export * from "./page-words-dashboard";
 export * from "./page-words-j";
@@ -204,24 +205,12 @@ export const VERIFICATION_WORDS = joinWords("VERIFICATION_WORDS", {
 export type StatementState = keyof typeof VERIFICATION_WORDS.states;
 
 export const PLAN_WORDS = joinWords("PLAN_WORDS", {
-  chart: "Chart",
+  chart: "Timeline",
   cycle: "Steps that need each other",
   due: "Due",
-  ended: "Ended",
-  legion_run: "Legion's run",
-  needs: "needs",
   no_estimate: "No estimate",
-  not_run: "Not run; the issue closed",
-  no_time: "No time recorded for this task",
   now: "Now",
-  past_planned_end: "Past its planned end",
-  serves: "Serves",
-  start_not_recorded: "; start not recorded",
-  started: "Started",
-  started_before_end_of: "Started before the end of",
-  steps: "Steps",
   tasks: "Tasks",
-  waits_on: "Waits on",
 } as const);
 
 export const NODE_REFERENCES_WORDS = joinWords("NODE_REFERENCES_WORDS", {
@@ -315,10 +304,8 @@ export const STATE_LINES = joinWords("STATE_LINES", {
   results_unreadable: "Could not load the checks' results.",
   asks_unreadable: "Could not load the questions.",
   comments_unreadable: "Could not load the comments.",
-  messages_unreadable: "Could not load the messages.",
   asks_not_refreshed: "Could not refresh the questions. Showing what was last loaded.",
   comments_not_refreshed: "Could not refresh the comments. Showing what was last loaded.",
-  messages_not_refreshed: "Could not refresh the messages. Showing what was last loaded.",
   spec_unreadable: "Could not load the spec.",
   plan_unreadable: "Could not load the plan.",
   verification_unreadable: "Could not load the verification document.",
@@ -601,7 +588,7 @@ export const AUTHOR_KIND_WORDS = joinWords("AUTHOR_KIND_WORDS", {
 } as const satisfies Record<AuthorKind, string>);
 
 export const FILE_WORDS = joinWords("FILE_WORDS", {
-  doc: "document",
+  document: "document",
   file: "file",
   image: "image",
   primary: "Primary",
@@ -755,6 +742,7 @@ const UNASKED_SOURCES: readonly unknown[] = freeze([
   DECISIONS_WORDS,
   VERIFICATION_WORDS,
   PLAN_WORDS,
+  TIMELINE_WORDS,
   NODE_REFERENCES_WORDS,
   ...PART_UNASKED_SOURCES,
 ]);
