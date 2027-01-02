@@ -479,7 +479,7 @@ restart_on_tmux() {
   # The send runs beside the looks, since the command alone can take seconds; it ends within 35 seconds.
   rm -f -- "$dir/sent.at"
   # shellcheck disable=SC2016 # the inner shell expands them
-  timeout -k 5 30 bash -c 'at=$1 && shift && dispatch send-to-agent "$@" && date +%s.%N >"$at"' send "$dir/sent.at" \
+  timeout -k 5 30 bash -c 'at=$1 && shift && dispatch comment "$@" && date +%s.%N >"$at"' send "$dir/sent.at" \
     --session "$session" --delivery aside --body "$text" >"$dir/sent.txt" 2>&1 &
   sender=$!
   # Until a minute after the kill, one look each second, and a read until the message has reached the agent.
