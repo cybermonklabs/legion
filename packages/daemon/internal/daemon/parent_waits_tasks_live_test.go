@@ -209,7 +209,7 @@ func (f *taskFront) serve(w http.ResponseWriter, req *http.Request) bool {
 		f.launch(w, req, key, strings.TrimPrefix(path, v2+"/runs/"))
 	case req.Method == http.MethodPost && path == v2+"/close":
 		f.close(w, req, key)
-	case req.Method == http.MethodPatch && path == "/api/v1/issues/"+key:
+	case req.Method == http.MethodPatch && path == v2:
 		before, seq := f.boardState(key)
 		f.r.board.ServeHTTP(w, req)
 		after, now := f.boardState(key)

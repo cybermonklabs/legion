@@ -1066,7 +1066,7 @@ func (q *qrefsRun) startRefused(attempt int, d *scratchDispatch) qrefsRefusedSta
 	}
 	probe := &http.Client{Timeout: 300 * time.Millisecond}
 	answered := func() int {
-		response, err := probe.Get(d.base + "/api/v1")
+		response, err := probe.Get(d.base + "/livez")
 		if err != nil {
 			return 0
 		}
@@ -1305,7 +1305,7 @@ func (q *qrefsRun) read(read qrefsRead) {
 	t.Logf("QREFS-READ %s returned HTTP %d", read.name, status)
 }
 
-// readEvents pages the whole event log (GET /api/v1/events/log) and requires a plan.recorded event of
+// readEvents pages the whole event log (GET /api/v2/events) and requires a plan.recorded event of
 // the committed issue whose payload names the qualified need. A plan.recorded event is owned by no
 // issue (api/issues/plans.go writes it with no issue key), so an issue's own event feed, which lists the
 // events whose issue_key is that issue, never holds it.
@@ -1315,7 +1315,7 @@ func (q *qrefsRun) readEvents() {
 	var recorded []any
 	after := int64(0)
 	for page := 0; ; page++ {
-		path := fmt.Sprintf("/api/v1/events/log?after=%d&limit=1000", after)
+		path := fmt.Sprintf("/api/v2/events?after=%d&limit=1000", after)
 		status, body := q.personWrite(fmt.Sprintf("4iv-read-events-%d", page), q.f.board.base, http.MethodGet, path, nil)
 		if isRefusal(status, body) {
 			t.Logf("QREFS-READ events refused HTTP %d %s", status, qrefsCode(body))
@@ -1324,7 +1324,7 @@ func (q *qrefsRun) readEvents() {
 		if status != http.StatusOK {
 			t.Fatalf("GET %s answered HTTP %d, neither an answer nor a refusal: %s", path, status, body)
 		}
-		var events []map[string]any
+		var events pageRows[map[string]any]
 		if err := json.Unmarshal(body, &events); err != nil {
 			t.Fatalf("UNKNOWN: %s answered no list of events: %v", path, err)
 		}
@@ -1382,22 +1382,13 @@ func (q *qrefsRun) fallbackChecks() {
 		{"step-tasks", "/api/v2/issues/" + x + "/step-tasks", func(answer any) bool {
 			return qrefsNames(qrefsAt(answer, "items", "*", "needs", "*"), ref)
 		}},
-		{"v1-steps", "/api/v1/issues/" + x + "/steps", func(answer any) bool {
-			return qrefsNames(qrefsAt(answer, "tasks", "*", "needs", "*"), ref)
-		}},
 		{"issue-blocker-evidence-plans", "/api/v2/issues/" + x + "?exclude=artifacts&include=blocker_evidence", func(answer any) bool {
 			return qrefsNames(qrefsAt(answer, "blocker_evidence", "plans", "-1", "tasks", "*", "needs", "*"), ref)
 		}},
-		{"plan-document-blocks", "/api/v1/artifacts/" + q.committedDoc + "/blocks", func(answer any) bool {
+		{"plan-document-blocks", "/api/v2/artifacts/" + q.committedDoc + "?include=blocks", func(answer any) bool {
 			return qrefsNames([]any{answer}, ref)
 		}},
 		// The issue reads, which named issue links alone before the readers change.
-		{"v1-issue-plan-needs", "/api/v1/issues/" + x, func(answer any) bool {
-			return qrefsNames(qrefsAt(answer, "plan_needs", "*", "issue"), z)
-		}},
-		{"v1-target-plan-needed-by", "/api/v1/issues/" + z, func(answer any) bool {
-			return qrefsNames(qrefsAt(answer, "plan_needed_by", "*", "issue"), x)
-		}},
 		{"v2-issue-include-plan-needs", "/api/v2/issues/" + x + "?exclude=artifacts&include=plan_needs", func(answer any) bool {
 			return qrefsNames(qrefsAt(answer, "plan_needs", "*", "issue"), z)
 		}},
@@ -1414,23 +1405,20 @@ func (q *qrefsRun) fallbackChecks() {
 			return qrefsKindNames(qrefsAt(answer, "tuples", "*"), "plan_needs", z)
 		}},
 		// The child reads, on H, whose child M needs N.
-		{"v1-holder-children", "/api/v1/issues/" + h, func(answer any) bool {
-			return qrefsNames(qrefsAt(answer, "children", "*", "plan_needs", "*", "issue"), n)
-		}},
 		{"v2-holder-include-children", "/api/v2/issues/" + h + "?exclude=artifacts&include=children", func(answer any) bool {
 			return qrefsNames(qrefsAt(answer, "children", "*", "plan_needs", "*", "issue"), n)
 		}},
 		{"tree-children", "/api/v2/issues/" + h + "/tree?kind=issue", func(answer any) bool {
 			return qrefsNames(qrefsUnder(answer, "plan_needs"), n)
 		}},
-		{"map", "/api/v2/issues/" + h + "/map", func(answer any) bool {
+		{"map", "/api/internal/issues/" + h + "/map", func(answer any) bool {
 			return qrefsKindNames(qrefsAt(answer, "arrows", "*"), "plan_needs", n) ||
 				qrefsNames(qrefsAt(answer, "outside", "*", "plan_needed_by", "*"), m)
 		}},
 	}
 	for _, read := range reads {
 		q.sub("4iv-read-"+read.name, func() {
-			if h == "" && slices.Contains([]string{"v1-holder-children", "v2-holder-include-children", "tree-children", "map"}, read.name) {
+			if h == "" && slices.Contains([]string{"v2-holder-include-children", "tree-children", "map"}, read.name) {
 				q.t.Fatalf("UNKNOWN: %s has no parent to read: 4iv-holder-parent failed", read.name)
 			}
 			q.read(read)

@@ -520,7 +520,7 @@ func (r *versionNewsLive) approvalEvent(key string, after int64, artifact string
 				Version    any    `json:"version"`
 			} `json:"payload"`
 		}]
-		r.dispatchAgent(http.MethodGet, fmt.Sprintf("/api/v2/issues/%s/events?after=%d&limit=200", key, after), nil, http.StatusOK, &events)
+		r.dispatchAgent(http.MethodGet, issueEventsPath(key, fmt.Sprintf("after=%d&limit=200", after)), nil, http.StatusOK, &events)
 		types := make([]string, len(events))
 		for i, event := range events {
 			types[i] = event.Type

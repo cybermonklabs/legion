@@ -1030,13 +1030,14 @@ func (r *stepModelsLive) setUpDispatch() {
 			LastSeq           int64  `json:"last_seq"`
 			PrimaryArtifactID string `json:"primary_artifact_id"`
 		}
-		r.dispatch.user(http.MethodPost, "/api/v1/issues", map[string]string{
+		r.dispatch.user(http.MethodPost, "/api/v2/issues", map[string]any{
 			"project": r.cfg.Project, "title": issue.title, "spec": "The issue's change, as its owner states it.\n",
+			"force": true,
 		}, http.StatusCreated, &created)
 		if created.Key == "" || created.PrimaryArtifactID == "" {
 			t.Fatalf("Dispatch created the issue %q as %q with the spec %q; want a key and a spec", issue.title, created.Key, created.PrimaryArtifactID)
 		}
-		r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+created.Key,
+		r.dispatch.user(http.MethodPatch, "/api/v2/issues/"+created.Key,
 			map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, &created)
 		issue.key, issue.spec, issue.rank, issue.lastSeq = created.Key, created.PrimaryArtifactID, created.Rank, created.LastSeq
 		number, err := strconv.ParseInt(randomSuffix(t)[:6], 16, 64)
@@ -1576,7 +1577,7 @@ func (r *stepModelsLive) givePlan(issue *stepModelsIssue) {
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}
-	r.dispatch.user(http.MethodPost, "/api/v1/issues/"+issue.key+"/artifacts",
+	r.dispatch.user(http.MethodPost, issueDocumentsPath(issue.key),
 		map[string]string{"name": "plan.md", "content": r.planText(issue)}, http.StatusCreated, &created)
 	if created.Artifact.ID == "" {
 		r.fails("the plan's upload", "Dispatch answered the upload of %s's plan.md with no artifact id", issue.key)
@@ -1617,7 +1618,7 @@ func (r *stepModelsLive) blockOf(issue *stepModelsIssue, task string) string {
 
 func (r *stepModelsLive) openGate(issue *stepModelsIssue) {
 	r.t.Helper()
-	r.dispatch.user(http.MethodPost, "/api/v1/artifacts/"+issue.spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+	r.dispatch.user(http.MethodPost, documentReviewsPath(issue.spec), map[string]any{"state": "approved"}, http.StatusCreated, nil)
 	launched := testwait.Holds(r.bound(stepModelsWait), 100*time.Millisecond, func() bool {
 		return len(r.rt.LaunchesOf(issue.implementer)) > 0 || len(r.rt.LaunchesOf(issue.tester)) > 0
 	})
@@ -1929,7 +1930,7 @@ func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent)
 
 func (r *stepModelsLive) moveToBacklog(issue *stepModelsIssue) (int, []byte) {
 	r.t.Helper()
-	request, err := http.NewRequest(http.MethodPatch, r.dispatch.base+"/api/v1/issues/"+issue.key, strings.NewReader(`{"status":"backlog"}`))
+	request, err := http.NewRequest(http.MethodPatch, r.dispatch.base+"/api/v2/issues/"+issue.key, strings.NewReader(`{"status":"backlog"}`))
 	if err != nil {
 		r.t.Fatal(err)
 	}

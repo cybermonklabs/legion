@@ -317,7 +317,7 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 		if err != nil {
 			t.Fatal(err)
 		}
-		status, answer := signed.provenAs(session, http.MethodPost, "/api/v2/issues/"+issue+"/results",
+		status, answer := signed.provenAs(session, http.MethodPost, issueResultsPath(issue),
 			map[string]any{"check": check, "verdict": verdict, "commit": commit, "observed": "The approved procedure ran on the named build.",
 				"negative_control": "Remove the storage round-trip and verify that the build no longer returns the stored widgets."})
 		var recorded struct {

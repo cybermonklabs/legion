@@ -4,7 +4,35 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"strings"
 )
+
+func issueDocumentsPath(issue string, query ...string) string {
+	return withQuery("/api/v2/issues/"+issue+"/artifacts", query)
+}
+
+func issueEventsPath(issue string, query ...string) string {
+	return withQuery("/api/v2/issues/"+issue+"/events", query)
+}
+
+func issueCommentsPath(issue string, query ...string) string {
+	return withQuery("/api/v2/issues/"+issue+"/comments", query)
+}
+
+func issueResultsPath(issue string) string {
+	return "/api/v2/issues/" + issue + "/results"
+}
+
+func documentReviewsPath(document string, query ...string) string {
+	return withQuery("/api/v2/artifacts/"+document+"/reviews", query)
+}
+
+func withQuery(path string, query []string) string {
+	if len(query) == 0 {
+		return path
+	}
+	return path + "?" + strings.Join(query, "&")
+}
 
 type listPage[T any] struct {
 	Items []T  `json:"items"`
@@ -48,7 +76,7 @@ func documentWithSlug(issue, slug string, read func(path string, into any) error
 		ID   string `json:"id"`
 		Slug string `json:"slug"`
 	}]
-	if err := read("/api/v2/issues/"+issue+"/artifacts?slug="+url.QueryEscape(slug), &documents); err != nil {
+	if err := read(issueDocumentsPath(issue, "slug="+url.QueryEscape(slug)), &documents); err != nil {
 		return "", fmt.Errorf("read the documents of %s: %w", issue, err)
 	}
 	for _, document := range documents {

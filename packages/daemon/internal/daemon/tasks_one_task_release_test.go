@@ -279,7 +279,7 @@ func TestAnImportedTesterEndsItsOwnAttemptAndStartsTheReviewer(t *testing.T) {
 Verify the change the earlier release left on the issue branch.
 :::
 `)
-	r.person(http.MethodPost, "/api/v1/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, documentReviewsPath(verification), map[string]string{"state": "approved"}, http.StatusCreated, nil)
 	facts := report.Facts{Summary: "Tested the retained change.", Verdict: "pass", Commit: head, Body: "{}"}
 	receipt := submitTypedPlanReport(t, client, tester, start, facts)
 	decided := readTypedPlan(t, client, r.key)
@@ -290,7 +290,7 @@ Verify the change the earlier release left on the issue branch.
 	if held := typedPlanSlot(t, decided, plan.Tasks[2].ID); held.Attempt != "" || held.Ready || held.LaunchReady {
 		t.Fatalf("the review slot %+v could be taken or launched while imported tester receipt %s waited for check evidence", held, receipt.ID)
 	}
-	r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/results", map[string]string{
+	r.person(http.MethodPost, issueResultsPath(r.key), map[string]string{
 		"check": "retained-proof", "verdict": "pass", "commit": head,
 		"surface": "cli", "run": "check retained work", "observed": "The retained change passed the check.",
 		"negative_control": "The check failed when the retained change was removed.",

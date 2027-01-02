@@ -238,7 +238,7 @@ Review the work and fail it, naming it, where it is wrong.
 	if cancelling == nil || cancelling.PlanID == "" || cancelling.Version == nil {
 		t.Fatalf("Dispatch's cancelled slot names the cancelling plan write %+v, want a plan and its version: the daemon tells no cancellation without one", cancelling)
 	}
-	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"title": "Task cancellation recorded"}, http.StatusOK, nil)
+	r.person(http.MethodPatch, "/api/v2/issues/"+r.key, map[string]string{"title": "Task cancellation recorded"}, http.StatusOK, nil)
 	replayTaskIssueEvent(t, r, client, after.Revision, "issue.updated")
 	if got := rows(); len(got) != 1 || !strings.HasSuffix(got[0].Reason, reason) {
 		t.Fatalf("reconciling the cancelled Dispatch task wrote %+v, want one notice with the authored reason", got)
@@ -264,7 +264,7 @@ Review the work and fail it, naming it, where it is wrong.
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", request, false); status != http.StatusOK {
 		t.Fatalf("replay the cancellation write: %d %s", status, body)
 	}
-	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"title": "The original cancellation still stands"}, http.StatusOK, nil)
+	r.person(http.MethodPatch, "/api/v2/issues/"+r.key, map[string]string{"title": "The original cancellation still stands"}, http.StatusOK, nil)
 	replayTaskIssueEvent(t, r, client, beforeReplay, "issue.updated")
 	if got := read(); !slices.Equal(got, want) || writes() != 1 {
 		t.Fatalf("replaying the cancellation delivered %+v and wrote %d rows, want the first cancellation only", got, writes())
@@ -365,7 +365,7 @@ Review the work and fail it, naming it, where it is wrong.
 	if slot := typedPlanSlot(t, unattested, "work"); slot.Attempt != second.ID {
 		t.Fatalf("removing the attesting task left the work's slot %+v, want its second attempt %s running", slot, second.ID)
 	}
-	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"title": "The review is withdrawn"}, http.StatusOK, nil)
+	r.person(http.MethodPatch, "/api/v2/issues/"+r.key, map[string]string{"title": "The review is withdrawn"}, http.StatusOK, nil)
 	replayTaskIssueEvent(t, r, client, unattested.Revision, "issue.updated")
 	want = append(want, taskEndNotice{"attest", "cancelled"})
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the attesting task's cancellation to arrive", func() bool {
@@ -391,10 +391,10 @@ Review the work and fail it, naming it, where it is wrong.
 The default branch contains the published document.
 :::
 `, control))
-	r.person(http.MethodPost, "/api/v1/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, documentReviewsPath(verification), map[string]string{"state": "approved"}, http.StatusCreated, nil)
 	document := r.repo.Commit(t, "main", map[string]string{"document.md": "An independent document check\n"}, "publish the checked document")
 	r.git.Run(r.repo.Dir(), "git", "cat-file", "-e", document+":document.md")
-	r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/results", map[string]string{
+	r.person(http.MethodPost, issueResultsPath(r.key), map[string]string{
 		"check": "document", "verdict": "pass", "commit": document, "observed": "document.md is on the default branch.",
 		"negative_control": control,
 	}, http.StatusCreated, nil)
@@ -1465,7 +1465,7 @@ func TestASlotCancelledAgainAfterItsRestorationTellsBothCancellations(t *testing
 			// which returns once the daemon has settled it: a plan write moves no issue's sequence.
 			wake := func(after int64, title string) {
 				t.Helper()
-				r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"title": title}, http.StatusOK, nil)
+				r.person(http.MethodPatch, "/api/v2/issues/"+r.key, map[string]string{"title": title}, http.StatusOK, nil)
 				replayTaskIssueEvent(t, r, client, after, "issue.updated")
 			}
 			// selected reads Dispatch's workflow after the write of version, fails the test unless
@@ -1997,7 +1997,7 @@ func TestACancelledSlotRestoredAndPassedOnDispatchTellsEachEndTheDaemonRead(t *t
 			// which returns once the daemon has settled it.
 			wake := func(after int64, title string) {
 				t.Helper()
-				r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"title": title}, http.StatusOK, nil)
+				r.person(http.MethodPatch, "/api/v2/issues/"+r.key, map[string]string{"title": title}, http.StatusOK, nil)
 				replayTaskIssueEvent(t, r, client, after, "issue.updated")
 			}
 			// selectTasks uploads body, which keeps the check's block, as the next version of the
@@ -2743,7 +2743,7 @@ func TestAnArchitectIsToldTheTaskAPersonStopped(t *testing.T) {
 		t.Fatalf("the events replayed since the stop are %q, want the stop's own %s among them", replayed, report.TaskChangedEvent)
 	}
 	later := readTypedPlan(t, client, r.key).Revision
-	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"title": "The stop is recorded"}, http.StatusOK, nil)
+	r.person(http.MethodPatch, "/api/v2/issues/"+r.key, map[string]string{"title": "The stop is recorded"}, http.StatusOK, nil)
 	replayTaskIssueEvent(t, r, client, later, "issue.updated")
 	told(fmt.Sprintf("after the replays of %q and a later wake", replayed))
 	architectReadsNoAttemptOrLaunch(t, readTypedPlan(t, client, r.key), rows(), r.notices.acceptedOn(topic), worker.session, start.BindingID)
@@ -2782,7 +2782,7 @@ func TestAnAuthoredRemovalThatNamesNoReasonIsTold(t *testing.T) {
 	if !slot.Cancelled || slot.CancelReason != nil {
 		t.Fatalf("Dispatch's slot of the removed task reads %+v, want it cancelled with no reason: this test observes no reasonless removal otherwise", slot)
 	}
-	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"title": "The removal is recorded"}, http.StatusOK, nil)
+	r.person(http.MethodPatch, "/api/v2/issues/"+r.key, map[string]string{"title": "The removal is recorded"}, http.StatusOK, nil)
 	replayTaskIssueEvent(t, r, client, after.Revision, "issue.updated")
 	rows := func() []record.Notice { return writtenNotices(t, r.st.Pool(), r.key, taskFinishedKind) }
 	// The notice is read before the plan write Dispatch names: a removal recorded with no identity

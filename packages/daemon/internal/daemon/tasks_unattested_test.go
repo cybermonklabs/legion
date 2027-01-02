@@ -172,7 +172,7 @@ func typedPlanDispatchClient(t *testing.T, cfg config.Config) *dispatch.HTTPClie
 func approveTypedPlan(r *tasksRig) {
 	r.t.Helper()
 	spec := r.specs[r.key]
-	r.person(http.MethodPost, "/api/v2/artifacts/"+spec+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, documentReviewsPath(spec), map[string]string{"state": "approved"}, http.StatusCreated, nil)
 }
 
 func takeTypedPlanTask(r *tasksRig, id string) (*stepClaimant, reportTaskIdentity) {

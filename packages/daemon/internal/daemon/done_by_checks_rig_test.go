@@ -146,10 +146,10 @@ func (r *doneByChecksRig) documents(key string, issue doneByChecksIssueSpec) {
 	}
 	slices.Sort(names)
 	for _, name := range names {
-		r.person(http.MethodPost, "/api/v2/issues/"+key+"/artifacts", map[string]string{"name": name, "content": issue.documents[name]}, http.StatusCreated, nil)
+		r.person(http.MethodPost, issueDocumentsPath(key), map[string]string{"name": name, "content": issue.documents[name]}, http.StatusCreated, nil)
 	}
 	if issue.verification != "" {
-		r.person(http.MethodPost, "/api/v2/issues/"+key+"/artifacts",
+		r.person(http.MethodPost, issueDocumentsPath(key),
 			map[string]string{"name": "verification.md", "content": issue.verification}, http.StatusCreated, nil)
 	}
 }
@@ -335,7 +335,7 @@ func (r *doneByChecksRig) recordCheck(check, verdict, commit string) string {
 	if !ok {
 		t.Fatalf("no tester of %s registered before its result", r.key)
 	}
-	status, answer := r.agent(http.MethodPost, "/api/v2/issues/"+r.key+"/results", map[string]any{
+	status, answer := r.agent(http.MethodPost, issueResultsPath(r.key), map[string]any{
 		"actor": map[string]string{"kind": "session", "id": tester.session}, "check": check,
 		"verdict": verdict, "commit": commit, "surface": "cli", "run": "go test ./internal/widgets/", "observed": "the widgets reported " + verdict,
 		"negative_control": "a widget built broken fails go test ./internal/widgets/",
@@ -455,7 +455,7 @@ func (r *doneByChecksRig) awaitAttribution() {
 		const page = 200
 		for after := 0; ; {
 			var events pageRows[attribution]
-			if err := r.personRead(fmt.Sprintf("/api/v2/issues/%s/events?after=%d&limit=%d", r.key, after, page), &events); err != nil {
+			if err := r.personRead(issueEventsPath(r.key, fmt.Sprintf("after=%d&limit=%d", after, page)), &events); err != nil {
 				why = err
 				return false
 			}
@@ -508,7 +508,7 @@ func (r *doneByChecksRig) eventOf(issue string, match func(doneByChecksEvent) bo
 	var after int64
 	for {
 		var events pageRows[doneByChecksEvent]
-		if err := r.personRead(fmt.Sprintf("/api/v2/issues/%s/events?after=%d&limit=%d", issue, after, page), &events); err != nil {
+		if err := r.personRead(issueEventsPath(issue, fmt.Sprintf("after=%d&limit=%d", after, page)), &events); err != nil {
 			return doneByChecksEvent{}, false, err
 		}
 		for _, event := range events {
@@ -721,7 +721,7 @@ func (r *doneByChecksRig) documentListing(issue, slug string) (string, []int, er
 	var artifacts wholeList[struct {
 		ID string `json:"id"`
 	}]
-	if err := r.personRead("/api/v2/issues/"+issue+"/artifacts?slug="+url.QueryEscape(slug), &artifacts); err != nil {
+	if err := r.personRead(issueDocumentsPath(issue, "slug="+url.QueryEscape(slug)), &artifacts); err != nil {
 		return "", nil, err
 	}
 	if len(artifacts) == 0 {
@@ -807,7 +807,7 @@ func (r *doneByChecksRig) daemonNotices(issue string) ([]string, error) {
 		} `json:"author"`
 		Body string `json:"body"`
 	}]
-	if err := r.personRead("/api/v2/issues/"+issue+"/comments?limit=200", &comments); err != nil {
+	if err := r.personRead(issueCommentsPath(issue, "limit=200"), &comments); err != nil {
 		return nil, fmt.Errorf("read the comments of %s: %w", issue, err)
 	}
 	var bodies []string
@@ -850,10 +850,10 @@ func (r *doneByChecksRig) editDocument(issue string, c *stepClaimant, name, cont
 	var current wholeList[struct {
 		Token string `json:"token"`
 	}]
-	if err := r.personRead("/api/v2/issues/"+issue+"/artifacts?slug="+url.QueryEscape(slug)+"&include=text", &current); err != nil || len(current) != 1 || current[0].Token == "" {
+	if err := r.personRead(issueDocumentsPath(issue, "slug="+url.QueryEscape(slug), "include=text"), &current); err != nil || len(current) != 1 || current[0].Token == "" {
 		t.Fatalf("read the token of %s of %s: %v", name, issue, err)
 	}
-	return r.agent(http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", map[string]any{
+	return r.agent(http.MethodPost, issueDocumentsPath(issue), map[string]any{
 		"name": name, "content": content, "actor": map[string]string{"kind": "session", "id": c.session},
 		"precondition": map[string]string{"document": current[0].Token},
 	})

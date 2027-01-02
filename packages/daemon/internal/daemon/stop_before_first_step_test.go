@@ -129,7 +129,7 @@ func TestTheAuthorizedBacklogMoveEndsTheOriginalTaskLaunch(t *testing.T) {
 					r.rt.FailReleaseOf(worker.token, nil)
 				})
 			}
-			r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"status": "backlog"}, http.StatusOK, nil)
+			r.person(http.MethodPatch, "/api/v2/issues/"+r.key, map[string]string{"status": "backlog"}, http.StatusOK, nil)
 			testwait.Eventually(t, "the exact worker shutdown of "+r.key, func() bool {
 				return slices.ContainsFunc(r.rt.CallsOf("Stop"), func(call fake.Call) bool {
 					return reflect.DeepEqual(call.Locator, originalLocator)

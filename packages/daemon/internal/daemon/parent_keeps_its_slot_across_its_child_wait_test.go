@@ -382,13 +382,13 @@ func (r *parentWaitRig) verification(issue, check string) {
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}
-	dispatchCallAs(r.t, r.board.base, http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", map[string]any{
+	dispatchCallAs(r.t, r.board.base, http.MethodPost, issueDocumentsPath(issue), map[string]any{
 		"name": "verification.md", "content": ":::check{#" + check + " when=\"default_branch\"}\nThe parent's own work is on the default branch.\n:::\n",
 	}, &uploaded, asSession)
 	if uploaded.Artifact.ID == "" {
 		r.t.Fatalf("Dispatch uploaded the verification of %s without an id", issue)
 	}
-	status, answer := dispatchAnswerWith(r.t, r.board.base, http.MethodPost, "/api/v2/artifacts/"+uploaded.Artifact.ID+"/reviews",
+	status, answer := dispatchAnswerWith(r.t, r.board.base, http.MethodPost, documentReviewsPath(uploaded.Artifact.ID),
 		map[string]any{"state": "approved"}, signedInAsThePerson)
 	if status != http.StatusCreated {
 		r.t.Fatalf("the person's approval of the verification of %s = %d %s", issue, status, answer)
@@ -397,7 +397,7 @@ func (r *parentWaitRig) verification(issue, check string) {
 
 func (r *parentWaitRig) passCheck(issue, check string) {
 	r.t.Helper()
-	status, answer := dispatchAnswerAs(r.t, r.board.base, http.MethodPost, "/api/v2/issues/"+issue+"/results", map[string]any{
+	status, answer := dispatchAnswerAs(r.t, r.board.base, http.MethodPost, issueResultsPath(issue), map[string]any{
 		"check": check, "verdict": "pass", "commit": parentWaitHead,
 		"observed":         "The parent's own work is on the default branch head.",
 		"negative_control": "The same read before the parent's work found none of it.",

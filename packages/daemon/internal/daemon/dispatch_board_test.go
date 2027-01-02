@@ -1226,11 +1226,7 @@ func (b *liveDispatch) issueFacts(key string) (liveDispatchIssue, bool) {
 }
 
 func issueOfDispatchPath(path string) string {
-	rest, ok := strings.CutPrefix(path, "/api/v1/issues/")
-	if !ok {
-		rest = strings.TrimPrefix(path, "/api/v2/issues/")
-	}
-	key, _, _ := strings.Cut(rest, "/")
+	key, _, _ := strings.Cut(strings.TrimPrefix(path, "/api/v2/issues/"), "/")
 	return key
 }
 

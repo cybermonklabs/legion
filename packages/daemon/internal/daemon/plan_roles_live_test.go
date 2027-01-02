@@ -36,23 +36,9 @@ func (l *planRolesLive) roleBlockStored() string {
 	if ref := "dispatch://" + l.key + "/artifact/plan-md"; !strings.Contains(printed, ref) {
 		t.Fatalf("`dispatch artifact --issue %s --name plan.md` printed %q, want the reference %s", l.key, printed, ref)
 	}
-	var summary struct {
-		Documents []struct {
-			ID   string `json:"id"`
-			Slug string `json:"slug"`
-		} `json:"documents"`
-	}
-	if err := l.personRead("/api/v1/issues/"+l.key+"/summary", &summary); err != nil {
-		t.Fatalf("read the documents of %s: %v", l.key, err)
-	}
-	id := ""
-	for _, document := range summary.Documents {
-		if document.Slug == "plan-md" {
-			id = document.ID
-		}
-	}
-	if id == "" {
-		t.Fatalf("the documents of %s are %+v, want one of the slug plan-md", l.key, summary.Documents)
+	id, err := documentWithSlug(l.key, "plan-md", l.personRead)
+	if err != nil {
+		t.Fatal(err)
 	}
 	read, err := dispatch.New(l.dispatch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(l.dispatch.token, nil)).PlanDocument(context.Background(), id, 1)
 	if err != nil {
@@ -73,7 +59,7 @@ func (l *planRolesLive) roleBlockStored() string {
 	case role.Attributes["type"] != "testing" || role.Attributes["model"] != planProberModel || strings.TrimSpace(role.Text) != planProberPrompt:
 		t.Fatalf("the block plan_role prober of %s reads the attributes %v and the body %q, want type=testing, model=%s and %q", id, role.Attributes, role.Text, planProberModel, planProberPrompt)
 	}
-	l.note("the owner's session %s wrote plan.md (%s) on %s with `dispatch artifact`; version 1 read with ?blocks=true lists plan_role prober (type=%s, model=%s, body %q) and plan_task a (steps %q)",
+	l.note("the owner's session %s wrote plan.md (%s) on %s with `dispatch artifact`; version 1 read with ?include=blocks lists plan_role prober (type=%s, model=%s, body %q) and plan_task a (steps %q)",
 		owner.session, id, l.key, role.Attributes["type"], role.Attributes["model"], strings.TrimSpace(role.Text), task.Attributes["steps"])
 	return id
 }

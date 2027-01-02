@@ -312,7 +312,7 @@ func (f *composedOutside) finish(starts []composedWorkerStart, receipts []report
 func (f *composedOutside) publishPlan(label string, team composedTeam, issue, markdown string) string {
 	f.t.Helper()
 	client, session := f.architectClient(team)
-	answer := f.callWith(client, label, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]any{
+	answer := f.callWith(client, label, http.MethodPost, issueDocumentsPath(issue), map[string]any{
 		"name": "plan.md", "content": markdown, "actor": map[string]string{"kind": "session", "id": session},
 	}, http.StatusCreated)
 	var uploaded struct {
@@ -572,7 +572,7 @@ func composedHandoverRow(t *testing.T, row string, separate bool) ([]composedWor
 		failed = f.failedLaunchBeforeHandover(source.Key)
 	}
 	question := "Can we remove the original compatibility seam?"
-	status, questionBody := dispatchAnswerAs(t, f.board.base, http.MethodPost, "/api/v1/issues/"+source.Key+"/asks",
+	status, questionBody := dispatchAnswerAs(t, f.board.base, http.MethodPost, "/api/v2/issues/"+source.Key+"/asks",
 		map[string]any{"question": question}, asPerson)
 	if status != http.StatusCreated {
 		t.Fatalf("create the original pending question: HTTP %d %s", status, questionBody)
