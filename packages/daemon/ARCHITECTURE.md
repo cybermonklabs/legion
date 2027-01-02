@@ -543,7 +543,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Such a wait hands that change to the issue worker at its own event (`checkArchitectProcessStart` in `internal/daemon/launchgate.go`): no listing reads the log of a root at `in_progress`, so the root would keep its slot and never start.
   A close is taken so too where Dispatch shows the root open again by a move that is no `todo`, such as one to `in_progress`: the root stands closed, in whatever order its events are read, until the next `todo` (`takeCloseThatHoldsStart` in `internal/daemon/task_reconcile.go`).
   A listing that would readmit a root asks the same function first: where it names a stop, the listing hands that stop to the issue worker and readmits nothing (`todoMoveProof` in `internal/daemon/listed_writes.go`).
-  Where Dispatch answers with a log that cannot be used, the architect of a root with no verified close starts and the daemon logs a warning, because no later read repairs such a log; after a verified close the start waits.
+  Where Dispatch answers with a log that cannot be used, the architect of a root with no verified close starts and the daemon logs a warning, because no later read repairs such a log; after a verified close the start waits, unless Dispatch's workflow read names that `todo`.
   A later `todo` frees the start once the label is set: any `todo` where only a close holds it, else one of a person or one that the daemon writes for a person.
   A move forward after the `todo`, such as one to `in_progress`, holds no start, whoever made it (`TaskRootStartHeldBy` in `internal/intake/task_issue.go`).
 
@@ -556,11 +556,12 @@ Where the disk lacks entries of that list and the transcript there holds no word
   So the daemon first takes a verified close below that write, with the failed checks of its closed period (`catchUpRootOwnWrite` in `internal/daemon/task_reconcile.go`).
   A stop is taken also when the log before it shows a history that the daemon cannot settle; only a read that Dispatch may still answer makes it wait.
   A log that Dispatch refuses, or that the daemon cannot decode, is an answer too: the stop is taken without what came before it (`TaskLogUnanswered` in `internal/intake/task_issue.go`), since a person must be able to stop every root.
-  A close that the daemon missed below a stop is taken first, so the retro of that close goes on (`takeCloseBeforeStop` in `internal/daemon/task_reconcile.go`).
+  A close that the daemon missed below a removed label is taken first, so the retro of that close goes on; before any other stop it is not taken, since its proof would hold a later `todo` of a person (`takeCloseBeforeStop` in `internal/daemon/task_reconcile.go`).
   A listing decides on a root in full: where Dispatch does not answer a read that the decision needs, the listing applies nothing to the root, and the issue reconcile decides on it again.
   Where Dispatch answers with a log that no later read repairs, such as one with a gap, the listing takes the close it shows with no word of its checks (`ErrTaskLogUnusable` in `internal/intake/task_issue.go`).
   The daemon reads no such history for a root that a parent task binds: it takes a stop or a `todo` at that event alone, which a listing hands to the issue worker where the event was lost, and a session's `todo` never ends a verified close from before the binding (`NeedsTaskRootReopen` in `internal/workflow/task_root_reopen.go`).
   A `todo` by the project's controller reopens the verified close of a root only straight from `done`; a person's `todo` does so from any status.
+  A close of a root with no parent that only a listing showed carries no such proof, so there any `todo` starts the root.
   A `todo` that reopens nothing still leaves the close before it to be taken: the root stops, and the daemon logs why it stays closed.
 
 - A listing that shows the `legion` label gone stops the issue and releases every issue beneath it, as the delivered removal does, though a listing names nobody: Dispatch lets only a person or the project's controller remove that label.

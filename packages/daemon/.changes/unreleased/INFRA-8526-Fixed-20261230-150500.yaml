@@ -8,7 +8,7 @@ body: |-
   A stop of a root is taken also when the history before it does not settle, for example a verified close that a person reopened straight to `in_progress`. Before, the root kept running.
   A person's `todo` after a verified close is taken also when a session moved the issue out of `done` before it. Before, that `todo` was lost.
   A parent whose last open child a person unlinks goes back to its step. Before, each admission pass failed on it, or the parent kept waiting where that child was in progress.
-  A root that waits for a slot and that a person links under another issue waits for the live tree above it at once, and keeps its newest parent when an older `todo` is read later. Before, the daemon learned the new parent only from a later listing.
+  A root that waits for a slot and that a person links under another issue waits for the live tree above it at once, and keeps its newest parent when an older `todo` is read later.
   When a listing is the first to show that the `legion` label is gone, the run of the root and the runs beneath it end, whatever status the listing shows. Before, the root's agents kept running.
   A person's `todo` of a stopped root starts it again also when the daemon had already read past it, and when its event never arrives. Before, the root could stay still while Dispatch showed `todo`.
   At its start the daemon logs each root that an older version left in that state and that it still records at `backlog` or `icebox`, with what a person does to start it.
@@ -23,7 +23,7 @@ body: |-
   A park that follows a `todo` which the daemon wrote for a person stops the root whole. Before, the run ended and the root kept its slot.
   A person's stop of a root that an issue above it already stopped counts also when the daemon reads an older `todo` later. Before, that `todo` started the root.
   A park, a removed label and a close stop a root also where Dispatch refuses the root's event log. Before, a root with a parent could run on.
-  The retro of a closed root goes on when the daemon reads that close late, or when a session sets the closed root to `todo`. Before, its agent and its pod could be taken away.
+  The retro of a closed root goes on when the daemon reads that close late, unless a person parked the root in between, or when a session sets the closed root to `todo`. Before, its agent and its pod could be taken away.
 time: 2026-12-30T15:05:00Z
 custom:
   Issue: INFRA-8526

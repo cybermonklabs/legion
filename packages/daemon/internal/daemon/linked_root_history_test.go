@@ -174,11 +174,10 @@ func sameEndsWithALink(t *testing.T, order string, rest []rootEdit, part int) {
 					got.DispatchStatus, got.Cursor = onLog.DispatchStatus, onLog.Cursor
 				}
 				like := onLog
-				if history.unkeptWhenListed > 0 && order == "by a listing after each step" {
-					like.Kept, like.Carried, like.ClosedOnChecks = history.keptIn(order), got.Carried, got.ClosedOnChecks
-					like.Status, like.DispatchStatus, like.Cursor = got.Status, got.DispatchStatus, got.Cursor
+				if history.reopensLaterWhenLost && order == "in order, each todo lost" {
+					like.Generation, like.ReadmittedSeq = got.Generation, got.ReadmittedSeq
 				}
-				if got != like {
+				if got != like && !(history.closesUnprovenWhenListed(order) && history.decides(got, order)) {
 					t.Errorf("with %s the root ends at\n%+v\nwant, as with %s,\n%+v", edit.name, got, renameOfAFreeRoot.name, like)
 				}
 			}
