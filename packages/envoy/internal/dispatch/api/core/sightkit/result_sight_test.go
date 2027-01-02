@@ -1,4 +1,4 @@
-package core
+package sightkit
 
 import (
 	"context"
@@ -6,7 +6,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/sightkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -14,9 +13,9 @@ import (
 func TestACarriedPassIsSeenBesideThePassItRepeats(t *testing.T) {
 	t.Parallel()
 	as := func(viewer model.Viewer) context.Context {
-		lazy := &sightkit.LazyViewer{Viewer: viewer}
+		lazy := &LazyViewer{Viewer: viewer}
 		lazy.Read.Store(true)
-		return context.WithValue(t.Context(), sightkit.RequestViewerKey{}, lazy)
+		return context.WithValue(t.Context(), RequestViewerKey{}, lazy)
 	}
 	const from, to, next = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "cccccccccccccccccccccccccccccccccccccccc"
 	pass := func(id, issue, commit, carriedFrom string, seq int64) displaymodel.CheckResult {
