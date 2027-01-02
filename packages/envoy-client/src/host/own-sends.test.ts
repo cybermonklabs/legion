@@ -240,13 +240,16 @@ describe("a message that the session keeps", () => {
     expect(logged).toEqual([]);
   });
 
-  const failed = (): boolean => {
-    throw new Error("the note was not written");
-  };
-  test.each([
+  const unwritten: readonly (readonly [how: string, isNoted: () => boolean])[] = [
     ["was not", () => false],
-    ["failed to be", failed],
-  ] as const)("is named in the log where the line to its agent %s written", async (_, isNoted) => {
+    [
+      "failed to be",
+      () => {
+        throw new Error("the note was not written");
+      },
+    ],
+  ];
+  test.each(unwritten)("is named in the log where the line to its agent %s written", async (_, isNoted) => {
     const { sessions, open, logged } = program(kept(Promise.resolve(lost)), isNoted);
     await open.send(request);
     const lines = await sessions.finish(1_000);
