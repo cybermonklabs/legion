@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -308,6 +309,113 @@ func TestATemplateMadeBesideTheTestsThatNoTestAsksForIsNeverMade(t *testing.T) {
 	if ran := fills.Load(); ran != 0 {
 		t.Errorf("the Fill of a template no test asked for ran %d times, want none", ran)
 	}
+}
+
+type stoppingRecorder struct {
+	testing.TB
+	fatal string
+}
+
+func (s *stoppingRecorder) Helper() {}
+
+func (s *stoppingRecorder) Fatalf(format string, args ...any) {
+	s.fatal = fmt.Sprintf(format, args...)
+	runtime.Goexit()
+}
+
+func besideFor(t *testing.T, limit time.Duration, wait func(*testing.T, func())) {
+	t.Helper()
+	savedLimit, savedWait := templatesBeside.limit, templatesBeside.wait
+	templatesBeside.limit, templatesBeside.wait = limit, wait
+	t.Cleanup(func() { templatesBeside.limit, templatesBeside.wait = savedLimit, savedWait })
+}
+
+//nolint:paralleltest // it swaps the package's templatesBeside for one that records its framed waits, and making its template (`create database … strategy file_copy`) forces a checkpoint on the server's one checkpointer, so it runs in the serial phase, before the parallel template tests.
+func TestABuiltMadeOutsideTheCaseCapIsMadeOnceInsideTheWaitOfEachTestThatAsks(t *testing.T) {
+	ready(t)
+	waits := &framedWaits{began: make(chan struct{})}
+	besideFor(t, time.Minute, waits.wait)
+	started, release := make(chan struct{}), make(chan struct{})
+	var releasing sync.Once
+	free := func() { releasing.Do(func() { close(release) }) }
+	var builds atomic.Int64
+	var framedAtStart []string
+	built := Built{Key: filledKey(t), From: Template1, Build: func(ctx context.Context, databaseURL string) error {
+		builds.Add(1)
+		framedAtStart = waits.names()
+		close(started)
+		<-release
+		return execOnBuild(ctx, databaseURL, "create table made_outside_the_case_cap (n integer)")
+	}}
+	var askers sync.WaitGroup
+	t.Cleanup(func() {
+		free()
+		joined := make(chan struct{})
+		go func() {
+			askers.Wait()
+			close(joined)
+		}()
+		if _, met := testwait.Within(joined, eagerMeeting); !met {
+			t.Errorf("a test that asked for the template still ran %s after its Build was let go", eagerMeeting)
+		}
+	})
+	opened := make(chan *store.Store, 2)
+	ask := func() { askers.Go(func() { opened <- OpenBuiltBeside(t, built) }) }
+	ask()
+	if _, met := testwait.Within(started, eagerMeeting); !met {
+		t.Fatalf("the first test that asked did not start to make the template")
+	}
+	if !slices.Equal(framedAtStart, []string{t.Name()}) {
+		t.Errorf("the Build began inside the framed waits of %q, want inside the first asker's alone, %q", framedAtStart, t.Name())
+	}
+	ask()
+	testwait.Eventually(t, "the second test that asked waits in a framed wait while the first makes the template", func() bool {
+		return len(waits.names()) == 2
+	})
+	if len(opened) > 0 {
+		t.Errorf("a test that asked had its clone before the template was made")
+	}
+	free()
+	for range 2 {
+		clone, met := testwait.Within(opened, eagerMeeting)
+		if !met {
+			t.Fatalf("a test that asked had no clone %s after the Build was let go", eagerMeeting)
+		}
+		var table bool
+		if err := clone.Pool.QueryRow(t.Context(), "select to_regclass('made_outside_the_case_cap') is not null").Scan(&table); err != nil || !table {
+			t.Errorf("a clone holds the Build's table: %t, %v; want it", table, err)
+		}
+	}
+	if got := builds.Load(); got != 1 {
+		t.Errorf("the Build ran %d times for the two tests that asked, want 1", got)
+	}
+}
+
+//nolint:paralleltest // it swaps the package's templatesBeside for one with a limit of 200 ms, and making its template (`create database … strategy file_copy`) forces a checkpoint on the server's one checkpointer, so it runs in the serial phase, before the parallel template tests.
+func TestABuiltMadeOutsideTheCaseCapPastItsLimitFailsItsAskerInItsOwnName(t *testing.T) {
+	ready(t)
+	besideFor(t, 200*time.Millisecond, func(_ *testing.T, wait func()) { wait() })
+	built := Built{Key: filledKey(t), From: Template1, Build: func(context.Context, string) error {
+		ran := time.NewTimer(time.Second)
+		defer ran.Stop()
+		<-ran.C
+		return nil
+	}}
+	asker := &stoppingRecorder{TB: t}
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		OpenBuiltBeside(asker, built)
+	}()
+	if _, met := testwait.Within(stopped, eagerMeeting); !met {
+		t.Fatalf("the test that asked did not end %s after it asked", eagerMeeting)
+	}
+	want := fmt.Sprintf("prepare template database %q: made or waited for in ", built.Key)
+	const limit = ", past 200ms, the limit of a template made outside the case cap"
+	if !strings.HasPrefix(asker.fatal, want) || !strings.HasSuffix(asker.fatal, limit) {
+		t.Errorf("the test whose make ran a second failed with %q, want the template's name, its time and %q", asker.fatal, limit)
+	}
+	OpenBuiltBeside(t, built)
 }
 
 //nolint:paralleltest // making its templates (`create database … strategy file_copy`) forces a checkpoint on the server's one checkpointer for each. The package's parallel template tests wait on each, so it runs in the serial phase, before them.
