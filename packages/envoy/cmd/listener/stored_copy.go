@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -43,10 +44,12 @@ type requestSender struct {
 	repeats                  func(held contracts.Envelope) bool
 	authorization            *mailAuthorization
 	daemon                   bool
+	passedSession            bool
 }
 
 func senderOf(r *http.Request, item contracts.Envelope) requestSender {
 	sender := requestSender{eventID: item.EventID, source: item.Source, session: item.SourceSession, readsKeyTaken: readsKeyTaken(r), repeats: passedRepeat(r.Context(), item)}
+	sender.passedSession = r.Context().Value(passedKindKey{}) == native.RoleCallerSession
 	sender.authorization = mailAuthorizationOf(r.Context())
 	if caller, ok := brokerCaller(r); ok {
 		sender.proven, sender.tokenSession = true, caller.Session
@@ -72,7 +75,7 @@ func readsKeyTaken(r *http.Request) bool {
 }
 
 func (s requestSender) answer(held, asked contracts.Envelope) contracts.Envelope {
-	own := s.sent(held) || s.repeats != nil && s.repeats(held)
+	own := s.sent(held) && (!s.passedSession || sameSend(asked, held)) || s.repeats != nil && s.repeats(held)
 	switch {
 	case held.EventID == s.eventID, own && s.authorization.names(held.SourceSession) && s.authorization.reads(held.Topic):
 		return s.authorization.envelope(held)
@@ -175,7 +178,7 @@ func storedCopy(ctx context.Context, reader copyReader, subject string, item con
 	return held, stored, nil
 }
 
-func decodeStoredCopy(stored bus.StoredMessage, subject string, seq uint64, dedupeKey string) (contracts.Envelope, error) {
+func decodeStoredFrame(stored bus.StoredMessage, subject string, seq uint64) (contracts.Envelope, error) {
 	frame, refusal := copyrules.ReadStoredFrame(stored.Subject, stored.Data)
 	if refusal != "" {
 		return contracts.Envelope{}, fmt.Errorf("%w: sequence %d of %s: %s", errStoredCopyRefused, seq, subject, refusal)
@@ -183,6 +186,14 @@ func decodeStoredCopy(stored bus.StoredMessage, subject string, seq uint64, dedu
 	held, err := roleframe.DecodeEnvelope(frame.Data())
 	if err != nil {
 		return contracts.Envelope{}, fmt.Errorf("%w: decode sequence %d of %s: %v", errStoredCopyRefused, seq, subject, err)
+	}
+	return held, nil
+}
+
+func decodeStoredCopy(stored bus.StoredMessage, subject string, seq uint64, dedupeKey string) (contracts.Envelope, error) {
+	held, err := decodeStoredFrame(stored, subject, seq)
+	if err != nil {
+		return contracts.Envelope{}, err
 	}
 	if held.DedupeKey != dedupeKey {
 		return contracts.Envelope{}, fmt.Errorf("%w: sequence %d of %s holds dedupe key %q, not %q",
@@ -228,7 +239,7 @@ func readStoredAt(ctx context.Context, reader storedReader, subject string, seq 
 func storedMessageOn(ctx context.Context, reader storedReader, subject string, seq uint64) (bus.StoredMessage, error) {
 	stored, err := readStoredAt(ctx, reader, subject, seq)
 	if err == nil && stored.Subject != subject {
-		err = fmt.Errorf("the message at sequence %d is on another subject than %s", seq, subject)
+		err = fmt.Errorf("%w: the message at sequence %d is on another subject than %s", errStoredCopyRefused, seq, subject)
 	}
 	return stored, err
 }
@@ -262,7 +273,7 @@ func readKeyedCopy(ctx context.Context, reader storedReader, item contracts.Enve
 		}
 		return storedHandoffRepeat(handoff, stored.Subject, seq), nil
 	default:
-		return nil, fmt.Errorf("%w: sequence %d holds a message on %s, which is neither a copy for %s nor a hand-off subject", errStoredCopyUnread, seq, stored.Subject, item.Topic)
+		return nil, fmt.Errorf("%w: sequence %d holds a message on %s, which is neither a copy for %s nor a hand-off subject", errStoredCopyRefused, seq, stored.Subject, item.Topic)
 	}
 }
 
@@ -271,12 +282,19 @@ func storedHandoffRepeat(handoff listenerwire.LegionHandoff, subject string, seq
 }
 
 func readStoredHandoff(stored bus.StoredMessage, seq uint64, dedupeKey string) (listenerwire.LegionHandoff, error) {
-	unread := func(err error) (listenerwire.LegionHandoff, error) {
-		return listenerwire.LegionHandoff{}, fmt.Errorf("%w: decode sequence %d of %s: %v", errStoredCopyUnread, seq, stored.Subject, contracts.DecodeFault(err))
+	refused := func(err error) (listenerwire.LegionHandoff, error) {
+		return listenerwire.LegionHandoff{}, fmt.Errorf("%w: decode sequence %d of %s: %v", errStoredCopyRefused, seq, stored.Subject, err)
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(stored.Data, &fields); err != nil {
-		return unread(err)
+		return refused(contracts.DecodeFault(err))
+	}
+	keys := 0
+	if err := roleframe.EachTopLevelField(stored.Data, func(_, _ []byte) { keys++ }); err != nil {
+		return refused(err)
+	}
+	if keys != len(fields) {
+		return refused(roleframe.ErrAmbiguousKey)
 	}
 	var handoff listenerwire.LegionHandoff
 	for _, field := range []struct {
@@ -288,11 +306,11 @@ func readStoredHandoff(stored bus.StoredMessage, seq uint64, dedupeKey string) (
 		{"role_token", &handoff.RoleToken},
 		{"project", &handoff.Project},
 	} {
-		if value, held := fields[field.key]; held {
-			if err := json.Unmarshal(value, field.into); err != nil {
-				return unread(err)
-			}
+		text, err := roleframe.FieldText(field.key, fields[field.key])
+		if err != nil {
+			return refused(err)
 		}
+		*field.into = text
 	}
 	envelope := stored
 	envelope.Data = fields["envelope"]
@@ -304,17 +322,14 @@ func readStoredHandoff(stored bus.StoredMessage, seq uint64, dedupeKey string) (
 	return handoff, nil
 }
 
-func lookUpKeyedRepeat(ctx context.Context, r *http.Request, w http.ResponseWriter, d *listenerDeps, record *requestRecord, item *contracts.Envelope, sender requestSender, expectsReply json.RawMessage, keyed string, unseen bool) (repeat *keyedRepeat, answered bool) {
-	if keyed == "" {
-		return nil, false
-	}
+func storedRepeat(ctx context.Context, d *listenerDeps, logger *logging.Logger, item contracts.Envelope, keyed string, unseen bool) (*keyedRepeat, error) {
 	lane := bus.ExceptionTopicPrefix + item.Topic
 	if d.client.UndeployedRefusal(ctx, lane) != nil {
 		if d.lookupLaneWarnings.first(lane) {
-			record.logger.Warn("listener skipped a keyed send lookup because the deployed stream does not capture its lane",
+			logger.Warn("listener skipped a keyed send lookup because the deployed stream does not capture its lane",
 				slog.String("lane", lane))
 		}
-		return nil, false
+		return nil, nil
 	}
 	lookup := func() (bus.StoredAck, error) {
 		seq, found, err := d.client.StoredUnderID(ctx, lane, keyed)
@@ -330,28 +345,42 @@ func lookUpKeyedRepeat(ctx context.Context, r *http.Request, w http.ResponseWrit
 		ack, err = publishPastInProcess(ctx, clock.Real(), lookup)
 	}
 	if err != nil {
-		record.refuseBusUnavailable(w, fmt.Errorf("%w: %w", errKeyedLookupFailed, err))
-		return nil, true
+		return nil, fmt.Errorf("%w: %w", errKeyedLookupFailed, err)
 	}
 	if !ack.Duplicate || unseen {
+		return nil, nil
+	}
+	repeat, err := readKeyedCopy(ctx, d.client, item, ack.Sequence)
+	if err != nil {
+		return &keyedRepeat{unread: err}, nil
+	}
+	return repeat, nil
+}
+
+func lookUpKeyedRepeat(ctx context.Context, r *http.Request, w http.ResponseWriter, d *listenerDeps, record *requestRecord, item *contracts.Envelope, sender requestSender, expectsReply json.RawMessage, keyed string, unseen bool) (repeat *keyedRepeat, answered bool) {
+	if keyed == "" {
 		return nil, false
 	}
-	repeat, err = readKeyedCopy(ctx, d.client, *item, ack.Sequence)
-	record.charge.forgive()
+	repeat, err := storedRepeat(ctx, d, record.logger, *item, keyed, unseen)
 	if err != nil {
-		return &keyedRepeat{unread: err}, false
+		record.refuseBusUnavailable(w, err)
+		return nil, true
 	}
-	if !answerStoredHandoff(ctx, r, w, d, record, item, sender, expectsReply, repeat) {
-		return repeat, false
+	if repeat == nil {
+		return nil, false
 	}
-	return nil, true
+	record.charge.forgive()
+	if answerStoredHandoff(ctx, r, w, d, record, item, sender, expectsReply, repeat) {
+		return nil, true
+	}
+	return repeat, false
 }
 
 func answerStoredHandoff(ctx context.Context, r *http.Request, w http.ResponseWriter, d *listenerDeps, record *requestRecord, item *contracts.Envelope, sender requestSender, expectsReply json.RawMessage, repeat *keyedRepeat) bool {
 	if repeat == nil || repeat.handoff == nil {
 		return false
 	}
-	recipient, answers := storedHandoffRecipient(ctx, r, d, *item, repeat.handoff)
+	recipient, answers := storedHandoffRecipient(ctx, d, edgeScopeOf(r, nil), d.privateProjects.holdOf(r), *item, repeat.handoff)
 	if !answers {
 		return false
 	}

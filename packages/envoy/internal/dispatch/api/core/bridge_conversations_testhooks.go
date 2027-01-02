@@ -9,16 +9,17 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // What the tests of conversations alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+type AcceptedDeliveryForTest = AcceptedDelivery
+
 func AgentFrameTimingClosingForTest(v *AgentFrameTiming) int { return v.Closing }
 
 var AgentFrameTimingRelayForTest = AgentFrameTiming.relay
-
-type BroadcastRecoveryForTest = BroadcastRecovery
 
 func CommentListCacheEvictedForTest(v *CommentListCache) int { return v.evicted }
 
@@ -35,8 +36,6 @@ func CommentListCacheItemsForTest(v *CommentListCache) map[CommentListKey]*list.
 func CommentListCacheMuForTest(v *CommentListCache) *sync.Mutex { return &v.mu }
 
 func CommentListCacheOrderForTest(v *CommentListCache) *list.List { return v.Order }
-
-var CommentListCachePutForTest = (*CommentListCache).put
 
 var CommentListContinuedByForTest = (*CommentList).ContinuedBy
 
@@ -97,8 +96,6 @@ type CommentListStampFieldsForTest struct {
 
 type CommentListStampForTest = CommentListStamp
 
-type CreateMessageInputForTest = CreateMessageInput
-
 var ErrLiveSocketClosedForTest = errLiveSocketClosed
 
 func HubGenerationConnsForTest(v *hubGeneration) map[deliveryLiveConn]map[string]*deliverySub {
@@ -130,12 +127,10 @@ type LiveStreamFrameForTest = LiveStreamFrame
 
 type LiveSubscriptionStreamForTest = LiveSubscriptionStream
 
-const MaxDeliveryWindowForTest = maxDeliveryWindow
-
 const MaxEventPageForTest = MaxEventPage
 
 func NewCommentListKeyForTest(f CommentListKeyFieldsForTest) *CommentListKey {
-	return &CommentListKey{Filter: f.Filter, Owner: f.Owner, Trees: f.Trees}
+	return &CommentListKey{Filter: f.Filter, Owner: f.Owner, Trees: f.Trees, Schema: pmdoc.ServedSchema()}
 }
 
 func NewCommentListMarkForTest(f CommentListMarkFieldsForTest) *CommentListMark {
@@ -154,11 +149,11 @@ func NewLiveSocketForTest2(f LiveSocketFieldsForTest) *LiveSocket {
 	return &LiveSocket{Closed: f.Closed, Stream: f.Stream}
 }
 
+const OwedIndexesReadWholeForTest = owedIndexesReadWhole
+
 func RosterCacheBuiltForTest(v *RosterCache) *RouteRoster { return &v.built }
 
 func RouteRosterSessionsForTest(v *RouteRoster) []envoy.Session { return v.Sessions }
-
-type ShapedMessageForTest = ShapedMessage
 
 var SubscriptionOwnerColumnForTest = SubscriptionOwnerColumn
 

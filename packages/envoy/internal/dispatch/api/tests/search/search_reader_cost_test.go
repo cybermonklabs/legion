@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -32,9 +33,21 @@ const (
 	readerCostHidden = 10 * readerCostOpen
 )
 
-func seedReaderCostCorpus(t *testing.T, database *store.Store) {
+func readerCostFilled(t testing.TB) storetest.Filled {
 	t.Helper()
-	for _, table := range []string{"projects", "issues", "comments", "asks", "messages", "artifacts", "artifact_versions", "search_items"} {
+	requireEagerUser(t, readerCostUsers)
+	return storetest.Filled{
+		Key: "OPEN and VAULT, ten times its size, each item holding the word routine (seedReaderCostCorpus)",
+		Fill: func(ctx context.Context, database *store.Store) error {
+			seedReaderCostCorpus(t, ctx, database)
+			return nil
+		},
+	}
+}
+
+func seedReaderCostCorpus(t testing.TB, ctx context.Context, database *store.Store) {
+	t.Helper()
+	for _, table := range []string{"projects", "issues", "comments", "asks", "artifacts", "artifact_versions", "search_items"} {
 		apitest.SeedExec(t, database, "hold "+table+"'s statistics still",
 			"alter table "+table+" set (autovacuum_enabled = false, toast.autovacuum_enabled = false)")
 	}
@@ -47,7 +60,6 @@ func seedReaderCostCorpus(t *testing.T, database *store.Store) {
 			select p.key || '-' || n, p.key, n, 'Routine survey ' || n, ` + author + `, 'R' || lpad(n::text, 6, '0') from ` + sized},
 		{"the comments", `insert into comments (issue_key, author, body) select key, ` + author + `, 'Routine remark ' || number from issues`},
 		{"the asks", `insert into asks (issue_key, author, question) select key, ` + author + `, 'Routine question ' || number from issues`},
-		{"the messages", `insert into messages (issue_key, author, body) select key, ` + author + `, 'Routine message ' || number from issues`},
 		{"the documents", `insert into artifacts (project_key, slug, name, kind, created_by)
 			select p.key, 'sheet-' || n, 'Sheet ' || n || '.md', 'doc', ` + author + ` from ` + sized},
 		{"the documents' text", `insert into artifact_versions (artifact_id, number, markdown, authors)
@@ -55,7 +67,7 @@ func seedReaderCostCorpus(t *testing.T, database *store.Store) {
 	} {
 		apitest.SeedExec(t, database, step.what, step.statement)
 	}
-	apitest.DrainThenAnalyze(t, t.Context(), database, "vacuum analyze")
+	apitest.DrainThenAnalyze(t, ctx, database, "vacuum analyze")
 }
 
 func dropPreparedStatements(t *testing.T, ctx context.Context, database *store.Store) {
@@ -203,17 +215,17 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForItOnTheOneKeywo
 	aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t, oneList)
 }
 
-func aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T, lists core.SearchKeywordListsForTest) {
+func aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	ctx := context.Background()
-	_, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	seedReaderCostCorpus(t, database)
+	database := storetest.OpenFilled(t, readerCostFilled(t))
+	_, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
 
 	stages := []struct {
 		name string
-		of   func(searchkit.SearchParametersForTest) string
+		of   func(searchkit.SearchParameters) string
 	}{
-		{name: "the candidate read", of: func(p searchkit.SearchParametersForTest) string {
+		{name: "the candidate read", of: func(p searchkit.SearchParameters) string {
 			read, _ := testserver.Bm25ReadOf(t, deps.Store, p)
 			return read
 		}},
@@ -227,9 +239,9 @@ func aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T, li
 	deps.Store = apitest.ExplainedStore(t, ctx, database, notices.notice, "set auto_explain.log_buffers = on")
 	served := testserver.DirectServer(deps)
 	bob := model.Actor{Kind: "user", ID: "bob"}
-	costs := func(t *testing.T, who string, parameters searchkit.SearchParametersForTest) []readerCost {
+	costs := func(t *testing.T, who string, parameters searchkit.SearchParameters) []readerCost {
 		t.Helper()
-		parameters.Text, parameters.Limit, parameters.Who = readerCostWord, searchkit.SearchDefaultLimitForTest, bob
+		parameters.Text, parameters.Limit, parameters.Who = readerCostWord, searchkit.SearchDefaultLimit, bob
 		*searchkit.SearchParametersListsForTest(&parameters) = lists
 		statements := make([]string, len(stages))
 		for i := range stages {
@@ -244,11 +256,11 @@ func aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T, li
 		dropPreparedStatements(t, ctx, deps.Store)
 		buffers := make([][]int, len(stages))
 		for run := 1; run <= 9; run++ {
-			answer, err := api.ServerRunKeywordSearchForTest(served, core.WithHeldViewerForTest(ctx, parameters.Viewer), parameters, searchkit.SearchStatementBoundForTest)
+			answer, err := api.ServerRunKeywordSearchForTest(served, core.WithHeldViewerForTest(ctx, parameters.Viewer), parameters, searchkit.SearchStatementBoundForAPI)
 			if err != nil {
 				t.Fatalf("run %d of the search %s: %v", run, who, err)
 			}
-			if want := 5 * readerCostOpen; answer.Total != want {
+			if want := 4 * readerCostOpen; answer.Total != want {
 				t.Fatalf("the search %s counts %d items, want OPEN's %d", who, answer.Total, want)
 			}
 			reported := notices.take(t)
@@ -283,7 +295,7 @@ func aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T, li
 	} {
 		for _, ask := range []struct {
 			name       string
-			parameters searchkit.SearchParametersForTest
+			parameters searchkit.SearchParameters
 		}{
 			{"of OPEN", *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Project: "OPEN"})},
 			{"of OPEN and VAULT", *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Projects: both})},
@@ -298,8 +310,8 @@ func aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T, li
 		}
 	}
 
-	left := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: readerCostWord, Projects: both, Limit: searchkit.SearchDefaultLimitForTest, Who: bob, Viewer: everyProject, Lists: lists})
-	engine, err := searchkit.ReadSearchEngineForTest(ctx, deps.Store.Pool, left.Text)
+	left := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: readerCostWord, Projects: both, Limit: searchkit.SearchDefaultLimit, Who: bob, Viewer: everyProject, Lists: lists})
+	engine, err := searchkit.ReadSearchEngine(ctx, deps.Store.Pool, left.Text)
 	if err != nil {
 		t.Fatalf("read %q: %v", left.Text, err)
 	}

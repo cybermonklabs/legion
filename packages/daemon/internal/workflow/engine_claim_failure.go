@@ -23,6 +23,12 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
+	// A failed claim ends the open retros it works before anything else its failure holds, so the owner's restart, the
+	// close of a production check and the loss of a phase step all still follow it. A fact marked RetroOnly reaches the
+	// workflow only for that end, and something else handles the rest of the failure.
+	if err := e.endRetroOfFailedClaim(ctx, tx, *issue, fact); err != nil || fact.RetroOnly {
+		return intake.Result{}, err
+	}
 	if fact.Role == claim.RoleArchitect {
 		if err := e.forgetOwnerTold(ctx, tx, *issue); err != nil {
 			return intake.Result{}, err
@@ -56,6 +62,12 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			e.logOnCommit(ctx, "workflow: the owner of a stopped acceptance failed; nothing starts it", "issue", issue.Key, "tree", issue.Tree)
 			return intake.Result{}, nil
 		}
+		if restart == ownerElsewhere {
+			told, err := e.tellTaskWorkersTheOwner(ctx, tx, *issue, "failed", failedClaimFields(*issue, fact))
+			if err != nil || told {
+				return intake.Result{}, err
+			}
+		}
 		failed.Reason = childRestartReason(*issue, restart)
 		return intake.Result{}, e.notice(ctx, tx, issue.Key, failed)
 	}
@@ -78,9 +90,6 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 				Kind: "worker-died", Role: fact.Role, Reason: lost + ": " + checkRoleFailedReason(fact, *check),
 			})
 		}
-	}
-	if ended, err := e.endRetroOfFailedClaim(ctx, tx, *issue, fact); err != nil || ended {
-		return intake.Result{}, err
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase == phase.Done {
 		return intake.Result{}, err

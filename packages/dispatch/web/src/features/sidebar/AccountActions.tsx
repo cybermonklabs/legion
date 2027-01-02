@@ -1,13 +1,13 @@
 import { Icon, Menu, MenuItem, MenuPopup, MenuTrigger } from "@legion/design/ui";
-import { type RefObject, useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { heldPress } from "../../components/held-press";
 import { buildPersonPath } from "../refs/page-routes";
+import { useRefusal } from "./useRefusal";
 
 export type OpeningKey = "ArrowUp" | "Enter";
 
 export default function AccountActions({
-  container,
   identity,
   login,
   onClose,
@@ -17,7 +17,6 @@ export default function AccountActions({
   replay,
   trigger,
 }: {
-  container: RefObject<HTMLElement | null> | undefined;
   identity: string;
   login: string;
   onClose: () => void;
@@ -28,16 +27,14 @@ export default function AccountActions({
   trigger: RefObject<HTMLButtonElement | null>;
 }) {
   const [open, setOpen] = useState(replay === undefined);
-  const [shownRefusal, setShownRefusal] = useState(refusal);
-  if (shownRefusal !== refusal) {
-    setShownRefusal(refusal);
-    if (refusal !== undefined) setOpen(false);
-  }
+  useRefusal(refusal, () => setOpen(false));
   const replayed = useRef(replay === undefined);
+  useLayoutEffect(() => {
+    trigger.current?.focus({ preventScroll: true });
+  }, [trigger]);
   useEffect(() => {
     if (replayed.current) return;
     replayed.current = true;
-    trigger.current?.focus({ preventScroll: true });
     if (replay === "ArrowUp") {
       trigger.current?.dispatchEvent(
         new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: replay })
@@ -50,7 +47,7 @@ export default function AccountActions({
         <Icon name="chevron-down" />
         Dispatch
       </MenuTrigger>
-      <MenuPopup align="start" aria-label="Account" container={container}>
+      <MenuPopup align="start" aria-label="Account">
         <MenuItem render={<Link to={buildPersonPath(login)} />} onClick={onClose}>
           {login}
         </MenuItem>

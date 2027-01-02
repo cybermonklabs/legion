@@ -325,16 +325,24 @@ func TestCommentEventsProjectTheGeneratedSourceNotTheEventActor(t *testing.T) {
 	const replyBody = "This reply stays visible."
 	body := "Dispatch changed these issues.\n\n- " + child + " moved from `" + privateStatus + "` to `done` (`include_children`)"
 	comment := testserver.StoreLegacyStatusComment(t, rig, parent, body)
-	rig.MakePrivate(t)
 	bodyResponse := rig.AsPerson(t, http.MethodGet, "/api/v2/comments/"+comment+"/body", nil)
 	apitest.RequireTaken(t, "read the generated comment's blocks", bodyResponse, http.StatusOK)
 	blocks := apitest.DecodeBody[conversations.CommentBodyV2ForTest](t, bodyResponse).Blocks
 	if len(blocks) != 2 {
 		t.Fatalf("want the generated move in its own block: %s", bodyResponse.Body)
 	}
-	reply := rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+parent+"/comments", map[string]any{
+	quotingStatus := map[string]any{
 		"body": replyBody, "reply_to": comment, "reply_to_block": blocks[1].ID, "quote": privateStatus,
-	})
+	}
+	const colleague = "bob"
+	as := func(login, method, path string, body any) *httptest.ResponseRecorder {
+		return rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, method, path, body, "", ""), login))
+	}
+	ownReply := as(colleague, http.MethodPost, "/api/v1/issues/"+parent+"/comments", quotingStatus)
+	apitest.RequireTaken(t, "a colleague quotes the status before the project is private", ownReply, http.StatusCreated)
+	ownReplyID := apitest.DecodeBody[model.Comment](t, ownReply).ID
+	rig.MakePrivate(t)
+	reply := rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+parent+"/comments", quotingStatus)
 	apitest.RequireTaken(t, "a person quotes just the private status", reply, http.StatusCreated)
 	replyID := apitest.DecodeBody[model.Comment](t, reply).ID
 	apitest.RequireTaken(t, "a person resolves the generated comment",
@@ -376,6 +384,37 @@ func TestCommentEventsProjectTheGeneratedSourceNotTheEventActor(t *testing.T) {
 			t.Errorf("did not exercise both the resolve and reply event, authorized %t: %s", authorized, response.Body)
 		}
 	}
+	requireSeen := func(t *testing.T, login string, response *httptest.ResponseRecorder, id string) {
+		t.Helper()
+		apitest.RequireTaken(t, "a reply that quotes the status, as "+login, response, http.StatusOK)
+		if login == apitest.BrokerTestPerson {
+			apitest.RequireQuoted(t, "the reply as "+login, response.Body.Bytes(), id, apitest.Quoting(privateStatus, 0))
+			return
+		}
+		apitest.RequireQuoted(t, "the reply as "+login, response.Body.Bytes(), id, apitest.Withheld)
+		for _, private := range []string{child, "Private child", privateStatus} {
+			if strings.Contains(response.Body.String(), private) {
+				t.Errorf("the answer to %s holds %q: %s", login, private, response.Body)
+			}
+		}
+	}
+	for _, login := range []string{apitest.BrokerTestPerson, colleague} {
+		for _, read := range []string{
+			"/api/v1/comments/" + replyID,
+			"/api/v2/comments/" + replyID,
+			"/api/v1/issues/" + parent + "/comments",
+			"/api/v1/issues/" + parent + "/comments?order=activity",
+			"/api/v1/issues/" + parent + "/messages/" + replyID,
+		} {
+			t.Run(login+read, func(t *testing.T) {
+				requireSeen(t, login, as(login, http.MethodGet, read, nil), replyID)
+			})
+		}
+	}
+	t.Run("the answer to a colleague's edit", func(t *testing.T) {
+		requireSeen(t, colleague, as(colleague, http.MethodPatch, "/api/v1/comments/"+ownReplyID,
+			map[string]any{"body": "This reply stays visible, edited."}), ownReplyID)
+	})
 }
 
 func TestStoredStatusRepairCommentsConcealPrivateIssue(t *testing.T) {
@@ -384,6 +423,8 @@ func TestStoredStatusRepairCommentsConcealPrivateIssue(t *testing.T) {
 	parent := rig.Issue(t, apitest.BrokerTestProject, "Visible repaired issue", nil)
 	child := rig.Issue(t, apitest.PrivateTestProject, "Private issue named in repair", nil)
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
+	const session = "the-unlisted-persons-session"
+	apitest.SeedExec(t, rig.Database, "the owner of a session", `insert into session_owners (session_id, login) values ($1, $2)`, session, apitest.UnlistedPerson)
 	rig.MakePrivate(t)
 	for _, body := range []string{
 		fmt.Sprintf("Dispatch's parent status rule (R24): %s, in work, is under this issue, so Dispatch moved it from `todo` to `in_progress`.", child),
@@ -407,12 +448,11 @@ func TestStoredStatusRepairCommentsConcealPrivateIssue(t *testing.T) {
 			"/api/v1/issues/"+parent+"/comments", map[string]any{"body": "Which one?", "reply_to": id}, apitest.UnlistedPerson), http.StatusCreated)
 		apitest.SessionComment(t, rig.Handler, "/api/v1/issues/"+parent+"/comments", map[string]any{"body": "The one above.", "reply_to": id})
 		if err := pgx.BeginFunc(t.Context(), rig.Database.Pool, func(tx pgx.Tx) error {
-			const session = "the-unlisted-persons-session"
 			at, by := time.Now().UTC(), model.Actor{Kind: "session", ID: session}
 			return graphstore.Write(t.Context(), tx, nil, []graphstore.Tuple{
-				{FromKind: graphstore.KindSession, FromID: session, Kind: graphstore.TupleAliasOf, ToKind: graphstore.KindPerson,
+				{FromKind: graphstore.KindSession, FromID: session, Kind: graphstore.LinkAliasOf, ToKind: graphstore.KindPerson,
 					ToID: apitest.UnlistedPerson, At: at, Who: by, SourceEvent: graphstore.NoEvent, Asserted: true},
-				{FromKind: graphstore.KindComment, FromID: id, Kind: graphstore.TupleDeliveredTo, ToKind: graphstore.KindSession,
+				{FromKind: graphstore.KindComment, FromID: id, Kind: graphstore.LinkDeliveredTo, ToKind: graphstore.KindSession,
 					ToID: session, At: at, Who: by, SourceEvent: graphstore.NoEvent, Asserted: true},
 			})
 		}); err != nil {

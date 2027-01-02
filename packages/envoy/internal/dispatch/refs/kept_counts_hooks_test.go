@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
-	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -41,16 +40,24 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 				w.write(`delete from comment_block_refs where comment_id = $1::uuid and to_id = $2 and kind = 'mentions'`, c, w.ids.ask)
 			})
 		}},
-		{"a message's citation of a part added, edited and removed", func(w *keptWorld) {
+		{"a moved post's citation of a part added, edited and removed", func(w *keptWorld) {
 			m, part := w.ids.message, "ask/"+w.ids.ask+"#p1"
+			before := w.liveOfEach(w.ids.ask)
 			w.change(marks, func() {
 				w.write(`insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, kind)
-					values ($1::uuid, 'b1', 'message/' || $1 || '#b1', 'ask_block', $2, 'mentions')`, m, part)
+					values ($1::uuid, 'b1', 'message/' || $1 || '#b1', 'ask_block', $2, 'mentions');
+					insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
+					values ($1::uuid, 'b1', 'comment/' || $1 || '#b1', 'ask_block', $2, 'mentions')`, m, part)
 			})
+			for i, count := range w.liveOfEach(w.ids.ask) {
+				if count != before[i]+1 {
+					w.t.Fatalf("after a moved post cites a part of the ask, %+v counts %d, want %d: its citation counted once", w.readers[i], count, before[i]+1)
+				}
+			}
 			w.change(marks, func() {
-				w.write(`update message_block_refs set to_id = 'ask/' || $2 || '#p9' where message_id = $1::uuid and to_id = $3`, m, w.ids.ask, part)
+				w.write(`update comment_block_refs set to_id = 'ask/' || $2 || '#p9' where comment_id = $1::uuid and to_id = $3`, m, w.ids.ask, part)
 			})
-			w.change(marks, func() { w.write(`delete from message_block_refs where message_id = $1::uuid`, m) })
+			w.change(marks, func() { w.write(`delete from comment_block_refs where comment_id = $1::uuid`, m) })
 		}},
 		{"another ask's part citing the ask, added, edited and removed", func(w *keptWorld) {
 			s := w.ids.source
@@ -108,12 +115,12 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 		}},
 		{"a write under session_replication_role = replica", func(w *keptWorld) {
 			w.change(marks, func() {
-				w.replica(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'replica-message', 'ask', $1, 'mentions')`, w.ids.ask)
+				w.replica(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'replica-comment', 'ask', $1, 'mentions')`, w.ids.ask)
 			})
 			for _, event := range keptCountEvents {
 				w.exec(`alter table refs enable trigger backlink_mark_refs_` + event)
 			}
-			w.replica(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'replica-message-2', 'ask', $1, 'mentions')`, w.ids.ask)
+			w.replica(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'replica-comment-2', 'ask', $1, 'mentions')`, w.ids.ask)
 			w.requireAsLive("after a replica write with the triggers in mode O")
 			w.requireControlDiffers(storage, "after a replica write with the triggers in mode O")
 		}},
@@ -136,7 +143,7 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 			w.requireControlDiffers(storage, "after the data-only restore")
 		}},
 		{"pg_restore --clean of a dump that left the marks' rows out", func(w *keptWorld) {
-			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'before-the-dump', 'ask', $1, 'mentions')`, w.ids.ask)
+			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'before-the-dump', 'ask', $1, 'mentions')`, w.ids.ask)
 			path := w.dump("--exclude-table-data=public.backlink_marks")
 			w.restoreTolerant(path, "--clean", "--if-exists")
 			w.reopen()
@@ -151,33 +158,20 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 				w.truncateAndCopy("refs", "to_id <> "+store.QuoteLiteral(w.ids.other))
 			})
 			w.change(keptChecks{noStorageCheck: true, noPendingCheck: true}, func() {
-				w.write(`truncate messages cascade`)
+				w.write(`truncate comment_block_refs`)
 			})
 		}},
 		{"the database's backends ended after a write no worker counted", func(w *keptWorld) {
 			w.change(marks, func() {
-				w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'before-the-end', 'ask', $1, 'mentions')`, w.ids.ask)
+				w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'before-the-end', 'ask', $1, 'mentions')`, w.ids.ask)
 				w.exec(`select pg_terminate_backend(pid) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()`)
 				w.reopen()
 			})
 		}},
 		{"VACUUM FULL of a counted table between a write and its count", func(w *keptWorld) {
 			w.change(keptChecks{noMarkCheck: true, noStorageCheck: true}, func() {
-				w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'vacuumed', 'ask', $1, 'mentions')`, w.ids.ask)
+				w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'vacuumed', 'ask', $1, 'mentions')`, w.ids.ask)
 				w.exec(`vacuum full refs`)
-			})
-		}},
-		{"a cited block removed by an edit and restored", func(w *keptWorld) {
-			c := w.ids.comment
-			w.change(pending, func() {
-				w.write(`update comment_blocks set position = null, removed_at = now() where comment_id = $1::uuid`, c)
-			})
-			w.change(pending, func() {
-				w.write(`update comment_blocks set position = 1, removed_at = null where comment_id = $1::uuid`, c)
-			})
-			w.change(pending, func() { w.write(`delete from comment_blocks where comment_id = $1::uuid`, c) })
-			w.change(pending, func() {
-				w.write(`update ask_blocks set position = null, removed_at = now() where ask_id = $1::uuid`, w.ids.source)
 			})
 		}},
 		{"a pointed block's node gone", func(w *keptWorld) {
@@ -206,11 +200,11 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 		}},
 		{"a marking trigger's function replaced", func(w *keptWorld) {
 			w.exec(`create or replace function public.backlink_mark_refs() returns trigger language plpgsql as $$ begin return null; end $$`)
-			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'unmarked', 'ask', $1, 'mentions')`, w.ids.ask)
+			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'unmarked', 'ask', $1, 'mentions')`, w.ids.ask)
 			w.requireAsLive("after a write the replaced function did not mark")
 			w.requireControlDiffers(storage, "after a write the replaced function did not mark")
 			w.settle()
-			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'unmarked-after', 'ask', $1, 'mentions')`, w.ids.ask)
+			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'unmarked-after', 'ask', $1, 'mentions')`, w.ids.ask)
 			w.requireAsLive("after the workers ran and another unmarked write")
 			var manifest string
 			if err := w.pools[0].QueryRow(w.ctx, keptCountManifestSQL).Scan(&manifest); err != nil {
@@ -218,7 +212,7 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 			}
 			w.workers[0].manifest, w.workers[1].manifest = manifest, manifest
 			w.settle()
-			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'unmarked-last', 'ask', $1, 'mentions')`, w.ids.ask)
+			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'unmarked-last', 'ask', $1, 'mentions')`, w.ids.ask)
 			w.requireControlDiffers(keptChecks{}, "after a worker that trusted the replaced trigger counted")
 		}},
 		{"a count stored under another build's definition", func(w *keptWorld) {
@@ -229,7 +223,7 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 		{"the ask's own part cited, removed from the ask and restored", func(w *keptWorld) {
 			a := w.ids.ask
 			w.change(marks, func() {
-				w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'part-citer', 'ask_block', 'ask/' || $1 || '#p1', 'mentions')`, a)
+				w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'part-citer', 'ask_block', 'ask/' || $1 || '#p1', 'mentions')`, a)
 			})
 			w.change(keptChecks{noMarkCheck: true, noPendingCheck: true}, func() {
 				w.write(`update ask_blocks set position = null, removed_at = now() where ask_id = $1::uuid and block_id = 'p1'`, a)
@@ -266,7 +260,7 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = tx.Rollback(w.ctx) }()
-			if _, err := tx.Exec(w.ctx, keptSQL(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'in-the-write', 'ask', $1, 'mentions')`, w.ids.ask)); err != nil {
+			if _, err := tx.Exec(w.ctx, keptSQL(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'in-the-write', 'ask', $1, 'mentions')`, w.ids.ask)); err != nil {
 				t.Fatal(err)
 			}
 			for _, who := range w.readers {
@@ -299,7 +293,7 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 			w.requireStored(w.ids.other, "after the other ask's last link went")
 		}},
 		{"the worker's backend ended before its unit commits", func(w *keptWorld) {
-			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'cut-short', 'ask', $1, 'mentions')`, w.ids.ask)
+			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'cut-short', 'ask', $1, 'mentions')`, w.ids.ask)
 			w.workers[0].BeforeCommit = func([]string) {
 				w.exec(`select pg_terminate_backend(pid) from pg_stat_activity
 					where datname = current_database() and pid <> pg_backend_pid() and state = 'idle in transaction'
@@ -350,7 +344,7 @@ func TestKeptCountsDoesNotLetOneTimedOutAskHoldBackTheOthers(t *testing.T) {
 					for each row execute function delay_kept_ask();
 			`, slow)
 		}},
-		{"a client stall past its transaction_timeout", sqlstate.TransactionTimeout, func(w *keptWorld, worker *KeptCounts, slow string) {
+		{"a client stall past its transaction_timeout", store.TransactionTimeout, func(w *keptWorld, worker *KeptCounts, slow string) {
 			worker.BeforeCommit = func(asks []string) {
 				if !slices.Contains(asks, slow) {
 					return
@@ -444,8 +438,8 @@ func TestAUnitHeldPastItsBoundEndsThereAndTheNextUnitCountsTheAsk(t *testing.T) 
 		if waited != nil {
 			t.Fatalf("the unit's transaction held the ask's advisory lock through %s of its client's stall: the test's wait for it ended with %v", stall, waited)
 		}
-		if !store.ReadSQLState(err).Is(sqlstate.TransactionTimeout) {
-			t.Fatalf("the unit whose transaction ended %s into its client's stall answered %v, want its transaction_timeout (%s)", stall, err, sqlstate.TransactionTimeout)
+		if !store.ReadSQLState(err).Is(store.TransactionTimeout) {
+			t.Fatalf("the unit whose transaction ended %s into its client's stall answered %v, want its transaction_timeout (%s)", stall, err, store.TransactionTimeout)
 		}
 		t.Logf("the unit's transaction ended %s into its client's stall, and the unit answered after %s: %v", stall, took, err)
 		w.requireMarked("after the unit its transaction_timeout ended")

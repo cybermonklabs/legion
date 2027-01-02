@@ -6,12 +6,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/projects/{key}/legion/fence", Caller: core.CallerRule{Kind: core.CallerFenceRaiserForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPut, Pattern: "/projects/{key}/legion/fence", Caller: routing.Caller{Kind: routing.CallerFenceRaiser}, Versions: routing.OnlyV2,
+		Internal: core.InternalAddress{Programs: []core.Program{core.LegionDaemon}, Pattern: "/projects/{key}/fence"},
+		Sight:    routing.SightPath, FullMembersOnly: true, OwnerRules: []ownerrule.Rule{legion.OwnerRaisesFence},
 		Description: "Raise the Legion fence of the project its path names to the body's {epoch}, a whole number from 1 " +
 			"(400 FENCE_INPUT otherwise): a new leader of the project's Legion daemon raises it to its own epoch before " +
 			"its first write. Only that daemon raises it, with a credential that proves the session " +
@@ -32,10 +36,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"another project.",
 		Handler:     requestkit.Of((&Server{Server: s}).Server).PutLegionFence,
 		GoingExempt: "the project's Legion daemon raises its own fence, which no agent's command does",
-		Resource:    "fence", Kind: core.KindSingletonForAPI,
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.PutLegionFenceInput{}},
+		Resource:    "fence", Kind: routing.KindSingleton,
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: core.PutLegionFenceInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: requestkit.LegionFenceAnswer{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathProjectForAPI,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal,
 			{Condition: apicode.FenceRaisedByAnother, Code: apicode.FenceWriter},

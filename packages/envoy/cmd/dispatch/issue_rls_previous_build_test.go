@@ -20,9 +20,11 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -51,6 +53,7 @@ func TestIssuePolicyKeepsOwnerConnectedPreviousBuildWorking(t *testing.T) {
 
 	ownerDSN, owner := issueRLSOwnerLogin(t, builds.database)
 	issueRLSRequireOwner(t, ownerDSN, owner)
+	storetest.TurnRowSecurityOn(t, builds.database)
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := ciphertokentest.NewCaller(t)
 	env := map[string]string{
@@ -124,9 +127,9 @@ func TestIssuePolicyKeepsOwnerConnectedPreviousBuildWorking(t *testing.T) {
 	for _, person := range []string{listed, unlisted} {
 		migrateSQL(t, builds.database, `insert into people (email, member_kind) values ($1, 'full')`, person)
 		broker.Says("token-of-"+person, ciphertoken.Introspection{
-			Active: true, Person: person, Session: "ses_issuerlsproof", ProjectScope: ciphertoken.ProjectScopeNamed,
+			Active: true, Person: person, Session: "ses_issuerlsproof", ProjectScope: cipheroauth.ProjectScopeNamed,
 			Projects: []string{project}, Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(),
-			ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+			ValidFor: new(int64(8)), ClientID: cipheroauth.ExchangeClientID, Thumbprint: caller.JKT(),
 		})
 	}
 	migrateSQL(t, builds.database, `insert into project_access (project_key, principal_kind, principal, added_by)
@@ -137,6 +140,10 @@ func TestIssuePolicyKeepsOwnerConnectedPreviousBuildWorking(t *testing.T) {
 		signed := caller.Signed(t, http.MethodPost, issueRLSProofOrigin+path, "token-of-"+person)
 		return http.Header{"Authorization": {signed.Header.Get("Authorization")}, "Dpop": {signed.Header.Get("DPoP")}}
 	}
+	testwait.Until(t, "the current server to raise the revisions that the switch of both projects owes", func() (int, bool) {
+		owed := migrateRead[int](t, builds.database, `select count(*) from delivery_rank_order_wakes`)
+		return owed, owed == 0
+	})
 	before := previous.send(t, http.MethodPost, path, body, proof(listed))
 	got := current.send(t, http.MethodPost, path, body, proof(listed))
 	issueRLSRequireDecision(t, before, project, otherIssue, child.Key, root)
@@ -189,7 +196,7 @@ func issueRLSOwnerLogin(t *testing.T, database *store.Store) (string, string) {
 		}
 	})
 	migrateSQL(t, database, `grant usage, create on schema public to `+quoted)
-	migrateSQL(t, database, `grant dispatch_app to `+quoted+` with set true, inherit false`)
+	migrateSQL(t, database, `grant dispatch_app, dispatch_open to `+quoted+` with set true, inherit false`)
 	statements := migrateRead[[]string](t, database, `select coalesce(array_agg(statement order by ordering, statement), '{}') from (
 		select 1 as ordering, format('alter %s %s owner to %I', case c.relkind when 'v' then 'view' when 'm' then 'materialized view' when 'S' then 'sequence' else 'table' end, c.oid::regclass, $1::text) as statement
 		from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r','p','v','m','S','f')
@@ -266,7 +273,7 @@ func issueRLSConfinement(t *testing.T, database *store.Store, project, hiddenPro
 		t.Fatalf("closed request role reads %d rows (%v), want none", count, err)
 	}
 	_, err = request.Pool.Exec(closed, `insert into issues (key, project_key, number, title, rank, created_by)
-		select $1, key, 999998, 'must not be inserted', 'x', '{"kind":"user","id":"alice"}'::jsonb from public.projects where key = $2`, project+"-999998", project)
+		values ($1, $2, 999998, 'must not be inserted', 'x', '{"kind":"user","id":"alice"}'::jsonb)`, project+"-999998", project)
 	if !store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 		t.Fatalf("closed request INSERT = %v, want row-security 42501", err)
 	}

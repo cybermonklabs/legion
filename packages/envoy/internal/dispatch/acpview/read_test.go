@@ -5,6 +5,7 @@ package acpview
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -87,9 +89,51 @@ func TestALongTurnIsReadFromItsStart(t *testing.T) {
 		t.Fatal("the page does not say that an earlier turn is there")
 	}
 	earlier, before := page(t, source, *replay.Earlier)
-	newScreen(t).apply(earlier).want("user (message d1)\n  text: Before.")
+	newScreen(t).apply(earlier).want("user (message d1) (user ana@example.com)\n  text: Before.")
 	if before != "" {
 		t.Errorf("before the first turn the page names the place %q", before)
+	}
+}
+
+func TestALoadedConversationIsReadFromItsNewestMessages(t *testing.T) {
+	t.Parallel()
+	for name, live := range map[string]func(l *launcher){
+		"and nobody wrote since": func(*launcher) {},
+		"and a turn ran since": func(l *launcher) {
+			l.say(programSession, turnStarted("t1"), person("now", "Go on."), said("now", "I go on."), turnEnded("t1", "end_turn"))
+		},
+		"and a turn runs": func(l *launcher) { l.say(programSession, turnStarted("t1"), said("now", "I go on.")) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := startLauncher(t)
+			l.partBytes = 1500
+			for i := range 50 {
+				message, call := fmt.Sprint("m", i), fmt.Sprint("c", i)
+				l.load(text("user_message_chunk", fmt.Sprint("u", i), fmt.Sprintf("Question %d, ", i)), text("user_message_chunk", fmt.Sprint("u", i), "please."),
+					said(message, "I look."), asked(call), fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"status":"completed","rawOutput":"ok"}`, call),
+					said(message+"b", fmt.Sprintf("Answer %d.", i)))
+			}
+			live(l)
+			source := newSource(t, l, agentstream.NewMemory())
+			source.rows = 8
+			replay := watch(t, source).replay()
+			opening, _ := l.counted()
+			if text := newScreen(t).apply(replay.Frames).text(); !strings.Contains(text, "Answer 49.") || strings.Contains(text, "Answer 40.") {
+				t.Errorf("the page shows\n%s", text)
+			}
+			if replay.Earlier == nil {
+				t.Fatal("the page does not say that earlier messages are there")
+			}
+			if _, before := page(t, source, *replay.Earlier); before == "" {
+				t.Error("the first page of earlier rows is the last one")
+			}
+			all, _ := l.counted()
+			if opening > 6 || all-opening > 6 {
+				t.Errorf("the page took %d parts of 80, and the rows before it %d", opening, all-opening)
+			}
+			source.rows = 7
+			partsOfSizesGiveTheWhole(t, l, partSize{7, 900}, partSize{40, 3000})
+		})
 	}
 }
 
@@ -161,6 +205,9 @@ func TestLinesThatComeWhileALongTurnIsRead(t *testing.T) {
 			if reads, _ := l.counted(); reads > readsAlone != (more == 40) {
 				t.Errorf("with %d lines meanwhile the page took %d reads, and %d with none", more, reads, readsAlone)
 			}
+			if !strings.Contains(shown.text(), "assistant (streaming)") {
+				t.Errorf("the reply that is being written looks finished:\n%.600s", shown.text())
+			}
 			l.say(programSession, said("z", "The last words."))
 			viewer.waitFor("the last words", shown, func() bool { return strings.Contains(shown.text(), "The last words.") })
 			for i := range more {
@@ -204,8 +251,8 @@ func TestTheLauncherDropsLinesWhileALongTurnIsRead(t *testing.T) {
 		}
 		if !strings.Contains(text, "I run it.") {
 			ended++
-			if replay.Earlier != nil {
-				t.Errorf("with lines dropped at read %d the page says that more is there", at)
+			if replay.Earlier != nil || replay.fromTheStart {
+				t.Errorf("with lines dropped at read %d the page says that more is there, or that this is all: %v", at, replay.fromTheStart)
 			}
 		}
 	}
@@ -306,6 +353,89 @@ func TestEarlierRowsMayTakeLongerThanTheRequestAllows(t *testing.T) {
 	}
 }
 
+func TestViewersWhoComeDuringAJoinShareIt(t *testing.T) {
+	t.Parallel()
+	const stay = 5
+	l := startLauncher(t)
+	l.say(programSession, claudeTurn...)
+	var held chan struct{}
+	var refusal error
+	var dials atomic.Int32
+	source := New(func(ctx context.Context, sessionID string) (io.ReadWriteCloser, error) {
+		dials.Add(1)
+		select {
+		case <-held:
+			if refusal != nil {
+				return nil, refusal
+			}
+			return l.dial(ctx, sessionID)
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}, agentstream.NewMemory(), clocktest.Held())
+	t.Cleanup(source.Close)
+	watch(t, source)
+
+	type answer struct {
+		frame string
+		err   error
+	}
+	waits := make(chan struct{}, 1+stay)
+	open := func(ctx context.Context) <-chan answer {
+		answers := make(chan answer, 1)
+		go func() {
+			frame, err := source.Replay(testwait.WaitedOn(ctx, func() { waits <- struct{}{} }), dispatchSession)
+			answers <- answer{string(frame), err}
+		}()
+		testwait.Receive(t, "a viewer to wait for the join", waits)
+		return answers
+	}
+	join := func(leftWith error) (stayed []answer) {
+		t.Helper()
+		held = make(chan struct{})
+		dials.Store(0)
+		leaving, leave := context.WithCancel(t.Context())
+		defer leave()
+		left := open(leaving)
+		var staying []<-chan answer
+		for range stay {
+			staying = append(staying, open(t.Context()))
+		}
+		leave()
+		if got := testwait.Receive(t, "the end of the viewer that left", left); !errors.Is(got.err, leftWith) {
+			t.Errorf("the viewer that left got %.300s, %v, want %v", got.frame, got.err, leftWith)
+		}
+		close(held)
+		for _, answers := range staying {
+			stayed = append(stayed, testwait.Receive(t, "the answer of a viewer that stayed", answers))
+		}
+		if n := dials.Load(); n != 1 {
+			t.Errorf("%d viewers at once cost %d connections, want 1", 1+stay, n)
+		}
+		return stayed
+	}
+
+	refusal = errors.New("the agent's machine refused the connection")
+	for _, got := range join(agentstream.ErrConnecting) {
+		if !errors.Is(got.err, refusal) {
+			t.Errorf("a viewer that stayed for a join that failed got %.300s, %v, want the join's error", got.frame, got.err)
+		}
+	}
+	failed := refusal
+	refusal = nil
+	for _, got := range join(failed) {
+		if got.err != nil || !strings.Contains(got.frame, "Two files.") {
+			t.Errorf("a viewer that came after the failed join got %.300s, %v, want the conversation", got.frame, got.err)
+		}
+	}
+	if err := source.view(dispatchSession).join(t.Context()); err != nil {
+		t.Errorf("a join beside a standing connection: %v", err)
+	}
+	if n := dials.Load(); n != 1 {
+		t.Errorf("a join beside a standing connection cost %d connections more, want none", n-1)
+	}
+}
+
 func TestTheLastPageThatLeavesEndsTheJoin(t *testing.T) {
 	t.Parallel()
 	dialed, ended := make(chan struct{}), make(chan struct{})
@@ -323,30 +453,19 @@ func TestTheLastPageThatLeavesEndsTheJoin(t *testing.T) {
 	testwait.Receive(t, "the end of the dial after the page left", ended)
 }
 
-func TestAtMostTwoLongTurnsAreReadAtOnce(t *testing.T) {
+func TestAgentsThatDoNotAnswerHoldUpNoOther(t *testing.T) {
 	t.Parallel()
-	const agents = 4
-	launchers := map[string]*launcher{"short": startLauncher(t)}
-	launchers["short"].say(programSession, person("d1", "A short conversation."))
-	var mu sync.Mutex
-	inside, most := 0, 0
+	const silent = 4
+	launchers := map[string]*launcher{"answers": longTurn(t)}
 	release := make(chan struct{})
-	for i := range agents {
+	for i := range silent {
 		l := longTurn(t)
 		l.onRead(func(read int) {
-			if read != 8 {
-				return
+			if read == 8 {
+				<-release
 			}
-			mu.Lock()
-			inside++
-			most = max(most, inside)
-			mu.Unlock()
-			<-release
-			mu.Lock()
-			inside--
-			mu.Unlock()
 		})
-		launchers[fmt.Sprint("long", i)] = l
+		launchers[fmt.Sprint("silent", i)] = l
 	}
 	source := New(func(ctx context.Context, sessionID string) (io.ReadWriteCloser, error) {
 		return launchers[sessionID].dial(ctx, dispatchSession)
@@ -362,31 +481,26 @@ func TestAtMostTwoLongTurnsAreReadAtOnce(t *testing.T) {
 		frame, err := source.Replay(context.Background(), sessionID)
 		return fmt.Sprint(string(frame), err)
 	}
-	answers := make(chan string, agents)
-	for i := range agents {
-		go func() { answers <- open(fmt.Sprint("long", i)) }()
+	answers := make(chan string, silent)
+	for i := range silent {
+		go func() { answers <- open(fmt.Sprint("silent", i)) }()
 	}
-	testwait.Eventually(t, "two agents are read, and the others have come to the limit", func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		for i := range agents {
-			if reads, _ := launchers[fmt.Sprint("long", i)].counted(); reads < 4 {
+	testwait.Eventually(t, "each silent agent is asked for a part of its long turn", func() bool {
+		for i := range silent {
+			if reads, _ := launchers[fmt.Sprint("silent", i)].counted(); reads < 8 {
 				return false
 			}
 		}
-		return inside >= 2
+		return true
 	})
-	if answer := open("short"); !strings.Contains(answer, "A short conversation.") {
-		t.Errorf("beside the long readings a short conversation gives %.300s", answer)
+	if answer := open("answers"); !strings.Contains(answer, "I run it.") {
+		t.Errorf("beside the silent agents a long turn gives %.300s", answer)
 	}
 	close(release)
-	for range agents {
+	for range silent {
 		if answer := testwait.Receive(t, "each long turn", answers); !strings.Contains(answer, "I run it.") {
 			t.Errorf("a long turn gives %.300s", answer)
 		}
-	}
-	if most != 2 {
-		t.Errorf("%d long turns were read at once, want 2", most)
 	}
 }
 
@@ -624,7 +738,7 @@ func TestCallsBeforeOnesThatGotShorterAreNotMissing(t *testing.T) {
 	ends := func(call int, output string) string {
 		return fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":"c%d","status":"completed","rawOutput":%q}`, call, output)
 	}
-	l.load(turnStarted("t0"), person("d0", "Before."), turnEnded("t0", "end_turn"), turnStarted("t1"))
+	l.load(person("d0", "Before."), person("d1", "Run them."))
 	for i := range 60 {
 		l.load(asked(fmt.Sprint("c", i)), ends(i, strings.Repeat("界", 7900)))
 	}
@@ -684,16 +798,19 @@ func TestAPageThatLeavesEndsItsReading(t *testing.T) {
 	t.Parallel()
 	l := longTurn(t)
 	source := shortSource(t, l)
-	for range longReads {
-		source.long <- struct{}{}
-	}
+	release := make(chan struct{})
+	l.onRead(func(read int) {
+		if read == 4 {
+			<-release
+		}
+	})
 	viewer := watch(t, source)
 	answer := make(chan error, 1)
 	go func() {
 		_, err := source.Replay(context.Background(), dispatchSession)
 		answer <- err
 	}()
-	testwait.Eventually(t, "the opening waits for a place", func() bool { reads, _ := l.counted(); return reads == 4 })
+	testwait.Eventually(t, "the opening waits for the agent", func() bool { reads, _ := l.counted(); return reads == 4 })
 	viewer.stop()
 	if err := testwait.Receive(t, "the end of the opening", answer); err == nil {
 		t.Error("an opening whose page left succeeded")
@@ -703,26 +820,26 @@ func TestAPageThatLeavesEndsItsReading(t *testing.T) {
 		defer source.mu.Unlock()
 		return len(source.reads) == 0
 	})
-	<-source.long
+	close(release)
 	newScreen(t).apply(watch(t, source).replay().Frames)
 }
 
 func TestEarlierRowsOfAnAgentThatDoesNotAnswer(t *testing.T) {
 	t.Parallel()
-	held := clocktest.Held()
+	still := clocktest.New(time.Now())
 	source := New(func(context.Context, string) (io.ReadWriteCloser, error) {
 		near, far := net.Pipe()
 		go func() { _, _ = io.Copy(io.Discard, far) }()
 		return near, nil
-	}, agentstream.NewMemory(), held)
+	}, agentstream.NewMemory(), still)
 	t.Cleanup(source.Close)
 	answer := make(chan error, 1)
 	go func() {
 		_, err := source.History(context.Background(), dispatchSession, place{log: "log-1", line: 5, picture: noPicture}.cursor())
 		answer <- err
 	}()
-	held.AwaitArmed(t, "the limit of the join", 1)
-	held.Advance(joinTimeout)
+	still.AwaitArmedAt(t, "the limit of the join", still.Now().Add(joinTimeout))
+	still.Advance(joinTimeout)
 	if err := testwait.Receive(t, "the end of the request", answer); err == nil {
 		t.Error("an agent that does not answer gave earlier rows")
 	}
@@ -830,7 +947,7 @@ func TestAReadingKeepsNoOutputFromAfterItsCut(t *testing.T) {
 		l.say(programSession, printed(fmt.Sprint("c", i), strings.Repeat("y", 8000)), fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":"c%d","status":"completed"}`, i))
 	}
 	source := newSource(t, l, agentstream.NewMemory())
-	c, err := source.join(t.Context(), dispatchSession, func(line) {})
+	c, err := source.join(t.Context(), dispatchSession, "", func(line) {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -873,8 +990,9 @@ func TestWhatIsNoRowStaysSmall(t *testing.T) {
 	done := `{"state":"idle","stopReason":"end_turn"}`
 	l.say(programSession, turnStarted("t1"))
 	for i := range many {
-		l.say(programSession, child(fmt.Sprint("kid", i), fmt.Sprintf("Kid %d %s", i, strings.Repeat("y", 8000)), done),
-			fmt.Sprintf(`{"sessionUpdate":"_message_state","messageId":"r%d","state":"refused","reason":"plan_mode","prompt":[{"type":"text","text":%q}]}`, i, strings.Repeat("z", 8000)))
+		l.say(programSession, child(fmt.Sprint("kid", i), fmt.Sprintf("Kid %d %s", i, strings.Repeat("y", 2000)), done),
+			fmt.Sprintf(`{"sessionUpdate":"session_message","messageId":"to%d","senderSessionId":%q,"recipientSessionId":"kid%d","content":[{"type":"text","text":%q}]}`, i, programSession, i, strings.Repeat("w", 2000)),
+			fmt.Sprintf(`{"sessionUpdate":"_message_state","messageId":"r%d","state":"refused","reason":"plan_mode","prompt":[{"type":"text","text":%q}]}`, i, strings.Repeat("z", 2000)))
 		if i%100 == 99 {
 			viewer.waitFor("the refusals", shown, func() bool {
 				return strings.Contains(shown.text(), fmt.Sprintf("(message r%d)", i)) || shown.rows[fmt.Sprintf("e:r%d", i)].Seq != 0
@@ -883,7 +1001,7 @@ func TestWhatIsNoRowStaysSmall(t *testing.T) {
 	}
 	view := source.view(dispatchSession)
 	view.mu.Lock()
-	kept := 0
+	kept, events := 0, len(view.fold.events)
 	for _, kid := range view.fold.kids {
 		kept += len(kid.title) + len(kid.agent) + len(kid.activity)
 	}
@@ -891,8 +1009,8 @@ func TestWhatIsNoRowStaysSmall(t *testing.T) {
 		kept += r.size
 	}
 	view.mu.Unlock()
-	if kept > 1<<20 {
-		t.Errorf("the view keeps %d bytes of %d subagents and refusals", kept, many)
+	if kept > 1<<18 || events != many {
+		t.Errorf("the view keeps %d bytes of %d subagents and %d events, want %d events", kept, many, events, many)
 	}
 	l.say(programSession, `{"sessionUpdate":"session_message","messageId":"s1","senderSessionId":"kid0","recipientSessionId":"`+programSession+`","content":[{"type":"text","text":"I am back."}]}`,
 		child("kid0", "", `{"state":"running"}`), person("last", "Good."))
@@ -936,7 +1054,7 @@ func TestAPlaceThatAPersonWroteIsReadLikeAnother(t *testing.T) {
 	}
 	source := newSource(t, l, agentstream.NewMemory())
 	source.rows = 2
-	c, err := source.join(t.Context(), dispatchSession, func(line) {})
+	c, err := source.join(t.Context(), dispatchSession, "", func(line) {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1014,6 +1132,10 @@ func TestLinesWithoutATimeStandWhereTheyCame(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			l := startLauncher(t)
+			if known > 0 {
+				l.load(said("first", "The next line has a time."))
+				l.loadAt(l.start-2000, `{"sessionUpdate":"usage_update","used":1,"size":2}`)
+			}
 			for i := range 12 {
 				l.load(person(fmt.Sprint("a", i), "Before the restart."))
 			}
@@ -1057,6 +1179,8 @@ func TestTheEndDoesNotOvertakeTheLastWords(t *testing.T) {
 	if _, err := source.Replay(t.Context(), dispatchSession); err != nil {
 		t.Fatal(err)
 	}
+	source.clock.(*clocktest.Fake).Advance(joinTimeout)
+	l.leave(true)
 	view := source.view(dispatchSession)
 	conn := view.joined().conn
 	l.say(programSession, said("m1", "Goodbye."))
@@ -1086,6 +1210,8 @@ func TestTheLastWordsBeforeTheConnectionEndsAreShown(t *testing.T) {
 	source := newSource(t, l, agentstream.NewMemory())
 	viewer := watch(t, source)
 	shown := newScreen(t).apply(viewer.replay().Frames)
+	source.clock.(*clocktest.Fake).Advance(joinTimeout)
+	l.leave(true)
 	view := source.view(dispatchSession)
 	view.mu.Lock()
 	view.sentAt = source.clock.Now().Add(time.Hour)

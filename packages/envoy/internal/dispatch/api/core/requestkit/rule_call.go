@@ -1,12 +1,9 @@
 package requestkit
 
 import (
-	"context"
-
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func (s *Server) CallerOf(r *http.Request) (core.RuleCaller, error) {
@@ -26,11 +23,4 @@ func (s *Server) CallerOf(r *http.Request) (core.RuleCaller, error) {
 		return core.RuleCaller{}, err
 	}
 	return caller, nil
-}
-
-func StepActingPerson(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (model.Actor, error) {
-	if err := core.RouteScopeRefusal(caller.Credential, core.RouteScopeSet{model.ScopePerson}); err != nil {
-		return model.Actor{}, err
-	}
-	return core.ActingPersonOf(ctx, q, caller.Actor, step.Decoded.SessionSent())
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/contractstest"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -125,7 +126,7 @@ func TestARowParkedAfterTheBindIsReplayedAfterTheNextFetchNotOnATimer(t *testing
 	r.awaitBound()
 	r.awaitFetches(2)
 	r.parkedAt(epoch, 1000)
-	r.tuning.offset.Add(int64(time.Hour))
+	setClockOffset(t, r.tuning, time.Hour)
 	r.awaitFetches(10)
 	if n := countReplayed(calls); n != 0 {
 		t.Fatalf("with no message, a clock an hour on replayed %d rows, want none", n)
@@ -161,7 +162,7 @@ func TestARetryLaterRowWaitsItsBackoffAcrossFetches(t *testing.T) {
 	if n := countReplayed(calls); n != 1 {
 		t.Fatalf("over 100 fetches within the backoff the row was tried %d times, want once", n)
 	}
-	r.tuning.offset.Add(int64(time.Minute))
+	setClockOffset(t, r.tuning, time.Minute)
 	seq := r.publishDelivery(ciTestKind, "delivery-after-the-minute", `{}`)
 	r.awaitAckFloor(seq)
 	row := testwait.Until(t, "the second try after the minute", func() (ciParked, bool) {
@@ -187,7 +188,7 @@ func TestAFailedReplayBatchIsTriedAgainNoSoonerThanItsPause(t *testing.T) {
 	calls := &recordingCI{}
 	r := newCIRig(t, cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_replay_pause", calls, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
 		if replayed(msg) {
-			_, err := storetest.ConnOf(tx).Exec(ctx, `do $$ begin raise exception 'the injected 40P01' using errcode = '40P01'; end $$`)
+			_, err := storetest.ConnOf(tx).Exec(ctx, `do $$ begin raise exception 'the injected 40P01' using errcode = 'deadlock_detected'; end $$`)
 			return err
 		}
 		return nil
@@ -206,7 +207,7 @@ func TestAFailedReplayBatchIsTriedAgainNoSoonerThanItsPause(t *testing.T) {
 	if _, held := r.parked(epoch, 1); !held {
 		t.Fatalf("the row a deadlock ends on every try is no longer parked")
 	}
-	r.tuning.offset.Add(int64(ciReplayRetryPause))
+	setClockOffset(t, r.tuning, ciReplayRetryPause)
 	seq := r.publishDelivery(ciTestKind, "delivery-after-the-pause", `{}`)
 	r.awaitAckFloor(seq)
 	testwait.Until(t, "the second try after the pause", func() (int, bool) { return countReplayed(calls), countReplayed(calls) == 2 })
@@ -225,11 +226,11 @@ func TestAReplayMessageIsAppliedOnceAtItsParkedPosition(t *testing.T) {
 	repairs.metrics = copies.metrics
 	r.run(repairs, client)
 	r.awaitRepairDurable()
-	replay := contracts.GithubCIRepairEnvelope(contracts.RepairInput{
-		Kind: ciTestKind, Repo: "octo-org/octo-repo", Reason: contracts.RepairReplay, Delivery: "parked-7",
-		ReplayOf: &contracts.ReplayOf{PublishedAt: parkedPublished(7), StreamEpoch: epoch, StreamSeq: 7},
-		Body:     json.RawMessage(`{}`),
-	})
+	replay := contractstest.Replay{
+		Kind: ciTestKind, Repo: "octo-org/octo-repo", Delivery: "parked-7",
+		Of:   contracts.ReplayOf{PublishedAt: parkedPublished(7), StreamEpoch: epoch, StreamSeq: 7},
+		Body: json.RawMessage(`{}`),
+	}.Envelope()
 	r.publish(replay)
 	last := r.republish(replay)
 	r.awaitRepairFloor(last)

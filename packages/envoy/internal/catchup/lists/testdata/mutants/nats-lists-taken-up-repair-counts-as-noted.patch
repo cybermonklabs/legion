@@ -1,0 +1,14 @@
+# nats-lists-taken-up-repair-counts-as-noted: a call that takes up a stopped repair marks its loss as noted before the gap stands in the record. If it stops there, nobody hears of the loss.
+# package: ./internal/catchup/lists/
+# must fail: TestARepairThatStopsBeforeItsLossIsNotedLeavesItToTheNextOne
+--- a/packages/envoy/internal/catchup/lists/write.go
++++ b/packages/envoy/internal/catchup/lists/write.go
+@@ -154,7 +154,7 @@
+ 		}
+ 		writing.Above = send.Write.Above
+ 	}
+-	writing.TakenUp = &c.now
++	writing.TakenUp, writing.Noted = &c.now, true
+ 	next.Writing = &writing
+ 	return k.copy(ctx, c, r, next)
+ }

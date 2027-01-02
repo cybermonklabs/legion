@@ -48,6 +48,7 @@ const PAGE_PALETTE: Palette = {
   "border-choice": "page-quiet",
   "border-strong": "page-hair",
   danger: "page-failed",
+  disclosure: "page-quiet",
   "empty-state": "page-quiet",
   "ink-muted-strong": "page-muted",
   link: "page-ink",
@@ -70,8 +71,10 @@ const RAIL_PALETTE: Palette = {
   "border-choice": "rail-ink-muted",
   "border-strong": "rail-raised",
   danger: "rail-danger",
+  disclosure: "rail-ink-secondary",
   "empty-state": "rail-ink-muted",
   link: "rail-accent",
+  "link-hover": "rail-accent-hover",
   "on-primary": "rail",
   primary: "rail-badge",
   surface: "rail",
@@ -88,6 +91,7 @@ const ICON_RAIL_PALETTE: Palette = {
   "border-choice": "icon-rail-text",
   "border-strong": "icon-rail-active",
   danger: "rail-danger",
+  disclosure: "icon-rail-text",
   "empty-state": "icon-rail-text",
   link: "icon-rail-accent",
   "on-primary": "icon-rail",
@@ -99,23 +103,33 @@ const ICON_RAIL_PALETTE: Palette = {
   "text-disabled": "icon-rail-text",
   "text-muted": "icon-rail-text",
 };
+const LIST_ROW_PALETTE: Palette = {
+  "block-meta-ink": "ink-muted-strong",
+  "ink-muted": "ink-muted-strong",
+};
+const POINTED_ROW_PALETTE: Palette = { "surface-hover": "surface-muted-strong" };
+const OPEN_IN_ROW_PALETTE: Palette = { "ink-muted": "ink-muted", "surface-hover": "surface-hover" };
 const APP_ROLES = "the app's colours, kept for the parts inside the page";
 type Expect = (role: string, colour: string) => readonly [property: string, value: string];
 const ownColour: Expect = (role, colour) => [`--color-${role}`, `var(--color-${colour})`];
+const appColour: Expect = (role) => [`--color-${role}`, `var(--app-${role})`];
 const PALETTE_RULES: Readonly<Record<string, readonly [palette: Palette, expect: Expect]>> = {
   "[data-palette=page]": [PAGE_PALETTE, ownColour],
-  "[data-palette=page]>:not([data-palette=page])": [
-    PAGE_PALETTE,
-    (role) => [`--color-${role}`, `var(--app-${role})`],
-  ],
+  "[data-palette=page]>:not([data-palette=page])": [PAGE_PALETTE, appColour],
   "[data-palette=rail]": [RAIL_PALETTE, ownColour],
   "[data-palette=icon-rail]": [ICON_RAIL_PALETTE, ownColour],
-  [APP_ROLES]: [PAGE_PALETTE, (role) => [`--app-${role}`, `var(--color-${role})`]],
+  "[data-list-row]": [LIST_ROW_PALETTE, ownColour],
+  "@media(hover:hover){[data-list-row]:hover": [POINTED_ROW_PALETTE, ownColour],
+  "[data-list-row][role=listbox]": [OPEN_IN_ROW_PALETTE, appColour],
+  [APP_ROLES]: [
+    { ...PAGE_PALETTE, ...OPEN_IN_ROW_PALETTE },
+    (role) => [`--app-${role}`, `var(--color-${role})`],
+  ],
 };
 
 function paletteRule(path: readonly string[]): string | undefined {
-  const [rule = "", ...inner] = path.map((prelude) => prelude.replace(/[\s"]/g, ""));
-  return inner.length === 0 && rule in PALETTE_RULES ? rule : undefined;
+  const rule = path.map((prelude) => prelude.replace(/[\s"]/g, "")).join("{");
+  return rule in PALETTE_RULES ? rule : undefined;
 }
 
 function paletteDifferences(css: string): string[] {
@@ -212,8 +226,8 @@ const modernValues = declarations(css, true);
 const fallbackValues = declarations(css, false);
 
 const names = Object.keys(frozen);
-if (names.length !== 200)
-  throw new Error(`Expected 200 preserved colour roles, got ${names.length}`);
+if (names.length !== 196)
+  throw new Error(`Expected 196 preserved colour roles, got ${names.length}`);
 const differences = [
   ...strayColours(withoutComments(css)),
   ...paletteDifferences(withoutComments(css)),
@@ -251,6 +265,7 @@ if (differences.length === 0) {
   console.log(`the new issue page: ${Object.keys(PAGE_PALETTE).length} of its own roles match`);
   console.log(`the navigation column: ${Object.keys(RAIL_PALETTE).length} of its own roles match`);
   console.log(`the icon rail: ${Object.keys(ICON_RAIL_PALETTE).length} of its own roles match`);
+  console.log("a list's row: its quiet inks and its hover ground match");
 } else {
   console.error(differences.join("\n"));
   process.exitCode = 1;

@@ -1,22 +1,22 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import type {
+  CredentialPendingRow,
+  IssueSummary,
+  MyRepliesResponse,
+  Project,
+} from "@legion/contracts";
+import type { PrioritiesV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, createElement } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { ApiError, api } from "../api/client";
 import { issueQuery, myInboxCountQuery, whoAmIQuery } from "../api/queries";
-import type {
-  CredentialPendingRow,
-  IssueSummary,
-  MyRepliesResponse,
-  PrioritiesV2,
-  Project,
-} from "../api/types";
 import { useAgentWorkspace } from "../features/agent-view/agent-workspace";
 import { AgentWorkspaceNavigation } from "../features/refs/WorkspaceLink";
 import { Sidebar } from "../features/sidebar/Sidebar";
+import { refuseToStore } from "./counting-storage";
 import { frameAndTasks } from "./frames";
 import { prioritiesAnswer } from "./priorities-answer";
 
@@ -635,6 +635,35 @@ test.each([
     }
   }
 );
+
+test("a Pinned list whose fold could not be stored is open again after it was empty", async () => {
+  const sidebar = renderSidebar();
+  railSpies.push(
+    sidebar.getCredentialPending,
+    sidebar.getIssue,
+    sidebar.listIssues,
+    sidebar.listProjects
+  );
+  const refetch = () =>
+    act(() => sidebar.queryClient.refetchQueries({ type: "active" }).then(() => undefined));
+
+  try {
+    await screen.findByRole("link", { name: "CORE-1 Pinned work 1" });
+    railSpies.push(refuseToStore());
+    await userEvent.setup().click(screen.getByRole("button", { name: "Hide pinned" }));
+    expect(screen.queryByRole("link", { name: "CORE-1 Pinned work 1" })).toBeNull();
+
+    sidebar.listIssues.mockResolvedValue([]);
+    await refetch();
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Pinned" })).toBeNull());
+    sidebar.listIssues.mockResolvedValue([issue()]);
+    await refetch();
+    expect(await screen.findByRole("link", { name: "CORE-1 Pinned work 1" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Hide pinned" })).toBeInTheDocument();
+  } finally {
+    sidebar.view.unmount();
+  }
+});
 
 test("a first read of Projects that fails stands in place of the list", async () => {
   const sidebar = renderSidebar();

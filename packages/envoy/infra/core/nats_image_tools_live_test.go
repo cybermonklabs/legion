@@ -72,7 +72,7 @@ func unpackWgetLayer(t *testing.T, layer, dir string) {
 		require.NoError(t, err)
 		name := strings.TrimPrefix(strings.TrimPrefix(header.Name, "./"), "/")
 		parent, base := filepath.Dir(name), filepath.Base(name)
-		if name != "bin/busybox" && !((parent == "lib" || parent == "usr/lib") && strings.Contains(base, ".so")) {
+		if name != "bin/busybox" && name != "usr/local/bin/nats-server" && !((parent == "lib" || parent == "usr/lib") && strings.Contains(base, ".so")) {
 			continue
 		}
 		dst := filepath.Join(dir, base)

@@ -5,43 +5,40 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
+
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type searchBootConfig struct {
-	SearchHedgeAfter         time.Duration
 	MeaningVectorArms        bool
 	MeaningSlots             int
 	SearchAddedIssues        bool
 	FileSearch               store.FileSearch
 	SearchOneKeywordList     bool
 	SearchOneListRestricted  bool
-	MeaningVectorsFillPacing search.FillPacing
+	SearchIndexJoinsInSteps  bool
+	SearchLiveMean           bool
+	SearchPagesWarmBytes     int64
+	MeaningVectorsFillPacing duty.FillPacing
 	MeaningGraphBuild        store.GraphBuildBudget
 	MeaningVectorPrewarm     searchkit.MeaningVectorPrewarm
 	SearchCoverageWindow     embedqueue.CoverageWindow
-}
-
-func collectBootSearchHedge(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
-	var err error
-	boot.SearchHedgeAfter, err = searchHedgeAfter(env)
-	problems.invalid("DISPATCH_SEARCH_HEDGE_AFTER", err)
-	return boot
+	Reranker                 core.SearchReranking
 }
 
 func collectBootSearchMeaning(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	var err error
-	boot.MeaningVectorArms, err = meaningVectorArms(env)
+	boot.MeaningVectorArms, err = settingOn(env, "DISPATCH_MEANING_VECTOR_ARMS")
 	problems.invalid("DISPATCH_MEANING_VECTOR_ARMS", err)
-	if boot.MeaningVectorArms && boot.SearchHedgeAfter > 0 {
-		problems.group("conflict", errHedgeBesideTheArms, "DISPATCH_SEARCH_HEDGE_AFTER", "DISPATCH_MEANING_VECTOR_ARMS")
-	}
 	slots, _, err := integerSetting(env, meaningSlotsSetting)
 	problems.invalid(meaningSlotsSetting, err)
 	boot.MeaningSlots = int(slots)
@@ -59,6 +56,12 @@ func collectBootSearchCore(env settingValues, boot bootConfig, problems *setting
 	problems.invalid(searchKeywordListSetting, err)
 	boot.SearchOneListRestricted, err = searchOneKeywordList(env, searchKeywordListRestrictedSetting)
 	problems.invalid(searchKeywordListRestrictedSetting, err)
+	boot.SearchIndexJoinsInSteps, err = searchIndexJoinsInSteps(env)
+	problems.invalid(searchIndexJoinsSetting, err)
+	boot.SearchLiveMean, err = searchLiveMean(env)
+	problems.invalid(searchKeywordMeanSetting, err)
+	boot.SearchPagesWarmBytes, _, err = integerSetting(env, searchPagesWarmBytesSetting)
+	problems.invalid(searchPagesWarmBytesSetting, err)
 	boot.MeaningVectorsFillPacing = meaningVectorsFillPacing(env, problems)
 	boot.MeaningGraphBuild = meaningGraphBuildBudget(env, problems)
 	boot.MeaningVectorPrewarm = meaningVectorPrewarm(env, problems)
@@ -66,16 +69,9 @@ func collectBootSearchCore(env settingValues, boot bootConfig, problems *setting
 	return boot
 }
 
-func searchHedgeAfter(env settingValues) (time.Duration, error) {
-	raw := strings.TrimSpace(env.get("DISPATCH_SEARCH_HEDGE_AFTER"))
-	if raw == "" {
-		return 0, nil
-	}
-	value, err := time.ParseDuration(raw)
-	if err != nil || value <= 0 || value >= searchkit.SearchStatementBound {
-		return 0, fmt.Errorf("DISPATCH_SEARCH_HEDGE_AFTER=%q (expected a positive Go duration below %s, the bound on a search statement, such as 9s; leave it unset for no hedge)", raw, searchkit.SearchStatementBound)
-	}
-	return value, nil
+func collectBootSearchReranker(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
+	boot.Reranker = collectReranker(env, problems)
+	return boot
 }
 
 func fileSearch(env settingValues) (store.FileSearch, error) {
@@ -91,7 +87,7 @@ func fileSearch(env settingValues) (store.FileSearch, error) {
 	}
 }
 
-func meaningVectorsFillPacing(env settingValues, problems *settingProblems) search.FillPacing {
+func meaningVectorsFillPacing(env settingValues, problems *settingProblems) duty.FillPacing {
 	pacing := search.DefaultMeaningVectorsPacing
 	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_DUTY")); raw != "" {
 		duty, err := strconv.ParseFloat(raw, 64)
@@ -158,8 +154,8 @@ func parseGraphBuildMemory(raw string) (int64, error) {
 	if parts == nil {
 		return 0, fmt.Errorf("the build memory %q is no PostgreSQL size: write a whole number and kB, MB, GB or TB, such as 44GB", raw)
 	}
-	number, err := strconv.ParseInt(parts[1], 10, 64)
-	if err != nil || number > maxMaintenanceWorkMemKB/graphBuildMemoryUnitsKB[parts[2]] {
+	number, read := text.Digits(parts[1])
+	if !read || number > maxMaintenanceWorkMemKB/graphBuildMemoryUnitsKB[parts[2]] {
 		return 0, fmt.Errorf("the build memory %q is more than PostgreSQL's largest maintenance_work_mem, %dkB", raw, int64(maxMaintenanceWorkMemKB))
 	}
 	return number * graphBuildMemoryUnitsKB[parts[2]] << 10, nil
@@ -174,7 +170,7 @@ func validateGraphBuildMemory(bytes int64, workers int) error {
 	case workers > 0 && bytes > graphBuildMemoryCeiling:
 		return fmt.Errorf("the build memory is %d bytes, more than 44 GiB, with %d build workers: on the production tier a "+
 			"parallel HNSW build's shared-memory segment of 47 GiB was allocated at 2 and 4 workers and one of 47.25 GiB "+
-			"was refused with SQLSTATE 53100, and 44 GiB keeps about 3 GiB for the instance's other shared-memory users", bytes, workers)
+			"was refused with SQLSTATE %s, and 44 GiB keeps about 3 GiB for the instance's other shared-memory users", bytes, workers, pgerrcode.DiskFull)
 	}
 	return nil
 }

@@ -11,9 +11,13 @@ import { type Arrival, createListenerModel } from "@legion/envoy-client/test/lis
 import { envoyPluginInterface } from "@legion/pi-shared/interface";
 import { hasUpdateAnswered, markUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { recordEnvoySession, resolveEnvoySession } from "../src/envoy-session";
+import {
+  recordEnvoySession,
+  resetEnvoySessionsForTests,
+  resolveEnvoySession,
+} from "../src/envoy-session";
 import type { EnvoyModule } from "../test/envoy-module";
-import { useExtensionHarness, useListenerRetryDelay } from "../test/extension-harness";
+import { rowShutdown, useExtensionHarness, useListenerRetryDelay } from "../test/extension-harness";
 import { standInFetch } from "../test/listener-stand-in";
 import {
   act,
@@ -21,7 +25,9 @@ import {
   booted,
   dispatchRemoval,
   opened,
+  type PiHost,
   takeDueTimers,
+  takeEveryFrame,
   takeFrame,
   useSimProcesses,
 } from "../test/process-scope";
@@ -106,6 +112,36 @@ describe("the process seam", () => {
       },
       two: untouched,
       outside: untouched,
+    });
+  });
+
+  test("a session recorded outside every process between the ends of two process scopes stays recorded, with the one resolver it opened, once the row has ended both", () => {
+    const globals = globalThis as unknown as Record<symbol, unknown>;
+    const resolverKey = Symbol.for("legion.pi-envoy.envoy-session.main-thread");
+    let resolver: unknown;
+    useSimProcesses(createListenerModel(), entry, { seed: 14 }).scheduler.uninstall();
+    rowShutdown(() => {
+      recordEnvoySession({
+        previousKey: undefined,
+        sessionFile: "/sessions/outside.jsonl",
+        sessionID: "ses_outside",
+        hostRoster: () => [],
+        owner: {},
+      });
+      resolver = globals[resolverKey];
+    });
+    useSimProcesses(createListenerModel(), entry, { seed: 15 }).scheduler.uninstall();
+    rowShutdown(async () => {
+      try {
+        expect({
+          child: await resolveEnvoySession("/sessions/outside/child.jsonl", "ses_child"),
+          opened: resolver !== undefined,
+          kept: globals[resolverKey] === resolver,
+          routed: Object.getOwnPropertyDescriptor(globalThis, resolverKey)?.get !== undefined,
+        }).toEqual({ child: "ses_outside", opened: true, kept: true, routed: false });
+      } finally {
+        resetEnvoySessionsForTests();
+      }
     });
   });
 
@@ -209,6 +245,35 @@ describe("the process seam", () => {
   });
 });
 
+describe("the transcript of a simulated process", () => {
+  test("a live process reads what was saved before it started and what it wrote itself, and a later process reads what each of them wrote", async () => {
+    const processes = useSimProcesses(createListenerModel(), entry, { seed: 4 });
+    const sessionID = "ses_transcript";
+    const entries: unknown[] = [];
+    const booting = (name: string) => processes.boot(processes.start(name), { sessionID, entries });
+    const written = ({ context }: PiHost) =>
+      context.sessionManager.getEntries().map((line) => (line as { readonly data: unknown }).data);
+    const first = await booting("first");
+    first.pi.appendEntry("written", "before the second started");
+    const second = await booting("second");
+    first.pi.appendEntry("written", "by the first");
+    second.pi.appendEntry("written", "by the second");
+    const third = await booting("third");
+
+    expect({
+      first: written(first),
+      second: written(second),
+      third: written(third),
+      ids: new Set(entries.map((line) => (line as { readonly id: string }).id)).size,
+    }).toEqual({
+      first: ["before the second started", "by the first"],
+      second: ["before the second started", "by the second"],
+      third: ["before the second started", "by the first", "by the second"],
+      ids: 3,
+    });
+  });
+});
+
 describe("a Pi instance in a simulated process", () => {
   useListenerRetryDelay(1_000);
 
@@ -260,7 +325,7 @@ describe("a Pi instance in a simulated process", () => {
       entries: [],
     });
     try {
-      const isBeat = (what: string) => what.startsWith("context.setInterval");
+      const isBeat = (what: string) => what.startsWith("setInterval");
       const registered = listener.log().length;
       await scheduler.advance(DEFAULT_HEARTBEAT_MS - 1);
       const beforeTheInterval = await takeDueTimers(scheduler, "beat");
@@ -278,7 +343,7 @@ describe("a Pi instance in a simulated process", () => {
         registration: [["beat", "subscribe", 200]],
         beforeTheInterval: [],
         callsBefore: [],
-        atTheInterval: [`context.setInterval due at ${DEFAULT_HEARTBEAT_MS}`],
+        atTheInterval: [`setInterval due at ${DEFAULT_HEARTBEAT_MS}`],
         callsAfter: [["beat", "subscribe", 200]],
       });
     } finally {
@@ -348,6 +413,45 @@ describe("a Pi instance in a simulated process", () => {
         ],
         visitedB: true,
         returnedA: sessionID,
+      });
+    } finally {
+      await scheduler.settled("the shutdown", host.shutdown());
+    }
+  });
+
+  test("a removal that a session had not taken when it was left comes again on the return, and ends the follow", async () => {
+    const sessionID = "ses_relayed_again";
+    const topic = "notifications.dispatch.issue.INFRA-14.>";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 12 });
+    const { scheduler } = processes;
+    const process = processes.start("p", { offset: 1_000 });
+    const host = await opened(processes, process, { sessionID, entries: [] });
+    const answers = () =>
+      process.nats.published.filter(({ subject }) => subject === "_INBOX.again");
+    try {
+      await acted(scheduler, host, "follow", () =>
+        host.tool("envoy_subscribe", { topics: [topic] })
+      );
+      await scheduler.inject("p:dispatch-removal", () =>
+        dispatchRemoval(host, "again", 1, process.now(), [topic])
+      );
+      await acted(scheduler, host, "visit-b", () => host.visit(`${sessionID}_b`, "new"));
+      await acted(scheduler, host, "visit-a", () => host.visit(sessionID, "resume"));
+      const beforeTheReturn = answers().length;
+      await takeEveryFrame(scheduler, host);
+      const followed = await scheduler.settled("the followed topics", host.followed());
+
+      expect({
+        beforeTheReturn,
+        afterTheReturn: answers().map(({ data }) => data),
+        followed: followed.includes(topic),
+        registered: listener.row(sessionID)?.topics.includes(topic),
+      }).toEqual({
+        beforeTheReturn: 0,
+        afterTheReturn: ["received"],
+        followed: false,
+        registered: false,
       });
     } finally {
       await scheduler.settled("the shutdown", host.shutdown());

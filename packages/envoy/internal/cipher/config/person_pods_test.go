@@ -68,18 +68,35 @@ func TestPersonPodAttestationCutoffs(t *testing.T) {
 
 func TestSessionMoveLegacyAccountMustBeABareSubject(t *testing.T) {
 	t.Parallel()
-	const setting = "BROKER_SESSION_MOVE_LEGACY_ACCOUNT"
+	const setting = "BROKER_LEGACY_SESSION_MOVE_ACCOUNT"
 	const account = "system:serviceaccount:example-legacy:example-session"
 	for _, value := range []string{"", account, "account:" + account, "service:" + account, account + " ", account + " " + account} {
 		e := personPodsEnv()
 		e[setting] = value
-		_, err := Load(env(e))
+		cfg, err := Load(env(e))
 		if value == "" || value == account {
-			if err != nil {
-				t.Errorf("Load(%s=%q): %v; want it accepted", setting, value, err)
+			if err != nil || cfg.SessionMoveLegacyAccount != value {
+				t.Errorf("Load(%s=%q) = %q, %v; want it accepted as the legacy account", setting, value, cfg.SessionMoveLegacyAccount, err)
 			}
 		} else if err == nil || !strings.Contains(err.Error(), setting) {
 			t.Errorf("Load(%s=%q): %v; want a refusal naming %s", setting, value, err, setting)
+		}
+	}
+}
+
+// A release before the move ended the legacy account's tokens read BROKER_SESSION_MOVE_LEGACY_ACCOUNT, so a broker
+// rolled back to one of them moves nothing under BROKER_LEGACY_SESSION_MOVE_ACCOUNT. The old name, left set
+// alone, moves nothing here either, and is not refused: a stack that renames the setting after the
+// release starts keeps its brokers up with moves off.
+func TestTheOldNameOfTheLegacyMoveSettingMovesNothing(t *testing.T) {
+	t.Parallel()
+	const account = "system:serviceaccount:example-legacy:example-session"
+	for _, value := range []string{account, "account:" + account} {
+		e := personPodsEnv()
+		e["BROKER_SESSION_MOVE_LEGACY_ACCOUNT"] = value
+		cfg, err := Load(env(e))
+		if err != nil || cfg.SessionMoveLegacyAccount != "" {
+			t.Errorf("Load(BROKER_SESSION_MOVE_LEGACY_ACCOUNT=%q) = %q, %v; want it loaded with no legacy account", value, cfg.SessionMoveLegacyAccount, err)
 		}
 	}
 }

@@ -2,7 +2,7 @@ import {
   GITHUB_REPOSITORY_NAME_PATTERN,
   parseGitHubRepository,
 } from "@legion/contracts/github-repository-names";
-import { CONTROL_GAP, IconButton, PaletteScope } from "@legion/design/ui";
+import { CONTROL_GAP, IconButton, PaletteScope, PickerFace } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
@@ -13,18 +13,13 @@ import { QueryError } from "../../components/QueryError";
 import type { PageWords } from "../../components/tooltips";
 import { usePageWords } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { focusOnDocument } from "../../lib/roving";
 import { badgeLow, badgePrimary, pageFailedText } from "../../theme/classes";
+import { NOT_OWNER_NAME } from "../../theme/settings-classes";
 import { pageInkText, pageMutedText, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { PageField } from "../issue-page/PageField";
-import type { EVENT_FRESH } from "../refs/reference-target";
-import { NOT_OWNER_NAME } from "../settings/classes";
-import { focusOnDocument } from "../shell/roving";
-import {
-  badgeReachHandlers,
-  badgeSelectPageTrigger,
-  badgeSelectPageWrapper,
-  badgeSelectTruncatedBadge,
-} from "./badge-select";
+import type { EVENT_FRESH } from "../refs/reference-queries";
+import { badgeReachHandlers, badgeSelectCutBadge, badgeSelectPageWrapper } from "./badge-select";
 import { useDetailsRefusal } from "./HeaderDetails";
 import { pickLook } from "./issue-field-looks";
 import { useIssueRepo } from "./useIssueRepo";
@@ -72,7 +67,7 @@ export function repoTextControlName(
 export type RepoControlFailure = {
   readonly message: string;
   readonly retry: (() => void) | undefined;
-  readonly stopped: boolean;
+  readonly stopped: Error | undefined;
 };
 
 export function RepoControl({
@@ -122,9 +117,8 @@ function RepositoryList({
   const [wanted, setWanted] = useState(false);
   const write = useIssueRepo(issueKey, hostRepo);
   useDetailsRefusal(
-    write.failed && write.stopped === undefined
-      ? (write.error ?? `Could not update the repository of ${issueKey}.`)
-      : null
+    write.failed ? (write.error ?? `Could not update the repository of ${issueKey}.`) : null,
+    write.stopped
   );
   const repo = write.shown;
   const resolvedRepo =
@@ -150,8 +144,6 @@ function RepositoryList({
   const shown = resolvedRepo ?? "No repository";
   const description =
     resolvedRepo !== null && repo === null ? `${shown}, inherited or the project's default` : shown;
-  const title =
-    repo !== null ? repo : resolvedRepo !== null ? "Inherited or the project's default" : "";
   const give = (typed: string): boolean => {
     if (parseGitHubRepository(typed) === undefined) {
       setRefused(true);
@@ -164,10 +156,7 @@ function RepositoryList({
     <div
       className={`flex w-full min-w-0 flex-wrap items-center gap-2 text-sm ${textSecondaryOnSurface}`}
     >
-      <span
-        className={`${badgeSelectPageWrapper} ${disabled ? "opacity-50" : ""}`}
-        {...badgeReachHandlers(() => setWanted(true))}
-      >
+      <span className={badgeSelectPageWrapper} {...badgeReachHandlers(() => setWanted(true))}>
         <MultiSelect
           createLabel={(typed) => `Use "${typed}"`}
           disabled={disabled}
@@ -191,16 +180,17 @@ function RepositoryList({
           searchInvalid={refused}
           searchLabel="Search repositories"
           searchPlaceholder="owner/name"
-          triggerClassName={badgeSelectPageTrigger}
           triggerDescribedBy={descriptionId}
-          triggerTitle={title}
+          triggerLook="bare"
           value={value}
         >
-          <span
-            className={`${badgeSelectTruncatedBadge} font-mono ${tone.bg} ${tone.text}`}
-            title={resolvedRepo === null ? undefined : description}
-          >
-            {shown}
+          <span className="flex min-w-0 items-center gap-1">
+            <PickerFace
+              wordsLook={`${badgeSelectCutBadge} font-mono ${tone.bg} ${tone.text}`}
+              wordsTitle={resolvedRepo === null ? undefined : description}
+            >
+              {shown}
+            </PickerFace>
           </span>
         </MultiSelect>
         <span className="sr-only" id={descriptionId}>
@@ -209,6 +199,7 @@ function RepositoryList({
       </span>
       {failure === null ? null : (
         <QueryError
+          error={projects.error}
           message={failure}
           onRetry={() => projects.refetch()}
           retrying={projects.isFetching}
@@ -252,10 +243,10 @@ function RepositoryBox({
   const write = useIssueRepo(issueKey, hostRepo);
   const refusal = refused
     ? NOT_OWNER_NAME
-    : write.failed && write.stopped === undefined
+    : write.failed
       ? (write.error ?? `Could not update the repository of ${issueKey}.`)
       : null;
-  useDetailsRefusal(refusal);
+  useDetailsRefusal(refusal, refused ? undefined : write.stopped);
   const repo = write.shown;
   const resolvedRepo =
     repo === hostRepo
@@ -489,7 +480,7 @@ function RepositoryBox({
         ? sayFailure({
             message: write.error ?? `Could not update the repository of ${issueKey}.`,
             retry: write.retry,
-            stopped: write.stopped !== undefined,
+            stopped: write.stopped,
           })
         : null}
     </div>

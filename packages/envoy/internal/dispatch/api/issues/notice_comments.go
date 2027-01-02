@@ -76,9 +76,10 @@ func (input noticeCommentInput) forbidden() string {
 	return ""
 }
 
-func (s *Server) createNoticeCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, s.createNoticeCommentV2)
+func (s *Server) createNoticeCommentV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.CommentRecovery]) {
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.createNoticeCommentV2(w, r, recovery)
+	}) {
 		return
 	}
 	caller, _, _ := core.AdmittedCallerOf(r)
@@ -138,5 +139,5 @@ func (s *Server) createNoticeCommentV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	conversationkit.Of(s.Server).WriteComment(w, r, core.IssueOwner(r.PathValue("key")), conversationkit.ValidatedComment{Input: comment, Actor: actor, Visibility: graphstore.VisibilityProject, Delivery: delivery, Parties: parties})
+	conversationkit.Of(s.Server).WriteComment(w, r, core.IssueOwner(r.PathValue("key")), conversationkit.ValidatedComment{Input: comment, Actor: actor, Visibility: graphstore.VisibilityProject, Delivery: delivery, Parties: parties}, recovery)
 }

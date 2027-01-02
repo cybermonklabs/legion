@@ -1,6 +1,6 @@
+import type { DispatchEvent } from "@legion/contracts";
 import { boardRefreshTargets } from "./board-refresh";
 import type { RefreshTarget } from "./query-refresh";
-import type { DispatchEvent } from "./types";
 
 type PageReadRefresh = (event: DispatchEvent, viewer: string | undefined) => RefreshTarget[];
 

@@ -18,7 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -43,20 +43,21 @@ func TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex(t *testing.T) {
 			len(opening.Issues), opening.Total, opening.NextAfter, priorityPageRows, listCorpusLargestOpen)
 	}
 	after := fmt.Sprintf("/api/v1/issues?advances=%s&open=true&limit=%d&after=%s", largest, priorityPageRows, url.QueryEscape(opening.NextAfter))
-	inTheMiddle := fmt.Sprintf("/api/v1/issues?advances=%s&limit=50&offset=100", largest)
+	const middleRows, middleOffset = 50, 100
+	inTheMiddle := fmt.Sprintf("/api/v1/issues?advances=%s&limit=%d&offset=%d", largest, middleRows, middleOffset)
 	for _, page := range []struct {
 		name, target, reads string
 		maxRows             int
 	}{
 		{"the first page", first, fmt.Sprintf("open issues, %d a page", priorityPageRows), priorityPageRows + 1},
 		{"the page after the first page's last row", after, fmt.Sprintf("open issues, %d a page", priorityPageRows), priorityPageRows + 1},
-		{"a page of the open and the closed past an offset", inTheMiddle, "issues, 50 a page past the first 100", 100 + 50 + 1},
+		{"a page of the open and the closed past an offset", inTheMiddle, fmt.Sprintf("issues, %d a page past the first %d", middleRows, middleOffset), middleOffset + middleRows + 1},
 	} {
 		t.Run(strings.ReplaceAll(page.name, " ", "_"), func(t *testing.T) {
 			forced := newForcedPlan(t, corpus.database, "force_custom_plan")
 			began := time.Now()
 			_, statement := listingRequest(t, forced.handler, forced.trace, page.target)
-			_, count := requestStatement(t, forced.handler, forced.trace, page.target, []string{issues.PriorityListingTextsCountForTest(&issues.PriorityListingsForTest)})
+			_, count := requestStatement(t, forced.handler, forced.trace, page.target, []string{lists.PriorityListingTextsCountForTest(&lists.PriorityListingsForTest)})
 			runs := forced.warm(t, page.target, began, planStableWarmBudget)
 			where := fmt.Sprintf("%s's %s, %s", largest, page.reads, page.name)
 			requirePriorityPageRowsFromTheIndex(t, forced.explain(t, statement, runs), where, page.maxRows)
@@ -196,7 +197,7 @@ func (s priorityPageServers) wholeOf(t *testing.T, priority string, open bool) [
 	t.Helper()
 	target := fmt.Sprintf("/api/v1/issues?advances=%s&open=%t", priority, open)
 	response, sent := listingRequest(t, s.general, s.generalTrace, target)
-	if sent.Sql != issues.ListingTextKeysForTest(issues.ListingTextPairEveryForTest(issues.ListingTextsNowForTest(&issues.ListingTextsV1ForTest))) {
+	if sent.Sql != lists.ListingTextKeysForTest(lists.ListingTextPairEveryForTest(lists.ListingTextsNowForTest(&lists.ListingTextsV1ForTest))) {
 		t.Fatalf("%s sent a statement that is not the general listing's keys", target)
 	}
 	var whole []json.RawMessage
@@ -218,7 +219,7 @@ func (s priorityPageServers) pageOf(t *testing.T, target string) priorityPageAns
 func (s priorityPageServers) generalOf(t *testing.T, target string) priorityPageAnswer {
 	t.Helper()
 	response, sent := listingRequest(t, s.general, s.generalTrace, target)
-	if sent.Sql != issues.ListingTextPageForTest(issues.ListingTextPairEveryForTest(issues.ListingTextsNowForTest(&issues.ListingTextsV1ForTest))) {
+	if sent.Sql != lists.ListingTextPageForTest(lists.ListingTextPairEveryForTest(lists.ListingTextsNowForTest(&lists.ListingTextsV1ForTest))) {
 		t.Fatalf("%s sent a statement that is not the keys of the listing's page", target)
 	}
 	return apitest.DecodeBody[priorityPageAnswer](t, response)
@@ -323,7 +324,7 @@ func TestAPriorityPageRefusesAnAfterItCannotAnswer(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	status := 4
-	cursor := issues.PriorityPageCursorOfForTest(displaymodel.IssueSummary{Key: "REF-1", Status: model.IssueStatuses[status-1], Rank: "U", CreatedAt: time.Now()})
+	cursor := lists.PriorityPageCursorOfForTest(displaymodel.IssueSummary{Key: "REF-1", Status: model.IssueStatuses[status-1], Rank: "U", CreatedAt: time.Now()})
 	undecoded := map[string]string{
 		"no base64":        "not a cursor!",
 		"no JSON":          base64.RawURLEncoding.EncodeToString([]byte("rank U")),
@@ -335,15 +336,15 @@ func TestAPriorityPageRefusesAnAfterItCannotAnswer(t *testing.T) {
 	type refusalCase struct{ name, target, message string }
 	refusals := []refusalCase{
 		{"after beside offset 3", "/api/v1/issues?advances=ref-p&limit=50&offset=3&after=" + cursor, "after and an offset of 3 name two starts of one page"},
-		{"after beside a second advances id", "/api/v1/issues?advances=ref-p&advances=ref-q&limit=50&after=" + cursor, issues.PriorityPageAfterRefusedForTest},
-		{"after beside a q search", "/api/v1/issues?advances=ref-p&q=word&limit=50&after=" + cursor, issues.PriorityPageAfterRefusedForTest},
-		{"after beside advances=any", "/api/v1/issues?advances=any&limit=50&after=" + cursor, issues.PriorityPageAfterRefusedForTest},
-		{"after at a past time", testserver.WithAsOf(t, "/api/v1/issues?advances=ref-p&limit=50&after="+cursor, apitest.DatabaseCut(t, database)), issues.PriorityPageAfterAtCutForTest},
+		{"after beside a second advances id", "/api/v1/issues?advances=ref-p&advances=ref-q&limit=50&after=" + cursor, lists.PriorityPageAfterRefusedForTest},
+		{"after beside a q search", "/api/v1/issues?advances=ref-p&q=word&limit=50&after=" + cursor, lists.PriorityPageAfterRefusedForTest},
+		{"after beside advances=any", "/api/v1/issues?advances=any&limit=50&after=" + cursor, lists.PriorityPageAfterRefusedForTest},
+		{"after at a past time", testserver.WithAsOf(t, "/api/v1/issues?advances=ref-p&limit=50&after="+cursor, apitest.DatabaseCut(t, database)), lists.PriorityPageAfterAtCutForTest},
 		{"cursor", "/api/v1/issues?advances=ref-p&limit=50&cursor=" + cursor, "cursor is not a query parameter of GET /api/v1/issues"},
 	}
 	for name, value := range undecoded {
 		refusals = append(refusals, refusalCase{"a cursor with " + name,
-			"/api/v1/issues?advances=ref-p&limit=50&after=" + url.QueryEscape(value), issues.PriorityPageAfterUndecodedForTest})
+			"/api/v1/issues?advances=ref-p&limit=50&after=" + url.QueryEscape(value), lists.PriorityPageAfterUndecodedForTest})
 	}
 	refuse := func(refusal refusalCase) {
 		t.Run(strings.ReplaceAll(refusal.name, " ", "_"), func(t *testing.T) {
@@ -368,6 +369,6 @@ func TestAPriorityPageRefusesAnAfterItCannotAnswer(t *testing.T) {
 	}
 	for name, value := range unrepresentable {
 		refuse(refusalCase{"a cursor with " + name,
-			"/api/v1/issues?advances=ref-p&limit=50&after=" + url.QueryEscape(value), issues.PriorityPageAfterUndecodedForTest})
+			"/api/v1/issues?advances=ref-p&limit=50&after=" + url.QueryEscape(value), lists.PriorityPageAfterUndecodedForTest})
 	}
 }

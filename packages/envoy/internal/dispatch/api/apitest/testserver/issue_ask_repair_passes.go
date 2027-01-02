@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
@@ -37,7 +38,7 @@ type RepairFixture struct {
 	Documents *docs.Service
 	Rooms     *docstest.SignalWire
 	Deps      core.Deps
-	served    *api.ServerForTest
+	Served    *api.ServerForTest
 }
 
 func NewRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTracer, specRoots string, documentClock *clocktest.Fake) RepairFixture {
@@ -78,10 +79,10 @@ func NewRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	served := api.RegisterForTest(mux, t.Context(), deps)
+	served := app.MountForTest(mux, t.Context(), deps)
 	registerQuietServerUntil(apitest.CleanupsOf(t), database, served, documents, documentClock, nil, false)
 	testcleanup.Add(t, api.ServerWaitBackgroundFuncForTest(served))
-	return RepairFixture{Handler: mux, Database: database, Documents: documents, Rooms: rooms, Deps: deps, served: served}
+	return RepairFixture{Handler: mux, Database: database, Documents: documents, Rooms: rooms, Deps: deps, Served: served}
 }
 
 func RepairNow(t *testing.T, f RepairFixture) issuekit.IssueAskRepair {

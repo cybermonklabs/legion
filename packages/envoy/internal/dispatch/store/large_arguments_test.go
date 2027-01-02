@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -13,7 +15,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -236,7 +237,7 @@ func TestABeginAfterAPreparationLeftBehindKeepsItsConnection(t *testing.T) {
 		{"a statement that failed", 512, func(t *testing.T, pool *Pool) {
 			t.Helper()
 			_, err := pool.Exec(context.Background(), "select 1 / $1::int", 0)
-			if refused, ok := errors.AsType[*pgconn.PgError](err); !ok || refused.Code != pgerrcode.DivisionByZero {
+			if !ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
 				t.Fatalf("the failing statement answered %v, want division_by_zero", err)
 			}
 		}},

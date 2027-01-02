@@ -28,6 +28,7 @@ const (
 	architectOperationsPart = "architect-operations.md"
 	controllerPart          = "controller.md"
 	claudePart              = "claude-mechanics.md"
+	codexPart               = "codex-mechanics.md"
 )
 
 type Parts struct {
@@ -71,8 +72,8 @@ const (
 )
 
 // Options says for which deployment and which kind of agent a Composer writes. TaskByCommand is for
-// an agent that reads its task with a dispatch command and reports it with one. Only the
-// implementer's text is ready for it, so its Composer refuses every other role.
+// an agent that reads its task with a dispatch command and reports it with one. Only the texts of
+// claim.RolesByCommand are ready for it, so its Composer refuses every other role.
 type Options struct {
 	Review        Review
 	TaskByCommand bool
@@ -166,7 +167,12 @@ func newComposer(dir string, source map[string][]byte, options Options) (*Compos
 	c := &Composer{dir: dir, taskByCommand: options.TaskByCommand}
 	parts := slices.Sorted(maps.Keys(resolved))
 	if c.taskByCommand {
-		parts = []string{claudePart}
+		parts = []string{claudePart, codexPart, podPart, commonPart}
+		for typ, part := range stepParts {
+			if claim.ByCommand(typ.ServesAs()) {
+				parts = append(parts, part)
+			}
+		}
 	}
 	for _, name := range parts {
 		if err := syncPrompt(filepath.Join(dir, name), resolved[name]); err != nil {
@@ -180,7 +186,7 @@ func newComposer(dir string, source map[string][]byte, options Options) (*Compos
 }
 
 func (c *Composer) refuseTaskByCommand(role string) error {
-	if c.taskByCommand && role != string(claim.RoleImplementer) {
+	if c.taskByCommand && !claim.ByCommand(claim.Role(role)) {
 		return fmt.Errorf("compose role prompt: the text of the role %q is not ready for an agent that gets its task with a command", role)
 	}
 	return nil
@@ -204,19 +210,22 @@ func syncPrompt(path string, body []byte) error {
 }
 
 func (c *Composer) assemblePrompts(source map[string][]byte) error {
-	every := [][]string{replacedParts(), architectReplacedParts()}
+	every := [][]string{replacedParts()}
 	for _, role := range ComposedRoles() {
+		if c.refuseTaskByCommand(string(role)) != nil {
+			continue
+		}
 		every = append(every, composeParts(role, false))
 		if role == claim.RoleArchitect {
-			every = append(every, composeParts(role, true))
+			every = append(every, composeParts(role, true), architectReplacedParts())
 		}
 	}
-	for _, headless := range []bool{false, true} {
-		every = append(every, controllerParts(headless), controllerReplacedParts(headless))
+	if c.refuseTaskByCommand(string(claim.RoleController)) == nil {
+		for _, headless := range []bool{false, true} {
+			every = append(every, controllerParts(headless), controllerReplacedParts(headless))
+		}
 	}
-	if c.taskByCommand {
-		every = [][]string{replacedParts(), composeParts(claim.RoleImplementer, false)}
-	}
+	every = append(every, checkerParts())
 	for _, parts := range every {
 		if err := syncPrompt(c.composedPath(parts), joinParts(parts, source)); err != nil {
 			return err
@@ -346,6 +355,15 @@ func (c *Composer) ComposeReplaced(role claim.Role) (Parts, error) {
 	return c.composed(replacedParts()), nil
 }
 
+// ComposeChecker gives a built-in producer the role text for an attestation task.
+func (c *Composer) ComposeChecker() Parts {
+	return c.composed(checkerParts())
+}
+
+func checkerParts() []string {
+	return append([]string{"checker.md"}, issueParts...)
+}
+
 func composeParts(role claim.Role, isRoot bool) []string {
 	return slices.Concat(compositions[role](isRoot), issueParts)
 }
@@ -373,8 +391,8 @@ var stepParts = func() map[plan.Type]string {
 }()
 
 func (c *Composer) ComposeStep(typ plan.Type, promptFile string) (Parts, error) {
-	if err := c.refuseTaskByCommand(string(typ)); err != nil {
-		return Parts{}, err
+	if c.taskByCommand && typ != "" && !claim.ByCommand(typ.ServesAs()) {
+		return Parts{}, fmt.Errorf("compose role prompt: the text of the type %q is not ready for an agent that gets its task with a command", typ)
 	}
 	paths := []string{c.Part(podPart)}
 	if part, ok := stepParts[typ]; ok {

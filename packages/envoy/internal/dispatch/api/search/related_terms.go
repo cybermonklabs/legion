@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
@@ -30,11 +31,13 @@ select coalesce(string_agg(input.rel || '.' || input.col, ', ' order by input.re
  where not exists (select 1 from pg_attribute a
                     where a.attrelid = to_regclass(input.rel) and a.attname = input.col and not a.attisdropped)`
 
-type searchTermStatsSkip struct {
+// SearchTermStatsSkip remembers whether a refresh has logged that an input is gone, so that a caller
+// that repeats the refresh logs it once.
+type SearchTermStatsSkip struct {
 	logged bool
 }
 
-func (skip *searchTermStatsSkip) gone(ctx context.Context, pool *store.Pool) (string, error) {
+func (skip *SearchTermStatsSkip) gone(ctx context.Context, pool *store.Pool) (string, error) {
 	var gone string
 	if err := pool.QueryRow(ctx, searchTermStatsInputsGone).Scan(&gone); err != nil {
 		if ctx.Err() == nil {
@@ -57,11 +60,7 @@ type SearchTermStatsRefreshOutcome struct {
 	MissingInputs string
 }
 
-func RefreshEverySearchTermStats(ctx context.Context, pool *store.Pool) (SearchTermStatsRefreshOutcome, error) {
-	return refreshEverySearchTermStats(ctx, pool, &searchTermStatsSkip{})
-}
-
-func refreshEverySearchTermStats(ctx context.Context, pool *store.Pool, skip *searchTermStatsSkip) (SearchTermStatsRefreshOutcome, error) {
+func RefreshEverySearchTermStats(ctx context.Context, pool *store.Pool, skip *SearchTermStatsSkip) (SearchTermStatsRefreshOutcome, error) {
 	gone, err := skip.gone(ctx, pool)
 	if err != nil {
 		return SearchTermStatsRefreshOutcome{}, err
@@ -70,7 +69,7 @@ func refreshEverySearchTermStats(ctx context.Context, pool *store.Pool, skip *se
 		return SearchTermStatsRefreshOutcome{MissingInputs: gone}, nil
 	}
 	started := time.Now()
-	projects, err := SearchTermStatsProjects(ctx, pool)
+	projects, err := access.ProjectKeys(ctx, pool)
 	if err != nil {
 		slog.Warn("dispatch: list the projects whose search term statistics to refresh", "error", err)
 		return SearchTermStatsRefreshOutcome{}, fmt.Errorf("list the projects whose search term statistics to refresh: %w", err)
@@ -105,14 +104,6 @@ func refreshEverySearchTermStats(ctx context.Context, pool *store.Pool, skip *se
 	return SearchTermStatsRefreshOutcome{}, errors.Join(failures...)
 }
 
-func SearchTermStatsProjects(ctx context.Context, pool *store.Pool) ([]string, error) {
-	rows, err := pool.Query(ctx, `select key from projects order by key`)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
-}
-
 func sweepSearchTermQueue(ctx context.Context, pool *store.Pool) (int64, error) {
 	tag, err := pool.Exec(ctx, searchTermQueueSweep)
 	if err != nil {
@@ -125,9 +116,9 @@ func sweepSearchTermQueue(ctx context.Context, pool *store.Pool) (int64, error) 
 }
 
 func RunSearchTermStatsRefresh(ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases) {
-	skip := &searchTermStatsSkip{}
+	skip := &SearchTermStatsSkip{}
 	duty.RunLeased(ctx, leases, searchTermStatsLease, interval, duty.TickAtStart, func(ctx context.Context) {
-		_, _ = refreshEverySearchTermStats(ctx, pool, skip)
+		_, _ = RefreshEverySearchTermStats(ctx, pool, skip)
 	})
 }
 
@@ -148,9 +139,7 @@ union all
 select k.search from ` + askrows.Unchecked(askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.Search) + ` k
   left join issues i on i.key = k.issue_key
   left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
- where coalesce(i.project_key, a.project_key) = {project}
-union all
-select m.search from messages m join issues i on i.key = m.issue_key where i.project_key = {project}`
+ where coalesce(i.project_key, a.project_key) = {project}`
 
 var searchTermItemsTSStat = strings.ReplaceAll(searchTermItemsSQL, "{project}", "%1$L")
 
@@ -184,11 +173,7 @@ var searchTermQueuedItemSQL = `
     select k.search, true from ` + askrows.Unchecked(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.Search) + ` k
       left join issues i on i.key = k.issue_key
       left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
-     where it.kind = 'ask' and k.id = it.item_id and coalesce(i.project_key, a.project_key) = $1
-    union all
-    select m.search, true from messages m
-      join issues i on i.key = m.issue_key
-     where it.kind = 'message' and m.id = it.item_id and i.project_key = $1`
+     where it.kind = 'ask' and k.id = it.item_id and coalesce(i.project_key, a.project_key) = $1`
 
 var searchTermStatsStep = `
 with snapshot as materialized (
@@ -206,6 +191,7 @@ changed as (
   select distinct on (kind, ` + searchTermQueueItemKeySQL + `)
          kind, issue_key, artifact_id, item_id, old_search
     from queued
+   where kind <> 'message'
    order by kind, ` + searchTermQueueItemKeySQL + `, id
 ),
 held as (

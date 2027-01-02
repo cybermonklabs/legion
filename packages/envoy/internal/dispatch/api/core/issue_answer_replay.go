@@ -15,18 +15,23 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const keptRefusalText = "this request was refused when it was first sent: send it under a new Idempotency-Key to read why"
 
-func ProjectKeptIssueAnswer(ctx context.Context, q store.Queryer, named string, status int, body []byte, kept apirefusal.Form) ([]byte, error) {
+func ProjectKeptIssueAnswer(ctx context.Context, q store.Queryer, named string, status int, body []byte, kept refusalform.Form) ([]byte, error) {
 	body, err := withoutKeptIssueEligibility(ctx, body)
 	if err != nil {
+		return nil, err
+	}
+	if body, err = withoutKeptPriorities(ctx, status, body, kept); err != nil {
 		return nil, err
 	}
 	return ProjectKeptIssueKeys(ctx, q, named, status, body, kept)
@@ -37,24 +42,56 @@ func withoutKeptIssueEligibility(ctx context.Context, body []byte) ([]byte, erro
 	if !mounted || route.Version != ApiV1 || !answersIssue(route.Shape) {
 		return body, nil
 	}
-	kept, err := withoutIssueEligibility(body)
+	return rewriteKeptIssues(body, withoutIssueEligibility)
+}
+
+func withoutKeptPriorities(ctx context.Context, status int, body []byte, kept apirefusal.Form) ([]byte, error) {
+	route, mounted := MountedRoute(ctx)
+	_, limited := RestrictedPersonViewer(ctx)
+	if !limited || !mounted || !answersIssue(route.Shape) && !refusesOverIssues(route.Shape, status) {
+		return body, nil
+	}
+	if status >= http.StatusBadRequest {
+		details, err := readKeptRefusalDetails(body, kept)
+		if err != nil {
+			return nil, err
+		}
+		if slices.ContainsFunc(PriorityRefusals, func(code apicode.Code) bool { return code.Name() == details.code }) {
+			return withoutReason(body, kept)
+		}
+	}
+	return rewriteKeptIssues(body, withoutIssuePriorities)
+}
+
+func withoutIssuePriorities(issue []byte) ([]byte, error) {
+	var err error
+	for member, none := range unreadPriorities {
+		if issue, err = replaceMember(issue, member, func([]byte) ([]byte, error) { return none, nil }); err != nil {
+			return nil, err
+		}
+	}
+	return issue, nil
+}
+
+func rewriteKeptIssues(body []byte, rewrite func(issue []byte) ([]byte, error)) ([]byte, error) {
+	kept, err := rewrite(body)
 	if err != nil {
 		return nil, err
 	}
-	if kept, err = replaceMember(kept, "issue", withoutIssueEligibility); err != nil {
+	if kept, err = replaceMember(kept, "issue", rewrite); err != nil {
 		return nil, err
 	}
-	return replaceMember(kept, "changed", withoutChangedIssuesEligibility)
+	return replaceMember(kept, "changed", func(changed []byte) ([]byte, error) { return rewriteChangedIssues(changed, rewrite) })
 }
 
-func withoutChangedIssuesEligibility(changed []byte) ([]byte, error) {
+func rewriteChangedIssues(changed []byte, rewrite func(issue []byte) ([]byte, error)) ([]byte, error) {
 	var entries []json.RawMessage
 	if err := json.Unmarshal(changed, &entries); err != nil {
 		return nil, err
 	}
 	modified := false
 	for index, entry := range entries {
-		kept, err := replaceMember(entry, "issue", withoutIssueEligibility)
+		kept, err := replaceMember(entry, "issue", rewrite)
 		if err != nil {
 			return nil, err
 		}
@@ -74,7 +111,7 @@ func withoutIssueEligibility(stored []byte) ([]byte, error) {
 	return contracts.WithoutMembers(stored, "eligible", "unmet_blockers")
 }
 
-func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, status int, body []byte, kept apirefusal.Form) ([]byte, error) {
+func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, status int, body []byte, kept refusalform.Form) ([]byte, error) {
 	route, mounted := MountedRoute(ctx)
 	if !mounted || !ViewerHidesRows(ctx) || !answersIssue(route.Shape) && !refusesOverIssues(route.Shape, status) {
 		return body, nil
@@ -117,7 +154,7 @@ func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, st
 var waitedIssueNotFound = regexp.MustCompile("^(?s:" +
 	fmt.Sprintf(waitedIssueNotFoundText, "(?:"+BlockedByMember+"|"+needsMember+")", ".*") + ")$")
 
-func withoutWaitedIssueNotFound(ctx context.Context, q store.Queryer, body []byte, kept apirefusal.Form) ([]byte, error) {
+func withoutWaitedIssueNotFound(ctx context.Context, q store.Queryer, body []byte, kept refusalform.Form) ([]byte, error) {
 	details, err := readKeptRefusalDetails(body, kept)
 	if err != nil || !waitedIssueNotFound.MatchString(details.reason) {
 		return body, err
@@ -141,7 +178,7 @@ func answersIssue(shape RouteShape) bool {
 }
 
 func refusesOverIssues(shape RouteShape, status int) bool {
-	listsIssues := func(answer RouteAnswer) bool {
+	listsIssues := func(answer routing.StatusBody) bool {
 		if answer.Status != status {
 			return false
 		}
@@ -156,7 +193,7 @@ func refusesOverIssues(shape RouteShape, status int) bool {
 
 type keptIssueSight struct {
 	hides, leavesOut func(key string) bool
-	kept             apirefusal.Form
+	kept             refusalform.Form
 }
 
 func (sight keptIssueSight) project(body []byte, refused bool) ([]byte, error) {
@@ -185,7 +222,20 @@ func (sight keptIssueSight) issue(issue []byte) ([]byte, error) {
 			return nil, err
 		}
 	}
-	return issue, nil
+	if issue, err = replaceMember(issue, "needs_change", sight.needsChange); err != nil {
+		return nil, err
+	}
+	return replaceMember(issue, "components", func(components []byte) ([]byte, error) {
+		return replaceMember(components, "inherited_from", sight.key)
+	})
+}
+
+func (sight keptIssueSight) needsChange(change []byte) ([]byte, error) {
+	change, err := replaceMember(change, "added", sight.keys)
+	if err != nil {
+		return nil, err
+	}
+	return replaceMember(change, "removed", sight.keys)
 }
 
 func (sight keptIssueSight) key(value []byte) ([]byte, error) {
@@ -274,7 +324,7 @@ func replaceMember(object []byte, name string, rewrite func(member []byte) ([]by
 	return slices.Concat(object[:start], member, object[end:]), nil
 }
 
-func withoutReason(body []byte, kept apirefusal.Form) ([]byte, error) {
+func withoutReason(body []byte, kept refusalform.Form) ([]byte, error) {
 	var refusal struct {
 		Type            json.RawMessage `json:"type,omitempty"`
 		Title           json.RawMessage `json:"title,omitempty"`
@@ -290,7 +340,7 @@ func withoutReason(body []byte, kept apirefusal.Form) ([]byte, error) {
 		return nil, fmt.Errorf("decode a kept issue refusal: %w", err)
 	}
 	refusal.Error = keptRefusalText
-	if kept == apirefusal.V2Problem {
+	if kept == refusalform.V2Problem {
 		refusal.Steps = nil
 		if refusal.Detail != nil {
 			refusal.Detail = json.RawMessage(`"` + keptRefusalText + `"`)
@@ -327,7 +377,7 @@ func (details keptRefusalDetails) listsIssues() bool {
 	return details.code == apicode.ParentStatusConflict.Name() || details.code == apicode.ForeignChildOpen.Name()
 }
 
-func readKeptRefusalDetails(body []byte, kept apirefusal.Form) (keptRefusalDetails, error) {
+func readKeptRefusalDetails(body []byte, kept refusalform.Form) (keptRefusalDetails, error) {
 	var wire struct {
 		Code, Error string
 		Issues      []json.RawMessage
@@ -335,7 +385,7 @@ func readKeptRefusalDetails(body []byte, kept apirefusal.Form) (keptRefusalDetai
 	if err := json.Unmarshal(body, &wire); err != nil {
 		return keptRefusalDetails{}, fmt.Errorf("decode a kept issue refusal: %w", err)
 	}
-	named, err := issueKeysIn(body, "changed", apirefusal.InvocationStepsMember(kept))
+	named, err := issueKeysIn(body, "changed", refusalform.InvocationStepsMember(kept))
 	if err != nil {
 		return keptRefusalDetails{}, fmt.Errorf("decode the members of a kept issue refusal: %w", err)
 	}
@@ -352,7 +402,7 @@ func readKeptRefusalDetails(body []byte, kept apirefusal.Form) (keptRefusalDetai
 	return details, nil
 }
 
-var IssueKeyInText = regexp.MustCompile(text.IssueKeyShape)
+var IssueKeyInText = regexp.MustCompile(keyshape.IssueKeyShape)
 
 func issueKeysIn(body []byte, leftOut ...string) ([]string, error) {
 	var keys []string

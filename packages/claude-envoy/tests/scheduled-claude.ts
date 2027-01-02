@@ -14,7 +14,11 @@ import {
   type ScheduledProcess,
   type Scheduler,
 } from "@legion/envoy-client/test/harness-scheduler"
-import type { ListenerModel } from "@legion/envoy-client/test/listener-model"
+import {
+  createRelayedMail,
+  type ListenerModel,
+  type RelayedMail,
+} from "@legion/envoy-client/test/listener-model"
 import {
   createEnvoyClient,
   type EnvoyClient,
@@ -53,9 +57,21 @@ interface RelayFrame {
   readonly storedAt?: string
 }
 
+interface SentFrame extends RelayFrame {
+  readonly sessionID: string
+}
+
 type SessionExtra = Partial<Pick<ChannelSessionOptions, "handoffPid">> & {
   readonly notifier?: FakeNotifier
+  readonly askedFile?: string
 }
+
+export type ReadFault = (
+  sessionID: string,
+  process: string,
+) => Promise<Awaited<ReturnType<DeliveryRecords["read"]>> | undefined>
+
+export type WriteHold = (process: string, batch: readonly HostRecord[]) => Promise<void> | undefined
 
 export interface ClaudeProcess {
   readonly process: ScheduledProcess
@@ -69,6 +85,7 @@ export interface ClaudeProcess {
   ) => Promise<ChannelSession>
   readonly handOff: (stateDirectory: string, sessionID: string) => Promise<void>
   readonly adopts: (sessionID: string) => Promise<void>
+  readonly session: () => string
   readonly relay: (sessionID: string, frame: RelayFrame) => void
   readonly status: (type: ChannelConnectionStatus["type"]) => void
 }
@@ -80,6 +97,7 @@ interface ScheduledClaude {
     options?: { readonly offset?: number; readonly records?: false },
   ) => ClaudeProcess
   readonly kill: (process: ClaudeProcess) => void
+  readonly records: (sessionID: string) => HostRecord[]
   readonly saved: (sessionID: string) => SavedFollows
 }
 
@@ -95,7 +113,12 @@ interface SessionStore {
 }
 
 const openRecords =
-  ({ saved, cards }: SessionStore, shown: readonly string[]): OpenHostRecords =>
+  (
+    { saved, cards }: SessionStore,
+    shown: readonly string[],
+    readFault: (sessionID: string) => ReturnType<ReadFault> | undefined,
+    heldWrite: (batch: readonly HostRecord[]) => Promise<void> | undefined,
+  ): OpenHostRecords =>
   async ({ binding }) => {
     const read = () => projectRecords(binding, saved)
     const view = read()
@@ -108,6 +131,7 @@ const openRecords =
       fence: { kind: "local" },
     })
     const append = async (_binding: Binding, batch: readonly HostRecord[]) => {
+      await heldWrite(batch)
       saved.push(...batch)
       return { kind: "committed", receipt: receiptNow() } as const
     }
@@ -121,7 +145,7 @@ const openRecords =
     }
     const records: DeliveryRecords = {
       capability: "confirmed",
-      read: async () => read(),
+      read: async () => (await readFault(binding.sessionId)) ?? read(),
       findRow,
       findRepeat: findRow,
       confirmRow: async (_binding, row) => ({
@@ -279,7 +303,10 @@ export function dispatchRemoval(
 class ScheduledNats extends FakeNats {
   private frozen = false
 
-  constructor(private readonly owner: ScheduledProcess) {
+  constructor(
+    private readonly owner: ScheduledProcess,
+    private readonly mail: RelayedMail<SentFrame>,
+  ) {
     super()
     owner.onKill(() => {
       this.frozen = true
@@ -288,6 +315,7 @@ class ScheduledNats extends FakeNats {
 
   override subscribe(subject: string): ChannelTopicSubscription {
     const inner = super.subscribe(subject)
+    this.mail.subscribed(subject, this.push)
     const isFrozen = () => this.frozen
     return {
       unsubscribe: () => inner.unsubscribe(),
@@ -305,15 +333,23 @@ class ScheduledNats extends FakeNats {
   }
 
   override publish(subject: string, data: Uint8Array): void {
-    if (!this.frozen) super.publish(subject, data)
+    if (this.frozen) return
+    super.publish(subject, data)
+    this.mail.answered(subject, new TextDecoder().decode(data))
   }
 
   scheduledRelay(sessionID: string, frame: RelayFrame): void {
-    this.owner.frame(
-      deliverSubject(sessionID),
-      `relay frame ${frame.seq} on ${frame.subject}`,
-      () => this.emitRelay(sessionID, frame),
-    )
+    this.mail.send(deliverSubject(sessionID), { ...frame, sessionID }, this.push)
+  }
+
+  private readonly push = (frame: SentFrame, delivered: number): void => {
+    const subject = deliverSubject(frame.sessionID)
+    const subscription = this.subscriptions.get(subject)
+    this.owner.frame(subject, `relay frame ${frame.seq} on ${frame.subject}`, () => {
+      if (subscription !== undefined && this.subscriptions.get(subject) === subscription) {
+        this.emitRelay(frame.sessionID, { ...frame, delivered })
+      }
+    })
   }
 
   scheduledStatus(type: ChannelConnectionStatus["type"]): void {
@@ -323,7 +359,12 @@ class ScheduledNats extends FakeNats {
 
 export function useScheduledClaude(): (
   listener: ListenerModel,
-  options: { readonly seed: number; readonly product: ClaudeProduct },
+  options: {
+    readonly seed: number
+    readonly product: ClaudeProduct
+    readonly readFault?: ReadFault
+    readonly writeHold?: WriteHold
+  },
 ) => ScheduledClaude {
   let current: Scheduler | undefined
   const realKill = globalThis.process.kill
@@ -334,9 +375,10 @@ export function useScheduledClaude(): (
     simulated.clear()
     globalThis.process.kill = realKill
   })
-  return (listener, { seed, product }) => {
+  return (listener, { seed, product, readFault, writeHold }) => {
     const scheduler = createScheduler({ seed, listener })
     const stores = new Map<string, SessionStore>()
+    const mail = createRelayedMail<SentFrame>()
     const shown: string[] = []
     const storeOf = (sessionID: string): SessionStore => {
       const store = stores.get(sessionID) ?? { saved: [], cards: [] }
@@ -357,7 +399,7 @@ export function useScheduledClaude(): (
       const process = scheduler.start(name, offset === undefined ? {} : { offset })
       const pid = PID_MAX_LIMIT + simulated.size
       simulated.set(pid, process)
-      const connection = new ScheduledNats(process)
+      const connection = new ScheduledNats(process, mail)
       const sessions: ChannelSession[] = []
       const client = createEnvoyClient({
         baseUrl: "http://listener",
@@ -400,7 +442,12 @@ export function useScheduledClaude(): (
                   ...own,
                   hostRecords: {
                     open: (opening) =>
-                      openRecords(storeOf(opening.binding.sessionId), shown)(opening),
+                      openRecords(
+                        storeOf(opening.binding.sessionId),
+                        shown,
+                        (session) => readFault?.(session, name),
+                        (batch) => writeHold?.(name, batch),
+                      )(opening),
                     file: (session) => `the records of ${session}`,
                   },
                 })
@@ -416,6 +463,7 @@ export function useScheduledClaude(): (
           adoptions.set(sessionID, adoption)
           await adoption.promise
         },
+        session: () => identity?.id ?? "",
         relay: (sessionID, frame) => connection.scheduledRelay(sessionID, frame),
         status: (type) => connection.scheduledStatus(type),
       }
@@ -424,6 +472,7 @@ export function useScheduledClaude(): (
       scheduler,
       start,
       kill: ({ process }) => scheduler.kill(process),
+      records: (sessionID) => storeOf(sessionID).saved,
       saved: (sessionID) =>
         savedFollows({ records: storeOf(sessionID).saved.map((record) => ({ raw: "", record })) }),
     }

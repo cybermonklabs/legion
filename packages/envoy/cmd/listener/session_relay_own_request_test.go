@@ -23,8 +23,8 @@ type termEndRig struct {
 	standIn   *sessionStandIn
 }
 
-// newTermEndRig relays an idle session under a term whose hand-over of the session's pull runs
-// atHandOver first. Each later change of the term first forgets the ended runs that it may forget.
+// newTermEndRig relays an idle session under a term whose end runs atHandOver before the session's
+// pull is first detached. Each later change of the term first forgets the ended runs it may forget.
 func newTermEndRig(t *testing.T, atHandOver func(rig *termEndRig)) *termEndRig {
 	t.Helper()
 	url := testnats.URL(t)
@@ -36,13 +36,19 @@ func newTermEndRig(t *testing.T, atHandOver func(rig *termEndRig)) *termEndRig {
 	})}
 	rig.relayRig = relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, link.URL(), nil, dial), url, relayPauseFirst, relayPauseMax, nil)
 	var once sync.Once
-	rig.relays.handOverBegins = func(handed string, reason relayCancelReason) {
-		if handed == rig.sessionID && reason == relayCancelTermEnded {
+	beforeDetach := func(handed string) {
+		if handed == rig.sessionID {
 			once.Do(func() { atHandOver(rig) })
 		}
 	}
+	rig.relays.pastTermBegins = beforeDetach
+	rig.relays.handOverBegins = func(handed string, reason relayCancelReason) {
+		if reason == relayCancelTermEnded {
+			beforeDetach(handed)
+		}
+	}
 	rig.relays.beforeOwnershipDrain = rig.relays.pruneStopped
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	rig.standIn = startSessionStandIn(t, url, rig.sessionID, answerDone)
 	rig.subscribe(t, consumerRegistration(rig.sessionID, "epoch-1"))
 	first, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(rig.sessionID))
@@ -53,7 +59,7 @@ func newTermEndRig(t *testing.T, atHandOver func(rig *termEndRig)) *termEndRig {
 
 func (r *termEndRig) endTerm(t *testing.T) {
 	t.Helper()
-	r.relays.setOwned(false)
+	r.relays.clearOwned(nil)
 	waitFor(t, "the ended term's hand-over of the session", func() bool {
 		whole, failed := relayHandOverLines(relayCancelTermEnded)
 		logs := r.harness.logs.String()
@@ -87,14 +93,14 @@ func TestTheNextTermKeepsTheConsumerAfterACleanEnd(t *testing.T) {
 	rig.endTerm(t)
 	before := rig.consumer(t, "the ended term's request to go", waitingRequests(0))
 	name, _ := bus.SessionConsumerName(rig.sessionID)
-	other, err := rig.consumers.Pull(testwait.Context(t), rig.sessionID, name)
+	other, err := rig.consumers.Pull(testwait.Context(t), rig.sessionID, name, nil)
 	if err != nil {
 		t.Fatalf("pull %s as another listener: %v", rig.sessionID, err)
 	}
 	t.Cleanup(other.Stop)
 	rig.consumer(t, "the other listener's request to wait", waitingRequests(1))
 
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	after := rig.consumer(t, "the next term's relay to pull", func(info *jetstream.ConsumerInfo) bool {
 		return info.NumWaiting == 2 || !info.Created.Equal(before.Created)
 	})

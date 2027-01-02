@@ -730,7 +730,7 @@ func TestASignInsFailedTradeNamesOnlyTheCureOfItsClass(t *testing.T) {
 		logins int
 	}{
 		{"a sign-in the broker revoked", http.StatusBadRequest, map[string]any{"error": "invalid_grant",
-			"error_description": "ada@example.com revoked this machine's sign-in, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`."}, 1},
+			"error_description": "ada@example.com's sign-in on this machine was revoked, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`."}, 1},
 		{"a machine the deployment does not list", http.StatusBadRequest, map[string]any{"error": "invalid_request",
 			"error_description": "The subject token was refused: no entry lists the Google account box@fleet.iam.gserviceaccount.com, which the actor token names as the machine."}, 0},
 		{"a person Dispatch holds", http.StatusBadRequest, map[string]any{"error": "membership_held", "error_description": held}, 0},

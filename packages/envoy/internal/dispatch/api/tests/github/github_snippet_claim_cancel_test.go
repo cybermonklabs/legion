@@ -19,9 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveGithub "github.com/sjawhar/envoy/internal/dispatch/api/github"
+	"github.com/sjawhar/envoy/internal/dispatch/api/github"
+	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
+	githubrows "github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -32,17 +33,17 @@ func TestASnippetReadTheExitDeadlineCutsWhileItTakesItsClaimLeavesNoClaim(t *tes
 	owner, name, _ := strings.Cut(apitest.SnippetRepository, "/")
 	for _, row := range []struct {
 		name string
-		read func(t *testing.T, served *api.ServerForTest, held *store.Pool, authority store.GitHubAuthority) error
+		read func(t *testing.T, served *api.ServerForTest, held *store.Pool, authority dispatchgithub.RepositoryAuthority) error
 	}{
-		{"the file read", func(t *testing.T, served *api.ServerForTest, held *store.Pool, authority store.GitHubAuthority) error {
+		{"the file read", func(t *testing.T, served *api.ServerForTest, held *store.Pool, authority dispatchgithub.RepositoryAuthority) error {
 			blob := apitest.SnippetCommit + "/main.go"
-			_, err := api.ServerGithubSnippetsForTest(served).Read(t.Context(), served.Deps.GitHub, held, githubauthority.Reader{}, githubapp.Credential{},
+			_, err := api.ServerGithubSnippetsForTest(served).Read(t.Context(), served.Deps.GitHub, held, dispatchgithub.Reader{}, githubapp.Credential{},
 				authority.Generation, owner, name, blob, strings.Split(blob, "/"))
 			return err
 		}},
-		{"the authority recheck", func(t *testing.T, served *api.ServerForTest, held *store.Pool, authority store.GitHubAuthority) error {
-			verdict, _ := githubauthority.Judge(authority.State)
-			return apiMoveGithub.ServerRecheckSnippetAuthorityForTest(&apiMoveGithub.Server{Server: served.Server}, t.Context(), held, apitest.SnippetRepository, owner, name, githubauthority.Reader{}, githubapp.Credential{}, verdict)
+		{"the authority recheck", func(t *testing.T, served *api.ServerForTest, held *store.Pool, authority dispatchgithub.RepositoryAuthority) error {
+			verdict, _ := dispatchgithub.Judge(authority.State)
+			return github.ServerRecheckSnippetAuthorityForTest(&github.Server{Server: served.Server}, t.Context(), held, apitest.SnippetRepository, owner, name, dispatchgithub.Reader{}, githubapp.Credential{}, verdict)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -50,15 +51,7 @@ func TestASnippetReadTheExitDeadlineCutsWhileItTakesItsClaimLeavesNoClaim(t *tes
 			rig := newSnippetAuthorityRig(t, "PUBLIC")
 			served := rig.servers[0]
 			core.GitHubSnippetFilesInitForTest(api.ServerGithubSnippetsForTest(served))
-			claims := func() int {
-				t.Helper()
-				var count int
-				if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from github_read_claims`).Scan(&count); err != nil {
-					t.Fatalf("count the GitHub read claims: %v", err)
-				}
-				return count
-			}
-			authority, err := store.GitHubSnippets{Pool: rig.database.Pool}.Authority(t.Context(), apitest.SnippetRepository, githubauthority.Reader{})
+			authority, err := dispatchgithub.Authority(t.Context(), rig.database.Pool, apitest.SnippetRepository, dispatchgithub.Reader{})
 			if err != nil {
 				t.Fatalf("read the repository's authority: %v", err)
 			}
@@ -69,7 +62,7 @@ func TestASnippetReadTheExitDeadlineCutsWhileItTakesItsClaimLeavesNoClaim(t *tes
 			go func() { answered <- row.read(t, served, held, authority) }()
 			testwait.Receive(t, "the claim's statement to reach the database", hold.executed)
 			testwait.Until(t, "the held claim's statement to commit", func() (int, bool) {
-				count := claims()
+				count := githubrows.CountReadClaims(t, rig.database.Pool)
 				return count, count == 1
 			})
 			api.ServerBackgroundForTest(served).ArmExit(time.Now())
@@ -80,7 +73,7 @@ func TestASnippetReadTheExitDeadlineCutsWhileItTakesItsClaimLeavesNoClaim(t *tes
 			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("the read whose claim the exit deadline cut returned %v, want an error that wraps %v", err, context.Canceled)
 			}
-			if count := claims(); count != 0 {
+			if count := githubrows.CountReadClaims(t, rig.database.Pool); count != 0 {
 				t.Fatalf("%d GitHub read claims held once the exit deadline cut the claim's answer, want none: the claim committed, and another process would wait out its lease", count)
 			}
 		})
@@ -124,7 +117,7 @@ type claimHeldConn struct {
 }
 
 func (c *claimHeldConn) Write(b []byte) (int, error) {
-	if bytes.Contains(b, []byte("insert into github_read_claims")) {
+	if bytes.Contains(b, []byte("insert into duty_holds")) {
 		c.parsed.Store(true)
 	}
 	n, err := c.Conn.Write(b)

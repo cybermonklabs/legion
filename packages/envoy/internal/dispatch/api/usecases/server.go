@@ -17,7 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
-	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 
@@ -112,7 +112,7 @@ func (s *Server) WriteSocketRefusal(w http.ResponseWriter, r *http.Request, err 
 // beside that read, and beside serveLiveSocket's read of the page's build (retiredBuild) after it.
 // A document socket's checks start once its caller gate has resolved its caller
 // (refuseDocumentSocketCredential) and decideDocumentSocketCaller has decided who the socket is,
-// before the sight gate reads its viewer (documentSocketViewer) and its room's
+// before it reads what its caller may see (documentSocketViewer) and its room's
 // project (seenDocumentSocket), so they run beside those reads. A check that closes the socket
 // while any of these reads waits cancels it, and the upgrade is refused with what the check
 // found, its refusal as a request is refused, or 500 where it had no answer in time
@@ -176,7 +176,7 @@ func (s *Server) WhileCallerResolves(stillResolves, readsRoom func(*http.Request
 			}
 			var handedOn <-chan time.Time
 			if readsRoom != nil {
-				handedOn = apiMoveDocuments.RoomReadsFrom(check)
+				handedOn = documents.RoomReadsFrom(check)
 			}
 			var readAt time.Time
 			var reads clock.Timer

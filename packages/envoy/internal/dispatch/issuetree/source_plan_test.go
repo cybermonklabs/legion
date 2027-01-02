@@ -10,6 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
+// TestTheTreeFindsWhatIsPlacedUnderEachParentByTheIndexIntoANode reads what is placed under two
+// lenses and two comments, one of them named message by what is placed on it, out of many placements.
 func TestTheTreeFindsWhatIsPlacedUnderEachParentByTheIndexIntoANode(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -24,8 +26,15 @@ func TestTheTreeFindsWhatIsPlacedUnderEachParentByTheIndexIntoANode(t *testing.T
 		`insert into graph_tuples (from_kind,from_id,kind,to_kind,to_id,at,who,source_event,asserted)
 			select 'lens','parent-'||n,'part_of','issue','TREE-1',now(),'{"kind":"user","id":"alice"}'::jsonb,0,true
 			from generate_series(1,2) n`,
+		`insert into comments (id,issue_key,author,body)
+			select ('00000000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid,'TREE-1','{"kind":"user","id":"alice"}','A post with nodes'
+			from generate_series(1,2) n`,
 		`insert into graph_tuples (from_kind,from_id,kind,to_kind,to_id,at,who,source_event,asserted)
 			select 'interaction','child-'||n,'part_of','lens','parent-'||n%2000,now(),'{"kind":"user","id":"alice"}'::jsonb,0,true
+			from generate_series(1,20000) n`,
+		`insert into graph_tuples (from_kind,from_id,kind,to_kind,to_id,at,who,source_event,asserted)
+			select 'lens','lens-'||n,'part_of',case n%2 when 0 then 'comment' else 'message' end,'00000000-0000-4000-8000-'||lpad((n%2000)::text,12,'0'),
+				now(),'{"kind":"user","id":"alice"}'::jsonb,0,true
 			from generate_series(1,20000) n`,
 		`analyze graph_tuples`,
 	} {
@@ -34,20 +43,30 @@ func TestTheTreeFindsWhatIsPlacedUnderEachParentByTheIndexIntoANode(t *testing.T
 		}
 	}
 	source := NewStoreSource(database.Pool, "TREE-1", model.Actor{Kind: "user", ID: "alice"}, model.Viewer{Open: true, All: true})
-	parents := source.arguments([]Position{{Kind: "lens", ID: "parent-1"}, {Kind: "lens", ID: "parent-2"}})
+	positions := []Position{{Kind: "lens", ID: "parent-1"}, {Kind: "lens", ID: "parent-2"},
+		{Kind: "comment", ID: "00000000-0000-4000-8000-000000000001"}, {Kind: "comment", ID: "00000000-0000-4000-8000-000000000002"}}
+	for _, p := range positions {
+		source.placed[branchOwner{p.Kind, p.ID}] = true
+	}
+	parents := source.arguments(positions)
 	keys := explaintest.NewIndexKeys(database.Pool)
 	byKey := map[string]string{"graph_tuples": explaintest.AnyIndex}
+	childrenOfAParent := []string{" on graph_tuples", " ran 4 time(s)", " under ((to_kind = ANY (ARRAY[p.kind, ", " AND (to_id = p.id)"}
+	placeOfANode := []string{" on graph_tuples using ", " under ((from_kind = child.kind) AND (from_id = child.id)"}
 	for _, read := range []struct {
 		name string
 		explaintest.Statement
+		probe []string
 	}{
-		{"the count of each parent's children", explaintest.Statement{SQL: countTreeSource, Args: parents}},
-		{"the read of each parent's children", explaintest.Statement{SQL: readTreeSource, Args: append(parents, MaxChildren)}},
+		{"the walk from each parent up to the issue", explaintest.Statement{SQL: placedOwners, Args: []any{
+			[]string{"lens", "lens"}, []string{"parent-1", "parent-2"}, source.issue, source.actor, source.viewer,
+		}}, placeOfANode},
+		{"the count of each parent's children", explaintest.Statement{SQL: countTreeSource, Args: parents}, childrenOfAParent},
+		{"the read of each parent's children", explaintest.Statement{SQL: readTreeSource, Args: append(parents, MaxChildren)}, childrenOfAParent},
 	} {
 		for _, mode := range explaintest.PlanCacheModes {
 			plan := explaintest.ExplainAfter(t, ctx, database.Pool, nil, read.Statement, mode, "json")
 			forbidden, allowed := explaintest.UnprobedReads(t, keys, plan, byKey)
-			// Each of these walks holds the ancestors of one node alone, so a scan of it for each parent reads no batch again.
 			forbidden = slices.DeleteFunc(forbidden, func(line string) bool {
 				return strings.HasPrefix(line, "CTE Scan on placed ran ") || strings.HasPrefix(line, "CTE Scan on stale_walk ran ")
 			})
@@ -56,9 +75,9 @@ func TestTheTreeFindsWhatIsPlacedUnderEachParentByTheIndexIntoANode(t *testing.T
 					read.name, mode, strings.Join(forbidden, "\n  "), explaintest.Outline(t, plan))
 			}
 			if !slices.ContainsFunc(allowed, func(line string) bool {
-				return strings.Contains(line, " on graph_tuples using ") && strings.Contains(line, " ran 2 time(s) under ((to_kind = p.kind) AND (to_id = p.id)")
+				return !slices.ContainsFunc(read.probe, func(part string) bool { return !strings.Contains(line, part) })
 			}) {
-				t.Errorf("%s under %s does not find what is placed under each parent by the index into a node:\n  %s", read.name, mode, strings.Join(allowed, "\n  "))
+				t.Errorf("%s under %s does not find the edges of each node by an index:\n  %s", read.name, mode, strings.Join(allowed, "\n  "))
 			}
 			t.Logf("%s under %s:\n  %s", read.name, mode, strings.Join(allowed, "\n  "))
 		}

@@ -18,8 +18,10 @@ import (
 )
 
 func TestTaskReportRetirementPreservesSubmissionIdentityAndDisposition(t *testing.T) {
+	t.Parallel()
 	for _, disposition := range []string{report.Applied, report.Historical} {
 		t.Run(disposition, func(t *testing.T) {
+			t.Parallel()
 			f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask())
 			attempt := f.Take(t, "join", f.Team)
 			worker := f.Worker(t, "session-joiner")
@@ -105,6 +107,7 @@ func TestTaskReportRetirementPreservesSubmissionIdentityAndDisposition(t *testin
 }
 
 func TestLosingSameLaunchReportReturnsExactConflict(t *testing.T) {
+	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
 	team := uuid.NewString()
@@ -134,6 +137,7 @@ func TestLosingSameLaunchReportReturnsExactConflict(t *testing.T) {
 }
 
 func TestTaskDowngradeCannotReturnAnAcceptedReceipt(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask())
 	attempt := f.Take(t, "join", f.Team)
 	worker := f.Worker(t, "session-joiner")
@@ -154,6 +158,7 @@ func TestTaskDowngradeCannotReturnAnAcceptedReceipt(t *testing.T) {
 }
 
 func TestHistoricalTaskHandoffRefusesAskBlocks(t *testing.T) {
+	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
 	team := uuid.NewString()
@@ -175,6 +180,7 @@ func TestHistoricalTaskHandoffRefusesAskBlocks(t *testing.T) {
 }
 
 func TestLatestTaskReceiptPrefersAcceptedEvidenceToNewerHistory(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask())
 	attempt := f.Take(t, "join", f.Team)
 	first, second := f.Worker(t, "session-first-worker"), f.Worker(t, "session-second-worker")
@@ -199,6 +205,7 @@ func TestLatestTaskReceiptPrefersAcceptedEvidenceToNewerHistory(t *testing.T) {
 }
 
 func TestCurrentTaskCheckingByTypeOrAttestationRefusesWrongCommitAsInput(t *testing.T) {
+	t.Parallel()
 	for _, task := range []map[string]any{
 		{"id": "check", "role": "quality", "type": "reviewing"},
 		{"id": "check", "role": "quality", "attests": []string{"join"}},
@@ -219,6 +226,7 @@ func TestCurrentTaskCheckingByTypeOrAttestationRefusesWrongCommitAsInput(t *test
 }
 
 func TestCurrentAcceptanceWrongCommitIsInputButLateWrongCommitIsStale(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "accept", "role": "acceptance"})
 	worker := f.Worker(t, "session-architect")
 	publication := testserver.RoleHolderPublication(f.Issue, []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: worker.Token}})
@@ -242,6 +250,7 @@ func TestCurrentAcceptanceWrongCommitIsInputButLateWrongCommitIsStale(t *testing
 // the architect of another issue, such as Q's parent, cannot launch Q's acceptance, and Q's own
 // architect then launches it and its pass stands.
 func TestAnAcceptanceTaskLaunchesOnlyUnderItsIssuesOwnArchitect(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "accept", "role": "acceptance"})
 	own := f.Worker(t, "session-child-architect")
 	parent := f.Worker(t, "session-parent-architect")

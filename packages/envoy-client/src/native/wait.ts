@@ -1,9 +1,17 @@
 export const REPEAT_FIRST_MS = 5_000;
-const REPEAT_MAX_MS = 24_000;
-const CLAIM_MAX_MS = 60_000;
 const QUIET_MS = 60_000;
-const NAMED_MIN_MS = 1_000;
+export const NAMED_MIN_MS = 1_000;
 const NAMED_MAX_MS = 24 * 60 * 60_000;
+
+/** @internal A call without an answer goes again after `first`, and then after twice as long each time, up to `most`. */
+export interface Pauses {
+  readonly first: number;
+  readonly most: number;
+}
+
+export const PAUSES: Pauses = { first: REPEAT_FIRST_MS, most: 30_000 };
+const ROLE_PAUSES: Pauses = { first: REPEAT_FIRST_MS, most: 24_000 };
+const CLAIM_PAUSES: Pauses = { first: REPEAT_FIRST_MS, most: 60_000 };
 
 export interface Wait {
   readonly call?: number;
@@ -25,10 +33,10 @@ export function ask(
   now: number,
   random: () => number,
   before?: Wait,
-  most = REPEAT_MAX_MS
+  pauses = ROLE_PAUSES
 ): Wait {
   const tries = (before?.tries ?? 0) + 1;
-  const until = now + repeatPause(tries, random, most);
+  const until = now + repeatPause(tries, random, pauses);
   const { since = now, missingSince = now } = before ?? {};
   return { call, since, missingSince, tries, until };
 }
@@ -60,7 +68,7 @@ export function isDue(wait: Wait, now: number): boolean {
 }
 
 export function claimPause(nth: number, random: () => number): number {
-  return repeatPause(nth, random, CLAIM_MAX_MS);
+  return repeatPause(nth, random, CLAIM_PAUSES);
 }
 
 export function streakAt(streak: Streak, now: number): Streak {
@@ -71,8 +79,8 @@ export function streakPause({ length }: Streak, random: () => number): number {
   return length === 0 ? 0 : claimPause(length, random);
 }
 
-export function repeatPause(nth: number, random: () => number, most = 30_000): number {
-  return longer(Math.min(REPEAT_FIRST_MS * 2 ** (nth - 1), most), random);
+export function repeatPause(nth: number, random: () => number, pauses = PAUSES): number {
+  return longer(Math.min(pauses.first * 2 ** (nth - 1), pauses.most), random);
 }
 
 function longer(ms: number, random: () => number): number {

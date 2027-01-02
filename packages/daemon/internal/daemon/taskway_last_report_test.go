@@ -23,52 +23,71 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func TestTheLastReportOfAProgramThatDiedCountsBeforeItsLaunchIsRetired(t *testing.T) {
-	t.Parallel()
+// lastReportRig has a task whose one process runs, and a Dispatch that answers no report yet.
+type lastReportRig struct {
+	*issueRig
+	t         *testing.T
+	board     *reportingDispatch
+	clock     *heldClock
+	w         *workflowRuntime
+	m         *supervise.Machine
+	launch    store.SavedTaskLaunch
+	reconcile func(stage string)
+}
+
+func newLastReportRig(t *testing.T) *lastReportRig {
+	t.Helper()
+	return newLastReportRigOf(t, dispatch.WorkflowTask{Role: "implementer"})
+}
+
+// newLastReportRigOf gives the task the role that definition names.
+func newLastReportRigOf(t *testing.T, definition dispatch.WorkflowTask) *lastReportRig {
+	t.Helper()
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
-	r := newIssueRig(t)
+	r := &lastReportRig{issueRig: newIssueRig(t), t: t, clock: &heldClock{}}
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	clock := &heldClock{}
-	r.rt.Now = clock.Now
+	r.rt.Now = r.clock.Now
 	r.sup.store, r.sup.deps.Store = st, st
-	r.sup.deps.Clock, r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = clock, st.HasTaskClaim, st.TaskProcessHeld
+	r.sup.deps.Clock, r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = r.clock, st.HasTaskClaim, st.TaskProcessHeld
 	r.sup.deps.Specs = &secondDeathSpecs{Specs: specs{project: r.project, stateDir: t.TempDir(), prompts: composer}}
 
 	workspace := "worktree"
 	placement := report.Placement{Workspace: workspace, PlaceKey: custodyTestIssue + "/" + secondDeathTask,
 		Repository: secondDeathRepo, PullRequest: secondDeathPull, Revision: secondDeathHead}
-	board := &reportingDispatch{away: true, counted: map[uint64]*report.Receipt{},
+	r.board = &reportingDispatch{away: true, counted: map[uint64]*report.Receipt{},
 		secondDeathDispatch: &secondDeathDispatch{store: st, placement: placement, confirmed: make(map[uint64]report.Binding)}}
-	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: board, dispatchProject: "LEGION", projectID: r.project,
-		outbox: &outbox{supervisor: r.sup}}
+	r.w = r.workflow(st)
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 		PullRequests: []dispatch.WorkflowPull{{Repository: secondDeathRepo, Number: secondDeathPull, Head: secondDeathHead}}}
+	definition.ID, definition.Workspace = secondDeathTask, &workspace
+	definition.Repository, definition.PullRequest = secondDeathRepo, secondDeathPull
 	slot := dispatch.WorkflowTaskSlot{Key: secondDeathTask, Ready: true, ReadinessRevision: 5}
-	reconcile := func(stage string) {
+	r.reconcile = func(stage string) {
 		t.Helper()
-		if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+		if err := r.w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 			t.Fatalf("%s: %v", stage, err)
 		}
 	}
 
-	reconcile("take the selected task")
-	snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: secondDeathTask, TeamRun: board.team, Current: true,
-		Definition: dispatch.WorkflowTask{ID: secondDeathTask, Role: "implementer", Workspace: &workspace,
-			Repository: secondDeathRepo, PullRequest: secondDeathPull}}}
-	slot = dispatch.WorkflowTaskSlot{Key: secondDeathTask, TeamRun: board.team, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
-	reconcile("start the task's process")
+	r.reconcile("take the selected task")
+	snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: secondDeathTask, TeamRun: r.board.team, Current: true,
+		Definition: definition}}
+	slot = dispatch.WorkflowTaskSlot{Key: secondDeathTask, TeamRun: r.board.team, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
+	r.reconcile("start the task's process")
 	launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, secondDeathTask, custodyTestAttempt)
 	if err != nil || !found || launch.ProcessLocator == nil {
 		t.Fatalf("the task's launch = %+v, found %t, err %v, want one with a process", launch, found, err)
@@ -77,25 +96,74 @@ func TestTheLastReportOfAProgramThatDiedCountsBeforeItsLaunchIsRetired(t *testin
 	if err != nil || !found {
 		t.Fatalf("load the launch's machine: found=%t err=%v", found, err)
 	}
-	defer unpin()
+	t.Cleanup(unpin)
+	r.m, r.launch = m, launch
 	r.conns.Register(launch.Claim, fake.NewConn())
 	r.sayReady(launch.Claim, m)
 	if err := st.RecordTaskSession(ctx, launch, "ses-1"); err != nil {
 		t.Fatal(err)
 	}
 	snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: 1, Placement: &placement}}
-	reconcile("give the process its task")
+	r.reconcile("give the process its task")
 	m.Wait()
+	return r
+}
 
-	runs := newTaskwayRuns()
-	runs.sends(savedReports{
-		launches: st, dispatch: board, log: quietLogger(),
-		tellArchitect: func(context.Context, string, string, string) error { return nil },
-		now:           clock.Now, keepNotice: func(context.Context, string, string, string, time.Time) error { return nil },
-		noticeProcessed: func(context.Context, string) (bool, error) { return false, nil },
-	})
-	worker := runWorker(t, &roleDaemon{runs: runs, role: launch.Claim, open: make(chan struct{})})
-	answer := worker.save(savedReportFile(t, func(saved *launcherwire.SavedReport) { saved.Launch = 1 }))
+func (r *lastReportRig) workflow(st *store.Store) *workflowRuntime {
+	return &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: r.board, dispatchProject: "LEGION", projectID: r.project,
+		outbox: &outbox{supervisor: r.sup}, log: quietLogger(), now: r.clock.Now, issueReconcileWake: make(chan struct{}, 1)}
+}
+
+func (r *lastReportRig) restart() {
+	r.t.Helper()
+	ctx := r.t.Context()
+	st := r.w.bootStore
+	stored, err := snapshotClaims(ctx, st, "legion")
+	if err != nil {
+		r.t.Fatalf("read the stored claims: %v", err)
+	}
+	deps := r.sup.deps
+	r.sup.stop()
+	r.sup = newIssueRig(r.t).sup
+	r.sup.store, r.sup.deps = st, deps
+	r.w = r.workflow(st)
+	r.owesNoRead()
+	if _, err := r.sup.restore(ctx, stored); err != nil {
+		r.t.Fatalf("restore the stored claims: %v", err)
+	}
+	m, unpin, found, err := r.sup.MachineOf(ctx, r.launch.Claim)
+	if err != nil || !found {
+		r.t.Fatalf("load the launch's machine after restart: found=%t err=%v", found, err)
+	}
+	r.t.Cleanup(unpin)
+	r.m = m
+}
+
+func (r *lastReportRig) processEnds() {
+	r.t.Helper()
+	r.clock.advance(time.Second)
+	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+	gone := runtime.Observation{Locator: *r.launch.ProcessLocator, Kind: runtime.Gone, At: r.clock.Now()}
+	if err := r.m.Handle(r.t.Context(), supervise.RuntimeObservation{Observation: gone}); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *lastReportRig) saw(starts int, events ...string) {
+	r.t.Helper()
+	if got := r.board.seen(); !slices.Equal(got, events) {
+		r.t.Errorf("Dispatch got %q, want %q: a report after the retirement does not count, and nobody sends this one again", got, events)
+	}
+	if got := len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume")); got != starts {
+		r.t.Errorf("the task's process started %d times, want %d", got, starts)
+	}
+}
+
+func TestTheLastReportOfAProgramThatDiedCountsBeforeItsLaunchIsRetired(t *testing.T) {
+	t.Parallel()
+	r := newLastReportRig(t)
+	worker := runWorker(t, &roleDaemon{role: r.launch.Claim, open: make(chan struct{})}, workerDispatch{r.board})
+	answer := worker.save(savedReportFile(t, 1, func(*launcherwire.SavedReport) {}))
 	worker.kill()
 
 	ended := false
@@ -106,34 +174,266 @@ func TestTheLastReportOfAProgramThatDiedCountsBeforeItsLaunchIsRetired(t *testin
 				t.Fatalf("the runner returned %v, want ErrProgramEnded", err)
 			}
 			ended = true
-			clock.advance(time.Second)
-			r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
-			gone := runtime.Observation{Locator: *launch.ProcessLocator, Kind: runtime.Gone, At: clock.Now()}
-			if err := m.Handle(ctx, supervise.RuntimeObservation{Observation: gone}); err != nil {
-				t.Fatal(err)
-			}
+			r.processEnds()
 		default:
 		}
-		reconcile("look at the task again")
+		r.reconcile("look at the task again")
 		return ended
 	}
-	testwait.Eventually(t, "the daemon tries to send the report", func() bool { step(); return board.tries() > 0 })
+	testwait.Eventually(t, "the launcher tries to send the report", func() bool { step(); return r.board.tries() > 0 })
 	for range 20 {
 		step()
 		time.Sleep(10 * time.Millisecond)
 	}
-	board.comesBack()
+	r.board.comesBack()
 	testwait.Eventually(t, "the launcher tells the end of the program", step)
 
-	if got, want := board.seen(), []string{"report of launch 1: applied", "retire launch 1"}; !slices.Equal(got, want) {
-		t.Errorf("Dispatch got %q, want %q: a report after the retirement does not count, and nobody sends this one again", got, want)
-	}
-	if starts := len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume")); starts != 1 {
-		t.Errorf("the task's process started %d times, want 1: its work is done", starts)
-	}
+	r.saw(1, "report of launch 1: applied", "retire launch 1")
 	if _, err := os.Stat(answer); err != nil {
 		t.Errorf("the report has no final answer on the worker's disk: %v", err)
 	}
+}
+
+// launcherThatTells is the pods' runtime with a launcher that started again after its process had ended.
+type launcherThatTells struct {
+	*fake.Runtime
+	unanswered int
+	known      bool
+	looked     func()
+}
+
+func (r *launcherThatTells) UnansweredReports(runtime.Locator) (int, bool) {
+	if r.looked != nil {
+		defer r.looked()
+	}
+	return r.unanswered, r.known
+}
+
+// startsAgain ends the process as a new start of its launcher does, and that launcher tells of unanswered reports.
+func (r *lastReportRig) startsAgain(unanswered int) *launcherThatTells {
+	r.t.Helper()
+	launcher := &launcherThatTells{Runtime: r.rt, unanswered: unanswered, known: true}
+	r.sup.deps.Runtime = launcher
+	r.owesNoRead()
+	r.processEnds()
+	return launcher
+}
+
+func (r *lastReportRig) owesNoRead() {
+	r.t.Helper()
+	queue, err := newTaskIssueQueue(r.w, issueReads{}, nil)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.w.taskIssues = queue
+}
+
+func TestALaunchStaysOpenUntilDispatchHasAnsweredTheReportThatItsProcessLeft(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		restart bool
+	}{
+		{name: "same daemon"},
+		{name: "restarted daemon", restart: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newLastReportRig(t)
+			r.w.agentProgramOf = everyRoleOnClaudeCode
+			launcher := r.startsAgain(1)
+			if r.m.View().Claim.ProcessEndedAt().IsZero() {
+				t.Fatal("the process still runs before the pending report is checked")
+			}
+			if tc.restart {
+				r.restart()
+				r.w.agentProgramOf = everyRoleOnClaudeCode
+			}
+			for _, elapsed := range []time.Duration{0, time.Minute, 5 * time.Minute} {
+				r.clock.advance(elapsed)
+				r.reconcile("Dispatch answers no report")
+				r.saw(1)
+				held, found, err := r.w.bootStore.LatestTaskLaunch(t.Context(), r.launch.Issue, r.launch.Task, r.launch.Attempt)
+				if err != nil || !found || held.TaskLaunch != r.launch.TaskLaunch || held.EndedAt == nil || held.ExecutionEndedAt != nil || held.Settled {
+					t.Fatalf("the saved launch is %+v, found %t, error %v; want launch %d with an ended process and unsettled work", held, found, err, r.launch.Launch)
+				}
+				if c := r.m.View().Claim; c.Budgets.LaunchFailures != 0 {
+					t.Fatalf("the pending report charged %d failed starts to the worker", c.Budgets.LaunchFailures)
+				}
+			}
+			if !r.w.taskIssues.owesRetry() {
+				t.Error("the launch stays open, and nobody looks at the task again")
+			}
+
+			r.board.comesBack()
+			if _, err := r.board.SubmitRunReportBody(t.Context(), custodyTestIssue, custodyTestAttempt, savedReportKey, []byte(`{"launch":1}`)); err != nil {
+				t.Fatal(err)
+			}
+			launcher.unanswered = 0
+			r.reconcile("the launcher tells that Dispatch has answered")
+			r.saw(1, "report of launch 1: applied", "retire launch 1")
+			if c := r.m.View().Claim; c.Budgets.LaunchFailures != 0 {
+				t.Errorf("the wait for the answer counts as %d failed starts, want none", c.Budgets.LaunchFailures)
+			}
+		})
+	}
+}
+
+func TestAnAnswerThatComesWhileTheDaemonLooksBringsTheNextLookAtOnce(t *testing.T) {
+	t.Parallel()
+	r := newLastReportRig(t)
+	launcher := r.startsAgain(1)
+	client := issueReads{read: make(chan string, 4)}
+	r.w.taskIssues.client, r.w.taskIssues.life = client, t.Context()
+	launcher.looked = func() { launcher.unanswered = 0 }
+	r.reconcile("Dispatch answers while the daemon looks")
+	r.saw(1)
+	if issue := testwait.Receive(t, "the next read of the issue", client.read); issue != custodyTestIssue {
+		t.Errorf("the daemon read %s, want %s", issue, custodyTestIssue)
+	}
+}
+
+func TestALaunchWhoseReportHasAnAnswerThatCanChangeHoldsNoNextAgent(t *testing.T) {
+	t.Parallel()
+	r := newLastReportRig(t)
+	r.startsAgain(0)
+	r.reconcile("the launcher tells of no report without an answer")
+	r.saw(2, "retire launch 1")
+}
+
+func TestAStopEndsTheWaitOfALaunchForItsReport(t *testing.T) {
+	t.Parallel()
+	r := newLastReportRig(t)
+	r.startsAgain(1)
+	r.reconcile("Dispatch answers no report")
+	if err := r.m.Handle(t.Context(), supervise.RequestStop{Claim: r.launch.Claim, By: supervise.AskedByOperator, Asked: true}); err != nil {
+		t.Fatal(err)
+	}
+	r.owesNoRead()
+	r.reconcile("a person has stopped the agent")
+	r.saw(1)
+	if r.w.taskIssues.owesRetry() {
+		t.Error("a person has stopped the agent, and the task still waits for its report")
+	}
+}
+
+func TestALaunchStaysOpenForFiveMinutesWhileNobodyKnowsOfAReport(t *testing.T) {
+	t.Parallel()
+	r := newLastReportRig(t)
+	launcher := &launcherThatTells{Runtime: r.rt}
+	r.sup.deps.Runtime = launcher
+	now := time.Now()
+	r.w.now = func() time.Time { return now }
+	waits := func(after time.Duration, byCommand, want bool) {
+		t.Helper()
+		now = now.Add(after)
+		if why := r.w.awaitsReport(r.launch, byCommand); (why != "") != want {
+			t.Errorf("the launch waits: %q, want a wait: %t", why, want)
+		}
+	}
+	waits(0, false, false) // No launcher runs this role's agent, so it left no report.
+	waits(0, true, true)
+	waits(runtime.UnknownReportsBound-time.Second, true, true)
+	waits(time.Second, true, false)
+	waits(time.Second, true, false)
+	launcher.known = true
+	waits(0, true, false)
+	launcher.known = false
+	waits(0, true, true)
+}
+
+func TestATaskWhoseLauncherIsAwayKeepsItsLaunchOpen(t *testing.T) {
+	t.Parallel()
+	r := newLastReportRig(t)
+	r.startsAgain(0).known = false
+	r.w.agentProgramOf = everyRoleOnClaudeCode
+	r.reconcile("the launcher has not connected again")
+	r.saw(1)
+	if !r.w.taskIssues.owesRetry() {
+		t.Error("the launch stays open, and nobody looks at the task again")
+	}
+}
+
+func TestATaskOfAPlansRoleWaitsForItsLauncherWhereItsProcessRanByCommand(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		byCommand bool
+		starts    int
+		events    []string
+	}{
+		{name: "its process read its task with a command", byCommand: true, starts: 1},
+		{name: "its process got its task typed, so it left no report", starts: 2, events: []string{"retire launch 1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newLastReportRigOf(t, ofPlan("tuner", stepplan.TypeImplementation))
+			r.w.agentProgramOf = agentPrograms(claim.ByCommand, onClaudeCode)
+			if tc.byCommand {
+				run := store.TaskwayRun{Claim: r.launch.Claim, Generation: r.launch.ProcessGeneration}
+				if err := r.w.bootStore.RecordTaskwayRun(t.Context(), run, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.startsAgain(0).known = false
+			r.reconcile("the launcher has not connected again")
+			r.saw(tc.starts, tc.events...)
+			if owes := r.w.taskIssues.owesRetry(); owes != tc.byCommand {
+				t.Errorf("the daemon looks at the task again: %t, want %t", owes, tc.byCommand)
+			}
+		})
+	}
+}
+
+func TestALaterProcessOfTodaysWayIsNoneOfTheRecordedRun(t *testing.T) {
+	t.Parallel()
+	r := newLastReportRig(t)
+	const recorded = 4
+	run := store.TaskwayRun{Claim: r.launch.Claim, Generation: recorded}
+	if err := r.w.bootStore.RecordTaskwayRun(t.Context(), run, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for generation, want := range map[uint64]bool{recorded - 1: true, recorded: true, recorded + 1: false} {
+		launch := r.launch
+		launch.ProcessGeneration = generation
+		if got, err := r.w.ranByCommand(t.Context(), launch); err != nil || got != want {
+			t.Errorf("the process of generation %d beside the record of run %d ran by command: %t, %v, want %t", generation, recorded, got, err, want)
+		}
+	}
+}
+
+const savedReportKey = "8e6bf817-2eff-481a-a548-19e2b661c673"
+
+func savedReportFile(t *testing.T, launch uint64, change func(*launcherwire.SavedReport)) json.RawMessage {
+	t.Helper()
+	saved := launcherwire.SavedReport{
+		Key: savedReportKey, Method: http.MethodPut, Path: "/api/v2/issues/" + custodyTestIssue + "/runs/" + custodyTestAttempt + "/reports",
+		Body:  fmt.Sprintf(`{"summary":"Done.","body":"{}","launch":%d,"binding_id":"saved-binding"}`, launch),
+		Issue: custodyTestIssue, Attempt: custodyTestAttempt, Launch: launch, BindingID: "saved-binding", Session: "saved-session",
+		SavedAt: time.Now(),
+	}
+	change(&saved)
+	file, err := json.Marshal(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+// workerDispatch is Dispatch as the launcher of a worker reaches it, with the login of that worker.
+type workerDispatch struct{ to reportBodies }
+
+type reportBodies interface {
+	SubmitRunReportBody(ctx context.Context, issue, run, key string, body []byte) (dispatch.ReportAnswer, error)
+}
+
+func (d workerDispatch) Send(ctx context.Context, key string, request launcherwire.SavedRequest) (int, string, error) {
+	saved, is := request.(launcherwire.SavedReport)
+	if !is {
+		return 0, "", fmt.Errorf("the worker saved %T, want a report", request)
+	}
+	answer, err := d.to.SubmitRunReportBody(ctx, saved.Issue, saved.Attempt, key, []byte(saved.Body))
+	return answer.Status, string(answer.Body), err
 }
 
 type reportingDispatch struct {
@@ -144,6 +444,15 @@ type reportingDispatch struct {
 	tried   int
 	events  []string
 	counted map[uint64]*report.Receipt
+}
+
+func (d *reportingDispatch) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
+	confirmed, err := d.secondDeathDispatch.ConfirmTaskLaunch(ctx, issue, attempt, number, binding)
+	if err == nil && binding.TaskText != nil {
+		now := time.Now()
+		confirmed.TaskText = &report.SavedTaskText{Text: binding.TaskText.Text, BoundAt: &now}
+	}
+	return confirmed, err
 }
 
 func (d *reportingDispatch) SubmitRunReportBody(_ context.Context, issue, run, _ string, body []byte) (dispatch.ReportAnswer, error) {
@@ -166,7 +475,7 @@ func (d *reportingDispatch) SubmitRunReportBody(_ context.Context, issue, run, _
 	}
 	d.events = append(d.events, fmt.Sprintf("report of launch %d: %s", sent.Launch, receipt.Status))
 	answer, err := json.Marshal(receipt)
-	return dispatch.ReportAnswer{Status: http.StatusOK, Body: answer, Receipt: receipt, Echoed: true}, err
+	return dispatch.ReportAnswer{Status: http.StatusOK, Body: answer, Echoed: true}, err
 }
 
 func (d *reportingDispatch) RetireReportLaunch(ctx context.Context, issue, attempt string, number uint64) (report.Retirement, error) {
@@ -199,25 +508,12 @@ func (d *reportingDispatch) seen() []string {
 }
 
 type roleDaemon struct {
-	runs *taskwayRuns
 	role claim.Token
 	once sync.Once
 	open chan struct{}
 }
 
-func (d *roleDaemon) StartTask(context.Context) (agentrun.StartAnswer, error) {
-	return agentrun.StartAnswer{}, nil
-}
-
 func (d *roleDaemon) TurnEnded(context.Context, journal.End) error { return nil }
-
-func (d *roleDaemon) SendReport(ctx context.Context, _ string, file json.RawMessage) (int, string, error) {
-	return d.runs.SendReport(ctx, d.role, file)
-}
-
-func (d *roleDaemon) DeclareWait(context.Context, launcherwire.SavedWait) (int, string, error) {
-	return 0, "", agentrun.ErrWaitNotTaken
-}
 
 func (d *roleDaemon) Opened(agentrun.Orders) {}
 
@@ -237,7 +533,7 @@ type workerDaemon interface {
 
 func (d *roleDaemon) worker() *roleDaemon { return d }
 
-func runWorker(t *testing.T, daemon workerDaemon) *workerRun {
+func runWorker(t *testing.T, daemon workerDaemon, to agentrun.Dispatch) *workerRun {
 	t.Helper()
 	role := daemon.worker()
 	dir := testtmp.Dir(t, "agent.sock")
@@ -271,7 +567,7 @@ func runWorker(t *testing.T, daemon workerDaemon) *workerRun {
 	over := make(chan struct{})
 	go func() {
 		defer close(over)
-		run.returned <- agentrun.Run(ctx, settings, program, host, daemon)
+		run.returned <- agentrun.Run(ctx, settings, program, host, daemon, to)
 	}()
 	t.Cleanup(func() {
 		stop()

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"io"
 	"net"
 	"net/http"
@@ -35,10 +36,14 @@ func callerHeaderOf(r *http.Request, held *core.HeldCaller) (string, bool) {
 // A refused read is not stored, so none is served again under its own ETag. A refused write is only
 // revalidated: a cache answers no later read from it, and a browser test that reads a refused
 // write's body lost it in some runs with no-store and in none without.
+// An answer that the handler leaves to net/http or to the answer boundary names the caller too: the
+// 200 of a handler that wrote nothing, and the fixed 500 of one that panicked.
 func NameCaller(handler http.Handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		answer := &callerWriter{ResponseWriter: w, request: r}
+		defer answer.name(http.StatusInternalServerError)
 		handler.ServeHTTP(answer, r.WithContext(WithHeldCaller(r.Context(), &answer.held)))
+		answer.name(http.StatusOK)
 	}
 }
 
@@ -74,10 +79,10 @@ func (w *callerWriter) name(status int) {
 	}
 	value, resolved := callerHeaderOf(w.request, &w.held)
 	if !resolved {
-		delete(header, requestkit.CallerHeader)
+		delete(header, routing.CallerHeader)
 		return
 	}
-	header[requestkit.CallerHeader] = []string{value}
+	header[routing.CallerHeader] = []string{value}
 	for _, line := range header.Values("Cache-Control") {
 		for directive := range strings.SplitSeq(line, ",") {
 			name, _, _ := strings.Cut(directive, "=")
@@ -141,7 +146,7 @@ func (w *callerWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if !resolved {
 		return conn, buffered, nil
 	}
-	return docs.UpgradeLineConn(conn, []byte(requestkit.CallerHeader+": "+value+"\r\n")), buffered, nil
+	return docs.UpgradeLineConn(conn, []byte(routing.CallerHeader+": "+value+"\r\n")), buffered, nil
 }
 
 // Unwrap gives http.ResponseController the writer beneath, so a handler that moves its

@@ -8,7 +8,7 @@ The Claude Code backend proof sources it after [`lib/rig.sh`](./rig.md#librigsh)
 . "$root/scripts/e2e/lib/workflow.sh"     # sourced, never run
 ```
 
-The caller sets `work` (holding `legion`, `legion.yaml`, `operator-token`, `dispatch-auth-header` and `dispatch-human-header`, the last two written by the caller), `project`, `repo`, `dispatch_base`, `dispatch_actor` (the session every proof-human write names as its actor, or empty), and `pg_url` (the daemon's Postgres, which [`lib/tmux-deployment.sh`](./tmux-deployment.md#libtmux-deploymentsh)'s `start_postgres` or `lib/rig-services.sh`'s `start_docker_postgres` starts), and sources [`lib/rig-services.sh`](./rig-services.md#librig-servicessh), through whose `pg_dsn` `db_value` reads that Postgres with `psql`.
+The caller sets `work` (holding `legion`, `legion.yaml`, `operator-token`, `dispatch-auth-header` and `dispatch-human-header`, the last two written by the caller), `project`, `repo`, `dispatch_base`, `dispatch_actor` (the session every proof-human write names as its actor, or empty), and `pg_url` (the daemon's Postgres, which [`lib/tmux-deployment.sh`](./tmux-deployment.md#libtmux-deploymentsh)'s `start_postgres` or `single-node-acceptance.sh`'s own `start_postgres` starts), and sources [`lib/rig-services.sh`](./rig-services.md#librig-servicessh), through whose `pg_dsn` `db_value` reads that Postgres with `psql`.
 It defines `note` and `fail`, and the runtime seam, the only reads that depend on where an agent runs:
 
 | seam | the caller's definition |
@@ -58,7 +58,7 @@ A role of an issue's plan, which acts as the App of its type, is a name it does 
 Every wait for an issue to reach one phase is `wait_for_phase ISSUE PHASE [SECONDS]`:
 `phase_seconds` (600 s, the proof's budget for an agent's turn), unless the phase's worker runs a whole loop and the caller passes its own bound:
 planning, whose planner runs its gap analyst and its plan-review rounds, which have no limit, before its handoff.
-`wait_for_architect ISSUE` and so `architect_registers_gate` require that architect to be live.
+`wait_for_architect ISSUE` and so `architect_takes_catch_up ISSUE LABEL`, which then waits for that architect's `catch-up` notice, require that architect to be live.
 
 The handoff checks read the daemon's phase record (the `phases` table joined to `issues`, and the same row as `legion state --json` shows it under `.workers[ROLE]`), not the ids of the facts it processed, so they hold whatever format a handoff event id takes.
 A role's completion of a file-backed phase (planning, implementing, testing, reviewing) carries its handoff report, which the daemon writes as the Dispatch handoff record as itself (`legion-daemon:<project>`, on its broker token), naming the session the role's claim registered as the record's `step_session` (`handoffRecord`:

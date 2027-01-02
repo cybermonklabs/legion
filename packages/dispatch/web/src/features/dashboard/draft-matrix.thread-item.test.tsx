@@ -1,11 +1,12 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import type { Comment, IssueAskRow, IssueDetails, Message } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { disarm } from "../../__tests__/armed-press";
+import { movedMessage } from "../../__tests__/comment-fixture";
 import {
   BODY,
   commentA,
@@ -25,7 +26,6 @@ import { keptWriteOf, reloadWith } from "../../__tests__/reloaded-write";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
-import type { IssueAskRow, IssueDetails, Message } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
 import { answeredAsk, thread as askRead } from "../inbox/ask-card-fixture";
 import { NoTooltips } from "../issue-page/NoTooltips";
@@ -34,7 +34,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { NOTHING_PUBLISHED } from "../refs/reference-names";
 import { replyRow } from "../threads/replies-fixture";
 import { SelectedWordsBar } from "../threads/SelectedWordsBar";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import asksOpenBody from "./fixtures/asks-open.json";
 import issueBody from "./fixtures/issue.json";
 import { replySendKey, threadQuery } from "./ThreadItem";
@@ -105,16 +105,17 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
+/** Answers each thread's read. Every message is the comment with its id, so a message thread's
+ *  root is read as a comment too. */
 function serveThreads(beforeRead?: () => Promise<void> | undefined): void {
   spies.push(
     spyOn(api, "listAgents").mockResolvedValue([]),
     spyOn(api, "getComment").mockImplementation(async (id) => {
       await beforeRead?.();
-      return { comment: comment(id), replies: [] };
-    }),
-    spyOn(api, "getMessage").mockImplementation(async (_key, id) => {
-      await beforeRead?.();
-      return { message: message(id), replies: [] };
+      return {
+        comment: id.startsWith("message") ? movedMessage(message(id)) : comment(id),
+        replies: [],
+      };
     }),
     spyOn(api, "getAsk").mockImplementation(async (id) => {
       await beforeRead?.();
@@ -194,7 +195,7 @@ for (const kind of KINDS) {
       await act(async () => {
         reset = client.resetQueries({
           exact: true,
-          queryKey: threadQuery(ISSUE.key, item.row).queryKey,
+          queryKey: threadQuery(item.row).queryKey,
         });
       });
       await waitFor(() =>
@@ -275,7 +276,7 @@ test(`${HOST} · a refused thread read clears the held reply and hides cached wo
     expect(document.activeElement).toBe(link);
 
     denied = true;
-    const { queryKey } = threadQuery(ISSUE.key, item.row);
+    const { queryKey } = threadQuery(item.row);
     await act(async () => {
       await client.invalidateQueries({ exact: true, queryKey });
     });
@@ -561,15 +562,46 @@ test(`${HOST} · a thread goes when Retry sends the ask reply that a reload inte
   }
 });
 
+test(`${HOST} · an ask reply that a reload interrupted and that lands by itself leaves the reader in the row`, async () => {
+  serveThreads();
+  const item = threadItem("ask");
+  const sends = answerIssueComments().mockImplementation(() => new Promise(() => {}));
+  spies.push(sends);
+  const before = signedInAsReader(newQueryClient());
+  const interrupted = drawList([item], before);
+  await writeDraft(interrupted.user, await replyBox(item));
+  await interrupted.user.click(itemView(item).getByRole("button", { name: "Reply" }));
+  await waitFor(() => expect(sends).toHaveBeenCalledTimes(1));
+  const key = sends.mock.calls[0]?.[2].key ?? "";
+  const kept = keptWriteOf(key);
+  interrupted.unmount();
+  writesOf(before).clear();
+
+  const landing = Promise.withResolvers<Comment>();
+  sends.mockImplementation(() => landing.promise);
+  const { client, writes } = reloadWith(key, kept, 0);
+  const page = drawList([item], client);
+  try {
+    await waitFor(() => expect(sends).toHaveBeenCalledTimes(2));
+    const editor = await replyBox(item);
+    act(() => editor.focus());
+    page.move([]);
+    await act(async () => landing.resolve({ ...comment("saved-reply"), body: BODY }));
+    await waitFor(() => expect(writes.rows()).toEqual([]));
+    await afterFrameAndTasks();
+    expect((await replyBox(item)).value).toBe("");
+    expect(document.activeElement).toBe(editor);
+  } finally {
+    page.unmount();
+    writes.clear();
+  }
+});
+
 function answerThreadSends(answer: () => Promise<ReturnType<typeof comment>>): () => number {
   const asks = answerIssueComments().mockImplementation(answer);
   const comments = spyOn(api, "createComment").mockImplementation(answer);
-  const messages = spyOn(api, "createMessage").mockImplementation(async () => {
-    await answer();
-    return message("saved-reply");
-  });
-  spies.push(asks, comments, messages);
-  return () => asks.mock.calls.length + comments.mock.calls.length + messages.mock.calls.length;
+  spies.push(asks, comments);
+  return () => asks.mock.calls.length + comments.mock.calls.length;
 }
 
 for (const kind of ["comment", "message"] as const) {
@@ -582,17 +614,13 @@ for (const kind of ["comment", "message"] as const) {
       await writeDraft(page.user, await replyBox(item));
       const deleted = { body: "", deleted_at: REPLY_AT, deleted_by: AUTHOR };
       await act(async () => {
-        if (kind === "comment") {
-          client.setQueryData(["comment", item.id], {
-            comment: { ...comment(item.id), ...deleted },
-            replies: [],
-          });
-        } else {
-          client.setQueryData(["issue-message", ISSUE.key, item.id], {
-            message: { ...message(item.id), ...deleted },
-            replies: [],
-          });
-        }
+        client.setQueryData(["comment", item.id], {
+          comment: {
+            ...(kind === "comment" ? comment(item.id) : movedMessage(message(item.id))),
+            ...deleted,
+          },
+          replies: [],
+        });
       });
       expect((await itemView(item).findByRole("status")).textContent).toContain(BODY);
       expect(itemView(item).queryByRole("textbox", { name: "Reply" })).toBeNull();
@@ -612,7 +640,7 @@ for (const kind of ["comment", "message"] as const) {
       serveThreads();
       const item = threadItem(kind);
       const client = signedInAsReader(newQueryClient());
-      await refuseOrStop(client, item, kind, held);
+      await refuseOrStop(client, item, held);
       const page = drawList([item], client);
       try {
         const field = await replyBox(item);
@@ -633,25 +661,19 @@ for (const kind of ["comment", "message"] as const) {
   }
 }
 
-async function refuseOrStop(
-  client: QueryClient,
-  item: Thread,
-  kind: "comment" | "message",
-  held: Held
-): Promise<void> {
+async function refuseOrStop(client: QueryClient, item: Thread, held: Held): Promise<void> {
   const createComment = spyOn(api, "createComment");
-  const createMessage = spyOn(api, "createMessage");
-  spies.push(createComment, createMessage);
+  spies.push(createComment);
   if (held === "stopped") {
+    // A reply into a message thread is a reply to the comment with its id.
     const request = sentRequest(
       BODY,
-      { actor: AUTHOR, excerpt: "", id: item.id, parentKind: kind },
+      { actor: AUTHOR, excerpt: "", id: item.id, parentKind: "comment" },
       { owner: { issueKey: ISSUE.key, kind: "issue" } }
     );
-    await stopSend(client, replySendKey(item.id), request, [createComment, createMessage]);
+    await stopSend(client, replySendKey(item.id), request, [createComment]);
   }
   createComment.mockRejectedValue(REFUSAL);
-  createMessage.mockRejectedValue(REFUSAL);
 }
 
 test(`${HOST} · the page reloaded, then back · ask · typed`, async () => {

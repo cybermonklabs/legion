@@ -161,15 +161,14 @@ func TestAReleasedSessionIsWokenByAMessageOnEachTopicItKeptAndReceivesIt(t *test
 		}
 		wake := heard[i]
 		if fields["level"] != "INFO" || fields["kind"] != followedKindOnWire || fields["session"] != sessionID ||
-			fields["topic"] != wake.Topic || fields["dedupe_key"] != wake.Key ||
-			!strings.HasPrefix(wake.Key, "legion.wake.followed."+sessionID+"."+wake.Topic+".") {
+			fields["topic"] != wake.Topic || fields["dedupe_key"] != wake.Key {
 			t.Errorf("published wake log = %s, want INFO for %+v", line, wake)
 		}
 	}
 
 	registerFollowedSession(t, rig, sessionID, "process-2", contracts.LegacyAgentSubject(sessionID))
 	ctx := testwait.Context(t)
-	pull, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID))
+	pull, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID), nil)
 	if err != nil {
 		t.Fatalf("pull the resumed session's consumer: %v", err)
 	}

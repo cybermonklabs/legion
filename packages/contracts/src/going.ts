@@ -34,6 +34,8 @@ export const GOING_ERROR_ANSWER_WITHDRAWN = "ANSWER_WITHDRAWN";
 
 export const GOING_ERROR_ANSWER_WITHDRAWN_BY_RUN = "ANSWER_WITHDRAWN_BY_RUN";
 
+export const GOING_ERROR_SEARCH_FAILED = "SEARCH_FAILED";
+
 export const GOING_ERROR_SERVER_BUSY = "SERVER_BUSY";
 export const GOING_ERROR_SERVER_RESTARTED = "SERVER_RESTARTED";
 
@@ -100,6 +102,8 @@ export interface GoingEndEvent {
   readonly data: {
     readonly words: number;
     readonly items: number;
+    /** How many distinct items the run gave its model to read; absent when it gave none, and from a server older than this field. `items` counts only the ones the answer linked. */
+    readonly given?: number;
     readonly text_tree?: DisplayTree;
   };
 }

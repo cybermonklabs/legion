@@ -39,6 +39,10 @@ const MAX_BATCH_BLOCKS = 512;
 
 const MAX_BATCH_GROWTH = 4;
 
+const SMALLEST_BATCH_SHARE = 1 / 16;
+
+const LARGEST_TAIL_SHARE = 1 / 4;
+
 function windowOnto(fragment: Y.XmlFragment, blocks: readonly Block[]): Y.XmlFragment {
   const window: Y.XmlFragment = Object.create(fragment);
   window.toArray = () => [...blocks];
@@ -69,6 +73,28 @@ function idsOf(blocks: readonly Block[]): string[] {
 function nextBatch(blocks: number, costMs: number): number {
   const scaled = costMs <= 0 ? blocks * MAX_BATCH_GROWTH : (blocks * BATCH_BUDGET_MS) / costMs;
   return Math.max(1, Math.min(Math.round(scaled), blocks * MAX_BATCH_GROWTH, MAX_BATCH_BLOCKS));
+}
+
+function withTheTail(count: number, left: number): number {
+  return left - count <= count * LARGEST_TAIL_SHARE ? left : count;
+}
+
+function sizeOf(block: Block): number {
+  if ("toArray" in block) {
+    return block.toArray().reduce((size, child) => size + sizeOf(child), 2);
+  }
+  return "length" in block ? block.length : 1;
+}
+
+function blocksOfABatch(rest: readonly Block[], count: number, leastSize: number): Block[] {
+  const batch: Block[] = [];
+  let size = 0;
+  for (const block of rest) {
+    if (batch.length >= count && size >= leastSize) break;
+    batch.push(block);
+    size += sizeOf(block);
+  }
+  return batch;
 }
 
 export function endOfTask(): Promise<void> {
@@ -298,10 +324,10 @@ export async function buildTheDocumentInBatches({
   };
 
   const writeTheReadersEdits = (tr: Transaction): void => {
-    const { doc } = view.state;
+    const { doc, selection } = view.state;
     ydoc.transact((ytr) => {
       ytr.meta.set("addToHistory", tr.getMeta("addToHistory") !== false);
-      updateYFragment(ydoc, liveWindow, doc, meta);
+      updateYFragment(ydoc, liveWindow, doc, meta, selection.$to);
     }, ySyncPluginKey);
     meta.mapping.delete(liveWindow);
     built = doc.childCount;
@@ -435,7 +461,11 @@ export async function buildTheDocumentInBatches({
     const batchOfBlocks = (): void => {
       readThePage(view);
       const began = performance.now();
-      const batch = fragment.slice(built, built + take) as Block[];
+      const batch = blocksOfABatch(
+        fragment.slice(built) as Block[],
+        take,
+        view.state.doc.content.size * SMALLEST_BATCH_SHARE
+      );
       const landed = onBatch?.(idsOf(batch));
       const content = convert(batch);
       built += content.childCount;
@@ -447,7 +477,10 @@ export async function buildTheDocumentInBatches({
         live();
       }
       landed?.();
-      take = nextBatch(batch.length, performance.now() - began);
+      take = withTheTail(
+        nextBatch(batch.length, performance.now() - began),
+        fragment.length - built
+      );
     };
     do {
       if (view.composing && !view.isDestroyed) await afterTheComposition(view);

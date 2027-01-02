@@ -146,7 +146,7 @@ type searchBeginStatement struct {
 }
 
 func (s searchBeginStatement) reachedPostgres() bool {
-	return s.answered && (s.err == nil || searchkit.SearchStatementEndedForTest(s.err))
+	return s.answered && (s.err == nil || searchkit.SearchStatementEnded(s.err))
 }
 
 type searchBeginBatch struct {
@@ -257,7 +257,7 @@ func (s *searchBeginTrace) routeOpenings(t *testing.T, name, unknown string, sql
 		t.Fatalf("UNKNOWN: the route did not send %s on its own context (%s), so its transaction was not put to the test", name, unknown)
 	}
 	if !reached {
-		t.Fatalf("UNKNOWN: none of the route's %d sends of %s completed or was ended by Postgres with SQLSTATE 57014 (%s; the last one answered %v)",
+		t.Fatalf("UNKNOWN: none of the route's %d sends of %s completed or was ended by Postgres as query_canceled (%s; the last one answered %v)",
 			len(openings), name, unknown, last)
 	}
 	return openings
@@ -421,7 +421,7 @@ func searchParametersOf(t *testing.T, served *core.Server, query url.Values) sea
 		Text:           query.Get("q"),
 		Kinds:          kinds,
 		KeywordsOnly:   query.Get("keywords_only") == "true",
-		Limit:          searchkit.SearchDefaultLimitForTest,
+		Limit:          searchkit.SearchDefaultLimit,
 		Viewer:         apitest.EveryProjectViewer,
 		MissingIndexes: read.Missing,
 	})
@@ -447,8 +447,8 @@ func TestTheBeginTraceFindsAStatementThatEndsOrSetsItsTransaction(t *testing.T) 
 		sql  string
 		ends bool
 	}{
-		{strings.Join(searchkit.SearchScanSettingsForTest(*searchkit.SearchMeaningScanForTest, searchkit.SearchStatementBoundForTest), "; "), false},
-		{strings.Join(searchkit.SearchScanSettingsForTest(*searchkit.SearchKeywordScanForTest, searchkit.SearchStatementBoundForTest), "; "), false},
+		{strings.Join(searchkit.SearchScanSettingsForTest(*searchkit.SearchMeaningScanForTest, searchkit.SearchStatementBoundForAPI), "; "), false},
+		{strings.Join(searchkit.SearchScanSettingsForTest(*searchkit.SearchKeywordScanForTest, searchkit.SearchStatementBoundForAPI), "; "), false},
 		{searchkit.SearchBM25ReadPlanSettingsForTest, false},
 		{"set local transaction_timeout = 5", false},
 		{"savepoint s; set local statement_timeout = 1000", false},

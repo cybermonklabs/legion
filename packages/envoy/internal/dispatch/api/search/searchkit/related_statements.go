@@ -3,7 +3,6 @@ package searchkit
 import (
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,7 +38,7 @@ var (
 func relatedMeaningBoundQuery(exclude string, seen int) string {
 	vectors := meaningVectorParams{first: seen + 4}
 	return relatedOpener(12, seen) + meaningArmsBoundSQL(vectors, vectors.next(), searchMeaningVectorArms) +
-		searchMeaningRankedPageOver(relatedKeywordLegs, relatedFusedSQL, exclude, searchPresentTexts, "", seen, searchMeaningUnindexedKinds, searchOwnWindowLegs(0, seen, 0, core.SearchKindLists))
+		searchMeaningRankedPage(relatedKeywordLegs, relatedFusedSQL, exclude, searchPresentTexts, "", seen, searchMeaningUnindexedKinds, searchOwnWindowLegs(0, seen, 0, SearchKindLists), "kinds")
 }
 
 func relatedOpener(matches, seen int) string {
@@ -61,7 +60,7 @@ func relatedKeywordMatches(seen int) string {
   select s.kind, s.id, s.written_at, s.c as r
     from (` + relatedKeywordCoordination() + `) s, q
    where ` + searchBM25OwnerFilter(searchOneProject, searchViewer) + `
-     and ` + refs.VisibleEnd(SearchRowKinds, "s.node_kind", "s.node_id", true, searchParam(seen)) + `
+     and ` + refs.VisibleEndGated(SearchRowKinds, "s.node_kind", "s.node_id", true, searchParam(seen)) + `
 )
 `
 }
@@ -137,16 +136,7 @@ var relatedKeywordLegs = `
     left join issues i on i.key = k.issue_key
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
     left join projects p on p.key = a.project_key
-   where s.kind = 'ask'
-  union all
-  select 'message', 'keyword', m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
-         null::text, null::text[],
-         i.title, i.status, null::text, null::text, null::text, i.updated_at,
-         false, s.r
-    from keyword_matches s
-    join messages m on m.id = ` + store.CastableUUID("s.id") + `
-    join issues i on i.key = m.issue_key
-   where s.kind = 'message' and m.deleted_at is null`
+   where s.kind = 'ask'`
 
 type RelatedStatement struct {
 	plain     string

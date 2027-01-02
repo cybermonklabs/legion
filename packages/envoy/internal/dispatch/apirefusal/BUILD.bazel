@@ -12,6 +12,7 @@ go_library(
         "logfields.go",
         "nohooks.go",
         "policy.go",
+        "refusalform_names.go",
         "testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/apirefusal",
@@ -20,6 +21,7 @@ go_library(
         "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/platform/refusalform",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
 )
@@ -37,12 +39,15 @@ go_test(
         "policy_hooks_test.go",
         "policy_test.go",
     ],
+    shards = 1,  # keep
     deps = [
         ":apirefusal",
+        "//packages/envoy/ciphercontrol",
+        "//packages/envoy/cipherwire",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/dispatch/api/apicode",
-        "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/platform/refusalform",
         "//packages/envoy/internal/logtest",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//pgconn",

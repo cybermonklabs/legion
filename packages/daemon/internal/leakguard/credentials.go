@@ -16,7 +16,7 @@ import (
 )
 
 func CredentialRules() (*RuleSet, error) {
-	rules, err := LoadRules([]byte(config.DefaultConfig + dispatchAgentTokenRule))
+	rules, err := loadRules([]byte(config.DefaultConfig + dispatchAgentTokenRule))
 	if err != nil {
 		return nil, err
 	}

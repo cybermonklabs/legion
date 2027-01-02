@@ -1,6 +1,7 @@
 import {
   Badge,
   Button,
+  ButtonLink,
   Checkbox,
   CONTROL_CLEARANCE,
   CONTROL_ROW,
@@ -9,6 +10,7 @@ import {
   Count,
   Description,
   DisclosureButton,
+  DragHandle,
   Field,
   ICON_NAMES,
   IconButton,
@@ -17,6 +19,7 @@ import {
   Kbd,
   Radio,
   RadioGroup,
+  Skeleton,
   Switch,
   Textarea,
   TextButton,
@@ -29,10 +32,14 @@ export const title = "Controls";
 
 const NAMED_ICON_ROWS = [
   ["icons", ["clock", "chevron-down", "more", "order", "pin"]],
-  ["icons-more", ["assign", "decline", "close-issue", "copy", "chevron-left", "chevron-right"]],
-  ["icons-solid", ["dots", "funnel", "info", "sliders"]],
+  [
+    "icons-more",
+    ["assign", "decline", "close-issue", "copy", "chevron-left", "chevron-right", "chevron-up"],
+  ],
+  ["icons-solid", ["dots", "funnel", "info", "sliders", "triangle-right", "triangle-down"]],
   ["icons-signs", ["check", "check-box", "pencil", "square-plus", "warning"]],
-  ["icons-marks", ["arrow-up-right", "grip", "rows", "shift"]],
+  ["icons-marks", ["arrow-left", "arrow-up-right", "calendar", "grip", "rows", "shift"]],
+  ["icons-places", ["inbox", "agents", "priorities", "project", "settings"]],
 ] as const satisfies readonly (readonly [string, readonly IconName[]])[];
 
 const IN_A_NAMED_ROW = new Set<IconName>(NAMED_ICON_ROWS.flatMap(([, names]) => [...names]));
@@ -95,6 +102,21 @@ export function Page() {
           <Button onClick={press} variant="danger-outline">
             Decline
           </Button>
+        </div>
+      </Section>
+      <Section heading="Links drawn as buttons">
+        <div className={CONTROL_ROW} data-row="links">
+          <ButtonLink href="#controls" variant="primary">
+            Sign in
+          </ButtonLink>
+          <ButtonLink href="#controls">Back to the list</ButtonLink>
+        </div>
+      </Section>
+      <Section heading="Loading">
+        <div className="flex flex-col gap-3" data-testid="loading-bars">
+          <Skeleton className="w-2/3" line="title" />
+          <Skeleton />
+          <Skeleton />
         </div>
       </Section>
       <Section heading="Compact">
@@ -177,7 +199,7 @@ export function Page() {
               Throw away
             </Button>
           </div>
-          <div className={`flex w-64 flex-col ${CONTROL_CLEARANCE}`}>
+          <div className={`flex w-64 flex-col ${CONTROL_CLEARANCE}`} data-case="under-a-scroll-box">
             <div
               className={`flex h-16 flex-col items-start overflow-y-auto px-1 py-3 text-sm ${CONTROL_CLEARANCE}`}
             >
@@ -257,6 +279,9 @@ export function Page() {
             </DisclosureButton>
           </h3>
         </div>
+      </Section>
+      <Section heading="Drag handle">
+        <DragHandle label="Move #1 Telescope">#1</DragHandle>
       </Section>
       <Section heading="Icons">
         <div className="flex flex-col gap-4">

@@ -35,7 +35,7 @@ import (
 // fixturePrincipal normalizes this fixture's enrollment at a direct machine call's boundary.
 func fixturePrincipal(t *testing.T, m *requests.Machine, enrollmentID string) requests.SessionPrincipal {
 	t.Helper()
-	row, _, err := (&enroll.Service{Store: m.Store}).Lookup(t.Context(), enrollmentID)
+	row, _, err := (&enroll.Service{Store: m.Store, Subjects: m.Subjects}).Lookup(t.Context(), enrollmentID)
 	if err != nil {
 		t.Fatalf("read the fixture enrollment: %v", err)
 	}
@@ -106,10 +106,14 @@ func (g *rolledGrants) AirlockValues(ctx context.Context, grantID string) (map[s
 	return g.machine.Load().AirlockValues(ctx, grantID)
 }
 
+func (g *rolledGrants) AirlockCheck(ctx context.Context, grantID string) (string, error) {
+	return g.machine.Load().AirlockCheck(ctx, grantID)
+}
+
 func (g *rolledGrants) PolicyVersion() string { return g.machine.Load().PolicyVersion() }
 
-func (g *rolledGrants) AirlockAccessPlaceholder(ctx context.Context, grantID, name, slot string) (string, error) {
-	return g.machine.Load().AirlockAccessPlaceholder(ctx, grantID, name, slot)
+func (g *rolledGrants) AirlockAccessPlaceholder(ctx context.Context, grantID, enrollmentID, name, slot string) (string, error) {
+	return g.machine.Load().AirlockAccessPlaceholder(ctx, grantID, enrollmentID, name, slot)
 }
 
 func (g *rolledGrants) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exceptGrantID string, names []string) ([]requests.AirlockConnection, error) {

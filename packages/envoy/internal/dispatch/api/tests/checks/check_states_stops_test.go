@@ -156,7 +156,7 @@ func (s *stopsRun) Fail(what string, details ...string) {
 
 func (s *stopsRun) nextSettler(part int) {
 	s.settlers++
-	s.settler = startedSettler(s.t, s.rig, fmt.Sprintf("settler %d", s.settlers))
+	s.settler = s.rig.NewSettler(s.t, fmt.Sprintf("settler %d", s.settlers))
 	(*core.CheckStatesSchedulePartForTest(delivery.CheckStatesSettlerScheduleForTest(s.settler))), (*core.CheckStatesScheduleRoundsForTest(delivery.CheckStatesSettlerScheduleForTest(s.settler))) = part, 1
 	s.evidence = (*delivery.CheckStatesSettlerEvidenceForTest(s.settler))
 	s.readCI()
@@ -318,6 +318,15 @@ func (s *stopsRun) Settle(stop string, at int) bool {
 	return through
 }
 
+func (s *stopsRun) settleThrough(failure string) {
+	s.t.Helper()
+	for try := 0; !s.Settle("", 0); try++ {
+		if try == 5 {
+			s.Fail(failure)
+		}
+	}
+}
+
 func (s *stopsRun) Compare() {
 	s.t.Helper()
 	computed, err := delivery.CheckStatesSettlerComputeForTest(s.settler, poolguard.WithTransactionTracking(s.t.Context()), s.rig.Issue)
@@ -388,14 +397,11 @@ func TestAReaderOfTheEventsAloneIsRightWhereverASettleStops(t *testing.T) {
 			s.readCI()
 			s.step("CI can be read at every head")
 			s.rig.Owe(t, s.rig.Issue)
-			for try := 0; !s.Settle("", 0); try++ {
-				if try == 5 {
-					s.Fail("no settle got through at the end")
-				}
-			}
+			s.settleThrough("no settle got through at the end")
 			s.rig.Owe(t, s.rig.Issue)
 			told = s.read
-			if !s.Settle("", 0) || s.read != told {
+			s.settleThrough("no settle after the last one got through")
+			if s.read != told {
 				s.Fail("the last settle told something again")
 			}
 			t.Logf("%d steps: %v", len(s.steps), s.counts)

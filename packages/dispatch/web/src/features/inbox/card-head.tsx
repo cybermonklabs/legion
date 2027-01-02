@@ -1,7 +1,6 @@
 import { type ReactNode, useContext, useRef, useState } from "react";
-
+import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import { dsCardHead } from "../../theme/classes";
-import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { useHeadNote } from "./head-note";
 import {
   type DrawnHead,

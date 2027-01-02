@@ -1,5 +1,4 @@
 import { sameEnds, selectionEnds } from "../../components/selection-ends";
-import { mermaidDrawsSettled, mermaidDrawsWaiting } from "../refs/mermaid-diagrams";
 import {
   acrossTheBox,
   scrollportTop,
@@ -7,14 +6,15 @@ import {
   thePageWillScroll,
   whatScrolls,
   whereTheReaderIs,
-} from "./readers-place";
+} from "../../lib/readers-place";
 import {
   aPressIsHeldNow,
   followThePress,
   movesTheReader,
   THE_READERS_EVENTS,
   thePageMovedIt,
-} from "./readers-scroll";
+} from "../../lib/readers-scroll";
+import { mermaidDrawsSettled, mermaidDrawsWaiting } from "../refs/mermaid-diagrams";
 
 const LIMIT_MS = 30_000;
 
@@ -22,7 +22,10 @@ const CORRECTION_SCROLL_MS = 250;
 
 const STILL_PX = 1;
 
-export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): () => void {
+export function refocusWhenSettled(
+  refocus: (theReaderActed: boolean) => void,
+  drawn?: HTMLElement
+): () => void {
   const diagrams = mermaidDrawsWaiting();
   if (!diagrams && drawn === undefined) return () => {};
   let done = false;
@@ -38,6 +41,8 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
     if (drawn === undefined) return 0;
     return drawn.getBoundingClientRect().top - scrollportTop(carryingBox());
   };
+  const heightOfTheDocument = (): number => drawn?.getBoundingClientRect().height ?? 0;
+  let height = heightOfTheDocument();
   let left = whereTheReaderIs(carryingBox());
   let leftAcross = acrossTheBox(carryingBox());
   let stood = whereTheDocumentStands();
@@ -102,7 +107,8 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
       stop();
       return;
     }
-    if (correcting !== undefined || frame !== undefined) {
+    const grewByItself = !theReaderActed && heightOfTheDocument() !== height;
+    if (correcting !== undefined || frame !== undefined || grewByItself) {
       remember(box);
       return;
     }
@@ -130,7 +136,7 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
       const fromAcross = acrossTheBox(box);
       const selectedBefore = selectionEnds();
       if (drawn !== undefined) thePageWillScroll(box);
-      refocus();
+      refocus(theReaderActed);
       if (
         drawn !== undefined &&
         (whereTheReaderIs(box) !== from || acrossTheBox(box) !== fromAcross)
@@ -154,9 +160,8 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
   corrected(carryingBox());
   limit = window.setTimeout(stop, LIMIT_MS);
   if (drawn !== undefined) {
-    let height = drawn.getBoundingClientRect().height;
     sizes = new ResizeObserver(() => {
-      const drawnHeight = drawn.getBoundingClientRect().height;
+      const drawnHeight = heightOfTheDocument();
       if (drawnHeight === height) return;
       height = drawnHeight;
       moving();

@@ -236,7 +236,7 @@ test(
         uncaptured: reads.filter((each) => !each.captured),
       }).toEqual({ code: 0, stderr: "", uncaptured: [] });
       expect(reads.map(({ path: route }) => route.split("?")[0])).toEqual(
-        expect.arrayContaining(["/api/v1/whoami", `/api/v1/issues/${kase.owner}`])
+        expect.arrayContaining(["/api/v1/whoami", `/api/v2/issues/${kase.owner}`])
       );
     } finally {
       server.stop(true);
@@ -327,7 +327,7 @@ describe("owner_cases_session", () => {
       '. "$root/scripts/e2e/lib/rig.sh"',
       "eval \"$(declare -f start_process | sed '1s/^start_process/real_start_process/')\"",
       `start_process() { printf "%s\\n" "$*" >>"$R/started"; real_start_process "$@"; }`,
-      `docker() { if [ "$1" = inspect ] && [ "$4" = "$tag-pg" ] && [ ${postgres} = container ]; then printf "%s\\n" ${BATCH_SOCKET}; else return 1; fi; }`,
+      `services_docker() { if [ "$1" = inspect ] && [ "$4" = "$tag-pg" ] && [ ${postgres} = container ]; then printf "%s\\n" ${BATCH_SOCKET}; else return 1; fi; }`,
       String.raw`label_texts() {
   case $1 in
   world)

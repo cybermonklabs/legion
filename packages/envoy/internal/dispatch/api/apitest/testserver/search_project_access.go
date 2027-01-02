@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -60,7 +59,16 @@ func SeedProjectAccess(t *testing.T, vault bool) ProjectAccessFixture {
 	return SeedProjectAccessWithAnswerer(t, vault, nil)
 }
 
+// SeedProjectAccessOn seeds the fixture on a server with the keyword settings of searching.
+func SeedProjectAccessOn(t *testing.T, vault bool, searching apitest.SearchTestOptions) ProjectAccessFixture {
+	return seedProjectAccess(t, vault, nil, searching)
+}
+
 func SeedProjectAccessWithAnswerer(t *testing.T, vault bool, custom core.Answerer) ProjectAccessFixture {
+	return seedProjectAccess(t, vault, custom, apitest.SearchTestOptions{})
+}
+
+func seedProjectAccess(t *testing.T, vault bool, custom core.Answerer, searching apitest.SearchTestOptions) ProjectAccessFixture {
 	t.Helper()
 	ctx := context.Background()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{apitest.ProjectAccessWord: apitest.QueryVector()}}
@@ -69,9 +77,8 @@ func SeedProjectAccessWithAnswerer(t *testing.T, vault bool, custom core.Answere
 	if custom != nil {
 		answering = custom
 	}
-	rig := NewBrokerTokenRigOn(t, TestServerOptions{
-		Embedder: embedder, Answerer: answering, SlotWait: apitest.PastTheRun, RelatedBound: apitest.MeaningVerdictBound(t),
-	})
+	searching.Embedder, searching.SlotWait, searching.RelatedBound = embedder, apitest.PastTheRun, apitest.MeaningVerdictBound(t)
+	rig := NewBrokerTokenRigOn(t, TestServerOptions{Answerer: answering, SearchTestOptions: searching})
 	handler, database, deps, served := rig.Handler, rig.Database, rig.Deps, rig.Served
 	(*api.ServerSearchBoundForTest(served)) = apitest.PastTheRun
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
@@ -89,20 +96,18 @@ func SeedProjectAccessWithAnswerer(t *testing.T, vault bool, custom core.Answere
 	if vault {
 		projects = append(projects, "VAULT")
 	}
-	axis := 2
-	near := func() []float32 {
-		axis++
-		return apitest.AngledVector(0.9, axis)
+	near := func(place int) []float32 {
+		return apitest.AngledVector(0.95-0.002*float64(place), place+3)
 	}
 	type window struct{ kind, owner string }
-	var windows []window
+	var windows [][]window
+	title, spec := "The "+apitest.ProjectAccessWord+" survey", "Notes on the "+apitest.ProjectAccessWord+" survey."
+	embedder.Vectors[apitest.IssueEmbeddingText(title, spec)] = near(0)
 	for _, project := range projects {
-		title, spec := "The "+apitest.ProjectAccessWord+" survey", "Notes on the "+apitest.ProjectAccessWord+" survey."
 		issue := apitest.CreateInteractionIssue(t, handler, project, title, spec)
-		embedder.Vectors[apitest.IssueEmbeddingText(title, spec)] = near()
 		ask := apitest.CreateSearchAsk(t, handler, issue.Key, "Where is the "+apitest.ProjectAccessWord+" kept?", "North shed", "South shed")
 		apitest.AnswerSearchAsk(t, handler, ask, map[string]any{"text": "In the " + apitest.ProjectAccessWord + " shed."})
-		message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "The " + apitest.ProjectAccessWord + " arrived."}, "alice")
+		message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "The " + apitest.ProjectAccessWord + " arrived at the north quay."}, "alice")
 		comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "A note on the " + apitest.ProjectAccessWord + "."}, "alice")
 		document := CreateProjectDocument(t, handler, project, "Handbook", "# Handbook\n\nThe "+apitest.ProjectAccessWord+" handbook.\n")
 		documentComment := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments",
@@ -118,36 +123,33 @@ func SeedProjectAccessWithAnswerer(t *testing.T, vault bool, custom core.Answere
 		documentCommentID := apitest.DecodeBody[model.Comment](t, documentComment).ID
 		documentAskID := apitest.DecodeBody[model.Ask](t, documentAsk).ID
 		fixture.Items[project] = []string{
-			"issue " + issue.Key, "document " + issue.PrimaryArtifactID, "ask " + ask, "message " + message.ID,
+			"issue " + issue.Key, "document " + issue.PrimaryArtifactID, "ask " + ask, "comment " + message.ID,
 			"comment " + comment.ID, "document " + document.ID, "comment " + documentCommentID, "ask " + documentAskID,
 		}
-		windows = append(windows, window{"ask_part", "ask/" + ask}, window{"message_block", "message/" + message.ID},
-			window{"comment_block", "comment/" + comment.ID}, window{"comment_block", "comment/" + documentCommentID},
-			window{"ask_part", "ask/" + documentAskID}, window{"document_block", issue.PrimaryArtifactID},
-			window{"document_block", document.ID})
+		windows = append(windows, []window{{"ask_part", "ask/" + ask}, {"comment_block", "comment/" + message.ID},
+			{"comment_block", "comment/" + comment.ID}, {"comment_block", "comment/" + documentCommentID},
+			{"ask_part", "ask/" + documentAskID}, {"document_block", issue.PrimaryArtifactID},
+			{"document_block", document.ID}})
 	}
 	WindowOwedOwners(t, deps)
-	for _, window := range windows {
-		apitest.EmbedWindowsAs(t, database, embedder, window.kind, window.owner, near())
+	for _, project := range windows {
+		for place, window := range project {
+			apitest.EmbedWindowsAs(t, database, embedder, window.kind, window.owner, near(place+1))
+		}
 	}
 	apitest.ProcessAllPending(t, database, embedder)
 	SeedMember(t, database, deps, "bob", "full", "")
 	if vault {
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the access writes: %v", err)
-		}
-		defer tx.Rollback(ctx)
 		by := model.Actor{Kind: "user", ID: "alice"}
-		if _, _, err := access.SetOwner(ctx, tx, deps.Events, "VAULT", "alice", by); err != nil {
-			t.Fatalf("give VAULT to alice: %v", err)
-		}
-		if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
-			t.Fatalf("make VAULT private: %v", err)
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatalf("commit the access writes: %v", err)
-		}
+		apitest.AccessWrite(t, database, "make the project private", func(tx pgx.Tx) error {
+			if _, _, err := access.SetOwner(ctx, tx, deps.Events, "VAULT", "alice", by); err != nil {
+				return err
+			}
+			if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
+				return err
+			}
+			return nil
+		})
 	}
 	fixture.token = apitest.MintPersonalToken(t, handler, "alice", "reader", nil).Token
 	fixture.bobToken = apitest.MintPersonalToken(t, handler, "bob", "bob's agent", nil).Token
@@ -241,8 +243,8 @@ func (f ProjectAccessFixture) Asked(t *testing.T, login string) []going.Hit {
 func (f ProjectAccessFixture) Related(t *testing.T, route, project, login string) *httptest.ResponseRecorder {
 	t.Helper()
 	switch route {
-	case "GET v1":
-		return f.serve(t, http.MethodGet, "/api/v1/projects/"+project+"/related?"+url.Values{"title": {apitest.ProjectAccessWord}}.Encode(), login, nil)
+	case "POST v2, one project":
+		return f.serve(t, http.MethodPost, "/api/v2/projects/"+project+"/related-searches", login, map[string]any{"title": apitest.ProjectAccessWord})
 	case "POST v1":
 		return f.serve(t, http.MethodPost, "/api/v1/projects/"+project+"/related", login, map[string]any{"title": apitest.ProjectAccessWord})
 	}

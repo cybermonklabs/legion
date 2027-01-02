@@ -58,6 +58,7 @@ It refuses `--source` when the checkout has changes outside its current commit.
 [`legion-testpg`](../../../packages/daemon/docker/legion-testpg) starts a private PostgreSQL cluster containing the `legion` and `dispatch` databases.
 Its Unix socket lives in a directory accessible only to the account that started the run.
 Dispatch, the daemon, the tmux server and the Oh My Pi profile run under the work directory, with each process carrying the run's mark (`LEGION_E2E_RUN`).
+The run asks once whether a Docker daemon answers ([`choose_rig_backend`](lib/rig-services.md)), only so that [`lib/leftovers.sh`](lib/leftovers.md) lists the containers an earlier run may have left; it starts no container.
 Nothing is shared with another run but the test repository, the secrets broker, and the operator's Rust toolchain and Cargo homes, which every pane gets as `RUSTUP_HOME` and `CARGO_HOME` (by default `~/.rustup` and `~/.cargo`, resolved before the daemon's `HOME` moves).
 
 The daemon starts without the operator's own Oh My Pi session, Envoy, NATS, Dispatch, Legion and GitHub routing variables (`session_environment_names`, and `NATS_*`), which every pane would otherwise inherit from it; the driver keeps them, since its `gh` is the proof human.
@@ -94,7 +95,7 @@ Green creates a disposable App key for only scratch Dispatch and passes it throu
   [The tree-stop scenario](#the-tree-stop-scenario) says how the run shows it.
 
 In `two-merges` and the review control, the plan is the issue's document `plan-md`, version 1: in task form for `--expect two-merges`, and in positional form for `--expect refused` and the review control; the deployment's `instructions` tell the architect to register it unchanged.
-The design gate is off, so `register_gate` opens the issue's work at once.
+The design gate is off, so the issue's work needs no approval, and Dispatch reads the approval of the issue's documents itself, so there is nothing to register.
 The driver fails when the relay has ended before a runner call or ends while the runner waits, with the relay's last line.
 `two-merges` also fails if the architect's claim fails before its plan answer.
 The positive run requires `done` within 90 minutes and listener receipts for both GitHub merges.
@@ -104,7 +105,7 @@ The positive run requires `done` within 90 minutes and listener receipts for bot
 The run makes three issues with the shared runner: the roots P and Q, and C, which the rig's person (`dispatch_human`) puts under P before any of them starts.
 It stops the daemon before that move and starts it again after, so no consumer takes Dispatch's `issue.updated` of it, and takes that message out of the stream while the daemon is down ([`lib/tree-stop-events.ts`](lib/tree-stop-events.md) `withhold`), which proves it is held by the stream's own answer that the sequence is gone.
 C still reaches the daemon under P, since every Dispatch issue event carries the issue's parent and the person's start of C comes next.
-In this scenario the daemon's `admission_cap` is 3, so P, C and Q can each hold a slot, and the deployment's `instructions` tell every role to stand by: no plan, no gate, no write to any repository and no change to any issue.
+In this scenario the daemon's `admission_cap` is 3, so P, C and Q can each hold a slot, and the deployment's `instructions` tell every role to stand by: no plan, no write to any repository and no change to any issue.
 
 The run starts P, then C, then Q, and waits for a live session of each.
 The runner starts P and Q; the person starts C (status `todo` and the `legion` label), since Dispatch takes that change of a child in a Legion tree from a person and refuses it from an agent session other than the tree's architect, such as the runner's (`STATUS_WRITE_NOT_PERMITTED`).
@@ -196,7 +197,7 @@ A run that must show the review App acting as itself takes the broker route.
 
 - `--control child-left-running`, optional and with `--scenario tree-stop` alone, runs that scenario's control ([The tree-stop scenario](#the-tree-stop-scenario)).
 
-- The `bun` first on `PATH`, which must be the Bun release this checkout's `.bun-version` pins: the run starts the fake secrets broker on it, and refuses another release by name ([`pinned_bun`](lib/rig.md)).
+- The `bun` first on `PATH`, which must be the Bun release this checkout's `.bun-version` pins: the run starts Dispatch's GitHub adapter and the GitHub relay on it, and refuses another release by name ([`pinned_bun`](lib/rig.md)).
 
 - The model route of the Oh My Pi agents, as [claude-backend-tmux.sh](claude-backend-tmux.md) takes it: `LEGION_E2E_MODEL_ROUTE` (`key-file`, or `gateway` with `LEGION_E2E_MODEL_GATEWAY_URL`), `LEGION_E2E_ANTHROPIC_KEY_FILE` and `LEGION_E2E_MODEL_BASE_URL`.
   The key reaches no argv and no pane's environment.

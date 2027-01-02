@@ -41,9 +41,16 @@ func (s *Session) ID() acp.SessionId { return s.id }
 // digit, as a json.Number.
 func (s *Session) Meta() map[string]any { return s.meta }
 
-// ConfigOptions are the settings in the answer that opened the session, with the value of each at that
-// time. A later change comes only as an update.
-func (s *Session) ConfigOptions() []acp.SessionConfigOption { return s.options }
+// Session is the session id that this connection has joined with Attach.
+func (c *Conn) Session(id acp.SessionId) *Session { return &Session{c: c, id: id} }
+
+// ConfigOptions are the settings in the newest answer that had them: the one that opened the session, or the
+// one to SetOption or Configure. Any other change comes only as an update.
+func (s *Session) ConfigOptions() []acp.SessionConfigOption {
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
+	return s.options
+}
 
 // New opens a new session. Nothing else in this package does.
 func (c *Conn) New(ctx context.Context, r acp.NewSessionRequest) (*Session, error) {
@@ -114,11 +121,18 @@ func (s *Session) Prompt(ctx context.Context, r acp.PromptRequest) (acp.PromptRe
 		return acp.PromptResponse{}, stopped(ctx, nil)
 	}
 	err := s.c.answer(context.WithoutCancel(ctx), a.err)
-	if hasReason(err, reasonBusy) {
+	switch {
+	case hasReason(err, reasonBusy):
 		err = named(ErrBusy, err)
+	case neverTaken(err):
+		err = named(ErrNeverTaken, err)
 	}
 	// A failed turn sent updates too, so the wait comes before either answer.
 	return a.value, errors.Join(err, s.c.settle(ctx))
+}
+
+func neverTaken(err error) bool {
+	return hasReason(err, reasonTakenBack) || hasReason(err, legionacp.ReasonPlanMode) || hasReason(err, legionacp.ReasonProgramDied)
 }
 
 // Close sends session/close: the agent frees what it holds for the session, and the stored
@@ -138,13 +152,16 @@ func (s *Session) Close(ctx context.Context) error {
 }
 
 // Steer puts a message into the running turn through _session/steering. It fails with ErrIdle
-// where no turn runs, and with ErrNoSteering where the agent does not offer it. A Steer that
-// answers ErrIdle put nothing into the conversation, so the caller can send the same blocks with
-// Prompt: this package always asks for that behaviour, and meta cannot change it.
+// where no turn runs, with ErrHeld where the message may not start one either, and with ErrNoSteering
+// where the agent does not offer it. A Steer that answers ErrIdle put nothing into the conversation, so
+// the caller can send the same blocks with Prompt: this package always asks for that behaviour, and meta
+// cannot change it. The handler had each update that came before that answer, before ErrHeld or before a
+// success, so the caller knows what they say of the message.
 //
 // Only an answer that says the agent took the message is a success. An answer this package does
 // not know is an error too, because a caller that read it as a success would lose the message.
 // Where the caller's ctx or the connection ended first, the agent may have taken the message.
+// A ctx that ends takes nothing back: no $/cancel_request follows it, as for Prompt.
 func (s *Session) Steer(ctx context.Context, blocks []acp.ContentBlock, meta map[string]any) error {
 	if !s.c.steering {
 		return ErrNoSteering
@@ -160,14 +177,29 @@ func (s *Session) Steer(ctx context.Context, blocks []acp.ContentBlock, meta map
 		return err
 	}
 
-	raw, err := s.c.Call(ctx, legionacp.MethodSteering, legionacp.SteeringParams{
-		SessionID: string(s.id),
-		Prompt:    blocks,
-		Meta:      m,
-	})
+	if ctx.Err() != nil {
+		return stopped(ctx, ErrNotSent)
+	}
+	replied := make(chan reply[json.RawMessage], 1)
+	go func() {
+		raw, err := s.c.Call(context.WithoutCancel(ctx), legionacp.MethodSteering, legionacp.SteeringParams{
+			SessionID: string(s.id),
+			Prompt:    blocks,
+			Meta:      m,
+		})
+		replied <- reply[json.RawMessage]{raw, err}
+	}()
+	a, ok := first(ctx, replied)
+	if !ok {
+		return stopped(ctx, nil)
+	}
+	raw, err := a.value, a.err
 	if err != nil {
 		if isMethodNotFound(err) {
 			return named(ErrNoSteering, err)
+		}
+		if neverTaken(err) {
+			return named(ErrNeverTaken, err)
 		}
 		return err
 	}
@@ -178,13 +210,17 @@ func (s *Session) Steer(ctx context.Context, blocks []acp.ContentBlock, meta map
 	}
 	switch result.Outcome {
 	case legionacp.OutcomeInjected:
+		_ = s.c.settle(ctx)
 		return nil
 	case outcomeFailed:
 		return ErrSteerRefused
 	case legionacp.OutcomeStartedNewTurn:
 		return ErrSteerStartedTurn
 	case legionacp.OutcomePromptRequired:
-		return ErrIdle
+		if result.Reason != "" && result.Reason != legionacp.ReasonNoRunningTurn {
+			return errors.Join(ErrHeld, s.c.settle(ctx))
+		}
+		return errors.Join(ErrIdle, s.c.settle(ctx))
 	default:
 		return fmt.Errorf("%w: %q", ErrSteerUnknown, result.Outcome)
 	}
@@ -197,18 +233,84 @@ func (s *Session) Cancel(ctx context.Context) error {
 	})
 }
 
+// Fork makes a copy of the conversation with session/fork, and gives the copy's session beside the
+// agent's answer. The caller names all but the session. Lines of the copy can reach the handler before
+// Fork returns. It fails with ErrNotOffered where the agent does not offer it.
+func (s *Session) Fork(ctx context.Context, r acp.UnstableForkSessionRequest) (*Session, acp.UnstableForkSessionResponse, error) {
+	if s.c.agent.AgentCapabilities.SessionCapabilities.Fork == nil {
+		return nil, acp.UnstableForkSessionResponse{}, ErrNotOffered
+	}
+	r.SessionId = s.id
+	resp, err := request(ctx, s.c, func(ctx context.Context) (acp.UnstableForkSessionResponse, error) {
+		return s.c.csc.UnstableForkSession(ctx, r)
+	})
+	if err != nil {
+		return nil, resp, reopenError(err)
+	}
+	return &Session{c: s.c, id: resp.SessionId, meta: metaMap(resp.Meta), options: resp.ConfigOptions}, resp, s.c.settle(ctx)
+}
+
+// Delete sends session/delete: the agent ends a turn of the session, and lists it no more. It fails with
+// ErrNotOffered where the agent does not offer it.
+func (s *Session) Delete(ctx context.Context) error {
+	if s.c.agent.AgentCapabilities.SessionCapabilities.Delete == nil {
+		return ErrNotOffered
+	}
+	_, err := request(ctx, s.c, func(ctx context.Context) (acp.DeleteSessionResponse, error) {
+		return s.c.csc.DeleteSession(ctx, acp.DeleteSessionRequest{SessionId: s.id})
+	})
+	return reopenError(err)
+}
+
+// Rewind takes everything from this cursor on out of the conversation with _session/rewind, and gives the
+// agent's answer. The agent named the cursor in a cursor_update (Options.Cursors).
+func (s *Session) Rewind(ctx context.Context, cursor string) (legionacp.RewindResult, error) {
+	var result legionacp.RewindResult
+	raw, err := s.c.Call(ctx, legionacp.MethodRewind, legionacp.RewindParams{SessionID: string(s.id), Cursor: cursor})
+	if err == nil {
+		err = json.Unmarshal(raw, &result)
+	}
+	if err != nil {
+		return result, err
+	}
+	return result, s.c.settle(ctx)
+}
+
 // SetOption sets one of the session's configuration options, such as its model.
 func (s *Session) SetOption(ctx context.Context, id acp.SessionConfigId, value string) error {
-	_, err := request(ctx, s.c, func(ctx context.Context) (acp.SetSessionConfigOptionResponse, error) {
-		return s.c.csc.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{
-			ValueId: &acp.SetSessionConfigOptionValueId{
-				SessionId: s.id,
-				ConfigId:  id,
-				Value:     acp.SessionConfigValueId(value),
-			},
-		})
+	_, err := s.Configure(ctx, acp.SetSessionConfigOptionRequest{
+		ValueId: &acp.SetSessionConfigOptionValueId{SessionId: s.id, ConfigId: id, Value: acp.SessionConfigValueId(value)},
 	})
 	return err
+}
+
+// Configure sends session/set_config_option as the caller has it, and returns all the settings from the
+// answer. The handler has had each update that came before the answer: an agent can say a change in both,
+// and Claude Code says some in the answer only.
+func (s *Session) Configure(ctx context.Context, r acp.SetSessionConfigOptionRequest) ([]acp.SessionConfigOption, error) {
+	resp, err := request(ctx, s.c, func(ctx context.Context) (acp.SetSessionConfigOptionResponse, error) {
+		return s.c.csc.SetSessionConfigOption(ctx, r)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(resp.ConfigOptions) > 0 {
+		s.c.mu.Lock()
+		s.options = resp.ConfigOptions
+		s.c.mu.Unlock()
+	}
+	return resp.ConfigOptions, s.c.settle(ctx)
+}
+
+// SetMode sets the session's mode with session/set_mode.
+func (s *Session) SetMode(ctx context.Context, mode acp.SessionModeId) error {
+	_, err := request(ctx, s.c, func(ctx context.Context) (acp.SetSessionModeResponse, error) {
+		return s.c.csc.SetSessionMode(ctx, acp.SetSessionModeRequest{SessionId: s.id, ModeId: mode})
+	})
+	if err != nil {
+		return err
+	}
+	return s.c.settle(ctx)
 }
 
 // reopenError names what a failed session/load or session/close means, where the agent said so: a

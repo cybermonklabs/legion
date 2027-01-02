@@ -1,0 +1,99 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "body": {
+      "type": "string"
+    },
+    "commit": {
+      "type": "string"
+    },
+    "failed_tasks": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "handoff_id": {
+      "type": "string"
+    },
+    "handoff_version": {
+      "type": "integer"
+    },
+    "id": {
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "launch": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "notice": {
+      "description": "What Dispatch tells the reporting agent about how it used the report. A tester that gives a verdict learns that the recorded checks decide its task.",
+      "type": "string"
+    },
+    "pull_request": {
+      "$ref": "#/components/schemas/ResultPullRequest"
+    },
+    "rating": {
+      "maximum": 5,
+      "minimum": 1,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "rating_reason": {
+      "maxLength": 2000,
+      "minLength": 1,
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "reason": {
+      "type": "string"
+    },
+    "received_at": {
+      "description": "When Dispatch received the report (workflow_run_reports.received_at), the time from which its tester wait notice counts. Dispatch sets it when it stores the report and ignores a value that a write, such as an import, sends. The workflow snapshot sends it with each attempt's report. An older Dispatch and the other answers that carry a receipt send none: a reader takes its absence as no known time, never as a zero time.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "return_to": {
+      "type": "integer"
+    },
+    "run": {
+      "type": "string"
+    },
+    "session": {
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "accepted",
+        "returned",
+        "applied",
+        "historical"
+      ],
+      "type": "string"
+    },
+    "summary": {
+      "type": "string"
+    },
+    "verdict": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "issue",
+    "run",
+    "launch",
+    "session",
+    "status",
+    "summary",
+    "body"
+  ],
+  "type": "object"
+}

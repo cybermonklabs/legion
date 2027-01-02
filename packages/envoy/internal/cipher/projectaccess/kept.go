@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/sync/semaphore"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -23,8 +24,6 @@ const (
 const keptLogEvery = time.Minute
 
 const KeptFullMessage = "broker: Dispatch could not be asked what kind of member a person is; serving them as the full member Dispatch last answered"
-
-const KeptStaleMessage = "broker: the member kind Dispatch last answered is older than the broker's serving bound; refusing while Dispatch cannot be asked"
 
 const KeptStaleProjectMessage = "broker: the project answer Dispatch last gave is older than the broker's serving bound; refusing while Dispatch cannot be asked"
 
@@ -90,7 +89,7 @@ func (c *Client) Keep(keeper Keeper, log *slog.Logger, registry *metrics.Registr
 	}
 	if registry != nil {
 		kept.kindUnchecked = registry.NewCounter("broker_member_kind_unchecked_total",
-			"Member-kind reads the broker answered from the kind it kept for the person because Dispatch could not be asked, at most one a minute per person, by that kind: full, served; restricted, none, unreadable or stale (older than the serving bound), refused.")
+			"Member-kind fallbacks when Dispatch could not be asked, counted at most once a minute per person unless the result changes. Full serves. Restricted, none and unreadable refuse.")
 		kept.projectUnchecked = registry.NewCounter("broker_project_visibility_unchecked_total",
 			"Project reads of the request machine's person rule the broker answered from the answer it kept for the person and project because Dispatch could not be asked, at most one a minute per person and project, by that answer: public, visible or missing, served; not_visible, none, unreadable or stale (older than the serving bound), refused.")
 	}
@@ -127,26 +126,54 @@ func (c *Client) keptAnswerExpired(at time.Time) bool {
 	return at.IsZero() || c.now().Sub(at) >= KeptAnswerTTL
 }
 
-type keptKindWithinKey struct{}
+type keptWithinKey struct{}
 
-// KeptKindWithin is ctx for a caller of Client.MemberKind that has no more time than whole: the question
-// to Dispatch ends with ctx, and the kept kind is read until whole ends. Without it that read begins at
-// the end of ctx and takes up to a second of its own, which its caller has to keep free (ReadContext).
-func KeptKindWithin(ctx, whole context.Context) context.Context {
-	return context.WithValue(ctx, keptKindWithinKey{}, whole)
+type keptWithin struct {
+	whole context.Context
+	clock clock.Timeouts
 }
 
-func keptKindContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	if whole, ok := ctx.Value(keptKindWithinKey{}).(context.Context); ok {
-		return whole, func() {}
+// KeptWithin is ctx for a caller that has no more time than whole, which ends on clk: its questions to
+// Dispatch end with ctx, and where one is not answered the kept answers are read until whole ends, each
+// project's for a second of clk at most (keptProject). Without it each such read takes up to a second of
+// real time of its own from the question's end, which can be ctx's, and its caller keeps it free (ReadContext).
+func KeptWithin(clk clock.Timeouts, ctx, whole context.Context) context.Context {
+	return context.WithValue(ctx, keptWithinKey{}, keptWithin{whole: whole, clock: clk})
+}
+
+// KeptUntil is the context whose end ends the reads of the kept answers on ctx: KeptWithin's whole, and ctx
+// where its caller named none.
+func KeptUntil(ctx context.Context) context.Context {
+	if within, ok := ctx.Value(keptWithinKey{}).(keptWithin); ok {
+		return within.whole
+	}
+	return ctx
+}
+
+// keptCallerContext is the context of a read of a kept answer on its caller's time: the whole time of
+// the caller that gave ctx KeptWithin, else a second of real time of its own. keptKind reads a person's
+// kept member kind within it, and keptReadContext gives it where ctx has no KeptWithin.
+func keptCallerContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if within, ok := ctx.Value(keptWithinKey{}).(keptWithin); ok {
+		return within.whole, func() {}
 	}
 	return context.WithTimeout(context.WithoutCancel(ctx), keptReadTimeout)
+}
+
+// keptReadContext is the context of a read of one project's kept answer (keptProject): a second of the
+// clock of the caller that gave ctx KeptWithin, within that caller's whole time, else keptCallerContext's
+// second of real time.
+func keptReadContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if within, ok := ctx.Value(keptWithinKey{}).(keptWithin); ok {
+		return within.clock.WithTimeout(within.whole, keptReadTimeout)
+	}
+	return keptCallerContext(ctx)
 }
 
 // keptKind answers a failed read. A kept restricted refuses after each cause. A kept full is served only
 // where Dispatch did not answer (Unanswered): any other cause can be an answer that takes it back.
 func (c *Client) keptKind(ctx context.Context, person string, cause error) (string, error) {
-	readCtx, cancel := keptKindContext(ctx)
+	readCtx, cancel := keptCallerContext(ctx)
 	member, found, readErr := c.kept.keeper.KeptMemberKind(readCtx, person)
 	cancel()
 	c.mu.Lock()
@@ -163,27 +190,24 @@ func (c *Client) keptKind(ctx context.Context, person string, cause error) (stri
 	default:
 		kept = keptLabel(member.Kind)
 	}
+	if kept == keptUnreadable {
+		cause = fmt.Errorf("%w: %w", ErrKeptUnread, cause)
+	}
 	if kept != keptRestricted && !Unanswered(cause) {
 		return "", cause
 	}
-	if kept == keptFull && c.keptAnswerExpired(member.AsOf) {
-		kept = keptStale
+	if kept == keptFull && member.AsOf.IsZero() {
+		kept = keptUnreadable
 	}
 	if noted(c, c.kept.kindNoted, person, kept) {
 		c.kept.kindUnchecked.Inc([2]string{"kept", kept})
-		switch kept {
-		case keptFull:
+		if kept == keptFull {
 			c.kept.log.Warn(KeptFullMessage, "person", person, "as_of", member.AsOf.UTC().Format(time.RFC3339Nano), "error", cause)
-		case keptStale:
-			c.kept.log.Warn(KeptStaleMessage, "person", person, "as_of", member.AsOf.UTC().Format(time.RFC3339Nano),
-				"age", c.now().Sub(member.AsOf).Round(time.Second).String(), "error", cause)
 		}
 	}
 	switch {
 	case kept == keptFull:
 		return MemberFull, nil
-	case kept == keptStale:
-		return "", fmt.Errorf("%w; the member kind kept for %s is older than %s, the broker's serving bound while Dispatch cannot be asked", cause, person, KeptAnswerTTL)
 	case readErr != nil && kept == keptUnreadable:
 		return "", fmt.Errorf("%w; the member kind kept for %s could not be read either: %v", cause, person, readErr)
 	case kept == keptRestricted:
@@ -196,7 +220,7 @@ func keptLabel(kind string) string {
 	switch kind {
 	case MemberFull, MemberRestricted:
 		return kind
-	case MemberNone, "":
+	case MemberNone:
 		return keptNone
 	}
 	return keptUnreadable
@@ -264,6 +288,10 @@ func (c *Client) AwaitKept(ctx context.Context) error {
 	if c == nil || c.kept == nil {
 		return nil
 	}
+	if c.kept.unstored.TryAcquire(maxCached) {
+		c.kept.unstored.Release(maxCached)
+		return nil
+	}
 	if err := c.kept.unstored.Acquire(ctx, maxCached); err != nil {
 		return err
 	}
@@ -272,7 +300,7 @@ func (c *Client) AwaitKept(ctx context.Context) error {
 }
 
 func (c *Client) storePerson(ctx context.Context, person string, answer cachedPerson, write personWrite) {
-	if err := c.writePerson(ctx, person, answer, write); err != nil && !errors.Is(err, accesscount.ErrMoved) {
+	if err := unstored(c.writePerson(ctx, person, answer, write), answer.counts); err != nil && !errors.Is(err, accesscount.ErrMoved) {
 		c.kept.log.Warn(keepFailedMessage, "person", person, "member_kind", answer.kind, "as_of", answer.asOf.UTC().Format(time.RFC3339Nano), "error", err)
 	}
 }
@@ -390,6 +418,22 @@ func orKept(ctx context.Context) bool {
 	return marked
 }
 
+type orKeptPublicKey struct{}
+
+// OrKeptPublic is ctx for a read of whether a person the hold serves may see a project. While Dispatch
+// cannot be asked, Client.Access answers it visible, at any age, where the broker keeps Dispatch's answer
+// that the project is public and visible to the person and keeps the person a full member. It reads both
+// from the keeper within ctx itself, so a context derived from it that ends the question to Dispatch
+// sooner (ReadContext) leaves those reads the rest of ctx.
+func OrKeptPublic(ctx context.Context) context.Context {
+	return context.WithValue(ctx, orKeptPublicKey{}, ctx)
+}
+
+func orKeptPublic(ctx context.Context) (context.Context, bool) {
+	whole, marked := ctx.Value(orKeptPublicKey{}).(context.Context)
+	return whole, marked
+}
+
 func (c *Client) keepProject(ctx context.Context, key accessKey, answer Answer, missing bool, asked time.Time, counts accesscount.Counts) {
 	if c.kept == nil {
 		return
@@ -403,7 +447,7 @@ func (c *Client) keepProject(ctx context.Context, key accessKey, answer Answer, 
 		write = ctx
 	}
 	writeCtx, cancel := context.WithTimeout(write, keepTimeout)
-	err := c.kept.keeper.KeepProjectStanding(writeCtx, key.person, key.project, standing, counts)
+	err := unstored(c.kept.keeper.KeepProjectStanding(writeCtx, key.person, key.project, standing, counts), counts)
 	cancel()
 	if errors.Is(err, accesscount.ErrMoved) {
 		// The unkept notes are for an answer that still counts and could not be stored.
@@ -444,9 +488,68 @@ func (c *Client) keepProject(ctx context.Context, key accessKey, answer Answer, 
 }
 
 func (c *Client) keptProject(ctx context.Context, key accessKey, cause error) (Answer, error) {
-	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keptReadTimeout)
-	standing, found, readErr := c.kept.keeper.KeptProjectStanding(readCtx, key.person, key.project)
+	// One slow read is not to take the time of a list's other rows, whose whole time can be longer.
+	readCtx, cancel := keptReadContext(ctx)
+	standing, kept, readErr := c.keptProjectStanding(readCtx, key)
 	cancel()
+	if (kept == keptPublic || kept == keptVisible || kept == keptMissing) && c.keptAnswerExpired(standing.AskedAt) {
+		kept = keptStale
+	}
+	c.noteKeptProject(key, kept, standing, cause)
+	switch kept {
+	case keptPublic, keptVisible:
+		return Answer{Project: key.project, Visibility: standing.Visibility, Person: key.person, Visible: true}, nil
+	case keptMissing:
+		return Answer{}, &ProjectNotFoundError{Project: key.project}
+	case keptStale:
+		return Answer{}, fmt.Errorf("%w; the answer kept for %q and project %s is older than %s, the broker's serving bound while Dispatch cannot be asked", cause, key.person, key.project, KeptAnswerTTL)
+	case keptUnreadable:
+		if readErr != nil {
+			return Answer{}, fmt.Errorf("%w; the answer kept for %s and project %s could not be read either: %v", cause, key.person, key.project, readErr)
+		}
+	}
+	return Answer{}, fmt.Errorf("%w; the answer kept for %q and project %s is %s, and only one that shows the project is served while Dispatch cannot be asked", cause, key.person, key.project, kept)
+}
+
+func (c *Client) noteKeptProject(key accessKey, kept string, standing store.ProjectStanding, cause error) {
+	if !noted(c, c.kept.projectNoted, key, kept) {
+		return
+	}
+	c.kept.projectUnchecked.Inc([2]string{"kept", kept})
+	switch kept {
+	case keptPublic, keptVisible, keptMissing:
+		c.kept.log.Warn(KeptProjectMessage, "person", key.person, "project", key.project, "kept", kept,
+			"asked_at", standing.AskedAt.UTC().Format(time.RFC3339Nano), "error", cause)
+	case keptStale:
+		c.kept.log.Warn(KeptStaleProjectMessage, "person", key.person, "project", key.project,
+			"asked_at", standing.AskedAt.UTC().Format(time.RFC3339Nano),
+			"age", c.now().Sub(standing.AskedAt).Round(time.Second).String(), "error", cause)
+	}
+}
+
+func (c *Client) keptPublicForFull(whole context.Context, key accessKey, cause error) (Answer, error) {
+	readCtx, cancel := context.WithTimeout(whole, keptReadTimeout)
+	defer cancel()
+	standing, kept, readErr := c.keptProjectStanding(readCtx, key)
+	if kept == keptPublic && standing.AskedAt.IsZero() {
+		kept = keptUnreadable
+	}
+	switch {
+	case kept == keptPublic:
+	case readErr != nil && kept == keptUnreadable:
+		return Answer{}, fmt.Errorf("%w; the answer kept for %s and project %s could not be read either: %v", cause, key.person, key.project, readErr)
+	default:
+		return Answer{}, fmt.Errorf("%w; the answer kept for %q and project %s is %s, and only a public one, to a kept full member, is served while Dispatch cannot be asked", cause, key.person, key.project, kept)
+	}
+	if _, err := c.keptKind(KeptWithin(clock.Real(), readCtx, readCtx), key.person, cause); err != nil {
+		return Answer{}, err
+	}
+	c.noteKeptProject(key, kept, standing, cause)
+	return Answer{Project: key.project, Visibility: VisibilityPublic, Person: key.person, Visible: true}, nil
+}
+
+func (c *Client) keptProjectStanding(ctx context.Context, key accessKey) (store.ProjectStanding, string, error) {
+	standing, found, readErr := c.kept.keeper.KeptProjectStanding(ctx, key.person, key.project)
 	c.mu.Lock()
 	unkept, remembered := c.kept.unkeptProjects[key]
 	missingAt, missingUnkept := c.kept.unkeptMissing[key.project]
@@ -478,32 +581,5 @@ func (c *Client) keptProject(ctx context.Context, key accessKey, cause error) (A
 	default:
 		kept = keptUnreadable
 	}
-	if (kept == keptPublic || kept == keptVisible || kept == keptMissing) && c.keptAnswerExpired(standing.AskedAt) {
-		kept = keptStale
-	}
-	if noted(c, c.kept.projectNoted, key, kept) {
-		c.kept.projectUnchecked.Inc([2]string{"kept", kept})
-		switch kept {
-		case keptPublic, keptVisible, keptMissing:
-			c.kept.log.Warn(KeptProjectMessage, "person", key.person, "project", key.project, "kept", kept,
-				"asked_at", standing.AskedAt.UTC().Format(time.RFC3339Nano), "error", cause)
-		case keptStale:
-			c.kept.log.Warn(KeptStaleProjectMessage, "person", key.person, "project", key.project,
-				"asked_at", standing.AskedAt.UTC().Format(time.RFC3339Nano),
-				"age", c.now().Sub(standing.AskedAt).Round(time.Second).String(), "error", cause)
-		}
-	}
-	switch kept {
-	case keptPublic, keptVisible:
-		return Answer{Project: key.project, Visibility: standing.Visibility, Person: key.person, Visible: true}, nil
-	case keptMissing:
-		return Answer{}, &ProjectNotFoundError{Project: key.project}
-	case keptStale:
-		return Answer{}, fmt.Errorf("%w; the answer kept for %q and project %s is older than %s, the broker's serving bound while Dispatch cannot be asked", cause, key.person, key.project, KeptAnswerTTL)
-	case keptUnreadable:
-		if readErr != nil {
-			return Answer{}, fmt.Errorf("%w; the answer kept for %s and project %s could not be read either: %v", cause, key.person, key.project, readErr)
-		}
-	}
-	return Answer{}, fmt.Errorf("%w; the answer kept for %q and project %s is %s, and only one that shows the project is served while Dispatch cannot be asked", cause, key.person, key.project, kept)
+	return standing, kept, readErr
 }

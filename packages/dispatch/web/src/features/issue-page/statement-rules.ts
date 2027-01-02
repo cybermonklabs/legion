@@ -1,11 +1,11 @@
-import { primarySpec } from "../../api/issue-cache";
 import type {
   CheckBlock,
   CheckResult,
   DisplayTree,
   IssueCoverage,
   IssueDetails,
-} from "../../api/types";
+} from "@legion/contracts";
+import { primarySpec } from "../../api/issue-cache";
 import { newestTimeFirst } from "../../lib/timestamps";
 import { parseNodeReference } from "../refs/routes";
 import type { CheckState, StatementState } from "./page-words";
@@ -116,8 +116,11 @@ function decidingResult(
   const failed = atHeads.find(
     (result) => result.verdict !== "pass" && result.commit_stands?.basis?.merged !== true
   );
-  if (failed !== undefined || check.pass_stands.answer !== "yes") return failed ?? newest;
-  return atHeads.find((result) => result.verdict === "pass") ?? newest;
+  const passed =
+    check.pass_stands.answer === "yes"
+      ? atHeads.find((result) => result.verdict === "pass")
+      : undefined;
+  return failed ?? passed ?? newest;
 }
 
 function readsTheLiveDeploy(check: CheckStateReads): boolean {

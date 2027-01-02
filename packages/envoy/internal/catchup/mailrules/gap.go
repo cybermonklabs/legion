@@ -4,10 +4,11 @@ package mailrules
 import (
 	"cmp"
 	"slices"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
-	openGapsMax    = 32
 	notedRangesMax = 256
 	mailKeptMS     = 259200000
 )
@@ -109,7 +110,7 @@ type GapDecision struct {
 
 // AddListBaseGap joins a lost list with the newest open loss of the same mailbox.
 // joinedID must be fresh even when the joined gap's other fields do not change.
-func AddListBaseGap(open []Gap, next Gap, joinedID string) GapDecision {
+func AddListBaseGap(open []Gap, next Gap, joinedID string) []Gap {
 	for i := len(open) - 1; i >= 0; i-- {
 		if open[i].Kind != "lost" || open[i].Session != next.Session || open[i].MailboxID != next.MailboxID {
 			continue
@@ -118,9 +119,39 @@ func AddListBaseGap(open []Gap, next Gap, joinedID string) GapDecision {
 		out = append(out, open[:i]...)
 		out = append(out, open[i+1:]...)
 		out = append(out, joinLostGaps(open[i], next, joinedID))
-		return GapDecision{Gaps: out, Write: true}
+		return out
 	}
-	return AddGap(open, next, joinedID)
+	return AddLoss(open, next, joinedID)
+}
+
+// AddLoss is AddGap for a loss that has to stand in the record. Where AddGap finds no room, next goes in as one more,
+// which each later loss of its mailbox joins.
+func AddLoss(open []Gap, next Gap, joinedID string) []Gap {
+	if added := AddGap(open, next, joinedID); added.Write {
+		return added.Gaps
+	}
+	return append(slices.Clone(open), next)
+}
+
+// AddWentBack is AddGap for a session that is on the old path again, and it always has room. An open gap that says so of
+// the same session is joined with next: it gets the earlier Since and joinedID. One with the same Since stays as it is,
+// since a repeat says nothing new.
+func AddWentBack(open []Gap, next Gap, joinedID string) []Gap {
+	at := slices.IndexFunc(open, func(gap Gap) bool { return gap.Kind == next.Kind && gap.Session == next.Session })
+	if at >= 0 && open[at].Since == next.Since {
+		return open
+	}
+	if at >= 0 {
+		next.ID, next.Since = joinedID, min(open[at].Since, next.Since)
+		return append(slices.Delete(slices.Clone(open), at, at+1), next)
+	}
+	return AddLoss(open, next, joinedID)
+}
+
+// WentBackNoted says that an open gap tells already that session is on the old path again, so that a repeat adds none. A
+// session that stands among the unfinished ones has come and gone once more since that gap.
+func WentBackNoted(open []Gap, unfinished []string, session string) bool {
+	return !slices.Contains(unfinished, session) && slices.ContainsFunc(open, func(gap Gap) bool { return gap.Kind == "went_back" && gap.Session == session })
 }
 
 // AddGap inserts next in noted order, using the fresh joinedID if overflow joins two losses.
@@ -128,7 +159,7 @@ func AddGap(open []Gap, next Gap, joinedID string) GapDecision {
 	out := make([]Gap, len(open)+1)
 	copy(out, open)
 	out[len(open)] = next
-	if len(out) <= openGapsMax {
+	if len(out) <= native.SessionMailPageMaxGaps {
 		return GapDecision{Gaps: out, Write: true}
 	}
 	for newer := len(out) - 1; newer > 0; newer-- {
@@ -195,39 +226,52 @@ func ConfirmGaps(open []Gap, saved []GapReceipt) []Gap {
 	return out
 }
 
-// MailboxLoss keeps one discovery's gap and exact copy-number evidence together.
+// MailboxLoss keeps one discovery's gap and exact copy-number evidence together. Unseen marks a number of UnseenLosses:
+// its copy is there, and only the mark at that number says whether a reader has been told, never NotedLost. A loss that
+// names no copy has LostThrough 0, and leaves no range in NotedLost.
 type MailboxLoss struct {
 	Gap         Gap
 	Previous    uint64
 	LostThrough uint64
 	Fanout      *Position
+	Unseen      bool
 }
 
 // MailboxLossFacts groups one call's discoveries for one mailbox.
 // First is the mailbox's first number, and 0 where it is unknown.
+// Noted is the ID of the gap that this call has noted for the mailbox before, and empty without one.
+// Replaced says that another session reads the mailbox, so that the higher of the two places counts.
 type MailboxLossFacts struct {
 	Losses   []MailboxLoss
 	ID       string
 	JoinedID string
 	First    uint64
+	Noted    string
+	Replaced bool
 }
 
-// NoteMailboxLoss writes all newly discovered ranges with one gap. after is where the page begins,
-// as NewStretch takes it; a loss at or below it is of that number alone. The same write drops each
-// older range that the place has passed, if the mailbox begins above the place. It keeps one on
-// which a loss of this call rests, since NewStretch needs it to pass that loss. Of more than 256
-// ranges those that the place has passed go or are joined first, and none is joined across the place.
+// NoteMailboxLoss writes all newly discovered ranges with one gap, joined with the one that this
+// call has noted before, and marks each unseen copy among them as told. A gap of an earlier call stays
+// by itself. after is where the page begins, as NewStretch takes it; a loss at or below it is of that
+// number alone. The same write drops each older range that the place has passed, if the mailbox begins
+// above the place. It keeps one on which a loss of this call rests, since NewStretch needs it to pass
+// that loss, and one with a number of MustAsk, since MovePlace needs it to keep that question. Of more
+// than 256 ranges those that the place has passed go or are joined first, of them those without such a
+// number before the others, and none is joined across the place.
 func NoteMailboxLoss(record MailboxNumbers, after Position, f MailboxLossFacts) MailboxRecoveryDecision {
-	place := record.Place.Seq
+	place := record.PlaceFor(f.Replaced).Seq
 	var discovery Gap
 	found := false
 	var noted, named []NumberRange
 	for _, loss := range f.Losses {
-		lost := mailboxLossRange(max(place, after.Seq), loss.Previous, loss.LostThrough, loss.Fanout)
-		named = append(named, lost)
-		cause := GapCauseFacts{MailboxID: loss.Gap.MailboxID, RecordMailboxID: record.MailboxID, Previous: loss.Previous, LostThrough: loss.LostThrough, Fanout: loss.Fanout, Place: place, PageStart: after.Seq, NotedLost: record.NotedLost}
-		if GapAlreadyNoted(cause) {
-			continue
+		var lost NumberRange
+		if !loss.Unseen {
+			lost = mailboxLossRange(max(place, after.Seq), loss.Previous, loss.LostThrough, loss.Fanout)
+			named = append(named, lost)
+			cause := GapCauseFacts{MailboxID: loss.Gap.MailboxID, RecordMailboxID: record.MailboxID, Previous: loss.Previous, LostThrough: loss.LostThrough, Fanout: loss.Fanout, Place: place, PageStart: after.Seq, NotedLost: record.NotedLost}
+			if GapAlreadyNoted(cause) {
+				continue
+			}
 		}
 		if !found {
 			discovery = loss.Gap
@@ -243,39 +287,44 @@ func NoteMailboxLoss(record MailboxNumbers, after Position, f MailboxLossFacts) 
 	if !found {
 		return MailboxRecoveryDecision{Record: record}
 	}
-	decision := AddGap(record.Gaps, discovery, f.JoinedID)
+	open := record.Gaps
+	if at := slices.IndexFunc(open, func(gap Gap) bool { return gap.ID == f.Noted }); at >= 0 {
+		discovery = joinLostGaps(open[at], discovery, f.ID)
+		open = slices.Delete(slices.Clone(open), at, at+1)
+	}
+	decision := AddGap(open, discovery, f.JoinedID)
 	if !decision.Write {
 		return MailboxRecoveryDecision{GapsFull: decision.GapsFull}
 	}
 	restsOn := func(each NumberRange) bool {
 		return slices.ContainsFunc(named, func(lost NumberRange) bool { return lost.From <= each.To && each.From <= lost.To })
 	}
+	askedFor := func(each NumberRange) bool {
+		return slices.ContainsFunc(record.MustAsk, func(asked CopyQuestion) bool { return each.From <= asked.Seq && asked.Seq <= each.To })
+	}
 	for _, older := range record.NotedLost {
-		if older.To > place || f.First <= place || restsOn(older) {
+		if older.To > place || f.First <= place || restsOn(older) || askedFor(older) {
 			noted = append(noted, older)
 		}
 	}
-	slices.SortFunc(noted, func(a, b NumberRange) int {
-		if a.From < b.From {
-			return -1
-		}
-		if a.From > b.From {
-			return 1
-		}
-		return 0
-	})
+	out := record
+	out.Gaps, out.NotedLost = decision.Gaps, boundNotedRanges(joinTouchingRanges(noted), place, restsOn, askedFor)
+	out.PassedUnseen, out.OthersPassedUnseen = record.PassedUnseen.toldBy(f.Losses), record.OthersPassedUnseen.toldBy(f.Losses)
+	return MailboxRecoveryDecision{Record: out, Write: true}
+}
+
+func joinTouchingRanges(ranges []NumberRange) []NumberRange {
+	slices.SortFunc(ranges, func(a, b NumberRange) int { return cmp.Compare(a.From, b.From) })
 	n := 0
-	for _, next := range noted {
-		if n != 0 && (next.From <= noted[n-1].To || next.From-1 == noted[n-1].To) {
-			noted[n-1].To = max(noted[n-1].To, next.To)
+	for _, next := range ranges {
+		if n != 0 && (next.From <= ranges[n-1].To || next.From-1 == ranges[n-1].To) {
+			ranges[n-1].To = max(ranges[n-1].To, next.To)
 		} else {
-			noted[n] = next
+			ranges[n] = next
 			n++
 		}
 	}
-	out := record
-	out.Gaps, out.NotedLost = decision.Gaps, boundNotedRanges(noted[:n], place, restsOn)
-	return MailboxRecoveryDecision{Record: out, Write: true}
+	return ranges[:n]
 }
 
 func mailboxLossRange(start, previous, last uint64, fanout *Position) NumberRange {
@@ -288,19 +337,23 @@ func mailboxLossRange(start, previous, last uint64, fanout *Position) NumberRang
 	return NumberRange{max(start, previous) + 1, last}
 }
 
-func boundNotedRanges(noted []NumberRange, place uint64, restsOn func(NumberRange) bool) []NumberRange {
-	kept, passed := noted[:0], 0
-	for i, next := range noted {
-		if next.To <= place {
-			if len(kept)+len(noted)-i > notedRangesMax && !restsOn(next) {
-				continue
+func boundNotedRanges(noted []NumberRange, place uint64, restsOn, askedFor func(NumberRange) bool) []NumberRange {
+	over := len(noted) - notedRangesMax
+	for _, also := range []bool{false, true} {
+		noted = slices.DeleteFunc(noted, func(each NumberRange) bool {
+			if over <= 0 || each.To > place || restsOn(each) || askedFor(each) && !also {
+				return false
 			}
-			passed++
-		}
-		kept = append(kept, next)
+			over--
+			return true
+		})
 	}
-	above := joinLowestRanges(kept[passed:], notedRangesMax-min(passed, 1))
-	return append(joinLowestRanges(kept[:passed], notedRangesMax-len(above)), above...)
+	passed := 0
+	for passed < len(noted) && noted[passed].To <= place {
+		passed++
+	}
+	above := joinLowestRanges(noted[passed:], notedRangesMax-min(passed, 1))
+	return append(joinLowestRanges(noted[:passed], notedRangesMax-len(above)), above...)
 }
 
 func joinLowestRanges(ranges []NumberRange, most int) []NumberRange {

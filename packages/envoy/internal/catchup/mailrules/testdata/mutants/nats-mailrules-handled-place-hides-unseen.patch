@@ -3,8 +3,15 @@
 # must fail: TestHandledElsewhereNamesWhatOthersCouldHaveDone
 --- a/packages/envoy/internal/catchup/mailrules/handover.go
 +++ b/packages/envoy/internal/catchup/mailrules/handover.go
-@@ -146,3 +146,3 @@
--		if seq <= uncertainThrough || (own && seq <= othersUnseen) {
-+		if seq <= uncertainThrough {
- 			return "maybe"
- 		}
+@@ -171,9 +171,9 @@
+ 	if own && others == 0 {
+ 		return "no"
+ 	}
+-	maybe, unseen := record.MaybeUpTo, record.OthersPassedUnseen
++	maybe := record.MaybeUpTo
+ 	again := madeAgain(copied, record.OthersPlace) || !own && madeAgain(copied, record.Place)
+-	if maybe.MailboxID == record.MailboxID && (seq <= maybe.Seq || again) || own && (unseen != nil && seq <= unseen.Seq || seq <= others && record.Noted(seq)) {
++	if maybe.MailboxID == record.MailboxID && (seq <= maybe.Seq || again) || own && seq <= others && record.Noted(seq) {
+ 		return "maybe"
+ 	}
+ 	if own && seq <= others {

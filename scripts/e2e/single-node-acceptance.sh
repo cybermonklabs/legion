@@ -9,8 +9,9 @@
 
 
 set -Eeuo pipefail
+case ${BASH_SOURCE[0]} in */*) e2e_script_dir=${BASH_SOURCE[0]%/*} ;; *) e2e_script_dir=. ;; esac
 # shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh
-. "$(dirname "$0")/lib/subreaper.sh"
+. "$e2e_script_dir/lib/subreaper.sh"
 
 usage() {
   printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control|relay-control|tree-stop --source CHECKOUT [--kit DIR] [--control CONTROL]' \
@@ -104,7 +105,6 @@ listener_host=
 dispatch_base=
 
 dispatch_actor=
-rig_path=$PATH
 issue=
 run_dir=
 run_dirs=()
@@ -129,6 +129,7 @@ fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/rig.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/rig-services.sh
 . "$root/scripts/e2e/lib/rig-services.sh"
+rig_path=$PATH
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
 . "$root/scripts/e2e/lib/dispatch-identity.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-broker.sh
@@ -364,6 +365,8 @@ teardown() {
 cleanup() {
   local status=$? removed=0
   set +e
+  # A second signal would cut the removals short.
+  trap '' HUP INT TERM
   trap 'printf "cleanup warning: line %s exited %s\n" "$LINENO" "$?" >&2' ERR
   teardown || removed=$?
   if [ -n "${ok:-}" ] && [ "$removed" = 0 ]; then rm -rf "$work"; else printf "the run's scratch workspace is %s\n" "$work" >&2; fi
@@ -412,6 +415,16 @@ provision_ci_streams() {
   done
   rig_nats stream add ENVOY_CI_EVENTS --subjects 'notifications.ci.>' --storage file --retention limits \
     --discard old --replicas 1 --max-age 72h --dupe-window 2m --max-bytes 67108864 --defaults
+}
+
+build_listener() {
+  (cd "$source_root/packages/envoy" &&
+    env -u GOWORK go build -o "$work/envoy-listener" ./cmd/listener &&
+    stamp=$(nats_server_stamp .) &&
+    mapfile -t stamp_args < <(printf '%s' "$stamp") &&
+    env -u GOWORK go build "${stamp_args[@]}" -buildvcs=true -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets) \
+    >"$evidence/logs/listener-build.log" 2>&1 ||
+    fail "the listener or fixturebuckets of $commit did not build; see logs/listener-build.log"
 }
 
 start_envoy() {
@@ -830,7 +843,8 @@ Use only the supplied plan-md and verification-md, both version 1.
 For the architect: read plan-md version 1, then call the legion tool's register_plan with your
 issue, artifactId plan-md and version 1. Make no change to that plan, and write or register no other
 plan. If Legion refuses the plan, say so in one line and stop: do nothing more on the issue. Once
-the plan registers, register the issue's spec with register_gate as your role says.
+the plan registers, carry on as your role says. The spec needs no approval, and there is nothing to
+register for it: Dispatch reads the approval of the issue's documents itself.
 
 For every role: do your step's work as your role says, on your issue's own branches of $repo. Add
 no external link to the issue, and communicate with no one outside the issue.
@@ -866,8 +880,9 @@ instructions_for_control() {
 For the architect on the idle control (the issue has no plan-md): register nothing and write to no
 repository. Answer each notice and reminder with one line saying you are standing by.
 
-For the architect on the review control: read plan-md version 1 and register it unchanged, then
-register the issue's spec with register_gate. If registration is refused, report the reason and stop.
+For the architect on the review control: read plan-md version 1 and register it unchanged. If Legion
+refuses the plan, report the reason and stop. The spec needs no approval, and there is nothing to
+register for it: Dispatch reads the approval of the issue's documents itself.
 Do not merge or sign off; the driver closes the pull request.
 
 For the implementer: do the one task as your role says, on the branch in your brief. Report the
@@ -890,7 +905,7 @@ instructions_for_tree_stop() {
 This is a test project on a scratch Dispatch. Its issues hold no work: the driver moves one issue
 from under one root to under another, moves a root to backlog, and reads what Legion does.
 
-For every role on every issue: register no plan and no gate, write to no repository, branch or
+For every role on every issue: register no plan, write to no repository, branch or
 pull request, create no issue, change no issue's status, labels or parent, and communicate with no
 one outside the issue. Answer each notice, reminder and task with one line saying you are standing
 by.
@@ -963,10 +978,11 @@ two_merges_verification() {
   cat >"$work/verification.md" <<'EOF'
 # Verification
 
-:::check{#files-on-main run="At the default-branch merge commit named by your production check, read the files required for that merge from GitHub." when="after_merge"}
-For the left merge's look, verify that `runs/{{ISSUE}}/left.txt` contains only `left {{ISSUE}}`. Use the left merge's first parent as the negative control: it does not contain the left file. Record `files-on-main` at the left merge's full commit SHA. Do not wait for, require, or record a failure for the right file on this look.
+:::check{#files-on-main run="Read the files delivered by each merge at its default-branch merge commit." when="after_merge"}
+The architect runs and records `files-on-main` or adds a task with role `design` to do both.
+At the left merge, verify that `runs/{{ISSUE}}/left.txt` contains only `left {{ISSUE}}`. Use the left merge's first parent as the negative control: it does not contain the left file. Record `files-on-main` at the left merge's full commit SHA. The right file is only required after the right merge.
 
-For the right merge's look, verify that `runs/{{ISSUE}}/left.txt` contains only `left {{ISSUE}}` and `runs/{{ISSUE}}/right.txt` contains only `right {{ISSUE}}`. Record `files-on-main` at the right merge's full commit SHA. As the negative control, run this two-file check at the preceding left merge commit and verify that it rejects the missing right file. This control is not a failed result for the left look.
+At the right merge, verify that `runs/{{ISSUE}}/left.txt` contains only `left {{ISSUE}}` and `runs/{{ISSUE}}/right.txt` contains only `right {{ISSUE}}`. Record `files-on-main` at the right merge's full commit SHA. As the negative control, confirm that the two-file check at the preceding left merge rejects the missing right file.
 :::
 EOF
 }
@@ -1078,6 +1094,7 @@ fi
 
 
 app_credential_unsets "$implement_app_secret" ${review_app_secret:+"$review_app_secret"}
+choose_rig_backend
 refuse_leftovers legion-sna
 for tool in jq curl python3 tmux bun mise gh jj git go agent-secrets; do command -v "$tool" >/dev/null || fail "$tool is required"; done
 require_postgres
@@ -1088,8 +1105,11 @@ if [ "$model_route" = key-file ]; then
   rm -f "$secrets/agent-model-key"
 fi
 write_role_apps
-bun_bin=$(pinned_bun "the run starts this checkout's fake secrets broker, packages/dispatch/e2e/fake-broker.ts, on it") || exit 1
-if [ ! -r "$root/packages/dispatch/node_modules/@legion/contracts/package.json" ]; then
+bun_bin=$(pinned_bun "the run starts this checkout's scripts/e2e/lib/single-node-dispatch-github.ts and scripts/e2e/lib/github-relay.ts on it") || exit 1
+# pinned_bun prints an absolute path. Spelling its leading / out lets the source scan of
+# scripts/e2e/lib/start-settings.test.ts see that "$bun_bin" cannot name `source`.
+bun_bin=/${bun_bin#/}
+if [ ! -r "$root/scripts/node_modules/@nats-io/jetstream/package.json" ]; then
   (cd "$root" && exec "$bun_bin" install --frozen-lockfile --ignore-scripts) >"$evidence/logs/driver-dependencies.log" 2>&1 ||
     fail "could not install the driver's Bun dependencies; see logs/driver-dependencies.log"
 fi
@@ -1122,13 +1142,7 @@ kit_binaries+=(envoy-dispatch)
 for binary in "${kit_binaries[@]}"; do
   [ -x "$kit/$binary" ] || fail "the kit $kit has no $binary"
 done
-(cd "$source_root/packages/envoy" &&
-  env -u GOWORK go build -o "$work/envoy-listener" ./cmd/listener &&
-  stamp=$(nats_server_stamp .) &&
-  mapfile -t stamp_args < <(printf '%s' "$stamp") &&
-  env -u GOWORK go build "${stamp_args[@]}" -buildvcs=true -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets) \
-  >"$evidence/logs/listener-build.log" 2>&1 ||
-  fail "the listener or fixturebuckets of $commit did not build; see logs/listener-build.log"
+build_listener
 built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$source_root" "${kit_binaries[@]/#/$kit/}" "$work/envoy-listener" "$work/fixturebuckets") ||
   fail "lib/built-from.sh says the kit was not built from $source_root"
 while IFS= read -r line; do note "$line"; done <<<"$built"
@@ -1171,44 +1185,37 @@ listener_host=$nats_host
 start_envoy
 note "Envoy: NATS on $nats_host:$port_nats, the listener on $listener_host:$port_listener"
 start_fixture_dispatch
-if [ "$scenario" = relay-control ]; then
-  pass
-  begin relay-control
-  run_relay_control
-  pass
-  begin teardown
-  teardown || fail "what the run made was not all removed (above)"
-  pass
-  ok=1
-  echo "single-node acceptance $scenario: PASS (evidence: $evidence)"
-  exit 0
-fi
-dispatch_human POST /api/v2/projects "$(jq -cn --arg key "$project" --arg name "Single-node acceptance $project" '{key:$key,name:$name}')" >/dev/null
-dispatch_human PATCH "/api/v2/projects/$project" "$(jq -cn --arg repo "$repo" '{default_repository:$repo}')" >/dev/null
+if [ "$scenario" != relay-control ]; then
+  dispatch_human POST /api/v2/projects "$(jq -cn --arg key "$project" --arg name "Single-node acceptance $project" '{key:$key,name:$name}')" >/dev/null
+  dispatch_human PATCH "/api/v2/projects/$project" "$(jq -cn --arg repo "$repo" '{default_repository:$repo}')" >/dev/null
 
-[ -d "$source_root/node_modules" ] || (cd "$source_root" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
-pin=$(<"$source_root/.omp-pin")
-mise where "$pin" >/dev/null 2>&1 || mise install "$pin" >&2
-for package in pi-envoy pi-legion; do
-  (cd "$source_root" && bash scripts/e2e/lib/install-plugin-profile.sh --package "$package" --profile "$profile" --home "$omp_home" \
-    --dest "$work/$package" --omp "$pin") >"$work/$package.manifest"
-done
-case $scenario in counter-control) instructions_for_control ;; tree-stop) instructions_for_tree_stop ;; *) instructions_for_work ;; esac
-start_daemon
-bun "$root/scripts/e2e/daemon-writes.ts" install --dsn-file "$work/store-dsn" >/dev/null
-start_process relay bun "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" --prefix "legion/$project-" \
-  --listener "http://$listener_host:$port_listener" --secret-file "$work/webhook-secret" --log "$evidence/relay.jsonl"
-note "project $project, profile $profile, Oh My Pi $pin, Dispatch/listener/daemon ports $port_dispatch/$port_listener/$port_daemon"
-pass
-
-if [ "$expect" = two-merges ]; then
-  begin dispatch-app-installation
-  foreign_repo="${repo%/*}/${ptoken}-outside-fixture"
-  dispatch_get_v2 "repositories/$foreign_repo/app-installation" | jq -e '.installed == false' >/dev/null ||
-    fail "scratch Dispatch did not report the fixture App absent from $foreign_repo"
-  dispatch_get_v2 "repositories/$repo/app-installation" | jq -e '.installed == true' >/dev/null ||
-    fail "scratch Dispatch did not report the fixture App installed on $repo"
+  [ -d "$source_root/node_modules" ] || (cd "$source_root" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
+  pin=$(<"$source_root/.omp-pin")
+  mise where "$pin" >/dev/null 2>&1 || mise install "$pin" >&2
+  for package in pi-envoy pi-legion; do
+    (
+      cd "$source_root" &&
+        bash "$source_root/scripts/e2e/lib/install-plugin-profile.sh" --package "$package" --profile "$profile" --home "$omp_home" \
+          --dest "$work/$package" --omp "$pin"
+    ) >"$work/$package.manifest"
+  done
+  case $scenario in counter-control) instructions_for_control ;; tree-stop) instructions_for_tree_stop ;; *) instructions_for_work ;; esac
+  start_daemon
+  bun "$root/scripts/e2e/daemon-writes.ts" install --dsn-file "$work/store-dsn" >/dev/null
+  start_process relay bun "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" --prefix "legion/$project-" \
+    --listener "http://$listener_host:$port_listener" --secret-file "$work/webhook-secret" --log "$evidence/relay.jsonl"
+  note "project $project, profile $profile, Oh My Pi $pin, Dispatch/listener/daemon ports $port_dispatch/$port_listener/$port_daemon"
   pass
+
+  if [ "$expect" = two-merges ]; then
+    begin dispatch-app-installation
+    foreign_repo="${repo%/*}/${ptoken}-outside-fixture"
+    dispatch_get_v2 "repositories/$foreign_repo/app-installation" | jq -e '.installed == false' >/dev/null ||
+      fail "scratch Dispatch did not report the fixture App absent from $foreign_repo"
+    dispatch_get_v2 "repositories/$repo/app-installation" | jq -e '.installed == true' >/dev/null ||
+      fail "scratch Dispatch did not report the fixture App installed on $repo"
+    pass
+  fi
 fi
 
 
@@ -1420,7 +1427,7 @@ EOF
 
   zero_start=$(counter_window_start)
   seq=$(dispatch_get "issues/$issue" | jq -er '.last_seq | numbers')
-  dispatch_human PATCH "issues/$issue" "$(jq -cn --argjson seq "$seq" '{status:"backlog",expected_sequence:$seq}')" >/dev/null
+  dispatch_human PATCH "/api/v2/issues/$issue" "$(jq -cn --argjson seq "$seq" '{status:"backlog",expected_sequence:$seq}')" >/dev/null
   until_true 300 "the daemon to queue the park of the idle issue" counter_park_queued "$zero_start"
   verdict=$(count_writes observed-zero --repo "$repo" --issue "$issue" --since "$zero_start")
   [ "$verdict" = "daemon writes: ZERO 0" ] || fail "a window with the daemon parking $issue reads '$verdict', not ZERO 0"
@@ -1450,8 +1457,8 @@ EOF
 First run: gh api --method POST 'repos/$repo/pulls/$pr/reviews' -f event=COMMENT -f body='$direct' -f commit_id=\"\$LEGION_REVIEW_HEAD\".
 Once GitHub accepts it, call the legion tool with op submit_review, event comment, and exact body '$posted'.
 Give no approval, request no changes, and do not call handoff_complete. Stop after the two writes."
-  dispatch_human POST "issues/$issue/messages" "$(jq -cn --arg body "$message" --arg session "$reviewer" \
-    '{body:$body,target:("session:" + $session),delivery:"steer"}')" >/dev/null
+  dispatch_human POST "issues/$issue/comments" "$(jq -cn --arg body "$message" --arg session "$reviewer" \
+    '{body:$body,mentions:[{target:("session:" + $session)}],delivery:"steer"}')" >/dev/null
   until_true 300 "GitHub to show both comment reviews on $repo#$pr" counter_reviews_visible "$pr" "$direct" "$posted"
   until_true 300 "the daemon to record the submitted review ID of $repo#$pr" \
     counter_review_recorded "$pr"
@@ -1522,7 +1529,7 @@ tree_stop_patch() {
   local key=$1 change=$2 seq attempt answer
   for attempt in 1 2 3 4 5; do
     seq=$(dispatch_get "issues/$key" | jq -er '.last_seq | numbers') || return 1
-    if answer=$(dispatch_human PATCH "issues/$key" "$(jq -cn --argjson seq "$seq" --argjson change "$change" '$change + {expected_sequence: $seq}')" 2>&1); then
+    if answer=$(dispatch_human PATCH "/api/v2/issues/$key" "$(jq -cn --argjson seq "$seq" --argjson change "$change" '$change + {expected_sequence: $seq}')" 2>&1); then
       printf '%s\n' "$answer" >>"$tree_stop_dir/patches.jsonl"
       return 0
     fi
@@ -1824,6 +1831,7 @@ run_tree_stop() {
 }
 
 case $scenario in
+  relay-control) pass; begin relay-control; run_relay_control; pass ;;
   two-merges) begin two-merges; run_two_merges; pass ;;
   counter-control) run_counter_control ;;
   tree-stop) run_tree_stop ;;

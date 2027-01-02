@@ -1,0 +1,13 @@
+# nats-account-gate-takes-an-image-by-its-tag: the Job of the comparison runs an image that a tag names, which another program can move.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareRefusesAnInputOfAnotherForm
+--- a/packages/envoy/infra/accountgate/gate.go
++++ b/packages/envoy/infra/accountgate/gate.go
+@@ -98,7 +98,6 @@
+ 		{r.FileConfigMap == "", Refusal{"fileConfigMapName", "", "it is the output fileConfigMapName of the hub, and is not empty"}},
+ 		{!digestForm.MatchString(r.ChartValues) && (r.ChartValues != "" || digestForm.MatchString(r.Accounts)), Refusal{"chartValuesHash", "", "it is the output chartValuesHash of the hub, 64 lowercase hex digits, and is empty only for a hub without accounts"}},
+ 		{r.RollPartition < 0, Refusal{"rollPartition", "", "it is 0 or more"}},
+-		{!imageForm.MatchString(r.Job.Image), Refusal{"compareJob", "image", "its image is pinned by digest, as <name>@sha256:<64 lowercase hex digits>"}},
+ 		{r.Stores != nil && r.Stores.Hash == "", Refusal{"storesJob", "hash", "its hash is empty, and it changes with all that the Job is told to make"}},
+ 		{r.Stores != nil && !imageForm.MatchString(r.Stores.Image), Refusal{"storesJob", "image", "its image is the one that the Job runs, pinned by digest, as <name>@sha256:<64 lowercase hex digits>"}},
+ 	} {

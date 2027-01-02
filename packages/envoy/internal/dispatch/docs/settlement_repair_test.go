@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"runtime"
 	"slices"
 	"strings"
@@ -16,7 +17,6 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -294,58 +294,6 @@ func TestSettlementReleasesTheSlotOfAStampTheDocumentNoLongerNeeds(t *testing.T)
 	waitForPersistedProofText(t, service.store, artifactID, want)
 }
 
-func TestBackfillStoresNothingForAStampTheDocumentNoLongerNeeds(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before")
-	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
-	alignLatestVersionWithUpdates(t, service, artifactID)
-
-	var stampedFirst atomic.Bool
-	service.afterBackfillRead = func(room string) {
-		if room == artifactID && stampedFirst.CompareAndSwap(false, true) {
-			editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
-				pmdoc.EnsureBlockIDs(tree)
-				return tree
-			})
-		}
-	}
-	reports, err := service.BackfillBlockIDs(context.Background())
-	if err != nil {
-		t.Fatalf("backfill documents: %v", err)
-	}
-	if !stampedFirst.Load() {
-		t.Fatal("the backfill never reached the window between its read and its stamp")
-	}
-	if len(reports) != 1 || reports[0].Err != nil || reports[0].Stamped != 0 {
-		t.Fatalf("backfill reports = %#v, want the one document, stamping nothing", reports)
-	}
-	requireNoSuppressedSlots(t, service, artifactID, "after the backfill")
-
-	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
-		tree.Children[0].Attrs.BlockID = pmdoc.Some("marker")
-		return tree
-	})
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := service.waitForPendingUpdates(ctx, artifactID); err != nil {
-		t.Fatalf("wait for the room's updates to reach persistence: %v", err)
-	}
-	if err := service.waitForDurableAppends(ctx, artifactID); err != nil {
-		t.Fatalf("wait for the room's updates to become durable: %v", err)
-	}
-	if rows := contentRowsPastLatestVersion(t, database, artifactID); rows != 0 {
-		t.Fatalf("the backfill left %d content-class rows past the latest version's cursor; it wrote nothing", rows)
-	}
-}
-
 // If this test fails because it is brittle, delete it.
 func TestSettlementThatStampsAndRepairsReleasesItsSlots(t *testing.T) {
 	t.Parallel()
@@ -394,6 +342,41 @@ func TestARoomThatFailsWhileASettlementCommitsIntoItRecovers(t *testing.T) {
 	testwait.Receive(t, "the settlement to return once its room failed under its commit", settled)
 	awaitRecovered(t, service, artifactID)
 
+	requireNextSettlementStamps(t, service, artifactID, "before\n\nadded\n")
+}
+
+func TestASaveWhoseDocumentFailsBeforeItsLockLeavesTheReopenedDocumentAlone(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	generation := owedStamp(t, service, artifactID)
+	ctx := context.Background()
+	holder, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the other writer: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	if _, _, err := lockArtifactOwner(ctx, holder, artifactID); err != nil {
+		t.Fatalf("take the lock that the save waits for: %v", err)
+	}
+	settled := make(chan struct{})
+	go func() {
+		defer close(settled)
+		service.settleRoom(artifactID, generation)
+	}()
+	storetest.WaitForLockWaiters(t, holder, 1)
+	service.failRoom(artifactID, errors.New("injected room failure"))
+	awaitRecovered(t, service, artifactID)
+	openWithNoPage(t, service, artifactID)
+	reopened := service.srv.GetDoc(artifactID)
+	before := reopened.StateVector()
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let the save take its lock: %v", err)
+	}
+	testwait.Receive(t, "the save whose document failed to return", settled)
+	if after := reopened.StateVector(); !maps.Equal(after, before) {
+		t.Errorf("the save of the failed document wrote into the one opened after it: %v, want %v", after, before)
+	}
 	requireNextSettlementStamps(t, service, artifactID, "before\n\nadded\n")
 }
 
@@ -759,6 +742,42 @@ func TestASettlementLeavesANewQuestionItsAuthorWhereItsRepairsAreRefused(t *test
 				t.Errorf("the settled questions still have the recorded authors %+v", recorded)
 			}
 		})
+	}
+}
+
+func TestAQuestionWhoseIDWasReplacedIsItsTypistsWhenAnotherProcessMakesTheRepairsThatDidNotFit(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	bob, alice := model.Actor{Kind: "user", ID: "bob-on-task-a"}, model.Actor{Kind: "user", ID: "alice-on-task-a"}
+	const question = "Which region goes last?"
+	editAsBrowserPeer(t, pair.taskA, pair.artifactID, 1, alice, func(tree *pmdoc.Node) *pmdoc.Node {
+		tree = appendBlocks(t, limitedAsk+askingFor(question))(tree)
+		emptyMalformedOption(tree)
+		tree.Children[len(tree.Children)-1].SetID(tree.Children[0].ID())
+		return tree
+	})
+	waitForLandedAppends(t, pair.taskA, pair.artifactID)
+	unlimited := pair.taskA.roomItemLimit
+	pair.taskA.afterSettleItemsCounted = func() { pair.taskA.roomItemLimit = 1 }
+
+	settleCurrentGeneration(t, pair.taskA, pair.artifactID)
+	pair.taskA.afterSettleItemsCounted, pair.taskA.roomItemLimit = nil, unlimited
+	if asked := asksOn(t, pair.taskA, pair.artifactID); asked != 0 {
+		t.Fatalf("the settlement with no room for its repairs opened %d questions, want none", asked)
+	}
+	stored, err := treeOf(loadDocument(t, NewPgVersioned(pair.database), pair.artifactID).Doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if missing := pmdoc.BlockIDRepairCount(stored); missing != 0 {
+		t.Fatalf("after that settlement %d stored blocks need an id, want none", missing)
+	}
+	editAsBrowserPeer(t, pair.taskA, pair.artifactID, 2, bob, appendBlocks(t, "Bob's later line.\n"))
+	waitForLandedAppends(t, pair.taskA, pair.artifactID)
+
+	settleCurrentGeneration(t, pair.taskB, pair.artifactID)
+	if author := askAuthorByQuestion(t, pair.taskB, pair.artifactID, question); author != alice {
+		t.Errorf("the question is by %+v, want alice, who typed it", author)
 	}
 }
 

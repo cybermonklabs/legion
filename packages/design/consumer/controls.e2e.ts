@@ -106,7 +106,7 @@ interface Ring {
 async function tabRings(page: Page): Promise<Ring[]> {
   const rings: Ring[] = [];
   let entered = false;
-  for (let press = 0; press < 120; press += 1) {
+  for (let press = 0; press < 240; press += 1) {
     await page.keyboard.press("Tab");
     const ring = await page.evaluate(() => {
       const element = document.activeElement;
@@ -126,13 +126,13 @@ async function tabRings(page: Page): Promise<Ring[]> {
       };
     });
     if (ring === null) {
-      if (entered) break;
+      if (entered) return rings;
       continue;
     }
     entered = true;
     rings.push(ring);
   }
-  return rings;
+  throw new Error(`240 presses of Tab did not pass the page: ${rings.length} controls read`);
 }
 
 async function focusByKeyboard(page: Page, control: Locator): Promise<void> {
@@ -165,6 +165,7 @@ const FOCUSABLE = [
   "Undo",
   "Erase",
   "Past changes",
+  "Move #1 Telescope",
   "Digest",
 ];
 
@@ -194,14 +195,16 @@ for (const width of [1440, 390]) {
     const corners = await page.evaluate(() =>
       [
         ...document.querySelectorAll(
-          'main [data-row]:not([data-row="small"]) > button, main [data-row="disclosure"] button'
+          'main [data-row]:not([data-row="small"]) > :is(a, button), main [data-row="disclosure"] button'
         ),
       ].map((button) => ({
         name: button.getAttribute("aria-label") ?? (button.textContent ?? "").trim(),
         radius: getComputedStyle(button).borderTopLeftRadius,
       }))
     );
-    expect(corners.map(({ name }) => name)).toContain("Details");
+    expect(corners.map(({ name }) => name)).toEqual(
+      expect.arrayContaining(["Back to the list", "Details"])
+    );
     expect(corners.length).toBeGreaterThan(10);
     expect(
       [...corners, ...fieldsDrawn].filter(({ radius }) => radius !== "6px").map(({ name }) => name)
@@ -342,6 +345,18 @@ test.describe("with a touch screen", () => {
     expect(await targetsKeepOff(page)).toEqual([
       "Retry and Throw away: their press areas lie over each other",
     ]);
+  });
+
+  test("a compact button 4 px under a box that scrolls is named as pressed over it", async ({
+    page,
+  }) => {
+    await open(page, 1280);
+    await page.locator('[data-case="under-a-scroll-box"]').evaluate((column: HTMLElement) => {
+      column.style.rowGap = "4px";
+    });
+    expect(await targetsKeepOff(page)).toContain(
+      "Stop: its press area lies over a scroll box beside it"
+    );
   });
 
   test("under an app's 44 px floor on every button, a checkbox, radio and switch keep their own size in a 44 px label", async ({
@@ -521,7 +536,7 @@ test.describe("with a touch screen", () => {
     });
   }
 
-  test("text links and a disclosure button each hold a 44 px target of their own", async ({
+  test("text links, a disclosure button and a drag handle each hold a 44 px target of their own", async ({
     page,
   }) => {
     await open(page, 1440);
@@ -765,6 +780,20 @@ for (const scheme of SCHEMES) {
     await expect(triangle).toHaveCSS("color", roles["text-muted"] ?? "no such role");
   });
 }
+
+test("loading bars pulse, and stand still for a reader who asks for less motion", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const motions = () =>
+    page
+      .getByTestId("loading-bars")
+      .locator("> *")
+      .evaluateAll((bars) => bars.map((bar) => getComputedStyle(bar).animationName));
+  expect(await motions()).toEqual(["pulse", "pulse", "pulse"]);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect(await motions()).toEqual(["none", "none", "none"]);
+});
 
 test("a refused button keeps its label and focus", async ({ page }) => {
   await open(page, 1440);
@@ -1083,6 +1112,7 @@ for (const scheme of SCHEMES) {
     await open(page, 1440, scheme);
     const count = page.locator('[data-row="labels"]').getByText(/^\d+$/).nth(1);
     await expect(count).toBeVisible();
+    expect((await count.boundingBox())?.height, "the height of the count's box").toBe(20);
     expect(
       await renderedContrast(count, "text"),
       `attention Count text contrast in ${scheme}`

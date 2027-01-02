@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -257,8 +258,7 @@ func handoffSendResponse(item contracts.Envelope, expectsReply json.RawMessage, 
 	}
 }
 
-func storedHandoffRecipient(ctx context.Context, r *http.Request, d *listenerDeps, item contracts.Envelope, handed *legionHandedOff) (recipient string, answers bool) {
-	scope, hold := edgeScopeOf(r, nil), d.privateProjects.holdOf(r)
+func storedHandoffRecipient(ctx context.Context, d *listenerDeps, scope *edgeScope, hold *privateHold, item contracts.Envelope, handed *legionHandedOff) (recipient string, answers bool) {
 	if handed.TargetSession != agentSubjectSession(item.Topic) {
 		return shownHandoffRecipient(ctx, d, scope, hold, handed), true
 	}
@@ -305,15 +305,19 @@ func answerHandedOff(ctx context.Context, reader copyReader, sender requestSende
 		*item = sender.authorization.envelope(handed.Envelope)
 		return nil, nil
 	}
+	return handed.repeat(ctx, reader, keyed)
+}
+
+func (h *legionHandedOff) repeat(ctx context.Context, reader copyReader, keyed bool) (*keyedRepeat, error) {
 	var repeat *keyedRepeat
 	var err error
 	if keyed {
-		repeat, err = readKeyedCopy(ctx, reader, handed.Envelope, handed.ack.Sequence)
+		repeat, err = readKeyedCopy(ctx, reader, h.Envelope, h.ack.Sequence)
 	} else {
-		repeat, err = readRetainedHandoff(ctx, reader, handed.subject, handed.Envelope, handed.ack.Sequence)
+		repeat, err = readRetainedHandoff(ctx, reader, h.subject, h.Envelope, h.ack.Sequence)
 	}
 	if err != nil {
-		if handed.ack.Resent {
+		if h.ack.Resent {
 			err = mayBeOwnUnread{err}
 		}
 		return nil, err
@@ -324,7 +328,10 @@ func answerHandedOff(ctx context.Context, reader copyReader, sender requestSende
 func readRetainedHandoff(ctx context.Context, reader storedReader, subject string, item contracts.Envelope, seq uint64) (*keyedRepeat, error) {
 	stored, err := storedMessageOn(ctx, reader, subject, seq)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errStoredCopyUnread, err)
+		if !errors.Is(err, errStoredCopyRefused) {
+			err = fmt.Errorf("%w: %w", errStoredCopyUnread, err)
+		}
+		return nil, err
 	}
 	handoff, err := readStoredHandoff(stored, seq, item.DedupeKey)
 	if err != nil {
@@ -464,10 +471,10 @@ func legionHandoffWindow() time.Duration {
 const legionHandedOffDeliveryStatus = "handed_off"
 
 func forwardsDispatchEvent(item contracts.Envelope) bool {
-	return item.Source == "dispatch" && namesDispatchEvent(item) && strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix)
+	return item.Source == "dispatch" && bus.NamesDispatchEvent(item.SourceEventID) && strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix)
 }
 
-func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) (bool, legionEntryRead) {
+func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, attempt dedupe.Attempt) (bool, legionEntryRead) {
 	ctx, cancel := clock.WithShownTimeout(cfg.handoffClock(), context.Background(), cfg.handoffWindow())
 	defer cancel()
 	var read legionEntryRead
@@ -485,22 +492,24 @@ func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliv
 	case err != nil:
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,
+			attempt:      attempt,
 			metricStatus: "failed",
 			log: func(logger *logging.Logger) {
 				logger.DeliveryLog(slog.LevelError, "listener legion hand-off failed", sessionID, item.Topic, item.EventID, "failed", slog.String("error", err.Error()))
 			},
-			clearAttempt: true,
+			settle: settleClear,
 		})
 		cfg.retryFailed(message, item)
 	case handed != nil:
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,
+			attempt:      attempt,
 			metricStatus: legionHandedOffDeliveryStatus,
 			log: func(logger *logging.Logger) {
 				logger.DeliveryLog(slog.LevelInfo, "listener agent handed off to its legion daemon", sessionID, item.Topic, item.EventID, legionHandedOffDeliveryStatus,
 					slog.String("project", handed.Project), slog.Bool("duplicate", handed.ack.Duplicate))
 			},
-			recordDedupe: true,
+			settle: settleRecord,
 		})
 		message.finalize(false)
 	default:

@@ -91,8 +91,7 @@ func (c *check) passDump(ctx context.Context, dump *privateDump) (*passedDump, w
 			return nil, "", err
 		}
 	}
-	baseReads := slices.ContainsFunc(entries, func(entry string) bool { return strings.HasPrefix(entry, "TABLE public "+outcomesTable+" ") })
-	should, err := c.referenceObjects(ctx, dumped, baseReads)
+	should, err := c.referenceObjects(ctx, dumped, madeOutsideMigrations(entries, dumped))
 	if err != nil {
 		return nil, "", err
 	}
@@ -244,6 +243,25 @@ const baseReadsSchema = `create table base_merge_read_outcomes (
   primary key (outbox_id, repo, number)
 )`
 
+const claimsOverVersion = 20261225235304
+
+func madeOutsideMigrations(entries []string, dumped []int64) (made []string) {
+	ended := "retired"
+	if slices.Contains(dumped, claimsOverVersion) {
+		ended = "over"
+	}
+	for _, object := range []struct{ entry, sql string }{
+		{"TABLE public " + outcomesTable + " ", baseReadsSchema},
+		{"INDEX public claims_architect ", "create index claims_architect on claims (tree) with (deduplicate_items = off) where role = 'architect' and not " + ended},
+		{"INDEX public claims_release_stopped ", "create index claims_release_stopped on claims (project) with (deduplicate_items = off) where release_stopped"},
+	} {
+		if slices.ContainsFunc(entries, func(entry string) bool { return strings.HasPrefix(entry, object.entry) }) {
+			made = append(made, object.sql)
+		}
+	}
+	return made
+}
+
 func (c *check) schema(ctx context.Context, passed *passedDump) (none, word, error) {
 	if err := c.copies.create(ctx, definitions, ""); err != nil {
 		return none{}, "", err
@@ -276,7 +294,7 @@ func (c *check) schema(ctx context.Context, passed *passedDump) (none, word, err
 	return none{}, say("%d objects are those that the build makes for these versions", len(passed.objects)), c.copies.drop(ctx, definitions)
 }
 
-func (c *check) referenceObjects(ctx context.Context, dumped []int64, baseReads bool) (map[defined][]string, error) {
+func (c *check) referenceObjects(ctx context.Context, dumped []int64, made []string) (map[defined][]string, error) {
 	if err := c.copies.create(ctx, reference, ""); err != nil {
 		return nil, err
 	}
@@ -300,8 +318,8 @@ func (c *check) referenceObjects(ctx context.Context, dumped []int64, baseReads 
 		hangUp(ctx, conn)
 		_ = c.copies.drop(ctx, reference)
 	}()
-	if baseReads {
-		if _, err := conn.Exec(ctx, baseReadsSchema); err != nil {
+	for _, sql := range made {
+		if _, err := conn.Exec(ctx, sql); err != nil {
 			return nil, err
 		}
 	}

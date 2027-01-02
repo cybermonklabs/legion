@@ -77,6 +77,7 @@ export const choiceLabel = (page: Page, name: string) =>
 export const CONTROL_ROWS = [
   "actions",
   "decision",
+  "links",
   "compact",
   "held",
   "icons",
@@ -84,6 +85,7 @@ export const CONTROL_ROWS = [
   "icons-solid",
   "icons-signs",
   "icons-marks",
+  "icons-places",
   "icons-bar",
   "choices",
   "radios",
@@ -333,6 +335,7 @@ export async function measureOwnLookTargets(page: Page): Promise<void> {
     ["Undo", button(page, "Undo")],
     ["Erase", button(page, "Erase")],
     ["Past changes", button(page, "Past changes")],
+    ["Move #1 Telescope", button(page, "Move #1 Telescope")],
   ] as const) {
     const target = await controlTarget(control);
     expect(target.right - target.left, `${name} target width`).toBeGreaterThanOrEqual(44);

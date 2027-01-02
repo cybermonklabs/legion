@@ -13,9 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -46,7 +46,7 @@ func (s *Server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.shapeMyReviews(r.Context(), r, response.Rows)
-	core.WriteJSON(w, http.StatusOK, response)
+	routing.WriteJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) listMyReviewsV2(w http.ResponseWriter, r *http.Request) {
@@ -62,7 +62,7 @@ func (s *Server) listMyReviewsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var reviews MyReviewsRead
 	ctx := r.Context()
-	err = legionkit.Of(s.Server).InReadSnapshot(ctx, func(tx pgx.Tx) error {
+	err = s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		var viewer model.Viewer
 		if ctx, viewer, err = core.SnapshotViewerOf(ctx, tx); err != nil {
 			return err
@@ -80,10 +80,9 @@ func (s *Server) listMyReviewsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.shapeMyReviews(ctx, r, reviews.Rows)
-	core.WriteJSON(w, http.StatusOK, core.NewPage(reviews.Rows, reviews.Total, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(reviews.Rows, reviews.Total, query.PageQuery))
 }
 
-// shapeMyReviews makes rows what the viewer that ctx holds may see of them.
 func (s *Server) shapeMyReviews(ctx context.Context, r *http.Request, rows []MyReviewRead) {
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	for index := range rows {

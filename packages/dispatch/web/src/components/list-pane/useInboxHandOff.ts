@@ -10,15 +10,14 @@ import {
 import { ASK_CHANGE_ANSWER_SELECTOR } from "../../features/ask-body/AskCompletionCard";
 import { askMovedTo, changedAskOf } from "../../features/inbox/answer-changes";
 import { ROW_SELECTOR } from "../../features/inbox/inbox-row";
-import type { InboxListRow } from "../../features/inbox/list-row";
 import { landAmongRows } from "../../features/inbox/send-form-landing";
-import type { InboxDismissRow } from "../../features/inbox/useInboxDismiss";
-import { closestMatching } from "../../features/shell/roving";
+import { closestMatching } from "../../lib/roving";
 import { CONTROL, controlIn } from "../control-names";
 import {
   ARM_ON_PRESS,
   armAcceptedHandOff,
   causedByReader,
+  controlBehind,
   focusLost,
   focusNoScroll,
   holdHandOff,
@@ -35,8 +34,10 @@ import {
   type WritePress,
 } from "../focus-place";
 import { changeEndAfterKeep, pressAfterKeep } from "./keep-start";
+import type { InboxDismissRow } from "./list-types";
 import type { PaneSelection } from "./pane-selection";
 import { PANE_CONTENT_SELECTOR } from "./ReadingView";
+import type { ListRow } from "./selection-place";
 
 const dismissSelector = "[data-inbox-dismiss]";
 
@@ -56,7 +57,7 @@ type HandOff = {
   target: "dismiss" | "scroller";
 };
 
-export function useInboxHandOff({
+export function useInboxHandOff<Row extends ListRow>({
   answerRecorded,
   byId,
   dismissRows,
@@ -72,7 +73,7 @@ export function useInboxHandOff({
   readerTook,
 }: {
   answerRecorded: (id: string) => boolean;
-  byId: ReadonlyMap<string, InboxListRow>;
+  byId: ReadonlyMap<string, Row>;
   dismissRows: (rows: readonly InboxDismissRow[]) => void;
   inboxRef: RefObject<HTMLElement | null>;
   listScroller: RefObject<HTMLElement | null>;
@@ -81,7 +82,7 @@ export function useInboxHandOff({
   paneRef: RefObject<HTMLElement | null>;
   paneScroller: () => HTMLElement | null;
   paneSelection: Pick<
-    PaneSelection,
+    PaneSelection<Row>,
     "id" | "keepBegun" | "nextAfterSelected" | "paneId" | "retainedRow"
   >;
   rowFocusPending: () => boolean;
@@ -330,8 +331,10 @@ export function useInboxHandOff({
   });
 
   const noteFocus = useFocusPlace(
-    (element) =>
-      paneRef.current?.contains(element) ? null : closestMatching(element, ROW_SELECTOR),
+    (element) => {
+      const control = controlBehind(inboxRef.current, element);
+      return paneRef.current?.contains(control) ? null : closestMatching(control, ROW_SELECTOR);
+    },
     (container) => (container instanceof HTMLElement && container.isConnected ? container : null),
     undefined,
     (container) => {
@@ -342,7 +345,8 @@ export function useInboxHandOff({
 
   const noteItemFocus = (event: FocusEvent) => {
     const element = event.target;
-    if (paneSelection.paneId !== undefined && paneRef.current?.contains(element)) {
+    const control = controlBehind(inboxRef.current, element);
+    if (paneSelection.paneId !== undefined && paneRef.current?.contains(control)) {
       const id = paneSelection.paneId;
       const item = byId.get(id) ?? paneSelection.retainedRow(id);
       itemPlace.current = {
@@ -354,7 +358,7 @@ export function useInboxHandOff({
         changes: item === undefined ? undefined : changedAskOf(item),
       };
     } else {
-      const row = closestMatching(element, ROW_SELECTOR);
+      const row = closestMatching(control, ROW_SELECTOR);
       const id = row?.dataset.inboxRow;
       const index = row === null ? -1 : rows().indexOf(row);
       const listed = id === undefined ? undefined : byId.get(id);

@@ -1,5 +1,5 @@
 {
-  "description": "Records of moves and their keys (decodeEnvoyTransfer, encodeEnvoyTransfer and envoyTransferKey in src/envoy-native-records.ts, transferKeySubject in src/envoy-native-subjects.ts; native.DecodeTransfer, EncodeTransfer, TransferKey and TransferKeySubject in packages/envoy/listenerwire/native). valid: a record for each state, side, source of a start place and reason for an unknown one, each with its key and with record, what its value decodes to; a value whose reads_as_unknown is true decodes to the unknown record, and every other value is also what its record encodes to. refused: values that no decoder takes; where a row names a reason, the refusal ends with it, and where it has a splice, its bytes replace the first at. listed_topics: topics with the bytes that they take in a session's stored list (envoyListedTopicsSize, native.ListedTopicsSize). transfer_keys and transfer_key_refused: session ids with their record's key and its subject, and those that have none.",
+  "description": "Records of moves and their keys (decodeEnvoyTransfer, encodeEnvoyTransfer and envoyTransferKey in src/envoy-native-records.ts, transferKeySubject in src/envoy-native-subjects.ts; native.DecodeTransfer, EncodeTransfer, TransferKey and TransferKeySubject in packages/envoy/listenerwire/native). valid: a record for each state, side, source of a start place and reason for an unknown one, for mail that was lost before the move (lost), and for each part of a way back to the old side, which version 3 holds, each with its key and with record, what its value decodes to; a value whose reads_as_unknown is true decodes to the unknown record, and every other value is also what its record encodes to. refused: values that no decoder takes; where a row names a reason, the refusal ends with it, and where it has a splice, its bytes replace the first at. listed_topics: topics with the bytes of the JSON text of their list, which a session's stored list and its record bound (envoyListedTopicsSize, native.ListedTopicsSize). transfer_keys and transfer_key_refused: session ids with their record's key and its subject, and those that have none.",
   "valid": [
     {
       "name": "open, its first request without an answer",
@@ -336,6 +336,106 @@
       }
     },
     {
+      "name": "open with the delete permitted, mail lost before it that only some may know of",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "value": "{\"v\":2,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"delete\",\"step_since\":\"2026-12-29T10:14:13Z\",\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"delete\":true,\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"native\",\"start\":48210077,\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2026-12-28T09:00:00.5Z\",\"access_facts\":{\"projects\":[\"EXAMPLE\"],\"edge_rules\":[{\"project\":\"EXAMPLE\"}],\"origin_family\":\"dispatch\",\"asks\":{}}},{\"since\":\"2026-12-26T10:02:11Z\",\"open_start\":true}]}}",
+      "record": {
+        "v": 2,
+        "state": "open",
+        "session": "ses_a",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "to": "native",
+        "opened_at": "2026-12-29T10:02:11Z",
+        "run": "00112233445566778899aabbccddeeff",
+        "log": "n7Kd2pQwZr9xLmTa",
+        "step": "delete",
+        "step_since": "2026-12-29T10:14:13Z",
+        "path_link": "2222222222222222222222222222222222222222222222222222222222222222",
+        "delete": true,
+        "change": {
+          "transfer": "0123456789abcdef0123456789abcdef",
+          "place": 1,
+          "link": "2222222222222222222222222222222222222222222222222222222222222222",
+          "at": "2026-12-29T10:02:12.123456Z",
+          "side": "native",
+          "start": 48210077,
+          "source": "server",
+          "log": "n7Kd2pQwZr9xLmTa",
+          "floor_unknown": false,
+          "topics": [
+            "notifications.dispatch.issue.DEMO.DEMO-1.>",
+            "notifications.github.example.app.>"
+          ],
+          "lost": [
+            {
+              "since": "2026-12-28T09:00:00.5Z",
+              "access_facts": {
+                "projects": ["EXAMPLE"],
+                "edge_rules": [
+                  {
+                    "project": "EXAMPLE"
+                  }
+                ],
+                "origin_family": "dispatch",
+                "asks": {}
+              }
+            },
+            {
+              "since": "2026-12-26T10:02:11Z",
+              "open_start": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "open with the delete permitted, mail lost before it with a fact that no build knows yet",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "value": "{\"v\":2,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"delete\",\"step_since\":\"2026-12-29T10:14:13Z\",\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"delete\":true,\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"native\",\"start\":48210077,\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2026-12-28T09:00:00Z\",\"access_facts\":{\"projects\":[\"EXAMPLE\"],\"a_later_fact\":{\"of\":[1.5,null,\"<&>\"]}}}]}}",
+      "record": {
+        "v": 2,
+        "state": "open",
+        "session": "ses_a",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "to": "native",
+        "opened_at": "2026-12-29T10:02:11Z",
+        "run": "00112233445566778899aabbccddeeff",
+        "log": "n7Kd2pQwZr9xLmTa",
+        "step": "delete",
+        "step_since": "2026-12-29T10:14:13Z",
+        "path_link": "2222222222222222222222222222222222222222222222222222222222222222",
+        "delete": true,
+        "change": {
+          "transfer": "0123456789abcdef0123456789abcdef",
+          "place": 1,
+          "link": "2222222222222222222222222222222222222222222222222222222222222222",
+          "at": "2026-12-29T10:02:12.123456Z",
+          "side": "native",
+          "start": 48210077,
+          "source": "server",
+          "log": "n7Kd2pQwZr9xLmTa",
+          "floor_unknown": false,
+          "topics": [
+            "notifications.dispatch.issue.DEMO.DEMO-1.>",
+            "notifications.github.example.app.>"
+          ],
+          "lost": [
+            {
+              "since": "2026-12-28T09:00:00Z",
+              "access_facts": {
+                "projects": ["EXAMPLE"],
+                "a_later_fact": {
+                  "of": [1.5, null, "<&>"]
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
       "name": "open on the way back before the delete, with the opposite request",
       "sid": "ses_a",
       "key": "ses_a",
@@ -422,9 +522,9 @@
       "name": "open on a way back, with the change and the list of the move before",
       "sid": "ses_a",
       "key": "ses_a",
-      "value": "{\"v\":2,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"ask\",\"step_since\":\"2026-12-29T10:02:11Z\",\"request\":{\"to\":\"legacy\",\"after\":\"2222222222222222222222222222222222222222222222222222222222222222\"},\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"change\":{\"transfer\":\"fedcba9876543210fedcba9876543210\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"native\",\"start\":48210077,\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"]}}",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"ask\",\"step_since\":\"2026-12-29T10:02:11Z\",\"request\":{\"to\":\"legacy\",\"after\":\"2222222222222222222222222222222222222222222222222222222222222222\"},\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"change\":{\"transfer\":\"fedcba9876543210fedcba9876543210\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"native\",\"start\":48210077,\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"]}}",
       "record": {
-        "v": 2,
+        "v": 3,
         "state": "open",
         "session": "ses_a",
         "transfer": "0123456789abcdef0123456789abcdef",
@@ -622,6 +722,951 @@
         "session": "ses_a"
       },
       "reads_as_unknown": true
+    },
+    {
+      "name": "a way back, its first request without an answer",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"ask\",\"step_since\":\"2027-01-09T10:12:13Z\",\"request\":{\"to\":\"legacy\",\"after\":\"7777777777777777777777777777777777777777777777777777777777777777\"},\"path_link\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"change\":{\"transfer\":\"fedcba9876543210fedcba9876543210\",\"place\":7,\"link\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"at\":\"2027-01-08T08:00:00Z\",\"side\":\"native\",\"start\":81000,\"start_at\":\"2027-01-08T07:59:58Z\",\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"]}}",
+      "record": {
+        "v": 3,
+        "state": "open",
+        "session": "ses_a",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "to": "legacy",
+        "opened_at": "2027-01-09T10:00:00Z",
+        "run": "00112233445566778899aabbccddeeff",
+        "log": "n7Kd2pQwZr9xLmTa",
+        "step": "ask",
+        "step_since": "2027-01-09T10:12:13Z",
+        "request": {
+          "to": "legacy",
+          "after": "7777777777777777777777777777777777777777777777777777777777777777"
+        },
+        "path_link": "7777777777777777777777777777777777777777777777777777777777777777",
+        "change": {
+          "transfer": "fedcba9876543210fedcba9876543210",
+          "place": 7,
+          "link": "7777777777777777777777777777777777777777777777777777777777777777",
+          "at": "2027-01-08T08:00:00Z",
+          "side": "native",
+          "start": 81000,
+          "start_at": "2027-01-08T07:59:58Z",
+          "source": "server",
+          "log": "n7Kd2pQwZr9xLmTa",
+          "floor_unknown": false,
+          "topics": [
+            "notifications.dispatch.issue.DEMO.DEMO-1.>",
+            "notifications.github.example.app.>"
+          ]
+        }
+      }
+    },
+    {
+      "name": "a way back of a session that began on the new side, its first request without an answer",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"ask\",\"step_since\":\"2027-01-09T10:12:13Z\",\"request\":{\"to\":\"legacy\",\"after\":\"1111111111111111111111111111111111111111111111111111111111111111\"},\"path_link\":\"1111111111111111111111111111111111111111111111111111111111111111\"}",
+      "record": {
+        "v": 3,
+        "state": "open",
+        "session": "ses_a",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "to": "legacy",
+        "opened_at": "2027-01-09T10:00:00Z",
+        "run": "00112233445566778899aabbccddeeff",
+        "log": "n7Kd2pQwZr9xLmTa",
+        "step": "ask",
+        "step_since": "2027-01-09T10:12:13Z",
+        "request": {
+          "to": "legacy",
+          "after": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "path_link": "1111111111111111111111111111111111111111111111111111111111111111"
+      }
+    },
+    {
+      "name": "a way back with its change, the one before it beside it",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"logins\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\"},\"before\":{\"transfer\":\"fedcba9876543210fedcba9876543210\",\"place\":7,\"link\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"at\":\"2027-01-08T08:00:00Z\",\"side\":\"native\",\"start\":81000,\"start_at\":\"2027-01-08T07:59:58Z\",\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"]}}",
+      "record": {
+        "v": 3,
+        "state": "open",
+        "session": "ses_a",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "to": "legacy",
+        "opened_at": "2027-01-09T10:00:00Z",
+        "run": "00112233445566778899aabbccddeeff",
+        "log": "n7Kd2pQwZr9xLmTa",
+        "step": "logins",
+        "step_since": "2027-01-09T10:12:13Z",
+        "path_link": "8888888888888888888888888888888888888888888888888888888888888888",
+        "change": {
+          "transfer": "0123456789abcdef0123456789abcdef",
+          "place": 8,
+          "link": "8888888888888888888888888888888888888888888888888888888888888888",
+          "at": "2027-01-09T10:00:02.5Z",
+          "side": "legacy"
+        },
+        "before": {
+          "transfer": "fedcba9876543210fedcba9876543210",
+          "place": 7,
+          "link": "7777777777777777777777777777777777777777777777777777777777777777",
+          "at": "2027-01-08T08:00:00Z",
+          "side": "native",
+          "start": 81000,
+          "start_at": "2027-01-08T07:59:58Z",
+          "source": "server",
+          "log": "n7Kd2pQwZr9xLmTa",
+          "floor_unknown": false,
+          "topics": [
+            "notifications.dispatch.issue.DEMO.DEMO-1.>",
+            "notifications.github.example.app.>"
+          ]
+        }
+      }
+    },
+    {
+      "name": "a way back of a session that began on the new side, with its change",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"read\",\"step_since\":\"2027-01-09T10:12:13Z\",\"request\":{\"to\":\"legacy\",\"after\":\"8888888888888888888888888888888888888888888888888888888888888888\"},\"path_link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\"}}",
+      "record": {
+        "v": 3,
+        "state": "open",
+        "session": "ses_a",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "to": "legacy",
+        "opened_at": "2027-01-09T10:00:00Z",
+        "run": "00112233445566778899aabbccddeeff",
+        "log": "n7Kd2pQwZr9xLmTa",
+        "step": "read",
+        "step_since": "2027-01-09T10:12:13Z",
+        "request": {
+          "to": "legacy",
+          "after": "8888888888888888888888888888888888888888888888888888888888888888"
+        },
+        "path_link": "8888888888888888888888888888888888888888888888888888888888888888",
+        "change": {
+          "transfer": "0123456789abcdef0123456789abcdef",
+          "place": 8,
+          "link": "8888888888888888888888888888888888888888888888888888888888888888",
+          "at": "2027-01-09T10:00:02.5Z",
+          "side": "legacy"
+        }
+      }
+    },
+    {
+      "name": "a way back with its start, the end on the new side owed",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"end\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"end_owed\":{\"stay\":7,\"log_id\":\"n7Kd2pQwZr9xLmTa.v2\",\"log_seq\":90100},\"unread_since\":\"2027-01-09T09:58:11Z\",\"places\":{\"since\":\"2027-01-04T10:13:05Z\"}}}}",
+      "record": {
+        "v": 3,
+        "state": "open",
+        "session": "ses_a",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "to": "legacy",
+        "opened_at": "2027-01-09T10:00:00Z",
+        "run": "00112233445566778899aabbccddeeff",
+        "log": "n7Kd2pQwZr9xLmTa",
+        "step": "end",
+        "step_since": "2027-01-09T10:12:13Z",
+        "path_link": "8888888888888888888888888888888888888888888888888888888888888888",
+        "change": {
+          "transfer": "0123456789abcdef0123456789abcdef",
+          "place": 8,
+          "link": "8888888888888888888888888888888888888888888888888888888888888888",
+          "at": "2027-01-09T10:00:02.5Z",
+          "side": "legacy",
+          "start": 90050,
+          "source": "new_side",
+          "log": "n7Kd2pQwZr9xLmTa",
+          "floor_unknown": false,
+          "topics": [
+            "notifications.dispatch.issue.DEMO.DEMO-1.>",
+            "notifications.github.example.app.>"
+          ],
+          "lost": [
+            {
+              "since": "2027-01-09T09:40:00Z",
+              "open_start": true
+            }
+          ],
+          "back": {
+            "end_owed": {
+              "stay": 7,
+              "log_id": "n7Kd2pQwZr9xLmTa.v2",
+              "log_seq": 90100
+            },
+            "unread_since": "2027-01-09T09:58:11Z",
+            "places": {
+              "since": "2027-01-04T10:13:05Z"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "a way back of a session that was replaced, its start at the end that is owed",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"end\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90100,\"source\":\"end\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"back\":{\"end_owed\":{\"stay\":7,\"log_id\":\"n7Kd2pQwZr9xLmTa.v2\",\"log_seq\":90100},\"unread_since\":\"2027-01-09T09:58:11Z\",\"places\":{\"since\":\"2027-01-04T10:13:05Z\"}}}}",
+      "record": {
+        "v": 3,
+        "state": "open",
+        "session": "ses_a",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "to": "legacy",
+        "opened_at": "2027-01-09T10:00:00Z",
+        "run": "00112233445566778899aabbccddeeff",
+        "log": "n7Kd2pQwZr9xLmTa",
+        "step": "end",
+        "step_since": "2027-01-09T10:12:13Z",
+        "path_link": "8888888888888888888888888888888888888888888888888888888888888888",
+        "change": {
+          "transfer": "0123456789abcdef0123456789abcdef",
+          "place": 8,
+          "link": "8888888888888888888888888888888888888888888888888888888888888888",
+          "at": "2027-01-09T10:00:02.5Z",
+          "side": "legacy",
+          "start": 90100,
+          "source": "end",
+          "log": "n7Kd2pQwZr9xLmTa",
+          "floor_unknown": false,
+          "topics": [
+            "notifications.dispatch.issue.DEMO.DEMO-1.>",
+            "notifications.github.example.app.>"
+          ],
+          "back": {
+            "end_owed": {
+              "stay": 7,
+              "log_id": "n7Kd2pQwZr9xLmTa.v2",
+              "log_seq": 90100
+            },
+            "unread_since": "2027-01-09T09:58:11Z",
+            "places": {
+              "since": "2027-01-04T10:13:05Z"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "a way back whose end names no entry",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"end\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"back\":{\"end_owed\":{\"stay\":0}}}}",
+      "record": {
+        "v": 3,
+        "state": "open",
+        "session": "ses_a",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "to": "legacy",
+        "opened_at": "2027-01-09T10:00:00Z",
+        "run": "00112233445566778899aabbccddeeff",
+        "log": "n7Kd2pQwZr9xLmTa",
+        "step": "end",
+        "step_since": "2027-01-09T10:12:13Z",
+        "path_link": "8888888888888888888888888888888888888888888888888888888888888888",
+        "change": {
+          "transfer": "0123456789abcdef0123456789abcdef",
+          "place": 8,
+          "link": "8888888888888888888888888888888888888888888888888888888888888888",
+          "at": "2027-01-09T10:00:02.5Z",
+          "side": "legacy",
+          "start": 90050,
+          "source": "new_side",
+          "log": "n7Kd2pQwZr9xLmTa",
+          "floor_unknown": false,
+          "topics": [
+            "notifications.dispatch.issue.DEMO.DEMO-1.>",
+            "notifications.github.example.app.>"
+          ],
+          "back": {
+            "end_owed": {
+              "stay": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "a way back whose place could not be read",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"end\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":81000,\"source\":\"none\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":true,\"reason\":\"unreadable\",\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"back\":{\"end_owed\":{\"stay\":7,\"log_id\":\"n7Kd2pQwZr9xLmTa.v2\",\"log_seq\":90100}}}}",
+      "record": {
+        "v": 3,
+        "state": "open",
+        "session": "ses_a",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "to": "legacy",
+        "opened_at": "2027-01-09T10:00:00Z",
+        "run": "00112233445566778899aabbccddeeff",
+        "log": "n7Kd2pQwZr9xLmTa",
+        "step": "end",
+        "step_since": "2027-01-09T10:12:13Z",
+        "path_link": "8888888888888888888888888888888888888888888888888888888888888888",
+        "change": {
+          "transfer": "0123456789abcdef0123456789abcdef",
+          "place": 8,
+          "link": "8888888888888888888888888888888888888888888888888888888888888888",
+          "at": "2027-01-09T10:00:02.5Z",
+          "side": "legacy",
+          "start": 81000,
+          "source": "none",
+          "log": "n7Kd2pQwZr9xLmTa",
+          "floor_unknown": true,
+          "reason": "unreadable",
+          "topics": [
+            "notifications.dispatch.issue.DEMO.DEMO-1.>",
+            "notifications.github.example.app.>"
+          ],
+          "back": {
+            "end_owed": {
+              "stay": 7,
+              "log_id": "n7Kd2pQwZr9xLmTa.v2",
+              "log_seq": 90100
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "closed on the old side, with all that the agent has still to hear",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":12,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[\"ses_b\",\"a \\\"name\\\"\"],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "record": {
+        "v": 3,
+        "state": "closed",
+        "session": "ses_a",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "to": "legacy",
+        "opened_at": "2027-01-09T10:00:00Z",
+        "run": "00112233445566778899aabbccddeeff",
+        "log": "n7Kd2pQwZr9xLmTa",
+        "change": {
+          "transfer": "0123456789abcdef0123456789abcdef",
+          "place": 8,
+          "link": "8888888888888888888888888888888888888888888888888888888888888888",
+          "at": "2027-01-09T10:00:02.5Z",
+          "side": "legacy",
+          "start": 90050,
+          "source": "new_side",
+          "log": "n7Kd2pQwZr9xLmTa",
+          "floor_unknown": false,
+          "topics": [
+            "notifications.dispatch.issue.DEMO.DEMO-1.>",
+            "notifications.github.example.app.>"
+          ],
+          "lost": [
+            {
+              "since": "2027-01-09T09:40:00Z",
+              "open_start": true
+            }
+          ],
+          "back": {
+            "unread_since": "2027-01-09T09:58:11Z",
+            "left": {
+              "known": true,
+              "messages": 12,
+              "oldest_at": "2027-01-08T22:10:00Z",
+              "sessions": ["ses_old"],
+              "more_sessions": 3,
+              "senders": ["ses_b", "a \"name\""],
+              "more_senders": true,
+              "subagents": ["ses_a/Scout"],
+              "more_subagents": 1
+            },
+            "went_to": {
+              "session": "ses_c",
+              "since": "2027-01-09T09:59:00Z"
+            },
+            "places": {
+              "since": "2027-01-04T10:13:05Z",
+              "until": "2027-01-09T10:43:40Z"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "closed on the old side at the end of a replaced session",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90200,\"source\":\"end\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"back\":{\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"}}}}",
+      "record": {
+        "v": 3,
+        "state": "closed",
+        "session": "ses_a",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "to": "legacy",
+        "opened_at": "2027-01-09T10:00:00Z",
+        "run": "00112233445566778899aabbccddeeff",
+        "log": "n7Kd2pQwZr9xLmTa",
+        "change": {
+          "transfer": "0123456789abcdef0123456789abcdef",
+          "place": 8,
+          "link": "8888888888888888888888888888888888888888888888888888888888888888",
+          "at": "2027-01-09T10:00:02.5Z",
+          "side": "legacy",
+          "start": 90200,
+          "source": "end",
+          "log": "n7Kd2pQwZr9xLmTa",
+          "floor_unknown": false,
+          "topics": [
+            "notifications.dispatch.issue.DEMO.DEMO-1.>",
+            "notifications.github.example.app.>"
+          ],
+          "back": {
+            "went_to": {
+              "session": "ses_c",
+              "since": "2027-01-09T09:59:00Z"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "closed on the old side with the end owed, and only the subagents counted",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"back\":{\"end_owed\":{\"stay\":7,\"log_id\":\"n7Kd2pQwZr9xLmTa.v2\",\"log_seq\":90100},\"left\":{\"known\":false,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":2},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "record": {
+        "v": 3,
+        "state": "closed",
+        "session": "ses_a",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "to": "legacy",
+        "opened_at": "2027-01-09T10:00:00Z",
+        "run": "00112233445566778899aabbccddeeff",
+        "log": "n7Kd2pQwZr9xLmTa",
+        "change": {
+          "transfer": "0123456789abcdef0123456789abcdef",
+          "place": 8,
+          "link": "8888888888888888888888888888888888888888888888888888888888888888",
+          "at": "2027-01-09T10:00:02.5Z",
+          "side": "legacy",
+          "start": 90050,
+          "source": "new_side",
+          "log": "n7Kd2pQwZr9xLmTa",
+          "floor_unknown": false,
+          "topics": [
+            "notifications.dispatch.issue.DEMO.DEMO-1.>",
+            "notifications.github.example.app.>"
+          ],
+          "back": {
+            "end_owed": {
+              "stay": 7,
+              "log_id": "n7Kd2pQwZr9xLmTa.v2",
+              "log_seq": 90100
+            },
+            "left": {
+              "known": false,
+              "subagents": ["ses_a/Scout"],
+              "more_subagents": 2
+            },
+            "places": {
+              "since": "2027-01-04T10:13:05Z",
+              "until": "2027-01-09T10:43:40Z"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "closed on the old side, nothing but mail of subagents left behind",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"back\":{\"left\":{\"known\":true,\"messages\":0,\"subagents\":[\"ses_a/Scout\"]}}}}",
+      "record": {
+        "v": 3,
+        "state": "closed",
+        "session": "ses_a",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "to": "legacy",
+        "opened_at": "2027-01-09T10:00:00Z",
+        "run": "00112233445566778899aabbccddeeff",
+        "log": "n7Kd2pQwZr9xLmTa",
+        "change": {
+          "transfer": "0123456789abcdef0123456789abcdef",
+          "place": 8,
+          "link": "8888888888888888888888888888888888888888888888888888888888888888",
+          "at": "2027-01-09T10:00:02.5Z",
+          "side": "legacy",
+          "start": 90050,
+          "source": "new_side",
+          "log": "n7Kd2pQwZr9xLmTa",
+          "floor_unknown": false,
+          "topics": [
+            "notifications.dispatch.issue.DEMO.DEMO-1.>",
+            "notifications.github.example.app.>"
+          ],
+          "back": {
+            "left": {
+              "known": true,
+              "messages": 0,
+              "subagents": ["ses_a/Scout"]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "closed on the old side of a session without a list",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"none\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":true,\"reason\":\"no_list\",\"topics\":[]}}",
+      "record": {
+        "v": 3,
+        "state": "closed",
+        "session": "ses_a",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "to": "legacy",
+        "opened_at": "2027-01-09T10:00:00Z",
+        "run": "00112233445566778899aabbccddeeff",
+        "log": "n7Kd2pQwZr9xLmTa",
+        "change": {
+          "transfer": "0123456789abcdef0123456789abcdef",
+          "place": 8,
+          "link": "8888888888888888888888888888888888888888888888888888888888888888",
+          "at": "2027-01-09T10:00:02.5Z",
+          "side": "legacy",
+          "start": 90050,
+          "source": "none",
+          "log": "n7Kd2pQwZr9xLmTa",
+          "floor_unknown": true,
+          "reason": "no_list",
+          "topics": []
+        }
+      }
+    },
+    {
+      "name": "closed on the old side with a start alone",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"]}}",
+      "record": {
+        "v": 3,
+        "state": "closed",
+        "session": "ses_a",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "to": "legacy",
+        "opened_at": "2027-01-09T10:00:00Z",
+        "run": "00112233445566778899aabbccddeeff",
+        "log": "n7Kd2pQwZr9xLmTa",
+        "change": {
+          "transfer": "0123456789abcdef0123456789abcdef",
+          "place": 8,
+          "link": "8888888888888888888888888888888888888888888888888888888888888888",
+          "at": "2027-01-09T10:00:02.5Z",
+          "side": "legacy",
+          "start": 90050,
+          "source": "new_side",
+          "log": "n7Kd2pQwZr9xLmTa",
+          "floor_unknown": false,
+          "topics": [
+            "notifications.dispatch.issue.DEMO.DEMO-1.>",
+            "notifications.github.example.app.>"
+          ]
+        }
+      }
+    },
+    {
+      "name": "a way back that was refused, so the new side still serves",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"fedcba9876543210fedcba9876543210\",\"place\":7,\"link\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"at\":\"2027-01-08T08:00:00Z\",\"side\":\"native\",\"start\":81000,\"start_at\":\"2027-01-08T07:59:58Z\",\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"]}}",
+      "record": {
+        "v": 3,
+        "state": "closed",
+        "session": "ses_a",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "to": "legacy",
+        "opened_at": "2027-01-09T10:00:00Z",
+        "run": "00112233445566778899aabbccddeeff",
+        "log": "n7Kd2pQwZr9xLmTa",
+        "change": {
+          "transfer": "fedcba9876543210fedcba9876543210",
+          "place": 7,
+          "link": "7777777777777777777777777777777777777777777777777777777777777777",
+          "at": "2027-01-08T08:00:00Z",
+          "side": "native",
+          "start": 81000,
+          "start_at": "2027-01-08T07:59:58Z",
+          "source": "server",
+          "log": "n7Kd2pQwZr9xLmTa",
+          "floor_unknown": false,
+          "topics": [
+            "notifications.dispatch.issue.DEMO.DEMO-1.>",
+            "notifications.github.example.app.>"
+          ]
+        }
+      }
+    },
+    {
+      "name": "moving on again after a way back, which the change before it tells",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"read\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"9999999999999999999999999999999999999999999999999999999999999999\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":9,\"link\":\"9999999999999999999999999999999999999999999999999999999999999999\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"native\"},\"before\":{\"transfer\":\"fedcba9876543210fedcba9876543210\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"start_at\":\"2027-01-09T10:00:00Z\",\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":12,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[\"ses_b\",\"a \\\"name\\\"\"],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "record": {
+        "v": 3,
+        "state": "open",
+        "session": "ses_a",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "to": "native",
+        "opened_at": "2027-01-09T10:00:00Z",
+        "run": "00112233445566778899aabbccddeeff",
+        "log": "n7Kd2pQwZr9xLmTa",
+        "step": "read",
+        "step_since": "2027-01-09T10:12:13Z",
+        "path_link": "9999999999999999999999999999999999999999999999999999999999999999",
+        "change": {
+          "transfer": "0123456789abcdef0123456789abcdef",
+          "place": 9,
+          "link": "9999999999999999999999999999999999999999999999999999999999999999",
+          "at": "2027-01-09T10:00:02.5Z",
+          "side": "native"
+        },
+        "before": {
+          "transfer": "fedcba9876543210fedcba9876543210",
+          "place": 8,
+          "link": "8888888888888888888888888888888888888888888888888888888888888888",
+          "at": "2027-01-09T10:00:02.5Z",
+          "side": "legacy",
+          "start": 90050,
+          "start_at": "2027-01-09T10:00:00Z",
+          "source": "new_side",
+          "log": "n7Kd2pQwZr9xLmTa",
+          "floor_unknown": false,
+          "topics": [
+            "notifications.dispatch.issue.DEMO.DEMO-1.>",
+            "notifications.github.example.app.>"
+          ],
+          "lost": [
+            {
+              "since": "2027-01-09T09:40:00Z",
+              "open_start": true
+            }
+          ],
+          "back": {
+            "unread_since": "2027-01-09T09:58:11Z",
+            "left": {
+              "known": true,
+              "messages": 12,
+              "oldest_at": "2027-01-08T22:10:00Z",
+              "sessions": ["ses_old"],
+              "more_sessions": 3,
+              "senders": ["ses_b", "a \"name\""],
+              "more_senders": true,
+              "subagents": ["ses_a/Scout"],
+              "more_subagents": 1
+            },
+            "went_to": {
+              "session": "ses_c",
+              "since": "2027-01-09T09:59:00Z"
+            },
+            "places": {
+              "since": "2027-01-04T10:13:05Z",
+              "until": "2027-01-09T10:43:40Z"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "moving on again after a way back, from the place where the session went back",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"delete\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"9999999999999999999999999999999999999999999999999999999999999999\",\"delete\":true,\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":9,\"link\":\"9999999999999999999999999999999999999999999999999999999999999999\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"native\",\"start\":90050,\"start_at\":\"2027-01-09T10:00:00Z\",\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}]}}",
+      "record": {
+        "v": 3,
+        "state": "open",
+        "session": "ses_a",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "to": "native",
+        "opened_at": "2027-01-09T10:00:00Z",
+        "run": "00112233445566778899aabbccddeeff",
+        "log": "n7Kd2pQwZr9xLmTa",
+        "step": "delete",
+        "step_since": "2027-01-09T10:12:13Z",
+        "path_link": "9999999999999999999999999999999999999999999999999999999999999999",
+        "delete": true,
+        "change": {
+          "transfer": "0123456789abcdef0123456789abcdef",
+          "place": 9,
+          "link": "9999999999999999999999999999999999999999999999999999999999999999",
+          "at": "2027-01-09T10:00:02.5Z",
+          "side": "native",
+          "start": 90050,
+          "start_at": "2027-01-09T10:00:00Z",
+          "source": "new_side",
+          "log": "n7Kd2pQwZr9xLmTa",
+          "floor_unknown": false,
+          "topics": [
+            "notifications.dispatch.issue.DEMO.DEMO-1.>",
+            "notifications.github.example.app.>"
+          ],
+          "lost": [
+            {
+              "since": "2027-01-09T09:40:00Z",
+              "open_start": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "moving on again from the end of a replaced session",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":9,\"link\":\"9999999999999999999999999999999999999999999999999999999999999999\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"native\",\"start\":90050,\"source\":\"end\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"]}}",
+      "record": {
+        "v": 3,
+        "state": "closed",
+        "session": "ses_a",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "to": "native",
+        "opened_at": "2027-01-09T10:00:00Z",
+        "run": "00112233445566778899aabbccddeeff",
+        "log": "n7Kd2pQwZr9xLmTa",
+        "change": {
+          "transfer": "0123456789abcdef0123456789abcdef",
+          "place": 9,
+          "link": "9999999999999999999999999999999999999999999999999999999999999999",
+          "at": "2027-01-09T10:00:02.5Z",
+          "side": "native",
+          "start": 90050,
+          "source": "end",
+          "log": "n7Kd2pQwZr9xLmTa",
+          "floor_unknown": false,
+          "topics": [
+            "notifications.dispatch.issue.DEMO.DEMO-1.>",
+            "notifications.github.example.app.>"
+          ]
+        }
+      }
+    },
+    {
+      "name": "moving on again from a place without a list",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":9,\"link\":\"9999999999999999999999999999999999999999999999999999999999999999\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"native\",\"start\":90050,\"source\":\"none\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":true,\"reason\":\"no_list\",\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"]}}",
+      "record": {
+        "v": 3,
+        "state": "closed",
+        "session": "ses_a",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "to": "native",
+        "opened_at": "2027-01-09T10:00:00Z",
+        "run": "00112233445566778899aabbccddeeff",
+        "log": "n7Kd2pQwZr9xLmTa",
+        "change": {
+          "transfer": "0123456789abcdef0123456789abcdef",
+          "place": 9,
+          "link": "9999999999999999999999999999999999999999999999999999999999999999",
+          "at": "2027-01-09T10:00:02.5Z",
+          "side": "native",
+          "start": 90050,
+          "source": "none",
+          "log": "n7Kd2pQwZr9xLmTa",
+          "floor_unknown": true,
+          "reason": "no_list",
+          "topics": [
+            "notifications.dispatch.issue.DEMO.DEMO-1.>",
+            "notifications.github.example.app.>"
+          ]
+        }
+      }
+    },
+    {
+      "name": "a move after a way back that turned round, before it is closed",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"old_side\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":10,\"link\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"continues\":8,\"start\":90050,\"start_at\":\"2027-01-09T10:00:00Z\",\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":12,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[\"ses_b\",\"a \\\"name\\\"\"],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "record": {
+        "v": 3,
+        "state": "open",
+        "session": "ses_a",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "to": "native",
+        "opened_at": "2027-01-09T10:00:00Z",
+        "run": "00112233445566778899aabbccddeeff",
+        "log": "n7Kd2pQwZr9xLmTa",
+        "step": "old_side",
+        "step_since": "2027-01-09T10:12:13Z",
+        "path_link": "0000000000000000000000000000000000000000000000000000000000000000",
+        "change": {
+          "transfer": "0123456789abcdef0123456789abcdef",
+          "place": 10,
+          "link": "0000000000000000000000000000000000000000000000000000000000000000",
+          "at": "2027-01-09T10:00:02.5Z",
+          "side": "legacy",
+          "continues": 8,
+          "start": 90050,
+          "start_at": "2027-01-09T10:00:00Z",
+          "source": "new_side",
+          "log": "n7Kd2pQwZr9xLmTa",
+          "floor_unknown": false,
+          "topics": [
+            "notifications.dispatch.issue.DEMO.DEMO-1.>",
+            "notifications.github.example.app.>"
+          ],
+          "lost": [
+            {
+              "since": "2027-01-09T09:40:00Z",
+              "open_start": true
+            }
+          ],
+          "back": {
+            "unread_since": "2027-01-09T09:58:11Z",
+            "left": {
+              "known": true,
+              "messages": 12,
+              "oldest_at": "2027-01-08T22:10:00Z",
+              "sessions": ["ses_old"],
+              "more_sessions": 3,
+              "senders": ["ses_b", "a \"name\""],
+              "more_senders": true,
+              "subagents": ["ses_a/Scout"],
+              "more_subagents": 1
+            },
+            "went_to": {
+              "session": "ses_c",
+              "since": "2027-01-09T09:59:00Z"
+            },
+            "places": {
+              "since": "2027-01-04T10:13:05Z",
+              "until": "2027-01-09T10:43:40Z"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "closed on the old side after a move that turned round, on the stay of the earlier way back",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":10,\"link\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"continues\":8,\"start\":90050,\"start_at\":\"2027-01-09T10:00:00Z\",\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":12,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[\"ses_b\",\"a \\\"name\\\"\"],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "record": {
+        "v": 3,
+        "state": "closed",
+        "session": "ses_a",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "to": "native",
+        "opened_at": "2027-01-09T10:00:00Z",
+        "run": "00112233445566778899aabbccddeeff",
+        "log": "n7Kd2pQwZr9xLmTa",
+        "change": {
+          "transfer": "0123456789abcdef0123456789abcdef",
+          "place": 10,
+          "link": "0000000000000000000000000000000000000000000000000000000000000000",
+          "at": "2027-01-09T10:00:02.5Z",
+          "side": "legacy",
+          "continues": 8,
+          "start": 90050,
+          "start_at": "2027-01-09T10:00:00Z",
+          "source": "new_side",
+          "log": "n7Kd2pQwZr9xLmTa",
+          "floor_unknown": false,
+          "topics": [
+            "notifications.dispatch.issue.DEMO.DEMO-1.>",
+            "notifications.github.example.app.>"
+          ],
+          "lost": [
+            {
+              "since": "2027-01-09T09:40:00Z",
+              "open_start": true
+            }
+          ],
+          "back": {
+            "unread_since": "2027-01-09T09:58:11Z",
+            "left": {
+              "known": true,
+              "messages": 12,
+              "oldest_at": "2027-01-08T22:10:00Z",
+              "sessions": ["ses_old"],
+              "more_sessions": 3,
+              "senders": ["ses_b", "a \"name\""],
+              "more_senders": true,
+              "subagents": ["ses_a/Scout"],
+              "more_subagents": 1
+            },
+            "went_to": {
+              "session": "ses_c",
+              "since": "2027-01-09T09:59:00Z"
+            },
+            "places": {
+              "since": "2027-01-04T10:13:05Z",
+              "until": "2027-01-09T10:43:40Z"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "closed on the old side on the stay of the earlier way back, by the change of another move",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"fedcba9876543210fedcba9876543210\",\"place\":10,\"link\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"continues\":8,\"start\":90050,\"start_at\":\"2027-01-09T10:00:00Z\",\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":12,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[\"ses_b\",\"a \\\"name\\\"\"],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "record": {
+        "v": 3,
+        "state": "closed",
+        "session": "ses_a",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "to": "native",
+        "opened_at": "2027-01-09T10:00:00Z",
+        "run": "00112233445566778899aabbccddeeff",
+        "log": "n7Kd2pQwZr9xLmTa",
+        "change": {
+          "transfer": "fedcba9876543210fedcba9876543210",
+          "place": 10,
+          "link": "0000000000000000000000000000000000000000000000000000000000000000",
+          "at": "2027-01-09T10:00:02.5Z",
+          "side": "legacy",
+          "continues": 8,
+          "start": 90050,
+          "start_at": "2027-01-09T10:00:00Z",
+          "source": "new_side",
+          "log": "n7Kd2pQwZr9xLmTa",
+          "floor_unknown": false,
+          "topics": [
+            "notifications.dispatch.issue.DEMO.DEMO-1.>",
+            "notifications.github.example.app.>"
+          ],
+          "lost": [
+            {
+              "since": "2027-01-09T09:40:00Z",
+              "open_start": true
+            }
+          ],
+          "back": {
+            "unread_since": "2027-01-09T09:58:11Z",
+            "left": {
+              "known": true,
+              "messages": 12,
+              "oldest_at": "2027-01-08T22:10:00Z",
+              "sessions": ["ses_old"],
+              "more_sessions": 3,
+              "senders": ["ses_b", "a \"name\""],
+              "more_senders": true,
+              "subagents": ["ses_a/Scout"],
+              "more_subagents": 1
+            },
+            "went_to": {
+              "session": "ses_c",
+              "since": "2027-01-09T09:59:00Z"
+            },
+            "places": {
+              "since": "2027-01-04T10:13:05Z",
+              "until": "2027-01-09T10:43:40Z"
+            }
+          }
+        }
+      }
     }
   ],
   "refused": [
@@ -696,6 +1741,26 @@
       "reason": "delete and the step delete come together"
     },
     {
+      "name": "the step logins without a change",
+      "value": "{\"v\":2,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"logins\",\"step_since\":\"2026-12-29T10:02:11Z\",\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\"}",
+      "reason": "the step logins without this move's own change to native"
+    },
+    {
+      "name": "the step read without a change",
+      "value": "{\"v\":2,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"read\",\"step_since\":\"2026-12-29T10:02:11Z\",\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\"}",
+      "reason": "the step read without this move's own change to native"
+    },
+    {
+      "name": "the step read with the change of an earlier move",
+      "value": "{\"v\":2,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"read\",\"step_since\":\"2026-12-29T10:02:11Z\",\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"change\":{\"transfer\":\"fedcba9876543210fedcba9876543210\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"legacy\"}}",
+      "reason": "the step read without this move's own change to native"
+    },
+    {
+      "name": "the step read with this move's change to the old side",
+      "value": "{\"v\":2,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"read\",\"step_since\":\"2026-12-29T10:02:11Z\",\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"legacy\"}}",
+      "reason": "the step read without this move's own change to native"
+    },
+    {
       "name": "the delete permitted beside a request to the old side",
       "value": "{\"v\":2,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"delete\",\"step_since\":\"2026-12-29T10:14:13Z\",\"request\":{\"to\":\"legacy\",\"after\":\"2222222222222222222222222222222222222222222222222222222222222222\"},\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"delete\":true,\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"native\",\"start\":48210077,\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"]}}",
       "reason": "delete beside a request to the old side"
@@ -749,7 +1814,7 @@
       "reason": "a change with no start place yet carries topics"
     },
     {
-      "name": "a start in a change to the old side",
+      "name": "a start in the own change to the old side of a move to the new side",
       "value": "{\"v\":2,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"legacy\",\"start\":48210077,\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"]}}",
       "reason": "a change with no start place yet carries start"
     },
@@ -902,6 +1967,16 @@
       "reason": "unknown field extra"
     },
     {
+      "name": "two fields that nobody knows, the first in byte order written second",
+      "value": "{\"zz\":1,\"aa\":1,\"v\":2,\"state\":\"unknown\",\"session\":\"ses_a\"}",
+      "reason": "unknown field aa"
+    },
+    {
+      "name": "two fields that nobody knows, the first in byte order after the other in UTF-16 order",
+      "value": "{\"\\ud83d\\ude00\":1,\"\\uff01\":1,\"v\":2,\"state\":\"unknown\",\"session\":\"ses_a\"}",
+      "reason": "unknown field ！"
+    },
+    {
       "name": "a field that nobody knows in the change",
       "value": "{\"v\":2,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"logins\",\"step_since\":\"2026-12-29T10:02:11Z\",\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"native\",\"extra\":1}}",
       "reason": "unknown field extra"
@@ -913,8 +1988,8 @@
     },
     {
       "name": "a later version",
-      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"logins\",\"step_since\":\"2026-12-29T10:02:11Z\",\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"native\"}}",
-      "reason": "unknown version 3"
+      "value": "{\"v\":4,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"logins\",\"step_since\":\"2026-12-29T10:02:11Z\",\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"native\"}}",
+      "reason": "unknown version 4"
     },
     {
       "name": "the version before",
@@ -923,8 +1998,8 @@
     },
     {
       "name": "a later version of an unknown state",
-      "value": "{\"v\":3,\"state\":\"unknown\",\"session\":\"ses_a\"}",
-      "reason": "unknown version 3"
+      "value": "{\"v\":4,\"state\":\"unknown\",\"session\":\"ses_a\"}",
+      "reason": "unknown version 4"
     },
     {
       "name": "no version",
@@ -1082,7 +2157,7 @@
     },
     {
       "name": "the delete permitted in a move to the old side",
-      "value": "{\"v\":2,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"delete\",\"step_since\":\"2026-12-29T10:14:13Z\",\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"delete\":true,\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"native\",\"start\":48210077,\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"]}}",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"delete\",\"step_since\":\"2026-12-29T10:14:13Z\",\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"delete\":true,\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"native\",\"start\":48210077,\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"]}}",
       "reason": "delete in a move to the old side"
     },
     {
@@ -1097,35 +2172,417 @@
     },
     {
       "name": "a first request to the new side in a move to the old side",
-      "value": "{\"v\":2,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"ask\",\"step_since\":\"2026-12-29T10:02:11Z\",\"request\":{\"to\":\"native\",\"after\":\"2222222222222222222222222222222222222222222222222222222222222222\"},\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"change\":{\"transfer\":\"fedcba9876543210fedcba9876543210\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"native\",\"start\":48210077,\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"]}}",
-      "reason": "a request for the other side before this move's own change"
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"ask\",\"step_since\":\"2026-12-29T10:02:11Z\",\"request\":{\"to\":\"native\",\"after\":\"2222222222222222222222222222222222222222222222222222222222222222\"},\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"change\":{\"transfer\":\"fedcba9876543210fedcba9876543210\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"native\",\"start\":48210077,\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"]}}",
+      "reason": "a request for the new side in a move to the old side"
+    },
+    {
+      "name": "lost that names no loss",
+      "value": "{\"v\":2,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"delete\",\"step_since\":\"2026-12-29T10:14:13Z\",\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"delete\":true,\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"native\",\"start\":48210077,\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[]}}",
+      "reason": "lost is empty, which its absence says"
+    },
+    {
+      "name": "lost that is no list",
+      "value": "{\"v\":2,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"delete\",\"step_since\":\"2026-12-29T10:14:13Z\",\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"delete\":true,\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"native\",\"start\":48210077,\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":{\"since\":\"2026-12-28T09:00:00.5Z\",\"access_facts\":{\"projects\":[\"EXAMPLE\"],\"edge_rules\":[{\"project\":\"EXAMPLE\"}],\"origin_family\":\"dispatch\",\"asks\":{}}}}}",
+      "reason": "lost is not a list"
+    },
+    {
+      "name": "a loss that is no object",
+      "value": "{\"v\":2,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"delete\",\"step_since\":\"2026-12-29T10:14:13Z\",\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"delete\":true,\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"native\",\"start\":48210077,\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[\"2026-12-28T09:00:00Z\"]}}",
+      "reason": "change lost[0]: not a JSON object"
+    },
+    {
+      "name": "a loss without its time",
+      "value": "{\"v\":2,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"delete\",\"step_since\":\"2026-12-29T10:14:13Z\",\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"delete\":true,\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"native\",\"start\":48210077,\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2026-12-28T09:00:00.5Z\",\"access_facts\":{\"projects\":[\"EXAMPLE\"],\"edge_rules\":[{\"project\":\"EXAMPLE\"}],\"origin_family\":\"dispatch\",\"asks\":{}}},{\"open_start\":true}]}}",
+      "reason": "change lost[1]: missing field since"
+    },
+    {
+      "name": "a loss with a time that is not canonical",
+      "value": "{\"v\":2,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"delete\",\"step_since\":\"2026-12-29T10:14:13Z\",\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"delete\":true,\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"native\",\"start\":48210077,\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2026-12-28T09:00:00+00:00\"}]}}"
+    },
+    {
+      "name": "a loss whose open start is false",
+      "value": "{\"v\":2,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"delete\",\"step_since\":\"2026-12-29T10:14:13Z\",\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"delete\":true,\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"native\",\"start\":48210077,\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2026-12-28T09:00:00Z\",\"open_start\":false}]}}",
+      "reason": "change lost[0]: open_start is false, which its absence says"
+    },
+    {
+      "name": "a loss with facts that are no object",
+      "value": "{\"v\":2,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"delete\",\"step_since\":\"2026-12-29T10:14:13Z\",\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"delete\":true,\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"native\",\"start\":48210077,\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2026-12-28T09:00:00Z\",\"access_facts\":[]}]}}",
+      "reason": "change lost[0]: access_facts is not an object"
+    },
+    {
+      "name": "a loss with an unknown field",
+      "value": "{\"v\":2,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"delete\",\"step_since\":\"2026-12-29T10:14:13Z\",\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"delete\":true,\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"native\",\"start\":48210077,\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2026-12-28T09:00:00Z\",\"until\":\"2026-12-28T10:00:00Z\"}]}}",
+      "reason": "change lost[0]: unknown field until"
+    },
+    {
+      "name": "lost mail in a change with no start place yet",
+      "value": "{\"v\":2,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"logins\",\"step_since\":\"2026-12-29T10:02:11Z\",\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"native\",\"lost\":[{\"since\":\"2026-12-28T09:00:00.5Z\",\"access_facts\":{\"projects\":[\"EXAMPLE\"],\"edge_rules\":[{\"project\":\"EXAMPLE\"}],\"origin_family\":\"dispatch\",\"asks\":{}}}]}}",
+      "reason": "a change with no start place yet carries lost"
+    },
+    {
+      "name": "version 3 of the unknown state",
+      "value": "{\"v\":3,\"state\":\"unknown\",\"session\":\"ses_a\"}",
+      "reason": "the state unknown in version 3"
+    },
+    {
+      "name": "version 3 of a state that nobody knows",
+      "value": "{\"v\":3,\"state\":\"paused\",\"session\":\"ses_a\"}",
+      "reason": "the state paused in version 3"
+    },
+    {
+      "name": "the step logins of a way back without its change",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"logins\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"change\":{\"transfer\":\"fedcba9876543210fedcba9876543210\",\"place\":7,\"link\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"at\":\"2027-01-08T08:00:00Z\",\"side\":\"native\",\"start\":81000,\"start_at\":\"2027-01-08T07:59:58Z\",\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"]}}",
+      "reason": "the step logins without this move's own change to legacy"
+    },
+    {
+      "name": "the step read of a way back without its change",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"read\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"change\":{\"transfer\":\"fedcba9876543210fedcba9876543210\",\"place\":7,\"link\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"at\":\"2027-01-08T08:00:00Z\",\"side\":\"native\",\"start\":81000,\"start_at\":\"2027-01-08T07:59:58Z\",\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"]}}",
+      "reason": "the step read without this move's own change to legacy"
+    },
+    {
+      "name": "the step logins of a way back with its own change to the new side",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"logins\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"native\"}}",
+      "reason": "the step logins without this move's own change to legacy"
+    },
+    {
+      "name": "the step end in a move to the new side",
+      "value": "{\"v\":2,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"end\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"native\"}}",
+      "reason": "the step end in a move to the new side"
+    },
+    {
+      "name": "the step old_side in a move to the old side",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"old_side\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\"},\"before\":{\"transfer\":\"fedcba9876543210fedcba9876543210\",\"place\":7,\"link\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"at\":\"2027-01-08T08:00:00Z\",\"side\":\"native\",\"start\":81000,\"start_at\":\"2027-01-08T07:59:58Z\",\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"]}}",
+      "reason": "the step old_side in a move to the old side"
+    },
+    {
+      "name": "the step end without a change",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"end\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"8888888888888888888888888888888888888888888888888888888888888888\"}",
+      "reason": "the step end without this move's own change to legacy"
+    },
+    {
+      "name": "the step end with the change of an earlier move",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"end\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"change\":{\"transfer\":\"fedcba9876543210fedcba9876543210\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"start_at\":\"2027-01-09T10:00:00Z\",\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":12,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[\"ses_b\",\"a \\\"name\\\"\"],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "reason": "the step end without this move's own change to legacy"
+    },
+    {
+      "name": "the step end without a start",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"end\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\"}}",
+      "reason": "missing field start"
+    },
+    {
+      "name": "the step end without an end that is owed",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"end\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}]}}",
+      "reason": "the step end without an end that is owed"
+    },
+    {
+      "name": "a start before the step end",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"logins\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"end_owed\":{\"stay\":7,\"log_id\":\"n7Kd2pQwZr9xLmTa.v2\",\"log_seq\":90100},\"unread_since\":\"2027-01-09T09:58:11Z\",\"places\":{\"since\":\"2027-01-04T10:13:05Z\"}}}}",
+      "reason": "a change with no start place yet carries start"
+    },
+    {
+      "name": "a start in the step read of a way back",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"read\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"end_owed\":{\"stay\":7,\"log_id\":\"n7Kd2pQwZr9xLmTa.v2\",\"log_seq\":90100},\"unread_since\":\"2027-01-09T09:58:11Z\",\"places\":{\"since\":\"2027-01-04T10:13:05Z\"}}}}",
+      "reason": "a change with no start place yet carries start"
+    },
+    {
+      "name": "a request for the new side on the way back",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"logins\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\"},\"before\":{\"transfer\":\"fedcba9876543210fedcba9876543210\",\"place\":7,\"link\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"at\":\"2027-01-08T08:00:00Z\",\"side\":\"native\",\"start\":81000,\"start_at\":\"2027-01-08T07:59:58Z\",\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"]},\"request\":{\"to\":\"native\",\"after\":\"8888888888888888888888888888888888888888888888888888888888888888\"}}",
+      "reason": "a request for the new side in a move to the old side"
+    },
+    {
+      "name": "a request for the new side in the step end",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"end\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"end_owed\":{\"stay\":7,\"log_id\":\"n7Kd2pQwZr9xLmTa.v2\",\"log_seq\":90100},\"unread_since\":\"2027-01-09T09:58:11Z\",\"places\":{\"since\":\"2027-01-04T10:13:05Z\"}}},\"request\":{\"to\":\"native\",\"after\":\"8888888888888888888888888888888888888888888888888888888888888888\"}}",
+      "reason": "a request for the new side in a move to the old side"
+    },
+    {
+      "name": "the change before in a closed record",
+      "value": "{\"v\":2,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\"},\"before\":{\"transfer\":\"fedcba9876543210fedcba9876543210\",\"place\":7,\"link\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"at\":\"2027-01-08T08:00:00Z\",\"side\":\"native\",\"start\":81000,\"start_at\":\"2027-01-08T07:59:58Z\",\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"]}}",
+      "reason": "unknown field before"
+    },
+    {
+      "name": "the change before without an own change",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"ask\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"before\":{\"transfer\":\"fedcba9876543210fedcba9876543210\",\"place\":7,\"link\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"at\":\"2027-01-08T08:00:00Z\",\"side\":\"native\",\"start\":81000,\"start_at\":\"2027-01-08T07:59:58Z\",\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"]}}",
+      "reason": "before without this move's own change to legacy"
+    },
+    {
+      "name": "the change before beside the change of an earlier move",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"ask\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"change\":{\"transfer\":\"fedcba9876543210fedcba9876543210\",\"place\":7,\"link\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"at\":\"2027-01-08T08:00:00Z\",\"side\":\"legacy\"},\"before\":{\"transfer\":\"fedcba9876543210fedcba9876543210\",\"place\":7,\"link\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"at\":\"2027-01-08T08:00:00Z\",\"side\":\"native\",\"start\":81000,\"start_at\":\"2027-01-08T07:59:58Z\",\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"]}}",
+      "reason": "before without this move's own change to native"
+    },
+    {
+      "name": "the change before beside an own change to the other side",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"old_side\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"9999999999999999999999999999999999999999999999999999999999999999\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":9,\"link\":\"9999999999999999999999999999999999999999999999999999999999999999\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\"},\"before\":{\"transfer\":\"fedcba9876543210fedcba9876543210\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"start_at\":\"2027-01-09T10:00:00Z\",\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":12,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[\"ses_b\",\"a \\\"name\\\"\"],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "reason": "before without this move's own change to native"
+    },
+    {
+      "name": "the change before beside a start",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"end\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"end_owed\":{\"stay\":7,\"log_id\":\"n7Kd2pQwZr9xLmTa.v2\",\"log_seq\":90100},\"unread_since\":\"2027-01-09T09:58:11Z\",\"places\":{\"since\":\"2027-01-04T10:13:05Z\"}}},\"before\":{\"transfer\":\"fedcba9876543210fedcba9876543210\",\"place\":7,\"link\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"at\":\"2027-01-08T08:00:00Z\",\"side\":\"native\",\"start\":81000,\"start_at\":\"2027-01-08T07:59:58Z\",\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"]}}",
+      "reason": "before beside a start place"
+    },
+    {
+      "name": "the change before without a start",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"logins\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\"},\"before\":{\"transfer\":\"fedcba9876543210fedcba9876543210\",\"place\":7,\"link\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"native\"}}",
+      "reason": "missing field start"
+    },
+    {
+      "name": "the change before to the old side without a start",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"read\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"9999999999999999999999999999999999999999999999999999999999999999\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":9,\"link\":\"9999999999999999999999999999999999999999999999999999999999999999\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"native\"},\"before\":{\"transfer\":\"fedcba9876543210fedcba9876543210\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\"}}",
+      "reason": "missing field start"
+    },
+    {
+      "name": "the change before that is the own one",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"logins\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\"},\"before\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":7,\"link\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"at\":\"2027-01-08T08:00:00Z\",\"side\":\"native\",\"start\":81000,\"start_at\":\"2027-01-08T07:59:58Z\",\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"]}}",
+      "reason": "before is this move's own change"
+    },
+    {
+      "name": "the change before that is null",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"logins\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\"},\"before\":null}",
+      "reason": "not a JSON object"
+    },
+    {
+      "name": "continues in a change to the new side",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":9,\"link\":\"9999999999999999999999999999999999999999999999999999999999999999\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"native\",\"continues\":8,\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"]}}",
+      "reason": "continues in a change to the new side"
+    },
+    {
+      "name": "continues without a start",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":10,\"link\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"continues\":8}}",
+      "reason": "missing field start"
+    },
+    {
+      "name": "continues that names the change itself",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":10,\"link\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"continues\":10,\"start\":90050,\"start_at\":\"2027-01-09T10:00:00Z\",\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":12,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[\"ses_b\",\"a \\\"name\\\"\"],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "reason": "continues is not a whole number from 1 to 9"
+    },
+    {
+      "name": "continues of 0",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":10,\"link\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"continues\":0,\"start\":90050,\"start_at\":\"2027-01-09T10:00:00Z\",\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":12,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[\"ses_b\",\"a \\\"name\\\"\"],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "reason": "continues is not a whole number from 1 to 9"
+    },
+    {
+      "name": "continues in the own change of a way back",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"continues\":7,\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":12,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[\"ses_b\",\"a \\\"name\\\"\"],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "reason": "continues in this move's own change to the side it moves to"
+    },
+    {
+      "name": "the time of a start without one",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start_at\":\"2027-01-09T10:00:00Z\"}}",
+      "reason": "a change with no start place yet carries start_at"
+    },
+    {
+      "name": "the time of a start that is not canonical",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"logins\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\"},\"before\":{\"transfer\":\"fedcba9876543210fedcba9876543210\",\"place\":7,\"link\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"at\":\"2027-01-08T08:00:00Z\",\"side\":\"native\",\"start\":81000,\"start_at\":\"2027-01-08T07:59:58+00:00\",\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"]}}"
+    },
+    {
+      "name": "what belongs to the way back without a start",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":12,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[\"ses_b\",\"a \\\"name\\\"\"],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "reason": "a change with no start place yet carries back"
+    },
+    {
+      "name": "what belongs to the way back in a change to the new side",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":9,\"link\":\"9999999999999999999999999999999999999999999999999999999999999999\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"native\",\"start\":90050,\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":12,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[\"ses_b\",\"a \\\"name\\\"\"],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "reason": "back in a change to the new side"
+    },
+    {
+      "name": "an empty object of the way back",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{}}}",
+      "reason": "back is empty, which its absence says"
+    },
+    {
+      "name": "a field that nobody knows in the object of the way back",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":12,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[\"ses_b\",\"a \\\"name\\\"\"],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"},\"extra\":1}}}",
+      "reason": "unknown field extra"
+    },
+    {
+      "name": "two losses on the way back",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true},{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":12,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[\"ses_b\",\"a \\\"name\\\"\"],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "reason": "lost names more than one loss in a change to the old side"
+    },
+    {
+      "name": "a loss with access facts on the way back",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true,\"access_facts\":{}}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":12,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[\"ses_b\",\"a \\\"name\\\"\"],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "reason": "access_facts in a change to the old side"
+    },
+    {
+      "name": "the comparison of the places without its end in a closed record",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":12,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[\"ses_b\",\"a \\\"name\\\"\"],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\"}}}}",
+      "reason": "missing field until"
+    },
+    {
+      "name": "the comparison of the places with its end in an open record",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"end\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"end_owed\":{\"stay\":7,\"log_id\":\"n7Kd2pQwZr9xLmTa.v2\",\"log_seq\":90100},\"unread_since\":\"2027-01-09T09:58:11Z\",\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "reason": "places with until before the record is closed"
+    },
+    {
+      "name": "the comparison of the places without its beginning",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":12,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[\"ses_b\",\"a \\\"name\\\"\"],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "reason": "missing field since"
+    },
+    {
+      "name": "closed at an end that is still owed",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"end\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":12,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[\"ses_b\",\"a \\\"name\\\"\"],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"},\"end_owed\":{\"stay\":7,\"log_id\":\"n7Kd2pQwZr9xLmTa.v2\",\"log_seq\":90100}}}}",
+      "reason": "the source end beside an end that is owed, in a closed record"
+    },
+    {
+      "name": "an end that is owed without its stay",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"end\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"end_owed\":{\"log_id\":\"n7Kd2pQwZr9xLmTa.v2\",\"log_seq\":90100},\"unread_since\":\"2027-01-09T09:58:11Z\",\"places\":{\"since\":\"2027-01-04T10:13:05Z\"}}}}",
+      "reason": "missing field stay"
+    },
+    {
+      "name": "an end that is owed with half of its entry",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"end\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"end_owed\":{\"stay\":7,\"log_id\":\"n7Kd2pQwZr9xLmTa.v2\"},\"unread_since\":\"2027-01-09T09:58:11Z\",\"places\":{\"since\":\"2027-01-04T10:13:05Z\"}}}}",
+      "reason": "log_id and log_seq come together"
+    },
+    {
+      "name": "an end that is owed at number 0",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"end\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"end_owed\":{\"stay\":7,\"log_id\":\"n7Kd2pQwZr9xLmTa.v2\",\"log_seq\":0},\"unread_since\":\"2027-01-09T09:58:11Z\",\"places\":{\"since\":\"2027-01-04T10:13:05Z\"}}}}",
+      "reason": "log_seq is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "an end that is owed in a log without a name",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"end\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"end_owed\":{\"stay\":7,\"log_id\":\"\",\"log_seq\":90100},\"unread_since\":\"2027-01-09T09:58:11Z\",\"places\":{\"since\":\"2027-01-04T10:13:05Z\"}}}}"
+    },
+    {
+      "name": "an end that is owed in a log with a name of 98 bytes",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"end\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"end_owed\":{\"stay\":7,\"log_id\":\"llllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll\",\"log_seq\":90100},\"unread_since\":\"2027-01-09T09:58:11Z\",\"places\":{\"since\":\"2027-01-04T10:13:05Z\"}}}}"
+    },
+    {
+      "name": "mail left behind without its count",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[\"ses_b\",\"a \\\"name\\\"\"],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "reason": "missing field messages"
+    },
+    {
+      "name": "mail left behind without known",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"messages\":12,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[\"ses_b\",\"a \\\"name\\\"\"],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "reason": "missing field known"
+    },
+    {
+      "name": "an unknown count that names messages",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":false,\"messages\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "reason": "messages beside a count that nobody has"
+    },
+    {
+      "name": "an unknown count that names sessions",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":false,\"sessions\":[\"ses_old\"]},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "reason": "sessions beside a count that nobody has"
+    },
+    {
+      "name": "an unknown count that names the time of the oldest",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":false,\"oldest_at\":\"2027-01-08T22:10:00Z\"},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "reason": "oldest_at beside a count that nobody has"
+    },
+    {
+      "name": "an unknown count that names more sessions",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":false,\"more_sessions\":3},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "reason": "more_sessions beside a count that nobody has"
+    },
+    {
+      "name": "an unknown count that names senders",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":false,\"senders\":[\"01b7\"]},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "reason": "senders beside a count that nobody has"
+    },
+    {
+      "name": "an unknown count that names more senders",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":false,\"more_senders\":true},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "reason": "more_senders beside a count that nobody has"
+    },
+    {
+      "name": "mail left behind without the time of the oldest",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":12,\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[\"ses_b\",\"a \\\"name\\\"\"],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "reason": "messages and oldest_at do not agree"
+    },
+    {
+      "name": "no mail left behind with the time of the oldest",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":0,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[\"ses_b\",\"a \\\"name\\\"\"],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "reason": "messages and oldest_at do not agree"
+    },
+    {
+      "name": "mail left behind by 21 sessions",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":12,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_0\",\"ses_1\",\"ses_2\",\"ses_3\",\"ses_4\",\"ses_5\",\"ses_6\",\"ses_7\",\"ses_8\",\"ses_9\",\"ses_10\",\"ses_11\",\"ses_12\",\"ses_13\",\"ses_14\",\"ses_15\",\"ses_16\",\"ses_17\",\"ses_18\",\"ses_19\",\"ses_20\"],\"more_sessions\":3,\"senders\":[\"ses_b\",\"a \\\"name\\\"\"],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "reason": "sessions names more than 20"
+    },
+    {
+      "name": "mail left behind by 21 senders",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":12,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[\"name-0\",\"name-1\",\"name-2\",\"name-3\",\"name-4\",\"name-5\",\"name-6\",\"name-7\",\"name-8\",\"name-9\",\"name-10\",\"name-11\",\"name-12\",\"name-13\",\"name-14\",\"name-15\",\"name-16\",\"name-17\",\"name-18\",\"name-19\",\"name-20\"],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "reason": "senders names more than 20"
+    },
+    {
+      "name": "mail left behind for 21 subagents",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":12,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[\"ses_b\",\"a \\\"name\\\"\"],\"more_senders\":true,\"subagents\":[\"name-0\",\"name-1\",\"name-2\",\"name-3\",\"name-4\",\"name-5\",\"name-6\",\"name-7\",\"name-8\",\"name-9\",\"name-10\",\"name-11\",\"name-12\",\"name-13\",\"name-14\",\"name-15\",\"name-16\",\"name-17\",\"name-18\",\"name-19\",\"name-20\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "reason": "subagents names more than 20"
+    },
+    {
+      "name": "mail left behind by no sender",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":12,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "reason": "senders is empty, which its absence says"
+    },
+    {
+      "name": "mail left behind by a sender without a name",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":12,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[\"\"],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}"
+    },
+    {
+      "name": "mail left behind by a sender of 257 bytes",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":12,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}"
+    },
+    {
+      "name": "mail left behind by a sender with a line break",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":12,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[\"a\\nb\"],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}"
+    },
+    {
+      "name": "mail left behind by a sender that is no text",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":12,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[7],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}"
+    },
+    {
+      "name": "no more sessions",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":12,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":0,\"senders\":[\"ses_b\",\"a \\\"name\\\"\"],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "reason": "more_sessions is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "more senders that are false",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":12,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[\"ses_b\",\"a \\\"name\\\"\"],\"more_senders\":false,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "reason": "more_senders is false, which its absence says"
+    },
+    {
+      "name": "mail that went to a session whose id has another form",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":12,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[\"ses_b\",\"a \\\"name\\\"\"],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"a.b\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "reason": "session is not a session id of the native path"
+    },
+    {
+      "name": "mail that went to a session at no time",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":12,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[\"ses_b\",\"a \\\"name\\\"\"],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}}}",
+      "reason": "missing field since"
+    },
+    {
+      "name": "the old consumer kept beside the stay that goes on",
+      "value": "{\"v\":3,\"state\":\"closed\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":10,\"link\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"continues\":8,\"start\":90050,\"start_at\":\"2027-01-09T10:00:00Z\",\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"unread_since\":\"2027-01-09T09:58:11Z\",\"left\":{\"known\":true,\"messages\":12,\"oldest_at\":\"2027-01-08T22:10:00Z\",\"sessions\":[\"ses_old\"],\"more_sessions\":3,\"senders\":[\"ses_b\",\"a \\\"name\\\"\"],\"more_senders\":true,\"subagents\":[\"ses_a/Scout\"],\"more_subagents\":1},\"went_to\":{\"session\":\"ses_c\",\"since\":\"2027-01-09T09:59:00Z\"},\"places\":{\"since\":\"2027-01-04T10:13:05Z\",\"until\":\"2027-01-09T10:43:40Z\"}}},\"kept\":true}",
+      "reason": "kept beside a start place"
     }
   ],
   "listed_topics": [
     {
       "name": "none",
       "topics": [],
-      "bytes": 0
+      "bytes": 2
     },
     {
       "name": "one",
       "topics": ["notifications.dispatch.>"],
-      "bytes": 27
+      "bytes": 28
     },
     {
       "name": "two",
       "topics": ["notifications.dispatch.>", "notifications.slack.C1.>"],
-      "bytes": 54
+      "bytes": 55
     },
     {
       "name": "characters that JSON escapes, and none for HTML",
       "topics": ["notifications.a\"b\\c.<&x"],
-      "bytes": 28
+      "bytes": 29
     },
     {
       "name": "a letter of two bytes",
       "topics": ["notifications.é"],
-      "bytes": 19
+      "bytes": 20
     }
   ],
   "transfer_keys": [

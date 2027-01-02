@@ -24,9 +24,8 @@ import (
 var reviewedTranslators = []string{"CanonicalTopic", "LegacyTwin"}
 
 // TestEveryConstantSubjectUnderACaptureLiesUnderARow scans the module's production Go source for
-// every constant string value under a capture of the notification stream or of the control store
-// that the family table governs, and judges each by the family table: no hand-kept list of
-// constructors decides it.
+// every constant string value under a capture of the notification stream that the family table
+// governs, and judges each by the family table: no hand-kept list of constructors decides it.
 func TestEveryConstantSubjectUnderACaptureLiesUnderARow(t *testing.T) {
 	m := loadModule(t, moduleRoot(t))
 
@@ -80,13 +79,7 @@ const keptZZ = bus.KeptTopicPrefix + "zz."`)
 		require.Len(t, s.findings, 1, "%v", s.findings)
 	})
 	t.Run("uncovered-subject-of-a-functions-own-parts", func(t *testing.T) {
-		s := fixture(t, `func Fence() string { _ = contracts.CanonicalTopic; return "notifications.en" + "voy.control.fanout.fence.0" }`)
-		require.Len(t, s.findings, 1, "%v", s.findings)
-	})
-	t.Run("uncovered-control-constant", func(t *testing.T) {
-		s := fixture(t, `var _ = contracts.CanonicalTopic
-
-const controlFanoutFence = "notifications.envoy.control.fanout.fence.0"`)
+		s := fixture(t, `func Fence() string { _ = contracts.CanonicalTopic; return "notifications.en" + "voy.kept.zz.fence.0" }`)
 		require.Len(t, s.findings, 1, "%v", s.findings)
 	})
 	t.Run("covered-constructor-and-filters", func(t *testing.T) {
@@ -190,13 +183,14 @@ func loadModule(t *testing.T, root string) *scanModule {
 		}
 	}
 	require.NotEmpty(t, m.path, "go.mod names no module")
-	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	dispatch := filepath.Join(root, "../../dispatch/internal")
+	visit := func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if d.IsDir() {
 			switch name := d.Name(); {
-			case path == root:
+			case path == root || path == dispatch:
 				return nil
 			case name == "testdata" || name == "vendor" || name == "node_modules" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_"):
 				return filepath.SkipDir
@@ -222,7 +216,9 @@ func loadModule(t *testing.T, root string) *scanModule {
 			return err
 		}
 		importPath := m.path
-		if rel != "." {
+		if moved, ok := strings.CutPrefix(filepath.ToSlash(rel), "../../dispatch/internal"); ok {
+			importPath += "/internal/dispatch" + moved
+		} else if rel != "." {
 			importPath += "/" + filepath.ToSlash(rel)
 		}
 		p := m.packages[importPath]
@@ -237,7 +233,12 @@ func loadModule(t *testing.T, root string) *scanModule {
 			}
 		}
 		return nil
-	})
+	}
+	for _, tree := range []string{root, dispatch} {
+		if err = filepath.WalkDir(tree, visit); err != nil {
+			break
+		}
+	}
 	require.NoError(t, err)
 
 	core := []string{m.path + "/internal/bus", m.path + "/internal/contracts"}
@@ -380,7 +381,7 @@ type governedCapture struct {
 
 func governedCaptures() []governedCapture {
 	var out []governedCapture
-	for _, c := range slices.Concat(bus.StreamCarriedSubjects(), controlCaptures()) {
+	for _, c := range bus.StreamCarriedSubjects() {
 		if !slices.ContainsFunc(governed, func(space string) bool { return subjectUnder(c, space) }) || !strings.HasSuffix(c, ".>") {
 			continue
 		}

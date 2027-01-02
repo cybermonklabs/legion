@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Two log lines of the secrets broker name the key of each sign-in that a revoke ended, by its
+  thumbprint. `person sign-in revoked` has the field `thumbprint`, on a repeat of the revoke too.
+  `person subject revocation relayed` has the list `thumbprints`. After the broker's database is
+  restored from a backup, the log so tells which sign-ins were revoked since that backup. No answer
+  of the HTTP API changes.
+time: 2027-01-01T14:59:00Z
+custom:
+  Issue: INFRA-9351

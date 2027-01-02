@@ -15,6 +15,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/sessiontiming"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // keptCopies is every copy the stream holds on role's kept lane, in the order the drain walks
@@ -208,7 +210,9 @@ func (s roleClaimStub) EntryState(entry roleresolution.SessionEntry) listenerwir
 	return s.windows.EntryState(entry)
 }
 
-func (roleClaimStub) LastSeen(string) int64 { return 0 }
+func (roleClaimStub) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
+	return roleresolution.SessionEntry{}
+}
 
 func (roleClaimStub) TTL() time.Duration { return 5 * time.Minute }
 
@@ -265,7 +269,8 @@ func TestARoleRouteToAnUnheldRoleIsKeptForTheRolesNextHolder(t *testing.T) {
 
 // A keep whose acknowledgement was lost leaves the event pending, and the retry keeps it under the
 // same Nats-Msg-Id (bus.KeptMsgID, the dedupe key and the role), so the stream holds one copy of
-// it however often the outbox retries: the role's next holder is handed the message once.
+// it while that copy has more than bus.KeptCopyMargin of its hour left: the role's next holder is
+// handed the message once.
 func TestAKeptRoleRouteRetriedAfterALostAcknowledgementIsKeptOnce(t *testing.T) {
 	t.Parallel()
 	const role = "kept-retried"
@@ -275,6 +280,7 @@ func TestAKeptRoleRouteRetriedAfterALostAcknowledgementIsKeptOnce(t *testing.T) 
 		held  string
 	}{
 		{name: "nothing holds the copy's id"},
+		{name: "nothing holds the copy's keyed id", keyed: true},
 		{name: "a copy without coordinates holds its keyed id", keyed: true, held: envoybustest.KeptRoleSubject(role)},
 		{name: "a message on another subject holds its id", held: contracts.LegacyAgentSubject("ses_elsewhere")},
 	} {
@@ -321,6 +327,104 @@ func TestAKeptRoleRouteRetriedAfterALostAcknowledgementIsKeptOnce(t *testing.T) 
 			}
 			if _, after, known := envoybustest.ValidatedKeptAttempt(lane[0], envelopeOf(t, lane[0]), role); !known || after != held {
 				t.Fatalf("the copy at %d follows %d (%t), want it to follow %d", lane[0].Sequence, after, known, held)
+			}
+		})
+	}
+}
+
+func TestAnEventKeptAgainAfterALostAnswerReachesTheNextHolderOnce(t *testing.T) {
+	t.Parallel()
+	const role, holder = "kept-answer-lost", "ses_kept_answer_lost"
+	subject := contracts.LegacyAgentSubject(holder)
+	for _, row := range []struct {
+		name              string
+		later             time.Duration
+		ended, gone, read bool
+		copies            int
+	}{
+		{name: "after the first copy's hour", later: 61 * time.Minute, ended: true, copies: 2},
+		{name: "after the first copy's hour, with that copy gone", later: 61 * time.Minute, ended: true, gone: true, copies: 1},
+		{name: "ten minutes after the first keep", later: 10 * time.Minute, copies: 1},
+		{name: "fifty minutes after the first keep, whose copy can end before the event's record", later: 50 * time.Minute, copies: 2},
+		{name: "after the first copy's hour, in which the holder read that copy", later: 61 * time.Minute, read: true, copies: 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			rig := newRoleRig(t)
+			rig.silent(t, contracts.RoleTopicPrefix+role)
+			event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+			atService := rig.withIssueMessages(t, rig.deps())
+			atService.RoleSender = sendsRoles(func(request rolesend.Request) rolesend.Answer {
+				identity := envoybustest.KeptCopyIdentity{Key: request.Envelope.DedupeKey, Role: role, Attempt: 1}
+				if err := awaitAnswer(ctx, rig.client.WindowUntil(nil).PublishStoredAsync(envoybustest.KeptRoleSubject(role), request.Envelope, identity.LogicalID(), &identity)); err != nil {
+					t.Errorf("keep the event's first copy: %v", err)
+				}
+				return rolesend.Answer{Outcome: rolesend.Unavailable, Reason: rolesend.MaybeStored}
+			})
+			service := holding(t, atService)
+			service.scan(ctx, unfenced{})
+			lane := keptLane(t, rig.client, role)
+			if len(lane) != 1 || publishedAt(t, rig.database, event.ID) != nil {
+				t.Fatalf("after the lost answer role %s's kept lane holds %d copies and the event is published: %t, want one copy of an event still pending",
+					role, len(lane), publishedAt(t, rig.database, event.ID) != nil)
+			}
+			if row.ended {
+				expire(t, rig.client, role, lane[0])
+				service.passKeptExpiries(ctx, unfenced{})
+				if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 0 {
+					t.Fatalf("the outbox recorded %+v for an event it has no record of sending, want nothing", rows)
+				}
+			}
+			if row.ended || row.read {
+				keptLanes{client: rig.client}.end(t, role, lane[0].Sequence, 0)
+			}
+			if row.gone {
+				if err := rig.client.JS().DeleteMsg(testnatsstream.NotificationsStream, lane[0].Sequence); err != nil {
+					t.Fatalf("remove the first copy from the stream: %v", err)
+				}
+			}
+			if row.read {
+				rig.claimRegisteredAt(t, role, holder, roleresolution.GoneHorizon+time.Minute)
+				read := envelopeOf(t, lane[0])
+				read.DedupeKey = contracts.RoleForwardDedupeKey(read, holder)
+				if err := rig.client.PublishStoredAs(ctx, subject, read, envoybustest.ForwardMsgID(read.DedupeKey, subject)); err != nil {
+					t.Fatalf("store the holder's forward of the first copy: %v", err)
+				}
+			}
+			recv := rig.receiver(t, holder)
+
+			moved, err := envoybustest.Connect([]string{rig.url}, envoybustest.WithWindowClock(clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(row.later) })))
+			if err != nil {
+				t.Fatalf("connect a client whose clock is %s later: %v", row.later, err)
+			}
+			t.Cleanup(func() { envoybustest.Close(t, moved) })
+			claimed := make(chan error, 1)
+			atListener := rig.withIssueMessages(t, rig.publisherOn(claimedUnderTheKeep(moved, func() {
+				claimed <- rig.claimUnder(role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
+			})))
+			listener := holding(t, atListener)
+			dueNow(t, rig.database, event.ID)
+			listener.scan(ctx, unfenced{})
+			listener.passKeptExpiries(ctx, unfenced{})
+
+			if err := testwait.Receive(t, "the claim made under the second keep", claimed); err != nil {
+				t.Fatalf("claim the role under the second keep: %v", err)
+			}
+			if publishedAt(t, rig.database, event.ID) == nil {
+				t.Fatal("the second keep left the event pending, want it published")
+			}
+			if lane := keptLane(t, rig.client, role); len(lane) != row.copies {
+				t.Fatalf("the event counts as published and role %s's kept lane holds %d copies of it, want %d", role, len(lane), row.copies)
+			}
+			if got := handedNow(t, recv, "the second keep's copy"); got.DedupeKey != contracts.RoleForwardDedupePrefix+fmt.Sprintf("dispatch-%d", event.ID) {
+				t.Fatalf("the holder was handed %q, want the event under its own key", got.DedupeKey)
+			}
+			if copies := storedCopies(t, rig.client, subject); copies != 1 {
+				t.Fatalf("the stream holds %d copies of the event for the holder, want one", copies)
+			}
+			if comments := undeliveredRecords(t, rig.database, "T-1"); len(comments) != 0 {
+				t.Fatalf("T-1 holds the undelivered comments %+v, want none", comments)
 			}
 		})
 	}
@@ -391,7 +495,7 @@ func TestARoleRouteToAnUnresponsiveHolderErrsWithNothingKept(t *testing.T) {
 	}
 }
 
-// A role token that nobody holds and no claim can take (roles.Keepable) is skipped as it was before
+// A role token that nobody holds and no claim can take (roleresolution.Keepable) is skipped as it was before
 // the kept lane: the route counts as reached, the batch sends nothing for it, and nothing is kept,
 // since a copy kept under such a token waits for a claim that cannot be made and expires unread. An
 // issue's route takes two such tokens (model.ParseRoute): one that begins with a hyphen, and one

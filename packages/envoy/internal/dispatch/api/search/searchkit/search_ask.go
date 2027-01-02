@@ -27,8 +27,8 @@ func nameSearchHitDocuments(results []displaymodel.SearchResult) {
 	}
 }
 
-// readAfterPage completes a page's hits with what their asks, comments and messages hold beyond
-// the page's own statement: the marks of edited and deleted posts and, for a route
+// readAfterPage completes a page's hits with what their asks and comments hold beyond the page's
+// own statement: the marks of edited and deleted posts and, for a route
 // (parameters.display), the asks' states and answers and the authors. All of it comes from the one
 // snapshot of openPageItems. The display trees are read once that snapshot has ended, since each is
 // named by the hash of a text that the hits hold by then.
@@ -44,7 +44,11 @@ func (s *Server) readAfterPage(ctx context.Context, reads searchReads, parameter
 		trees = s.ReadDisplayTrees(ctx, parameters.Trees).ReadingOn(reads)
 	}
 	step := trace.start(searchStepPostMarks)
-	items, err := s.openPageItems(ctx, reads, parameters, results, display, trees)
+	var items *pageItems
+	err := s.Hooks.BeforeSearchAskStatesForAPI(ctx, display)
+	if err == nil {
+		items, err = s.openPageItems(ctx, reads, parameters, results, display, trees)
+	}
 	step.endWith(ctx, SearchFailed(ctx, err))
 	if err != nil {
 		return err
@@ -53,16 +57,11 @@ func (s *Server) readAfterPage(ctx context.Context, reads searchReads, parameter
 	if !display {
 		return nil
 	}
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		step = trace.start(searchStepAsksAtCut)
-		err = s.searchAsksAtTheCut(ctx, items.reads, results, items.asksRead, parameters.Trees)
-		step.endWith(ctx, SearchFailed(ctx, err))
-		if err != nil {
-			return err
-		}
+	if items.atTheCut != nil {
+		items.atTheCut.leaveOut(ctx, results, items.asksRead, parameters.Trees)
 	}
 	step = trace.start(searchStepDisplay)
-	err = attachResolvedAnswers(ctx, items, trees)
+	err = s.attachResolvedAnswers(ctx, items, trees)
 	items.reads.end(ctx)
 	if err == nil {
 		trees.Resolve()
@@ -72,10 +71,11 @@ func (s *Server) readAfterPage(ctx context.Context, reads searchReads, parameter
 }
 
 type pageItems struct {
-	hits                     map[[2]string]*displaymodel.SearchResult
-	asks, comments, messages []string
-	asksRead, asksResolved   []string
-	reads                    searchReads
+	hits                   map[[2]string]*displaymodel.SearchResult
+	asks, comments         []string
+	asksRead, asksResolved []string
+	atTheCut               *asksAtTheCut
+	reads                  searchReads
 }
 
 func pageItemsOf(results []displaymodel.SearchResult) *pageItems {
@@ -87,8 +87,6 @@ func pageItemsOf(results []displaymodel.SearchResult) *pageItems {
 			items.asks = append(items.asks, hit.ID)
 		case "comment":
 			items.comments = append(items.comments, hit.ID)
-		case "message":
-			items.messages = append(items.messages, hit.ID)
 		default:
 			continue
 		}
@@ -101,11 +99,8 @@ func pageItemsOf(results []displaymodel.SearchResult) *pageItems {
 // access again, and leaves the snapshot open for the reads that depend on what it found. An item
 // the reader may no longer read keeps what the page had and gets nothing newer.
 func (s *Server) openPageItems(ctx context.Context, reads searchReads, parameters SearchParameters, results []displaymodel.SearchResult, display bool, trees *texttrees.Reader) (*pageItems, error) {
-	if err := s.Hooks.BeforeSearchAskStatesForAPI(ctx, display); err != nil {
-		return nil, err
-	}
 	items := pageItemsOf(results)
-	posts, asked := len(items.comments)+len(items.messages) > 0, display && len(items.asks) > 0
+	posts, asked := len(items.comments) > 0, display && len(items.asks) > 0
 	if !posts && !asked {
 		return items, nil
 	}
@@ -118,9 +113,10 @@ func (s *Server) openPageItems(ctx context.Context, reads searchReads, parameter
 	if err == nil {
 		if posts {
 			credential, sees := refs.VisibilityArg(parameters.Who), access.VisibilityArgument(viewer)
-			batch.Queue(searchPostMarksQuery, items.comments, items.messages, sees).Query(items.stampSearchPostMarks)
 			if display {
-				batch.Queue(searchHitAuthorsQuery, items.comments, items.messages, credential, sees).Query(items.attachItemAuthors)
+				batch.Queue(searchShownPostsQuery, items.comments, sees, credential).Query(items.attachShownPosts)
+			} else {
+				batch.Queue(searchPostMarksQuery, items.comments, sees).Query(items.stampSearchPostMarks)
 			}
 		}
 		if asked {
@@ -128,7 +124,10 @@ func (s *Server) openPageItems(ctx context.Context, reads searchReads, parameter
 				items.attachAskState(found, trees)
 			})
 		}
-		err = snapshot.tx.SendBatch(ctx, batch).Close()
+		if cut, atCut := asof.CutFrom(ctx); atCut && asked {
+			items.atTheCut = queueAsksAtTheCut(batch, items.asks, cut)
+		}
+		err = s.SendInOneTrip(ctx, snapshot.tx, batch).Close()
 	}
 	if err != nil {
 		snapshot.end(ctx)
@@ -146,17 +145,24 @@ func (p *pageItems) stampSearchPostMarks(rows pgx.Rows) error {
 		if err := rows.Scan(&kind, &id, &editedAt, &deletedAt, &deletedBy); err != nil {
 			return fmt.Errorf("scan the marks of a search's post: %w", err)
 		}
-		at, by, err := model.DeletedPostMark(deletedAt, deletedBy)
-		if err != nil {
-			return fmt.Errorf("the %s %s: %w", kind, id, err)
+		if _, err := p.stampPostMarks(kind, id, editedAt, deletedAt, deletedBy); err != nil {
+			return err
 		}
-		hit := p.hits[[2]string{kind, id}]
-		hit.EditedAt, hit.DeletedAt, hit.DeletedBy = editedAt, at, by
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the marks of the search's posts: %w", err)
 	}
 	return nil
+}
+
+func (p *pageItems) stampPostMarks(kind, id string, editedAt, deletedAt *time.Time, deletedBy []byte) (*displaymodel.SearchResult, error) {
+	at, by, err := model.DeletedPostMark(deletedAt, deletedBy)
+	if err != nil {
+		return nil, fmt.Errorf("the %s %s: %w", kind, id, err)
+	}
+	hit := p.hits[[2]string{kind, id}]
+	hit.EditedAt, hit.DeletedAt, hit.DeletedBy = editedAt, at, by
+	return hit, nil
 }
 
 func (p *pageItems) attachAskState(found asks.Ended, trees *texttrees.Reader) {
@@ -174,15 +180,20 @@ func (p *pageItems) attachAskState(found asks.Ended, trees *texttrees.Reader) {
 	hit.NamedDocument = model.NamedDocumentOf(found.Scope)
 }
 
-func (p *pageItems) attachItemAuthors(rows pgx.Rows) error {
+func (p *pageItems) attachShownPosts(rows pgx.Rows) error {
 	for rows.Next() {
 		var kind, id string
+		var editedAt, deletedAt *time.Time
+		var deletedBy []byte
 		var author model.Actor
 		var scope *string
-		if err := rows.Scan(&kind, &id, &author, &scope); err != nil {
+		if err := rows.Scan(&kind, &id, &editedAt, &deletedAt, &deletedBy, &author, &scope); err != nil {
 			return fmt.Errorf("scan search hit author: %w", err)
 		}
-		hit := p.hits[[2]string{kind, id}]
+		hit, err := p.stampPostMarks(kind, id, editedAt, deletedAt, deletedBy)
+		if err != nil {
+			return err
+		}
 		hit.Author = &author
 		hit.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(scope))
 	}
@@ -192,7 +203,7 @@ func (p *pageItems) attachItemAuthors(rows pgx.Rows) error {
 	return nil
 }
 
-func attachResolvedAnswers(ctx context.Context, items *pageItems, trees *texttrees.Reader) error {
+func (s *Server) attachResolvedAnswers(ctx context.Context, items *pageItems, trees *texttrees.Reader) error {
 	if len(items.asksResolved) == 0 {
 		return nil
 	}
@@ -201,7 +212,7 @@ func attachResolvedAnswers(ctx context.Context, items *pageItems, trees *texttre
 		return fmt.Errorf("load search ask answers: %w", err)
 	}
 	given := asks.QueueAnswersUnchecked(ctx, batch, items.asksResolved)
-	if err := items.reads.tx.SendBatch(ctx, batch).Close(); err != nil {
+	if err := s.SendInOneTrip(ctx, items.reads.tx, batch).Close(); err != nil {
 		return fmt.Errorf("load search ask answers: %w", err)
 	}
 	answers := given()
@@ -216,15 +227,8 @@ func attachResolvedAnswers(ctx context.Context, items *pageItems, trees *texttre
 var searchPostMarksQuery = `
 		select 'comment', c.id::text, c.edited_at, c.deleted_at, c.deleted_by from comments c
 		where c.id = any($1::uuid[]) and (c.edited_at is not null or c.deleted_at is not null)
-		  and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$3") + `
-		union all
-		select 'message', m.id::text, m.edited_at, m.deleted_at, m.deleted_by from messages m
-		where m.id = any($2::uuid[]) and (m.edited_at is not null or m.deleted_at is not null)
-		  and ` + access.IssueProjectClause("m.issue_key", "$3")
+		  and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2")
 
-var searchHitAuthorsQuery = `
-		select 'comment', c.id::text, c.author, ` + refs.ScopeColumn("comment", "c.id", "$3") + ` from comments c
-		where c.id = any($1::uuid[]) and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$4") + `
-		union all
-		select 'message', m.id::text, m.author, ` + refs.ScopeColumn("message", "m.id", "$3") + ` from messages m
-		where m.id = any($2::uuid[]) and ` + access.IssueProjectClause("m.issue_key", "$4")
+var searchShownPostsQuery = `
+		select 'comment', c.id::text, c.edited_at, c.deleted_at, c.deleted_by, c.author, ` + refs.ScopeColumn("comment", "c.id", "$3") + ` from comments c
+		where c.id = any($1::uuid[]) and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2")

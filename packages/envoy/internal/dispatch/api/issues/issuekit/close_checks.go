@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -172,7 +173,8 @@ func (s *Server) closeCheckInputsFor(ctx context.Context, q core.Queryer, key st
 	if err != nil || (verified && inputs.ApprovalRequired && inputs.ApprovedVersion == 0) {
 		return inputs, artifact, err
 	}
-	err = q.QueryRow(ctx, `
+	err = store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
 		select case when $2 then coalesce(
 		         (select id::text from artifact_versions where artifact_id = $1 order by number desc limit 1), '') else '' end,
 		       case when $2 then coalesce((select version::text || ':' || xmin::text from doc_updates
@@ -187,6 +189,7 @@ func (s *Server) closeCheckInputsFor(ctx context.Context, q core.Queryer, key st
 		  left join check_result_supersessions supersession on supersession.later_result_id = result.id
 		 where result.check_artifact_id = $1
 	`, artifact.ID, !verified || inputs.ApprovedVersion == 0).Scan(&inputs.Version, &inputs.Update, &inputs.Results, &inputs.Retractions, &inputs.Supersessions)
+	})
 	return inputs, artifact, err
 }
 
@@ -202,7 +205,7 @@ func (s *Server) ReadProjectedCloseChecks(
 		facts = checkkit.NewGitHubFacts()
 		ctx = checkkit.WithGitHubFacts(ctx, facts)
 	}
-	read, schema, err := pmdoc.UnderOneSchema(func(pmdoc.Schema) (*core.CloseCheckRead, error) {
+	read, schema, err := docs.JudgeUnderSchema(ctx, func(pmdoc.Schema) (*core.CloseCheckRead, error) {
 		return s.readCloseChecksUnderSchema(ctx, key, edit, readOnly, projection)
 	})
 	if refused := core.FenceRefusal(ctx); refused != nil {
@@ -322,11 +325,9 @@ func closeCheckComparisonsOf(reader *checkkit.ComparisonReader, checks []display
 	if reader == nil {
 		return core.CloseCheckComparisons{}
 	}
-	read := core.CloseCheckComparisons{
-		Deploys: checkedDeployReads(checks, reader.Deploys), Commits: reader.UsedCommits, Containing: reader.ContainingMerges,
-	}
-	if !reader.ReadOnly {
-		read.Defaults = reader.UsedDefaults
+	read := core.CloseCheckComparisons{UsedAnswers: reader.Used, Deploys: checkedDeployReads(checks, reader.Deploys)}
+	if reader.ReadOnly {
+		read.Defaults = nil
 	}
 	return read
 }
@@ -336,7 +337,7 @@ func (s *Server) confirmCloseCheckComparisons(ctx context.Context, q core.Querye
 		return err
 	}
 	for key, before := range read.Containing {
-		now, err := checkkit.ChildContainingMerges(ctx, q, key[0], key[1])
+		now, err := checkkit.ChildContainingMerges(ctx, q, key.Issue, key.Repository, key.Crossed)
 		if err != nil {
 			return err
 		}

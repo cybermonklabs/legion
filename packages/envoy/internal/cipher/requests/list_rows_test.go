@@ -355,12 +355,12 @@ func readPastOwnRowsClock(t *testing.T, m *Machine, list listUnderTest, stall *s
 }
 
 // requireOwnRowsClockInsideListWindow fails t unless the list's clock for its reader's own rows
-// (listOwnRowsBound) ends at least 500 ms inside the time Dispatch gives a list
-// (dispatchListWindow).
+// (listOwnRowsBound), with its reads of the stored answers (listStoredBound), ends at least 500 ms
+// inside the time Dispatch gives a list (dispatchListWindow).
 func requireOwnRowsClockInsideListWindow(t *testing.T) {
 	t.Helper()
-	if listOwnRowsBound > dispatchListWindow-500*time.Millisecond {
-		t.Fatalf("listOwnRowsBound is %s; want at most %s, inside the %s Dispatch gives a list", listOwnRowsBound, dispatchListWindow-500*time.Millisecond, dispatchListWindow)
+	if ends := listOwnRowsBound + listStoredBound; ends > dispatchListWindow-500*time.Millisecond {
+		t.Fatalf("the clocks of a list's own rows end after %s; want at most %s, inside the %s Dispatch gives a list", ends, dispatchListWindow-500*time.Millisecond, dispatchListWindow)
 	}
 }
 
@@ -514,9 +514,7 @@ func (l *liveCalls) States(ctx context.Context, projects []string) (map[string]p
 // question reaches Dispatch on the list's clock; the clock ends and cuts it short. Then, on a
 // context the clock does not end, a row naming SLOW finds the question cut, and a row naming 16
 // projects the memo never held asks each: no question reaches Dispatch on a live context, and both
-// rows are ErrProjectAccessUnavailable. Were a question started after the clock's end, it would
-// reach Dispatch unless onList's cancel, which runs on a goroutine of its own, ended it first, a
-// race each of the 17 questions runs. Dispatch holds SLOW for the length of a list's clock, so a
+// rows are ErrProjectAccessUnavailable. Dispatch holds SLOW for the length of a list's clock, so a
 // read that wrongly asks it on a live context fails here rather than holding the test.
 // If this test fails because it is brittle, delete it.
 func TestNoQuestionIsAskedOnceTheListsClockHasEnded(t *testing.T) {
