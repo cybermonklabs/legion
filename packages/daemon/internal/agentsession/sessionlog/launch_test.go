@@ -3,6 +3,7 @@ package sessionlog
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -946,6 +947,99 @@ func TestGroupDrainSettlesBothIncarnations(t *testing.T) {
 	status, err = l.StopStatus(ctx, sid)
 	if err != nil || len(status.AwaitingEvidence) != 0 {
 		t.Fatalf("after drain: %+v, %v", status, err)
+	}
+}
+
+// Each idle release of a shared-scope generation records the generation lost and opens the next
+// one. This measures what one such rotation adds to the session: a bounded step on the reapers
+// column, one reaper reservation event, one loss event and one closed launch right. A release may
+// not let a stop pass for free: after the rotations the stop still owes the incarnation's
+// evidence, and only a fence of that incarnation lets it complete.
+func TestAnIdleRotationAddsABoundedStepAndTheStopStillOwes(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	sid, started := registeredToolWorkspace(t, l, "rotation-exec")
+	reporter := reporterOf(t, started)
+	epoch := acquire(t, l, sid, "driver")
+	incarnation := event.Incarnation{ExecutorID: reporter.ExecutorID, Incarnation: reporter.Incarnation}
+	scan := func(query string, args []any, into ...any) {
+		t.Helper()
+		if err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+			return tx.QueryRow(ctx, pg.Read(query, args...)).Scan(into...)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	own := []any{sid, reporter.Incarnation.String()}
+	const rotations = 12
+	var sizes []int
+	for g := int64(1); g <= rotations; g++ {
+		start := started
+		start.CallID, start.Generation = fmt.Sprintf("call-%d", g), g
+		mustWrite(t, l, sid, epoch,
+			mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: int(g)}),
+			mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{Turn: int(g), CallID: start.CallID,
+				Name: "bash", Placement: event.PlacementExecutor}),
+			mustEvent(t, event.KindToolStarted, event.AuthorExecutor, start))
+		if _, err := l.AppendResult(ctx, sid, mustEvent(t, event.KindToolResult, event.AuthorExecutor,
+			event.ToolResult{CallID: start.CallID, Status: event.StatusOK})); err != nil {
+			t.Fatalf("the call of generation %d: %v", g, err)
+		}
+		mustWrite(t, l, sid, epoch, mustEvent(t, event.KindTurnEnded, event.AuthorDriver,
+			event.TurnEnded{Turn: int(g), Code: event.CodeDone}))
+		if _, err := l.AppendEvidence(ctx, sid, reporter, mustEvent(t, event.KindProcessesLost, event.AuthorExecutor,
+			event.ProcessesLost{Incarnation: incarnation, Generation: g, Reason: "idle release"})); err != nil {
+			t.Fatalf("the idle release of generation %d: %v", g, err)
+		}
+		next := reapGeneration(t, l, sid, reporter, epoch, g+1, 1)
+		if granted, err := l.ConsumeLaunchTicket(ctx, sid, reporter, next.AttemptID, next.LauncherID,
+			executorForker()); err != nil || !granted {
+			t.Fatalf("the executor took the right to create the reaper of generation %d: %v, %v", g+1, granted, err)
+		}
+		if err := l.HandoffLaunchTicket(ctx, sid, reporter, next.AttemptID, next.LauncherID,
+			"reaper", reaperForker()); err != nil {
+			t.Fatal(err)
+		}
+		var size int
+		scan(`select pg_column_size(reapers) from public.sessions where id = $1`, []any{sid}, &size)
+		sizes = append(sizes, size)
+	}
+	for i := 1; i < len(sizes); i++ {
+		if step := sizes[i] - sizes[i-1]; step <= 0 || step > 64 {
+			t.Fatalf("the reapers column grew %d bytes in one idle rotation; want 1 to 64 (sizes %v)", step, sizes)
+		}
+	}
+	t.Logf("reapers column after each idle rotation: %v bytes", sizes)
+	var reserved, lost, tickets, closed int
+	scan(`select count(*) filter (where kind = 'launch_reserved' and body ->> 'launch_kind' = 'reaper'),
+		count(*) filter (where kind = 'processes_lost')
+		from public.events where session_id = $1 and body ->> 'incarnation' = $2`, own, &reserved, &lost)
+	scan(`select count(*), count(*) filter (where state = 'closed')
+		from public.launch_tickets where session_id = $1 and incarnation::text = $2`, own, &tickets, &closed)
+	if reserved != rotations+1 || lost != rotations || tickets != rotations+1 || closed != tickets {
+		t.Fatalf("after %d idle rotations: %d reaper reservations, %d losses, %d launch rights of which %d closed; want %d, %d, %d all closed",
+			rotations, reserved, lost, tickets, closed, rotations+1, rotations, rotations+1)
+	}
+
+	request, _ := mustAppend(t, l, sid, mustEvent(t, event.KindStopRequested, event.AuthorGateway,
+		event.StopRequested{DeliveryID: "stop-rotation", Reason: "test"}), AppendOpts{})
+	complete := mustEvent(t, event.KindStopComplete, event.AuthorDriver,
+		event.StopComplete{RequestSeq: request, DeliveryID: "stop-rotation"})
+	if _, err := l.Write(ctx, sid, epoch, complete); !errors.Is(err, ErrStopNotDone) {
+		t.Fatalf("the stop completed over an incarnation with %d lost generations: %v, want ErrStopNotDone", rotations, err)
+	}
+	replacement := Registration{Executor: Executor{ID: reporter.ExecutorID, URL: "http://127.0.0.1:1", Token: "test",
+		Incarnation: uuid.New()}, HostRef: "host:test:b2", Evidence: "reaper", RecordDirID: uuid.New()}
+	if _, err := l.RegisterExecutor(ctx, replacement); err != nil {
+		t.Fatal(err)
+	}
+	if _, fenced, err := l.FenceExecutor(ctx, Fence{ExecutorID: reporter.ExecutorID, Incarnation: reporter.Incarnation,
+		HostRef: "host:test:b1", Method: "host_rebooted", Proof: replacement.Token}); err != nil || !slices.Contains(fenced, sid) {
+		t.Fatalf("the fence of the rotated incarnation: %v, %v; want it to name the session", fenced, err)
+	}
+	if _, err := l.Write(ctx, sid, epoch, complete); err != nil {
+		t.Fatalf("the stop after the fence: %v", err)
 	}
 }
 

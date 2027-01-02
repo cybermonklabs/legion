@@ -77,10 +77,17 @@ func (e *Executor) LaunchHelper(ctx context.Context, h Helper) (HelperChild, err
 			return HelperChild{}, fmt.Errorf("executor: helper descriptor %d is missing", i)
 		}
 	}
-	gen := e.sessionState(h.Session).gen
+	gen, err := e.holdGeneration(ctx, h.Session)
+	if err != nil {
+		return HelperChild{}, err
+	}
 	if gen == nil || gen.launcher == nil {
+		if gen != nil {
+			e.releaseUse(h.Session, gen)
+		}
 		return HelperChild{}, fmt.Errorf("%w: %w", ErrNoHelperGeneration, ErrNoReaperLaunch)
 	}
+	defer e.releaseUse(h.Session, gen)
 	attempt, _, err := e.admitHelper(ctx, h.Session, h.Epoch, h.ID, gen)
 	if err != nil {
 		return HelperChild{}, err
@@ -107,7 +114,7 @@ func (e *Executor) LaunchHelper(ctx context.Context, h Helper) (HelperChild, err
 // dropped unread. A pool must never test a helper's liveness by signalling its pid, which after a
 // stop may belong to another process entirely.
 func (e *Executor) HelperGeneration(session uuid.UUID) (HelperChild, error) {
-	gen := e.sessionState(session).gen
+	gen := e.currentGeneration(session)
 	if gen == nil {
 		return HelperChild{}, ErrNoHelperGeneration
 	}
@@ -169,6 +176,7 @@ func (e *Executor) OpenGeneration(ctx context.Context, session uuid.UUID, epoch 
 	if err != nil {
 		return HelperChild{}, err
 	}
+	e.releaseUse(session, gen)
 	return HelperChild{
 		Incarnation: e.incarnation, Generation: gen.number, CgroupID: gen.cgroupID,
 	}, nil

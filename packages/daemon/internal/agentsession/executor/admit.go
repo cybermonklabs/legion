@@ -119,8 +119,12 @@ func (g *generation) groupRetirable() bool { return g.scope == scopeDelegated }
 
 // sessionState is what this executor holds for one session.
 type sessionState struct {
-	mu  sync.Mutex
-	gen *generation
+	mu      sync.Mutex
+	gen     *generation
+	uses    int
+	closing chan struct{}
+	owed    bool
+	dead    bool
 }
 
 func (e *Executor) sessionState(session uuid.UUID) *sessionState {
@@ -155,30 +159,47 @@ func (e *Executor) credential() (sessionlog.ExecutorCredential, error) {
 // tool is started and before the reaper is told anything: on that refusal no process of the
 // generation exists and none ever did.
 func (e *Executor) openGeneration(ctx context.Context, s *sessionState, session uuid.UUID, epoch int64) (*generation, error) {
-	s.mu.Lock()
+	s, err := e.lockState(ctx, s, session, true)
+	if err != nil {
+		return nil, err
+	}
 	defer s.mu.Unlock()
+	if s.owed {
+		if err := e.settleOwed(ctx, session, s); err != nil {
+			return nil, err
+		}
+	}
 	if s.gen != nil {
+		e.takeUse(session, s)
 		return s.gen, nil
 	}
+	defer func() {
+		if s.gen == nil && s.uses == 0 {
+			e.dropStateLocked(session, s)
+		}
+	}()
 	reporter, err := e.credential()
 	if err != nil {
 		return nil, err
 	}
 	// Generation numbering is the log's rule, not ours: the first on an incarnation is 1 and each
 	// later one is the next consecutive. We never guess a higher number to get past a refusal.
-	const first = int64(1)
-	instance, cgroupID, scope, err := e.pinInstance(session, reporter.Incarnation, first)
+	number, err := e.nextGeneration(ctx, session, reporter)
+	if err != nil {
+		return nil, err
+	}
+	instance, cgroupID, scope, err := e.pinInstance(session, reporter.Incarnation, number)
 	if err != nil {
 		return nil, err
 	}
 	launch := launchScope{
-		session: session, incarnation: reporter.Incarnation, generation: first,
+		session: session, incarnation: reporter.Incarnation, generation: number,
 		kind: "reaper", instance: cgroupID,
 	}
 	request := sessionlog.LaunchRequest{
 		AttemptID:  launch.attempt(),
 		LaunchKind: "reaper",
-		Generation: first,
+		Generation: number,
 		CgroupID:   cgroupID,
 		LauncherID: launch.launcher(),
 	}
@@ -207,7 +228,7 @@ func (e *Executor) openGeneration(ctx context.Context, s *sessionState, session 
 	// the cgroup this executor itself sits in: the reaper must not make call leaves under it,
 	// and must never treat it as a group to end. Such an executor launches without leaves, which
 	// is exactly the weaker evidence it registered as fence_only.
-	cmd, launcher, err := e.startReaper(session, reporter.Incarnation, first, cgroupID, delegatedPath(instance, scope))
+	cmd, launcher, err := e.startReaper(session, reporter.Incarnation, number, cgroupID, delegatedPath(instance, scope))
 	if err != nil {
 		if abortErr := e.cfg.Log.AbortLaunchTicket(ctx, session, reporter, request.AttemptID, request.LauncherID, "the reaper did not start"); abortErr != nil {
 			e.cfg.Logf("executor: abort the unstarted reaper's right: %v", abortErr)
@@ -234,9 +255,10 @@ func (e *Executor) openGeneration(ctx context.Context, s *sessionState, session 
 		return nil, fmt.Errorf("executor: hand this generation's fork right to its reaper: %w", err)
 	}
 	s.gen = &generation{
-		number: first, cgroupID: cgroupID, instance: instance, scope: scope,
+		number: number, cgroupID: cgroupID, instance: instance, scope: scope,
 		launcher: launcher, reaper: cmd, forker: forkerOf(identity),
 	}
+	e.takeUse(session, s)
 	return s.gen, nil
 }
 

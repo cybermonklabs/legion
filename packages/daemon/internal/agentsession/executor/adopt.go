@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 
 	"github.com/google/uuid"
 
@@ -36,6 +38,9 @@ var ErrUnrecordedInstance = errors.New("executor: the reaper names an instance t
 // reaper of an older layout exists to find; and a reaper that does not answer here is handled as
 // unreachable, which ends its generation through the recorded cgroup instead.
 func (e *Executor) adopt(ctx context.Context, session uuid.UUID, wait sessionlog.EvidenceWait) (*generation, error) {
+	if _, err := os.Lstat(reaperStateDir(e.cfg.Dir, session, wait.Incarnation.Incarnation, wait.Generation)); errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%w: its state directory is gone", ErrNoReaperToAdopt)
+	}
 	socket, err := socketPath(e.cfg.Dir, session, wait.Incarnation.Incarnation, wait.Generation)
 	if err != nil {
 		return nil, err
