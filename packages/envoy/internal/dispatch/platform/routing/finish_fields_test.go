@@ -45,6 +45,17 @@ func (statedTree) JSONSchemaBytes() ([]byte, error) {
 
 func (statedTree) InlineJSONSchema() {}
 
+type statedScope struct {
+	Named    bool
+	Document string
+}
+
+func (statedScope) JSONSchemaBytes() ([]byte, error) {
+	return []byte(`{"type": ["string", "null"]}`), nil
+}
+
+func (statedScope) InlineJSONSchema() {}
+
 type nullForms struct {
 	Plain     *nullOwner     `json:"plain"`
 	Noted     *nullOwner     `json:"noted" doc:"who holds it"`
@@ -82,6 +93,7 @@ type nullForms struct {
 	Tree      statedTree             `json:"tree,omitempty"`
 	Trees     []statedTree           `json:"trees,omitempty"`
 	Grown     map[string]*statedTree `json:"grown,omitempty"`
+	Scope     statedScope            `json:"scope,omitzero"`
 	Told      *nullOwner             `json:"told" description:"who was told"`
 	*NullHead
 }
@@ -134,9 +146,13 @@ func TestThePassReadsTheGoField(t *testing.T) {
 			"tree": {"type": "object", "properties": {"type": {"type": "string"}}, "required": ["type"], "additionalProperties": true, "description": "a node"},
 			"trees": {"type": "array", "items": {"type": "object", "properties": {"type": {"type": "string"}}, "required": ["type"], "additionalProperties": true, "description": "a node"}},
 			"grown": {"type": "object", "additionalProperties": {"type": "object", "properties": {"type": {"type": "string"}}, "required": ["type"], "additionalProperties": true, "description": "a node"}},
+			"scope": {"type": ["string", "null"]},
 			"told": {"description": "who was told", "anyOf": [{"$ref": "#/components/schemas/NullOwner"}, {"type": "null"}]},
 			"lead": {"anyOf": [{"$ref": "#/components/schemas/NullOwner"}, {"type": "null"}]}
 		}`)
+		if _, held := registry.Map()["StatedScope"]; held {
+			t.Errorf("/api/v%d: a type that states its schema in place is a component too: %v", version, names(registry))
+		}
 	}
 }
 

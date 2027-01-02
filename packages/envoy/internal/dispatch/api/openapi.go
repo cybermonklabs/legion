@@ -478,17 +478,12 @@ func (e *openAPIEmitter) closeObject(params jsonschema.InterceptSchemaParams) (b
 	if goType.Kind() != reflect.Struct || e.requestBodies[goType] {
 		return false, nil
 	}
-	if openAPIMarshalsItself(goType) && goType != reflect.TypeFor[legion.Admission]() {
+	if routing.MarshalsItself(goType) && goType != reflect.TypeFor[legion.Admission]() {
 		return false, nil
 	}
 	closed := false
 	params.Schema.WithAdditionalProperties(jsonschema.SchemaOrBool{TypeBoolean: &closed})
 	return false, nil
-}
-
-func openAPIMarshalsItself(goType reflect.Type) bool {
-	marshaler := reflect.TypeFor[json.Marshaler]()
-	return goType.Implements(marshaler) || reflect.PointerTo(goType).Implements(marshaler)
 }
 
 func (e *openAPIEmitter) listClosedSet(schema *jsonschema.Schema, field reflect.StructField) error {

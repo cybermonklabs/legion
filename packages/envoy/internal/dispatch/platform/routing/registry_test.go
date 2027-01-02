@@ -156,9 +156,16 @@ type answerPart struct {
 	Shared sharedPart `json:"shared"`
 }
 
+type writtenPart struct {
+	A string `json:"a"`
+}
+
+func (part *writtenPart) MarshalJSON() ([]byte, error) { return json.Marshal(part.A) }
+
 type closedHolder struct {
 	Request requestPart           `json:"request"`
 	Answer  answerPart            `json:"answer"`
+	Written writtenPart           `json:"written"`
 	ByName  map[string]answerPart `json:"by_name"`
 }
 
@@ -320,7 +327,7 @@ func TestTheRegistryKeepsTheDocumentsSchemaRules(t *testing.T) {
 			registry := NewRegistry(nil)
 			registry.Schema(reflect.TypeFor[closedHolder](), true, "")
 			FinishSchemas(registry, version, SchemaSets{Requests: []reflect.Type{reflect.TypeFor[requestPart]()}})
-			want := map[string]any{"RequestPart": nil, "AnswerPart": nil, "ClosedHolder": nil}
+			want := map[string]any{"RequestPart": nil, "AnswerPart": nil, "WrittenPart": nil, "ClosedHolder": nil}
 			if version == 2 {
 				want["AnswerPart"], want["ClosedHolder"] = false, false
 			}

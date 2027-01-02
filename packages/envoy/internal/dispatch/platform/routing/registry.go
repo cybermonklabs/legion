@@ -134,9 +134,9 @@ func Alias(r huma.Registry, t, proxy reflect.Type, name string) {
 }
 
 // FinishSchemas is the pass after the build. It gives each request body's object the members tagged
-// required:"true" as its required ones, closes each other object in /api/v2 and none in /api/v1, and
-// states each struct that has no name where another component holds it (InPlace). The rest is what
-// Huma does not read as the document states it:
+// required:"true" as its required ones, closes each other object in /api/v2 but one that MarshalsItself
+// and none in /api/v1, and states each struct that has no name where another component holds it
+// (InPlace). The rest is what Huma does not read as the document states it:
 //
 //   - A pointer, a map and a list can be null where encoding/json writes them when they are nil.
 //     Huma lets a pointer to a scalar be null, and loses it for an object and for a type that is
@@ -153,7 +153,8 @@ func Alias(r huma.Registry, t, proxy reflect.Type, name string) {
 //   - Bytes have the format base64, or the one of their format tag, where Huma states a
 //     contentEncoding.
 //   - A type that states its schema in place (JSONSchemaBytes and InlineJSONSchema, which the route
-//     table's emitter reads) has that schema as a field, and as what a field lists or maps to.
+//     table's emitter reads) has that schema as a field, and as what a field lists or maps to. It has
+//     no component.
 //   - The tag description is a field's text where it has no doc, the one tag that Huma reads.
 func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 	requests := typeSet(sets.Requests)
@@ -174,7 +175,7 @@ func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 		switch {
 		case requests[of]:
 			schema.Required = taggedRequired(built)
-		case version == 2:
+		case version == 2 && !MarshalsItself(of):
 			schema.AdditionalProperties = false
 		}
 		schema.Required = slices.DeleteFunc(schema.Required, func(member string) bool {
@@ -183,10 +184,23 @@ func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 		schema.PrecomputeMessages()
 	}
 	for name, schema := range components {
+		if built := r.TypeFromRef(SchemaPrefix + name); built != nil {
+			if _, stated := ownSchemaOf(built); stated {
+				delete(components, name)
+				continue
+			}
+		}
 		if !IsUnnamed(name) {
 			InPlace(r, schema)
 		}
 	}
+}
+
+// MarshalsItself reports whether t, or a pointer to it, writes its own JSON. Such a type can write
+// members that its fields do not give, so the document of /api/v2 leaves its object open.
+func MarshalsItself(t reflect.Type) bool {
+	marshaler := reflect.TypeFor[json.Marshaler]()
+	return t.Implements(marshaler) || reflect.PointerTo(t).Implements(marshaler)
 }
 
 // IsUnnamed reports whether the component name is that of a struct with no name of its own, which is
@@ -298,14 +312,21 @@ func listClosedSets(r huma.Registry) {
 	}
 }
 
+type ownSchema interface {
+	JSONSchemaBytes() ([]byte, error)
+	InlineJSONSchema()
+}
+
+func ownSchemaOf(t reflect.Type) (ownSchema, bool) {
+	stated, ok := reflect.Zero(t).Interface().(ownSchema)
+	return stated, ok
+}
+
 func statedInPlace(member *huma.Schema, t reflect.Type) *huma.Schema {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	stated, ok := reflect.Zero(t).Interface().(interface {
-		JSONSchemaBytes() ([]byte, error)
-		InlineJSONSchema()
-	})
+	stated, ok := ownSchemaOf(t)
 	if !ok {
 		switch values, mapped := member.AdditionalProperties.(*huma.Schema); {
 		case t.Kind() == reflect.Map && mapped:

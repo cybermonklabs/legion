@@ -20,8 +20,6 @@ import (
 // Operations is the module's set.
 var Operations = routing.NewSet("approvals", routing.Policy{
 	Versions: routing.OnlyV2,
-	Sight:    routing.SightPath,
-	Scope:    routing.ScopeProject,
 	Kind:     routing.KindCollection,
 })
 
@@ -122,6 +120,8 @@ var ApproveChild = routing.Declare(Operations, routing.Operation[ApproveChildInp
 	},
 	Policy: routing.Policy{
 		Resource:  "parent-approvals",
+		Sight:     routing.SightPath,
+		Scope:     routing.ScopeProject,
 		Caller:    routing.Caller{Kind: routing.CallerProvenSession},
 		ProjectOf: routing.ProjectPathIssue,
 		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(
@@ -148,6 +148,8 @@ func documentWrite(resource string, refusals ...apicode.Refusal) routing.Policy 
 	return routing.Policy{
 		Resource:  resource,
 		Key:       "{id}",
+		Sight:     routing.SightPath,
+		Scope:     routing.ScopeProject,
 		Caller:    routing.Caller{Kind: routing.CallerSignedIn},
 		ProjectOf: routing.ProjectPathArtifact,
 		IDs:       documentkit.V2DocumentIDs(),
