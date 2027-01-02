@@ -16,15 +16,20 @@ var (
 )
 
 func (s *Server) RequireIssueV2(w http.ResponseWriter, r *http.Request, key string) bool {
-	err := pgx.ErrNoRows
-	if !access.HidesIssue(r.Context(), key) {
-		err = s.RefuseMissingIssueOnPool(r.Context(), key)
-	}
-	if err != nil {
-		s.WriteHandlerError(w, r, IssueNotFoundOf(err, key))
+	if err := s.RefuseMissingIssueV2(r.Context(), key); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return false
 	}
 	return true
+}
+
+// RefuseMissingIssueV2 is what RequireIssueV2 refuses of issue key, or nil.
+func (s *Server) RefuseMissingIssueV2(ctx context.Context, key string) error {
+	err := pgx.ErrNoRows
+	if !access.HidesIssue(ctx, key) {
+		err = s.RefuseMissingIssueOnPool(ctx, key)
+	}
+	return IssueNotFoundOf(err, key)
 }
 
 func IssueHeld(ctx context.Context, q Queryer, key string) (bool, error) {
