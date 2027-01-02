@@ -387,9 +387,7 @@ func decidingPulls(repo string, pulls []openPull) []openPull {
 			own = append(own, pull)
 		}
 	}
-	if slices.ContainsFunc(own, func(pull openPull) bool { return pull.headRepo != nil && *pull.headRepo != "" }) {
-		return own
-	}
+	_ = own
 	return pulls
 }
 
