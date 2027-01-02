@@ -6,12 +6,13 @@
  *  first has no answer. */
 
 import {
-  createComment,
+  baseUrl,
   createIssue,
   createProject,
   listComments,
   listIssueAsks,
   patchIssue,
+  userHeaders,
 } from "./api";
 import { type BrowserContext, expect, type Page, test } from "./test";
 
@@ -47,6 +48,15 @@ async function holdPostAnswer(context: BrowserContext): Promise<() => void> {
     await route.fulfill({ response });
   });
   return resolve;
+}
+
+async function noteByBob(key: string): Promise<void> {
+  const response = await fetch(new URL(`/api/v2/issues/${key}/comments`, baseUrl), {
+    body: JSON.stringify({ body: NOTE, under: `dispatch://${key}` }),
+    headers: { ...(await userHeaders("bob")), "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(response.ok, `bob's note: ${await response.clone().text()}`).toBe(true);
 }
 
 async function answerLate(context: BrowserContext): Promise<readonly string[]> {
@@ -102,7 +112,7 @@ test("line-closed: a post and a question that are not saved when another person 
     posts: [POST],
     questions: [],
   });
-  await createComment(key, { body: NOTE }, { login: "bob" });
+  await noteByBob(key);
   const posts = [POST, NOTE];
   for (const tab of [page, other]) {
     await isShownClosed(tab);
