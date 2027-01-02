@@ -57,6 +57,9 @@ export const lazyPieces = {
   mermaid:
     "the Mermaid renderer's Web Worker (features/refs/mermaid-render.worker.ts), which a body " +
     "holding a fenced `mermaid` block starts (features/refs/mermaid-diagrams.ts)",
+  "plan-chart":
+    "the Plan view of the new issue page, its Chart and its Tasks (features/plan/PlanPanel.tsx), " +
+    "which the Plan tab loads the first time it opens (features/issue/IssuePage.tsx)",
 } as const;
 
 export type LazyPiece = keyof typeof lazyPieces;

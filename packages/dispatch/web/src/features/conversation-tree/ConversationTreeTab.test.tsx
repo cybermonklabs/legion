@@ -3105,6 +3105,30 @@ test("a first focus held past its frame leaves the focus on the body when the re
   );
 });
 
+test("Conversation shown again with every row below the window leaves the focus on the control the reader has", async () => {
+  await withTree(server(), async ({ show }) => {
+    await waitFor(() => expect(document.activeElement?.getAttribute("role")).toBe("treeitem"));
+    act(() => show(false));
+    const link = controlBesideTheTree();
+    act(() => link.focus());
+    const rows = [...document.querySelectorAll("[role=tree] [data-tree-row]")];
+    expect(rows.length).toBeGreaterThan(0);
+    const places = rows.map((each) =>
+      spyOn(each, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, window.innerHeight + 20, 800, 40)
+      )
+    );
+    try {
+      act(() => show(true));
+      await afterFrameAndTasks();
+      expect(document.activeElement, "a row out of the window took the focus").toBe(link);
+    } finally {
+      for (const place of places) place.mockRestore();
+      link.remove();
+    }
+  });
+});
+
 test("Conversation shown again puts the focus on the row the reader had, where it stands, or on the first row in the window when that row is out of it", async () => {
   await withTree(server(), async ({ row, show, user }) => {
     await waitFor(() => expect(document.activeElement?.getAttribute("role")).toBe("treeitem"));
@@ -3137,6 +3161,35 @@ test("Conversation shown again puts the focus on the row the reader had, where i
       expect(scrolls, "the tree scrolled when it was shown again").not.toHaveBeenCalled();
     } finally {
       scrolls.mockRestore();
+    }
+  });
+});
+
+test("Conversation shown again passes a row that its scroll box covers, also when the row stands in the window", async () => {
+  await withTree(server(), async ({ show }) => {
+    await waitFor(() => expect(document.activeElement?.getAttribute("role")).toBe("treeitem"));
+    const tree = document.querySelector<HTMLElement>("[role=tree]");
+    const box = tree?.parentElement;
+    if (tree == null || box == null) throw new Error("no tree");
+    const places: { mockRestore(): void }[] = [
+      spyOn(box, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 120, 800, 500)),
+      ...[...tree.querySelectorAll("[data-tree-row]")].map((each, at) =>
+        spyOn(each, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 85 + at * 60, 800, 20))
+      ),
+    ];
+    box.style.overflowY = "auto";
+    Object.defineProperty(box, "scrollHeight", { configurable: true, value: 2_000 });
+    Object.defineProperty(box, "clientHeight", { configurable: true, value: 500 });
+    try {
+      const [covered = "", next = ""] = drawnRows();
+      act(() => document.querySelector<HTMLElement>(`[data-tree-row="${covered}"]`)?.focus());
+      act(() => show(false));
+      act(() => show(true));
+      await waitFor(() => expect(document.activeElement?.getAttribute("data-tree-row")).toBe(next));
+    } finally {
+      for (const place of places) place.mockRestore();
+      Reflect.deleteProperty(box, "scrollHeight");
+      Reflect.deleteProperty(box, "clientHeight");
     }
   });
 });
