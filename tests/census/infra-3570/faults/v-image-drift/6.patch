@@ -1,0 +1,13 @@
+Fault: ordinary nonbreaking (draining) drift is treated as due, so a round opens over a healthy pod that only drained
+Expect: the pod was replaced [0-9]+ times, want never
+diff --git a/packages/daemon/internal/runtime/drift.go b/packages/daemon/internal/runtime/drift.go
+index 695d997c4a01..a877bf345d60 100644
+--- a/packages/daemon/internal/runtime/drift.go
++++ b/packages/daemon/internal/runtime/drift.go
+@@ -151,4 +151,4 @@ func (rs DriftReasons) Breaks() bool {
+ func (rs DriftReasons) OpensRound() bool {
+-	for _, r := range rs {
+-		if !r.Kind.Drains() || r.Kind.StartWaits() {
++	for range rs {
++		if len(rs) > 0 {
+ 			return true
