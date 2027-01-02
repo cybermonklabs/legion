@@ -24,11 +24,14 @@
 // carries the server's password.
 //
 // With --calibrate it takes a calibration and writes its record to the file the flag names: the
-// time and the blocks of a cold migration of the set as built, and of a replay of the whole set
-// without its baselines, on two empty databases. It refuses a set that lacks a file that the newest
-// baseline covers, because the replay needs each one. The workflow calibration.workflow.yaml beside
-// this file runs it on CI runners, race-built as the store's tests are, and gives the commit, the
-// job and the runner class that the record names. It exits 0 measured and 2 unmeasured. Only a
+// time and the blocks of a cold migration of the set as built, of a replay of the whole set without
+// its baselines, and of that replay's newest files. The newest files are the difference between the
+// whole replay and one that stops before them. Each of these runs begins on an empty database, as a
+// cold migration does, because a run on a migrated database does more for each file, such as giving
+// the open role the rights of the request role again. It refuses a set that lacks a file that the
+// newest baseline covers, because the replay needs each one. The workflow calibration.workflow.yaml
+// beside this file runs it on CI runners, race-built as the store's tests are, and gives the commit,
+// the job and the runner class that the record names. It exits 0 measured and 2 unmeasured. Only a
 // calibration prints a time: coldmigration_test's result is reused from a cache, and a time in a
 // reused log describes no run.
 package main
@@ -66,7 +69,7 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 	flags := flag.NewFlagSet("coldmigration", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	serverURL := flags.String("database-url", "", "the URL of the Postgres server to make the empty database on (required)")
-	record := flags.String("calibrate", "", "the file to write a calibration's record to: measure the figures a bound is set from, on two empty databases, in place of a migration against the bound in force")
+	record := flags.String("calibrate", "", "the file to write a calibration's record to: measure the figures a bound is set from, on empty databases, in place of a migration against the bound in force")
 	commit := flags.String("commit", "", "the commit that this binary was built from, which the record names (required with --calibrate)")
 	job := flags.String("job", "", "the job or run that takes the calibration, which the record names (required with --calibrate)")
 	runner := flags.String("runner", "", "the class of the machines that the calibration runs on, which the record names (required with --calibrate)")
