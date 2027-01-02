@@ -1,11 +1,11 @@
-Fault: The owner's acceptance task no longer takes the architect's identity, so its launch is counted under a non-architect agent key
-Expect: launch 2 sends agent key "owner" .*want "architect"
-diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
-index 138693f8042..2a72b99ad18 100644
---- a/packages/daemon/internal/daemon/task_launch.go
-+++ b/packages/daemon/internal/daemon/task_launch.go
-@@ -605,3 +605,3 @@ func taskAttemptOf(snapshot dispatch.WorkflowSnapshot, id string) (dispatch.Work
- func taskAgentIdentity(key string) string {
--	if key == "owner" {
-+	if false && key == "owner" {
- 		return string(claim.RoleArchitect)
+Fault: Dispatch counts an acceptance task's launch from a session that is not the issue's assigned architect, so a non-architect session can give the acceptance and is recorded as its author
+Expect: the parent's architect launching the child's acceptance answered HTTP 200 .*want 403 RUN_REPORT_FORBIDDEN naming the issue's assigned architect
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_reports.go b/packages/envoy/internal/dispatch/api/issues/task_reports.go
+index 6546a82f97af..d8e2f36f5fb2 100644
+--- a/packages/envoy/internal/dispatch/api/issues/task_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_reports.go
+@@ -250,3 +250,3 @@ func requireTaskArchitect(ctx context.Context, q store.Queryer, issue, session s
+ 	}
+-	if session != assigned {
++	if false && session != assigned {
+ 		return core.Errorf(apicode.RunReportForbidden, "this task belongs to the issue's assigned architect")
