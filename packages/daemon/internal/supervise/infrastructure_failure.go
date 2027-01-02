@@ -135,6 +135,21 @@ func (m *Machine) armInfrastructureStop() {
 	m.arm(TimerInfrastructureStop, max(0, due.Sub(m.deps.Clock.Now())), "")
 }
 
+func observeInfrastructureStop(m *Machine, ctx context.Context, ev Event) error {
+	o := ev.(RuntimeObservation).Observation
+	loc := m.claim.UnconfirmedInfrastructureStop()
+	if loc == nil || !confirmsTaskProcessEnd(*loc, o) {
+		return nil
+	}
+	if current := m.claim.Locator; current != nil && observesProcess(*current, o) {
+		m.markObservedProcessEnd(o)
+	}
+	if m.claim.InfrastructureFailure.PendingStop != nil {
+		return m.settleInfrastructureStop(ctx, *loc)
+	}
+	return m.persist(ctx)
+}
+
 func retryInfrastructureStop(m *Machine, ctx context.Context, _ Event) error {
 	f := m.claim.InfrastructureFailure
 	if f == nil || f.PendingStop == nil || f.Class != fault.Transient.String() {

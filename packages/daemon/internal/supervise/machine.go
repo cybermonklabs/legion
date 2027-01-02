@@ -2395,6 +2395,8 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 		held := ""
 		if m.claim.Locator != nil {
 			held = m.claim.Locator.Incarnation
+		} else if stop := m.claim.UnconfirmedInfrastructureStop(); stop != nil {
+			held = stop.Incarnation
 		}
 		if got := ev.Observation.Locator.Incarnation; held == "" || got != held {
 			m.dropStale("RuntimeObservation", "incarnation", got, held)

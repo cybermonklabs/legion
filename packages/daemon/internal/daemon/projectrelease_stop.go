@@ -455,11 +455,12 @@ func claimStanding(c supervise.Claim) string {
 }
 
 func stopSettled(c supervise.Claim) bool {
-	return c.State == supervise.StateQueued || supervise.IsGone(c.State)
+	return (c.State == supervise.StateQueued || supervise.IsGone(c.State)) &&
+		c.UnconfirmedInfrastructureStop() == nil && (c.Locator == nil || !c.ProcessEndedAt().IsZero())
 }
 
 func heldSettled(c supervise.Claim) bool {
-	return c.State == supervise.StateQueued && !c.ProjectReleaseStopped || supervise.IsGone(c.State)
+	return stopSettled(c) && (c.State != supervise.StateQueued || !c.ProjectReleaseStopped)
 }
 
 func releaseStopTokens(claims []store.ProjectReleaseClaim) []claim.Token {

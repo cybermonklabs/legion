@@ -814,6 +814,17 @@ func TestAnInfrastructureFailureChargesNoBudget(t *testing.T) {
 					t.Fatalf("the stop did not recover when the runtime recovered: %v", err)
 				}
 				h.wantState(StateQueued)
+			} else {
+				h.observe(runtime.Alive)
+				if got := h.claim().UnconfirmedInfrastructureStop(); got == nil {
+					t.Fatal("observing the live process settled its refused stop")
+				}
+				h.observe(runtime.Gone)
+				if got := h.store.load(h.token); got.UnconfirmedInfrastructureStop() != nil || got.ProcessEndedAt().IsZero() {
+					t.Fatalf("observing the exact process end did not settle its refused stop: %+v", got)
+				}
+				h.wantBudgets(Budgets{})
+				h.wantState(StateFailed)
 			}
 		})
 	}

@@ -704,7 +704,7 @@ func init() { table = build(fillTable) }
 func fillTable(t *builder) {
 	t.row(onObservation, "judge the process; alive and ready or idle, send what is waiting; working after a hello from a shim that numbers no turn end, ask whether the turn of the working row is over", observe,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking, StateReady, StateIdle}, live...)
-	t.ignore(onObservation, noProcess, processless...)
+	t.row(onObservation, "settle an unresolved stop only for the process whose end was observed", observeInfrastructureStop, nil, processless...)
 
 	turnEnd := []ClaimState{StateIdle, StateWorking, StateLaunching, StateFailed, StateQueued}
 	t.row(onHello, "the shim connected", helloed, []ClaimState{StateShimConnected}, StateLaunching)
@@ -1002,6 +1002,9 @@ func withExhausted(states []ClaimState) []ClaimState {
 
 func observe(m *Machine, ctx context.Context, ev Event) error {
 	observation := ev.(RuntimeObservation).Observation
+	if m.claim.UnconfirmedInfrastructureStop() != nil {
+		return observeInfrastructureStop(m, ctx, ev)
+	}
 	alive := func(ctx context.Context) error {
 		if err := m.ensureEnrolled(ctx); err != nil {
 			return err
