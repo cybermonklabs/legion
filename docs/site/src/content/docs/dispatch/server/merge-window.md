@@ -303,20 +303,29 @@ A lower layer that the bot leaves out but whose queue place is unread may still 
 Where the take of a layer above waits on such facts of lower layers, the line names them as follows:
 
 - All at once: where the take waits on facts of more than one lower layer, the line names all of them, each with the layer above as the pull request it may make hold this one, so a reader does not learn of one wait only once another is read.
+
 - Beside the layer above's own facts: the line names them also beside the layer above's own unread facts, its GitHub facts, its rank, or the bot's answer for it, also where the bot was not asked about that layer yet, since once those are read a yes still waits on them.
+
 - Beside its queue place at an older commit: where the queue has the layer above at an older commit, the line names them beside that place, since outside the queue a yes still waits on them.
+
 - Not where only the queue can land the layer above: where GitHub refuses the layer above outside the queue, or its issue is in the backlog, its queue place alone decides, and the line names no lower fact beside any fact of that layer.
+
 - With their causes: each carries the cause its read failed for, also where the bot's answer for the lower layer names that read, as a pull request's own unread fact does.
+
 - With a lower layer that may hold this one itself: where a lower layer may also hold this one, also where only some readings of its unread rank let it, the line names that layer's own facts with that layer, so it stays among the pull requests that may hold this one.
   The line names one such pull request for each fact, so where each fact the layer above waits on is also a lower layer's own fact, it names the lower layers and not the layer above.
+
 - Not as a peer's missing fact: a lower layer's fact that the take of a layer above waits on is no missing fact of a peer in the sense above, so it does not keep the `merge-window:held` label.
+
 - Not for a running holder that cannot run: where the bot takes the layer above only as a running holder and that layer is no running holder, as in a repository with no running holder, no read of a lower layer can let it hold, so it adds no such wait.
 
 The replay cannot try a queue place where the queue has that pull request at an older commit.
 The line keeps naming such a place in these cases:
 
 - A Not judged reading waits on it: a reading of the facts the replay tries leaves this one Not judged and waiting on that place, also where only such a reading reaches it, as where the layer above reads ready once its own unread facts are read.
+
 - Not where a reading decides: a reading in which a layer holds this one, or leaves it free, adds no such wait.
+
 - Every reading waits on another fact: the line still names such a place that a reading waits on, and a fact that the replay tries where readings that differ in that fact alone wait on different facts, since once those are read it can change the verdict.
   It names no fact that the replay tries where every reading waits on the same facts.
 
