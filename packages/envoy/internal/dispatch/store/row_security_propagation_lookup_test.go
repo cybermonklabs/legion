@@ -518,7 +518,7 @@ func TestTheLookupCheckRefusesAPlanThatDoesNotSearchForTheChangedRow(t *testing.
 		{name: "the comment of a block address without a range", source: "comments", child: "graph_tuples", on: commentRow, indexed: true},
 		{name: "the comment of a block address", source: "comments", child: "graph_tuples", indexed: true, searched: true,
 			on: commentRow + ` and split_part(t.to_id, '#', 1) collate "C" >= 'comment/' || p.id::text and split_part(t.to_id, '#', 1) collate "C" < 'comment/' || p.id::text || '0'`},
-		{name: "the first column of an index", source: "asks", child: "ask_followers", on: "p.id = t.ask_id", searched: true},
+		{name: "the first column of an index", source: "asks", child: "ask_blocks", on: "p.id = t.ask_id", searched: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if row.indexed {

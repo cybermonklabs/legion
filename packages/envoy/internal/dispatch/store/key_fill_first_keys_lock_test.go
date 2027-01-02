@@ -38,7 +38,7 @@ func TestOnceItsFillHasBegunARowsFirstKeysCanCostOneWriterATry(t *testing.T) {
 		pair  string
 		begun []string
 	}{
-		{replyFramePair, []string{"going_request_sources", "going_requests"}},
+		{replyRequestPair, []string{"going_request_sources", "going_requests"}},
 	} {
 		pair, found := pairs[state.pair]
 		if !found {

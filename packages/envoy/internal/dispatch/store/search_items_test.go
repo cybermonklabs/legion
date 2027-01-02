@@ -685,11 +685,11 @@ func TestSearchTableMakesEachVectorWithoutTheSearchColumnTriggers(t *testing.T) 
 				insert into comments (id, issue_key, author, body) values ($1, 'SRCH-1', $2, $3)`,
 				longComment, searchItemsAlice, searchtest.DistinctWords(120_000, "\n"))
 			seedSearchItemsExec(t, store, "the issue's ask", `
-				insert into asks (id, issue_key, author, question, options, state, answer)
+				insert into asks (id, issue_key, author, question, options)
 				values ($1, 'SRCH-1', $2, 'Which index first?',
-				        '[{"label":"bm25","description":"one index for every kind"},{"label":"gin"}]',
-				        'answered', '{"user":"alice","selected":["bm25"],"text":"bm25 it is","at":"2026-12-01T00:00:00Z"}')`,
+				        '[{"label":"bm25","description":"one index for every kind"},{"label":"gin"}]')`,
 				issueAsk, searchItemsSession)
+			facts.Settle(t, store.Pool, issueAsk, "answered", `{"user":"alice","selected":["bm25"],"text":"bm25 it is","at":"2026-12-01T00:00:00Z"}`, nil)
 			seedSearchItemsExec(t, store, "the document's block ask", `
 				insert into asks (id, artifact_id, block_artifact_id, block_id, author, question)
 				values ($1, $2, $2, 'b-decide', $3, 'Ship the table before its indexes?')`, blockAsk, document, searchItemsBob)
@@ -702,10 +702,7 @@ func TestSearchTableMakesEachVectorWithoutTheSearchColumnTriggers(t *testing.T) 
 			seedSearchItemsVersion(t, store, document, 3, "The third version names the axolotl.")
 			seedSearchItemsExec(t, store, "the comment's edit",
 				`update comments set body = 'A comment on the issue, edited.', edited_at = now() where id = $1`, issueComment)
-			facts.ExecItems(t, store.Pool, `
-				update asks set state = 'answered',
-				       answer = '{"user":"bob","selected":[],"text":"ship the table first","at":"2026-12-02T00:00:00Z"}'
-				 where id = $1`, blockAsk)
+			facts.Settle(t, store.Pool, blockAsk, "answered", `{"user":"bob","selected":[],"text":"ship the table first","at":"2026-12-02T00:00:00Z"}`, nil)
 			seedSearchItemsExec(t, store, "the message's edit",
 				`update messages set body = 'A message on the issue, edited.', edited_at = now() where id = $1`, message)
 		}},
