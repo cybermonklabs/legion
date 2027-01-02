@@ -50,7 +50,8 @@ const usageText = `usage: envoy-infra log-move copy    <servers> [--again <store
     stores, turns the log's name, starts the listener and ends the connections to the old servers for a
     minute. A sender is refused meanwhile, and sends again. Where a step fails before the new stores
     open, or the wait passes --limit (1 minute unless given), the old stores open again and the command
-    fails.
+    fails. It fails too, with everything done, where the old servers stored a message only after its last
+    look, and names each of these.
   back opens the old stores again. It refuses once a new store has taken a message, since that one would
     be lost. After it, the next switch needs copy first.
 
@@ -63,7 +64,8 @@ const usageText = `usage: envoy-infra log-move copy    <servers> [--again <store
 
   --token-file is the token of the command's own service account for the auth service. It is read again for
     each connection.
-  --stores names the stores that go over, comma-separated. Without it all of them do.
+  --stores names the stores that go over, comma-separated. Without it all of them do. switch and back turn
+    the log's name for every program, so for them it leaves out no store that the old servers have.
   --max-bytes gives a store another byte limit on the new servers. It can be given for more than one.
   --new-health is the health page of each of the new servers, comma-separated.
 
@@ -232,6 +234,22 @@ func (o options) run(ctx context.Context, word string, kube func() (kubernetes.I
 		return m.Copy(ctx, o.again)
 	case "compare":
 		return m.Compare(ctx)
+	}
+	all, err := options{}.chosen()
+	if err != nil {
+		return err
+	}
+	for _, stream := range all {
+		if slices.Contains(streams, stream) {
+			continue
+		}
+		left, err := readStream(ctx, old, stream)
+		if err != nil {
+			return err
+		}
+		if left != nil {
+			return fmt.Errorf("--stores leaves out %s, which the old servers have, and %s turns the log's name for every program", stream, word)
+		}
 	}
 	system, err := connect("old", o.oldServers, natscred.ConnectionCutUser, natsgrant.ConnectionCutInbox)
 	if err != nil {
