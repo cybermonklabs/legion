@@ -317,7 +317,7 @@ say "listener of interrupt (stop): ${interrupt_stop_listener_binary}"
 say "natsd: ${natsd_binary}"
 
 provision() {
-  if ! "$fixturebuckets" -url "$nats_url" >>"${run_dir}/fixturebuckets.log" 2>&1; then
+  if ! "$fixturebuckets" -url "$nats_url" -private-projects-synced >>"${run_dir}/fixturebuckets.log" 2>&1; then
     say "ERR: fixturebuckets could not provision ${nats_url}; see ${run_dir}/fixturebuckets.log"
     return 1
   fi

@@ -7,5 +7,6 @@ shift
 root=$TEST_TMPDIR/root
 mkdir -p "$root"
 cp -RL "$TEST_SRCDIR/_main/." "$root/"
+chmod -R u+w "$root"
 cd "$root/$directory"
 exec python3 -B -m unittest -v "$@"

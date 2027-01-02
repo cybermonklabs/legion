@@ -3,7 +3,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import type { LegionOwed } from "@legion/contracts/legion-api";
 import { DEFAULT_STALL_LIMITS } from "@legion/pi-shared/stall-limits";
-import { call, type Request } from "@legion/pi-shared/test/omp-harness";
+import { call, pluginCall, type Request } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { span } from "@legion/test-fixtures/wait";
@@ -200,8 +200,8 @@ test.skipIf(skip)(
     const pane = await stallPane(
       setup(),
       [
-        [
-          call("legion", {
+        (request) => [
+          pluginCall(request, "legion", {
             op: "declare_wait",
             waiting_on: "the check result",
             wake_at: "2030-01-01T13:00:00Z",

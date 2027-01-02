@@ -269,6 +269,14 @@ function rowWithFocus(rows: Locator): Promise<number> {
   return rows.evaluateAll((all) => all.findIndex((row) => row.contains(document.activeElement)));
 }
 
+function heldStop(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const held = document.activeElement;
+    const name = held?.getAttribute("aria-label") ?? held?.textContent ?? "";
+    return `${held?.localName ?? "none"} "${name.trim().slice(0, 24)}"`;
+  });
+}
+
 async function arrowToRow(page: Page, id: string, where: string, pressed: string[]): Promise<void> {
   const rows = nodeRows(page);
   const target = await rows.evaluateAll(
@@ -381,7 +389,6 @@ test("a wide table holding a link, a wide code block and a wide Mermaid preview,
     }
 
     const codeRow = blockNode(spec?.slug ?? "", CODE_NOTE);
-    const diagramRow = blockNode(spec?.slug ?? "", "n-diagram");
     const back = "the outline at 1280, Tab out of it from the code block and Shift+Tab back";
     await reachRowByKeys(page, codeRow, back);
     await page.keyboard.press("Tab");
@@ -389,30 +396,27 @@ test("a wide table holding a link, a wide code block and a wide Mermaid preview,
     const outline = tree(page);
     const rows = nodeRows(page);
     let leftFrom = -1;
+    const stops: string[] = [];
     for (let pressed = 0; pressed < WALK_BOUND && (await focusInside(outline)); pressed += 1) {
       leftFrom = await rowWithFocus(rows);
+      stops.push(await heldStop(page));
       await page.keyboard.press("Tab");
     }
+    console.log(`TAB-OUT ${back}: ${stops.join(", ")}`);
     expect(await focusInside(outline), `${back}: Tab never left the outline`).toBe(false);
     expect(
       await rows.evaluateAll((all, at) => all[at]?.getAttribute("data-node-id") ?? null, leftFrom),
-      `${back}: Tab left the outline from a row other than the diagram note's, whose Mermaid source line is the outline's last Tab stop`
-    ).toBe(diagramRow);
+      `${back}: Tab left the outline from a row other than the code note's, so a stop of a row below it took the focus; the stops were ${stops.join(", ")}`
+    ).toBe(codeRow);
     await page.keyboard.press("Shift+Tab");
-    expect(
-      await rowWithFocus(rows),
-      `${back}: Shift+Tab went back into the outline at another row than the one Tab left it from`
-    ).toBe(leftFrom);
-    const keys = ["Shift+Tab"];
-    await arrowToRow(page, codeRow, back, keys);
-    expect(keys, `${back}: the keys from the diagram note's row to the code note's row`).toEqual([
-      "Shift+Tab",
-      "ArrowUp",
-    ]);
+    await expect(
+      nodeRow(page, codeRow).first(),
+      `${back}: Shift+Tab went back into the outline elsewhere than the row Tab left it from, to ${await heldStop(page)}`
+    ).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(
       wordsCode,
-      `${back}: Tab from the code note's row, reached again by Shift+Tab and ArrowUp`
+      `${back}: Tab from the code note's row, reached again by Shift+Tab`
     ).toBeFocused();
 
     expectNoUnnamedScrollStop(walks);

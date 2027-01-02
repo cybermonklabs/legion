@@ -490,9 +490,7 @@ export const ConversationTab = memo(function ConversationTab({
     const comment = item.kind === "comment" ? item : undefined;
     return {
       actionFailure:
-        comment !== undefined && commentActions.actionFailure?.id === comment.root.id
-          ? commentActions.actionFailure
-          : undefined,
+        comment === undefined ? undefined : commentActions.actionFailures.get(comment.root.id),
       current,
       currentReplyId: current ? focus?.replyId : undefined,
       editingCommentId: comment === undefined ? undefined : editingIn.get(comment.root.id),
@@ -644,11 +642,7 @@ export const ConversationTab = memo(function ConversationTab({
                   tabIndex={-1}
                 >
                   <CommentTurn
-                    actionFailure={
-                      commentActions.actionFailure?.id === phoneThread.root.id
-                        ? commentActions.actionFailure
-                        : undefined
-                    }
+                    actionFailure={commentActions.actionFailures.get(phoneThread.root.id)}
                     issueArtifacts={issueArtifacts}
                     composerClassName={`fixed inset-x-0 bottom-0 z-20 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
                     current={phoneThread.id === focus?.id}

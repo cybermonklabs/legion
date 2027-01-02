@@ -4,16 +4,18 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
-var routePostV1IssuesKeyComments = declareRoute(routeDecl{
+var routePostV1IssuesKeyComments = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/issues/{key}/comments", TargetsPathIssue: true,
-	Caller: callerRule{Kind: callerSignedIn},
-	Sight:  sightPath,
-	Description: "Comment on an issue, a document quote, or an ask. A reply names the comment it answers in reply_to, and one block of it in reply_to_block; with ask_id in place of reply_to, reply_to_block names one part of that ask. " + replyQuoteDescription("reply_to_block", "INVALID_COMMENT") + " A reply to a deleted comment is 409 POST_DELETED: a withdrawn post takes no new text. visibility is project, the default, which writes the comment as every comment is written, for every reader its issue or document has; author is refused 400 VISIBILITY_NOT_ADMITTED, naming the kind comment, because not every read of a comment binds the visibility predicate, and 403 AUTHOR_NAMES_NOBODY on a credential that proves no author, the deployment's shared bearer; any other word is 400 INVALID_ATTRIBUTE_VALUE; and each refusal stores nothing. A comment on a quote of a retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing; in an issue's decisions document once it is retired it is 409 DECISIONS_ARE_NODES instead: a decision is a `decision` block in the spec. A reply to a thread on a quote of a retired document is taken, and writes nothing into the document. " + commentPartiesDescription +
-		" " + limitedCommentMentionDescription +
+	Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:  core.SightPathForAPI,
+	Description: "Comment on an issue, a document quote, or an ask. under names the node of the issue's conversation tree the comment is written under: the issue itself, dispatch://KEY, which writes it at the top of the tree by one part_of, the answer and the comment.created event repeating the address in under; a requirement or a check of the issue, a rejected one included, under which it stands the same way; or an ask or a comment of the issue, which makes it the reply to that ask or comment exactly as ask_id or reply_to would. after, sent with under, names the node right above the comment's place among the nodes that stand right under under, or under itself for the first place; the comment keeps that place whatever is written later, and without after it stands after every node under under made before it. An after that names no such node the caller can read is 400 UNDER_INPUT. responds_to names an earlier ask or comment of the issue that stands right under the same node as this comment: the comment then holds a responds_to to it, the conversation read sends that address, and without under the comment is written under the node that row stands under, and without after it stands after that row and the rows that respond to it. A responds_to that names no such row the caller can read is 400 UNDER_INPUT, and one on a comment of a document or beside anchor, reply_to, ask_id, reply_to_block or suggestion is 400 INVALID_COMMENT. A message takes its replies at POST /api/v2/issues/{key}/messages with in_reply_to, and under one is 400 UNDER_INPUT naming that route; an under that names no node of the issue the caller can read is 400 UNDER_INPUT in the same words whatever the cause, and one beside anchor, reply_to, ask_id, reply_to_block or suggestion is 400 INVALID_COMMENT. A reply names the comment it answers in reply_to, and one block of it in reply_to_block; with ask_id in place of reply_to, reply_to_block names one part of that ask. " + core.CommentQuoteDescription() + " A reply to a deleted comment is 409 POST_DELETED: a withdrawn post takes no new text. visibility is project, the default, which writes the comment as every comment is written, for every reader its issue or document has; author is refused 400 VISIBILITY_NOT_ADMITTED, naming the kind comment, because not every read of a comment binds the visibility predicate, and 403 AUTHOR_NAMES_NOBODY on a credential that proves no author, the deployment's shared bearer; any other word is 400 INVALID_ATTRIBUTE_VALUE; and each refusal stores nothing. A comment on a quote of a retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing; in an issue's decisions document once it is retired it is 409 DECISIONS_ARE_NODES instead: a decision is a `decision` block in the spec. A reply to a thread on a quote of a retired document is taken, and writes nothing into the document. " + core.CommentPartiesDescription +
+		" " + core.LimitedCommentMentionDescription +
 		" Create a comment, thread reply or suggestion. A comment anchor uses the same quote or mark_id forms " +
 		"as an ask. A reply uses its root’s anchor and cannot supply a separate anchor. reply_to_block names " +
 		"a block of the comment in reply_to, even if that comment is in an ask thread. If reply_to_block is " +
@@ -29,12 +31,14 @@ var routePostV1IssuesKeyComments = declareRoute(routeDecl{
 		"suggestion and its replacement. A write that exceeds either limit and increases its size returns 413 " +
 		"CAP_EXCEEDED with the bound and both sizes. A quote mark returns 413 CAP_EXCEEDED if it increases " +
 		fmt.Sprintf("mark IDs and authors past the document’s %s mark limit.", docs.MaxAnchorSizeText()),
-	Handler:    (*server).createComment,
-	Replay:     commentReplay,
-	Successor:  successorIs(http.MethodPost, "/issues/{key}/comments"),
-	WriteClass: scopeProject,
-	Delegation: delegationIssueComment,
-	Shape: routeShape{
-		Status: http.StatusCreated, Response: commentWriteResponse{}, Request: commentInput{}, Advice: writeAdvice{},
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).createComment(arg0, arg1)
+	},
+	Replay:     core.CommentReplay,
+	Successor:  core.SuccessorIs(http.MethodPost, "/issues/{key}/comments"),
+	WriteClass: core.ScopeProjectForAPI,
+	Delegation: core.DelegationIssueCommentForAPI,
+	Shape: core.RouteShape{
+		Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Request: core.CommentInput{}, Advice: displaymodel.WriteAdvice{},
 	},
 })

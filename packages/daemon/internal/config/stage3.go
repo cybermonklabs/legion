@@ -855,6 +855,9 @@ func resolveStage3(file fileConfig, configDir string, cfg *Config) error {
 	if file.GoalCheckInterval != nil {
 		cfg.GoalCheckInterval = *file.GoalCheckInterval
 	}
+	if file.StalledTreeNotice != nil {
+		cfg.StalledTreeNotice = *file.StalledTreeNotice
+	}
 	if file.PodUpdateMaxOpenRounds != nil {
 		cfg.PodUpdateMaxOpenRounds = file.PodUpdateMaxOpenRounds
 	}

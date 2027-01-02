@@ -276,8 +276,19 @@ func TestDaemonDelegationRefusals(t *testing.T) {
 			t.Fatalf("other principal's name claim = %d %s, want 200", other.Status, other.Body)
 		}
 		f.RegisterSubject(t, subject.Session, ciphertest.DelegationAccount)
+		uses := func() (count int) {
+			t.Helper()
+			if err := f.Broker.Store.Pool.QueryRow(testwait.Context(t), `select count(*) from oauth_token_facts where session=$1`, subject.Session).Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			return count
+		}
+		before := uses()
 		refuse(t, ciphertest.DelegationForm(subject.Session, f.Daemon.AccessToken), f.Daemon.Key,
 			"DELEGATION_SUBJECT_NAME_HELD", ciphertest.DelegationDaemonSession, "name")
+		if after := uses(); after != before {
+			t.Errorf("the refused delegation left %d rows of the other account's session in the record, want %d", after, before)
+		}
 	})
 	t.Run("reserved_name", func(t *testing.T) {
 		subject := f.RegisterSubject(t, ciphertest.DelegationReservedSession, ciphertest.DelegationAccount)
@@ -540,6 +551,20 @@ func TestDaemonDelegationSubjectSessionMismatch(t *testing.T) {
 				"invalid_grant", "DELEGATION_SUBJECT_SESSION_MISMATCH", ciphertest.DelegationDaemonSession, fixed)
 		})
 	}
+}
+
+//nolint:paralleltest // logtest.SetDefault captures the fixed-session refusal code and identities.
+func TestDaemonDelegationHoldsAJobAccountToTheSessionsItsEntryLists(t *testing.T) {
+	capture := &logtest.Recorder{}
+	logtest.SetDefault(t, capture)
+	f := ciphertest.NewDelegationRig(t)
+	listed := f.RegisterSubject(t, "acme-listed-job", ciphertest.DelegationServiceAccount)
+	unlisted := f.RegisterSubject(t, "acme-unlisted-job", ciphertest.DelegationServiceAccount)
+	baseURL := f.Broker.DelegationReplicaWithJobs(t, ciphertest.DelegationAccounts,
+		ciphertest.DelegationServiceAccount+"=ACME=acme-first-job>"+listed.Session)
+	requireDaemonDelegationToken(t, ciphertest.TokenForm(t, baseURL, f.Daemon.Key, ciphertest.DelegationForm(listed.Session, f.Daemon.AccessToken)))
+	requireDelegationRefusal(t, f.Broker, capture, baseURL, f.Daemon.Key, ciphertest.DelegationForm(unlisted.Session, f.Daemon.AccessToken),
+		"invalid_grant", "DELEGATION_SUBJECT_SESSION_MISMATCH", ciphertest.DelegationDaemonSession, "acme-first-job", listed.Session)
 }
 
 func TestDaemonDelegationRefreshFieldsUseRefreshGrant(t *testing.T) {

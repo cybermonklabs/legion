@@ -14,18 +14,10 @@ COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/
 RUN --mount=type=bind,from=go-licenses-modules,target=/go-licenses-modules \
     GOPROXY="file:///go-licenses-modules,$GOPROXY" go-third-party-notices.sh --install
 
-COPY packages/envoy/go.mod packages/envoy/go.sum ./
-COPY packages/envoy/cmd/merge-window ./cmd/merge-window
-COPY packages/envoy/checknames ./checknames
-COPY packages/envoy/cievidence ./cievidence
-COPY packages/envoy/commitid ./commitid
-COPY packages/envoy/httpoutage ./httpoutage
-COPY packages/envoy/internal/contracts ./internal/contracts
-COPY packages/envoy/internal/dispatch/mergewindow/conflicts ./internal/dispatch/mergewindow/conflicts
-COPY packages/envoy/internal/id ./internal/id
-COPY packages/envoy/internal/logging ./internal/logging
-COPY packages/envoy/internal/prtext ./internal/prtext
-COPY packages/envoy/listenerwire ./listenerwire
+# The whole module, so a new import needs no edit here (unless the root .dockerignore drops its
+# directory). Package lists here and in intake-receiver.Dockerfile missed new imports twice
+# (#13801, #15759), and only the release failed.
+COPY packages/envoy ./
 
 RUN mkdir -p /out \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) go build -trimpath -o /out/envoy-merge-window ./cmd/merge-window \

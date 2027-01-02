@@ -163,6 +163,64 @@ func TestASettlementsStampCarriesTheAuthorAnotherProcessRecorded(t *testing.T) {
 	requireNoRecordedAskAuthors(t, pair.database, pair.artifactID)
 }
 
+func TestAQuestionUnderAReusedIDIsItsTypistsWhenAnotherProcessFinishesItsSettlement(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name string
+		full bool
+	}{
+		{name: "the repairs fit"},
+		{name: "the repairs do not fit", full: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			pair := newProcessPair(t)
+			bob, alice := model.Actor{Kind: "user", ID: "bob-on-task-a"}, model.Actor{Kind: "user", ID: "alice-on-task-a"}
+			const question = "Which region goes last?"
+			settleCurrentGeneration(t, pair.taskA, pair.artifactID)
+			for _, edit := range []struct {
+				by   model.Actor
+				edit func(*pmdoc.Node) *pmdoc.Node
+			}{
+				{bob, appendBlocks(t, ":::ask{#reused urgency=\"med\" multiple=\"false\"}\nWhich region goes first?\n:::\n")},
+				{bob, removeBlockWithID("reused")},
+				{alice, func(tree *pmdoc.Node) *pmdoc.Node {
+					tree = appendBlocks(t, limitedAsk+"\n:::ask{#reused urgency=\"med\" multiple=\"false\"}\n"+question+"\n:::\n")(tree)
+					emptyMalformedOption(tree)
+					return tree
+				}},
+			} {
+				editAsBrowserPeer(t, pair.taskA, pair.artifactID, 1, edit.by, edit.edit)
+				waitForLandedAppends(t, pair.taskA, pair.artifactID)
+			}
+			if recorded := recordedAskAuthors(t, pair.database, pair.artifactID); recorded["reused"] != bob {
+				t.Fatalf("doc_ask_block_authors before the settlement = %+v, want reused still recorded as bob", recorded)
+			}
+			opened := 1
+			if test.full {
+				pair.taskA.roomItemLimit = 1
+				opened = 0
+			}
+
+			settleCurrentGeneration(t, pair.taskA, pair.artifactID)
+			if asked := asksOn(t, pair.taskA, pair.artifactID); asked != opened {
+				t.Fatalf("task A's settlement opened %d questions, want %d", asked, opened)
+			}
+			if owed, err := settlementPending(t.Context(), pair.database.Pool, pair.artifactID); err != nil || owed != test.full {
+				t.Fatalf("after task A's settlement the document owes one: %t (%v), want %t", owed, err, test.full)
+			}
+
+			settleCurrentGeneration(t, pair.taskB, pair.artifactID)
+			if author := askAuthorByQuestion(t, pair.taskB, pair.artifactID, question); author != alice {
+				t.Fatalf("alice's question has author %+v, want alice", author)
+			}
+			if author, stored := recordedAskAuthors(t, pair.database, pair.artifactID)["reused"]; stored {
+				t.Fatalf("the settled question still has the recorded author %+v", author)
+			}
+		})
+	}
+}
+
 func TestASettlementDeletesTheRecordedAuthorOfABlockGoneFromTheDocument(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)

@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"runtime"
-	"slices"
 	"strconv"
 	"sync"
 	"unique"
@@ -93,16 +92,21 @@ func (r knownRow) stored() kvchunk.Layout {
 }
 
 type knownScopeKey struct {
-	principal, projects string
-	listed              bool
+	principal, projects, refused string
+	listed                       bool
+	credential                   scopeCredential
 }
 
 func scopeKey(scope *KnownScope) knownScopeKey {
-	var projects []byte
-	for _, project := range scope.projects {
-		projects = strconv.AppendQuote(projects, project)
+	return knownScopeKey{principal: scope.principal, projects: quotedNames(scope.projects), refused: quotedNames(scope.refused), listed: scope.projects != nil, credential: scope.credential}
+}
+
+func quotedNames(names []string) string {
+	var quoted []byte
+	for _, name := range names {
+		quoted = strconv.AppendQuote(quoted, name)
 	}
-	return knownScopeKey{principal: scope.principal, projects: string(projects), listed: scope.projects != nil}
+	return string(quoted)
 }
 
 var sharedExtras sync.Map
@@ -118,7 +122,8 @@ func sharedScopeExtra(scope *KnownScope) *knownRowExtra {
 	if principal != "" {
 		principal = unique.Make(principal).Value()
 	}
-	extra := &knownRowExtra{scope: &KnownScope{projects: slices.Clone(scope.projects), principal: principal}}
+	extra := &knownRowExtra{scope: NewKnownScope(principal, scope.tokenProjects())}
+	extra.scope.credential = scope.credential
 	pointer := weak.Make(extra)
 	for {
 		held, loaded := sharedExtras.LoadOrStore(key, pointer)

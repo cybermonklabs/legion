@@ -26,7 +26,8 @@ const REF_PATTERN = "refs/[A-Za-z0-9_./*?\\[\\]-]{1,200}";
 const REF_PATTERN_LIST = `${REF_PATTERN}(?:, ${REF_PATTERN}){0,31}`;
 const CLAIM_FORM = `(?:${escapeRegExp(COMMIT_ID_RULE_WORDS)}|a positive decimal number a signed 64-bit integer holds)`;
 const IDENTITY = `(?:${K8S_ACCOUNT}|${REPOSITORY}/${WORKFLOW_PATH}|${EMAIL})`;
-const FIXED_SESSION = "[A-Za-z0-9._:@/+-]{1,200}";
+const FIXED_SESSION = "[A-Za-z0-9._:@/+=,-]{1,200}";
+const FIXED_SESSIONS = `${FIXED_SESSION}(?: or ${FIXED_SESSION}){0,31}`;
 const PROJECT_LIST = `${PROJECT_SLOT}(?: ${PROJECT_SLOT}){0,31}`;
 const JOB_LIST = `(?:public(?:,${PROJECT_SLOT}){0,16}|${PROJECT_SLOT})`;
 const SERVICE = "[A-Za-z0-9._-]{1,100}";
@@ -63,6 +64,7 @@ const POLICY_SENTINELS = {
   noPodBinding: "exchange: the subject token is bound to no pod",
   sessionMismatch: "exchange: the request names a session the entry does not fix",
   sessionRequired: "exchange: the request names no session and the entry fixes none",
+  sessionNotChosen: "exchange: the request names no session and the entry fixes several",
   sessionInvalid: "exchange: the request names an unusable session",
   claimMissing: "exchange: the subject token carries no such claim",
   emailNotVerified: "exchange: the subject token's email address is not verified",
@@ -102,7 +104,7 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
     "sessionFixed",
     "%s's tokens all name the session %s, which every pod of it may use, so its pods are registered for no name",
     K8S_ACCOUNT,
-    FIXED_SESSION
+    FIXED_SESSIONS
   ),
   policy(
     "sessionInvalid",
@@ -248,7 +250,8 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
     "the subject token names no machine credential id, so it is not a machine login's token"
   ),
   policy("claimMissing", "the machine credential records no approver to act for"),
-  policy("sessionMismatch", "%s's tokens name the session %s", IDENTITY, FIXED_SESSION),
+  policy("sessionMismatch", "%s's tokens name the session %s", IDENTITY, FIXED_SESSIONS),
+  policy("sessionNotChosen", "%s's tokens name the session %s", IDENTITY, FIXED_SESSIONS),
   policy(
     "sessionRequired",
     "%s is listed with no session of its own, so the request names one",
@@ -316,6 +319,8 @@ const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   `The subject token was refused: its entry names the project ${PROJECT_SLOT}, which its person ${PERSON_SLOT} cannot see\\.`,
   `The subject token was refused: its entry names no project, and its person ${PERSON_SLOT} is a restricted member, who sees only the projects that name them\\.`,
   "Dispatch could not be asked whether the token's person sees the projects it names; try again\\.",
+  "Dispatch has not confirmed this session's new use; try again\\.",
+  "The broker's record of session uses did not answer in time; try again\\.",
   "Claim 'iss' from token names no issuer this broker's exchange takes\\.",
   "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again\\.",
   `The subject token was refused: the pod acts for ${PERSON_SLOT}, a restricted member, and a person's pod's token acts as its person, which a restricted member's token never does; run the restricted member's agents on their own machine login, held to one project\\.`,

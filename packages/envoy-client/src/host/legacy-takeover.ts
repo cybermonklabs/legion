@@ -1,7 +1,14 @@
-import { randomUUID } from "node:crypto";
+import { dedupeKeyNamesItsEvent } from "@legion/contracts";
 import { readInboundCard } from "../inbound-card";
 import type { HandledIdentity } from "./identity";
-import { attemptKey, commandKey, decideDelivery, namesOf } from "./identity";
+import {
+  commandKey,
+  decideDelivery,
+  digestOfWords,
+  isSameAttempt,
+  namesOf,
+  wordsKey,
+} from "./identity";
 import type {
   Binding,
   CommandPayload,
@@ -13,7 +20,7 @@ import type {
   RecordView,
   TakeoverCheckpoint,
 } from "./records";
-import { sameBinding } from "./records";
+import { hostRecord, sameBinding } from "./records";
 
 export function identityFromCard(binding: Binding, content: string): HandledIdentity | undefined {
   const card = readInboundCard(content);
@@ -30,8 +37,56 @@ export function identityFromCard(binding: Binding, content: string): HandledIden
     sessionMail: true,
     eventId: card.id,
     sender: card.sessionId ?? card.from,
-    words: card.said,
+    wordsDigest: digestOfWords(card.said),
   };
+}
+
+export function legacyCardIdentity(
+  identity: HandledIdentity,
+  dedupeKey: string | undefined
+): HandledIdentity {
+  if (dedupeKey === undefined) return identity;
+  if (identity.source !== "github" && identity.source !== "slack") {
+    return { ...identity, dedupeKey };
+  }
+  const sourceEventId = identity.sourceEventId ?? dedupeKey.slice(dedupeKey.indexOf(".") + 1);
+  return {
+    ...identity,
+    dedupeKey,
+    ...(dedupeKeyNamesItsEvent({
+      source: identity.source,
+      source_event_id: sourceEventId,
+      dedupe_key: dedupeKey,
+    })
+      ? { sourceEventId }
+      : {}),
+  };
+}
+
+export type LegacyEnd<Row> =
+  | { readonly kind: "shown"; readonly row?: Row | undefined }
+  | { readonly kind: "stopped"; readonly at: number };
+
+export type LegacyTrace<Row> =
+  | { readonly kind: "noted"; readonly attempt: number }
+  | LegacyEnd<Row>;
+
+export function legacyAttempts<Row>(
+  traces: Iterable<LegacyTrace<Row>>
+): ReadonlyMap<number, LegacyEnd<Row> | undefined> {
+  const ends = new Map<number, LegacyEnd<Row> | undefined>();
+  const open: number[] = [];
+  for (const trace of traces) {
+    if (trace.kind === "noted") {
+      if (ends.has(trace.attempt)) continue;
+      ends.set(trace.attempt, undefined);
+      open.push(trace.attempt);
+      continue;
+    }
+    const ended = trace.kind === "shown" ? [open.shift() ?? 1] : open.splice(0);
+    for (const attempt of ended) ends.set(attempt, trace);
+  }
+  return ends;
 }
 
 export function needsLegacyTakeover(view: RecordView, current: TakeoverCheckpoint): boolean {
@@ -57,13 +112,24 @@ export type LegacyTakeoverInput = {
   readonly now: number;
   readonly checkpoint: TakeoverCheckpoint;
   readonly follows:
-    | { readonly kind: "replace"; readonly topics: readonly string[] }
+    | {
+        readonly kind: "replace";
+        readonly topics: readonly string[];
+        readonly unfollowed?: readonly string[];
+        readonly unreleasedShortKeys?: readonly string[];
+      }
     | { readonly kind: "retain" }
     | { readonly kind: "unavailable"; readonly reason: string };
-  readonly rows: Iterable<{ readonly content: string; readonly effect: DurableEffect }>;
+  readonly rows: Iterable<
+    { readonly effect: DurableEffect } & (
+      | { readonly content: string }
+      | { readonly identity: HandledIdentity }
+    )
+  >;
   readonly people: Iterable<{
     readonly identity: HandledIdentity;
     readonly evidence?: LegacyEvidence;
+    readonly takenAt?: number | undefined;
   }>;
   readonly commands: Iterable<CommandPayload>;
 };
@@ -79,17 +145,7 @@ export function computeLegacyTakeover(input: LegacyTakeoverInput): HostRead<read
   const make = <K extends HostRecord["kind"]>(
     kind: K,
     payload: HostRecordPayloads[K]
-  ): HostRecord<K> => {
-    return {
-      format: 1,
-      required: true,
-      ...binding,
-      id: randomUUID(),
-      recordedAt: now,
-      kind,
-      payload,
-    } as HostRecord<K>;
-  };
+  ): HostRecord<K> => hostRecord(binding, kind, payload, now);
   const addEvidence = (identity: HandledIdentity, evidence: LegacyEvidence) => {
     const names = namesOf(identity).map(({ text }) => text);
     const exact = names.join("\n");
@@ -107,14 +163,17 @@ export function computeLegacyTakeover(input: LegacyTakeoverInput): HostRead<read
   for (const row of input.rows) {
     if (!sameBinding(binding, row.effect.row.binding))
       return { kind: "unavailable", reason: "Imported row belongs to another binding" };
-    const identity = identityFromCard(binding, row.content);
+    const identity = "identity" in row ? row.identity : identityFromCard(binding, row.content);
+    if (identity !== undefined && identity.sessionId !== binding.sessionId)
+      return { kind: "unavailable", reason: "Imported identity belongs to another binding" };
     if (identity !== undefined) addEvidence(identity, { kind: "conversation", effect: row.effect });
   }
   for (const person of input.people) {
     if (person.identity.person === undefined)
       return { kind: "unavailable", reason: "Legacy person evidence has no exact attribution" };
     if (person.evidence === undefined) {
-      records.push(make("acceptance-attempt", { identity: person.identity, acceptedAt: now }));
+      const { identity, takenAt } = person;
+      records.push(make("acceptance-attempt", { identity, acceptedAt: now, takenAt }));
     } else {
       addEvidence(person.identity, person.evidence);
     }
@@ -132,6 +191,12 @@ export function computeLegacyTakeover(input: LegacyTakeoverInput): HostRead<read
       make("follow-change", {
         operation: "replace",
         topics: [...new Set(input.follows.topics)],
+        ...(input.follows.unfollowed === undefined
+          ? {}
+          : { unfollowed: [...new Set(input.follows.unfollowed)] }),
+        ...(input.follows.unreleasedShortKeys === undefined
+          ? {}
+          : { unreleasedShortKeys: [...new Set(input.follows.unreleasedShortKeys)] }),
       })
     );
   const priorSources = new Map(
@@ -156,6 +221,57 @@ export type CommandDecision =
   | { readonly kind: "answered"; readonly command: Extract<CommandPayload, { state: "answered" }> }
   | { readonly kind: "result-not-known"; readonly command?: CommandPayload };
 
+function startedCopy(
+  view: RecordView,
+  { person }: HandledIdentity,
+  attempt: number | undefined
+): CommandPayload | undefined {
+  if (person === undefined) return undefined;
+  for (const command of view.commands.values()) {
+    if (
+      command.state !== "queued" &&
+      command.identity.person?.id === person.id &&
+      (attempt === undefined || command.identity.person.attempt === attempt)
+    )
+      return command;
+  }
+  return undefined;
+}
+
+export function hasStarted(view: RecordView, identity: HandledIdentity): boolean {
+  return startedCopy(view, identity, undefined) !== undefined;
+}
+
+export function queuedCommand(
+  view: RecordView,
+  identity: HandledIdentity
+): CommandPayload | undefined {
+  const words = wordsKey(identity);
+  if (words === undefined) return undefined;
+  for (const command of view.commands.values()) {
+    if (command.state === "queued" && wordsKey(command.identity) === words) return command;
+  }
+  return undefined;
+}
+
+export function wasTakenBack(
+  view: RecordView | undefined,
+  waiting: Iterable<HandledIdentity>,
+  identity: HandledIdentity
+): boolean {
+  for (const copy of waiting) {
+    if (isSameAttempt(copy, identity)) return true;
+  }
+  for (const completion of view?.completions ?? []) {
+    if (
+      (completion.outcome.kind === "withdrawn" || completion.outcome.kind === "stop-not-known") &&
+      isSameAttempt(completion.identity, identity)
+    )
+      return true;
+  }
+  return false;
+}
+
 export function decideCommand(
   view: RecordView,
   identity: HandledIdentity,
@@ -167,8 +283,13 @@ export function decideCommand(
   if (command?.state === "answered") return { kind: "answered", command };
   if (command !== undefined && command.state !== "queued")
     return { kind: "result-not-known", command };
-  const taken = commandAt(view.commandsByName.get(attemptKey(identity) ?? "")?.key);
-  if (taken !== undefined && taken.state !== "queued") return { kind: "result-not-known" };
+  const hasSameKey = namesOf(identity).some(({ rule, text }) => {
+    if (rule !== "attempt" && rule !== "later-attempt") return false;
+    const taken = commandAt(view.commandsByName.get(text)?.key);
+    return taken !== undefined && taken.state !== "queued";
+  });
+  const hasAttemptStarted = startedCopy(view, identity, identity.person?.attempt) !== undefined;
+  if (hasSameKey || hasAttemptStarted) return { kind: "result-not-known" };
   const boundary = view.initialization?.firstUpgradedAt;
   if (
     boundary === undefined ||

@@ -12,7 +12,7 @@ It gives a line's fields with its `message` and `severity` among them, as `packa
 `line_fields` reads any of three forms: slog's text line (`time=… level=… msg="…" key=value`), slog's JSON object with a string `level` and `msg`, and the JSON object of `logging.NewCloudHandler` with a string `severity` and `message`.
 A line of slog's forms has its `msg` as `message` and its `level` as `severity`, with slog's `WARN` named `WARNING`; a text line's values are strings.
 A text line with a repeated field name is refused whole, including a repeated `msg`, so a later field cannot disguise another message as the line the reader wants.
-The server's default logger writes slog's text, and its writers with handlers of their own write slog's JSON.
+The writers of one server do not share one form, so a reader takes every form.
 `json_line_fields` is the reader of this checkout's own server, and reads every form as `line_fields` does.
 
 The program can read a build other than the head, so the reader takes every form.

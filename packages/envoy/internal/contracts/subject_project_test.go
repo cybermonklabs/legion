@@ -9,6 +9,21 @@ import (
 )
 
 type subjectProjectFixture struct {
+	PrivateSubjects []struct {
+		Subject string `json:"subject"`
+		Project string `json:"project"`
+		Public  string `json:"public"`
+	} `json:"privateSubjects"`
+	RecordSubjects []struct {
+		Subject string `json:"subject"`
+		Project string `json:"project"`
+		Issue   string `json:"issue"`
+		Type    string `json:"type"`
+	} `json:"recordSubjects"`
+	PrivateRecordFilters []struct {
+		Topic  string `json:"topic"`
+		Filter string `json:"filter"`
+	} `json:"privateRecordFilters"`
 	Families []string `json:"families"`
 	Builders []struct {
 		Fn   string   `json:"fn"`
@@ -155,15 +170,19 @@ func readSubjectProjectFixture(t *testing.T) subjectProjectFixture {
 func TestTheGeneratedBuildersWriteTheSharedFixturesNames(t *testing.T) {
 	t.Parallel()
 	builders := map[string]func(args []string) string{
-		"dispatchIssueSubject":  func(args []string) string { return DispatchIssueSubject(args[0], args[1], args[2]) },
-		"dispatchRecordSubject": func(args []string) string { return DispatchRecordSubject(args[0], args[1], args[2]) },
-		"agentSubject":          func(args []string) string { return AgentSubject(args[0], args[1]) },
-		"legacyAgentSubject":    func(args []string) string { return LegacyAgentSubject(args[0]) },
-		"roleSubject":           func(args []string) string { return RoleSubject(args[0], args[1]) },
-		"legionWakeSubject":     func(args []string) string { return LegionWakeSubject(args[0]) },
-		"legionStateSubject":    func(args []string) string { return LegionStateSubject(args[0]) },
-		"legionWorkerSubject":   func(args []string) string { return LegionWorkerSubject(args[0]) },
-		"mergeBotRunSubject":    func(args []string) string { return MergeBotRunSubject(args[0], args[1]) },
+		"dispatchIssueSubject":    func(args []string) string { return DispatchIssueSubject(args[0], args[1], args[2]) },
+		"dispatchRecordSubject":   func(args []string) string { return DispatchRecordSubject(args[0], args[1], args[2]) },
+		"dispatchDocumentSubject": func(args []string) string { return DispatchDocumentSubject(args[0], args[1], args[2]) },
+		"dispatchProjectSubject":  func(args []string) string { return DispatchProjectSubject(args[0], args[1]) },
+		"roleTopic":               func(args []string) string { return RoleTopic(args[0]) },
+		"githubFilter":            func(args []string) string { return GithubFilter(args[0]) },
+		"agentSubject":            func(args []string) string { return AgentSubject(args[0], args[1]) },
+		"legacyAgentSubject":      func(args []string) string { return LegacyAgentSubject(args[0]) },
+		"roleSubject":             func(args []string) string { return RoleSubject(args[0], args[1]) },
+		"legionWakeSubject":       func(args []string) string { return LegionWakeSubject(args[0]) },
+		"legionStateSubject":      func(args []string) string { return LegionStateSubject(args[0]) },
+		"legionWorkerSubject":     func(args []string) string { return LegionWorkerSubject(args[0]) },
+		"mergeBotRunSubject":      func(args []string) string { return MergeBotRunSubject(args[0], args[1]) },
 	}
 	for _, row := range readSubjectProjectFixture(t).Builders {
 		build, ok := builders[row.Fn]
@@ -347,6 +366,42 @@ func TestEverySubjectProjectFamilyIsAPrefixAndWildcardOrALiteralSubject(t *testi
 			t.Errorf("family %q is not a literal prefix followed by .>", family)
 		case strings.ContainsAny(prefix, "*>") || strings.Contains(family, ".."):
 			t.Errorf("family %q holds a wildcard or an empty token before its end", family)
+		}
+	}
+}
+
+func TestPrivateRecordSubjectContracts(t *testing.T) {
+	t.Parallel()
+	fixture := readSubjectProjectFixture(t)
+	for _, row := range fixture.PrivateSubjects {
+		project, subject, ok := SplitPrivate(row.Subject)
+		if project != row.Project || subject != row.Public || ok != (row.Project != "") {
+			t.Errorf("SplitPrivate(%q) = %q, %q, %v; want %q, %q", row.Subject, project, subject, ok, row.Project, row.Public)
+		}
+		want := row.Public
+		if want == "" {
+			want = row.Subject
+		}
+		if got := PublicForm(row.Subject); got != want {
+			t.Errorf("PublicForm(%q) = %q, want %q", row.Subject, got, want)
+		}
+		if got := TopicForms(row.Subject); !slices.Equal(got, []string{row.Subject}) {
+			t.Errorf("private routing became a topic synonym: %q", got)
+		}
+		if row.Project != "" && PrivateSubject(row.Project, row.Public) != row.Subject {
+			t.Errorf("PrivateSubject(%q, %q) did not rebuild %q", row.Project, row.Public, row.Subject)
+		}
+	}
+	for _, row := range fixture.RecordSubjects {
+		project, issue, typ, ok := DispatchRecordSubjectParts(row.Subject)
+		if project != row.Project || issue != row.Issue || typ != row.Type || ok != (row.Project != "") {
+			t.Errorf("DispatchRecordSubjectParts(%q) = %q, %q, %q, %v; want %q, %q, %q", row.Subject, project, issue, typ, ok, row.Project, row.Issue, row.Type)
+		}
+	}
+	for _, row := range fixture.PrivateRecordFilters {
+		filter, ok := PrivateRecordFilter(row.Topic)
+		if filter != row.Filter || ok != (row.Filter != "") {
+			t.Errorf("PrivateRecordFilter(%q) = %q, %v; want %q", row.Topic, filter, ok, row.Filter)
 		}
 	}
 }

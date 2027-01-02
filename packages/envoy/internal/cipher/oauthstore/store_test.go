@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/testpool"
 )
 
-func newStore(t *testing.T) (*oauthstore.Store, *pgxpool.Pool) {
+func newStore(t testing.TB) (*oauthstore.Store, *pgxpool.Pool) {
 	t.Helper()
 	pool, err := testpool.NewPool(context.Background(), storetest.URL(t))
 	if err != nil {
@@ -823,7 +823,7 @@ func TestBeginTXJoinsTheCallersTransaction(t *testing.T) {
 	}
 }
 
-func pinIssuer(t *testing.T, s *oauthstore.Store, ctx context.Context) context.Context {
+func pinIssuer(t testing.TB, s *oauthstore.Store, ctx context.Context) context.Context {
 	t.Helper()
 	if _, err := s.Secret(ctx); err != nil {
 		t.Fatal(err)

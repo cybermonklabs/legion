@@ -1,7 +1,9 @@
 package delivery
 
 import (
+	"fmt"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -338,6 +340,51 @@ func TestARepairReadAnEventFencedOffKeepsItsDebt(t *testing.T) {
 	if got := owed(); got != 0 {
 		t.Errorf("after an unfenced read, #7 owes %d reads, want none", got)
 	}
+}
+
+// An event that only owes a read fences nothing off, so a repair read already under way can hold
+// an answer older than the event. That debt outlasts the read, and a debt made again keeps its
+// place in the line, or a busy pull request would never have its turn.
+func TestARepairOwedAgainDuringItsReadIsStillOwed(t *testing.T) {
+	t.Parallel()
+	r, fake, in := windowRepairTestRig(t)
+	ctx := t.Context()
+	seedWindowHead(t, ctx, r.pool, "acme/widgets", 8, "main")
+	owe := func(delivery string, number int) {
+		if _, err := in.route(ctx, nil, &contracts.Envelope{EventID: delivery, Source: "github", SourceEventID: delivery,
+			Topic: fmt.Sprintf("%sacme.widgets.pr.%d", contracts.GithubTopicPrefix, number), GithubEvent: "pull_request",
+			GithubBodyOmitted: &contracts.EnvelopeGithubBodyOmitted{BodyOmitted: "past max_payload", BodyBytes: 2 << 20, Event: "pull_request",
+				Action: "synchronize", Delivery: delivery, Repository: "acme/widgets", Number: strconv.Itoa(number)}}); err != nil {
+			t.Errorf("route %s: %v", delivery, err)
+		}
+	}
+	requireOwed := func(when string, want ...int) {
+		t.Helper()
+		var owed []int
+		if err := r.pool.QueryRow(ctx, `select coalesce(array_agg(number order by owed_at), '{}') from merge_window_repairs where repo = 'acme/widgets'`).Scan(&owed); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(owed, want) {
+			t.Fatalf("%s the reads owed, longest first, are of %v, want %v", when, owed, want)
+		}
+	}
+	owe("delivery-7", 7)
+	owe("delivery-8", 8)
+	owe("delivery-7-again", 7)
+	requireOwed("after a second event of #7", 7, 8)
+
+	fake.mu.Lock()
+	fake.direct[7], fake.direct[8] = windowTestPull(7, "main"), windowTestPull(8, "main")
+	fake.beforeDirect = sync.OnceFunc(func() { owe("delivery-7-during", 7) })
+	fake.mu.Unlock()
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the repair pass with an event of #7 during its read: %v", err)
+	}
+	requireOwed("after a read of #7 and #8 with an event of #7 during it", 7)
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the pass after: %v", err)
+	}
+	requireOwed("after a read of #7 with no event during it")
 }
 
 func codeOwnersRepairRig(t *testing.T) (*WindowReconcile, *codeOwnersGitHub) {

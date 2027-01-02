@@ -124,6 +124,66 @@ func TestAPassGoesOnFromTheVersionsAnOlderBuildWasReading(t *testing.T) {
 	}
 }
 
+func TestTheWindowCountsFromTheStartOfThePass(t *testing.T) {
+	ctx := context.Background()
+	database, fill := openFill(t)
+	texts := len(seedOneOfEveryKind(t, database)) + len(seedNodeModelTexts(t, database))
+	ageEveryText(t, database, 31)
+	version := pmdoc.DisplayTreeVersionNow()
+	seed(t, database, fmt.Sprintf(`insert into text_tree_rebuild (version, through) values (%d, now() - interval '2 days')`, version))
+
+	at, err := openCursor(ctx, fill, version)
+	if err != nil {
+		t.Fatalf("open the cursor: %v", err)
+	}
+	left, err := rowsLeft(ctx, fill, at)
+	if err != nil {
+		t.Fatalf("count the rows left: %v", err)
+	}
+	done, err := fillVersion(ctx, fill, version, unpaced())
+	if err != nil || !done.finished {
+		t.Fatalf("go on with the pass that started two days ago: finished=%v, %v", done.finished, err)
+	}
+	if done.texts != texts || left != int64(done.rows) {
+		t.Errorf("a pass that started two days ago counted %d rows left and took %d texts of %d rows, want all %d texts, which were 29 days old when it started",
+			left, done.texts, done.rows, texts)
+	}
+}
+
+func TestABatchCountsTheOldRowsItReadsOverAllKindsTogether(t *testing.T) {
+	database, fill := openFill(t)
+	seedOneOfEveryKind(t, database)
+	ageEveryText(t, database, 31)
+	const seeded, limit = 8, 2
+	withFillBatch(t, limit)
+
+	done, err := fillVersion(context.Background(), fill, pmdoc.DisplayTreeVersionNow(), unpaced())
+	if err != nil || !done.finished {
+		t.Fatalf("fill the old texts: finished=%v, %v", done.finished, err)
+	}
+	if done.rows != 0 || done.batches != seeded/limit+1 {
+		t.Errorf("the pass took %d rows in %d batches, want none of the %d old rows of seven kinds in %d batches of %d rows read",
+			done.rows, done.batches, seeded, seeded/limit+1, limit)
+	}
+}
+
+func TestEveryKindsReadCountsItsOldRowsAgainstItsLimit(t *testing.T) {
+	database, fill := openFill(t)
+	seedOneOfEveryKind(t, database)
+	seedNodeModelTexts(t, database)
+	ageEveryText(t, database, 31)
+	for _, source := range treeSources {
+		read, err := readSource(context.Background(), fill, source, cursor{through: time.Now(), kind: source.kind}, 1)
+		if err != nil {
+			t.Fatalf("read one old %s: %v", source.kind, err)
+		}
+		if read.walked != 1 || read.taken != 0 {
+			t.Errorf("a read of one %s where every one is old walked %d rows and took %d, want 1 and 0: its age filter stands before its limit",
+				source.kind, read.walked, read.taken)
+		}
+	}
+}
+
 func TestAPassGoesPastBatchesOfOldTextsToTheRecentOneBehindThem(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)

@@ -109,8 +109,11 @@ func (r *edgeRules) dispatch() {
 		r.refuse(frameUnread(text.EventErr).reason)
 	default:
 		r.need(text.Owner)
-		if text.Child != "" {
-			r.need(text.Child)
+		if text.Second != "" {
+			r.need(text.Second)
+		}
+		for _, project := range text.Undelivered {
+			r.need(project)
 		}
 	}
 }

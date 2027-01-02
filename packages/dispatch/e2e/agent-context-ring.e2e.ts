@@ -103,7 +103,7 @@ test("the context ring draws the session's share, and its panel the tokens and t
     expect(drawn.right).toBeLessThanOrEqual(box.right);
 
     await ring.click();
-    const panel = frontLiveView(page).getByTestId("agent-context-popover");
+    const panel = page.getByTestId("agent-context-popover");
     await expect(panel).toContainText("68,000 of 200,000 tokens");
     await expect(panel).toContainText("34%");
 
@@ -111,6 +111,18 @@ test("the context ring draws the session's share, and its panel the tokens and t
     await expect(ring).toContainText("60%");
     await expect(panel).toContainText("120,000 of 200,000 tokens");
     await expect(panel).toContainText("60%");
+    const under = await ring.boundingBox();
+    const over = await panel.boundingBox();
+    expect(
+      (under?.y ?? 0) - ((over?.y ?? 0) + (over?.height ?? 0)),
+      "the gap over the ring"
+    ).toBeCloseTo(8, 0);
+    expect((over?.x ?? 0) + (over?.width ?? 0), "the panel's right edge").toBeCloseTo(
+      (under?.x ?? 0) + (under?.width ?? 0),
+      0
+    );
+    await ring.click();
+    await expect(panel, "a press on the ring left its panel open").toHaveCount(0);
     expect(page.url()).toContain(livePath(RING_ID));
   } finally {
     await context.close();

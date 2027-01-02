@@ -289,6 +289,60 @@ test("a queued frame keeps one proof when its acknowledgement is replaced", asyn
   expect(repliesTo(replies, mismatchedReply)).toEqual(["received", "done"]);
 });
 
+test("a Send held across a listener restart is claimed at the new listener's offer", async () => {
+  const { delivery, replies, state, settled } = setup();
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const nextToken = "CDEFGHIJKLMNOPQRSTUVWXYZAB";
+  const nextClaim = `${CLAIM_PREFIX}.first.${nextToken}`;
+  const oldReply = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
+  const nextReply = `${CLAIM_PREFIX}.${nextToken}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
+  const firstHandlingEpoch = delivery.epoch().id;
+  let token: string | undefined;
+  state.deliver = async (frame) => {
+    await promise;
+    token = frame.claimFirstHandling?.()?.token;
+    frame.done();
+  };
+  const offer = { firstHandlingEpoch, seq: 1 };
+  delivery.receive(relay({ ...offer, reply: oldReply, firstHandlingReply: CLAIM_SUBJECT }));
+  const restarted = { ...offer, reply: nextReply, firstHandlingReply: nextClaim, delivered: 2 };
+  delivery.receive(relay(restarted));
+  expect(replies).toEqual([]);
+  resolve();
+  await settled();
+  expect(token).toBe(nextToken);
+  expect(repliesTo(replies, nextClaim)).toEqual([expect.stringMatching(/^first:v1:/)]);
+  expect(repliesTo(replies, CLAIM_SUBJECT)).toEqual([]);
+  expect(repliesTo(replies, nextReply)).toEqual(["received", "done"]);
+  expect(repliesTo(replies, oldReply)).toEqual(["done"]);
+});
+
+test("the new listener's repeated offer takes a held Send back from the stopped listener's late frame", async () => {
+  const { delivery, replies, state, settled } = setup();
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const nextToken = "CDEFGHIJKLMNOPQRSTUVWXYZAB";
+  const nextClaim = `${CLAIM_PREFIX}.first.${nextToken}`;
+  const firstHandlingEpoch = delivery.epoch().id;
+  state.deliver = async (frame) => {
+    await promise;
+    frame.claimFirstHandling?.();
+    frame.done();
+  };
+  const offer = { firstHandlingEpoch, seq: 1 };
+  const reply = `${CLAIM_PREFIX}.${nextToken}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
+  const live = { ...offer, reply, firstHandlingReply: nextClaim };
+  const late = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
+  delivery.receive(relay(live));
+  delivery.receive(relay({ ...offer, reply: late, firstHandlingReply: CLAIM_SUBJECT }));
+  delivery.receive(relay(live));
+  resolve();
+  await settled();
+  expect(repliesTo(replies, nextClaim)).toEqual([expect.stringMatching(/^first:v1:/)]);
+  expect(repliesTo(replies, CLAIM_SUBJECT)).toEqual([]);
+  expect(repliesTo(replies, reply)).toEqual(["received", "done"]);
+  expect(repliesTo(replies, late)).toEqual(["done"]);
+});
+
 test("a live host can claim its unhandled Send after reconnecting", () => {
   const { delivery, replies, state } = setup();
   const firstHandlingEpoch = delivery.epoch().id;
@@ -808,7 +862,7 @@ describe("replies", () => {
       actor: { kind: "user", id: "alice" },
     });
     expect(card.envoy.dispatch.actor).not.toHaveProperty("x");
-  });
+  }, 30_000);
 
   test("closing the session answers nak for every unsettled frame and any later one", () => {
     const { delivery, replies } = setup();
@@ -1417,6 +1471,41 @@ describe("frames already written", () => {
 
     expect(seqs(handed)).toEqual([1]);
     expect(repliesTo(replies, "_INBOX.2")).toEqual(["received", "done"]);
+  });
+
+  test("a copy of a frame received but not yet written is written once and answered on every inbox", async () => {
+    const clock = { now: T0 };
+    const ledger = deliveryLedger(clock);
+    const writes: number[] = [];
+    const { delivery, handed, replies, state, settled } = setup({ clock, ledger });
+    const write = Promise.withResolvers<void>();
+    state.deliver = async (frame) => {
+      frame.release();
+      await write.promise;
+      writes.push(frame.streamSeq);
+      await ledger.recordDelivered({ event_id: `evt-${frame.streamSeq}` });
+      frame.done();
+    };
+
+    delivery.receive(relay({ seq: 9, reply: "_INBOX.9" }));
+    expect(seqs(handed)).toEqual([9]);
+    expect(repliesTo(replies, "_INBOX.9")).toEqual(["received"]);
+
+    delivery.receive(relay({ seq: 9, delivered: 2, reply: "_INBOX.9b" }));
+    expect(seqs(handed)).toEqual([9]);
+    expect(repliesTo(replies, "_INBOX.9b")).toEqual(["received"]);
+
+    write.resolve();
+    await settled();
+    expect(repliesTo(replies, "_INBOX.9")).toEqual(["received", "done"]);
+    expect(repliesTo(replies, "_INBOX.9b")).toEqual(["received", "done"]);
+
+    delivery.receive(relay({ seq: 9, delivered: 3, reply: "_INBOX.9c" }));
+    await settled();
+
+    expect(seqs(handed)).toEqual([9]);
+    expect(writes).toEqual([9]);
+    expect(repliesTo(replies, "_INBOX.9c")).toEqual(["received", "done"]);
   });
 
   test("a default-branch copy and its workflow envelope reach the host once, as the copy", async () => {

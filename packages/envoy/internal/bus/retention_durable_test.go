@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -205,21 +206,41 @@ func TestTheRetentionDurableKeepsCIReferencesAndReceiptsWithoutFollowers(t *test
 	}
 }
 
-func TestThePassedOverCountWorksOnAThreeCopyInterestStream(t *testing.T) {
+func TestNarrowingAThreeCopyInterestStreamRequiresNoCountingConsumer(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	owner := startOnCluster(t, cluster, answered(t, WithReplicas(3), withRetentionDurable(), WithInterestRetention(true))...)
+	const session = "ses_cluster_narrowing"
 	const subject = "notifications.team.narrowed"
-	publishStored(t, owner, subject, "one")
-	publishStored(t, owner, subject, "two")
 	consumers, err := ConnectSessionConsumers(cluster.URLs(), 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(consumers.Close)
-	count, counted, err := consumers.pendingOn(testwait.Context(t), "s-test", []string{subject}, 1)
-	if err != nil || !counted || count != 2 {
-		t.Fatalf("pendingOn = %d, %v; want two messages", count, err)
+	var dropped []string
+	consumers.SetNarrowed(func(_ string, topics []string, _ bool) { dropped = topics })
+	ctx := testwait.Context(t)
+	conn := testnats.Connect(t, consumers.client.Connection().ConnectedUrl())
+	t.Cleanup(conn.Close)
+	creates := testnats.FollowConsumerCreates(t, conn, Stream)
+	if _, err := consumers.Ensure(ctx, session, []string{subject}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if requests := creates.Take(t); len(requests) == 0 {
+		t.Fatal("the observer missed the session's initial consumer create")
+	}
+	publishStored(t, owner, subject, "one")
+	publishStored(t, owner, subject, "two")
+	if err := consumers.UpdateFilter(ctx, session, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(dropped, []string{subject}) {
+		t.Fatalf("dropped subjects %v, want only %s", dropped, subject)
+	}
+	for _, request := range creates.Take(t) {
+		if strings.HasPrefix(request.Subject, "$JS.API.CONSUMER.CREATE."+Stream+".p-") {
+			t.Errorf("narrowing created a counting consumer: %s", request.Subject)
+		}
 	}
 }
 

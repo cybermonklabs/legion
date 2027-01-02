@@ -2,6 +2,7 @@
 # shellcheck disable=SC2153 # CALLOUT, WORK_DIR and the other capitals read here are dev-stack.sh's
 
 LISTENER_MACHINE_ID="dev-stack-$RUN_SUFFIX"
+DISPATCH_MACHINE_ID=dev-stack-dispatch
 
 broker_pool_separator="?"
 [ -z "$POSTGRES_QUERY" ] || broker_pool_separator="&"
@@ -40,9 +41,9 @@ callout_after_natsd() {
     BROKER_NATS_SEED_FILE="$callout_dir/service.seed"
     BROKER_NATS_ISSUER_SEED_FILE="$callout_dir/issuer.seed"
     BROKER_NATS_XKEY_SEED_FILE="$callout_dir/xkey.seed"
-    BROKER_NATS_SERVICES="listener/$LISTENER_MACHINE_ID/*=$LISTENER_ACCOUNT dispatch/dev-stack-dispatch/*=$API_ACCOUNT"
+    BROKER_NATS_SERVICES="listener/$LISTENER_MACHINE_ID/*=$LISTENER_ACCOUNT dispatch/$DISPATCH_MACHINE_ID/*=$API_ACCOUNT"
     BROKER_NATS_LEGION_PROJECTS="$EXCHANGE_PROJECT $PRIV_PROJECT"
-    BROKER_NATS_LISTENER_MACHINE_IDS="$LISTENER_MACHINE_ID dev-stack-dispatch"
+    BROKER_NATS_LISTENER_MACHINE_IDS="$LISTENER_MACHINE_ID $DISPATCH_MACHINE_ID"
     BROKER_NATS_K8S_AUDIENCE="$callout_audience"
   )
 }
@@ -65,6 +66,7 @@ callout_after_first_broker() {
   export DEV_STACK_NATS_SERVICE_TOKEN_FILE=$(printf %q "$callout_listener_token")
   export DEV_STACK_EXCHANGE_SESSION=$EXCHANGE_SESSION
   export DEV_STACK_BROKER_PIDS=\"$BROKER_PID $BROKER2_PID\"
+  export DEV_STACK_DISPATCH_MACHINE_ID=$DISPATCH_MACHINE_ID
   export DEV_STACK_NATS_MONITOR_URL=$callout_monitor_url
   export DEV_STACK_NATS_WSS_URL=$callout_wss_url
   export DEV_STACK_NATS_WSS_CA=$(printf %q "$callout_dir/wss-cert.pem")"

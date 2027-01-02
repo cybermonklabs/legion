@@ -1,0 +1,482 @@
+//go:build testhooks
+
+package legion_test
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/podview"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+)
+
+// podsListener lists a session in a pod, one in the same pod's name with no label, and one on a box.
+func podsListener(t *testing.T) string {
+	t.Helper()
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[` +
+			`{"session_id":"pod","title":"planner","machine_id":"example-listener","host":"example-pod-a","machine_label":"example-devpods","last_seen":200},` +
+			`{"session_id":"unlabelled","title":"other","machine_id":"example-listener","host":"example-pod-b","last_seen":150},` +
+			`{"session_id":"box","title":"reviewer","machine_id":"example-hub","host":"example-box","last_seen":100}]`))
+	}))
+	testcleanup.Add(t, listener.Close)
+	return listener.URL
+}
+
+func podsHandler(t *testing.T, envoyURL string, reader core.PodReader) http.Handler {
+	t.Helper()
+	database := storetest.Open(t)
+	deps := core.Deps{
+		Store:       database,
+		Identity:    apitest.HeaderIdentity(database),
+		AgentTokens: apitest.SharedAgentTokens(t, "agent-token"),
+		Envoy:       envoy.New(envoyURL),
+		PodView:     reader,
+	}
+	mux := http.NewServeMux()
+	served := api.RegisterForTest(mux, t.Context(), deps)
+	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
+	return mux
+}
+
+func TestAgentPodsAnswersEachNamedSessionWithABinding(t *testing.T) {
+	t.Parallel()
+	binding := podview.Binding{Pod: "example-pod-a"}
+	reader := &apitest.FakePodReader{BindingsField: map[string]podview.Binding{"pod": binding}}
+	handler := podsHandler(t, podsListener(t), reader)
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, prefix+"/agents/pods?id=pod&id=unlabelled&id=box&id=gone", nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s/agents/pods: status %d: %s", prefix, response.Code, response.Body.String())
+		}
+		if !strings.Contains(response.Body.String(), `"disk_bytes":null`) {
+			t.Errorf("GET %s/agents/pods: body = %s, want disk_bytes null where the reader measured no use", prefix, response.Body.String())
+		}
+		answer := apitest.DecodeBody[core.PageForTest[api.AgentPodRowForTest]](t, response)
+		if len(answer.Items) != 1 {
+			t.Fatalf("GET %s/agents/pods: items = %+v, want only the session with a binding", prefix, answer.Items)
+		}
+		row := answer.Items[0]
+		if row.SessionID != "pod" || row.Pod != "example-pod-a" || row.State != "running" || *row.CPUCores != 0.5 ||
+			*row.CPULimitCores != 4 || *row.SpendUSD != 804.28 || row.MemoryBytes != nil ||
+			row.DiskBytes != nil || row.DiskLimitBytes == nil || *row.DiskLimitBytes != 53687091200 ||
+			*row.LastTurnAt != "2026-12-22T17:00:00Z" || *row.LogsURL != "https://console.cloud.google.com/logs/query;query=example-pod-a" {
+			t.Fatalf("GET %s/agents/pods: row = %+v", prefix, row)
+		}
+	}
+	reader.Mu.Lock()
+	defer reader.Mu.Unlock()
+	for _, asked := range reader.Asked {
+		if !slices.Equal(asked, []podview.Session{{ID: "pod", Binding: binding}}) {
+			t.Fatalf("the reader was asked for %+v, want only the session with a binding", asked)
+		}
+	}
+}
+
+func TestAgentPodsAnswersEmptyWhenTelemetryIsNotConfigured(t *testing.T) {
+	t.Parallel()
+	handler := podsHandler(t, podsListener(t), nil)
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, prefix+"/agents/pods?id=pod", nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Errorf("GET %s/agents/pods: status %d, want 200 with no pod rows: %s",
+				prefix, response.Code, response.Body.String())
+			continue
+		}
+		if items := apitest.DecodeBody[core.PageForTest[api.AgentPodRowForTest]](t, response).Items; len(items) != 0 {
+			t.Errorf("GET %s/agents/pods: items = %+v, want none", prefix, items)
+		}
+	}
+}
+
+func TestAgentPodsRefusesWithoutLocationsOrSeries(t *testing.T) {
+	t.Parallel()
+	listener := podsListener(t)
+	for _, row := range []struct {
+		name   string
+		reader core.PodReader
+		says   string
+	}{
+		{"no locations", &apitest.FakePodReader{BindingErr: podview.ErrNoLocations}, "DISPATCH_POD_VIEW_LOCATIONS names no cluster/namespace pair"},
+		{"series unread", &apitest.FakePodReader{
+			BindingsField: map[string]podview.Binding{"pod": {Pod: "example-pod-a"}},
+			Err:           errors.New("query the pods' series: 403 Forbidden"),
+		}, "the pods' series could not be read from Cloud Monitoring"},
+	} {
+		handler := podsHandler(t, listener, row.reader)
+		for _, prefix := range []string{"/api/v1", "/api/v2"} {
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, prefix+"/agents/pods?id=pod", nil, "alice")
+			if code, text := testserver.RefusalOf(t, response); response.Code != http.StatusServiceUnavailable ||
+				code != apicode.PodViewUnavailable.Name() || !strings.Contains(text, row.says) {
+				t.Errorf("%s: GET %s/agents/pods answered %d %s %q, want 503 POD_VIEW_UNAVAILABLE saying %q",
+					row.name, prefix, response.Code, code, text, row.says)
+			}
+		}
+	}
+}
+
+// The read names at least one session, as the states read does.
+func TestAgentPodsRefusesAQueryNamingNoSession(t *testing.T) {
+	t.Parallel()
+	handler := podsHandler(t, podsListener(t), &apitest.FakePodReader{})
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents/pods", nil, "alice")
+	if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != apicode.InvalidQuery.Name() {
+		t.Fatalf("GET /api/v2/agents/pods with no id answered %d %s, want 400 INVALID_QUERY", response.Code, code)
+	}
+}
+
+func TestAgentPodsIgnoresUntrustedRosterHosts(t *testing.T) {
+	t.Parallel()
+	const visible = "session-of-SEEN-0001"
+	const ownPod = "example-pod-seen"
+	const hiddenPod = "example-pod-hidden"
+	for _, fixture := range []struct {
+		name, want string
+		bindings   []map[string]string
+	}{
+		{"hidden session left roster", "", []map[string]string{apitest.AgentPodBinding(apitest.SightHiddenSession, hiddenPod, "control")}},
+		{"visible session has its own binding", ownPod, []map[string]string{
+			apitest.AgentPodBinding(apitest.SightHiddenSession, hiddenPod, "control"), apitest.AgentPodBinding(visible, ownPod, "outsider"),
+		}},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			listener := agentPodTestServer(t, `[{"session_id":"`+visible+`","host":"`+hiddenPod+`","machine_label":"control-devpods"}]`)
+			reader := agentPodTestReader(t, fixture.bindings, nil)
+			f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), func(f *testserver.SightFixture) {
+				apitest.SeedExec(t, f.Rig.Database, "place the visible session in SEEN",
+					`insert into session_projects (session_id, project_key) values ($1, $2)`, visible, apitest.SightSeen)
+			})
+			for _, prefix := range []string{"/api/v1", "/api/v2"} {
+				response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, prefix+"/agents/pods?id="+visible, nil, apitest.SightOutsider)
+				if response.Code != http.StatusOK {
+					t.Fatalf("%s: status %d: %s", prefix, response.Code, response.Body.String())
+				}
+				var pods []string
+				for _, row := range apitest.DecodeBody[core.PageForTest[api.AgentPodRowForTest]](t, response).Items {
+					pods = append(pods, row.Pod)
+				}
+				var want []string
+				if fixture.want != "" {
+					want = []string{fixture.want}
+				}
+				if !slices.Equal(pods, want) {
+					t.Errorf("%s: returned pods %q, want %q", prefix, pods, want)
+				}
+			}
+		})
+	}
+}
+
+func TestAgentReadsShowFreshUnprojectedPodSessionsToTheirOwner(t *testing.T) {
+	t.Parallel()
+	const (
+		byOwnerLabel  = "fresh-pod-session"
+		foreignOwner  = "control@other.example"
+		byStoredOwner = "stored-pod-session"
+	)
+	listener := agentPodTestServer(t, `[
+		{"session_id":"fresh-pod-session","host":"wrong-pod","machine_label":"control-devpods"},
+		{"session_id":"stored-pod-session","host":"wrong-pod","machine_label":"control-devpods"}
+	]`)
+	reader := agentPodTestReader(t, []map[string]string{
+		apitest.AgentPodBinding(byOwnerLabel, "fresh-pod", "control"),
+		apitest.AgentPodBinding(byStoredOwner, "stored-pod", "outsider"),
+	}, nil)
+	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), func(f *testserver.SightFixture) {
+		testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, foreignOwner, "full", "")
+		apitest.SeedExec(t, f.Rig.Database, "record the second session's owner",
+			`insert into session_owners (session_id, login) values ($1, $2)`, byStoredOwner, apitest.SightControl)
+	})
+	check := func(t *testing.T) {
+		t.Helper()
+		for _, prefix := range []string{"/api/v1", "/api/v2"} {
+			for _, route := range []string{"/agents", "/agents/states", "/agents/pods"} {
+				target := prefix + route
+				if route != "/agents" {
+					target += "?id=" + byOwnerLabel + "&id=" + byStoredOwner
+				}
+				for _, viewer := range []struct {
+					login string
+					want  []string
+				}{{apitest.SightControl, []string{byOwnerLabel, byStoredOwner}}, {apitest.SightOutsider, nil}, {foreignOwner, nil}} {
+					response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, target, nil, viewer.login)
+					if response.Code != http.StatusOK {
+						t.Fatalf("GET %s as %s: %d %s", target, viewer.login, response.Code, response.Body.String())
+					}
+					var items []struct {
+						SessionID string `json:"session_id"`
+					}
+					if prefix == "/api/v1" && route == "/agents" {
+						if err := json.Unmarshal(response.Body.Bytes(), &items); err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						items = apitest.DecodeBody[core.PageForTest[struct {
+							SessionID string `json:"session_id"`
+						}]](t, response).Items
+					}
+					var got []string
+					for _, item := range items {
+						got = append(got, item.SessionID)
+					}
+					slices.Sort(got)
+					if !slices.Equal(got, viewer.want) {
+						t.Errorf("GET %s as %s: sessions %q, want %q", target, viewer.login, got, viewer.want)
+					}
+				}
+			}
+		}
+	}
+	t.Run("backfill complete", check)
+	apitest.SeedExec(t, f.Rig.Database, "remove the session-project backfill marker", `delete from session_projects_filled`)
+	t.Run("backfill unfinished", check)
+}
+
+func TestAgentPodsRefusesWithoutLeakingTheUpstreamBody(t *testing.T) {
+	t.Parallel()
+	const marker = "UPSTREAM_PRIVATE_POD_MARKER"
+	upstream := agentPodTestServer(t, `{"status":"error","error":"`+marker+`"}`)
+	reader := podview.New(t.Context(), podview.Config{
+		Project: "example-project", Locations: []podview.Location{{Cluster: "example-cluster", Namespace: "example-sessions"}},
+		MonitoringAPI: upstream.URL,
+	}, upstream.Client(), time.Now, nil)
+	handler := podsHandler(t, podsListener(t), reader)
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, prefix+"/agents/pods?id=pod", nil, "alice")
+		code, text := testserver.RefusalOf(t, response)
+		if response.Code != http.StatusServiceUnavailable || code != apicode.PodViewUnavailable.Name() {
+			t.Fatalf("%s: got %d %s, want 503 POD_VIEW_UNAVAILABLE", prefix, response.Code, code)
+		}
+		if strings.Contains(text, marker) {
+			t.Errorf("%s: upstream marker reached the refusal: %q", prefix, text)
+		}
+	}
+}
+
+func TestAgentPodsRefusesWithoutLeakingTheLaterSeriesBody(t *testing.T) {
+	t.Parallel()
+	const marker = "UPSTREAM_PRIVATE_SERIES_MARKER"
+	listener := podsListener(t)
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			var seriesAsked atomic.Bool
+			reader := agentPodTestReader(t, []map[string]string{apitest.AgentPodBinding("pod", "example-pod-a", "alice")},
+				func(w http.ResponseWriter, _ *http.Request) {
+					seriesAsked.Store(true)
+					http.Error(w, marker, http.StatusForbidden)
+				})
+			handler := podsHandler(t, listener, reader)
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/"+version+"/agents/pods?id=pod", nil, "alice")
+			if !seriesAsked.Load() {
+				t.Fatal("the request did not reach the pod-series query after reading its binding")
+			}
+			code, text := testserver.RefusalOf(t, response)
+			if response.Code != http.StatusServiceUnavailable || code != apicode.PodViewUnavailable.Name() {
+				t.Fatalf("got %d %s, want 503 POD_VIEW_UNAVAILABLE", response.Code, code)
+			}
+			if strings.Contains(response.Body.String(), marker) ||
+				!strings.Contains(text, "the pods' series could not be read from Cloud Monitoring") {
+				t.Errorf("got %q, want the public pod-series refusal without the upstream marker", text)
+			}
+		})
+	}
+}
+
+func agentPodTestServer(t *testing.T, body string) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(body))
+	}))
+	testcleanup.Add(t, server.Close)
+	return server
+}
+
+func agentPodTestReader(t *testing.T, bindings []map[string]string, series http.HandlerFunc) *podview.Reader {
+	t.Helper()
+	now := time.Now()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		items := []map[string]any{}
+		query := r.PostForm.Get("query")
+		switch {
+		case strings.Contains(query, "kube_customresource_sandbox_info"):
+			items = append(items, map[string]any{
+				"metric": map[string]string{"project_id": "example-project", "cluster": "example-cluster", "namespace": "pod-owner-metrics", "job": "pod-owner-metrics", "podview_exporter_health": "1"},
+				"value":  []any{now.Unix(), "1"},
+			})
+			for _, binding := range bindings {
+				items = append(items, map[string]any{"metric": binding, "value": []any{now.Unix(), "1"}})
+			}
+		case strings.Contains(query, "kube_pod_labels"):
+			for _, binding := range bindings {
+				labels := map[string]string{
+					"job": binding["job"], "namespace": binding["namespace"], "project_id": binding["project_id"],
+					"cluster": binding["cluster"], "exported_namespace": binding["exported_namespace"], "pod": binding["pod"],
+					"label_agent_session_owner": binding["label_owner"],
+				}
+				items = append(items, map[string]any{"metric": labels, "value": []any{now.Unix(), "1"}})
+			}
+		default:
+			if series != nil {
+				series(w, r)
+				return
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": "success", "data": map[string]any{"resultType": "vector", "result": items},
+		})
+	}))
+	testcleanup.Add(t, server.Close)
+	return podview.New(t.Context(), podview.Config{
+		Project: "example-project", Locations: []podview.Location{{Cluster: "example-cluster", Namespace: "example-sessions"}},
+		MonitoringAPI: server.URL, PersonDomain: "example.com",
+	}, server.Client(), func() time.Time { return now }, nil)
+}
+
+// An owner label cannot override the project's restrictions on any of the three surfaces.
+func TestAgentReadsHoldAPrivateProjectsSessionToItsViewers(t *testing.T) {
+	t.Parallel()
+	const (
+		seenSession     = "session-of-SEEN-0001"
+		impostorSession = "session-of-SEEN-0002"
+		hiddenPod       = "example-pod-hidden"
+	)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[` +
+			`{"session_id":"` + apitest.SightHiddenSession + `","title":"hidden","machine_id":"example-listener","host":"` + hiddenPod + `","machine_label":"example-devpods","last_seen":300},` +
+			`{"session_id":"` + seenSession + `","title":"seen","machine_id":"example-listener","host":"example-pod-seen","machine_label":"example-devpods","last_seen":200},` +
+			`{"session_id":"` + impostorSession + `","title":"impostor","machine_id":"example-listener","host":"` + hiddenPod + `","machine_label":"example-devpods","last_seen":100}]`))
+	}))
+	testcleanup.Add(t, listener.Close)
+	reader := &apitest.FakePodReader{BindingsField: map[string]podview.Binding{
+		apitest.SightHiddenSession: {Pod: hiddenPod, Owner: apitest.SightOutsider},
+		seenSession:                {Pod: "example-pod-seen"},
+	}}
+	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), func(f *testserver.SightFixture) {
+		for _, session := range []string{seenSession, impostorSession} {
+			apitest.SeedExec(t, f.Rig.Database, "place "+session+" in SEEN",
+				`insert into session_projects (session_id, project_key) values ($1, $2)`, session, apitest.SightSeen)
+		}
+	})
+	query := "?id=" + apitest.SightHiddenSession + "&id=" + seenSession + "&id=" + impostorSession
+	answered := func(t *testing.T, path, login string) []string {
+		t.Helper()
+		target := path
+		if !strings.HasSuffix(path, "/agents") {
+			target += query
+		}
+		response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, target, nil, login)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s as %s: %d %s", path, login, response.Code, response.Body.String())
+		}
+		// The v1 full list is an array; every other read here is a page.
+		var items []map[string]any
+		if err := json.Unmarshal(response.Body.Bytes(), &items); err != nil {
+			items = apitest.DecodeBody[core.PageForTest[map[string]any]](t, response).Items
+		}
+		var ids []string
+		for _, item := range items {
+			ids = append(ids, item["session_id"].(string))
+		}
+		return ids
+	}
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		for _, row := range []struct {
+			path, login string
+			want        []string
+		}{
+			// The full list, which a client from before the states route reads instead.
+			{prefix + "/agents", apitest.SightOutsider, []string{seenSession, impostorSession}},
+			{prefix + "/agents", apitest.SightControl, []string{apitest.SightHiddenSession, seenSession, impostorSession}},
+			{prefix + "/agents/states", apitest.SightOutsider, []string{seenSession, impostorSession}},
+			{prefix + "/agents/states", apitest.SightControl, []string{apitest.SightHiddenSession, seenSession, impostorSession}},
+			{prefix + "/agents/pods", apitest.SightOutsider, []string{seenSession}},
+			{prefix + "/agents/pods", apitest.SightControl, []string{apitest.SightHiddenSession, seenSession}},
+		} {
+			got := answered(t, row.path, row.login)
+			slices.Sort(got)
+			want := slices.Sorted(slices.Values(row.want))
+			if !slices.Equal(got, want) {
+				t.Errorf("GET %s as %s answered sessions %v, want %v", row.path, row.login, got, want)
+			}
+		}
+	}
+	apitest.SeedExec(t, f.Rig.Database, "remove the session-project backfill marker", `delete from session_projects_filled`)
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		for _, route := range []string{"/agents", "/agents/states", "/agents/pods"} {
+			for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
+				if got := answered(t, prefix+route, login); len(got) != 0 {
+					t.Errorf("GET %s%s as %s without the backfill marker: sessions %v, want none",
+						prefix, route, login, got)
+				}
+			}
+		}
+	}
+	reader.BindingErr = errors.New("Monitoring failed")
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		hidden := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, prefix+"/agents/pods?id="+apitest.SightHiddenSession, nil, apitest.SightOutsider)
+		gone := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, prefix+"/agents/pods?id=not-in-roster", nil, apitest.SightOutsider)
+		if hidden.Code != http.StatusOK || hidden.Body.String() != gone.Body.String() || hidden.Code != gone.Code {
+			t.Errorf("%s: binding failure distinguished the hidden session (%d %s) from the absent one (%d %s)",
+				prefix, hidden.Code, hidden.Body, gone.Code, gone.Body)
+		}
+	}
+	// Monitoring is asked for HIDDEN's pod only beside HIDDEN's own session: never for the
+	// outsider, who reads only SEEN's own pod.
+	reader.Mu.Lock()
+	defer reader.Mu.Unlock()
+	for _, asked := range reader.Asked {
+		if slices.ContainsFunc(asked, func(session podview.Session) bool { return session.Pod == hiddenPod }) &&
+			!slices.ContainsFunc(asked, func(session podview.Session) bool { return session.ID == apitest.SightHiddenSession }) {
+			t.Errorf("the reader was asked for HIDDEN's pod without HIDDEN's session: %+v", asked)
+		}
+	}
+}
+
+func TestAgentPodsRejectsReadOnlyBeforeRecordingDemand(t *testing.T) {
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		t.Run(prefix, func(t *testing.T) {
+			world := testserver.NewDriveRig(t)
+			api.ServerDepsForTest(world.Rig.Served).PodView = testserver.AgentPodDemandReader(t, world)
+			target := prefix + "/agents/pods?id=" + apitest.DriveSession
+			reader := world.BrokerSend("a read-only token", world.ReadOnly)
+			writer := world.BrokerSend("a writing token", world.Writer)
+			demand := func() int {
+				t.Helper()
+				var count int
+				if err := world.Raw.Pool.QueryRow(t.Context(), `select count(*) from podview_metric_cache where session_id = $1`, apitest.DriveSession).Scan(&count); err != nil {
+					t.Fatal(err)
+				}
+				return count
+			}
+			refused := world.Rig.Serve(reader.Request(t, target))
+			if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusForbidden || code != apicode.ReadOnlyToken.Name() {
+				t.Errorf("read-only GET answered %d %s; want READ_ONLY_TOKEN", refused.Code, refused.Body.String())
+			}
+			if got := demand(); got != 0 {
+				t.Errorf("read-only GET wrote %d demand records", got)
+			}
+			authorized := world.Rig.Serve(writer.Request(t, target))
+			if authorized.Code != http.StatusOK || demand() != 1 {
+				t.Errorf("authorized GET = %d %s; want one demand record", authorized.Code, authorized.Body.String())
+			}
+		})
+	}
+}

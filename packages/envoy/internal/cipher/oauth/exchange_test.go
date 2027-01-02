@@ -389,6 +389,7 @@ func TestAPodExchangesItsTokenForOneThatIntrospects(t *testing.T) {
 		Projects: []string{project}, ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key),
 		ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor,
 	}
+	want.SessionUse = recordedUse(t, f.pool, want)
 	if !reflect.DeepEqual(answer, want) {
 		t.Errorf("Introspect = %+v, want %+v", answer, want)
 	}
@@ -422,6 +423,7 @@ func TestAReadEntrysPodExchangesForATokenThatOnlyReads(t *testing.T) {
 	token := f.exchanged(t, f.readPodForm(t), key)
 	answer := f.introspected(t, token)
 	want := oauthwire.Introspection{Active: true, Scope: "read", ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key), Session: readSession, Service: readService, ProjectScope: "none", ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
+	want.SessionUse = recordedUse(t, f.pool, want)
 	if !reflect.DeepEqual(answer, want) {
 		t.Errorf("Introspect = %+v, want %+v", answer, want)
 	}
@@ -521,6 +523,7 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 			want := today[kind]
 			want.Session, want.Thumbprint, want.ExpiresAt, want.ValidFor = tr.session, thumbprint(t, tr.key), answer.ExpiresAt, answer.ValidFor
 			withRecordedAccount(t, f, kind, answer, &want)
+			want.SessionUse = recordedUse(t, f.pool, want)
 			if !reflect.DeepEqual(answer, want) {
 				t.Errorf("Introspect = %+v, want %+v", answer, want)
 			}
@@ -550,6 +553,7 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 			answer := f.introspected(t, c.token)
 			lifetimeHolds(t, answer.ExpiresAt, before, after)
 			c.want.ExpiresAt, c.want.ValidFor = answer.ExpiresAt, answer.ValidFor
+			c.want.SessionUse = recordedUse(t, f.pool, c.want)
 			if !reflect.DeepEqual(answer, c.want) {
 				t.Errorf("Introspect = %+v, want %+v", answer, c.want)
 			}
@@ -1108,7 +1112,7 @@ func fixedNameListing(name string) func(*identities) {
 	return listing(
 		[]kubernetes.AccountEntry{
 			{Account: account, Project: project, Person: person},
-			{Account: daemonAccount, Project: project, Person: person, Session: name},
+			{Account: daemonAccount, Project: project, Person: person, Session: exchange.FixedSessions(name)},
 			{Account: otherAccount, Project: otherProject, Person: otherPerson},
 		},
 		[]github.WorkflowEntry{
@@ -2024,6 +2028,7 @@ func TestAJobEntryMintsATokenThatNamesItsIdentityAndNoPerson(t *testing.T) {
 				Active: true, Session: c.session, Service: c.service, ProjectScope: c.scope, Projects: c.projects,
 				ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key), ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor,
 			}
+			want.SessionUse = recordedUse(t, f.pool, want)
 			if !reflect.DeepEqual(answer, want) {
 				t.Errorf("Introspect = %+v, want %+v: a job's token names its identity as its service, no person and no OAuth scope, and carries its entry's scope and whole list", answer, want)
 			}
@@ -2262,6 +2267,7 @@ func TestTheNamedPodGrantsIssueCreateAcrossDynamicSessionsAndDropsItOnRead(t *te
 				ClientID:     oauthwire.ExchangeClientID,
 				Thumbprint:   jkt,
 			}
+			want.SessionUse = recordedUse(t, f.pool, want)
 			if !reflect.DeepEqual(answer, want) {
 				t.Fatalf("Introspect(%s) = %+v, want %+v", step.name, answer, want)
 			}
@@ -2285,6 +2291,7 @@ func TestTheNamedPodGrantsIssueCreateAcrossDynamicSessionsAndDropsItOnRead(t *te
 			ClientID:     oauthwire.ExchangeClientID,
 			Thumbprint:   jkt,
 		}
+		want.SessionUse = recordedUse(t, f.pool, want)
 		if !reflect.DeepEqual(answer, want) {
 			t.Fatalf("read-narrowed Introspect = %+v, want %+v", answer, want)
 		}

@@ -39,5 +39,3 @@ func (r APIRequester) RequestWithContext(ctx context.Context, subject string, da
 // StreamsOperatorMade reports whether c started with StreamsOperatorMadeEnvVar set, a start that
 // makes no store.
 func (c *Client) StreamsOperatorMade() bool { return c.operatorMade }
-
-func (c *Client) StartHangGuard() time.Duration { return c.ownStartGuard() }

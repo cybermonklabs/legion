@@ -1,4 +1,6 @@
 /** @stack real a session's reply arrives while the reader is about to answer. */
+import type { Locator } from "@playwright/test";
+
 import {
   createAsk,
   createComment,
@@ -11,7 +13,6 @@ import {
   badgeOf,
   keptRewrite,
   openSurface,
-  PICTURE_URL,
   QUESTION,
   REWRITTEN,
   rewriteRule,
@@ -22,18 +23,8 @@ import { setModelRules } from "./fake-model-helpers";
 import { frameAndTask } from "./focus";
 import { inboxPane, paneScroller } from "./inbox-pane";
 import { asSession } from "./inbox-threads";
-import { ONE_PIXEL_PNG } from "./one-pixel-png";
+import { inboxRead } from "./pick-writes";
 import { expect, test } from "./test";
-
-test.beforeEach(async ({ page }) => {
-  await page.route(PICTURE_URL, (route) =>
-    route.fulfill({
-      body: Buffer.from(ONE_PIXEL_PNG, "base64"),
-      contentType: "image/png",
-      status: 200,
-    })
-  );
-});
 
 for (const width of [390]) {
   for (const position of ["top", "partway"] as const) {
@@ -264,12 +255,18 @@ test("a later reply preserves Answer after a rewrite", async ({ page }) => {
   await hand.grab();
   await page.keyboard.press("r");
   await expect(badgeOf(hand.frame)).toHaveText("Rewritten", { timeout: 20_000 });
+  await expect(hand.question).toHaveAttribute("data-ask-wording", "saved");
   await expect(hand.question).toContainText(longer);
   await expect(hand.question.getByRole("img", { name: "Flip rate" })).toHaveJSProperty(
     "naturalWidth",
     1
   );
   await frameAndTask(page);
+  await expect
+    .poll(() => questionAtRest(hand.question), {
+      message: "the question box reaches the height of its rewritten words",
+    })
+    .toBe(true);
   const pane = inboxPane(page);
   const answer = pane.locator(`[data-ask-card="${seeded.askId}"] [data-ask-action]`);
   await expect(answer).toBeInViewport();
@@ -281,6 +278,28 @@ test("a later reply preserves Answer after a rewrite", async ({ page }) => {
   const after = await answer.evaluate((element) => element.getBoundingClientRect().top);
   expect(Math.abs(after - before), "the later reply leaves Answer in place").toBeLessThanOrEqual(1);
 });
+
+function questionAtRest(question: Locator): Promise<boolean> {
+  return question.evaluate((box) => {
+    const words = box.firstElementChild;
+    if (words === null) return false;
+    const inside = window.getComputedStyle(words);
+    const around = window.getComputedStyle(box);
+    const edges = [
+      inside.marginTop,
+      inside.marginBottom,
+      around.paddingTop,
+      around.paddingBottom,
+      around.borderTopWidth,
+      around.borderBottomWidth,
+    ].reduce((sum, edge) => sum + (Number.parseFloat(edge) || 0), 0);
+    const natural = words.getBoundingClientRect().height + edges;
+    const easing = box
+      .getAnimations()
+      .some((ease) => ease instanceof CSSTransition && ease.transitionProperty === "height");
+    return !easing && Math.abs(box.getBoundingClientRect().height - natural) <= 0.5;
+  });
+}
 
 // SLOW(>=2s): hold stale reads while the asker changes the question, then receive a reply.
 // If this test fails because it is brittle, delete it.
@@ -301,12 +320,12 @@ test("a reply preserves Answer after the question-changed warning appears", asyn
   await card.getByRole("radio", { name: "Ship" }).check();
   let holding = true;
   const held: (() => void)[] = [];
-  await page.route("**/api/v1/**", async (route) => {
+  await page.route("**/api/**", async (route) => {
     const url = new URL(route.request().url());
     if (
       holding &&
       route.request().method() === "GET" &&
-      (url.pathname.startsWith("/api/v1/inbox") || url.pathname.includes(ask.id))
+      (inboxRead(url) || url.pathname.includes(ask.id))
     ) {
       const release = Promise.withResolvers<void>();
       held.push(release.resolve);

@@ -1,4 +1,4 @@
-# drive.yaml: the Job the open-documents drive (loadgen open-docs, README "Open documents") runs
+# drive.yaml: the Job the open-documents drive (loadgen open-docs, README.md "Cluster copy") runs
 apiVersion: batch/v1
 kind: Job
 metadata:

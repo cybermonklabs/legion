@@ -3134,6 +3134,53 @@ test("a press on Keep open or Let close leaves the focus where it is", async () 
   }
 });
 
+test("Keep open is the shared text button in the page's palette, and a held Enter presses it once", async () => {
+  const user = userEvent.setup();
+  const pressed: boolean[] = [];
+  const view = render(<KeepOpen onPin={() => pressed.push(true)} pinned={false} tabStops={true} />);
+  try {
+    const control = view.getByRole("button", { name: CONTROL_LABELS.keep_open });
+    expect(control.hasAttribute("data-design-focus")).toBe(true);
+    expect(control.getAttribute("data-palette")).toBe("page");
+    expect(control.textContent, "the row's keys read these words").toBe(CONTROL_LABELS.keep_open);
+    await user.tab();
+    expect(control).toHaveFocus();
+    await user.keyboard("{Enter>3/}");
+    expect(pressed, "a held Enter pinned the row and let it go again").toEqual([true]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a row's Copy reference is the shared text button in the page's palette, and a press leaves the focus on the row", async () => {
+  const user = userEvent.setup();
+  const view = renderRow(
+    node({
+      author: { id: "bob", kind: "user" },
+      id: "comment-1",
+      reference: "dispatch://CORE-1/comment/comment-1",
+      type: "comment",
+    }),
+    { focused: true }
+  );
+  try {
+    const copy = view.getByRole("button", { name: CONTROL_LABELS.copy_reference });
+    expect(copy.hasAttribute("data-design-focus")).toBe(true);
+    expect(copy.getAttribute("data-palette")).toBe("page");
+    expect(copy.hasAttribute("data-row-copy")).toBe(true);
+    expect(copy.tabIndex, "a row's act is a Tab stop where the page's keys reach it").toBe(-1);
+    const row = view.container.querySelector<HTMLElement>("[data-node-row]");
+    act(() => row?.focus());
+    expect(document.activeElement).toBe(row);
+    await user.pointer({ keys: "[MouseLeft>]", target: copy });
+    expect(document.activeElement, "a press on Copy reference took the focus").toBe(row);
+    await user.pointer({ keys: "[/MouseLeft]", target: copy });
+    expect(await view.findByText(ANSWER_LINES.copied)).toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("NodeFacts shows Copy failed and not Copied when copying a command fails", async () => {
   const user = userEvent.setup();
   const restoreCopy = stubFailedCopy();

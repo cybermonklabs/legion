@@ -68,6 +68,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		t.Fatalf("seed the running deploy run the job intake tracks: %v", err)
 	}
 	if _, err := database.Pool.Exec(t.Context(), `
+		update delivery_settings set population_authors = array['octocat'];
 		insert into projects (key, name, default_assignee) values ('CALL', 'CALL', 'alice'), ('ARCH', 'ARCH', 'alice');
 		insert into projects (key, name, default_assignee, default_repo) values ('CIR', 'CIR', 'alice', '`+ciResultsRepo+`');
 		insert into project_repository_ids (project, repo, repository_id) values ('CALL', 'acme/deploy', 4242);
@@ -142,7 +143,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	}
 
 	_, pemText := githubtest.Key(t)
-	app := &auth.AppConfig{ID: 4242, ClientID: "Iv1.callers", PEM: pemText}
+	app := &auth.AppConfig{ID: 5151, ClientID: "Iv1.callers", PEM: pemText}
 	boot := resolveWith(t, map[string]string{"DISPATCH_GITHUB_API_BASE": server.URL})
 	broker := events.NewBroker()
 	attributor := delivery.NewAttributor()

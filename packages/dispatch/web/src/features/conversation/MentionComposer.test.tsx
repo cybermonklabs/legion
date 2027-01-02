@@ -32,6 +32,7 @@ import {
 } from "../../__tests__/input-method-keys";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { answerRegistry, statesOf } from "../../__tests__/registry-states";
 import {
   architectureTree,
@@ -39,6 +40,7 @@ import {
   searchResponse,
 } from "../../__tests__/search-fixture";
 import { shownText } from "../../__tests__/shown-text";
+import { untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import {
   ApiError,
@@ -61,6 +63,7 @@ import type {
   Message,
 } from "../../api/types";
 import { heldPress } from "../../components/held-press";
+import { LATEST_TAP_CLICK_MS } from "../../hooks/useHeldThroughPress";
 import { useSending } from "../../hooks/useSending";
 import { threadSendKey } from "../inbox/ThreadBody";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -505,34 +508,37 @@ test("an emptied draft takes its pills with it at once", async () => {
   }
 });
 
-test("pills the draft's reading draws while a press is down wait until that press's click has run", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const { view } = renderComposer();
+for (const [pointerType, waits] of [
+  ["mouse", 0],
+  ["touch", LATEST_TAP_CLICK_MS],
+] as const) {
+  test(`pills the draft's reading draws while a ${pointerType} press is down wait until that press's click is no longer awaited`, async () => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const { view } = renderComposer();
 
-  try {
-    const field = screen.getByLabelText("Comment");
-    await user.click(field);
-    await user.paste("See CORE-2");
-    const send = screen.getByRole("button", { name: "Send" });
-    // run the task after it in the same call: the press is fired, which moves no clock.
-    fireEvent.pointerDown(send);
-    await settleRefPickerSearch();
-    await tick(20);
-    expect(screen.queryByRole("region", { name: "References" })).toBeNull();
-    // The same press's release, fired as its start is.
-    fireEvent.pointerUp(send);
-    await jump(50);
-    expect(screen.queryByRole("region", { name: "References" })).toBeNull();
-    await jump(50);
-    expect(pillsDrawn(screen.getByRole("region", { name: "References" }))).toEqual([CORE_2]);
-  } finally {
-    realClock();
-    view.unmount();
-  }
-});
+    try {
+      const field = screen.getByLabelText("Comment");
+      await user.click(field);
+      await user.paste("See CORE-2");
+      const send = screen.getByRole("button", { name: "Send" });
+      fireEvent.pointerDown(send, { pointerType });
+      await settleRefPickerSearch();
+      await tick(20);
+      expect(screen.queryByRole("region", { name: "References" })).toBeNull();
+      fireEvent.pointerUp(send, { pointerType });
+      if (waits > 0) await jump(waits / 2);
+      expect(screen.queryByRole("region", { name: "References" })).toBeNull();
+      await jump(Math.max(waits / 2, 1));
+      expect(pillsDrawn(screen.getByRole("region", { name: "References" }))).toEqual([CORE_2]);
+    } finally {
+      realClock();
+      view.unmount();
+    }
+  });
+}
 
-test("a press whose context menu takes its pointerup lets go of the pills 100 ms after the menu", async () => {
+test("a press whose context menu takes its pointerup lets go of the pills a task after the menu", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const { view } = renderComposer();
@@ -548,9 +554,8 @@ test("a press whose context menu takes its pointerup lets go of the pills 100 ms
     expect(screen.queryByRole("region", { name: "References" })).toBeNull();
     // The same press's menu, fired as its start is.
     fireEvent.contextMenu(field, { button: 2 });
-    await jump(50);
     expect(screen.queryByRole("region", { name: "References" })).toBeNull();
-    await jump(50);
+    await jump(1);
     expect(pillsDrawn(screen.getByRole("region", { name: "References" }))).toEqual([CORE_2]);
   } finally {
     realClock();
@@ -4746,6 +4751,34 @@ test("the issue page's box draws its host's Retry word beside a refused upload a
     view.unmount();
     uploadArtifact.mockRestore();
     createComment.mockRestore();
+  }
+});
+
+test("a file pasted in a host's box that lost its answer and was then refused says that it may be stored", async () => {
+  jest.useFakeTimers();
+  const uploadArtifact = spyOn(api, "uploadArtifact")
+    .mockImplementationOnce((_owner, _input, bounds) => {
+      bounds.sent?.({ method: "POST", path: "/api/v1/issues/CORE-1/artifacts" });
+      return Promise.reject(new NetworkError("/api/v1/issues/CORE-1/artifacts", new TypeError()));
+    })
+    .mockRejectedValue(refusedBeforeKey());
+  const { view } = renderComposer({ box: "issue-page-composer", outline: hostLook });
+
+  try {
+    fireEvent.paste(screen.getByLabelText("Comment"), {
+      clipboardData: { files: [new File(["b"], "chart.png")] },
+    });
+    await untilAttempted(uploadArtifact, 1);
+    await tick(1_000);
+    await untilAttempted(uploadArtifact, 2);
+    await tick(0);
+    expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
+      "Dispatch has not confirmed the upload: it may have been stored. With a Retry, it can be stored twice."
+    );
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+    realClock();
   }
 });
 

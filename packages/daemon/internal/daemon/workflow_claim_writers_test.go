@@ -32,8 +32,8 @@ func TestAKeyedAgentsLookTaskEndsOnItsClaimWhenItsIssueRunsAgain(t *testing.T) {
 	seedStepWorker(t, r.pool, lookEndsChild, claim.RoleTester, worker)
 	confirmOutboxNeverMerged(t, r.pool, lookEndsChild)
 
-	r.apply("child-runs-again", intake.DispatchIssue{Key: lookEndsChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: "child", Parent: lookEndsRoot, Rank: "V"})
+	r.apply("child-runs-again", asTheIssueWorkerReads(t, r.pool, intake.DispatchIssue{Key: lookEndsChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "todo", Title: "child", Parent: lookEndsRoot, Rank: "V"}))
 	rows := outboxClaimRequests(t, r.pool, lookEndsChild, "retire_look")
 	if len(rows) != 1 {
 		t.Fatalf("re-entry queued %d retire_look rows, want one", len(rows))

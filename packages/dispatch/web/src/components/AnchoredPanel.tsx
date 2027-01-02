@@ -1,3 +1,4 @@
+import { hearPresses, scrollPanelToShow, usePopupLayer } from "@legion/design/ui";
 import {
   type CSSProperties,
   type ReactNode,
@@ -11,17 +12,14 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
-import { moveTheBox, whereTheReaderIs } from "../features/doc/readers-place";
-import { hearPresses } from "../features/issue-page/focus-keeper";
 import { PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import { dialogOpenWithin } from "../features/shell/useDialog";
 import { inputMethodKey } from "../hooks/inputMethodKey";
-import { CLIPPING_OVERFLOW, firstFocusableIn, focusableIn } from "./focus-place";
+import { firstFocusableIn, focusableIn } from "./focus-place";
 import { closeUnderDialogs, EnclosingPanel, type HoldPanel } from "./panel-nesting";
+import { leastHeight, moveAnchor } from "./panel-room";
 
 const PANEL_WIDTH = 256;
-
-const PANEL_LAYER = 300;
 
 const EDGE: CSSProperties = {
   opacity: 0,
@@ -36,96 +34,6 @@ interface Placement {
   readonly left: number;
   readonly maxHeight?: number;
   readonly top: number;
-}
-
-interface Span {
-  readonly bottom: number;
-  readonly top: number;
-}
-
-export function shownSpan(box: Element): Span {
-  const top = box.getBoundingClientRect().top + box.clientTop;
-  return { bottom: top + box.clientHeight, top };
-}
-
-export function scrollToShow(box: Element, span: Span, shown: Span): void {
-  let by = 0;
-  if (span.top < shown.top) by = span.top - shown.top;
-  else if (span.bottom > shown.bottom) by = span.bottom - shown.bottom;
-  // place-keeping watches.
-  if (by !== 0) box.scrollTop += by;
-}
-
-function stuckSide(child: Element): "bottom" | "top" | null {
-  const { bottom, position, top } = getComputedStyle(child);
-  if (position !== "sticky") return null;
-  if (top !== "auto" && top !== "") return "top";
-  return bottom !== "auto" && bottom !== "" ? "bottom" : null;
-}
-
-function uncoveredSpan(panel: Element, control: Element): Span {
-  let { bottom, top } = shownSpan(panel);
-  for (const child of panel.children) {
-    if (child.contains(control)) continue;
-    const side = stuckSide(child);
-    if (side === null) continue;
-    const box = child.getBoundingClientRect();
-    if (side === "top") top = Math.max(top, box.bottom);
-    else bottom = Math.min(bottom, box.top);
-  }
-  return { bottom, top };
-}
-
-function scrollPanelToShow(panel: HTMLElement, control: Element): void {
-  let { bottom, top } = control.getBoundingClientRect();
-  for (let box = control.parentElement; box !== null && box !== panel; box = box.parentElement) {
-    if (CLIPPING_OVERFLOW[getComputedStyle(box).overflowY] !== true) continue;
-    const cut = shownSpan(box);
-    top = Math.max(top, cut.top);
-    bottom = Math.min(bottom, cut.bottom);
-  }
-  if (top > bottom) return;
-  scrollToShow(panel, { bottom, top }, uncoveredSpan(panel, control));
-}
-
-function leastHeight(panel: HTMLElement): number {
-  const { paddingBottom, paddingTop } = getComputedStyle(panel);
-  let least =
-    panel.offsetHeight -
-    panel.clientHeight +
-    (Number.parseFloat(paddingTop) || 0) +
-    (Number.parseFloat(paddingBottom) || 0);
-  const stuck: Element[] = [];
-  for (const child of panel.children) {
-    if (stuckSide(child) === null) continue;
-    stuck.push(child);
-    least += child.getBoundingClientRect().height;
-  }
-  const row = firstFocusableIn(panel, (control) => !stuck.some((child) => child.contains(control)));
-  return least + (row?.getBoundingClientRect().height ?? 0);
-}
-
-function moveAnchor(anchor: HTMLElement, by: number): void {
-  let left = by;
-  for (let box: HTMLElement | null = anchor; box !== null && left !== 0; box = box.parentElement) {
-    const { overflowY, position } = getComputedStyle(box);
-    const page = box === document.documentElement;
-    if (box !== anchor && (page || overflowY === "auto" || overflowY === "scroll")) {
-      const scroller = page ? null : box;
-      const shown = page ? { bottom: window.innerHeight, top: 0 } : uncoveredSpan(box, anchor);
-      const at = anchor.getBoundingClientRect();
-      const scrolled = whereTheReaderIs(scroller);
-      const step =
-        left > 0
-          ? Math.min(left, box.scrollHeight - box.clientHeight - scrolled, at.top - shown.top)
-          : Math.max(left, -scrolled, at.bottom - shown.bottom);
-      if (Math.sign(step) === Math.sign(left)) {
-        moveTheBox(scroller, step);
-        left -= at.top - anchor.getBoundingClientRect().top;
-      }
-    }
-    if (position === "fixed" || position === "sticky") return;
-  }
 }
 
 export type PanelDismissal = "dialog" | "escape" | "gone" | "press" | "tab";
@@ -173,6 +81,7 @@ export function AnchoredPanel({
   const placedBy = useRef<DOMRect | null>(null);
   const placeNow = useRef(() => {});
   const enclosing = useContext(EnclosingPanel);
+  const { zIndex } = usePopupLayer();
   const hold = useCallback<HoldPanel>(
     (panel) => {
       inner.add(panel);
@@ -334,7 +243,7 @@ export function AnchoredPanel({
       dismiss.current("press");
     };
     const dismissOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || inputMethodKey(event)) return;
+      if (event.key !== "Escape" || event.defaultPrevented || inputMethodKey(event)) return;
       const target = event.target;
       const mine =
         target instanceof Node &&
@@ -386,7 +295,7 @@ export function AnchoredPanel({
               }
         }
         ref={panelRef}
-        style={{ overflowAnchor, position: "fixed", zIndex: PANEL_LAYER, ...position }}
+        style={{ overflowAnchor, position: "fixed", zIndex, ...position }}
         tabIndex={-1}
         {...named}
         {...PANEL_MARK}

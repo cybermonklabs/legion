@@ -1,6 +1,4 @@
 import { afterAll, afterEach, beforeEach, expect, jest } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { themeTokenDeclarations } from "@legion/design/checks/built-css-tokens";
 import { resetUnsavedInput } from "@legion/proof-editor/editing-session";
 import { timeLeft } from "@legion/test-fixtures/wait";
@@ -8,9 +6,11 @@ import { configure, getConfig } from "@testing-library/react";
 import "fake-indexeddb/auto";
 import { notifyManager } from "@tanstack/react-query";
 import { resetPageGoing } from "../api/client";
+import { resetDispatchClock } from "../api/dispatch-clock";
 import { setDispatchOrigins } from "../api/origins";
 import { resetReachability } from "../api/reachability";
 import { resetTimestampTick } from "../components/list/age";
+import { loadPanelParts } from "../components/panel-parts-store";
 import { resetSendTakes } from "../features/agent-view/send-takes";
 import { resetFormRefusals } from "../features/doc/form-refusals";
 import { resetWhereThePageLeftIt } from "../features/doc/readers-place";
@@ -26,6 +26,7 @@ import { resetWriteStorage } from "../features/writes/write-storage";
 import { type Writes, watchWriteStores } from "../features/writes/write-store";
 import { resetFirstLoads } from "../lib/first-load";
 import { resetReadObservation } from "../lib/read-observation";
+import { readAppStyles } from "../theme/read-app-styles";
 import {
   failOnActMessages,
   installActMessageRecorder,
@@ -36,6 +37,8 @@ import { forgetTestAnswers, requestsThatReachedNetwork } from "./network";
 import { resetRouteAnswers } from "./send-answers";
 
 expect.extend(reportableJestDomMatchers());
+
+await loadPanelParts();
 
 (globalThis as unknown as { jest: typeof jest }).jest = jest;
 
@@ -69,6 +72,17 @@ afterEach(() => {
   }
 });
 
+const TODAYS_CONVERSATION_KEYS = ["alice", "bob", "carol"].map(
+  (login) => `dispatch.conversation.page:${login}`
+);
+
+beforeEach(() => {
+  for (const key of TODAYS_CONVERSATION_KEYS) window.localStorage.setItem(key, "today");
+});
+afterEach(() => {
+  for (const key of TODAYS_CONVERSATION_KEYS) window.localStorage.removeItem(key);
+});
+
 class WebSocketStub {
   binaryType = "arraybuffer";
   identifier = 0;
@@ -88,7 +102,7 @@ class WebSocketStub {
 globalThis.WebSocket = WebSocketStub as unknown as typeof WebSocket;
 
 const STATIC_COLOR_TOKENS: readonly (readonly [property: string, value: string])[] =
-  themeTokenDeclarations(readFileSync(join(import.meta.dir, "..", "styles.css"), "utf8"))
+  themeTokenDeclarations(readAppStyles())
     .filter(({ block }) => block === "@theme static")
     .map(({ property, value }) => [property, value] as const);
 function setStaticColorTokens(): void {
@@ -141,6 +155,7 @@ afterEach(resetPinState);
 afterEach(resetReachability);
 afterEach(resetKnownSessions);
 afterEach(resetPageGoing);
+afterEach(resetDispatchClock);
 afterEach(resetUnsavedInput);
 afterEach(resetOpenedHits);
 afterEach(() => setDispatchOrigins([]));

@@ -4,6 +4,8 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/commitid"
+
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 const CommitLabel = "Last reviewed commit"
@@ -53,7 +55,7 @@ func Contract(head string, comment bool) string {
 	if head != "" {
 		read = "`" + head + "`"
 	}
-	rules := "\n\n**Review head.** Review each named pull request at its recorded head, not the workspace head. Use `legion review-read` to inspect the recorded head and base of your own pull request. " +
+	rules := "\n\n**Review head.** Review each named pull request at its recorded head, not the workspace head. Use `" + shellprefix.LegionProgram + " review-read` to inspect the recorded head and base of your own pull request. " +
 		"Read the whole change if `Last reviewed commit` is `none` or not an ancestor of this head. " +
 		"If the head moves, tell the architect and keep the revision you read in your report.\n\n" +
 		"**Review verdict.** Only `APPROVE` and `REQUEST_CHANGES` decide a round. A `COMMENT` does not decide it. " +

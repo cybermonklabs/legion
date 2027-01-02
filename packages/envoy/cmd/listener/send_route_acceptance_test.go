@@ -67,7 +67,9 @@ func budgetRouteDeps(t *testing.T, client *bus.Client, fake *clocktest.Fake, liv
 	for _, id := range live {
 		rig.register(t, id, session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + id})
 	}
-	return &listenerDeps{client: client, registry: rig.registry, sessions: rig.sessions, clock: fake}
+	private := listedCopy()
+	private.now = fake.Now
+	return &listenerDeps{client: client, registry: rig.registry, sessions: rig.sessions, privateProjects: private, clock: fake}
 }
 
 func serveRecorded(t *testing.T, build func(*logging.Logger) http.HandlerFunc, request *http.Request) (*httptest.ResponseRecorder, map[string]any) {
@@ -210,7 +212,7 @@ func TestSendAnswersServiceUnavailableWhileTheBusIsUnreachable(t *testing.T) {
 	}
 	testwait.Receive(t, "the control send's publish", published)
 
-	relay.cut()
+	relay.sever()
 	testwait.Until(t, "the NATS client to notice the severed link", func() (string, bool) {
 		status := client.Conn.Status()
 		return status.String(), status == nats.RECONNECTING

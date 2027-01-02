@@ -213,10 +213,6 @@ func roleOfProject(role, project string) (string, bool) {
 
 const keptNoticePrefix = "notifications.envoy.kept.daemon."
 
-func keptNoticeFilter(project string) string {
-	return keptNoticePrefix + project + ".>"
-}
-
 // KeptNoticeSource is the processed-event source a stored notice applies under (KeptNotice), its
 // event id the notice's whole id.
 const KeptNoticeSource = "envoy-kept-notice"

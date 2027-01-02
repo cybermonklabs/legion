@@ -496,7 +496,7 @@ test("email-only headers and owner-bearing machine tokens cannot link", async ({
         expect(status.status(), `${who}: GET /api/v${version}/me/github-account`).toBeLessThan(500);
       }
       const start = await anonymous.post("/auth/github/start", { headers, maxRedirects: 0 });
-      expect(start.headers().location ?? "", `${who}: POST /auth/github/start`).not.toContain(
+      expect(await start.text(), `${who}: POST /auth/github/start`).not.toContain(
         "/login/oauth/authorize"
       );
       expect(start.status(), `${who}: POST /auth/github/start`).toBeGreaterThanOrEqual(400);
@@ -1317,9 +1317,10 @@ test("a shared authorization address links no other browser's account", async ({
     const unguarded = await page
       .context()
       .request.get(`${dispatchOrigin()}/auth/github/start`, { maxRedirects: 0 });
-    expect(unguarded.headers().location ?? "", "GET /auth/github/start").not.toContain(
+    expect(await unguarded.text(), "GET /auth/github/start").not.toContain(
       "/login/oauth/authorize"
     );
+    expect(unguarded.status(), "GET /auth/github/start").toBeGreaterThanOrEqual(400);
     expect(unguarded.status(), "GET /auth/github/start").toBeLessThan(500);
     expect((await fakeGithubOAuth()).counts.authorize ?? 0, "authorizations either started").toBe(
       authorizations
@@ -1732,10 +1733,9 @@ iapTest.describe("signed IAP", () => {
               headers: { ...headers, Origin: iapPair.origin },
               maxRedirects: 0,
             });
-            expect(
-              start.headers().location ?? "",
-              `${what}: POST /auth/github/start`
-            ).not.toContain("/login/oauth/authorize");
+            expect(await start.text(), `${what}: POST /auth/github/start`).not.toContain(
+              "/login/oauth/authorize"
+            );
             expect(start.status(), `${what}: POST /auth/github/start`).toBe(401);
           }
         }
@@ -1748,7 +1748,7 @@ iapTest.describe("signed IAP", () => {
           headers: { ...genuine, Origin: iapPair.origin },
           maxRedirects: 0,
         });
-        expect(started.headers().location ?? "", "the genuine assertion's link start").toContain(
+        expect(await started.text(), "the genuine assertion's link start").toContain(
           "/login/oauth/authorize"
         );
         const browser = await iapBrowser(page, iapPair, "alice");

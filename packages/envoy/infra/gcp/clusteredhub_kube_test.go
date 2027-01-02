@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nats-io/nats-server/v2/conf"
@@ -176,6 +177,24 @@ func TestClusteredNatsHubChartValues(t *testing.T) {
 	values := chartValues(t, runClusteredHub(t, clusteredArgs()))
 	require.Equal(t, wantChartValues(t, s.AuthConf), values)
 	require.NotEmpty(t, s.AuthConf)
+}
+
+// With syncAlways on, every server's JetStream block takes sync_interval always, which a server
+// reads only at its start, so the pods also carry it in a restart annotation; off, nothing names
+// sync_interval and nats-server keeps its default.
+func TestClusteredHubChartValuesSyncAlways(t *testing.T) {
+	t.Parallel()
+	on := clusteredArgs()
+	on.SyncAlways = true
+	values := chartValues(t, runClusteredHub(t, on))
+	jetstream := values["config"].(map[string]any)["jetstream"].(map[string]any)
+	require.Equal(t, map[string]any{"sync_interval": "always"}, jetstream["merge"], "with syncAlways on, config.jetstream.merge sets sync_interval always")
+	require.Equal(t, "always", podAnnotations(values)["envoy-infra.sjawhar.dev/sync-interval"], "with syncAlways on, the pods roll for the setting")
+
+	rendered, err := json.Marshal(chartValues(t, runClusteredHub(t, clusteredArgs())))
+	require.NoError(t, err)
+	require.NotContains(t, string(rendered), "sync_interval", "with syncAlways off, its default, the values set no sync_interval")
+	require.NotContains(t, string(rendered), "envoy-infra.sjawhar.dev/sync-interval", "with syncAlways off, no annotation rolls the pods for it")
 }
 
 // If this test fails because it is brittle, delete it.
@@ -668,6 +687,33 @@ func TestClusteredNatsHubPodMonitoring(t *testing.T) {
 			}},
 		},
 	}, r.Inputs.Mappable())
+}
+
+func TestClusteredNatsHubWaitingItemsMetricsWiring(t *testing.T) {
+	t.Parallel()
+	args := clusteredArgs()
+	args.WaitingItemsMetricsImage = "example.invalid/envoy@sha256:" + strings.Repeat("3", 64)
+	m := runClusteredHub(t, args)
+	values := chartValues(t, m)
+	patches := dig(t, values, "podTemplate", "patch").([]any)
+	require.Len(t, patches, 1)
+	require.Equal(t, "add", dig(t, patches[0], "op"))
+	require.Equal(t, "/spec/containers/-", dig(t, patches[0], "path"))
+	container := dig(t, patches[0], "value").(map[string]any)
+	require.Equal(t, args.WaitingItemsMetricsImage, container["image"])
+	require.Equal(t, []any{"/usr/local/bin/envoy-infra"}, container["command"])
+	require.Equal(t, []any{"waiting-items-metrics", "--monitor", "http://127.0.0.1:8222", "--account", "$G", "--listen", ":7778"}, container["args"])
+	require.Equal(t, appResources("25m", "64Mi"), container["resources"])
+	require.Equal(t, []any{map[string]any{"name": "waiting-metrics", "containerPort": 7778.0}}, container["ports"])
+	require.NotContains(t, container, "env")
+	require.NotContains(t, container, "volumeMounts")
+	monitor := m.Named(t, podMonitoringType, "envoy-nats").Inputs.Mappable()
+	endpoints := dig(t, monitor, "spec", "endpoints").([]any)
+	require.Len(t, endpoints, 2)
+	require.Equal(t, map[string]any{"port": "waiting-metrics", "interval": "30s"}, endpoints[1])
+	rules := clusteredPolicyRules(t, m)
+	require.Contains(t, rules, namespaceRule(7778, "gmp-system", "gke-gmp-system"))
+	require.Contains(t, rules, namespaceRule(7777, "gmp-system", "gke-gmp-system"))
 }
 
 // The hub registers its chart only from values the JetStream domain rule passes

@@ -175,6 +175,50 @@ func TestThePodSessionRouteRegistersAJobAccountsPod(t *testing.T) {
 	}
 }
 
+func TestAPodOfAJobAccountGetsATokenForEachSessionItsEntryLists(t *testing.T) {
+	t.Parallel()
+	sessions := []string{"example-probe", "example-probe-native", "example-probe-sender"}
+	ts := newProfiledTestServer(t, "", func(*api.Deps) {},
+		ciphertest.WithJobAccounts(otherAccount+"=public="+strings.Join(sessions, ">")+" "+workerAccount+"=public"))
+	registrar := ts.accountToken(t, daemonAccount, "", time.Hour)
+	for _, session := range append([]string{"example-job-1"}, sessions...) {
+		if status, body := ts.registerPodSession(t, registrar, ts.accountToken(t, workerAccount, "pod-uid-worker", time.Hour), session); status != http.StatusOK {
+			t.Fatalf("registering a pod of %s for %s = %d %s, want 200", workerAccount, session, status, body)
+		}
+		answer, _ := ts.tradeAs(t, newSigningKey(t), ts.machineToken(t, workerAccount, "pod-uid-worker"), session)
+		if own := session == "example-job-1"; answer.issued != own {
+			t.Errorf("the trade of a pod of %s for %s = %+v, want a token %t: the names of the list are the other account's from the start", workerAccount, session, answer, own)
+		}
+	}
+	token := ts.machineToken(t, otherAccount, "pod-uid-probe")
+	var tokens []string
+	for _, session := range sessions {
+		answer, access := ts.tradeAs(t, newSigningKey(t), token, session)
+		if answer.status != http.StatusOK || !answer.issued {
+			t.Fatalf("the pod's trade for %s = %+v, want 200 with an access token", session, answer)
+		}
+		tokens = append(tokens, access)
+	}
+	for i, access := range tokens {
+		if read := ts.introspectToken(t, access); !read.Active || read.Session != sessions[i] || read.Service != otherAccount {
+			t.Errorf("the token traded for %s reads back %+v, want it active for that session and the service %s", sessions[i], read, otherAccount)
+		}
+	}
+	for _, session := range []string{"example-probe-other", ""} {
+		if answer, _ := ts.tradeAs(t, newSigningKey(t), token, session); answer.status != http.StatusBadRequest || answer.code != "invalid_request" || answer.issued {
+			t.Errorf("the pod's trade naming the session %q = %+v, want 400 invalid_request and no token", session, answer)
+		}
+	}
+	held := ts.column(t, `select session from oauth_session_bindings where principal = 'account:`+otherAccount+`' order by session`)
+	if !slices.Equal(held, sessions) {
+		t.Errorf("the account holds the names %v, want %v", held, sessions)
+	}
+	status, body := ts.registerPodSession(t, registrar, ts.accountToken(t, otherAccount, "pod-uid-probe", time.Hour), sessions[1])
+	if code := decode[wireError](t, body).Code; status != http.StatusConflict || code != "SESSION_FIXED" {
+		t.Errorf("registering a pod of the account for %s = %d %s, want 409 SESSION_FIXED: its entry gives it the name", sessions[1], status, body)
+	}
+}
+
 func withExchangeAccounts(t *testing.T, accounts ...string) func(*api.Deps) {
 	t.Helper()
 	entries := make([]kubernetes.AccountEntry, 0, len(accounts))

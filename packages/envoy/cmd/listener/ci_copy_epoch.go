@@ -28,15 +28,28 @@ const (
 type ciCopyEpoch struct {
 	epoch   atomic.Int64
 	logger  *logging.Logger
-	stale   *metrics.Counter          // Counts answers that name a replaced stream; nil counts none.
-	conn    atomic.Pointer[nats.Conn] // Set under mu; Read loads it without the lock.
+	stale   *metrics.Counter
+	conn    atomic.Pointer[nats.Conn]
 	witness epochWitness
 
-	mu   sync.Mutex // Serialize the reads that store, and ignore callbacks from a replaced connection.
+	mu   sync.Mutex
 	subs [2]*nats.Subscription
 }
 
 func (c *ciCopyEpoch) Load() int64 { return c.epoch.Load() }
+
+func openCICopyEpoch(ctx context.Context, client *bus.Client, logger *logging.Logger, stale *metrics.Counter) *ciCopyEpoch {
+	epoch := &ciCopyEpoch{logger: logger, stale: stale}
+	client.AddReconnectHook(epoch.bind)
+	runStartStep(ciCopyEpochStep(logger), func() (struct{}, error) {
+		return struct{}{}, epoch.bind(ctx, client.Connection())
+	})
+	return epoch
+}
+
+func ciCopyEpochStep(logger *logging.Logger) startStep {
+	return startReadStep(logger, webhookListenerGrant, "CI copies stream", cievidence.CopiesStream, "open the CI copy stream identity")
+}
 
 func (c *ciCopyEpoch) bind(ctx context.Context, conn *nats.Conn) error {
 	c.mu.Lock()
@@ -89,7 +102,6 @@ func (c *ciCopyEpoch) Read(ctx context.Context) (int64, error) {
 	return epoch, err
 }
 
-// read stores the server's answer. The caller holds mu.
 func (c *ciCopyEpoch) read(ctx context.Context) error {
 	epoch, err := c.ask(ctx)
 	if err == nil {
@@ -138,7 +150,7 @@ func (c *ciCopyEpoch) reportStale(epoch int64, sent time.Time) {
 type epochWitness struct {
 	mu     sync.Mutex
 	newest int64
-	sent   time.Time // The last send time of a request answered with newest.
+	sent   time.Time
 }
 
 // saw records an answer with epoch to a request sent at sent. It returns the

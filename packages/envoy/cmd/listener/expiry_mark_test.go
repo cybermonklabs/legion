@@ -119,6 +119,9 @@ func TestARelayWithNoMailCountsAsStartedAfterOneCycle(t *testing.T) {
 	if started, relayed := relays.expiryStarted(expiryMarkSession); started || !relayed {
 		t.Fatalf("a relay that has taken nothing counts as started before one cycle: %t, and as running: %t, want only the second", started, relayed)
 	}
+	if floor, starting := relays.expiryStartFloor(expiryMarkSession, "stream"); starting {
+		t.Fatalf("with no relay on the stream the walk takes %d as the floor of the session's start, want it to ask the server", floor)
+	}
 	fake.Advance(time.Millisecond)
 	if started, _ := relays.expiryStarted(expiryMarkSession); !started {
 		t.Fatal("a relay with no mail does not count as started after one cycle, so no cycle asks where its session stands")

@@ -1,0 +1,10 @@
+kind: Added
+body: >-
+  Dispatch records each use of an agent session in `agent_sessions`: the project of the first token that is held to one,
+  every project that a token of the session listed, and the one person who used the session, or nobody once somebody else
+  has. A use that is not recorded in time while everything is public is a warning in the log with its `reason` and a
+  `count`, and the session's next use records it. Each server registers in `server_process_session_recording` that it
+  records these uses. No answer changes but one: a request whose token proves a session is answered
+  `503 TRANSACTION_TIMEOUT` and writes nothing where Dispatch cannot record the session's person within 5 seconds, so
+  that no request succeeds while the session still acts for somebody else.
+time: 2026-12-29T01:05:41Z

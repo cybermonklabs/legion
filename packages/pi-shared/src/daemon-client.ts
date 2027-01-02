@@ -74,7 +74,7 @@ import type { z } from "zod";
 export interface RegisterInput {
   readonly bootToken: string;
   readonly sessionId: string;
-  readonly ompSessionFile: string;
+  readonly ompSessionFile?: string;
   readonly agentId: string;
   readonly pluginContract: number;
 }

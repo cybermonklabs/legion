@@ -115,7 +115,9 @@ func (p *projectPause) launchOwedWithNoStartRow(ended store.Pause, owed []store.
 		if launch.Recorded {
 			continue
 		}
-		p.supervisor.post(launch.Claim, supervise.RequestSpawn{Claim: launch.Claim})
+		p.supervisor.post(launch.Claim, supervise.RequestSpawn{
+			Claim: launch.Claim, Unfinished: true, UnfinishedGeneration: new(launch.ClaimGeneration),
+		})
 		p.log.Info("pause: the resume asks the launch its pause owes a worker whose issue has no record a start row could carry",
 			"pause", ended.ID, "claim", string(launch.Claim), "issue", launch.Issue)
 	}
@@ -133,18 +135,34 @@ func (p *projectPause) pauseStands(ctx context.Context, pauseID int64) error {
 }
 
 func (p *projectPause) launchOwed(ctx context.Context, c supervise.Claim, pauseID int64, write func(context.Context) error) error {
-	return store.Transact(ctx, p.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	return store.TransactKept(ctx, p.store.Pool(), "write a claim and the launch a pause owes it", func(ctx context.Context, tx pgx.Tx) error {
 		held, err := store.LockPauseTx(ctx, tx, pauseID)
 		if err != nil {
 			return err
 		}
-		if held.Ended() {
-			return fmt.Errorf("pause %d of %s: %w", pauseID, c.Token, supervise.ErrPauseEnded)
-		}
-		if err := store.OwePauseLaunchTx(ctx, tx, held, pauseStopClaimOf(c), p.now().UTC()); err != nil {
+		stop := pauseStopClaimOf(c)
+		added, err := store.OwePauseLaunchTx(ctx, tx, held, stop, p.now().UTC())
+		if err != nil {
 			return err
 		}
-		return write(ctx)
+		if held.Ended() && !added {
+			return store.ReplayPauseStopWrite(ctx, stop, write)
+		}
+		if err := write(ctx); err != nil || !held.Ended() {
+			return err
+		}
+		late, err := store.QueueLatePauseLaunchTx(ctx, tx, held, c.Token, pause.OwedStartRow)
+		if err != nil || late == nil {
+			return err
+		}
+		pg.OnCommit(ctx, func() {
+			if late.Recorded {
+				p.workflow.wakeOutbox(late.Issue, record.OutboxKindSupervise)
+			} else {
+				p.launchOwedWithNoStartRow(held, []store.PauseLaunch{*late})
+			}
+		})
+		return nil
 	})
 }
 

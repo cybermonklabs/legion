@@ -112,6 +112,7 @@ var countedRows = map[string]func() []countedShape{
 	"TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds":                                 runsAndLabelsShapes,
 	"TestParseIsLinearInATableOfEscapedPipes":                                            escapedPipeTableShapes,
 	"TestParseIsLinearInFootnoteReferences":                                              footnoteReferenceShapes,
+	"TestParseIsLinearInLinkTitlesAndFootnoteLabels":                                     linkTitleShapes,
 	"TestBareURLShapesParseAndRenderLinearly":                                            bareURLShapes,
 	"TestUnclosedRawHTMLShapesParseAndRenderLinearly":                                    unclosedRawHTMLShapes,
 	"TestDisplayBodyIsLinearInItsComments":                                               displayBodyCommentShapes,
@@ -143,8 +144,6 @@ type countedMeasurement struct {
 	Bytes                   uint64
 	Stages                  countedStages
 	Outcome                 string
-	StdImported             []string                    `json:",omitempty"`
-	StdImports              map[string][]string         `json:",omitempty"`
 	StdSources              map[string]countedStdSource `json:",omitempty"`
 	Checks                  map[string]stdCheckResult   `json:",omitempty"`
 	NativeFamilies          map[string][]string         `json:",omitempty"`

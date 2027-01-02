@@ -12,11 +12,11 @@ import (
 // descriptor_version every descriptor carries. A change of the members, of a member's JSON type or
 // of what a member means is a new version. A reader reads each version from 1 through this one
 // (Inputs, DescriptorOf).
-const DescriptorVersion = 2
+const DescriptorVersion = 3
 
 // membersAdded is the descriptor version that added each member later than version 1: a
 // descriptor of an earlier version holds every member but these.
-var membersAdded = map[string]int{"azure_login_secret": 2}
+var membersAdded = map[string]int{"azure_login_secret": 2, "service_account_mint_sources": 3}
 
 // Configuration is the canonical descriptor of the broker's static policy configuration: the
 // options that construct the policy and authorize a grant, evaluated for requester facts already
@@ -34,6 +34,8 @@ var membersAdded = map[string]int{"azure_login_secret": 2}
 //   - registered_services (array of strings): the service-name set, BROKER_SERVICES' services
 //     and the identity providers' service bindings (BROKER_VM_SERVICES');
 //   - service_accounts (object of strings): BROKER_SERVICE_ACCOUNT_SECRETS;
+//   - service_account_mint_sources (object of strings, from descriptor version 3):
+//     BROKER_SERVICE_ACCOUNT_MINT_SOURCES, which the policy load reads for one one-live-token rule;
 //   - azure_login_secret (string, from descriptor version 2): BROKER_AZURE_LOGIN_SECRET, "" for
 //     none, which decides which azure-login releases need a person's approval;
 //   - project_checks (boolean): whether BROKER_PROJECT_ACCESS_URL configures the project check;
@@ -49,8 +51,9 @@ var membersAdded = map[string]int{"azure_login_secret": 2}
 // clients, their credentials and their answers (fact providers); the limits, the log, callbacks,
 // counters, the clock and every timestamp (runtime); Chain, Replay, Subjects, Exchange,
 // PodOperators, Audience, EdgeAudience, Skew and the concrete ServicesByAccount attribution, which
-// keep their own identity and rollout rules; and every credential and minting setting. No
-// credential, client, Go pointer or local value availability is a member.
+// keep their own identity and rollout rules; and every credential and minting setting but
+// BROKER_SERVICE_ACCOUNT_MINT_SOURCES. No credential, client, Go pointer or local value
+// availability is a member.
 //
 // A setting that config.Config holds only through this descriptor (Config.PolicyConfiguration)
 // is documented on its field, where the broker's configuration reference reads it
@@ -91,10 +94,22 @@ type Configuration struct {
 	// Unset, no secret is bound and every google-service-account and anthropic-federation mint is
 	// refused with secrets.ErrMintNotBound, logged class=binding, so no stored value alone ever
 	// mints. Nothing else needs it: a broker with no binding still boots and still serves every
-	// other type. The policy loader reads it as well, for one rule: a secret bound to a
+	// other type. The policy loader reads it as well, for two rules: a secret bound to a
 	// dev-<name> account is one person's own, so it may list no registered service among its
-	// requesters.
+	// requesters; and an account a one-live-token secret is bound to is held to that tag's rules
+	// (one-live-token-binding, one-live-token-account, one-live-token-mint-source).
 	ServiceAccounts map[string]string `json:"service_accounts"`
+	// BROKER_SERVICE_ACCOUNT_MINT_SOURCES: optional whitespace-separated <NAME>=<account> entries,
+	// such as GCP_READER=gcp-source@example-project.iam.gserviceaccount.com. Each name must have
+	// a target in BROKER_SERVICE_ACCOUNT_SECRETS, and no entry may name its own target. Before it
+	// requests a token of the name's target, the broker impersonates the source account for a
+	// 300-second token and calls IAM with that token. A name with no entry mints with the broker's
+	// default Google credentials. The policy load refuses each name whose minting source is an
+	// account a one-live-token secret is bound to (one-live-token-mint-source), and a release of a
+	// name reads its minting source's live token record as it reads its target's: a live token of
+	// the source account refuses the release 409 ACCOUNT_TOKEN_LIVE, and a mint of it in progress
+	// 409 ACCOUNT_TOKEN_PENDING.
+	GoogleMintSources map[string]string `json:"service_account_mint_sources"`
 	// BROKER_AZURE_LOGIN_SECRET: the one agent-secret name allowed to release the broker's Azure
 	// projected token, for example AZURE_LOGIN. Empty (the default) releases that token to no
 	// secret. Must be an agent-secret name, uppercase or dotted, not its store id or slug. It
@@ -183,6 +198,10 @@ func (c Configuration) Resolved() Configuration {
 	c.ServiceAccounts = maps.Clone(c.ServiceAccounts)
 	if c.ServiceAccounts == nil {
 		c.ServiceAccounts = map[string]string{}
+	}
+	c.GoogleMintSources = maps.Clone(c.GoogleMintSources)
+	if c.GoogleMintSources == nil {
+		c.GoogleMintSources = map[string]string{}
 	}
 	c.ServiceEnrollers = maps.Clone(c.ServiceEnrollers)
 	if c.ServiceEnrollers == nil {

@@ -32,6 +32,14 @@ genrule(
     visibility = ["//visibility:public"],
 )
 
+genrule(
+    name = "biome",
+    srcs = ["@bun_deps//:biome"],
+    outs = ["biome_bin"],
+    cmd = "cp -L $< $@ && chmod +x $@",
+    visibility = ["//visibility:public"],
+)
+
 tool_harness_test(
     name = "case_cap_test",
     size = "small",

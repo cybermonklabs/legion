@@ -76,15 +76,17 @@ func cutRanges(update []byte, ranges map[crdt.ClientID][]crdt.ClockRange) (kept,
 	return kept, cut, nil
 }
 
-func readGuardedCuts(ctx context.Context, q store.Queryer, room string, through int64) (*guardedCuts, error) {
-	rows, err := q.Query(ctx, `
-		select retained.version, g.client, g.clock, g.length
-		from doc_guarded_ranges g
+const retainedGuardsSQL = `doc_guarded_ranges g
 		cross join lateral (
 			select version from doc_updates
 			where artifact_id = g.artifact_id and version >= g.version
 			order by version limit 1
-		) retained
+		) retained`
+
+func readGuardedCuts(ctx context.Context, q store.Queryer, room string, through int64) (*guardedCuts, error) {
+	rows, err := q.Query(ctx, `
+		select retained.version, g.client, g.clock, g.length
+		from `+retainedGuardsSQL+`
 		where g.artifact_id = $1 and g.version <= $2 and retained.version <= $2
 	`, room, through)
 	if err != nil {
@@ -149,6 +151,17 @@ func (c *guardedCuts) guarded() ([]byte, error) {
 	return mergeUpdates(parts)
 }
 
+func (c *guardedCuts) restore(ctx context.Context, doc *crdt.Doc) error {
+	guarded, err := c.guarded()
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return restoreGuardedScratch(doc, guarded)
+}
+
 type guardedLoadResult struct {
 	StoredLoad
 	guarded []byte
@@ -164,13 +177,19 @@ func loadRoomHistory(ctx context.Context, store VersionedStore, room string) (gu
 	return guardedLoadResult{StoredLoad: result, guarded: guarded}, err
 }
 
-func stateWithGuarded(state, guarded []byte, maxPending int) ([]byte, error) {
+func stateWithGuarded(ctx context.Context, state, guarded []byte, maxPending int) ([]byte, error) {
 	if len(guarded) == 0 {
 		return state, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	doc := newCappedDocumentCopy(maxPending)
 	defer doc.Destroy()
 	if err := decodeStoredState(doc, state); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if err := restoreGuardedScratch(doc, guarded); err != nil {

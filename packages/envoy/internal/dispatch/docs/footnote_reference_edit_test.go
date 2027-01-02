@@ -603,6 +603,16 @@ func TestAnAcceptedSuggestionSpellsAReferenceLinkInline(t *testing.T) {
 	if markdown, err := renderTree(next); err != nil || markdown != "Hello  [text](/u) .\n" {
 		t.Errorf("the document reads %q (%v), want the link inline", markdown, err)
 	}
+	next, err = acceptedSuggestionTree(valid, match, "s1", "[TODO]: fix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if markdown, err := renderTree(next); err != nil || markdown != "Hello \\[TODO]: fix.\n" {
+		t.Errorf("the document reads %q (%v), want the definition nothing uses kept as text", markdown, err)
+	}
+	if next, err := acceptedSuggestionTree(valid, match, "s1", "[a]: /u\n\"words\" [b]: /v"); err == nil || !strings.Contains(err.Error(), "line 2 stands among link reference definitions") {
+		t.Errorf("a suggestion that would lose a line leaves %v (%v), want it refused naming line 2", next, err)
+	}
 	if next, err := acceptedSuggestionTree(valid, match, "s1", "[][r]\n\n[r]: /u"); err == nil {
 		t.Errorf("a suggestion of a link without text leaves %v, want it refused and the text kept", next)
 	}

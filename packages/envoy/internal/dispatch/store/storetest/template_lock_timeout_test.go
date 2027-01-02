@@ -213,7 +213,7 @@ func TestATemplateSearchIndexBuildUsesItsBoundsWithoutChangingProduction(t *test
 		if _, err := database.Pool.Exec(ctx, "drop index "+pgx.Identifier{first.Name}.Sanitize()); err != nil {
 			t.Fatalf("drop %s before its build: %v", first.Name, err)
 		}
-		var built []string
+		var built []store.SearchIndexBuildResult
 		var err error
 		wantLock := int64(300000)
 		if template {
@@ -222,8 +222,8 @@ func TestATemplateSearchIndexBuildUsesItsBoundsWithoutChangingProduction(t *test
 		} else {
 			built, err = database.BuildSearchIndexes(ctx)
 		}
-		if err != nil || !slices.Equal(built, []string{first.Name}) {
-			t.Fatalf("build the index with template=%t: built %q, %v; want %s", template, built, err, first.Name)
+		if err != nil || !slices.Equal(built, []store.SearchIndexBuildResult{{Name: first.Name, Outcome: store.SearchIndexBuilt}}) {
+			t.Fatalf("build the index with template=%t: built %+v, %v; want %s", template, built, err, first.Name)
 		}
 		if bounds.err != nil || len(bounds.rows) != 1 {
 			t.Fatalf("read the settings of the real index build: rows=%d, %v", len(bounds.rows), bounds.err)
@@ -267,7 +267,7 @@ func TestATemplateSearchIndexBuildFailsAtItsGiveUpWithItsLockHolder(t *testing.T
 	giveUp := time.Now().Add(7 * time.Second)
 	lockTimeout, statementTimeout := templateBounds(giveUp, true)
 	type answer struct {
-		built []string
+		built []store.SearchIndexBuildResult
 		err   error
 	}
 	result := make(chan answer, 1)
@@ -315,7 +315,7 @@ func TestATemplateSearchIndexBuildFailsAtItsGiveUpWithItsLockHolder(t *testing.T
 	}
 	var timeout *pgmigrate.LockTimeoutError
 	if len(got.built) != 0 || !errors.As(got.err, &timeout) {
-		t.Fatalf("the blocked build answered %q, %v; want no index built and a LockTimeoutError", got.built, got.err)
+		t.Fatalf("the blocked build answered %+v, %v; want no index built and a LockTimeoutError", got.built, got.err)
 	}
 	if timeout.Timeout != lockTimeout || !timeout.NonTransactional {
 		t.Errorf("the error reports Timeout=%s, NonTransactional=%t; want %s, true", timeout.Timeout, timeout.NonTransactional, lockTimeout)

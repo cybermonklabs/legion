@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -92,6 +93,34 @@ func (c *HTTPClient) SubmitRunReport(ctx context.Context, issue, run string, wri
 	}
 	err = c.requestKeyed(ctx, http.MethodPut, workflowRunPath(issue, run)+"/reports", key, write, &receipt)
 	return receipt, err
+}
+
+// ReportAnswer is Dispatch's whole answer to a report, of any status.
+// Echoed says that the answer names exactly the key of the request: without it, a proxy can have answered.
+type ReportAnswer struct {
+	Status           int
+	Body             []byte
+	Echoed, Replayed bool
+}
+
+// SubmitRunReportBody sends the body of a report byte for byte, and adds nothing to it.
+// An error means that no whole answer came: each status of an answer is the caller's to judge.
+func (c *HTTPClient) SubmitRunReportBody(ctx context.Context, issue, run, key string, body []byte) (ReportAnswer, error) {
+	path := workflowRunPath(issue, run) + "/reports"
+	bounded, cancel := c.bounded(ctx, http.MethodPut, path)
+	defer cancel()
+	response, err := c.open(bounded, c.readBack, http.MethodPut, path, key, body, nil)
+	if err != nil {
+		return ReportAnswer{}, err
+	}
+	defer response.Body.Close()
+	payload, err := io.ReadAll(response.Body)
+	if err != nil {
+		return ReportAnswer{}, c.unreadAnswer(http.MethodPut, path, err)
+	}
+	answer := ReportAnswer{Status: response.StatusCode, Body: payload}
+	answer.Echoed, answer.Replayed = keyedHeaders(response, key)
+	return answer, nil
 }
 
 func ForwardReportKey(issue, run string, write report.Submission) (string, error) {

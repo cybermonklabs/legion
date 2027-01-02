@@ -8,10 +8,11 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 )
 
 const PlanTaskBlockType = "plan_task"
@@ -308,8 +309,7 @@ func readTaskRunStartsBatch(ctx context.Context, tx pgx.Tx, tolerateUnreadable b
 }
 
 func unreadableVersionText(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && (pgErr.Code == "XX001" || pgErr.Code == "22021")
+	return sqlstate.Read(err).Is(pgerrcode.DataCorrupted, pgerrcode.CharacterNotInRepertoire)
 }
 
 func selectTaskRunStartsPage(ctx context.Context, tx pgx.Tx, after TaskRunStartsCursor, artifactID string, readBodiesFor []string, textSQL string) ([]taskRunStartsRow, error) {

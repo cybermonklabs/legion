@@ -1,6 +1,7 @@
-import type { UseQueryResult } from "@tanstack/react-query";
+import { type QueryKey, type UseQueryResult, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useMemo } from "react";
 
+import { readFailed } from "../../api/query-client";
 import type { HandoffSummary, IssueSteps } from "../../api/types";
 import {
   pageInkText,
@@ -15,6 +16,34 @@ import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import { StateWords } from "./history-entries";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
+
+export function HistoryReadLine({
+  heading,
+  queryKey,
+  read,
+  unread,
+  what,
+}: {
+  heading: RefObject<HTMLElement | null>;
+  queryKey: QueryKey;
+  read: UseQueryResult<unknown>;
+  unread: string;
+  what: string;
+}): ReactNode {
+  const queryClient = useQueryClient();
+  const handOff = useRetryHandOff(() => heading.current);
+  const neverRead = standsFailed(read);
+  if (!neverRead && !readFailed(queryClient, queryKey)) return null;
+  return (
+    <DetailsErrorLine
+      failure={read.errorUpdateCount}
+      message={neverRead ? unread : `Could not refresh the ${what}. Showing what was last loaded.`}
+      onRetry={retryRead(read)}
+      {...handOff}
+      retrying={read.isFetching}
+    />
+  );
+}
 
 export function HistoryTasks({
   handoffId,
