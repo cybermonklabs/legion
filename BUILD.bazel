@@ -341,9 +341,7 @@ _CI_REQUIRED_GUARDS_PARTS = 4
     data = [
         ".github/scripts/ci-required.py",
         ".github/scripts/ci_selector_guards_test.py",
-        "//scripts:proof_selection_report.py",
     ],
-    env = {"PYTHON_UNITTEST_REPORTER": "scripts/proof_selection_report.py"},
     tags = ["block-network"],
     tools = ["git"],
 ) for number, name in enumerate(
@@ -355,6 +353,26 @@ _CI_REQUIRED_GUARDS_PARTS = 4
 parts_suite(
     "ci_required_guards_test",
     _CI_REQUIRED_GUARDS_PARTS,
+)
+
+# keep
+tool_harness_test(
+    name = "proof_selection_ci_guards_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_selector_guards_test.RequiredTest.test_a_live_test_or_its_selection_selects_the_proof_selection_check",
+        "ci_selector_guards_test.SelectionGuardTest.test_known_failures_cannot_hide_a_deleted_migration_check",
+    ],
+    data = [
+        ".github/scripts/ci-required.py",
+        ".github/scripts/ci_selector_guards_test.py",
+        "//scripts:proof_selection_report.py",
+    ],
+    env = {"PYTHON_UNITTEST_REPORTER": "scripts/proof_selection_report.py"},
+    tags = ["block-network"],
+    tools = ["git"],
 )
 
 # keep
