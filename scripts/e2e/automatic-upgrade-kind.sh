@@ -286,10 +286,17 @@ run_driver() {
       .originalProcess.pid > 0 and
       (.originalExited | type == "string") and
       (.evictedUID | length > 0) and
+      (.originalVolume | length > 0) and
+      (.evictedAt | type == "string") and
+      (.originalGoneAt | type == "string") and
+      .volumeOwnerUID == .evictedUID and
       (.successor.uid | length > 0) and
       .successor.uid != .evictedUID and
       .successorTurn > 0
     ' "$out/report.json" >/dev/null || fail "the driver's report lacks a required upgrade observation: $out/report.json"
+    jq '{allPublished, images, originalProcess, originalExited, originalVolume, volumeOwnerUID,
+         evictedAt, evictedUID, originalGoneAt, successor, successorTurn,
+         steps: [.steps[] | {name, ok, seconds}]}' "$out/report.json" >"$out/observations.json"
     note "the proof passed: $out/report.json"
     return
   fi
@@ -316,7 +323,7 @@ run_driver() {
         fail "the discard-pushed control did not abandon the pushed commit in the successor; see $out/proof.log"
       ;;
     old-workspace-hold)
-      grep -q '^   the old workspace reader found unpublished commit .* after the original process exited$' "$out/proof.log" ||
+      grep -Eq '^   the old workspace reader found unpublished commit [0-9a-f]{40} in pod [0-9a-f-]+ after the original process exited$' "$out/proof.log" ||
         fail "the old workspace hold control did not read unpublished work after process exit; see $out/proof.log"
       ;;
   esac

@@ -112,5 +112,6 @@ jobs:
             ${{ runner.temp }}/kind-proof/input.txt
             ${{ runner.temp }}/kind-proof/output.log
             ${{ runner.temp }}/kind-proof/positive/proof.log
+            ${{ runner.temp }}/kind-proof/positive/observations.json
           if-no-files-found: error
           retention-days: 14

@@ -171,6 +171,10 @@ type upgradeReport struct {
 	Controller      string               `json:"controller"`
 	OriginalProcess releasePodProcess    `json:"originalProcess"`
 	OriginalExited  *time.Time           `json:"originalExited,omitempty"`
+	OriginalVolume  string               `json:"originalVolume,omitempty"`
+	VolumeOwnerUID  string               `json:"volumeOwnerUID,omitempty"`
+	EvictedAt       *time.Time           `json:"evictedAt,omitempty"`
+	OriginalGoneAt  *time.Time           `json:"originalGoneAt,omitempty"`
 	EvictedUID      string               `json:"evictedUID,omitempty"`
 	Successor       *upgradePod          `json:"successor,omitempty"`
 	SuccessorTurn   int                  `json:"successorTurn,omitempty"`
@@ -825,7 +829,7 @@ func (r *upgradeRun) makeDue(s *upgradeStep) {
 		s.fail("name the additional implementer slot: %v", err)
 	}
 	row, err := record.NewOutboxRow(r.issue, record.SuperviseRequest{
-		Op: "start", Tree: r.issue, Role: claim.RoleImplementer, Claim: token, Generation: r.generation, Phase: phase.Implementing,
+		Op: "start", Tree: r.issue, Role: claim.RoleImplementer, Claim: token, Generation: r.generation,
 	}, time.Now().UTC())
 	if err != nil {
 		s.fail("make the start of %s: %v", token, err)
@@ -854,6 +858,19 @@ func (r *upgradeRun) exitOriginal(s *upgradeStep) {
 	if err != nil || string(pod.UID) != r.pod1.UID {
 		s.fail("read original pod %s before process exit: %v", r.pod1.UID, err)
 	}
+	disk := slices.ContainsFunc(pod.Spec.Volumes, func(volume corev1.Volume) bool {
+		return volume.Name == "issue" && volume.Ephemeral != nil
+	})
+	if !disk {
+		s.fail("the original pod %s has no ephemeral issue volume", r.pod1.UID)
+	}
+	pvc, err := r.kube.CoreV1().PersistentVolumeClaims(roleProfileNamespace).Get(r.t.Context(), pod.Name+"-issue", metav1.GetOptions{})
+	if err != nil || !slices.ContainsFunc(pvc.OwnerReferences, func(owner metav1.OwnerReference) bool {
+		return owner.Kind == "Pod" && owner.Name == pod.Name && owner.UID == pod.UID
+	}) {
+		s.fail("read the issue claim owned by original pod %s: %v", r.pod1.UID, err)
+	}
+	r.report.OriginalVolume, r.report.VolumeOwnerUID = pvc.Name, r.pod1.UID
 	r.eviction, err = pods.Watch(r.t.Context(), metav1.ListOptions{
 		FieldSelector: "metadata.name=" + pod.Name, ResourceVersion: pod.ResourceVersion,
 	})
@@ -863,7 +880,7 @@ func (r *upgradeRun) exitOriginal(s *upgradeStep) {
 	r.t.Cleanup(r.eviction.Stop)
 	r.workCustody(s)
 	r.afterExit = r.model.last()
-	action := upgradeAction{kind: "successor", held: []string{r.pushed, r.work1}}
+	action := upgradeAction{kind: "successor", held: []string{r.pushed, r.work1}, holdEnd: true}
 	if r.control == "discard-pushed" {
 		action.discardCommit = r.pushed
 	}
@@ -882,8 +899,19 @@ while ps -p "$1" -o pid= | grep -q '[0-9]'; do sleep 0.1; done`, "exit-role", pi
 	r.exitAt = time.Now().UTC()
 	r.report.OriginalExited = &r.exitAt
 	r.taskKept(s)
+	still, err := pods.Get(r.t.Context(), pod.Name, metav1.GetOptions{})
+	if err != nil || string(still.UID) != r.pod1.UID || still.DeletionTimestamp != nil || upgradeEvictionAccepted(still) {
+		s.fail("the original pod %s did not stand without eviction after the process exited: %v", r.pod1.UID, err)
+	}
 	s.note("the original role process %s started %s exited at %s in pod %s, with its task and open request preserved",
 		pid, r.process1.Started, r.exitAt.Format(time.RFC3339Nano), r.pod1.UID)
+}
+
+func upgradeEvictionAccepted(pod *corev1.Pod) bool {
+	return slices.ContainsFunc(pod.Status.Conditions, func(condition corev1.PodCondition) bool {
+		return condition.Type == corev1.DisruptionTarget && condition.Status == corev1.ConditionTrue &&
+			condition.Reason == "EvictionByEvictionAPI"
+	})
 }
 
 func (r *upgradeRun) awaitEviction(s *upgradeStep) {
@@ -896,7 +924,7 @@ func (r *upgradeRun) awaitEviction(s *upgradeStep) {
 			if r.control == "old-workspace-hold" {
 				r.retainedByOldWorkspaceHold(s)
 			}
-			s.fail("Kubernetes did not report eviction of original pod %s after the worker exited: %v", r.pod1.UID, ctx.Err())
+			s.fail("Kubernetes did not report eviction and removal of original pod %s after the worker exited: %v", r.pod1.UID, ctx.Err())
 		case event, ok := <-r.eviction.ResultChan():
 			if !ok || event.Type == watch.Error {
 				s.fail("Kubernetes stopped the original pod watch: %+v", event)
@@ -905,20 +933,21 @@ func (r *upgradeRun) awaitEviction(s *upgradeStep) {
 			if !ok || string(pod.UID) != r.pod1.UID {
 				continue
 			}
-			disruption := slices.ContainsFunc(pod.Status.Conditions, func(condition corev1.PodCondition) bool {
-				return condition.Type == corev1.DisruptionTarget && condition.Status == corev1.ConditionTrue &&
-					condition.Reason == "EvictionByEvictionAPI"
-			})
-			if !disruption {
-				if event.Type == watch.Deleted || pod.DeletionTimestamp != nil {
-					s.fail("original pod %s disappeared without an eviction by the Kubernetes eviction API", r.pod1.UID)
-				}
-				continue
+			if r.report.EvictedAt == nil && upgradeEvictionAccepted(pod) {
+				at := time.Now().UTC()
+				r.report.EvictedAt, r.report.EvictedUID = &at, r.pod1.UID
+				s.note("Kubernetes recorded an eviction API disruption of the original pod %s", r.pod1.UID)
 			}
-			r.report.EvictedUID = r.pod1.UID
-			s.note("Kubernetes recorded an eviction API disruption of the original pod %s", r.pod1.UID)
-			r.workCustody(s)
-			return
+			if r.report.EvictedAt == nil && (event.Type == watch.Deleted || pod.DeletionTimestamp != nil) {
+				s.fail("original pod %s disappeared without an eviction by the Kubernetes eviction API", r.pod1.UID)
+			}
+			if event.Type == watch.Deleted {
+				at := time.Now().UTC()
+				r.report.OriginalGoneAt = &at
+				r.workCustody(s)
+				s.note("the eviction removed the original pod %s while the origin still held %s", r.pod1.UID, r.origin.head(claim.IssueBranch(r.issue)))
+				return
+			}
 		}
 	}
 }
@@ -960,6 +989,7 @@ func (r *upgradeRun) successor(s *upgradeStep) {
 	})
 	r.report.Successor = &pod
 	var first *upgradeRequest
+	var held int
 	out := s.await(3*time.Minute, "the successor's first turn to read its workspace", func() (bool, string) {
 		for _, req := range r.model.since(r.afterExit, "implementer") {
 			if !req.opensTurn() {
@@ -968,6 +998,10 @@ func (r *upgradeRun) successor(s *upgradeStep) {
 			first = req
 			id, out, ok := r.model.output(req.seq)
 			if ok && strings.HasPrefix(id, "upgrade_successor_") {
+				held = r.model.holdingResult(id)
+				if held == 0 {
+					return false, fmt.Sprintf("request %d's workspace result is waiting for its model hold", req.seq)
+				}
 				return true, out
 			}
 			return false, fmt.Sprintf("request %d, action %s, %s", req.seq, id, r.claimLine())
@@ -978,10 +1012,17 @@ func (r *upgradeRun) successor(s *upgradeStep) {
 		s.fail("the first subsequent turn %d at %s did not resume original session history after exit at %s",
 			first.seq, first.at.Format(time.RFC3339Nano), r.exitAt.Format(time.RFC3339Nano))
 	}
-	served := operatorClaimOf(r.listed(r.implementer))
-	if served.LastTurnStart == nil || !served.LastTurnStart.After(r.turnStart) {
-		s.fail("the daemon records no turn of the successor after the original turn: %s", r.claimLine())
+	if !slices.Contains(strings.Split(out, "\n"), "UPGRADE-POD-UID "+pod.UID) {
+		s.fail("the first turn %d did not read the workspace of successor pod %s: %s", first.seq, pod.UID, out)
 	}
+	s.await(30*time.Second, "the successor's first turn to be recorded on the replacement pod", func() (bool, string) {
+		recorded, found, err := r.st.ReadClaim(r.t.Context(), r.implementer)
+		inSuccessor := found && recorded.Locator != nil && recorded.Locator.Sandbox != nil &&
+			recorded.Locator.Sandbox.PodUID == pod.UID
+		started := recorded.LastTurnStart.After(r.turnStart)
+		return err == nil && inSuccessor && started && recorded.State == supervise.StateWorking,
+			fmt.Sprintf("claim in successor pod %t, state %s, turn start %v, error %v", inSuccessor, recorded.State, recorded.LastTurnStart, err)
+	})
 	process := r.process(s, pod)
 	r.taskKept(s)
 	r.report.SuccessorTurn = first.seq
@@ -997,6 +1038,9 @@ func (r *upgradeRun) successor(s *upgradeStep) {
 	}
 	r.workCustody(s)
 	r.snapshot(s, "successor-first-turn")
+	if held == 0 || !r.model.let(held, nil) {
+		s.fail("the successor's first turn ended before its workspace and task were checked")
+	}
 	s.note("successor pod %s on %s, process %d started %s, first turn %d, task %s attempt %d, session %s, pushed work %s and question %s open",
 		pod.UID, r.images[1], process.PID, process.Started, first.seq, r.taskRef.Task(), r.taskRef.Starts(), r.session, r.pushed, r.ask)
 }
