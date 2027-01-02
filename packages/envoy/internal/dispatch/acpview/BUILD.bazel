@@ -39,3 +39,25 @@ go_test(
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
     ],
 )
+
+go_test(
+    name = "recorded_test",
+    size = "medium",
+    srcs = [
+        "acpview_test.go",
+        "launcher_test.go",
+        "recorded_test.go",
+    ],
+    args = ["-test.run=^TestRecordedRuns$$"],
+    data = glob(["testdata/recorded/*.jsonl"]),
+    embed = [":acpview"],
+    race = "on",
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/agentstream",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/legionacp",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+    ],
+)

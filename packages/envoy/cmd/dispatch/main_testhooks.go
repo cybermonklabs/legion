@@ -5,13 +5,16 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/acpview"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -31,6 +34,15 @@ func testHookAgentStream() agentstream.Source {
 		return nil
 	}
 	slog.Info("dispatch: agent conversation relay served from the test hook")
+	if dir := os.Getenv("ACPVIEW_LOCAL_SOCKETS"); dir != "" {
+		return acpview.New(func(ctx context.Context, sessionID string) (io.ReadWriteCloser, error) {
+			conn, err := (&net.Dialer{}).DialContext(ctx, "unix", dir+"/"+sessionID+".sock")
+			if err != nil {
+				return nil, agentstream.ErrNoResponder
+			}
+			return conn, nil
+		}, agentstream.NewMemory(), clock.Real())
+	}
 	return agentstream.NewMemory()
 }
 
