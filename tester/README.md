@@ -6,3 +6,5 @@ Not for a merge. Each patch plants one change that the guard must refuse, or mus
 - `gen24b.py <commit>` makes the patches of `p24/`; `applies.sh <commit>` says whether they apply.
 - `podnew.sh <worktree> <commit>` runs the pod's cases, with `mutants2.py` and `helper2.sh`; the other scripts are older runs, each on a worktree of the commit.
 - `faults/`: programs that merge two tables by `packages/envoy/internal/dispatch/store/README.md`, section Merging two tables. `final.sh` runs them all, with one repair taken out at a time.
+- `up24d15a/` and `up24d15b/`: the 23 cases for the last head of #20832, each group with its own `run_cases.py`. That program also asks whether `ci` selects `bun_test_dispatch` for a changed declaration of a command.
+- `reader22/`: the list of the 63 cases, which of them ran at that head and which were carried, and the change that the list was judged by.

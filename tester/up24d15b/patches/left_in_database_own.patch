@@ -1,0 +1,43 @@
+diff --git a/packages/envoy/internal/dispatch/graphstore/repeat_key_test.go b/packages/envoy/internal/dispatch/graphstore/repeat_key_test.go
+index 58e6c6e9a7..16c36a24d3 100644
+--- a/packages/envoy/internal/dispatch/graphstore/repeat_key_test.go
++++ b/packages/envoy/internal/dispatch/graphstore/repeat_key_test.go
+@@ -599,3 +599,18 @@ func requireRepeatProbedThrough(t *testing.T, ctx context.Context, database *sto
+ 		}
+ 	}
+ }
++
++func TestTheEscortIsStored(t *testing.T) {
++	t.Parallel()
++	database := storetest.Open(t)
++	if _, err := database.Pool.Exec(t.Context(), `
++		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
++		values ('courier', 'one', 'courier', 'project', 'live', now(), '{"kind": "system", "id": "test"}', 0)`); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := database.Pool.Exec(t.Context(), `
++		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
++		values ('issue', 'A-1', 'escorted_by', 'session', 's', now(), '{"kind": "system", "id": "test"}', 0, null, true)`); err != nil {
++		t.Fatal(err)
++	}
++}
+diff --git a/packages/envoy/internal/dispatch/statements/kinds.txt b/packages/envoy/internal/dispatch/statements/kinds.txt
+index 58c3899dbe..4ddf8888b8 100644
+--- a/packages/envoy/internal/dispatch/statements/kinds.txt
++++ b/packages/envoy/internal/dispatch/statements/kinds.txt
+@@ -60,6 +60,7 @@ link/copied_from link | a question in a document has its words from a question t
+ link/decided_by link | a question or a decision was settled by this person or session
+ link/delivered_to link | a comment, a question or a message reached this session or role | until every answer takes it from the record of deliveries, then INFRA-10505 deletes it
+ link/depends_on link | a component needs another component to work | until needs holds its links, then INFRA-10503 deletes it | into link/needs
++link/escorted_by link | an issue has this session walk beside it | nearest link/followed_by: that one is for the news of a question
+ link/followed_by link | a question, or the thread of a comment, sends its news to this session
+ link/from_ask link | a decision came out of the answer to this question
+ link/has_kind link | an analysis is of this kind of analysis
+@@ -95,6 +96,7 @@ node/comment_block text | one part of a comment | until every part of a text is
+ node/component node | one part of the architecture of a repository, with the paths of its code | kind component
+ node/conclusion judgement | why the code and its specification differ, and which of the two is wrong | kind block
+ node/constraint observation | a standard or a measurement from outside that a requirement must obey, with where it is found | kind constraint
++node/courier actor | somebody who carries a parcel from one desk to another | nearest node/session: a session is an agent, and a courier is a vehicle | kind courier
+ node/criterion text | one thing that must be true before work counts as done, in the words of a document | kind block
+ node/decision judgement | what was decided for an issue and why, and what it took the place of | kind block
+ node/delivery_attempt delivery | one try to send a comment, an answer or a message to a session or a role, and how it ended | kind delivery_attempt

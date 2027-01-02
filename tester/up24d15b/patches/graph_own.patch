@@ -1,0 +1,38 @@
+diff --git a/packages/envoy/internal/dispatch/graphstore/kinds.go b/packages/envoy/internal/dispatch/graphstore/kinds.go
+--- a/packages/envoy/internal/dispatch/graphstore/kinds.go
++++ b/packages/envoy/internal/dispatch/graphstore/kinds.go
+@@ -53,6 +53,7 @@
+ 	LinkAuthoredBy    = declareLink(TupleAuthoredBy)
+ 	LinkChangedByRun  = declareLink(TupleChangedByRun)
+ 	LinkConstrainedBy = declareLink(TupleConstrainedBy)
++	LinkEscortedBy    = declareLink("escorted_by")
+ 	LinkCopiedFrom    = declareLink(TupleCopiedFrom)
+ 	LinkDecidedBy     = declareLink(TupleDecidedBy)
+ 	LinkDeliveredTo   = declareLink(TupleDeliveredTo)
+@@ -88,6 +89,7 @@
+ 	TypeCheck                  = declareType(KindCheck, KindCheck)
+ 	TypeComment                = declareType(KindComment, KindComment)
+ 	TypeConstraint             = declareType(KindConstraint, KindConstraint)
++	TypeCourier                = declareType("courier", "courier")
+ 	TypeDecision               = declareType(blockKind, "decision")
+ 	TypeDocument               = declareType(KindArtifact, SupertagDocument)
+ 	TypeInteraction            = declareType(KindInteraction, KindInteraction)
+diff --git a/packages/envoy/internal/dispatch/statements/kinds.txt b/packages/envoy/internal/dispatch/statements/kinds.txt
+--- a/packages/envoy/internal/dispatch/statements/kinds.txt
++++ b/packages/envoy/internal/dispatch/statements/kinds.txt
+@@ -60,6 +60,7 @@
+ link/decided_by link | a question or a decision was settled by this person or session
+ link/delivered_to link | a comment, a question or a message reached this session or role | until every answer takes it from the record of deliveries, then INFRA-10505 deletes it
+ link/depends_on link | a component needs another component to work | until needs holds its links, then INFRA-10503 deletes it | into link/needs
++link/escorted_by link | an issue has this session walk beside it | nearest link/followed_by: that one is for the news of a question
+ link/followed_by link | a question, or the thread of a comment, sends its news to this session
+ link/from_ask link | a decision came out of the answer to this question
+ link/has_kind link | an analysis is of this kind of analysis
+@@ -95,6 +96,7 @@
+ node/component node | one part of the architecture of a repository, with the paths of its code | kind component
+ node/conclusion judgement | why the code and its specification differ, and which of the two is wrong | kind block
+ node/constraint observation | a standard or a measurement from outside that a requirement must obey, with where it is found | kind constraint
++node/courier actor | somebody who carries a parcel from one desk to another | kind courier | nearest node/session: a session is an agent, and a courier is a vehicle
+ node/criterion text | one thing that must be true before work counts as done, in the words of a document | kind block
+ node/decision judgement | what was decided for an issue and why, and what it took the place of | kind block
+ node/delivery_attempt delivery | one try to send a comment, an answer or a message to a session or a role, and how it ended | kind delivery_attempt

@@ -1,0 +1,342 @@
+Cases of c-kinds. Each is one patch on the head. Then the named tests run, and each must fail with the given words, or pass where no words stand.
+
+## architect_own: run
+patch: /legion/scratch/tmp/t2/work/up24d9/patches/architect_own.patch
+files of the patch: packages/envoy-client/src/dispatch-architect-command-list.ts, packages/envoy-client/src/dispatch-architect-commands.ts
+test //packages/envoy-client:bun_test_dispatch: must pass
+
+## cli_branch: run
+patch: /legion/scratch/tmp/t2/work/up24d9/patches/cli_branch.patch
+files of the patch: packages/envoy-client/src/dispatch-cli.ts
+test //packages/envoy-client:bun_test_dispatch: must pass
+test //packages/envoy/internal/dispatch/toolspec:toolspec_test: must pass
+
+## command_alone: run
+patch: /legion/scratch/tmp/t2/work/up24d4/patches/command_alone.patch
+files of the patch: packages/contracts/src/dispatch-tools/catalogue.ts, packages/contracts/src/dispatch-tools/dispatch_mute.ts, packages/envoy/internal/dispatch/toolspec/dispatch_tool_dispatch_mute_generated.go
+test //packages/envoy/internal/dispatch/toolspec:toolspec_test: must fail with: dispatch_mute is a new command
+
+## command_copy: run
+patch: /legion/scratch/tmp/t2/work/up24d4/patches/command_copy.patch
+files of the patch: packages/contracts/src/dispatch-tools/catalogue.ts, packages/contracts/src/dispatch-tools/dispatch_mute.ts, packages/envoy/internal/dispatch/toolspec/dispatch_tool_dispatch_mute_generated.go
+test //packages/envoy/internal/dispatch/toolspec:toolspec_test: must fail with: dispatch_unfollow and dispatch_mute do the same job|dispatch_mute and dispatch_unfollow do the same job
+
+## command_milestone_none: run
+patch: /legion/scratch/tmp/t2/work/up24d4/patches/command_milestone_none.patch
+files of the patch: packages/contracts/src/dispatch-tools/dispatch_milestone.ts, packages/envoy/internal/dispatch/toolspec/dispatch_tool_dispatch_milestone_generated.go
+test //packages/envoy/internal/dispatch/toolspec:toolspec_test: must fail with: dispatch_milestone is a new command
+
+## command_none: run
+patch: /legion/scratch/tmp/t2/work/up24d4/patches/command_none.patch
+files of the patch: packages/contracts/src/dispatch-tools/catalogue.ts, packages/contracts/src/dispatch-tools/dispatch_mute.ts, packages/envoy/internal/dispatch/toolspec/dispatch_tool_dispatch_mute_generated.go
+test //packages/envoy/internal/dispatch/toolspec:toolspec_test: must fail with: dispatch_mute does not say which job it does
+
+## command_own: run
+patch: /legion/scratch/tmp/t2/work/up24d4/patches/command_own.patch
+files of the patch: packages/contracts/src/dispatch-tools/catalogue.ts, packages/contracts/src/dispatch-tools/dispatch_mute.ts, packages/envoy/internal/dispatch/toolspec/dispatch_tool_dispatch_mute_generated.go
+test //packages/envoy/internal/dispatch/toolspec:toolspec_test: must pass
+
+## eighth_near_login: run
+patch: /legion/scratch/tmp/t2/work/up24d9/patches/eighth_near_login.patch
+files of the patch: packages/envoy-client/src/dispatch-command.ts
+test //packages/envoy-client:bun_test_dispatch: must pass
+
+## eighth_own: run
+patch: /legion/scratch/tmp/t2/work/up24d9/patches/eighth_own.patch
+files of the patch: packages/envoy-client/src/dispatch-command.ts
+test //packages/envoy-client:bun_test_dispatch: must pass
+
+## eighth_replaces_ended: run
+patch: /legion/scratch/tmp/t2/work/up24d9/patches/eighth_replaces_ended.patch
+files of the patch: packages/envoy-client/src/dispatch-command.ts, packages/envoy-client/src/dispatch-launcher-commands.ts
+test //packages/envoy-client:bun_test_dispatch: must pass
+
+## eighth_replaces_ended_copy: run
+patch: /legion/scratch/tmp/t2/work/up24d9/patches/eighth_replaces_ended_copy.patch
+files of the patch: packages/envoy-client/src/dispatch-command.ts, packages/envoy-client/src/dispatch-launcher-commands.ts
+test //packages/envoy-client:bun_test_dispatch: must pass
+
+## graph_link_none: run
+patch: /legion/scratch/tmp/t2/work/up24d3/patches/graph_link_none.patch
+files of the patch: packages/envoy/internal/dispatch/graphstore/kinds.go
+test //packages/envoy/internal/dispatch/graphstore:graphstore_kinds_test: must fail with: link/escorted_by has no line in packages/envoy/internal/dispatch/statements/kinds.txt
+
+## graph_node_none: carry
+patch: /legion/scratch/tmp/t2/work/up24d3/patches/graph_node_none.patch
+files of the patch: packages/envoy/internal/dispatch/graphstore/kinds.go
+test //packages/envoy/internal/dispatch/graphstore:graphstore_kinds_test: must fail with: node/courier has no line in packages/envoy/internal/dispatch/statements/kinds.txt
+
+## graph_own: run
+patch: /legion/scratch/tmp/t2/work/up24d3/patches/graph_own.patch
+files of the patch: packages/envoy/internal/dispatch/graphstore/kinds.go, packages/envoy/internal/dispatch/statements/kinds.txt
+test //packages/envoy/internal/dispatch/graphstore:graphstore_kinds_test: must pass
+test //packages/envoy/internal/dispatch/statements:statements_test: must pass
+
+## handoff_migration: carry
+patch: /legion/scratch/tmp/t2/work/up24d1/patches/handoff_migration.patch
+files of the patch: packages/envoy/internal/dispatch/store/migrations/20270101235972_borrowed_type.up.sql
+test //packages/envoy/internal/dispatch/store:store_table_classes_test: must fail with: node/handoff is only a kind in packages/envoy/internal/dispatch/statements/kinds.txt
+test //packages/envoy/internal/dispatch/statements:statements_test: must pass
+
+## help_cut: run
+patch: /legion/scratch/tmp/t2/work/up24d4/patches/help_cut.patch
+files of the patch: packages/envoy-client/src/dispatch-command-help.ts
+test //packages/envoy-client:bun_test_dispatch: must fail with: lists every command with its whole statement
+
+## kindstest_forgets_a_table: carry
+patch: /legion/scratch/tmp/t2/work/up24d7/patches/kindstest_forgets_a_table.patch
+files of the patch: packages/envoy/internal/dispatch/statements/kindstest/kindstest.go
+test //packages/envoy/internal/dispatch/statements/kindstest:kindstest_test: must pass
+test //packages/envoy/internal/dispatch/store:store_table_classes_test: must fail with: kindstest.Tables has
+
+## left_block_step: carry
+patch: /legion/scratch/tmp/t2/work/up24d2/patches/left_block_step.patch
+files of the patch: packages/envoy/internal/dispatch/refs/source_access_test.go
+test //packages/envoy/internal/dispatch/refs:refs_count_document_project_test: must fail with: node/step is the type of nodes of the kind step in packages/envoy/internal/dispatch/statements/kinds.txt, and here of the kind block
+
+## left_by_a_small_test: carry
+patch: /legion/scratch/tmp/t2/work/up24d5/patches/left_by_a_small_test.patch
+files of the patch: packages/envoy/internal/dispatch/refs/source_access_test.go
+test //packages/envoy/internal/dispatch/refs:refs_count_document_project_test: must fail with: link/escorted_by has no line in packages/envoy/internal/dispatch/statements/kinds.txt
+
+## left_handoff_type: carry
+patch: /legion/scratch/tmp/t2/work/up24d2/patches/left_handoff_type.patch
+files of the patch: packages/envoy/internal/dispatch/refs/source_access_test.go
+test //packages/envoy/internal/dispatch/refs:refs_count_document_project_test: must pass
+
+## left_in_database: carry
+patch: /legion/scratch/tmp/t2/work/up24d5/patches/left_in_database.patch
+files of the patch: packages/envoy/internal/dispatch/graphstore/repeat_key_test.go
+test //packages/envoy/internal/dispatch/graphstore:graphstore_test_shard_1: must fail with: node/courier has no line in packages/envoy/internal/dispatch/statements/kinds.txt|link/escorted_by has no line in packages/envoy/internal/dispatch/statements/kinds.txt
+
+## left_in_database_own: run
+patch: /legion/scratch/tmp/t2/work/up24d7/patches/left_in_database_own.patch
+files of the patch: packages/envoy/internal/dispatch/graphstore/repeat_key_test.go, packages/envoy/internal/dispatch/statements/kinds.txt
+test //packages/envoy/internal/dispatch/graphstore:graphstore_test_shard_1: must pass
+test //packages/envoy/internal/dispatch/statements:statements_test: must pass
+
+## left_pair: carry
+patch: /legion/scratch/tmp/t2/work/up24d5/patches/left_pair.patch
+files of the patch: packages/envoy/internal/dispatch/graphstore/repeat_key_test.go, packages/envoy/internal/dispatch/statements/kinds.txt
+test //packages/envoy/internal/dispatch/graphstore:graphstore_test_shard_1: must fail with: node/issue is the type of nodes of the kind issue in packages/envoy/internal/dispatch/statements/kinds.txt, and here of the kind courier
+test //packages/envoy/internal/dispatch/statements:statements_test: must pass
+
+## left_step_plan: carry
+patch: /legion/scratch/tmp/t2/work/up24d2/patches/left_step_plan.patch
+files of the patch: packages/envoy/internal/dispatch/refs/source_access_test.go
+test //packages/envoy/internal/dispatch/refs:refs_count_document_project_test: must fail with: node/plan is the type of nodes of the kind plan in packages/envoy/internal/dispatch/statements/kinds.txt, and here of the kind step
+
+## left_step_step: carry
+patch: /legion/scratch/tmp/t2/work/up24d2/patches/left_step_step.patch
+files of the patch: packages/envoy/internal/dispatch/refs/source_access_test.go
+test //packages/envoy/internal/dispatch/refs:refs_count_document_project_test: must pass
+
+## link_copy: run
+patch: /legion/scratch/tmp/t2/work/up24d4/patches/link_copy.patch
+files of the patch: packages/envoy/internal/dispatch/blockwire/blockwire.go, packages/envoy/internal/dispatch/statements/kinds.txt
+test //packages/envoy/internal/dispatch/blockwire:blockwire_test: must pass
+test //packages/envoy/internal/dispatch/statements:statements_test: must fail with: link/escorted_by and link/followed_by say the same thing
+
+## link_none: run
+patch: /legion/scratch/tmp/t2/work/up24d4/patches/link_none.patch
+files of the patch: packages/envoy/internal/dispatch/blockwire/blockwire.go
+test //packages/envoy/internal/dispatch/blockwire:blockwire_test: must fail with: link/escorted_by has no line in packages/envoy/internal/dispatch/statements/kinds.txt
+test //packages/envoy/internal/dispatch/statements:statements_test: must pass
+
+## link_own: run
+patch: /legion/scratch/tmp/t2/work/up24d4/patches/link_own.patch
+files of the patch: packages/envoy/internal/dispatch/blockwire/blockwire.go, packages/envoy/internal/dispatch/statements/kinds.txt
+test //packages/envoy/internal/dispatch/blockwire:blockwire_test: must pass
+test //packages/envoy/internal/dispatch/statements:statements_test: must pass
+
+## milestone_none: carry
+patch: /legion/scratch/tmp/t2/work/up24d1/patches/milestone_none.patch
+files of the patch: packages/envoy/internal/dispatch/statements/kinds.txt
+test //packages/envoy/internal/dispatch/workflowstore:workflowstore_test: must fail with: node/milestone has no line
+test //packages/envoy/internal/dispatch/graphstore:graphstore_kinds_test: must fail with: node/milestone has no line
+test //packages/envoy/internal/dispatch/store:store_table_classes_test: must fail with: node/milestone
+test //packages/envoy/internal/dispatch/statements:statements_test: must pass
+
+## near_close: run
+patch: /legion/scratch/tmp/t2/work/up24d9/patches/near_close.patch
+files of the patch: packages/envoy-client/src/dispatch-command.ts
+test //packages/envoy-client:bun_test_dispatch: must pass
+
+## node_alone: carry
+patch: /legion/scratch/tmp/t2/work/up24d7/patches/node_alone.patch
+files of the patch: packages/envoy/internal/dispatch/statements/kinds.txt, packages/envoy/internal/dispatch/store/migrations/20270101235911_courier_supertag.up.sql
+test //packages/envoy/internal/dispatch/store:store_table_classes_test: must pass
+test //packages/envoy/internal/dispatch/statements:statements_test: must fail with: node/courier is a new kind
+
+## node_copy: run
+patch: /legion/scratch/tmp/t2/work/up24d1/patches/node_copy.patch
+files of the patch: packages/envoy/internal/dispatch/statements/kinds.txt, packages/envoy/internal/dispatch/store/migrations/20270101235911_courier_supertag.up.sql
+test //packages/envoy/internal/dispatch/store:store_table_classes_test: must pass
+test //packages/envoy/internal/dispatch/statements:statements_test: must fail with: node/comment and node/courier say the same thing
+
+## node_none: run
+patch: /legion/scratch/tmp/t2/work/up24d1/patches/node_none.patch
+files of the patch: packages/envoy/internal/dispatch/store/migrations/20270101235911_courier_supertag.up.sql
+test //packages/envoy/internal/dispatch/store:store_table_classes_test: must fail with: node/courier has no line in packages/envoy/internal/dispatch/statements/kinds.txt
+test //packages/envoy/internal/dispatch/statements:statements_test: must pass
+
+## node_own: run
+patch: /legion/scratch/tmp/t2/work/up24d1/patches/node_own.patch
+files of the patch: packages/envoy/internal/dispatch/statements/kinds.txt, packages/envoy/internal/dispatch/store/migrations/20270101235911_courier_supertag.up.sql
+test //packages/envoy/internal/dispatch/store:store_table_classes_test: must pass
+test //packages/envoy/internal/dispatch/statements:statements_test: must pass
+
+## pair_declared: carry
+patch: /legion/scratch/tmp/t2/work/up24d3/patches/pair_declared.patch
+files of the patch: packages/envoy/internal/dispatch/graphstore/kinds.go
+test //packages/envoy/internal/dispatch/graphstore:graphstore_kinds_test: must fail with: node/decision is only a type in packages/envoy/internal/dispatch/statements/kinds.txt, of nodes of the kind block
+
+## pair_declared_type: carry
+patch: /legion/scratch/tmp/t2/work/up24d3/patches/pair_declared_type.patch
+files of the patch: packages/envoy/internal/dispatch/graphstore/kinds.go
+test //packages/envoy/internal/dispatch/graphstore:graphstore_kinds_test: must fail with: node/artifact is only a kind in packages/envoy/internal/dispatch/statements/kinds.txt
+
+## pair_left: carry
+patch: /legion/scratch/tmp/t2/work/up24d2/patches/pair_left.patch
+files of the patch: packages/envoy/internal/dispatch/refs/source_access_test.go
+test //packages/envoy/internal/dispatch/refs:refs_count_document_project_test: must fail with: node/decision is only a type in packages/envoy/internal/dispatch/statements/kinds.txt
+
+## pair_left_invented: carry
+patch: /legion/scratch/tmp/t2/work/up24d7/patches/pair_left_invented.patch
+files of the patch: packages/envoy/internal/dispatch/refs/source_access_test.go
+test //packages/envoy/internal/dispatch/refs:refs_count_document_project_test: must fail with: node/document is only a type in packages/envoy/internal/dispatch/statements/kinds.txt
+
+## pair_left_own: carry
+patch: /legion/scratch/tmp/t2/work/up24d2/patches/pair_left_own.patch
+files of the patch: packages/envoy/internal/dispatch/refs/source_access_test.go
+test //packages/envoy/internal/dispatch/refs:refs_count_document_project_test: must pass
+
+## pair_line: carry
+patch: /legion/scratch/tmp/t2/work/up24d3/patches/pair_line.patch
+files of the patch: packages/envoy/internal/dispatch/statements/kinds.txt
+test //packages/envoy/internal/dispatch/graphstore:graphstore_kinds_test: must fail with: node/decision is the type of nodes of the kind page .*and here of the kind block
+test //packages/envoy/internal/dispatch/statements:statements_test: must pass
+
+## pair_migration: carry
+patch: /legion/scratch/tmp/t2/work/up24d1/patches/pair_migration.patch
+files of the patch: packages/envoy/internal/dispatch/store/migrations/20270101235972_borrowed_type.up.sql
+test //packages/envoy/internal/dispatch/store:store_table_classes_test: must fail with: node/artifact is only a kind in packages/envoy/internal/dispatch/statements/kinds.txt
+
+## pair_no_kind_line: carry
+patch: /legion/scratch/tmp/t2/work/up24d3/patches/pair_no_kind_line.patch
+files of the patch: packages/envoy/internal/dispatch/statements/kinds.txt
+test //packages/envoy/internal/dispatch/statements:statements_test: must fail with: node/waybill gives its nodes the kind satchel, and no line says what that kind is
+
+## pair_own: carry
+patch: /legion/scratch/tmp/t2/work/up24d3/patches/pair_own.patch
+files of the patch: packages/envoy/internal/dispatch/graphstore/kinds.go, packages/envoy/internal/dispatch/statements/kinds.txt
+test //packages/envoy/internal/dispatch/graphstore:graphstore_kinds_test: must pass
+test //packages/envoy/internal/dispatch/statements:statements_test: must pass
+
+## plan_type_gone: carry
+patch: /legion/scratch/tmp/t2/work/up24d1/patches/plan_type_gone.patch
+files of the patch: packages/envoy/internal/dispatch/store/migrations/20270101235973_gone_type.up.sql
+test //packages/envoy/internal/dispatch/store:store_table_classes_test: must fail with: node/plan is a type in packages/envoy/internal/dispatch/statements/kinds.txt, and the schema has no such type
+test //packages/envoy/internal/dispatch/statements:statements_test: must pass
+
+## reports_none: carry
+patch: /legion/scratch/tmp/t2/work/up24d2/patches/reports_none.patch
+files of the patch: packages/envoy/internal/dispatch/statements/kinds.txt
+test //packages/envoy/internal/dispatch/graphstore:graphstore_kinds_test: must fail with: link/reports has no line
+test //packages/envoy/internal/dispatch/statements:statements_test: must pass
+
+## schema_link_declared: carry
+patch: /legion/scratch/tmp/t2/work/up24d7/patches/schema_link_declared.patch
+files of the patch: packages/envoy/internal/dispatch/graphstore/kinds.go, packages/envoy/internal/dispatch/pmdoc/schema/blocks.json
+test //packages/envoy/checks/graph-kinds:graph-kinds_test: must pass
+test //packages/envoy/internal/dispatch/graphstore:graphstore_kinds_test: must fail with: link/escorted_by has no line in packages/envoy/internal/dispatch/statements/kinds.txt
+
+## schema_link_none: carry
+patch: /legion/scratch/tmp/t2/work/up24d7/patches/schema_link_none.patch
+files of the patch: packages/envoy/internal/dispatch/pmdoc/schema/blocks.json
+test //packages/envoy/checks/graph-kinds:graph-kinds_test: must fail with: the block schema.s field "escorted_by" makes links, and .*kinds.go declares no link of that name
+
+## sensor_unplugged: run
+patch: /legion/scratch/tmp/t2/work/up24d5/patches/sensor_unplugged.patch
+files of the patch: packages/envoy/internal/dispatch/graphstore/repeat_key_test.go, packages/envoy/internal/dispatch/store/storetest/storetest.go
+test //packages/envoy/internal/dispatch/store/storetest:storetest_kinds_test: must fail with: TestAKindLeftInADatabaseOfOpenFailsItsTest
+
+## seven_no_kind: carry
+patch: /legion/scratch/tmp/t2/work/up24d1/patches/seven_no_kind.patch
+files of the patch: packages/envoy/internal/dispatch/statements/kinds.txt
+test //packages/envoy/internal/dispatch/graphstore:graphstore_kinds_test: must fail with: node/step is only a kind in packages/envoy/internal/dispatch/statements/kinds.txt
+test //packages/envoy/internal/dispatch/store:store_table_classes_test: must fail with: node/pull_request_attestation is only a kind in packages/envoy/internal/dispatch/statements/kinds.txt
+test //packages/envoy/internal/dispatch/statements:statements_test: must pass
+
+## store_unplugged: carry
+patch: /legion/scratch/tmp/t2/work/up24d5/patches/store_unplugged.patch
+files of the patch: packages/envoy/internal/dispatch/store/store_test.go
+test //packages/envoy/internal/dispatch/store:store_table_classes_test: must fail with: TestAKindLeftInACopyOfTheTemplateFailsItsTest
+
+## table_agreements_none: carry
+patch: /legion/scratch/tmp/t2/work/up24d6/patches/table_agreements_none.patch
+files of the patch: packages/envoy/internal/dispatch/store/table_statements.txt
+test //packages/envoy/internal/dispatch/store:store_table_classes_test: must fail with: agreements has no line
+
+## table_copies_none: carry
+patch: /legion/scratch/tmp/t2/work/up24d2/patches/table_copies_none.patch
+files of the patch: packages/envoy/internal/dispatch/store/table_statements.txt
+test //packages/envoy/internal/dispatch/store:store_table_classes_test: must fail with: table_copies has no line
+
+## table_pending_none: carry
+patch: /legion/scratch/tmp/t2/work/up24d7/patches/table_pending_none.patch
+files of the patch: packages/envoy/internal/dispatch/store/table_statements.txt
+test //packages/envoy/internal/dispatch/store:store_table_classes_test: must fail with: workflow_task_pending_ci_failures has no line
+
+## table_refusals_none: carry
+patch: /legion/scratch/tmp/t2/work/up24d7/patches/table_refusals_none.patch
+files of the patch: packages/envoy/internal/dispatch/store/table_statements.txt
+test //packages/envoy/internal/dispatch/store:store_table_classes_test: must fail with: workflow_task_return_refusals has no line
+
+## table_with_kinds: carry
+patch: /legion/scratch/tmp/t2/work/up24d6/patches/table_with_kinds.patch
+files of the patch: packages/envoy/internal/dispatch/store/migrations/20270101235913_escort_refs.up.sql
+test //packages/envoy/internal/dispatch/store:store_table_classes_test: must fail with: kindstest.Tables has .*escort_refs
+
+## type_gone_migration: carry
+patch: /legion/scratch/tmp/t2/work/up24d5/patches/type_gone_migration.patch
+files of the patch: packages/envoy/internal/dispatch/store/migrations/20270101235973_gone_type.up.sql
+test //packages/envoy/internal/dispatch/store:store_table_classes_test: must fail with: node/callout is a type in packages/envoy/internal/dispatch/statements/kinds.txt, and the schema has no such type
+test //packages/envoy/internal/dispatch/statements:statements_test: must pass
+
+## view_case_none: carry
+patch: /legion/scratch/tmp/t2/work/up24d6/patches/view_case_none.patch
+files of the patch: packages/envoy/internal/dispatch/store/migrations/20270101235912_graph_edges_escort.up.sql
+test //packages/envoy/internal/dispatch/store:store_table_classes_test: must fail with: takes its kind from no column
+
+## view_column_none: carry
+patch: /legion/scratch/tmp/t2/work/up24d6/patches/view_column_none.patch
+files of the patch: packages/envoy/internal/dispatch/store/migrations/20270101235912_graph_edges_escort.up.sql
+test //packages/envoy/internal/dispatch/store:store_table_classes_test: must fail with: takes its kind from user_threads.kind
+
+## view_columns_own: carry
+patch: /legion/scratch/tmp/t2/work/up24d6/patches/view_columns_own.patch
+files of the patch: packages/envoy/internal/dispatch/store/migrations/20270101235912_graph_edges_escort.up.sql
+test //packages/envoy/internal/dispatch/store:store_table_classes_test: must pass
+
+## view_end_from_kind: carry
+patch: /legion/scratch/tmp/t2/work/up24d6/patches/view_end_from_kind.patch
+files of the patch: packages/envoy/internal/dispatch/store/migrations/20270101235912_graph_edges_escort.up.sql
+test //packages/envoy/internal/dispatch/store:store_table_classes_test: must fail with: takes its from_kind from refs.kind
+
+## view_fixed_none: carry
+patch: /legion/scratch/tmp/t2/work/up24d5/patches/view_fixed_none.patch
+files of the patch: packages/envoy/internal/dispatch/store/migrations/20270101235912_graph_edges_escort.up.sql
+test //packages/envoy/internal/dispatch/store:store_table_classes_test: must fail with: link/escorted_by has no line in packages/envoy/internal/dispatch/statements/kinds.txt
+
+## view_fixed_own: carry
+patch: /legion/scratch/tmp/t2/work/up24d6/patches/view_fixed_own.patch
+files of the patch: packages/envoy/internal/dispatch/statements/kinds.txt, packages/envoy/internal/dispatch/store/migrations/20270101235912_graph_edges_escort.up.sql
+test //packages/envoy/internal/dispatch/store:store_table_classes_test: must pass
+test //packages/envoy/internal/dispatch/statements:statements_test: must pass
+
+## view_kind_from_end: carry
+patch: /legion/scratch/tmp/t2/work/up24d6/patches/view_kind_from_end.patch
+files of the patch: packages/envoy/internal/dispatch/store/migrations/20270101235912_graph_edges_escort.up.sql
+test //packages/envoy/internal/dispatch/store:store_table_classes_test: must fail with: takes its kind from refs.to_kind
+

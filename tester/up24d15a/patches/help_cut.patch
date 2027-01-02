@@ -1,0 +1,13 @@
+diff --git a/packages/envoy-client/src/dispatch-command-help.ts b/packages/envoy-client/src/dispatch-command-help.ts
+index 648595e..7f50d88 100644
+--- a/packages/envoy-client/src/dispatch-command-help.ts
++++ b/packages/envoy-client/src/dispatch-command-help.ts
+@@ -69,7 +69,7 @@ export function renderCommandsHelp(
+   const rows = [
+     ...dispatchToolSpecs.map((spec) => ({
+       name: commandName(spec.name),
+-      sentence: firstSentence(spec.description),
++      sentence: firstSentence(spec.description).slice(0, 40),
+     })),
+     ...outside,
+   ];
