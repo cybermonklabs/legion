@@ -328,6 +328,13 @@ const SCOPED_BODY = [
     ]),
   },
   {
+    match: routes([["POST", "/api/v2/artifacts/{id}/block-edits"]]),
+    fields: exclusions([
+      "edits.[].block",
+      "existing text and positions used to address a passage (the top-level block each edit replaces)",
+    ]),
+  },
+  {
     match: routes([["PUT", "/api/v2/results/{id}/supersession"]]),
     fields: exclusions(
       [
