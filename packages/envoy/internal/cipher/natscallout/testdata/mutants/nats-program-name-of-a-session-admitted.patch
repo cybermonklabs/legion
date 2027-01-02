@@ -1,0 +1,14 @@
+# nats-program-name-of-a-session-admitted: a session signs in whose id begins as a program's name does, so it reads and confirms that program's mail.
+# package: ./internal/cipher/natscallout/
+# must fail: TestRefusals/a_session_id_that_a_program_could_have
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -628,7 +628,7 @@
+ 	if err != nil {
+ 		return Decision{}, refuse(labelBadSessionID, "session id is not one subject token")
+ 	}
+-	if program.Named(session) {
++	if false && program.Named(session) {
+ 		return Decision{}, refuse(labelBadSessionID, sessionNamedAsProgramReason)
+ 	}
+ 	if len(session) > exchange.MaxSessionBytes {

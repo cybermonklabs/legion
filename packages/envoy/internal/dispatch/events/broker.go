@@ -145,6 +145,10 @@ type ownerRankRevisionPayload interface {
 	WithRankRevision(revision *int64) any
 }
 
+type ownRankRevisionPayload interface {
+	OwnRankRevision() *int64
+}
+
 type ownerClosedAtPayload interface {
 	WithOwnerClosedAt(closedAt *time.Time) any
 }
@@ -273,6 +277,10 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 		ownerRevision := store.StoredProjectRankRevision("$3")
 		if e.IssueKey != nil {
 			ownerRevision = store.StoredIssueRankRevision("$1")
+		}
+		if carrier, ok := e.Payload.(ownRankRevisionPayload); ok && carrier.OwnRankRevision() != nil {
+			args = append(args, *carrier.OwnRankRevision())
+			ownerRevision = `$` + strconv.Itoa(len(args)) + `::bigint`
 		}
 		storedPayload = `jsonb_set(` + storedPayload + `, '{rank_revision}', to_jsonb(` + ownerRevision + `))`
 		storedRankRevision = `(payload->>'rank_revision')::bigint`
