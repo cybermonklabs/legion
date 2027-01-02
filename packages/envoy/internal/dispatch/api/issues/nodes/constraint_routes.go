@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -105,17 +104,16 @@ func (s *Server) writeConstraintFrom(w http.ResponseWriter, r *http.Request, inp
 	if !ok {
 		return
 	}
-	missing := func(err error) error { return constraintIssueMissing(r, err) }
-	answer, err := s.storeConstraint(r.Context(), caller, r.PathValue("key"), input, texttrees.Wanted(r), missing, nil)
+	answer, err := s.storeConstraint(r.Context(), caller, r.PathValue("key"), input, texttrees.Wanted(r), nil)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, constraintRefusal(r, err))
 		return
 	}
 	routing.WriteJSON(w, http.StatusCreated, answer)
 }
 
 func (s *Server) storeConstraint(
-	ctx context.Context, caller issuekit.ReasoningCaller, key string, input constraintInput, trees bool, missing func(error) error, read *nodeRead,
+	ctx context.Context, caller issuekit.ReasoningCaller, key string, input constraintInput, trees bool, read *nodeRead,
 ) (issuekit.ConstraintRead, error) {
 	input.Standard = lineending.ToLF(input.Standard)
 	input.Measurement = lineending.ToLF(input.Measurement)
@@ -129,7 +127,7 @@ func (s *Server) storeConstraint(
 		return issuekit.ConstraintRead{}, err
 	}
 	if err := s.RefuseMissingIssueOnPool(ctx, key); err != nil {
-		return issuekit.ConstraintRead{}, missing(err)
+		return issuekit.ConstraintRead{}, core.IssueNotFoundOf(err, key)
 	}
 	tx, err := issuekit.Of(s.Server).BeginReasoningWrite(ctx, key)
 	if err != nil {
@@ -149,7 +147,7 @@ func (s *Server) storeConstraint(
 		}},
 	})
 	if err != nil {
-		return issuekit.ConstraintRead{}, missing(err)
+		return issuekit.ConstraintRead{}, core.IssueNotFoundOf(err, key)
 	}
 	if err := read.of(ctx, tx, caller.Reader, graphstore.KindConstraint, id); err != nil {
 		return issuekit.ConstraintRead{}, err
@@ -170,11 +168,9 @@ func (s *Server) storeConstraint(
 	return answer, nil
 }
 
-func constraintIssueMissing(r *http.Request, err error) error {
-	switch {
-	case core.RequestAPIVersion(r) == core.ApiV2:
-		return core.IssueNotFoundOf(err, r.PathValue("key"))
-	case errors.Is(err, pgx.ErrNoRows):
+func constraintRefusal(r *http.Request, err error) error {
+	refused, ok := errors.AsType[*apicode.Refused](err)
+	if ok && refused.Code == apicode.IssueNotFound && core.RequestAPIVersion(r) != core.ApiV2 {
 		return core.Errorf(apicode.NotFound, "issue not found")
 	}
 	return err
