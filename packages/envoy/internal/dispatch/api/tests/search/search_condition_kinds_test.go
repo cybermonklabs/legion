@@ -339,26 +339,25 @@ func TestAConditionReadKindByKindOpensEachWordListOnce(t *testing.T) {
 
 type conditionReadsAhead struct {
 	*storetest.StatementRecorder
-	by, ahead, reads atomic.Int64
+	by, ahead, reads, counts atomic.Int64
 }
 
-func (d *conditionReadsAhead) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	if data.Batch != nil {
-		queued, _ := store.CallersStatements(data.Batch)
-		if slices.ContainsFunc(queued, func(statement *pgx.QueuedQuery) bool {
-			return strings.HasPrefix(statement.SQL, "select s.item\n  from (select s.kind")
-		}) {
-			d.reads.Add(1)
-			d.ahead.Add(d.by.Load())
-		}
+func (d *conditionReadsAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	switch {
+	case strings.HasPrefix(data.SQL, "select s.item\n  from (select s.kind"):
+		d.reads.Add(1)
+		d.ahead.Add(d.by.Load())
+	case strings.HasPrefix(data.SQL, "select count(*) from (select 1 "):
+		d.counts.Add(1)
 	}
-	return d.StatementRecorder.TraceBatchStart(ctx, conn, data)
+	return d.StatementRecorder.TraceQueryStart(ctx, conn, data)
 }
 
 // TestAConditionReadKindByKindEndsWithItsSearch moves the server's clock on at the read of each kind, as
 // if the read took that long. Where the kinds together fit in the search's time, the search answers.
 // Where they do not, no further kind is read and the search says that its time ran out: it never answers
-// with the kinds that it had read by then.
+// with the kinds that it had read by then. The status comments are counted after the comments are read,
+// with what is then left of the same time, so a search whose time ended there does not start the count.
 func TestAConditionReadKindByKindEndsWithItsSearch(t *testing.T) {
 	t.Parallel()
 	ahead := &conditionReadsAhead{StatementRecorder: &storetest.StatementRecorder{}}
@@ -371,18 +370,23 @@ func TestAConditionReadKindByKindEndsWithItsSearch(t *testing.T) {
 	apitest.DrainSearchItems(t, t.Context(), database)
 	bound, kinds := api.ServerStatementBoundForTest(served), int64(len(core.SearchConditionKindsReadForTest))
 	for _, search := range []struct {
-		name          string
-		takes         time.Duration
-		reads, status int64
+		name                  string
+		takes                 time.Duration
+		reads, counts, status int64
 	}{
-		{"kinds that fit in the search's time", bound / 8, kinds, http.StatusOK},
-		{"kinds that take longer than the search has", bound / 2, 2, http.StatusServiceUnavailable},
+		{"kinds that fit in the search's time", bound / 8, kinds, 1, http.StatusOK},
+		{"kinds that take longer than the search has", bound / 2, 2, 0, http.StatusServiceUnavailable},
+		{"a search whose time ends while it reads the comments", 2 * bound / 7, 4, 0, http.StatusServiceUnavailable},
 	} {
 		ahead.by.Store(int64(search.takes))
 		ahead.reads.Store(0)
+		ahead.counts.Store(0)
 		response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?"+apitest.Keywords(`"aurora tidewater"`).Encode(), "alice", ""))
 		if reads := ahead.reads.Load(); reads != search.reads {
 			t.Errorf("%s: the search read %d kinds, want %d", search.name, reads, search.reads)
+		}
+		if counts := ahead.counts.Load(); counts != search.counts {
+			t.Errorf("%s: the search counted the status comments %d times, want %d", search.name, counts, search.counts)
 		}
 		requireBoundedAnswer(t, search.name, response, int(search.status), false)
 	}
