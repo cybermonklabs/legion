@@ -20,7 +20,12 @@ func TestReviewAQuestionThatOpensOnTheSecondIssueMakesItsCloseWait(t *testing.T)
 			t.Parallel()
 			w := testserver.NewCommandWitness(t)
 			first := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
-			second := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Pier work")
+			var made struct{ Key string }
+			if err := json.Unmarshal(changedSinceWrite(t, w, "create the second issue", http.MethodPost, "/api/v2/issues",
+				map[string]any{"project": apitest.CommandWitnessProject, "title": "Pier work"}, http.StatusCreated), &made); err != nil || made.Key == "" {
+				t.Fatalf("the second issue has no key: %v", err)
+			}
+			second := made.Key
 			ask := func(question string) {
 				changedSinceWrite(t, w, "ask on the second issue", http.MethodPost, "/api/v2/issues/"+second+"/asks",
 					map[string]any{"question": question, "options": []map[string]string{{"label": "Yes"}, {"label": "No"}}}, http.StatusCreated)
