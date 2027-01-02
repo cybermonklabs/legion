@@ -19,32 +19,32 @@ import {
   spendPageTimeUntil,
 } from "./agents";
 import {
-  acceptAgentDelivery,
-  createAgentMessage,
   createComment,
+  createDirectPost,
   createIssue,
   createMessage,
   createProject,
   disconnectLiveSockets,
   getAgentStates,
   getMessage,
-  listAgentMessages,
+  listAgentComments,
   publishAgentStreamFrame,
   rebuildThroughResubscribe,
-  replyToMessageDelivery,
+  replyToDirectPost,
   reportHeldMessages,
   setAgentStreamResponder,
+  takeDirectPost,
 } from "./api";
 import { pickFromList } from "./filters";
 import { nextFrames } from "./frames";
 import { inboxPane, selectRow } from "./inbox-pane";
-import { agentRowId, asSession, newestDeliveryOf, seedAgentThread } from "./inbox-threads";
+import { agentRowId, asSession, seedAgentThread } from "./inbox-threads";
 import { expectConsecutiveLinksClear, expectUncovered } from "./layout";
 import { connect, isLiveSocketUrl, watchLiveSockets } from "./live-socket-watch";
 import { FRONT_LIVE_VIEW, frontLiveView } from "./live-views";
 import { selectMention } from "./mention";
 import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
-import { conversationTurn } from "./reference-surfaces";
+import { expandedComment } from "./reference-surfaces";
 import {
   expectBoxIsNamedStop,
   expectNoUnnamedScrollStop,
@@ -52,9 +52,9 @@ import {
   walkTabStops,
 } from "./scroll-box-stops";
 import {
+  DIRECT_POST_REFUSED,
   dropPicture,
   holdPosts,
-  MESSAGE_REFUSED,
   navigateInApp,
   pastePicture,
   refusePosts,
@@ -669,7 +669,7 @@ test("agent UTC timestamps in prose display in the reader's time zone", async ({
       });
 
       await page.goto(`/issues/${issue.key}/conversation`);
-      const saved = conversationTurn(page, "message", stored.id).locator(".dispatch-markdown");
+      const saved = (await expandedComment(page, stored.id)).locator(".dispatch-markdown");
       await expect(saved).toHaveText(localSchedule, { useInnerText: true });
       expect((await getMessage(issue.key, stored.id)).message.body).toBe(writtenSchedule);
 
@@ -884,9 +884,7 @@ test("a Send no row carries stands below the session's later rows until Dispatch
     await view.getByTestId("agent-composer").locator("textarea").fill(body);
     await view.getByRole("button", { exact: true, name: "Send" }).click();
     const storedSend = async () =>
-      (await listAgentMessages(planner.session_id))
-        .map((read) => read.message)
-        .find((message) => message.body === body);
+      (await listAgentComments(planner.session_id)).find((post) => post.body === body);
     await expect.poll(async () => (await storedSend())?.id).toBeDefined();
     const stored = await storedSend();
     if (stored === undefined) throw new Error("Dispatch stored the Send");
@@ -959,7 +957,7 @@ test("the live view says a message that waits for a stopped session is queued", 
   await publishAgentStreamFrame(planner.session_id, replay, "replay");
   await setSessionStopped(planner.session_id, true);
   const body = `Report status when you are back ${crypto.randomUUID()}`;
-  await createAgentMessage(planner.session_id, { body, delivery: "steer" }, { login: "alice" });
+  await createDirectPost(planner.session_id, { body, delivery: "steer" }, { login: "alice" });
   await expect.poll(async () => (await attemptOf(planner.session_id, body))?.state).toBe("queued");
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
@@ -993,7 +991,7 @@ for (const { state, words } of UNREAD_SENDS) {
   }) => {
     await publishAgentStreamFrame(planner.session_id, replay, "replay");
     const body = `Use the small model ${crypto.randomUUID()}`;
-    const stored = await createAgentMessage(
+    const stored = await createDirectPost(
       planner.session_id,
       { body, delivery: "steer" },
       { login: "alice" }
@@ -1046,9 +1044,7 @@ test("the page that sent a Send says after 30 seconds that the live session has 
     await view.getByTestId("agent-composer").locator("textarea").fill(body);
     await view.getByRole("button", { exact: true, name: "Send" }).click();
     await expect.poll(async () => (await attemptOf(planner.session_id, body))?.state).toBe("sent");
-    const stored = (await listAgentMessages(planner.session_id))
-      .map((read) => read.message)
-      .find((message) => message.body === body);
+    const stored = (await listAgentComments(planner.session_id)).find((post) => post.body === body);
     if (stored === undefined) throw new Error("Dispatch stored the Send");
     const row = sendRow(page, body);
     await expect(row).toHaveAttribute("data-dispatch-turn", `dispatch:${stored.id}`);
@@ -1058,7 +1054,7 @@ test("the page that sent a Send says after 30 seconds that the live session has 
     await expect(row).toContainText(NOT_YET_ACCEPTED);
     await expect(row.getByRole("button", { name: "Send again" })).toHaveCount(0);
 
-    await acceptAgentDelivery(stored.id, 1, { id: planner.session_id, kind: "session" });
+    await takeDirectPost(stored.id, 1, { id: planner.session_id, kind: "session" });
     await expect(row).toContainText(ACCEPTED_BY_THIS_SESSION);
     await expect(row).not.toContainText(NOT_YET_ACCEPTED);
   } finally {
@@ -1143,9 +1139,7 @@ test("the page that sent a Send says the session accepted it and that it is not 
     await view.getByTestId("agent-composer").locator("textarea").fill(body);
     await view.getByRole("button", { exact: true, name: "Send" }).click();
     const storedSend = async () =>
-      (await listAgentMessages(planner.session_id))
-        .map((read) => read.message)
-        .find((message) => message.body === body);
+      (await listAgentComments(planner.session_id)).find((post) => post.body === body);
     await expect.poll(async () => (await storedSend())?.id).toBeDefined();
     const stored = await storedSend();
     if (stored === undefined) throw new Error("Dispatch stored the Send");
@@ -1153,7 +1147,7 @@ test("the page that sent a Send says the session accepted it and that it is not 
     await expect(row).toHaveAttribute("data-dispatch-turn", `dispatch:${stored.id}`);
     await expect(row).not.toContainText(ACCEPTED_BY_THIS_SESSION);
 
-    await acceptAgentDelivery(stored.id, 1, { id: planner.session_id, kind: "session" });
+    await takeDirectPost(stored.id, 1, { id: planner.session_id, kind: "session" });
     await expect(row).toContainText(ACCEPTED_BY_THIS_SESSION);
     await expect(row.getByRole("button", { name: "Send again" })).toHaveCount(0);
 
@@ -1187,12 +1181,12 @@ test("a page opened after the session accepted a Send says it is not yet confirm
     "replay"
   );
   const body = `Start an agent on the cache costs ${crypto.randomUUID()}`;
-  const stored = await createAgentMessage(
+  const stored = await createDirectPost(
     planner.session_id,
     { body, delivery: "steer" },
     { login: "alice" }
   );
-  await acceptAgentDelivery(stored.id, 1, { id: planner.session_id, kind: "session" });
+  await takeDirectPost(stored.id, 1, { id: planner.session_id, kind: "session" });
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   try {
@@ -1258,13 +1252,13 @@ async function expectRepliesRead(): Promise<void> {
 test("a session's replies to a direct message are unread until the live view shows them", async ({
   browser,
 }) => {
-  const asked = await createAgentMessage(planner.session_id, {
+  const asked = await createDirectPost(planner.session_id, {
     body: "Where is the dashboard?",
     delivery: "aside",
   });
   const session = { id: planner.session_id, kind: "session" as const };
-  await replyToMessageDelivery(asked.id, { attempt: 1, body: "Switching to it now." }, session);
-  await replyToMessageDelivery(asked.id, { attempt: 1, body: "Done: it is at /dash." }, session, {
+  await replyToDirectPost(asked.id, { attempt: 1, body: "Switching to it now." }, session);
+  await replyToDirectPost(asked.id, { attempt: 1, body: "Done: it is at /dash." }, session, {
     followUp: true,
   });
   const context = await asUser(browser, "alice");
@@ -1291,11 +1285,11 @@ test("the live view shows an unread reply from outside the fifty most active con
   browser,
 }) => {
   const session = { id: planner.session_id, kind: "session" as const };
-  const asked = await createAgentMessage(planner.session_id, {
+  const asked = await createDirectPost(planner.session_id, {
     body: "Did the migration land?",
     delivery: "aside",
   });
-  await replyToMessageDelivery(
+  await replyToDirectPost(
     asked.id,
     { attempt: 1, body: "No - it rolled back, here is why." },
     session
@@ -1304,15 +1298,11 @@ test("the live view shows an unread reply from outside the fifty most active con
     await Promise.all(
       Array.from({ length: 10 }, async (_, offset) => {
         const index = batch + offset;
-        const busier = await createAgentMessage(planner.session_id, {
+        const busier = await createDirectPost(planner.session_id, {
           body: `Busier question ${index}`,
           delivery: "aside",
         });
-        await replyToMessageDelivery(
-          busier.id,
-          { attempt: 1, body: `Busier answer ${index}` },
-          session
-        );
+        await replyToDirectPost(busier.id, { attempt: 1, body: `Busier answer ${index}` }, session);
       })
     );
   }
@@ -1677,11 +1667,11 @@ test("a silent session says so in the header and in a line above its messages, i
   const empty = listedSession("01a0e0c1-0000-7000-8000-0000000043a2", "Empty");
   const answering = listedSession("01a0e0c1-0000-7000-8000-0000000043a3", "Answering");
   await setLiveSessions([planner, stored, empty, answering]);
-  const asked = await createAgentMessage(stored.session_id, {
+  const asked = await createDirectPost(stored.session_id, {
     body: "Did the backfill finish?",
     delivery: "aside",
   });
-  await replyToMessageDelivery(
+  await replyToDirectPost(
     asked.id,
     { attempt: 1, body: "Yes, at noon." },
     { id: stored.session_id, kind: "session" }
@@ -1847,10 +1837,12 @@ async function attemptOf(
   sessionID: string,
   body: string
 ): Promise<{ error: string | null; state: string } | undefined> {
-  const sent = (await listAgentMessages(sessionID))
-    .flatMap((read) => [read.message, ...(read.replies ?? [])])
-    .find((message) => message.body === body);
-  const attempt = newestDeliveryOf(sent === undefined ? [] : [sent]);
+  const sent = (await listAgentComments(sessionID))
+    .flatMap((row) => [row, ...(row.replies ?? [])])
+    .find((post) => post.body === body);
+  const attempt = [...(sent?.deliveries ?? [])]
+    .sort((one, other) => one.attempt - other.attempt)
+    .at(-1);
   return attempt === undefined ? undefined : { error: attempt.error, state: attempt.state };
 }
 
@@ -2619,7 +2611,7 @@ test("a reader scrolled back into a live session's transcript keeps their place,
     await expect(jump).toHaveText("Jump to latest · 2 new");
     expect((await liveViewLayout(page)).threadScrollTop).toBe(1_200);
 
-    await createAgentMessage(reading.session_id, {
+    await createDirectPost(reading.session_id, {
       body: "Someone else asks about the notes",
       delivery: "aside",
     });
@@ -2704,8 +2696,8 @@ test("sending a message from the live view while scrolled back takes the reader 
     await scrollThreadTo(page, 1_200);
     const refuse = await refusePosts(
       page,
-      `**/api/v1/agents/${sender.session_id}/messages`,
-      MESSAGE_REFUSED
+      `**/api/v2/agents/${sender.session_id}/comments`,
+      DIRECT_POST_REFUSED
     );
     await input.fill("and this one is refused");
     await page.getByRole("button", { name: "Send" }).click();

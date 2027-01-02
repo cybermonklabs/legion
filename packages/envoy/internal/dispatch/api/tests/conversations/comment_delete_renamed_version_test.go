@@ -45,7 +45,7 @@ func TestTheDeleteOfAnAcceptedSuggestionNamesTheVersionItRenamed(t *testing.T) {
 		t.Fatalf("the delete stored %d comment.deleted events, want one", deletes)
 	}
 	read := 0
-	for _, event := range decodedIssueEvents(t, handler, issue.Key) {
+	for _, event := range apitest.DecodedIssueEvents(t, handler, issue.Key) {
 		if event.Type != "comment.deleted" || event.Payload["id"] != comment.ID {
 			continue
 		}

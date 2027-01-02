@@ -1,11 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   DELIVERY_CAPABILITIES,
-  DELIVERY_DUPLICATE_WINDOW_MS,
-  HIDDEN_DELIVERY_CAUSE,
-  KEPT_FORWARD_UNCONFIRMED_CAUSE,
   RECEIPT_TIMEOUT_CAUSE,
-  STORE_UNCONFIRMED_CAUSE,
 } from "@legion/contracts/dispatch-api-constants";
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 
@@ -15,61 +11,39 @@ import {
   acceptedAttemptFailure,
   broadcastDelivery,
   capabilitiesForTarget,
-  type DeliveryOutcome,
   deliveryCapabilities,
   deliveryModesOf,
   deliveryOutcomeState,
   failedMentions,
   failureGuidance,
-  isSafeRetry,
   keptForRole,
   keptForRoleParts,
   noDeliveryLine,
   plainDelivery,
   queuedParts,
+  replyDelivery,
   resendable,
+  retryGuidance,
   rowAnsweredWithError,
-  safeRetryGuidance,
-  takenLater,
   withAnswer,
   withGuidance,
 } from "./delivery";
 
-const now = Date.parse("2026-09-25T12:00:00Z");
-
-function attempt(overrides: Partial<DeliveryOutcome> = {}): DeliveryOutcome {
-  return { state: "failed", createdAt: new Date(now - 60_000).toISOString(), ...overrides };
-}
-
-test("a fresh failed attempt can still be promised a safe retry", () => {
-  expect(isSafeRetry(attempt(), now)).toBe(true);
+test("every failed attempt that was tried says that a Retry is a new request, and no other attempt does", () => {
+  expect(retryGuidance).toBe(
+    "A Retry is a new request: the agent may see this again, with a higher attempt number."
+  );
+  expect(failureGuidance({ state: "failed" })).toBe(retryGuidance);
+  expect(failureGuidance({ neverTried: true, state: "failed" })).toBeUndefined();
+  expect(failureGuidance({ answeredWithError: true, state: "failed" })).toBe(
+    `The session answered with an error. ${retryGuidance}`
+  );
+  for (const state of ["pending", "sent", "queued"] as const) {
+    expect(failureGuidance({ state })).toBeUndefined();
+  }
 });
 
-test("a failed attempt older than the duplicate window cannot", () => {
-  const stale = attempt({
-    createdAt: new Date(now - DELIVERY_DUPLICATE_WINDOW_MS - 1000).toISOString(),
-  });
-  expect(isSafeRetry(stale, now)).toBe(false);
-});
-
-test("the boundary itself is outside the promise", () => {
-  const exactly = attempt({
-    createdAt: new Date(now - DELIVERY_DUPLICATE_WINDOW_MS).toISOString(),
-  });
-  expect(isSafeRetry(exactly, now)).toBe(false);
-  const justInside = attempt({
-    createdAt: new Date(now - DELIVERY_DUPLICATE_WINDOW_MS + 1000).toISOString(),
-  });
-  expect(isSafeRetry(justInside, now)).toBe(true);
-});
-
-test("a delivered attempt has no failure to retry", () => {
-  expect(isSafeRetry(attempt({ state: "sent" }), now)).toBe(false);
-  expect(isSafeRetry(attempt({ state: "pending" }), now)).toBe(false);
-});
-
-test("a queued attempt is never offered a retry, and reads as stored for a stopped session", () => {
-  expect(isSafeRetry(attempt({ state: "queued" }), now)).toBe(false);
+test("a queued attempt reads as stored for a stopped session", () => {
   expect(queuedParts({ sessionId: "s1", storedTitle: undefined })).toEqual([
     "Queued: ",
     { sessionId: "s1", storedTitle: undefined },
@@ -99,34 +73,6 @@ test("an attempt's state is read as one of the four, a queued one as queued", ()
     "failed",
   ]);
   expect(deliveryOutcomeState("held")).toBe("sent");
-});
-
-test("an attempt the stream already had is not a safe retry either", () => {
-  expect(isSafeRetry(attempt({ state: "sent", duplicate: true }), now)).toBe(false);
-  expect(isSafeRetry(attempt({ duplicate: true }), now)).toBe(false);
-});
-
-test("an attempt the session answered with an error is not offered a same-mode retry", () => {
-  expect(isSafeRetry(attempt({ answeredWithError: true }), now)).toBe(false);
-  expect(isSafeRetry(attempt({ answeredWithError: false }), now)).toBe(true);
-});
-
-test("an attempt whose later attempt was taken offers no retry and promises nothing of one", () => {
-  const row = (number: number, state: string, target = "session:s1") => ({
-    attempt: number,
-    state,
-    target,
-  });
-  const first = row(1, "failed");
-  expect(takenLater(first, [first, row(2, "sent")])).toBe(true);
-  expect(takenLater(first, [first, row(2, "queued")])).toBe(true);
-  expect(takenLater(first, [first, row(2, "pending"), row(3, "failed")])).toBe(false);
-  expect(takenLater(first, [first, row(2, "sent", "session:s2")])).toBe(false);
-  expect(takenLater(row(3, "failed"), [row(2, "sent")])).toBe(false);
-  expect(isSafeRetry(attempt({ takenLater: true }), now)).toBe(false);
-  expect(
-    failureGuidance(attempt({ takenLater: true, answeredWithError: true }), "mention", now)
-  ).toBe(undefined);
 });
 
 test("a deleted post is sent again in no mode, and a standing one still may be", () => {
@@ -161,50 +107,13 @@ test("an accepted attempt that failed reads out its stored error, whoever stored
   ).toBe(undefined);
 });
 
-test("a client whose clock trails the server still gets the safe retry", () => {
-  const stamped = new Date(now).toISOString();
-  for (const skew of [2_000, 30_000, 300_000]) {
-    expect(isSafeRetry(attempt({ createdAt: stamped }), now - skew)).toBe(true);
-  }
-});
-
-test("an unparseable timestamp is not promised anything", () => {
-  expect(isSafeRetry(attempt({ createdAt: "not a date" }), now)).toBe(false);
-});
-
 test("the guidance is separated from a cause that has no trailing punctuation", () => {
-  expect(withGuidance(`Failed: ${NO_LIVE_SESSION}`, "Retry won't deliver it twice.")).toBe(
-    `Failed: ${NO_LIVE_SESSION}. Retry won't deliver it twice.`
+  expect(withGuidance(`Failed: ${NO_LIVE_SESSION}`, "Try again.")).toBe(
+    `Failed: ${NO_LIVE_SESSION}. Try again.`
   );
-  expect(withGuidance(`Failed: ${RECEIPT_TIMEOUT_CAUSE}`, "Retry won't deliver it twice.")).toBe(
-    `Failed: ${RECEIPT_TIMEOUT_CAUSE} Retry won't deliver it twice.`
+  expect(withGuidance(`Failed: ${RECEIPT_TIMEOUT_CAUSE}`, "Try again.")).toBe(
+    `Failed: ${RECEIPT_TIMEOUT_CAUSE} Try again.`
   );
-});
-
-test("the mode-change clause is offered only for a send that may have landed", () => {
-  const modeChange = "sending in a different mode delivers it again";
-  expect(safeRetryGuidance("card", RECEIPT_TIMEOUT_CAUSE)).toContain(modeChange);
-  expect(safeRetryGuidance("card", STORE_UNCONFIRMED_CAUSE)).toContain(modeChange);
-  expect(safeRetryGuidance("card", KEPT_FORWARD_UNCONFIRMED_CAUSE)).toContain(modeChange);
-  expect(safeRetryGuidance("card", HIDDEN_DELIVERY_CAUSE)).toContain(modeChange);
-  expect(safeRetryGuidance("card", `${NO_LIVE_SESSION} s1`)).not.toContain(modeChange);
-  expect(safeRetryGuidance("card", null)).not.toContain(modeChange);
-});
-
-test("a mention's Retry promises no single delivery, and warns of a second where one may have landed", () => {
-  const second = "the agent can get it twice";
-  for (const cause of [
-    RECEIPT_TIMEOUT_CAUSE,
-    STORE_UNCONFIRMED_CAUSE,
-    KEPT_FORWARD_UNCONFIRMED_CAUSE,
-    HIDDEN_DELIVERY_CAUSE,
-  ]) {
-    expect(safeRetryGuidance("mention", cause)).toContain(second);
-  }
-  for (const cause of [`${NO_LIVE_SESSION} s1`, null, RECEIPT_TIMEOUT_CAUSE]) {
-    expect(safeRetryGuidance("mention", cause)).not.toContain("won't deliver it twice");
-  }
-  expect(safeRetryGuidance("mention", null)).not.toContain(second);
 });
 
 test("a plain message is a Send unless every addressed session takes Aside and one refuses Send", () => {
@@ -294,6 +203,18 @@ test("a list with no delivery mode does not decide a plain message's or a broadc
   expect(broadcastDelivery([claude, unknown])).toBe(broadcastDelivery([claude]));
   expect(broadcastDelivery([omp, unknown])).toBe(broadcastDelivery([omp]));
   expect(broadcastDelivery([unknown])).toBe(broadcastDelivery([]));
+});
+
+// If this test fails because it is brittle, delete it.
+test("a reply keeps its exchange's last mode, but for a Send its session refuses", () => {
+  const omp = ["aside", "btw", "steer"];
+  expect(replyDelivery("btw", omp)).toBe("btw");
+  expect(replyDelivery("aside", omp)).toBe("aside");
+  expect(replyDelivery("steer", omp)).toBe("steer");
+  expect(replyDelivery("btw", ["aside"])).toBe("btw");
+  expect(replyDelivery("steer", ["aside", "btw"])).toBe("btw");
+  expect(replyDelivery("steer", ["aside"])).toBe("aside");
+  expect(replyDelivery("steer", [])).toBe("steer");
 });
 
 test("a withdrawn attempt reads out no accepted failure, whatever its stored state", () => {

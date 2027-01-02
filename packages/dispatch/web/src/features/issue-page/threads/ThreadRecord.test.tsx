@@ -12,6 +12,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 
+import { movedMessage } from "../../../__tests__/comment-fixture";
 import { COMPOSITION_MARKS } from "../../../__tests__/composition-marks";
 import { correction, EDITED_AT, expectReadKept } from "../../../__tests__/correction-feed";
 import {
@@ -31,12 +32,19 @@ import {
 } from "../../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
 import { answerRequests } from "../../../__tests__/network";
+import { statesOf } from "../../../__tests__/registry-states";
+import {
+  issueCollaborators,
+  plannerAgent,
+  searchResponse,
+} from "../../../__tests__/search-fixture";
 import {
   answerCommentBodies,
   answerIssueComments,
   answerThreadReads,
 } from "../../../__tests__/send-answers";
 import { sentRequest, stopSend } from "../../../__tests__/stop-late-write";
+import { userOnFakeClock } from "../../../__tests__/user";
 import { api } from "../../../api/client";
 import { DispatchQueryClient } from "../../../api/query-client";
 import { compareTimestamps } from "../../../lib/timestamps";
@@ -51,6 +59,7 @@ import {
 } from "../../conversation/mention-attempt-fixture";
 import { saveCommentEdit } from "../../conversation/send-request";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { settleRefPickerSearch } from "../../refs/ref-picker-fixture";
 import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { publishedNames } from "../projection-fixture";
@@ -79,6 +88,8 @@ const OPEN_ASK = asksThreadBody.threads.find((row) =>
   row.question.startsWith("Should Waiting on me")
 );
 const FIRST_MESSAGE = MESSAGES.find((row) => row.message.body.startsWith("Can the list show"));
+
+const CREATED_REPLY: CommentWithTrees = movedMessage(messageCreatedBody as unknown as Message);
 
 function newestOf(thread: (typeof COMMENTS)[number]): string {
   return [thread.comment, ...(thread.replies ?? [])]
@@ -251,7 +262,7 @@ describe("the read mark (R9)", () => {
         id: "new-reply",
       };
       act(() => {
-        drawn.client.setQueryData(commentThreadsQuery(KEY).queryKey, (data) =>
+        drawn.client.setQueryData(commentThreadsQuery(KEY, "in").queryKey, (data) =>
           data === undefined
             ? data
             : {
@@ -381,7 +392,7 @@ describe("the boxes and the send (R9, R11)", () => {
     }
   });
 
-  test("a reply to a non-root message names that message in in_reply_to", async () => {
+  test("a reply to a non-root post of a message thread names that post in reply_to", async () => {
     const parent = FIRST_MESSAGE?.replies?.find(
       (reply) => reply.in_reply_to !== FIRST_MESSAGE.message.id
     );
@@ -391,11 +402,11 @@ describe("the boxes and the send (R9, R11)", () => {
     const window = stubWindow(1440);
     answerThreads();
     const user = userEvent.setup();
-    const create = spyOn(api, "createMessage").mockResolvedValue({
-      ...parent,
+    const create = spyOn(api, "createComment").mockResolvedValue({
+      ...movedMessage(parent, FIRST_MESSAGE.message),
+      answers: parent.id,
       body: BODY,
       id: "nested-message-reply",
-      in_reply_to: parent.id,
     });
     const drawn = drawThreads(threadsAt(FIRST_MESSAGE.message.id));
     try {
@@ -408,7 +419,7 @@ describe("the boxes and the send (R9, R11)", () => {
       await user.click(
         within(box(parent.id) as HTMLElement).getByRole("button", { name: CONTROL_LABELS.send })
       );
-      expect(create.mock.calls.map(([, input]) => input.in_reply_to)).toEqual([parent.id]);
+      expect(create.mock.calls.map(([, input]) => input.reply_to)).toEqual([parent.id]);
     } finally {
       create.mockRestore();
       drawn.done();
@@ -623,12 +634,12 @@ describe("the boxes and the send (R9, R11)", () => {
     }
   );
 
-  test("a message box sends to the thread's target in its delivery, holds the words while the send is out, and goes once it is sent", async () => {
+  test("a reply into an agent thread names the root's one mention, holds the words while the send is out, and goes once it is sent", async () => {
     const window = stubWindow(1440);
     answerThreads();
     const user = userEvent.setup();
-    const answered = Promise.withResolvers<Message>();
-    const create = spyOn(api, "createMessage").mockReturnValue(answered.promise as never);
+    const answered = Promise.withResolvers<CommentWithTrees>();
+    const create = spyOn(api, "createComment").mockReturnValue(answered.promise as never);
     const root = FIRST_MESSAGE?.message;
     const drawn = drawThreads(threadsAt(root?.id));
     try {
@@ -640,6 +651,7 @@ describe("the boxes and the send (R9, R11)", () => {
       );
       const field = replyField(root?.id ?? "");
       expect(field, "the reply control's box takes no caret").toHaveFocus();
+      expect(field.value, "the box wrote the root's mention in front of the words").toBe("");
       await user.type(field, "Under the root.");
       await user.click(
         within(box(root?.id ?? "") as HTMLElement).getByRole("button", {
@@ -652,8 +664,8 @@ describe("the boxes and the send (R9, R11)", () => {
           {
             body: "Under the root.",
             delivery: root?.deliveries?.[0]?.delivery,
-            in_reply_to: root?.id,
-            target: root?.target,
+            mentions: [{ target: root?.target }],
+            reply_to: root?.id,
           },
         ],
       ]);
@@ -662,21 +674,48 @@ describe("the boxes and the send (R9, R11)", () => {
         within(box(root?.id ?? "") as HTMLElement).getByText(ANSWER_LINES.sending)
       ).toBeTruthy();
       expect(replyField(root?.id ?? "").value).toBe("Under the root.");
-      await act(async () => answered.resolve(messageCreatedBody as unknown as Message));
+      await act(async () => answered.resolve(CREATED_REPLY));
       await waitFor(() => expect(box(root?.id ?? ""), "the box stays once sent").toBeUndefined());
     } finally {
-      answered.resolve(messageCreatedBody as unknown as Message);
+      answered.resolve(CREATED_REPLY);
       create.mockRestore();
       drawn.done();
       window.restore();
     }
   });
 
-  test("a refused message keeps its words and offers Retry, which sends them again", async () => {
+  test("a reply into an agent thread whose words begin with /btw goes as BTW, the command out of the words", async () => {
     const window = stubWindow(1440);
     answerThreads();
     const user = userEvent.setup();
-    const create = spyOn(api, "createMessage").mockRejectedValue(REFUSAL);
+    const create = spyOn(api, "createComment").mockResolvedValue(CREATED_REPLY as never);
+    const root = FIRST_MESSAGE?.message;
+    const drawn = drawThreads(threadsAt(root?.id));
+    try {
+      await waitFor(() => expect(box("foot")).toBeDefined());
+      await user.type(replyField("foot"), "/btw At the foot.");
+      await user.click(
+        within(box("foot") as HTMLElement).getByRole("button", { name: CONTROL_LABELS.send })
+      );
+      await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+      expect(create.mock.calls[0]?.[1]).toEqual({
+        body: "At the foot.",
+        delivery: "btw",
+        mentions: [{ target: root?.target ?? "" }],
+        reply_to: root?.id,
+      });
+    } finally {
+      create.mockRestore();
+      drawn.done();
+      window.restore();
+    }
+  });
+
+  test("a refused reply keeps its words and offers Retry, which sends them again", async () => {
+    const window = stubWindow(1440);
+    answerThreads();
+    const user = userEvent.setup();
+    const create = spyOn(api, "createComment").mockRejectedValue(REFUSAL);
     const root = FIRST_MESSAGE?.message;
     const drawn = drawThreads(threadsAt(root?.id));
     try {
@@ -685,7 +724,7 @@ describe("the boxes and the send (R9, R11)", () => {
       await user.click(
         within(box("foot") as HTMLElement).getByRole("button", { name: CONTROL_LABELS.send })
       );
-      await within(box("foot") as HTMLElement).findByText(REFUSAL.message);
+      await within(box("foot") as HTMLElement).findByText(/Dispatch refused the message/);
       expect(replyField("foot").value, "the refusal took the reader's words").toBe("At the foot.");
       await user.click(
         within(box("foot") as HTMLElement).getByRole("button", { name: CONTROL_LABELS.retry })
@@ -699,19 +738,33 @@ describe("the boxes and the send (R9, R11)", () => {
     }
   });
 
-  test("a box that writes a message offers nothing on @ and keeps the words as typed", async () => {
+  test("a carried message's comment reply offers agents on @ and keeps the words until a pick", async () => {
     const window = stubWindow(1440);
     answerThreads();
-    const user = userEvent.setup();
+    const users = spyOn(api, "listUsers").mockResolvedValue([]);
+    const states = spyOn(api, "listAgentStates").mockImplementation(statesOf([plannerAgent()]));
+    const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(
+      issueCollaborators({ issue_key: KEY })
+    );
+    const search = spyOn(api, "search").mockResolvedValue(searchResponse([]));
     const drawn = drawThreads(threadsAt(FIRST_MESSAGE?.message.id));
+    const agents = spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]);
     try {
       await waitFor(() => expect(box("foot")).toBeDefined());
-      await user.type(replyField("foot"), "@plan");
-      expect(screen.queryByRole("listbox"), "a message box offers parties on @").toBeNull();
+      jest.useFakeTimers();
+      const user = userOnFakeClock();
+      await user.click(replyField("foot"));
+      await user.paste("@plan");
+      await settleRefPickerSearch();
+      await screen.findByRole("option", { name: /^Planner\b/ });
       expect(replyField("foot").value).toBe("@plan");
-      expect(replyField("foot")).not.toHaveAttribute("aria-expanded");
     } finally {
       drawn.done();
+      search.mockRestore();
+      collaborators.mockRestore();
+      states.mockRestore();
+      agents.mockRestore();
+      users.mockRestore();
       window.restore();
     }
   });
@@ -814,7 +867,7 @@ describe("the boxes and the send (R9, R11)", () => {
       })
     );
     const drawn = drawThreads(threadsAt(REMARK.comment.id), { client });
-    const key = commentThreadsQuery(KEY).queryKey;
+    const key = commentThreadsQuery(KEY, "in").queryKey;
     const post = () =>
       client
         .getQueryData(key)
@@ -1254,6 +1307,65 @@ describe("a mention that could not be delivered", () => {
       }
     });
   }
+
+  test.each([
+    ["in the same record", null],
+    ["in a record of its own", { artifact_id: "", block_id: "", quote: "Ask again." }],
+  ])(
+    "a mention that failed offers no Retry once its agent answered the post %s",
+    async (_place, reply_block) => {
+      const asked = REMARK.replies?.[0];
+      if (asked === undefined) throw new Error("The first comment has no reply.");
+      const window = stubWindow(1440);
+      answerThreads({
+        comments: () => ({
+          ...commentsInBody,
+          threads: COMMENTS.map((row) => ({
+            ...row,
+            replies:
+              row.comment.id === REMARK.comment.id
+                ? [
+                    ...(row.replies ?? []).map((reply) => refused(asked, reply)),
+                    {
+                      ...asked,
+                      answers: asked.id,
+                      author: { id: MARLIN.session, kind: "session" },
+                      body: "It is green.",
+                      body_tree: undefined,
+                      deliveries: [],
+                      id: "0f7e2c55-0000-4000-8000-000000000001",
+                      reply_block,
+                    },
+                  ]
+                : row.replies,
+          })),
+        }),
+      });
+      answerRequests(
+        http.get("/api/v2/known-sessions", () =>
+          Response.json({
+            items: [{ session_id: MARLIN.session, title: MARLIN.title }],
+            limit: 100,
+            offset: 0,
+            total: 1,
+          })
+        )
+      );
+      const drawn = drawThreads(threadsAt(REMARK.comment.id));
+      try {
+        await waitFor(() =>
+          expect(
+            within(entry(asked.id) ?? document.body).queryByRole("list", {
+              name: "Mention deliveries",
+            })?.textContent
+          ).toBe(`${MARLIN.title} · failed · ${GATE_REFUSAL}`)
+        );
+      } finally {
+        drawn.done();
+        window.restore();
+      }
+    }
+  );
 });
 
 describe("the new page's palette (R9, root R42)", () => {
@@ -1376,7 +1488,7 @@ describe("the link of a record on text to its node (R8)", () => {
       const link = await drawnNodeLink(quoting.id);
       expect(link.textContent).toBe(THREADS_WORDS.open_in_conversation);
       expect(link.getAttribute("href")).toBe(
-        `/issues/${KEY}/messages/${QUOTED_MESSAGE.message.id}`
+        `/issues/${KEY}/comments/${QUOTED_MESSAGE.message.id}`
       );
     } finally {
       drawn.done();

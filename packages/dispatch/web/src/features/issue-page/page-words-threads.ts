@@ -17,8 +17,6 @@ export const THREADS_WORDS = freeze({
     ask: "Ask",
     check_in: "Check-in",
     comment: MESSAGE_WORDS.comment,
-    message: MESSAGE_WORDS.message,
-    message_to: "Message to",
     text: "Comment on text",
   },
   daemon: "Legion daemon",

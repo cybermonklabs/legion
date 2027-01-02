@@ -143,10 +143,7 @@ export function AgentRow({
     const held = heldSends.get(agentSendKey(agent.session_id))?.request;
     return held === undefined || held.replyTo === null
       ? null
-      : {
-          issueKey: held.owner.kind === "issue" ? held.owner.issueKey : null,
-          target: held.replyTo,
-        };
+      : { owner: held.owner, target: held.replyTo };
   });
   const detailsId = useId();
 
