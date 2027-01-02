@@ -27,7 +27,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-type MergeBotTeller struct{ s *core.Server }
+type MergeBotTeller struct {
+	s         *core.Server
+	testHooks mergeBotTellerTestHooks
+}
 
 var _ mergebot.Teller = (*MergeBotTeller)(nil)
 
@@ -92,6 +95,9 @@ func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.Stag
 			}
 			if mode == mergebot.ModeLand && ran == mergebot.ModeLand && mergeBotRepairs(left) {
 				readErr, lostErr := documentkit.ReadOnSavepoint(ctx, tx, func(read pgx.Tx) (err error) {
+					if err = t.testHooks.beforeRepairRead(ctx, read); err != nil {
+						return err
+					}
 					session, err = mergeBotRepairSession(ctx, read, left)
 					return err
 				})

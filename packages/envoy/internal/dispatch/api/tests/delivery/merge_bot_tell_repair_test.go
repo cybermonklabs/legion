@@ -3,6 +3,8 @@
 package delivery_test
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -497,6 +499,65 @@ func TestMergeBotTellsCanRetryAfterAnIntentWriteRollsBack(t *testing.T) {
 	tellOnce(t, teller, left, false)
 	comment, _ := tellComment(t, f.Database, left)
 	requireRepairDeliveries(t, repairDeliveries(t, f.Database, comment), repairDelivery{"session:session-work", "steer"})
+}
+
+func TestMergeBotTellsAgainAfterATransientFailureToReadTheAgents(t *testing.T) {
+	t.Parallel()
+	f, teller, _ := newReporterCase(t)
+	fault := delivery.MergeBotTellerRepairReadForTest(teller)
+	raise := func(code string) func(context.Context, pgx.Tx) error {
+		return func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, fmt.Sprintf(`do $$ begin raise exception 'planted read failure' using errcode = '%s'; end $$`, code))
+			return err
+		}
+	}
+	returns := func(err error) func(context.Context, pgx.Tx) error {
+		return func(context.Context, pgx.Tx) error { return fmt.Errorf("planted read failure: %w", err) }
+	}
+	const written = `select (select count(*) from merge_bot_tells) +
+		(select count(*) from comments) + (select count(*) from events where type = 'comment.created') +
+		(select count(*) from comment_mentions) + (select count(*) from comment_deliveries) +
+		(select count(*) from delivery_intents)`
+	for _, c := range []struct {
+		name  string
+		fault func(context.Context, pgx.Tx) error
+	}{
+		{"query_canceled 57014", raise("57014")},
+		{"deadlock_detected 40P01", raise("40P01")},
+		{"serialization_failure 40001", raise("40001")},
+		{"lock_not_available 55P03", raise("55P03")},
+		{"transaction_timeout 25P04", raise("25P04")},
+		{"too_many_connections 53300", raise("53300")},
+		{"connection_failure 08006", raise("08006")},
+		{"context canceled", returns(context.Canceled)},
+		{"context deadline exceeded", returns(context.DeadlineExceeded)},
+	} {
+		left := recordRepairStaging(t, f.Database, mergebot.ModeLand, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, mergebot.LeftOwnFailure)
+		before := apitest.CountRows(t, f.Database, written)
+		*fault = c.fault
+		told, err := teller.Tell(t.Context(), left)
+		*fault = nil
+		if told || err == nil || !strings.Contains(err.Error(), "planted read failure") {
+			t.Fatalf("Tell after a read of the agents that ends with %s = %t, %v; want the read's error and no comment", c.name, told, err)
+		}
+		if after := apitest.CountRows(t, f.Database, written); after != before {
+			t.Fatalf("a read of the agents that ends with %s left %d rows, want the %d there before", c.name, after, before)
+		}
+		tellOnce(t, teller, left, true)
+		tellOnce(t, teller, left, false)
+		comment, _ := tellComment(t, f.Database, left)
+		requireRepairDeliveries(t, repairDeliveries(t, f.Database, comment), repairDelivery{"session:session-work", "steer"})
+	}
+	left := recordRepairStaging(t, f.Database, mergebot.ModeLand, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, mergebot.LeftOwnFailure)
+	*fault = raise("22P02")
+	tellOnce(t, teller, left, true)
+	*fault = nil
+	tellOnce(t, teller, left, false)
+	comment, body := tellComment(t, f.Database, left)
+	requireRepairDeliveries(t, repairDeliveries(t, f.Database, comment))
+	if !strings.Contains(body, "left merge bot staging") || strings.Contains(body, "For session") {
+		t.Fatalf("the comment after a read of the agents that ends with invalid_text_representation 22P02 is:\n%s\nwant the departure with no session line", body)
+	}
 }
 
 func TestMergeBotTellsTheNewestProducerOfTheHeadWhileItsLaunchLives(t *testing.T) {
