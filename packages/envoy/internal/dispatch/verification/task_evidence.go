@@ -51,7 +51,7 @@ func (d *decider) taskEvidence() error {
 		case len(unattested) > 0:
 			refused = fmt.Sprintf("task %s (%s): report %s was made by a task that did not attest %s", task.ID, role, deciding.Receipt,
 				strings.Join(unattested, ", "))
-		case elsewhere != nil:
+		case elsewhere != nil && !(attester(*task) && d.attestsInputsOn(*task, elsewhere, decided.Producer)):
 			refused = fmt.Sprintf("task %s (%s): report %s names %s#%d, not #%d", task.ID, role, deciding.Receipt,
 				elsewhere.Repository, elsewhere.Number, d.pr.Number)
 		case acceptance && (named != nil || record.Carried == nil && d.took(a, decided.Producer)):
@@ -163,6 +163,30 @@ func (d *decider) namedElsewhere(a *workflowstore.TaskAttempt, launch uint64) *r
 		}
 	}
 	return nil
+}
+
+// attestsInputsOn reports whether every task that task attests is an input of producer's work, not
+// producer itself, whose own report or launch names pull. A task that the work needs runs on its own
+// pull request, and its attestation there counts for the pull request that joins it (spec R25 (2)).
+func (d *decider) attestsInputsOn(task workflowstore.PlanTask, pull *report.ResultPullRequest, producer *workflowstore.TaskAttempt) bool {
+	if producer == nil || len(task.Attests) == 0 {
+		return false
+	}
+	contributors := d.workflow.MergeContributors(producer)
+	for _, name := range task.Attests {
+		work := d.workflow.PlanTask(name)
+		if work == nil {
+			return false
+		}
+		input := contributors[work.TaskKey()]
+		if input == nil || input == producer {
+			return false
+		}
+		if own := workflowstore.ResultPullRequest(input); own == nil || own.Number != pull.Number || !strings.EqualFold(own.Repository, pull.Repository) {
+			return false
+		}
+	}
+	return true
 }
 
 func (d *decider) unattestedWhenMade(a *workflowstore.TaskAttempt, task workflowstore.PlanTask) []string {

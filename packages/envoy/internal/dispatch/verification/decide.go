@@ -121,7 +121,9 @@ type Reader interface {
 // where its attempt was made for another role or type than its task has now, where the attempt did
 // not have as attested inputs the work its task attests now, or where the report or its launch
 // names another pull request (spec R25: a run that names another pull request decides nothing for
-// it). Only a testing or review task attests (spec R25 (2)), so only its report counts as an
+// it), except a testing or review task's report on the own pull request of each task it attests,
+// where each is an input of the work that binds pr: a task the work needs (spec R25 (2)). Only a
+// testing or review task attests (spec R25 (2)), so only its report counts as an
 // attestation; any other checking task's report that passes counts as a check at the head, and is
 // missing at an earlier commit, since no check's pass is carried (spec R41). An acceptance task's
 // report counts where its attempt was made for its task's role and type, neither it nor its launch
