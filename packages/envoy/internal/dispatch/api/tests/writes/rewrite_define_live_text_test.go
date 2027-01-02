@@ -91,12 +91,10 @@ func typeWithoutVersion(t *testing.T, rig *testserver.RewriteRig, document strin
 func newLiveTextRig(t *testing.T, capabilities []string, loads *lateLoads, options apitest.RewriteRigOptions) *testserver.RewriteRig {
 	t.Helper()
 	options.Settle = time.Hour
-	options.DocsTestOptions = apitest.DocsTestOptions{
-		BrowserPeers: true,
-		Persistence: func(database *store.Store) docs.VersionedStore {
-			loads.PgVersioned = docs.NewPgVersioned(database)
-			return loads
-		},
+	options.DocsTestOptions.BrowserPeers = true
+	options.DocsTestOptions.Persistence = func(database *store.Store) docs.VersionedStore {
+		loads.PgVersioned = docs.NewPgVersioned(database)
+		return loads
 	}
 	return testserver.NewRewriteRigWith(t, capabilities, options)
 }
@@ -231,6 +229,18 @@ func newAskBesideTyping(t *testing.T) (*testserver.RewriteRig, string) {
 	typeWithoutVersion(t, rig, rig.PrimaryDocument(), typedOver("held texts", "typed texts"))
 	typeWithoutVersion(t, rig, decisions, typedOver("saved queue", "typed queue"))
 	return rig, id
+}
+
+func askAtWords(t *testing.T, rig *testserver.RewriteRig, words string) (id, document string) {
+	t.Helper()
+	notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "notes.md", "# Notes\n\n"+words+"\n").Artifact
+	apitest.SettleIssue(t, testserver.RoutedDocuments(t, rig.Served), rig.Issue)
+	return rig.AskAt("/api/v1/issues/"+rig.Issue+"/asks", map[string]any{
+		"question": apitest.RewriteQuestion,
+		"options":  []map[string]string{apitest.Option("Ship it", "Release it at noon."), apitest.Option("Do not file", "Wait.")},
+		"anchor":   map[string]any{"artifact": notes.Slug, "quote": words},
+		"actor":    map[string]any{"kind": "session", "id": apitest.AskWriter},
+	}), notes.ID
 }
 
 func requireTypedBesideAsk(t *testing.T, request modeltest.Request) {
@@ -522,6 +532,37 @@ func TestADefinitionOfAnAskReadsTheTypingThatNoVersionHolds(t *testing.T) {
 		rig.Define("alice", map[string]any{"ask_id": id, "words": []string{"node"}})
 		requireTypedBesideAsk(t, modelRequest(t, rig, apitest.DefineMarker, 0))
 	})
+}
+
+func TestAnAskWhoseAnchorSpellsItsDocumentInAnOlderFormIsReadWithIt(t *testing.T) {
+	t.Parallel()
+	for _, spelling := range []struct{ name, set string }{
+		{"in capitals", `upper(anchor->>'artifact_id')`},
+		{"in braces", `'{' || (anchor->>'artifact_id') || '}'`},
+	} {
+		t.Run(spelling.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newLiveTextRig(t, []string{"steer"}, &lateLoads{}, apitest.RewriteRigOptions{
+				DocsTestOptions: apitest.DocsTestOptions{DocumentTestHooks: true},
+			})
+			id, document := askAtWords(t, rig, "The warehouse keeps the ledger.")
+			apitest.SeedExec(t, rig.Database, "an anchor that spells its document's id "+spelling.name,
+				`update asks set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb(`+spelling.set+`)) where id = $1`, id)
+
+			rig.Define("alice", map[string]any{"ask_id": id, "words": []string{"store"}})
+			requirePart(t, modelRequest(t, rig, apitest.DefineMarker, 0), "document", []string{"The warehouse keeps the ledger."})
+
+			documents := testserver.RoutedDocuments(t, rig.Served)
+			if err := documents.HoldRoomPersistence(document, time.Hour); err != nil {
+				t.Fatal(err)
+			}
+			testcleanup.Add(t, func() { _ = documents.ReleaseRoomPersistenceHold(document) })
+			typeWithoutVersion(t, rig, document, typedOver("the ledger", "the typed ledger"))
+			rig.Rewrite(id)
+			requireRewritten(t, rewriteEnd(t, rig, id))
+			requirePart(t, modelRequest(t, rig, apitest.RewriteMarker, 0), "document", []string{"The warehouse keeps the typed ledger."})
+		})
+	}
 }
 
 func TestADefinitionOfADocumentReadsTheVersionItNames(t *testing.T) {

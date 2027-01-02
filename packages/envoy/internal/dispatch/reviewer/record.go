@@ -150,16 +150,19 @@ func BuildRecord(ctx context.Context, database *store.Store, now NowTexts, subje
 	}
 
 	issueKey, projectKey := subject.IssueKey, ""
-	documents := recordDocuments{document: subject.DocumentID}
+	var documents recordDocuments
 	if subject.DocumentID != "" {
-		document, owner, err := readDocument(ctx, q, subject.DocumentID)
+		document, row, err := readDocument(ctx, q, subject.DocumentID)
 		if err != nil {
 			return Record{}, err
+		}
+		if row.kind == "doc" {
+			documents.document = row.id
 		}
 		document.Holds, document.BlockID, document.Quote = true, subject.BlockID, subject.Quote
 		record.Document = &document
 		if issueKey == "" {
-			issueKey, projectKey = owner.issueKey, owner.projectKey
+			issueKey, projectKey = row.issueKey, row.projectKey
 		}
 	}
 	if issueKey != "" {
@@ -299,7 +302,7 @@ func askThread(ctx context.Context, q store.Queryer, subject Subject, at *time.T
 	return entries, nil
 }
 
-type documentOwner struct{ issueKey, projectKey string }
+type documentRow struct{ id, kind, issueKey, projectKey string }
 
 type recordDocuments struct {
 	document  string
@@ -310,10 +313,19 @@ func recordTexts(ctx context.Context, q store.Queryer, now NowTexts, subject Sub
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	if subject.At.IsZero() && subject.Text.Kind != KindDocument {
-		return now.TextsNow(ctx, ids)
+	if !subject.At.IsZero() || subject.Text.Kind == KindDocument {
+		return textsAt(ctx, q, ids, timeBound(subject.At))
 	}
-	return textsAt(ctx, q, ids, timeBound(subject.At))
+	texts, err := now.TextsNow(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		if _, answered := texts[id]; !answered {
+			return nil, fmt.Errorf("document %s has no text to read as it stands now", id)
+		}
+	}
+	return texts, nil
 }
 
 func textsAt(ctx context.Context, q store.Queryer, ids []string, at *time.Time) (map[string]versions.Stored, error) {
@@ -357,17 +369,17 @@ func (r *Record) askAsTheBlockStands() {
 	r.Asked.Body, r.Asked.Options, r.Asked.Multiple = words.Question, words.Options, words.Multiple
 }
 
-func readDocument(ctx context.Context, q store.Queryer, id string) (Document, documentOwner, error) {
+func readDocument(ctx context.Context, q store.Queryer, id string) (Document, documentRow, error) {
 	var (
 		document Document
-		owner    documentOwner
+		row      documentRow
 	)
-	err := q.QueryRow(ctx, `select a.name, coalesce(a.issue_key, ''), coalesce(a.project_key, '')
-		from artifacts a where a.id = $1::uuid`, id).Scan(&document.Name, &owner.issueKey, &owner.projectKey)
+	err := q.QueryRow(ctx, `select a.name, a.id::text, a.kind, coalesce(a.issue_key, ''), coalesce(a.project_key, '')
+		from artifacts a where a.id = $1::uuid`, id).Scan(&document.Name, &row.id, &row.kind, &row.issueKey, &row.projectKey)
 	if err != nil {
-		return Document{}, documentOwner{}, fmt.Errorf("reviewer: read document %s: %w", id, err)
+		return Document{}, documentRow{}, fmt.Errorf("reviewer: read document %s: %w", id, err)
 	}
-	return document, owner, nil
+	return document, row, nil
 }
 
 func readIssue(ctx context.Context, q store.Queryer, key string, record *Record, documents *recordDocuments) (string, error) {

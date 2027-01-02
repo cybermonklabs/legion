@@ -395,6 +395,78 @@ func TestBuildRecordReadsTheTextAsItStandsNow(t *testing.T) {
 	}
 }
 
+func TestBuildRecordReadsTheDocumentOfEachSpellingOfItsID(t *testing.T) {
+	database := storetest.Open(t)
+	s := seedRecords(t, database)
+	for _, spelling := range []string{strings.ToUpper(s.notes), "{" + s.notes + "}"} {
+		subject := Subject{Text: Text{Kind: KindAsk, Body: "Which store?"}, DocumentID: spelling, Quote: "the quiet one"}
+		now := &typedTexts{texts: map[string]versions.Stored{
+			s.notes:     {Text: "# Notes\n\nTyped: the quiet one.\n"},
+			s.decisions: {Text: "# Decisions\n\nTyped.\n"},
+		}}
+		record, err := BuildRecord(t.Context(), database, now, subject)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := [][]string{{s.notes, s.decisions}}; !reflect.DeepEqual(now.calls, want) {
+			t.Errorf("a record of document %s asked for the text now of %v, want %v", spelling, now.calls, want)
+		}
+		if record.Document == nil || record.Document.Markdown != "# Notes\n\nTyped: the quiet one.\n" {
+			t.Errorf("a record of document %s holds %+v, want the document's words", spelling, record.Document)
+		}
+
+		subject.At = recordAt
+		if record, err = BuildRecord(t.Context(), database, now, subject); err != nil {
+			t.Fatal(err)
+		}
+		if record.Document == nil || !strings.Contains(record.Document.Markdown, "The east region is the quiet one.") {
+			t.Errorf("a record of document %s at a time holds %+v, want the words of its version", spelling, record.Document)
+		}
+	}
+}
+
+func TestBuildRecordRefusesADocumentWithNoTextNow(t *testing.T) {
+	database := storetest.Open(t)
+	s := seedRecords(t, database)
+	var file string
+	if err := database.Pool.QueryRow(t.Context(), `insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		values ('PRJ-1', 'PRJ', 'chart', 'chart.csv', 'file', $1) returning id::text`, samiActor).Scan(&file); err != nil {
+		t.Fatal(err)
+	}
+	subjectOf := func(document string, at time.Time) Subject {
+		return Subject{Text: Text{Kind: KindAsk, Body: "Which store?"}, DocumentID: document, At: at}
+	}
+	for _, row := range []struct {
+		name    string
+		missing string
+		subject Subject
+	}{
+		{"the document that the text is about", s.notes, subjectOf(s.notes, time.Time{})},
+		{"the decisions of the issue", s.decisions, subjectOf(s.notes, time.Time{})},
+		{"the spec of the issue", s.spec, Subject{Text: Text{Kind: KindAsk, Body: "Which store?"}, IssueKey: "PRJ-1"}},
+	} {
+		texts := map[string]versions.Stored{s.notes: {Text: "# Notes\n"}, s.decisions: {Text: "# Decisions\n"}, s.spec: {Text: "# Spec\n"}}
+		delete(texts, row.missing)
+		if record, err := BuildRecord(t.Context(), database, &typedTexts{texts: texts}, row.subject); err == nil || !strings.Contains(err.Error(), row.missing) {
+			t.Errorf("%s has no text: record of %+v and %v, want an error that names it", row.name, record.Document, err)
+		}
+	}
+	for _, row := range []struct {
+		name    string
+		subject Subject
+	}{
+		{"a file", subjectOf(file, time.Time{})},
+		{"a document that had no version yet at the time", subjectOf(s.notes, recordAt.Add(-30*24*time.Hour))},
+	} {
+		record, err := BuildRecord(t.Context(), database, newestTexts{database}, row.subject)
+		if err != nil {
+			t.Errorf("the record of %s: %v", row.name, err)
+		} else if record.Document == nil || record.Document.Markdown != "" {
+			t.Errorf("the record of %s holds %+v, want its name and no text", row.name, record.Document)
+		}
+	}
+}
+
 func TestAuthor(t *testing.T) {
 	for _, test := range []struct {
 		actor model.Actor
