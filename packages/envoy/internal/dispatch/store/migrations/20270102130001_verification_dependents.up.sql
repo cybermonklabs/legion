@@ -74,7 +74,7 @@ create function verification_landed_owners(p_repo text, p_number integer, p_head
         select h.repo, h.number, h.head_sha, h.base_ref
         from pull_request_heads h
         where lower(h.repo) = lower(landing.repo) and h.merge_commit_sha = landing.head_sha and h.merge_commit_sha <> ''
-          and h.base_ref = landing.base_ref and h.number <> landing.number and h.state = 'merged'
+          and h.number <> landing.number and h.state = 'merged'
         offset 0
       ) merged
       where landing.depth < 9
