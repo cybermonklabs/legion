@@ -5,8 +5,10 @@ package humaconfig
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
+	"strconv"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
@@ -20,8 +22,8 @@ type ErrorConstructor = func(ctx huma.Context, status int, message string, errs 
 
 var constructor ErrorConstructor
 
-// SetErrors sets Huma's error constructors, and that Huma matches a body's member in its own case
-// alone, as ReadJSON does. They are variables of the whole process that every API reads, so a process
+// SetErrors sets Huma's error constructors, the text of its refusals (inDigits), and that Huma matches a
+// body's member in its own case alone, as ReadJSON does. They are variables of the whole process that every API reads, so a process
 // sets them once, as its package loads. It panics on a second call, which would change the refusals of
 // an API that is already built.
 func SetErrors(newError ErrorConstructor) {
@@ -30,10 +32,22 @@ func SetErrors(newError ErrorConstructor) {
 	}
 	constructor = newError
 	huma.ValidateStrictCasing = true
+	huma.ErrorFormatter = inDigits
 	huma.NewErrorWithContext = newError
 	huma.NewError = func(status int, message string, errs ...error) huma.StatusError {
 		return newError(nil, status, message, errs...)
 	}
+}
+
+// inDigits is fmt.Sprintf with each float64 in digits. Huma holds the bounds of a number as such, and would
+// name the largest int32 as 2.147483647e+09.
+func inDigits(format string, values ...any) string {
+	for at, value := range values {
+		if number, ok := value.(float64); ok {
+			values[at] = strconv.FormatFloat(number, 'f', -1, 64)
+		}
+	}
+	return fmt.Sprintf(format, values...)
 }
 
 // New is the configuration of an API whose component schemas go to registry, the registry that

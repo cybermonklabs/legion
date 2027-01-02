@@ -2,6 +2,7 @@ package humaconfig
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
@@ -25,7 +26,9 @@ type thingOutput struct {
 }
 
 type keptThing struct {
-	Name string `json:"name" required:"true"`
+	Name  string  `json:"name" required:"true"`
+	Size  int64   `json:"size" minimum:"-2147483648" maximum:"2147483647"`
+	Share float64 `json:"share" maximum:"0.25"`
 }
 
 type keptOutput struct {
@@ -193,6 +196,21 @@ func TestTheHumaConfigurationKeepsTheRules(t *testing.T) {
 			mux.ServeHTTP(answer, request)
 			if kept := answer.Header().Get("Kept"); kept != test.kept || (answer.Code == http.StatusNoContent) != (test.kept != "") {
 				t.Errorf("%s %s: answer %d, and the handler read %q, want %q", test.media, test.body, answer.Code, kept, test.kept)
+			}
+		}
+	})
+
+	t.Run("a refusal names a bound in digits", func(t *testing.T) {
+		for body, want := range map[string]string{
+			`{"name":"a","size":2147483648}`:  "expected number <= 2147483647",
+			`{"name":"a","size":-2147483649}`: "expected number >= -2147483648",
+			`{"name":"a","share":0.5}`:        "expected number <= 0.25",
+		} {
+			answer := httptest.NewRecorder()
+			mux.ServeHTTP(answer, httptest.NewRequest(http.MethodPut, "/kept", strings.NewReader(body)))
+			var refusal mappedRefusal
+			if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil || !strings.Contains(refusal.Error, want) {
+				t.Errorf("%s is refused %d %s, want a refusal that says %q", body, answer.Code, answer.Body, want)
 			}
 		}
 	})
