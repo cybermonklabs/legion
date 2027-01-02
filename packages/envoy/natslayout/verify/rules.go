@@ -449,10 +449,13 @@ func clickHouseAccount(j *judge) {
 }
 
 func deleteImport(j *judge) {
-	type deletion struct{ subject, taker string }
-	deletions := []deletion{{mailboxMsgDelete, ""}, {notificationMsgDelete, ""}}
+	type deletion struct {
+		subject string
+		takers  []string
+	}
+	deletions := []deletion{{mailboxMsgDelete, nil}, {notificationMsgDelete, nil}}
 	for n := range topology.RoleMailStreams {
-		deletions = append(deletions, deletion{jsAPI + "STREAM.PURGE." + n.Name(), natslayout.RoleAccount})
+		deletions = append(deletions, deletion{jsAPI + "STREAM.PURGE." + n.Name(), []string{natslayout.RoleAccount, natslayout.RoleMoveAccount}})
 	}
 	for _, a := range j.l.Accounts {
 		for _, i := range a.ServiceImports {
@@ -460,7 +463,7 @@ func deleteImport(j *judge) {
 				continue
 			}
 			for _, d := range deletions {
-				if a.Name != d.taker && natsgrant.SubjectsOverlap(i.Subject, d.subject) {
+				if !slices.Contains(d.takers, a.Name) && natsgrant.SubjectsOverlap(i.Subject, d.subject) {
 					j.refuse(RuleDeleteImport, a.Name, i.Subject, "it imports %s, which %s may not take", d.subject, a.Name)
 				}
 			}

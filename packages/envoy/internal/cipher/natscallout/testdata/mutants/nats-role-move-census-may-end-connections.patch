@@ -5,7 +5,7 @@
 # must fail: TestTheRoleMoveCensusLoginListsConnectionsAndNothingElse
 --- a/packages/envoy/natsgrant/role_move.go
 +++ b/packages/envoy/natsgrant/role_move.go
-@@ -38,7 +38,7 @@
+@@ -74,7 +74,7 @@
  // connections and nothing else.
  func RoleMoveCensus() Permissions {
  	return built(Permissions{

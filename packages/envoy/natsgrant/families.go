@@ -237,6 +237,7 @@ const (
 	FamilyGrantDispatchListener
 	FamilyGrantEdge
 	FamilyGrantRoleStorage
+	FamilyGrantRoleMove
 	FamilyGrantCatchupStore
 	FamilyGrantSessionMove
 )
@@ -268,6 +269,8 @@ func familyDeny(p Permissions, grant FamilyGrant, overlap subjectOverlap) Permis
 		name = "Edge"
 	case FamilyGrantRoleStorage:
 		name = writerRoleStorage
+	case FamilyGrantRoleMove:
+		name = writerRoleMove
 	case FamilyGrantCatchupStore:
 		name = writerCatchupStore
 	case FamilyGrantSessionMove:
@@ -350,6 +353,8 @@ func Builders() []Builder {
 			family = FamilyGrantEdge
 		case name == writerRoleStorage:
 			family = FamilyGrantRoleStorage
+		case name == writerRoleMove:
+			family = FamilyGrantRoleMove
 		case name == writerCatchupStore:
 			family = FamilyGrantCatchupStore
 		case name == writerSessionMove:

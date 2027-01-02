@@ -694,6 +694,7 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 		{"role-move-census-with-inbox-subscribe", "$SYS", with(moves, nil, []string{"_INBOX.>"}), false},
 		{"role-move-census-ping-wildcard", "$SYS", movesPingWildcard, false},
 		{"role-move-census-of-one-server", "$SYS", movesOneServer, false},
+		{"role-move", "ROLE", natsgrant.RoleMove(), true},
 		{"role-move-in-sys", "$SYS", natsgrant.RoleMove(), false},
 		{"role-move-with-a-ping", "ROLE", with(natsgrant.RoleMove(), []string{natsgrant.HoldCensusConnz}, nil), false},
 		{"role-storage", "ROLE", natsgrant.RoleStorage(), true},

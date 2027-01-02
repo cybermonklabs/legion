@@ -1,7 +1,11 @@
 package natsgrant
 
 import (
+	"slices"
+
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -13,18 +17,57 @@ const (
 )
 
 // RoleMove is the grant of the tool that moves a role group between the listener and the role service. It
-// asks for the state of the streams that decide whether a move may start: the known sessions, and each
-// store of the role service that belongs on the new servers. A replica that finds one of those on today's
-// servers could grant roles from it, and a role would have two holders.
+// reads and writes what a move carries: the groups' records, who holds a role on either side, role mail, and
+// the kept role messages in the notification stream with the marks of their lanes. It alone writes the
+// cutoffs that keep a late write of the side that stops out of each store. It tells a sender that a message
+// ended unread, on the lanes of both sides, since it finishes the ends that the side had begun. Into the
+// outcomes of the sends it writes the end of a copy that no server can read, so that nobody gets it later.
+//
+// It deletes nothing but single copies of role mail. It makes no consumer: it lists with the state of a
+// stream, and each read is one that the stream's leader answers. Of the store of who took over from whom it
+// gets the state alone, since the secret of the wakes lies there and a stored-message get names no key.
+//
+// The state of each store of the role service decides whether a move may start: a replica that finds one on
+// servers where it does not belong could grant roles from it, and a role would have two holders.
 func RoleMove() Permissions {
 	var publish []string
-	for _, bucket := range []string{bus.KnownSessionBucket, bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleOutcomesBucket} {
-		publish = append(publish, jsAPI+"STREAM.INFO."+kvStream+bucket)
+	for _, bucket := range []string{
+		bus.KnownSessionBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket, bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket,
+		bus.RoleClaimBucket, bus.RoleLeasesBucket, bus.RoleOutcomesBucket,
+	} {
+		publish = append(publish, KVRead(bucket)...)
 	}
 	for n := range topology.RoleMailStreams {
-		publish = append(publish, jsAPI+"STREAM.INFO."+n.Name())
+		publish = append(publish,
+			jsAPI+"STREAM.INFO."+n.Name(), jsAPI+"STREAM.MSG.GET."+n.Name(), jsAPI+"STREAM.PURGE."+n.Name(),
+			n.Prefix()+"*.*.*", n.Prefix()+contracts.RoleMailboxCutoffs,
+		)
 	}
-	return built(Permissions{Publish: publish, Subscribe: []string{RoleMoveInbox + ".>"}})
+	return built(Permissions{
+		Publish: slices.Concat(publish, []string{
+			jsAPI + "STREAM.INFO." + kvStream + bus.RoleSuccessionBucket,
+			jsAPI + "STREAM.INFO." + bus.Stream,
+			jsAPI + "STREAM.MSG.GET." + bus.Stream,
+			jsAPI + "CONSUMER.INFO." + bus.Stream + ".*",
+			kvSubjects + bus.RoleGroupsBucket + "." + bus.RoleGroupKeys,
+			kvSubjects + bus.RoleGroupsCopyBucket + "." + bus.RoleGroupKeys,
+			kvSubjects + bus.RoleClaimBucket + ".>",
+			kvSubjects + bus.RoleLeasesBucket + ".>",
+			kvSubjects + bus.RoleOutcomesBucket + ".>",
+			bus.KeptRoleSubjectPrefix + ">",
+			bus.KeptCursorPrefix + ">",
+			bus.KeptRoleForPrefix + "*.cursor.>",
+			bus.KeptTopicPrefix + roleCutoffs,
+			bus.KeptExpiredSubjectPrefix + "*",
+			bus.KeptExpiredSubjectPrefix + "*.*",
+			bus.KeptDaemonPrefix + "*.*",
+			bus.KeptDaemonPrefix + "*.*.*",
+			bus.RoleNoticeSubjects,
+			contracts.AgentTopicPrefix + "*",
+			bus.LegionReportSubject("*"),
+		}),
+		Subscribe: []string{RoleMoveInbox + ".>"},
+	})
 }
 
 // RoleMoveCensus is the grant of that tool's second login, which reads who is connected, so that no move

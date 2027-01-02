@@ -344,6 +344,8 @@ func familiesOf(kind config.NATSServiceKind) natsgrant.FamilyGrant {
 		return natsgrant.FamilyGrantCatchupStore
 	case config.NATSSessionMove:
 		return natsgrant.FamilyGrantSessionMove
+	case config.NATSRoleMove:
+		return natsgrant.FamilyGrantRoleMove
 	default:
 		return natsgrant.FamilyGrantNone
 	}
@@ -844,7 +846,7 @@ func serviceDecision(entry config.NATSService, user string, grant natsgrant.Perm
 	case entry.Kind == config.NATSConnectionCut:
 		account, placed = natslayout.SystemAccount, true
 	case user == natscred.RoleMoveCensusUser:
-		// No listener connects to a new server, so there is nobody for this login to list.
+		// No listener connects to a new server, so there is nobody for this user to list.
 		grant = natsgrant.RoleMoveCensus()
 		account, placed = natslayout.SystemAccount, layout.Step != natslayout.StepNative
 	case entry.Kind == config.NATSJSRead:

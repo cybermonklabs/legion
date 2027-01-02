@@ -241,7 +241,7 @@ func TestOnlyAListenersOwnGrantReadsTheRoleGroupsAndNoneWritesAStoreOfTheRoleSer
 			}
 		}
 	}
-	require.Equal(t, map[string]bool{"RoleListener": true, "RoleStorage": true}, readers)
+	require.Equal(t, map[string]bool{"RoleListener": true, "RoleStorage": true, "RoleMove": true}, readers)
 }
 
 func TestOnlyRolePassListenerTakesTheHandOverAndOnlyInItsQueue(t *testing.T) {

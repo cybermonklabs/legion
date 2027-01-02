@@ -157,7 +157,7 @@ func storeAccountsOf(step Step) []string {
 var whys = map[string]string{
 	ClientsAccount:    "The callout account: every static user and every admitted kind the step places nowhere else. It holds no JetStream, so each of its requests reaches a store only through a crossing it imports.",
 	ClickHouseAccount: "ClickHouse's reader alone: it subscribes every reply inbox, which in a shared account would receive every other client's replies, and it imports only its two durables' reads.",
-	RoleAccount:       "The role service's storage identity alone, the only account the role service's protected families cross from, so no other identity writes them.",
+	RoleAccount:       "The role service's storage identity and the tool that moves role groups, alone: the protected families of roles cross from no other account of a program, so no other program writes them.",
 	FanoutAccount:     "Fan-out alone, the only account fan-out's protected families cross from, so no other identity writes them.",
 	CatchupStoreAccount: "Catch-up's storage identity alone, the only account the session records' keys, the session lists and catch-up's dead letters cross from, " +
 		"since any requester beside it could aim an answer at one of those subjects.",
@@ -427,9 +427,14 @@ func declare(step Step, in Inputs) (Layout, error) {
 
 	for _, entry := range natsgrant.RoleMove().Publish {
 		crosses := func(i ServiceImport) bool { return bus.SubjectContains(i.Subject, entry) }
-		if !slices.ContainsFunc(b.at(RoleAccount).ServiceImports, crosses) {
-			b.service(holder(calledStream(entry)), RoleAccount, entry, Response{})
+		if slices.ContainsFunc(b.at(RoleAccount).ServiceImports, crosses) {
+			continue
 		}
+		stream := calledStream(entry)
+		if stream == "" {
+			stream = bus.Stream
+		}
+		b.service(holder(stream), RoleAccount, entry, Response{})
 	}
 
 	if step == StepContainment {
@@ -553,7 +558,7 @@ func writerFamilies() []writerFamily {
 		{FanoutAccount, bus.Stream, native.RetirePrefix + ">"},
 	}
 	for n := range topology.RoleMailStreams {
-		families = append(families, writerFamily{RoleAccount, n.Name(), n.Prefix() + "*.*.*"})
+		families = append(families, writerFamily{RoleAccount, n.Name(), n.Prefix() + "*.*.*"}, writerFamily{RoleAccount, n.Name(), n.Prefix() + contracts.RoleMailboxCutoffs})
 	}
 	return append(families,
 		writerFamily{RoleAccount, bus.Stream, bus.KeptDaemonPrefix + ">"},

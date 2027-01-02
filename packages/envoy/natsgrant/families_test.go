@@ -258,7 +258,7 @@ func TestEarlyFamilyGrants(t *testing.T) {
 	for label, grant := range grants {
 		name := earlyFamilyName(label)
 		exported := earlyFamilyBuilder(t, name)
-		if _, listener := listeners[name]; listener || slices.Contains([]string{"Host", "Edge", "kind:role-storage", "kind:catchup-store", "kind:session-move"}, name) {
+		if _, listener := listeners[name]; listener || slices.Contains([]string{"Host", "Edge", "kind:role-storage", "kind:role-move", "kind:catchup-store", "kind:session-move"}, name) {
 			requireEarlyFamilyDenies(t, name, grant, exported)
 			continue
 		}

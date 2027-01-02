@@ -201,6 +201,7 @@
     "account": "CATCHUP_STORE"
   },
   { "step": "native", "kind": "role-storage", "user": "role-storage", "account": "ROLE" },
+  { "step": "native", "kind": "role-move", "user": "role-move", "account": "ROLE_MOVE" },
   { "step": "native", "kind": "fanout", "user": "fanout", "account": "FANOUT" },
   { "step": "native", "kind": "fanout-answer", "user": "fanout-answer", "account": "CLIENTS" },
   { "step": "native", "kind": "topology", "user": "service", "account": "TOPOLOGY" },
