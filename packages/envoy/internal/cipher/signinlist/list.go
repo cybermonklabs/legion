@@ -43,6 +43,9 @@ const voidedMessage = "broker: each time that this broker read the sign-in servi
 // CountsMessage is what the log says each time the list begins to count.
 const CountsMessage = "broker: the sign-in service has confirmed its list of ends, so sessions get in by it"
 
+// UnreadMessage is what the log says each time the list begins to be out of reach.
+const UnreadMessage = "broker: the sign-in service's list of ends cannot be read or applied, so what it ends stays connected, and ten minutes after the last confirmation no session gets in"
+
 // ClearDoubtCommand is the command of the broker's binary that calls ClearDoubt.
 const ClearDoubtCommand = "clear-signin-doubt"
 
@@ -245,7 +248,7 @@ func (l *List) log(err error) {
 	}
 	switch failed := err != nil; {
 	case failed && !l.failed:
-		slog.Error("broker: the sign-in service's list of ends cannot be read or applied, so what it ends stays connected, and ten minutes after the last confirmation no session gets in", "error", err)
+		slog.Error(UnreadMessage, "error", err)
 	case !failed && l.failed:
 		slog.Info("broker: the sign-in service's list of ends is read again")
 	}

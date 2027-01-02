@@ -1,0 +1,14 @@
+# nats-signin-list-login-uncapped: a session that gets in late after the last confirmation of the sign-in service's list keeps the whole time of its login, so it stays when ten minutes are over.
+# package: ./cmd/cipherd/
+# must fail: TestASessionEndsTenMinutesAfterTheLastConfirmation
+--- a/packages/envoy/internal/cipher/natscallout/signin_list.go
++++ b/packages/envoy/internal/cipher/natscallout/signin_list.go
+@@ -23,7 +23,7 @@ func onTheSignInList(ctx context.Context, deps Deps, req Request, answer oauthwi
+ 	case standing.Left <= 0:
+ 		return Decision{}, refuse(labelSignInListOld, "sign-in unchecked: the sign-in service has not confirmed its list of ends in the last ten minutes, or the list does not go on from where it was applied")
+ 	}
+-	if until := req.Received.Add(standing.Left); decision.Expires.After(until) {
++	if until := req.Received.Add(standing.Left); false && decision.Expires.After(until) {
+ 		decision.Expires = until
+ 	}
+ 	return decision, nil
