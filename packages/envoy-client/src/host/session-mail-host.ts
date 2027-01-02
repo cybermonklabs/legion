@@ -273,7 +273,7 @@ export interface OpenSessionMail {
     wanted: readonly TopicWish[],
     handOn: (changes: readonly TopicChange[]) => void,
     when?: "unless-asked"
-  ): Promise<{ readonly refused: readonly string[]; readonly isCut?: boolean }>;
+  ): Promise<{ readonly refused: readonly string[]; readonly isCut?: true }>;
   saveAsked(asked: readonly string[]): Promise<void>;
   releaseRole(role: RoleName): void;
   tellGrant(role: RoleName, text?: string): void;
@@ -2321,16 +2321,19 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         if (unasked.length === 0) return asked.length;
         const { step, changes } = stepOfWishes(current, unasked, newId);
         let left = unasked;
-        const isSaved = await appendWhile((now) => {
+        const isWhole = (now: RecordView): boolean => {
           left = standing(now, unasked);
           return left.length === unasked.length;
-        }, step);
-        if (!isSaved) return asked.length - unasked.length + (await saveAsks(left));
+        };
+        const canEnd = unasked.some(({ wasSaved }) => wasSaved === true);
+        if (!(await appendWhile(canEnd ? isWhole : undefined, step)))
+          return asked.length - unasked.length + (await saveAsks(left));
         showOwed();
         handOnce(changes, handOn);
         return asked.length;
       };
-      return { refused, isCut: (await saveAsks(wishes)) < wishes.length };
+      const count = await saveAsks(wishes);
+      return count === wishes.length ? { refused } : { refused, isCut: true };
     });
   if (setup.removals !== undefined) {
     removals = createNativeRemovals(setup.removals, {
