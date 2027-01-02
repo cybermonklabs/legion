@@ -26,7 +26,8 @@ def service_test(name, *services, gotags):
     label = f"{PACKAGE}:{name}"
     return [rule(f"{label}_inner", "go_test", srcs=[f"{label}.go"], tags=["ci-inner"], gotags=gotags),
             rule(f"{label}_runner", "sh_test", srcs=["//bazel/go:wrapper.sh"], data=[f"{label}_inner"], tags=["manual"]),
-            rule(label, "service_test", test=f"{label}_runner", data=[f"{label}_inner"], services=list(services))]
+            rule(label, "service_test", test=f"{label}_runner", data=[f"{label}_inner"],
+                 args=[f"$(rlocationpath {label}_inner)"], services=list(services))]
 
 
 class SelectionTest(unittest.TestCase):
