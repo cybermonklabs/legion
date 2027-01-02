@@ -16,6 +16,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 const WORKFLOW = "/api/v2/issues/ACME-1/workflow";
 const CLOSE = "/api/v2/issues/ACME-1/close";
 const TAKE = "/api/v2/issues/ACME-2/tasks/%40plan/take";
+const WORK_KEY = "ACME-2/plan-md#work@1";
+const TAKE_WORK = "/api/v2/issues/ACME-2/tasks/ACME-2%2Fplan-md%23work%401/take";
 
 interface Sent {
   readonly method: string;
@@ -318,7 +320,7 @@ describe("dispatch plan register", () => {
       const ran = await run(REGISTER_3);
       expect(ran).toMatchObject({ code: 1, out: "" });
       expect(ran.err).toContain("Task build needs one role.");
-      expect(ran.err).toContain("version 3 of the plan of ACME-1 is not registered");
+      expect(ran.err).toContain("Version 3 of the plan of ACME-1 is not registered");
       expect(ran.err).not.toContain("converted");
     });
   });
@@ -389,6 +391,49 @@ describe("dispatch task take", () => {
     expect(writes()).toEqual([
       { method: "POST", path: TAKE, body: { request_id: expect.stringMatching(UUID) } },
     ]);
+  });
+
+  describe("a task of a registered plan", () => {
+    beforeEach(() => {
+      const tasks = [
+        { id: "docs", needs: [] },
+        { id: "work", block_id: WORK_KEY, needs: [] },
+      ];
+      routes.set("GET /api/v2/issues/ACME-2/workflow", () =>
+        Response.json({ issue: "ACME-2", plan: plan({ tasks }) })
+      );
+      for (const path of [TAKE_WORK, "/api/v2/issues/ACME-2/tasks/docs/take"]) {
+        routes.set(`POST ${path}`, () => Response.json({ task: "taken", attempt: "attempt-8" }));
+      }
+    });
+
+    for (const [named, task, path] of [
+      ["its ID", "work", TAKE_WORK],
+      ["its key", WORK_KEY, TAKE_WORK],
+      ["an ID that has no key", "docs", "/api/v2/issues/ACME-2/tasks/docs/take"],
+    ] as const) {
+      test(`${named} names the task`, async () => {
+        const ran = await run(["task", "take", "--issue", "ACME-2", "--task", task]);
+        expect(ran).toMatchObject({ code: 0, err: "" });
+        expect(writes()).toMatchObject([{ method: "POST", path }]);
+      });
+    }
+
+    test("a dry run says that the key of an ID comes from Dispatch", async () => {
+      const ran = await run(["task", "take", "--issue", "ACME-2", "--task", "work", "--dry-run"]);
+      expect(JSON.parse(ran.out)).toMatchObject({
+        path: "/api/v2/issues/ACME-2/tasks/<key of work>/take",
+      });
+      expect(sent).toEqual([]);
+    });
+
+    test("where the plan cannot be read, the command says that the team did not get the task", async () => {
+      routes.set("GET /api/v2/issues/ACME-2/workflow", () => Response.json({ plan: "none" }));
+      const ran = await run(["task", "take", "--issue", "ACME-2", "--task", "work"]);
+      expect(ran).toMatchObject({ code: 1, out: "" });
+      expect(ran.err).toContain("the registered plan of ACME-2 is not known");
+      expect(writes()).toEqual([]);
+    });
   });
 });
 
