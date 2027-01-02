@@ -53,8 +53,9 @@ token of the person. Some cases need more:
                                   command, rewind, sender); with the one argument --reasoned, how many answers
                                   of the model held reasoning (basic)
   AGENT_VIEW_ORDER                a program that carries out its first argument: kill, freeze or thaw the agent
-                                  program (restart, rewind, frozen), replace the computer of the agent (long), or claim TEXT, which sends TEXT to the agent as
-                                  another agent and prints the session of that one (sender)
+                                  program (restart, rewind, frozen), replace the computer of the agent (long),
+                                  or claim TEXT, which sends TEXT to the agent as another agent and prints the
+                                  session of that one (sender)
 DIR gets tape.json, which holds what the person did and saw with the time of each. judge reads it again.
 Each run also plants each fault of its case in a copy of the tape, and the judge must see each one.
 
