@@ -130,7 +130,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 func TestTheBootHoldsTheMeaningSlotsToTheSystemPool(t *testing.T) {
 	t.Parallel()
 	const slots, pool, roles = "DISPATCH_MEANING_SLOTS", "DISPATCH_POOL_SIZE_SHARED", "DISPATCH_ROLES"
-	const besideTheSystemPool = store.IndexBuildConnections + 4
+	const besideTheSystemPool = store.IndexBuildConnections + 8
 	fits := (defaultSharedPoolSize - besideTheSystemPool) / searchkit.MeaningSlotConnections
 	over := strconv.Itoa(fits + 1)
 	enough := (fits+1)*searchkit.MeaningSlotConnections + besideTheSystemPool
@@ -170,12 +170,12 @@ func TestTheBootHoldsTheMeaningSlotsToTheSystemPool(t *testing.T) {
 
 // TestTheDefaultMeaningSlotsFitTheDefaultPoolOfEveryRoleSet: with neither setting given, no role set
 // is refused or warned. The most slots the boot then accepts is a fifth of the system pool the
-// process opens, 44 connections, or 38 where the roles include worker.
+// process opens, 40 connections, or 34 where the roles include worker.
 func TestTheDefaultMeaningSlotsFitTheDefaultPoolOfEveryRoleSet(t *testing.T) {
 	t.Parallel()
 	const slots, roles = "DISPATCH_MEANING_SLOTS", "DISPATCH_ROLES"
 	for set, most := range map[string]int{
-		"api": 8, "api,rooms": 8, "api,worker": 7, "all": 7, "rooms": 0, "worker": 0, "rooms,worker": 0,
+		"api": 8, "api,rooms": 8, "api,worker": 6, "all": 6, "rooms": 0, "worker": 0, "rooms,worker": 0,
 	} {
 		t.Run(set, func(t *testing.T) {
 			t.Parallel()

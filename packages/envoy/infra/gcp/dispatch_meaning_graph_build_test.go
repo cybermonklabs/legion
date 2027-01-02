@@ -165,9 +165,9 @@ func TestTheMeaningInputsRefuseWhatDispatchRefusesAtBoot(t *testing.T) {
 			func(a *gcp.DispatchArgs) { a.MeaningPrewarmSessions = pulumi.IntRef(0) }},
 		{"one meaning slot", "meaningSlots", "meaningSlots 1 must be at least 2",
 			func(a *gcp.DispatchArgs) { a.MeaningSlots = pulumi.IntRef(1) }},
-		{"more meaning slots than the default pool serves", "meaningSlots", "meaningSlots 8 is too many for the 38 connections of the system pool",
-			func(a *gcp.DispatchArgs) { a.MeaningSlots = pulumi.IntRef(8) }},
-		{"more meaning slots than the default pool serves where api runs without worker", "meaningSlots", "meaningSlots 9 is too many for the 44 connections of the system pool",
+		{"more meaning slots than the default pool serves", "meaningSlots", "meaningSlots 7 is too many for the 34 connections of the system pool",
+			func(a *gcp.DispatchArgs) { a.MeaningSlots = pulumi.IntRef(7) }},
+		{"more meaning slots than the default pool serves where api runs without worker", "meaningSlots", "meaningSlots 9 is too many for the 40 connections of the system pool",
 			func(a *gcp.DispatchArgs) {
 				*a = *dispatchRoleArgs()
 				a.MeaningSlots = pulumi.IntRef(9)
@@ -175,7 +175,7 @@ func TestTheMeaningInputsRefuseWhatDispatchRefusesAtBoot(t *testing.T) {
 		{"more meaning slots than the pool where api runs serves", "meaningSlots", "meaningSlots 4 is too many for the 15 connections of the system pool",
 			func(a *gcp.DispatchArgs) {
 				*a = *dispatchRoleArgs()
-				a.Roles[0].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(19)}
+				a.Roles[0].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(23)}
 				a.MeaningSlots = pulumi.IntRef(4)
 			}},
 	} {
