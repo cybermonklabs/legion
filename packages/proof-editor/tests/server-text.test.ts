@@ -365,9 +365,10 @@ describe("readPieces", () => {
       for (const [index, piece] of text.readPieces(pieces).entries()) {
         const same = blocks.slice(index, index + 2);
         const label = [name, index];
+        const couldGoOn = index === 0 && blocks[0].type.name === "hr" && markdown.startsWith("---");
         expect([...label, piece.kind, ...piece.blocks.map(String)]).toEqual([
           ...label,
-          "answered",
+          couldGoOn ? "open" : "answered",
           ...same.map(String),
         ]);
         expect(piece.blocks.every((block, at) => block.eq(same[at]))).toBe(true);

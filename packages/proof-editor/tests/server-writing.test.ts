@@ -57,6 +57,11 @@ describe("a word keeps no backslash that it can do without", () => {
     ["a dot inside a word", "aww.x.y"],
     ["an address", "see https://x.test/a_b, or www.x.test."],
     ["an address in bold words", "**https://x.test/a_b** and *www.x.test*"],
+    [
+      "addresses inside a reference",
+      "dispatch://person/a.b@c.test, dispatch://A-1/x;https://d.test/e and dispatch://A-1/www.f.test",
+    ],
+    ["a box without words", "- [ ]\n- [x]\n\n  more"],
     ["an address in parentheses", "(https://x.test/a_(b)) and a_b"],
     ["an address that its neighbours would change", "a<https://x.test/a_b>b_c, https://x.test"],
     ["a pipe in a table cell", "| a |\n| --- |\n| b \\| c `d \\| e` a_b [x] https://x.test |"],

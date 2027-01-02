@@ -8,10 +8,12 @@ type Words = Parameters<typeof defaultHandlers.paragraph>[0]["children"][number]
 const NOT_INSIDE_A_WORD = "(?:(?<![A-Za-z0-9]_{1,9})|(?!_{0,8}[A-Za-z0-9]))";
 const CLOSES_LIKE_A_LINK = "[^\\][]*\\][(:]";
 const CLOSES_OR_NAMES_A_FOOTNOTE = `(?:${CLOSES_LIKE_A_LINK}|\\^)`;
-const CHECKS_LIKE_A_TASK = "[ Xx]\\]\\s";
+const CHECKS_LIKE_A_TASK = "[ Xx]\\]\\s+\\S";
 
 const NAMES_A_CHARACTER = "(?:#[0-9Xx]|[A-Za-z][A-Za-z0-9]*;)";
 const OPENS_A_HEADING = "#{0,5}(?:\\s|$)";
+
+const OUTSIDE_A_REFERENCE = "(?<!dispatch:\\/\\/\\S{0,500})";
 
 const BACKSLASH_TO_SPARE = /\\[[_!@.:&~#]/;
 const ADDRESS = /^(?:https?:\/\/|www\.)[^\s<>`]*[^\s<>`?!.,:*_~'"]$/i;
@@ -93,11 +95,13 @@ function onlyWhereItReads(pattern: Unsafe, { footnotes }: Spelling, opensItem: b
     case "~":
       return narrowed({ before: "\\S" });
     case "@":
-      return narrowed({ after: "[-\\w]*\\.[-\\w]" });
+      return narrowed({ after: `${OUTSIDE_A_REFERENCE}[-\\w]*\\.[-\\w]` });
     case ".":
-      return narrowed({ before: "[Ww]{3}" });
+      return narrowed({ before: "[Ww]{3}", after: `${OUTSIDE_A_REFERENCE}${pattern.after}` });
     case ":":
-      return before === "[ps]" ? narrowed({ before: "[Hh][Tt]{2}[Pp][Ss]?", after: "\\/\\/" }) : [];
+      return before === "[ps]"
+        ? narrowed({ before: "[Hh][Tt]{2}[Pp][Ss]?", after: `${OUTSIDE_A_REFERENCE}\\/\\/` })
+        : [];
     default:
       return [pattern];
   }
