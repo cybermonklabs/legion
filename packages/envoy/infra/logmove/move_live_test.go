@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -35,11 +36,11 @@ func (s *scene) requireWhole() {
 	missing := func() (string, bool) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		lacks := map[string]int{}
+		lacks := map[string][]string{}
 		for id := range s.stored {
 			for name, read := range s.read {
 				if (id[0] == '2') == (name == "copies") && read[id] == 0 {
-					lacks[name]++
+					lacks[name] = append(lacks[name], id)
 				}
 			}
 		}
@@ -213,6 +214,49 @@ func TestAReaderThatIsNotKnownYetIsAskedAgain(t *testing.T) {
 	_, going = c.next()
 	require.False(t, going)
 	require.NoError(t, c.failed)
+}
+
+type behind struct {
+	Asker
+	list  string
+	held  atomic.Bool
+	lists atomic.Int64
+	again func()
+}
+
+var toRead = regexp.MustCompile(`"num_pending":\d+`)
+
+func (b *behind) Ask(ctx context.Context, subject string, body []byte) ([]byte, error) {
+	if strings.HasPrefix(subject, apiPrefix+"STREAM.UPDATE.") {
+		b.held.Store(true)
+	}
+	answer, err := b.Asker.Ask(ctx, subject, body)
+	if err != nil || subject != b.list {
+		return answer, err
+	}
+	if b.held.Load() && b.lists.Add(1) == 2 {
+		b.again()
+	}
+	return toRead.ReplaceAll(answer, []byte(`"num_pending":0`)), nil
+}
+
+// A reader that starts at the newest message has read nothing yet, and its server, whose copy of the store is
+// behind, says that it has read everything. The switch waits for it all the same, and it gets each message. It
+// starts to read only when the switch asks about it a second time.
+func TestAReaderThatOnlySeemsToHaveReadEverythingIsWaitedFor(t *testing.T) {
+	s := startHubs(t).scene(t)
+	s.reader("LOG", "late", "new", "")
+	s.fill(100)
+	require.NoError(t, s.move(&life{}).Copy(t.Context(), ""))
+	reading, stop := context.WithCancel(t.Context())
+	stopOthers := s.stopReading
+	s.stopReading = func() { stop(); stopOthers() }
+	m := s.move(&life{})
+	m.Old = &behind{Asker: m.Old, list: apiPrefix + "CONSUMER.LIST." + s.name("LOG"), again: func() {
+		s.readers.Go(func() { s.follow(reading, s.name("LOG"), "late") })
+	}}
+	require.NoError(t, m.Switch(t.Context()))
+	s.requireOnTheNewServers()
 }
 
 // A log moves while programs write to it and read from it. Each message is there once under its own number,

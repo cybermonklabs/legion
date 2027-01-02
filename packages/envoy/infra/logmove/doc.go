@@ -27,6 +27,9 @@
 //     switch the subjects that the old store has no message of any more are deleted from it.
 //   - The server sets a reader to a number, except one that started at the newest message. That one is made
 //     once the old one has read everything. What a reader acknowledged past a gap comes to it again.
+//   - A reader's server counts the messages still to read from its own copy of the store, which can be behind, and
+//     then says that none are left. So a reader has read everything only where it also stands at the last message
+//     that the store itself has for it.
 //   - A server that just died never answers, so the first try of a request waits for half a second alone.
 //   - A reader just made is not known to the other servers yet, so a request to it that nobody takes is sent again.
 //   - The server puts a reader with one copy where it likes, and rather not on a server that is behind. So compare
