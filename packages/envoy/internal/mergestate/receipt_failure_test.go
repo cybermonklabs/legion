@@ -198,3 +198,32 @@ func TestAStalledReceiptLeavesASlowBasePushNoteMainsTime(t *testing.T) {
 		}
 	})
 }
+
+// A repeat of a base push whose receipt exists stores its note and takes it out again
+// (observePush). Its note replaced the first delivery's note of the same branch, which no listener
+// has worked yet, so taking it out puts that note back: the push is still worked once, as the build
+// that read the receipt before the note worked it. Passes at the base too, which stored no note for
+// the repeat. Fails with the control that takes the note out without putting back what it replaced
+// (controls/receipt/receipt-m4-unnote-drops-replaced.patch): the bucket keeps no note of the push.
+func TestARepeatedBasePushPutsBackTheNoteItReplaced(t *testing.T) {
+	t.Parallel()
+	l, mem, _ := newTestListener(staticSubscribers{testPR: {"s1"}})
+	for range 2 {
+		if err := l.Observe(t.Context(), "guid-push", "push", basePushBody()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key := pushNote{Owner: testPR.Owner, Repo: testPR.Repo, Branch: "main"}.key()
+	value, _, err := mem.Get(key)
+	if err != nil {
+		t.Fatalf("the bucket keeps no note of the push: %v", err)
+	}
+	stored, err := decodePushes(key, value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noted := l.noted.take()
+	if len(stored) != 1 || len(noted) != 1 || stored[0] != noted[0] {
+		t.Errorf("the bucket keeps %v and the listener works %v, want the first delivery's note in both", stored, noted)
+	}
+}
