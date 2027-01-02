@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
-	"time"
 )
 
 func graphEdgeReads(edges []refs.Edge, trees bool, excerpts map[int]core.BlockTreeSource, hidden map[int][]int) []GraphEdgeRead {
@@ -21,7 +20,7 @@ func graphEdgeReads(edges []refs.Edge, trees bool, excerpts map[int]core.BlockTr
 			edge, read := &edges[index], &reads[index]
 			*read = GraphEdgeRead{
 				Kind: edge.Kind, DependencyKind: edge.DependencyKind, Direction: edge.Direction, Node: edge.Node,
-				Block: edge.Block, CreatedAt: edge.CreatedAt, SourceSeq: edge.SourceSeq, at: edge.At,
+				Block: edge.Block, CreatedAt: edge.CreatedAt, SourceSeq: edge.SourceSeq, At: edge.At,
 			}
 			if edge.Excerpt == nil {
 				continue
@@ -38,39 +37,22 @@ func graphEdgeReads(edges []refs.Edge, trees bool, excerpts map[int]core.BlockTr
 	return reads
 }
 
-type blockPinRead struct {
-	model.BlockPin
-	TextTree displaymodel.DisplayTree `json:"text_tree,omitempty"`
-}
+type (
+	GraphNodeRead = displaymodel.GraphNodeRead
+	GraphEdgeRead = displaymodel.GraphEdgeRead
+)
 
-type GraphNodeRead struct {
-	model.GraphNode
-	TextTree displaymodel.DisplayTree `json:"text_tree,omitempty"`
-	Pin      *blockPinRead            `json:"pin,omitempty"`
-}
-
-func (n *GraphNodeRead) Shape(reader *texttrees.Reader, footnotes graphkit.GraphFootnotes, prefixes graphkit.GraphPrefixes) {
-	n.Pin = nil
-	if pin := n.GraphNode.Pin; pin != nil {
-		n.Pin = &blockPinRead{BlockPin: *pin}
-		graphkit.RegisterGraphText(reader, n.GraphNode, "", &n.Pin.TextTree, core.WithoutPrefix(pin.Text, prefixes.Pin), footnotes.Pin)
+func graphNodeRead(reader *texttrees.Reader, node model.GraphNode, footnotes graphkit.GraphFootnotes, prefixes graphkit.GraphPrefixes) *GraphNodeRead {
+	read := &GraphNodeRead{GraphNode: node}
+	if pin := node.Pin; pin != nil {
+		read.Pin = &displaymodel.BlockPinRead{BlockPin: *pin}
+		graphkit.RegisterGraphText(reader, node, "", &read.Pin.TextTree, core.WithoutPrefix(pin.Text, prefixes.Pin), footnotes.Pin)
 	}
-	graphkit.RegisterGraphText(reader, n.GraphNode, "", &n.TextTree, core.WithoutPrefix(n.GraphNode.Text, prefixes.Node), footnotes.Node)
+	graphkit.RegisterGraphText(reader, node, "", &read.TextTree, core.WithoutPrefix(node.Text, prefixes.Node), footnotes.Node)
 	if reader != nil {
-		n.GraphNode.Frames = framesWithAnswerTree(n.GraphNode.Frames)
+		read.Frames = framesWithAnswerTree(read.Frames)
 	}
-}
-
-type GraphEdgeRead struct {
-	Kind           string                     `json:"kind"`
-	DependencyKind string                     `json:"dependency_kind,omitempty" enum:"build,runtime"`
-	Direction      string                     `json:"direction"`
-	Node           model.GraphNode            `json:"node"`
-	Block          *model.GraphNode           `json:"block,omitempty"`
-	Excerpt        *graphkit.GraphExcerptRead `json:"excerpt,omitempty"`
-	CreatedAt      time.Time                  `json:"created_at"`
-	SourceSeq      *int64                     `json:"source_seq"`
-	at             *model.GraphNode
+	return read
 }
 
 type GraphReferencesRead struct {
