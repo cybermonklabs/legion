@@ -182,6 +182,7 @@ type rig struct {
 	refuseStart      atomic.Bool
 	refuseResume     atomic.Bool
 	endChildren      map[string][]string
+	endedTaken       map[string][]string
 	keepChildren     bool
 	holdSuspend      chan struct{}
 	kills            map[claim.Token]func(report <-chan struct{})
@@ -356,8 +357,9 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 		holds: map[string]shimwire.LauncherSavedListResult{}, workspace: map[string]shimwire.WorkspaceWorkResult{},
 		drains: map[string][]string{}, deleted: map[string]bool{}, rolesUp: map[string]chan struct{}{},
 		boots: boots, pid1: map[string]*shimwire.Writer{}, holdRevert: map[string]chan struct{}{}, endChildren: map[string][]string{},
-		kills:   map[claim.Token]func(report <-chan struct{}){},
-		running: map[claim.Token]uint64{},
+		endedTaken: map[string][]string{},
+		kills:      map[claim.Token]func(report <-chan struct{}){},
+		running:    map[claim.Token]uint64{},
 	}
 	g.runtimeConn, err = grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithChainUnaryInterceptor(g.countReads))
@@ -415,7 +417,9 @@ func (g *rig) hello(hello shimwire.LauncherHello) (net.Conn, string) {
 }
 
 // launch plays the resumed actor's PID 1: it says hello on the actor link, answers each adoption,
-// starts the role launchers of the first, and answers each saved-report list.
+// starts the role launchers of the first, and answers each saved-report list. Once it has ended the
+// other processes of its activation, it answers each later request to end them the same way, and
+// exits at the daemon's receipt of that answer.
 func (g *rig) launch(actor substrate.Actor) {
 	g.mu.Lock()
 	if g.launched[actor.UID] {
@@ -495,7 +499,11 @@ func (g *rig) launch(actor substrate.Actor) {
 				}
 				g.mu.Unlock()
 				_ = writer.WriteFrame(answer)
-				if answer.Ended {
+			case shimwire.LauncherChildrenEndedTaken:
+				g.mu.Lock()
+				g.endedTaken[actor.UID] = append(g.endedTaken[actor.UID], frame.ActivationUID)
+				g.mu.Unlock()
+				if frame.ActivationUID == actor.ActivationUID {
 					_ = conn.Close()
 					return
 				}

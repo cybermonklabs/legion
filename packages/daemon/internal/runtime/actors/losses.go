@@ -174,7 +174,7 @@ func (r *Runtime) SweepWorkers(ctx context.Context, look func(Worker) (WorkerLos
 			continue
 		}
 		switch sleep.Phase {
-		case PhaseDrainSuspending, PhaseConfirming, PhaseReverting, PhaseUpdating, PhaseColdResuming:
+		case PhaseDrainSuspending, PhaseDrainResuming, PhaseConfirming, PhaseReverting, PhaseUpdating, PhaseColdResuming:
 			r.pursue(listed.UID)
 			continue
 		}
@@ -236,6 +236,11 @@ func (r *Runtime) takeWorkerLoss(listed Owner, loss WorkerLoss, tries int) {
 		}
 	}
 	switch {
+	case sleep.Phase == PhaseConfirming && causeOf(sleep.Transition) == CauseLinkClosed:
+		if err := r.recordLoss(ctx, records, owner, sleep, rec, CauseWorkerGone); err != nil {
+			r.log.Warn("actor runtime: the loss of the worker of an actor in recovery could not be recorded; it is written again", "actor", owner.Name, "error", err)
+			r.later(tries, func() { r.takeWorkerLoss(listed, loss, tries+1) })
+		}
 	case sleep.Phase == PhaseConfirming || sleep.Phase == PhaseReverting || sleep.Phase == PhaseUpdating || sleep.Phase == PhaseColdResuming:
 		r.pursue(owner.UID)
 	case sleep.Transition != "":
@@ -271,9 +276,17 @@ func (r *Runtime) later(tries int, f func()) {
 }
 
 func (r *Runtime) recordLoss(ctx context.Context, records RecoveryRecords, owner Owner, sleep Sleep, rec Recovery, cause RestartCause) error {
-	if sleep.Phase != PhaseConfirming {
+	switch {
+	case sleep.Phase != PhaseConfirming:
 		sleep = Sleep{Suspended: sleep.Suspended, Transition: newTransition("recover", cause, owner.UID, r.now()), Phase: PhaseConfirming, Deadline: sleep.Deadline,
 			Opens: sleep.Opens, ResumeOwed: sleep.ResumeOwed}
+		if err := r.writeRecovery(ctx, records, &owner, sleep, rec); err != nil {
+			return err
+		}
+	case causeOf(sleep.Transition) == CauseLinkClosed && cause != CauseLinkClosed:
+		r.log.Warn("actor runtime: an actor recovering after its PID 1 link closed crashed or lost its worker; the recovery takes that cause",
+			"actor", owner.Name, "uid", owner.UID, "transition", sleep.Transition, "cause", cause)
+		sleep.Transition = newTransition("recover", cause, owner.UID, r.now())
 		if err := r.writeRecovery(ctx, records, &owner, sleep, rec); err != nil {
 			return err
 		}

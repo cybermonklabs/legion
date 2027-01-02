@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/actorrequests"
@@ -39,6 +40,11 @@ const (
 	// PhaseDrainSuspending: PID 1 told the owner of a drain, and the owner calls SuspendActor by the end of the drain
 	// (finishDrain).
 	PhaseDrainSuspending = "drain-suspending"
+	// PhaseDrainResuming: the suspend of a drain succeeded, and the owner owes the actor a warm resume. The record
+	// holds the actor suspended, and the resume records its own phase (SleepResuming) when it starts, so each step that
+	// settles the record until then resumes the actor: the live drain, the daemon's start (ReplayTransitions) and a
+	// settle of the quiet decision.
+	PhaseDrainResuming = "drain-resuming"
 	// PhaseConfirming: the actor needs recovery, and the owner waits for the confirmation that the recorded worker
 	// stopped. The actor stays stopped while this phase stands (confirm).
 	PhaseConfirming = "recover-confirming"
@@ -226,6 +232,9 @@ func (r *Runtime) suspended(ctx context.Context, records SleepRecords, owner Own
 			return owner, err
 		}
 		done = Sleep{Suspended: true, Deadline: now.Deadline, Opens: now.Opens, ResumeOwed: now.ResumeOwed}
+		if now.Phase == PhaseDrainSuspending {
+			done.Transition, done.Phase = now.Transition, PhaseDrainResuming
+		}
 		recorded, err := r.recordWith(ctx, records, owner, done, func(rec *Recovery) {
 			rec.Saved, rec.Snapshot = saved, rec.Template
 			if answered.Template != "" {
@@ -234,6 +243,7 @@ func (r *Runtime) suspended(ctx context.Context, records SleepRecords, owner Own
 			if answered.Version != "" {
 				rec.Version = answered.Version
 			}
+			rec.learnTemplate(answered)
 		})
 		if err != nil {
 			return owner, fmt.Errorf("record actor %s suspended: %w", owner.Name, err)
@@ -246,6 +256,9 @@ func (r *Runtime) suspended(ctx context.Context, records SleepRecords, owner Own
 	if !saved {
 		r.log.Warn("actor runtime: SuspendActor answered without the actor in SUSPENDED, so its save is not confirmed; its next start is cold",
 			"actor", owner.Name, "uid", owner.UID, "state", answered.State)
+	}
+	if done.Phase == PhaseDrainResuming {
+		return suspended, done, nil
 	}
 	return r.moveSuspended(ctx, records, suspended, done)
 }
@@ -360,7 +373,9 @@ func (r *Runtime) inTransition(ctx context.Context, records SleepRecords, owner 
 // answers; the record takes what the answer said of the actor (recordAnswer), its new activation and its volumes, and
 // the worker of the activation (recordStarted), before the launcher's link; and the record says the actor runs only
 // once its launcher serves the link of the recorded activation (awaitLink) and each agent that a quiet suspend closed
-// (Opens) has confirmed its open (SleepOpening). A resume of an actor that runs can be refused while its launcher
+// (Opens) has confirmed its open (SleepOpening). An actor that boots afresh, on a template its snapshot does not
+// restore on, runs none of those agents: the write that records its new boot drops the opens, and the supervisor starts
+// each agent again from its saved conversation. A resume of an actor that runs can be refused while its launcher
 // reconnects, so a refusal counts only when no link comes within launchBound: the transition then ends, and the
 // record holds what prior held, also a resume that a wake owes, unless the refusal says the recorded activation
 // failed, which starts its recovery (recoverRefusedResume). A launcher that does not connect after a resume leaves the
@@ -368,6 +383,7 @@ func (r *Runtime) inTransition(ctx context.Context, records SleepRecords, owner 
 // changes only its revision and the resume it owes, so each write reads the record again then (inTransition).
 func (r *Runtime) resume(ctx context.Context, records SleepRecords, owner Owner, prior Sleep) (*launcherconn.Link, Owner, error) {
 	resuming := prior
+	var previous *Recovery
 	if prior.Phase != SleepResuming {
 		if cold, current, err := r.resumesCold(ctx, records, owner, prior); err != nil || cold {
 			if err != nil {
@@ -378,7 +394,14 @@ func (r *Runtime) resume(ctx context.Context, records SleepRecords, owner Owner,
 		resuming = Sleep{Transition: transitionID("resume"), Phase: SleepResuming, Opens: prior.Opens}
 		recorded, err := r.inTransition(ctx, records, owner, prior, func(owner Owner, now Sleep) (Owner, error) {
 			prior = now
-			return r.recordWith(ctx, records, owner, resuming, func(rec *Recovery) { rec.Saved = false })
+			return r.recordWith(ctx, records, owner, resuming, func(rec *Recovery) {
+				before := *rec
+				previous = &before
+				rec.Saved = false
+				if prior.Suspended {
+					rec.Worker = Worker{Boot: rec.Worker.Boot, Before: rec.Worker.Activation}
+				}
+			})
 		})
 		if err != nil {
 			return nil, owner, fmt.Errorf("record the resume of actor %s: %w", owner.Name, err)
@@ -390,11 +413,16 @@ func (r *Runtime) resume(ctx context.Context, records SleepRecords, owner Owner,
 		return nil, owner, fmt.Errorf("write the egress policy of actor %s: %w", owner.Name, err)
 	}
 	var answered substrate.Actor
+	sends := 0
 	resumeErr := r.resend(ctx, owner, "ResumeActor", func(ctx context.Context) error {
+		sends++
 		actor, err := r.substrate.ResumeActor(ctx, ref)
 		answered = actor
 		return err
 	})
+	if sends > 1 {
+		previous = nil
+	}
 	if errors.Is(resumeErr, errNoAnswer) {
 		return nil, owner, resumeErr
 	}
@@ -405,7 +433,11 @@ func (r *Runtime) resume(ctx context.Context, records SleepRecords, owner Owner,
 			if err != nil {
 				return owner, err
 			}
-			return r.recordStarted(ctx, records, owner, now, answered)
+			owner, started, err := r.recordStarted(ctx, records, owner, now, answered)
+			if err == nil {
+				resuming.Opens = started.Opens
+			}
+			return owner, err
 		})
 		if err != nil {
 			return nil, owner, err
@@ -425,7 +457,7 @@ func (r *Runtime) resume(ctx context.Context, records SleepRecords, owner Owner,
 	case err != nil:
 		refused := fmt.Errorf("resume actor %s (uid %s): %w: %w", owner.Name, owner.UID, actorrequests.ErrRefused, resumeErr)
 		back := Sleep{Suspended: prior.Suspended, Deadline: prior.Deadline, Opens: prior.Opens, ResumeOwed: prior.ResumeOwed}
-		if recovering, recoverErr := r.recoverRefusedResume(ctx, records, owner, resuming, back, resumeErr); recovering || recoverErr != nil {
+		if recovering, recoverErr := r.recoverRefusedResume(ctx, records, owner, resuming, back, resumeErr, previous); recovering || recoverErr != nil {
 			return nil, owner, errors.Join(refused, recoverErr)
 		}
 		ended, recordErr := r.inTransition(ctx, records, owner, resuming, func(owner Owner, _ Sleep) (Owner, error) {
@@ -525,8 +557,10 @@ func (r *Runtime) dropLinks(uid string) {
 // ReplayTransitions finishes, at the daemon's start, each create and each transition that an earlier daemon recorded
 // and did not end: a create that got no response is sent again, with its recorded request ID, until Agent Substrate
 // answers (createRecorded); a suspend or a resume is sent again until Agent Substrate answers; and a rescue ends once
-// its pod's removal is confirmed. Each record takes its actor's lock and at most bound. A create or a transition left
-// is logged and returned; every later step of its actor settles it first.
+// its pod's removal is confirmed. Each record takes its actor's lock and at most bound. The transitions of the actors
+// go on side by side, and ReplayTransitions waits for them at most bound, so an actor whose lock or call holds its
+// transition holds up no other actor. A create or a transition left is logged and returned; every later step of its
+// actor settles it first.
 func (r *Runtime) ReplayTransitions(ctx context.Context, bound time.Duration) error {
 	records, err := r.sleepRecords()
 	if err != nil {
@@ -551,16 +585,39 @@ func (r *Runtime) ReplayTransitions(ctx context.Context, bound time.Duration) er
 	if err != nil {
 		return errors.Join(append(errs, fmt.Errorf("read the transitions of the owner records: %w", err))...)
 	}
+	var mu sync.Mutex
+	var replays sync.WaitGroup
 	for _, sleep := range sleeps {
 		if sleep.Sleep.Transition == "" {
 			continue
 		}
-		if err := r.replay(ctx, records, sleep.Owner, bound); err != nil {
-			r.log.Warn("actor runtime: a transition an earlier daemon recorded is not finished; the actor's next step finishes it",
-				"key", sleep.Owner.Key, "actor", sleep.Owner.Name, "uid", sleep.Owner.UID, "transition", sleep.Sleep.Transition, "error", err)
-			errs = append(errs, err)
-		}
+		replays.Add(1)
+		go func(owner Owner, transition string) {
+			defer replays.Done()
+			if err := r.replay(ctx, records, owner, bound); err != nil {
+				r.log.Warn("actor runtime: a transition an earlier daemon recorded is not finished; the actor's next step finishes it",
+					"key", owner.Key, "actor", owner.Name, "uid", owner.UID, "transition", transition, "error", err)
+				mu.Lock()
+				errs = append(errs, err)
+				mu.Unlock()
+			}
+		}(sleep.Owner, sleep.Sleep.Transition)
 	}
+	done := make(chan struct{})
+	go func() {
+		replays.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(bound):
+		mu.Lock()
+		errs = append(errs, fmt.Errorf("a transition an earlier daemon recorded did not end within %s, as its actor's lock or its call held it; it goes on, and its actor's next step finishes it", bound))
+		mu.Unlock()
+	case <-ctx.Done():
+	}
+	mu.Lock()
+	defer mu.Unlock()
 	return errors.Join(errs...)
 }
 

@@ -354,16 +354,20 @@ func (d *Launchers) request(awaiting, ctx context.Context, token claim.Token, po
 	return d.RequestSession(ctx, session, frame, id)
 }
 
+// ErrNotSent marks a request that failed before any byte of its frame was written to the launcher,
+// so the launcher cannot have acted on it.
+var ErrNotSent = errors.New("the frame was not sent")
+
 func (d *Launchers) RequestSession(ctx context.Context, session *Session, frame shimwire.Frame, id string) (shimwire.Frame, *Session, error) {
 	waiter := make(chan shimwire.Frame, 1)
 	session.mu.Lock()
 	if session.closed || session.write == nil {
 		session.mu.Unlock()
-		return nil, nil, errors.New("launcher connection closed")
+		return nil, nil, fmt.Errorf("launcher connection closed: %w", ErrNotSent)
 	}
 	if err := ctx.Err(); err != nil {
 		session.mu.Unlock()
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("%w: %w", err, ErrNotSent)
 	}
 	session.waiters[id] = waiter
 	deadline := time.Now().Add(writeBound)
@@ -460,7 +464,7 @@ func (e StartRefusal) Unwrap() error {
 
 func (d *Launchers) Start(ctx context.Context, token claim.Token, session *Session, command shimwire.LauncherStart) error {
 	if err := d.recordAgentRun(ctx, token, session, command); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", err, ErrNotSent)
 	}
 	if command.Agent != nil {
 		order := *command.Agent

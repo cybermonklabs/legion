@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -50,9 +51,12 @@ const FailedStartsAlertAfter = 15 * time.Minute
 // execution may still run. A crash event that Agent Substrate wrote before Started is of an earlier
 // activation, and starts no recovery. DrainBy is, once the worker drains, when its drain ends: the
 // worker kills each actor left on it then, so the owner's suspend of the actor ends by that time.
+// A resume of a suspended actor records its worker as unknown until the answer names it: Before is
+// then the activation before the resume, whose worker proves nothing of the resume's activation.
 type Worker struct {
 	Activation string `json:"activation,omitempty"`
 	Boot       string `json:"boot,omitempty"`
+	Before     string `json:"before,omitempty"`
 	Template   string `json:"template,omitempty"`
 	substrate.Placement
 	NodeUID    string    `json:"nodeUid,omitempty"`
@@ -66,15 +70,18 @@ type Worker struct {
 }
 
 // Restart is one restart that the owner recorded: of the actor (Role empty), warm or cold, or of
-// one agent of a running actor (Role set). Failed says that the agent's start failed. Request is,
-// for an agent, the request ID of the launcher start that the restart sent, so a write that goes
-// again records it once.
+// one agent of a running actor (Role set). Failed says that the agent's start failed. Pending says
+// that the owner recorded the agent's start before it sent the start, and no outcome since: a
+// daemon that ended after the send left it, and it counts neither as a failed start nor as one
+// that ran. Request is, for an agent, the request ID of the launcher start that the restart sent,
+// so a write that goes again records it once.
 type Restart struct {
 	Cause      RestartCause `json:"cause"`
 	Cold       bool         `json:"cold,omitempty"`
 	Role       string       `json:"role,omitempty"`
 	Generation uint64       `json:"generation,omitempty"`
 	Failed     bool         `json:"failed,omitempty"`
+	Pending    bool         `json:"pending,omitempty"`
 	Transition string       `json:"transition,omitempty"`
 	Request    string       `json:"request,omitempty"`
 	At         time.Time    `json:"at"`
@@ -89,15 +96,23 @@ type Restart struct {
 // Version is the actor's metadata version from the latest answer to a lifecycle call, which
 // UpdateActor takes as its precondition, since the owner reads no actor. Worker is the worker of the
 // latest activation, and Restarts the restart records. Owed is the cause of a cold restart that a
-// move made owed: the restart is recorded once the next activation starts.
+// move made owed: the restart is recorded once the next activation starts. Target is the template
+// of an UpdateActor that the owner recorded: the owner records it with the phase of the update,
+// before the call, so that the update sent again names the same template. Once no update phase
+// stands, a Target left says that the update's outcome is unknown: Agent Substrate answered ABORTED
+// to an update sent again after an update that got no answer, which it answers also when the
+// first update took effect. The template of the next lifecycle answer settles it. TemplateUIDs are
+// the UIDs of templates by name, as the snapshots of the actor's suspends named them.
 type Recovery struct {
-	Template string
-	Saved    bool
-	Version  string
-	Worker   Worker
-	Restarts []Restart
-	Snapshot string
-	Owed     RestartCause
+	Template     string
+	Saved        bool
+	Version      string
+	Worker       Worker
+	Restarts     []Restart
+	Snapshot     string
+	Owed         RestartCause
+	Target       string
+	TemplateUIDs map[string]string
 }
 
 // RecoveryRecords is the part of the owner store that records the owner's recovery, drains and
@@ -165,7 +180,7 @@ func (r *Runtime) recoveryRecords() (RecoveryRecords, bool) {
 
 func ownPhase(phase string) bool {
 	switch phase {
-	case PhaseDrainSuspending, PhaseConfirming, PhaseReverting, PhaseUpdating, PhaseColdResuming, PhaseMoving:
+	case PhaseDrainSuspending, PhaseDrainResuming, PhaseConfirming, PhaseReverting, PhaseUpdating, PhaseColdResuming, PhaseMoving:
 		return true
 	}
 	return false
@@ -180,9 +195,18 @@ func (r *Runtime) settleOwn(ctx context.Context, records SleepRecords, owner Own
 	if err != nil {
 		return owner, Sleep{}, fmt.Errorf("read the record of actor %s: %w", owner.Name, err)
 	}
+	if sleep.Phase == PhaseDrainSuspending {
+		if owner, sleep, err = r.finishDrain(recoveries, owner, sleep, rec); err != nil || sleep.Phase != PhaseDrainResuming {
+			return owner, sleep, err
+		}
+	}
 	switch sleep.Phase {
-	case PhaseDrainSuspending:
-		return r.finishDrain(recoveries, owner, sleep, rec)
+	case PhaseDrainResuming:
+		_, resumed, err := r.resume(ctx, recoveries, owner, sleep)
+		if err != nil {
+			return resumed, sleep, err
+		}
+		return resumed, Sleep{}, nil
 	case PhaseConfirming:
 		return r.confirm(ctx, recoveries, owner, sleep, rec)
 	case PhaseReverting, PhaseUpdating, PhaseColdResuming:
@@ -221,7 +245,85 @@ func (r *Runtime) coldTarget(kind OwnerKind, rec Recovery) string {
 }
 
 func plainResumeIsSafe(rec Recovery) bool {
-	return rec.Saved || rec.Snapshot != rec.Template
+	return rec.Saved || rec.Target == "" && rec.Snapshot != rec.Template
+}
+
+type restoreAnswer int
+
+const (
+	restoreUnknown restoreAnswer = iota
+	restoresVolumes
+	restoresMore
+)
+
+func restoresOn(uids map[string]string, template string, snap substrate.Snapshot) restoreAnswer {
+	if snap.Fidelity == substrate.FidelityVolumes {
+		return restoresVolumes
+	}
+	if snap.TemplateUID == "" {
+		return restoresMore
+	}
+	if uid, ok := uids[template]; ok {
+		if uid == snap.TemplateUID {
+			return restoresMore
+		}
+		return restoresVolumes
+	}
+	for name, uid := range uids {
+		if uid == snap.TemplateUID && name != template {
+			return restoresVolumes
+		}
+	}
+	return restoreUnknown
+}
+
+func (r *Runtime) coldTargetAfter(kind OwnerKind, rec Recovery, reverted substrate.Actor) string {
+	preferred := r.coldTarget(kind, rec)
+	snap, ok := reverted.Restores()
+	if !ok {
+		return preferred
+	}
+	current, twin := r.templates(kind)
+	for _, candidate := range []string{preferred, current, twin, rec.Template, rec.Snapshot} {
+		if candidate != "" && restoresOn(rec.TemplateUIDs, candidate, snap) == restoresVolumes {
+			return candidate
+		}
+	}
+	if preferred != "" && restoresOn(rec.TemplateUIDs, preferred, snap) == restoreUnknown && len(rec.TemplateUIDs) == 0 {
+		return preferred
+	}
+	return ""
+}
+
+func (rec *Recovery) settleUpdate(answered substrate.Actor) {
+	if answered.Template == "" {
+		return
+	}
+	if rec.Target != "" {
+		if answered.Template == rec.Target && rec.Template != rec.Target {
+			rec.Owed = CauseRelease
+		}
+		rec.Target = ""
+	}
+	rec.Template = answered.Template
+	if answered.Version != "" {
+		rec.Version = answered.Version
+	}
+}
+
+func (rec *Recovery) learnTemplate(suspended substrate.Actor) {
+	snap, ok := suspended.Restores()
+	if !ok || snap.TemplateUID == "" || suspended.Template == "" || suspended.State != substrate.StateSuspended {
+		return
+	}
+	uids := make(map[string]string, len(rec.TemplateUIDs)+1)
+	for name, uid := range rec.TemplateUIDs {
+		if uid != snap.TemplateUID {
+			uids[name] = uid
+		}
+	}
+	uids[suspended.Template] = snap.TemplateUID
+	rec.TemplateUIDs = uids
 }
 
 func newTransition(kind string, cause RestartCause, uid string, now time.Time) string {
@@ -255,24 +357,30 @@ func (r *Runtime) writeRecovery(ctx context.Context, records RecoveryRecords, ow
 }
 
 func (r *Runtime) recordWith(ctx context.Context, records SleepRecords, owner Owner, sleep Sleep, change func(*Recovery)) (Owner, error) {
+	written, _, err := r.recordChanging(ctx, records, owner, sleep, func(rec *Recovery, _ *Sleep) { change(rec) })
+	return written, err
+}
+
+func (r *Runtime) recordChanging(ctx context.Context, records SleepRecords, owner Owner, sleep Sleep, change func(*Recovery, *Sleep)) (Owner, Sleep, error) {
 	recoveries, ok := records.(RecoveryRecords)
 	if !ok {
-		return records.RecordSleep(ctx, owner.UID, owner.Revision, sleep)
+		written, err := records.RecordSleep(ctx, owner.UID, owner.Revision, sleep)
+		return written, sleep, err
 	}
 	current, _, rec, err := recoveries.Recovery(ctx, owner.UID)
 	switch {
 	case err != nil:
-		return owner, err
+		return owner, sleep, err
 	case current.Revision != owner.Revision:
-		return owner, fmt.Errorf("actor %s is at revision %d, not %d: %w", owner.Name, current.Revision, owner.Revision, ErrOwnerChanged)
+		return owner, sleep, fmt.Errorf("actor %s is at revision %d, not %d: %w", owner.Name, current.Revision, owner.Revision, ErrOwnerChanged)
 	}
-	change(&rec)
+	change(&rec, &sleep)
 	written, err := recoveries.RecordRecovery(ctx, owner.UID, owner.Revision, sleep, rec)
 	if err != nil {
-		return owner, err
+		return owner, sleep, err
 	}
 	r.keep(written)
-	return written, nil
+	return written, sleep, nil
 }
 
 func (r *Runtime) call(ctx context.Context, owner Owner, name string, do func(context.Context) (substrate.Actor, error)) (substrate.Actor, error) {
@@ -285,11 +393,19 @@ func (r *Runtime) call(ctx context.Context, owner Owner, name string, do func(co
 	return answered, err
 }
 
-func (r *Runtime) updateActor(ctx context.Context, owner Owner, version, target string) (substrate.Actor, error) {
+var errUpdateUnknown = errors.New("UpdateActor was refused at a version that an earlier send of the same update may have changed, so its outcome is not known")
+
+func (r *Runtime) updateActor(ctx context.Context, owner Owner, version, target string, replay bool) (substrate.Actor, error) {
+	unanswered := replay
 	return r.call(ctx, owner, "UpdateActor", func(ctx context.Context) (substrate.Actor, error) {
 		actor, err := r.substrate.UpdateActor(ctx, refOf(owner), version, target)
-		if status.Code(err) == codes.Aborted {
+		switch {
+		case status.Code(err) == codes.Aborted && unanswered:
+			return actor, fmt.Errorf("UpdateActor at the metadata version %s: %s: %w", version, status.Convert(err).Message(), errUpdateUnknown)
+		case status.Code(err) == codes.Aborted:
 			return actor, fmt.Errorf("UpdateActor at the metadata version %s was refused: %s", version, status.Convert(err).Message())
+		case !substrate.Answered(err):
+			unanswered = true
 		}
 		return actor, err
 	})
@@ -314,24 +430,27 @@ func (r *Runtime) workerOf(ctx context.Context, owner Owner, actor substrate.Act
 	return located
 }
 
-func (r *Runtime) recordStarted(ctx context.Context, records SleepRecords, owner Owner, sleep Sleep, answered substrate.Actor) (Owner, error) {
+func (r *Runtime) recordStarted(ctx context.Context, records SleepRecords, owner Owner, sleep Sleep, answered substrate.Actor) (Owner, Sleep, error) {
 	if _, ok := records.(RecoveryRecords); !ok {
-		return owner, nil
+		return owner, sleep, nil
 	}
-	return r.recordWith(ctx, records, owner, sleep, func(rec *Recovery) {
+	return r.recordChanging(ctx, records, owner, sleep, func(rec *Recovery, sleep *Sleep) {
+		rec.settleUpdate(answered)
 		if answered.ActivationUID != "" && answered.ActivationUID != rec.Worker.Activation {
 			boot := rec.Worker.Boot
 			if rec.Snapshot != rec.Template {
 				boot = answered.ActivationUID
+			}
+			if boot != rec.Worker.Boot && len(sleep.Opens) > 0 {
+				r.log.Info("actor runtime: an actor booted afresh, so no agent of its earlier boot owes an open; the supervisor starts each agent again from its saved conversation",
+					"actor", owner.Name, "uid", owner.UID, "boot", boot, "opens", len(sleep.Opens))
+				sleep.Opens = nil
 			}
 			rec.Worker = r.workerOf(ctx, owner, answered)
 			rec.Worker.Boot = boot
 		}
 		if answered.Version != "" {
 			rec.Version = answered.Version
-		}
-		if answered.Template != "" {
-			rec.Template = answered.Template
 		}
 		if rec.Owed != "" {
 			*rec = rec.restarted(Restart{Cause: rec.Owed, Cold: true, At: r.now()})
@@ -371,7 +490,7 @@ func (r *Runtime) resumeCold(ctx context.Context, records SleepRecords, owner Ow
 	return link, started, nil
 }
 
-func (r *Runtime) recoverRefusedResume(ctx context.Context, records SleepRecords, owner Owner, resuming, back Sleep, refusal error) (bool, error) {
+func (r *Runtime) recoverRefusedResume(ctx context.Context, records SleepRecords, owner Owner, resuming, back Sleep, refusal error, previous *Recovery) (bool, error) {
 	recoveries, ok := records.(RecoveryRecords)
 	if !ok || status.Code(refusal) != codes.FailedPrecondition {
 		return false, nil
@@ -380,15 +499,19 @@ func (r *Runtime) recoverRefusedResume(ctx context.Context, records SleepRecords
 	switch {
 	case err != nil:
 		return false, fmt.Errorf("read the record of actor %s: %w", owner.Name, err)
-	case rec.Worker.Activation == "" || now.Transition != resuming.Transition:
+	case now.Transition != resuming.Transition:
 		return false, nil
+	case previous != nil && previous.Worker.Activation == "" && !previous.Saved:
+		return false, nil
+	case previous != nil:
+		rec.Worker, rec.Saved = previous.Worker, previous.Saved
 	}
 	back.ResumeOwed = now.ResumeOwed
 	return true, r.recordLoss(ctx, recoveries, current, back, rec, CauseFailedResume)
 }
 
 func currentLink(link *launcherconn.Link, owner Owner) bool {
-	return link.Activation == "" || owner.Activation == "" || link.Activation == owner.Activation
+	return link.Activation != "" && link.Activation == owner.Activation
 }
 
 func (r *Runtime) awaitLink(ctx context.Context, owner Owner) (*launcherconn.Link, error) {
@@ -403,22 +526,21 @@ func (r *Runtime) awaitLink(ctx context.Context, owner Owner) (*launcherconn.Lin
 	}
 }
 
-func (r *Runtime) bootOf(ctx context.Context, owner Owner) string {
+func (r *Runtime) bootOf(ctx context.Context, owner Owner) (string, error) {
 	recoveries, ok := r.recoveryRecords()
 	if !ok {
-		return ""
+		return "", nil
 	}
 	_, _, rec, err := recoveries.Recovery(ctx, owner.UID)
 	if err != nil {
-		r.log.Warn("actor runtime: the record of an actor could not be read; the locator names no boot of it", "actor", owner.Name, "error", err)
-		return ""
+		return "", fmt.Errorf("read the boot of actor %s: %w", owner.Name, err)
 	}
-	return rec.Worker.Boot
+	return rec.Worker.Boot, nil
 }
 
 func (r *Runtime) bootEnded(ctx context.Context, loc *runtime.ActorLocator) bool {
 	recoveries, ok := r.recoveryRecords()
-	if !ok || loc.Boot == "" {
+	if !ok {
 		return false
 	}
 	_, sleep, rec, err := recoveries.Recovery(ctx, loc.UID)
@@ -438,7 +560,7 @@ func (r *Runtime) coldStart(ctx context.Context, records RecoveryRecords, owner 
 	}
 	noTemplate := func() (Owner, Sleep, error) {
 		r.alert(ctx, "actor-no-cold-template", owner.Key, "actor-no-cold-template/"+transition,
-			fmt.Sprintf("Actor %s must start cold (%s), and the runtime.actors block names no template for it other than the one of its latest save (%s): it stays stopped.",
+			fmt.Sprintf("Actor %s must start cold (%s), and the runtime.actors block names no template for it on which its latest snapshot restores only its volumes (its latest recorded save is on %s): it stays stopped.",
 				owner.Name, cause, rec.Snapshot))
 		return owner, sleep, fmt.Errorf("start actor %s cold: %w", owner.Name, ErrNoColdTemplate)
 	}
@@ -454,6 +576,9 @@ func (r *Runtime) coldStart(ctx context.Context, records RecoveryRecords, owner 
 		if err := r.writeRecovery(ctx, records, &owner, at(PhaseReverting), rec); err != nil {
 			return owner, sleep, err
 		}
+		if sleep.Phase == PhaseReverting {
+			r.endedTaken(ctx, owner)
+		}
 		reverted, err := r.call(ctx, owner, "RevertActor", func(ctx context.Context) (substrate.Actor, error) { return r.substrate.RevertActor(ctx, ref) })
 		if err != nil {
 			return owner, at(PhaseReverting), fmt.Errorf("revert actor %s: %w", owner.Name, err)
@@ -462,24 +587,34 @@ func (r *Runtime) coldStart(ctx context.Context, records RecoveryRecords, owner 
 		if owner, err = r.recordAnswer(ctx, owner, reverted); err != nil {
 			return owner, at(PhaseReverting), err
 		}
+		rec.settleUpdate(reverted)
 		rec.Version = reverted.Version
+		rec.Target = r.coldTargetAfter(owner.Kind, rec, reverted)
+		if rec.Target == "" {
+			return noTemplate()
+		}
 		phase = PhaseUpdating
 		if err := r.writeRecovery(ctx, records, &owner, at(phase), rec); err != nil {
 			return owner, at(PhaseReverting), err
 		}
 	}
 	if phase == PhaseUpdating {
-		target := r.coldTarget(owner.Kind, rec)
+		replay := sleep.Phase == PhaseUpdating
+		target := rec.Target
+		if target == "" {
+			target = r.coldTarget(owner.Kind, rec)
+		}
 		if target == "" {
 			return noTemplate()
 		}
 		if target != rec.Template {
-			updated, err := r.update(ctx, owner, rec.Version, target)
+			updated, err := r.update(ctx, owner, rec.Version, target, replay)
 			if err != nil {
 				return owner, at(PhaseUpdating), fmt.Errorf("point actor %s at the template %s: %w", owner.Name, target, err)
 			}
 			rec.Template, rec.Version = target, updated.Version
 		}
+		rec.Target = ""
 		phase = PhaseColdResuming
 		if err := r.writeRecovery(ctx, records, &owner, at(phase), rec); err != nil {
 			return owner, at(PhaseUpdating), err
@@ -495,7 +630,7 @@ func (r *Runtime) coldStart(ctx context.Context, records RecoveryRecords, owner 
 	case err != nil:
 		refused := fmt.Errorf("resume actor %s cold: %w: %w", owner.Name, actorrequests.ErrRefused, err)
 		failed := Sleep{Transition: newTransition("recover", CauseFailedResume, owner.UID, r.now()), Phase: PhaseConfirming, Opens: sleep.Opens, ResumeOwed: sleep.ResumeOwed}
-		rec.Worker = Worker{}
+		rec.Worker = Worker{Boot: rec.Worker.Boot, Before: rec.Worker.Activation}
 		if recordErr := r.writeRecovery(ctx, records, &owner, failed, rec); recordErr != nil {
 			return owner, at(PhaseColdResuming), errors.Join(refused, recordErr)
 		}
@@ -519,8 +654,8 @@ func (r *Runtime) coldStart(ctx context.Context, records RecoveryRecords, owner 
 	return owner, Sleep{}, nil
 }
 
-func (r *Runtime) update(ctx context.Context, owner Owner, version, target string) (substrate.Actor, error) {
-	updated, err := r.updateActor(ctx, owner, version, target)
+func (r *Runtime) update(ctx context.Context, owner Owner, version, target string, replay bool) (substrate.Actor, error) {
+	updated, err := r.updateActor(ctx, owner, version, target, replay)
 	if err == nil || errors.Is(err, errNoAnswer) {
 		return updated, err
 	}
@@ -531,7 +666,7 @@ func (r *Runtime) update(ctx context.Context, owner Owner, version, target strin
 	if reverted.Template == target {
 		return reverted, nil
 	}
-	return r.updateActor(ctx, owner, reverted.Version, target)
+	return r.updateActor(ctx, owner, reverted.Version, target, false)
 }
 
 func (r *Runtime) moveSuspended(ctx context.Context, records SleepRecords, owner Owner, sleep Sleep) (Owner, Sleep, error) {
@@ -554,7 +689,8 @@ func (r *Runtime) moveSuspended(ctx context.Context, records SleepRecords, owner
 
 func (r *Runtime) move(ctx context.Context, records RecoveryRecords, owner Owner, sleep Sleep, rec Recovery) (Owner, Sleep, error) {
 	asleep := Sleep{Suspended: true, Deadline: sleep.Deadline, Opens: sleep.Opens, ResumeOwed: sleep.ResumeOwed}
-	if !r.released(owner.Kind, rec.Template) {
+	replay := sleep.Phase == PhaseMoving && sleep.Transition != ""
+	if !r.released(owner.Kind, rec.Template) && (!replay || rec.Target == "") {
 		if sleep.Phase != PhaseMoving {
 			return owner, sleep, nil
 		}
@@ -565,18 +701,36 @@ func (r *Runtime) move(ctx context.Context, records RecoveryRecords, owner Owner
 	}
 	current, _ := r.templates(owner.Kind)
 	moving := sleep
-	if sleep.Phase != PhaseMoving || sleep.Transition == "" {
+	switch {
+	case replay && rec.Target != "":
+		current = rec.Target
+	case replay:
+	case rec.Target != "":
+		r.log.Info("actor runtime: the outcome of an earlier move of a suspended actor is not known; its next lifecycle answer settles it, and the actor moves after that",
+			"actor", owner.Name, "uid", owner.UID, "template", rec.Template, "target", rec.Target)
+		return owner, sleep, nil
+	default:
 		moving = asleep
 		moving.Transition, moving.Phase = newTransition("move", CauseRelease, owner.UID, r.now()), PhaseMoving
+		rec.Target = current
 		if err := r.writeRecovery(ctx, records, &owner, moving, rec); err != nil {
 			return owner, sleep, err
 		}
 	}
-	updated, err := r.updateActor(ctx, owner, rec.Version, current)
+	updated, err := r.updateActor(ctx, owner, rec.Version, current, replay)
 	switch {
 	case errors.Is(err, errNoAnswer):
 		return owner, moving, fmt.Errorf("move actor %s to the released template %s: %w", owner.Name, current, err)
+	case errors.Is(err, errUpdateUnknown):
+		rec.Target = current
+		if recordErr := r.writeRecovery(ctx, records, &owner, asleep, rec); recordErr != nil {
+			return owner, moving, errors.Join(err, recordErr)
+		}
+		r.log.Warn("actor runtime: the move of a suspended actor to its released template may have taken effect; the actor stays suspended, and its next lifecycle answer settles the move",
+			"actor", owner.Name, "uid", owner.UID, "template", rec.Template, "target", current, "error", err)
+		return owner, asleep, nil
 	case err != nil:
+		rec.Target = ""
 		if recordErr := r.writeRecovery(ctx, records, &owner, asleep, rec); recordErr != nil {
 			return owner, moving, errors.Join(err, recordErr)
 		}
@@ -585,7 +739,7 @@ func (r *Runtime) move(ctx context.Context, records RecoveryRecords, owner Owner
 				owner.Name, rec.Template, current, err))
 		return owner, asleep, nil
 	}
-	rec.Template, rec.Version, rec.Owed = current, updated.Version, CauseRelease
+	rec.Template, rec.Version, rec.Owed, rec.Target = current, updated.Version, CauseRelease, ""
 	if err := r.writeRecovery(ctx, records, &owner, asleep, rec); err != nil {
 		return owner, moving, err
 	}
@@ -631,38 +785,43 @@ func (r *Runtime) MoveReleased(ctx context.Context) error {
 }
 
 func asleep(sleep Sleep) bool {
-	return sleep.Suspended && sleep.Transition == ""
+	return sleep.Suspended && (sleep.Transition == "" || sleep.Phase == PhaseDrainResuming)
 }
 
-func (r *Runtime) stopSource(ctx context.Context, owner Owner, rec Recovery) StopSource {
+type childrenAck func()
+
+func (r *Runtime) stopSource(ctx context.Context, owner Owner, rec Recovery) (StopSource, childrenAck) {
 	if rec.Saved {
-		return StopSuspended
+		return StopSuspended, nil
 	}
 	activation := rec.Worker.Activation
 	if activation == "" {
+		activation = owner.Activation
+	}
+	if activation == "" {
 		link := r.links.Link(owner.UID, owner.UID)
-		if link == nil || link.Activation == "" {
-			return ""
+		if link == nil || link.Activation == "" || link.Activation == rec.Worker.Before {
+			return "", nil
 		}
 		return r.childrenEnded(ctx, owner, link.Activation)
 	}
-	if r.stopProof != nil {
+	if r.stopProof != nil && rec.Worker.Activation != "" {
 		source, err := r.stopProof.Stopped(ctx, rec.Worker)
 		if err != nil {
 			r.log.Warn("actor runtime: the stop of an actor's old worker could not be read; it confirms nothing",
 				"actor", owner.Name, "pod", rec.Worker.Pod, "node", rec.Worker.Node, "instance", rec.Worker.Instance, "error", err)
 		}
 		if source != "" {
-			return source
+			return source, nil
 		}
 	}
 	return r.childrenEnded(ctx, owner, activation)
 }
 
-func (r *Runtime) childrenEnded(ctx context.Context, owner Owner, activation string) StopSource {
+func (r *Runtime) childrenEnded(ctx context.Context, owner Owner, activation string) (StopSource, childrenAck) {
 	link := r.links.Link(owner.UID, owner.UID)
 	if link == nil {
-		return ""
+		return "", nil
 	}
 	asking, cancel := context.WithTimeout(ctx, childrenEndWait)
 	defer cancel()
@@ -671,18 +830,38 @@ func (r *Runtime) childrenEnded(ctx context.Context, owner Owner, activation str
 	case err != nil:
 		r.log.Warn("actor runtime: PID 1 on an actor's link did not answer the end of its activation's processes; it confirms nothing",
 			"actor", owner.Name, "activation", activation, "error", err)
-		return ""
+		return "", nil
 	case !ended.Ended || ended.ActivationUID != activation:
 		r.log.Info("actor runtime: PID 1 on an actor's link ended no process of the recorded activation; it confirms nothing",
 			"actor", owner.Name, "activation", activation, "answered", ended.ActivationUID, "reason", ended.Error)
-		return ""
+		return "", nil
 	}
-	return StopChildrenEnded
+	return StopChildrenEnded, func() {
+		acking, cancel := context.WithTimeout(context.Background(), childrenEndWait)
+		defer cancel()
+		if err := link.ChildrenEndedTaken(acking, ended); err != nil {
+			r.log.Info("actor runtime: PID 1 did not take the owner's receipt of its answer; it answers again until a receipt comes",
+				"actor", owner.Name, "activation", activation, "error", err)
+		}
+	}
+}
+
+func (r *Runtime) endedTaken(ctx context.Context, owner Owner) {
+	link := r.links.Link(owner.UID, owner.UID)
+	if link == nil || link.Activation == "" {
+		return
+	}
+	acking, cancel := context.WithTimeout(ctx, childrenEndWait)
+	defer cancel()
+	if err := link.ChildrenEndedTaken(acking, shimwire.LauncherChildrenEnded{ID: "receipt-" + owner.UID, ActivationUID: link.Activation}); err != nil {
+		r.log.Info("actor runtime: PID 1 on an actor's link did not take the owner's receipt of the end of its processes",
+			"actor", owner.Name, "activation", link.Activation, "error", err)
+	}
 }
 
 func (r *Runtime) confirm(ctx context.Context, records RecoveryRecords, owner Owner, sleep Sleep, rec Recovery) (Owner, Sleep, error) {
 	cause := causeOf(sleep.Transition)
-	source := r.stopSource(ctx, owner, rec)
+	source, ack := r.stopSource(ctx, owner, rec)
 	if source == "" {
 		r.alert(ctx, "actor-stop-unconfirmed", owner.Key, "actor-stop-unconfirmed/"+sleep.Transition,
 			fmt.Sprintf("Actor %s needs recovery (%s), and the owner cannot confirm that its old worker (pod %s on node %s, instance %s, activation %q) stopped: it stays stopped, and the owner reads the worker's stop again with backoff.",
@@ -691,7 +870,14 @@ func (r *Runtime) confirm(ctx context.Context, records RecoveryRecords, owner Ow
 	}
 	r.log.Warn("actor runtime: the old worker of an actor in recovery is confirmed stopped", "actor", owner.Name, "uid", owner.UID, "source", source, "cause", cause)
 	if source != StopSuspended {
-		return r.coldStart(ctx, records, owner, Sleep{Transition: sleep.Transition, Opens: sleep.Opens, ResumeOwed: sleep.ResumeOwed}, rec, cause)
+		reverting := Sleep{Transition: sleep.Transition, Phase: PhaseReverting, Opens: sleep.Opens, ResumeOwed: sleep.ResumeOwed}
+		if err := r.writeRecovery(ctx, records, &owner, reverting, rec); err != nil {
+			return owner, sleep, err
+		}
+		if ack != nil {
+			ack()
+		}
+		return r.coldStart(ctx, records, owner, reverting, rec, cause)
 	}
 	reverted, err := r.call(ctx, owner, "RevertActor", func(ctx context.Context) (substrate.Actor, error) { return r.substrate.RevertActor(ctx, refOf(owner)) })
 	if err != nil {
@@ -700,6 +886,7 @@ func (r *Runtime) confirm(ctx context.Context, records RecoveryRecords, owner Ow
 	if owner, err = r.recordAnswer(ctx, owner, reverted); err != nil {
 		return owner, sleep, err
 	}
+	rec.settleUpdate(reverted)
 	rec.Version = reverted.Version
 	rec = rec.restarted(Restart{Cause: cause, Transition: sleep.Transition, At: r.now()})
 	suspended := Sleep{Suspended: true, Deadline: sleep.Deadline, Opens: sleep.Opens, ResumeOwed: sleep.ResumeOwed}
@@ -775,7 +962,7 @@ func failingRun(restarts []Restart, role string) (time.Time, uint64, bool) {
 	failing := false
 	for _, restart := range restarts {
 		switch {
-		case restart.Role != role:
+		case restart.Role != role || restart.Pending:
 		case !restart.Failed:
 			since, failing = time.Time{}, false
 		default:
@@ -801,7 +988,9 @@ func (r *Runtime) watchFailedStarts(owner Owner, role string, restarts []Restart
 	r.mu.Lock()
 	watch := r.failedStarts[key]
 	if watch != nil && (!failing || !watch.since.Equal(since)) {
-		watch.timer.Stop()
+		if watch.timer != nil {
+			watch.timer.Stop()
+		}
 		delete(r.failedStarts, key)
 		watch = nil
 	}
@@ -908,20 +1097,30 @@ const (
 	agentStartBound  = 30 * time.Second
 )
 
-func (r *Runtime) recordAgentStart(ctx context.Context, owner Owner, role string, generation uint64, request string, failed bool) {
+type startOutcome int
+
+const (
+	startPending startOutcome = iota
+	startRan
+	startFailed
+	startNotSent
+)
+
+func (r *Runtime) recordAgentStart(ctx context.Context, owner Owner, role string, generation uint64, request string, outcome startOutcome) {
 	records, ok := r.recoveryRecords()
 	if !ok || generation <= 1 {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, agentStartBound)
 	defer cancel()
-	restart := Restart{Cause: CauseAgentExited, Role: role, Generation: generation, Failed: failed, Request: request, At: r.now()}
+	restart := Restart{Cause: CauseAgentExited, Role: role, Generation: generation, Failed: outcome == startFailed, Pending: outcome == startPending,
+		Request: request, At: r.now()}
 	var err error
 writes:
 	for attempt := 0; ; attempt++ {
 		var current Owner
 		var rec Recovery
-		if current, rec, err = r.recordRestart(ctx, records, owner.UID, restart); err == nil {
+		if current, rec, err = r.recordRestart(ctx, records, owner.UID, restart, outcome == startNotSent); err == nil {
 			r.watchFailedStarts(current, role, rec.Restarts)
 			return
 		}
@@ -935,18 +1134,30 @@ writes:
 		}
 	}
 	r.log.Warn("actor runtime: the restart of an agent could not be recorded", "actor", owner.Name, "role", role, "generation", generation,
-		"request", request, "failed", failed, "error", errors.Join(err, ctx.Err()))
+		"request", request, "outcome", outcome, "error", errors.Join(err, ctx.Err()))
 }
 
-func (r *Runtime) recordRestart(ctx context.Context, records RecoveryRecords, uid string, restart Restart) (Owner, Recovery, error) {
+func (r *Runtime) recordRestart(ctx context.Context, records RecoveryRecords, uid string, restart Restart, unsent bool) (Owner, Recovery, error) {
 	owner, sleep, rec, err := records.Recovery(ctx, uid)
 	if err != nil {
 		return owner, rec, err
 	}
-	if restart.Request != "" && slices.ContainsFunc(rec.Restarts, func(recorded Restart) bool { return recorded.Request == restart.Request }) {
+	at := slices.IndexFunc(rec.Restarts, func(recorded Restart) bool { return restart.Request != "" && recorded.Request == restart.Request })
+	switch {
+	case at >= 0 && !rec.Restarts[at].Pending:
 		return owner, rec, nil
+	case at >= 0 && restart.Pending:
+		return owner, rec, nil
+	case at >= 0 && unsent:
+		rec.Restarts = slices.Delete(slices.Clone(rec.Restarts), at, at+1)
+	case at >= 0:
+		rec.Restarts = slices.Clone(rec.Restarts)
+		rec.Restarts[at].Pending, rec.Restarts[at].Failed = false, restart.Failed
+	case unsent:
+		return owner, rec, nil
+	default:
+		rec = rec.restarted(restart)
 	}
-	rec = rec.restarted(restart)
 	if err := r.writeRecovery(ctx, records, &owner, sleep, rec); err != nil {
 		return owner, rec, err
 	}

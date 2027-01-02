@@ -15,9 +15,19 @@ import (
 // actors' SIGTERM share 30 minutes from the worker's own SIGTERM (workloadGracePeriod in Agent
 // Substrate's cmd/ateworker-microvm/shutdown.go), and each actor left at its end is killed and
 // CRASHED. The owner's suspend of a draining actor ends by the end of that budget, which it reads
-// from the worker pod's deletion (StopProof.DrainEnds). When it cannot, it counts the budget from
-// PID 1's notice, which comes after the worker's SIGTERM.
+// from the worker pod's deletion (StopProof.DrainEnds). When it cannot, it counts the budget less
+// DrainMargin from when PID 1 got its SIGTERM, as the notice says (shimwire.LauncherDrain.Signaled),
+// or from the notice's receipt when that is earlier or the notice says nothing.
 const DrainBudget = 30 * time.Minute
+
+// DrainMargin is what the owner takes off the drain budget when the worker pod gives no deadline.
+// The worker starts its budget at its own SIGTERM, then waits for its calls in flight to end before
+// it sends each actor SIGTERM (gracefulShutdown in Agent Substrate's
+// cmd/ateworker-microvm/shutdown.go:71-90), so PID 1's SIGTERM comes that late in the budget. The
+// margin is Agent Substrate's bound on one API call (maxRPCDeadline,
+// cmd/ateapi/internal/server/server.go:56), which bounds the calls that start a worker's boots,
+// restores and checkpoints.
+const DrainMargin = 10 * time.Minute
 
 const drainReadBound = 5 * time.Second
 
@@ -77,7 +87,7 @@ func (r *Runtime) drainActor(owner Owner, drain shimwire.LauncherDrain, recorded
 		recorded <- nil
 		return
 	}
-	rec.Worker.DrainBy = r.drainEnds(ctx, owner, rec.Worker, noticed)
+	rec.Worker.DrainBy = r.drainEnds(ctx, owner, rec.Worker, noticed, drain.Signaled)
 	sleep = Sleep{Transition: newTransition("drain", CauseDrain, owner.UID, r.now()), Phase: PhaseDrainSuspending}
 	if err := r.writeRecovery(ctx, records, &owner, sleep, rec); err != nil {
 		recorded <- err
@@ -93,12 +103,17 @@ func (r *Runtime) drainActor(owner Owner, drain shimwire.LauncherDrain, recorded
 	resuming, cancelResume := context.WithTimeout(context.Background(), r.provisionBound)
 	defer cancelResume()
 	if _, _, err := r.resume(resuming, records, owner, sleep); err != nil {
-		r.log.Warn("actor runtime: an actor saved at a drain did not resume; its next start resumes it", "actor", owner.Name, "error", err)
+		r.log.Warn("actor runtime: an actor saved at a drain did not resume; its record owes the resume, so the next settle or the daemon's next start resumes it",
+			"actor", owner.Name, "error", err)
 	}
 }
 
-func (r *Runtime) drainEnds(ctx context.Context, owner Owner, worker Worker, noticed time.Time) time.Time {
-	ends := noticed.Add(DrainBudget)
+func (r *Runtime) drainEnds(ctx context.Context, owner Owner, worker Worker, noticed, signaled time.Time) time.Time {
+	from := noticed
+	if !signaled.IsZero() && signaled.Before(from) {
+		from = signaled
+	}
+	latest, ends := from.Add(DrainBudget), from.Add(DrainBudget-DrainMargin)
 	if r.stopProof == nil {
 		return ends
 	}
@@ -107,13 +122,15 @@ func (r *Runtime) drainEnds(ctx context.Context, owner Owner, worker Worker, not
 	read, err := r.stopProof.DrainEnds(reading, worker)
 	switch {
 	case err != nil:
-		r.log.Warn("actor runtime: the deletion of a draining actor's worker pod could not be read; the owner counts the drain from PID 1's notice",
-			"actor", owner.Name, "pod", worker.Pod, "error", err)
+		r.log.Warn("actor runtime: the deletion of a draining actor's worker pod could not be read; the owner counts the drain from PID 1's SIGTERM, less its margin",
+			"actor", owner.Name, "pod", worker.Pod, "ends", ends, "error", err)
 	case read.IsZero():
-		r.log.Info("actor runtime: the worker pod of a draining actor shows no deletion; the owner counts the drain from PID 1's notice",
-			"actor", owner.Name, "pod", worker.Pod)
-	case read.Before(ends):
+		r.log.Info("actor runtime: the worker pod of a draining actor shows no deletion; the owner counts the drain from PID 1's SIGTERM, less its margin",
+			"actor", owner.Name, "pod", worker.Pod, "ends", ends)
+	case read.Before(latest):
 		return read
+	default:
+		return latest
 	}
 	return ends
 }

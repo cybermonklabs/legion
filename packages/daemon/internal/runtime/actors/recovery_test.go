@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -41,7 +42,7 @@ func (o *recoveryOwners) Recovery(ctx context.Context, uid string) (Owner, Sleep
 	f.mu.Unlock()
 	rec := o.recs[uid]
 	rec.Template = owner.Template
-	rec.Restarts = slices.Clone(rec.Restarts)
+	rec.Restarts, rec.TemplateUIDs = slices.Clone(rec.Restarts), maps.Clone(rec.TemplateUIDs)
 	return owner, sleep, rec, nil
 }
 
@@ -52,7 +53,7 @@ func (o *recoveryOwners) RecordRecovery(ctx context.Context, uid string, revisio
 	if err != nil {
 		return Owner{}, err
 	}
-	rec.Restarts = slices.Clone(rec.Restarts)
+	rec.Restarts, rec.TemplateUIDs = slices.Clone(rec.Restarts), maps.Clone(rec.TemplateUIDs)
 	o.recs[uid] = rec
 	if o.onRecord != nil {
 		o.onRecord(sleep, rec)
@@ -74,7 +75,7 @@ func (o *recoveryOwners) recoveryOf(uid string) Recovery {
 	o.recMu.Lock()
 	defer o.recMu.Unlock()
 	rec := o.recs[uid]
-	rec.Restarts = slices.Clone(rec.Restarts)
+	rec.Restarts, rec.TemplateUIDs = slices.Clone(rec.Restarts), maps.Clone(rec.TemplateUIDs)
 	return rec
 }
 
@@ -588,12 +589,16 @@ func TestADaemonThatStartsMidDrainSuspendsInsideTheDrainAndRecoversAfterIt(t *te
 	}
 	t.Run("inside the drain", func(t *testing.T) {
 		g, owners, actor, from := midDrain(t, time.Now().Add(time.Minute))
-		untilTrue(t, "the drain's suspend finished", func() bool {
+		untilTrue(t, "the drain's suspend finished and the actor resumed", func() bool {
 			sleep := owners.sleepOf(actor.UID)
-			return sleep.Suspended && sleep.Transition == ""
+			return !sleep.Suspended && sleep.Transition == "" && slices.Contains(g.callLog()[from:], "ResumeActor")
 		})
-		if !slices.Contains(g.callLog()[from:], "SuspendActor") || !owners.recoveryOf(actor.UID).Saved {
-			t.Fatalf("the drain did not save the actor: calls %q, record %+v", g.callLog()[from:], owners.recoveryOf(actor.UID))
+		calls := g.callLog()[from:]
+		if suspend, resume := slices.Index(calls, "SuspendActor"), slices.Index(calls, "ResumeActor"); suspend < 0 || suspend > resume || slices.Contains(calls, "RevertActor") {
+			t.Fatalf("the drain called %q, want a suspend and then a warm resume", calls)
+		}
+		if reads := g.reads.Load(); reads != 0 {
+			t.Fatalf("the drain read the actor's state %d times", reads)
 		}
 	})
 	t.Run("after the drain", func(t *testing.T) {
@@ -1257,7 +1262,7 @@ func TestAnAgentRestartIsRecordedOnlyAtASentStartAndOncePerRequest(t *testing.T)
 		got[0].Request == "" || got[1].Request == "" || got[0].Request == got[1].Request {
 		t.Fatalf("the agent restarts are %+v, want generation 3 failed and generation 4 started, each with its own request", got)
 	}
-	g.r.recordAgentStart(g.ctx, g.owner(testIssue), got[1].Role, 4, got[1].Request, false)
+	g.r.recordAgentStart(g.ctx, g.owner(testIssue), got[1].Role, 4, got[1].Request, startRan)
 	if again := agents(); len(again) != 2 {
 		t.Fatalf("a second write of the same request recorded %+v", again)
 	}

@@ -95,9 +95,13 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 	defer r.lock(key)()
 	var started Owner
 	var request string
+	outcome := startRan
 	defer func() {
 		if request != "" {
-			r.recordAgentStart(context.WithoutCancel(ctx), started, string(slot), spec.Generation, request, failed != nil)
+			if failed != nil && outcome == startRan {
+				outcome = startFailed
+			}
+			r.recordAgentStart(context.WithoutCancel(ctx), started, string(slot), spec.Generation, request, outcome)
 		}
 	}()
 
@@ -144,11 +148,18 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 		return fail("compose its start", err)
 	}
 	loc = r.locatorFor(spec.Claim, spec.Role, owner, spec.Generation)
-	loc.Actor.Boot = r.bootOf(starting, owner)
+	if loc.Actor.Boot, err = r.bootOf(starting, owner); err != nil {
+		return fail("read its actor's boot", err)
+	}
 	issued = true
 	started, request = owner, frame.ID
+	r.recordAgentStart(starting, owner, string(slot), spec.Generation, request, startPending)
 	if err := r.launchers.Start(starting, spec.Claim, session, frame); err != nil {
 		var refused launcherconn.StartRefusal
+		if errors.Is(err, launcherconn.ErrNotSent) {
+			issued, outcome = false, startNotSent
+			return fail("start through its launcher", err)
+		}
 		if errors.As(err, &refused) {
 			issued = false
 			return fail("start through its launcher", err)
