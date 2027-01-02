@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -106,7 +105,7 @@ func TestOneSourceFactsAskFollowsListWhoFollows(t *testing.T) {
 	}
 }
 
-func TestOneSourceFactsAskFollowsFollowTheGraphWhereTheTableDiffers(t *testing.T) {
+func TestOneSourceFactsAskFollowsAskTheFactAlone(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedIssues(t, database)
@@ -119,35 +118,24 @@ func TestOneSourceFactsAskFollowsFollowTheGraphWhereTheTableDiffers(t *testing.T
 			}
 		}
 	}
-	const row = `insert into ask_followers (ask_id, session_id, node_kind, node_address) values ($1::text::uuid, $2, 'ask', $1::text)`
-	byHand(row, ask, worker.ID)(t)
-	long := strings.Repeat("s", graphstore.MaxAddressBytes+1)
 	for _, change := range []struct {
-		name                         string
-		make                         func(*testing.T)
-		ask, session                 string
-		listedByTable, listedByGraph bool
+		name   string
+		make   func(*testing.T)
+		listed bool
 	}{
-		{"a session whose node is gone", byHand(`update graph_nodes set state = 'gone' where kind = 'session' and id = $1`, worker.ID),
-			ask, worker.ID, true, true},
-		{"a session whose node is missing", byHand(`delete from graph_nodes where kind = 'session' and id = $1`, worker.ID),
-			ask, worker.ID, true, true},
-		{"a session whose id is too long for a node", byHand(row, ask, long), ask, long, true, false},
+		{"a session whose node is gone", byHand(`update graph_nodes set state = 'gone' where kind = 'session' and id = $1`, worker.ID), true},
+		{"a session whose node is missing", byHand(`delete from graph_nodes where kind = 'session' and id = $1`, worker.ID), true},
 		{"a follow that the graph has ended", byHand(`
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			select from_kind, from_id, kind, to_kind, to_id, at, who, source_event, false
-			from graph_tuples where from_kind = 'ask' and from_id = $1 and kind = 'followed_by' and to_id = $2`, ask, worker.ID),
-			ask, worker.ID, true, false},
+			from graph_tuples where from_kind = 'ask' and from_id = $1 and kind = 'followed_by' and to_id = $2`, ask, worker.ID), false},
 	} {
 		t.Run(change.name, func(t *testing.T) {
 			change.make(t)
-			follows := change.session + " follows " + change.ask + " since "
-			for relation, listed := range map[string]bool{"ask_followers": change.listedByTable, "ask_follows": change.listedByGraph} {
-				if got := slices.ContainsFunc(followsIn(t, database.Pool, relation), func(follow string) bool {
-					return strings.HasPrefix(follow, follows)
-				}); got != listed {
-					t.Errorf("%s lists the follow: %t, want %t", relation, got, listed)
-				}
+			if listed := slices.ContainsFunc(followsIn(t, database.Pool, "ask_follows"), func(follow string) bool {
+				return strings.HasPrefix(follow, worker.ID+" follows "+ask+" since ")
+			}); listed != change.listed {
+				t.Errorf("ask_follows lists the follow: %t, want %t", listed, change.listed)
 			}
 		})
 	}
@@ -207,12 +195,6 @@ func TestFollowFromTheGraph(t *testing.T) {
 			}
 		}
 	}
-	byHand := func(statement string) {
-		t.Helper()
-		if changed, err := database.Pool.Exec(ctx, statement, ask, session); err != nil || changed.RowsAffected() != 1 {
-			t.Fatalf("%s: %d rows changed, %v", statement, changed.RowsAffected(), err)
-		}
-	}
 
 	since := func() time.Time {
 		t.Helper()
@@ -226,21 +208,20 @@ func TestFollowFromTheGraph(t *testing.T) {
 	if !change(Follow) {
 		t.Error("the first follow changed nothing")
 	}
-	requireFollowers("a follow that has no row", worker.ID, session)
+	requireFollowers("a follow", worker.ID, session)
 	first := since()
 	if change(Follow) {
 		t.Error("the follow of a session that follows changed the graph")
 	}
 	if !change(Unfollow) {
-		t.Error("the unfollow of a session that has no row changed nothing")
+		t.Error("the unfollow changed nothing")
 	}
-	byHand(`insert into ask_followers (ask_id, session_id, node_kind, node_address) values ($1::text::uuid, $2, 'ask', $1::text)`)
-	requireFollowers("a row whose follow has ended", worker.ID)
+	requireFollowers("an unfollow", worker.ID)
 	if change(Unfollow) {
-		t.Error("the unfollow of a session that has only a row changed the graph")
+		t.Error("the unfollow of a session that follows no more changed the graph")
 	}
 	if !change(Follow) {
-		t.Error("the follow of a session that has only a row changed nothing")
+		t.Error("the follow after an unfollow changed nothing")
 	}
 	requireFollowers("a follow after an unfollow", worker.ID, session)
 	if again := since(); !again.After(first) {
@@ -414,7 +395,6 @@ func TestOneSourceFactsAskFollowsPassOverAFactOfNoQuestion(t *testing.T) {
 		{"by the question", `ask_follows where ask_id = $1`, []any{ask}},
 		{"by the session", `ask_follows where session_id = $1`, []any{worker.ID}},
 		{"as a whole", `ask_follows`, nil},
-		{"beside the table", `ask_followers full join ask_follows using (ask_id, session_id)`, nil},
 	} {
 		for _, path := range []string{"enable_nestloop", "enable_hashjoin", "enable_seqscan"} {
 			tx, err := database.Pool.Begin(ctx)
