@@ -226,7 +226,10 @@ func purposeRows() []permitRow {
 			setup: steps(tokenFile("c37-file-tok\n"), func(c *run) { c.r.Env["ENVOY_TOKEN"] = "c37-env-other" }, fileToken("c37-ft")),
 			want:  permitWant{exit: 0, sends: 1}, check: all(sentWith("Bearer c37-file-tok"), noTrade)},
 		permitRow{id: "C38", kind: kindNone, do: sendX,
-			setup: func(c *run) { c.r.Env["ENVOY_TOKEN_FILE"] = "/nonexistent/c38"; c.r.Env["ENVOY_TOKEN"] = "c38-env-other" },
+			setup: func(c *run) {
+				c.r.Env["ENVOY_TOKEN_FILE"] = "/nonexistent/c38"
+				c.r.Env["ENVOY_TOKEN"] = "c38-env-other"
+			},
 			want:  permitWant{exit: 1},
 			check: all(nothingSent, func(t *testing.T, c *run) { says(t, c, "ENVOY_TOKEN_FILE"); noBearer(t, c, "c38-env-other") })},
 		permitRow{id: "C39", kind: kindNone, do: sendX,
