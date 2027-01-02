@@ -17,6 +17,7 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
+        "//packages/envoy/dispatchops/issues",
         "//packages/envoy/dispatchops/priorities",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/invocations",

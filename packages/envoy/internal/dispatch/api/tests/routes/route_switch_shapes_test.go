@@ -147,8 +147,8 @@ func switchedShapes(t *testing.T, rig *switchRig, plain http.Handler) []switched
 			old: shapedRequest{target: "/api/v2/artifacts/" + document}, final: shapedRequest{target: "/api/v2/artifacts/" + document}, status: http.StatusOK},
 		{method: http.MethodGet, address: "/issues/{key}", cases: one("GET /issues/{key}"),
 			old: shapedRequest{target: issue}, final: shapedRequest{target: issue}, status: http.StatusOK},
-		{method: http.MethodGet, address: "/issues/{key}/runs", cases: one("GET /issues/{key}/steps"),
-			old: shapedRequest{target: issue + "/steps"}, final: shapedRequest{target: issue + "/runs"}, status: http.StatusOK},
+		{method: http.MethodGet, address: "/issues/{key}/run-steps", cases: one("GET /issues/{key}/steps"),
+			old: shapedRequest{target: issue + "/steps"}, final: shapedRequest{target: issue + "/run-steps"}, status: http.StatusOK},
 		{method: http.MethodPost, address: "/artifacts", by: core.CaseChoice{Sent: []string{"issue", "project"}}, cases: map[string]shapedCase{
 			"issue":   {"POST /issues/{key}/artifacts", map[string]string{"key": "issue"}},
 			"project": {"POST /projects/{key}/artifacts", map[string]string{"key": "project"}},

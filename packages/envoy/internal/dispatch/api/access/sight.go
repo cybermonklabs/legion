@@ -146,14 +146,21 @@ func SightRowRefusal(ctx context.Context, q core.Queryer, route core.ApiRoute, p
 	return core.Errorf(code, "%s", message), nil
 }
 
-// RequireSeenRow repeats, for a read that waited, the check that routing.SightPath makes before the handler, and answers as
-// it does. of is the kind of the row that r's path names.
-func (s *Server) RequireSeenRow(w http.ResponseWriter, r *http.Request, of routing.ProjectPath) bool {
-	reads, err := s.ReadsRow(r.Context(), of, r)
+// SeenRow repeats, for a read that waited, the check that routing.SightPath makes before the handler, and its error is
+// the refusal of that check. of is the kind of the row that path names.
+func (s *Server) SeenRow(ctx context.Context, of routing.ProjectPath, path core.PathValues) error {
+	reads, err := s.ReadsRow(ctx, of, path)
 	if err == nil && !reads {
 		code, message := SightNotFound(of, nil)
 		err = core.Errorf(code, "%s", message)
 	}
+	return err
+}
+
+// RequireSeenRow is SeenRow for a handler that writes its own answer: it writes the refusal to w. of is the kind of the
+// row that r's path names.
+func (s *Server) RequireSeenRow(w http.ResponseWriter, r *http.Request, of routing.ProjectPath) bool {
+	err := s.SeenRow(r.Context(), of, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 	}
