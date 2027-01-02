@@ -688,7 +688,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The mod writes one event once, so a card goes to it under the event ID of its identity, which is a new one where an operator gives the message again.
   A card that the relay kept as a debt (`owed`) still shows first at a start on either path.
   The records decide what a person hears of a Stop (`untoldStops` in pi-shared's `src/stop-told.ts`).
-  The answer to a Stop names what Claude Code gave back within 1.5 s (`WITHDRAWAL_SAVE_MS`), and a withdrawal that is known later is told to its person.
+  The answer to a Stop names each message whose newest attempt Claude Code gave back within 1.5 s (`WITHDRAWAL_SAVE_MS`), and a withdrawal that is known later is told to its person.
   The mod takes back one message by its event and never says `withdrawn` on a guess: a message that it cannot place ends as `stop-not-known`, and its person is told at once, or at a later heartbeat or start while Dispatch does not answer.
   The mod gives some messages up before it writes the Stop's note, so where Claude Code refuses that note, each of those still ends, as `withdrawn` or as `stop-not-known` (`giveUp` in `src/placed.ts`), and the others stay for the next request.
   A person's message that comes while the Stop runs ends the same way where the mod gives it up, and its person is told at once.
