@@ -208,6 +208,20 @@ func suppliedPlanGraphText(graph []suppliedPlanTask) string {
 
 var errSuppliedPlanLogIncomplete = errors.New("the log is incomplete")
 
+type suppliedPlanIssueEvent struct {
+	ID       int64  `json:"id"`
+	Seq      int64  `json:"seq"`
+	Type     string `json:"type"`
+	IssueKey string `json:"issue_key"`
+	Payload  struct {
+		Status  string   `json:"status"`
+		Changed []string `json:"changed"`
+		Close   *struct {
+			Disposition string `json:"disposition"`
+		} `json:"close"`
+	} `json:"payload"`
+}
+
 type suppliedPlanWitness struct {
 	issue, artifact, planID, selector string
 	writer, project                   string
@@ -294,6 +308,10 @@ func (w suppliedPlanWitness) logHolds(selection suppliedPlanLogEvent, rows []sup
 	return nil
 }
 
+func (w suppliedPlanWitness) closeHolds(status string, events []suppliedPlanIssueEvent, logThrough int64) error {
+	return nil
+}
+
 func suppliedPlanEarlyStep(t *testing.T, issue string, selection suppliedPlanLogEvent, rows []suppliedPlanLogRow) []suppliedPlanLogRow {
 	t.Helper()
 	at := selection.CreatedAt.Add(-time.Second)
@@ -314,6 +332,10 @@ func suppliedPlanWithoutStep(rows []suppliedPlanLogRow, id string) []suppliedPla
 	})
 }
 
+func suppliedPlanWithoutClose(events []suppliedPlanIssueEvent) []suppliedPlanIssueEvent {
+	return slices.DeleteFunc(slices.Clone(events), func(event suppliedPlanIssueEvent) bool { return event.Type == "issue.closed" })
+}
+
 const (
 	suppliedPlanWitnessIssue    = "EXAMPLE-11"
 	suppliedPlanWitnessArtifact = "0d1cd0de-8a2a-4b0e-9f2a-3f7b1c2d4e5f"
@@ -325,6 +347,7 @@ const (
 	suppliedPlanWitnessRun      = "5a4b3c2d-1e0f-4a9b-8c7d-6e5f4a3b2c1d"
 	suppliedPlanWitnessStep     = "9e8d7c6b-5a49-4382-9170-0f1e2d3c4b5a"
 	suppliedPlanWitnessSelected = int64(4201)
+	suppliedPlanWitnessClosed   = int64(4301)
 )
 
 var suppliedPlanWitnessAt = time.Date(2027, 1, 2, 9, 30, 0, 0, time.UTC)
@@ -428,6 +451,28 @@ func suppliedPlanWitnessLog(t *testing.T, selection suppliedPlanLogEvent) []supp
 		}),
 		suppliedPlanWitnessRow(t, selection.ID+3, report.Event, witness.started.Add(2*time.Minute), map[string]any{
 			"run": witness.run, "receipt": witness.receipt,
+		}),
+	}
+}
+
+func suppliedPlanWitnessIssueEvent(t *testing.T, id, seq int64, kind string, payload map[string]any) suppliedPlanIssueEvent {
+	t.Helper()
+	var event suppliedPlanIssueEvent
+	suppliedPlanWitnessJSON(t, map[string]any{
+		"id": id, "seq": seq, "type": kind, "issue_key": suppliedPlanWitnessIssue, "payload": payload,
+	}, &event)
+	return event
+}
+
+func suppliedPlanWitnessHistory(t *testing.T, disposition string) []suppliedPlanIssueEvent {
+	t.Helper()
+	return []suppliedPlanIssueEvent{
+		suppliedPlanWitnessIssueEvent(t, suppliedPlanWitnessSelected-100, 1, "issue.created", map[string]any{"status": "backlog"}),
+		suppliedPlanWitnessIssueEvent(t, suppliedPlanWitnessSelected-50, 2, "issue.updated", map[string]any{
+			"status": "in_progress", "changed": []string{"labels", "status"},
+		}),
+		suppliedPlanWitnessIssueEvent(t, suppliedPlanWitnessClosed, 3, "issue.closed", map[string]any{
+			"status": "done", "close": map[string]any{"disposition": disposition},
 		}),
 	}
 }
@@ -584,6 +629,51 @@ func TestSuppliedPlanWitnessRefusesALogMissingOrMisplacingItsRows(t *testing.T) 
 		t.Run(test.name, func(t *testing.T) {
 			if err := witness.logHolds(event, test.rows()); err == nil {
 				t.Errorf("the witness admits a log with %s", test.name)
+			}
+		})
+	}
+}
+
+func TestSuppliedPlanWitnessRefusesAnIssueWithoutItsOneVerifiedClose(t *testing.T) {
+	t.Parallel()
+	witness := suppliedPlanWitnessOf()
+	closed := suppliedPlanWitnessHistory(t, "verified")
+	if err := witness.closeHolds("done", closed, suppliedPlanWitnessClosed); err != nil {
+		t.Fatalf("the witness refuses an issue closed verified, read done through a log that reaches the close: %v", err)
+	}
+	later := func(kind string, payload map[string]any) []suppliedPlanIssueEvent {
+		return append(slices.Clone(closed), suppliedPlanWitnessIssueEvent(t, suppliedPlanWitnessClosed+1, 4, kind, payload))
+	}
+	other := suppliedPlanWitnessHistory(t, "verified")
+	other[2].IssueKey = "EXAMPLE-12"
+	for _, test := range []struct {
+		name    string
+		status  string
+		events  []suppliedPlanIssueEvent
+		through int64
+	}{
+		{"no close", "done", suppliedPlanWithoutClose(closed), suppliedPlanWitnessClosed},
+		{"two closes", "done", later("issue.closed", map[string]any{
+			"status": "done", "close": map[string]any{"disposition": "verified"},
+		}), suppliedPlanWitnessClosed + 1},
+		{"a log that stops before the close", "done", closed, suppliedPlanWitnessClosed - 1},
+		{"an ordinary close", "done", suppliedPlanWitnessHistory(t, "ordinary"), suppliedPlanWitnessClosed},
+		{"a cancelled close", "done", suppliedPlanWitnessHistory(t, "cancelled"), suppliedPlanWitnessClosed},
+		{"a close that states no disposition", "done", func() []suppliedPlanIssueEvent {
+			events := slices.Clone(closed)
+			events[2].Payload.Close = nil
+			return events
+		}(), suppliedPlanWitnessClosed},
+		{"the close of another issue", "done", other, suppliedPlanWitnessClosed},
+		{"a reopen after the close", "done", later("issue.reopened", map[string]any{"status": "todo"}), suppliedPlanWitnessClosed + 1},
+		{"a status change after the close", "done", later("issue.updated", map[string]any{
+			"status": "in_progress", "changed": []string{"status"},
+		}), suppliedPlanWitnessClosed + 1},
+		{"an issue read as not done", "in_progress", closed, suppliedPlanWitnessClosed},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := witness.closeHolds(test.status, test.events, test.through); err == nil {
+				t.Errorf("the witness admits an issue with %s", test.name)
 			}
 		})
 	}
