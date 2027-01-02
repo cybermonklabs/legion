@@ -504,10 +504,11 @@ func sameDeciders(deciding []openPull, prs []DecidedPR) bool {
 	return true
 }
 
-// publishRepo stores the decisions of repo's stable heads and hands the publisher each head whose
-// run differs from the one it posted last.
+// publishRepo stores the decisions of repo's stable heads, hands the publisher each head whose
+// run differs from the one it posted last, and then logs each planned head's run that the journal
+// holds as posted and the writer has not logged (logPosted).
 func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo string, plans map[openHead]*headPlan, works map[string]*issueWork) error {
-	var posts []headPost
+	var planned, posts []headPost
 	var served []*headPlan
 	for _, key := range sortedHeads(plans, repo) {
 		plan := plans[key]
@@ -543,14 +544,12 @@ func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo stri
 		if err != nil {
 			return err
 		}
+		planned = append(planned, headPost{HeadPost: post, PRs: pullRevisions(plan.prs)})
 		if unchanged {
 			continue
 		}
-		posts = append(posts, headPost{HeadPost: post, PRs: numbers(plan.prs)})
+		posts = append(posts, planned[len(planned)-1])
 		served = append(served, plan)
-	}
-	if len(posts) == 0 {
-		return nil
 	}
 	out, err := w.publish(ctx, lease, repo, posts)
 	if err != nil || !out.Complete || !out.RetryAt.IsZero() {
@@ -573,6 +572,11 @@ func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo stri
 			}
 		}
 	}
+	for _, head := range w.logPosted(ctx, lease, repo, planned) {
+		for _, issue := range plans[openHead{repo: repo, head: head}].issues {
+			works[issue].failed = true
+		}
+	}
 	return nil
 }
 
@@ -587,10 +591,10 @@ func sortedHeads(plans map[openHead]*headPlan, repo string) []openHead {
 	return keys
 }
 
-func numbers(prs []DecidedPR) []int {
-	out := make([]int, 0, len(prs))
+func pullRevisions(prs []DecidedPR) []pullRevision {
+	out := make([]pullRevision, 0, len(prs))
 	for _, pr := range prs {
-		out = append(out, pr.Number)
+		out = append(out, pullRevision{Number: pr.Number, Revision: pr.Revision})
 	}
 	return out
 }
