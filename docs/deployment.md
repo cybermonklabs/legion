@@ -1136,12 +1136,18 @@ It starts a new conversation, and the daemon reports once that the old one is lo
 A transcript with nothing of the conversation, for example an empty one, counts as missing, because Claude Code ends when it is told to resume it.
 When the session database or a folder cannot be read, the daemon keeps the conversation and tries the start again.
 
-A role that a plan or a repository defines follows the built-in role of its type: `planning` the planner, `implementation` the implementer, `testing` the tester and `review` the reviewer.
+A role that a plan or a repository defines follows the built-in role of its type: `design` the architect, `planning` the planner, `implementation` the implementer, `testing` the tester and `review` the reviewer.
 Where that role is in `acp_roles`, the role's agent has the same program, skills and way to get its task.
 In a pod whose launcher is too old for that program, its agent runs on Oh My Pi, and it moves in a new conversation with its first task in a newer pod.
 The retro that Dispatch adds follows the implementer.
 A retro that a plan defines follows the role of its type.
-A role of the type `design`, or of a type that the deployment defines, runs on Oh My Pi.
+A role of a type that the deployment defines runs on Oh My Pi.
+
+On Kubernetes, the architect in `acp_roles` needs `runtime.kubernetes.agent_secrets`.
+Its agent registers a plan, takes a task of another issue and asks for the close of its issue with `dispatch plan register`, `dispatch task take` and `dispatch issue close`.
+`dispatch read --issue` shows it why an issue does not start.
+Each of the first three commands signs its request to the daemon with the key of the agent's own process, and the daemon finds the agent by that key.
+Under tmux the launcher in the agent's pane makes that key at each start and keeps it in the agent's own Claude Code directory.
 
 ## The full run of `main`
 
@@ -1471,12 +1477,12 @@ The project's `default_steps` and the operator's `legion claims spawn` take Legi
 
 A step of a role an issue's plan defines runs at the phase `step`, at the place the task's steps give it.
 It writes no handoff record: it reports its step with `handoff_complete`, the verdict `pass` or `fail` and the commit its workspace stands on, and a fail may name `return_to`, the place of an earlier step of its task.
-Such a role runs on Oh My Pi.
+Such a role runs on Oh My Pi unless `acp_roles` names the built-in role of its type.
 The daemon puts `roles/pod.md` first and `roles/common.md` last, with the role's own text from its block or file between them.
 For `planning`, `implementation`, `testing` and `review`, the daemon puts the corresponding built-in instructions just before the role's own text.
 These instructions apply within the role's existing authority.
 The rest of the prompt follows as for Legion's roles: the sentence that says which claim it is, the deployment's `instructions` and each drawn arm's (below, "A role's system prompt is a file").
-Where the role names a `model`, which must be one `models` lists, its agent runs that model (`--model <model>`); without one, Oh My Pi runs its `default` model role (`--model @default`).
+Where the role names a `model`, which must be one `models` lists, its agent runs that model (`--model <model>`); without one, such a role on Oh My Pi runs its `default` model role (`--model @default`).
 The role acts on GitHub as the implement App where its type is `implementation`, and as the review App for another type or none.
 Under `runtime: kubernetes` an issue pod is built with a launcher and a role Secret for each agent of the issue's plan in force whose name none of Legion's roles has, the agent of a role the plan defines among them.
 An issue pod built before the plan named such an agent runs it once the pod's update round replaces the pod.
@@ -1497,7 +1503,7 @@ worker_backends:
 Each key is one of Legion's issue roles (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`).
 A role left out runs on Oh My Pi, and the controller always uses Oh My Pi.
 Each value is `omp`, `claude`, or `codex`.
-Claude Code runs the phase workers under either runtime.
+Claude Code runs the phase workers under either runtime, and the architect where `acp_roles` names it.
 Its Kubernetes worker image carries the claude-envoy plugin and the pin from which the pod installs and verifies Claude Code at launch.
 Codex runs the implementer alone.
 The loader refuses a role on a harness that cannot run it and names both.
@@ -1916,7 +1922,8 @@ A name in no row of this table is the pane's as the daemon holds it.
   take --resume-in-cwd …`, or `boot gate: the daemon could not read whether …`). The refusal
   names the version, or that it could not be read, and the invocation as the daemon shows it
   with `omp_launch_prefix`: the prefix's program and how many arguments follow, never an
-  argument. Every deployment reads it, since the architect runs on Oh My Pi alone. Install an
+  argument. The boot gate, with each of its checks, runs only where a role that the daemon
+  launches runs on Oh My Pi. Install an
   Oh My Pi that takes the flag (the cybermonklabs/oh-my-pi releases from
   `v18.18.6-sami.20261203-024609`; the one this release's `.omp-pin` names takes it) and point
   `omp_invocation` or `LEGION_OMP_PATH` at it.

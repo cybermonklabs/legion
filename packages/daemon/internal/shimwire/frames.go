@@ -455,6 +455,7 @@ type LauncherChild struct {
 	PID          int                `json:"pid"`
 	Agent        *LauncherAgent     `json:"agent,omitempty"`
 	AgentSecrets *AgentSecretsHello `json:"agentSecrets,omitempty"`
+	ProcessKey   string             `json:"processKey,omitempty"`
 }
 
 type LauncherExit struct {
@@ -516,6 +517,10 @@ type LauncherGitHubCredential struct {
 func GenerationDir(generation uint64) string { return "g" + strconv.FormatUint(generation, 10) }
 
 const DispatchTokenBrokerVariable = "DISPATCH_TOKEN_BROKER"
+
+// ProcessKeyFileVariable names the private key with which the agent of a pane signs its requests to the daemon.
+// It is not AGENT_SECRETS_KEY_DIR, because on a box that has a sign-in of its own that one promises an enrolment.
+const ProcessKeyFileVariable = "LEGION_PROCESS_KEY_FILE"
 
 type SessionRefusal string
 
@@ -1287,6 +1292,9 @@ func (f Hello2) Validate() error {
 func (f LauncherState) Validate() error {
 	if f.Child == nil {
 		return nil
+	}
+	if key := f.Child.ProcessKey; key != "" && !thumbprintShape.MatchString(key) {
+		return fmt.Errorf("%w: launcher_state child processKey is not a base64url SHA-256", ErrMalformedFrame)
 	}
 	return validateAgentSecrets("launcher_state child", f.Child.AgentSecrets)
 }

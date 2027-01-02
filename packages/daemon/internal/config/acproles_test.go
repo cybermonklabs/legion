@@ -37,8 +37,8 @@ func TestACPRolesNamesTheImplementerOfAClaudeDeployment(t *testing.T) {
 }
 
 func TestACPRolesTakesEachRoleWhoseTextsNameOnlyCommands(t *testing.T) {
-	for _, role := range []string{"planner", "implementer", "tester", "reviewer", "merger"} {
-		for name, file := range map[string]string{"Kubernetes": kubernetesFile, "tmux": minimalFile} {
+	for _, role := range []string{"architect", "planner", "implementer", "tester", "reviewer", "merger"} {
+		for name, file := range map[string]string{"Kubernetes": kubernetesFile + exchangeAudienceBlock, "tmux": minimalFile} {
 			cfg, err := LoadForValidation(writeConfigFile(t, file+"worker_backends: {"+role+": claude}\nacp_roles: ["+role+"]\n"), noEnv)
 			if err != nil {
 				t.Errorf("under %s, with the %s: %v", name, role, err)
@@ -102,10 +102,6 @@ func TestACPRolesRefusesWhatTheFirstVersionCannotRun(t *testing.T) {
 			kubernetesFile + "acp_roles: [implementer]\n",
 			"worker_backends.implementer",
 		},
-		"a role whose text is not ready": {
-			kubernetesFile + "acp_roles: [architect]\n",
-			"only these roles",
-		},
 		"a name that is no issue role": {
 			kubernetesFile + claudeImplementer + "acp_roles: [cook]\n",
 			"cook",
@@ -124,5 +120,12 @@ func TestACPRolesRefusesWhatTheFirstVersionCannotRun(t *testing.T) {
 				t.Errorf("the refusal is %q, want it to name %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestACPRolesRefusesAnArchitectWhoseProcessHasNoKey(t *testing.T) {
+	_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"worker_backends: {architect: claude}\nacp_roles: [architect]\n"), noEnv)
+	if err == nil || !strings.Contains(err.Error(), "acp_roles names architect, which needs runtime.kubernetes.agent_secrets") {
+		t.Errorf("error = %v, want the missing key named at the read", err)
 	}
 }

@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 
 	"gopkg.in/yaml.v3"
@@ -41,6 +42,12 @@ func readACPRoles(value *yaml.Node, key string) ([]claim.Role, error) {
 }
 
 func checkACPRoles(cfg Config) error {
+	for _, role := range slices.Sorted(maps.Keys(cfg.WorkerBackends)) {
+		backend := cfg.WorkerBackends[role]
+		if info := runtime.Backends[backend]; claim.IsRole(role) && !info.Runs(role) && !cfg.ACPRole(role) {
+			return roleNotRun("worker_backends", role, backend, info)
+		}
+	}
 	for _, role := range cfg.ACPRoles {
 		switch {
 		case !claim.ByCommand(role):
@@ -48,6 +55,9 @@ func checkACPRoles(cfg Config) error {
 				acpRolesKey, role, runtime.JoinRoles(claim.RolesByCommand), role, acpRolesKey)
 		case cfg.BackendFor(role) != runtime.BackendClaude:
 			return fmt.Errorf("%s names %s, which needs worker_backends.%s to be claude (it is %s)", acpRolesKey, role, role, cfg.BackendFor(role))
+		case role == claim.RoleArchitect && cfg.Runtime.Kubernetes != nil && cfg.Runtime.Kubernetes.AgentSecrets == nil:
+			return fmt.Errorf("%s names %s, which needs %s: an architect registers its plan, takes a task and closes its issue at the daemon with the key that this block gives each process",
+				acpRolesKey, role, agentSecretsKey)
 		case cfg.Runtime.Kubernetes != nil && cfg.Runtime.Kubernetes.Sandbox.selectsVirtual():
 			return fmt.Errorf("%s names %s, and %s selects issues or repositories: the launcher runs no agent program in a virtual workspace so far. Empty %s or the selection",
 				acpRolesKey, role, virtualKey, acpRolesKey)

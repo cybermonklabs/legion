@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 func TestTreeName(t *testing.T) {
@@ -529,28 +530,34 @@ func TestAPaneIsToldTheDeploymentsCheckerOnlyWhereItNamesOne(t *testing.T) {
 	}
 }
 
-func TestNoPaneIsToldTheBytecodeCheckerNorMaySetIt(t *testing.T) {
+func TestNoPaneIsToldWhatALauncherSetsForItsAgentNorMaySetIt(t *testing.T) {
 	t.Parallel()
-	name := leakguard.BytecodeCheckerVar
-	spec := testSpec()
-	in := PaneInputs{StateDir: "/state", Workspace: "/state/workspaces/LEGION-43", LeakCheck: "/opt/machine/public-leak-check.sh",
-		LeakCheckManifestSHA256: strings.Repeat("5e", 32)}
-	for _, pair := range panePairs(spec, in, secretFiles("/state", spec)) {
-		if strings.HasPrefix(pair, name+"=") {
-			t.Errorf("a pane is told %s, which only a pod's launcher tells", pair)
-		}
-	}
-	spec.Env[name] = "cpython-313:" + strings.Repeat("6f", 32)
-	if err, want := validateSpawnSpec(spec, nil, nil), "spawn legion-omp-legion-43-tester: Env sets "+name+", which the runtime sets itself"; err == nil || err.Error() != want {
-		t.Errorf("validateSpawnSpec with %s in its Env = %v, want %q", name, err, want)
-	}
-	if err, want := CheckOperatorNames(nil, paneuser.Account{}, map[string]string{name: "cpython-313:" + strings.Repeat("6f", 32)}, nil, true, false),
-		"tmux runtime: pane variable "+name+" is one only a pod's launcher sets, which no pane is told"; err == nil || err.Error() != want {
-		t.Errorf("CheckOperatorNames with the pane variable %s = %v, want %q", name, err, want)
-	}
-	if err, want := CheckOperatorNames(nil, paneuser.Account{}, nil, []string{name}, true, false),
-		"tmux runtime: provider key "+name+" is one only a pod's launcher sets, which no pane is told"; err == nil || err.Error() != want {
-		t.Errorf("CheckOperatorNames with the provider key %s = %v, want %q", name, err, want)
+	for name, value := range map[string]string{
+		leakguard.BytecodeCheckerVar:    "cpython-313:" + strings.Repeat("6f", 32),
+		shimwire.ProcessKeyFileVariable: "/state/another-key",
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec := testSpec()
+			in := PaneInputs{StateDir: "/state", Workspace: "/state/workspaces/LEGION-43", LeakCheck: "/opt/machine/public-leak-check.sh",
+				LeakCheckManifestSHA256: strings.Repeat("5e", 32)}
+			for _, pair := range panePairs(spec, in, secretFiles("/state", spec)) {
+				if strings.HasPrefix(pair, name+"=") {
+					t.Errorf("a pane is told %s, which only a launcher tells its agent", pair)
+				}
+			}
+			spec.Env[name] = value
+			if err, want := validateSpawnSpec(spec, nil, nil), "spawn legion-omp-legion-43-tester: Env sets "+name+", which the runtime sets itself"; err == nil || err.Error() != want {
+				t.Errorf("validateSpawnSpec with %s in its Env = %v, want %q", name, err, want)
+			}
+			if err, want := CheckOperatorNames(nil, paneuser.Account{}, map[string]string{name: value}, nil, true, false),
+				"tmux runtime: pane variable "+name+" is one that only a launcher sets for its agent"; err == nil || err.Error() != want {
+				t.Errorf("CheckOperatorNames with the pane variable %s = %v, want %q", name, err, want)
+			}
+			if err, want := CheckOperatorNames(nil, paneuser.Account{}, nil, []string{name}, true, false),
+				"tmux runtime: provider key "+name+" is one that only a launcher sets for its agent"; err == nil || err.Error() != want {
+				t.Errorf("CheckOperatorNames with the provider key %s = %v, want %q", name, err, want)
+			}
+		})
 	}
 }
 
