@@ -239,6 +239,30 @@ test.describe("the one issue page's load time", () => {
     });
   }
 
+  // SLOW(>=2s): three cold loads of Spec and of Dashboard on an issue with nothing to count.
+  test("an issue with nothing to count keeps a layout shift of at most 0.1 on Spec and Dashboard @quiet", async ({
+    browser,
+    blockState,
+  }) => {
+    test.setTimeout(8 * (LOAD_CAP_MS + 5_000));
+    const { quietKey } = await blockState(loadSeed);
+    for (const view of VIEWS.filter((one) => one.tab === "spec" || one.tab === "dashboard")) {
+      const readings: LoadReading[] = [];
+      for (let load = 0; load < 3; load += 1) {
+        readings.push((await loadOnce(browser, issuePath(quietKey, view), view)).reading);
+      }
+      console.log(
+        `load view=${view.name} issue=quiet project=${test.info().project.name} cls=[${readings.map((one) => one.cls.toFixed(3)).join(" ")}] shifts=${JSON.stringify(readings.map((one) => one.shifts.slice(0, 4)))}`
+      );
+      expect
+        .soft(
+          [...readings.map((one) => one.cls)].sort((a, b) => a - b)[1],
+          `${view.name} of the quiet issue: ${readings.map((one) => one.cls.toFixed(3)).join(" ")}`
+        )
+        .toBeLessThanOrEqual(SHIFT);
+    }
+  });
+
   // SLOW(>=2s): five cold loads of Conversation with the typeface held back 3 s.
   test("Conversation with the typeface held back for 3 s keeps a layout shift of at most 0.1 @typeface", async ({
     browser,
