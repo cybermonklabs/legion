@@ -4575,6 +4575,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 			readmission := readmissionOf(payload)
 			releasedHold = !current.Readmissions.Took(readmission) && machine.Claim().Readmissions.Took(readmission)
+		case supervise.StateReady, supervise.StateIdle:
+			if childArchitectFirstStart(issue, payload) && !payload.RuleResume {
+				if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: work}); err != nil {
+					brought = fmt.Errorf("start claim %s: %w", token, err)
+				}
+			}
 		case supervise.StateFailed, supervise.StateExhausted:
 			if payload.RuleResume {
 				r.log.Info("outbox boot rule-resume finished: its claim spent the launch budget", "row", row.ID, "issue", issue.Key, "role", payload.Role)

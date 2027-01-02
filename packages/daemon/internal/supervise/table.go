@@ -854,8 +854,8 @@ func fillTable(t *builder) {
 	t.ignore(onPodUpdateSignalled, "a claim with no registered agent cannot have signalled", StateLaunching, StateShimConnected)
 	t.ignore(onPodUpdateSignalled, "the claim failed; the process that would have signalled is gone", StateFailed)
 
-	t.row(onSpawn, "launch, resuming the session the claim records unless the start is another agent's", spawn, []ClaimState{StateLaunching, StateFailed, StateQueued}, StateQueued)
-	t.ignore(onSpawn, "the claim is already launched", live...)
+	t.row(onSpawn, "launch, resuming the session the claim records unless the start is another agent's", spawn, []ClaimState{StateLaunching, StateFailed, StateQueued}, StateQueued, StateReady, StateIdle)
+	t.ignore(onSpawn, "the claim is already launched", StateLaunching, StateShimConnected, StateRegistered, StateWorking)
 	t.ignore(onSpawn, failedClaim, StateFailed)
 
 	t.row(onRegister, "the agent registered", register, []ClaimState{StateRegistered, StateLaunching, StateFailed, StateQueued}, booting...)

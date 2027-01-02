@@ -3050,7 +3050,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				}
 				opened = opened || facts.MembersEnter(issue.Tree)
 			case record.LineFirstPhase:
-				if issue.Key != issue.Tree && (issue.Status == "todo" || statusAlreadyMoved) && (takes || candidate.Holds) {
+				if issue.Key != issue.Tree && (takes || candidate.Holds) {
 					issue.Status = "in_progress"
 					if err := a.engine.WriteIssue(ctx, tx, issue); err != nil {
 						return admitted, released, fmt.Errorf("record admitted child %s: %w", issue.Key, err)
