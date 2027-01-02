@@ -22,3 +22,9 @@ INFRA-9351's S1 rule is the first implementer's, not mine (architect, 04:36Z).
 From INFRA-9351's implementer (2bed521aff2b543cb410b41a68a48762, 2 January 05:16Z), for the pull request of the two settings:
 - Deps.Ended is filled only where the cut is on (BROKER_NATS_SERVER_NAMES). With ENVOY_LOGIN_WITHOUT_CUT=true it stays nil, and natscallout.Start then refuses programs without naming a setting. The pull request refuses that combination itself, by the names of both settings.
 - They write when legion/INFRA-9351.login-judge-program has its first push and again when it is on main.
+
+Reviewer's two smaller points on #22492 (review 6588341088, 2 January 05:39Z), for the next change of these tests, so the pull request of the two settings:
+- layout_native_live_test.go, the loop at line 300 can call drain too.
+- A "no responders" that crosses to another login would not show in the last part, since drain skips it.
+
+Ten stored faults of natscallout did not apply on main at 48869ea394cd (2 January 05:33Z), none of them mine. Tell INFRA-9351's implementer with the next message.

@@ -10,14 +10,19 @@
 - **Without an answer from Envoy** a copy still hands on messages of its own topics. It keeps a gap, a message of another topic and every change of the list until Envoy answers, and says so after two minutes.
 - **The command names its commit to Envoy,** the same one as on its connection to NATS, in place of `devel`. So an operator sees which of two copies is which.
 
-**Chain:** #22109, then this. Until #22109 lands, its branch is the base of this pull request. It does not need #22411, the sign-in.
-
 **What can surprise you:**
 
 - **Messages can come twice at a change of copies.** In the first ten seconds both copies can hand one on. After a newer copy has ended early, the older one hands on again what it still held. The page says both.
 - **The read service goes first.** With an `envoy-catchup` older than #22155 the command follows no new topic, and says after two minutes that Envoy does not answer. The page and the changelog name that order. No program runs the command yet.
 
-**Also here, from the review of #22109:** the last line of the output is no longer lost at the end; a list of topics that is too long ends with the status 2, as the page says; a reader of the output that has gone away no longer ends the command; the package says what the gap of missing mail lacks; both live tests take the record of compared lists from `internal/testnats/ownmail`. And from the review of #22155: `presence.NewerProcess` lists the keys again before it calls a record unreadable, since the record can have expired in between.
+**Also here, from the [test of #22109](https://dispatch.theorem.dev/issues/INFRA-9590/artifacts/tester-22109-md):**
+
+- A gap that the program refuses is named by its id alone. Its line named an empty topic before.
+- Each guard of the command that could be taken out with no test noticing has one now. The first is that the token goes only to the servers that the program names, and to none that such a server names. The others: no token of another account, no address of another machine, and no gap confirmed before the program has taken each gap of the same news.
+- The test that read the command's lines without their lock takes a copy under it.
+- Left as it is: with no server, the library's own warning comes at each try, at most once a minute, beside the command's line. It holds the reason of each try, which the command's line leaves out.
+
+**From the review of #22109:** the last line of the output is no longer lost at the end; a list of topics that is too long ends with the status 2, as the page says; a reader of the output that has gone away no longer ends the command; the package says what the gap of missing mail lacks; both live tests take the record of compared lists from `internal/testnats/ownmail`. And from the review of #22155: `presence.NewerProcess` lists the keys again before it calls a record unreadable, since the record can have expired in between.
 
 ## Verification
 
@@ -28,7 +33,9 @@
 | Each of Envoy's four words against seven kinds of items, the ten minutes, the list, the gap, no word at all | `cmd/envoy-follow/follow:follow_test`, `TestNewerCopy_…` and `TestTopicList_…` | @@RUN@@ |
 | A record that expired between the two reads | `presence`, `TestANewerProcessThatIsListedAndCannotBeReadIsListedAgainFirst` | @@RUN@@ |
 | The library's live tests, with the shared record of compared lists | `nativeclient` | @@RUN@@ |
-| 18 planted faults, each against the tests of its package | build cluster | @@FAULTS@@ |
+| The token at a server that names another one, and a token of another account | `cmd/envoy-follow/follow:follow_test`, `TestDial_ShowsTheProgramsOwnTokenToTheServersThatItNamesAlone` | @@RUN@@ |
+| The other guards: two gaps in one piece of news, a message for the record alone, a message that is given again, five minutes for an answer, a line that is said once in ten minutes | `cmd/envoy-follow/follow:follow_test`, `TestHost_…`, `TestHandover_…` and `TestSaysTrouble_…` | @@RUN@@ |
+| 29 planted faults, each against the tests of its package | build cluster | @@FAULTS@@ |
 
 In the live test Envoy's clock moves six minutes ahead after the kill, in place of a wait. So it shows that the older copy goes on once Envoy says so, and not the five minutes themselves: those are the read service's, tested in #22155.
 
