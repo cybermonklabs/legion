@@ -210,7 +210,12 @@
     {
       "name": "mail for a role of a project",
       "text": "{\"protocol\":1,\"role\":\"controller\",\"project\":\"INFRA\",\"holder_epoch\":1798387200123456,\"session\":\"ses_a\"}",
-      "mail": { "role": "controller", "project": "INFRA", "holder_epoch": "1798387200123456", "session": "ses_a" }
+      "mail": {
+        "role": "controller",
+        "project": "INFRA",
+        "holder_epoch": "1798387200123456",
+        "session": "ses_a"
+      }
     },
     {
       "name": "mail for a role of no project",
@@ -221,16 +226,29 @@
       "name": "a neighbouring release adds a key",
       "lenient": true,
       "text": "{\"protocol\":1,\"role\":\"controller\",\"project\":\"INFRA\",\"holder_epoch\":1798387200123456,\"session\":\"ses_a\",\"later\":true}",
-      "mail": { "role": "controller", "project": "INFRA", "holder_epoch": "1798387200123456", "session": "ses_a" }
+      "mail": {
+        "role": "controller",
+        "project": "INFRA",
+        "holder_epoch": "1798387200123456",
+        "session": "ses_a"
+      }
     }
   ],
   "mail_refused": [
-    { "name": "another protocol", "set": { "protocol": 2 }, "refusal": "unknown protocol version 2" },
+    {
+      "name": "another protocol",
+      "set": { "protocol": 2 },
+      "refusal": "unknown protocol version 2"
+    },
     { "name": "no project", "unset": ["project"], "refusal": "missing field project" },
     { "name": "no session", "unset": ["session"], "refusal": "missing field session" },
     { "name": "no epoch", "unset": ["holder_epoch"], "refusal": "missing field holder_epoch" },
     { "name": "the epoch 0", "set": { "holder_epoch": 0 }, "refusal": "holder_epoch" },
-    { "name": "a role of two tokens", "set": { "role": "INFRA.controller" }, "refusal": "names no role mailbox" },
+    {
+      "name": "a role of two tokens",
+      "set": { "role": "INFRA.controller" },
+      "refusal": "names no role mailbox"
+    },
     { "name": "a session of two tokens", "set": { "session": "ses.a" }, "refusal": "session" }
   ],
   "group_numbers": [
