@@ -8,7 +8,6 @@ import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
   type KeyboardEvent,
-  type MouseEvent,
   type ReactElement,
   type ReactNode,
   type Ref,
@@ -36,7 +35,8 @@ import {
 import type { AskUrgency } from "../../api/types";
 import { dsControlBox } from "../../components/design-controls";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { heldPress, refusedFor, useHeldThroughAnswer } from "../../components/held-press";
+import { keepFocusOnPress, refusedFor, useHeldThroughAnswer } from "../../components/held-press";
+import { OutlineRefusal } from "../../components/OutlineRefusal";
 import { QueryError } from "../../components/QueryError";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
@@ -48,12 +48,7 @@ import { useSettled } from "../../hooks/useSettled";
 import { beginNamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_ACTION, TIMING_MARK } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
-import {
-  pageComposer,
-  pageFailedText,
-  quoteAccentBorder,
-  quoteBodyText,
-} from "../../theme/classes";
+import { pageComposer, quoteAccentBorder, quoteBodyText } from "../../theme/classes";
 import {
   calloutWarningBg,
   calloutWarningBorder,
@@ -466,12 +461,6 @@ export interface OutlineLook {
   readonly target?: ReactNode;
 }
 
-export function keepFocusOnPress(event: MouseEvent<HTMLElement>): void {
-  if (event.target instanceof Node && event.currentTarget.contains(event.target)) {
-    event.preventDefault();
-  }
-}
-
 function isIssueComment(
   owner: ComposerOwner,
   kind: ComposerKind,
@@ -512,22 +501,13 @@ function ComposerRefusal({
     );
   }
   return (
-    <div
-      className={`flex flex-wrap items-center gap-3 text-sm ${pageFailedText}`}
+    <OutlineRefusal
+      message={message}
       onMouseDown={outline === undefined ? undefined : keepFocusOnPress}
-      role="alert"
-    >
-      <p className="wrap-anywhere whitespace-pre-line">{message}</p>
-      {onRetry === undefined ? null : (
-        <PaletteScope name="page">
-          <div className="flex items-center any-pointer-coarse:min-h-11">
-            <Button onClick={heldPress(retrying, onRetry).onClick} pending={retrying}>
-              {retryLabel ?? "Retry"}
-            </Button>
-          </div>
-        </PaletteScope>
-      )}
-    </div>
+      onRetry={onRetry}
+      retryLabel={retryLabel}
+      retrying={retrying}
+    />
   );
 }
 

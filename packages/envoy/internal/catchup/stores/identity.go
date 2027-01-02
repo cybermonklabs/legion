@@ -41,6 +41,15 @@ func (i Identity) Previous() (name string, through uint64, known bool) {
 	return id + "." + i.Loss.Before, through, true
 }
 
+// LostNothingSince says that the store has lost nothing since its name was name: that is the one just before the
+// present one, the store has kept its own id, and a last number is right in both. Under the log's own id fan-out writes
+// such a number only once it has seen that the newest message of its places still stands. An older name proves nothing,
+// since a loss can lie between the two.
+func (i Identity) LostNothingSince(name string) bool {
+	before, through, known := i.Previous()
+	return known && through > 0 && name == before && name == i.Info.ID+"."+i.Loss.Before
+}
+
 const clocksDifferBy = time.Minute
 
 // NameAt is the name that the store had at a time when its own id was id. A loss under that id counts as one since then

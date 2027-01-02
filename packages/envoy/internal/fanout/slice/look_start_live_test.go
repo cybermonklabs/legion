@@ -12,6 +12,9 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/look"
+	"github.com/sjawhar/envoy/internal/fanout/oldlog"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -221,5 +224,34 @@ func TestTheSumIsComparedOnceTheStartsOwnMessageEnded(t *testing.T) {
 			run.stop()
 			rig.endSign(rig.slice, revision)
 		})
+	}
+}
+
+// The session left its old path at one message, one of somebody else follows, and its first list stands behind that. So
+// the list counts from the other one's number, and the look of a start between the two knows it by that number.
+func TestAStartBelowAMovedSessionsFirstListNotesNoLoss(t *testing.T) {
+	rig := newRig(t)
+	session := rig.name(0)
+	left := rig.mail(rig.foreign(), "where the session left")
+	between := rig.mail(rig.foreign(), "between")
+	list := rig.moved(session, 2, look.Known{LogID: rig.logID, Seq: left})
+	rig.put(rig.rowKey(session), native.FanoutRow{LogID: rig.logID, FromChange: 2, FromListLogSeq: list, List: &native.FanoutListEntry{
+		LogSeq: list, WriteID: writeID(1), FirstSeq: list, StoredAt: rig.storedAt(bus.Stream, list).UnixNano(), LogID: rig.logID, RecordsID: fanouttest.FixtureRecordsID,
+	}})
+	place := rig.placeAt(between)
+	place.LookSum, place.LookSeq, place.LookAt = rig.stretchOf(left, between, nil), left, rig.storedAt(bus.Stream, left).UnixNano()
+	rig.putPlace(place)
+	d := rig.takeover("next")
+	d.History = oldlog.NewWalker(rigStores{rig})
+	took := make(chan error, 1)
+	go func() {
+		_, err := Take(t.Context(), Config{Slice: rig.slice, RecordsID: fanouttest.FixtureRecordsID, RetryEvery: 20 * time.Millisecond}, d)
+		took <- err
+	}()
+	if note, _ := rig.notedBefore(func() bool { return len(took) > 0 }); note.Seq != 0 {
+		t.Fatalf("the next owner notes message %d as lost, and the log lost nothing", note.Seq)
+	}
+	if err := <-took; err != nil {
+		t.Fatalf("the next owner does not take the slice: %v", err)
 	}
 }
