@@ -270,9 +270,14 @@ func (t *turn) changed(history string, entries []Entry) *flaw {
 	return nil
 }
 
-// changes asks for what follows on after. applies says whether the caller applies a reply without a fault at once.
+// changes asks for what follows on after. applies says whether the caller applies a reply without a fault at once. The
+// highest position can be another entry at the number of after, and no client takes that one.
 func (t *turn) changes(ctx context.Context, after Position, applies bool) (Changes, *flaw, error) {
-	changes, err := t.client.Changes(ctx, after, t.highest)
+	highest := t.highest
+	if highest.Number == after.Number {
+		highest = after
+	}
+	changes, err := t.client.Changes(ctx, after, highest)
 	var restart *RestartError
 	var unsupported *UnsupportedKindError
 	switch {
